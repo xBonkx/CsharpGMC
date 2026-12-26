@@ -11,6 +11,20 @@ public partial class EstimateView
     private IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? _scopedSummarySuppliers;
     private bool _summarySupplierReadPending;
 
+    // Keyed by the very prepared command admitted to the FIFO. A directory read or
+    // a matching string alone cannot supply either tab's original or a display lease.
+    private sealed record SupplierHandoff(SqlProcurementFieldOriginal Original,
+        SqlServerCostSummary.SummarySupplierWitness Witness, SqlSupplierChoice Choice, CostSummaryData Summary);
+    private readonly ConditionalWeakTable<SqlWritePreparedCommand, SupplierHandoff> _supplierHandoffs = new();
+
+    private void CaptureSupplierHandoff(SqlWritePreparedCommand writer,SqlProcurementFieldOriginal native,
+        SqlServerCostSummary.SummarySupplierWitness witness,SqlSupplierChoice? choice,string input,CostSummaryData? data)
+    {
+        if(data is not null && choice is not null && native.Value.Value is long before && before!=choice.Id &&
+            choice.Name==input && witness.SupplierId==before)
+            _supplierHandoffs.Add(writer,new(native,witness,choice,data));
+    }
+
     private SqlServerCostSummary.SummarySupplierWitness? ScopedSummarySupplierOriginal(SummaryRow row,bool allowExistingFact=true)
     {
         if (_estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
@@ -312,7 +326,10 @@ public partial class EstimateView
             {
                 var command = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(edit.Nonce, [result.Original!],
                     operation, session, result.Choice, Guid.NewGuid(), groups: [], summarySingleton: true,exactFacts:exactFacts);
-                return SqlWriteExecutor.Prepare(command.Intent, command);
+                var writer = SqlWriteExecutor.Prepare(command.Intent, command);
+                if(edit.Mode=="kp" && edit.Unfiltered && SummarySupplierSelectionDocument)
+                    CaptureSupplierHandoff(writer,result.Original!,frozen,result.Choice,proposedName,edit.Data);
+                return writer;
             }
         }
         catch (Exception ex)
@@ -642,7 +659,10 @@ public partial class EstimateView
                     var command = SqlProcurementFieldCommand.AssignOwnedSummarySupplierSelection(nonce, native,
                         Guid.NewGuid(), session, choice, Guid.NewGuid(), groupKeys,exactFacts);
                     if(hasFacts) command.RequireSummaryFactSnapshot(conn,tx,token);
-                    return SqlWriteExecutor.Prepare(command.Intent, command);
+                    var writer=SqlWriteExecutor.Prepare(command.Intent, command);
+                    if(mode=="kp" && native is [var one] && existing is [var sole])
+                        CaptureSupplierHandoff(writer,one,sole.SelectedOriginal,choice,input,capturedData);
+                    return writer;
 
                     IReadOnlyList<SqlProcurementFieldOriginal> ReadExisting()
                     {

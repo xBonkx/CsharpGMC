@@ -181,10 +181,12 @@ public partial class TrashWindow : Window
 
     private bool CanSelectRestoreBatch(IReadOnlyCollection<Row> rows) =>
         _scopedFullId==0 && rows.Count is >=2 and <=SqlStageRestoreCommand.RestoreBatchLimit &&
-        rows.First().Entry.StageOf is long full && rows.All(row=>row.Entry.Kind=="contract"&&!row.Entry.IsPairedEmptyDop&&row.Entry.StageOf==full);
+        rows.First().Entry.StageOf is long full && rows.All(row=>row.Entry.Kind=="contract"&&!row.Entry.IsPairedEmptyDop&&
+            !row.Entry.IsEmptyRestSnapshot&&row.Entry.StageOf==full);
 
     private bool CanSelectScoped(Row row, bool forget)
     {
+        if (row.Entry.IsEmptyRestSnapshot && forget) return false;
         if (row.Entry.IsPairedEmptyDop)
             return row.Entry.PairedEmptyDopRestoreAvailable && row.Entry.StageOf is null && (forget || row.Entry.DaysLeft > 0);
         return (row.Entry.StageOf is not long parent || _scopedFullId == 0 || parent == _scopedFullId) &&
@@ -300,7 +302,8 @@ public partial class TrashWindow : Window
                     row.Entry, row.Entry.StageOf!.Value, _scopedEpoch, token, shown);
             if (!SameSelection()) return;
             var caption = forget ? "Удалить навсегда" : paired is not null ? "Восстановление допсоглашения" :
-                standalone is not null ? "Восстановление из корзины" : "Восстановление этапа";
+                standalone is not null ? "Восстановление из корзины" : original?.RestDeletion is not null ?
+                    "Восстановление пустого остатка" : "Восстановление этапа";
             var details = forget
                 ? (discard?.Stage is not null ? "Неподписанный этап уже удалён. Исходное КП и его этапы не изменятся. " : "")+
                     "Снимок будет удалён без возможности возврата. Связанные архивы и файлы проверяются на сервере."
@@ -310,7 +313,9 @@ public partial class TrashWindow : Window
                     ? "Записи получат новые ID. Связи и защищённые данные проверяются на сервере." +
                         (standalone.Entry.Kind == "contract" && !standalone.DestinationExists
                             ? " Исходная карточка отсутствует, будет создана новая." : "")
-                    : "Этап получит новый ID, распределение и остаток будут пересчитаны.";
+                    : original?.RestDeletion is not null
+                        ? "Пустой автоматический остаток вернётся в исходное КП с новым ID. Распределение и суммы не изменятся."
+                        : "Этап получит новый ID, распределение и остаток будут пересчитаны.";
             if(!forget && paired?.Family.RetainedActs?.SelectedContribution is { } contribution)
                 details+=$" Сумма ДС {GmcSmeta.Core.Money.Format(contribution.Totals.Total)} ₽ вернётся в договор. Итоги остальных документов не изменятся.";
             var entryLabel = !forget && (standalone is not null || paired is not null) && row.EmptyDocumentEntryNumber.Length > 0

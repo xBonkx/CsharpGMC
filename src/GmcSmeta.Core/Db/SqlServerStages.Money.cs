@@ -114,7 +114,7 @@ public static partial class SqlServerStages
     /// </summary>
     public static void SaveStageMoney(string connectionString, long fullId, long stageId,
         decimal smr, decimal transport, decimal? target, string expectedRevision,
-        CellWriteBaseline? documentBaseline = null)
+        CellWriteBaseline? documentBaseline = null, bool writeSmr = true, bool writeTransport = true)
     {
         if (smr < 0m || transport < 0m || smr > NumberText.MaxNumber ||
             transport > NumberText.MaxNumber ||
@@ -125,21 +125,22 @@ public static partial class SqlServerStages
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckStageRevision(conn, tx, fullId, expectedRevision, documentBaseline);
-        SaveStageMoneyCore(conn, tx, fullId, stageId, smr, transport, target);
+        SaveStageMoneyCore(conn, tx, fullId, stageId, smr, transport, target, writeSmr, writeTransport);
         SqlServerWorkspace.BumpRevision(conn, tx);
         tx.Commit();
     }
 
     internal static IReadOnlyList<ParentMoneyPart>? SaveStageMoneyCore(SqlConnection conn, SqlTransaction tx,
-        long fullId, long stageId, decimal smr, decimal transport, decimal? target)
+        long fullId, long stageId, decimal smr, decimal transport, decimal? target,
+        bool writeSmr = true, bool writeTransport = true)
     {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Target);
         var independent = HasSignedStage(conn, tx, fullId) || target is not null;
         using (var update = new SqlCommand(
             "UPDATE dbo.contracts SET stage_sum=@target, " +
             "smr_mode=CASE WHEN @own=1 AND smr_mode<>N'systems' THEN N'sum' ELSE smr_mode END, " +
-            "smr_amount=CASE WHEN @own=1 THEN @smr ELSE smr_amount END, " +
-            "transport_amount=CASE WHEN @own=1 THEN @tr ELSE transport_amount END " +
+            "smr_amount=CASE WHEN @setSmr=1 THEN @smr ELSE smr_amount END, " +
+            "transport_amount=CASE WHEN @setTr=1 THEN @tr ELSE transport_amount END " +
             "WHERE id=@stage AND stage_of=@full", conn, tx))
         {
             update.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
@@ -147,6 +148,8 @@ public static partial class SqlServerStages
             update.Parameters.Add("@target", SqlDbType.Float).Value =
                 target is null ? DBNull.Value : (object)(double)target.Value;
             update.Parameters.Add("@own", SqlDbType.Bit).Value = independent;
+            update.Parameters.Add("@setSmr", SqlDbType.Bit).Value = independent && writeSmr;
+            update.Parameters.Add("@setTr", SqlDbType.Bit).Value = independent && writeTransport;
             update.Parameters.Add("@smr", SqlDbType.Float).Value = (double)Money.Round2(smr);
             update.Parameters.Add("@tr", SqlDbType.Float).Value = (double)Money.Round2(transport);
             if (SqlDmlCount.Execute(update) != 1)
@@ -196,7 +199,7 @@ public static partial class SqlServerStages
 
     public static void SaveStageSystems(string connectionString, long fullId, long stageId,
         IReadOnlyDictionary<long, decimal> amounts, string expectedRevision,
-        CellWriteBaseline? documentBaseline = null)
+        CellWriteBaseline? documentBaseline = null, IReadOnlySet<long>? changedIds = null)
     {
         if (amounts.Count == 0 || amounts.Any(x => x.Key <= 0 || x.Value < 0m ||
                                                   x.Value > NumberText.MaxNumber))
@@ -206,46 +209,76 @@ public static partial class SqlServerStages
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckStageRevision(conn, tx, fullId, expectedRevision, documentBaseline);
-        SaveStageSystemsCore(conn, tx, fullId, stageId, amounts);
+        SaveStageSystemsCore(conn, tx, fullId, stageId, amounts, changedIds);
         SqlServerWorkspace.BumpRevision(conn, tx);
         tx.Commit();
     }
 
     internal static IReadOnlyList<ParentMoneyPart>? SaveStageSystemsCore(SqlConnection conn, SqlTransaction tx,
-        long fullId, long stageId, IReadOnlyDictionary<long, decimal> amounts)
+        long fullId, long stageId, IReadOnlyDictionary<long, decimal> amounts, IReadOnlySet<long>? changedIds = null)
     {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Quantity);
         if (!HasSignedStage(conn, tx, fullId))
             throw new InvalidOperationException(
                 "Сначала укажите сумму по договору одного из этапов.");
 
-        var actual = new List<long>();
+        var actual = new List<(long Id, SqlWriteValue Amount)>();
         using (var list = new SqlCommand(
-            "SELECT id FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) WHERE contract_id=@stage",
+            "SELECT id,smr_amount FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) WHERE contract_id=@stage",
             conn, tx))
         {
             list.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
             using var r = list.ExecuteReader();
             while (r.Read())
-                actual.Add(Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture));
+                actual.Add((SqlInteger.ReadInt64(r, 0), SqlWriteValue.From(r.IsDBNull(1) ? null : (object)r.GetDouble(1))));
         }
-        if (actual.Count != amounts.Count || actual.Any(id => !amounts.ContainsKey(id)))
-            throw new InvalidOperationException("Состав систем этапа изменился. Обновите окно.");
-
-        WriteStageSystemAmounts(conn, tx, stageId,
-            amounts.Select(entry => new KeyValuePair<long, decimal>(entry.Key, Money.Round2(entry.Value))));
-        var total = Money.Round2(amounts.Values.Sum(x => Money.Round2(x)));
+        var plan = PlanStageSystemMoney(actual, amounts, changedIds);
+        WriteStageSystemAmounts(conn, tx, stageId, plan.Writes);
         using (var update = new SqlCommand(
             "UPDATE dbo.contracts SET smr_mode=N'systems',smr_amount=@total WHERE id=@id AND stage_of=@full",
             conn, tx))
         {
-            update.Parameters.Add("@total", SqlDbType.Float).Value = (double)total;
+            update.Parameters.Add("@total", SqlDbType.Float).Value = (double)plan.HeaderTotal;
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
             update.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
             if (SqlDmlCount.Execute(update) != 1)
                 throw new DBConcurrencyException("Этап изменил принадлежность.");
         }
         return SyncParentMoney(conn, tx, fullId);
+    }
+
+    internal sealed record StageSystemMoneyPlan(Dictionary<long, SqlWriteValue> Terminal,
+        Dictionary<long, decimal> Writes, decimal HeaderTotal);
+
+    // Keep the existing stage-header sum of individual kopeck amounts. The
+    // parent's systems contribution is a different calculation, over native FLOATs.
+    internal static StageSystemMoneyPlan PlanStageSystemMoney(IEnumerable<(long Id, SqlWriteValue Amount)> original,
+        IReadOnlyDictionary<long, decimal> amounts, IReadOnlySet<long>? changedIds)
+    {
+        var terminal = new Dictionary<long, SqlWriteValue>();
+        var writes = new Dictionary<long, decimal>();
+        decimal total = 0m;
+        foreach (var (id, native) in original)
+        {
+            if (!amounts.TryGetValue(id, out var input) || input is < 0m or > NumberText.MaxNumber)
+                throw new DBConcurrencyException("Состав систем или суммы этапа изменились. Обновите окно.");
+            if (changedIds is null || changedIds.Contains(id))
+            {
+                var wanted = Money.Round2(input);
+                writes.Add(id, wanted);
+                terminal.Add(id, SqlWriteValue.From((double)wanted));
+                total += wanted;
+            }
+            else
+            {
+                terminal.Add(id, native);
+                total += native.Value is double d ? Money.Round2(Money.FromDouble(d)) : 0m;
+            }
+        }
+        if (terminal.Count == 0 || terminal.Count != amounts.Count ||
+            changedIds is not null && writes.Count != changedIds.Count)
+            throw new DBConcurrencyException("Состав систем этапа изменился. Обновите окно.");
+        return new(terminal, writes, Money.Round2(total));
     }
 
     // Own receipt inverse of independent stage money. Preserve SQL-native

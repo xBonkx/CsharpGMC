@@ -95,9 +95,11 @@ public partial class EstimateView
         !HasActiveEstimateEdit() && !HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm: true);
 
     private bool CanDeleteScopedInlineStage(InlineStagesSnapshot snapshot, SqlServerStages.StageInfo stage) =>
-        stage.Id is > 0 and <= int.MaxValue && !stage.Rest && !stage.Locked && stage.StageSum is null &&
-        _scopedFeedKinds?.Contains(SqlStageDeleteCommand.FixtureKind) == true &&
-        snapshot.Stages.Any(item => ReferenceEquals(stage, item)) && !HasUnsettledCacheWrites &&
+        stage.Id is > 0 and <= int.MaxValue && stage.StageSum is null &&
+        (stage.Rest ? ReferenceEquals(snapshot.Rest, stage) && stage.Locked && stage.EmptyAutomaticRestCandidate &&
+            snapshot.Metrics.UnassignedCount == 0 && snapshot.Stages.All(s => !s.Locked && s.StageSum is null) :
+            !stage.Locked && snapshot.Stages.Any(item => ReferenceEquals(stage, item))) &&
+        _scopedFeedKinds?.Contains(SqlStageDeleteCommand.FixtureKind) == true && !HasUnsettledCacheWrites &&
         ScopedStageReady(snapshot, forDeletion: true) && Window.GetWindow(this) is MainWindow main &&
         main.IsCurrentEstimatePage(_contractId, _objectId, this);
 
@@ -223,9 +225,13 @@ public partial class EstimateView
                 throw new SqlWriteDependencyException("Контекст КП или распределение изменились. Повторите выбор после обновления.");
             var command = batch is null?SqlStageRestoreCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session):
                 SqlStageRestoreCommand.CreateOwnedBatchSchema32(nonce,batch,Guid.NewGuid(),session);
+            var restoreOwner = CaptureScopedStageOwner(null, nonce, forOwnSubmission: true);
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                batch is null?"Восстановление этапа":"Восстановление этапов","stage_restored",
-                batch is null?original.Snapshot.Name:$"Этапов: {batch.Members.Count}");
+                original.RestDeletion is not null ? "Восстановление пустого остатка" :
+                    batch is null?"Восстановление этапа":"Восстановление этапов","stage_restored",
+                batch is null?original.Snapshot.Name:$"Этапов: {batch.Members.Count}",
+                ownerBeforeAdmission: original.RestDeletion is null ? null : () => !retired && restoreOwner() &&
+                    Window.GetWindow(this) is MainWindow shell && shell.CanStartScopedTrashLifecycle(command, this));
         }
         catch (Exception ex) { if (owner?.Invoke() != false) SetStatus("Корзина этапов: " + ex.Message, true); }
     }
@@ -240,12 +246,32 @@ public partial class EstimateView
                 _ = allocation.CreateInverse(_scopedSession, result, Guid.NewGuid());
             else if (prepared.Adapter is SqlStageTargetCommand money)
                 _ = money.CreateInverse(_scopedSession, result, Guid.NewGuid());
+            else if (prepared.Adapter is SqlStageDeleteCommand { IsEmptyRest: true })
+                return SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, result);
             else return false;
             return true;
         }
         catch (InvalidOperationException) { return false; }
         catch (ArgumentException) { return false; }
         catch (OverflowException) { return false; }
+    }
+
+    private async Task UndoOwnEmptyRestAsync(SqlStageDeleteCommand deletion,
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step)
+    {
+        if (_scopedReadNonce is not { } nonce || _scopedSession != deletion.Intent.ClientSessionId ||
+            Window.GetWindow(this) is not MainWindow main || !main.IsCurrentEstimatePage(_contractId, _objectId, this)) return;
+        var owner = CaptureScopedStageOwner(null, nonce);
+        var admissionOwner = CaptureScopedStageOwner(null, nonce, forOwnSubmission: true);
+        bool OriginalStep() => _scopedUndo.Count != 0 && ReferenceEquals(_scopedUndo[^1].Command, step.Command) &&
+            ReferenceEquals(_scopedUndo[^1].Result, step.Result) && main.IsCurrentEstimatePage(_contractId, _objectId, this) &&
+            _scopedFeedKinds?.Contains(SqlStageRestoreCommand.FixtureKind) == true;
+        var inverse = await SqlStageRestoreCommand.CaptureOwnEmptyRestAsync(_sqlConnectionString, deletion,
+            step.Result, _scopedSession, Guid.NewGuid());
+        if (!owner() || !OriginalStep() || !ScopedHistoryReady(true)) return;
+        await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(inverse.Intent, inverse), "Отмена удаления пустого остатка",
+            "stage_restored", "Остаток", historyDirection: -1,
+            ownerBeforeAdmission: () => admissionOwner() && OriginalStep() && main.CanStartScopedTrashLifecycle(inverse, this));
     }
 
     private static bool MatchesScopedStageMembers(InlineStagesSnapshot snapshot, SqlStageCreationCommand.Original original)
@@ -464,7 +490,7 @@ public partial class EstimateView
                     if (dialog.ShowDialog() != true) return;
                     if (!Current()) return;
                     command = SqlStageTargetCommand.CreateMoneyOwnedSchema32(nonce, data.Original, dialog.Smr,
-                        dialog.Transport, dialog.ContractTarget, Guid.NewGuid(), session);
+                        dialog.Transport, dialog.ContractTarget, Guid.NewGuid(), session, dialog.WriteSmr, dialog.WriteTransport);
                 }
                 else
                 {
@@ -474,7 +500,7 @@ public partial class EstimateView
                     if (dialog.ShowDialog() != true) return;
                     if (!Current()) return;
                     command = SqlStageTargetCommand.CreateSystemsOwnedSchema32(nonce, data.Original, dialog.Amounts,
-                        Guid.NewGuid(), session);
+                        Guid.NewGuid(), session, dialog.ChangedIds);
                 }
                 await SubmitScopedStageAsync(snapshot, SqlWriteExecutor.Prepare(command.Intent, command),
                     "Деньги этапа", "stage_money", stage.Name, current: Current);
@@ -482,25 +508,30 @@ public partial class EstimateView
             else if (action == "delete")
             {
                 // Capture the exact restorable payload before confirmation.
-                var original = await SqlStageDeleteCommand.CaptureOwnedSchema32Async(
-                    _sqlConnectionString, nonce, _contractId, stage.Id);
+                var original = stage.Rest
+                    ? await SqlStageDeleteCommand.CaptureOwnedEmptyRestAsync(_sqlConnectionString, nonce, _contractId, stage.Id,
+                        shown: snapshot.ScopedCursor)
+                    : await SqlStageDeleteCommand.CaptureOwnedSchema32Async(_sqlConnectionString, nonce, _contractId, stage.Id);
                 if (!Current()) return;
                 if (!MatchesScopedStageMembers(snapshot, original.Context.Group) ||
                     original.Context.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
                     original.Context.Financial.Identity.Name != stage.Name)
                     throw new SqlWriteDependencyException("Этап изменился.");
-                if (!ConfirmStageCommand($"Удалить «{stage.Name}»? Копия сохранится в корзине (30 дней).\n" +
+                if (!ConfirmStageCommand(stage.Rest
+                    ? $"Переместить пустой автоматический остаток «{stage.Name}» в корзину?\n" +
+                        "Распределение по этапам и суммы полного КП не изменятся. Копия сохранится на 30 дней."
+                    : $"Удалить «{stage.Name}»? Копия сохранится в корзине (30 дней).\n" +
                     $"Разделов: {original.Proof.Systems}; строк: {original.Proof.Positions}. " +
                     "Распределение количеств и денег полного КП будет пересчитано.")) return;
                 if (!Current()) return;
                 var command = SqlStageDeleteCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session);
                 var admissionOwner = CaptureScopedStageOwner(null, nonce, forOwnSubmission: true);
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                    "Удаление этапа", "stage_exists", stage.Name, ownerBeforeAdmission: () =>
+                    stage.Rest ? "Удаление пустого остатка" : "Удаление этапа", "stage_exists", stage.Name, ownerBeforeAdmission: () =>
                         admissionOwner() && ReferenceEquals(snapshot, _inlineStagesData) && _inlineStagesOn &&
                         Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId, _objectId, this) &&
                         _scopedFeedKinds?.Contains(SqlStageDeleteCommand.FixtureKind) == true &&
-                        ScopedStageDeletionContextCurrent(snapshot));
+                        (!stage.Rest || main.CanStartScopedTrashLifecycle(command, this)) && ScopedStageDeletionContextCurrent(snapshot));
             }
             else if (action is "put" or "clear")
             {

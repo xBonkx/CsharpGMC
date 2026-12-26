@@ -15,6 +15,7 @@ internal sealed partial class SqlStageRestoreCommand : ISqlWriteAdapter
     internal string FixtureNonce { get; }
     internal long ObjectId => original.Snapshot.ObjectId;
     internal bool AffectsLiveContract(long id) => id == original.Snapshot.FullId ||
+        original.RestDeletion is not null && id == original.Snapshot.OldId ||
         original.Money.Stages.Any(stage => stage.Id == id && stage.Rest);
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
@@ -33,7 +34,11 @@ internal sealed partial class SqlStageRestoreCommand : ISqlWriteAdapter
         IReadOnlyList<SqlServerStages.ParentMoneyPart> ExpectedParts,
         IReadOnlyList<SqlStageTargetCommand.TagWitness> MaterialTags,
         [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        string? ProtectedTrashTitle=null);
+        string? ProtectedTrashTitle=null)
+    {
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public SqlServerTrash.StageDeleteEvidence? RestDeletion { get; init; }
+    }
     private readonly Original original;
     private readonly BatchOriginal? batch;
     private readonly SqlWriteScopePlan scope;
@@ -48,9 +53,9 @@ internal sealed partial class SqlStageRestoreCommand : ISqlWriteAdapter
         this.original = original;
         this.batch=batch;
         this.ownEmptyRest=ownEmptyRest;
-        if ((original.Snapshot.EmptyRestSource is null) != (ownEmptyRest is null) ||
-            ownEmptyRest is not null && (ownEmptyRest.Owner != session || batch is not null ||
-                ownEmptyRest.Delete.Intent.OperationId == operation))
+        if ((original.Snapshot.EmptyRestSource is null) != (original.RestDeletion is null) ||
+            original.RestDeletion is { } evidence && (evidence.Operation == operation || batch is not null) ||
+            ownEmptyRest is not null && (ownEmptyRest.Owner != session || original.RestDeletion is null))
             throw new SqlWriteDependencyException("Остаток требует отдельной квитанции своего удаления.");
         var s = original.Snapshot;
         var money = original.Money;
@@ -77,11 +82,12 @@ internal sealed partial class SqlStageRestoreCommand : ISqlWriteAdapter
         scope=new(requests.Concat(Intent.Changes.Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
     }
 
-    // Rest restoration is reachable only from the caller's confirmed delete.
-    // The retained receipt and actual trash PK are checked again under the
-    // restore lock, not substituted with a newer entry carrying similar data.
+    // Explicit restore is authorized by the selected immutable journal/trash
+    // pair. Ctrl+Z additionally needs this very editor's confirmed deletion.
     private sealed record OwnEmptyRest(SqlStageDeleteCommand Delete, SqlWriteExecutionResult Result, Guid Owner);
     private readonly OwnEmptyRest? ownEmptyRest;
+    internal bool IsEmptyRestRestore => original.RestDeletion is not null;
+    internal bool IsOwnEmptyRestUndo => ownEmptyRest is not null;
 
     internal static Task<SqlStageRestoreCommand> CaptureOwnEmptyRestAsync(string cs, SqlStageDeleteCommand deletion,
         SqlWriteExecutionResult result, Guid owner, Guid operation, CancellationToken token = default)
@@ -95,22 +101,30 @@ internal sealed partial class SqlStageRestoreCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Изменилось поколение или журнал восстановления этапа.");
             var trashId = deletion.ReadOwnEmptyRestTrashId(conn, tx, owner, result, ct);
             using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, trashId, token: ct);
-            var original = ReadOwnEmptyRest(conn, tx, record, authority, ct);
+            var original = ReadEmptyRest(conn, tx, record, deletion.FixtureNonce, cursor.ProtocolEpoch, authority, ct);
             return new SqlStageRestoreCommand(deletion.FixtureNonce, original, operation, owner, ownEmptyRest: authority);
         }, token);
     }
 
-    private static Original ReadOwnEmptyRest(SqlConnection conn, SqlTransaction tx, SqlServerTrash.StageRestoreRecord record,
-        OwnEmptyRest own, CancellationToken token)
+    private static Original ReadEmptyRest(SqlConnection conn, SqlTransaction tx, SqlServerTrash.StageRestoreRecord record,
+        string nonce, Guid epoch, OwnEmptyRest? own, CancellationToken token)
     {
-        var source = own.Delete.RequireOwnEmptyRestTrash(conn, tx, own.Owner, own.Result, record.Entry.Id, token);
+        if (!record.Document.RootElement.TryGetProperty(TrashRestoreSafety.EmptyRestMarker, out var marker) ||
+            marker.ValueKind != JsonValueKind.String || marker.GetString() is not { } source)
+            throw new SqlWriteDependencyException("Нет исходного снимка пустого остатка.");
         var snapshot = ReadSnapshot(record.Entry.Id, record, source);
         var proof = SqlServerStages.ReadEmptyRestProof(conn, tx, snapshot.FullId, snapshot.OldId, false, token);
-        if (record.Entry.Rows != 0 || proof.Family.Epoch != own.Delete.Intent.ProtocolEpoch ||
+        if (record.Entry.Rows != 0 || proof.Family.Epoch != epoch ||
             proof.SourceDigest != source || proof.Family.ObjectId != snapshot.ObjectId ||
             proof.Family.AgreementId != snapshot.AgreementId || proof.Family.Members.Any(m => m.Number == snapshot.Number))
             throw new SqlWriteDependencyException("После удаления изменились состав этапов или исходное распределение.");
-        return new(snapshot, proof.Family, proof.Money, [], source, 0, 0, [], proof.Money.MaterialTags, record.Entry.Title);
+        var evidence=SqlServerTrash.RequireEmptyRestDeletion(conn,tx,record,nonce,epoch,snapshot.OldId,
+            snapshot.FullId,proof.Family.Members.Select(m=>m.Id),token);
+        if (own is not null)
+            own.Delete.RequireOwnEmptyRestWitness(own.Owner,own.Result,evidence,source,record.Entry.Id);
+        SqlServerTrash.RequireRetiredRestExternalLinksAbsent(conn,tx,snapshot.OldId);
+        return new Original(snapshot, proof.Family, proof.Money, [], source, 0, 0, [], proof.Money.MaterialTags, record.Entry.Title)
+            { RestDeletion=evidence };
     }
 
     // The same reviewed owner/group fence serves a trash-only discard, with
@@ -337,7 +351,15 @@ internal sealed partial class SqlStageRestoreCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Запись корзины изменилась. Обновите список.");
             if(!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,ct))
                 throw new SqlWriteDependencyException("Нет защищённого журнала новых ID восстановления этапа.");
-            var original = Read(conn, tx, trashId, record, ct) with{ProtectedTrashTitle=record.Entry.Title};
+            // Only an explicit single-row selection can request rest recovery.
+            // A marker isn't proof: ReadEmptyRest requires the authoritative
+            // original receipt, generated trash PK and unchanged source graph.
+            var markedRest = record.Document.RootElement.TryGetProperty(TrashRestoreSafety.EmptyRestMarker,out _);
+            if (displayed is not null && markedRest != displayed.IsEmptyRestSnapshot)
+                throw new SqlWriteDependencyException("Вид записи корзины изменился. Обновите список.");
+            var original = displayed is not null && markedRest
+                ? ReadEmptyRest(conn,tx,record,nonce,cursor.ProtocolEpoch,null,ct)
+                : Read(conn, tx, trashId, record, ct) with{ProtectedTrashTitle=record.Entry.Title};
             if (fullId is long expectedFull && original.Snapshot.FullId != expectedFull ||
                 original.Group.Epoch != cursor.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Запись корзины не относится к открытому КП.");
@@ -366,7 +388,7 @@ internal sealed partial class SqlStageRestoreCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Нет защищённых ID этапа в журнале.");
         var actual=RequireRestoredIdentity(payload,emitted);
         VerifyNativeRestoreTargets(conn,tx,[(original.Snapshot,original.ProtectedTrashTitle!,actual)],token);
-        if (ownEmptyRest is { } own)
+        if (original.RestDeletion is { } deleted)
         {
             var s = original.Snapshot;
             var restored = SqlServerStages.ReadEmptyRestProof(conn, tx, s.FullId, actual.RootId, true, token);
@@ -375,7 +397,8 @@ internal sealed partial class SqlStageRestoreCommand : ISqlWriteAdapter
             SqlServerTrash.RequireRetiredRestExternalLinksAbsent(conn, tx, s.OldId);
             if (restored.SourceDigest != s.EmptyRestSource)
                 throw new SqlWriteDependencyException("Изменилось исходное распределение восстановленного остатка.");
-            own.Delete.RequireRestoredEmptyRestHeader(conn, tx, actual.RootId);
+            SqlServerTrash.RequireRestoredEmptyRestHeader(conn, tx, actual.RootId, s.OldId,
+                new SqlServerTrash.StageDeletionProof(deleted.PayloadDigest, 0, 0) { EmptyRestSource = s.EmptyRestSource });
         }
         return actual.RootId;
     }
@@ -492,7 +515,8 @@ internal sealed partial class SqlStageRestoreCommand : ISqlWriteAdapter
         using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, s.TrashId, forWrite: true);
         if(!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,default))
             throw new SqlWriteDependencyException("Нет защищённого журнала новых ID восстановления этапа.");
-        var current = ownEmptyRest is { } own ? ReadOwnEmptyRest(conn, tx, record, own, default) :
+        var current = original.RestDeletion is not null
+            ? ReadEmptyRest(conn, tx, record, FixtureNonce, original.Group.Epoch, ownEmptyRest, default) :
             Read(conn, tx, s.TrashId, record) with{ProtectedTrashTitle=record.Entry.Title};
         if (SqlActSignatureCommand.Digest(current) != SqlActSignatureCommand.Digest(original))
             throw new SqlWriteDependencyException("Корзина или исходное распределение изменились после подтверждения.");
@@ -513,7 +537,7 @@ internal sealed partial class SqlStageRestoreCommand : ISqlWriteAdapter
             throw new InvalidDataException("Не подтверждён восстановленный этап.");
         // ReadRestoredId has already verified the full native rest header,
         // automatic lock, source family/quantities and exact receipt-generated ID.
-        var after=ownEmptyRest is null ? VerifyFamilyAfterRestore(conn,tx,current,[(s,restored.Id)]) : null;
+        var after=original.RestDeletion is null ? VerifyFamilyAfterRestore(conn,tx,current,[(s,restored.Id)]) : null;
         // The native locator proved absence of this exact trash entry in
         // the same transaction. Use one receipt mapping for Apply and UI readback.
         return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,

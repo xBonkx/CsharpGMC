@@ -252,7 +252,20 @@ public static partial class SqlServerTrash
             foreach(var table in tables)
                 RequireCompleteSnapshotColumns(columns[table],SnapshotRows(root,table,columns[table]));
         }
-        var sourceDigest=RequireStageForgetSourceDigest(root,record.PayloadDigest);
+        var evidence=ReadStageDeleteReceipt(conn,tx,record,oldId,parent,epoch,token);
+        return new(shape,evidence.Operation,evidence.Session,evidence.RequestHash,evidence.Deletion,evidence.AuditId);
+    }
+
+    // Shared lookup by the selected trash PK and native old stage key. The
+    // audit only locates a candidate; the immutable terminal receipt binds
+    // the exact serialized payload and old/parent keys in this protocol epoch.
+    internal sealed record StageDeleteEvidence(Guid Operation, Guid Session, string RequestHash,
+        StageForgetDeletionWitness Deletion, long AuditId, string PayloadDigest);
+
+    private static StageDeleteEvidence ReadStageDeleteReceipt(SqlConnection conn,SqlTransaction tx,
+        StageRestoreRecord record,long oldId,long parent,Guid epoch,CancellationToken token)
+    {
+        var sourceDigest=RequireStageForgetSourceDigest(record.Document.RootElement,record.PayloadDigest);
         Guid operation; long auditId;
         using(var audit=new SqlCommand("""
             SELECT TOP(2) details,[user],id FROM dbo.change_log
@@ -286,7 +299,24 @@ public static partial class SqlServerTrash
             deletion=RequireStageForgetReceipt((byte[])r.GetValue(4),(byte[])r.GetValue(5),operation,session,epoch,hash,oldId,parent,sourceDigest);
             if(r.Read()||r.NextResult()) throw InvalidStageForget();
         }
-        return new(shape,operation,session,hash,deletion,auditId);
+        return new(operation,session,hash,deletion,auditId,sourceDigest);
+    }
+
+    internal static StageDeleteEvidence RequireEmptyRestDeletion(SqlConnection conn,SqlTransaction tx,
+        StageRestoreRecord record,string nonce,Guid epoch,long oldId,long fullId,IEnumerable<long> remaining,CancellationToken token)
+    {
+        if(record.Entry.Kind!="contract" || record.Entry.Rows!=0 || record.Entry.DeletedAt is null ||
+            string.IsNullOrWhiteSpace(record.Entry.DeletedBy))
+            throw new SqlWriteDependencyException("Нет исходной записи удаления пустого остатка.");
+        var evidence=ReadStageDeleteReceipt(conn,tx,record,oldId,fullId,epoch,token);
+        var identity=new SqlWriteGeneratedIds.RequestIdentity(evidence.Operation,evidence.Session,epoch,evidence.RequestHash);
+        var bytes=SqlWriteGeneratedIds.ReadPayload(conn,tx,identity,SqlWriteGeneratedIds.PayloadBytes(1),token);
+        if(bytes is null || SqlWriteGeneratedIds.Decode(bytes,identity,nonce,1).Single()!=record.Entry.Id ||
+            evidence.Deletion.RecomputedParent ||
+            evidence.Deletion.BeforeMembership!=SqlStageDeleteCommand.MembershipIds(remaining.Append(oldId)) ||
+            evidence.Deletion.AfterMembership!=SqlStageDeleteCommand.MembershipIds(remaining))
+            throw new SqlWriteDependencyException("Квитанция не подтверждает этот остаток, его запись корзины и состав этапов.");
+        return evidence;
     }
 
     private static StageForgetBasis MakeStageForgetBasis(SqlStageRestoreCommand.Original stage,

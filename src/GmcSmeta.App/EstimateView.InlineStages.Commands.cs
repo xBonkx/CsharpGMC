@@ -80,8 +80,9 @@ public partial class EstimateView
                     var md = new StageMoneyDialog(money) { Owner = owner };
                     if (md.ShowDialog() != true) return;
                     var (smr, transport, target) = (md.Smr, md.Transport, md.ContractTarget);
+                    var (writeSmr, writeTransport) = (md.WriteSmr, md.WriteTransport);
                     await RunInlineStageCommandAsync(snapshot, "СМР, транспорт и сумма сохранены", () =>
-                        SqlServerStages.SaveStageMoney(_sqlConnectionString, _contractId, id, smr, transport, target, revision, snapshot.WriteBaseline));
+                        SqlServerStages.SaveStageMoney(_sqlConnectionString, _contractId, id, smr, transport, target, revision, snapshot.WriteBaseline, writeSmr, writeTransport));
                     break;
                 case "systems":
                     var data = await Task.Run(() =>
@@ -104,9 +105,9 @@ public partial class EstimateView
                     }
                     var sd = new StageSystemsMoneyDialog(data.Money.Name, data.Systems) { Owner = owner };
                     if (sd.ShowDialog() != true) return;
-                    var amounts = sd.Amounts;
+                    var (amounts, changed) = (sd.Amounts, sd.ChangedIds);
                     await RunInlineStageCommandAsync(snapshot, "СМР систем сохранено", () =>
-                        SqlServerStages.SaveStageSystems(_sqlConnectionString, _contractId, id, amounts, revision, snapshot.WriteBaseline));
+                        SqlServerStages.SaveStageSystems(_sqlConnectionString, _contractId, id, amounts, revision, snapshot.WriteBaseline, changed));
                     break;
                 case "put" when !stage.Rest:
                     if (!ConfirmStageCommand("Перенести весь положительный остаток полного КП в этот этап?")) return;

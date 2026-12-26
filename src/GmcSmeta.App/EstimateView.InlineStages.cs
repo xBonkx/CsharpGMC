@@ -517,6 +517,8 @@ public partial class EstimateView
             menu.Items.Add(new Separator());
             var info = new MenuItem { Header = "Остаток рассчитывается автоматически", IsEnabled = false };
             menu.Items.Add(info);
+            if (_scopedReadNonce is not null && stage.EmptyAutomaticRestCandidate)
+                Add("Переместить пустой остаток в корзину…", "Trash", "delete", danger: true);
         }
         else
         {

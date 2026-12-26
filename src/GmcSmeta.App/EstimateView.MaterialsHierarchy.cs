@@ -25,15 +25,15 @@ public partial class EstimateView
     {
         if (!MaterialsCanChangeDisclosure()) return;
         _materialsSearchDisclosure.ExpandSearchSections();
-        _materialsVisibleRows.SetNestedExpanded(expand);
+        DisplayedMaterialsIndex.SetNestedExpanded(expand);
         MaterialsRefreshExplicitFilter();
     }
 
     internal void MaterialsToggleChildren_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: MaterialsRow row } ||
-            !row.HasChildren || !MaterialsCanChangeDisclosure() ||
-            MaterialsGrid?.Items.Contains(row) != true) return;
+        if (sender is not Button { DataContext: {} item } || MaterialsGrid?.Items.Contains(item)!=true ||
+            (item is SupplierDisplayRow wrapped && ActiveSupplierMaterialDisplay is not null ? wrapped.Display:item as MaterialsRow)
+                is not {HasChildren:true} row || !MaterialsCanChangeDisclosure())return;
         _materialsSearchDisclosure.UpdateQuery(MaterialsSearch.Text);
         if (!row.IsSystemHeader || !_materialsSearchDisclosure.TryToggleSearch(row))
             row.IsExpanded = !row.IsExpanded;

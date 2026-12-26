@@ -95,6 +95,97 @@ public partial class EstimateView
             InitialVisibility: PrepareVisibility(built));
     }
 
+    // Only display objects enter this grid. All ordinary getters, writes, receipts and
+    // Undo keep their native snapshot. Group formatting and search use one projected
+    // row set; the native index is still available for an immediate withdrawal.
+    private sealed class SupplierMaterialDisplay(EstimateView view,CostMaterialsData source,CostMaterialsPosition before,
+        System.Collections.IEnumerable initial,Func<bool> owns,Action withdrawSource)
+    {
+        internal sealed record Frame(CostMaterialsData Image,List<MaterialsRow> Rows,MaterialsVisibleRows Index);
+        private Frame? _frame;
+        private SupplierDisplayTree? _mounted;
+        private SupplierSelection? _original,_last;
+        internal bool Ready=>_frame is not null && owns() && ReferenceEquals(source,view._materialsData) &&
+            ReferenceEquals(view.MaterialsGrid?.ItemsSource,(System.Collections.IEnumerable?)_mounted??initial);
+        internal Frame? Active=>Ready && view._visibleEstimateMode=="materials" ? _frame:null;
+        internal Frame Prepare(CostMaterialsData image,MaterialsProjectionOptions options,CancellationToken token)
+        {
+            var sale=OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(source);
+            var projection=PrepareMaterialsProjection(image,options,token,
+                ordinarySaleOverride:sale is null ? null : p=>sale(p.Id==before.Id?before:p));
+            return new(image,projection.Rows,new MaterialsVisibleRows(projection.Rows,token));
+        }
+        // Preserve disclosure by native row identity, not display text: system names
+        // and merged supplier groups need not be unique across the document.
+        internal void Install(Frame next)
+        {
+            CarryFolds(_frame?.Rows??view._materialsBuilt,next.Rows);
+            _frame=next;
+        }
+        private void CarryFolds(List<MaterialsRow> from,List<MaterialsRow> to)
+        {
+            var expanded=new Dictionary<string,bool>(); var folded=new HashSet<string>();
+            var active=view._materialsSearchDisclosure.SearchCollapsed;
+            foreach(var row in from.Where(r=>r.HasChildren))
+            {
+                var key=SupplierSelection.Key(row); expanded[key]=row.IsExpanded;
+                if(active.Contains(row))folded.Add(key);
+            }
+            view._materialsSearchDisclosure.ExpandSearchSections();
+            foreach(var row in to.Where(r=>r.HasChildren))
+            {
+                var key=SupplierSelection.Key(row);
+                if(expanded.TryGetValue(key,out var open))row.IsExpanded=open;
+                if(folded.Contains(key))view._materialsSearchDisclosure.TryToggleSearch(row);
+            }
+        }
+        internal void Publish(List<MaterialsRow> rows)
+        {
+            if(Active is not {} frame || view.MaterialsGrid is not {} grid || HasGridEdit(grid))return;
+            var hold=grid.ItemsSource;
+            var selected=SupplierSelection.Capture(grid);
+            var filter=view.CaptureMaterialsFilter();
+            frame.Index.UpdateDisplayedExpansion(filter.Query,view._materialsSearchDisclosure.SearchCollapsed);
+            if(!Ready || !ReferenceEquals(hold,grid.ItemsSource))return;
+            if(_last is null || _last.Current!=selected.Current || !_last.Cells.SequenceEqual(selected.Cells))
+                _original=selected;
+            SupplierDisplayTree Tree(IEnumerable<MaterialsRow> items)=>new(items,()=>Ready,()=>
+            {
+                var f=view.CaptureMaterialsFilter();
+                return Tree(frame.Index.FilterCurrent(f.Query,f.NoCost,f.NoPrice,f.SystemId,view._materialsSearchDisclosure.SearchCollapsed));
+            });
+            var next=Tree(rows);
+            bool Current()=>owns() && ReferenceEquals(frame,_frame) && ReferenceEquals(source,view._materialsData) &&
+                (ReferenceEquals(hold,grid.ItemsSource) || ReferenceEquals(next,grid.ItemsSource));
+            _mounted=next;
+            selected.Swap(grid,next,Current);
+            if(ReferenceEquals(next,grid.ItemsSource))_last=SupplierSelection.Capture(grid);
+        }
+        internal void Withdraw()
+        {
+            withdrawSource();
+            if(_frame is not {} frame)return;
+            _frame=null;
+            if(ReferenceEquals(source,view._materialsData))CarryFolds(frame.Rows,view._materialsBuilt);
+            var grid=view.MaterialsGrid;
+            if(grid is null || _mounted is null || !ReferenceEquals(_mounted,grid.ItemsSource))return;
+            if(!ReferenceEquals(source,view._materialsData) || !view.MaterialsRowsPublished(source))
+            {grid.ItemsSource=null;return;} // a superseding native publication owns its own rows
+            var f=view.CaptureMaterialsFilter(); var native=view._materialsVisibleRows;
+            var folded=view._materialsSearchDisclosure.SearchCollapsed;
+            native.UpdateDisplayedExpansion(f.Query,folded);
+            var rows=new System.Collections.ObjectModel.ObservableCollection<MaterialsRow>(native.FilterCurrent(f.Query,f.NoCost,f.NoPrice,f.SystemId,folded));
+            var selected=SupplierSelection.Capture(grid);
+            (_original?.AfterRefusal(_last,selected)??selected).Swap(grid,rows,()=>ReferenceEquals(source,view._materialsData) &&
+                ReferenceEquals(native,view._materialsVisibleRows) && (ReferenceEquals(_mounted,grid.ItemsSource) || ReferenceEquals(rows,grid.ItemsSource)));
+            _mounted=null;
+        }
+    }
+
+    private SupplierMaterialDisplay? ActiveSupplierMaterialDisplay =>
+        _acceptedCellTab?.SupplierDisplay is {} display && display.Active is not null ? display:null;
+    private MaterialsVisibleRows DisplayedMaterialsIndex => ActiveSupplierMaterialDisplay?.Active?.Index??_materialsVisibleRows;
+
     private readonly GridSearchRequestSlot _materialsViewProjection = new();
 
     // The full canonical hierarchy already exists. Rapid changes while its
@@ -138,8 +229,11 @@ public partial class EstimateView
 
     private async Task RequestMaterialsViewProjectionAsync(string mode, string sort)
     {
-        if (_materialsData is not { } data ||
-            !CanPrepareCostViewInBackground("materials", _materialsLoading, _materialsBusy, HasGridEdit(MaterialsGrid))) return;
+        var supplier=ActiveSupplierMaterialDisplay;
+        var image=supplier?.Active?.Image;
+        bool MayPrepare()=>supplier is not null ? ReferenceEquals(supplier,ActiveSupplierMaterialDisplay) && !HasGridEdit(MaterialsGrid) :
+            CanPrepareCostViewInBackground("materials", _materialsLoading, _materialsBusy, HasGridEdit(MaterialsGrid));
+        if (_materialsData is not { } data || !MayPrepare()) return;
 
         CancelMaterialsViewProjection();
         CancelMaterialsSearchProjection();
@@ -170,13 +264,17 @@ public partial class EstimateView
             UpdateUndoButtons();
             SetStatus("Материалы: подготовка вида…", false);
             using var timing = StartupTrace.MeasureElapsed("embedded_materials_view_projection");
-            var prepared = await Task.Run(() => PrepareMaterialsProjection(data, options, token,
-                previousCounts: previousCounts, regroupPublished: regroup), token);
+            // The chosen grouping must also survive a refusal, under the same native
+            // data. Neither detached formatter is allowed to replace a writer original.
+            var displayOptions=supplier is null ? null : options with {Order=new MaterialsOrder()};
+            var (prepared,display) = await Task.Run(() => (
+                PrepareMaterialsProjection(data, options, token,previousCounts:previousCounts,regroupPublished:regroup),
+                supplier is not null && image is not null && displayOptions is not null ? supplier.Prepare(image,displayOptions,token):null),token);
             bool Obsolete() => !CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                 orderVersion != _materialsOrderVersion ||
                 revision != _materialsRevision || serverRevision != _serverRevision ||
                 options.Contract != _contractId || !ReferenceEquals(data, _materialsData) ||
-                !CanPrepareCostViewInBackground("materials", _materialsLoading, _materialsBusy, HasGridEdit(MaterialsGrid));
+                !MayPrepare();
             if (Obsolete()) return;
             if (regroup && !SettledRows())
             {
@@ -185,6 +283,7 @@ public partial class EstimateView
                 if (Obsolete()) return;
             }
 
+            if(display is not null)supplier!.Install(display);
             _materialsMode = options.Mode;
             _materialsSort = options.Sort;
             _materialsOrder = options.Order;
@@ -246,7 +345,7 @@ public partial class EstimateView
         CancelMaterialsSearchProjection();
         if (_detached || _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
             _materialsViewProjection.IsPending || MaterialsGrid is null || HasGridEdit(MaterialsGrid)) return;
-        var index = _materialsVisibleRows;
+        var index = DisplayedMaterialsIndex;
         var options = CaptureMaterialsFilter();
         var version = _materialsLoadVersion;
         var revision = _materialsRevision;
@@ -265,7 +364,7 @@ public partial class EstimateView
             if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                 _detached || _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
                 revision != _materialsRevision ||
-                !ReferenceEquals(index, _materialsVisibleRows) || options != CaptureMaterialsFilter() ||
+                !ReferenceEquals(index, DisplayedMaterialsIndex) || options != CaptureMaterialsFilter() ||
                 !_materialsSearchDirty || HasGridEdit(MaterialsGrid) ||
                 (explicitView && (serverRevision != _serverRevision || _materialsViewProjection.IsPending ||
                     _materialsProjection.IsPending ||
@@ -281,14 +380,14 @@ public partial class EstimateView
                 }
                 return;
             }
-            PublishMaterialsFilter(prepared.Rows);
+            PublishMaterialsFilter(index,prepared.Rows);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             if (CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) &&
                 !_detached && _visibleEstimateMode == "materials" && revision == _materialsRevision &&
-                ReferenceEquals(index, _materialsVisibleRows) && options == CaptureMaterialsFilter())
+                ReferenceEquals(index, DisplayedMaterialsIndex) && options == CaptureMaterialsFilter())
                 SetStatus((explicitView ? "Материалы: ошибка фильтра — " : "Материалы: ошибка поиска — ") + ex.Message, true);
         }
         finally

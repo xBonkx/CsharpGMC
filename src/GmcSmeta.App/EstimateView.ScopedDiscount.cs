@@ -1517,6 +1517,10 @@ public partial class EstimateView
         if (IsVisibleHeaderTotalsHistory(steps[^1].Command) && !HeaderTotalsHistoryPublished(steps[^1])) return false;
         if (IsVisibleSmrModeHistory(steps[^1].Command) && !SmrModeHistoryPublished(steps[^1])) return false;
         var adapter = steps[^1].Command.Adapter;
+        if (adapter is SqlStageDeleteCommand { IsEmptyRest: true } &&
+            (!undo || _scopedFeedKinds?.Contains(SqlStageRestoreCommand.FixtureKind) != true ||
+             Window.GetWindow(this) is not MainWindow stageShell || !stageShell.IsCurrentEstimatePage(_contractId, _objectId, this)))
+            return false;
         if(IsLinkedCompanyEstimateTextHistory(steps[^1].Command) && !LinkedCompanyEstimateTextHistoryCurrent(steps[^1]))return false;
         if (adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true } bulk &&
             (!OrdinaryEstimateMoneyOwner || _inlineStagesOn || _visibleEstimateMode != "estimate" || !EstimateTablePanel.IsVisible ||
@@ -1574,6 +1578,11 @@ public partial class EstimateView
         var previous = (undo ? _scopedUndo : _scopedRedo)[^1];
         try
         {
+            if (undo && previous.Command.Adapter is SqlStageDeleteCommand { IsEmptyRest: true } deletion)
+            {
+                await UndoOwnEmptyRestAsync(deletion, previous);
+                return;
+            }
             if (previous.Command.Adapter is SqlContractDiscountCommand discount)
             {
                 if (_scopedDiscountOriginal is not { } basis ||
@@ -1832,6 +1841,14 @@ public partial class EstimateView
         // A confirmed inverse whose originating step was retired still needs
         // readback, but cannot move or invalidate another stack's history.
         if (!historyOwnerCurrent) return;
+        if (direction < 0 && prepared.Adapter is SqlStageRestoreCommand { IsOwnEmptyRestUndo: true })
+        {
+            // The restored physical ID is new. Never offer the retired
+            // delete request as Redo or replace unrelated earlier history.
+            source.RemoveAt(source.Count - 1);
+            _scopedRedo.Clear();
+            return;
+        }
         if(prepared.Adapter is SqlEstimateIdentityCommand { IsPermanentSectionDelete:true })
         {
             ClearScopedEstimateHistory();
@@ -2077,6 +2094,9 @@ public partial class EstimateView
             var outcome = await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission, displayAccepted,
                 historyDirection==0 && systemFrame is not null && ReferenceEquals(systemFrame.Delta.SystemTransferWriter,prepared) ?
                     completion=>CaptureAdmittedSystemTransfer(systemFrame,prepared,completion,recovery) :
+                historyDirection==0 && _visibleEstimateMode=="summary" && cellOutcome is not null &&
+                    _supplierHandoffs.TryGetValue(prepared,out var supplier) ?
+                    completion=>CaptureAdmittedSupplier(prepared,supplier,completion,recovery,cellOutcome) :
                 historyDirection==0 && _visibleEstimateMode=="summary" && cellOutcome is not null && StandaloneSummaryGroupWriter(prepared) ?
                     completion=>CaptureAdmittedSummaryGroup(prepared,completion,recovery,cellOutcome) :
                 field is not ("price" or "cost_price") || cellOutcome is null ? null :
@@ -2446,13 +2466,17 @@ public partial class EstimateView
                         : loaded.Cells is { } cells && number.MatchesOwnedReadback(pending.Receipt, cells.Numbers)
                     : pending.Receipt.Changes.All(Matches)))
         {
-            if (pending.Command.Adapter is SqlStageRestoreCommand or SqlStandaloneTrashRestoreCommand or SqlEmptyDopTrashRestoreCommand &&
+            if (pending.Command.Adapter is SqlStageDeleteCommand { IsEmptyRest: true } or SqlStageRestoreCommand or SqlStandaloneTrashRestoreCommand or SqlEmptyDopTrashRestoreCommand &&
                 Window.GetWindow(this) is MainWindow shell)
                 shell.NotifyScopedTrashCaches(pending.Command.Adapter, this);
             return true;
         }
         // The receipt still proves the original commit. A later peer change
         // or missing authoritative target is not a reason to replay it.
+        if (scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == pending.Command.Intent.ProtocolEpoch &&
+            pending.Command.Adapter is (SqlStageDeleteCommand { IsEmptyRest: true } or SqlStageRestoreCommand { IsEmptyRestRestore: true }) &&
+            Window.GetWindow(this) is MainWindow stageShell)
+            stageShell.NotifyScopedTrashCaches(pending.Command.Adapter, this);
         return RejectScopedHistoryReadback("Запись подтверждена журналом, но текущие данные отличаются. Обновите документ.",
             clearHistory: !IsScopedHistoryNeutral(pending.Command.Adapter) &&
                 (pending.HistoryOwnerCurrent || !scopedContinuation ||

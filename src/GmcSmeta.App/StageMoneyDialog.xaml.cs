@@ -11,6 +11,12 @@ public partial class StageMoneyDialog : Window
     private readonly SqlServerStages.StageMoneyInfo _stage;
     private bool _initializing = true;
 
+    // A stage promoted from percent/position mode to a fixed sum must still
+    // freeze its calculated SMR. A fixed or disabled field is not new input.
+    internal bool WriteSmr { get; private set; }
+    internal bool WriteTransport { get; private set; }
+    private readonly string _initialSmr, _initialTransport;
+
     public decimal Smr { get; private set; }
     public decimal Transport { get; private set; }
     public decimal? ContractTarget { get; private set; }
@@ -21,9 +27,9 @@ public partial class StageMoneyDialog : Window
         InitializeComponent();
         StageTitle.Text = stage.Name;
         MaterialsText.Text = $"Материалы этапа: {stage.Materials:N2} ₽";
-        SmrBox.Text = stage.Smr.ToString("0.##", CultureInfo.CurrentCulture);
-        TransportBox.Text = stage.Transport.ToString("0.##", CultureInfo.CurrentCulture);
-        TargetBox.Text = stage.ContractTarget?.ToString("0.##", CultureInfo.CurrentCulture) ?? "";
+        SmrBox.Text = _initialSmr = StageMoneyDialogInput.Display(stage.Smr);
+        TransportBox.Text = _initialTransport = StageMoneyDialogInput.Display(stage.Transport);
+        TargetBox.Text = stage.ContractTarget is decimal target ? StageMoneyDialogInput.Display(target) : "";
         _initializing = false;
         RefreshEditState();
         Loaded += (_, _) =>
@@ -77,6 +83,8 @@ public partial class StageMoneyDialog : Window
             }
             target = parsed;
         }
+        WriteSmr = SmrBox.IsEnabled && ((_stage.Mode is "percent" or "pos") || SmrBox.Text != _initialSmr);
+        WriteTransport = TransportBox.IsEnabled && TransportBox.Text != _initialTransport;
         Smr = smr;
         Transport = transport;
         ContractTarget = target;
@@ -86,6 +94,8 @@ public partial class StageMoneyDialog : Window
 
 internal static class StageMoneyDialogInput
 {
+    internal static string Display(decimal value) => value.ToString("0.##", CultureInfo.CurrentCulture);
+
     // Both stage dialogs edit money, not quantities: round directly to kopecks.
     internal static bool TryRead(string text, out decimal amount)
     {

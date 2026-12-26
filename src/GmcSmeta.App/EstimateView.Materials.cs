@@ -2237,16 +2237,24 @@ public partial class EstimateView
         CancelMaterialsSearchProjection();
         _materialsSearchDebounce?.Stop();
         var options = CaptureMaterialsFilter();
-        PublishMaterialsFilter(_materialsVisibleRows.FilterCurrent(options.Query, options.NoCost, options.NoPrice, options.SystemId,
+        var index=DisplayedMaterialsIndex;
+        PublishMaterialsFilter(index,index.FilterCurrent(options.Query, options.NoCost, options.NoPrice, options.SystemId,
             _materialsSearchDisclosure.SearchCollapsed), deferWhileEditing);
     }
 
-    private void PublishMaterialsFilter(List<MaterialsRow> result, bool deferWhileEditing = false)
+    private void PublishMaterialsFilter(MaterialsVisibleRows index,List<MaterialsRow> result, bool deferWhileEditing = false)
     {
+        // Completion can race even a synchronous filter. Never send detached rows
+        // down the native editable path, including when that display just expired.
+        if(!ReferenceEquals(index,DisplayedMaterialsIndex))return;
         _materialsSearchDirty = false;
+        if(!ReferenceEquals(index,_materialsVisibleRows))
+        {
+            if(ActiveSupplierMaterialDisplay is {} supplier && ReferenceEquals(index,supplier.Active?.Index))supplier.Publish(result);
+            return;
+        }
         var grid = MaterialsGrid;
         var previousSource = grid.ItemsSource;
-        var index = _materialsVisibleRows;
         bool ContinueStructure()
         {
             if (_detached || !ReferenceEquals(grid, MaterialsGrid) ||

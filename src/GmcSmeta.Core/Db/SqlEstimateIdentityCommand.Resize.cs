@@ -221,11 +221,15 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     internal static (long[] Peers,int Gap) ResizeOrder(IReadOnlyDictionary<long,int> orders,
-        IReadOnlyDictionary<long,long> sections,long system,IReadOnlySet<long> removed,long first)
+        IReadOnlyDictionary<long,long> sections,long system,IReadOnlySet<long> removed,long first) =>
+        ResizeSectionOrder(orders.Keys.Where(id=>sections[id]==system),orders,removed,first,sections[first]==system);
+
+    private static (long[] Peers,int Gap) ResizeSectionOrder(IEnumerable<long> members,IReadOnlyDictionary<long,int> orders,
+        IReadOnlySet<long> removed,long first,bool firstInSection)
     {
-        var peers=orders.Keys.Where(id=>sections[id]==system).OrderBy(id=>orders[id]).ThenBy(id=>id).ToArray();
+        var peers=members.OrderBy(id=>orders[id]).ThenBy(id=>id).ToArray();
         var index=Array.IndexOf(peers,first);
-        if(sections[first]==system && (index<0 || !removed.Contains(first))) throw ResizeConflict();
+        if(firstInSection && (index<0 || !removed.Contains(first))) throw ResizeConflict();
         return (peers.Where(id=>!removed.Contains(id)).ToArray(),peers.Take(Math.Max(index,0)).Count(id=>!removed.Contains(id)));
     }
 
@@ -238,9 +242,10 @@ internal sealed partial class SqlEstimateIdentityCommand
             oldParents.Any(p=>!removed.Contains(p.Key) && (!actualParents.TryGetValue(p.Key,out var value) || value!=p.Value)) ||
             made.Any(id=>!actualParents.TryGetValue(id,out var parent) || parent.HasValue))) throw ResizeConflict();
         if(actual.Count!=orders.Count-removed.Count+made.Length || made.Any(orders.ContainsKey)) throw ResizeConflict();
+        var bySection=orders.Keys.ToLookup(id=>sections[id]);
         foreach(var system in systems)
         {
-            var (peers,gap)=ResizeOrder(orders,sections,system,removed,first);
+            var (peers,gap)=ResizeSectionOrder(bySection[system],orders,removed,first,sections[first]==system);
             var expected=peers.ToList();
             if(system==systems[0]) expected.InsertRange(gap,made);
             for(var i=0;i<expected.Count;i++)
@@ -276,7 +281,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         if(plan.Removal is null)
             SqlServerDatabase.DeleteReplaced(conn,tx,contract,source.Ids);
         else if(source.Ids.Length!=0)
-            SqlServerDatabase.DeleteScopedPositionRoots(conn,tx,contract,plan.Systems[0],source.Ids);
+            SqlServerDatabase.DeleteScopedPositionRoots(conn,tx,contract,source.Ids,source.Sections);
         long[] made;
         if(plan.Removal is not null && source.Ids.Length!=0)
             made=[]; // deletion, also on Redo; never manufacture a replacement ID
@@ -285,13 +290,14 @@ internal sealed partial class SqlEstimateIdentityCommand
             made=restore.Ids;
             for(var i=0;i<ResizeTables.Length;i++)
                 SqlServerUndo.InsertRows(conn,tx,ResizeTables[i],restore.Tables[i]);
+            // In a removal inverse the restored rows already carry their native
+            // order. Group only the surviving peers actually changed by compaction.
+            var changed=restore.Sections.Where(pair=>plan.Removal is null ||
+                source.Orders.TryGetValue(pair.Key,out var current) && current!=restore.Orders[pair.Key])
+                .ToLookup(pair=>pair.Value,pair=>pair.Key);
             foreach(var system in plan.Systems)
             {
-                // In a removal inverse each restored row already carries
-                // its native order. Only undo actual order changes on surviving peers.
-                var peers=restore.Sections.Where(pair=>pair.Value==system && (plan.Removal is null ||
-                    source.Orders.TryGetValue(pair.Key,out var current) && current!=restore.Orders[pair.Key]))
-                    .Select(pair=>pair.Key).ToArray();
+                var peers=changed[system].ToArray();
                 if(peers.Length!=0 || plan.Removal is null)
                     SqlServerDatabase.WritePositionOrderIds(conn,tx,system,peers,exact:restore.Orders);
             }

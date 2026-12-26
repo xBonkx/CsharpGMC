@@ -24,6 +24,7 @@ public static partial class SqlServerTrash
         // Only a scoped list projection; persisted evidence is compared separately.
         internal long? StageOf { get; init; }
         internal bool StageForgetCandidate { get; init; }
+        internal bool IsEmptyRestSnapshot { get; init; }
         internal bool IsPairedEmptyDop { get; init; }
         internal bool PairedEmptyDopRestoreAvailable { get; init; }
         public int DaysLeft => DeletedAt is DateTime deleted
@@ -53,7 +54,10 @@ public static partial class SqlServerTrash
         {
             case SqlStageRestoreCommand stageRestore:
                 var stageValues = stageRestore.ReadReceiptValues(conn, tx, token, out var restoredId,expectedGenerated);
-                restoredIdentity = (stageRestore.ObjectId, restoredId);
+                // A manual restore opens the returned document. Ctrl+Z
+                // restores the same data but keeps the parent editor active.
+                if (!stageRestore.IsOwnEmptyRestUndo)
+                    restoredIdentity = (stageRestore.ObjectId, restoredId);
                 return stageValues;
             case SqlStandaloneTrashRestoreCommand restore:
                 var values = restore.ReadReceiptValues(conn, tx, token, out var objectId, out var documentId);
@@ -161,7 +165,8 @@ public static partial class SqlServerTrash
                         AND l.contract_id=l.entity_id AND l.object_id IS NULL AND l.action=N'delete'
                         AND CHARINDEX(N' | S1:',l.details)>0 AND RIGHT(l.details,LEN(N':trash:'+CONVERT(nvarchar(32),t.id)))
                             COLLATE Latin1_General_100_BIN2=N':trash:'+CONVERT(nvarchar(32),t.id)) THEN 1 ELSE 0 END)
-                """ : "") + " FROM dbo.trash t " +
+                """ + ",CONVERT(bit,CASE WHEN JSON_VALUE(checked_data.payload,'$." + TrashRestoreSafety.EmptyRestMarker +
+                "') IS NOT NULL THEN 1 ELSE 0 END)" : "") + " FROM dbo.trash t " +
             (scoped ? """
                 CROSS APPLY (VALUES(CASE WHEN ISJSON(data)=1 THEN data ELSE N'{}' END)) checked_data(payload)
                 CROSS APPLY (VALUES(TRY_CONVERT(bigint,JSON_VALUE(checked_data.payload,'$.contracts[0].stage_of')))) stage(parent_id)
@@ -184,7 +189,8 @@ public static partial class SqlServerTrash
             {
                 StageOf = scoped && !r.IsDBNull(7) ? SqlInteger.ReadInt64(r, 7) : null,
                 IsPairedEmptyDop = scoped && SqlFlag.Read(r, 8),
-                StageForgetCandidate = scoped && SqlFlag.Read(r, 9)
+                StageForgetCandidate = scoped && SqlFlag.Read(r, 9),
+                IsEmptyRestSnapshot = scoped && SqlFlag.Read(r, 10)
             });
         }
         if (tx is not null && entries.Any(entry => entry.IsPairedEmptyDop))

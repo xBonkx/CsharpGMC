@@ -774,6 +774,7 @@ public partial class EstimateView : UserControl
         internal IReadOnlySet<string>? DisplayKinds { get; init; }
         internal Guid DisplaySession { get; init; }
         internal Func<bool>? StandaloneCurrent { get; set; }
+        internal SupplierMaterialDisplay? SupplierDisplay;
         internal IWarmInput? InputPrefix { get; set; }
         internal CrossNoteOffer? CrossNote { get; set; }
         internal (long Estimate,int Source)? EstimateArrival { get; set; }
@@ -859,6 +860,7 @@ public partial class EstimateView : UserControl
     {
         var tab = _acceptedCellTab;
         _acceptedCellTab = null;
+        tab?.SupplierDisplay?.Withdraw();
         tab?.DiscountPreparation?.Cancel();
         tab?.RetireSharedPrice();
         if (tab is not { Navigated: true, StandaloneCurrent: null }) return;
@@ -962,6 +964,8 @@ public partial class EstimateView : UserControl
         _acceptedCellTab is { StandaloneCurrent: not null } group && !CanShowStandaloneMoney(group,
             target == EstimateModeTab ? "estimate" : target == MaterialsModeTab ? "materials" : target == SummaryModeTab ? "summary" :
             target == TotalsModeTab ? "totals" : "") || _summarySupplierReadPending &&
+            !(NavigableCellTab is {SupplierDisplay:{} supplier} && supplier.Ready &&
+                (target == MaterialsModeTab || target == SummaryModeTab)) &&
             (_isKp || _visibleEstimateMode == "summary" || target == ContractActsTab);
 
     private void EditorTab_PreviewInput(object sender, RoutedEventArgs e)

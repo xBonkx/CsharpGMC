@@ -3791,3 +3791,17 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1842 — 06.3 — Пакет независимых корней одного раздела — CODE READY (узкий набор)
 
 - [ ] Несмежные физические root одного ordinary section/owner, без детей, m², входящих ссылок, актов/этапов/движений; максимум одна native закупка на root. Exact вектор ID/порядок, preimage, общая транзакция/receipt и own Undo/Redo; восстанавливаются прежние ID/закупка/nullable значения/order. Native proc trigger допускается лишь при exact GuardDdl и manifest, чужой trigger/FK/занятый PK блокируют. Смена выделения до admission отменяет команду. Проверить strict SQL guard, несмежный пакет, чужое изменение порядка и неизвестный COMMIT; межраздельное и связанное не включены.
+
+
+<a id="s01-accept-a1843"></a>
+
+## A1843 — 06.3 — Удаление независимых корней нескольких разделов — CODE READY (узкий набор)
+
+- [ ] Выделенные independent native roots одного ordinary КП из разных разделов, один confirm/FIFO/transaction и точный historical ID→section в receipt, общий порядок/guard/own Undo/Redo. Не выбранные разделы не перенумеровываются, отказ при изменении выбранной структуры/связи/receipt или stale selection. Windows/изолированный SQL: разные разделы, несмежные строки, собственная отмена/повтор, конкурентная правка. m²/семейства/связанные сценарии не включены.
+
+
+<a id="s01-accept-a1844"></a>
+
+## A1844 — 02.5 — Смена существующего поставщика Сводная→Материалы — CODE READY (узкий набор)
+
+- [ ] Одиночный A→B существующей закупки обычного КП, inline и меню Сводной без фильтра, тёплые Материалы того же owner/checkpoint. Exact native witness plus accepted FIFO completion; один display-only PreviewRows источник и индекс для нового supplier/name, поиска, групп/видимых сумм, фильтра/раскрытия/возврата. Native writer originals неизменны, borrowed rows read-only до completion, lease отзывается при отказе/unknown/завершении, обычный readback не обходится. Холодная вкладка, первый/массовый supplier и следующий ввод пока не расширены. Проверить Windows/SQL с отложенным ACK, искать A/B, свернуть/развернуть, сменить вкладку, возврат, отказ/unknown, собственную отмену и чужую правку.

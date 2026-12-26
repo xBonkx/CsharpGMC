@@ -216,6 +216,7 @@ public partial class MainWindow
     }
 
     private static bool TrashAffectsContract(ISqlWriteAdapter adapter, long id) =>
+        adapter is SqlStageDeleteCommand deletion && deletion.AffectsEmptyRestContract(id) ||
         adapter is SqlStageRestoreCommand stage && stage.AffectsLiveContract(id) ||
         adapter is SqlStandaloneTrashRestoreCommand standalone && standalone.AffectsLiveContract(id) ||
         adapter is SqlEmptyDopTrashRestoreCommand paired && paired.AffectsLiveContract(id);

@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using GmcSmeta.Core.Db;
@@ -12,10 +11,12 @@ public partial class StageSystemsMoneyDialog : Window
     {
         public long Id { get; init; }
         public string Name { get; init; } = "";
+        internal string InitialText { get; init; } = "";
         public string AmountText { get; set; } = "";
     }
 
     private readonly ObservableCollection<SystemRow> _rows = new();
+    internal IReadOnlySet<long> ChangedIds { get; private set; } = new HashSet<long>();
     public IReadOnlyDictionary<long, decimal> Amounts { get; private set; } =
         new Dictionary<long, decimal>();
 
@@ -25,11 +26,14 @@ public partial class StageSystemsMoneyDialog : Window
         InitializeComponent();
         CaptionText.Text = $"СМР по системам — {title}";
         foreach (var system in systems)
+        {
+            var text = StageMoneyDialogInput.Display(system.Amount);
             _rows.Add(new SystemRow
             {
                 Id = system.Id, Name = system.Name,
-                AmountText = system.Amount.ToString("0.##", CultureInfo.CurrentCulture)
+                AmountText = text, InitialText = text
             });
+        }
         SystemsGrid.ItemsSource = _rows;
         Loaded += (_, _) => SystemsGrid.Focus();
         SummaryText.Text = $"Систем: {_rows.Count}. После сохранения сумма систем станет СМР этапа.";
@@ -43,6 +47,7 @@ public partial class StageSystemsMoneyDialog : Window
             return;
         }
         var values = new Dictionary<long, decimal>();
+        var changed = new HashSet<long>();
         foreach (var row in _rows)
         {
             if (!StageMoneyDialogInput.TryRead(row.AmountText, out var sum))
@@ -51,12 +56,14 @@ public partial class StageSystemsMoneyDialog : Window
                 return;
             }
             values[row.Id] = sum;
+            if (row.AmountText != row.InitialText) changed.Add(row.Id);
         }
         if (values.Count == 0)
         {
             SummaryText.Text = "В этапе нет систем с позициями.";
             return;
         }
+        ChangedIds = changed;
         Amounts = values;
         DialogResult = true;
     }

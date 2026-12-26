@@ -116,9 +116,9 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
 
     // Distinct entry point: ordinary delete cannot infer rest authority from an ID.
     internal static Task<Original> CaptureOwnedEmptyRestAsync(string cs, string nonce, long fullId, long restId,
-        CancellationToken token = default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        CancellationToken token = default, SqlWriteFeedCursor? shown = null) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, shown);
             SqlServerTrash.RequireLifecyclePair(conn, tx, false, FixtureKind, SqlStageRestoreCommand.FixtureKind, ct);
             var context = EmptyRestContext(conn, tx, fullId, restId, ct);
             if (context.Group.Epoch != cursor.ProtocolEpoch)
@@ -143,18 +143,20 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
         return SqlWriteGeneratedIds.Decode(saved, Intent, FixtureNonce, 1).Single();
     }
 
-    internal string RequireOwnEmptyRestTrash(SqlConnection conn, SqlTransaction tx, Guid owner,
-        SqlWriteExecutionResult result, long trashId, CancellationToken token)
-    {
-        if (ReadOwnEmptyRestTrashId(conn, tx, owner, result, token) != trashId)
-            throw new SqlWriteDependencyException("Квитанция относится к другой записи корзины.");
-        var source = original.Proof.EmptyRestSource!;
-        _ = ReadDeletionProof(conn, tx, token, expectedTrashId: trashId);
-        return source;
-    }
+    internal bool IsEmptyRest => original.Proof.EmptyRestSource is not null;
+    internal bool AffectsEmptyRestContract(long id) => IsEmptyRest &&
+        (id == original.Context.Financial.Identity.FullId || id == original.Context.Financial.Identity.StageId);
 
-    internal void RequireRestoredEmptyRestHeader(SqlConnection conn, SqlTransaction tx, long restoredId) =>
-        SqlServerTrash.RequireRestoredEmptyRestHeader(conn, tx, restoredId, original.Context.Financial.Identity.StageId, original.Proof);
+    internal void RequireOwnEmptyRestWitness(Guid owner, SqlWriteExecutionResult result,
+        SqlServerTrash.StageDeleteEvidence evidence, string source, long trashId)
+    {
+        var ack = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
+        if (evidence.Operation != Intent.OperationId || evidence.Session != owner ||
+            evidence.RequestHash != Intent.RequestFingerprint || original.Proof.Digest != evidence.PayloadDigest ||
+            source != original.Proof.EmptyRestSource ||
+            ack.GeneratedIdentity is { } bytes && SqlWriteGeneratedIds.Decode(bytes,Intent,FixtureNonce,1).Single()!=trashId)
+            throw new SqlWriteDependencyException("Квитанция относится к другой записи корзины.");
+    }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce, long fullId, long stageId,
         CancellationToken token = default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
@@ -329,6 +331,17 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
         }
         if (refreshParent)
             SqlStageTargetCommand.RequireCanonicalParentMoney(conn, tx, h.FullId, after, default, current.ExpectedParts);
+        if (absent is not null)
+        {
+            // Do not commit any rest deletion that the normal trash picker
+            // cannot prove after restart, including its exact audit metadata.
+            using var record = SqlServerTrash.ReadStageRestoreRecord(conn,tx,trash,forWrite:true);
+            var durable = SqlServerTrash.RequireEmptyRestDeletion(conn,tx,record,FixtureNonce,h.Epoch,h.StageId,
+                h.FullId,absent.Family.Members.Select(m=>m.Id),default);
+            if (durable.Operation != intent.OperationId || durable.Session != intent.ClientSessionId ||
+                durable.RequestHash != intent.RequestFingerprint || durable.PayloadDigest != original.Proof.Digest)
+                throw new SqlWriteDependencyException("Корзина не подтвердила возможность восстановления остатка.");
+        }
         var digest = ReadDeletionProof(conn, tx, default, expectedTrashId: trash);
         return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,
             c.Target.Field switch

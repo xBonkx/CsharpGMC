@@ -19,8 +19,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             BaseContractId:null,AnnexNumber:"" } && identity.EstimateCells &&
         financial.HistoricalSale is null && financial.EstimateCells && identity.Owner==financial.Identity &&
         identity.Nonce==financial.FixtureNonce && financial.Graph.OwnerId==identity.Owner.ContractId &&
-        identity.Rows.TryGetValue(ids[0],out var first) && ids.All(id=>id>0 && identity.Rows.TryGetValue(id,out var row) &&
-            row.System==first.System && row is { Parent:null,SourceOwner:null,StageSource:null,Outside:false } &&
+        ids.All(id=>id>0 && identity.Rows.TryGetValue(id,out var row) &&
+            row is {System:>0,Parent:null,SourceOwner:null,StageSource:null,Outside:false} &&
             !identity.HasChildren(id) && row.Extra.Value is (null or string) && OrdinarySummaryGroupMetadata(row.Extra.Value as string)) &&
         (financial.Graph is {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false} || !DependentReplacement(financial.Graph));
 
@@ -37,12 +37,14 @@ internal sealed partial class SqlEstimateIdentityCommand
                 displayed.Any(row=>row.SortKey<0 || row.SortKey>=document.Rows.Count || !ReferenceEquals(document.Rows[row.SortKey],row) ||
                     row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp || row.ParentPositionId.HasValue ||
                     owner.Rows[row.Id].System!=row.SystemId)) throw RemovalChanged();
-            var system=owner.Rows[ids[0]].System;
-            var source=ReadResize(conn,tx,owner,[system],ids,[],ct);
-            var peers=orders.Where(e=>e.Value.SystemId==system).ToArray();
+            var systems=ids.Select(id=>owner.Rows[id].System).Distinct().ToArray();
+            var touched=systems.ToHashSet();
+            var source=ReadResize(conn,tx,owner,systems,ids,[],ct);
+            var peers=orders.Where(e=>touched.Contains(e.Value.SystemId)).ToArray();
             if(peers.Length!=source.Orders.Count || peers.Any(e=>!source.Orders.TryGetValue(e.Key,out var order) ||
-                e.Value.Order!=order || e.Value.ParentId!=source.Parents[e.Key] ||
-                source.Parents[e.Key] is long parent && (!source.Parents.TryGetValue(parent,out var grandParent) || grandParent.HasValue)) ||
+                e.Value.SystemId!=source.Sections[e.Key] || e.Value.Order!=order || e.Value.ParentId!=source.Parents[e.Key] ||
+                source.Parents[e.Key] is long parent && (!source.Parents.TryGetValue(parent,out var grandParent) || grandParent.HasValue ||
+                    source.Sections[parent]!=e.Value.SystemId)) ||
                 source.Tables[1].Select(q=>Number(q,"position_id")).Distinct().Count()!=source.Tables[1].Count ||
                 source.Tables[2].Count!=0 || source.Tables[3].Count!=0) throw RemovalChanged();
             foreach(var native in source.Tables[0])
@@ -56,7 +58,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             if(procurementIds.Any(id=>id<=0) || procurementIds.Distinct().Count()!=procurementIds.Length)throw RemovalChanged();
             var removal=new PositionRemoval(ids,procurementIds);
             RequirePositionRemovalBoundary(conn,tx,owner.Owner,removal,false,ct);
-            var cmd=new SqlEstimateIdentityCommand(owner,new ResizePlan([system],source,[],null,[],removal),
+            var cmd=new SqlEstimateIdentityCommand(owner,new ResizePlan(systems,source,[],null,[],removal),
                 Guid.NewGuid(),session,null,null);
             return SqlWriteExecutor.Prepare(cmd.Intent,cmd);
         },CancellationToken.None);

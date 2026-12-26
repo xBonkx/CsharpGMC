@@ -54,8 +54,10 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
     }
     private readonly Original original;
     private readonly decimal? sum;
-    private readonly (decimal Smr, decimal Transport)? moneyEdit;
+    private readonly (decimal Smr, decimal Transport, bool WriteSmr, bool WriteTransport)? moneyEdit;
     private readonly IReadOnlyDictionary<long, decimal>? systemEdit;
+    private readonly IReadOnlySet<long>? changedSystemIds;
+    private readonly SqlServerStages.StageSystemMoneyPlan? systemPlan;
     private readonly SqlServerStages.StageMoneyRefresh? proportional;
     private readonly StageMoney expectedStage;
     private readonly (decimal Smr, decimal Transport) expectedParent;
@@ -71,7 +73,8 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
     private decimal? restorePosSmr;
 
     private SqlStageTargetCommand(string nonce, Original original, decimal? sum, Guid operation, Guid session,
-        (decimal Smr, decimal Transport)? moneyEdit = null, IReadOnlyDictionary<long, decimal>? systemEdit = null)
+        (decimal Smr, decimal Transport, bool WriteSmr, bool WriteTransport)? moneyEdit = null,
+        IReadOnlyDictionary<long, decimal>? systemEdit = null, IReadOnlySet<long>? changedSystemIds = null)
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || sum is < 0m || sum > NumberText.MaxNumber)
             throw new ArgumentException("Недопустимая сумма договора или идентификатор стенда.");
@@ -102,7 +105,7 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
                 if (edit.Smr is < 0m or > NumberText.MaxNumber || edit.Transport is < 0m or > NumberText.MaxNumber ||
                     stage.Mode.Value is not ("sum" or "pos" or "percent" or "systems"))
                     throw new ArgumentException("Недопустимые деньги этапа.");
-                this.moneyEdit = (Money.Round2(edit.Smr), Money.Round2(edit.Transport));
+                this.moneyEdit = (Money.Round2(edit.Smr), Money.Round2(edit.Transport), edit.WriteSmr, edit.WriteTransport);
                 var rounded = this.moneyEdit.Value;
                 if (!refreshParent)
                 {
@@ -131,24 +134,34 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
                 {
                     var mode = stage.Mode.Value is "systems" ? "systems" : "sum";
                     expectedStage = expectedStage with { Mode = SqlWriteValue.From(mode),
-                        Smr = SqlWriteValue.From((double)rounded.Smr), Transport = SqlWriteValue.From((double)rounded.Transport) };
-                    part = part with { Smr = mode == "systems" ? part.Smr : Money.FromDouble((double)rounded.Smr),
-                        Transport = Money.FromDouble((double)rounded.Transport) };
+                        Smr = rounded.WriteSmr ? SqlWriteValue.From((double)rounded.Smr) : stage.Smr,
+                        Transport = rounded.WriteTransport ? SqlWriteValue.From((double)rounded.Transport) : stage.Transport };
+                    part = part with { Smr = mode == "systems" || !rounded.WriteSmr ? part.Smr : Money.FromDouble((double)rounded.Smr),
+                        Transport = rounded.WriteTransport ? Money.FromDouble((double)rounded.Transport) : part.Transport };
                 }
             }
             else
             {
-                if (sum is not null || systemEdit!.Count == 0 || systemEdit.Count != finance.Systems.Count ||
-                    finance.Systems.Any(s => !systemEdit.TryGetValue(s.Id, out var value) ||
-                        value < 0m || value > NumberText.MaxNumber))
-                    throw new ArgumentException("Нужен точный состав сумм систем этапа.");
-                this.systemEdit = systemEdit.ToDictionary(p => p.Key, p => Money.Round2(p.Value));
-                var total = Money.Round2(this.systemEdit.Values.Sum());
-                expectedStage = expectedStage with { Mode = SqlWriteValue.From("systems"), Smr = SqlWriteValue.From((double)total) };
-                part = part with { Smr = StageMoneyAllocation.RoundParent(Money.FromDouble((double)total)) };
+                if (sum is not null) throw new ArgumentException("Нельзя подписать этап из редактора систем.");
+                this.systemEdit = systemEdit!.ToDictionary(p => p.Key, p => p.Value);
+                this.changedSystemIds = changedSystemIds?.ToHashSet();
+                systemPlan = SqlServerStages.PlanStageSystemMoney(finance.Systems.Select(s => (s.Id, s.Amount)),
+                    this.systemEdit, this.changedSystemIds);
+                expectedStage = expectedStage with { Mode = SqlWriteValue.From("systems"),
+                    Smr = SqlWriteValue.From((double)systemPlan.HeaderTotal) };
+                // Reuse the captured native SQL SUM when no system changed.
+                // With mixed precision the parent uses native FLOATs, not the
+                // stored sum of individually rounded kopecks. SyncParentMoney
+                // still proves the projection against the actual SQL aggregate.
+                if (systemPlan.Writes.Count != 0 || stage.Mode.Value is not "systems")
+                {
+                    var basis = systemPlan.Writes.Count == finance.Systems.Count ? (double)systemPlan.HeaderTotal :
+                        systemPlan.Terminal.Values.Sum(v => v.Value is double d ? d : 0d);
+                    part = part with { Smr = StageMoneyAllocation.RoundParent(Money.FromDouble(basis)) };
+                }
                 foreach (var system in finance.Systems)
                     changes.Add(new(new(SqlWriteEntity.System, system.Id, "smr_amount"), system.Amount,
-                        SqlWriteValue.From((double)this.systemEdit[system.Id])));
+                        systemPlan.Terminal[system.Id]));
             }
             if (refreshParent)
             {
@@ -530,8 +543,9 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         }, token);
 
     internal static SqlStageTargetCommand CreateMoneyOwnedSchema32(string nonce, Original original,
-        decimal smr, decimal transport, decimal? sum, Guid operation, Guid session) =>
-        new(nonce, original, sum, operation, session, moneyEdit: (smr, transport));
+        decimal smr, decimal transport, decimal? sum, Guid operation, Guid session,
+        bool writeSmr = true, bool writeTransport = true) =>
+        new(nonce, original, sum, operation, session, moneyEdit: (smr, transport, writeSmr, writeTransport));
 
     // Direct header/Totals input changes one native amount, not the pair
     // of rounded dialog values and never the current SMR mode. Reuse the
@@ -623,8 +637,8 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
     }
 
     internal static SqlStageTargetCommand CreateSystemsOwnedSchema32(string nonce, Original original,
-        IReadOnlyDictionary<long, decimal> amounts, Guid operation, Guid session) =>
-        new(nonce, original, null, operation, session, systemEdit: amounts);
+        IReadOnlyDictionary<long, decimal> amounts, Guid operation, Guid session, IReadOnlySet<long>? changedIds = null) =>
+        new(nonce, original, null, operation, session, systemEdit: amounts, changedSystemIds: changedIds);
 
     private void RequireIntent(SqlWriteIntent intent)
     {
@@ -671,9 +685,10 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         else if (proportional is not null)
             SqlServerStages.ApplyProportionalStageMoney(conn, tx, h.FullId, current.Proportional!);
         else if (moneyEdit is { } edit)
-            actualParts = SqlServerStages.SaveStageMoneyCore(conn, tx, h.FullId, h.StageId, edit.Smr, edit.Transport, sum);
+            actualParts = SqlServerStages.SaveStageMoneyCore(conn, tx, h.FullId, h.StageId, edit.Smr, edit.Transport, sum,
+                edit.WriteSmr, edit.WriteTransport);
         else if (systemEdit is not null)
-            actualParts = SqlServerStages.SaveStageSystemsCore(conn, tx, h.FullId, h.StageId, systemEdit);
+            actualParts = SqlServerStages.SaveStageSystemsCore(conn, tx, h.FullId, h.StageId, systemEdit, changedSystemIds);
         else
         {
             if (sum is not null) SqlServerStages.WriteStageTarget(conn, tx, h.FullId, h.StageId, sum);
@@ -726,9 +741,10 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         if (current.Finance is { } finance)
         {
             confirmed = ReadFinance(conn, tx, h.FullId, h.StageId, default, captureClientAmounts: true);
-            var amounts = systemEdit ?? proportional?.Systems;
+            var amounts = proportional?.Systems;
             var expectedSystems = finance.Systems.Select(s => restoreSystems is not null
                 ? s with { Amount = restoreSystems[s.Id] }
+                : systemPlan is not null ? s with { Amount = systemPlan.Terminal[s.Id] }
                 : amounts is not null && amounts.TryGetValue(s.Id, out var amount)
                     ? s with { Amount = SqlWriteValue.From((double)amount) } : s).ToArray();
             if (confirmed.MaterialEvidence != finance.MaterialEvidence ||

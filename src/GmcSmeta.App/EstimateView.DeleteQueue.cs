@@ -22,7 +22,7 @@ public partial class EstimateView
         _estimate is { MoneyFromStages:false,NativePositionOrders:not null } snapshot &&
         ScopedExcelReplacementContextReady(snapshot) && ScopedOrderViewReady && !HasNestedCacheActivity &&
         CommandSelectionCurrent(selection) && selection.All(row=>!row.IsSystem && !row.IsSub && !row.IsAreaSummary &&
-            !row.IsPendingInsert && !row.Source.OutOfKp && row.Source.SystemId==primary.Source.SystemId) &&
+            !row.IsPendingInsert && !row.Source.OutOfKp) &&
         _scopedCursor is { IsPartial:false } cursor && _scopedEstimateIdentity is {} original &&
         _scopedEstimateFinancial is {} money && FinancialBasisCurrent(money,cursor) &&
         _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true &&

@@ -19,6 +19,7 @@ public static partial class SqlServerStages
     public sealed record StageInfo(long Id, int No, bool Rest, string Name, string Title, decimal? StageSum)
     {
         public bool Locked { get; init; }
+        internal bool EmptyAutomaticRestCandidate { get; init; }
     }
 
     /// <summary>Этапы полного КП; «Остаток» последним (stages.stages_of).</summary>
@@ -26,9 +27,17 @@ public static partial class SqlServerStages
         SqlTransaction? tx = null) =>
         ReadStagesOf(conn, fullId, rest, tx, CancellationToken.None);
 
-    private const string StageHeadersSql =
-        "SELECT id,stage_no,stage_rest,name,stage_sum,locked FROM dbo.contracts " +
-        "WHERE stage_of=@full ORDER BY stage_no,id";
+    private const string StageHeaderFields = "SELECT id,stage_no,stage_rest,name,stage_sum,locked";
+    private const string StageHeaderFamily = " FROM dbo.contracts c WHERE stage_of=@full ORDER BY stage_no,id";
+    private const string StageHeadersSql = StageHeaderFields + StageHeaderFamily;
+    // A display hint only, read with the same snapshot as the distribution.
+    // The writer rechecks the full native graph before confirmation and commit.
+    private const string ScopedStageHeadersSql = StageHeaderFields + """
+        ,CONVERT(bit,CASE WHEN stage_rest=1 AND locked=1 AND stage_sum IS NULL AND locked_at IS NOT NULL
+            AND CONVERT(nvarchar(max),locked_by) COLLATE Latin1_General_100_BIN2=@automatic
+            AND DATALENGTH(CONVERT(nvarchar(max),locked_by))=DATALENGTH(@automatic)
+            AND NOT EXISTS(SELECT 1 FROM dbo.systems sy WHERE sy.contract_id=c.id) THEN 1 ELSE 0 END) AS empty_automatic_rest
+        """ + StageHeaderFamily;
 
     private static List<StageInfo> ReadStagesOf(SqlConnection conn, long fullId, bool rest,
         SqlTransaction? tx, CancellationToken token)
@@ -45,9 +54,9 @@ public static partial class SqlServerStages
         return rest ? list.OrderBy(x => x.Rest).ToList() : list.Where(x => !x.Rest).ToList();
     }
 
-    private static void ReadStageHeaders(IDataReader r, List<StageInfo> list, CancellationToken token)
+    private static void ReadStageHeaders(IDataReader r, List<StageInfo> list, CancellationToken token, bool scoped = false)
     {
-        if (r.FieldCount != 6 || r.GetName(0) != "id" || r.GetName(1) != "stage_no" ||
+        if (r.FieldCount != (scoped ? 7 : 6) || scoped && r.GetName(6) != "empty_automatic_rest" || r.GetName(0) != "id" || r.GetName(1) != "stage_no" ||
             r.GetName(2) != "stage_rest" || r.GetName(3) != "name" ||
             r.GetName(4) != "stage_sum" || r.GetName(5) != "locked")
             throw new InvalidDataException("Неверный список этапов.");
@@ -63,7 +72,8 @@ public static partial class SqlServerStages
                 Documents.ContractTitleText("kp", "", "", stageName),
                 r.IsDBNull(4) ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(4), CultureInfo.InvariantCulture)))
                 {
-                    Locked = !r.IsDBNull(5) && SqlFlag.Read(r, 5)
+                    Locked = !r.IsDBNull(5) && SqlFlag.Read(r, 5),
+                    EmptyAutomaticRestCandidate = scoped && SqlFlag.Read(r, 6)
                 });
         }
         token.ThrowIfCancellationRequested();
@@ -733,6 +743,8 @@ public static partial class SqlServerStages
             token.ThrowIfCancellationRequested();
             using var read = new SqlCommand(sql, conn, tx);
             read.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+            if (snapshotHeaders is not null)
+                read.Parameters.Add("@automatic", SqlDbType.NVarChar, 64).Value = RestAutomaticLockOwner;
             using var cancellation = SqlReadCancellation.Register(read, token);
             using var reader = SqlReadCancellation.ExecuteReader(read, token);
             consume(reader);
@@ -746,9 +758,9 @@ public static partial class SqlServerStages
         // stage headers. Never merge these reads in mutation transactions.
         if (snapshotHeaders is not null)
         {
-            Read(StageHeadersSql + ";\n" + allocationsSql + ";\n" + rootsSql, r =>
+            Read(ScopedStageHeadersSql + ";\n" + allocationsSql + ";\n" + rootsSql, r =>
             {
-                ReadStageHeaders(r, snapshotHeaders, token);
+                ReadStageHeaders(r, snapshotHeaders, token, scoped: true);
                 if (snapshotHeaders.Count(stage => stage.Rest) > 1)
                     throw new SqlWriteDependencyException("Неоднозначный документ остатка.");
                 stages.AddRange(snapshotHeaders.Where(stage => !stage.Rest));
