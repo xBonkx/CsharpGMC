@@ -1377,6 +1377,22 @@ public sealed class SqlFinancialRootSeriesTests
         SqlFinancialGraphOriginal? Read(SqlWriteFeedPage actual)=>SqlFinancialGraphCommand.AfterOwnFinancialRootSeries(basis,writes,changed,session,floor,actual,end,
             ()=>true,roots=>roots.ToHashSet().SetEquals(new[]{(3L,(long?)null),(4L,(long?)null)}));
         var terminal=Read(page);Assert.NotNull(terminal);Assert.Same(second.ExpectedGraph,terminal.Graph);
+        // A full reload without a cached page must prove the original series,
+        // including both work columns of the same position, before native checks.
+        var checkpoint=new SqlFeedSnapshot.OwnedProjectionCheckpoint(end,new HashSet<string>(),false,false);
+        bool Full(SqlFeedSnapshot.OwnedProjectionCheckpoint cut,SqlWriteFeedPage journal,SqlFinancialGraphOriginal current)=>
+            SqlFinancialGraphCommand.MatchesFullWorkSeries(basis,writes,current,session,floor,cut,journal);
+        Assert.True(Full(checkpoint,page,terminal));
+        Assert.False(Full(checkpoint,page,basis));
+        Assert.False(Full(checkpoint,new(end,events.Reverse()),terminal));
+        Assert.False(Full(checkpoint,new(end,events.Skip(1)),terminal));
+        Assert.False(Full(checkpoint with {HistoryLost=true},page,terminal));
+        Assert.False(Full(checkpoint with {MinimumValidVersion=11},page,terminal));
+        Assert.False(Full(checkpoint with {Cursor=floor},page,terminal));
+        Assert.False(SqlFinancialGraphCommand.MatchesFullWorkSeries(basis,writes,terminal,Guid.NewGuid(),floor,checkpoint,page));
+        Assert.True(SqlFinancialGraphCommand.MatchesFullWorkSeries(basis,writes[..1],
+            basis with {Graph=first.ExpectedGraph},session,floor,checkpoint with {Cursor=new(epoch,11,1,7)},
+            new(new(epoch,11,1,7),events.Take(1))));
         var advanced=series.AdvanceOwn(terminal,writes,changed,session);Assert.NotNull(advanced);
         Assert.Equal(V(0d),advanced.Operands[3].WorkCost);Assert.Equal(V(17d),advanced.Operands[3].WorkSell);
         Assert.Equal(V(null),series.Operands[3].WorkCost);Assert.True(advanced.CanReserve(terminal,3,"work_cost"));

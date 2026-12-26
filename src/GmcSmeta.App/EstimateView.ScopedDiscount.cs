@@ -203,6 +203,18 @@ public partial class EstimateView
             .Select(w => ((SqlEstimateIdentityCommand)w.Adapter, w.Receipt)).ToArray();
         var companyGraphs = _scopedCellReadbacks.Values.Where(w => w.Adapter is SqlFinancialGraphCommand)
             .Select(w => ((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray();
+        // Freeze the FIFO before leaving the dispatcher. Grid ownership can
+        // expire independently of a committed series. Never infer Enter order
+        // from the terminal dictionary (it also folds repeated targets).
+        var fullWork = pendingReadback is null && companyGraphs.Length>0 &&
+            companyGraphs.Length==_scopedCellReadbacks.Count && _scopedStageReadbacks.Count==0 &&
+            _scopedUnresolved is null && _scopedCellBurst is {Running:false,FinancialRootBasis:not null,
+                CostTabOwner:not null,Pending.Count:0,Preparation.IsCompletedSuccessfully:true} work &&
+            ReferenceEquals(work.Cursor,requiredDisplayed) && work.Nonce==nonce && work.Next==work.Accepted.Count &&
+            work.Accepted.All(a=>a.Command.Adapter is SqlFinancialGraphCommand &&
+                a.ConfirmedReceipt?.Changes is [{Target.Field:"work_cost" or "work_sell"}])
+            ? sparse is {FinancialRootOriginal:not null} ? sparse.Writes :
+                work.Accepted.Select(a=>(a.Command.Adapter,Receipt:a.ConfirmedReceipt!)).ToArray() : null;
         var planningReceipts = (pendingReadback is null && capturedSummaryPlanning is {} planningSeries
                 ? planningSeries.Readback.Writes.AsEnumerable() : _scopedCellReadbacks.Values)
             .Where(w=>w.Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedSummaryWorkJournalProof: true }).ToArray();
@@ -1299,6 +1311,23 @@ public partial class EstimateView
                             noteWrites.Values.Any(w=>w.Command.IsSingleMaterialNote)?
                                 noteWrites.Values.Where(w=>w.Command.IsSingleMaterialNote).Select(w=>w.Receipt).ToArray():null);
                     if(identityBurstProof is not null)StartupTrace.Mark("estimate_scoped_financial_root_series_full_exact");
+                }
+                if(identityBurstProof is null && (sparse is null || checkpoint.Window is null) &&
+                    fullWork is not null && displayedFinancial is {} parentWork &&
+                    ReferenceEquals(parentWork.Cursor,fullFloor) && checkpoint.MinimumValidVersion<=fullFloor.Version &&
+                    probeKinds is not null && enabled.SetEquals(probeKinds) &&
+                    MatchesFinancialRootTerminalReceipts(fullWork,companyGraphs))
+                {
+                    // A full refresh can lack a probe window. Read it in this
+                    // same Snapshot, without replaying any edits or borrowing
+                    // a newer Summary cursor as the start of the series.
+                    var page=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,fullFloor,token:ct);
+                    var writes=fullWork.Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray();
+                    if(SqlFinancialGraphCommand.MatchesFullWorkSeries(parentWork.Original,writes,fullRoot.Original,
+                        literalSession,fullFloor,checkpoint,page))
+                        identityBurstProof=ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,page,
+                            writes,literalSession,ct,writes[0].Item1.Original);
+                    StartupTrace.Mark(identityBurstProof is null ? "summary_work_full_recheck_refused" : "summary_work_full_recheck_exact");
                 }
                 if(pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} rootHistory} ownRoot &&
                     companyGraphs.Length==0)

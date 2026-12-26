@@ -483,6 +483,18 @@ internal sealed partial class SqlFinancialGraphCommand
 
     // Full native fallback after the same separately verified operands and
     // range/term proof. Never use an equal terminal graph alone as a receipt.
+    // The full parent may have lost the optional grid projection. Only the
+    // original ordered, sealed work series can substitute for that projection.
+    // The caller must still verify native operands and membership ranges.
+    internal static bool MatchesFullWorkSeries(SqlFinancialGraphOriginal displayed,
+        IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
+        SqlFinancialGraphOriginal current,Guid session,SqlWriteFeedCursor floor,
+        SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,SqlWriteFeedPage page) =>
+        !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=floor.Version &&
+        displayed.Identity.CompanyId is >0 && writes.Count is >0 and <=SqlWriteQueueMode.MaxPendingCommands &&
+        writes.All(w=>w.Receipt.Changes is [{Target.Field:"work_cost" or "work_sell"}]) &&
+        MatchesFinancialRootSeries(displayed,writes,current,session,floor,page,checkpoint.Cursor);
+
     internal static bool MatchesFinancialRootSeries(SqlFinancialGraphOriginal displayed,
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,SqlFinancialGraphOriginal current,
         Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor currentCursor)=>
