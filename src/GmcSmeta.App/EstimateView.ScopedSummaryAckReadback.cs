@@ -666,6 +666,131 @@ public partial class EstimateView
         return old with {Data=projected,Numbers=cells,Suppliers=suppliers,Financial=financial,Plans=plans,NumberedPlan=numbered};
     }
 
+    // A procurement creation can revoke raw sale eligibility. If the sparse
+    // reader declined, never carry its old labels to the resumed editor. Read
+    // the canonical Summary ONCE in the parent's already proven mixed Snapshot.
+    private static AddressedCostReadback? ReadParkedMixedSummary(SqlConnection conn,SqlTransaction tx,string nonce,
+        AddressedCostRead source,ScopedFinancialBasis parent,EstimateDocument document,SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
+        SqlWriteFeedPage page,SqlMaterialSupplierCreateCommand.CreationReadback? native,long[] members,bool ordinaryHint,CancellationToken token)
+    {
+        if(source.Summary is not {} seed || source.Readback.Writes is not [(SqlMaterialSupplierCreateCommand {IsSummaryMixed:true} writer,var receipt)] ||
+            native is not {Delete:false,Created.Count:>0,Existing.Count:>0,ExistingFacts:not null} || !ReferenceEquals(native.VerifiedReceipt,receipt) ||
+            !ReferenceEquals(checkpoint.Cursor,parent.Cursor) || !ExactSummaryProcurementReceipt(source,parent,page,checkpoint.EnabledKinds,
+                writer.Intent,receipt,generated:true) || members.Length!=receipt.Changes.Count ||
+            !members.ToHashSet().SetEquals(receipt.Changes.Select(c=>c.Target.Id)))return null;
+        var snapshot=ReadScopedSummarySnapshot(conn,tx,nonce,document.ContractId,false,checkpoint,token,ordinaryHint:ordinaryHint);
+        if(snapshot.Financial?.Original.Identity!=parent.Original.Identity || snapshot.Data.DocumentTotals!=document.Totals ||
+            snapshot.Suppliers is not {} suppliers ||
+            native.Created.Any(c=>!suppliers.TryGetValue(c.Absence.PositionId,out var w) || w.ProcurementId!=c.Proof.Id ||
+                w.SupplierId!=c.Proof.Supplier.Id || w.SupplierName!=c.Proof.Supplier.Name) ||
+            native.Existing.Any(e=>!suppliers.TryGetValue(e.After.PositionId,out var w) ||
+                !w.Matches(e.After,parent.Cursor.ProtocolEpoch,document.ContractId,e.After.PositionId)) ||
+            native.ExistingFacts.Any(f=>!suppliers.TryGetValue(f.PositionId,out var w) || w.ProcurementId!=f.ProcurementId ||
+                !SqlWriteValue.From(w.NativeInvoiceFact).MatchesNative(f.Value)))return null;
+        var raw=snapshot.OrdinarySales is {} sales ? new SummaryRawProjection(snapshot.Data,snapshot.Data,parent.Cursor,sales.Publication):null;
+        var prepared=PrepareSummaryProjection(snapshot.Data,seed.Options,token,seed.Cache,rawSales:raw);
+        return new(source,parent,Summary:snapshot,SummaryProjection:prepared);
+    }
+
+    // A group label and a supplier assignment are two separate user actions. Park
+    // raw text, never a prepared label command. WPF and SQL can then use their
+    // normal editor-free publication path; only a deliberate later Enter writes.
+    private sealed record MixedSummaryDraft(ScopedSummaryInlineEdit Edit, TextBox OriginalEditor,
+        string Text, int Start, int Length, Guid Session, object? Items)
+    {
+        internal SqlWritePreparedCommand? Command;
+        internal (CostSummaryData Data, SqlWriteFeedCursor Cursor, SqlWriteReceipt Receipt)? Terminal;
+        internal bool Suspended, LookupStarted, Interrupted, Reopening;
+    }
+    private MixedSummaryDraft? _mixedSummaryDraft;
+
+    private MixedSummaryDraft? CaptureMixedSummaryDraft(SummaryRow hit, long[] members)
+    {
+        if (_mixedSummaryDraft is not null || !SummarySupplierSelectionDocument || !ScopedSummaryUnfiltered ||
+            _scopedSummaryInlineEdit is not { IsComplexGroup: true, Mode: "same", GroupIdentitySort: "kp",
+                Field: "name" or "unit", CostTabIdentity: not null } edit ||
+            !ReferenceEquals(hit, edit.Row) || !edit.MemberIds.AsSpan().SequenceEqual(members) ||
+            !ReferenceEquals(hit, SummaryGrid.CurrentCell.Item) || !ReferenceEquals(edit.Column, SummaryGrid.CurrentCell.Column) ||
+            !SummaryGroupEditorCurrent(edit) || GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(SummaryGrid)) is not {} box)
+            return null;
+        return new(edit,box,box.Text,box.SelectionStart,box.SelectionLength,_scopedSession,SummaryGrid.ItemsSource);
+    }
+
+    private bool MixedDraftCellCurrent(MixedSummaryDraft draft) => !_detached && IsLoaded && SummaryGrid.IsVisible &&
+        draft.Session == _scopedSession && draft.Edit.Nonce == _scopedReadNonce && draft.Edit.Connection == _sqlConnectionString &&
+        draft.Edit.Contract == _contractId && _visibleEstimateMode == "summary" && _summaryMode == "same" &&
+        _summarySort == draft.Edit.GroupIdentitySort && draft.Edit.TransportFilterVersion == _summaryTransportFilterVersion &&
+        draft.Edit.Visit == _summaryFeedVisit && draft.Edit.LoadVersion == _summaryLoadVersion && ScopedSummaryUnfiltered &&
+        ReferenceEquals(SummaryGrid.ItemsSource,draft.Items) && ReferenceEquals(SummaryGrid.CurrentCell.Item,draft.Edit.Row) &&
+        ReferenceEquals(SummaryGrid.CurrentCell.Column,draft.Edit.Column) && draft.Edit.MemberIds.AsSpan().SequenceEqual(draft.Edit.Row.MemberIds);
+
+    private bool MixedDraftStillEditing(MixedSummaryDraft draft) => MixedDraftCellCurrent(draft) &&
+        ReferenceEquals(_scopedSummaryInlineEdit,draft.Edit) && SummaryGroupEditorCurrent(draft.Edit) &&
+        ReferenceEquals(GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(SummaryGrid)),draft.OriginalEditor) &&
+        draft.OriginalEditor.Text == draft.Text && draft.OriginalEditor.SelectionStart == draft.Start &&
+        draft.OriginalEditor.SelectionLength == draft.Length;
+
+    private void ObserveMixedSummaryPublication(AddressedCostReadback read)
+    {
+        if (_mixedSummaryDraft is { Suspended: true, Interrupted: false, Command: {} command } draft &&
+            command.Adapter is SqlMaterialSupplierCreateCommand { IsSummaryMixed: true } &&
+            read.Summary is {} summary && read.Source.Readback.Writes is [(var adapter,var receipt)] &&
+            ReferenceEquals(adapter,command.Adapter) && ReferenceEquals(read.Source.Summary?.Original.Data,draft.Edit.Data) &&
+            ReferenceEquals(read.Source.Parent.Cursor,draft.Edit.Owner) && read.Source.Session == draft.Session &&
+            receipt.OperationId == command.Intent.OperationId && ReferenceEquals(summary.Data,_costSummaryData) &&
+            ReferenceEquals(read.Parent.Cursor,_scopedSummaryCursor))
+            draft.Terminal=(summary.Data,read.Parent.Cursor,receipt);
+    }
+
+    private void FinishMixedSummaryDraft(MixedSummaryDraft draft)
+    {
+        try
+        {
+            if (!ReferenceEquals(draft,_mixedSummaryDraft)) return;
+            if (MixedDraftStillEditing(draft)) { draft.Suspended=false; return; } // Cancellation was refused, raw is still live.
+            var edit=draft.Edit;
+            bool Current() => !draft.Interrupted && MixedDraftCellCurrent(draft) && SummaryGrid.IsKeyboardFocusWithin &&
+                _estimate is {} document && ScopedSummaryInputReady(document) &&
+                ContextMenuTarget.MenuScopeCurrent(SummaryGrid,[edit.Row],edit.Row) &&
+                (draft.LookupStarted ? draft.Terminal is {} accepted && draft.Command is {} writer &&
+                    ReferenceEquals(accepted.Cursor,_scopedCursor) && ReferenceEquals(accepted.Cursor,_scopedSummaryCursor) &&
+                    ReferenceEquals(accepted.Data,_costSummaryData) && _scopedUndo.Count != 0 &&
+                    ReferenceEquals(_scopedUndo[^1].Command,writer) && ReferenceEquals(_scopedUndo[^1].Result.Receipt,accepted.Receipt)
+                : SummaryGroupEditorCurrent(edit));
+            if (!Current() || HasGridEdit(SummaryGrid) || _scopedSummaryInlineEdit is not null ||
+                SummaryGroupIdentity(edit.Row,edit.Field) is not {} native || edit.CostTabIdentity is not {} original ||
+                native.Owner!=original.Owner || edit.MemberIds.Any(id=>native.Rows[id]!=original.Rows[id]) ||
+                edit.OriginalText!=SummaryInlineText(edit.Row,edit.Field)) return;
+            draft.Reopening=true;
+            if (!SummaryGrid.BeginEdit() || _scopedSummaryInlineEdit is not {} fresh || !Current() ||
+                !ReferenceEquals(fresh.Row,edit.Row) || !ReferenceEquals(fresh.Column,edit.Column) ||
+                !ReferenceEquals(fresh.CostTabIdentity,native) || !SummaryGroupEditorCurrent(fresh) ||
+                GridEditInteraction.EditingCellContent(SummaryGrid) is not {} content) return;
+            if (content is ContentPresenter presenter) presenter.ApplyTemplate();
+            if (GridEditInteraction.FindTextEditor(content) is not {} box) return;
+            bool OwnsBox() => Current() && ReferenceEquals(fresh,_scopedSummaryInlineEdit) &&
+                ReferenceEquals(content,GridEditInteraction.EditingCellContent(SummaryGrid)) &&
+                ReferenceEquals(box,GridEditInteraction.FindTextEditor(content));
+            if (!OwnsBox() || !box.Focus() || !OwnsBox()) return;
+            box.SetCurrentValue(TextBox.TextProperty,draft.Text);
+            if (!OwnsBox() || box.Text!=draft.Text) return;
+            box.Select(draft.Start,draft.Length);
+            if (OwnsBox() && box.Text==draft.Text && box.SelectionStart==draft.Start && box.SelectionLength==draft.Length)
+            { draft.Suspended=false; return; }
+        }
+        catch (InvalidOperationException ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        finally
+        {
+            if (ReferenceEquals(draft,_mixedSummaryDraft)) _mixedSummaryDraft=null;
+            var edit=draft.Edit;
+            if (draft.Suspended && !CostEditorUnchanged(edit.NativeLiteral,edit.OriginalText,draft.Text) &&
+                PreserveComplexCostDraft(edit.MemberIds,edit.Field,draft.Text,edit.RecoveryLabel,edit.RecoveredDraft,
+                    text=>edit.RecoveredDraft=text,"Исходный редактор после выбора поставщика не подтверждён. Правка не отправлена.") &&
+                !_detached && _saveError is null)
+                SetStatus("Ввод не отправлен. Исходный текст сохранён в «Несохранённых правках».",true);
+        }
+    }
+
     // WPF's row transaction can outlive CellEditEnding. Remember only the row
     // whose exact positions were submitted; an idle retry must not commit a
     // row belonging to a later editor, visit, or selected document.

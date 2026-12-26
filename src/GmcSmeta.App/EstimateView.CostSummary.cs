@@ -2139,6 +2139,7 @@ public partial class EstimateView
 
     internal void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
+        if (_mixedSummaryDraft is { Suspended: true, Reopening: false } parked) parked.Interrupted=true;
         _scopedSummaryInlineEdit = null;
         _addressedSummaryPurchase = _scopedReadNonce is null ? null : CaptureSummaryPurchase(e);
         if (_addressedSummaryPurchase is {} purchase && _scopedCellBurst is not null)
@@ -2237,6 +2238,10 @@ public partial class EstimateView
             var supplierNames = SummaryRecs.Select(p => p.Supplier).ToArray();
             SupplierCompletion.AttachDeferredNames(e.EditingElement, supplierNames, 32, CancellationToken.None, _sqlConnectionString);
         }
+        // A resumed raw draft owns focus and its exact selection. Do not schedule
+        // the usual Loaded SelectAll after restoring the user's caret.
+        if (_mixedSummaryDraft is { Reopening: true } draft && ReferenceEquals(draft.Edit.Row,e.Row.Item) &&
+            ReferenceEquals(draft.Edit.Column,e.Column)) return;
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
         if(_scopedSummaryInlineEdit is {FinancialRoot:not null,NativeLiteral:{} repeatText} repeat &&
             ReferenceEquals(repeat.Row,e.Row.Item) && ReferenceEquals(repeat.Column,e.Column))
@@ -2260,6 +2265,9 @@ public partial class EstimateView
     internal void SummaryGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
         using var inputTiming = GridEditInteraction.MeasureCellCommit(sender, e);
+        if (_mixedSummaryDraft is {Reopening:true} resuming && e.EditAction==DataGridEditAction.Commit &&
+            ReferenceEquals(resuming.Edit.Row,e.Row.Item) && ReferenceEquals(resuming.Edit.Column,e.Column))
+        { e.Cancel=true; return; } // Reentrant focus/property notification, never an explicit subsequent Enter.
         if (sender is DataGrid grid)
         {
             var visit = _summaryFeedVisit;

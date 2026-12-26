@@ -13,7 +13,8 @@ public partial class EstimateView
     // readback proved the complete own-only checkpoint (not a full-read match).
     private sealed record AddressedMaterialsSeed(ScopedMaterialsSnapshot Original,
         MaterialsProjectionOptions Options, MaterialsPreparationCounts Counts, long PreviewClock,
-        CostTabIdentityPreview[]? IdentityReadback,MaterialsSupplierPublication? SupplierPublication=null);
+        CostTabIdentityPreview[]? IdentityReadback,MaterialsSupplierPublication? SupplierPublication=null,
+        MaterialsVisibleRows? SupplierRows=null);
     private sealed record AddressedSummarySeed(OwnedSummarySnapshot Original,
         SummaryProjectionOptions Options, SummaryPreparationCache Cache, CostTabIdentityPreview[]? IdentityReadback);
     private sealed record AddressedCostRead(ScopedFinancialBasis Parent, CellReadback Readback,
@@ -833,7 +834,8 @@ public partial class EstimateView
                 identityReadback:readback.Source.Summary!.IdentityReadback);
             if(current() && ReferenceEquals(summary.Data,_costSummaryData) &&
                 ReferenceEquals(readback.Parent.Cursor,_scopedSummaryCursor) && _summaryRevision==loaded.Revision)
-            {StartupTrace.Mark(readback.Source.Readback.Writes is [(SqlMaterialSupplierCreateCommand {IsOwnedSummaryCreation:true},var _)]?
+            {ObserveMixedSummaryPublication(readback);
+                StartupTrace.Mark(readback.Source.Readback.Writes is [(SqlMaterialSupplierCreateCommand {IsOwnedSummaryCreation:true},var _)]?
                 "summary_scoped_own_supplier_creation_sparse":readback.Source.Readback.Writes is [(SqlProcurementFieldCommand {IsMaterialInvoiceFact:true},var _)]?
                 "summary_scoped_own_fact_sparse":readback.Source.Readback.Writes is [(SqlProcurementFieldCommand {IsOwnedSummarySupplier:true} or SqlMaterialSupplierCreateCommand {IsOwnedSummaryReassignment:true},var _)]?
                 "summary_scoped_own_supplier_sparse":readback.Source.Readback.Writes.Length>0 &&

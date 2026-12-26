@@ -115,12 +115,18 @@ public static partial class SqlServerWorkspace
             if(!change.Expected.Equals(change.Desired))
             {
                 var desired=(string?)change.Desired.Value;
-                using var cmd=new SqlCommand(desired is null ? "DELETE dbo.meta WHERE [key]=@key" :
-                    before is null ? "INSERT dbo.meta ([key],[value]) VALUES (@key,@value)" :
-                    "UPDATE dbo.meta SET [value]=@value WHERE [key]=@key",conn,tx);
-                cmd.Parameters.Add("@key",SqlDbType.NVarChar,64).Value=EmptyObjectModeKey(ObjectId);
-                if(desired is not null) cmd.Parameters.Add("@value",SqlDbType.NVarChar,-1).Value=desired;
-                if(SqlDmlCount.Execute(cmd)!=1) throw new DBConcurrencyException("Режим папки изменился.");
+                int count;
+                if(before is null && desired is not null)
+                    count=InsertFolderMode(conn,tx,ObjectId,desired);
+                else
+                {
+                    using var cmd=new SqlCommand(desired is null ? "DELETE dbo.meta WHERE [key]=@key" :
+                        "UPDATE dbo.meta SET [value]=@value WHERE [key]=@key",conn,tx);
+                    cmd.Parameters.Add("@key",SqlDbType.NVarChar,64).Value=EmptyObjectModeKey(ObjectId);
+                    if(desired is not null) cmd.Parameters.Add("@value",SqlDbType.NVarChar,-1).Value=desired;
+                    count=SqlDmlCount.Execute(cmd);
+                }
+                if(count!=1) throw new DBConcurrencyException("Режим папки изменился.");
                 audit=Log(conn,tx,"object",ObjectId,"empty_object_mode",
                     desired=="contracts" ? "Пустая папка → Договоры" : "Пустая папка → КП",null,ObjectId,
                     captureExact:true) ?? throw new DBConcurrencyException("Не получен ID собственной записи аудита.");

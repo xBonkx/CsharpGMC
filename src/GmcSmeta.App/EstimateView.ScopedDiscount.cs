@@ -146,6 +146,9 @@ public partial class EstimateView
             requiredDisplayed is not null && ReferenceEquals(displayedFinancial?.Cursor,requiredDisplayed) ? _scopedFeedKinds : null;
         var mixedSupplierDocument=mixedSupplierKinds is null?null:_estimate;
         var capturedSummaryPlanning=CaptureConfirmedSummaryPlanningRead(displayedFinancial,requiredDisplayed,pendingReadback);
+        var parkedMixedIds=_mixedSummaryDraft is {Suspended:true,Interrupted:false,Command:{} parkedWriter} draft &&
+            ReferenceEquals(parkedWriter,pendingReadback?.Command) && MixedDraftCellCurrent(draft) &&
+            ReferenceEquals(draft.Edit.Data,capturedSummaryPlanning?.Summary?.Original.Data) ? draft.Edit.MemberIds : null;
         var capturedOrdinaryWorkHistory=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlPurchasePriceKeyCommand {RequiresOwnedSummaryWorkJournalProof:true}} &&
             _scopedCellBurst is null && _scopedCellReadbacks.Count==0 && _scopedStageReadbacks.Count==0 &&
             _summaryMode=="kp" && _summarySort=="kp" && ScopedSummaryUnfiltered ? capturedSummaryPlanning:null;
@@ -1062,7 +1065,10 @@ public partial class EstimateView
                         SqlMaterialSupplierCreateCommand {IsOwnedSummaryReassignment:true} when structural is not null=>
                             PrepareConfirmedSummarySupplierRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,summarySupplierNative,ct),
                         SqlMaterialSupplierCreateCommand {IsOwnedSummaryCreation:true} when structural is not null=>
-                            PrepareConfirmedSummaryCreationRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,supplierCreationNative,ct),
+                            PrepareConfirmedSummaryCreationRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,supplierCreationNative,ct) ??
+                            (parkedMixedIds is not null && ReferenceEquals(retainedMixedSupplierFinancial,planningTerminal)
+                                ? ReadParkedMixedSummary(conn,tx,nonce,summaryPlanning,planningTerminal,document,checkpoint,page,
+                                    supplierCreationNative,parkedMixedIds,ordinaryHint,ct) : null),
                         _=>null
                     };
                 }

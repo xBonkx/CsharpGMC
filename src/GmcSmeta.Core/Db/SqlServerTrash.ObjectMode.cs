@@ -75,10 +75,7 @@ public static partial class SqlServerTrash
             if (Read(conn, tx, newId, forInsert: true).Exists)
                 throw new SqlWriteDependencyException("Ключ режима нового объекта уже занят.");
             if (!Exists) return;
-            using var cmd = new SqlCommand("INSERT dbo.meta ([key],[value]) VALUES (@key,@value)", conn, tx);
-            cmd.Parameters.Add("@key", SqlDbType.NVarChar, 64).Value = SqlServerWorkspace.EmptyObjectModeKey(newId);
-            cmd.Parameters.Add("@value", SqlDbType.NVarChar, -1).Value = (object?)Value ?? DBNull.Value;
-            if (SqlDmlCount.Execute(cmd) != 1)
+            if (SqlServerWorkspace.InsertFolderMode(conn, tx, newId, Value) != 1)
                 throw new SqlWriteDependencyException("Режим папки не восстановлен.");
         }
 

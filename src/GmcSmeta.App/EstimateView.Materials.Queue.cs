@@ -153,6 +153,13 @@ public partial class EstimateView
         }
     }
 
+    // Only the confirmed, addressed supplier projection contains whole unchanged mounted
+    // branches. The worker borrows their references, never reads or mutates a live row.
+    private sealed class SupplierAckRows(Func<CostMaterialsPosition,OrdinarySaleEvidence?> sale) : List<MaterialsRow>
+    {
+        internal Func<CostMaterialsPosition,OrdinarySaleEvidence?>? Sale { get; set; }=sale;
+    }
+
     internal static List<MaterialsRow> ReuseMaterialRows(IReadOnlyList<MaterialsRow> current, List<MaterialsRow> next)
     {
         static (long Position, long System, string Group) Key(MaterialsRow row) =>
@@ -168,6 +175,11 @@ public partial class EstimateView
             if (candidate.Parent is { } parent && replacedParents.TryGetValue(parent, out var replacement))
                 candidate.Parent = replacement;
             var existing = matches[i];
+            if(next is SupplierAckRows confirmed && ReferenceEquals(existing,candidate))
+            {
+                if(existing.Source is {} source)existing.RebindOrdinarySaleDisplay(confirmed.Sale?.Invoke(source));
+                continue;
+            }
             if (candidate.RegroupMember)
             {
                 // A placement request is private to the detached regroup. It is never mounted.
@@ -184,6 +196,7 @@ public partial class EstimateView
             replacedParents.Add(candidate, existing);
             next[i] = existing;
         }
+        if(next is SupplierAckRows ack)ack.Sale=null;
         return next;
     }
 

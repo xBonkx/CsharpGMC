@@ -34,8 +34,15 @@ public partial class EstimateView
         bool Owner()=>!_detached && _doc.CompanyId==company && nonce==_scopedReadNonce && contract==_contractId && connection==_sqlConnectionString &&
             session==_scopedSession && !_serverConflict && _scopedUnresolved is null &&
             ReferenceEquals(marker,_materialsSupplierPublication);
-        return CaptureAddressedMaterialsRead(parent,new(document,cells,[(own.Command.Adapter,own.Receipt)]),session,Owner,
+        var read=CaptureAddressedMaterialsRead(parent,new(document,cells,[(own.Command.Adapter,own.Receipt)]),session,Owner,
             procurement:true,supplierPublication:marker);
+        if(transition is null || read?.Materials is not {} seed || seed.Options.Mode is not ("sup" or "sup_same") ||
+            !MaterialsRowsPublished(seed.Original.Data) || _materialsOrderedPublished is not {} publication)return read;
+        var index=_materialsVisibleRows;
+        return read with {Materials=seed with {SupplierRows=index},ViewCurrent=()=>read.ViewCurrent() &&
+            ReferenceEquals(index,_materialsVisibleRows) && ReferenceEquals(publication,_materialsOrderedPublished) &&
+            ReferenceEquals(publication.Rows,_materialsBuilt)};
+
     }
 
     // Different NULL/zero/nonzero root operands participate in different
@@ -254,11 +261,32 @@ public partial class EstimateView
             if(cells is null)return null;
             palette=ReadMaterialsPalette(conn,tx,checked((int)owner.ContractId),owner.Kind,projected,cells,terminal.Cursor,kinds,token,false);
         }
-        var prepared=PrepareMaterialsProjection(projected,material.Options,token,previousCounts:material.Counts);
         OrdinarySalePublication<CostMaterialsPosition>? sales=null;
-        if(old.OrdinarySales is {} proven &&
+        bool RebindSales(Dictionary<long,CostMaterialsPosition> byId)=>old.OrdinarySales is not {} proven ||
             (sales=projected.RebindProcurementOrdinarySales(owner.ContractId,terminal.Cursor,old.Data,old.Cursor,
-                proven,priorRows,prepared.ById,token)) is null)return null;
+                proven,priorRows,byId,token)) is not null;
+        MaterialsPreparedProjection? prepared=null;
+        if(material.SupplierRows is {} rows && transition is not null &&
+            MaterialsKpPatchPlan.TryCreate(old.Data,projected,SqlProcurementFieldCommand.MaxOwnedPositions) is {} patchPlan &&
+            patchPlan.FinancialChanges.Count==0 && material.Counts.Total is {} counts &&
+            MaterialsTileTotals.TryApplyExactTotalDelta(counts,patchPlan) is {} total)
+        {
+            var lookup=MaterialsProjection.BuildLookup(projected.Positions,token);
+            if(!RebindSales(lookup.ById))return null;
+            var options=material.Options;var labels=MaterialsProjection.SystemLabels(projected.Systems);
+            var ordered=options.Order.Order(options.Contract,options.Mode,options.Sort,lookup.Top,MatRowColors,token);
+            var changed=actual.Keys.SelectMany(id=>new[]{priorRows[id].Supplier,actual[id].Supplier}).ToHashSet(StringComparer.Ordinal);
+            var checkpoint=terminal.Cursor;var bound=sales;
+            var built=new SupplierAckRows(p=>bound?.For(projected,checkpoint,p));
+            if(rows.TryComposeSupplierBranches(ordered,priorRows,lookup.ById,changed,built,
+                members=>MaterialsBuildOrderedRows(members,labels,options.Mode,token,ordinarySale:built.Sale),token))
+                prepared=new(projected,lookup.Top,lookup.ById,lookup.TopIndices,labels,total.Total,built,options,OrderedCounts:total);
+        }
+        if(prepared is null)
+        {
+            prepared=PrepareMaterialsProjection(projected,material.Options,token,previousCounts:material.Counts);
+            if(!RebindSales(prepared.ById))return null;
+        }
         var snapshot=old with {Cursor=terminal.Cursor,Data=projected,Financial=financial,Markup=newMarkup,PlanLeaf=leaf,
             Suppliers=roles,Cells=cells,Palette=palette,OrdinarySales=sales};
         if(companySupplier)StartupTrace.Mark("materials_company_supplier_addressed_ack");

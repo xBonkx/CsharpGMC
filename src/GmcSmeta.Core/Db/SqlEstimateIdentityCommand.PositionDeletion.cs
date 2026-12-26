@@ -9,7 +9,8 @@ internal sealed partial class SqlEstimateIdentityCommand
 {
     // Stable top-to-bottom order for the receipt; the native preimage owns each
     // procurement's actual parent and its original PK (a separate ID namespace).
-    private sealed record PositionRemoval(long[] Ids,long[] ProcurementIds);
+    private sealed record PositionRemoval(long[] Ids,long[] ProcurementIds,long[] RetainedIds);
+    private sealed record PositionRemovalSelection(HashSet<long> Physical,long[] Retained);
     internal bool IsPositionRemoval => resize?.Removal is not null;
 
     internal static bool SupportsPositionRemoval(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,
@@ -17,8 +18,9 @@ internal sealed partial class SqlEstimateIdentityCommand
         PositionRemovalMembers(identity,financial,ids) is not null;
 
     // Legacy Del owns an explicit selection and its direct children, never the
-    // unselected parent of a selected child. This inverse needs complete roots.
-    private static HashSet<long>? PositionRemovalMembers(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,
+    // unselected parent of a selected child. Keep those live relatives in
+    // the same native family witness, never in the write or restore IDs.
+    private static PositionRemovalSelection? PositionRemovalMembers(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,
         IReadOnlyList<long> ids)
     {
         if(ids.Count is <1 or >EstimateDragPlan.MaxPositions ||
@@ -32,20 +34,39 @@ internal sealed partial class SqlEstimateIdentityCommand
             row.Extra.Value is (null or string) && OrdinarySummaryGroupMetadata(row.Extra.Value as string);
         var chosen=ids.ToHashSet();
         if(chosen.Count!=ids.Count)return null;
+        var retainedRoots=new HashSet<long>();
         foreach(var id in ids)
-            if(!identity.Rows.TryGetValue(id,out var row) || !Ordinary(row) || row.Parent is long parent &&
-                (!chosen.Contains(parent) || !identity.Rows.TryGetValue(parent,out var root) ||
-                    root.Parent.HasValue || root.System!=row.System || identity.HasChildren(id)))return null;
-        if(!ids.Any(identity.HasChildren))return chosen;
+        {
+            if(!identity.Rows.TryGetValue(id,out var row) || !Ordinary(row))return null;
+            if(row.Parent is not long parent)continue;
+            if(!identity.Rows.TryGetValue(parent,out var root) || !Ordinary(root) ||
+                root.Parent.HasValue || root.System!=row.System || identity.HasChildren(id))return null;
+            if(!chosen.Contains(parent))retainedRoots.Add(parent);
+        }
+        if(retainedRoots.Count==0 && !ids.Any(identity.HasChildren))return new(chosen,[]);
+        // A surviving family has its own exact financial witness. Do not
+        // admit partial/linked graphs or m²/formula-based family operands.
+        if(retainedRoots.Count!=0 && (financial.Graph is not {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false} ||
+            DependentReplacement(financial.Graph) || financial.SummaryLink is not null))return null;
         var physical=new HashSet<long>(chosen);
+        var retained=new HashSet<long>(retainedRoots);
+        static bool LiteralFamily(SqlEstimateIdentityOriginal.Row row) => Ordinary(row) &&
+            row.Manual.Value is null && row.Formulas.Value is (null or "" or "{}");
+        if(retainedRoots.Any(id=>!LiteralFamily(identity.Rows[id])))return null;
         foreach(var row in identity.Rows.Values)
-            if(row.Parent is long parent && chosen.Contains(parent))
+            if(row.Parent is long parent && (chosen.Contains(parent) || retainedRoots.Contains(parent)))
             {
                 if(identity.Rows[parent].Parent.HasValue || identity.Rows[parent].System!=row.System ||
                     !Ordinary(row) || identity.HasChildren(row.Id))return null;
-                physical.Add(row.Id);
+                if(retainedRoots.Contains(parent))
+                {
+                    if(!LiteralFamily(row))return null;
+                    if(!chosen.Contains(row.Id))retained.Add(row.Id);
+                }
+                else physical.Add(row.Id);
             }
-        return physical.Count<=EstimateDragPlan.MaxPositions?physical:null;
+        return physical.Count+retained.Count<=EstimateDragPlan.MaxPositions?
+            new(physical,retained.Order().ToArray()):null;
     }
 
     internal static Task<SqlWritePreparedCommand> PreparePositionRemovalAsync(string connection,SqlEstimateIdentityOriginal owner,
@@ -56,11 +77,12 @@ internal sealed partial class SqlEstimateIdentityCommand
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:shown);
             if(!checkpoint.Cursor.IsCompletedContinuationOf(shown) || checkpoint.Cursor.Version!=shown.Version ||
                 !checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) || owner.Owner.ProtocolEpoch!=shown.ProtocolEpoch ||
-                PositionRemovalMembers(owner,financial,selected.Select(row=>(long)row.Id).ToArray()) is not {} members ||
+                PositionRemovalMembers(owner,financial,selected.Select(row=>(long)row.Id).ToArray()) is not {} selection ||
                 document.ContractId!=owner.Owner.ContractId || document.Locked ||
                 document.MoneyFromStages || document.NativePositionOrders is not {} orders || orders.Count!=document.Positions ||
                 selected.Any(row=>row.SortKey<0 || row.SortKey>=document.Rows.Count || !ReferenceEquals(document.Rows[row.SortKey],row)))
                 throw RemovalChanged();
+            var members=selection.Physical;
             var physical=members.Count==selected.Length?selected:document.PositionsInOrder.Where(row=>members.Contains(row.Id)).ToArray();
             var ids=physical.Select(row=>(long)row.Id).ToArray();
             if(ids.Length!=members.Count || !members.SetEquals(ids) || physical.Any(row=>
@@ -69,7 +91,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 owner.Rows[row.Id].Parent!=row.ParentPositionId || owner.Rows[row.Id].System!=row.SystemId))throw RemovalChanged();
             var systems=ids.Select(id=>owner.Rows[id].System).Distinct().ToArray();
             var touched=systems.ToHashSet();
-            var source=ReadResize(conn,tx,owner,systems,ids,[],ct);
+            var source=ReadResize(conn,tx,owner,systems,ids,[],ct,retainedIds:selection.Retained);
             var peers=orders.Where(e=>touched.Contains(e.Value.SystemId)).ToArray();
             if(peers.Length!=source.Orders.Count || peers.Any(e=>!source.Orders.TryGetValue(e.Key,out var order) ||
                 e.Value.SystemId!=source.Sections[e.Key] || e.Value.Order!=order || e.Value.ParentId!=source.Parents[e.Key] ||
@@ -78,7 +100,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 source.Tables[1].Select(q=>Number(q,"position_id")).Distinct().Count()!=source.Tables[1].Count ||
                 source.Tables[2].Count!=0 || source.Tables[3].Count!=0) throw RemovalChanged();
             var hasComponents=physical.Any(row=>row.IsSub);
-            foreach(var native in source.Tables[0])
+            foreach(var native in source.Tables[0].Concat(source.RetainedRows))
             {
                 var id=Number(native);
                 bool ShownPrice(string field)=>native.TryGetValue(field,out var scalar) &&
@@ -89,10 +111,20 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             var procurementIds=source.Tables[1].Select(q=>Number(q)).ToArray();
             if(procurementIds.Any(id=>id<=0) || procurementIds.Distinct().Count()!=procurementIds.Length)throw RemovalChanged();
-            var removal=new PositionRemoval(ids,procurementIds);
+            var removal=new PositionRemoval(ids,procurementIds,selection.Retained);
             RequirePositionRemovalBoundary(conn,tx,owner.Owner,removal,false,ct);
+            // The common replacement proof compares all retained graph peers
+            // and raw monetary terms. For this independent KP the only graph
+            // delta is the physically removed IDs; no act/stage writer is used.
+            ExcelReplacementTerms? terms=null;
+            if(selection.Retained.Length!=0)
+            {
+                var retained=RetainReplacementPeers(financial.Graph,members);
+                terms=new(retained,ReadDependentReplacementTerms(conn,tx,owner.Owner,retained,members,ct,
+                    exactActChanges:[]),true);
+            }
             var cmd=new SqlEstimateIdentityCommand(owner,new ResizePlan(systems,source,[],null,[],removal),
-                Guid.NewGuid(),session,null,null);
+                Guid.NewGuid(),session,null,null,terms);
             return SqlWriteExecutor.Prepare(cmd.Intent,cmd);
         },CancellationToken.None);
 

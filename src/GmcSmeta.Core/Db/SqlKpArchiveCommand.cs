@@ -211,7 +211,7 @@ public static partial class SqlServerWorkspace
                 throw new SqlWriteDependencyException("Состав этапов КП изменился.");
             if (!group && !archive) RequireNoStage(conn, tx, root, snapshot);
             var states = ids.Order().ToDictionary(id => id, id =>
-                ReadKpArchiveState(conn, tx, id, KpArchiveKey(id), archive: archive, legalEnabled: true,
+                ReadKpArchiveState(conn, tx, id, archive: archive, legalEnabled: true,
                     snapshot: snapshot, groupRoot: group ? root : null));
             var owner = states[root];
             if (owner.Locked != false || owner.StageRest != false || owner.Header[20].Value is not null ||
@@ -278,7 +278,7 @@ public static partial class SqlServerWorkspace
                 var id = checked((int)baseId);
                 if (!MatchesGroupMembership(conn, tx, id, [id, root], snapshot))
                     throw InvalidHistoricalLink("base-incoming");
-                parent = ReadKpArchiveState(conn, tx, id, KpArchiveKey(id), archive: false, legalEnabled: true,
+                parent = ReadKpArchiveState(conn, tx, id, archive: false, legalEnabled: true,
                     snapshot: snapshot);
                 if (parent.ObjectId != owner.ObjectId || parent.ObjectArchived != false ||
                     parent.Locked != false || parent.StageRest != false || parent.BaseContractId is not null ||
@@ -513,7 +513,7 @@ public static partial class SqlServerWorkspace
                     throw new SqlWriteDependencyException("Реквизиты или исходное состояние архива КП изменились.");
             }
             foreach (var (id, native) in before)
-                if (WritesMarker(id)) ApplyKpArchiveMarker(conn, tx, id, KpArchiveKey(id), archived: Archive, marker, native);
+                if (WritesMarker(id)) ApplyKpArchiveMarker(conn, tx, id, archived: Archive, marker, native);
             var receipt = new SqlWriteReceipt(intent, before.Where(p=>WritesMarker(p.Key)).Select(p => new SqlWriteAppliedChange(
                 Target(p.Key, "kp_archive_marker"), SqlWriteValue.From(p.Value.Marker), SqlWriteValue.From(marker))));
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);

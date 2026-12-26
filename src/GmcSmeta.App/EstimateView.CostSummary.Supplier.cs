@@ -542,6 +542,8 @@ public partial class EstimateView
         if (mode is not ("kp" or "sup" or "same") || !FitsSummarySupplierSelection(batch))
             return;
         var mixedAssignment = missing.Length != 0 && !firstAssignment;
+        var parked = pendingBurst is null && same && mixedAssignment && hasFacts && rows.Length == 1
+            ? CaptureMixedSummaryDraft(hit,ids) : null;
         var groupKeys = same ? groups.Select(g => g.Key).ToArray() : null;
         var allowNewName = (missing.Length != 0 || batch.Length <= SqlMaterialSupplierCreateCommand.MaxMaterialsReassignmentPositions) &&
             _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true;
@@ -566,7 +568,8 @@ public partial class EstimateView
             batch.All(target => ReferenceEquals(originals.GetValueOrDefault(target.Id), target.SelectedOriginal) &&
                 (same ? SameFirstSupplierMember(target.Row, target.SelectedOriginal,hasFacts)
                       : target.Row.PositionId == target.Id && SummarySupplierLeafMode(mode, true, target.Row, target.SelectedOriginal,hasFacts)));
-        bool Ready() => !HasGridEdit(SummaryGrid) && OwnerCurrent() && (pendingBurst is null
+        bool Ready() => (!HasGridEdit(SummaryGrid) || parked is not null && MixedDraftStillEditing(parked)) &&
+            (parked is null || !parked.Interrupted && MixedDraftCellCurrent(parked)) && OwnerCurrent() && (pendingBurst is null
             ? !_scopedWritePending && ScopedSummaryInputReady(estimate)
             : firstAssignment && PendingFirstSummarySupplierSelection(rows) is {} live && ReferenceEquals(live.Burst,pendingBurst) &&
                 live.Targets.Length==batch.Length && live.Targets.Zip(batch).All(pair=>pair.First.Id==pair.Second.Id &&
@@ -576,8 +579,23 @@ public partial class EstimateView
 
         _summarySupplierReadPending = true;
         Action<PendingCellOutcome>? pending = null;
+        void CellMoved(object? sender,EventArgs args)
+        {
+            if (parked is not null && (!ReferenceEquals(SummaryGrid.CurrentCell.Item,parked.Edit.Row) ||
+                !ReferenceEquals(SummaryGrid.CurrentCell.Column,parked.Edit.Column))) parked.Interrupted=true;
+        }
         try
         {
+            if (parked is not null)
+            {
+                if (!MixedDraftStillEditing(parked)) return;
+                _mixedSummaryDraft=parked;
+                SummaryGrid.CurrentCellChanged+=CellMoved;
+                // Cancel, never commit, the label before opening the supplier modal.
+                parked.Suspended=true;
+                if (!SummaryGrid.CancelEdit(DataGridEditingUnit.Cell)) return;
+                if (!GridEditInteraction.FinishIdleRowEdit(SummaryGrid,()=>MixedDraftCellCurrent(parked)) || !Ready()) return;
+            }
             var currentNames = batch.Select(row => row.SelectedOriginal.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray();
             var dialog = new PromptDialog("Поставщик",
                 same ? $"Поставщик для {groups.Length} групп ({batch.Length} позиций). " +
@@ -605,6 +623,7 @@ public partial class EstimateView
             // input gets its label after native resolution; neither label is a write original.
             if (pendingBurst is null && (!same || supplierNames.Contains(input, StringComparer.Ordinal)))
                 pending = BeginSummaryDisplay(rows, "supplier", input, OwnerCurrent);
+            if (parked is not null) parked.LookupStarted=true;
             var capturedData = _costSummaryData;
             IReadOnlyDictionary<long, CostSummaryRow>? labels = null;
             string? resolvedName = null;
@@ -743,8 +762,9 @@ public partial class EstimateView
                             t.SelectedOriginal.SupplierName)), resolvedId, resolvedName) : null;
             var cellOutcome = pending;
             pending = null;
+            if (parked is not null) parked.Command=prepared;
             await SubmitScopedCellAsync(prepared, ids, "Поставщик выбранных позиций", "supplier", input,
-                ownerBeforeAdmission: OwnerCurrent, cellOutcome: outcome => NotifyPendingCellOutcome(cellOutcome, outcome),
+                ownerBeforeAdmission: () => OwnerCurrent() && (parked is null || !parked.Interrupted && MixedDraftCellCurrent(parked)), cellOutcome: outcome => NotifyPendingCellOutcome(cellOutcome, outcome),
                 displayAccepted: () =>
                 {
                     if (draft is not null && ReferenceEquals(capturedData, _costSummaryData))
@@ -760,6 +780,11 @@ public partial class EstimateView
         {
             NotifyPendingCellOutcome(pending, PendingCellOutcome.Rejected);
             _summarySupplierReadPending = false;
+            if (parked is not null)
+            {
+                SummaryGrid.CurrentCellChanged-=CellMoved;
+                FinishMixedSummaryDraft(parked);
+            }
         }
     }
 }

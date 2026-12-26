@@ -177,9 +177,13 @@ public static class MaterialsProjection
 
     public sealed record SupplierGroup(string Supplier, List<CostMaterialsPosition> Members, decimal Cost);
 
+    internal static IEnumerable<(string Key,List<CostMaterialsPosition> Members)> SupplierBands(
+        IEnumerable<CostMaterialsPosition> top,CancellationToken token=default) =>
+        CostViewGroups.BySupplier(top,static p=>p.Supplier,token);
+
     public static IEnumerable<SupplierGroup> SupplierGroups(IEnumerable<CostMaterialsPosition> top)
     {
-        foreach (var g in CostViewGroups.BySupplier(top, static p => p.Supplier))
+        foreach (var g in SupplierBands(top))
             yield return new SupplierGroup(g.Key, g.Members, g.Members.Sum(p => (p.UnitCost ?? 0m) * p.Qty));
     }
 }

@@ -3825,3 +3825,29 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1847 — 02.5 — Пакетное назначение/снятие существующего поставщика — CODE READY (узкий набор)
 
 - [ ] Сводная ordinary KP → уже открытые Материалы → возврат: несколько existing procurement, в том числе native NULL→B и A→NULL. Exact ID/native fact/supplier/source каждого в обеих исходных публикациях, captured real FIFO completion; тот же PreparedSummarySupplierRows и один общий display projection/index/search/groups. Borrowed rows read-only до completion; rollback/unknown/readback прежние. Первый INSERT/новый справочник, холодная вкладка и независимый следующий ввод не разрешены. SQL/Windows замер отдельно; Contract.Membership conflict для next input требует отдельного доказательства.
+
+
+<a id="s01-accept-a1848"></a>
+
+## A1848 — 06.2 — Строгий допуск штатных маркеров без meta.rev — CODE READY (узкий набор)
+
+- [ ] Folder mode native NULL/пустая строка и архив КП yyyy-MM-dd проходят один typed InsertMarker из положительного long; strict guard знает только locally-created SqlCommand, exact connection/tx, полный INSERT + неизменный SqlDmlCount @@ROWCOUNT suffix, ровно два input nvarchar с точным размером/именем/значениями. Registration scoped by finally; непроверенный текст/ключ/rev запрещён. Архивный exact marker OUTER APPLY сохраняет absence vs physical NULL и lock режима. На изолированном SQL проверить permissive только известные три маршрута, strict отказ rev/произвольным SQL и rollback, archive/restore. Папка→корзина всё ещё требует своего writer.
+
+
+<a id="s01-accept-a1849"></a>
+
+## A1849 — 06.3 — Удаление отдельных прямых комплектующих — CODE READY (узкий набор)
+
+- [ ] Ordinary standalone family, выбран только прямой child/несколько детей. Native union forest включает retained root/siblings в witness, но физический cascade/journal/receipt сохраняет исключительно выбранные ID. Exact retained full native values, parent/section, procurement/catalog/supplier, before/after common financial terms; compaction отдельно. Own Undo восстанавливает только удалённые ID с proved live root через opt-in RestoreOrder, terminal digest; Redo тот же CAS. Запрет неполного графа, m², формульной/глубокой/linked family, stage/KS/movements. Windows/SQL: отдельный ребёнок, чужая правка retained root/sibling, refusal/unknown, собственная отмена/видимые суммы.
+
+<a id="s01-accept-a1850"></a>
+
+## A1850 — 03.1/03.2 — Mixed supplier и активный редактор Сводной — CODE READY (узкий набор)
+
+- [ ] Одна выбранная ordinary mixed group с фактом/отсутствующей закупкой и открытым name/unit: до supplier modal raw и выделение parked без commit; штатный supplier writer получает свой Undo. После confirmed own receipt, exact native before/after, ordered physical IDs и публикации редактор той же группы открывается без отправки. Следующий Enter через штатный writer со своим Undo. При несовпадении/peer/unknown raw один раз в recovery, без replay. В редком raw-sale случае полный ReadScopedSummarySnapshot той же транзакции только при verified mixed receipt; не оптимизация SQL. Проверить controlled Windows/SQL и остальные pending FIFO варианты отдельно.
+
+<a id="s01-accept-a1851"></a>
+
+## A1851 — 04.2 — Адресная перерисовка групп Материалов после смены поставщика — CODE READY (узкий набор)
+
+- [ ] Existing ordinary supplier transition, режимы sup/sup_same, exact published before/after membership и native IDs/immutable row instance/order. Переиспользуются неизменённые ветви; затронутые old/new groups, totals/index/filter/disclosure — по общему MaterialsProjection. Active editor/rollbacks/own Undo и SQL guards прежние; mismatch вызывает полный штатный пересчёт. Живая приёмка, fact/company/linked/legal отдельно.

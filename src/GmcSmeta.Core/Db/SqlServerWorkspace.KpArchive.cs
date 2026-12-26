@@ -60,19 +60,18 @@ public static partial class SqlServerWorkspace
         // The metadata comparison above already checked whether the legal
         // columns exist. Only legacy callers without a snapshot need a probe.
         var legalEnabled = original is null ? SqlServerAgreements.Enabled(conn, tx) : original.Document.LegalIdentity is not null;
-        var key = KpArchiveKey(documentId);
-        var before = ReadKpArchiveState(conn, tx, documentId, key, archived, legalEnabled);
+        var before = ReadKpArchiveState(conn, tx, documentId, archived, legalEnabled);
         if ((before.Marker is not null) == archived) return false;
 
         // A historical NULL marker means active, just like IsKpArchived.
         // Reuse its key instead of attempting a conflicting INSERT.
         var marker = archived ? DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null;
-        ApplyKpArchiveMarker(conn, tx, documentId, key, archived, marker, before);
+        ApplyKpArchiveMarker(conn, tx, documentId, archived, marker, before);
         BumpRevision(conn, tx);
 
         // Audit/metadata triggers can alter the marker after DML. Prove the
         // persisted owner, eligibility and exact value before acknowledging it.
-        var after = ReadKpArchiveState(conn, tx, documentId, key, archived, legalEnabled);
+        var after = ReadKpArchiveState(conn, tx, documentId, archived, legalEnabled);
         if (after != (before with { MarkerExists = archived, Marker = marker, Header = after.Header }) ||
             !before.Header.SequenceEqual(after.Header))
             throw new DBConcurrencyException("Состояние КП изменилось при архивировании.");
@@ -84,20 +83,22 @@ public static partial class SqlServerWorkspace
     // The caller owns admission, locked preimage, terminal postimage and commit.
     // Marker DML and business audit are shared by both write protocols.
     private static void ApplyKpArchiveMarker(SqlConnection conn, SqlTransaction tx, long documentId,
-        string key, bool archived, string? marker, KpArchiveState before)
+        bool archived, string? marker, KpArchiveState before)
     {
-        using (var write = new SqlCommand(archived
-            ? before.MarkerExists
-                ? "UPDATE dbo.meta SET [value]=@date WHERE [key]=@key AND [value] IS NULL"
-                : "INSERT dbo.meta ([key],[value]) VALUES (@key,@date)"
-            : "DELETE dbo.meta WHERE [key]=@key", conn, tx))
+        int count;
+        if (archived && !before.MarkerExists)
+            count = InsertArchiveMarker(conn, tx, documentId, marker);
+        else
         {
-            write.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = key;
+            using var write = new SqlCommand(archived
+                ? "UPDATE dbo.meta SET [value]=@date WHERE [key]=@key AND [value] IS NULL"
+                : "DELETE dbo.meta WHERE [key]=@key", conn, tx);
+            write.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = KpArchiveKey(documentId);
             if (marker is not null)
                 write.Parameters.Add("@date", SqlDbType.NVarChar, 32).Value = marker;
-            if (SqlDmlCount.Execute(write) != 1)
-                throw new DBConcurrencyException("Состояние архива изменилось.");
+            count = SqlDmlCount.Execute(write);
         }
+        if (count != 1) throw new DBConcurrencyException("Состояние архива изменилось.");
         Log(conn, tx, "contract", documentId, archived ? "archive_kp" : "unarchive_kp",
             before.Name ?? "", documentId, before.ObjectId);
     }
@@ -107,8 +108,10 @@ public static partial class SqlServerWorkspace
         bool? Locked, bool MarkerExists, string? Marker, SqlWriteValue[] Header);
 
     private static KpArchiveState ReadKpArchiveState(SqlConnection conn, SqlTransaction tx,
-        long documentId, string key, bool archive, bool legalEnabled, bool snapshot = false, long? groupRoot = null)
+        long documentId, bool archive, bool legalEnabled, bool snapshot = false, long? groupRoot = null)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(documentId);
+        var key = KpArchiveKey(documentId);
         // Read the marker and owner together, preserving an absent key vs a
         // physical row with NULL. The standalone archive needs the dependent
         // range fence; restoration permits historical dependencies. The group
@@ -128,7 +131,7 @@ public static partial class SqlServerWorkspace
             + (legalEnabled ? ",c.agreement_id,c.annex_number" : "")
             + @" FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
                  JOIN dbo.objects o WITH (UPDLOCK,HOLDLOCK) ON o.id=c.object_id
-                 LEFT JOIN dbo.meta km WITH (UPDLOCK,HOLDLOCK) ON km.[key]=@key
+                 OUTER APPLY (SELECT [key],[value] FROM dbo.meta WITH (UPDLOCK,HOLDLOCK) WHERE [key]=@key) km
                  WHERE c.id=@id";
         if (snapshot)
             sql = sql.Replace(" WITH (UPDLOCK,HOLDLOCK)", "", StringComparison.Ordinal);

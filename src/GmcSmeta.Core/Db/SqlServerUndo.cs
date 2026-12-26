@@ -537,7 +537,8 @@ public static partial class SqlServerUndo
 
     // Validate the entire forest before enabling IDENTITY_INSERT. SQL int,
     // smallint and bigint may all occur in snapshots from earlier deployments.
-    internal static List<Dictionary<string, object?>> RestoreOrder(List<Dictionary<string, object?>> rows)
+    internal static List<Dictionary<string, object?>> RestoreOrder(List<Dictionary<string, object?>> rows,
+        IReadOnlySet<long>? provedLiveRoots = null)
     {
         var roots = new List<Dictionary<string, object?>>(rows.Count);
         var children = new Dictionary<long, List<Dictionary<string, object?>>>();
@@ -546,7 +547,8 @@ public static partial class SqlServerUndo
         {
             if (!ids.Add(SqlInteger.RequireInt64(row["id"])))
                 throw new InvalidOperationException("Повторяющийся ID в снимке.");
-            if (!row.TryGetValue("parent_id", out var value) || value is null or DBNull)
+            if (!row.TryGetValue("parent_id", out var value) || value is null or DBNull ||
+                provedLiveRoots?.Contains(SqlInteger.RequireInt64(value))==true)
                 roots.Add(row);
             else
             {
@@ -555,6 +557,8 @@ public static partial class SqlServerUndo
                 group.Add(row);
             }
         }
+        if(provedLiveRoots is not null && (ids.Overlaps(provedLiveRoots) || provedLiveRoots.Any(id=>id<=0)))
+            throw new InvalidOperationException("Сохраняемый родитель входит в восстанавливаемые строки.");
         for (var i = 0; i < roots.Count; i++)
             if (children.TryGetValue(SqlInteger.RequireInt64(roots[i]["id"]), out var group))
                 roots.AddRange(group);
@@ -565,13 +569,16 @@ public static partial class SqlServerUndo
 
     /// <summary>Восстановление исходных ID в транзакции вызывающей команды.</summary>
     internal static void InsertRows(SqlConnection conn, SqlTransaction tx, string table,
-        List<Dictionary<string, object?>> rows, Dictionary<string, object?>? overrides = null)
+        List<Dictionary<string, object?>> rows, Dictionary<string, object?>? overrides = null,
+        IReadOnlySet<long>? provedLiveRoots = null)
     {
         if (rows.Count == 0) return;
         if (table is not ("systems" or "positions" or "procurement" or "movements" or "shipment_lines" or
             "acts" or "smr_costs" or "spec_revisions" or "act_lines"))
             throw new InvalidOperationException("Неизвестная таблица восстановления.");
-        var batch = RestoreOrder(rows);
+        if(provedLiveRoots is not null && (table!="positions" || overrides is not null))
+            throw new InvalidOperationException("Живой родитель допустим только для точного восстановления позиций.");
+        var batch = RestoreOrder(rows,provedLiveRoots);
         var cols = batch[0].Keys.Concat(overrides?.Keys.AsEnumerable() ?? []).Distinct().ToList();
         if (batch.Any(row => row.Count != batch[0].Count || row.Keys.Any(k => !batch[0].ContainsKey(k))))
             throw new InvalidOperationException("Неодинаковые поля строк в снимке.");

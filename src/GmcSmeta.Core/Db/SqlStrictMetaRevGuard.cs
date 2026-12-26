@@ -136,6 +136,13 @@ internal sealed class SqlStrictMetaRevGuard : IObserver<DiagnosticListener>,
             (tokens.Any(t => t.Kind == 's' && t.Text.TrimEnd(' ') == "rev") ||
              command.Parameters.Cast<SqlParameter>().Any(p => p.Value is string text &&
                  text.TrimEnd(' ').Equals("rev", StringComparison.OrdinalIgnoreCase)))) Reject("literal-or-parameter-rev");
+        // The two native marker INSERTs have no WHERE. Only the exact command of the
+        // typed writer, including SqlDmlCount's appended SELECT, can take this path.
+        if (SqlServerWorkspace.IsExactMarkerInsert(command) is bool validInsert)
+        {
+            if (!validInsert) Reject("unproved-native-marker-insert");
+            return;
+        }
         for (var i = 0; i < tokens.Count; i++)
         {
             var token = tokens[i];

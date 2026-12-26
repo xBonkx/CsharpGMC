@@ -22,9 +22,14 @@ internal sealed class MaterialsVisibleRows
     // init-only properties. Keep every search predicate in an immutable entry
     // so a cancelled worker cannot observe a partly updated WPF row.
     private readonly record struct Entry(Row Row, string Name, string SystemLabel, string Supplier, int Parent, long SystemId,
-        bool IsSystemHeader, bool IsGroup, bool NoCost, bool NoPrice);
+        bool IsSystemHeader, bool IsGroup, bool NoCost, bool NoPrice,
+        CostMaterialsPosition? Source,string? SupplierBranch,long[]? SupplierMembers);
+    private static CostMaterialsPosition? SupplierLeafSource(Row row) =>
+        row.Source is {} source && (row.Parent?.SupplierBranch is not null || row.Parent?.Parent?.SupplierBranch is not null) ? source:null;
+
     private static Entry CaptureEntry(Row row, int parent) => new(row, row.Name, row.SystemLabel, row.Supplier,
-        parent, row.SystemId, row.IsSystemHeader, row.IsGroup, row.NoCostFlag, row.NoPriceFlag);
+        parent, row.SystemId, row.IsSystemHeader, row.IsGroup, row.NoCostFlag, row.NoPriceFlag,
+        SupplierLeafSource(row),row.SupplierBranch,row.SupplierBranch is null?null:row.MemberIds);
 
     internal static bool SystemMatches(long id, long? system) => system is null || system == id;
 
@@ -205,8 +210,11 @@ internal sealed class MaterialsVisibleRows
             r.SystemId != e.SystemId || r.IsSystemHeader != e.IsSystemHeader ||
             r.IsGroup != e.IsGroup)
             return false;
+        if (r.SupplierBranch!=e.SupplierBranch) return false;
+        var source=SupplierLeafSource(r);var members=r.SupplierBranch is null?null:r.MemberIds;
         if (r.Name == e.Name && r.SystemLabel == e.SystemLabel && r.Supplier == e.Supplier &&
-            r.NoCostFlag == e.NoCost && r.NoPriceFlag == e.NoPrice) return true;
+            r.NoCostFlag == e.NoCost && r.NoPriceFlag == e.NoPrice &&
+            ReferenceEquals(source,e.Source) && ReferenceEquals(members,e.SupplierMembers)) return true;
         var next = e with
         {
             Name = r.Name,
@@ -214,6 +222,8 @@ internal sealed class MaterialsVisibleRows
             Supplier = r.Supplier,
             NoCost = r.NoCostFlag,
             NoPrice = r.NoPriceFlag,
+            Source = source,
+            SupplierMembers = members,
         };
         updated ??= (Entry[])_entries.Clone();
         updated[i] = next;
@@ -225,6 +235,59 @@ internal sealed class MaterialsVisibleRows
              (!string.IsNullOrWhiteSpace(cache.Query) &&
                 (next.Name != e.Name || next.SystemLabel != e.SystemLabel || next.Supplier != e.Supplier))))
             cache = null;
+        return true;
+    }
+
+    // The full published hierarchy (not the filtered ItemsSource) under the exact
+    // captured view owner. Its rows are opaque references on this worker. Validate
+    // both the canonical header order of member IDs and the physical leaf instances
+    // before lending an unchanged branch; merged leaves need not be contiguous by ID.
+    internal bool TryComposeSupplierBranches(IReadOnlyList<CostMaterialsPosition> ordered,
+        IReadOnlyDictionary<long,CostMaterialsPosition> before,IReadOnlyDictionary<long,CostMaterialsPosition> after,
+        IReadOnlySet<string> changed,List<Row> result,Func<List<CostMaterialsPosition>,List<Row>> format,CancellationToken token)
+    {
+        var blocks=new Dictionary<string,(int Start,int End,long[] Members)>(StringComparer.Ordinal);
+        var seen=new HashSet<long>();string? branch=null;int start=0;
+        for(var i=0;i<=_entries.Length;i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if(i==_entries.Length || _entries[i].IsSystemHeader)
+            {
+                if(branch is not null && (_entries[start].SupplierMembers is not {Length:>0} ids ||
+                    !blocks.TryAdd(branch,(start,i,ids))))return false;
+                if(i==_entries.Length)break;
+                if(_entries[i].Parent!=-1 || _entries[i].SupplierBranch is not {} key)return false;
+                branch=key;start=i;
+            }
+            else if(branch is null)return false;
+            else if(!_entries[i].IsGroup)
+            {
+                var old=_entries[i].Source;
+                if(old is not {ParentId:null} || old.Supplier!=branch || !seen.Add(old.Id) ||
+                    !after.TryGetValue(old.Id,out var next) || !ReferenceEquals(before.GetValueOrDefault(old.Id,next),old))return false;
+            }
+        }
+        if(seen.Count!=ordered.Count)return false;
+        var offsets=new Dictionary<string,int>(StringComparer.Ordinal);
+        foreach(var next in ordered)
+        {
+            token.ThrowIfCancellationRequested();var old=before.GetValueOrDefault(next.Id,next);
+            var ordinal=offsets.GetValueOrDefault(old.Supplier);
+            if(!blocks.TryGetValue(old.Supplier,out var block) || ordinal>=block.Members.Length ||
+                block.Members[ordinal]!=next.Id || !seen.Contains(next.Id))return false;
+            offsets[old.Supplier]=ordinal+1;
+        }
+        if(blocks.Any(b=>offsets.GetValueOrDefault(b.Key)!=b.Value.Members.Length))return false;
+        foreach(var (key,members) in MaterialsProjection.SupplierBands(ordered,token))
+        {
+            token.ThrowIfCancellationRequested();
+            if(changed.Contains(key))result.AddRange(format(members));
+            else
+            {
+                if(!blocks.TryGetValue(key,out var block))return false;
+                for(var i=block.Start;i<block.End;i++)result.Add(_entries[i].Row);
+            }
+        }
         return true;
     }
 

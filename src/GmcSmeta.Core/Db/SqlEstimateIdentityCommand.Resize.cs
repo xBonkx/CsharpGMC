@@ -9,7 +9,7 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlEstimateIdentityCommand
 {
-    private sealed record ResizeState(long[] Ids,Dictionary<long,int> Orders,Dictionary<long,long> Sections,Dictionary<long,long?> Parents,List<NativeRow>[] Tables,string Digest);
+    private sealed record ResizeState(long[] Ids,Dictionary<long,int> Orders,Dictionary<long,long> Sections,Dictionary<long,long?> Parents,List<NativeRow>[] Tables,string Digest,List<NativeRow> RetainedRows,string? RetainedDigest);
     private sealed record ResizePlan(long[] Systems,ResizeState Source,CopiedRow[] Input,ResizeState? Restore,long[] Catalog,PositionRemoval? Removal=null);
     private readonly ResizePlan? resize;
     // Retained only by this history step. Never accepted without the matching SQL artifact.
@@ -95,7 +95,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         shown.Formulas.MatchesNative(native["formulas"]);
 
     private static ResizeState ReadResize(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal owner,
-        long[] systems,long[] ids,long[] absent,CancellationToken ct,bool sectionDelete=false)
+        long[] systems,long[] ids,long[] absent,CancellationToken ct,bool sectionDelete=false,long[]? retainedIds=null)
     {
         if((owner.EstimateCells?SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,owner.Owner.ContractId,ct):
             SqlFinancialGraphOriginal.ReadIdentity(conn,tx,owner.Owner.ContractId))!=owner.Owner) throw ResizeConflict();
@@ -149,9 +149,22 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
         var tables=ResizeTables.Select(_=>new List<NativeRow>()).ToArray();
         var live=ids.ToHashSet();
-        var all=live.Concat(absent).ToHashSet();
-        if(live.Count!=ids.Length || all.Count!=ids.Length+absent.Length || !live.IsSubsetOf(orders.Keys)) throw ResizeConflict();
-        RequireResizeFamily(live,sections,parents);
+        var kept=(retainedIds??[]).ToHashSet();
+        var members=live.Concat(kept).ToHashSet();
+        var all=members.Concat(absent).ToHashSet();
+        if(live.Count!=ids.Length || kept.Count!=(retainedIds?.Length??0) || members.Count!=live.Count+kept.Count ||
+            all.Count!=members.Count+absent.Length || !members.IsSubsetOf(orders.Keys))throw ResizeConflict();
+        RequireResizeFamily(members,sections,parents);
+        // Same native row/ledger reads; keep survivors separate from the
+        // physical preimage so neither cascade nor inverse can consume them.
+        var retained=Enumerable.Range(0,ResizeTables.Length+2).Select(_=>new List<NativeRow>()).ToArray();
+        void Capture(int index,List<NativeRow> rows,string idField)
+        {
+            if(kept.Count==0){tables[index].AddRange(rows);return;}
+            foreach(var row in rows)
+                if(kept.Contains(Number(row,idField)))retained[index].Add(row);
+                else tables[index].Add(row);
+        }
         foreach(var group in absent.Chunk(256))
         {
             var keys=Keys(group);
@@ -165,37 +178,66 @@ internal sealed partial class SqlEstimateIdentityCommand
             using var cancel=SqlReadCancellation.Register(guard,ct);
             if(SqlReadCancellation.Scalar(guard,ct)!=null) throw ResizeConflict();
         }
-        foreach(var group in live.Order().Chunk(256))
+        foreach(var group in members.Order().Chunk(256))
         {
             var keys=Keys(group);
             var rows=Load($"SELECT p.* FROM dbo.positions p{hold} WHERE p.id IN ({keys}) ORDER BY p.id");
-            if(rows.Any(r=>!live.Contains(Number(r)) || r["stage_src"]!=null || !sectionDelete &&
+            if(rows.Any(r=>!members.Contains(Number(r)) || r["stage_src"]!=null || !sectionDelete &&
                 (r["out_of_kp"] is null || SqlFlag.Require(r["out_of_kp"]) || Area.IsSummary(r["extra_json"] as string)) ||
                 Number(r,"system_id")!=sections[Number(r)] || OptionalId(r,"parent_id")!=parents[Number(r)]))
                 throw ResizeConflict();
-            tables[0].AddRange(rows);
+            Capture(0,rows,"id");
             if(Load($"SELECT id FROM dbo.positions{hold} WHERE stage_src IN ({keys}) ORDER BY id").Count!=0 ||
                Load($"SELECT id FROM dbo.act_lines{hold} WHERE position_id IN ({keys}) ORDER BY id").Count!=0 ||
-               Load($"SELECT id FROM dbo.positions{hold} WHERE parent_id IN ({keys}) ORDER BY id").Any(r=>!live.Contains(Number(r))))
+               Load($"SELECT id FROM dbo.positions{hold} WHERE parent_id IN ({keys}) ORDER BY id").Any(r=>!members.Contains(Number(r))))
                 throw new SqlWriteDependencyException("Позиции связаны с этапом, актом или чужими комплектующими.");
+            var priorRetainedProcurement=retained[1].Count;
             for(var i=1;i<tables.Length;i++)
             {
                 var links=Load($"SELECT * FROM dbo.{ResizeTables[i]}{hold} WHERE position_id IN ({keys}) ORDER BY id");
-                if(links.Any(r=>!live.Contains(Number(r,"position_id")) || i==2 && r["shipment_id"]!=null)) throw ResizeConflict();
-                tables[i].AddRange(links);
+                if(links.Any(r=>!members.Contains(Number(r,"position_id")) || i==2 && r["shipment_id"]!=null)) throw ResizeConflict();
+                Capture(i,links,"position_id");
             }
             if(Load($"SELECT l.id,h.id AS header_id FROM dbo.shipment_lines l{hold} LEFT JOIN dbo.shipments h{hold} ON h.id=l.shipment_id AND h.fixed=0 AND h.object_id=@object WHERE l.position_id IN ({keys}) ORDER BY l.id").Any(r=>r["header_id"]==null))
                 throw ResizeConflict();
             // The deleted ledger is restored by identity. Retain the exact shared
             // directory targets, without changing or restoring directory records.
-            if(Load($"SELECT p.id,c.id AS catalog_id,c.[key] FROM dbo.positions p{hold} LEFT JOIN dbo.catalog_items c{hold} ON p.catalog_item_id=c.id WHERE p.id IN ({keys}) AND p.catalog_item_id IS NOT NULL ORDER BY p.id").Any(r=>r["catalog_id"]==null) ||
-               Load($"SELECT q.id,s.id AS supplier_id,s.name FROM dbo.procurement q{hold} LEFT JOIN dbo.suppliers s{hold} ON q.supplier_id=s.id WHERE q.position_id IN ({keys}) AND q.supplier_id IS NOT NULL ORDER BY q.id").Any(r=>r["supplier_id"]==null))
-                throw ResizeConflict();
+            var catalog=Load($"SELECT p.id,c.id AS catalog_id,c.[key] FROM dbo.positions p{hold} LEFT JOIN dbo.catalog_items c{hold} ON p.catalog_item_id=c.id WHERE p.id IN ({keys}) AND p.catalog_item_id IS NOT NULL ORDER BY p.id");
+            var suppliers=Load($"SELECT q.id,s.id AS supplier_id,s.name FROM dbo.procurement q{hold} LEFT JOIN dbo.suppliers s{hold} ON q.supplier_id=s.id WHERE q.position_id IN ({keys}) AND q.supplier_id IS NOT NULL ORDER BY q.id");
+            if(catalog.Any(r=>r["catalog_id"]==null) || suppliers.Any(r=>r["supplier_id"]==null))throw ResizeConflict();
+            if(kept.Count!=0)
+            {
+                retained[4].AddRange(catalog.Where(r=>kept.Contains(Number(r))));
+                var retainedProcurement=retained[1].Skip(priorRetainedProcurement).Select(r=>Number(r)).ToHashSet();
+                retained[5].AddRange(suppliers.Where(r=>retainedProcurement.Contains(Number(r))));
+            }
         }
-        if(tables[0].Count!=ids.Length) throw ResizeConflict();
+        if(tables[0].Count!=ids.Length || retained[0].Count!=kept.Count ||
+            retained[2].Count!=0 || retained[3].Count!=0 ||
+            retained[1].Select(row=>Number(row,"position_id")).Distinct().Count()!=retained[1].Count)throw ResizeConflict();
+        // Normalize only the position order (already checked independently
+        // against the complete section membership before/after compaction).
+        // Native values, ledgers and directory IDs/labels must be identical.
+        var retainedDigest=kept.Count==0?null:SqlWriteFingerprint.ComputeEvidence(proof=>
+        {
+            for(var i=0;i<retained.Length;i++)
+            {
+                proof.Write(retained[i].Count);
+                foreach(var row in retained[i].OrderBy(r=>Number(r)))
+                {
+                    proof.Write(row.Count-(i==0?1:0));
+                    foreach(var (key,value) in row)
+                        if(i!=0 || key!="order")
+                        {
+                            SqlWriteBinaryCodec.Text(proof,key);
+                            SqlWriteBinaryCodec.Scalar(proof,SqlWriteValue.From(value));
+                        }
+                }
+            }
+        });
         writer.Flush();
         stream.FlushFinalBlock();
-        return new(ids,orders,sections,parents,tables,Convert.ToHexString(hash.Hash!));
+        return new(ids,orders,sections,parents,tables,Convert.ToHexString(hash.Hash!),retained[0],retainedDigest);
     }
 
     // Every selected component belongs to an exact acyclic family inside its
@@ -263,7 +305,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         RequireExcelReplacementTerms(conn,tx,default,physicalIds:source.Ids);
         if(previous is {} history)
             RequireResizeReceipt(conn,tx,history,source,default,plan.Restore!.Ids);
-        else if(ReadResize(conn,tx,original,plan.Systems,source.Ids,[],default).Digest!=source.Digest)
+        else if(ReadResize(conn,tx,original,plan.Systems,source.Ids,[],default,retainedIds:plan.Removal?.RetainedIds).Digest!=source.Digest)
             throw ResizeConflict();
         using(var slot=new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql,conn,tx)) slot.ExecuteNonQuery();
         if(previous is null && plan.Removal is {} removal)
@@ -288,8 +330,11 @@ internal sealed partial class SqlEstimateIdentityCommand
         else if(plan.Restore is {} restore)
         {
             made=restore.Ids;
+            var existingRoots=source.RetainedRows.Where(row=>OptionalId(row,"parent_id") is null)
+                .Select(row=>Number(row)).ToHashSet();
             for(var i=0;i<ResizeTables.Length;i++)
-                SqlServerUndo.InsertRows(conn,tx,ResizeTables[i],restore.Tables[i]);
+                SqlServerUndo.InsertRows(conn,tx,ResizeTables[i],restore.Tables[i],
+                    provedLiveRoots:i==0 && existingRoots.Count!=0?existingRoots:null);
             // In a removal inverse the restored rows already carry their native
             // order. Group only the surviving peers actually changed by compaction.
             var changed=restore.Sections.Where(pair=>plan.Removal is null ||
@@ -319,7 +364,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             SqlRootPositionInsertCommand.VerifyCreatedExcelCatalog(conn,tx,
                 assigned.Where((_,i)=>plan.Catalog[i]==0).Distinct().Order().ToArray());
         }
-        var result=ReadResize(conn,tx,original,plan.Systems,made,source.Ids,default);
+        var result=ReadResize(conn,tx,original,plan.Systems,made,source.Ids,default,retainedIds:plan.Removal?.RetainedIds);
+        if(result.RetainedDigest!=source.RetainedDigest)throw ResizeConflict();
         if(plan.Restore is {} expected)
         {
             if(result.Digest!=expected.Digest) throw ResizeConflict();
@@ -375,7 +421,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
         RequireExcelReplacementSections(conn,tx,ct);
         RequireExcelReplacementTerms(conn,tx,ct,terminal:true,physicalIds:state.Ids);
-        if(ReadResize(conn,tx,original,resize!.Systems,state.Ids,absent??resize.Source.Ids,ct).Digest!=state.Digest)
+        if(ReadResize(conn,tx,original,resize!.Systems,state.Ids,absent??resize.Source.Ids,ct,
+            retainedIds:resize.Removal?.RetainedIds).Digest!=state.Digest)
             throw ResizeConflict();
     }
 }
