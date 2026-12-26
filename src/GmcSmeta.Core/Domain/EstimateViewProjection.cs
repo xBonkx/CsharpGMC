@@ -196,7 +196,7 @@ public static class EstimateViewProjection
         return result;
     }
 
-    private static int Compare(EstimateRow left, EstimateRow right, string field, bool descending,
+    internal static int Compare(EstimateRow left, EstimateRow right, string field, bool descending,
         IReadOnlyDictionary<int, int>? frozenOrder, EstimateAreaSortKeys areaKeys)
     {
         // Python kp_editor._view_key: keep the result of the first sort

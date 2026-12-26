@@ -213,13 +213,8 @@ public static class EstimateGroups
                 frozen.TryGetValue(b.Key, out var bi) && ai != bi)
                 return ai.CompareTo(bi);
 
-            var value = field switch
+            int? groupValue = field switch
             {
-                EstimateViewProjection.ByName => EstimateViewProjection.NaturalCompare(a.Name, b.Name),
-                EstimateViewProjection.ByNumber => EstimateViewProjection.NaturalCompare(a.Members[0].Num, b.Members[0].Num),
-                EstimateViewProjection.ByUnit => EstimateViewProjection.NaturalCompare(a.Unit, b.Unit),
-                EstimateViewProjection.ByBasis => EstimateViewProjection.NaturalCompare(a.Members[0].Basis, b.Members[0].Basis),
-                EstimateViewProjection.ByNote => EstimateViewProjection.NaturalCompare(a.Members[0].Note, b.Members[0].Note),
                 EstimateViewProjection.ByColor => colorRanks![a.Key].CompareTo(colorRanks[b.Key]),
                 EstimateViewProjection.ByAmount => a.Amount.CompareTo(b.Amount),
                 EstimateViewProjection.ByPrice => (a.CommonPrice ?? 0).CompareTo(b.CommonPrice ?? 0),
@@ -227,10 +222,12 @@ public static class EstimateGroups
                 EstimateViewProjection.ByPurchase => Nullable.Compare(a.CommonPurchase, b.CommonPurchase),
                 EstimateViewProjection.ByWork => Nullable.Compare(a.CommonWork, b.CommonWork),
                 EstimateViewProjection.ByWorkTotal => Nullable.Compare(a.CommonWork * a.Quantity, b.CommonWork * b.Quantity),
-                EstimateViewProjection.ByAreaUnit or EstimateViewProjection.ByAreaTotal =>
-                    Nullable.Compare(areaKeys.Get(a.Members[0]), areaKeys.Get(b.Members[0])),
-                _ => a.FirstSortKey.CompareTo(b.FirstSortKey)
+                _ => null
             };
+            // Name, unit and document ordinal belong to the first member, as
+            // do the remaining non-aggregate keys. Use the ordinary KP order.
+            if (groupValue is not int value)
+                return EstimateViewProjection.Compare(a.Members[0], b.Members[0], field, descending, null, areaKeys);
             return value != 0 ? (descending ? -Math.Sign(value) : value)
                 : a.FirstSortKey.CompareTo(b.FirstSortKey);
         }

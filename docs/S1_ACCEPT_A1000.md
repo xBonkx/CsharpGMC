@@ -3725,3 +3725,16 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1832 — 02.2 — Повторная статья в очереди Итогов — CODE READY (узкий набор)
 
 - [ ] Обычный КП без организации, открытые Итоги: ПНР → транспорт → ПНР до ACK, последний точный FIFO кадр с native Expected повторного ввода, только последняя статья пересчитывается общим алгоритмом. НДС/итог/маржа, отдельный mixed-KP root overlay, отзыв точного прогноза при отказе/unknown; допуски/SQL/Undo прежние. Проверить также изменение соседней статьи и возврат UI к достоверному значению.
+
+
+<a id="s01-accept-a1833"></a>
+
+## A1833 — 04.1 — Адресный факт Материалов — CODE READY (узкий набор)
+
+- [ ] Обычная строка без детей с существующей закупкой: native FactCost декодируется как факт, Supplier-флаг только для Supplier. Opening и direct до/после используют единую маску факта (подпись, company/legal, ребёнок, движение/акт, owner); CAS, receipt, Undo и fallback прежние, дополнительного SQL нет. Native проверка сохранения/отмены и запрещённых форм отдельно.
+
+<a id="s01-accept-a1834"></a>
+
+## A1834 — 02.3/04.6 — Холодный leaf этап: native terms — CODE READY (узкий набор)
+
+- [ ] Обычный неподписанный этап без тёплого родителя: тот же живой Snapshot полного EstimateReader и canonical leaf graph, exact owner/stage_of/полный набор физических ID: НДС, скидка и p.[order] из готового чтения, 1→0 sidecar SQL. Тёплый родитель первый, sparse/projected receipt/другой владелец, signed/rest остаются прежними. Windows: холодный leaf с VAT/скидкой/null-order в четырёх режимах, копейки и marker estimate_scoped_leaf_stage_native_terms_reused; иной tx/состав → fallback.

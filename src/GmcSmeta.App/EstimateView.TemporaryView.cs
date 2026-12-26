@@ -34,6 +34,7 @@ public partial class EstimateView
             e.Handled = true; // focus transfer is not permission to open a row mutation menu
             return;
         }
+        var menuVisit = _scopedEstimateVisit;
         var targetCell = ContextMenuTarget.TargetCell(EstimateGrid, e);
         // A keyboard invocation must not fall back to a previously selected row.
         if (keyboard && (!EstimateGrid.IsKeyboardFocusWithin ||
@@ -45,7 +46,7 @@ public partial class EstimateView
             return;
         }
         var hit = ContextMenuTarget.SelectRow<EditableEstimateRow>(EstimateGrid, e);
-        if (hit is null && (EstimateGrid.Items.Count > 0 || _rows.Count > 0 ||
+        if (menuVisit != _scopedEstimateVisit || hit is null && (EstimateGrid.Items.Count > 0 || _rows.Count > 0 ||
             EstimateGrid.SelectedItems.Count > 0))
         {
             e.Handled = true;
@@ -88,7 +89,7 @@ public partial class EstimateView
         var document = _estimate;
         var contractId = _contractId;
         var connection = _sqlConnectionString;
-        bool SelectionCurrent() => !_detached && IsLoaded && IsEnabled && ReferenceEquals(document, _estimate) &&
+        bool SelectionCurrent() => menuVisit == _scopedEstimateVisit && !_detached && IsLoaded && IsEnabled && ReferenceEquals(document, _estimate) &&
             _visibleEstimateMode == "estimate" && contractId == _contractId && connection == _sqlConnectionString &&
             ReferenceEquals(primary, EstimateGrid.SelectedItem) &&
             ContextMenuTarget.MenuScopeCurrent(EstimateGrid, selection, selected) &&
@@ -255,10 +256,9 @@ public partial class EstimateView
                     canWrite && ordinaryAnchor && selected is { IsSystem: false }, "Shift+Insert", glyph: "Stage",
                 writeGuard: _scopedReadNonce is null ? null : () => CanStartScopedPositionInsert(selected,component:true));
         var catalogNonce = _scopedReadNonce;
-        var catalogVisit = _scopedEstimateVisit;
         bool CatalogReady() => catalogNonce == _scopedReadNonce && (catalogNonce is null
             ? CanWrite() && revision == _serverRevision
-            : catalogVisit == _scopedEstimateVisit && CanOpenScopedCatalogFromEstimate());
+            : menuVisit == _scopedEstimateVisit && CanOpenScopedCatalogFromEstimate());
         Add(catalogNonce is null || HasScopedCatalogInsertCapability ? "Из справочника…" : "Справочник (просмотр)…",
             () => AddFromCatalog_Click(this, new RoutedEventArgs()),
             ordinaryAnchor && CatalogReady() || catalogNonce is not null && emptyDocument && CatalogReady(),
@@ -343,8 +343,7 @@ public partial class EstimateView
                 var priceCursor = _scopedCursor;
                 var priceOriginals = _scopedCells;
                 var priceFinancial = _scopedEstimateFinancial;
-                var priceVisit = _scopedEstimateVisit;
-                bool PriceContextCurrent() => priceVisit == _scopedEstimateVisit &&
+                bool PriceContextCurrent() => menuVisit == _scopedEstimateVisit &&
                     ReferenceEquals(snapshot, _estimate) && priceNonce == _scopedReadNonce && CanStartPriceLike() &&
                     (priceNonce is null ? CanWrite() && revision == _serverRevision :
                         ReferenceEquals(priceCursor, _scopedCursor) &&

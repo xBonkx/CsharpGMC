@@ -173,14 +173,22 @@ public partial class MainWindow
             if (!Current() || basis.ObjectId != obj.Id || !StringComparer.Ordinal.Equals(basis.Name, obj.Name) ||
                 !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
                 throw new SqlWriteDependencyException("Изменились папка или данные формы. Откройте «Новое КП» заново.");
+            bool CanStartExcel() => basis.CanImportExcel && CanOpenExcelImport && !_shellTrashBusy && _excelCreatePending is null;
             // Tag is hidden on the normal New form; the SQL core inherits it from the object.
             var dialog = new ContractDialog(basis.Name, [], basis.Companies, [new ObjectTag("", "— обычный")],
-                defaultCompany: basis.DefaultCompanyId, allowCopy: false, allowExcelImport: false) { Owner = this };
+                defaultCompany: basis.DefaultCompanyId, allowCopy: false, allowExcelImport: CanStartExcel()) { Owner = this };
             dialog.KindCombo.IsEnabled = false;
             if (dialog.ShowDialog() != true) return;
-            if (dialog.ImportExcelRequested ||
-                dialog.Result is not { Kind: "kp", BaseContractId: null, CopyFrom: null, AgreementId: null, AnnexNumber: "" } value ||
-                !Current() || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+            if (!Current() || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+                throw new SqlWriteDependencyException("Не подтверждена прежняя папка. Откройте команду заново.");
+            if (dialog.ImportExcelRequested)
+            {
+                if (!CanStartExcel())
+                    throw new SqlWriteDependencyException("Завершите текущую запись или сверку импорта Excel.");
+                await ImportExcelForObjectAsync(obj.Id, () => _excelCreatePending is null && Current());
+                return; // File/preview cancellation must not fall through to empty KP creation.
+            }
+            if (dialog.Result is not { Kind: "kp", BaseContractId: null, CopyFrom: null, AgreementId: null, AnnexNumber: "" } value)
                 throw new SqlWriteDependencyException("Не подтверждена прежняя папка или форма пустого КП. Откройте команду заново.");
             var input = new SqlServerWorkspace.NewContractData("kp", value.Number, value.Date, value.Name, value.CompanyId, null);
             var command = new SqlEmptyKpCreateCommand(nonce, basis, input, Guid.NewGuid(), _emptyKpSession);

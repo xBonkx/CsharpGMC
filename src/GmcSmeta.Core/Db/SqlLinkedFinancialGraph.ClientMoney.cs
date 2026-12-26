@@ -83,14 +83,26 @@ internal sealed partial class LinkedStageClientMoney
         return true;
     }
 
-    // Issued only by the complete native document reader (never a sparse or
-    // carried DTO). Borrow only p.[order], scoped to that transaction and KP.
+    // Issued only after the complete native document batch with discount and
+    // physical orders. Never supplied by a sparse reader or a carried DTO.
     internal sealed class ParentOrderRead(SqlTransaction snapshot,DocRow owner,EstimateDocument document)
     {
         internal Dictionary<long,long?>? Orders(SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token)
+            => original.Identity.StageOf is null && original.Graph.HasOtherContract ? OwnOrders(tx,original,token) : null;
+
+        internal LinkedStageClientMoney? LeafStage(SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token)
         {
-            if(!ReferenceEquals(tx,snapshot) || !original.EstimateCells || !original.Graph.HasOtherContract ||
-                original.Identity.StageOf is not null || original.Identity.ContractId!=owner.Id || original.Identity.ObjectId!=owner.ObjectId ||
+            if(owner.StageOf is not int parent || parent<=0 || original.Identity.StageOf!=parent ||
+                !original.Graph.IsLeafStageReadIn(tx) || document.NativeVatRate is not {} vat ||
+                document.NativeDiscountRate is not {} discount || OwnOrders(tx,original,token) is not {} positions)return null;
+            // Same complete owner set as @clientOwners: a regular stage with
+            // no children. FromNative still checks every native ID, tag and term.
+            return FromNative(original.Graph,new Dictionary<long,(SqlWriteValue,SqlWriteValue)>{{owner.Id,(vat,discount)}},positions);
+        }
+
+        private Dictionary<long,long?>? OwnOrders(SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token)
+        {
+            if(!ReferenceEquals(tx,snapshot) || !original.EstimateCells || original.Identity.ContractId!=owner.Id || original.Identity.ObjectId!=owner.ObjectId ||
                 original.Identity.CompanyId!=owner.CompanyId || owner.Id!=document.ContractId || document.Locked || document.MoneyFromStages ||
                 document.NativePositionOrders is not {} native || native.Count!=document.Positions)return null;
             var result=new Dictionary<long,long?>(native.Count);
@@ -115,6 +127,11 @@ internal sealed partial class LinkedStageClientMoney
             (!original.Graph.HasCompleteNativeSnapshot && !ownTerminal) || !EligibleOwners(original.Graph,out _) ||
             !V(original.Graph,C,original.Graph.OwnerId,"stage_of").MatchesNative(original.Identity.StageOf))return null;
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(!ownTerminal && fullParentOrders?.LeafStage(tx,original,token) is {} leaf)
+        {
+            StartupTrace.Mark("estimate_scoped_leaf_stage_native_terms_reused");
+            return leaf;
+        }
         if(fullParentOrders?.Orders(tx,original,token) is {} parent &&
             ReadSidecar(conn,tx,original,token,parent) is {} shared)
         {

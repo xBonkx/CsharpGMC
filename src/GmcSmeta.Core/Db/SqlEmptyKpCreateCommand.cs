@@ -20,6 +20,7 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
     internal sealed record Basis(long ObjectId, string Name, string? Form, IReadOnlyList<Member> Members,
         IReadOnlyList<Company> NativeCompanies, SqlWriteFeedCursor Cursor)
     {
+        internal bool CanImportExcel { get; init; }
         internal IReadOnlyList<CompanyInfo> Companies => NativeCompanies.Select(c => c.Display).ToArray();
         internal long? DefaultCompanyId => Members.Where(m => m.CompanyId is not null)
             .MaxBy(m => (m.Order, m.Id))?.CompanyId;
@@ -75,8 +76,9 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, token) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, displayed);
-            if (!cursor.IsCompletedContinuationOf(displayed) ||
-                !SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, token).Contains(FixtureKind) ||
+            var enabled = cursor.IsCompletedContinuationOf(displayed)
+                ? SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, token) : null;
+            if (enabled is null || !enabled.Contains(FixtureKind) ||
                 !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token))
                 throw new SqlWriteDependencyException("Создание пустого КП не допущено в этой сессии.");
             Basis basis;
@@ -88,7 +90,8 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
             }
             if (basis.Members.Count >= MaxMembers)
                 throw new SqlWriteDependencyException("Слишком много документов для независимого создания КП в этом объекте.");
-            return basis with { NativeCompanies = SqlServerWorkspace.ReadNativeCompanies(conn, tx, token) };
+            return basis with { NativeCompanies = SqlServerWorkspace.ReadNativeCompanies(conn, tx, token),
+                CanImportExcel = enabled.Contains(SqlExcelCreateCommand.FixtureKind) };
         }, default);
 
     internal static Basis Read(SqlConnection conn, SqlTransaction tx, long id, SqlWriteFeedCursor cursor,

@@ -214,12 +214,14 @@ public sealed class SqlProcurementFieldOriginal
                 procurementOwner: !materialSupplier) : null;
             var (parent, outside) = ReadNativePosition(reader, 23, owner, materialSupplier);
             var baseOwner = ReadLegalBase(reader, 25, owner, budget);
+            // Both fields read the Materials envelope, but only Supplier owns supplier/source evidence.
+            var supplierRole = materialSupplier && field == SqlProcurementField.Supplier;
             return new(identity, SqlInteger.ReadInt64(reader, 11),
                 field, SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetValue(12)),
                 SqlProcurementFieldPolicy.HasCompanion(field) ? SqlWriteValue.From(reader.GetString(13)) : null,
-                field == SqlProcurementField.Supplier && !reader.IsDBNull(14) ? reader.GetString(14) : null, owner, parent, outside, baseOwner, materialSupplier,
+                field == SqlProcurementField.Supplier && !reader.IsDBNull(14) ? reader.GetString(14) : null, owner, parent, outside, baseOwner, supplierRole,
                 documentLocked, documentLockedBy, documentLockedAt)
-                { MaterialCompanyId = materialSupplier && field == SqlProcurementField.Supplier ? ReadSupplierCompany(reader, 15) : null };
+                { MaterialCompanyId = supplierRole ? ReadSupplierCompany(reader, 15) : null };
         }
         IReadOnlyList<SqlProcurementFieldOriginal> ReadBatch(IReadOnlyList<(long ContractId, long PositionId)> batch) =>
             SqlPlainPositionRead.ReadProcurement<SqlProcurementFieldOriginal>(conn, tx, batch, field, Project, schema32Fixture,

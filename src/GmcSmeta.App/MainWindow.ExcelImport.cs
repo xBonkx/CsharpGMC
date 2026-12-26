@@ -35,9 +35,10 @@ public partial class MainWindow
         await ImportExcelForObjectAsync(CommandObject() is { Archived: false } obj ? obj.Id : null);
     }
 
-    private async Task ImportExcelForObjectAsync(int? preferredObjectId)
+    private async Task ImportExcelForObjectAsync(int? preferredObjectId, Func<bool>? sourceCurrent = null)
     {
         if (_sqlConnectionString is null || _serverConn is null || _excelCreateBusy) return;
+        if (sourceCurrent?.Invoke() == false) return;
         var scopedNonce = ScopedShellNonce;
         if (scopedNonce is null && !SqlWritesEnabled) return;
         if (scopedNonce is not null && _excelCreatePending is not null)
@@ -56,7 +57,7 @@ public partial class MainWindow
         var server = _serverConn;
         var page = PageHost.Content;
         var visit = _estimateOpenGeneration;
-        bool ContextCurrent() => !_startupClosed && (scopedNonce is null ? SqlWritesEnabled :
+        bool ContextCurrent() => !_startupClosed && sourceCurrent?.Invoke() != false && (scopedNonce is null ? SqlWritesEnabled :
             scopedNonce == ScopedShellNonce && (page is not EstimateView editor || editor.CanTransferDocument)) &&
             connection == _sqlConnectionString &&
             ReferenceEquals(server, _serverConn) && ReferenceEquals(page, PageHost.Content) &&

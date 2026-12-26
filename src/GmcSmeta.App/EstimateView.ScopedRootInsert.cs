@@ -68,7 +68,8 @@ public partial class EstimateView
             _scopedStructureIdentity is not { Schema32Fixture:true,Kind:"kp",StageOf:null,AgreementId:null,BaseContractId:null,Form:"" } ||
             !ScopedStructureContextReady(snapshot) || !ScopedOrderViewReady ||
             (selection is null
-                ? EstimateGrid.SelectedItems.Count!=1 || !ReferenceEquals(EstimateGrid.SelectedItem,row) || !CommandSelectionCurrent(new[] { row })
+                ? !ReferenceEquals(EstimateGrid.SelectedItem,row) || !ReferenceEquals(EstimateGrid.CurrentItem,row) ||
+                    !CommandSelectionCurrent(new[] { row })
                 : component || !selection.Contains(row) || !CommandSelectionCurrent(selection)))
             return false;
         if(_scopedPositionInsertOriginals is not { } originals || !originals.TryGetValue(row.Source.SystemId,out var original) ||

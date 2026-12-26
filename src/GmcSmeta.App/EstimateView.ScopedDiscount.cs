@@ -528,7 +528,7 @@ public partial class EstimateView
                 (document, metadata) = EstimateReader.ReadSqlDocumentAsync(conn, _contractId, ct, tx,
                     includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true, saleRead:saleRead,
                     identityRead:identityRead,openingSales:openingSales).GetAwaiter().GetResult();
-                if(metadata is {Kind:"kp",StageOf:null,StageRest:false,IsKpArchived:false,Locked:false} && metadata.Id==_contractId)
+                if(metadata is {Kind:"kp",StageRest:false,IsKpArchived:false,Locked:false} && metadata.Id==_contractId)
                     fullParentOrders=new(tx,metadata,document);
             }
             else

@@ -816,10 +816,11 @@ internal static class SqlPlainPositionRead
         if (SqlProcurementFieldPolicy.IsScreenDetail(field) && !schema32Fixture)
             throw new InvalidOperationException("Details require owned procurement admission.");
         var column = SqlProcurementFieldPolicy.Column(field);
-        var materialTemplate = materialInvoiceFact ? OwnedMaterialSupplierTemplate : ExistingMaterialSupplierTemplate;
-        // The exact fact route admits only the independent KP branch (plain root
-        // or direct component); derived stage copies and legal rows never get it.
-        if (materialInvoiceFact) materialTemplate = materialTemplate.Replace(MaterialSupplierDerivedOwner, "1=0", StringComparison.Ordinal);
+        // A selected fact must still pass its opening mask, including after the
+        // journal. In particular a supplier-eligible root may have acquired children.
+        var materialTemplate = materialInvoiceFact ? OwnedMaterialSupplierTemplate.Replace(
+            "WHERE c.id=requested.contract_id", "WHERE " + MaterialInvoiceFactEligibility +
+            " AND c.id=requested.contract_id", StringComparison.Ordinal) : ExistingMaterialSupplierTemplate;
         var template = (materialSupplier ? materialTemplate :
                 schema32Fixture ? OwnedProcurementTemplate : ProcurementTemplate)
             .Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
@@ -1144,25 +1145,23 @@ internal static class SqlPlainPositionRead
 
     // The invoice writer still needs its own absence guards even when the
     // existing supplier may be changed on a row with movements.
+    private const string MaterialInvoiceFactEligibility = """
+        c.kind=N'kp' AND c.stage_of IS NULL AND c.locked=0
+        AND c.base_contract_id IS NULL AND c.company_id IS NULL AND ISNULL(c.stage_rest,0)=0
+        AND p.stage_src IS NULL AND ISNULL(p.out_of_kp,0)=0
+        """ + " " + MaterialSupplierHistoryAbsent + " " + """
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions fact_child WHERE fact_child.parent_id=p.id)
+        AND (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions fact_parent
+            WHERE fact_parent.id=p.parent_id AND fact_parent.system_id=p.system_id AND fact_parent.parent_id IS NULL
+              AND fact_parent.stage_src IS NULL AND ISNULL(fact_parent.out_of_kp,0)=0))
+        """;
+
     private static string WithScopedMaterialInvoiceFactMask(string template) => template
         .Replace(",pr.id,requested.mask", ",pr.id,admitted.mask", StringComparison.Ordinal)
         .Replace("(requested.mask & 128)", "(admitted.mask & 128)", StringComparison.Ordinal)
-        .Replace("WHERE c.id=requested.contract_id", """
-            CROSS APPLY (VALUES (CASE WHEN c.kind=N'kp' AND c.stage_of IS NULL
-              AND c.base_contract_id IS NULL AND c.company_id IS NULL AND ISNULL(c.stage_rest,0)=0
-              AND p.stage_src IS NULL AND ISNULL(p.out_of_kp,0)=0
-            """ + " " + MaterialSupplierHistoryAbsent + " " + """
-              AND (
-                (p.parent_id IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.positions fact_child WHERE fact_child.parent_id=p.id))
-                OR (p.parent_id IS NOT NULL
-                  AND EXISTS(SELECT 1 FROM dbo.positions fact_parent WHERE fact_parent.id=p.parent_id
-                    AND fact_parent.system_id=p.system_id AND fact_parent.parent_id IS NULL
-                    AND fact_parent.stage_src IS NULL AND ISNULL(fact_parent.out_of_kp,0)=0)
-                  AND NOT EXISTS(SELECT 1 FROM dbo.positions fact_child WHERE fact_child.parent_id=p.id))
-              )
-              THEN requested.mask ELSE (requested.mask & ~128) END)) admitted(mask)
-            WHERE c.id=requested.contract_id
-            """, StringComparison.Ordinal);
+        .Replace("WHERE c.id=requested.contract_id", "CROSS APPLY (VALUES (CASE WHEN " + MaterialInvoiceFactEligibility +
+            " THEN requested.mask ELSE (requested.mask & ~128) END)) admitted(mask) WHERE c.id=requested.contract_id",
+            StringComparison.Ordinal);
 
     // Summary already read the five FLOAT columns in the opening Snapshot. Only
     // fetch identity, formulas and proof. Every eligible row is an in-KP root

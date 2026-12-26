@@ -20,6 +20,11 @@ internal static partial class SqlLinkedFinancialGraph
         private readonly WeakReference<SqlTransaction>? ordinaryRead;
         internal bool IsOrdinaryReadIn(SqlTransaction tx) => ordinaryRead is not null &&
             ordinaryRead.TryGetTarget(out var read) && ReferenceEquals(read, tx) && tx.Connection is not null;
+        // A stage is never an ordinary independent writer. Bind only the
+        // complete leaf's read-side membership to its actual opening transaction.
+        private WeakReference<SqlTransaction>? LeafStageRead { get; init; }
+        internal bool IsLeafStageReadIn(SqlTransaction tx) => LeafStageRead is not null &&
+            LeafStageRead.TryGetTarget(out var read) && ReferenceEquals(read,tx) && tx.Connection is not null;
         // A missing projection is not an absent rule. The complete native
         // graph already carries the exact owner's tag id, key and raw JSON.
         internal TagRules.RoundRowsDecision? RowRounding(string form)
@@ -83,7 +88,12 @@ internal static partial class SqlLinkedFinancialGraph
             // The decoder creates this map privately: shared callbacks receive reader rows, never
             // the dictionary. No outside caller can seal an aliased dictionary as a native read.
             var owned = ReadCells(owner, reader, shared, transaction, out var ordinary, out var other,out var completeNativeCounts,out var linkedWarmTerms);
-            return owned is null ? null : new(owner,owned,ordinary ? transaction : null,other,completeNativeCounts,linkedWarmTerms);
+            return owned is null ? null : new(owner,owned,ordinary ? transaction : null,other,completeNativeCounts,linkedWarmTerms)
+            {
+                LeafStageRead=completeNativeCounts is not null && !other && transaction is not null &&
+                    owned.TryGetValue(new(SqlWriteEntity.Contract,owner,"stage_of"),out var parent) && parent.Value is long id && id>0 && id!=owner
+                        ? new(transaction) : null
+            };
         }
     }
 
