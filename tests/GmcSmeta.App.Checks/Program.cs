@@ -362,9 +362,9 @@ internal static class Program
             }
             if (args is ["--scoped-enter-four-distinct-numbers"])
             {
-                var app = CreateApplication();
+                var fourDistinctApp = CreateApplication();
                 try { GridEditInteraction.Install(); MaterialsScopedEnterChecks.RunWarmFourDistinctNumbers(); }
-                finally { app.Shutdown(); }
+                finally { fourDistinctApp.Shutdown(); }
                 return 0;
             }
             if (args is ["--scoped-enter-kp-sale-material-qty-check"])
