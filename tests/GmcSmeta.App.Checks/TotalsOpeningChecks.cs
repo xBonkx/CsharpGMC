@@ -133,7 +133,7 @@ internal static class TotalsOpeningChecks
                 $"confirmation traversals {passes}; changed figures must rebind, exact figures must not");
             Require(view.TotalsTileSellValue.Text==expectedTile,"incorrect final tile");
             var (cost,sell) = data.ArticleSubtotals();
-            var canonical = (IReadOnlyList<EstimateView.TotalsRow>)Call("BuildTotalsRows", data, cost, sell)!;
+            var canonical = (IReadOnlyList<EstimateView.TotalsRow>)Call("BuildTotalsRows", data, cost, sell, null, null)!;
             foreach (var (mounted,expected) in source.Zip(canonical))
                 Require(mounted.Key==expected.Key && mounted.CostDisplay==expected.CostDisplay &&
                     mounted.SellDisplay==expected.SellDisplay && mounted.Margin==expected.Margin &&
