@@ -210,7 +210,7 @@ public sealed class ColumnMenuCoverageTests
         var workspace = new System.Text.RegularExpressions.Regex(@"\bWorkspaceWindowUi\.Table\s*\(");
         var people = new System.Text.RegularExpressions.Regex(@"\bDataGrid\s+\w+\s*=\s*NewGrid\s*\(");
         var constructor = new System.Text.RegularExpressions.Regex(
-            @"\bnew\s+DataGrid\b\s*(?:\(|\{|\r?\n)|\bDataGrid\s+\w+\s*=\s*(?:new\s*\(|WorkspaceWindowUi\.Table\s*\(|NewGrid\s*\()",
+            @"\bnew\s+DataGrid\b\s*(?:\(|\{|\r?\n)|\bDataGrid\s+\w+\s*=\s*(?:new\s*\(|WorkspaceWindowUi\.Table\s*\(|NewGrid\s*\()|\bvar\s+\w+\s*=\s*WorkspaceWindowUi\.Table\s*\(",
             System.Text.RegularExpressions.RegexOptions.CultureInvariant);
         var found = new HashSet<string>(StringComparer.Ordinal);
         var errors = new List<string>();

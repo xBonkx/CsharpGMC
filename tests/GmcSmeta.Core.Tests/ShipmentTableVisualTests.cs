@@ -69,7 +69,7 @@ public sealed class ShipmentTableVisualTests
         Assert.Equal("{Binding StockOverrun}", (string?)stockTrigger.Attribute("Binding"));
         Assert.Contains(stockTrigger.Elements(p + "Setter"), s => (string?)s.Attribute("TargetName") == "StockAlert" &&
             (string?)s.Attribute("Value") == "Visible");
-        Assert.Contains("{Binding QtyHint}", Style("ShipmentNowText").ToString());
+        Assert.Contains("{Binding QtyHint, Converter={StaticResource NonBlankToolTip}}", Style("ShipmentNowText").ToString());
         var leftStyle = Style("ShipmentLeftText").ToString();
         Assert.Contains("всё", leftStyle);
         Assert.Contains("{StaticResource UiMutedTextBrush}", leftStyle);

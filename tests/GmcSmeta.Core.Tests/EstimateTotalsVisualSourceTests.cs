@@ -19,7 +19,7 @@ public sealed class EstimateTotalsVisualSourceTests
     [Fact]
     public void ScopedTotalsRetestsOwnerBetweenSynchronousNotifications()
     {
-        var code = Source("EstimateView.CostTotals.cs");
+        var code = Source("EstimateView.CostTotals.cs").Replace("\r\n", "\n");
         Assert.Contains("TotalsShow(preserveRows: true, publicationCurrent: PublicationCurrent);", code);
         Assert.Contains("TotalsShowCurrent(d, view, preserveRows, publicationCurrent)", code);
         Assert.Contains("if (publicationCurrent?.Invoke() == false || !ReferenceEquals(grid.ItemsSource, source)) return;", code);
