@@ -121,7 +121,7 @@ public sealed class KsActReadLifecycleSourceTests
         var loader = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs"));
         var editor = File.ReadAllText(Path.Combine(app, "ActsEditorView.xaml.cs"));
         var extra = File.ReadAllText(Path.Combine(app, "ActsEditorView.ExtraMenu.cs"));
-        Assert.Contains("IsVisibleChanged += (_, _) => UpdateActReadVisibility();", editor);
+        Assert.Contains("IsVisibleChanged += (_, _) => { SignalActCellInput(); UpdateActReadVisibility(); };", editor);
         Assert.Contains("Loaded += (_, _) =>\n        {\n            UpdateActReadVisibility();", editor.Replace("\r\n", "\n"));
         Assert.Contains("if (_actLoadRequired || ActWritePending ||", loader);
         Assert.Contains("_resumeActId = _activeReadActId;", loader);

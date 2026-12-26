@@ -600,11 +600,20 @@ public sealed class SqlContractHeaderCommandTests
 
         var submit = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs"));
         submit = submit[submit.IndexOf("private async Task SubmitScopedEstimateAsync(", StringComparison.Ordinal)..];
+        // Save status no longer calls SetStatus in this handoff. The actual
+        // synchronous WPF availability update can still re-enter the view.
         var pending = submit.IndexOf("Interlocked.Increment(ref _pendingWrites)", StringComparison.Ordinal);
-        var status = submit.IndexOf("SetStatus($\"Сохранение…", StringComparison.Ordinal);
-        var lastCheck = submit.IndexOf("ownerBeforeAdmission?.Invoke()", StringComparison.Ordinal);
-        var reserve = submit.IndexOf("_scopedOrder.Reserve()", StringComparison.Ordinal);
-        Assert.True(pending >= 0 && pending < status && status < lastCheck && lastCheck < reserve);
+        var availability = submit.IndexOf("SyncTotalsEditAvailability();", StringComparison.Ordinal);
+        var dispatch = submit.IndexOf("await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission, displayAccepted,", StringComparison.Ordinal);
+        var dispatcher = submit.IndexOf("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(", StringComparison.Ordinal);
+        Assert.True(pending >= 0 && pending < availability && availability < dispatch && dispatch < dispatcher);
+        var handoff = submit[dispatcher..];
+        var lastCheck = handoff.IndexOf("if (ownerBeforeAdmission?.Invoke() == false)", StringComparison.Ordinal);
+        var refusal = handoff.IndexOf("OwnerRefused: true", StringComparison.Ordinal);
+        var context = handoff.IndexOf("if (!ScopedQueueIntentCurrent(prepared, connectionString, nonce, epoch))", StringComparison.Ordinal);
+        var reserve = handoff.IndexOf("_scopedOrder.Reserve()", StringComparison.Ordinal);
+        var enqueue = handoff.IndexOf("queue.EnqueueScoped(prepared, reservation)", StringComparison.Ordinal);
+        Assert.True(lastCheck >= 0 && lastCheck < refusal && refusal < context && context < reserve && reserve < enqueue);
     }
 
     [Fact]
