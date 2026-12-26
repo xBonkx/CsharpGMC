@@ -178,7 +178,7 @@ public sealed class ScopedStageSourceOwnershipTests
         foreach (var pair in new[] { ("dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.Value)", "SqlStageRenameCommand.CreateOwnedSchema32"),
             ("var dialog = new StageMoneyDialog", "SqlStageTargetCommand.CreateMoneyOwnedSchema32"),
             ("var dialog = new StageSystemsMoneyDialog", "SqlStageTargetCommand.CreateSystemsOwnedSchema32"),
-            ("if (!ConfirmStageCommand($", "SqlStageDeleteCommand.CreateOwnedSchema32") })
+            ("if (!ConfirmStageCommand(stage.Rest", "SqlStageDeleteCommand.CreateOwnedSchema32") })
         {
             var start = action.IndexOf(pair.Item1, StringComparison.Ordinal);
             var end = action.IndexOf(pair.Item2, start, StringComparison.Ordinal);

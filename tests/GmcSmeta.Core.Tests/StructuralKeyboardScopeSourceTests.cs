@@ -135,8 +135,11 @@ public sealed class StructuralKeyboardScopeSourceTests
     {
         var route = Source("EstimateView.ScopedRootInsert.cs");
         var focus = route.Split("private int? ScopedInsertedPositionFocus(")[1].Split("private bool CanStartScopedPositionInsert")[0];
-        Assert.Contains("owner.Operation != pending.Command.Intent.OperationId", focus);
-        Assert.Contains("!pending.HistoryOwnerCurrent || !owner.Current()", focus);
+        Assert.Contains("!TakeScopedInsertFocus(pending.Command.Intent.OperationId) || !pending.HistoryOwnerCurrent", focus);
+        var take = route.Split("private bool TakeScopedInsertFocus(")[1].Split("private int? ScopedInsertedPositionFocus(")[0];
+        Assert.Contains("owner.Operation != operation", take);
+        Assert.Contains("_scopedInsertFocus = null;", take);
+        Assert.Contains("return owner.Current()", take);
         var capture = route.Split("private void CaptureScopedInsertFocus(")[1].Split("private int? ScopedInsertedPositionFocus(")[0];
         Assert.Contains("visit == _scopedEstimateVisit", capture);
         Assert.Contains("ReferenceEquals(column, grid.CurrentCell.Column)", capture);

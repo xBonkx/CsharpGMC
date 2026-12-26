@@ -14,7 +14,7 @@ public sealed class ScopedEstimateHistorySourceTests
         Assert.True(start >= 0);
         var end = source.IndexOf("private void ResetScopedQueue()", start, StringComparison.Ordinal);
         var route = source[start..end];
-        var awaitReconcile = route.IndexOf("ReconcileOwnedSchema32(connectionString, nonce, pending.Command.Intent)", StringComparison.Ordinal);
+        var awaitReconcile = route.IndexOf("ReconcileOwnedSchema32(connectionString, nonce, pending.Command)", StringComparison.Ordinal);
         var owner = route.IndexOf("if (_detached || visit != _scopedEstimateVisit || !ReferenceEquals(_scopedUnresolved,pending)", StringComparison.Ordinal);
         var history = route.IndexOf("RecordScopedFinancialHistory(pending.Command, result", StringComparison.Ordinal);
         var release = route.IndexOf("_scopedUnresolved = null;", StringComparison.Ordinal);
@@ -121,10 +121,14 @@ public sealed class ScopedEstimateHistorySourceTests
         var owner = source.IndexOf("source.Count != 0 && ReferenceEquals(source[^1].Command, historySource)", StringComparison.Ordinal);
         var guard = source.IndexOf("if (!historyOwnerCurrent) return;", StringComparison.Ordinal);
         var barrier = source.IndexOf("if (!(prepared.Adapter is", readback, StringComparison.Ordinal);
-        var pop = source.IndexOf("source.RemoveAt(source.Count - 1)", StringComparison.Ordinal);
+        Assert.Contains("if (direction < 0 && prepared.Adapter is SqlStageRestoreCommand { IsOwnEmptyRestUndo: true })", source[guard..barrier]);
+        Assert.Contains("source.RemoveAt(source.Count - 1);", source[guard..barrier]);
+        Assert.Contains("_scopedRedo.Clear();", source[guard..barrier]);
+        var pop = source.IndexOf("source.RemoveAt(source.Count - 1)", barrier, StringComparison.Ordinal);
         Assert.True(owner >= 0 && readback > owner && guard > readback && barrier > guard && pop > barrier);
         Assert.Contains("return;", source[guard..barrier]);
-        Assert.DoesNotContain("ClearScopedEstimateHistory()", source[guard..barrier]);
+        // The early history clear is only for a permanent section deletion.
+        Assert.Contains("if(prepared.Adapter is SqlEstimateIdentityCommand { IsPermanentSectionDelete:true })", source[guard..barrier]);
     }
 
     [Fact]
@@ -137,7 +141,7 @@ public sealed class ScopedEstimateHistorySourceTests
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
 
         var history = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedDiscount.cs"));
-        var start = history.IndexOf("private bool ScopedHistoryReady(bool undo)", StringComparison.Ordinal);
+        var start = history.IndexOf("private bool ScopedHistoryReady(bool undo, bool areaMenuNavigation = false)", StringComparison.Ordinal);
         var end = history.IndexOf("private async Task ScopedUndoRedoAsync(bool undo)", StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var guard = history[start..end];

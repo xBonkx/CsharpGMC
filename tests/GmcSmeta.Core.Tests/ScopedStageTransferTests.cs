@@ -171,7 +171,7 @@ public sealed class ScopedStageTransferTests
     [Fact]
     public void MoveUsesExistingOwnerPickerAtomicAllocationAndOwnInverseWithSemanticGuards()
     {
-        var app=AppResourceSource.ReadSource("EstimateView.ScopedStages.cs");
+        var app=AppResourceSource.ReadSource("EstimateView.ScopedStages.cs").ReplaceLineEndings("\n");
         Assert.Contains("new SectionPickerDialog(stages.Select(s=>(s.Id,s.Name))",app);
         Assert.Contains("CaptureOwnedSelectionAsync(_sqlConnectionString,nonce,\n                _contractId,[from,to],selected",app);
         Assert.Contains("MatchesScopedAllocation(snapshot,original,selected)",app);

@@ -745,11 +745,12 @@ public sealed class ScopedExcelReplaceTests
         const string guard="SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,contract,";
         Assert.Contains("source.Ids.Concat(plan.Restore.Ids).ToArray()",apply);
         Assert.Contains(guard+"affected,[]",apply);
-        Assert.Contains(guard+"source.Ids,[]",apply);
+        Assert.Contains("var restoredRoot=plan.Removal is not null && made.Length!=0;",apply);
+        Assert.Contains(guard+"restoredRoot?made:source.Ids,[]",apply);
         Assert.Equal(2,apply.Split(guard,StringSplitOptions.None).Length-1);
         Assert.True(apply.IndexOf(guard,StringComparison.Ordinal)<apply.IndexOf("DeleteReplaced(",StringComparison.Ordinal));
         Assert.True(apply.LastIndexOf(guard,StringComparison.Ordinal)>apply.IndexOf("SqlWriteReceiptStore.Record(",StringComparison.Ordinal));
-        Assert.Contains("verifyRetiredPositions:true",apply);
+        Assert.Contains("verifyRetiredPositions:!restoredRoot",apply);
         Assert.Contains("RequireResizeReceipt(conn,tx,history,source,default,plan.Restore!.Ids)",apply);
         Assert.Contains("result.Digest!=expected.Digest",apply);
         Assert.Contains("SqlServerUndo.InsertRows",apply); // restores selected native snapshot, not a document rewrite
