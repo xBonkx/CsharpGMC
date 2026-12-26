@@ -435,10 +435,29 @@ internal static class MaterialsScopedEnterChecks
                     Edit(0,"Кол-во","3");
                     ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && panel.MatContractPreview.Visibility==Visibility.Visible &&
                         panel.MatTileRevValue.Text==Money.Format(start+10),"held Materials quantity and contract");
+
+                    const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+                    object? Member(object? value,string name)=>value?.GetType().GetField(name,members)?.GetValue(value)??value?.GetType().GetProperty(name,members)?.GetValue(value);
+                    object? Property(string name)=>typeof(EstimateView).GetProperty(name,members)?.GetValue(h.Page);
+                    void Diagnose(string phase)
+                    {
+                        if(!distinctQuantitySale)return;
+                        var lease=h.Get("_acceptedCellTab");
+                        var image=Member(lease,"Image") as EstimateDocument;
+                        var delta=Member(lease,"Delta") as Task<AcceptedMoneyImage?>;
+                        var walk=Member(lease,"ImageCurrent") as Func<bool>;
+                        var origin=Member(lease,"MaterialsOriginReturn") as Func<bool>;
+                        Console.WriteLine($"WARM_QTY_DIAGNOSTIC {phase} mode={h.Get("_visibleEstimateMode")} navigate={Property("NavigableCellTab") is not null} owner={Property("OrdinaryEstimateMoneyOwner")} sale_layout={Property("SharedSaleLayout")} group_ready={Property("PreparedGroupMoneyReady")} lease={lease is not null} armed={origin is not null} origin={origin?.Invoke()} image={image is not null} image_current={walk?.Invoke()} accepted_image_qty={image?.Rows.Single(r=>!r.IsSystem&&r.Id==a.Id).Qty} delta={delta?.Status} delta_null={delta?.IsCompletedSuccessfully==true && delta.Result is null} shared={Member(lease,"SharedPrice") is not null} prefix={Member(lease,"InputPrefix") is not null} view_index={ReferenceEquals(index.MountedPosition(a.Id),a)} a_amount={a.DisplayAmount} a_qty={a.PreviewQtyText} footer={((TextBlock)h.Page.FindName("MaterialsText")).Text} first_unsigned={SqlServerCostSummary.UnsignedMaterialOwner(h.Submitted.Single(),doc.ContractId)}");
+                    }
+                    Diagnose("before_move");
                     ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
                     var estimateFooter=(TextBlock)h.Page.FindName("MaterialsText");
-                    ScopedEnterHarness.Wait(()=>a.DisplayAmount==30 && estimateFooter.Text==EstimateVisualPolicy.AmountText(start+10),
-                        "Materials quantity painted on warm КП");
+                    try
+                    {
+                        ScopedEnterHarness.Wait(()=>a.DisplayAmount==30 && estimateFooter.Text==EstimateVisualPolicy.AmountText(start+10),
+                            "Materials quantity painted on warm КП");
+                    }
+                    catch(TimeoutException) {Diagnose("after_move_timeout");throw;}
                     var saleColumn=kp.Columns.Single(c=>c.SortMemberPath=="price");
                     Check(ScopedEnterHarness.Begin(kp,b,qty) is null,"quantity prefix must not authorize every field on another root");
                     if(distinctQuantitySale)
