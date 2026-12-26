@@ -15,6 +15,12 @@ internal sealed class SqlSummaryWorkbookLegalTransportLink
     internal SqlWriteChange Amount=>NativeTransport.Intent.Changes.Single(c=>c.Target.Field=="transport_amount");
     internal string MaskedPeerDigest {get;}
     internal string Digest {get;}
+    private WeakReference<SqlTransaction>? captureTransaction;
+
+    // A prepared identity part can consume the retained masked proof only
+    // from the same read snapshot; recovered/inverse links have no such marker.
+    internal bool CapturedIn(SqlTransaction tx)=>
+        captureTransaction is not null && captureTransaction.TryGetTarget(out var captured) && ReferenceEquals(captured,tx);
 
     private SqlSummaryWorkbookLegalTransportLink(SqlTotalsArticleCommand transport,SqlSectionIdentity owner,
         SqlTotalsArticleCommand.StageTransportPostimage before,string maskedPeerDigest)
@@ -39,7 +45,7 @@ internal sealed class SqlSummaryWorkbookLegalTransportLink
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         if(transport.FixtureNonce!=basis.FixtureNonce || basis.HistoricalSale is not null || !basis.EstimateCells ||
             basis.Graph.Cells.Keys.Any(k=>k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine) ||
-            displayed.LegalHasActs || !SqlTotalsArticleCommand.SupportsDirectLegalMixedTransport(displayed,basis))throw Invalid();
+            displayed.LegalHasActs || !SqlTotalsArticleCommand.SupportsDirectLegalWorkbookTransport(displayed,basis))throw Invalid();
         var before=SqlTotalsArticleCommand.CaptureLegalMixedTransportHeader(conn,tx,displayed,token);
         if(!transport.CanUseDirectLegalWorkbookTransport(basis.Identity,before) ||
             SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,basis.Identity.ContractId,token)!=basis.Identity)
@@ -49,7 +55,7 @@ internal sealed class SqlSummaryWorkbookLegalTransportLink
         // never from workbook fields or an arbitrary list supplied by callers.
         var masked=SqlEstimateIdentityCommand.ReadExcelReplacementTermsForLegalTransport(conn,tx,basis.Identity,
             basis.Graph,transport,token);
-        return new(transport,basis.Identity,before,masked);
+        return new(transport,basis.Identity,before,masked){captureTransaction=new(tx)};
     }
 
     internal bool Matches(SqlSummaryWorkbookPart part)=>

@@ -8,6 +8,7 @@ public sealed class SummaryLegalTransportWorkbookLinkTests
     [Theory]
     [InlineData("main","7")]
     [InlineData("dop","")]
+    [InlineData("kp","")]
     public void ExactDirectLegalLinkOwnsTypedTransportAndReversesOnlyFromConfirmedChild(string kind,string annex)
     {
         var owner=Owner(kind,annex);var nonce=Guid.NewGuid().ToString("N");var session=Guid.NewGuid();
@@ -15,6 +16,7 @@ public sealed class SummaryLegalTransportWorkbookLinkTests
         var command=SqlTotalsArticleCommand.CreateOwnedTransport(nonce,articles,Guid.NewGuid(),session,12.5m,16m,"",[],Guid.NewGuid());
         var before=new SqlTotalsArticleCommand.StageTransportPostimage(articles,SqlWriteValue.From(2d));
         Assert.True(command.CanUseDirectLegalWorkbookTransport(owner,before));
+        Assert.Equal(kind!="kp",command.RequiresLegalTransportJournalProof);
         // Production obtains the retained peer digest through the typed SQL
         // reader; this isolated test only exercises exact native link shape
         // and the proven inverse, not actual SQL authorization.
@@ -62,7 +64,30 @@ public sealed class SummaryLegalTransportWorkbookLinkTests
         Assert.False(part.CanUseDirectLegalWorkbookTransport(owner,new(parent,SqlWriteValue.From(null))));
     }
 
+    [Fact]
+    public void CompanyWorkbookRejectsNonIndependentOwnerOrArtificialScalarTransport()
+    {
+        var owner=Owner("kp","");
+        var nonce=Guid.NewGuid().ToString("N");var session=Guid.NewGuid();
+        var articles=Original(owner);
+        var command=SqlTotalsArticleCommand.CreateOwnedTransport(nonce,articles,Guid.NewGuid(),session,12m,16m,"",[],Guid.NewGuid());
+        var before=new SqlTotalsArticleCommand.StageTransportPostimage(articles,SqlWriteValue.From(null));
+        Assert.True(command.CanUseDirectLegalWorkbookTransport(owner,before));
+        Assert.False(command.CanUseDirectLegalWorkbookTransport(owner with {CompanyId=null},before));
+        Assert.False(command.CanUseDirectLegalWorkbookTransport(owner with {ParentKind="main"},before));
+        var linked=Original(owner with {BaseContractId=6});
+        var linkedCommand=SqlTotalsArticleCommand.CreateOwnedTransport(nonce,linked,Guid.NewGuid(),session,12m,16m,"",[],Guid.NewGuid());
+        Assert.False(linkedCommand.CanUseDirectLegalWorkbookTransport(linked.LegalOwner!,new(linked,SqlWriteValue.From(null))));
+        var acts=Original(owner,acts:true);
+        var actsCommand=SqlTotalsArticleCommand.CreateOwnedTransport(nonce,acts,Guid.NewGuid(),session,12m,16m,"",[],Guid.NewGuid());
+        Assert.False(actsCommand.CanUseDirectLegalWorkbookTransport(owner,new(acts,SqlWriteValue.From(null))));
+        var single=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,articles,Guid.NewGuid(),session,
+            new Dictionary<SqlTotalsArticle,decimal?>{{SqlTotalsArticle.TransportAmount,16m}});
+        Assert.False(single.CanUseDirectLegalWorkbookTransport(owner,before));
+    }
+
     private static SqlSectionIdentity Owner(string kind,string annex)=>
+        kind=="kp"?new(7,92,Guid.NewGuid(),"kp","kp",30,null,null,"",null,null,null,false,true):
         new(7,92,Guid.NewGuid(),"special",kind,30,4,kind=="dop"?6L:null,annex,"0000000000000001",
             kind=="dop"?"ДС-2":"Д-1",kind=="dop"?"Д-1":null,false,true);
 

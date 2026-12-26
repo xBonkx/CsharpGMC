@@ -1022,11 +1022,14 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
 
     internal sealed record StageTransportPostimage(SqlTotalsArticleOriginal Articles, SqlWriteValue Discount);
 
-    internal bool RequiresLegalTransportJournalProof => FixtureNonce is not null && !stageTransportPart && !parentArticlePart &&
-        original.LegalOwner is {AgreementId:>0} && Intent.Changes.Count==3 &&
+    private bool IsDirectTransportCalculator => FixtureNonce is not null && !stageTransportPart && !parentArticlePart &&
+        Intent.Changes.Count==3 &&
         Intent.Changes.Any(c=>c.Target==original.TransportNoteTarget) &&
         Intent.Changes.Any(c=>c.Target==original.Target(SqlTotalsArticle.TransportAmount)) &&
         Intent.Changes.Any(c=>c.Target==original.Target(SqlTotalsArticle.TransportCost));
+
+    internal bool RequiresLegalTransportJournalProof => IsDirectTransportCalculator &&
+        original.LegalOwner is {AgreementId:>0};
 
     internal SqlWriteReceipt ApplyAndRecordLegalTransport(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
@@ -1061,7 +1064,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     }
 
     private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
-        out StageTransportPostimage? postimage)
+        out StageTransportPostimage? postimage,bool captureTransportPostimage=false)
     {
         postimage = null;
         RequireIntent(intent);
@@ -1163,7 +1166,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         if (noChange)
         {
             if (parentArticlePart) postimage = ReadStageTransportPostimage(conn, tx);
-            else if(RequiresLegalTransportJournalProof) postimage=ReadTransportPostimage(conn,tx,default);
+            else if(RequiresLegalTransportJournalProof || captureTransportPostimage) postimage=ReadTransportPostimage(conn,tx,default);
             return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
         }
 
@@ -1304,7 +1307,11 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         // The group route performs the same second supplier verification
         // after its parent UPDATE and journal, not once here and again later.
         if (stageTransportPart || parentArticlePart || RequiresLegalTransportJournalProof) postimage = new(final, discountAfter);
-        else RequireSupplierBasis();
+        else
+        {
+            RequireSupplierBasis();
+            if(captureTransportPostimage)postimage=new(final,discountAfter);
+        }
         return new(intent, actualNote is null ? actual : actual.Append(actualNote));
 
         void RequireSupplierBasis() => VerifyTransportSupplierBasis(conn, tx);

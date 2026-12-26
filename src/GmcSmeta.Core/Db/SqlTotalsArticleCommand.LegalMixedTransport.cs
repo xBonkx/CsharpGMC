@@ -13,6 +13,23 @@ public sealed partial class SqlTotalsArticleCommand
         basis.Graph.Cells.TryGetValue(source.Target(SqlTotalsArticle.TransportAmount),out var sale) &&
         sale.Equals(source.Value(SqlTotalsArticle.TransportAmount));
 
+    private static bool IndependentCompanyWorkbookTransport(SqlTotalsArticleOriginal source,SqlSectionIdentity owner)=>
+        CompanyArticle(source,SqlTotalsArticle.TransportAmount) && source.LegalOwner==owner &&
+        owner is {Kind:"kp",CompanyId:>0,Schema32Fixture:true,Locked:false,StageOf:null,AgreementId:null,BaseContractId:null,
+            ParentKind:null,ParentBaseId:null,AnnexNumber:"",AgreementVersion:null,BaseNumber:null} &&
+        !source.LegalHasActs && !source.StageGroupAllocated && !source.StageHasTarget && source.TransportNote is not null;
+
+    // Only the independently admitted identity+transport workbook acquires
+    // this company capability; the full MAIN/DS sale graph stays unchanged.
+    internal static bool SupportsDirectLegalWorkbookTransport(SqlTotalsArticleOriginal source,SqlFinancialGraphOriginal basis)=>
+        SupportsDirectLegalMixedTransport(source,basis) ||
+        IndependentCompanyWorkbookTransport(source,basis.Identity) &&
+        source.ContractId==basis.Identity.ContractId && source.ObjectId==basis.Identity.ObjectId &&
+        source.ProtocolEpoch==basis.Identity.ProtocolEpoch && source.Form.MatchesNative(basis.Identity.Form) &&
+        !basis.Graph.HasOtherContract && basis.Graph.OwnerId==source.ContractId &&
+        basis.Graph.Cells.TryGetValue(source.Target(SqlTotalsArticle.TransportAmount),out var sale) &&
+        sale.Equals(source.Value(SqlTotalsArticle.TransportAmount));
+
     // Before the first approved target a legal MAIN/DS parent owns the
     // proportional source. Allocated physical stages use a different model.
     internal static bool SupportsParentLegalMixedTransport(SqlTotalsArticleOriginal source,SqlFinancialGraphOriginal basis)=>
@@ -74,14 +91,17 @@ public sealed partial class SqlTotalsArticleCommand
 
     // A standalone staged identity+transport book is intentionally narrower
     // than the linked sale graph. It admits no acts or physical stage groups.
-    internal bool CanUseDirectLegalWorkbookTransport(SqlSectionIdentity owner,StageTransportPostimage before)=>
-        RequiresLegalTransportJournalProof && FixtureNonce is not null && Predecessor is null &&
-        owner is {Kind:"main" or "dop",AgreementId:>0,Schema32Fixture:true,Locked:false,StageOf:null} &&
+    internal bool IsDirectLegalWorkbookTransportOwner(SqlSectionIdentity owner)=>
+        IsDirectTransportCalculator && FixtureNonce is not null && Predecessor is null &&
+        (RequiresLegalTransportJournalProof && owner is {Kind:"main" or "dop",AgreementId:>0,Schema32Fixture:true,Locked:false,StageOf:null} ||
+         IndependentCompanyWorkbookTransport(original,owner)) &&
         original is {Schema32Fixture:true,LegalHasActs:false,StageGroup:false,StageGroupAllocated:false,StageHasTarget:false,Locked.Value:false,TransportNote:not null} &&
         original.LegalOwner==owner && original.ContractId==owner.ContractId && original.ObjectId==owner.ObjectId &&
         original.ProtocolEpoch==owner.ProtocolEpoch && Intent.ProtocolEpoch==owner.ProtocolEpoch && original.Form.MatchesNative(owner.Form) &&
-        SameLegalMixedHeader(before.Articles,original) &&
         !Intent.Expectations.Any(e=>e.Target==original.TransportSupplierBasisTarget);
+
+    internal bool CanUseDirectLegalWorkbookTransport(SqlSectionIdentity owner,StageTransportPostimage before)=>
+        IsDirectLegalWorkbookTransportOwner(owner) && SameLegalMixedHeader(before.Articles,original);
 
     internal StageTransportPostimage ProjectLegalMixedTransport(StageTransportPostimage before)=>
         new(before.Articles.ProjectExpected(Intent),before.Discount);
@@ -91,7 +111,8 @@ public sealed partial class SqlTotalsArticleCommand
     {
         // The enclosing graph transaction has checked the exact full header
         // before any DML. ApplyCore still repeats the actual native CAS.
-        var receipt=ApplyCore(conn,tx,Intent,out var actual);
+        var receipt=ApplyCore(conn,tx,Intent,out var actual,
+            captureTransportPostimage:before.Articles.LegalOwner is {} owner && IndependentCompanyWorkbookTransport(original,owner));
         if(actual is null || !SameLegalMixedTransportHeader(expected,actual))
             throw new SqlWriteDependencyException("Не подтверждён общий нативный результат транспорта.");
         return receipt;
