@@ -1,5 +1,4 @@
 using System.IO;
-using Microsoft.Win32;
 using System.Windows;
 using GmcSmeta.Core.Domain;
 using GmcSmeta.Core.Db;
@@ -115,28 +114,28 @@ public partial class MainWindow
 
     private string? ChooseDocumentLinkPath(DocRow doc)
     {
-        var dlg = new SaveFileDialog
-        {
-            Title = "Создать ссылку .gmcs",
-            FileName = doc.Title + ".gmcs",
-            Filter = "Ссылка GMC-Smeta (*.gmcs)|*.gmcs",
-        };
-        return dlg.ShowDialog(this) == true ? dlg.FileName : null;
+        return ContractDocumentSave.Destination(this, "Создать ссылку .gmcs",
+            "Ссылка GMC-Smeta (*.gmcs)|*.gmcs", ".gmcs", doc.Title + ".gmcs");
     }
 
     private void SaveDocumentLink(DocRow doc, ObjectRow obj, string path)
     {
-        if (!path.EndsWith(".gmcs", StringComparison.OrdinalIgnoreCase)) path += ".gmcs";
         var data = GmcsDocumentLink.Serialize(doc, obj.Name, Environment.UserName, DateTime.Now);
-        if (GmcSmeta.Core.Demo.DemoMode.Active)
-            GmcSmeta.Core.ExportFilePublication.Write(path, stream =>
-            {
-                using var writer = new StreamWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
-                writer.Write(data);
-            });
-        else
-            File.WriteAllText(path, data, System.Text.Encoding.UTF8);
+        PublishDocumentLink(path, data);
         MessageBox.Show(this, "Ссылка создана:\n" + path, "Ссылка .gmcs", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private static void PublishDocumentLink(string path, string data)
+    {
+        // The dialog approved this exact destination. Never append an
+        // extension after confirmation and publish to a different file.
+        if (!string.Equals(Path.GetExtension(path), ".gmcs", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Выберите имя файла с расширением .gmcs. Ссылка не сохранена.");
+        GmcSmeta.Core.ExportFilePublication.Write(path, stream =>
+        {
+            using var writer = new StreamWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+            writer.Write(data);
+        });
     }
 
 }

@@ -1,5 +1,8 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 03:04 - Wave 13: архив год 11/11 +29 Core, .gmcs общая публикация/actual reopen +13 Core, KS2 actual workspaceReturn/precision/own Undo synthetic WPF PASS. Release0/569, prod+43/−32. Linked native B146,799ms before A release, forward receipts exact but inverse not run; AGR old source oracle red and phase popup journal0 WIP excluded. [Детали](docs/NIGHT_GMC_20261227.md#wave-13--архив-ссылка-проверка-кс2-и-точный-нативный-эксперимент).
+
+
 - 27.12 02:50 — Wave 12: actual transfer two selected rows across stages button visible after first selection, no rebuild second; Cancel journal0, Yes+own Undo mapped generated IDs exact,6/6 native receipts incl setup. PDF availability5/5 + actual Cancel7/7; VAT common parser 11/11 private, Director notes reopened XLSX PASS. Core144/144, Release0/569, prod+51/−11. [Детали](docs/NIGHT_GMC_20261227.md#wave-12--перенос-этапов-и-три-функции). KS2 fixture Loaded red, linked native write proof next separate.
 
 - 27.12 02:40 — Wave 11: actual global linked closure4 rows+8 indexes one packet, A held15 RangeS-S and B read1,54ms, journal0/85 Core, write scope not proved. Visible WPF30/30 exact warm p95 Enter13,66/next5,46ms, cold87,05 fails strict50. Read-owner15/15+33 Core, КС date37/37, actual PTO+Compare XLSX PASS. Release0/569, prod+194/−71. [Детали](docs/NIGHT_GMC_20261227.md#wave-11--глобальные-связи-wpf-trace-read-owner-даты-два-xlsx). Stage transfer A refused before button, no writes beyond setup; WIP.

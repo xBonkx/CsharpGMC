@@ -34,34 +34,37 @@ public partial class ArchiveYearDialog : Window
             chip.Click += (_, _) => Pick(year);
             YearGrid.Children.Add(chip);
         }
-        YearBox.Text = current.ToString(CultureInfo.InvariantCulture);
+        Pick(current);
         Loaded += (_, _) => { YearBox.Focus(); YearBox.SelectAll(); };
     }
 
     private void Pick(int year)
     {
-        Year = year;
         _syncing = true;
-        YearBox.Text = year.ToString(CultureInfo.InvariantCulture);
-        _syncing = false;
-        foreach (ToggleButton chip in YearGrid.Children) chip.IsChecked = (int)chip.Tag == year;
+        try { YearBox.Text = year.ToString(CultureInfo.InvariantCulture); }
+        finally { _syncing = false; }
+        RefreshYearFromText();
     }
 
     private void YearBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (_syncing) return;
-        if (!int.TryParse(YearBox.Text.Trim(), CultureInfo.InvariantCulture, out var year) || year is < 2000 or > 2100) return;
-        Year = year;
-        foreach (ToggleButton chip in YearGrid.Children) chip.IsChecked = (int)chip.Tag == year;
+        if (_syncing || YearBox is null || YearGrid is null || MoveButton is null || YearValidationMessage is null) return;
+        RefreshYearFromText();
+    }
+
+    private bool RefreshYearFromText()
+    {
+        var valid = int.TryParse(YearBox.Text.Trim(), CultureInfo.InvariantCulture, out var year) && year is >= 2000 and <= 2100;
+        if (valid) Year = year;
+        MoveButton.IsEnabled = valid;
+        YearValidationMessage.Text = valid ? "" : "Укажите год от 2000 до 2100.";
+        foreach (ToggleButton chip in YearGrid.Children) chip.IsChecked = valid && (int)chip.Tag == year;
+        return valid;
     }
 
     private void Move_Click(object sender, RoutedEventArgs e)
     {
-        if (int.TryParse(YearBox.Text.Trim(), CultureInfo.InvariantCulture, out var year) && year is >= 2000 and <= 2100)
-        {
-            Year = year;
-            DialogResult = true;
-        }
+        if (RefreshYearFromText()) DialogResult = true;
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e) => DialogResult = false;

@@ -23,6 +23,11 @@ internal static class KsScopedEnterChecks
 
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_KS2_WORKSPACE_RETURN_CHECK") == "1")
+        {
+            Exercise(false,precision:true,workspaceReturn:true);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_KS2_POPUP_CHECK") == "1")
         {
             Exercise(false,exact:true,popupOnly:true);
@@ -199,6 +204,16 @@ internal static class KsScopedEnterChecks
                 SelectTab("ContractActsTab");
                 if(!workspace!.IsVisible || !ReferenceEquals(workspace.ActiveActTabEditor,view))
                     throw new Exception("КС: actual workspace radio did not open the embedded editor.");
+                // WPF can arrange and even focus a newly mounted visual before
+                // it raises Loaded. A real user edit must reach the loaded
+                // workspace; wait for its actual event while the parent read
+                // gate is held and before publishing the local act fixture.
+                Program.PumpUntil(()=>workspace.IsLoaded && view.IsLoaded && grid.IsLoaded &&
+                    workspace.IsVisible && view.IsVisible && ReferenceEquals(workspace.ActiveActTabEditor,view) &&
+                    ReferenceEquals(Window.GetWindow(view),win),"actual embedded KS2 Loaded");
+                if(gate.CurrentCount!=0 || !ReferenceEquals(typeof(ContractActsWorkspace).GetField("_allActs",Fields)!.GetValue(workspace),inertTree) ||
+                    inertTree.CanReadOverview?.Invoke()!=false || Get("_scopedReadNonce") is not null)
+                    throw new Exception("KS workspace fixture lost its held read gate or published an unexpected owner during mounting.");
             }
             else win.Show();
             win.Activate();
@@ -221,7 +236,44 @@ internal static class KsScopedEnterChecks
                     throw new Exception("KS-2 popup: stale click attempted to execute a write or readback.");
                 return;
             }
-            var first=ScopedEnterHarness.Begin(grid,rows[0],col)??throw new Exception("КС: first WPF editor refused.");
+            bool diagnoseWorkspace=workspaceReturn && Environment.GetEnvironmentVariable("GMC_KS2_WORKSPACE_RETURN_CHECK")=="1";
+            DataGridBeginningEditEventArgs? nativeBegin=null;
+            bool nativePrepared=false;
+            EventHandler<DataGridBeginningEditEventArgs> beginObserved=(_,e)=>nativeBegin=e;
+            EventHandler<DataGridPreparingCellForEditEventArgs> prepareObserved=(_,_)=>nativePrepared=true;
+            void Diagnostic(string phase)
+            {
+                if(!diagnoseWorkspace)return;
+                object? Property(string name)=>Page.GetProperty(name,Fields)!.GetValue(view);
+                var shown=Property("ScopedReadCursor") as SqlWriteFeedCursor;
+                var observed=Get("_scopedActFeedCursor") as SqlWriteFeedCursor;
+                var launch=Get("_scopedActLaunchCursor") as SqlWriteFeedCursor;
+                var current=Property("Current") as SqlServerActs.ActInfo;
+                var canOpen=Page.GetMethod("CanOpenScopedQuantity",Fields)!.Invoke(view,[rows[0]]);
+                bool Ready(string name)=>Property(name) is true;
+                Console.WriteLine($"KS2_WORKSPACE {phase}: workspaceLoaded={workspace!.IsLoaded}; workspaceVisible={workspace.IsVisible}; currentEditor={ReferenceEquals(workspace.ActiveActTabEditor,view)}; ownerWindow={ReferenceEquals(Window.GetWindow(view),win)}; viewLoaded={view.IsLoaded}; viewVisible={view.IsVisible}; viewEnabled={view.IsEnabled}; gridLoaded={grid.IsLoaded}; gridVisible={grid.IsVisible}; gridEnabled={grid.IsEnabled}; gridReadonly={grid.IsReadOnly}; columnReadonly={col.IsReadOnly}; gridSource={ReferenceEquals(grid.ItemsSource,start.Rows)}; mountedRow={grid.ItemContainerGenerator.ContainerFromItem(rows[0]) is DataGridRow}; currentCell={ReferenceEquals(grid.CurrentCell.Item,rows[0]) && ReferenceEquals(grid.CurrentCell.Column,col)}; gridFocus={grid.IsKeyboardFocusWithin}; viewFocus={view.IsKeyboardFocusWithin}; showingEditor={GridEditInteraction.EditingCellContent(grid) is not null}; beginSeen={nativeBegin is not null}; beginCanceled={nativeBegin?.Cancel}; prepared={nativePrepared}; canOpen={canOpen}; scopedSubmit={Ready("ScopedCanSubmit")}; commandContext={Ready("ScopedCommandContextReady")}; scopedEditable={Get("_scopedEditable")}; actLoadRequired={Get("_actLoadRequired")}; building={Get("_building")}; loadingAct={Get("_loadingAct")}; loadFailed={Get("_loadFailed")}; signed={Get("_signed")}; actWritePending={Ready("ActWritePending")}; export={Get("_exportInProgress")}; historyReadback={Get("_scopedHistoryReadback") is not null}; scopedPending={Get("_scopedPending") is not null}; actCells={Get("_actCells") is not null}; queue={fifo.PendingCount}; blocked={fifo.Blocked}; cursor={ReferenceEquals(shown,c)}; observed={ReferenceEquals(observed,c)}; launch={ReferenceEquals(launch,c)}; launchCovered={shown?.IsCompletedContinuationOf(launch)==true}; act={current?.Id==10L && current.ContractId==2}; sheet={ReferenceEquals(Get("_sheet"),start.Sheet)}; inputs={ReferenceEquals(Get("_scopedInputs"),start.Inputs)}; ownerNonce={Equals(Get("_scopedReadNonce"),nonce)}; publishedAct={Equals(Get("_publishedActId"),10L)}");
+            }
+            Diagnostic("before");
+            if(diagnoseWorkspace)
+            {
+                grid.BeginningEdit+=beginObserved;
+                grid.PreparingCellForEdit+=prepareObserved;
+            }
+            TextBox? first;
+            try
+            {
+                first=ScopedEnterHarness.Begin(grid,rows[0],col);
+                Diagnostic("after-native-begin");
+            }
+            finally
+            {
+                if(diagnoseWorkspace)
+                {
+                    grid.BeginningEdit-=beginObserved;
+                    grid.PreparingCellForEdit-=prepareObserved;
+                }
+            }
+            if(first is null)throw new Exception("КС: first WPF editor refused.");
             if(precision)
             {
                 if(first.Text!="2.67500049") throw new Exception("КС: F2 открыл округлённый объём.");

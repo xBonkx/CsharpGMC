@@ -41,7 +41,7 @@
     <DockPanel Margin="{StaticResource LayoutFormDialogMargin}">
         <WrapPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="{StaticResource LayoutFormFooterGap}">
             <Button Style="{StaticResource PythonToolbarButton}" Content="Отмена" IsCancel="True" TabIndex="102" Click="Cancel_Click" Margin="{StaticResource LayoutDialogActionGap}"/>
-            <Button x:Name="MoveButton" TabIndex="101" Content="Перенести" Style="{StaticResource PrimaryButton}" Click="Move_Click"/>
+            <Button x:Name="MoveButton" TabIndex="101" IsEnabled="False" Content="Перенести" Style="{StaticResource PrimaryButton}" Click="Move_Click"/>
         </WrapPanel>
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel>
@@ -52,6 +52,15 @@
                 <TextBlock Text="Другой год:" Style="{StaticResource UiSecondaryText}" VerticalAlignment="Center" Margin="{StaticResource LayoutDialogActionGap}"/>
                 <TextBox x:Name="YearBox" Style="{StaticResource PythonSearch}" Width="100" MaxLength="4" TextAlignment="Center" FontWeight="SemiBold" Padding="8,6" TextChanged="YearBox_TextChanged" TabIndex="100"/>
             </WrapPanel>
+            <TextBlock x:Name="YearValidationMessage" Foreground="#DC2626" TextWrapping="Wrap" Margin="0,4,0,0">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Style.Triggers>
+                            <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
         </StackPanel>
         </ScrollViewer>
     </DockPanel>
