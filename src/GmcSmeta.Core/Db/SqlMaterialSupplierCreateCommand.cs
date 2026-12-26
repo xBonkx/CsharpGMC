@@ -489,8 +489,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         return receipt;
     }
 
-    private SupplierPrepared PrepareSupplier(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
-        bool workbook, byte[]? priorArtifact)
+    private CreatedProof[]? PrepareSupplierHistory(SqlConnection conn, SqlTransaction tx, bool workbook, byte[]? priorArtifact)
     {
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.ReadCommitted)
             throw new InvalidOperationException("Expected scoped writer transaction.");
@@ -499,28 +498,55 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         // outer journal. Neither mode may silently fall back to the other.
         if (workbook ? previous.HasValue != (priorArtifact is not null) : priorArtifact is not null)
             throw new InvalidDataException("Supplier history was not supplied by its owning journal.");
-        CreatedProof[]? priorProofs = previous is { } history
+        return previous is { } history
             ? workbook ? DecodeWorkbookArtifact(priorArtifact!, history)
               : UsesBatchProof ? ReadBatchProof(conn, tx, history, default) : [ReadProtectedProof(conn, tx, history, default)]
             : null;
+    }
+
+    private SupplierPrepared PrepareSupplier(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
+        bool workbook, byte[]? priorArtifact)
+    {
+        var priorProofs = PrepareSupplierHistory(conn, tx, workbook, priorArtifact);
         if (IsSummaryMixed) return PrepareSummaryMixed(conn, tx, intent, workbook, priorProofs);
         if (reassignment is { } row) return PrepareReassignment(conn, tx, intent, row, workbook, priorProofs?.Single());
         if (createTargets.Length > 1) return PrepareCreateBatch(conn, tx, intent, workbook, priorProofs);
-        var prior = priorProofs?.Single();
+        var single = PrepareSingleSupplier(conn, tx, intent, workbook, priorProofs?.Single());
+        return new SupplierPrepared(this, conn, tx, () =>
+        {
+            if (workbook) single.RequireOriginalState(null);
+            var (receipt, proof) = single.Write();
+            return SupplierTerminal(conn, tx, receipt, () =>
+            {
+                if (!ReadNative(conn, tx, delete ? null : proof, default, proof.Supplier) ||
+                    !workbook && ReadProtectedProof(conn, tx, new(intent), default) != proof)
+                    throw new SqlWriteDependencyException("После журнала строка закупки или её точное подтверждение изменились.");
+            });
+        });
+    }
+
+    private sealed record NativeSupplierRoot(SqlMaterialSupplierAbsence Absence,long? CatalogId);
+    private sealed record SingleSupplierStage(Action<NativeSupplierRoot?> RequireOriginalState,
+        Func<(SqlWriteReceipt Receipt,CreatedProof Proof)> Write);
+
+    private SingleSupplierStage PrepareSingleSupplier(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
+        bool workbook, CreatedProof? prior)
+    {
         if (delete && prior is null)
             throw new InvalidDataException("Отсутствует квитанция созданной закупки.");
         var known = prior?.Supplier ?? selected;
-        void RequireOriginalState()
+        void RequireOriginalState(NativeSupplierRoot? native)
         {
-            if (!ReadNative(conn, tx, delete ? prior : null, default, known, requireKeyShape: true))
+            var exact = native is null
+                ? ReadNative(conn, tx, delete ? prior : null, default, known, requireKeyShape: true)
+                : ReadNative(conn, tx, delete ? prior : null, default, known, requireKeyShape: true, root: native);
+            if (!exact)
                 throw new SqlWriteDependencyException("Позиция, поставщик или закупка изменились.");
         }
-        RequireOriginalState();
+        RequireOriginalState(null);
         var resolveSupplier = PrepareSupplierChoice(conn, tx, workbook, known);
-        return new SupplierPrepared(this, conn, tx, () =>
+        return new SingleSupplierStage(RequireOriginalState, () =>
         {
-            // Own preceding effects can fire SQL triggers even under held locks.
-            if (workbook) RequireOriginalState();
             var supplier = CheckFirstSpelling(resolveSupplier());
             using var write = new SqlCommand(delete
                 ? ExactOwnProcurementDeleteSql
@@ -556,12 +582,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             var change = intent.Changes.Single();
             var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)])
             { GeneratedIdentity = EncodeProof(intent, proof) };
-            return SupplierTerminal(conn, tx, receipt, () =>
-            {
-                if (!ReadNative(conn, tx, delete ? null : proof, default, proof.Supplier) ||
-                    !workbook && ReadProtectedProof(conn, tx, new(intent), default) != proof)
-                    throw new SqlWriteDependencyException("После журнала строка закупки или её точное подтверждение изменились.");
-            });
+            return (receipt, proof);
         });
     }
 
@@ -1248,8 +1269,14 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         """;
 
     private bool ReadNative(SqlConnection conn, SqlTransaction tx, CreatedProof? proof, CancellationToken token,
-        SqlServerSuppliers.Identity? supplier, bool requireKeyShape = false)
+        SqlServerSuppliers.Identity? supplier, bool requireKeyShape = false, NativeSupplierRoot? root = null)
     {
+        var expected = root?.Absence ?? original;
+        // Only a sealed workbook link may supply a changed name/unit/catalog.
+        // Every owner, document, physical position and root shape stays frozen.
+        if (root is not null && (summaryFirstName is null || root.CatalogId is <= 0 ||
+            (expected with {Name=original.Name,Unit=original.Unit}) != original))
+            throw new SqlWriteDependencyException("Supplier native root does not match the admitted owner.");
         using var cmd = new SqlCommand((requireKeyShape ? UniquePositionKeySql : "") +
             NativeSql(tx.IsolationLevel == IsolationLevel.ReadCommitted, supplier is not null,
                 summaryFirstName is not null, component: original.ParentId.HasValue), conn, tx);
@@ -1257,12 +1284,12 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         if (original.ParentId is long parent)
             cmd.Parameters.Add("@componentParent", SqlDbType.BigInt).Value = parent;
         if (summaryFirstName is not null)
-            cmd.Parameters.Add("@catalog", SqlDbType.BigInt).Value = (object?)summaryCatalogId ?? DBNull.Value;
-        cmd.Parameters.Add("@bytes", SqlDbType.BigInt).Value = 2L * original.Name.Length;
+            cmd.Parameters.Add("@catalog", SqlDbType.BigInt).Value = (object?)(root is null ? summaryCatalogId : root.CatalogId) ?? DBNull.Value;
+        cmd.Parameters.Add("@bytes", SqlDbType.BigInt).Value = 2L * expected.Name.Length;
         cmd.Parameters.Add("@metaBytes", SqlDbType.BigInt).Value = 2L * SqlWriteBinaryCodec.MaxTextLength;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        return ReadNativeResults(reader, original, proof, supplier) && !reader.NextResult();
+        return ReadNativeResults(reader, expected, proof, supplier) && !reader.NextResult();
     }
 
     private bool ReadNativeBatch(SqlConnection conn, SqlTransaction tx, CreatedProof[]? proofs, CancellationToken token,
@@ -1334,7 +1361,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             " WHERE position_id=@position;";
     }
 
-    private static bool ReadNativeResults(System.Data.Common.DbDataReader reader, SqlMaterialSupplierAbsence original,
+    internal static bool ReadNativeResults(System.Data.Common.DbDataReader reader, SqlMaterialSupplierAbsence original,
         CreatedProof? proof, SqlServerSuppliers.Identity? supplier)
     {
         bool Exact(int i, string? expected) => !reader.IsDBNull(i) && string.Equals(reader.GetString(i), expected, StringComparison.Ordinal);

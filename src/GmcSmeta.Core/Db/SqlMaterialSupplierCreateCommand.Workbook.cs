@@ -1,4 +1,5 @@
 using Microsoft.Data.SqlClient;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Db;
 
@@ -70,7 +71,112 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         return proofs;
     }
 
-    private sealed class WorkbookSupplier(SqlMaterialSupplierCreateCommand command) : SqlSummaryWorkbookPart
+    // The overlap is deliberately restricted to the one native first
+    // procurement paired with its exact displayed identity replacement.
+    // Reassignment/fact/linked documents and multi-row absence keep their
+    // original independent writer and cannot enter this exception.
+    private bool SingleWorkbookLink => IsOwnedSummaryCreation && !IsSummaryMixed &&
+        rows.Length==0 && createTargets.Length==0 && materialGroup is null && summaryFacts is null &&
+        original.ParentId is null && !original.Locked && original.OrdinaryRootForm is ("" or "kp");
+
+    private static bool CatalogMatches(long? plan,long? actual) =>
+        plan==0 ? actual is >0 : actual==plan && actual is not <=0;
+
+    private static SqlMaterialSupplierAbsence Renamed(SqlSummaryWorkbookSupplierLink link) =>
+        link.Before with {Name=link.AfterName,Unit=link.AfterUnit};
+
+    private bool MatchesSupplierLink(SqlSummaryWorkbookSupplierLink link,bool removing,long? resolvedCurrentCatalog)
+    {
+        if(!SingleWorkbookLink || delete!=removing || link.Before.ParentId is not null || link.Before.Locked ||
+            link.BeforeCatalogId is <=0 || link.AfterCatalogId is <0 ||
+            link.Before.Name==link.AfterName && link.Before.Unit==link.AfterUnit ||
+            string.IsNullOrEmpty(link.AfterName) || link.AfterUnit is null ||
+            EstimateStatistics.IsWorkName(link.AfterName) || EstimateStatistics.IsWorkName(link.Before.Name))
+            return false;
+        return removing
+            ? previous is not null && original==Renamed(link) && summaryCatalogId==resolvedCurrentCatalog &&
+                CatalogMatches(link.AfterCatalogId,resolvedCurrentCatalog)
+            : original==link.Before && summaryCatalogId==link.BeforeCatalogId && resolvedCurrentCatalog==link.BeforeCatalogId;
+    }
+
+    private SqlSummaryWorkbookCreatedProcurement LinkProof(CreatedProof proof,SqlWriteGeneratedIds.RequestIdentity history)
+    {
+        if(!SingleWorkbookLink || history.ProtocolEpoch!=original.ProtocolEpoch || proof.Id<=0 || proof.Supplier.Id<=0)
+            throw InvalidLink();
+        return new(original.PositionId,proof.Id,proof.Supplier.Id,history.OperationId,
+            history.ClientSessionId,original.ProtocolEpoch,history.RequestFingerprint);
+    }
+
+    private static SqlWriteDependencyException InvalidLink() =>
+        new("The first procurement is not the exact own Summary identity transition.");
+
+    private sealed class LinkedSupplierPrepared(SqlMaterialSupplierCreateCommand owner,
+        SqlConnection connection,SqlTransaction transaction,SqlSummaryWorkbookSupplierLink link,
+        SqlSummaryWorkbookCreatedProcurement? priorOwn,long? preCatalog,SingleSupplierStage single) : SqlSummaryWorkbookPart.Prepared
+    {
+        private SingleSupplierStage? pending=single;
+
+        internal SqlSummaryWorkbookLinkedStaged Take(SqlMaterialSupplierCreateCommand command,SqlConnection conn,SqlTransaction tx,
+            SqlSummaryWorkbookSupplierLink requested,bool removing,SqlSummaryWorkbookTransitionNative current)
+        {
+            if(!ReferenceEquals(owner,command) || !ReferenceEquals(connection,conn) || !ReferenceEquals(transaction,tx) ||
+                !ReferenceEquals(tx.Connection,conn) || requested!=link ||
+                !owner.MatchesSupplierLink(link,removing,preCatalog) ||
+                !CatalogMatches(link.AfterCatalogId,current.CatalogId) ||
+                current.OwnProcurement!=priorOwn || removing && current.CatalogId!=preCatalog)
+                throw InvalidLink();
+
+            var stage=Interlocked.Exchange(ref pending,null)??throw InvalidLink();
+            // Forward: identity DML already happened; the absence must remain
+            // under the exact renamed native position/catalog. Inverse: still
+            // the renamed position and full owned postimage, before its delete.
+            var live=new NativeSupplierRoot(Renamed(link),current.CatalogId);
+            stage.RequireOriginalState(live);
+            var (receipt,proof)=stage.Write();
+            var own=owner.LinkProof(proof,new(owner.Intent));
+            return new(receipt,(c,t,terminal)=>
+            {
+                if(!ReferenceEquals(c,conn) || !ReferenceEquals(t,tx) || !ReferenceEquals(tx.Connection,conn) ||
+                    terminal.OwnProcurement!=own || terminal.CatalogId!=current.CatalogId)
+                    throw InvalidLink();
+                var expected=removing?new NativeSupplierRoot(link.Before,link.BeforeCatalogId):live;
+                if(!owner.ReadNative(conn,tx,removing?null:proof,default,proof.Supplier,root:expected))
+                    throw InvalidLink();
+            });
+        }
+    }
+
+    private SqlSummaryWorkbookPart.Prepared PrepareLinkedSupplier(SqlConnection conn,SqlTransaction tx,byte[]? priorArtifact,
+        SqlSummaryWorkbookSupplierLink link,bool removing,SqlSummaryWorkbookTransitionNative preimage)
+    {
+        if(!MatchesSupplierLink(link,removing,preimage.CatalogId))throw InvalidLink();
+        var prior=PrepareSupplierHistory(conn,tx,workbook:true,priorArtifact:priorArtifact)?.Single();
+        var priorOwn=removing && prior is not null && previous is {} history ? LinkProof(prior,history) : null;
+        if(removing && priorOwn is null || preimage.OwnProcurement!=priorOwn)throw InvalidLink();
+        // Full existing native reader validates old absence or exact created
+        // procurement (including all untouched fields and touch) before ANY DML.
+        var single=PrepareSingleSupplier(conn,tx,Intent,workbook:true,prior);
+        return new LinkedSupplierPrepared(this,conn,tx,link,priorOwn,preimage.CatalogId,single);
+    }
+
+    private SqlMaterialSupplierCreateCommand TransitionInverse(Guid session,SqlWriteExecutionResult result,Guid operation,
+        SqlSummaryWorkbookSupplierLink link,long? actualAfterCatalog)
+    {
+        if(!MatchesSupplierLink(link,delete,summaryCatalogId) || !CatalogMatches(link.AfterCatalogId,actualAfterCatalog) ||
+            delete && summaryCatalogId!=actualAfterCatalog)throw InvalidLink();
+        var receipt=SqlWriteReceipt.RequireConfirmed(session,Intent,result);
+        if(operation==Intent.OperationId || receipt.GeneratedIdentity is not {} artifact)throw InvalidLink();
+        _=LinkProof(DecodeWorkbookArtifact(artifact,new(Intent)).Single(),new(Intent));
+        // Undo is a new intent about the ACTUAL current post-rename identity,
+        // not an old-name dependency that conflicts with the identity inverse.
+        // Redo restores the original before-rename native expectation.
+        var native=delete?link.Before:Renamed(link);
+        var catalog=delete?link.BeforeCatalogId:actualAfterCatalog;
+        return new(FixtureNonce,native,selected,requestedName,operation,session,new(Intent),!delete,
+            summaryLeaves:true,summaryFirstName:summaryFirstName,summaryCatalogId:catalog,exactFirstName:exactFirstName);
+    }
+
+    private sealed class WorkbookSupplier(SqlMaterialSupplierCreateCommand command) : SqlSummaryWorkbookPart, ISqlSummaryWorkbookLinkedSupplierPart
     {
         internal override SqlSummaryWorkbookPartKind PartKind => SqlSummaryWorkbookPartKind.Supplier;
         internal override ISqlWriteAdapter NativeAdapter => command;
@@ -102,6 +208,44 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         {
             var payload = RequireReceipt(childReceipt);
             return command.ReadReceiptValues(conn, tx, ContractId, token, null, childReceipt, out _, out _, payload);
+        }
+
+        public bool MatchesSupplierLink(SqlSummaryWorkbookSupplierLink link,bool removing,long? resolvedCurrentCatalog) =>
+            command.MatchesSupplierLink(link,removing,resolvedCurrentCatalog);
+
+        public SqlSummaryWorkbookCreatedProcurement ResolveCreatedProcurement(SqlWriteReceipt own) =>
+            command.LinkProof(command.DecodeWorkbookArtifact(RequireReceipt(own),new(Intent)).Single(),new(Intent));
+
+        public SqlSummaryWorkbookCreatedProcurement ResolvePriorCreatedProcurement(byte[] priorArtifact) =>
+            command.previous is {} history
+                ? command.LinkProof(command.DecodeWorkbookArtifact(priorArtifact,history).Single(),history)
+                : throw InvalidLink();
+
+        public SqlSummaryWorkbookPart CreateTransitionInverse(Guid session,SqlWriteExecutionResult confirmedPart,Guid operation,
+            SqlSummaryWorkbookSupplierLink link,long? resolvedAfterCatalog) =>
+            command.TransitionInverse(session,confirmedPart,operation,link,resolvedAfterCatalog).AsWorkbookPart();
+
+        public Prepared ValidateLinkedPreimage(SqlConnection conn,SqlTransaction tx,byte[]? priorArtifact,
+            SqlSummaryWorkbookSupplierLink link,bool removing,SqlSummaryWorkbookTransitionNative preimage) =>
+            command.PrepareLinkedSupplier(conn,tx,priorArtifact,link,removing,preimage);
+
+        public SqlSummaryWorkbookLinkedStaged ApplyLinked(SqlConnection conn,SqlTransaction tx,Prepared prepared,
+            SqlSummaryWorkbookSupplierLink link,bool removing,SqlSummaryWorkbookTransitionNative current) =>
+            prepared is LinkedSupplierPrepared exact ? exact.Take(command,conn,tx,link,removing,current) : throw InvalidLink();
+
+        public IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? ReadLinkedReceiptValues(SqlConnection conn,SqlTransaction tx,
+            SqlWriteReceipt childReceipt,SqlSummaryWorkbookSupplierLink link,bool removing,
+            SqlSummaryWorkbookTransitionNative terminal,CancellationToken token)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            if(!command.MatchesSupplierLink(link,removing,command.summaryCatalogId) ||
+                !CatalogMatches(link.AfterCatalogId,terminal.CatalogId) || removing && terminal.CatalogId!=command.summaryCatalogId)
+                throw InvalidLink();
+            var proof=command.DecodeWorkbookArtifact(RequireReceipt(childReceipt),new(Intent)).Single();
+            if(terminal.OwnProcurement!=command.LinkProof(proof,new(Intent)))throw InvalidLink();
+            var root=new NativeSupplierRoot(removing?link.Before:Renamed(link),removing?link.BeforeCatalogId:terminal.CatalogId);
+            if(!command.ReadNative(conn,tx,removing?null:proof,token,proof.Supplier,root:root))return null;
+            return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
         }
 
         private byte[] RequireReceipt(SqlWriteReceipt receipt)
