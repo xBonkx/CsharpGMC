@@ -44,6 +44,11 @@ internal static class MaterialsScopedEnterChecks
 
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_TAB_DRAFT_CHECK") == "1")
+        {
+            Scenario(null,discardDraft:true);
+            return;
+        }
         RunWarmMaterialNoteKpSaleReturn();
         RunWarmKpSaleMaterialQty();
         RunWarmFourDistinctNumbers();
@@ -203,7 +208,11 @@ internal static class MaterialsScopedEnterChecks
         // the production visibility observers for this actual warm handoff.
         if(distinctQuantitySale || distinctSaleQuantity || materialNoteKpSale)Call("InitializeScopedEstimateFeed");
         var tab=(Border)h.Page.FindName("MaterialsPanel"); Call("EnsureMaterialsView");
-        h.Set("_estimate",null); h.Page.RetentionCostMode("materials"); h.Set("_estimate",doc);
+        h.Set("_estimate",null);
+        if(discardDraft) ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
+        else h.Page.RetentionCostMode("materials");
+        if(discardDraft) h.WaitMountedCostGrid(((EstimateMaterialsPanel)tab.Child).MaterialsGrid);
+        h.Set("_estimate",doc);
         var panel=(EstimateMaterialsPanel)tab.Child; var grid=panel.MaterialsGrid;
         var positions=roots.Select(e=>new CostMaterialsPosition(e.Id,system,null,e.Name,e.Unit,e.Qty,e.Price,3,null,"","","",false)).ToArray();
         var data=new CostMaterialsData([(system,"Раздел",false,null)],positions,0,null,false);

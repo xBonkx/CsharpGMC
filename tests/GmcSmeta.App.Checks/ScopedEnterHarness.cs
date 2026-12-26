@@ -68,6 +68,14 @@ internal sealed class ScopedEnterHarness : IDisposable
     }
 
     internal static void Wait(Func<bool> done,string operation) => Program.PumpUntil(done,operation);
+
+    internal void WaitMountedCostGrid(DataGrid grid)
+    {
+        if(Get("_estimate") is not null)throw new Exception("A real document must not be published during fixture mounting.");
+        Window.UpdateLayout();
+        Wait(()=>grid.IsLoaded && grid.IsVisible && ReferenceEquals(System.Windows.Window.GetWindow(grid),Window),"actual cost-tab Loaded");
+        if(Get("_estimate") is not null)throw new Exception("Fixture mount unexpectedly published a document.");
+    }
     // Do not pump the dispatcher after accepting B: the local money worker
     // has not yet published its canonical image, and SQL A is deliberately held.
     internal void ReturnBeforeLocal(RadioButton radio,FrameworkElement panel,Func<bool> firstExact,bool estimateWorker=true)
@@ -87,6 +95,59 @@ internal sealed class ScopedEnterHarness : IDisposable
         if (GridEditInteraction.EditingCellContent(grid) is null || burst is null || !pendingPaint())
             throw new Exception("Expected real unsubmitted editor after one admitted command.");
         var tab=(RadioButton)Page.FindName(radio);
+        var sourceMode=(string?)Get("_visibleEstimateMode");
+        var sourceName=sourceMode switch
+        {
+            "estimate"=>"EstimateModeTab", "materials"=>"MaterialsModeTab",
+            "summary"=>"SummaryModeTab", "totals"=>"TotalsModeTab", _=>throw new Exception("Unexpected source mode.")
+        };
+        var sourceRadio=(RadioButton)Page.FindName(sourceName);
+        if(sourceRadio.IsChecked!=true || tab.IsChecked!=false)
+            throw new Exception("Fixture must mount the actual source radio before switching to an unchecked target.");
+        bool diagnosing=Environment.GetEnvironmentVariable("GMC_TAB_DRAFT_CHECK")=="1";
+        var source=grid.ItemsSource;
+        var cell=grid.CurrentCell;
+        var phases=new List<string>();
+        var editView=(System.ComponentModel.IEditableCollectionView)grid.Items;
+        var rowOwner=editView.CurrentEditItem;
+        const BindingFlags privateInstance=BindingFlags.Instance|BindingFlags.NonPublic;
+        object? Prop(string name) => typeof(EstimateView).GetProperty(name,privateInstance)!.GetValue(Page);
+        bool Blocked() => (bool)typeof(EstimateView).GetMethod("HasPendingTabWrite",privateInstance)!.Invoke(Page,[tab])!;
+        void Diagnostic(string phase,bool? handled=null)
+        {
+            if(!diagnosing)return;
+            string Radios()=>string.Join(",",new[]{"EstimateModeTab","MaterialsModeTab","SummaryModeTab","TotalsModeTab"}
+                .Select(name=>$"{name}={((RadioButton)Page.FindName(name)).IsChecked}"));
+            Console.WriteLine($"TAB_DRAFT {grid.Name}/{phase}: checked={tab.IsChecked}; handled={handled}; mode={Get("_visibleEstimateMode")}; radios={Radios()}; blocked={Blocked()}; currentAccepted={Prop("CurrentAcceptedCellTab") is not null}; navigable={Prop("NavigableCellTab") is not null}; barrier={Prop("HasScopedCloseBarrier")}; saving={Get("_costTabSavingMode")}; editor={GridEditInteraction.EditingCellContent(grid) is not null}; rowEdit={editView.IsEditingItem}; sameRowOwner={ReferenceEquals(rowOwner,editView.CurrentEditItem)}; source={ReferenceEquals(source,grid.ItemsSource)}; sameCell={cell.Equals(grid.CurrentCell)}; focus={grid.IsKeyboardFocusWithin}; burst={ReferenceEquals(burst,Get("_scopedCellBurst"))}; submitted={Submitted.Length}; paint={pendingPaint()}; events={string.Join(";",phases)}");
+        }
+        EventHandler<DataGridCellEditEndingEventArgs> cellEnding=(_,e)=>phases.Add($"CellEnd/{e.EditAction}/Cancel={e.Cancel}");
+        EventHandler<DataGridRowEditEndingEventArgs> rowEnding=(_,e)=>phases.Add($"RowEnd/{e.EditAction}/Cancel={e.Cancel}");
+        RoutedEventHandler checkedEvent=(_,_)=>phases.Add("Checked");
+        if(diagnosing)
+        {
+            grid.CellEditEnding+=cellEnding;
+            grid.RowEditEnding+=rowEnding;
+            tab.Checked+=checkedEvent;
+        }
+        Diagnostic("before");
+        if(diagnosing && GridEditInteraction.EditingCellContent(grid) is {} actualEditor)
+        {
+            T? Ancestor<T>(DependencyObject child) where T:DependencyObject
+            {
+                for(var node=child; node is not null; node=VisualTreeHelper.GetParent(node))
+                    if(node is T value)return value;
+                return null;
+            }
+            var actualCell=Ancestor<DataGridCell>(actualEditor);
+            var mounted=actualCell is null ? null : Ancestor<DataGridRow>(actualCell);
+            var generated=mounted is null ? null : grid.ItemContainerGenerator.ItemFromContainer(mounted);
+            var exact=typeof(GridEditInteraction).GetMethod("EditingCellContent",BindingFlags.Static|BindingFlags.NonPublic,
+                null,[typeof(DataGrid),typeof(DataGridRow),typeof(DataGridCell)],null)!.Invoke(null,[grid,mounted,actualCell]);
+            Console.WriteLine($"TAB_DRAFT_MOUNT {grid.Name}: loaded={grid.IsLoaded}; visible={grid.IsVisible}; itemsIdentity={ReferenceEquals(grid.Items,editView)}; adding={editView.IsAddingNew}; sameEditOwner={ReferenceEquals(rowOwner,editView.CurrentEditItem)}; cellFound={actualCell is not null}; rowFound={mounted is not null}; rowItem={ReferenceEquals(mounted?.Item,cell.Item)}; generatorItem={ReferenceEquals(generated,cell.Item)}; generatorUnset={ReferenceEquals(generated,DependencyProperty.UnsetValue)}; generatorContainer={ReferenceEquals(grid.ItemContainerGenerator.ContainerFromItem(cell.Item),mounted)}; controlOwner={mounted is not null && ReferenceEquals(ItemsControl.ItemsControlFromItemContainer(mounted),grid)}; gridAncestor={actualCell is not null && ReferenceEquals(Ancestor<DataGrid>(actualCell),grid)}; column={ReferenceEquals(actualCell?.Column,cell.Column)}; dataContext={ReferenceEquals(actualCell?.DataContext,cell.Item)}; mountedExact={ReferenceEquals(exact,actualEditor)}");
+        }
+        using var observation=diagnosing ? GridEditInteraction.ObserveInputPhases(grid,(phase,_)=>phases.Add(phase)) : null;
+        try
+        {
         if(preview)
         {
             var args=new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left)
@@ -94,15 +155,39 @@ internal sealed class ScopedEnterHarness : IDisposable
                 RoutedEvent=UIElement.PreviewMouseLeftButtonDownEvent, Source=tab
             };
             tab.RaiseEvent(args);
+            Diagnostic("after-preview",args.Handled);
             if(args.Handled || GridEditInteraction.EditingCellContent(grid) is not null)
                 throw new Exception("Preview focus did not discard only the draft before WPF LostFocus.");
         }
         tab.IsChecked=true;
+        Diagnostic("after-checked");
         if((string?)Get("_visibleEstimateMode")!=mode || GridEditInteraction.EditingCellContent(grid) is not null ||
             Submitted.Length!=1 || !ReferenceEquals(burst,Get("_scopedCellBurst")) || !ReferenceEquals(first,Submitted[0]) || !pendingPaint())
             throw new Exception("Tab switch submitted the draft, pinned navigation or damaged the accepted prefix.");
+        // The cold target need not admit a fresh editor. Return through the
+        // actual original radio while the original command remains held, then
+        // test its original strict owned-input readback. No view is rebound.
+        if(sourceRadio.IsChecked!=false || tab.IsChecked!=true)
+            throw new Exception("Cold target did not become the real selected radio.");
+        sourceRadio.IsChecked=true;
+        Diagnostic("after-return");
+        if((string?)Get("_visibleEstimateMode")!=sourceMode || sourceRadio.IsChecked!=true || tab.IsChecked!=false ||
+            !grid.IsVisible || !ReferenceEquals(source,grid.ItemsSource) || GridEditInteraction.EditingCellContent(grid) is not null ||
+            GridEditInteraction.HasPendingEdit(grid) || Submitted.Length!=1 || !ReferenceEquals(burst,Get("_scopedCellBurst")) ||
+            !ReferenceEquals(first,Submitted[0]) || !pendingPaint())
+            throw new Exception("Returning to the source retained a draft, moved its owner or damaged the accepted prefix.");
+        }
+        finally
+        {
+            if(diagnosing)
+            {
+                grid.CellEditEnding-=cellEnding;
+                grid.RowEditEnding-=rowEnding;
+                tab.Checked-=checkedEvent;
+            }
+        }
         AckNext();
-        _=HoldConfirmedReadback();
+        _=HoldConfirmedReadback(first);
         if(Submitted.Length!=1 || Get("_saveAwaitingReadback") is not true)
             throw new Exception("Discarding draft lost the original command's required receipt readback.");
     }
@@ -200,9 +285,9 @@ internal sealed class ScopedEnterHarness : IDisposable
     // Call directly after the last AckNext, before pumping at Background priority.
     // The real collector publishes the ACK. Stop immediately afterwards, before its
     // scheduled Background refresh, then hold the exact same reader generation as Reload.
-    internal CancellationTokenSource HoldConfirmedReadback()
+    internal CancellationTokenSource HoldConfirmedReadback(SqlWritePreparedCommand? diagnosticCommand=null)
     {
-        var (read,reload)=HoldConfirmedReadback(Page);
+        var (read,reload)=HoldConfirmedReadback(Page,diagnosticCommand);
         readers.Add(read,reload);
         return read;
     }
@@ -228,10 +313,23 @@ internal sealed class ScopedEnterHarness : IDisposable
         ((EstimateRefreshScheduler)Get("_reloadTimer")!).Stop();
     }
 
-    internal static (CancellationTokenSource Read,Task Reload) HoldConfirmedReadback(EstimateView page)
+    internal static (CancellationTokenSource Read,Task Reload) HoldConfirmedReadback(EstimateView page,SqlWritePreparedCommand? diagnosticCommand=null)
     {
         AwaitSettledReceiptFence(page);
         object? Get(string name)=>typeof(EstimateView).GetField(name,Private)!.GetValue(page);
+        if(diagnosticCommand is {} expected && Environment.GetEnvironmentVariable("GMC_TAB_DRAFT_CHECK")=="1" && Get("_scopedCellBurst") is {} burst)
+        {
+            var held=(Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>)Get("_scopedCellReadbacks")!;
+            bool Own(SqlWriteReceipt receipt)=>receipt.OperationId==expected.Intent.OperationId &&
+                receipt.ClientSessionId==expected.Intent.ClientSessionId && receipt.RequestFingerprint==expected.Intent.RequestFingerprint &&
+                receipt.Changes.SequenceEqual(expected.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+            var ledgerExact=held.Values.Any(v=>ReferenceEquals(v.Adapter,expected.Adapter) && Own(v.Receipt));
+            var frozen=typeof(EstimateView).GetMethod("CaptureCellReadback",Private)!.Invoke(page,null);
+            string? mode=(string?)Get("_visibleEstimateMode");
+            var burstCurrent=typeof(EstimateView).GetMethod("ScopedCellBurstCurrent",Private)!.Invoke(page,[burst,mode=="estimate" ? null : mode,true,false]);
+            object? Member(string name)=>burst.GetType().GetField(name,Private)?.GetValue(burst) ?? burst.GetType().GetProperty(name,Private)?.GetValue(burst);
+            Console.WriteLine($"TAB_DRAFT_FENCE mode={mode}; ledgerExact={ledgerExact}; receiptCount={held.Count}; captured={frozen is not null}; scopedBurstCurrentForMode={burstCurrent}; primaryOwner={Member("CostTabOwner") is not null}; readOwner={Member("CostTabReadOwner") is not null}; cellBarrier={Get("_saveAwaitingReadback") is true}; published={Equals(Get("_publishedEstimateRevision"),Get("_serverRevision"))}");
+        }
         bool atSnapshot=false;
         Task Pause(CancellationToken token)
         {
@@ -245,6 +343,11 @@ internal sealed class ScopedEnterHarness : IDisposable
             [false,false,null,CancellationToken.None,(Func<CancellationToken,Task>)Pause])!;
         Wait(()=>atSnapshot || reload.IsCompleted,"real reload reached its frozen snapshot");
         if(reload.IsCompleted) reload.GetAwaiter().GetResult();
+        if(Environment.GetEnvironmentVariable("GMC_TAB_DRAFT_CHECK")=="1")
+        {
+            var held=(Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>)Get("_scopedCellReadbacks")!;
+            Console.WriteLine($"TAB_DRAFT_READBACK snapshot={atSnapshot}; reloadCompleted={reload.IsCompleted}; inputLease={Get("_inputReadback") is not null}; reloadToken={Get("_reloadCancellation") is CancellationTokenSource}; receipts={held.Count}; epochKnown={Get("_scopedCellReadbackEpoch") is Guid}; pending={Get("_scopedWritePending")}; awaiting={Get("_saveAwaitingReadback")}; receiptChanges={string.Join(",",held.Values.Select(v=>v.Receipt.Changes.Count))}");
+        }
         if(!atSnapshot || Get("_inputReadback") is null || Get("_reloadCancellation") is not CancellationTokenSource read)
             throw new Exception("Retained receipts did not authorize this reader");
         return (read,reload);

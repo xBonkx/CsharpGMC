@@ -14,7 +14,11 @@ public static partial class ExcelImportParser
 
     private static string? RevitUnit(object? value)
     {
-        var t = Text(value).Replace(" ", "").ToLowerInvariant();
+        var original = Text(value);
+        // Full standalone unit is valid in a headerless schedule too. Preserve
+        // its original spelling just as the explicit-header fallback did.
+        if (string.Equals(original, "комплект", StringComparison.OrdinalIgnoreCase)) return original;
+        var t = original.Replace(" ", "").ToLowerInvariant();
         if (!RevitUnits.Contains(t)) return null;
         return t switch
         {

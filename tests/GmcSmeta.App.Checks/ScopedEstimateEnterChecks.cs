@@ -11,6 +11,11 @@ internal static class ScopedEstimateEnterChecks
 {
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_TAB_DRAFT_CHECK") == "1")
+        {
+            Scenario(holdRead:false,nextField:"price",discardDraft:true);
+            return;
+        }
         Scenario(holdRead:false,nextField:"price"); // Enter A while SQL cannot complete; then admit B.
         Scenario(holdRead:true,nextField:"qty");
         Scenario(holdRead:true,nextField:"price");

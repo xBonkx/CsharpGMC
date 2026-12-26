@@ -11,6 +11,11 @@ internal static class SummaryEnterChecks
 {
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_TAB_DRAFT_CHECK") == "1")
+        {
+            Scenario("kp",discardDraft:true);
+            return;
+        }
         SummaryTotalsReturnChecks.Run();
         Scenario("kp",workRead:"w_usell"); Scenario("kp",workRead:"m_uprice");
         Scenario("kp",discardDraft:true);
@@ -71,8 +76,9 @@ internal static class SummaryEnterChecks
         var host=(Border)h.Page.FindName("SummaryPanel");
         var panel=EstimateView.EnsureSummaryView(host,h.Page);
         h.Set("_estimate",null);
-        if(reverseUnknown.HasValue) ((RadioButton)h.Page.FindName("SummaryModeTab")).IsChecked=true;
+        if(reverseUnknown.HasValue || discardDraft) ((RadioButton)h.Page.FindName("SummaryModeTab")).IsChecked=true;
         else h.Page.RetentionCostMode("summary");
+        if(discardDraft) h.WaitMountedCostGrid(panel.SummaryGrid);
         h.Set("_estimate",doc);
         var grid=panel.SummaryGrid;
         var records=roots.Select(row=>new CostSummaryRow(row.Id,system,row.Name,row.Unit,row.Qty,"",row.Qty*5,row.Amount,0,0,

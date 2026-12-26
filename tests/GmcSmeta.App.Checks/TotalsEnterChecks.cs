@@ -15,6 +15,11 @@ internal static class TotalsEnterChecks
 {
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_TAB_DRAFT_CHECK") == "1")
+        {
+            Scenario(discardDraft:true);
+            return;
+        }
         Scenario(discardDraft:true); Scenario(failedDraft:true,reject:true);Scenario(failedDraft:true,unknown:true);Scenario(); Scenario(reject:true); Scenario(unknown:true); Scenario(locked:true); Scenario(linked:true); Scenario(headerSource:true);
     }
 
@@ -29,9 +34,21 @@ internal static class TotalsEnterChecks
         using var h=new ScopedEnterHarness(doc);
         var page=h.Page;
         h.Window.Activate();
-        h.Set("_visibleEstimateMode","totals");
-        ((FrameworkElement)page.FindName("EstimateTablePanel")).Visibility=Visibility.Collapsed;
-        ((FrameworkElement)page.FindName("TotalsPanel")).Visibility=Visibility.Visible;
+        if (discardDraft)
+        {
+            // No published document during initial selection: do not start a DB read.
+            h.Set("_estimate",null);
+            ((RadioButton)page.FindName("TotalsModeTab")).IsChecked=true;
+            var mounted=(EstimateTotalsPanel)typeof(EstimateView).GetMethod("EnsureTotalsView",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(page,null)!;
+            h.WaitMountedCostGrid(mounted.TotalsGrid);
+            h.Set("_estimate",doc);
+        }
+        else
+        {
+            h.Set("_visibleEstimateMode","totals");
+            ((FrameworkElement)page.FindName("EstimateTablePanel")).Visibility=Visibility.Collapsed;
+            ((FrameworkElement)page.FindName("TotalsPanel")).Visibility=Visibility.Visible;
+        }
         const BindingFlags priv=BindingFlags.Instance|BindingFlags.NonPublic;
         var cells=typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!;
         h.Set("_scopedCells",Activator.CreateInstance(cells,priv|BindingFlags.Public,null,

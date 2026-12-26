@@ -25,28 +25,37 @@ internal static partial class RuntimePhysicalInputChecks
     // One stable evidence location across builds and profiles. A different trace subdirectory,
     // a different desired value or a crash cannot re-arm a consumed root.
     private const string Evidence=@"C:\Users\user\GMC_S01_Dot_20261225\smr062-night\linked-first-a1810-stage";
+    private const string AbDatabase="GmcSmetaPilot_Test_Dot_LinkedABNight_20261227";
+    private static readonly Guid AbGuid=new("14846496-26ec-4da7-bfc6-b161b41d2a0b");
+    private static readonly Guid AbEpoch=new("50e906b5-e757-4477-aa69-13ab9b17b350");
+    private const string AbDeployment="01efd63478b240b1b8e8be0e229d3f23";
+    private static readonly string AbEvidence=Path.Combine(Path.GetDirectoryName(Evidence)!,"linked-ab-stage");
     internal static bool LinkedTraceRequested=>Environment.GetEnvironmentVariables().Keys.Cast<string>()
         .Any(n=>n.StartsWith(TraceFlag,StringComparison.OrdinalIgnoreCase)) ||
-        Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR")?.StartsWith(Evidence+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)==true;
+        Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR")?.StartsWith(Evidence+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)==true ||
+        Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR")?.StartsWith(AbEvidence+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)==true;
     private static void TraceNeed(bool valid,string phase)
     {
         if(valid)return;
         Console.Error.WriteLine("LINKED_FIRST_TRACE refused_phase="+phase+" no_replay=true");
         throw new InvalidOperationException("Linked first quantity diagnostic refused.");
     }
-    internal sealed record LinkedTraceRequest(long Root,long Copy,decimal Before,decimal After,string TraceDir)
+    internal sealed record LinkedTraceRequest(long Root,long Copy,decimal Before,decimal After,string TraceDir,bool Ab=false)
     {
+        internal Guid ExpectedEpoch=>Ab?AbEpoch:TraceEpoch;
+        private Guid ExpectedGuid=>Ab?AbGuid:TraceDatabaseGuid;
+        private string EvidenceRoot=>Ab?AbEvidence:Evidence;
         internal void RequireTarget(string catalog,string guid,string deployment,string epoch,string doc)=>
-            TraceNeed(catalog==TraceDatabase&&Guid.TryParse(guid,out var g)&&g==TraceDatabaseGuid&&
-                deployment==TraceDeployment&&Guid.TryParse(epoch,out var e)&&e==TraceEpoch&&doc=="13","fixture_identity");
-        internal string CreatePrivateProfile()=>Directory.CreateDirectory(Path.Combine(Evidence,"profiles",Guid.NewGuid().ToString("N"))).FullName;
+            TraceNeed(catalog==(Ab?AbDatabase:TraceDatabase)&&Guid.TryParse(guid,out var g)&&g==ExpectedGuid&&
+                deployment==(Ab?AbDeployment:TraceDeployment)&&Guid.TryParse(epoch,out var e)&&e==ExpectedEpoch&&doc=="13","fixture_identity");
+        internal string CreatePrivateProfile()=>Directory.CreateDirectory(Path.Combine(EvidenceRoot,"profiles",Guid.NewGuid().ToString("N"))).FullName;
         internal void Consume(Guid session)
         {
-            var path=Path.Combine(Evidence,$"{TraceDatabaseGuid:N}-{TraceEpoch:N}-13-{Root}.consumed");
+            var path=Path.Combine(EvidenceRoot,$"{ExpectedGuid:N}-{ExpectedEpoch:N}-13-{Root}.consumed");
             using var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);
             // Persist before even clicking. Never remove this marker, including on refusal/timeout.
             var bytes=System.Text.Encoding.ASCII.GetBytes(FormattableString.Invariant(
-                $"root={Root} copy={Copy} before={Before} after={After} session={session:D}\n"));
+                $"root={Root} copy={Copy} before={Before} after={After} ab={Ab} session={session:D}\n"));
             file.Write(bytes);file.Flush(flushToDisk:true);
         }
     }
@@ -56,7 +65,7 @@ internal static partial class RuntimePhysicalInputChecks
         if(!LinkedTraceRequested)return null;
         string? Read(string suffix)=>Environment.GetEnvironmentVariable(TraceFlag+suffix);
         var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID",
-            TraceFlag,TraceFlag+"_ROOT",TraceFlag+"_COPY",TraceFlag+"_BEFORE",TraceFlag+"_AFTER"};
+            TraceFlag,TraceFlag+"_ROOT",TraceFlag+"_COPY",TraceFlag+"_BEFORE",TraceFlag+"_AFTER",TraceFlag+"_AB"};
         TraceNeed(Read("")=="1"&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
             !Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(n=>n.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&
                 !allowed.Contains(n)&&!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(n))),"exclusive_opt_in");
@@ -75,12 +84,15 @@ internal static partial class RuntimePhysicalInputChecks
         // Reviewed from the restored checksum-verified linked seed.
         // Exactly one fresh root/copy/native operand; earlier timed-out roots
         // remain prohibited, and this one has its own persistent consume file.
-        TraceNeed(root==4488&&copy==7848&&before==1m&&after==2m,"reviewed_fresh_operand");
+        bool ab=Read("_AB")=="1";
+        TraceNeed(Read("_AB") is null or "" or "1","exact_probe_variant");
+        TraceNeed(ab?root==4496&&copy==7852&&before==1m&&after==2m:
+            root==4488&&copy==7848&&before==1m&&after==2m,"reviewed_fresh_operand");
         var dir=Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR");
         TraceNeed(StartupTrace.Enabled&&dir is not null&&Path.IsPathFullyQualified(dir)&&
-            string.Equals(Path.GetDirectoryName(Path.GetFullPath(dir)),Evidence,StringComparison.OrdinalIgnoreCase)&&
+            string.Equals(Path.GetDirectoryName(Path.GetFullPath(dir)),ab?AbEvidence:Evidence,StringComparison.OrdinalIgnoreCase)&&
             Path.GetFileName(dir).StartsWith("trace-",StringComparison.OrdinalIgnoreCase),"isolated_trace_directory");
-        return new(root,copy,before,after,Path.GetFullPath(dir!));
+        return new(root,copy,before,after,Path.GetFullPath(dir!),ab);
     }
 
     private sealed record TraceObservation(SqlWriteFeedCursor Cursor,long System,double Quantity,SqlWriteValue Formulas,
@@ -136,6 +148,7 @@ internal static partial class RuntimePhysicalInputChecks
 
     internal static int RunLinkedTrace(EstimateView page,string connection,string nonce,LinkedTraceRequest request)
     {
+        if(request.Ab)return RunLinkedAbTrace(page,connection,nonce,request);
         object? State(string key)=>Member(page,key);
         bool Idle()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress;
         bool Unsafe()=>State("_scopedUnresolved") is not null||State("_saveError") is not null||State("_serverConflict") is true;

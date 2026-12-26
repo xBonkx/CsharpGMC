@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Security;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using System.Windows;
 using ClosedXML.Excel;
 using GmcSmeta.Core.Domain;
@@ -348,6 +349,8 @@ public static class PeopleDocuments
                 company.SignerName : "Цурупий А.В."
         };
     }
+    private static readonly Regex OrderPlaceholder = new(@"\{[А-Яа-я_]+\}", RegexOptions.Compiled);
+
     public static void FillDocx(string template, string path, IReadOnlyDictionary<string, string> mapping)
     {
         template = GmcSmeta.Core.Demo.DemoMode.ProfilePath(template);
@@ -379,7 +382,8 @@ public static class PeopleDocuments
                 {
                     using var read = new StreamReader(input, Encoding.UTF8);
                     var xml = ReplaceWordXml(read.ReadToEnd(), mapping);
-                    if (Regex.IsMatch(xml, @"\{[А-Яа-я_]+\}"))
+                    if (OrderPlaceholder.IsMatch(xml) || DocxTemplateParity.HasUnresolvedPlaceholder(
+                        XDocument.Parse(xml), OrderPlaceholder))
                         throw new InvalidDataException("В шаблоне есть неизвестные поля или незаполненные заполнители.");
                     using var write = new StreamWriter(target, new UTF8Encoding(false), leaveOpen: true);
                     write.Write(xml);

@@ -40,22 +40,24 @@ public static class DocxTemplateParity
 
             using var input = part.Open();
             var xml = XDocument.Load(input, LoadOptions.None);
-            if (isWordText && requireFilled)
-            {
-                foreach (var paragraph in xml.Descendants(Word + "p"))
-                {
-                    var text = string.Concat(paragraph.Descendants(Word + "t")
-                        .Select(t => t.Value));
-                    if (Placeholder.IsMatch(text))
-                        throw new InvalidDataException("DOCX contains an unresolved Word placeholder.");
-                }
-            }
+            if (isWordText && requireFilled && HasUnresolvedPlaceholder(xml, Placeholder))
+                throw new InvalidDataException("DOCX contains an unresolved Word placeholder.");
         }
 
         if (!entries.Contains("[Content_Types].xml") ||
             !entries.Contains("_rels/.rels") ||
             !entries.Contains("word/document.xml"))
             throw new InvalidDataException("DOCX is missing an essential OOXML part.");
+    }
+
+    internal static bool HasUnresolvedPlaceholder(XDocument xml, Regex placeholder)
+    {
+        foreach (var paragraph in xml.Descendants(Word + "p"))
+        {
+            var text = string.Concat(paragraph.Descendants(Word + "t").Select(t => t.Value));
+            if (placeholder.IsMatch(text)) return true;
+        }
+        return false;
     }
 
     /// <summary>
