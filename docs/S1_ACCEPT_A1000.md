@@ -3512,3 +3512,38 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1798 — 02.3 — холодные Итоги: подтверждение той же денежной проекции — CODE READY
 
 - [ ] Exact reference data/cursor/current owner, mounted rows и неизменные tiles; при native confirmation повторные ArticleSubtotals/BuildTotalsRows 2→0, патчатся только четыре raw/edit поля через GridPresentationPatch и TotalsArticleInputs; fallback при изменении owner/tiles. WPF `--totals-rows-check` PASS: 2601 позиции × sum/pos/percent/systems extra_article_passes=0, protected 0, changed tile=2, отказ/смена/foreign. Source guards сохраняют отсутствие writer authority в read-only offer.
+<a id="s01-accept-a1799"></a>
+
+## A1799 — 02.1 — четыре разных обычных корня до ACK — CODE READY
+
+- [ ] КП sale A → Материалы qty B, sale C, qty D: общий существующий FIFO и warm exact owner, не четыре отдельных механизма. Точные значения/зависимые суммы и четыре отдельные квитанции/own inverse. WPF `--scoped-enter-four-distinct-numbers` 3/3 PASS, ACK 4, unknown/reject на B останавливает хвост после 2 без повтора; регрессия A1788 3/3 PASS. Не распространяется на linked/copied/формулы и общий RED КП13.
+
+<a id="s01-accept-a1800"></a>
+
+## A1800 — 04.1 — существующий поставщик одиночного независимого company корня — CODE READY
+
+- [ ] Защищённые `AssignOwnedMaterialSupplier`, `ReadOwnedMaterialReceiptValues`, `ConfirmProcurementReadback` и прежний `RequireIndependentCompanyRow(...,retainedRootPlan:точный ID)` в том же Snapshot. Один существующий адресный SELECT вместо полной загрузки Материалов, отказ при изменении роли/owner/факте/выдаче/движении/связях. `CompanyMaterialsSupplierAckTests` PASS; native SQL этой ветви отдельно.
+
+<a id="s01-accept-a1801"></a>
+
+## A1801 — 04.3 — одна work_cost/work_sell без закупки и потомков — CODE READY
+
+- [ ] Тот же selected root mapper, canonical postimage и own receipt/Undo. Два SQL result sets→1 в том же round trip, точный NOT EXISTS любой физической дочерней строки в Snapshot, native qty/price/procurement/другие поля сохраняются. `SingleSummaryWorkLeafAckTests` и `OrdinarySummaryWorkFifoDeltaTests` PASS, trace `summary_single_work_leaf_readback`; native live отдельно.
+
+<a id="s01-accept-a1802"></a>
+
+## A1802 — 03.2 — активный редактор сложной группы и равная замена строки — CODE READY
+
+- [ ] Прежний маршрут смены имени/material→work, проверка физического ReferenceEquals в grid вместо record value equality. При равной замене группы с 2 корнями, retained нулевым фактом, компонентом и отсутствующей закупкой dirty raw «  Монтаж Valve  » сохранён ровно один раз; чужой editor не отправляет SQL. Изолированный реальный WPF `--summary-group-editor-owner-check` exit 0. Полный group save/own Undo и конкурентная SQL-проверка отдельно.
+
+<a id="s01-accept-a1803"></a>
+
+## A1803 — 02.3 — первый кадр связанных КП/этапов — CODE READY
+
+- [ ] Точный read-only monetary DTO/cursor при MoneyFromStages/child stage, видимая отметка «загрузка», общая FormatEstimateMoneyLabels и повторное использование по reference при SetDocument, без полномочий writer. WPF `--linked-kp-money-opening-check`: 2601 DTO во всех sum/pos/percent/systems, viewport12+4, 2601 конструкций один раз, 0 Reset, stale owner отказан, wrong stage/no cursor fallback. Native linked opening/performance отдельно.
+
+<a id="s01-accept-a1804"></a>
+
+## A1804 — 05.2 / 05.2.1 — перенос СМР systems→systems вне обычной очереди — CODE READY
+
+- [ ] Полная карта всех native систем, включая неизменённые суммы; общий AcceptedMoneyImage/существующий typed writer. Реальная кнопка и подтверждение, held FIFO, 70 нетронутых + 12 цели, Summary→Итоги→КП→Summary, восстановление при отказе. Изолированный `--summary-system-transfer-held-check` PASS; прежний `--summary-price-exchange-check` PASS. Нет квадратичной перепроверки заметок. Остальные режимы, linked/signed/company неполная карта остаются fallback; отдельная native SQL fixture не запускалась.

@@ -1,3 +1,12 @@
+<a id="s01-queue-20261226-pass6"></a>
+
+## S-01 — 26.12 — шестая проходка и фактический RED замер
+
+[A1799–A1804 — приёмка](S1_ACCEPT_A1000.md#s01-accept-a1799) · [живой замер](S1_INPUT_BURST.md) · [текущая очередь](S1_START.md)
+
+- Шесть конкретных сценариев: четыре разные обычные правки в одной FIFO, addressed supplier company, singleton work leaf 2→1 result set (тот же round trip), exact Summary group editor recovery, linked read-only первый кадр, полный systems→systems до ACK. Код +347/−45 без тестов/docs. Родительские 01–05 и 24 широких подшага остаются открыты; 03.1 оставлен конкретный blocker mixed fact+absent+active; 03.2 live save/Undo/peer отдельно.
+- Общая Windows Release 0 ошибок/556 предупреждений; xUnit 294/299 PASS, 5 прежних source-assert (точные файлы неизменны либо ожидания отсутствуют на base 55e05388b). Новые адресные WPF PASS: 4 roots 3/3 + 2 roots 3/3, linked opening 7/7, group owner, held system transfer, Summary price exchange. Старый общий Materials prewarm отдельно красный (filter lost surviving cell/viewport anchor), маршрут filter/viewport и прежний тест не менялись, точного baseline run нет. Не заявлять, что все проверки зелёные. Реальный КП13 на main 55e05388b RED: 24,07 с opening; 1/39 UI commit, 38 blocked, 0 terminal receipts, settle timeout 60 с; native stage-copy причины исключения ordinary guards установлены, причина 60 с не доказана. SQL XE и полная приёмка отдельно. Рабочая БД, версия и release не менялись.
+
 <a id="s01-queue-20261226-pass5"></a>
 
 ## S-01 — 26.12 — пятая проходка
