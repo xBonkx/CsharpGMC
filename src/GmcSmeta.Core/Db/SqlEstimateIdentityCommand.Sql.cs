@@ -88,6 +88,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             throw new SqlWriteDependencyException("Изменился владелец редактируемого КП.");
         var writing = tx.IsolationLevel == IsolationLevel.ReadCommitted;
         var budget = new SqlFeedProjectionBudget();
+        var workScalars=IsExcelReplacement && expected.Values.Any(row=>row.WorkScalarsCaptured);
         foreach (var chunk in expected.Keys.Order().Chunk(128))
         {
             using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
@@ -101,7 +102,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             cmd.CommandText = "SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp," +
                 "p.name,p.unit,p.catalog_item_id,p.qty,p.area_manual,p.extra_json,p.formulas," +
                 "(SELECT sy.contract_id FROM dbo.positions src JOIN dbo.systems sy ON sy.id=src.system_id WHERE src.id=p.stage_src)" +
-                (IsExcelReplacement ? ",p.price,p.purchase_price,p.[order]" : "") + " FROM dbo.positions p" +
+                (IsExcelReplacement ? ",p.price,p.purchase_price,p.[order]" : "") +
+                (workScalars ? ",p.work_cost,p.work_sell" : "") + " FROM dbo.positions p" +
                 (writing ? " WITH(UPDLOCK,HOLDLOCK,FORCESEEK)" : "") +
                 " JOIN dbo.systems targetSystem" + (writing ? " WITH(HOLDLOCK,FORCESEEK)" : "") +
                 " ON targetSystem.id=p.system_id WHERE targetSystem.contract_id=@owner AND p.id IN (" + string.Join(",", names) + ")" +
@@ -117,6 +119,8 @@ internal sealed partial class SqlEstimateIdentityCommand
                 {
                     SqlWriteValue Native(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal)?null:reader.GetValue(ordinal));
                     actual=actual with {Price=Native(13),Purchase=Native(14),Order=Native(15)};
+                    if(workScalars && expected.TryGetValue(actual.Id,out var displayed) && displayed.WorkScalarsCaptured)
+                        actual=actual with {WorkScalarsCaptured=true,WorkCost=Native(16),WorkSell=Native(17)};
                 }
                 if (index >= chunk.Length || actual.Id != chunk[index++]) throw new SqlWriteDependencyException("Изменён состав правки КП.");
                 var row = expected[actual.Id];

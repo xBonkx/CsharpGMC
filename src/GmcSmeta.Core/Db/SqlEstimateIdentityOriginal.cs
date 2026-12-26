@@ -16,6 +16,11 @@ internal sealed class SqlEstimateIdentityOriginal
         internal SqlWriteValue Price { get; init; } = SqlWriteValue.From(null);
         internal SqlWriteValue Purchase { get; init; } = SqlWriteValue.From(null);
         internal SqlWriteValue Order { get; init; } = SqlWriteValue.From(null);
+        // Only a reviewed Summary workbook replacement captures these two
+        // raw scalar columns from the same authoritative financial snapshot.
+        internal bool WorkScalarsCaptured {get;init;}
+        internal SqlWriteValue WorkCost {get;init;}=SqlWriteValue.From(null);
+        internal SqlWriteValue WorkSell {get;init;}=SqlWriteValue.From(null);
     }
     private readonly HashSet<long> parents;
     internal bool HasChildren(long position) => parents.Contains(position);

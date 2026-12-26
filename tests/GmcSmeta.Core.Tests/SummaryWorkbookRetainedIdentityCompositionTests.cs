@@ -19,7 +19,7 @@ public sealed class SummaryWorkbookRetainedIdentityCompositionTests
     private sealed record Draft(SqlSummaryWorkbookPart Identity,SqlSummaryWorkbookPart? Supplier,
         SqlSummaryWorkbookRetainedProcurement Native,SqlEstimateIdentityOriginal.Row Original);
 
-    private Draft Make(Guid operation,bool supplier=true,bool clearPurchase=true,string? supplierDigest=null)
+    private Draft Make(Guid operation,bool supplier=true,bool clearPurchase=true,string? supplierDigest=null,bool workEdits=false)
     {
         var row=ScopedSummarySupplierSelectionTests.Original(epoch,Root,OldSupplier.Id,"buy",form:"");
         var identity=row.Identity;
@@ -27,10 +27,12 @@ public sealed class SummaryWorkbookRetainedIdentityCompositionTests
             new DateTime(125000),"initial writer",new string('A',64));
         var original=new SqlEstimateIdentityOriginal.Row(Root,identity.SystemId,null,null,false,
             identity.Name,identity.Unit,identity.CatalogId,V(2d),V(null),V("{}"),
-            V("""{"qty":"1+1","purchase_price":"3*2","price":"5*3"}"""))
-            {Price=V(15d),Purchase=V(6d),Order=V(2)};
+            V("""{"qty":"1+1","purchase_price":"3*2","price":"5*3","work_cost":"preserved"}"""))
+            {Price=V(15d),Purchase=V(6d),Order=V(2),WorkScalarsCaptured=workEdits,
+                WorkCost=V(workEdits?3d:null),WorkSell=V(workEdits?2.5d:null)};
         var next=SqlEstimateIdentityCommand.PlanExcelReplacement(original,
-            new(Root,"Новая труба","шт",null,null,null),clearPurchase) with {Catalog=V(0L)};
+            new(Root,"Новая труба","шт",null,null,null),clearPurchase,
+            workEdits?V(8d):null,workEdits?V(null):null) with {Catalog=V(0L)};
         var owner=new SqlSectionIdentity(row.ContractId,identity.ObjectId,epoch,"","kp",null,null,null,"",null,null,null,false,true);
         var source=new SqlEstimateIdentityOriginal(Nonce,owner,[original]);
         var command=PrepareIdentity(source,original,next,operation);
@@ -203,6 +205,38 @@ public sealed class SummaryWorkbookRetainedIdentityCompositionTests
             Root,row.ProcurementId,OldSupplier.Id,OldSupplier.Name,new DateTime(125000),"writer",100L,true);
         using var reader=native.CreateDataReader();
         Assert.Throws<SqlWriteDependencyException>(()=>SqlMaterialSupplierCreateCommand.DecodeWorkbookRetainedProcurement(reader,Root));
+    }
+
+    [Fact]
+    public void SameRootWorkScalarsReuseReplacementScopeAndExactOwnInverseWithoutEditingTheFormulaMap()
+    {
+        var operation=Guid.NewGuid();
+        var draft=Make(operation,supplier:false,clearPurchase:false,workEdits:true);
+        var command=Outer(draft,operation);
+        var costTarget=new SqlWriteTarget(SqlWriteEntity.Position,Root,"work_cost");
+        var sellTarget=new SqlWriteTarget(SqlWriteEntity.Position,Root,"work_sell");
+        var cost=Assert.Single(command.Intent.Changes.Where(c=>c.Target==costTarget));
+        var sell=Assert.Single(command.Intent.Changes.Where(c=>c.Target==sellTarget));
+        Assert.True(cost.Expected.MatchesNative(3d) && cost.Desired.MatchesNative(8d));
+        Assert.True(sell.Expected.MatchesNative(2.5d) && sell.Desired.Value is null);
+        Assert.DoesNotContain(command.Intent.Changes,c=>c.Target.Field=="formulas");
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="formulas" && e.Expected.Equals(draft.Original.Formulas));
+        var scope=command.PrepareScope(command.Intent);
+        Assert.True(scope.TryGetMode(SqlWriteScopeKey.ForField(costTarget),out var costMode));
+        Assert.Equal(SqlWriteLockMode.Exclusive,costMode);
+        Assert.True(scope.TryGetMode(SqlWriteScopeKey.ForField(sellTarget),out var sellMode));
+        Assert.Equal(SqlWriteLockMode.Exclusive,sellMode);
+        var receipt=OuterReceipt(command,ChildIdentity(draft.Identity,false));
+        var inverse=command.CreateInverse(session,Confirm(receipt),Guid.NewGuid());
+        Assert.Contains(inverse.Intent.Changes,c=>c.Target==costTarget && c.Expected.MatchesNative(8d) && c.Desired.MatchesNative(3d));
+        Assert.Contains(inverse.Intent.Changes,c=>c.Target==sellTarget && c.Expected.Value is null && c.Desired.MatchesNative(2.5d));
+
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.PlanExcelReplacement(
+            draft.Original with {WorkScalarsCaptured=false},new(Root,null,null,null,null,null),workCost:V(9d)));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.PlanExcelReplacement(
+            draft.Original,new(Root,null,null,null,null,null),workCost:V("3+4")));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.PlanExcelReplacement(
+            draft.Original,new(Root,null,null,null,null,null),workSell:V(-1d)));
     }
 
     [Fact]

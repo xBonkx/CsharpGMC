@@ -135,6 +135,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     {
         "name" => row.Name, "unit" => row.Unit, "catalog_item_id" => row.Catalog,
         "price" => row.Price, "purchase_price" => row.Purchase, "order" => row.Order,
+        "work_cost" => row.WorkCost, "work_sell" => row.WorkSell,
         "qty" => row.Quantity, "area_manual" => row.Manual, "extra_json" => row.Extra,
         "formulas" => row.Formulas,
         "formula_qty" => SqlFormulaKeyEvidence.Read(row.Formulas, "qty"),
@@ -148,7 +149,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     {
         if (IsExcelReplacement)
         {
-            foreach (var column in ExcelReplaceFields)
+            foreach (var column in ReplacementFields(before[id]))
                 if (!(column=="catalog_item_id" && GeneratedExcelCatalog(id)) &&
                     !Value(before[id], column).Equals(Value(after[id], column))) yield return column;
             yield break;
@@ -170,7 +171,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             yield return f;
         if (IsExcelReplacement)
         {
-            foreach (var field in ExcelReplaceFields) if (field is not ("name" or "unit")) yield return field;
+            foreach (var field in ReplacementFields(before[id])) if (field is not ("name" or "unit")) yield return field;
             yield return "order";
             yield return "area_manual";
             yield break;
