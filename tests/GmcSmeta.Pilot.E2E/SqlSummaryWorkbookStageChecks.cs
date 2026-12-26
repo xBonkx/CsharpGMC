@@ -233,8 +233,16 @@ internal static class SqlSummaryWorkbookStageChecks
             SqlSummaryWorkbookPart SupplierPart(long id)=>SqlMaterialSupplierCreateCommand.CreateSummary(nonce,
                 missing[id],oldCatalogs[id],null,GroupedSupplier(nonce),operation,session,exactFirstName:true).AsWorkbookPart();
             SqlSummaryWorkbookPart[] parts=[identity,SupplierPart(seed.B),SupplierPart(seed.A)];
-            return new Draft(SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,
-                reverse?parts.Reverse():parts,groupLinks:links),parts);
+            var outer=SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,
+                reverse?parts.Reverse():parts,groupLinks:links);
+            // Constructing another identity command would allocate a fresh
+            // child AtomicGroupId. Compare caller order for exactly these
+            // already-prepared immutable children and native link proofs.
+            var opposite=SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,
+                reverse?parts:parts.Reverse(),groupLinks:links);
+            Check(outer.Intent.RequestFingerprint==opposite.Intent.RequestFingerprint,
+                "Grouped workbook fingerprint depends on caller part order.");
+            return new Draft(outer,parts);
         });
 
     private static SqlSummaryWorkbookRetainedProcurement ReadRetained(string cs,string nonce,long root) =>
@@ -533,9 +541,6 @@ internal static class SqlSummaryWorkbookStageChecks
         pass("s1_staged_workbook_grouped_link_last_root_terminal_rollback");
         var operation=Guid.NewGuid();
         var forward=CaptureGrouped(cs,nonce,seed,operation,session,group,reverse:true);
-        var opposite=CaptureGrouped(cs,nonce,seed,operation,session,group,reverse:false);
-        Check(forward.Outer.Intent.RequestFingerprint==opposite.Outer.Intent.RequestFingerprint,
-            "Grouped workbook fingerprint depends on caller part order.");
         var stale=CaptureGrouped(cs,nonce,seed,Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),reverse:false);
         var journalBefore=JournalCount(cs,nonce);
         var saved=Confirm(cs,nonce,seed,forward.Outer,session,SqlWriteExecutor.Execute(cs,forward.Outer.Intent,forward.Outer));
