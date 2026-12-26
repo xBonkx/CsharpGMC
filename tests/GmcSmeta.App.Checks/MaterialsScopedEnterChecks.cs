@@ -13,6 +13,13 @@ namespace GmcSmeta.App.Checks;
 // The harness holds only the SQL writer/reader. Never issue an SQL command.
 internal static class MaterialsScopedEnterChecks
 {
+    internal static void RunWarmKpSaleMaterialQty()
+    {
+        Scenario(false,saleFirst:true,distinctSaleQuantity:true);
+        Scenario(true,saleFirst:true,distinctSaleQuantity:true);
+        Scenario(true,saleFirst:true,distinctSaleQuantity:true,firstUnknown:true);
+    }
+
     internal static void RunWarmQtyKpSale()
     {
         Scenario(false,reverse:true,quantityFirst:true,distinctQuantitySale:true);
@@ -22,6 +29,7 @@ internal static class MaterialsScopedEnterChecks
 
     internal static void Run()
     {
+        RunWarmKpSaleMaterialQty();
         RunWarmQtyKpSale();
         Scenario(null,discardDraft:true);
         Scenario(null,failedDraft:true); Scenario(null,failedDraft:true,draftUnknown:true);
@@ -151,7 +159,7 @@ internal static class MaterialsScopedEnterChecks
         h.Set("_materialsData",data);Call("MaterialsPrepareCache");Call("MaterialsRebuild",true);
         Need(ReferenceEquals(rows[0].Source,data.Positions[0])&&rows.All(r=>r.PendingAmountText==Money.Format(2.67m)),"exact reverse display did not restore native cents");
     }
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false,bool distinctQuantitySale=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false,bool distinctQuantitySale=false,bool distinctSaleQuantity=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -176,7 +184,7 @@ internal static class MaterialsScopedEnterChecks
         void Check(bool result,string detail){if (!result) throw new InvalidOperationException(detail);}
         // The offline harness binds its isolated nonce after opening. Enable
         // the production visibility observers for this actual warm handoff.
-        if(distinctQuantitySale)Call("InitializeScopedEstimateFeed");
+        if(distinctQuantitySale || distinctSaleQuantity)Call("InitializeScopedEstimateFeed");
         var tab=(Border)h.Page.FindName("MaterialsPanel"); Call("EnsureMaterialsView");
         h.Set("_estimate",null); h.Page.RetentionCostMode("materials"); h.Set("_estimate",doc);
         var panel=(EstimateMaterialsPanel)tab.Child; var grid=panel.MaterialsGrid;
@@ -563,7 +571,38 @@ internal static class MaterialsScopedEnterChecks
                 ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
                 ScopedEnterHarness.Wait(()=>rows[0].LinkedSaleSource?.Price==12 &&
                     panel.MatTileRevValue.Text==Money.Format(start+4),"warm Materials price before ACK");
-                Check(ScopedEnterHarness.Begin(grid,rows[1],Column("Кол-во")) is null,"price prefix cannot authorize another root");
+                Check(ScopedEnterHarness.Begin(grid,rows[1],Column("Цена клиенту")) is null,"price prefix cannot authorize every field on another root");
+                if(distinctSaleQuantity)
+                {
+                    var qty=Column("Кол-во");var sale=Column("Цена клиенту");
+                    var observed=h.Get("_materialsFeedObserved");h.Set("_materialsFeedObserved",null);
+                    Check(ScopedEnterHarness.Begin(grid,rows[1],qty) is null,"stale Materials floor admitted independent quantity");
+                    h.Set("_materialsFeedObserved",observed);
+                    h.Set("_serverConflict",true);
+                    Check(ScopedEnterHarness.Begin(grid,rows[1],qty) is null,"conflict admitted independent quantity");
+                    h.Set("_serverConflict",false);
+                    Edit(1,"Кол-во","3");
+                    Check(h.Submitted.Length==1 && rows[0].PendingAmountText==Money.Format(24) &&
+                        rows[1].PendingAmountText==Money.Format(30) && rows[1].PendingPurchaseAmount==Money.Format(9),
+                        "distinct Materials quantity waited for KP sale or discarded the pending sale");
+                    ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+14) &&
+                        panel.MatContractPreview.Visibility==Visibility.Visible &&
+                        panel.MatContractPreview.Text.Contains(Money.Format(start+14)),"held KP sale + distinct Materials quantity in native contract");
+                    Check(ReferenceEquals(source,grid.ItemsSource) && rows[0].Source is {Price:10,Qty:2} &&
+                        rows[1].Source is {Price:10,Qty:2} && ScopedEnterHarness.Begin(grid,rows[2],sale) is null,
+                        "combined paint mutated originals or admitted an unproven third editor");
+                    if(firstUnknown)h.FinishCrossTab(1,true,false);
+                    else
+                    {
+                        h.AckNext();ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"quantity after owned sale receipt");
+                        Check(h.Submitted[1].Intent.ClientSessionId==h.Session &&
+                            h.Submitted[1].Intent.Changes.Any(d=>d.Target.Id==rows[1].PositionId && d.Target.Field=="qty" &&
+                                d.Expected.Value is 2d && d.Desired.Value is 3d),"Materials quantity lost its native original");
+                        h.FinishCrossTab(2,unknown,false);
+                    }
+                    Console.WriteLine($"PASS warm KP sale -> distinct Materials quantity before ACK; unknown={unknown}; firstUnknown={firstUnknown}");
+                    return;
+                }
                 var currentFeed=h.Get("_materialsFeedObserved"); h.Set("_materialsFeedObserved",null);
                 Check(ScopedEnterHarness.Begin(grid,rows[0],Column("Кол-во")) is null,"foreign feed acquired the price prefix");
                 h.Set("_materialsFeedObserved",currentFeed);

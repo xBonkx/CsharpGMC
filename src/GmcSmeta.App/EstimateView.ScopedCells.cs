@@ -369,7 +369,7 @@ public partial class EstimateView
     private static bool ExactIndependentRootTail(ScopedCellBurst burst)
     {
         bool opposing=ExactOpposingPrefix(burst);
-        if(burst.Accepted.Count==2 && (opposing || ExactWarmPlanTail(burst)))return true; // also the existing reverse КП pair
+        if(burst.Accepted.Count==2 && (opposing || ExactWarmPlanTail(burst) || ExactWarmSaleQuantityTail(burst)))return true; // also the existing reverse КП pair
         if(burst.Arrival is not {} prefix || burst.Accepted.Count<2 || !ReferenceEquals(prefix.First,burst.Accepted[0]))return false;
         if(!opposing && prefix.First.Field!="qty")return false;
         var ids=new HashSet<long>{prefix.First.Id};
@@ -662,10 +662,32 @@ public partial class EstimateView
         SameWarmRootNumbers(kp,burst.Arrival?.Mode=="summary" || _visibleEstimateMode=="summary"?_scopedSummaryNumbers:_scopedMaterialsCells,
             id,burst.Cursor.ProtocolEpoch) ? peer : null;
 
-    private static bool WarmOtherRootNumber(ScopedCellBurst burst,WarmRootArrival prefix,long id,string? field) =>
+    // A distinct native Materials quantity may follow an ordinary KP sale only
+    // on the already painted warm visit. Reuse the two writers' bidirectional
+    // dependency proof at reservation and again for the exact two-slot display.
+    private static bool WarmSaleQuantityCommands(ScopedCellInput sale,long id,SqlWritePreparedCommand next) =>
+        sale.Field=="price" && sale.Id!=id && sale.Command.Adapter is SqlPurchasePriceKeyCommand first &&
+        first.ProjectLiteralEstimateNumber() is {Field:SqlPositionNumericField.SalePrice} a && a.PositionId==sale.Id &&
+        next.Adapter is SqlPurchasePriceKeyCommand second &&
+        second.ProjectLiteralEstimateNumber() is {Field:SqlPositionNumericField.Quantity} b && b.PositionId==id &&
+        first.AllowsIndependentRepeatOf(second) && !sale.Command.DomainScope.ConflictsWith(next.DomainScope);
+    private static bool ExactWarmSaleQuantityTail(ScopedCellBurst burst) =>
+        burst.Arrival is WarmInputPrefix {Mode:"materials"} prefix && burst.Accepted is [var sale,{Field:"qty"} qty] &&
+        ReferenceEquals(prefix.First,sale) && WarmSaleQuantityCommands(sale,qty.Id,qty.Command);
+
+    private bool WarmDistinctKpSaleQuantity(ScopedCellBurst burst,WarmRootArrival prefix,long id) =>
+        !_serverConflict && _scopedUnresolved is null && _saveError is null && _scopedQueue is {Blocked:false} &&
+        prefix is WarmInputPrefix {Mode:"materials",CanonicalInitialImage:{} image} &&
+        burst.Accepted is [var first] && ReferenceEquals(prefix.First,first) && first.Field=="price" && first.Id!=id &&
+        first.Command.Adapter is SqlPurchasePriceKeyCommand sale && sale.ProjectLiteralEstimateNumber() is {Field:SqlPositionNumericField.SalePrice} &&
+        _scopedMaterialsCells?.Numbers.GetValueOrDefault((id,"qty")) is {} cell && ProtectedOrdinaryCostQuantity(cell,"materials") &&
+        WarmSalePeer(burst,id,cell) is {} target && !NeedsFinancialEditorGraph([id],"qty") &&
+        (uint)target.Source.SortKey<(uint)image.Rows.Count && image.Rows[target.Source.SortKey]==target.Source;
+
+    private bool WarmOtherRootNumber(ScopedCellBurst burst,WarmRootArrival prefix,long id,string? field) =>
         field is ("qty" or "price") && !ExactWarmPlanTail(burst) && !prefix.Contains(id) && !burst.Accepted.Any(a=>a.Id==id) &&
-        (burst.Accepted.Count==1 ? field=="price" && prefix.First.Field=="qty" :
-            ExactIndependentRootTail(burst) && (field=="price" || ExactOpposingPrefix(burst)));
+        (burst.Accepted.Count==1 ? field=="price" && prefix.First.Field=="qty" || field=="qty" && WarmDistinctKpSaleQuantity(burst,prefix,id) :
+            !ExactWarmSaleQuantityTail(burst) && ExactIndependentRootTail(burst) && (field=="price" || ExactOpposingPrefix(burst)));
 
     private bool WarmOpposingNumber(ScopedCellBurst burst,WarmRootArrival prefix,long id,SqlScopedNumericCell other)
     {

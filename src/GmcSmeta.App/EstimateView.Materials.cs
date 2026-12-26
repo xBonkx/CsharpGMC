@@ -360,6 +360,8 @@ public partial class EstimateView
                 PendingFirstMaterialSupplier(row) is not null || inline && (MaterialNoteAfterDiscount(row,field,
                 ReferenceEquals(row,_scopedMaterialsEditor?.Row) ? _scopedMaterialsEditor.DiscountNote : null) is not null ||
                 _scopedCellBurst is {} active && (active.CostTabOwner is not null || field=="price" ||
+                     field=="qty" && active.Accepted is [{Field:"price"} kpSale] && kpSale.Id!=row.PositionId &&
+                        NavigableCellTab is {Navigated:true,InputPrefix:WarmInputPrefix} saleTab && ReferenceEquals(saleTab.Burst,active) ||
                      field=="purchase_price" && active.Accepted is [{Field:"work_price"}] &&
                         NavigableCellTab is {InputPrefix:WarmInputPrefix {WorkPlan:not null}} planTab && ReferenceEquals(planTab.Burst,active) ||
                      CrossTabNoteEditor(active,row,row.PositionId,field,"materials") is not null ||
@@ -677,7 +679,12 @@ public partial class EstimateView
                 combined=row.ComposeScalarPrice(firstBatch,incoming);
                 if (combined is null) return false;
             }
-            else if (field=="purchase_price" && prefix.First.Field=="price") firstBatch=prefix.Batch with {Scalar=MaterialDisplayCell.Sale};
+            else if (prefix.First.Field=="price" && field is ("purchase_price" or "qty"))
+            {
+                if(field=="qty" && (!WarmOtherRootNumber(burst,prefix,id,field) ||
+                    !WarmSaleQuantityCommands(prefix.First,id,prepared)))return false;
+                firstBatch=prefix.Batch with {Scalar=MaterialDisplayCell.Sale};
+            }
             else if (field=="purchase_price" && prefix.First.Field=="work_price") { } // no Materials work slot
             else if (!WarmOtherRootNumber(burst,prefix,id,field)) return false;
             var adopt=burst.AdoptedPrefix is null;
