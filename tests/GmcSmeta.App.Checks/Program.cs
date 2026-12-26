@@ -49,6 +49,13 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally { app.Shutdown(); }
         }
+        if (args is ["--attachment-role-menu-check"])
+        {
+            var app = CreateApplication();
+            try { AttachmentRoleMenuChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--card-position-search-owner-check"])
         {
             var app = CreateApplication();

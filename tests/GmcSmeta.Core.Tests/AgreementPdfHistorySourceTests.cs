@@ -101,6 +101,10 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("IsEnabled = false",dialog);
         Assert.DoesNotContain("SelectedIndex = 0",dialog);
         Assert.DoesNotContain("IsDefault = true",dialog);
+        Assert.Contains("if (list.SelectedItem is not SqlServerAgreementFiles.SignedFile selected) return;",dialog);
+        Assert.True(dialog.IndexOf("chosen = selected;",StringComparison.Ordinal) <
+            dialog.IndexOf("dialog.DialogResult = true;",StringComparison.Ordinal));
+        Assert.Contains("return dialog.ShowDialog() == true ? chosen : null;",dialog);
         Assert.DoesNotContain("SqlServerDatabase.Open",dialog);
         Assert.DoesNotContain("Process.Start",dialog);
     }

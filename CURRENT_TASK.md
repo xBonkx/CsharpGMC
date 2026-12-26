@@ -1,5 +1,8 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 05:14 - Wave 23: actual group SMR A/B/C preACK 12 roots, 3 native confirmed but wrong KP pair readback blocks Undo; precise fix next. Stage rename hidden prewarm false guard proved. Linked opening removed exact 1 SQL/10,235 reads but direct regression pending; WIP excluded. Attachments5/5+PDF29, KS merge12/12, three KP XLSX actual precision; Core200/200; Release0/572 prod+64/-24. [Details](docs/NIGHT_GMC_20261227.md#wave-23---group-sql-confirmation-diagnosis-attachments-ks-and-kp-print).
+
+
 - 27.12 04:58 - Wave 22: real same-target two WPF stale rejection retains draft through peer Undo,2/2 own receipts/full79,255 restore; Replace markup18/18, KS3 date and spec XLSX actual PASS; Core113/113; Release0/572 prod+41/-19. Group queue synthetic4/4 WIP pending real WPF SQL/Undo, stage rename XE prewarm WIP. [Details](docs/NIGHT_GMC_20261227.md#wave-22---stale-same-target-wpf-excel-markup-and-export-parity).
 
 

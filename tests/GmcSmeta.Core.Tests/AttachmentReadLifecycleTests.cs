@@ -135,6 +135,31 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Equal(1, source.Split("new ContractCellSaveQueue").Length - 1);
     }
     [Fact]
+    public void RoleCommandsShareExactLiveEligibilityInToolbarPopupAndDispatch()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "AttachmentWindow.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "AttachmentWindow.cs"));
+        var gate = source[source.IndexOf("private bool CanChangeRole", StringComparison.Ordinal)..
+            source.IndexOf("private async Task ChangeRoleAsync", StringComparison.Ordinal)];
+        Assert.Contains("CanWrite && _grid.SelectedItems.Count == 1 && ReferenceEquals(_grid.SelectedItem, row) && _rows.Contains(row)", gate);
+        Assert.Contains("""Path.GetExtension(row.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase)""", gate);
+        Assert.Contains("""row.Role != "signed_contract" || primary && !row.IsPrimary""", gate);
+        Assert.Contains("""!primary && row.Role == "signed_contract" """.TrimEnd(), gate);
+        Assert.Contains("bool Eligible() => _grid.SelectedItem is AttachmentRow row && CanChangeRole(row, signed, primary);", source);
+        Assert.Contains("ContextMenuIcons.Create(label, glyph, CanChangeRole(row, signed, primary))", source);
+        Assert.Contains("if (SelectionIsCurrent(selected) && CanChangeRole(row, signed, primary))", source);
+        var dispatch = source[source.IndexOf("private async Task ChangeRoleAsync", StringComparison.Ordinal)..
+            source.IndexOf("private async void AddFiles()", StringComparison.Ordinal)];
+        Assert.Contains("if (!CanChangeRole(row, signed, primary) || _revision != revision) return;",dispatch);
+        Assert.True(dispatch.IndexOf("if (!CanChangeRole(row, signed, primary) || _revision != revision) return;",StringComparison.Ordinal) <
+            dispatch.IndexOf("using var fileGuard",StringComparison.Ordinal));
+        Assert.Contains("await RunScopedAsync(original, command.Intent, command, [])", dispatch);
+    }
+
+    [Fact]
     public void FileOpenChecksNetworkOnWorkerAndRevalidatesTargetBeforeShell()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

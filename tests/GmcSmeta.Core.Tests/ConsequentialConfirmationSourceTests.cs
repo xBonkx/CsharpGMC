@@ -48,7 +48,7 @@ public sealed class ConsequentialConfirmationSourceTests
 
     [Theory]
     [InlineData("MainWindow.ContractTransfer.cs", "IsDefault=false", "ModalFormKeyboard.Configure(dialog,picker,cancel,picker,cancel,confirm)", "if(picker.SelectedItem is ObjectRow) dialog.DialogResult=true")]
-    [InlineData("KsSelectedGroupDialog.cs", "IsDefault = false", "ModalFormKeyboard.Configure(this, _number, cancel, _number, cancel, ok)", "if (!string.IsNullOrWhiteSpace(GroupNumber)) DialogResult = true")]
+    [InlineData("KsSelectedGroupDialog.cs", "IsDefault = false", "ModalFormKeyboard.Configure(this, _number, cancel, _number, cancel, ok)", "if (RefreshGroupNumber(ok, validation)) DialogResult = true")]
     public void TransferAndGroupingRequireExplicitConfirmation(string file, string noDefault, string focus, string guard)
     {
         var source = Source(file);

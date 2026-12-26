@@ -198,7 +198,7 @@ public static class KpExcelForms
                 sheet.Range(row, 1, row, lastCol).Style.Fill.BackgroundColor = SubPosition;
                 sheet.Range(row, 1, row, lastCol).Style.Font.Italic = true;
             }
-            sheet.Cell(row, 4).Style.NumberFormat.Format = "General";
+            FormatQuantity(sheet.Cell(row, 4), source.Qty);
             for (var col = 5; col <= lastCol; col++)
                 sheet.Cell(row, col).Style.NumberFormat.Format = MoneyFormat;
             row++;
@@ -344,6 +344,7 @@ public static class KpExcelForms
             SetRow(sheet, row, 8, Math.Min(75, Math.Max(19, Math.Ceiling(source.Name.Length / 70d) * 15)));
             sheet.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
             sheet.Cell(row, 2).Style.Font.Italic = source.IsSub;
+            FormatQuantity(sheet.Cell(row, 4), source.Qty);
             for (var col = 5; col <= 8; col++)
                 sheet.Cell(row, col).Style.NumberFormat.Format = MoneyFormat;
             row++;
@@ -484,6 +485,13 @@ public static class KpExcelForms
                  (!areaRoots.Contains(position.ParentPositionId.Value) &&
                   !excludedParents.Contains(position.ParentPositionId.Value)))))
             .Select(group => group.Key).ToHashSet();
+    }
+
+    private static void FormatQuantity(IXLCell cell, decimal quantity)
+    {
+        cell.Style.NumberFormat.Format = KsExcelForms.QuantityNumberFormat(quantity);
+        cell.Style.Alignment.WrapText = false;
+        cell.Style.Alignment.ShrinkToFit = true;
     }
 
     private static void SetRow(IXLWorksheet sheet, int row, int lastCol, double height)

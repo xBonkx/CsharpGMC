@@ -297,6 +297,53 @@ internal static class AgreementPdfCancelChecks
         finally { host.Close(); }
     }
 
+    private static void CheckExactChooser(bool accept)
+    {
+        SqlServerAgreementFiles.SignedFile[] versions = [
+            new(1, "first.pdf", @"X:
+onexistent-qa.pdf", DateTime.UnixEpoch),
+            new(2, "second.pdf", @"X:
+onexistent-qa-2.pdf", DateTime.UnixEpoch)
+        ];
+        var host = new Window { Width = 400, Height = 300, ShowInTaskbar = false, ShowActivated = false };
+        host.Show();
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(20) };
+        bool closingChanged = false;
+        Exception? failure = null;
+        timer.Tick += (_, _) =>
+        {
+            var dialog = Application.Current.Windows.OfType<Window>().SingleOrDefault(w => w.Owner == host && w.IsLoaded);
+            if (dialog is null) return;
+            timer.Stop();
+            try
+            {
+                var list = Descendants<ListBox>(dialog).Single();
+                Need(list.SelectedIndex == -1, "implicit chooser selection");
+                list.SelectedIndex = 1;
+                Need(ReferenceEquals(list.SelectedItem, versions[1]), "actual selected version mismatch");
+                dialog.Closing += (_, _) =>
+                {
+                    list.SelectedIndex = 0;
+                    closingChanged = ReferenceEquals(list.SelectedItem, versions[0]);
+                };
+                var action = Descendants<Button>(dialog).Single(b => b.IsCancel != accept);
+                Need(action.IsEnabled, "actual chooser action disabled");
+                typeof(Button).GetMethod("OnClick", Members)!.Invoke(action, null);
+            }
+            catch (Exception ex) { failure = ex; dialog.Close(); }
+        };
+        try
+        {
+            timer.Start();
+            var chosen = AgreementPdfVersionDialog.Choose(host, versions);
+            if (failure is not null) throw failure;
+            Need(closingChanged, "modal close did not really reenter selection");
+            Need(accept ? ReferenceEquals(chosen, versions[1]) : chosen is null,
+                "modal result retargeted the accepted PDF or returned a cancelled choice");
+        }
+        finally { timer.Stop(); host.Close(); }
+    }
+
     internal static void Run()
     {
         foreach (var kind in new[] { "subject", "address", "company", "readonly", "legacy", "stale", "revoked" })
@@ -332,5 +379,10 @@ internal static class AgreementPdfCancelChecks
             Console.WriteLine("PASS FIRST LEGAL Create owner: " + kind);
         }
         Console.WriteLine("FIRST_LEGAL_CREATE_OWNER_RESULT 3/3 actual New and Save owner refusal before queue, draft retained; no SQL");
+        CheckExactChooser(accept: true);
+        Console.WriteLine("PASS PDF exact chosen version despite closing selection reentry");
+        CheckExactChooser(accept: false);
+        Console.WriteLine("PASS PDF cancelled version remains null despite closing selection reentry");
+        Console.WriteLine("PDF_CHOICE_IDENTITY_RESULT 2/2 actual chooser Open and Cancel, captured version exact; no SQL/files");
     }
 }

@@ -7,12 +7,15 @@ namespace GmcSmeta.Core.Domain;
 /// is required until persistent group dating is implemented.</summary>
 public static class KsSelectedGroupPreview
 {
+    internal static bool IsValidGroupNumber(string? number) =>
+        !string.IsNullOrWhiteSpace(number) && number == number.Trim() &&
+        number.Length <= 40 && KsWorkspaceProjection.GroupKey(number) == number;
+
     public static SqlServerKsContractScope.Scope Create(SqlServerKsContractScope.Scope scope,
         IReadOnlyCollection<long> ids, string number)
     {
         if (ids.Count < 2 || ids.Count > 500 || ids.Distinct().Count() != ids.Count ||
-            string.IsNullOrWhiteSpace(number) || number != number.Trim() ||
-            number.Length > 40 || KsWorkspaceProjection.GroupKey(number) != number)
+            !IsValidGroupNumber(number))
             throw new InvalidOperationException("Выберите от 2 до 500 КС-2 и задайте номер КС-3 без точки.");
         var selected = ids.ToHashSet();
         if (scope.ExplicitGroups.Groups.Any(g => g.Deductions is { IsEmpty: false } &&

@@ -198,12 +198,11 @@ public sealed class AttachmentWindow : Window
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
 
         var roleBar = new WrapPanel { Margin = LayoutSpacing.Get("LayoutCompactSectionGap") };
-        void AddRole(string label, string icon, bool signed, bool primary, Func<AttachmentRow, bool> available)
+        void AddRole(string label, string icon, bool signed, bool primary)
         {
             var button = new Button { Content = label };
             StyleButton(button, icon);
-            bool Eligible() => CanWrite && _grid.SelectedItems.Count == 1 &&
-                _grid.SelectedItem is AttachmentRow row && available(row);
+            bool Eligible() => _grid.SelectedItem is AttachmentRow row && CanChangeRole(row, signed, primary);
             _commands.Add((button, Eligible));
             button.Click += async (_, _) =>
             {
@@ -212,10 +211,9 @@ public sealed class AttachmentWindow : Window
             };
             roleBar.Children.Add(button);
         }
-        bool IsPdf(AttachmentRow row) => Path.GetExtension(row.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
-        AddRole("Отметить как подписанный PDF", "Check", true, false, row => IsPdf(row) && row.Role != "signed_contract");
-        AddRole("Сделать основным PDF", "File", true, true, row => IsPdf(row) && (row.Role != "signed_contract" || !row.IsPrimary));
-        AddRole("Снять отметку", "X", false, false, row => row.Role == "signed_contract");
+        AddRole("Отметить как подписанный PDF", "Check", true, false);
+        AddRole("Сделать основным PDF", "File", true, true);
+        AddRole("Снять отметку", "X", false, false);
         DockPanel.SetDock(roleBar, Dock.Top); root.Children.Add(roleBar);
         _grid.SelectionChanged += (_, _) =>
         {
@@ -562,19 +560,20 @@ public sealed class AttachmentWindow : Window
         };
         menu.Items.Add(open);
         var revision = _revision;
-        var singlePdf = _grid.SelectedItems.Count == 1 && Path.GetExtension(row.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
-        bool SameSelection() => CanWrite && SelectionIsCurrent(selected) &&
-            _grid.SelectedItems.Count == 1 && ReferenceEquals(_grid.SelectedItem, row);
-        void RoleAction(string label, string glyph, bool signed, bool primary, bool enabled)
+        void RoleAction(string label, string glyph, bool signed, bool primary)
         {
-            var item = ContextMenuIcons.Create(label, glyph, CanWrite && enabled);
-            item.Click += async (_, _) => { if (SameSelection()) await ChangeRoleAsync(row, signed, primary, revision); };
+            var item = ContextMenuIcons.Create(label, glyph, CanChangeRole(row, signed, primary));
+            item.Click += async (_, _) =>
+            {
+                if (SelectionIsCurrent(selected) && CanChangeRole(row, signed, primary))
+                    await ChangeRoleAsync(row, signed, primary, revision);
+            };
             menu.Items.Add(item);
         }
         menu.Items.Add(new Separator());
-        RoleAction("Отметить как подписанный PDF", "Check", true, false, singlePdf && row.Role != "signed_contract");
-        RoleAction("Сделать основным PDF", "File", true, true, singlePdf && (row.Role != "signed_contract" || !row.IsPrimary));
-        RoleAction("Снять отметку", "X", false, false, _grid.SelectedItems.Count == 1 && row.Role == "signed_contract");
+        RoleAction("Отметить как подписанный PDF", "Check", true, false);
+        RoleAction("Сделать основным PDF", "File", true, true);
+        RoleAction("Снять отметку", "X", false, false);
         if (!_signedOnly)
         {
             var ids = _grid.SelectedItems.OfType<AttachmentRow>().Select(item => item.Id).OrderBy(id => id).ToArray();
@@ -625,9 +624,17 @@ public sealed class AttachmentWindow : Window
             throw new InvalidOperationException("Контекст вложений изменился. Откройте окно заново.");
     }
 
+    // The toolbar, popup and dispatch must admit the same exact operation.
+    // Historical non-PDF marks can still be removed, never added/promoted.
+    private bool CanChangeRole(AttachmentRow row, bool signed, bool primary) =>
+        CanWrite && _grid.SelectedItems.Count == 1 && ReferenceEquals(_grid.SelectedItem, row) && _rows.Contains(row) &&
+        (signed ? Path.GetExtension(row.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase) &&
+            (row.Role != "signed_contract" || primary && !row.IsPrimary) :
+            !primary && row.Role == "signed_contract");
+
     private async Task ChangeRoleAsync(AttachmentRow row, bool signed, bool primary, string revision)
     {
-        if (!CanWrite || _revision != revision || !_rows.Contains(row)) return;
+        if (!CanChangeRole(row, signed, primary) || _revision != revision) return;
         var original = _scopedBasis;
         _loading = true;
         UpdateCommands();

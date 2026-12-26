@@ -35,14 +35,28 @@ internal sealed class KsSelectedGroupDialog : Window
         _number.Text = GmcSmeta.Core.Domain.KsWorkspaceProjection.GroupKey(rows[0].Info);
         _number.Margin = LayoutSpacing.Get("LayoutDialogNumberGap");
         panel.Children.Add(_number);
+        var validation = new TextBlock { Foreground = System.Windows.Media.Brushes.Firebrick, TextWrapping = TextWrapping.Wrap };
+        panel.Children.Add(validation);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var ok = new Button { Content = "Сохранить КС-3", IsDefault = false, Padding = LayoutSpacing.Get("LayoutCompactDialogActionPadding") };
-        ok.Click += (_, _) => { if (!string.IsNullOrWhiteSpace(GroupNumber)) DialogResult = true; };
+        var ok = new Button { Content = "Сохранить КС-3", IsDefault = false, IsEnabled = false,
+            Padding = LayoutSpacing.Get("LayoutCompactDialogActionPadding") };
+        _number.TextChanged += (_, _) => RefreshGroupNumber(ok, validation);
+        ok.Click += (_, _) => { if (RefreshGroupNumber(ok, validation)) DialogResult = true; else _number.Focus(); };
+        RefreshGroupNumber(ok, validation);
         buttons.Children.Add(ok);
         var cancel = new Button { Content = "Отмена", IsCancel = true, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap"), Padding = LayoutSpacing.Get("LayoutCompactDialogActionPadding") };
         buttons.Children.Add(cancel);
         panel.Children.Add(buttons);
         Content = panel;
         ModalFormKeyboard.Configure(this, _number, cancel, _number, cancel, ok);
+    }
+
+    private bool RefreshGroupNumber(Button ok, TextBlock validation)
+    {
+        var valid = GmcSmeta.Core.Domain.KsSelectedGroupPreview.IsValidGroupNumber(GroupNumber);
+        ok.IsEnabled = valid;
+        validation.Text = valid ? "" : "Укажите номер КС-3 до 40 символов без точки.";
+        validation.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;
+        return valid;
     }
 }

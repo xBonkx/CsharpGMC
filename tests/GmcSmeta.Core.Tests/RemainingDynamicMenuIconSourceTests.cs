@@ -20,7 +20,7 @@ public sealed class RemainingDynamicMenuIconSourceTests
     [InlineData("GridSortMenu.cs", "AddCommand(\"Вернуть как в КП\", \"X\", reset)")]
     [InlineData("GridSortMenu.cs", "AddCommand(\"Свернуть все вложенные строки (м², комплектующие)\", \"Outdent\", collapse)")]
     [InlineData("GridSortMenu.cs", "AddCommand(\"Развернуть всё\", \"Indent\", expand)")]
-    [InlineData("AttachmentWindow.cs", "ContextMenuIcons.Create(\"Открыть файл\", \"Open\", _grid.SelectedItems.Count == 1)")]
+    [InlineData("AttachmentWindow.cs", "ContextMenuIcons.Create(\"Открыть файл\", \"Open\", CanOpenSelected)")]
     [InlineData("AttachmentWindow.cs", "RoleAction(\"Отметить как подписанный PDF\", \"Check\"")]
     [InlineData("AttachmentWindow.cs", "RoleAction(\"Сделать основным PDF\", \"File\"")]
     [InlineData("AttachmentWindow.cs", "RoleAction(\"Снять отметку\", \"X\"")]

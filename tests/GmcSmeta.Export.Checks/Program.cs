@@ -13,7 +13,12 @@ internal static class Program
     {
         try
         {
-            if (args.Length != 0 && args is not ["--requisites-only"] && args is not ["--spec-update-only"] && args is not ["--pto-excel-only"] && args is not ["--compare-excel-only"] && args is not ["--director-excel-only"] && args is not ["--gmcs-link-only"] && args is not ["--kp-internal-margin-only"] && args is not ["--xlsx-publication-only"] && args is not ["--kp-pdf-qty-only"] && args is not ["--shipment-qty-only"] && args is not ["--ks-pdf-qty-only"] && args is not ["--ks-vat-top-only"] && args is not ["--ks-summary-date-only"]) return 2;
+            if (args.Length != 0 && args is not ["--requisites-only"] && args is not ["--spec-update-only"] && args is not ["--pto-excel-only"] && args is not ["--compare-excel-only"] && args is not ["--director-excel-only"] && args is not ["--gmcs-link-only"] && args is not ["--kp-internal-margin-only"] && args is not ["--xlsx-publication-only"] && args is not ["--kp-pdf-qty-only"] && args is not ["--shipment-qty-only"] && args is not ["--ks-pdf-qty-only"] && args is not ["--ks-vat-top-only"] && args is not ["--ks-summary-date-only"] && args is not ["--kp-xlsx-qty-only"]) return 2;
+            if (args is ["--kp-xlsx-qty-only"])
+            {
+                KpExcelQuantityPrecisionChecks.Run();
+                return 0;
+            }
             if (args is ["--ks-summary-date-only"])
             {
                 KsSummaryDatePrintChecks.Run(Fixture);
@@ -91,6 +96,7 @@ internal static class Program
             KpInternalMarginExportChecks.Run();
             XlsxPublicationChecks.Run();
             KpPdfQuantityExportChecks.Run();
+            KpExcelQuantityPrecisionChecks.Run();
             ShipmentQuantityPrintChecks.Run();
             KsPdfQuantityPrintChecks.Run(Fixture);
             KsVatTopPrintChecks.Run(Fixture);

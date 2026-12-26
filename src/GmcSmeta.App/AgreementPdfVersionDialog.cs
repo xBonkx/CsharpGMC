@@ -34,8 +34,16 @@ internal static class AgreementPdfVersionDialog
         root.Children.Add(list);
         dialog.Content = root;
         list.SelectionChanged += (_,_) => open.IsEnabled = list.SelectedItem is SqlServerAgreementFiles.SignedFile;
-        open.Click += (_,_) => { if (list.SelectedItem is SqlServerAgreementFiles.SignedFile) dialog.DialogResult = true; };
+        // Closing the modal can reenter selection binding. Return the exact
+        // immutable version chosen by the user's Open action, not the later row.
+        SqlServerAgreementFiles.SignedFile? chosen = null;
+        open.Click += (_,_) =>
+        {
+            if (list.SelectedItem is not SqlServerAgreementFiles.SignedFile selected) return;
+            chosen = selected;
+            dialog.DialogResult = true;
+        };
         dialog.Loaded += (_, _) => list.Focus();
-        return dialog.ShowDialog() == true ? list.SelectedItem as SqlServerAgreementFiles.SignedFile : null;
+        return dialog.ShowDialog() == true ? chosen : null;
     }
 }
