@@ -319,7 +319,6 @@
 - <a id="s01-accept-879"></a>[№879 · Первое назначение поставщика 33–248 пустым позициям](S1_ACCEPT_662.md#s01-accept-879)
 - <a id="s01-accept-880"></a>[№880 · Один лист Excel в новый объект, договор и основное приложение](S1_ACCEPT_662.md#s01-accept-880)
 - <a id="s01-accept-881"></a>[№881 · Удаление единственной оплачиваемой приватной доппозиции при ручном итоге КС](S1_ACCEPT_662.md#s01-accept-881)
-- <a id="s01-accept-969"></a>[№969 · КС-2: ручная непозиционная разбивка без обхода позиций](S1_ACCEPT_662.md#s01-accept-969)
 - <a id="s01-accept-970"></a>[№970 · Одиночный literal readback финансового графа для наценки](S1_ACCEPT_662.md#s01-accept-970)
 - <a id="s01-accept-971"></a>[№971 · Скидка на расценки с позиционной СМР](S1_ACCEPT_662.md#s01-accept-971)
 - <a id="s01-accept-972"></a>[№972 · Два независимых назначения одного известного поставщика](S1_ACCEPT_662.md#s01-accept-972)
@@ -345,13 +344,11 @@
 - <a id="s01-accept-992"></a>[№992 · Первый Ctrl+V полной семьи с локальной формулой количества комплектующей](S1_ACCEPT_662.md#s01-accept-992)
 - <a id="s01-accept-993"></a>[№993 · Повторный импорт спецификации: один новый раздел с Undo/Redo](S1_ACCEPT_662.md#s01-accept-993)
 - <a id="s01-accept-994"></a>[№994 · Холодная Сводная: настоящая таблица вместо отдельного слоя](S1_ACCEPT_662.md#s01-accept-994)
-- <a id="s01-accept-995"></a>[№995 · Сводная: единое владение нативными картами снимка](S1_ACCEPT_662.md#s01-accept-995)
 - <a id="s01-accept-996"></a>[№996 · Скидки с позиционной и системной СМР: один готовый результат тёплых вкладок](S1_ACCEPT_662.md#s01-accept-996)
 - <a id="s01-accept-997"></a>[№997 · Первый Ctrl+V с локальной закупочной формулой комплектующей](S1_ACCEPT_662.md#s01-accept-997)
 - <a id="s01-accept-998"></a>[№998 · Первое назначение известного поставщика нескольким полным объединённым группам](S1_ACCEPT_662.md#s01-accept-998)
 - <a id="s01-accept-999"></a>[№999 · Повторный импорт нескольких целиком новых корневых разделов](S1_ACCEPT_662.md#s01-accept-999)
 - <a id="s01-accept-a1000"></a>[№A1000 Настоящий первый экран КП вместо отдельного предпросмотра](S1_ACCEPT_A1000.md#s01-accept-a1000)
-- <a id="s01-accept-a1001"></a>[№A1001 Одна native-карта членства корней Материалов](S1_ACCEPT_A1000.md#s01-accept-a1001)
 - <a id="s01-accept-a1002"></a>[№A1002 Независимая пометка после скидки с фиксированной СМР](S1_ACCEPT_A1000.md#s01-accept-a1002)
 - <a id="s01-accept-a1003"></a>[№A1003 Ctrl+V доказанной формульной семьи в существующий раздел КП](S1_ACCEPT_A1000.md#s01-accept-a1003)
 - <a id="s01-accept-a1004"></a>[№A1004 Повторный импорт новых разделов рядом с неизменёнными ручными строками](S1_ACCEPT_A1000.md#s01-accept-a1004)
@@ -363,7 +360,6 @@
 - <a id="s01-accept-a1010"></a>[№A1010 Прямые комплектующие в новых разделах повторного импорта](S1_ACCEPT_A1000.md#s01-accept-a1010)
 - <a id="s01-accept-a1011"></a>[№A1011 Должность и ФИО подписанта заказчика через единый legal route](S1_ACCEPT_A1000.md#s01-accept-a1011)
 - <a id="s01-accept-a1012"></a>[№A1012 Стабильная ширина колонок Сводной при открытии](S1_ACCEPT_A1000.md#s01-accept-a1012)
-- <a id="s01-accept-a1013"></a>[№A1013 Одна материализация сумм этапов по владельцу и системе](S1_ACCEPT_A1000.md#s01-accept-a1013)
 - <a id="s01-accept-a1014"></a>[№A1014 Независимый первый факт по счёту после скидки с фиксированной СМР](S1_ACCEPT_A1000.md#s01-accept-a1014)
 - <a id="s01-accept-a1015"></a>[№A1015 Точечная сверка собственного Undo/Redo клиентских ПНР и транспорта](S1_ACCEPT_A1000.md#s01-accept-a1015)
 - <a id="s01-accept-a1016"></a>[№A1016 Ctrl+V нескольких полных формульных семейств в существующий раздел](S1_ACCEPT_A1000.md#s01-accept-a1016)
@@ -374,8 +370,6 @@
 - <a id="s01-accept-a1021"></a>[№A1021 Точечная сверка Undo/Redo всех восьми прямых статей Итогов](S1_ACCEPT_A1000.md#s01-accept-a1021)
 - <a id="s01-accept-a1022"></a>[№A1022 Ctrl+D нескольких смежных полных формульных семейств](S1_ACCEPT_A1000.md#s01-accept-a1022)
 - <a id="s01-accept-a1023"></a>[№A1023 Явное сопоставление одной неоднозначной импортированной позиции](S1_ACCEPT_A1000.md#s01-accept-a1023)
-- <a id="s01-accept-a1024"></a>[№A1024 Ширины Сводной стабильны при обычной прокрутке](S1_ACCEPT_A1000.md#s01-accept-a1024)
-- <a id="s01-accept-a1025"></a>[№A1025 Розничная сортировка Сводной без повторной группировки всего снимка](S1_ACCEPT_A1000.md#s01-accept-a1025)
 - <a id="s01-accept-a1026"></a>[№A1026 Общий header условий и статей холодной Сводной](S1_ACCEPT_A1000.md#s01-accept-a1026)
 - <a id="s01-accept-a1027"></a>[№A1027 Реальное переключение вкладок сохраняет действительную принятую скидку](S1_ACCEPT_A1000.md#s01-accept-a1027)
 - <a id="s01-accept-a1028"></a>[№A1028 Точечная сверка Undo/Redo рублёвых статей при процентной СМР](S1_ACCEPT_A1000.md#s01-accept-a1028)
@@ -396,16 +390,13 @@
 - <a id="s01-accept-a1043"></a>[№A1043 Материалы: один editor guard при хвостовом добавлении (№13/11)](S1_ACCEPT_A1000.md#s01-accept-a1043)
 - <a id="s01-accept-a1044"></a>[№A1044 КС-2: независимый ПНР после подготовленного quantity-prefix (№11/16)](S1_ACCEPT_A1000.md#s01-accept-a1044)
 - <a id="s01-accept-a1045"></a>[№A1045 Единое финансовое свёртывание вместо повторной экранной проекции (№16/17.3)](S1_ACCEPT_A1000.md#s01-accept-a1045)
-- <a id="s01-accept-a1046"></a>[№A1046 Подготовка цены с этапами: одно чтение правила на владельца (№17.2)](S1_ACCEPT_A1000.md#s01-accept-a1046)
 - <a id="s01-accept-a1047"></a>[№A1047 КП qty A → тёплые Материалы price B до ACK (№11/16)](S1_ACCEPT_A1000.md#s01-accept-a1047)
 - <a id="s01-accept-a1048"></a>[№A1048 КП→Материалы: третья независимая цена до ACK (№11/16)](S1_ACCEPT_A1000.md#s01-accept-a1048)
 - <a id="s01-accept-a1049"></a>[№A1049 Вложенные секции и СМР-граф: общий расчёт заголовков (№16/17.3)](S1_ACCEPT_A1000.md#s01-accept-a1049)
-- <a id="s01-accept-a1050"></a>[№A1050 Сводная/Итоги с одним разделом: исходный список без группировки (№17.2)](S1_ACCEPT_A1000.md#s01-accept-a1050)
 - <a id="s01-accept-a1051"></a>[№A1051 КС-2: общий собственный readback Транспорта и ручной СМР (№14)](S1_ACCEPT_A1000.md#s01-accept-a1051)
 - <a id="s01-accept-a1052"></a>[№A1052 Повторный импорт с точным «Обоснованием» (№03/R45)](S1_ACCEPT_A1000.md#s01-accept-a1052)
 - <a id="s01-accept-a1053"></a>[№A1053 Единая тёплая bounded серия цен после КП qty (№11/16)](S1_ACCEPT_A1000.md#s01-accept-a1053)
 - <a id="s01-accept-a1054"></a>[№A1054 Materials graph+markup: общий физический owner header (№17.2)](S1_ACCEPT_A1000.md#s01-accept-a1054)
-- <a id="s01-accept-a1055"></a>[№A1055 PreparedMoneyRows: прежний индекс вместо обхода sparse (№16/17.2)](S1_ACCEPT_A1000.md#s01-accept-a1055)
 - <a id="s01-accept-a1056"></a>[№A1056 КС-2: доказанное расхождение own receipt не требует повторного SQL (№14)](S1_ACCEPT_A1000.md#s01-accept-a1056)
 - <a id="s01-accept-a1057"></a>[№A1057 Повторный импорт: ручная маркировка КП остаётся неизменной (№03/R45)](S1_ACCEPT_A1000.md#s01-accept-a1057)
 - <a id="s01-accept-a1058"></a>[№A1058 КП→Материалы: следующий ввод во время собственной обязательной сверки (№11/16)](S1_ACCEPT_A1000.md#s01-accept-a1058)
@@ -436,7 +427,6 @@
 - <a id="s01-accept-a1083"></a>[№A1083 КП qty → тёплая Сводная price до ACK (№11/16)](S1_ACCEPT_A1000.md#s01-accept-a1083)
 - <a id="s01-accept-a1084"></a>[№A1084 Повторный импорт: неизменная полная прямая семья (№03/R45)](S1_ACCEPT_A1000.md#s01-accept-a1084)
 - <a id="s01-accept-a1085"></a>[№A1085 КС-2: буквальная формула при positional SMR (№14)](S1_ACCEPT_A1000.md#s01-accept-a1085)
-- <a id="s01-accept-a1086"></a>[№A1086 Холодный КП: AreaSummaryIds в structural pass (№13)](S1_ACCEPT_A1000.md#s01-accept-a1086)
 - <a id="s01-accept-a1087"></a>[№A1087 Ctrl+V: общий mixed root/component formula family batch (№15)](S1_ACCEPT_A1000.md#s01-accept-a1087)
 - <a id="s01-accept-a1088"></a>[№A1088 Обычный financial Capture: identity+graph один сетевой пакет (№17.2)](S1_ACCEPT_A1000.md#s01-accept-a1088)
 - <a id="s01-accept-a1089"></a>[№A1089 КП→Сводная: единая bounded серия до ACK (№11/16)](S1_ACCEPT_A1000.md#s01-accept-a1089)
@@ -452,8 +442,6 @@
 - <a id="s01-accept-a1099"></a>[№A1099 BUG 8622: точная диагностика target до допуска записи](S1_ACCEPT_A1000.md#s01-accept-a1099)
 - <a id="s01-accept-a1100"></a>[№A1100 Импорт 1:1: только продолжаемые неоднозначные варианты (№03/R45)](S1_ACCEPT_A1000.md#s01-accept-a1100)
 - <a id="s01-accept-a1101"></a>[№A1101 Справочник: неиспользуемый catalog entry из того же native basis (№10)](S1_ACCEPT_A1000.md#s01-accept-a1101)
-- <a id="s01-accept-a1102"></a>[№A1102 КС-2: Сдано ранее из уже упорядоченных native rows (№13/14)](S1_ACCEPT_A1000.md#s01-accept-a1102)
-- <a id="s01-accept-a1103"></a>[№A1103 Cold КП: общая граница свернутой ветки в полной проекции (№13)](S1_ACCEPT_A1000.md#s01-accept-a1103)
 - <a id="s01-accept-a1104"></a>[№A1104 Тёплые Итоги из готового accepted header КП (№11/16)](S1_ACCEPT_A1000.md#s01-accept-a1104)
 - <a id="s01-accept-a1105"></a>[№A1105 Повторный импорт с сохранением ручного обоснования (№03/R45)](S1_ACCEPT_A1000.md#s01-accept-a1105)
 - <a id="s01-accept-a1106"></a>[№A1106 КС-2: реквизиты и лист в одном owned SQL пакете (№13/14)](S1_ACCEPT_A1000.md#s01-accept-a1106)
@@ -466,7 +454,6 @@
 - <a id="s01-accept-a1113"></a>[№A1113 Материалы: отрицательное native evidence в общем Snapshot (№17.2)](S1_ACCEPT_A1000.md#s01-accept-a1113)
 - <a id="s01-accept-a1114"></a>[№A1114 Межсекционный перенос: один native план для команды и display (№15/11)](S1_ACCEPT_A1000.md#s01-accept-a1114)
 - <a id="s01-accept-a1115"></a>[№A1115 КС-2: без повторной отказавшей signature-проверки (№13/14)](S1_ACCEPT_A1000.md#s01-accept-a1115)
-- <a id="s01-accept-a1116"></a>[№A1116 Возврат на КС: общий keyed viewport restore (№13)](S1_ACCEPT_A1000.md#s01-accept-a1116)
 - <a id="s01-accept-a1117"></a>[№A1117 Итоги ПНР → КП qty → Итоги: одна смешанная пара (№11/16/17.2–4)](S1_ACCEPT_A1000.md#s01-accept-a1117)
 - <a id="s01-accept-a1118"></a>[№A1118 КС-2: точный native quantity editor (№17.1 partial/11)](S1_ACCEPT_A1000.md#s01-accept-a1118)
 - <a id="s01-accept-a1119"></a>[№A1119 Повторный показ Итогов той же пары ПНР→количество (№17.3)](S1_ACCEPT_A1000.md#s01-accept-a1119)
@@ -966,7 +953,6 @@
 
 **11 · Открытие вкладок**
 
-- 11.1 Сортировать розничные цены без повторной группировки · [№A1025](S1_ACCEPT_A1000.md#s01-accept-a1025)
 - 11.2 Проверять отсутствие доппозиций КС-2 без повторного обхода строк · [№A1040](S1_ACCEPT_A1000.md#s01-accept-a1040)
 - 11.7a Использовать один снимок native строк КС для трёх проверок · [№A1227](S1_ACCEPT_A1000.md#s01-accept-a1227)
 - 11.7.3a Общий native снимок строк КС для linked-графа · [№A1233](S1_ACCEPT_A1000.md#s01-accept-a1233)
@@ -1111,7 +1097,6 @@
 - 01.3/01.4/01.5 Company Materials cost_note mixed · [№A1427](S1_ACCEPT_A1000.md#s01-accept-a1427)
 - 02.6 Exact group ownership · [№A1428](S1_ACCEPT_A1000.md#s01-accept-a1428)
 - 06.3/06.4 Private payable act deletion · [№A1429](S1_ACCEPT_A1000.md#s01-accept-a1429)
-- 08.2 Native letter GUID read · [№A1430](S1_ACCEPT_A1000.md#s01-accept-a1430)
 - 12.6.2 Filter/sort cold portions · [№A1431](S1_ACCEPT_A1000.md#s01-accept-a1431)
 - 12.6.3 Borrowed/non-native source · [№A1432](S1_ACCEPT_A1000.md#s01-accept-a1432)
 - 14.4.1 First section local formulas · [№A1433](S1_ACCEPT_A1000.md#s01-accept-a1433)
@@ -1129,7 +1114,6 @@
 - 12.3.1 KP/Materials first viewport · [№A1443](S1_ACCEPT_A1000.md#s01-accept-a1443)
 - 13.6.2 adjusted/group charge readback · [№A1444](S1_ACCEPT_A1000.md#s01-accept-a1444)
 - 14.7.2 complete child-link section deletion · [№A1445](S1_ACCEPT_A1000.md#s01-accept-a1445)
-- 16.1.3.2 Materials raw equality · [№A1446](S1_ACCEPT_A1000.md#s01-accept-a1446)
 
 - 01.3/01.5 company same-row own ACK pair · [№A1447](S1_ACCEPT_A1000.md#s01-accept-a1447)
 - 03.6 purchase price/formula transfer · [№A1448](S1_ACCEPT_A1000.md#s01-accept-a1448)
@@ -1148,7 +1132,6 @@
 
 - 14.9.1 selected linked source roots · [№A1457](S1_ACCEPT_A1000.md#s01-accept-a1457)
 
-- 08.2 reserved native GUID targets · [№A1458](S1_ACCEPT_A1000.md#s01-accept-a1458)
 
 - 07.4 exact new stage/audit receipt · [№A1459](S1_ACCEPT_A1000.md#s01-accept-a1459)
 - 10.3.2 warm distinct root tails · [№A1460](S1_ACCEPT_A1000.md#s01-accept-a1460)
@@ -1176,14 +1159,11 @@
 - 04.5.2 reviewed native direct family import · [№A1479](S1_ACCEPT_A1000.md#s01-accept-a1479)
 
 - 13.4.1 direct client amount proof · [№A1480](S1_ACCEPT_A1000.md#s01-accept-a1480)
-- 15.5.1/2 exact raw member/group sequential basis · [№A1481](S1_ACCEPT_A1000.md#s01-accept-a1481)
-- 13.3.1/2 shared actual procurement ACK · [№A1482](S1_ACCEPT_A1000.md#s01-accept-a1482)
 - 10.7.3 actual embedded KS return · [№A1483](S1_ACCEPT_A1000.md#s01-accept-a1483)
 - 14.4.2 native section/subsection clipboard · [№A1484](S1_ACCEPT_A1000.md#s01-accept-a1484)
 - 16.4.3.1 duplicate first KP SQL removed · [№A1485](S1_ACCEPT_A1000.md#s01-accept-a1485)
 
 - 13.4.2/3 repeated direct article header proof · [№A1486](S1_ACCEPT_A1000.md#s01-accept-a1486)
-- 16.1.3.x/5.1 shared active native row operands · [№A1487](S1_ACCEPT_A1000.md#s01-accept-a1487)
 - 13.7.1/2/16.3.3.2 exact group recovery · [№A1488](S1_ACCEPT_A1000.md#s01-accept-a1488)
 - 06.3/4 retained/shared extra financial deletion · [№A1489](S1_ACCEPT_A1000.md#s01-accept-a1489)
 - 07.5 native populated company stage forget · [№A1490](S1_ACCEPT_A1000.md#s01-accept-a1490)
@@ -1196,12 +1176,10 @@
 - 11.5 exact mixed procurement fact · [№A1496](S1_ACCEPT_A1000.md#s01-accept-a1496)
 - 16.4.4.2 linked singleton note · [№A1497](S1_ACCEPT_A1000.md#s01-accept-a1497)
 
-- 10.4.2 dependent FIFO conflict tail · [№A1498](S1_ACCEPT_A1000.md#s01-accept-a1498)
 - 15.6 first plan with incomplete surrounding snapshot · [№A1499](S1_ACCEPT_A1000.md#s01-accept-a1499)
 - 16.3.4 exact version before tab display · [№A1500](S1_ACCEPT_A1000.md#s01-accept-a1500)
 - 05.5 legal/stage transport · [№A1501](S1_ACCEPT_A1000.md#s01-accept-a1501)
 - 11.6 ordinary complete group names · [№A1502](S1_ACCEPT_A1000.md#s01-accept-a1502)
-- 13.3.3/4 exact native Summary readback · [№A1503](S1_ACCEPT_A1000.md#s01-accept-a1503)
 
 - 09.7.1 exact warm plan token · [№A1504](S1_ACCEPT_A1000.md#s01-accept-a1504)
 - 14.4.3.2 batched mixed native KP receipt · [№A1505](S1_ACCEPT_A1000.md#s01-accept-a1505)
@@ -1225,21 +1203,17 @@
 - КС/КП · единый поиск систем и позиций · [№A1520](S1_ACCEPT_A1000.md#s01-accept-a1520)
 - 14.4.4.1 direct system-mode exact readback · [№A1521](S1_ACCEPT_A1000.md#s01-accept-a1521)
 - Новая КС-2 · общий стиль и поля дат · [№A1522](S1_ACCEPT_A1000.md#s01-accept-a1522)
-- 11.3.3/4 exact native cost scalars · [№A1523](S1_ACCEPT_A1000.md#s01-accept-a1523)
 - 14.4.4.2 exact linked single root sale readback · [№A1524](S1_ACCEPT_A1000.md#s01-accept-a1524)
 - КС · общая группировка одинаковых позиций · [№A1525](S1_ACCEPT_A1000.md#s01-accept-a1525)
 
 - 06.4 exact native single-stage late restore receipt · [№A1526](S1_ACCEPT_A1000.md#s01-accept-a1526)
 - 14.4.4.1 direct company system exact readback · [№A1527](S1_ACCEPT_A1000.md#s01-accept-a1527)
 - 08.6 composite ordinary leaf + history catalog merge · [№A1528](S1_ACCEPT_A1000.md#s01-accept-a1528)
-- 11.3.3/4 exact native supplier ID · [№A1529](S1_ACCEPT_A1000.md#s01-accept-a1529)
 - 09.6.2 КС · group accepted pending own quantity/amount · [№A1530](S1_ACCEPT_A1000.md#s01-accept-a1530)
 - 06.3 reversible empty ДС protected retained MAIN · [№A1531](S1_ACCEPT_A1000.md#s01-accept-a1531)
 
 - 09.7.2 direct company cold Summary from native header · [№A1532](S1_ACCEPT_A1000.md#s01-accept-a1532)
 - 08.6 native catalog merge to used ordinary target · [№A1533](S1_ACCEPT_A1000.md#s01-accept-a1533)
-- 11.3.1/2 exact native Material root/component readback · [№A1534](S1_ACCEPT_A1000.md#s01-accept-a1534)
-- 14.1.3.2/3 exact confirmed raw sale pair · [№A1535](S1_ACCEPT_A1000.md#s01-accept-a1535)
 - 04.5.2 reviewed repeated parent labels/extra children · [№A1536](S1_ACCEPT_A1000.md#s01-accept-a1536)
 - 06.3 reversible rich retained legal peer proof · [№A1537](S1_ACCEPT_A1000.md#s01-accept-a1537)
 - 04.5.2 explicit reviewed surplus direct children · [№A1538](S1_ACCEPT_A1000.md#s01-accept-a1538)
@@ -1249,7 +1223,6 @@
 - 14.1.3.1 exact native KP operands full/sparse and own terminal/replayed preview · [№A1542](S1_ACCEPT_A1000.md#s01-accept-a1542)
 - 14.1.3.1 prepared native ordinary/group input token · [№A1543](S1_ACCEPT_A1000.md#s01-accept-a1543)
 - 05.5 exact company component parent and ordinary leaf XLSX · [№A1544](S1_ACCEPT_A1000.md#s01-accept-a1544)
-- 11.3.3/4 ordered native component witness and same group mapper · [№A1545](S1_ACCEPT_A1000.md#s01-accept-a1545)
 - 14.4.4.1 independent company aggregate system readback and reverse modes · [№A1546](S1_ACCEPT_A1000.md#s01-accept-a1546)
 - 06.6 regular unsigned stage→standalone KP · [№A1547](S1_ACCEPT_A1000.md#s01-accept-a1547)
 - 12.6.4 independent ordinary legal/special replacement · [№A1548](S1_ACCEPT_A1000.md#s01-accept-a1548)
@@ -1304,7 +1277,6 @@
 - 07.3/4 Existing bound letter draft + append-only own history · [№A1596](S1_ACCEPT_A1000.md#s01-accept-a1596)
 
 - 01.3/01.6/01.7 Common absent procurement numeric FIFO — [A1597](S1_ACCEPT_A1000.md#s01-accept-a1597)
-- 01.3/01.7 Mounted grid editor lookup — [A1598](S1_ACCEPT_A1000.md#s01-accept-a1598)
 - 07.4 Bound letter native no-op and format — [A1599](S1_ACCEPT_A1000.md#s01-accept-a1599)
 - 12.8.1 Immutable linked money frame — [A1600](S1_ACCEPT_A1000.md#s01-accept-a1600)
 - 11.3.1 Material generated supplier ACK — [A1601](S1_ACCEPT_A1000.md#s01-accept-a1601)
@@ -1316,7 +1288,6 @@
 - 07.4 Exact native numbering and company picker — [A1606](S1_ACCEPT_A1000.md#s01-accept-a1606)
 - 11.3.2 Complete Material by-name group ACK — [A1607](S1_ACCEPT_A1000.md#s01-accept-a1607)
 - 04.5.2 Qty-only reviewed complete family — [A1608](S1_ACCEPT_A1000.md#s01-accept-a1608)
-- 01.6/13.3 Unknown commit WPF expectation — [A1609](S1_ACCEPT_A1000.md#s01-accept-a1609)
 
 - 01.3/01.5/01.7 Eliminate redundant native reservation projection — [A1610](S1_ACCEPT_A1000.md#s01-accept-a1610)
 - 01.3/01.6/09.7.4 Actual held forward cross-tab absent — [A1611](S1_ACCEPT_A1000.md#s01-accept-a1611)
@@ -1333,7 +1304,6 @@
 - 09.7.1/01.7 Real ordinary pos-mode warm purchase/work pair attempt. - [A1621](S1_ACCEPT_A1000.md#s01-accept-a1621)
 
 - 01.7 Common native typed editor focus without redundant dispatcher retry. - [A1622](S1_ACCEPT_A1000.md#s01-accept-a1622)
-- 09.7.4/01.7 Summary shared final provisional sell label. - [A1623](S1_ACCEPT_A1000.md#s01-accept-a1623)
 - 07.5 Existing bound GUID attachment metadata buttons. - [A1624](S1_ACCEPT_A1000.md#s01-accept-a1624)
 - 04.5.2 Reviewed explicit child subset with independent quantity only. - [A1625](S1_ACCEPT_A1000.md#s01-accept-a1625)
 - 11.3.4 Stable Summary supplier assignment reuses exact complete work pairs. - [A1626](S1_ACCEPT_A1000.md#s01-accept-a1626)
@@ -1359,7 +1329,7 @@
 26.12.2026 · третья проходка: [A1781–A1787](S1_ACCEPT_A1000.md#s01-accept-a1781). Прежние 02.5 и 04.5 Code Done; дочерние номера уплотнены, остальное отдельно. Живой темп/двухклиентская приёмка отдельно.
 26.12.2026 — четвёртая проходка: [A1788–A1792](S1_ACCEPT_A1000.md#s01-accept-a1788), адресные сценарии Code Ready, широкие 01–05 открыты. Строгий замер и provider SQL подтверждение отдельны.
 26.12.2026 — пятая проходка: [A1793–A1798](S1_ACCEPT_A1000.md#s01-accept-a1793), шесть точных сценариев Code Ready; широкие 01–05 открыты. Живая SQL-приёмка отдельно.
-26.12.2026 — шестая проходка: [A1799–A1804](S1_ACCEPT_A1000.md#s01-accept-a1799). Точные WPF сценарии Code Ready, [реальный КП13 RED](S1_INPUT_BURST.md), 01–05 остаются открыты.
-26.12.2026 — седьмая проходка: [A1805–A1809](S1_ACCEPT_A1000.md#s01-accept-a1805). Старый Materials filter PASS; linked no-copy controlled FIFO/receipt PASS, native fixture и actual rest-copy scenario отдельно. 03.1 не включена до end-to-end доказательства.
+26.12.2026 — шестая проходка: [A1799–A1804](S1_COMPLETED.md#s01-accept-a1799). Точные WPF сценарии Code Ready, [реальный КП13 RED](S1_INPUT_BURST.md), 01–05 остаются открыты.
+26.12.2026 — седьмая проходка: [A1805–A1809](S1_COMPLETED.md#s01-accept-a1805). Старый Materials filter PASS; linked no-copy controlled FIFO/receipt PASS, native fixture и actual rest-copy scenario отдельно. 03.1 не включена до end-to-end доказательства.
 
 26.12.2026 — [A1816](S1_ACCEPT_A1000.md#s01-accept-a1816): mixed group supplier preview, новый адресный реальный group save/Undo/peer probe только скомпилирован. 03.1/03.2 остаются открыты.
