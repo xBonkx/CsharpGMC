@@ -23,7 +23,7 @@ internal static class SummaryReleaseChecks
             "UPDATE dbo.meta SET [value]=CONVERT(nvarchar(36),NEWID()) WHERE [key]=N'rev'", sql))
         { seed.Parameters.AddWithValue("@id", position); seed.ExecuteNonQuery(); }
         var refresh = (Task)typeof(EstimateView).GetMethod("ReloadDocumentAsync", Private)!
-            .Invoke(page, new object[] { false, false })!;
+            .Invoke(page, new object?[] { false, false, null, System.Threading.CancellationToken.None, null })!;
         Program.PumpUntil(() => refresh.IsCompleted && !(bool)Field("_refreshing")!, "refresh release fixture");
         refresh.GetAwaiter().GetResult();
         Tab("Summary"); Wait("SummarySnapshotReady");

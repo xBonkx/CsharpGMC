@@ -90,7 +90,7 @@ internal static class FillWorkAcceptanceChecks
                     "Failed fill blocked until readback; no false success");
                 Require(fault.Fired, "Real SqlClient COMMIT was reached before disconnect");
             }
-            var readback = (System.Threading.Tasks.Task)typeof(EstimateView).GetMethod("ReloadDocumentAsync", Private)!.Invoke(page, new object[] { false, false })!;
+            var readback = (System.Threading.Tasks.Task)typeof(EstimateView).GetMethod("ReloadDocumentAsync", Private)!.Invoke(page, new object?[] { false, false, null, System.Threading.CancellationToken.None, null })!;
             Program.PumpUntil(() => readback.IsCompleted && Idle(), "failure reconciliation without replay");
             readback.GetAwaiter().GetResult();
             Require(Price() is null, "Readback does not replay failed fill");

@@ -120,7 +120,7 @@ internal static class F61NetworkClientChecks
         }
         void Reload(string tab)
         {
-            Await((Task)typeof(EstimateView).GetMethod("ReloadDocumentAsync", Private)!.Invoke(page, new object[] { false, false })!, "reload estimate");
+            Await((Task)typeof(EstimateView).GetMethod("ReloadDocumentAsync", Private)!.Invoke(page, new object?[] { false, false, null, System.Threading.CancellationToken.None, null })!, "reload estimate");
             Wait(Idle, "reload idle");
             ((RadioButton)page!.FindName(tab + "ModeTab")).IsChecked = true;
             Wait(() => Idle() && (bool)typeof(EstimateView).GetProperty(tab + "SnapshotReady", Private)!.GetValue(page)!, "reload cost tab"); StopPoll();
