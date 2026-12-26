@@ -29,16 +29,16 @@ public sealed class ColumnMenuCoverageTests
                     if (!ColumnLayoutKeyPolicy.IsValid(key)) missing.Add(location + ": invalid profile " + key);
                     if (!profiles.Add(key)) missing.Add(location + ": duplicate profile " + key);
                 }
-                else if (location is "EstimateView.xaml:EstimateGrid" or "StagesDialog.xaml:StagesGrid")
+                else if (location == "EstimateView.xaml:EstimateGrid")
                     specials.Add(location);
                 else missing.Add(location + ": no column menu route");
             }
         }
         Assert.Empty(missing);
-        Assert.Equal(2, specials.Count);
+        Assert.Equal("EstimateView.xaml:EstimateGrid", Assert.Single(specials));
         Assert.NotEmpty(profiles);
         Assert.Contains("TableColumnMenu.InstallHeaderMenu(EstimateGrid", File.ReadAllText(Path.Combine(app, "EstimateView.xaml.cs")));
-        Assert.Contains("TableColumnMenu.AppendDynamicMenu(StagesGrid, StageMenu)", File.ReadAllText(Path.Combine(app, "StagesDialog.xaml.cs")));
+        Assert.False(File.Exists(Path.Combine(app, "StagesDialog.xaml"))); // retired standalone; inline stages share EstimateGrid
     }
 
     [Theory]

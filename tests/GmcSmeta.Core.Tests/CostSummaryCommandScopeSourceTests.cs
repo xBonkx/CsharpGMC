@@ -320,46 +320,52 @@ public sealed class CostSummaryCommandScopeSourceTests
     }
 
     [Fact]
-    public void StandaloneMarkupDoesNotTreatIneligibleSelectionAsAllRows()
+    public void EmbeddedMarkupDoesNotTreatIneligibleSelectionAsAllRows()
     {
-        var source = Source("CostSummaryPane.xaml.cs");
-        Assert.Contains("var allRows = !GridSelectionScope.HasSelection(SummaryGrid);", source);
-        Assert.Contains("MarkupIds(allRows ? _allRows : selected)", source);
-        Assert.Contains("if (ids.Count == 0)", source);
-        Assert.Contains("!r.IsTransport && !r.IsGroup && r.Id > 0", source);
-        Assert.Contains(".Select(r => r.Id).Distinct().ToList()", source);
+        var source = Source("EstimateView.CostSummary.cs");
+        Assert.Contains("SummaryCommandPolicy.ExactPositionSelection", source);
+        Assert.Contains("item is SummaryRow { IsTransport: false } row", source);
+        Assert.Contains("ids.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions", source);
+        Assert.Contains("ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count", source);
+        Assert.Contains("SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds())", source);
+        Assert.Contains("SummaryMarkupAsync(ids, allRows: false)", source);
     }
 
     [Fact]
-    public void StandaloneMarkupRechecksSelectionAndRevisionBeforeWrite()
+    public void EmbeddedMarkupRechecksSelectionAndOwnerBeforeWrite()
     {
-        var source = Source("CostSummaryPane.xaml.cs");
-        var start = source.IndexOf("private async void Markup_Click", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        var method = source[start..];
-        var modal = method.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal);
-        var operation = method.IndexOf("BeginCostOperation()", StringComparison.Ordinal);
-        Assert.True(modal >= 0 && operation > modal);
-        var check = method[modal..operation];
-        Assert.Contains("revision != _revision", check);
-        Assert.Contains("attachment != Interlocked.Read", check);
-        Assert.Contains("SetEquals(MarkupIds", check);
-        Assert.Contains("_readOnly || !CanUseSnapshot", check);
+        var source = Source("EstimateView.CostSummary.cs");
+        var start=source.IndexOf("private async Task ApplyScopedSummaryMarkupAsync",StringComparison.Ordinal);
+        var end=source.IndexOf("private async Task SummaryMarkupAsync",start,StringComparison.Ordinal);
+        Assert.True(start>=0 && end>start);
+        var body=source[start..end];
+        Assert.Contains("ReferenceEquals(estimate, _estimate) && _estimate is { Locked: false }",body);
+        Assert.Contains("session == _scopedSession",body);
+        Assert.Contains("ReferenceEquals(owner, _scopedCursor)",body);
+        Assert.Contains("ReferenceEquals(cursor, _scopedSummaryCursor)",body);
+        Assert.Contains("SummaryMarkupSelectionCurrent(selection, selectedIds)",body);
+        var modal=body.IndexOf("if (dialog.ShowDialog() != true) return;",StringComparison.Ordinal);
+        var worker=body.IndexOf("await Task.Run",modal,StringComparison.Ordinal);
+        var submit=body.IndexOf("await SubmitPreparedSummaryMarkupAsync",worker,StringComparison.Ordinal);
+        Assert.True(modal>=0&&worker>modal&&submit>worker);
+        Assert.Contains("if (!Ready())",body[modal..worker]);
+        Assert.Contains("if (!Ready())",body[worker..submit]);
+        Assert.Contains("input, OwnerCurrent",body[submit..]);
     }
 
     [Fact]
     public void ExportCapturesDisplayedValuesBeforeModal()
     {
-        var source = Source("CostSummaryPane.xaml.cs");
-        var start = source.IndexOf("private void Export_Click", StringComparison.Ordinal);
-        var end = source.IndexOf("private async void Markup_Click", start, StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start);
-        var method = source[start..end];
-        var capture = method.IndexOf("var snapshot =", StringComparison.Ordinal);
-        var save = method.IndexOf("XlsxExport.Save", StringComparison.Ordinal);
-        Assert.True(capture >= 0 && save > capture);
-        Assert.Contains("foreach (var values in snapshot)", method[save..]);
-        Assert.DoesNotContain("SummaryGrid.Items", method[save..]);
+        var source=Source("EstimateView.SummaryExcel.cs");
+        var snapshot=source.IndexOf("SummaryRow[] snapshot = calculation ? [] : rows.Select",StringComparison.Ordinal);
+        var save=source.IndexOf("await ContractDocumentSave.XlsxAsync",StringComparison.Ordinal);
+        Assert.True(snapshot>=0&&save>snapshot);
+        Assert.Contains("MemberIds = row.MemberIds.ToArray()",source[snapshot..save]);
+        Assert.Contains("ReferenceEquals(rows, SummaryGrid?.ItemsSource)",source[..snapshot]);
+        Assert.Contains("SummaryDisplayedExcel.Create(snapshot, token)",source[save..]);
+        Assert.Contains("isCurrent: nonce is null ? null : CurrentExport",source[save..]);
+        Assert.Contains("requireFresh: nonce is null ? null : RequireFresh",source[save..]);
+        Assert.DoesNotContain("SummaryGrid.Items",source[save..]);
     }
 
     [Fact]

@@ -8,7 +8,7 @@ public sealed class ContextMenuOpeningIoSourceTests
     [InlineData("EstimateView.Materials.cs", "MaterialsGrid_ContextMenuOpening")]
     [InlineData("EstimateView.CostSummary.cs", "SummaryGrid_ContextMenuOpening")]
     [InlineData("ProcurementPane.xaml.cs", "BuyGrid_ContextMenuOpening")]
-    [InlineData("StagesDialog.xaml.cs", "StagesGrid_ContextMenuOpening")]
+    [InlineData("EstimateView.InlineStages.cs", "ShowInlineStageMenu")]
     [InlineData("ActsEditorView.ExtraMenu.cs", "AddExtraMoveCommands")]
     [InlineData("AttachmentWindow.cs", "AttachmentMenu_Opening")]
     public void ReviewedMenuBuildersDoNotDirectlyAccessDatabaseOrFileSystem(string file, string method)
@@ -20,7 +20,9 @@ public sealed class ContextMenuOpeningIoSourceTests
         Assert.True(start >= 0, $"Missing {file}:{method}");
         var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
         Assert.True(end > start, $"Missing method boundary {file}:{method}");
-        var body = source[start..end];
+        var bodyStart = source.IndexOf('{', start);
+        Assert.True(bodyStart >= start && bodyStart < end);
+        var body = source[bodyStart..end];
         Assert.DoesNotMatch(
             @"\b(?:SqlServer\w*\s*\.|SqlConnection\b|SqlCommand\b|File\s*\.\s*Exists\s*\(|Directory\s*\.\s*Exists\s*\(|GetAwaiter\s*\(|ExecuteReader(?:Async)?\s*\(|ReadSharedExtras\s*\()",
             body);

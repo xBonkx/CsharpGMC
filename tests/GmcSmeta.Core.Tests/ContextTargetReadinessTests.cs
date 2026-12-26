@@ -14,18 +14,27 @@ public sealed class ContextTargetReadinessTests
     [Fact]
     public void StageHeaderCannotFallbackToAnUnrelatedStage()
     {
-        var source = Source("StagesDialog.xaml.cs");
-        var start = source.IndexOf("private void StagesGrid_ContextMenuOpening", StringComparison.Ordinal);
-        var end = source.IndexOf("private void BuildStageRowsMenu", start, StringComparison.Ordinal);
-        var menu = source[start..end];
-        Assert.Contains("keyboard ? StagesGrid.CurrentColumn : ColumnUnderMouse(out header)", menu);
-        Assert.Contains("ContextMenuTarget.SelectCellRow<DataRowView>(StagesGrid, e)", menu);
-        Assert.Contains("!_columnStages.TryGetValue", menu);
-        Assert.Contains("stage.Id == stageId && !stage.Rest", menu);
-        Assert.Contains("if (selectedStage is null)", menu);
-        Assert.Contains("menuRevision == _revision", menu);
-        Assert.Contains("StagesGrid.InputHitTest(point)", menu);
-        Assert.DoesNotContain("Columns.First", menu);
+        // Inline stages now own the same physical estimate header. Refuse an
+        // unrelated column and revalidate the exact clicked stage on execution.
+        var source = Source("EstimateView.InlineStages.cs");
+        var begin = source.IndexOf("private void InlineStageHeader_Click", StringComparison.Ordinal);
+        var end = source.IndexOf("private void ShowInlineStageMenu", begin, StringComparison.Ordinal);
+        Assert.True(begin >= 0 && end > begin);
+        var header = source[begin..end];
+        Assert.Contains("_inlineStageColumns.IndexOf(header.Column)", header);
+        Assert.Contains("if (index < 0 || index > data.Stages.Count) return;", header);
+        Assert.Contains("index == data.Stages.Count ? data.Rest : data.Stages[index]", header);
+        Assert.Contains("if (stage is null) return;", header);
+        Assert.Contains("ShowInlineStageMenu(header, stage, data)", header);
+        var menu = source[end..];
+        Assert.Contains("ReferenceEquals(snapshot, _inlineStagesData)", menu);
+        Assert.Contains("stageCursor.IsCompletedContinuationOf(_scopedCursor)", menu);
+        Assert.Contains("snapshot.Revision == _serverRevision", menu);
+        Assert.Contains("!stage.Rest && !stage.Locked && stage.StageSum is null", menu);
+        Assert.Contains("snapshot.Stages.Any(item => ReferenceEquals(item, stage))", menu);
+        Assert.Contains("if (CanOpen()", menu);
+        Assert.Contains("if (!Allowed()) return;", menu);
+        Assert.DoesNotContain("Columns.First", header);
     }
 
     [Fact]

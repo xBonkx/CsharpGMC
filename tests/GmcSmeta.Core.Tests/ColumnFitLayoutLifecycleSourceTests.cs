@@ -75,14 +75,14 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
     }
 
     [Fact]
-    public void LegacyFitSkipsCurrentMeasurementsAndEmptyColumnScans()
+    public void DocumentFitSkipsCurrentMeasurementsAndEmptyColumnScans()
     {
-        var code = Source("LegacyCostColumnFit.cs");
+        var code = Source("DocumentColumnFit.cs");
         var schedule = Source("GridColumnFitSchedule.cs");
         Assert.Contains("grid.LayoutUpdated += (_, _) => Request();", schedule);
         Assert.Contains("if (!NeedsFit()) return;", schedule);
         Assert.Contains("new GridColumnFitSchedule(grid, active, Current,", code);
-        Assert.Contains("if (columns.Length != 0)", code);
+        Assert.Contains("if (inputs.Length == 0) return widths;", code);
         Assert.Contains("GridViewportOffsets.VisibleItems(grid)", code);
     }
 
@@ -91,10 +91,10 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
     {
         var menu = Source("TableColumnMenu.cs");
         Assert.Contains("OwnsSummaryFit() => _initialized && key == \"estimate-summary\"", menu);
-        Assert.Contains("OwnsLegacyFit() => _initialized && IsLegacyCostKey(key)", menu);
-        Assert.Contains("OwnsDocumentFit() => _initialized && key != \"estimate-summary\" && !IsLegacyCostKey(key)", menu);
-        Assert.Contains("SummaryPreferred, OwnsSummaryFit", menu);
-        Assert.Contains("LegacyCostPreferred, OwnsLegacyFit", menu);
+        Assert.Contains("OwnsDocumentFit() => _initialized && key != \"estimate-summary\"", menu);
+        Assert.Contains("SummaryColumnFit.DefaultPreferred(c.SortMemberPath)", menu);
+        Assert.Contains("() => OwnsSummaryFit() && _prefs.Widths.Count == 0", menu);
+        Assert.DoesNotContain("OwnsLegacyFit", menu);
         Assert.Contains("DocumentPreferred, OwnsDocumentFit", menu);
         var fit = Source("SummaryColumnFit.cs");
         Assert.Contains("private bool FitOwnerActive() => _active() && !Suspended && _grid.IsLoaded && _grid.IsVisible;", fit);
@@ -123,7 +123,6 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
 
     [Theory]
     [InlineData("DocumentColumnFit.cs")]
-    [InlineData("LegacyCostColumnFit.cs")]
     public void InactiveFitterCannotRunQueuedMeasurement(string file)
     {
         var code = Source(file);
@@ -138,11 +137,11 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
 
     [Theory]
     [InlineData("SummaryColumnFit.cs", "InvalidateMeasurements()")]
-    [InlineData("LegacyCostColumnFit.cs", "Invalidate()")]
+    [InlineData("DocumentColumnFit.cs", "Invalidate()")]
     public void ChangedCollectionOrCommittedEditInvalidatesWidths(string file, string invalidate)
     {
         var code = Source(file);
-        var lifecycle = file == "LegacyCostColumnFit.cs" ? Source("GridColumnFitSchedule.cs") : code;
+        var lifecycle = file == "DocumentColumnFit.cs" ? Source("GridColumnFitSchedule.cs") : code;
         if (file == "SummaryColumnFit.cs")
         {
             var handler = lifecycle.Split("CollectionChangedEventManager.AddHandler(grid.Items, (_, e) =>")[1]
