@@ -70,20 +70,11 @@ public static class ContractDocumentSave
     {
         var safe = string.Concat(suggested.Select(ch =>
             Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch)).Trim();
-        var dialog = new SaveFileDialog
+        return DemoFileDialogPolicy.Apply(new SaveFileDialog
         {
             Title = title, Filter = filter, DefaultExt = extension,
             FileName = safe, AddExtension = true, OverwritePrompt = true
-        };
-        if (GmcSmeta.Core.Demo.DemoMode.Active)
-        {
-            // Do not suggest the shell's last office directory or add a DEMO
-            // document to the Windows Recent Documents list. Explicit export
-            // destinations still go through the existing publication policy.
-            dialog.InitialDirectory = AppConfig.DemoWorkspaceDirectory();
-            dialog.AddToRecent = false;
-        }
-        return dialog;
+        });
     }
 
     private static async Task<bool> SaveAsync(Window? owner, string destination,

@@ -69,7 +69,7 @@ internal static class RuntimeInputBurstChecks
             // the operator's hidden totals or persisted layout part of admission.
             if(linkedTrace is not null) EstimateUiSettings.CheckProfileDirectory=linkedTrace.CreatePrivateProfile();
             else if(physicalMixed || largeOrdinary || clickCommit || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled ||
-                Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_PAIR_062") is "before" or "after")
+                Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_PAIR_062") is "before" or "after" or "profile-before" or "profile-after")
             {
                 var profile=Path.Combine(Path.GetTempPath(),(strict?"gmc-strict-burst-":physicalMixed || largeOrdinary || clickCommit?"gmc-physical-burst-":openingOnly?"gmc-kp-open-check-":"gmc-percent-header-check-")+Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;

@@ -325,7 +325,7 @@ public partial class AgreementCardView
         if (!Current()) return false;
         if (!PaintSignerEditors(snapshot,Current,pending)) return false;
         if (!Current()) return false;
-        SaveButton.IsEnabled = CanEditOwnedSubject(snapshot, pending) || CanEditOwnedAddress(snapshot,pending) || CanEditCompany(snapshot,pending);
+        SaveButton.IsEnabled = CanSaveCard(snapshot, pending);
         if (!Current()) return false;
         ClearPendingPdf();
         return true;
@@ -377,7 +377,7 @@ public partial class AgreementCardView
                 {
                     Fields.IsEnabled = true;
                     if (CardSnapshotCurrent(visit, snapshot))
-                        SaveButton.IsEnabled = _scopedNonce is null && !snapshot.RequiresLegalSelection;
+                        SaveButton.IsEnabled = CanSaveCard(snapshot);
                 }
             }
             finally { _saving = false; }

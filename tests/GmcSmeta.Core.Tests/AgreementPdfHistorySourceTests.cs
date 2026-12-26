@@ -236,6 +236,7 @@ public sealed class AgreementPdfHistorySourceTests
         var admission=settle.IndexOf("SaveButton.IsEnabled",StringComparison.Ordinal);
         var release=settle.IndexOf("ClearPendingPdf();",StringComparison.Ordinal);
         Assert.Contains("CanEditOwnedSubject(snapshot, pending)",settle);
+        Assert.Contains("SaveButton.IsEnabled = CanSaveCard(snapshot, pending);",settle);
         Assert.Contains("ReferenceEquals(_pendingPdf, pending)",settle);
         Assert.Contains("CardSnapshotCurrent(visit, snapshot)",settle);
         Assert.Contains("SqlWriteReceipt.IsConfirmed(_pdfSession, pending.Intent, result)",settle);
@@ -301,7 +302,11 @@ public sealed class AgreementPdfHistorySourceTests
         var open=ui[ui.IndexOf("private async void LegalPdf_Open",StringComparison.Ordinal)..
             ui.IndexOf("private void LegalCompany_Changed",StringComparison.Ordinal)];
         Assert.Contains("if (CardSnapshotCurrent(visit, snapshot))\n                System.Diagnostics.Process.Start",open.Replace("\r\n","\n"));
-        Assert.Contains("Fields.IsEnabled = true;\n                    if (CardSnapshotCurrent(visit, snapshot))",open.Replace("\r\n","\n"));
+        Assert.Contains("Fields.IsEnabled = true;\n                    if (CardSnapshotCurrent(visit, snapshot))\n                        SaveButton.IsEnabled = CanSaveCard(snapshot);",open.Replace("\r\n","\n"));
+        Assert.DoesNotContain("SaveButton.IsEnabled = _scopedNonce is null",open);
+        var host=ReadSource("src/GmcSmeta.App/AgreementCardView.xaml.cs");
+        Assert.Contains("!snapshot.RequiresLegalSelection && (LegacyCardCurrent() || CanEditOwnedSubject(snapshot, resolvedPdf) ||",host);
+        Assert.Contains("CanEditOwnedAddress(snapshot, resolvedPdf) || CanEditCompany(snapshot, resolvedPdf));",host);
         var recovery=ui[ui.IndexOf("private async void RecoverPdf_Click",StringComparison.Ordinal)..
             ui.IndexOf("private static string ConfirmedPdfReadbackStatus",StringComparison.Ordinal)];
         Assert.True(recovery.IndexOf("if (confirmed) _pendingPdfResult = result;",StringComparison.Ordinal)<

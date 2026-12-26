@@ -108,12 +108,14 @@ internal static class RuntimeSummaryWorkBurstChecks
         var instantPair=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_PAIR_062");
         if(instantPair is not null)
         {
-            Need(sameRootPair && !company && !StartupTrace.Enabled && instantPair is ("before" or "after"),"exact ordinary immediate-work pair required");
+            Need(sameRootPair && !company && !StartupTrace.Enabled && instantPair is ("before" or "after" or "profile-before" or "profile-after"),"exact ordinary immediate-work pair required");
             bool before=instantPair=="before";
             database=before?"GmcSmetaPilot_Test_Dot_Smr062Before_20261227":"GmcSmetaPilot_Test_Dot_Smr062After_20261227";
             databaseGuid=Guid.Parse(before?"804a0d9c-d299-4a45-ae0b-b8a39d63f24a":"37a2ecd8-c151-4033-a951-8379024ea398");
             deployment=before?"d48ee0712cf74989ba12744640d69581":"f4983786d57241ab8e9044ca6649b248";
             epoch=Guid.Parse(before?"8747187b-dd33-4db3-a46f-ebd75eb16784":"5831130d-8fc2-4aa3-93ba-86c40199a9b0");
+            if(RuntimeSummaryWorkColdProfile.IsProfile(instantPair))
+                (database,databaseGuid,deployment,epoch)=RuntimeSummaryWorkColdProfile.Target(instantPair);
         }
         int expectedDocument=large?RuntimeLargeSummaryWorkInputChecks.Document:company?CompanyDocument:positiveOrdinary?RuntimeOrdinarySummaryWorkBurst30Checks.Document:Document;
         int expectedNativeRoots=large?RuntimeLargeSummaryWorkInputChecks.NativeRootCount:company?616:47;
@@ -471,6 +473,7 @@ internal static class RuntimeSummaryWorkBurstChecks
             Need(commands.Select(c=>c.Intent.OperationId).Distinct().Count()==commands.Length,"native command IDs not unique");
             return commands;
         }
+        var coldProfile=RuntimeSummaryWorkColdProfile.IsProfile(instantPair)?new RuntimeSummaryWorkColdProfile():null;
         var immediateFrames=new List<(double Editor,bool Paint,bool Group,bool Total,int Tiles)>();
         (bool Group,bool Total,int Tiles) VisibleWorkFrame(int i)
         {
@@ -524,6 +527,7 @@ internal static class RuntimeSummaryWorkBurstChecks
             {
                 ReportInputs();
                 RuntimeLargeSummaryWorkInputChecks.ReportDiagnostics();
+                coldProfile?.Report();
                 ReportTrace("partial_held");
                 Console.WriteLine($"SUMMARY_WORK_BURST_PARTIAL committed_gestures={times.Count} reserved_company={(Member(burst,"FinancialReservations") as ICollection)?.Count} pending_commands={(Member(burst,"Accepted") as ICollection)?.Count} queue_pending={(queue as ContractCellSaveQueue)?.PendingCount} unsafe={Unsafe()} no_retry=true");
                 throw;
@@ -582,7 +586,8 @@ internal static class RuntimeSummaryWorkBurstChecks
             {
                 var f=immediateFrames[i];Console.WriteLine($"SMR062_FRAME gesture={i+1} editor_ms={f.Editor:F2} enter_ms={times[i].Enter:F2} row={times[i].RowPaint} group={f.Group} total={f.Total} tiles={f.Tiles}/6");
             }
-            if(instantPair=="after")pass &= n==edits.Length;
+            if(instantPair is "after" or "profile-after")pass &= n==edits.Length;
+            coldProfile?.Report();
         }
         return pass?0:1;
 
@@ -593,7 +598,7 @@ internal static class RuntimeSummaryWorkBurstChecks
         void Gesture(Edit e,int index)
         {
             long gestureStart=Stopwatch.GetTimestamp();
-            using var probe=RuntimeLargeSummaryWorkInputChecks.BeginGesture(grid,e.Id,e.Field,index);
+            using var probe=coldProfile?.Gesture(grid,e.Id,e.Field,index)??RuntimeLargeSummaryWorkInputChecks.BeginGesture(grid,e.Id,e.Field,index);
             EstimateView.SummaryRow row;DataGridColumn col;
             using(probe?.Phase("row_lookup")){row=Row(e.Id);col=Column(e.Column);}
             if(probe is not null)probe.TargetVisible(ScopedEnterHarness.VisibleCell(grid,row,col) is not null);
@@ -623,8 +628,14 @@ internal static class RuntimeSummaryWorkBurstChecks
             int commits=0;bool canceled=false;
             void End(object? _,DataGridCellEditEndingEventArgs args)
             {if(ReferenceEquals(args.Row.Item,row)&&ReferenceEquals(args.Column,col)&&args.EditAction==DataGridEditAction.Commit){commits++;canceled|=args.Cancel;}}
-            grid.CellEditEnding+=End;var enterClock=Stopwatch.StartNew();
-            try{using(probe?.Phase("enter_route"))ScopedEnterHarness.Enter(grid,probe is null?null:probe.RecordPhase);}finally{grid.CellEditEnding-=End;}
+            using var coldCommit=coldProfile?.ObserveCommit(grid,row,
+                grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsSystemHeader&&r.SystemId==row.SystemId),
+                grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsTotalRow));
+            grid.CellEditEnding+=End;
+            coldCommit?.Begin();
+            var enterClock=Stopwatch.StartNew();
+            try{using(probe?.Phase("enter_route"))ScopedEnterHarness.Enter(grid,probe is null?null:probe.RecordPhase);}
+            finally{coldCommit?.Finish();grid.CellEditEnding-=End;}
             var elapsed=enterClock.Elapsed.TotalMilliseconds;nextClock.Restart();
             bool instant;
             using(probe?.Phase("immediate_oracle"))

@@ -89,8 +89,11 @@ internal sealed class ScopedEnterHarness : IDisposable
         var tab=(RadioButton)Page.FindName(radio);
         if(preview)
         {
-            var args=new RoutedEventArgs();
-            typeof(EstimateView).GetMethod("EditorTab_PreviewInput", Private)!.Invoke(Page,[tab,args]);
+            var args=new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left)
+            {
+                RoutedEvent=UIElement.PreviewMouseLeftButtonDownEvent, Source=tab
+            };
+            tab.RaiseEvent(args);
             if(args.Handled || GridEditInteraction.EditingCellContent(grid) is not null)
                 throw new Exception("Preview focus did not discard only the draft before WPF LostFocus.");
         }

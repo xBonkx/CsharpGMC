@@ -96,13 +96,32 @@ public sealed class DemoWindowsPathTests
         var picker = source.IndexOf("var dialog = CreateDestinationDialog(", StringComparison.Ordinal);
         var showDialog = source.IndexOf("dialog.ShowDialog(", picker, StringComparison.Ordinal);
         var factory = source.IndexOf("internal static SaveFileDialog CreateDestinationDialog(", StringComparison.Ordinal);
-        var demoGuard = source.IndexOf("if (GmcSmeta.Core.Demo.DemoMode.Active)", factory, StringComparison.Ordinal);
-        var initial = source.IndexOf("dialog.InitialDirectory = AppConfig.DemoWorkspaceDirectory();", demoGuard, StringComparison.Ordinal);
-        var recent = source.IndexOf("dialog.AddToRecent = false;", demoGuard, StringComparison.Ordinal);
-        var returnDialog = source.IndexOf("return dialog;", demoGuard, StringComparison.Ordinal);
-        Assert.True(picker >= 0 && showDialog > picker && factory > showDialog && demoGuard > factory &&
-            initial > demoGuard && recent > demoGuard && returnDialog > initial && returnDialog > recent);
+        var policy = source.IndexOf("return DemoFileDialogPolicy.Apply(new SaveFileDialog", factory, StringComparison.Ordinal);
+        Assert.True(picker >= 0 && showDialog > picker && factory > showDialog && policy > factory);
         Assert.Contains("ExportFilePublication.Stage(destination, generate)", source);
+        var common = AppResourceSource.ReadSource("DemoFileDialogPolicy.cs");
+        var demoGuard = common.IndexOf("if (DemoMode.Active)", StringComparison.Ordinal);
+        var initial = common.IndexOf("dialog.InitialDirectory = AppConfig.DemoWorkspaceDirectory();", demoGuard, StringComparison.Ordinal);
+        var recent = common.IndexOf("dialog.AddToRecent = false;", demoGuard, StringComparison.Ordinal);
+        var returnDialog = common.IndexOf("return dialog;", demoGuard, StringComparison.Ordinal);
+        Assert.True(demoGuard >= 0 && initial > demoGuard && recent > demoGuard &&
+            returnDialog > initial && returnDialog > recent);
+    }
+
+    [Fact]
+    public void EstimateExcelImportUsesSameIsolatedPickerInBothBranches()
+    {
+        var source = AppResourceSource.ReadSource("EstimateView.Import.cs");
+        var scoped = source.IndexOf("var picker = CreateRowsImportDialog();", StringComparison.Ordinal);
+        var scopedShow = source.IndexOf("picker.ShowDialog", scoped, StringComparison.Ordinal);
+        var ordinary = source.IndexOf("var dialog = CreateRowsImportDialog();", scopedShow, StringComparison.Ordinal);
+        var ordinaryShow = source.IndexOf("dialog.ShowDialog", ordinary, StringComparison.Ordinal);
+        var factory = source.IndexOf("internal static Microsoft.Win32.OpenFileDialog CreateRowsImportDialog()", ordinaryShow, StringComparison.Ordinal);
+        var policy = source.IndexOf("DemoFileDialogPolicy.Apply(new Microsoft.Win32.OpenFileDialog", factory, StringComparison.Ordinal);
+        Assert.True(scoped >= 0 && scopedShow > scoped && ordinary > scopedShow &&
+            ordinaryShow > ordinary && factory > ordinaryShow && policy > factory);
+        Assert.Equal(1, source.Split("new Microsoft.Win32.OpenFileDialog", StringSplitOptions.None).Length - 1);
+        Assert.Contains("Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls", source[factory..]);
     }
 
     [Fact]

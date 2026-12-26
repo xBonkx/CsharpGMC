@@ -54,11 +54,7 @@ public partial class EstimateView
                 original=_scopedExcelAppendOriginal=proved;
             }
             if(!CanStartScopedExcelAppend(snapshot))return;
-            var picker = new Microsoft.Win32.OpenFileDialog
-            {
-                Title = "Загрузить строки КП из Excel",
-                Filter = "Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls"
-            };
+            var picker = CreateRowsImportDialog();
             if (picker.ShowDialog(Window.GetWindow(this)) != true) return;
             if (!RouteIdentityCurrent() || !CanStartScopedExcelAppend(snapshot))
             {
@@ -86,11 +82,7 @@ public partial class EstimateView
         bool TargetCurrent() => IsRealCommandRow(selected) && ReferenceEquals(primary, EstimateGrid.SelectedItem) &&
             EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().SequenceEqual(selection, ReferenceEqualityComparer.Instance);
 
-        var dialog = new Microsoft.Win32.OpenFileDialog
-        {
-            Title = "Загрузить строки КП из Excel",
-            Filter = "Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls",
-        };
+        var dialog = CreateRowsImportDialog();
         if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
         if (!RouteIdentityCurrent() || !CanAppendImport(revision)) return;
 
@@ -230,6 +222,13 @@ public partial class EstimateView
             }
         }
     }
+    internal static Microsoft.Win32.OpenFileDialog CreateRowsImportDialog() =>
+        DemoFileDialogPolicy.Apply(new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Загрузить строки КП из Excel",
+            Filter = "Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls"
+        });
+
     private bool CanAppendImport(string revision) =>
         _estimate is { } snapshot && CommandWriteCurrent(snapshot, revision) &&
         !_refreshing && !HasUnsettledCacheWrites && _reloadCancellation is null &&

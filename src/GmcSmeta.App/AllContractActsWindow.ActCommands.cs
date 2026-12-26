@@ -82,9 +82,10 @@ public partial class AllContractActsWindow
             group is not null && _groups.Any(g => ReferenceEquals(g, group)) &&
             group.Acts.Any(a => ReferenceEquals(a, act)) && group.Acts.All(a => !a.Signed) &&
             HasGroupWriteSnapshot(scope) && !HasGroupDeductions(scope, group.Key);
-        if (group is not null && CanTransferHere())
-            AddSingleActTransferDestinations(transfer, group, act, canCreate: true, stillCurrent: CanTransferHere, confirm: true);
-        transfer.IsEnabled = transfer.Items.Count > 0;
+        transfer.IsEnabled = group is not null && CanTransferHere();
+        if (group is not null)
+            DeferTransferChoices(transfer, CanTransferHere, () =>
+                AddSingleActTransferDestinations(transfer, group, act, canCreate: true, stillCurrent: CanTransferHere, confirm: true));
         menu.Items.Add(transfer);
         bool CanMergeHere() => StillCurrent() && row.Marked && HasGroupWriteSnapshot(scope);
         if (CanMergeHere()) AppendMarkedMergeCommand(menu, CanMergeHere, CanMergeHere);

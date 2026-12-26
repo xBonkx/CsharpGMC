@@ -1415,10 +1415,7 @@ public partial class ActsEditorView : UserControl
     {
         if (_sheet is null || _rows is null) return new List<KsBatchPosition>();
         static KsBatchSelectionRow Row(KsRowVm vm) => new(vm.IsSection, vm.SystemId, vm.PositionId);
-        return KsBatchSelection.Resolve(
-            _sheet.Positions.Select(p => new KsBatchPosition(p.PositionId, p.QtyByKp,
-                p.ClosedByOthers, p.LineQty, p.Price, p.OutOfKp, (p.LineFormula ?? "").Contains('@'))),
-            _rows.Select(Row),
+        return KsBatchSelection.ResolveSheet(_sheet, _rows.Select(Row),
             (selection??ActSelectedRows())
                 .Where(row=>!ActSameGroupRowCollapsed(row)).Select(Row));
     }

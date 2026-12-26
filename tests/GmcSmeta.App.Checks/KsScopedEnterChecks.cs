@@ -23,6 +23,11 @@ internal static class KsScopedEnterChecks
 
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_KS2_POPUP_CHECK") == "1")
+        {
+            Exercise(false,exact:true,popupOnly:true);
+            return;
+        }
         foreach(var superseded in new[]{false,true}) Exercise(superseded);
         Exercise(false,exact:true);
         Exercise(false,precision:true);
@@ -78,7 +83,7 @@ internal static class KsScopedEnterChecks
     }
 
     private static void Exercise(bool superseded,bool exact=false,bool precision=false,bool discardDraft=false,bool unknownPrefix=false,
-        bool workspaceReturn=false)
+        bool workspaceReturn=false,bool popupOnly=false)
     {
         // Use the real main-document radios and the existing mounted workspace,
         // not an independently hidden ActsEditorView when testing tab return.
@@ -209,6 +214,13 @@ internal static class KsScopedEnterChecks
             var editorRoot=(FrameworkElement)view.FindName("EditorRoot");editorRoot.Visibility=Visibility.Visible;editorRoot.IsEnabled=true;
             win.UpdateLayout();
             var rows=start.Rows.Where(x=>!x.IsSection).ToArray();
+            if(popupOnly)
+            {
+                Ks2SelectionPopupChecks.Run(view,grid,rows[0],col,start.Sheet,()=>source.Passes);
+                if(fifo.PendingCount!=0 || !held.IsEmpty || reader.Calls!=0)
+                    throw new Exception("KS-2 popup: stale click attempted to execute a write or readback.");
+                return;
+            }
             var first=ScopedEnterHarness.Begin(grid,rows[0],col)??throw new Exception("КС: first WPF editor refused.");
             if(precision)
             {

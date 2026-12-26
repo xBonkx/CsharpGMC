@@ -39,17 +39,29 @@ internal static class Ks3GroupTransferMenuChecks
             item.IsSubmenuOpen = true;
             item.UpdateLayout();
         }
-        ContextMenu OpenGroup(string key)
+        TreeViewItem GroupNode(string key)
+        {
+            var model = tree.Items.OfType<Ks3GroupVm>().Single(g => g.Info.Key == key);
+            return (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(model) ??
+                throw new Exception("KS tree node not realized: " + key);
+        }
+        ContextMenu OpenNode(TreeViewItem node)
         {
             _opened = null;
-            var model = tree.Items.OfType<Ks3GroupVm>().Single(g => g.Info.Key == key);
-            var node = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(model);
-            _watch = node ?? throw new Exception("KS tree node not realized: " + key);
+            _watch = node;
             var args = (ContextMenuEventArgs)Activator.CreateInstance(typeof(ContextMenuEventArgs), hidden,
                 null, [node, true, 1d, 1d], null)!;
             node.RaiseEvent(args);
-            Program.PumpUntil(() => _opened is { IsOpen: true }, "KS tree right click " + key);
+            Program.PumpUntil(() => _opened is { IsOpen: true }, "KS tree right click");
             return _opened!;
+        }
+        ContextMenu OpenGroup(string key) => OpenNode(GroupNode(key));
+        ContextMenu OpenAct(string key)
+        {
+            var group = GroupNode(key);
+            group.IsExpanded = true;
+            tree.UpdateLayout();
+            return OpenNode((TreeViewItem)group.ItemContainerGenerator.ContainerFromIndex(0));
         }
         static MenuItem Item(ContextMenu menu, string title) => menu.Items.OfType<MenuItem>()
             .Single(i => Equals(i.Header, title));
@@ -86,6 +98,54 @@ internal static class Ks3GroupTransferMenuChecks
                 menu.IsOpen = false;
             }
             Console.WriteLine("KS-3 tree right click: deferred 2 levels, signed/withheld/stale exclusions, new group PASS (no SQL).");
+            // Same actual tree with the owned scope/cursor that the scoped
+            // route demands. No external SQL: every operation stays disabled
+            // while tests only inspect composition and stale read admission.
+            var type=typeof(AllContractActsWindow);
+            void Set(string name, object? value) => type.GetField(name,hidden)!.SetValue(view,value);
+            var cursor = new SqlWriteFeedCursor(Guid.NewGuid(),19,1,7);
+            try
+            {
+                Set("_scopedNonce",Guid.NewGuid().ToString("N"));
+                Set("_scopedCursor",cursor);
+                Set("_scopedOverviewFeedCursor",cursor);
+                Set("_scopedBasis",new SqlKsGroupCommand.Original(cursor.ProtocolEpoch,7,"synthetic",shown,null,null,null,"test"));
+                Set("_scopedGroupEnabled",true);
+                view.OwnedLaunchCursor=()=>cursor;
+                const string transferLabel="Перенести КС-2…";
+                menu=OpenAct("1");
+                var transfer=Item(menu,transferLabel);
+                Check(transfer.IsEnabled && Placeholder(transfer), "owned act popup eagerly created destinations");
+                OpenSubmenu(transfer);
+                var destinations=transfer.Items.OfType<MenuItem>().Select(i=>(string)i.Header).ToArray();
+                Check(destinations.Length==scope.Acts.Count-2 && destinations.Contains("В новую КС-3…") &&
+                    !destinations.Contains("КС-3 № 2") && !destinations.Contains("КС-3 № 25") && !destinations.Contains("КС-3 № 1"),
+                    "owned act destinations changed");
+                menu.IsOpen=false;
+                foreach(var key in new[]{"2","25"})
+                {
+                    menu=OpenAct(key);
+                    Check(!Item(menu,transferLabel).IsEnabled, "owned withheld/signed act offered transfer");
+                    menu.IsOpen=false;
+                }
+                menu=OpenAct("1");
+                transfer=Item(menu,transferLabel);
+                Set("_scopedCursor",new SqlWriteFeedCursor(cursor.ProtocolEpoch,19,1,8));
+                OpenSubmenu(transfer);
+                Check(!transfer.IsEnabled && transfer.Items.Count==0,"obsolete owned cursor exposed destinations");
+                menu.IsOpen=false;
+                Console.WriteLine("Owned KS-2 act right click: 23 choices deferred, signed/withheld/stale exclusions PASS (no SQL).");
+            }
+            finally
+            {
+                if(_opened is not null)_opened.IsOpen=false;
+                Set("_scopedNonce",null);
+                Set("_scopedCursor",null);
+                Set("_scopedOverviewFeedCursor",null);
+                Set("_scopedBasis",null);
+                Set("_scopedGroupEnabled",false);
+                view.OwnedLaunchCursor=null;
+            }
         }
         finally
         {

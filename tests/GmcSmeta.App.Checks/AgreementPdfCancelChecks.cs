@@ -1,0 +1,137 @@
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using GmcSmeta.App;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App.Checks;
+
+// The card receives only detached synthetic display state. Its real XAML Open
+// PDF command and actual modal chooser run on the isolated QA desktop.
+// The ordinary LoadOnce handler is removed, so no database is opened.
+internal static class AgreementPdfCancelChecks
+{
+    private const BindingFlags Members = BindingFlags.Instance | BindingFlags.NonPublic;
+    private const string Nonce = "abcdef0123456789abcdef0123456789";
+    private const string Connection = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_abcdef012345;Integrated Security=True";
+
+    private static void Need(bool condition, string why)
+    {
+        if (!condition) throw new InvalidOperationException("PDF_CANCEL: " + why);
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        if (root is T found) yield return found;
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+    }
+
+    private static object? Invoke(AgreementCardView page, string method, params object?[] args) =>
+        typeof(AgreementCardView).GetMethod(method, Members)!.Invoke(page, args);
+
+    private static FieldInfo SnapshotField => typeof(AgreementCardView).GetField("_snapshot", Members)!;
+
+    private static void Check(string kind)
+    {
+        var epoch = Guid.NewGuid();
+        var cursor = new SqlWriteFeedCursor(epoch, 10, 2, 1);
+        var print = new SqlServerKsRequisites.Values(13, "Synthetic", "", "", "", "", "", "", "", "", "", "", "", "");
+        var legal = new SqlServerAgreements.Values(17, 13, "01", "", null, "original subject", "", "original address", "", "", "", print);
+        var basis = new SqlOwnedAgreementSubjectCommand.Original(epoch, 13, 17, 19, "01", legal.Subject);
+        var files = new SqlServerAgreementFiles.SignedFile[]
+        {
+            new(1, "first.pdf", @"X:\nonexistent-qa.pdf", DateTime.UnixEpoch),
+            new(2, "second.pdf", @"X:\nonexistent-qa-2.pdf", DateTime.UnixEpoch)
+        };
+        bool legacy = kind == "legacy" || kind == "revoked";
+        bool admitted = true;
+        bool editable = kind != "readonly";
+        var snapshot = new SqlServerWorkspace.AgreementCardSnapshot(new ObjectProperties("Synthetic"), print, null, "", [], "displayed")
+        {
+            LegalEnabled = true, SelectedLegal = legal, LegalCards = [legal], SignedLegalFiles = files,
+            ScopedCursor = legacy ? null : cursor,
+            OwnedSubjectBasis = kind == "subject" || kind == "stale" ? basis : null,
+            OwnedAddressBasis = kind == "address" ? basis with { Subject = legal.CustomerAddress, Address = true, RowVersion = "0102030405060708" } : null,
+            OwnedCompany = kind == "company" ? new(epoch, 13, 17, "0102030405060708", "synthetic", new(null, "", "", "")) : null
+        };
+        var constructor = typeof(AgreementCardView).GetConstructor(Members, null,
+            [typeof(string), typeof(int), typeof(long?), typeof(string), typeof(SqlWriteFeedCursor),
+             typeof(Func<bool>), typeof(Func<SqlWriteFeedCursor?>)], null)!;
+        var page = (AgreementCardView)constructor.Invoke([Connection, 13, (long?)17, legacy ? null : Nonce,
+            legacy ? null : cursor, (Func<bool>)(() => admitted), (Func<SqlWriteFeedCursor?>)(() => cursor)]);
+        var loadOnce = typeof(AgreementCardView).GetMethod("LoadOnce", Members)!;
+        page.Loaded -= (RoutedEventHandler)loadOnce.CreateDelegate(typeof(RoutedEventHandler), page);
+        var host = new Window { Content = page, Width = 1000, Height = 750, ShowInTaskbar = false, ShowActivated = false };
+        var fields = (StackPanel)page.FindName("Fields");
+        var save = (Button)page.FindName("SaveButton");
+        try
+        {
+            host.Show();
+            host.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Need(page.IsLoaded, "card did not load");
+            SnapshotField.SetValue(page, snapshot);
+            Invoke(page, "InitializeLegal", snapshot);
+            Invoke(page, "SetSelectionOnly", false);
+            fields.IsEnabled = true;
+            save.IsEnabled = editable; // state of the already-displayed detached card
+            var subject = (TextBox)page.FindName("LegalSubjectBox");
+            var address = (TextBox)page.FindName("LegalCustomerAddressBox");
+            if (kind == "subject" || kind == "legacy") subject.Text = "unsaved subject";
+            if (kind == "address") address.Text = "unsaved address";
+            var beforeSubject = subject.Text;
+            var beforeAddress = address.Text;
+            var status = (TextBlock)page.FindName("StatusText");
+            status.Text = "unchanged";
+            var open = Descendants<Button>(page).Single(b => Equals(b.Content, "Открыть PDF"));
+            Need(open.IsEnabled && save.IsEnabled == editable, "incorrect displayed state: " + kind);
+
+            var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(20) };
+            bool cancelled = false;
+            Exception? failure = null;
+            timer.Tick += (_, _) =>
+            {
+                var dialog = Application.Current.Windows.OfType<Window>().SingleOrDefault(w => w.Owner == host && w.IsLoaded);
+                if (dialog is null) return;
+                timer.Stop();
+                try
+                {
+                    Need(dialog.Title == "Подписанные PDF договора", "unexpected modal dialog");
+                    Need(!fields.IsEnabled && !save.IsEnabled, "card was writable during modal chooser");
+                    Need(Descendants<ListBox>(dialog).Single().SelectedIndex == -1, "unexpected selected PDF");
+                    if (kind == "stale") SnapshotField.SetValue(page, snapshot with { });
+                    if (kind == "revoked") admitted = false;
+                    var cancel = Descendants<Button>(dialog).Single(b => b.IsCancel);
+                    cancelled = true;
+                    // Invoke WPF's actual Button.OnClick (which also honors IsCancel).
+                    typeof(Button).GetMethod("OnClick", Members)!.Invoke(cancel, null);
+                }
+                catch (Exception ex) { failure = ex; dialog.Close(); }
+            };
+            timer.Start();
+            try { open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }
+            finally { timer.Stop(); }
+            if (failure is not null) throw failure;
+            Need(cancelled, "actual version chooser was not cancelled: " + kind);
+            var expected = editable && kind != "stale" && kind != "revoked";
+            Need(save.IsEnabled == expected, "save admission was not restored correctly: " + kind);
+            Need(fields.IsEnabled == (kind != "stale" && kind != "revoked"), "invalid card restored: " + kind);
+            Need(subject.Text == beforeSubject && address.Text == beforeAddress && status.Text == "unchanged",
+                "cancel modified current display or attempted file verification: " + kind);
+            Need(!(bool)typeof(AgreementCardView).GetField("_saving", Members)!.GetValue(page)!, "operation not released: " + kind);
+        }
+        finally { host.Close(); }
+    }
+
+    internal static void Run()
+    {
+        foreach (var kind in new[] { "subject", "address", "company", "readonly", "legacy", "stale", "revoked" })
+        {
+            Check(kind);
+            Console.WriteLine("PASS PDF chooser cancel: " + kind);
+        }
+        Console.WriteLine("PDF_CANCEL_RESULT 7/7 actual Open PDF/Cancel cases; no SQL, file verification or shell launch");
+    }
+}

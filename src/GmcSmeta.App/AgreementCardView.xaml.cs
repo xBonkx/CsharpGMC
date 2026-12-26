@@ -197,8 +197,7 @@ public partial class AgreementCardView : UserControl
             if (!Current()) return false;
             Fields.IsEnabled = true;
             if (!Current()) return false;
-            SaveButton.IsEnabled = !snapshot.RequiresLegalSelection &&
-                (LegacyCardCurrent() || CanEditOwnedSubject(snapshot) || CanEditOwnedAddress(snapshot) || CanEditCompany(snapshot));
+            SaveButton.IsEnabled = CanSaveCard(snapshot);
             if (!Current()) return false;
             StatusText.Text = snapshot.RequiresLegalSelection
                 ? "Выберите юридический договор или явно создайте новый. Сохранение пока недоступно."
@@ -251,6 +250,12 @@ public partial class AgreementCardView : UserControl
             }
         }
     }
+
+    // Use the same admission policy on publication and after a read-only PDF dialog.
+    private bool CanSaveCard(SqlServerWorkspace.AgreementCardSnapshot snapshot,
+        SqlAgreementPdfRegisterCommand? resolvedPdf = null) =>
+        !snapshot.RequiresLegalSelection && (LegacyCardCurrent() || CanEditOwnedSubject(snapshot, resolvedPdf) ||
+            CanEditOwnedAddress(snapshot, resolvedPdf) || CanEditCompany(snapshot, resolvedPdf));
 
     private bool CanEditOwnedSubject(SqlServerWorkspace.AgreementCardSnapshot snapshot,
         SqlAgreementPdfRegisterCommand? resolvedPdf = null) =>

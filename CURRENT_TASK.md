@@ -1,5 +1,7 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 01:16 — Wave 4: Cancel PDF 7/7, KS2 popup 2500/0 полных обходов и 23→0 eager commands, общие DEMO Open/Save, GRAND cache-compare 12/12. 223 Core executions, Release 0/566; prod +189/−41. СМР instrumented first Enter 109,87→139,56 мс, UI JIT 65,90→85,35; warm max 18,95→18,28, exact 24/24 native receipts. [Детали](docs/NIGHT_GMC_20261227.md#wave-4--четыре-подпункта-и-холодный-профиль-смр); cold/общая вкладка discard/архивная проверка не закрыты.
+
 - 27.12 01:07 — Wave 3: DEMO диалог сохранения, read-only КС-3 XLS/XLSX, повторная группировка inline этапов; 86/86 Core, STA свойства Excel/PDF и синтетический XLSX, Release 0/566; prod +409/−41. [Детали](docs/NIGHT_GMC_20261227.md#wave-3--три-проверенных-подпункта). Live grouped input и golden originals остаются открыты; AGR/KS2 изолированные WPF проверки в следующей сборке.
 
 - 27.12 01:05 — ночной проход Wave 2: СМР обычного КП 6/6 полных кадров сразу при Enter и 6/6 независимых вводов до SQL ACK; 24/24 нативных квитанций и точный own Undo/Redo. Тёплый Enter max 21,12→17,87 мс, следующий редактор 10,89→9,49 мс; холодный 87,64→146,36 мс, цель <50 мс открыта. [Детали](docs/NIGHT_GMC_20261227.md#wave-2--смр-сводной-perf-06201-partial). Release 0/567, prod +96/−17, SQL 487 RPC/90 batch без изменения. Версия/релиз не изменены.

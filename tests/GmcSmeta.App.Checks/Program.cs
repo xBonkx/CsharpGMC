@@ -28,6 +28,13 @@ internal static class Program
 #else
         if (args is ["--runtime-native-del-check"]) return RuntimeNativeDelChecks.Run();
         if (args is ["--runtime-native-del-preflight-check"]) return RuntimeNativeDelChecks.Run(readOnly:true);
+        if (args is ["--agreement-pdf-cancel-check"])
+        {
+            var app = CreateApplication();
+            try { AgreementPdfCancelChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--estimate-money-labels-check"]) return EstimateMoneyLabelsChecks.Run();
         if (args is ["--runtime-excel-quantity-review-check"]) return RuntimeExcelQuantityReviewChecks.Run();
         if (args is ["--runtime-excel-mixed-review-check"]) return RuntimeExcelQuantityReviewChecks.Run(mixed:true);

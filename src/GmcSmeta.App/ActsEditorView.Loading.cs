@@ -343,6 +343,11 @@ public partial class ActsEditorView
                     own.Pending.Command,own.Receipt,own.CreatedActId,own.CreatedPositionId,ct,inputs?.Quantities,inputs?.Charges.Values,
                     inputs?.FormulaGraph,inputs?.Properties,inputs?.Adjustment,inputs?.Signature??inputs?.Deletion);
             bool? confirmedTargetsMatch=confirmedReadback is { } proof ? Matches(proof) && proof.Earlier.All(Matches) : null;
+            // The context menu and toolbar share this exact native image.
+            // Prepare once on the existing worker; a different sheet/readback
+            // cannot borrow its index. Keep all write admission checks separate.
+            if (inputs is not null && sheet is not null && sheet.NativeOwner == ((long)contractId,id))
+                KsBatchSelection.PrepareSheet(sheet, ct);
             return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,
                 ScopedCursor:cursor,ScopedInputs:inputs,ScopedCreationEnabled:create,
                 EnabledKinds:checkpoint.EnabledKinds,FeedHistoryLost:checkpoint.HistoryLost,LinkedGroup:linkedGroup,
