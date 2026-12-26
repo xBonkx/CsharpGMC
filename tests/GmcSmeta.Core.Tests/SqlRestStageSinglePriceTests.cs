@@ -57,16 +57,17 @@ public sealed class SqlRestStageSinglePriceTests
             Put(S,sys,"smr_amount",owner==13?550d:10d);
         }
         foreach(var (id,sys,src,qty,price) in new (long,long,long?,double,double)[]
-            {(4485,590,null,1,1325),(4486,590,null,2,19210),(7845,90,4485,1,1325),(7846,90,4486,1,19210)})
+            {(4485,590,null,1,1325),(4486,590,null,1,19210),(7845,90,4485,1,1325),(7846,90,4486,1,19210)})
         {
             Put(P,id,"system_id",sys);Put(P,id,"stage_src",src);Put(P,id,"parent_id",null);Put(P,id,"out_of_kp",false);
             Put(P,id,"price",price);Put(P,id,"qty",qty);Put(P,id,"formulas","{}");
         }
         if(actOnRest){Put(SqlWriteEntity.Act,1,"contract_id",17L);Put(SqlWriteEntity.Act,1,"signed",false);}
-        var old=new SqlLinkedFinancialGraph.Snapshot(13,cells);
         var identity=new SqlSectionIdentity(13,8,Guid.NewGuid(),"","kp",8,null,null,"",null,null,null,false,true);
-        var basis=new SqlFinancialGraphOriginal(Guid.NewGuid().ToString("N"),identity,old){EstimateCells=true};
         var session=Guid.NewGuid();
+        var nonce=Guid.NewGuid().ToString("N");
+        var old=ApplyPrecedingRootQuantity(identity,nonce,session,new(13,cells));
+        var basis=new SqlFinancialGraphOriginal(nonce,identity,old){EstimateCells=true};
         var command=SqlFinancialGraphCommand.CreateCells(basis,"price",new Dictionary<long,string>{{4485,"1430"}},Guid.NewGuid(),session);
         Assert.False(command.IsAddressedLinkedSale);
         SqlWriteTarget K(SqlWriteEntity e,long id,string f)=>new(e,id,f);
@@ -97,5 +98,37 @@ public sealed class SqlRestStageSinglePriceTests
         var ack=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(command.Intent,
             command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
         Assert.True(SqlLinkedFinancialGraph.Same(old,command.CreateInverse(session,ack,Guid.NewGuid()).ExpectedGraph));
+    }
+
+    // Exercise the real identity command and its own inverse before preparing
+    // price. Unlike a stage allocation command, SaveCellCore(qty) on a native
+    // root has no area parent and neither synchronizes nor edits its rest copy.
+    private static SqlLinkedFinancialGraph.Snapshot ApplyPrecedingRootQuantity(SqlSectionIdentity owner,
+        string nonce,Guid session,SqlLinkedFinancialGraph.Snapshot before)
+    {
+        static SqlWriteValue V(object? v)=>SqlWriteValue.From(v);
+        var row=new SqlEstimateIdentityOriginal.Row(4486,590,null,null,false,V("A"),V("u"),V(71L),V(1d),V(null),V(null),V("{}"));
+        var shown=new SqlEstimateIdentityOriginal(nonce,owner,[row]){EstimateCells=true};
+        var command=SqlEstimateIdentityCommand.Create(shown,"qty",[4486],"2",Guid.NewGuid(),session);
+        Assert.All(command.Intent.Changes,c=>Assert.Equal(4486L,c.Target.Id));
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+        {
+            GeneratedIdentity=command.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{4486,new(71,71)}})
+        };
+        var delta=Assert.IsType<SqlWriteAppliedChange>(command.OwnLiteralCompanyQuantity(receipt,session,shown));
+        Assert.Null(command.OwnLiteralCompanyQuantity(receipt,Guid.NewGuid(),shown));
+        var physical=new SqlWriteChange(delta.Target,delta.Before,delta.After);
+        var after=SqlLinkedFinancialGraph.Project(before,[physical],true,false,[]);
+        Assert.Equal(before.Cells.Count,after.Cells.Count);
+        foreach(var (key,value) in before.Cells)
+            Assert.Equal(key==physical.Target?V(2d):value,after.Cells[key]); // includes both rest copies and every stage
+        var totals=SqlLinkedFinancialGraph.ProjectExactMaterialBasis(after,[13L,17L]);
+        Assert.Equal(39745m,totals[13].Amount);
+        Assert.Equal(20535m,totals[17].Amount);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlLinkedFinancialGraph.Project(after,[physical],true,false,[]));
+        var inverse=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        var restore=Assert.Single(inverse.Intent.Changes,c=>c.Target==physical.Target);
+        Assert.True(SqlLinkedFinancialGraph.Same(before,SqlLinkedFinancialGraph.Project(after,[restore],true,false,[])));
+        return after;
     }
 }

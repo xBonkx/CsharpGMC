@@ -24,7 +24,12 @@ public sealed class AreaComponentOwnerTests
     {
         Assert.Contains("SqlServerCostSummary.SaveSummaryCells", Read("App/EstimateView.Materials.Queue.cs"));
         Assert.Contains("SqlServerDatabase.SaveCellCore", Read("Core/Db/SqlServerCostSummary.cs"));
-        Assert.Contains("if (field is \"qty\" or \"name\" or \"unit\")\n            RefreshAreaParent", Read("Core/Db/SqlServerDatabase.cs"));
+        var cell = Read("Core/Db/SqlServerDatabase.cs");
+        Assert.Contains("THEN 1 ELSE 0 END,p.parent_id ", cell);
+        Assert.Contains("FROM dbo.positions p WITH (UPDLOCK, HOLDLOCK)", cell);
+        Assert.Contains("hasParent = !r.IsDBNull(15);", cell);
+        Assert.Contains("bool scopedArea = assignedCatalogs is not null || scopedQuantity is not null;", cell);
+        Assert.Contains("if ((hasParent || !scopedArea) && field is (\"qty\" or \"name\" or \"unit\"))\n            RefreshAreaParent", cell);
         Assert.Contains("RefreshAreaParent(conn, tx, id, contractId, objectId", Read("Core/Db/SqlServerNumericPaste.cs"));
         var refresh = Read("Core/Db/SqlServerDatabase.SpecialColumns.cs");
         Assert.Contains("if (field == \"area_manual\")\n            RefreshAreaParent", refresh);

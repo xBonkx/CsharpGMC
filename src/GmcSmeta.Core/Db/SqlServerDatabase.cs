@@ -358,7 +358,7 @@ public static partial class SqlServerDatabase
         using var read = new SqlCommand(
             "SELECT p.qty, p.price, p.purchase_price, p.formulas, c.locked, c.id, c.object_id, " +
             "       c.name, sy.name, p.name, p.unit, p.note, p.work_price, c.smr_mode, " +
-            "CASE WHEN " + SqlServerWorkspace.KpArchiveExistsForContractSql + " THEN 1 ELSE 0 END " +
+            "CASE WHEN " + SqlServerWorkspace.KpArchiveExistsForContractSql + " THEN 1 ELSE 0 END,p.parent_id " +
             "FROM dbo.positions p WITH (UPDLOCK, HOLDLOCK) " +
             "JOIN dbo.systems sy ON sy.id = p.system_id JOIN dbo.contracts c ON c.id = sy.contract_id " +
             "JOIN dbo.objects o ON o.id=c.object_id " +
@@ -366,7 +366,7 @@ public static partial class SqlServerDatabase
         read.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
         decimal? oldNumber;
         string? oldFormulas;
-        bool locked, archivedKp;
+        bool locked, archivedKp, hasParent;
         long contractId, objectId;
         string title, systemName, positionName, oldUnit, oldNote;
         using (var r = read.ExecuteReader())
@@ -385,6 +385,7 @@ public static partial class SqlServerDatabase
             oldUnit = r.IsDBNull(10) ? "" : r.GetString(10);
             oldNote = r.IsDBNull(11) ? "" : r.GetString(11);
             archivedKp = SqlFlag.Read(r, 14);
+            hasParent = !r.IsDBNull(15);
         }
         if (expectedContractId.HasValue && contractId != expectedContractId.Value)
             return SaveResult.Fail("Позиция не принадлежит этому договору.", currentRev);
@@ -485,9 +486,12 @@ public static partial class SqlServerDatabase
             }
         }
 
-        if (field is "qty" or "name" or "unit")
-            RefreshAreaParent(conn, tx, positionId, contractId, objectId,
-                title, systemName, scoped: assignedCatalogs is not null || scopedQuantity is not null);
+        // Scoped writers verify the final native parent; the held source row
+        // cannot be reparented by a peer, and this DML does not assign parent_id.
+        // Keep the post-write lookup for children and unscoped/legacy writers.
+        bool scopedArea = assignedCatalogs is not null || scopedQuantity is not null;
+        if ((hasParent || !scopedArea) && field is ("qty" or "name" or "unit"))
+            RefreshAreaParent(conn, tx, positionId, contractId, objectId, title, systemName, scoped: scopedArea);
 
         if (field == "work_price")
         {
