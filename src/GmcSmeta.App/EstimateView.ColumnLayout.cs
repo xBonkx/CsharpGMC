@@ -266,7 +266,7 @@ public partial class EstimateView
         if (!manual && measured is null) return;
         if (!manual)
             foreach (var column in _inlineStageColumns.Where(c => c.Visibility == Visibility.Visible &&
-                !_inlineStageManualWidths.Contains(c)))
+                !_inlineStageManualWidths.ContainsKey(_inlineStageIds[c])))
             {
                 var width = Math.Clamp(Math.Max(_inlineStageDefaultWidths[column], measured![column]),
                     column.MinWidth, Math.Max(column.MinWidth, column.MaxWidth));
@@ -394,8 +394,12 @@ public partial class EstimateView
                     bool Changed(KeyValuePair<DataGridColumn, double> pair) =>
                         before.TryGetValue(pair.Key, out var previous) && double.IsFinite(pair.Value) &&
                         Math.Abs(pair.Value - previous) > 0.5;
-                    foreach (var pair in current.Where(pair => _inlineStageColumns.Contains(pair.Key) && Changed(pair)))
-                        _inlineStageManualWidths.Add(pair.Key);
+                    foreach (var pair in current.Where(Changed))
+                        if (_inlineStageIds.TryGetValue(pair.Key, out var id))
+                        {
+                            _inlineStageManualWidths[id] = pair.Value;
+                            TableColumnMenu.ApplySavedWidth(pair.Key, pair.Value);
+                        }
                     if (current.Any(pair => _defaultEstimateWidths.ContainsKey(pair.Key) && Changed(pair)))
                     {
                         // Freeze the visible layout, not just the dragged column:

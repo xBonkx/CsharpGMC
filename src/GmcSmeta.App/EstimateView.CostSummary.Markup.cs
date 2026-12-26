@@ -93,7 +93,7 @@ public partial class EstimateView
                 foreach (var row in candidates)
                     if (PreparedSummaryMarkupLabel(row, prices) is { } label) labels[row] = label;
                 pending = BeginSummaryDisplay(labels.Keys.ToArray(), row =>
-                    row.BeginSalePricePreview(labels[row].Sell, "w_usell", labels[row].Markup, marked: false, money: SummaryMoneyForDisplay(row, money)),
+                    row.BeginSalePricePreview(labels[row].Sell, "w_usell", labels[row].Markup, marked: false, money: SummaryMoneyForDisplay(row, money, prepared)),
                     () => current() && displayCurrent?.Invoke() != false);
                 pending = WithSummaryAggregate(pending, prepared, money);
             });

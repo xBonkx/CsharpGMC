@@ -2205,7 +2205,9 @@ public partial class EstimateView : UserControl
                         StartupTrace.Mark("estimate_tab_revision_hit");
                     }
                     else if (_reloadGate.IsLatest(request))
-                        _reloadTimer.Defer(wakeOnProgress: false); // retry via mandatory full readback
+                        // The cache probe returned no rows. The queued read does not
+                        // allow cache reuse, so it cannot repeat this probe.
+                        _reloadTimer.Start();
                     return;
                 }
 

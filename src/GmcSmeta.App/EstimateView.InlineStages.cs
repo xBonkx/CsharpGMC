@@ -45,7 +45,7 @@ public partial class EstimateView
     private readonly HashSet<long> _hiddenInlineStageIds = new();
     private readonly Dictionary<DataGridColumn, long> _inlineStageIds = new();
     private readonly Dictionary<DataGridColumn, double> _inlineStageDefaultWidths = new();
-    private readonly HashSet<DataGridColumn> _inlineStageManualWidths = new();
+    private readonly Dictionary<long, double> _inlineStageManualWidths = new();
 
     private bool SetInlineStageColumnVisibility(DataGridColumn column, bool visible)
     {
@@ -328,9 +328,11 @@ public partial class EstimateView
         _inlineStageColumns.Clear();
         _inlineStageIds.Clear();
         _inlineStageDefaultWidths.Clear();
-        _inlineStageManualWidths.Clear();
         _estimateMeasuredMinimums = null;
-        _hiddenInlineStageIds.RemoveWhere(id => id != 0 && !keys.Any(key => key.Id == id));
+        var currentIds = keys.Select(k => k.Id).Append(0L).ToHashSet();
+        _hiddenInlineStageIds.RemoveWhere(id => !currentIds.Contains(id));
+        foreach (var removed in _inlineStageManualWidths.Keys.Where(id => !currentIds.Contains(id)).ToArray())
+            _inlineStageManualWidths.Remove(removed);
         _inlineStageColumnKeys = keys;
         for (var i = 0; i <= data.Stages.Count; i++)
         {
@@ -391,6 +393,8 @@ public partial class EstimateView
             _inlineStageColumns.Add(column);
             _inlineStageIds.Add(column, id);
             _inlineStageDefaultWidths[column] = column.Width.Value;
+            if (_inlineStageManualWidths.TryGetValue(id, out var manualWidth))
+                TableColumnMenu.ApplySavedWidth(column, manualWidth);
             if (_hiddenInlineStageIds.Contains(id))
                 column.Visibility = Visibility.Collapsed;
             EstimateGrid.Columns.Add(column);

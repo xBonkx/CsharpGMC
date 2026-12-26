@@ -701,7 +701,7 @@ PERF-044.01/.02 PARTIAL: DocumentColumnFit handles DataRowView directly without 
 - WorkspaceRetentionChecks retains the dedicated Windows account/Pilot guard and 60 cycles; it independently reads exact document identities and initial/final revision, uses the revision fence in all readiness checks, performs rapid A/B/C on every fifth cycle and checks final identity and release of observed detached views. JSONL now has run ID/source SHA, interval boundaries, status and explicit failure. This does not force a particular response ordering or prove no memory leak.
 - Three new source-contract test methods authored; .NET/WPF/SQL not available, no build or execution. Both packages remain PARTIAL: common matrix adapter/other write paths, deterministic fault ordering/offline GitHub and live verification remain. No parent promotions, production DB, app/core or release changes.
 
-29.11.2026 — PERF-053.02 PARTIAL: [WPF startup producer and offline matrix adapter](PERF_05302_WPF_STARTUP_20261129.md), PR #13 integration; tests not run, document-open wrapper and actual Windows measurements pending.
+29.11.2026 — PERF-053.02 PARTIAL: [WPF startup producer and offline matrix adapter](PERF_05302_WPF_DOCUMENT_20261129.md#startup-evidence), PR #13 integration; tests not run, document-open wrapper and actual Windows measurements pending.
 
 ## PERF-05304-write-retention-matrix-20261129
 

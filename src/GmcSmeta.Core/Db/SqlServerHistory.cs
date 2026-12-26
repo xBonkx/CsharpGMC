@@ -30,8 +30,7 @@ public static class SqlServerHistory
         int limit = Limit, CancellationToken token = default)
     {
         ValidateLimit(limit);
-        token.ThrowIfCancellationRequested();
-        using var conn = OpenRead(connectionString, token);
+        using var conn = SqlReadCancellation.Open(connectionString, token);
         if (contractId is not long id)
             return new HistorySnapshot(null, List(conn, null, limit, token));
 
@@ -71,11 +70,6 @@ public static class SqlServerHistory
         }, token);
     }
 
-    private static SqlConnection OpenRead(string connectionString, CancellationToken token) =>
-        token.CanBeCanceled
-            ? SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult()
-            : SqlServerDatabase.Open(connectionString);
-
     private static void ValidateLimit(int limit)
     {
         if (limit is < 1 or > Limit) throw new ArgumentOutOfRangeException(nameof(limit));
@@ -88,8 +82,7 @@ public static class SqlServerHistory
     public static HistoryScope? ContractScope(string connectionString, long contractId,
         CancellationToken token = default)
     {
-        token.ThrowIfCancellationRequested();
-        using var conn = OpenRead(connectionString, token);
+        using var conn = SqlReadCancellation.Open(connectionString, token);
         return ContractScope(conn, contractId, token);
     }
 
@@ -155,8 +148,7 @@ public static class SqlServerHistory
         long? contractId = null, int limit = Limit, CancellationToken token = default)
     {
         ValidateLimit(limit);
-        token.ThrowIfCancellationRequested();
-        using var conn = OpenRead(connectionString, token);
+        using var conn = SqlReadCancellation.Open(connectionString, token);
         return List(conn, contractId, limit, token);
     }
 

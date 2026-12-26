@@ -250,10 +250,7 @@ public static class SqlServerWorkspaceNavigation
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         if (skip < 0 || take is < 1 or > 500) throw new ArgumentOutOfRangeException(nameof(take));
-        token.ThrowIfCancellationRequested();
-        using var conn = token.CanBeCanceled
-            ? SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult()
-            : SqlServerDatabase.Open(connectionString);
+        using var conn = SqlReadCancellation.Open(connectionString, token);
         string Revision() => SqlReadCancellation.Revision(conn, token);
         var before = Revision();
         if (string.IsNullOrWhiteSpace(before) || (expectedRevision is not null && before != expectedRevision))
@@ -389,10 +386,7 @@ public static class SqlServerWorkspaceNavigation
         string? expectedRevision, CancellationToken token = default)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
-        token.ThrowIfCancellationRequested();
-        using var conn = token.CanBeCanceled
-            ? SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult()
-            : SqlServerDatabase.Open(connectionString);
+        using var conn = SqlReadCancellation.Open(connectionString, token);
         string Revision() => SqlReadCancellation.Revision(conn, token);
         var before = Revision();
         if (string.IsNullOrWhiteSpace(before) || (expectedRevision is not null && before != expectedRevision))

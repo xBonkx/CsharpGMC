@@ -348,32 +348,27 @@ public partial class EstimateView
         var session = _scopedSession;
         var ids = edit.MemberIds.ToArray();
         var recovery = _cellRecovery.Begin(ids, "markup", input, edit.Row.Name);
-        var preparing = false;
         bool Current() => ReferenceEquals(basis, _scopedSummaryFinancial) && session == _scopedSession &&
             ScopedSummaryInlineAdmissionCurrent(edit) && FinancialBasisCurrent(basis, _scopedSummaryCursor);
         try
         {
             if (basis is null || !Current()) throw new SqlWriteDependencyException("Изменился исходный редактор наценки.");
             var percent = SummaryMarkupInput.Parse(input) ?? throw new ArgumentException("Недопустимая наценка.");
-            _scopedWritePending = true;
-            preparing = true;
-            var prepared = await Task.Run(() =>
+            // CellEditEnding can release the row before the graph is ready.
+            // Keep the existing close/cache guard until the FIFO takes over.
+            await RunScopedPalettePreparationAsync(() =>
             {
                 var command = SqlFinancialGraphCommand.CreateSummaryMarkup(basis.Original, ids, percent, Guid.NewGuid(), session);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
-            });
-            _scopedWritePending = false;
-            preparing = false;
-            if (!Current()) throw new SqlWriteDependencyException("Данные наценки изменились во время подготовки.");
-            await SubmitPreparedSummaryMarkupAsync(edit, prepared, input, Current);
+            }, Current, prepared => SubmitPreparedSummaryMarkupAsync(edit, prepared, input, Current), progress: null);
         }
         catch (Exception ex)
         {
             _cellRecovery.RecordFailure(recovery, false, ex.Message);
+            AttachSaveCloseGuard();
             SetStatus(ex.Message, true);
             ScheduleCellRecoveryReport();
         }
-        finally { if (preparing) _scopedWritePending = false; }
     }
 
 }

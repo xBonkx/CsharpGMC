@@ -269,6 +269,13 @@ public static class TableColumnMenu
         return current?.Invoke() != false;
     }
 
+    internal static void ApplySavedWidth(DataGridColumn column, double width)
+    {
+        width = Math.Clamp(width, column.MinWidth, Math.Max(column.MinWidth, column.MaxWidth));
+        if (!column.Width.IsAbsolute || Math.Abs(column.Width.Value - width) > .001)
+            column.Width = new DataGridLength(width);
+    }
+
     internal enum LayoutCommand { ShowAll, ResetVisibility, ResetWidths, ResetOrder }
 
     internal static void AddLayoutCommand(ItemsControl menu, LayoutCommand command,
@@ -379,7 +386,8 @@ public static class TableColumnMenu
         private bool _initialized, _applying;
         private long _profileGeneration;
         private Preferences _prefs = new();
-        private Dictionary<DataGridColumn, DataGridLength>? _resizeStart;
+        private sealed record ResizeStart(Entry Entry, DataGridLength Width);
+        private ResizeStart? _resizeStart;
         private string PathName => Path.Combine(ProfileDirectory, key + ".json");
 
         private Preferences Read()
@@ -576,13 +584,6 @@ public static class TableColumnMenu
         private bool CanHide(DataGridColumn column) => column.Visibility != Visibility.Visible ||
             grid.Columns.Count(c => c.Visibility == Visibility.Visible) > 1;
 
-        private static void ApplySavedWidth(DataGridColumn column, double width)
-        {
-            width = Math.Clamp(width, column.MinWidth, Math.Max(column.MinWidth, column.MaxWidth));
-            if (!column.Width.IsAbsolute || Math.Abs(column.Width.Value - width) > .001)
-                column.Width = new DataGridLength(width);
-        }
-
         private bool ApplyOrder(IEnumerable<string> preferred, Func<bool>? stillBound = null)
         {
             var defaults = _entries.Select(x => x.Id).ToArray();
@@ -737,14 +738,36 @@ public static class TableColumnMenu
             finally { _applying = false; }
         }
 
-        internal void ResizeStarted(object sender, DragStartedEventArgs e)
+        private ResizeStart? StartResize(object source)
         {
-            if (!Ready() || HeaderFrom(e.OriginalSource as DependencyObject, grid) is null) return;
-            _resizeStart = _entries.Where(x => !x.Excluded).ToDictionary(x => x.Column, x => x.Column.Width);
-            _documentFit?.ReleaseMinWidths();
+            if (!Ready()) return null;
+            // A preview mouse event may hit the border inside the gripper template.
+            var thumb = source as Thumb ?? (source as FrameworkElement)?.TemplatedParent as Thumb;
+            if (thumb is null || HeaderFrom(thumb, grid)?.Column is not { } headerColumn) return null;
+            // WPF's left gripper belongs to the previous *visible* column. Other
+            // columns can change their star weights in the same drag, without
+            // the user having chosen to pin their widths.
+            var column = thumb.Name switch
+            {
+                "PART_RightHeaderGripper" => headerColumn,
+                "PART_LeftHeaderGripper" => grid.Columns.Where(c => c.DisplayIndex < headerColumn.DisplayIndex &&
+                    c.Visibility == Visibility.Visible).MaxBy(c => c.DisplayIndex),
+                _ => null
+            };
+            if (_entries.FirstOrDefault(e => e.Column == column && !e.Excluded) is not { } entry) return null;
+            var start = new ResizeStart(entry, entry.Column.Width);
             if (_summaryFit is not null) _summaryFit.Suspended = true;
-            if (_documentFit is not null) _documentFit.Suspended = true;
+            if (_documentFit is not null)
+            {
+                _documentFit.Suspended = true;
+                _documentFit.ReleaseMinWidths();
+                _documentFit.Invalidate(); // restore untouched content minima even after a canceled drag
+            }
+            return start;
         }
+
+        internal void ResizeStarted(object sender, DragStartedEventArgs e) =>
+            _resizeStart = StartResize(e.OriginalSource);
 
         internal void ResizeCompleted(object sender, DragCompletedEventArgs e)
         {
@@ -756,14 +779,10 @@ public static class TableColumnMenu
 
         internal void HeaderDoubleClick(object sender, MouseButtonEventArgs e)
         {
-            if (e.ClickCount != 2 || e.OriginalSource is not Thumb thumb || HeaderFrom(thumb, grid) is null || !Ready()) return;
-            var before = _entries.Where(x => !x.Excluded).ToDictionary(x => x.Column, x => x.Column.Width);
-            if (_summaryFit is not null) _summaryFit.Suspended = true;
-            if (_documentFit is not null) _documentFit.Suspended = true;
-            CompleteResize(before);
+            if (e.ClickCount == 2 && StartResize(e.OriginalSource) is { } before) CompleteResize(before);
         }
 
-        private void CompleteResize(Dictionary<DataGridColumn, DataGridLength>? before)
+        private void CompleteResize(ResizeStart? before)
         {
             var entries = _entries;
             var generation = _profileGeneration;
@@ -782,44 +801,30 @@ public static class TableColumnMenu
             }));
         }
 
-        private void SaveWidths(Dictionary<DataGridColumn, DataGridLength> before)
+        private void SaveWidths(ResizeStart before)
         {
-            if (!Ready()) return;
-            var changed = new Dictionary<string, double>();
-            foreach (var entry in _entries.Where(x => !x.Excluded))
+            var target = before.Entry.Column;
+            if (!Ready() || target.Visibility != Visibility.Visible || before.Width.Equals(target.Width) ||
+                target.ActualWidth is < 36 or > 2000 || !double.IsFinite(target.ActualWidth)) return;
+            var entries = _entries;
+            var generation = _profileGeneration;
+            // Summary freezes its complete visible layout. Other tables pin only
+            // the actual gripper target and keep their flexible neighbours.
+            var captured = (key == "estimate-summary" ? entries : new[] { before.Entry })
+                .Where(e => !e.Excluded && e.Column.Visibility == Visibility.Visible)
+                .Select(e => (Entry: e, Width: e.Column.ActualWidth))
+                .Where(x => double.IsFinite(x.Width) && x.Width >= 36)
+                .Select(x => (x.Entry, Width: Math.Min(x.Width, 2000))).ToArray();
+            // Capture before setting widths: fixing an Auto/Star column can
+            // redistribute other columns. Use the same rule now as on reopen.
+            foreach (var (entry, width) in captured)
             {
-                var column = entry.Column;
-                if (!before.TryGetValue(column, out var width) || width.Equals(column.Width) ||
-                    column.Visibility != Visibility.Visible) continue;
-                // Do not store a fixed width when only the star display width changed.
-                if (IsKsNameFlexKey(key) && entry.Width.IsStar && width.IsStar &&
-                    column.Width.IsStar && width.Value == column.Width.Value) continue;
-                var actual = column.ActualWidth;
-                if (!double.IsFinite(actual) || actual is < 36 or > 2000) continue;
-                changed[entry.Id] = actual;
-            }
-            if (changed.Count == 0) return;
-            if (key == "estimate-summary")
-            {
-                // Capture all visible widths once a manual resize actually changed a column.
-                // Hidden widths stay in the profile and reset clears manual mode.
-                var entries = _entries;
-                var generation = _profileGeneration;
-                foreach (var entry in entries.Where(x => !x.Excluded &&
-                    x.Column.Visibility == Visibility.Visible))
-                {
-                    var actual = entry.Column.ActualWidth;
-                    if (!double.IsFinite(actual) || actual < 36) continue;
-                    var width = changed[entry.Id] = Math.Clamp(actual, 36, 2000);
-                    // A header double-click or an early drag can leave an Auto/Star
-                    // column. Freeze it just as ApplyProfile does on the next visit.
-                    ApplySavedWidth(entry.Column, width);
-                    if (!ProfileStillBound(entries, generation)) return;
-                }
+                ApplySavedWidth(entry.Column, width);
+                if (!ProfileStillBound(entries, generation)) return;
             }
             Save(prefs =>
             {
-                foreach (var (id, width) in changed) prefs.Widths[id] = width;
+                foreach (var (entry, width) in captured) prefs.Widths[entry.Id] = width;
             });
         }
     }
