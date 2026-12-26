@@ -699,14 +699,6 @@ public partial class MainWindow : Window
     internal void CompareCurrentDocument(DocRow doc, string revision, Func<bool> actionOwnerCurrent) =>
         OpenCompare(doc, revision, actionOwnerCurrent);
 
-    /// <summary>Перечитать объекты и документы, перестроить дерево и выбрать объект — как refresh(("obj", id)) в Python.</summary>
-    internal int SaveObjectProperties(ObjectProperties properties, int? id = null)
-    {
-        var result = SaveSqlServerObjectProperties(properties, id);
-        ReloadAndSelect(result);
-        return result;
-    }
-
     // ---------------------------------------------------------------- действия объекта
 
     /// <summary>Меню «Ещё» страницы объекта.</summary>
