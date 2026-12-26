@@ -24,6 +24,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     internal bool IsSummaryGroupText { get; }
     internal bool IsCostTabRootText { get; }
     internal bool IsCostTabFamilyText => IsCostTabRootText && excelReplacementFamily is not null;
+    internal long? RetainedCatalogId { get; }
     private bool IsCostTabKindChange => IsCostTabRootText && this.field=="name" &&
         EstimateStatistics.IsWorkName(before[selected[0]].Name.Value as string ?? "") !=
         EstimateStatistics.IsWorkName(after[selected[0]].Name.Value as string ?? "");
@@ -54,7 +55,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         SqlSectionOrderOriginal? excelReplacementSections = null, ExcelReplacementFamily? excelReplacementFamily = null,
         LinkedQuantitySeries? linkedQuantity = null, (string Name, string Unit)? summaryGroupKey = null,
         bool summaryGroupText = false,ExcelReplacementTerms? excelReplacementTerms=null,
-        IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies=null,SummaryGroupDraftWitness? summaryGroupDraft=null)
+        IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies=null,SummaryGroupDraftWitness? summaryGroupDraft=null,
+        bool retainCatalog=false)
     {
         this.linkedQuantity=linkedQuantity;
         this.original = original; this.field = field; this.selected = selected;
@@ -85,6 +87,19 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             dependencies=dependencies.Append(new(new(SqlWriteEntity.Contract,original.Owner.ContractId,"summary_identity_draft_acts"),SqlWriteValue.From(draft.Digest)));
         if (IsCostTabRootText && !IsCostTabFamilyText)
             dependencies = dependencies.Append(new(Target(selected[0], "cost_tab_identity_leaf"), SqlWriteValue.From(true)));
+        if (retainCatalog)
+        {
+            if (!IsCostTabRootText || field!="name" || selected is not [var id] || !PlainTextNumberOwner(original) ||
+                before[id] is not {Manual.Value:null,Catalog.Value:long bound,Name.Value:string oldName} row || bound<=0 ||
+                after[id].Name.Value is not string newName || string.IsNullOrWhiteSpace(oldName) ||
+                Catalog.Key(oldName,row.Unit.Value as string)!=Catalog.Key(newName,row.Unit.Value as string) ||
+                EstimateStatistics.IsWorkName(oldName) || EstimateStatistics.IsWorkName(newName) ||
+                Area.AutoArea(oldName,row.Unit.Value as string).Value is not null ||
+                Area.AutoArea(newName,row.Unit.Value as string).Value is not null)
+                throw new SqlWriteDependencyException("Изменение номенклатуры требует обновления Материалов.");
+            RetainedCatalogId=bound;
+            dependencies=dependencies.Append(new(Target(id,"cost_tab_retained_catalog"),row.Catalog));
+        }
         if (RequiresCompanyCostTabLeaf)
             dependencies = dependencies.Append(new(Target(selected[0],"cost_tab_company_independent_leaf"),SqlWriteValue.From(true)));
         if (RequiresStandaloneCostTabLeaf)
@@ -259,17 +274,18 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     }
 
     internal static SqlEstimateIdentityCommand CreateCostTabRootText(SqlEstimateIdentityOriginal original, long position,
-        string field, string input, Guid operation, Guid session)
+        string field, string input, Guid operation, Guid session, bool retainCatalog=false)
     {
         if (!SupportsCostTabRootText(original, position, field) || original.HasChildren(position))
             throw new SqlWriteDependencyException("Изменить название или единицу можно только у отдельной строки КП.");
-        return CreateCore(original, field, [position], input, operation, session, null, costTabRootText: true);
+        return CreateCore(original, field, [position], input, operation, session, null, costTabRootText: true,retainCatalog:retainCatalog);
     }
 
     private static SqlEstimateIdentityCommand CreateCore(SqlEstimateIdentityOriginal original, string field,
         IEnumerable<long> targets, string input, Guid operation, Guid session, string? groupKey, bool costTabRootText,
         ExcelReplacementFamily? family = null,LinkedQuantitySeries? linkedQuantity = null,Row? confirmedRoot=null,
-        (string Name, string Unit)? summaryGroupKey = null,IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies=null,SummaryGroupDraftWitness? summaryGroupDraft=null)
+        (string Name, string Unit)? summaryGroupKey = null,IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies=null,SummaryGroupDraftWitness? summaryGroupDraft=null,
+        bool retainCatalog=false)
     {
         var selected = targets.Take(EstimateDragPlan.MaxPositions + 1).Order().ToArray();
         if (selected.Length is < 1 or > EstimateDragPlan.MaxPositions || selected.Distinct().Count() != selected.Length ||
@@ -340,7 +356,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         }
         return new(original, field, selected, rows, next, groupKey, operation, session, costTabRootText: costTabRootText,
             excelReplacementFamily: family,linkedQuantity:linkedQuantity,summaryGroupKey:summaryGroupKey,
-            summaryGroupText:summaryGroupKey is not null,summaryGroupFamilies:summaryGroupFamilies,summaryGroupDraft:summaryGroupDraft)
+            summaryGroupText:summaryGroupKey is not null,summaryGroupFamilies:summaryGroupFamilies,summaryGroupDraft:summaryGroupDraft,
+            retainCatalog:retainCatalog)
             { ForwardQuantityInput = field == "qty" ? input : null };
     }
 

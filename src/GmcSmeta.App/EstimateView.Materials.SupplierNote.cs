@@ -23,7 +23,7 @@ public partial class EstimateView
     private ScopedMaterialsEditor? OpenSupplierNote(SupplierDisplayRow visual,DataGridColumn column)
     {
         var field=ScopedMaterialsField(column.Header?.ToString()??"");
-        if(field is not ("cost_note" or "unit") ||
+        if(field is not ("cost_note" or "unit" or "name") ||
             ActiveSupplierMaterialDisplay is not {Note:{} offer,Active:{} frame} display ||
             !ReferenceEquals(offer.Tab,NavigableCellTab) || !offer.Tab.Navigated || offer.Prefix.Completion.IsCompleted ||
             _scopedMaterialsCursor is not {} cursor || _scopedMaterialsCells is not {} cells ||
@@ -47,17 +47,22 @@ public partial class EstimateView
         var lead=offer.Tab.Burst;var seen=_materialsFeedObserved;var built=_materialsBuilt;var visit=_materialsFeedVisit;
         var order=_materialsOrderVersion;var load=_materialsLoadVersion;var filter=CaptureMaterialsFilter();
         var revision=_serverRevision;var roles=_scopedFeedKinds;var supplierBasis=_scopedMaterialsSupplier;
-        var unit=field=="unit";
-        var identity=unit?MaterialsCostTabIdentity(native,"unit",cursor):null;
-        if(unit && (source is not {NativeProcurementId:null,Fact:null} || native.HasFact || shown.HasFact ||
+        var textField=field is "unit" or "name";
+        var identity=textField?MaterialsCostTabIdentity(native,field,cursor):null;
+        if(textField && (source is not {NativeProcurementId:null,Fact:null} || native.HasFact || shown.HasFact ||
             source.Name!=shown.Name || source.Unit!=shown.Unit || !string.IsNullOrWhiteSpace(filter.Query) ||
             filter.NoCost || filter.NoPrice || filter.SystemId is not null ||
             identity is not {EstimateCells:true,Owner.CompanyId:null} ||
             identity.Rows.GetValueOrDefault(source.Id) is not {Manual.Value:null,Outside:not true} root ||
             !root.Name.Equals(original.Name) || !root.Unit.Equals(original.Unit) || !root.Catalog.Equals(original.CatalogId) ||
-            EstimateStatistics.IsWorkName(source.Name) || Area.AutoArea(source.Name,source.Unit).Value is not null))return null;
-        bool UnitCurrent()=>!unit || _costTabPreviews.Count==0 && ReferenceEquals(identity,MaterialsCostTabIdentity(native,"unit",cursor)) &&
-            !identity!.HasChildren(source.Id) && native.PreviewIdentityUnit==source.Unit && shown.PreviewIdentityUnit==source.Unit;
+            EstimateStatistics.IsWorkName(source.Name) || Area.AutoArea(source.Name,source.Unit).Value is not null ||
+            field=="name" && (root.Catalog.Value is not long catalog || catalog<=0 ||
+                source.NativeSaleValues is not {} sale || !sale.MatchesSaleBefore("qty",root.Quantity) ||
+                !sale.MatchesSaleDisplay(source.Qty,source.Price) || source.NativeCostValues is not {SupplierKnown:true,SupplierId:null} costs ||
+                !costs.MatchesBefore("cost_price",SqlWriteValue.From(null)))))return null;
+        bool IdentityCurrent()=>!textField || _costTabPreviews.Count==0 && ReferenceEquals(identity,MaterialsCostTabIdentity(native,field,cursor)) &&
+            !identity!.HasChildren(source.Id) && native.PreviewIdentityUnit==source.Unit && shown.PreviewIdentityUnit==source.Unit &&
+            native.PreviewIdentityName==source.Name && shown.PreviewIdentityName==source.Name;
         bool Owner()=>!_detached && IsLoaded && IsVisible && IsEnabled && OrdinaryEstimateMoneyOwner &&
             _visibleEstimateMode=="materials" && MaterialsPanel.IsVisible && _materialsMode=="kp" && _materialsSort=="kp" &&
             !_refreshing && !_materialsLoading && !_materialsBusy && !_materialsSearchDirty && !_materialsFilterDeferred &&
@@ -77,7 +82,7 @@ public partial class EstimateView
             ReferenceEquals(data,_materialsData) && MaterialsRowsPublished(data) && ReferenceEquals(built,_materialsBuilt) &&
             ReferenceEquals(source,native.Source) && ReferenceEquals(source,shown.Source) && ReferenceEquals(source,_materialsById.GetValueOrDefault(source.Id)) &&
             ReferenceEquals(original,cells.AdditionalText.GetValueOrDefault((source.Id,"cost_note"))) &&
-            native.PendingNoteText==source.CostNote && UnitCurrent() && ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
+            native.PendingNoteText==source.CostNote && IdentityCurrent() && ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
             ReferenceEquals(visual,grid.CurrentCell.Item) && ReferenceEquals(column,grid.CurrentCell.Column) && GridSelectionScope.IsCurrentRow(grid,visual) &&
             (_scopedWritePending && Volatile.Read(ref _pendingWrites)==1 && !_saveAwaitingReadback &&
                 (_scopedConfirmedReadback is null && (ReferenceEquals(display,ActiveSupplierMaterialDisplay) ||
@@ -103,10 +108,10 @@ public partial class EstimateView
         try
         {
             SqlWritePreparedCommand next;
-            var unit=editor.Field=="unit";
-            if(unit && editor.CostTabIdentity is {} identity)
+            var textField=editor.Field is "unit" or "name";
+            if(textField && editor.CostTabIdentity is {} identity)
             {
-                var writer=SqlEstimateIdentityCommand.CreateCostTabRootText(identity,editor.Row.PositionId,"unit",input,Guid.NewGuid(),_scopedSession);
+                var writer=SqlEstimateIdentityCommand.CreateCostTabRootText(identity,editor.Row.PositionId,editor.Field,input,Guid.NewGuid(),_scopedSession,retainCatalog:editor.Field=="name");
                 next=SqlWriteExecutor.Prepare(writer.Intent,writer);
             }
             else if(editor.Field=="cost_note")
@@ -117,17 +122,17 @@ public partial class EstimateView
             else return RecoverSupplierNote(editor,input);
             if(!ScopedQueueIntentCurrent(next,opened.Prefix.Tab.Burst.Connection,editor.Nonce,editor.Cursor.ProtocolEpoch) ||
                 next.Intent.Changes is not [{Target:{Entity:SqlWriteEntity.Position} target,Expected:{} expected,Desired:{} desired}] ||
-                target.Id!=editor.Row.PositionId || target.Field!=editor.Field || !expected.Equals(unit?opened.Original.Unit:opened.Original.OriginalNote))
+                target.Id!=editor.Row.PositionId || target.Field!=editor.Field || !expected.Equals(editor.Field switch {"name"=>opened.Original.Name,"unit"=>opened.Original.Unit,_=>opened.Original.OriginalNote}))
                 return RecoverSupplierNote(editor,input);
             if(expected.Equals(desired))return true;
-            if(unit && Area.AutoArea(editor.Row.Name,desired.Value as string).Value is not null)
+            if(editor.Field=="unit" && Area.AutoArea(editor.Row.Name,desired.Value as string).Value is not null)
                 return RecoverSupplierNote(editor,input,"Единица меняет расчёт площади. Ввод сохранён; примените его после обновления Материалов.");
             return EnqueueStandaloneMaterialTail(opened.Prefix,editor,input,next,(entry,_)=>
             {
                 opened.Prefix.Painted=editor.Row;
                 var text=desired.Value as string??"";
                 Action<PendingCellOutcome>? settle;
-                if(unit)settle=BeginCostTabIdentityPreview(editor.Row,"unit",text);
+                if(textField)settle=BeginCostTabIdentityPreview(editor.Row,editor.Field,text);
                 else
                 {
                     settle=PaintMaterialsCell(editor.Row,text,MaterialDisplayCell.Note,new(editor.Visit,editor.Contract,editor.Nonce,editor.Snapshot));
@@ -138,6 +143,7 @@ public partial class EstimateView
             });
         }
         catch(ArgumentException ex){SetStatus(ex.Message,true);return false;}
+        catch(SqlWriteDependencyException ex){return RecoverSupplierNote(editor,input,ex.Message);}
         catch(InvalidOperationException){return RecoverSupplierNote(editor,input);}
     }
 }

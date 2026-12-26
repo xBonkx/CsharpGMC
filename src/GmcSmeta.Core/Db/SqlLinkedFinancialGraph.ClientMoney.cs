@@ -42,7 +42,8 @@ internal sealed partial class LinkedStageClientMoney
     // after its complete current terms and changed native position proof.
     // The projected graph never acquires the native decoder's Snapshot seal.
     internal static LinkedStageClientMoney? TryReadOwnTerminal(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,
-        SqlFinancialGraphCommand writer,SqlWriteReceipt own,Guid session,CancellationToken token,ParentOrderRead? fullParentOrders=null)
+        SqlFinancialGraphCommand writer,SqlWriteReceipt own,Guid session,CancellationToken token,ParentOrderRead? fullParentOrders=null,
+        TerminalRead? terminal=null)
     {
         if(session==Guid.Empty || own.GeneratedIdentity is not null || !ReferenceEquals(original.Graph,writer.ExpectedGraph) || original.Identity!=writer.Original.Identity ||
             own.OperationId!=writer.Intent.OperationId || own.RequestFingerprint!=writer.Intent.RequestFingerprint ||
@@ -50,7 +51,7 @@ internal sealed partial class LinkedStageClientMoney
             !own.Changes.SequenceEqual(writer.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))))return null;
         try
         {
-            var fresh=Read(conn,tx,original,token,fullParentOrders,ownTerminal:true);
+            var fresh=Read(conn,tx,original,token,fullParentOrders,ownTerminal:true,terminal:terminal);
             fresh?.TryReuseTerminalCalculation(writer,token);
             return fresh;
         }
@@ -83,6 +84,21 @@ internal sealed partial class LinkedStageClientMoney
         return true;
     }
 
+    // Ephemeral evidence from the actual terminal SQL, not the writer's
+    // prediction or a provenance bit on the graph. The contracts result
+    // covered @owner AND every direct child in this very Snapshot.
+    internal sealed class TerminalRead
+    {
+        private readonly SqlTransaction transaction;
+        private readonly SqlLinkedFinancialGraph.Snapshot verified;
+        private TerminalRead(SqlTransaction tx,SqlLinkedFinancialGraph.Snapshot graph)=>(transaction,verified)=(tx,graph);
+        internal static TerminalRead? Capture(SqlConnection conn,SqlTransaction tx,SqlLinkedFinancialGraph.Snapshot graph,
+            IReadOnlySet<long> ids,CancellationToken token) =>
+            SqlLinkedFinancialGraph.LinkedTerminalCurrent(conn,tx,graph,ids,token)?new(tx,graph):null;
+        internal bool IsLeafIn(SqlTransaction tx,SqlLinkedFinancialGraph.Snapshot graph) =>
+            ReferenceEquals(transaction,tx) && tx.Connection is not null && ReferenceEquals(verified,graph) && !graph.HasOtherContract;
+    }
+
     // Issued only after the complete native document batch with discount and
     // physical orders. Never supplied by a sparse reader or a carried DTO.
     internal sealed class ParentOrderRead(SqlTransaction snapshot,DocRow owner,EstimateDocument document)
@@ -90,10 +106,11 @@ internal sealed partial class LinkedStageClientMoney
         internal Dictionary<long,long?>? Orders(SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token)
             => original.Identity.StageOf is null && original.Graph.HasOtherContract ? OwnOrders(tx,original,token) : null;
 
-        internal LinkedStageClientMoney? LeafStage(SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token)
+        internal LinkedStageClientMoney? LeafStage(SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token,
+            TerminalRead? terminal=null)
         {
             if(owner.StageOf is not int parent || parent<=0 || original.Identity.StageOf!=parent ||
-                !original.Graph.IsLeafStageReadIn(tx) || document.NativeVatRate is not {} vat ||
+                !(terminal?.IsLeafIn(tx,original.Graph) ?? original.Graph.IsLeafStageReadIn(tx)) || document.NativeVatRate is not {} vat ||
                 document.NativeDiscountRate is not {} discount || OwnOrders(tx,original,token) is not {} positions)return null;
             // Same complete owner set as @clientOwners: a regular stage with
             // no children. FromNative still checks every native ID, tag and term.
@@ -120,16 +137,16 @@ internal sealed partial class LinkedStageClientMoney
     // One small sidecar read in the very same Snapshot as the graph. Only
     // missing terms/order columns, not a second position-price/quantity read.
     private static LinkedStageClientMoney? Read(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token,
-        ParentOrderRead? fullParentOrders,bool ownTerminal=false)
+        ParentOrderRead? fullParentOrders,bool ownTerminal=false,TerminalRead? terminal=null)
     {
         if(original.Identity is not {Kind:"kp",Locked:false,AgreementId:null,BaseContractId:null,Schema32Fixture:true} ||
             original.SummaryLink is not null || original.Graph.OwnerId!=original.Identity.ContractId ||
             (!original.Graph.HasCompleteNativeSnapshot && !ownTerminal) || !EligibleOwners(original.Graph,out _) ||
             !V(original.Graph,C,original.Graph.OwnerId,"stage_of").MatchesNative(original.Identity.StageOf))return null;
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
-        if(!ownTerminal && fullParentOrders?.LeafStage(tx,original,token) is {} leaf)
+        if((!ownTerminal || terminal is not null) && fullParentOrders?.LeafStage(tx,original,token,terminal) is {} leaf)
         {
-            StartupTrace.Mark("estimate_scoped_leaf_stage_native_terms_reused");
+            StartupTrace.Mark(ownTerminal?"estimate_scoped_leaf_stage_terminal_terms_reused":"estimate_scoped_leaf_stage_native_terms_reused");
             return leaf;
         }
         if(fullParentOrders?.Orders(tx,original,token) is {} parent &&

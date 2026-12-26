@@ -173,8 +173,9 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlFinancialGraphOriginal displayed,SqlSectionIdentity current,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
         SqlWriteReceipt own,Guid session,CancellationToken token,LinkedStageClientMoney.ParentOrderRead? fullParentOrders=null)
     {
+        LinkedStageClientMoney.TerminalRead? terminal=null;
         var retained=AdvanceOwnLinkedRootPublication(nonce,displayed,current,floor,page,own,session,
-            (graph,ids)=>SqlLinkedFinancialGraph.LinkedTerminalCurrent(conn,tx,graph,ids,token));
+            (graph,ids)=>(terminal=LinkedStageClientMoney.TerminalRead.Capture(conn,tx,graph,ids,token)) is not null);
         if(retained is null)return null;
         // The freshly verified direct linked stage already proves the exact
         // exclusion in the independent-company quantity reader. Keep its
@@ -185,7 +186,7 @@ internal sealed partial class SqlFinancialGraphCommand
         if(noCompanyQuantities)StartupTrace.Mark("estimate_scoped_full_linked_company_quantity_absence_reused");
         // Fresh addressed purchase and client-money witnesses remain separate.
         retained=retained with {AddressedPurchases=AddressedPurchase.CaptureAll(conn,tx,retained,token)};
-        var clientMoney=LinkedStageClientMoney.TryReadOwnTerminal(conn,tx,retained,this,own,session,token,fullParentOrders);
+        var clientMoney=LinkedStageClientMoney.TryReadOwnTerminal(conn,tx,retained,this,own,session,token,fullParentOrders,terminal);
         if(current.StageOf is not null && clientMoney is null)return null;
         return retained with {ClientStageMoney=clientMoney};
     }

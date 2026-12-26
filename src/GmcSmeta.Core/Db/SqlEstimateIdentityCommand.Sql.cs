@@ -54,7 +54,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                     var input = after[id].Name.Value as string ?? "";
                     if (field == "unit") input = after[id].Unit.Value as string ?? "";
                     saved = SqlServerDatabase.SaveCellCore(conn, tx, id, original.Owner.ContractId, field,
-                        input, false, input, null, "", out _, assignedCatalogs: assigned, assignedCatalogKeys: catalogKeys);
+                        input, false, input, null, "", out _, assignedCatalogs: assigned, assignedCatalogKeys: catalogKeys, requiredCatalogId:RetainedCatalogId);
                 }
                 if (!saved.Saved) throw new SqlWriteDependencyException(saved.Error ?? "Правка КП отклонена.");
             }

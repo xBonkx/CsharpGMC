@@ -87,7 +87,7 @@ public partial class EstimateView
                     c.Target.Field == "work_sell" && members.Contains(c.Target.Id) && c.Desired.Value is null or double)
                     .ToDictionary(c => c.Target.Id, c => c.Desired.Value is double value ? Money.FromDouble(value) : (decimal?)null);
                 if (prices.Count == 0) return;
-                var money = _costSummaryData is { } data ? SqlServerCostSummary.PreparedMoneyRows(data, ids, prepared.Intent.Changes) : null;
+                var money = _costSummaryData is { } data ? SqlServerCostSummary.PreparedMoneyRows(SummaryDisplayLookup(data), ids, prepared.Intent.Changes) : null;
                 IEnumerable<SummaryRow> candidates = hit is { Kind: "pos" } ? [hit] : SummaryGrid.Items.OfType<SummaryRow>();
                 var labels = new Dictionary<SummaryRow, (string Sell, string? Markup)>(ReferenceEqualityComparer.Instance);
                 foreach (var row in candidates)

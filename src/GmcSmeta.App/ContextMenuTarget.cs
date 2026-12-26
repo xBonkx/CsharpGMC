@@ -121,7 +121,7 @@ internal static class ContextMenuTarget
         return grid.IsEnabled && grid.IsKeyboardFocusWithin && OwnsKeyboardFocus(grid) && GridSelectionScope.IsCurrentVisibleCell(grid, cell) &&
             ReferenceEquals(cell.Item, grid.CurrentItem) &&
             (grid.SelectionUnit == DataGridSelectionUnit.Cell
-                ? GridSelectionScope.ContainsCell(grid, cell) : GridSelectionScope.IsSelectedRow(grid, cell.Item))
+                ? grid.SelectedCells.Contains(cell) : GridSelectionScope.IsSelectedRow(grid, cell.Item))
             ? cell : default;
     }
 
@@ -133,21 +133,22 @@ internal static class ContextMenuTarget
     // Cell grids preserve the exact selected rectangle on right-click within
     // it; a different cell becomes the sole target. Keyboard invocation may
     // only use the selected current cell.
-    internal static T? SelectCellRow<T>(DataGrid grid, ContextMenuEventArgs e) where T : class
-        => SelectCellRow<T>(grid, e, TargetCell(grid, e));
-
-    // Reuse a target already captured by the caller (e.g. column-specific clear).
-    // Mouse hit testing must not be repeated after an edit or selection change.
-    internal static T? SelectCellRow<T>(DataGrid grid, ContextMenuEventArgs e, DataGridCellInfo cell) where T : class
+    internal static T? SelectCellRow<T>(DataGrid grid, ContextMenuEventArgs e,
+        DataGridCellInfo? captured = null) where T : class
     {
-        if (!grid.IsEnabled || grid.SelectionUnit != DataGridSelectionUnit.Cell ||
-            !GridSelectionScope.IsCurrentVisibleCell(grid, cell)) return null;
+        if (!grid.IsEnabled || grid.SelectionUnit != DataGridSelectionUnit.Cell) return null;
         if (IsKeyboardInvocation(e))
-            return KeyboardCell(grid).Equals(cell) ? cell.Item as T : null;
-        if (cell.Item is not T item) return null;
-        if (!GridSelectionScope.ContainsCell(grid, cell) && !GridSelectionScope.SelectSingleCell(grid, cell))
-            return null;
-        return item;
+        {
+            var current = KeyboardCell(grid); // includes exact live row, column, focus and selection checks
+            return current.IsValid && (captured is not { } expected ||
+                ReferenceEquals(current.Item, expected.Item) && current.Equals(expected)) ? current.Item as T : null;
+        }
+        // A fresh hit is already checked by MouseCellAt. A supplied hit must
+        // still belong to this projection; do not hit-test a second location.
+        var cell = captured ?? MouseCellAt(grid, Mouse.GetPosition(grid));
+        if (!cell.IsValid || cell.Item is not T item ||
+            captured.HasValue && !GridSelectionScope.IsCurrentVisibleCell(grid, cell)) return null;
+        return grid.SelectedCells.Contains(cell) || GridSelectionScope.SelectSingleCell(grid, cell) ? item : null;
     }
 
     internal static T? SelectRow<T>(DataGrid grid, ContextMenuEventArgs e) where T : class
@@ -162,8 +163,7 @@ internal static class ContextMenuTarget
         {
             if (node is DataGridRow row)
             {
-                if (ItemsControl.ItemsControlFromItemContainer(row) != grid ||
-                    row.Item is not T item || !GridSelectionScope.IsCurrentRow(grid, item)) return null;
+                if (ItemsControl.ItemsControlFromItemContainer(row) != grid || row.Item is not T item) return null;
                 return GridSelectionScope.SelectSingleRow(grid, item) ? item : null;
             }
             node = node is Visual || node is Visual3D

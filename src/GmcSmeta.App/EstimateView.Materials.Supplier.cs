@@ -578,6 +578,7 @@ public partial class EstimateView
             if (Fields.TryGetValue(binder.Name, out var property))
             {
                 var overlay=binder.Name is nameof(MaterialsRow.PendingNoteText) or nameof(MaterialsRow.PreviewIdentityUnit)
+                    or nameof(MaterialsRow.PreviewIdentityName) or nameof(MaterialsRow.NameTooltip)
                     ? painted?.Invoke(Display):null;
                 result=property.GetValue(overlay??Display);return true;
             }

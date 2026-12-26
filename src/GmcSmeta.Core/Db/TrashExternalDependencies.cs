@@ -23,6 +23,7 @@ public sealed class TrashDependencyScope
     }
 
     internal bool OwnsObject => _objects.Count != 0;
+    internal long? SingleObject => _objects.Count == 1 ? _objects.Single() : null;
     internal bool OwnsDocument => _contracts.Count != 0;
     internal bool OwnsAgreement => _agreements.Count != 0;
     public bool MatchesObject(long? id) => id is long value && _objects.Contains(value);
@@ -161,15 +162,29 @@ public static partial class SqlServerTrash
         foreach (var table in ExternalDependencyTables)
         {
             if (table.ObjectOnly && !scope.OwnsObject) continue;
+            long? nativeOwner = table is { ObjectOnly: true, Projection: "object_id", ObjectIndex: 0,
+                DocumentIndex: -1, AgreementIndex: -1, PayloadIndex: -1 } ? scope.SingleObject : null;
             // All identifiers in this query come exclusively from the closed
             // list above. The metadata test itself is parameterized.
-            using (var exists = new SqlCommand("SELECT OBJECT_ID(@table,N'U')", conn, tx))
+            using (var exists = new SqlCommand(nativeOwner.HasValue ? """
+                SELECT CASE WHEN OBJECT_ID(@table,N'U') IS NULL THEN NULL
+                    WHEN EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(@table,N'U')
+                      AND name=N'object_id' AND system_type_id=TYPE_ID(N'bigint') AND user_type_id=system_type_id
+                      AND max_length=8 AND is_computed=0) THEN 1 ELSE 0 END;
+                """ : "SELECT OBJECT_ID(@table,N'U')", conn, tx))
             {
                 exists.Parameters.Add("@table", SqlDbType.NVarChar, 128).Value = "dbo." + table.Name;
-                if (exists.ExecuteScalar() is null or DBNull) continue;
+                var shape = exists.ExecuteScalar();
+                if (shape is null or DBNull) continue;
+                if (nativeOwner.HasValue && !Equals(shape, 1)) nativeOwner = null; // retain the original decoder
             }
-            using var check = new SqlCommand(
-                $"SELECT {table.Projection} FROM dbo.[{table.Name}] WITH (HOLDLOCK)", conn, tx);
+            // This native BIGINT is the whole relation: one matching row proves a dependency.
+            // Return 0/1 rows, retaining HOLDLOCK; without a leading index SQL may still scan.
+            // JSON archives and any nonstandard column shape retain the complete decoder.
+            using var check = new SqlCommand(nativeOwner.HasValue
+                ? $"SELECT TOP(1) object_id FROM dbo.[{table.Name}] WITH (HOLDLOCK) WHERE object_id=@owner"
+                : $"SELECT {table.Projection} FROM dbo.[{table.Name}] WITH (HOLDLOCK)", conn, tx);
+            if (nativeOwner is long ownerId) check.Parameters.Add("@owner", SqlDbType.BigInt).Value = ownerId;
             using var reader = check.ExecuteReader();
             while (reader.Read())
             {

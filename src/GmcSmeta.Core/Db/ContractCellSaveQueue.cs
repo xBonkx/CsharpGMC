@@ -127,7 +127,7 @@ public sealed class ContractCellSaveQueue
         EnqueueMaterialInputAfterSupplier(note,reservation,prior,predecessor,null);
 
     internal Task<Receipt> EnqueueMaterialInputAfterSupplier(SqlWritePreparedCommand next, OrderedWriteGate.Ticket reservation,
-        SqlWritePreparedCommand prior, Task<Receipt> predecessor, SqlEstimateIdentityOriginal? unitOrigin)
+        SqlWritePreparedCommand prior, Task<Receipt> predecessor, SqlEstimateIdentityOriginal? identityOrigin)
     {
         if (_scoped is null || !_scoped.Owns(prior.Intent) || !_scoped.Owns(next.Intent) ||
             prior.Adapter is not SqlProcurementFieldCommand {IsOwnedSummarySupplier:true} supplier ||
@@ -136,12 +136,13 @@ public sealed class ContractCellSaveQueue
             prior.Intent.Changes is not [{Target:{Entity:SqlWriteEntity.Procurement,Field:"source"} companion},
                 {Target:{Entity:SqlWriteEntity.Procurement,Field:"supplier_id"} value,Expected.Value:long oldId,Desired.Value:long newId}] ||
             companion.Id!=value.Id || oldId<=0 || newId<=0 || oldId==newId || supplier.PositionIds.Contains(target.Id) ||
-            !(unitOrigin is null
+            !(identityOrigin is null
                 ? target.Field=="cost_note" && next.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true} note && ReferenceEquals(next.Intent,note.Intent)
-                : target.Field=="unit" && unitOrigin.Owner.ContractId==supplier.ContractId &&
-                  next.Adapter is SqlEstimateIdentityCommand {IsCostTabRootText:true} &&
-                  SqlEstimateIdentityCommand.IndependentRootInput.Capture(unitOrigin,next,target.Id) is {IsIdentity:true} &&
-                  IndependentExceptMembership(unitOrigin.Owner.ContractId)))
+                : next.Adapter is SqlEstimateIdentityCommand {IsCostTabRootText:true} identity &&
+                  (target.Field=="unit" || target.Field=="name" && identity.RetainedCatalogId is >0) &&
+                  identityOrigin.Owner.ContractId==supplier.ContractId &&
+                  SqlEstimateIdentityCommand.IndependentRootInput.Capture(identityOrigin,next,target.Id) is {IsIdentity:true} &&
+                  IndependentExceptMembership(identityOrigin.Owner.ContractId)))
         {
             DiscardUnusedReservation(reservation);
             throw new InvalidOperationException("Требуется смена поставщика другой позиции.");

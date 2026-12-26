@@ -2701,8 +2701,9 @@ public partial class EstimateView
             e.Handled = true;
             return;
         }
-        var ids = SummarySelectedIds();
-        var selection = GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>().ToArray();
+        var selectedRows = GridSelectionScope.Rows(SummaryGrid);
+        var ids = SummarySelectedIds(selectedRows);
+        var selection = selectedRows.OfType<SummaryRow>().ToArray();
         var supplierIds = _scopedReadNonce is null ? SummarySupplierIds() : Array.Empty<long>();
         var supplierBatch = CaptureScopedSummarySupplierSelection(selection);
         var contractId = _contractId;
@@ -2877,12 +2878,23 @@ public partial class EstimateView
         return value;
     }
 
-    private List<long> SummarySelectedIds()
+    private List<long> SummarySelectedIds() => SummarySelectedIds(GridSelectionScope.Rows(SummaryGrid));
+
+    private static List<long> SummarySelectedIds(IEnumerable<object> selectedRows)
     {
-        return SummaryCommandPolicy.ExactPositionSelection(GridSelectionScope.Rows(SummaryGrid).Select(item =>
+        return SummaryCommandPolicy.ExactPositionSelection(selectedRows.Select(item =>
             item is SummaryRow { IsTransport: false } row
                 ? (row.Kind,row.PositionId,(IReadOnlyList<long>)row.MemberIds)
                 : ("",0L,(IReadOnlyList<long>)Array.Empty<long>()))).ToList();
+    }
+
+    // Recheck both the mounted ordered references and their exact physical membership
+    // against one fresh selection. Nothing is retained across dialog/FIFO callbacks.
+    private bool SummaryMarkupSelectionCurrent(SummaryRow[] expected, HashSet<long> ids)
+    {
+        var current = GridSelectionScope.Rows(SummaryGrid);
+        return current.SequenceEqual<object>(expected, ReferenceEqualityComparer.Instance) &&
+            ids.SetEquals(SummarySelectedIds(current));
     }
 
     private bool ScopedSummaryMarkupReady(IReadOnlyList<long> ids, bool allRows)
@@ -2945,8 +2957,7 @@ public partial class EstimateView
                 !HasGridEdit(SummaryGrid) && filter == _summaryTransportFilterVersion &&
                 ReferenceEquals(items, SummaryGrid.ItemsSource) &&
                 ScopedSummaryFillEmptyMarkupScope(selection, selectedIds.Count, financial.Original)) && (allRows ||
-                selection.SequenceEqual(GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>(), ReferenceEqualityComparer.Instance) &&
-                selectedIds.SetEquals(SummarySelectedIds()));
+                SummaryMarkupSelectionCurrent(selection, selectedIds));
         bool Ready() => !_scopedWritePending && ScopedSummaryInputReady(estimate) && OwnerCurrent();
         var caption = onlyEmpty ? "Заполнить пустую розницу СМР" :
             allRows ? "Наценка на все позиции" : "Наценка на выбранные позиции";
@@ -3043,8 +3054,8 @@ public partial class EstimateView
         if (!SummarySnapshotReady || _estimate?.Locked != false || revision != _summaryRevision ||
             !SummaryWriteReady || contractId != _contractId || connection != _sqlConnectionString ||
             !ReferenceEquals(data, _costSummaryData) || load != _summaryLoadVersion || mode != _summaryMode ||
-            !new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(r => r.Id) : SummarySelectedIds()) ||
-            !allRows && !selection.SequenceEqual(GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>(), ReferenceEqualityComparer.Instance))
+            !(allRows ? new HashSet<long>(ids).SetEquals(SummaryRecs.Select(r => r.Id)) :
+                SummaryMarkupSelectionCurrent(selection, new HashSet<long>(ids))))
         {
             SetStatus("Выбор или данные изменились. Откройте диалог снова.", true);
             return;
