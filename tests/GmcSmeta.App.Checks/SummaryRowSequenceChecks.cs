@@ -122,6 +122,7 @@ internal static class SummaryRowSequenceChecks
         GmcSmeta.App.Checks.SummarySingleWorkDisplayChecks.Run();
         CheckAggregateLabelPublication();
         SummaryFilteredLabelChecks.Run();
+        SummaryFinancialIndexChecks.Run();
         var original = Enumerable.Range(1, 25000).Select(i => new Row
         {
             PositionId = i, MemberIds = new long[] { i }, Name = "Позиция",

@@ -8,10 +8,10 @@ public partial class EstimateView
 {
     private sealed record CrossSummaryPainted(SummaryProjection Result,CostMissingPriceIndex Missing,SummaryProjectionOptions Options,
         IReadOnlyDictionary<long,CostSummaryGroupDelta> Deltas);
-    private sealed record CrossSummaryHeader(SummaryRow Header,SummaryRow Total,long SystemId,string Title,long[] Members,bool Collapsed,
+    internal sealed record CrossSummaryHeader(SummaryRow Header,SummaryRow Total,long SystemId,string Title,long[] Members,bool Collapsed,
         long[] MountedMembers,SummaryRow DetachedHeader,CostSummaryGroupDelta? Delta,
         IReadOnlyDictionary<long,SummaryKpGroupProjection> MountedGroups,SummaryKpMembership? MountedMembership);
-    private sealed record CrossSummarySparse(SummaryProjection Projection,IReadOnlyDictionary<SummaryRow,SummaryRow> Labels,
+    internal sealed record CrossSummarySparse(SummaryProjection Projection,IReadOnlyDictionary<SummaryRow,SummaryRow> Labels,
         CostMissingPriceIndex Missing,IReadOnlyDictionary<long,CostSummaryGroupDelta> Deltas);
     private sealed record CrossSummaryFinancialFrame(CrossFinancialCostSource Source,CostSummaryData Data,SummaryProjection Baseline,
         SummaryRow Row,SummaryRow Paint,CrossSummaryPainted Projection,
@@ -66,7 +66,7 @@ public partial class EstimateView
     // One exact affected system, with the same header formatter and exact
     // document amount snapshot. Advance only the native changed row and the
     // missing-price histogram, keeping the prior accepted system witness.
-    private static CrossSummarySparse? PrepareCrossSummarySparse(SummaryProjection previous,CostSummaryData next,
+    internal static CrossSummarySparse? PrepareCrossSummarySparse(SummaryProjection previous,CostSummaryData next,
         CrossSummaryHeader scope,IReadOnlyDictionary<SummaryRow,SummaryRow>? priorLabels,
         CostMissingPriceIndex missing,IReadOnlyDictionary<long,CostSummaryGroupDelta>? priorDeltas,CancellationToken token)
     {
@@ -115,6 +115,12 @@ public partial class EstimateView
         return new(projection,labels,missing,deltas);
     }
 
+    // A row lookup and the first sparse overlay must use the SAME row buffer.
+    // Never use an equal-looking index from another visit or create one on Enter.
+    internal static CostSummaryAmounts.Snapshot? SummaryFinancialIndex(SummaryProjection? projection,CostSummaryData data) =>
+        projection is {Filtered:false,IndexedAmounts:{} seed} && ReferenceEquals(projection.AmountSnapshot.Data,data) &&
+        ReferenceEquals(CostSummaryAmounts.PreparedIndex(projection.AmountSnapshot),seed) ? seed : null;
+
     private CrossFinancialRootPaint? PrepareSummaryCrossFinancialRootPaint(CrossFinancialCostSource source)
     {
         if(_crossSummaryFinancialFrame is not null || _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible ||
@@ -122,8 +128,10 @@ public partial class EstimateView
             _costSummaryData is not {} data || _summaryAggregateBaseline is not {} baseline || baseline.Filtered ||
             !ReferenceEquals(data,baseline.AmountSnapshot.Data) || !ReferenceEquals(_summaryPublishedAmounts,baseline.AmountSnapshot) ||
             SummaryGrid is not {ItemsSource:{} items} grid || _summaryPublishedKpGroups is not {} groups ||
-            MountedSummaryHeaders(baseline,grid,groups,_summaryViewRestoreGeneration) is not {} mounted ||
-            !CostRowPreview.TryGetUniqueById(data.Rows,source.Ticket.Position,SqlServerCostSummary.PreviewRowId,out var native) ||
+            MountedSummaryHeaders(baseline,grid,groups,_summaryViewRestoreGeneration) is not {} mounted)return null;
+        var seed=SummaryFinancialIndex(baseline,data);
+        var display=seed?.Data??data;
+        if(!CostRowPreview.TryGetUniqueById(display.Rows,source.Ticket.Position,SqlServerCostSummary.PreviewRowId,out var native) ||
             native is not {ProcurementIdentityKnown:true,Fact:false,FactPrice:null,Kids:false,Work:false} ||
             native.NativeProcurementId!=source.Ticket.Before.ProcurementId ||
             !CrossFinancialAmountMatches(source.Ticket.Before.Quantity,native.Qty,true) ||
@@ -188,12 +196,13 @@ public partial class EstimateView
                 var costTask=Task.Run(()=>
                 {
                     var token=request.Token;
-                    if(SqlServerCostSummary.OverlaySummaryMoney(data,[money],CostMissingPrice.None,out var same,token) is not {} next ||
+                    if(SqlServerCostSummary.OverlaySummaryMoney(display,[money],CostMissingPrice.None,out var same,token) is not {} next ||
                         !same)return (Data:(CostSummaryData?)null,Sparse:(CrossSummarySparse?)null);
                     // The existing amount snapshot and group use exact native
                     // row deltas. Only document scalars await the shared KP
                     // task; they do not require a second row calculation.
-                    return (Data:next,Sparse:scope is null?null:PrepareCrossSummarySparse(baseline,next,scope,null,missing,null,token));
+                    var basis=seed is null?baseline:baseline with {AmountSnapshot=seed};
+                    return (Data:next,Sparse:scope is null?null:PrepareCrossSummarySparse(basis,next,scope,null,missing,null,token));
                 },request.Token);
                 await Task.WhenAll(parentTask,costTask);
                 var computed=await costTask;
@@ -293,8 +302,7 @@ public partial class EstimateView
             _scopedSummaryPlans is not {} plans || !plans.TryGetValue(id,out var operand) ||
             basis.FinancialRoots?.Operands.TryGetValue(id,out var proved)!=true || !ReferenceEquals(operand,proved) ||
             _costSummaryData is not {} data || !CostRowPreview.TryGetUniqueById(
-                workRate && _summaryAggregateBaseline is {IndexedAmounts:{} seed} aggregate &&
-                ReferenceEquals(aggregate.AmountSnapshot.Data,data) ? seed.Data.Rows : data.Rows,
+                SummaryFinancialIndex(_summaryAggregateBaseline,data)?.Data.Rows ?? data.Rows,
                 id,SqlServerCostSummary.PreviewRowId,out var native) ||
             native is not {ProcurementIdentityKnown:true,FactPrice:null,Fact:false,Kids:false,Work:false} ||
             native.NativeProcurementId!=operand.ProcurementId || operand.Fact.Value is not null ||

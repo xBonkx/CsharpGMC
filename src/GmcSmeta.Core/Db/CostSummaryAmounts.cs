@@ -79,14 +79,18 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
     // is a display/verified delta source only; every row is the same reference
     // and no second arithmetic traversal is required.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Snapshot,Snapshot> indexedSnapshots=new();
+    // Dispatcher-side consumers may borrow a completed index, never build it.
+    // Key by this exact immutable fold, not equivalent values or row count.
+    internal static Snapshot? PreparedIndex(Snapshot source) => !source.Exact ? null :
+        CostRowPreview.HasMatchingIndex(source.Data.Rows,SqlServerCostSummary.PreviewRowId) ? source :
+        indexedSnapshots.TryGetValue(source,out var cached) ? cached : null;
+
     internal static Snapshot? TryPrepareIndexedSnapshot(Snapshot source,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
-        if(!source.Exact)return null;
+        if(PreparedIndex(source) is {} cached)return cached;
         var data=source.Data;
-        if(CostRowPreview.HasMatchingIndex(data.Rows,SqlServerCostSummary.PreviewRowId))return source;
-        if(data.Rows is not SqlServerCostSummary.OpeningRows rows || !rows.IsOwner(data))return null;
-        if(indexedSnapshots.TryGetValue(source,out var cached))return cached;
+        if(!source.Exact || data.Rows is not SqlServerCostSummary.OpeningRows rows || !rows.IsOwner(data))return null;
         var indexed=data with {Rows=SqlServerCostSummary.OwnFinancialRows(data.Rows,token)};
         var prepared=new Snapshot(indexed,source.Amounts,source.Exact,source.NoCost);
         return indexedSnapshots.GetValue(source,_=>prepared);
