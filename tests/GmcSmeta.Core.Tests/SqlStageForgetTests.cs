@@ -421,7 +421,23 @@ public sealed class SqlStageForgetTests
         Assert.Equal(op,command.Intent.AtomicGroupId);
         Assert.Equal(new long[]{17,18},command.Intent.Changes.Select(c=>c.Target.Id));
         Assert.All(command.Intent.Changes,c=>{Assert.True(SqlTrashForgetCommand.IsTrashOnlyTarget(c.Target));Assert.Null(c.Desired.Value);});
-        Assert.Equal(2,command.Intent.Expectations.Count);
+        // SqlWriteIntent also retains every changed target's exact original,
+        // in addition to the immutable deletion receipt/audit-basis witness.
+        Assert.Equal(4,command.Intent.Expectations.Count);
+        foreach(var basis in new[]{a,b})
+        {
+            var trash=Original(basis);
+            var single=SqlTrashForgetCommand.CreateOwnedSchema32(nonce,trash,op,session);
+            var actual=command.Intent.Expectations.Where(e=>e.Target.Entity==SqlWriteEntity.Trash&&
+                e.Target.Id==trash.Entry.Id).ToArray();
+            Assert.Equal(single.Intent.Expectations.ToArray(),actual);
+            Assert.Equal(new[]{"snapshot","stage_forget_basis"},actual.Select(e=>e.Target.Field));
+            Assert.Equal(SqlWriteValue.From(trash.Digest),actual[0].Expected);
+            Assert.IsType<string>(actual[1].Expected.Value);
+        }
+        var anotherAudit=SqlTrashForgetCommand.CreateOwnedBatchSchema32(nonce,
+            [Original(a),Original(b with{DeleteAuditId=108})],op,session);
+        Assert.NotEqual(command.Intent.RequestFingerprint,anotherAudit.Intent.RequestFingerprint);
         Assert.Equal(command.Intent.RequestFingerprint,
             SqlTrashForgetCommand.CreateOwnedBatchSchema32(nonce,[Original(b),Original(a)],op,session).Intent.RequestFingerprint);
         var parent=new SqlWriteScopePlan([new(new(SqlWriteEntity.Contract,20,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive)]);
