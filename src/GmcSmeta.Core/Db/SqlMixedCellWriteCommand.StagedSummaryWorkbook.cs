@@ -237,10 +237,40 @@ public sealed partial class SqlMixedCellWriteCommand
             if(reader.ReadByte()!=(byte)part.PartKind || !reader.ReadBytes(32).SequenceEqual(Convert.FromHexString(part.Intent.RequestFingerprint)) ||
                 reader.ReadInt32()!=part.ArtifactBytes)throw InvalidStaged();
             if(part.ArtifactBytes==0)continue;
-            var artifact=new byte[part.ArtifactBytes];reader.BaseStream.ReadExactly(artifact);artifacts[i]=artifact;
+            var artifact=new byte[part.ArtifactBytes];reader.BaseStream.ReadExactly(artifact);
+            // Every generated native child uses the established protected
+            // generated-ID header. Validate its own operation fingerprint,
+            // not just the fingerprint in the outer index.
+            using var childReader=new BinaryReader(new MemoryStream(artifact,writable:false));
+            if(!SqlWriteBinaryCodec.MatchesJournalIdentity(childReader,1,part.Intent.OperationId,part.Intent.ClientSessionId,
+                part.Intent.ProtocolEpoch,part.Intent.RequestFingerprint) ||
+                SqlWriteBinaryCodec.ReadGuid(childReader)!=Guid.ParseExact(FixtureNonce!,"N"))throw InvalidStaged();
+            artifacts[i]=artifact;
         }
         if(reader.BaseStream.Position!=reader.BaseStream.Length)throw InvalidStaged();
         return artifacts;
+    }
+
+    internal SqlWriteReceipt HydrateRecordedStagedSummary(SqlConnection conn,SqlTransaction tx,SqlWriteReceipt plain)
+    {
+        var staged=stagedWorkbook??throw InvalidStaged();
+        if(plain.OperationId!=Intent.OperationId || plain.ClientSessionId!=Intent.ClientSessionId ||
+            plain.RequestFingerprint!=Intent.RequestFingerprint)throw InvalidStaged();
+        var envelope=SqlWriteGeneratedIds.ReadPayload(conn,tx,new SqlWriteGeneratedIds.RequestIdentity(Intent),EnvelopeSize(staged),default)
+            ??throw InvalidStaged();
+        var receipt=new SqlWriteReceipt(Intent,plain.Changes){GeneratedIdentity=envelope};
+        var artifacts=DecodeStagedEnvelope(receipt);
+        // Link receipts also carry cross-domain generated identity. Prove
+        // their typed pairing without reading mutable business rows; a
+        // later peer edit must not erase the already confirmed own COMMIT.
+        if(stagedLink is not null || stagedRetained is not null)
+        {
+            var byTarget=receipt.Changes.ToDictionary(c=>c.Target);
+            var children=staged.Select((p,i)=>ChildReceipt(p,receipt,artifacts[i],byTarget)).ToArray();
+            if(stagedLink is not null)_=ResolveTerminalLink(staged,children);
+            if(stagedRetained is not null)_=ResolveRetainedTerminal(staged,children);
+        }
+        return receipt;
     }
 
     private static SqlWriteReceipt ChildReceipt(SqlSummaryWorkbookPart part,SqlWriteReceipt outer,byte[]? artifact,

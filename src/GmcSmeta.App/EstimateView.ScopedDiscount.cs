@@ -1884,7 +1884,7 @@ public partial class EstimateView
         var cursor = _scopedCursor;
         if(cursor is null || !ScopedQueueIntentCurrent(pending.Command,connectionString,nonce,cursor.ProtocolEpoch))return false;
         var result = await Task.Run(() =>
-            SqlWriteExecutor.ReconcileOwnedSchema32(connectionString, nonce, pending.Command.Intent));
+            SqlWriteExecutor.ReconcileOwnedSchema32(connectionString, nonce, pending.Command));
         // A recovery read must not publish history or release the pending guard
         // into a detached or newer visit of this editor.
         if (_detached || visit != _scopedEstimateVisit || !ReferenceEquals(_scopedUnresolved,pending) ||
@@ -2253,7 +2253,7 @@ public partial class EstimateView
             {
                 // Journal lookup/fence only; a possible COMMIT is never replayed.
                 execution = await Task.Run(() =>
-                    SqlWriteExecutor.ReconcileOwnedSchema32(connectionString, nonce, prepared.Intent));
+                    SqlWriteExecutor.ReconcileOwnedSchema32(connectionString, nonce, prepared));
                 unknown = !SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, prepared.Intent, execution, journalOnly: true) &&
                     !SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, execution);
             }

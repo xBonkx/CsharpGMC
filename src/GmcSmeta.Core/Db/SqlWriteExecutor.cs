@@ -157,7 +157,11 @@ public static class SqlWriteExecutor
         return Run(connectionString, intent, prepared.ExecutionScope, (conn, tx, prior) =>
         {
             if (prior.State != SqlWriteJournalState.NotRecorded)
+            {
+                if(prior.State==SqlWriteJournalState.Recorded && adapter is SqlMixedCellWriteCommand {UsesStagedSummaryWorkbook:true} recorded)
+                    prior=SqlWriteJournalResult.Recorded(recorded.HydrateRecordedStagedSummary(conn,tx,prior.Receipt!));
                 return (prior, prior.State == SqlWriteJournalState.Recorded);
+            }
             adapter.Validate(conn, tx, intent);
             if(adapter is SqlMixedCellWriteCommand {UsesStagedSummaryWorkbook:true} workbook)
                 return (SqlWriteJournalResult.Recorded(workbook.ApplyAndRecordStagedSummary(conn,tx,intent)),false);
@@ -380,7 +384,26 @@ public static class SqlWriteExecutor
         return ReconcileCore(connectionString, intent, nonce);
     }
 
-    private static SqlWriteExecutionResult ReconcileCore(string connectionString, SqlWriteIntent intent, string? schema32FixtureNonce)
+    internal static SqlWriteExecutionResult ReconcileOwnedSchema32(string connectionString,string nonce,SqlMixedCellWriteCommand workbook)
+    {
+        if(!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || !workbook.UsesStagedSummaryWorkbook || workbook.FixtureNonce!=nonce)
+            throw new InvalidOperationException("Exact staged Summary workbook recovery required.");
+        return ReconcileCore(connectionString,workbook.Intent,nonce,workbook);
+    }
+
+    internal static SqlWriteExecutionResult ReconcileOwnedSchema32(string connectionString,string nonce,SqlWritePreparedCommand prepared)
+    {
+        if(prepared.Adapter is SqlMixedCellWriteCommand {UsesStagedSummaryWorkbook:true} workbook)
+        {
+            if(prepared.FixtureNonce!=nonce || !ReferenceEquals(prepared.Intent,workbook.Intent))
+                throw new InvalidOperationException("Exact staged Summary workbook recovery required.");
+            return ReconcileOwnedSchema32(connectionString,nonce,workbook);
+        }
+        return ReconcileOwnedSchema32(connectionString,nonce,prepared.Intent);
+    }
+
+    private static SqlWriteExecutionResult ReconcileCore(string connectionString, SqlWriteIntent intent, string? schema32FixtureNonce,
+        SqlMixedCellWriteCommand? stagedSummary=null)
     {
         ArgumentNullException.ThrowIfNull(intent);
         intent.RequireDurableTargets();
@@ -395,7 +418,11 @@ public static class SqlWriteExecutor
         return Run(connectionString, intent, plan, (conn, tx, found) =>
         {
             if (found.State != SqlWriteJournalState.NotRecorded)
+            {
+                if(found.State==SqlWriteJournalState.Recorded && stagedSummary is not null)
+                    found=SqlWriteJournalResult.Recorded(stagedSummary.HydrateRecordedStagedSummary(conn,tx,found.Receipt!));
                 return (found, found.State == SqlWriteJournalState.Recorded);
+            }
             // Preparation already checked epoch and absence under the same exclusive operation lock.
             // An old epoch plus missing history never reaches the fence.
             return (SqlWriteReceiptStore.FenceKnownMissing(conn, tx, intent), false);
