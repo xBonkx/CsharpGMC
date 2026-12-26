@@ -456,6 +456,21 @@ internal static class SqlPlainPositionRead
                 ? targets.Where(t => t.ContractId != owner || !ids.Contains(t.PositionId)).ToArray() : targets;
     }
 
+    // The full Estimate opening already obtained c.company_id in its native
+    // identity query. This is negative evidence ONLY: PlainOwnerEligibility
+    // requires an SQL NULL, so no strict root original can be returned. Keep
+    // the current Snapshot, owner and epoch; never infer scalar note/color or
+    // component admission from this exclusion.
+    internal sealed class CompanyRootExclusion(System.Data.Common.DbTransaction source,
+        SqlSectionIdentity owner,SqlWriteFeedCursor cursor)
+    {
+        internal bool Excludes(System.Data.Common.DbConnection conn,System.Data.Common.DbTransaction tx,
+            Guid? expectedEpoch,IReadOnlyList<(long ContractId,long PositionId)> targets) =>
+            owner is {Schema32Fixture:true,Kind:"kp",CompanyId:>0,Locked:false,StageOf:null} &&
+            !cursor.IsPartial && cursor.ProtocolEpoch!=Guid.Empty && expectedEpoch==cursor.ProtocolEpoch && owner.ProtocolEpoch==cursor.ProtocolEpoch &&
+            ReferenceEquals(source,tx) && ReferenceEquals(tx.Connection,conn) && tx.IsolationLevel==IsolationLevel.Snapshot &&
+            targets.Count!=0 && targets.All(t=>t.ContractId==owner.ContractId);
+    }
     // Validate the full selection and its provenance even when every row is
     // excluded by same-Snapshot negative evidence. Both reads reuse this gate.
     internal static IReadOnlyList<(long ContractId, long PositionId)> PrepareReviewTargets(
@@ -481,9 +496,17 @@ internal static class SqlPlainPositionRead
     // Keep linked/mapped contracts outside the first narrow note candidate.
     internal static IReadOnlyList<long> ReviewSchema32NoteTargets(SqlConnection conn, SqlTransaction tx, string nonce,
         IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default,
-        bool allowSignedPurchase = false, MaterialRootReview? materialRootReview = null)
+        bool allowSignedPurchase = false, MaterialRootReview? materialRootReview = null,
+        CompanyRootExclusion? companyRootExclusion = null, Guid? expectedEpoch = null)
     {
         targets = PrepareReviewTargets(conn, tx, nonce, targets, token, materialRootReview);
+        token.ThrowIfCancellationRequested();
+        if (companyRootExclusion?.Excludes(conn,tx,expectedEpoch,targets)==true)
+        {
+            GmcSmeta.Core.StartupTrace.Sample("estimate_strict_company_roots_review_skipped",targets.Count,
+                (targets.Count+SqlNoteWriteBaseline.MaxRefreshPositions-1)/SqlNoteWriteBaseline.MaxRefreshPositions);
+            return Array.Empty<long>();
+        }
         var eligible = new List<long>();
         foreach (var chunk in targets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
         {

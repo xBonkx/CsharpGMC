@@ -2095,7 +2095,8 @@ public partial class EstimateView
         int contractId, EstimateDocument? document, CancellationToken token, bool includeCostNote = false,
         Guid? expectedEpoch = null, bool noteOnly = false, IReadOnlyCollection<long>? componentNumericIds = null,
         bool includeEstimateColor = false, bool noteAdapterEnabled = true,
-        IReadOnlyCollection<long>? materialNoteReadbackIds = null, bool completeCursor = false)
+        IReadOnlyCollection<long>? materialNoteReadbackIds = null, bool completeCursor = false,
+        SqlPlainPositionRead.CompanyRootExclusion? companyRootExclusion = null)
     {
         // Locked linked documents may read back only the exact pending
         // internal note targets; customer notes remain unavailable.
@@ -2123,7 +2124,8 @@ public partial class EstimateView
             return ReadScopedCellsForIds(conn, tx, nonce, contractId, ordinaryIds,
                 document.Locked ? SqlPositionFeedFields.PurchasePrice : SqlPositionFeedFields.FormulaNumeric,
                 token, expectedEpoch: expectedEpoch, maxRows: EstimateDragPlan.MaxPositions,
-                componentAreaIds: ordinaryAreaChildren, manualAreaIds: manualAreaIds);
+                componentAreaIds: ordinaryAreaChildren, manualAreaIds: manualAreaIds,
+                companyRootExclusion: companyRootExclusion);
         }
         var materialParentIds = includeCostNote && !noteOnly
             ? document.Rows.Where(r => r.IsSub && r.ParentPositionId is > 0)
@@ -2147,7 +2149,8 @@ public partial class EstimateView
             includeEstimateBasis: document.BasisAllowed && !document.Locked,
             materialNoteIds: includeCostNote ? materialNoteReadbackIds : null,
             combineEstimateRoots: completeCursor && !noteOnly && !document.Locked && !document.MoneyFromStages &&
-                document.ContractId == contractId && (document.Form is "" or "kp") && expectedEpoch is Guid epoch && epoch != Guid.Empty);
+                document.ContractId == contractId && (document.Form is "" or "kp") && expectedEpoch is Guid epoch && epoch != Guid.Empty,
+            companyRootExclusion: companyRootExclusion);
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
@@ -2161,7 +2164,7 @@ public partial class EstimateView
         List<SqlPurchasePriceOriginal>? pairNative = null, SqlPlainPositionRead.MaterialRootReview? materialRootReview = null,
         bool combineEstimateRoots = false, SqlMaterialsSnapshotRead.PlainRoots? materialOpening = null,
         IReadOnlyDictionary<long,SqlPositionFeedFields>? literalMasks = null,bool literalFinancial=false,
-        Action? materialRootBudgetExceeded=null)
+        Action? materialRootBudgetExceeded=null,SqlPlainPositionRead.CompanyRootExclusion? companyRootExclusion=null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
@@ -2245,7 +2248,8 @@ public partial class EstimateView
                     .Select(t => t.PositionId).ToArray()
                 : primaryAdmitted ? SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce, reviewTargets, token,
                     allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields,
-                    materialRootReview: materialRootReview).ToArray()
+                    materialRootReview: materialRootReview, companyRootExclusion: companyRootExclusion,
+                    expectedEpoch: expectedEpoch).ToArray()
                 : Array.Empty<long>();
             IEnumerable<(SqlPositionFeedProjection.Result Projection,int Rows)> ReadRootProjections()
             {

@@ -625,8 +625,13 @@ public partial class EstimateView
             // general financial/cell identity. Keep it separate at publication.
             var historicalSparse=companySparse?.Financial.Original.HistoricalSale is not null?companySparse.Financial:null;
             SqlSectionIdentity? structureIdentity = companySparse?.Identity?.Owner;
+            SqlPlainPositionRead.CompanyRootExclusion? companyRootExclusion=null;
             if (historicalSparse is null && structureIdentity is null && (metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest && !document.Locked)
-                try { structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct, renameAndOrder: true); }
+                try
+                {
+                    structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct, renameAndOrder: true);
+                    if (structureIdentity.CompanyId is >0) companyRootExclusion=new(tx,structureIdentity,cursor);
+                }
                 catch (SqlWriteDependencyException) { /* unsupported groups stay read-only */ }
             nativeStructureTiming?.Dispose();
             using var nativeIdentityTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_identity_cells") : null;
@@ -670,6 +675,7 @@ public partial class EstimateView
                 try
                 {
                     var cellOwner = structureIdentity ?? SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn, tx, _contractId, ct);
+                    if (structureIdentity is null && cellOwner.CompanyId is >0) companyRootExclusion=new(tx,cellOwner,cursor);
                     if (retainedHeaderFinancial is not null && displayedIdentity is {EstimateCells:true} unchanged &&
                         unchanged.Nonce==nonce && unchanged.Owner==cellOwner)
                     {
@@ -729,7 +735,7 @@ public partial class EstimateView
                     materialNoteReadbackIds: pending?.Adapter is SqlSchema32NoteCommand
                         ? pending.Intent.Changes.Where(c => c.Target.Field == "cost_note").Select(c => c.Target.Id).ToArray()
                         : materialNoteTail.Length!=0 ? materialNoteTail.Select(w=>w.Receipt.Changes[0].Target.Id).ToArray() : null,
-                    completeCursor: !cursor.IsPartial) : null;
+                    completeCursor: !cursor.IsPartial, companyRootExclusion: companyRootExclusion) : null;
             nativeCellsTiming?.Dispose();
             using var nativeInsertsTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_insertions") : null;
             IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? positionInserts = null;
