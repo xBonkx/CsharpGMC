@@ -13,7 +13,12 @@ internal static class Program
     {
         try
         {
-            if (args.Length != 0 && args is not ["--requisites-only"]) return 2;
+            if (args.Length != 0 && args is not ["--requisites-only"] && args is not ["--spec-update-only"]) return 2;
+            if (args is ["--spec-update-only"])
+            {
+                SpecUpdateReportChecks.Run();
+                return 0;
+            }
             Assert(CentsEqual(33.33,33.33m) && !CentsEqual(33.34,33.33m) && !CentsEqual(33.32,33.33m),
                 "The export financial oracle must reject a one-cent error.");
             if (args.Length == 1 && args[0] == "--requisites-only")
@@ -23,6 +28,7 @@ internal static class Program
             }
             var samples=Environment.GetEnvironmentVariable("GMC_EXPORT_SAMPLE_DIR");
             if(!string.IsNullOrWhiteSpace(samples)) Directory.CreateDirectory(samples);
+            SpecUpdateReportChecks.Run();
             ProcurementExportChecks.Run(samples);
             KsRequisitesChecks.Run(Fixture);
             foreach (var (form, name) in new[]

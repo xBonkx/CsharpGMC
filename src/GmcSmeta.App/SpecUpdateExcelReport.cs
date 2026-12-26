@@ -20,7 +20,7 @@ public static class SpecUpdateExcelReport
         {
             "Изм.", "Дата", "Пользователь", "Файл", "Вид изменения",
             "Система", "Старая система", "Наименование", "Ед. изм.",
-            "Количество до", "Количество после", "Цена, ₽", "Примечание"
+            "Количество до", "Количество после", "Цена, ₽", "Примечание", "ID позиции"
         };
         for (var col = 0; col < headers.Length; col++)
             sheet.Cell(1, col + 1).Value = headers[col];
@@ -50,13 +50,15 @@ public static class SpecUpdateExcelReport
         headerRange.Style.Alignment.WrapText = true;
         sheet.SheetView.FreezeRows(1);
         sheet.Range(1, 1, currentRow - 1, headers.Length).SetAutoFilter();
-        foreach (var col in new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 })
+        foreach (var col in Enumerable.Range(1, headers.Length))
             sheet.Column(col).Width = col switch
             {
-                4 => 42, 6 or 7 => 26, 8 => 55, 13 => 58,
+                4 => 42, 6 or 7 => 26, 8 => 55, 13 => 58, 14 => 24,
                 2 => 20, 10 or 11 or 12 => 16, _ => 17
             };
-        sheet.Columns(10, 12).Style.NumberFormat.Format = "#,##0.00";
+        sheet.Columns(10, 11).Style.NumberFormat.Format = "#,##0.######";
+        sheet.Column(12).Style.NumberFormat.Format = "#,##0.00";
+        sheet.Column(14).Style.NumberFormat.Format = "@";
         sheet.Column(8).Style.Alignment.WrapText = true;
         sheet.Column(13).Style.Alignment.WrapText = true;
         var summary = workbook.Worksheets.Add("Ревизии");
@@ -120,5 +122,8 @@ public static class SpecUpdateExcelReport
         if (Number("new_qty") is double after) sheet.Cell(row, 11).Value = after;
         if (Number("price") is double price) sheet.Cell(row, 12).Value = price;
         sheet.Cell(row, 13).Value = Get("warn");
+        // JSON contains the persisted native position ID. Excel's numeric
+        // cells would round long IDs, so keep its exact source text.
+        sheet.Cell(row, 14).Value = Get("pos_id");
     }
 }

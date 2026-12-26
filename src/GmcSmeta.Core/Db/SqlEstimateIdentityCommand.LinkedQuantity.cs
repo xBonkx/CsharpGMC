@@ -30,8 +30,30 @@ internal sealed partial class SqlEstimateIdentityCommand
             => (this.identity,this.financial,this.document,this.floor,this.fixedStage,this.fixedSum,this.roots)=
                 (identity,financial,document,floor,fixedStage,fixedSum,roots.ToFrozenDictionary());
 
-        private static bool Owner(SqlSectionIdentity owner) => owner is {Schema32Fixture:true,Kind:"kp",CompanyId:>0,
+        internal static bool Owner(SqlSectionIdentity owner) => owner is {Schema32Fixture:true,Kind:"kp",CompanyId:>0,
             AgreementId:null,BaseContractId:null,StageOf:null,Locked:false,Form:"" or "kp",AnnexNumber:""};
+
+        internal static bool TryFixedStage(SqlLinkedFinancialGraph.Snapshot graph,SqlSectionIdentity owner,
+            CancellationToken token,out long stage,out double sum)
+        {
+            var cells=graph.Cells;
+            SqlWriteValue? Cell(SqlWriteEntity entity,long id,string field)=>cells.GetValueOrDefault(new(entity,id,field));
+            bool Is(SqlWriteEntity entity,long id,string field,object? value)=>Cell(entity,id,field)?.MatchesNative(value)==true;
+            const SqlWriteEntity C=SqlWriteEntity.Contract;
+            // Keep one exact locked non-rest target. Quantity DML never refreshes
+            // stage price or money. The witness is held (not changed) through ACK.
+            stage=0;sum=0;
+            foreach(var (key,value) in cells)
+            {
+                token.ThrowIfCancellationRequested();
+                if(key.Entity==C && key.Field=="stage_of" && key.Id!=owner.ContractId && value.MatchesNative(owner.ContractId) &&
+                    Is(C,key.Id,"kind","kp") && Is(C,key.Id,"object_id",owner.ObjectId) && Is(C,key.Id,"stage_rest",false) &&
+                    Is(C,key.Id,"locked",true) && Cell(C,key.Id,"stage_sum")?.Value is double target &&
+                    double.IsFinite(target) && target>=0 && (stage==0 || key.Id<stage))
+                {stage=key.Id;sum=target;}
+            }
+            return stage>0;
+        }
 
         internal static LinkedQuantitySeries? Capture(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal identity,
             SqlFinancialGraphOriginal financial,EstimateDocument document,SqlWriteFeedCursor floor,CancellationToken token)
@@ -49,19 +71,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             bool Is(SqlWriteEntity entity,long id,string field,object? value)=>Cell(entity,id,field)?.MatchesNative(value)==true;
             const SqlWriteEntity C=SqlWriteEntity.Contract,P=SqlWriteEntity.Position,S=SqlWriteEntity.System;
             if(!Is(C,owner.ContractId,"smr_mode","sum"))return null;
-            // Keep one exact locked non-rest target. Quantity DML never refreshes
-            // stage price or money. The witness is held (not changed) through ACK.
-            long stage=0; double sum=0;
-            foreach(var (key,value) in cells)
-            {
-                token.ThrowIfCancellationRequested();
-                if(key.Entity==C && key.Field=="stage_of" && key.Id!=owner.ContractId && value.MatchesNative(owner.ContractId) &&
-                    Is(C,key.Id,"kind","kp") && Is(C,key.Id,"object_id",owner.ObjectId) && Is(C,key.Id,"stage_rest",false) &&
-                    Is(C,key.Id,"locked",true) && Cell(C,key.Id,"stage_sum")?.Value is double target &&
-                    double.IsFinite(target) && target>=0 && (stage==0 || key.Id<stage))
-                {stage=key.Id;sum=target;}
-            }
-            if(stage<=0)return null;
+            if(!TryFixedStage(financial.Graph,owner,token,out long stage,out double sum))return null;
             // Reuse the already-decoded row originals. Only linked-root absence
             // predicates absent from those originals need this bounded ID reader.
             var eligible=ReadIds(conn,tx,owner,stage,sum,null,token);
@@ -96,7 +106,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         private static bool MatchesAmount(SqlWriteValue native,decimal shown) => shown>=0 && (native.Value switch
         {null=>shown==0m,double x when double.IsFinite(x) && x>=0=>Money.FromDouble(x)==shown,_=>false});
 
-        private static bool PlainExtra(SqlWriteValue extra)
+        internal static bool PlainExtra(SqlWriteValue extra)
         {
             if(extra.Value is null)return true;
             if(extra.Value is not string text)return false;

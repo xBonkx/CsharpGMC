@@ -348,7 +348,8 @@ public sealed class CatalogPickerWindow : Window
 
     private static bool TryQty(string text, out decimal qty)
     {
-        var normalized = text.Trim().Replace(',', '.');
-        return decimal.TryParse(normalized, NumberStyles.Number, CultureInfo.InvariantCulture, out qty);
+        var parsed = GmcSmeta.Core.NumberText.Parse(text);
+        qty = parsed.GetValueOrDefault();
+        return parsed.HasValue;
     }
 }
