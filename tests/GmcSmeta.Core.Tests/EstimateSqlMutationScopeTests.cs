@@ -100,8 +100,13 @@ public sealed class EstimateSqlMutationScopeTests
         var database = Read("SqlServerDatabase.cs");
         var addPosition = database.IndexOf("private static InsertPositionResult AddPositionCore", StringComparison.Ordinal);
         var baseline = database.IndexOf("RequireDocumentBaseline(conn, tx", addPosition, StringComparison.Ordinal);
-        var archiveCheck = database.IndexOf("IsKpArchived(conn, tx, contractId)", baseline, StringComparison.Ordinal);
-        Assert.True(addPosition >= 0 && baseline > addPosition && archiveCheck > baseline);
+        var apply = database.IndexOf("ApplyAddPosition(conn, tx, contractId", baseline, StringComparison.Ordinal);
+        Assert.True(addPosition >= 0 && baseline > addPosition && apply > baseline);
+        var insert = Read("SqlServerPositions.Insert.cs");
+        var kernel = insert.IndexOf("ApplyAddPosition(", StringComparison.Ordinal);
+        var archiveCheck = insert.IndexOf("SqlServerWorkspace.IsKpArchived(conn, tx, contractId)", kernel, StringComparison.Ordinal);
+        var activeDocument = insert.IndexOf("ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", archiveCheck, StringComparison.Ordinal);
+        Assert.True(kernel >= 0 && archiveCheck > kernel && activeDocument > archiveCheck);
     }
 
 }

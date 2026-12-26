@@ -51,7 +51,11 @@ public sealed class WorkspaceDestructiveScopeSourceTests
         Assert.Contains("allowStageAgreement: stageProof is not null", trash);
         Assert.Contains("TrashRestoreSafety.ValidateSnapshot", trash);
         var write = Source("GmcSmeta.Core/Db/SqlServerWorkspace.cs");
-        Assert.Contains("!ReadDeletionDocumentIds(conn, tx, objectId).SequenceEqual(expectedDocuments.OrderBy(id => id))", write);
+        var ids = write.IndexOf("var documentIds = ReadDeletionDocumentIds(conn, tx, objectId);", StringComparison.Ordinal);
+        var compare = write.IndexOf("expectedDocuments is not null && !documentIds.SequenceEqual(expectedDocuments.OrderBy(id => id))", StringComparison.Ordinal);
+        var save = write.IndexOf("SqlServerTrash.KeepObject(conn, tx, objectId, reviewedSnapshot)", StringComparison.Ordinal);
+        Assert.True(ids >= 0 && compare > ids && save > compare);
+        Assert.Contains("SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, documentId)", write[compare..save]);
         Assert.Contains("SqlServerTrash.KeepContractWithPayload(conn, tx, contractId, expectedObjectId: expectedObjectId, confirmedDiscard: confirmedDiscard)", write);
         Assert.Contains("RequireSingleDeletion(conn, tx, \"objects\", objectId)", write);
         Assert.Contains("RequireSingleDeletion(conn, tx, \"contracts\", contractId)", write);

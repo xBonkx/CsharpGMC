@@ -204,7 +204,10 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("ReferenceEquals(material.Column,column)",owner[cost..costCancel]);
         Assert.Contains("ReferenceEquals(summary.Owner,burst.Cursor)",owner[cost..costCancel]);
         Assert.Contains("ReferenceEquals(content.Tag,totals)",owner[cost..costCancel]);
-        var cancel=owner.IndexOf("EstimateGrid.CancelEdit(DataGridEditingUnit.Cell)",recovery,StringComparison.Ordinal);
+        var preserve=owner.IndexOf("PreserveFailedScopedEditor(burst,[(long)row.Id]",recovery,StringComparison.Ordinal);
+        Assert.True(preserve>recovery);
+        var cancel=owner.IndexOf("EstimateGrid.CancelEdit(DataGridEditingUnit.Cell)",preserve,StringComparison.Ordinal);
+        Assert.True(cancel>preserve);
         Assert.Contains("PreserveFailedScopedEditor(burst,[(long)row.Id],field,editor.Text,row.Source.Name)",owner[recovery..cancel]);
         Assert.DoesNotContain("EnqueueScoped",owner[retain..cancel]);
         var reload = Source("EstimateView.xaml.cs");

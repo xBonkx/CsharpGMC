@@ -27,12 +27,59 @@ public sealed class SparseAndNavigationSourceTests
             var text = File.ReadAllText(file).Replace("\r\n", "\n");
             var lines = text.Split('\n');
             var isQueue = file.EndsWith("EstimateView.QueueSave.cs");
-            var palettePreparation = file.EndsWith("EstimateView.ScopedCells.cs", StringComparison.Ordinal)
-                ? PalettePreparation(text) : null;
-            var palettePendingGuard = palettePreparation is null ? -1 : Array.FindIndex(lines,
-                line => line.Contains("private async Task RunScopedPalettePreparationAsync(", StringComparison.Ordinal)) +
-                Array.FindIndex(palettePreparation.Split('\n'),
-                    line => line.Trim() == "Interlocked.Increment(ref _pendingWrites);");
+            // All exemptions refer to one exact existing preparation/receipt handoff,
+            // not a file or a generic pending flag. Unknown increments still fail below.
+            var preparationGuards = new HashSet<int>();
+            void Preparation(string method, string work, string recheck, string submit)
+            {
+                var first = Array.FindIndex(lines, line => line.Contains(method, StringComparison.Ordinal));
+                Assert.True(first >= 0, method);
+                var pending = Array.FindIndex(lines, first, line => line.Trim() == "Interlocked.Increment(ref _pendingWrites);");
+                Assert.True(pending > first, method);
+                var offset = Array.FindIndex(lines, pending + 1, line => line.Contains(submit, StringComparison.Ordinal));
+                Assert.True(offset > pending, method);
+                var body = string.Join("\n", lines[pending..(offset + 1)]);
+                AssertOrderedPreparation(body, work, "Interlocked.Decrement(ref _pendingWrites);", recheck, submit);
+                Assert.DoesNotContain("EnqueueScoped(", body);
+                Assert.DoesNotContain(".ExecuteNonQuery(", body);
+                Assert.True(preparationGuards.Add(pending));
+            }
+            switch (Path.GetFileName(file))
+            {
+                case "EstimateView.ScopedCells.cs":
+                    Preparation("private async Task RunScopedPalettePreparationAsync(", "prepared = await Task.Run(prepare)",
+                        "if (!current()) throw", "await submit(prepared);");
+                    break;
+                case "EstimateView.CostSummary.cs":
+                    Preparation("private async Task SubmitScopedSummarySinglePriceAsync(", "await Task.Run(() =>",
+                        "if (!Current()) throw", "await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current,");
+                    Preparation("private async Task ApplyScopedSummaryMarkupAsync(", "prepared = await Task.Run(() =>",
+                        "if (!Ready())", "await SubmitPreparedSummaryMarkupAsync(prepared, planIds, caption, input, OwnerCurrent,");
+                    Preparation("private async Task ApplyScopedSummaryTransferAsync(", "prepared = await Task.Run(() =>",
+                        "if (!Ready())", "await SubmitScopedEstimateAsync(prepared,");
+                    break;
+                case "EstimateView.CostSummary.WorkClear.cs":
+                    Preparation("async Task ClearAsync(", "await Task.Run(() =>", "if (!Ready()) throw",
+                        "await SubmitScopedEstimateAsync(prepared, caption, field, string.Empty,");
+                    break;
+                case "EstimateView.Materials.DragDrop.cs":
+                    Preparation("private async Task PrepareReleasedMaterialsTransferAsync(", "prepared = await Task.Run(() =>",
+                        "if (!ReleasedOwnerCurrent())", "await SubmitScopedEstimateAsync(prepared,");
+                    break;
+                case "EstimateView.Materials.cs":
+                    var tail = text[text.IndexOf("private bool EnqueueStandaloneMaterialTail(", StringComparison.Ordinal)
+                        ..text.IndexOf("private bool TrySubmitScopedMaterialsCell(", StringComparison.Ordinal)];
+                    AssertOrderedPreparation(tail, "offer.Queue.EnqueueScoped(note,ticket)", "tail.Accepted.Add(entry);",
+                        "offer.Tail=tail; _submittedMaterialTail=offer;", "private bool CollectDiscountNoteAfter(",
+                        "!ReferenceEquals(offer.Prefix.Command,graph)", "_submittedMaterialTail=null;",
+                        "Interlocked.Increment(ref _pendingWrites);", "CollectScopedCellReceiptsAsync(tail,offer.Queue)");
+                    var collector = Array.FindIndex(lines, line => line.Contains("private bool CollectDiscountNoteAfter(", StringComparison.Ordinal));
+                    Assert.True(collector >= 0);
+                    var pending = Array.FindIndex(lines, collector,
+                        line => line.Trim() == "Interlocked.Increment(ref _pendingWrites);");
+                    Assert.True(preparationGuards.Add(pending));
+                    break;
+            }
             for (var i = 0; i < lines.Length; i++)
             {
                 var line = lines[i].TrimEnd();
@@ -46,11 +93,35 @@ public sealed class SparseAndNavigationSourceTests
                 }
                 // Pure command preparation temporarily owns the UI, not SQL. The
                 // actual palette dispatch is still checked below in ScopedDiscount.
-                if (i == palettePendingGuard) continue;
+                if (preparationGuards.Remove(i)) continue;
                 // Структурный маршрут обязан инвалидировать в пределах двух строк.
                 var around = string.Join("\n", lines.Skip(Math.Max(0, i - 1)).Take(4));
                 Assert.Matches(@"InvalidateSparseReadback\(\)", around);
             }
+            Assert.Empty(preparationGuards);
+        }
+        var app = Path.Combine(RepoRoot(), "src", "GmcSmeta.App");
+        string Read(string name) => File.ReadAllText(Path.Combine(app, name));
+        var submit = Read("EstimateView.ScopedDiscount.cs");
+        AssertOrderedPreparation(submit[submit.IndexOf("private async Task SubmitScopedEstimateAsync(", StringComparison.Ordinal)..],
+            "InvalidateSparseReadback();", "await DispatchScopedEstimateAsync(");
+        Assert.Contains("await SubmitScopedEstimateAsync(prepared, name, field, input", Read("EstimateView.ScopedCells.cs"));
+        Assert.Contains("return SubmitScopedCellAsync(prepared, ids, caption, \"markup\", input, ownerBeforeAdmission: current,",
+            Read("EstimateView.CostSummary.Markup.cs"));
+        var receipt = Read("EstimateView.ScopedCells.cs");
+        AssertOrderedPreparation(receipt[receipt.IndexOf("private async Task CollectScopedCellReceiptsAsync(", StringComparison.Ordinal)..],
+            "var item = burst.Accepted[burst.Next++];", "var receipt = await item.Completion;",
+            "receipt.RequiresScopedReconciliation(_scopedSession, item.Command.Intent)",
+            "await queue.SealScopedAndDrainAsync();", "SqlWriteExecutor.ReconcileOwnedSchema32(");
+    }
+
+    private static void AssertOrderedPreparation(string source, params string[] fragments)
+    {
+        foreach (var fragment in fragments)
+        {
+            var index = source.IndexOf(fragment, StringComparison.Ordinal);
+            Assert.True(index >= 0, $"Expected protected preparation fragment: {fragment}");
+            source = source[(index + fragment.Length)..];
         }
     }
 

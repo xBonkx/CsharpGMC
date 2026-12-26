@@ -56,7 +56,10 @@ public sealed class EstimateMoneyCardSourceTests
         var code = File.ReadAllText(Path.Combine(app, "EstimateView.xaml.cs"));
         Assert.Contains("hasDiscount ? \"ИТОГО со скидкой\" : \"ИТОГО с НДС\"", code);
         Assert.Contains("if(hasDiscount)compact +=", code);
-        Assert.Contains("TotalsSummary.Text=labels.Compact", code);
+        var viewport = File.ReadAllText(Path.Combine(app, "EstimateView.OpeningViewport.cs"));
+        Assert.Contains("SetEstimateMoneyDisplay(", code);
+        Assert.Contains("Set(TotalsSummary, TextBlock.TextProperty, opening is null ? labels.Compact : labels.Compact + loading)", viewport);
+        Assert.Contains("Set(DiscountTotalText, UIElement.VisibilityProperty, labels.HasDiscount ? Visibility.Visible : Visibility.Collapsed)", viewport);
         Assert.DoesNotContain("TotalsSummary.Text +=",code);
         Assert.Contains("MaterialsText.ClearValue(ToolTipProperty)", code);
         var header = File.ReadAllText(Path.Combine(app, "EstimateView.Header.cs"));

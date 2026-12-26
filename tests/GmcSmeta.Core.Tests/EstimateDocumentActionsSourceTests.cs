@@ -342,7 +342,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("includeDiscount: true", scoped);
         Assert.Contains("CreateOwnedSchema32(nonce, original", scoped);
         Assert.Contains("EnqueueScoped(prepared, reservation)", scoped);
-        Assert.Contains("ReconcileOwnedSchema32(connectionString, nonce, prepared.Intent)", scoped);
+        Assert.Contains("ReconcileOwnedSchema32(connectionString, nonce, prepared)", scoped);
         var dispatch = scoped[scoped.IndexOf("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync", StringComparison.Ordinal)..];
         var ownerCheck = dispatch.IndexOf("!ScopedQueueIntentCurrent(prepared, connectionString, nonce, epoch)", StringComparison.Ordinal);
         var reserve = dispatch.IndexOf("var reservation = _scopedOrder.Reserve();", StringComparison.Ordinal);

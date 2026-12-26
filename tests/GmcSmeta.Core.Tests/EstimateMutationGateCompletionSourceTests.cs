@@ -46,7 +46,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
             summary.IndexOf("private bool ScopedSummaryNumericReady", StringComparison.Ordinal)];
         AssertOrdered(gate, "column is not (\"qty\" or \"m_uprice\" or \"m_ucost\" or \"w_ucost\" or \"w_usell\")", "_summaryMode != \"kp\"", "row.HasKids", "row.MemberIds is not [var id]",
             "SqlPlainPositionRead.SameIdentity(source.Identity, basis.Identity)", "source.FormulaEvidence.Equals(basis.FormulaEvidence)",
-            "ScopedCellBurstCurrent(burst, \"summary\")", "CostRowPriceInputReady(burst, source)",
+            "ScopedCellBurstCurrent(burst, \"summary\")", "CostRowPriceInputReady(burst,source)",
             "HasDisplayedGroup: false", "prepared.Intent.AtomicGroupId is null", "!ScopedSummaryInlineAdmissionCurrent(edit)",
             "IsDirectCostBurstScalarCommand(prepared, id, field)", "!ScopedQueueIntentCurrent", "ReferenceEquals(source, SummaryGrid.ItemsSource)", "composed = PrepareSummaryBurstPrice(edit, prepared)", "return EnqueueScopedBurstInput");
         Assert.Contains("number.IsDirectMaterialsSalePrice && !number.HasMaterialFactMarkupDependency", gate);
@@ -144,10 +144,18 @@ public sealed class EstimateMutationGateCompletionSourceTests
     [Fact]
     public void StageMoneyDialogsCannotWriteAnOldStageAfterTheModal()
     {
-        var code = Source("StagesDialog.xaml.cs");
-        Assert.Equal(4, code.Split("StageCommandCurrent(selectedStage, revision, ownsWrite: true)").Length - 1);
-        Assert.Equal(2, code.Split("stage.FullId != _fullId").Length - 1);
-        Assert.Contains("_quantityWriteBusy == ownsWrite", code);
+        var code = Source("EstimateView.ScopedStages.cs");
+        var action = code.IndexOf("if (action == \"money\")", StringComparison.Ordinal);
+        Assert.True(action >= 0);
+        var money = code[action..code.IndexOf("else if (action == \"delete\")", action, StringComparison.Ordinal)];
+        AssertOrdered(money, "new StageMoneyDialog(data.Money)", "dialog.ShowDialog() != true", "if (!Current()) return;",
+            "SqlStageTargetCommand.CreateMoneyOwnedSchema32", "new StageSystemsMoneyDialog(data.Money.Name, data.Systems)",
+            "dialog.ShowDialog() != true", "if (!Current()) return;", "SqlStageTargetCommand.CreateSystemsOwnedSchema32",
+            "await SubmitScopedStageAsync(snapshot", "current: Current");
+        var owner = code[code.IndexOf("private Func<bool> CaptureScopedStageOwner", StringComparison.Ordinal)..];
+        Assert.Contains("_scopedSession == session", owner);
+        Assert.Contains("visits == (_materialsFeedVisit, _summaryFeedVisit, _totalsFeedVisit)", owner);
+        Assert.Contains("_scopedReadNonce == nonce && _sqlConnectionString == connection && _contractId == contract", owner);
     }
 
     [Fact]

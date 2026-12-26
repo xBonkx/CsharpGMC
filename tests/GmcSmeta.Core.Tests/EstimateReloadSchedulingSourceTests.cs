@@ -208,7 +208,7 @@ public sealed class EstimateReloadSchedulingSourceTests
     [Fact]
     public void ExplicitRefreshAndCompletedCellQueuesUseGuardedImmediateTick()
     {
-        Assert.Contains("RequestRefresh();\n        RunRequestedRefreshNow();", ReadEditor());
+        Assert.Matches(@"RequestRefresh\(\);\s+RunRequestedRefreshNow\(\);", ReadEditor());
         Assert.Contains("RunRequestedRefreshNow();", ReadApp("EstimateView.QueueSave.cs"));
         var queue = ReadApp("../GmcSmeta.Core/Db/ContractCellSaveQueue.cs");
         Assert.Contains("_debounce = debounce ?? TimeSpan.Zero;", queue);
