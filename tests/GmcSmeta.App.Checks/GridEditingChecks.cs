@@ -164,6 +164,8 @@ internal static class GridEditingChecks
                 TextCompositionEventArgs inputEvent;
                 using(GridEditInteraction.ObserveInputPhases(grid,(phase,ms)=>phases.Add((phase,ms))))
                     inputEvent=TypeAtCell(cell,first);
+                Require(phases.Count(p=>p.Phase=="typing_modifier_snapshot")==1,
+                    "Text and template editors: the forwarded first symbol must not poll the keyboard again");
                 Require(phases.Any(p=>p.Phase=="typing_native_begin")&&phases.Any(p=>p.Phase=="prepare_focus_total")&&
                     phases.Any(p=>p.Phase is "typing_focus_already" or "typing_focus")&&
                     phases.Any(p=>p.Phase=="typing_forward")&&phases.Any(p=>p.Phase=="typing_insert")&&
@@ -354,11 +356,18 @@ internal static class GridEditingChecks
                 Require(cells[1].IsSelected && cells[1].IsKeyboardFocusWithin && !cells[1].IsEditing &&
                     ReferenceEquals(grid.CurrentCell.Item, rows[^1]) && !grid.BeginEdit(MouseClickArgs(1)),
                     name + ": initial and repeated single click select without edit");
-                int mounted=0,byItem=0;
+                int mounted=0,byItem=0,modifierSnapshots=0;
                 using(GridEditInteraction.ObserveInputPhases(grid,(phase,_) =>
-                    { if(phase=="editor_lookup_mounted") mounted++; if(phase=="editor_lookup_by_item") byItem++; }))
+                    { if(phase=="editor_lookup_mounted") mounted++; if(phase=="editor_lookup_by_item") byItem++;
+                      if(phase=="typing_modifier_snapshot") modifierSnapshots++; }))
+                {
                     Require(TypeAtCell(cells[1], "7").Handled && GridEditInteraction.FindTextEditor(cells[1])?.Text == "7",
                         name + ": the first digit starts the guarded editor without loss");
+                    Require(modifierSnapshots==1,name + ": first digit and forwarded preview must read keyboard modifiers only once");
+                    var editor=GridEditInteraction.FindTextEditor(cells[1])!;
+                    TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor,"2"));
+                    Require(editor.Text=="72" && modifierSnapshots==1,name + ": the next digit goes directly to the active editor");
+                }
                 Require(mounted>0 && byItem==0,name + ": first digit reuses only the realized row at the end of 2500 rows");
                 grid.CancelEdit(DataGridEditingUnit.Row);
                 Click(cells[1], 2);

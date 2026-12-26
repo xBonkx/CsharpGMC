@@ -207,16 +207,21 @@ internal static class GridEditInteraction
 
     private static void BeginOnTyping(object sender, TextCompositionEventArgs e)
     {
-        if (sender is not DataGrid grid || grid.IsReadOnly || !grid.IsEnabled || !grid.IsKeyboardFocusWithin || string.IsNullOrEmpty(e.Text) ||
-            Keyboard.Modifiers.HasFlag(ModifierKeys.Control) || Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) ||
+        if (sender is not DataGrid grid || grid.IsReadOnly || !grid.IsEnabled || !grid.IsKeyboardFocusWithin || string.IsNullOrEmpty(e.Text)) return;
+        // Already inside an editor (including the preview forwarded below): leave
+        // composition to WPF without polling modifiers or looking up CurrentCell.
+        var cell = PassiveCell(e.OriginalSource as DependencyObject);
+        if (cell is null) return;
+        var modifiers = Keyboard.Modifiers;
+        InputObservation(grid)?.Record("typing_modifier_snapshot",0);
+        if ((modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) != 0 ||
             grid.CurrentCell is not { IsValid: true, Column: { IsReadOnly: false } column } current) return;
         if (column is not DataGridTextColumn && grid.Name is not ("EstimateGrid" or "SummaryGrid" or "MaterialsGrid" or "ActGrid" or "BuyGrid") &&
             !IsTotalsArticleCell(grid, column)) return;
         // The procurement status is a choice editor, not a text input.
         if (grid.Name == "BuyGrid" && column.Header?.ToString() == "Статус ▾") return;
         // Only the focused current cell may start an edit, not a header or nested grid.
-        var cell = PassiveCell(e.OriginalSource as DependencyObject);
-        if (cell is null || cell.IsReadOnly || !cell.IsEnabled || Ancestor<DataGrid>(cell) != grid ||
+        if (cell.IsReadOnly || !cell.IsEnabled || Ancestor<DataGrid>(cell) != grid ||
             cell.Column != column || !ReferenceEquals(cell.DataContext, current.Item) ||
             Ancestor<DataGridRow>(cell) is not {} mountedRow) return;
         // Reuse the native row/lock/revision guards and the existing edit transaction.
