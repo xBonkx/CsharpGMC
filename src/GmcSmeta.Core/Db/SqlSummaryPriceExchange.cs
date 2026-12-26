@@ -33,6 +33,7 @@ internal static partial class SqlSummaryPriceExchange
         internal SqlFinancialGraphOriginal? PlanBasis { get; init; }
         internal SqlFinancialGraphOriginal? CompanySaleBasis { get; init; }
         internal SqlFinancialGraphCommand.LinkedSaleBasis? LinkedSale {get;init;}
+        internal bool LinkedLeafPlan {get;init;}
         internal bool IsPlan => PlanBasis is not null;
         internal int ChangeLimit => Rows.Length;
         // Mixed books already use their own exact all-row native guard. A
@@ -103,7 +104,7 @@ internal static partial class SqlSummaryPriceExchange
     {
         if (sale.LinkedSale is not {} linked || plan.PlanBasis is not {} basis || sale.IsPlan ||
             sale.Transport is not null || plan.Transport is not null || sale.CompanySaleBasis is not null ||
-            plan.CompanySaleBasis is not null || plan.LinkedSale is not null ||
+            plan.CompanySaleBasis is not null || plan.LinkedSale is not null || plan.LinkedLeafPlan ||
             !ReferenceEquals(linked.Original,basis) || linked.CompanyFamily is not null ||
             linked.LegalOwner!=basis.Identity || linked.Legal is not {Storage:not null} legal ||
             legal.LegalAgreementId!=basis.Identity.AgreementId || !OnlyLegalPlanWorkbookOwner(basis) ||

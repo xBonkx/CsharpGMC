@@ -14,6 +14,7 @@ internal sealed partial class SqlFinancialGraphCommand
         internal bool OrdinaryKpIndependentRoot { get; init; }
         // MAIN's exact annex (empty is a native value); null denotes a DS or non-legal target.
         internal string? IndependentMainAnnex { get; init; }
+        internal bool LinkedWorkbookLeaf {get;init;}
     }
     internal bool IsSummaryPlanClear => !IsSummaryWorkClear && summaryPlanClear is not null;
     internal bool IsSummaryAddendumPlanClear => IsSummaryPlanClear && original.Identity.Kind == "dop";
@@ -291,9 +292,10 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     private static SummaryPlanClearTarget WorkbookPlanProof(SqlSummaryPriceExchange.Source source,SqlSummaryPriceExchange.Row row) =>
-        row.PlanProof with {IndependentRootOwner=source.ProtectWholePlan?source.Contract:null,
-            OrdinaryKpIndependentRoot=source.ProtectWholePlan && source.PlanBasis?.Identity.Kind=="kp",
-            IndependentMainAnnex=source.PlanBasis?.Identity is {Kind:"main"} main?main.AnnexNumber:null};
+        row.PlanProof with {IndependentRootOwner=source.ProtectWholePlan || source.LinkedLeafPlan?source.Contract:null,
+            LinkedWorkbookLeaf=source.LinkedLeafPlan,
+            OrdinaryKpIndependentRoot=!source.LinkedLeafPlan && source.ProtectWholePlan && source.PlanBasis?.Identity.Kind=="kp",
+            IndependentMainAnnex=!source.LinkedLeafPlan && source.PlanBasis?.Identity is {Kind:"main"} main?main.AnnexNumber:null};
 
     internal static void RequireSummaryPlanExchangeSources(SqlConnection conn, SqlTransaction tx,
         SqlSummaryPriceExchange.Source source,CancellationToken token)
@@ -328,6 +330,8 @@ internal sealed partial class SqlFinancialGraphCommand
                 SqlWriteValue.From(target.ProcurementId));
             if (target.IndependentRootOwner is long owner)
                 yield return new(new(SqlWriteEntity.Position,target.Row.Position,"summary_plan_independent_root_owner"),SqlWriteValue.From(owner));
+            if(target.LinkedWorkbookLeaf)
+                yield return new(new(SqlWriteEntity.Position,target.Row.Position,"summary_plan_linked_leaf"),SqlWriteValue.From(true));
             if (target.ProcurementId is long procurement)
             {
                 yield return new(new(SqlWriteEntity.Procurement, procurement, "cost_price"), SqlWriteValue.From(target.SupplierProof?.NativeInvoiceFact));
@@ -358,7 +362,7 @@ internal sealed partial class SqlFinancialGraphCommand
         (includeSupplier ? " LEFT JOIN dbo.suppliers AS sup" + (snapshot ? "" : " WITH(HOLDLOCK)") +
             " ON sup.id=native.supplier_id" : "") + " WHERE native.position_id="+position+") AS pr";
 
-    internal static string SummaryPlanClearFactsSql(bool snapshot,bool includeSupplier=false,bool independentRoot=false,string? mainAnnex=null,bool ordinaryKp=false)
+    internal static string SummaryPlanClearFactsSql(bool snapshot,bool includeSupplier=false,bool independentRoot=false,string? mainAnnex=null,bool ordinaryKp=false,bool linkedWorkbookLeaf=false)
     {
         var hold=snapshot?"":" WITH(HOLDLOCK)";
         var position="selected.n.value('@id','bigint')";
@@ -368,7 +372,9 @@ internal sealed partial class SqlFinancialGraphCommand
             (independentRoot?$"JOIN dbo.positions p{hold} ON p.id={position} JOIN dbo.systems sy{hold} ON sy.id=p.system_id " +
                 $"JOIN dbo.contracts c{hold} ON c.id=sy.contract_id\n":"")+
             SummaryPlanFactApply(position,snapshot,includeSupplier)+
-            (independentRoot?"\nWHERE c.id=@owner AND c.kind="+(mainAnnex is not null?"N'main'":ordinaryKp?"N'kp'":"N'dop'")+
+            (linkedWorkbookLeaf? $"\nWHERE c.id=@owner AND c.locked=0 AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0 " +
+                $"AND NOT EXISTS(SELECT 1 FROM dbo.positions child{hold} WHERE child.parent_id=p.id)":
+            independentRoot?"\nWHERE c.id=@owner AND c.kind="+(mainAnnex is not null?"N'main'":ordinaryKp?"N'kp'":"N'dop'")+
                 " AND c.locked=0 AND c.stage_of IS NULL AND p.out_of_kp=0 "+
                 (mainAnnex is null?"":"AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number) "+
                     (mainAnnex.Length==0?"=0 ":"BETWEEN 2 AND 400 ")+
@@ -385,11 +391,14 @@ internal sealed partial class SqlFinancialGraphCommand
         var supplier=targets.Any(t=>t.SupplierProof is not null);
         var mainAnnex=targets.FirstOrDefault()?.IndependentMainAnnex;
         var ordinaryKp=targets.FirstOrDefault()?.OrdinaryKpIndependentRoot==true;
-        if (targets.Any(t=>t.IndependentRootOwner!=owner || t.IndependentMainAnnex!=mainAnnex || t.OrdinaryKpIndependentRoot!=ordinaryKp) ||
+        var linkedWorkbookLeaf=targets.FirstOrDefault()?.LinkedWorkbookLeaf==true;
+        if (targets.Any(t=>t.IndependentRootOwner!=owner || t.IndependentMainAnnex!=mainAnnex ||
+                t.OrdinaryKpIndependentRoot!=ordinaryKp || t.LinkedWorkbookLeaf!=linkedWorkbookLeaf) ||
+            linkedWorkbookLeaf && (!owner.HasValue || ordinaryKp || mainAnnex is not null || supplier) ||
             owner is <=0 || mainAnnex is not null && (!owner.HasValue || mainAnnex.Length>200 || ordinaryKp) ||
             ordinaryKp && !owner.HasValue)
             throw new SqlWriteDependencyException("Изменился исходный состав обычных строк книги закупочных цен.");
-        using var command = new SqlCommand(SummaryPlanClearFactsSql(snapshot,supplier,owner.HasValue,mainAnnex,ordinaryKp), conn, tx);
+        using var command = new SqlCommand(SummaryPlanClearFactsSql(snapshot,supplier,owner.HasValue,mainAnnex,ordinaryKp,linkedWorkbookLeaf), conn, tx);
         if (owner.HasValue) command.Parameters.Add("@owner",SqlDbType.BigInt).Value=owner.Value;
         if (mainAnnex is not null) command.Parameters.Add("@annex",SqlDbType.NVarChar,200).Value=mainAnnex;
         command.Parameters.Add("@positions", SqlDbType.Xml).Value = new XElement("p",

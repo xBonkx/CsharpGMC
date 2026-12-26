@@ -302,8 +302,10 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     {
         this.historical=historical;this.linkedSale=linkedSale;this.legalMixedExchange=legalMixedExchange;
         if(legalMixedExchange && (linkedSale is null || summaryPlanClear is null ||
-            !SqlSummaryPriceExchange.OnlyLegalPlanWorkbookOwner(original) ||
-            !MatchesLinkedSummaryPlanSystems(original,summaryPlanClear))) throw InvalidRoot();
+            (summaryPlanClear.All(t=>t.LinkedWorkbookLeaf) ?
+                !ValidLinkedWorkbookPlanTargets(original,summaryPlanClear) :
+                summaryPlanClear.Any(t=>t.LinkedWorkbookLeaf) || !SqlSummaryPriceExchange.OnlyLegalPlanWorkbookOwner(original) ||
+                    !MatchesLinkedSummaryPlanSystems(original,summaryPlanClear)))) throw InvalidRoot();
         if((original.HistoricalSale is null)!=(historical is null) || historical is not null &&
             (addressedPurchase is not null || addressedLinkedSale is not null || addressedFinancialRoot is not null ||
              group is not null || externalGuard is not null || extraDependencies is not null || estimateRootQuantity is not null ||
