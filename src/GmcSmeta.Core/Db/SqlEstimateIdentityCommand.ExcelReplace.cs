@@ -699,6 +699,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         return new WorkbookReplacementPart(this);
     }
 
+    internal SqlSummaryWorkbookPart AsGroupedWorkbookPart()=>AsWorkbookPart();
+
     internal SqlSummaryWorkbookPart AsRetainedWorkbookPart(SqlMaterialSupplierAbsence identityBefore,long? beforeCatalogId,
         SqlSummaryWorkbookRetainedProcurement retained)
     {
