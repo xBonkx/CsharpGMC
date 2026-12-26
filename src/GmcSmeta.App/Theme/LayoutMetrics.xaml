@@ -224,4 +224,6 @@
     <Thickness x:Key="LayoutCompactButtonPadding">10,5,10,5</Thickness>
     <Thickness x:Key="LayoutWrappedToolbarGap">0,3,0,0</Thickness>
     <Thickness x:Key="LayoutToolbarGroupGap">8,0,0,0</Thickness>
+    <Thickness x:Key="LayoutActExtraDraftLabelPadding">7,3,7,3</Thickness>
+    <Thickness x:Key="LayoutWorkspaceQuantityPickerGap">8,0,8,0</Thickness>
 </ResourceDictionary>

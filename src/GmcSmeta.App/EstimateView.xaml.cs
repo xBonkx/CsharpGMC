@@ -1166,7 +1166,7 @@ public partial class EstimateView : UserControl
         {
             Text="Сверяем сохранённые изменения. Данные вкладки появятся после сверки.",
             HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,
-            TextAlignment=TextAlignment.Center,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(24)
+            TextAlignment=TextAlignment.Center,TextWrapping=TextWrapping.Wrap,Margin=LayoutSpacing.Get("LayoutEmptyWorkspaceInset")
         };
         var cover=new Border
         {

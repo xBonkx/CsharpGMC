@@ -134,6 +134,10 @@ public sealed class DesignClosureSourceTests
                 .Cast<Match>().Select(m => m.Groups[1].Value)).ToArray();
         Assert.True(uses.Length >= 300);
         foreach (var key in uses) Assert.Contains(key, keys);
+        string Thickness(string key) => metrics.Descendants(W + "Thickness").Single(e => (string?)e.Attribute(X + "Key") == key).Value;
+        Assert.Equal("24", Thickness("LayoutEmptyWorkspaceInset"));
+        Assert.Equal("7,3,7,3", Thickness("LayoutActExtraDraftLabelPadding"));
+        Assert.Equal("8,0,8,0", Thickness("LayoutWorkspaceQuantityPickerGap"));
     }
     [Fact]
     public void DynamicUiUsesSemanticInsetsInsteadOfLiteralThickness()

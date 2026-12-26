@@ -202,7 +202,7 @@ public partial class ActsEditorView
         _removeExtraCreationDraft?.Invoke();
         var label=new TextBlock {
             Text=(copy ? "Черновик копии: " : "Черновик доппозиции: ")+name+" · "+Qty(qty)+" "+unit+" · "+Money.Format(price)+" ₽/ед.",
-            TextTrimming=TextTrimming.CharacterEllipsis, Padding=new Thickness(7,3,7,3),
+            TextTrimming=TextTrimming.CharacterEllipsis, Padding=LayoutSpacing.Get("LayoutActExtraDraftLabelPadding"),
             VerticalAlignment=VerticalAlignment.Bottom, HorizontalAlignment=HorizontalAlignment.Left,
             Margin=new Thickness(6,0,SystemParameters.VerticalScrollBarWidth+5,SystemParameters.HorizontalScrollBarHeight+3),
             IsHitTestVisible=false,Focusable=false };

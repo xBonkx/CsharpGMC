@@ -518,7 +518,7 @@ public sealed partial class CatalogWindow : Window
             WorkspaceWindowUi.Button("Закрыть", (_, _) => Close()));
         if (pickOneForEstimate)
         {
-            var quantity = new TextBox { Text = "1", MinWidth = 72, Margin = new Thickness(8,0,8,0),
+            var quantity = new TextBox { Text = "1", MinWidth = 72, Margin = LayoutSpacing.Get("LayoutWorkspaceQuantityPickerGap"),
                 VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "Количество новой строки" };
             System.Windows.Automation.AutomationProperties.SetName(quantity, "Количество");
             var pick = WorkspaceWindowUi.Button("Выбрать одну позицию", (_, _) => SelectForEstimate(quantity.Text));
@@ -528,7 +528,7 @@ public sealed partial class CatalogWindow : Window
         if (allowMultipleForEstimate)
         {
             _items.SelectionMode = DataGridSelectionMode.Extended;
-            var quantity = new TextBox { Text = "1", MinWidth = 72, Margin = new Thickness(8,0,8,0),
+            var quantity = new TextBox { Text = "1", MinWidth = 72, Margin = LayoutSpacing.Get("LayoutWorkspaceQuantityPickerGap"),
                 VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "Количество каждой отмеченной позиции" };
             System.Windows.Automation.AutomationProperties.SetName(quantity, "Количество");
             var pick = WorkspaceWindowUi.Button("Добавить отмеченные", (_, _) => SelectManyForEstimate(quantity.Text));
