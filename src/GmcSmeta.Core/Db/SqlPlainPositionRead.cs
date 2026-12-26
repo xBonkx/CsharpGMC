@@ -310,11 +310,7 @@ internal static class SqlPlainPositionRead
                     lockBasisRule: tx.IsolationLevel == IsolationLevel.ReadCommitted),
                 (reader, contractId, positionId) => ReadEstimateScalarOriginal(reader, contractId, positionId, textBudget, field),
                 null, token, allowIneligible: allowIneligible);
-        // Basis eligibility depends on the current form rule. The scoped
-        // tag writer can update it independently of the position lock.
-        // Retain only the matching rule/range through write commit; ordinary
-        // Snapshot reads must keep their nonblocking versioned semantics.
-        var tagHint = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH (HOLDLOCK)" : "";
+
         if (costText)
         {
             var ordinary = ReadCore(conn, tx, targets, CostTextSql(field, requireUnsignedColor: requireUnsignedColor),
@@ -330,9 +326,7 @@ internal static class SqlPlainPositionRead
                 estimateScalarOnly: true, allowIneligible: true);
             return ordinary.Concat(linked).ToArray();
         }
-        var template = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.[" + field + "]")
-            .Replace("{{extra}}", field == "basis" ? $",(SELECT t.rules FROM dbo.tags t{tagHint} WHERE t.[key]=c.form)" : "")
-            .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0 AND c.locked=0");
+        var template = GenericSchema32NoteSql(field, tx.IsolationLevel == IsolationLevel.ReadCommitted);
         return ReadCore(conn, tx, targets, template,
             (reader, contractId, positionId) =>
             {
@@ -342,6 +336,30 @@ internal static class SqlPlainPositionRead
                     throw new SqlWriteDependencyException("У этой формы сметы нет колонки «Обоснование».");
                 return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true, field: field);
             }, null, token);
+    }
+
+    internal static string GenericSchema32NoteSql(string field, bool writing)
+    {
+        if(field is not ("note" or "name" or "unit" or "basis"))
+            throw new ArgumentException("Exact generic note field required.",nameof(field));
+        // Basis eligibility depends on the current form rule; keep its exact
+        // matching rule/range through write commit, not a Snapshot display read.
+        var tagHint = writing ? " WITH (HOLDLOCK)" : "";
+        var sql = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.[" + field + "]")
+            .Replace("{{extra}}", field == "basis" ? $",(SELECT t.rules FROM dbo.tags t{tagHint} WHERE t.[key]=c.form)" : "")
+            .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0 AND c.locked=0");
+        if(!writing) return sql;
+        // Both validation and the post-journal native proof use this selected
+        // root. Never scan peer positions to locate the requested primary ID.
+        // Separate exact incoming edges so the existing runtime indexes can
+        // be used rather than a disjunctive whole-table scan. Older databases
+        // may lack an edge index: do not make FORCESEEK depend on it. The
+        // reviewed position PK exists; all original eligibility predicates and
+        // shared structure/state/membership/field locks remain unchanged.
+        return SplitIndependentIncomingEdges(sql)
+            .Replace("JOIN dbo.positions p ON p.id=requested.position_id",
+                "JOIN dbo.positions p WITH(FORCESEEK) ON p.id=requested.position_id",StringComparison.Ordinal)
+            .TrimEnd().TrimEnd(';')+" OPTION(FORCE ORDER);";
     }
 
     private static string CostTextSql(string field, bool includeColor = false, bool requireUnsignedColor = false) => WithSchema32Eligibility(CandidateSql)
