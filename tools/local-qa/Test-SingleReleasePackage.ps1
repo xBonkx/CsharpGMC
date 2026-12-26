@@ -51,6 +51,9 @@ try {
     Check ((Get-Item -LiteralPath $bootstrap).Length -lt 100KB) 'bootstrap is under 100 KB'
     Check ((Get-FileHash -LiteralPath $bootstrap).Hash -eq (Get-FileHash -LiteralPath (Join-Path $package 'GMC-Smeta-CSharp-Start.exe')).Hash) 'office and generic entry points are identical small binaries'
     $sumLines = @(Get-Content -LiteralPath (Join-Path $package 'SHA256SUMS.txt'))
+    $sourceHashLines = @($sumLines | Where-Object { $_ -cmatch '^# launcher-source-sha256: [0-9a-f]{64}$' })
+    Check ($sourceHashLines.Count -eq 1) 'one exact launcher source fingerprint'
+    $sourceHash = $sourceHashLines[0].Substring('# launcher-source-sha256: '.Length)
     Check (@($sumLines | Where-Object { $_ -match '^[0-9a-fA-F]{64}  ' }).Count -eq 4) 'one checksum per asset'
     foreach ($asset in $files | Where-Object Name -ne 'SHA256SUMS.txt') {
         $hash = (Get-FileHash -LiteralPath $asset.FullName -Algorithm SHA256).Hash
@@ -104,6 +107,8 @@ try {
             }
         } finally { $archive.Dispose() }
     }
+    $entryPointVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($bootstrap).ProductVersion
+    Check ($entryPointVersion -ceq "$fullVersion+$sourceHash") 'actual bootstrap PE ProductVersion matches package version and launcher source fingerprint'
     Write-Output 'RESULT both release package variants PASS; no network, SQL or installation performed'
 } finally {
     $absolute = [IO.Path]::GetFullPath($fixture)

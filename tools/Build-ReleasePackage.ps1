@@ -57,7 +57,8 @@ try {
     if (!(Test-Path $compiler)) { throw 'Windows .NET Framework compiler is required for the small bootstrap.' }
     $info = Join-Path $work 'BootstrapVersion.cs'
     [IO.File]::WriteAllText($info, ('[assembly:System.Reflection.AssemblyVersion("' + $Version + '")]' +
-        '[assembly:System.Reflection.AssemblyFileVersion("' + $Version + '")]'))
+        '[assembly:System.Reflection.AssemblyFileVersion("' + $Version + '")]' +
+        '[assembly:System.Reflection.AssemblyInformationalVersion("' + $Version + '+' + $hash + '")]'))
     & $compiler /nologo /target:winexe /platform:x64 /optimize+ /utf8output /codepage:65001 `
         /reference:System.Web.Extensions.dll /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll `
         /reference:System.IO.Compression.FileSystem.dll /reference:Microsoft.CSharp.dll `
