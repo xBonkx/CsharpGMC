@@ -50,7 +50,11 @@ public static class EstimateEditPreview
     }
 
     internal sealed record LinkedPriceMoney(SqlFinancialGraphOriginal Original,
-        SqlFinancialGraphCommand.LinkedLiteralPriceSeries Series,EstimateRow Row,string Input,SqlWriteChange Change);
+        SqlFinancialGraphCommand.LinkedLiteralPriceSeries? Series,EstimateRow Row,string Input,SqlWriteChange Change)
+    {
+        internal SqlEstimateIdentityCommand.LinkedQuantitySeries? QuantitySeries {get;init;}
+        internal bool IsHistorical=>Series?.IsHistorical==true;
+    }
 
     // Immutable admitted native change; expected bits are compared against the
     // original physical row or the preceding own native change, never its label.
@@ -169,6 +173,15 @@ public static class EstimateEditPreview
             // pinned by the addressed-only linked series, with the reserved
             // writer's already validated native old/new amount. This projects
             // the PARENT estimate only; it is not stage allocation evidence.
+            if(linked.QuantitySeries is {} quantitySeries)
+            {
+                if(linked.Series is not null || !source.MoneyFromStages || edit.FinancialReservation is not null ||
+                    edit.PreparedNumber is not null || edit.Field!="qty" || edit.Input!=linked.Input || !ReferenceEquals(linked.Row,row) ||
+                    !quantitySeries.MatchesDisplayChange(linked.Original,source,row,edit.Input,linked.Change) ||
+                    !ReaderNumber(linked.Change.Desired,out var quantity))return null;
+                return row with {Qty=quantity,Amount=Money.Amount(quantity,row.Price)};
+            }
+            if(linked.Series is null)return null;
             var target=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,"price");
             if(source.MoneyFromStages==linked.Series.IsHistorical||edit.FinancialReservation is not null||edit.Field!="price"||
                 edit.Input!=linked.Input||!ReferenceEquals(linked.Row,row)||!linked.Series.RootOnlyPrice||

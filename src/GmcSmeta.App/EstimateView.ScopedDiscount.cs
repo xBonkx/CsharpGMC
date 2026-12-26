@@ -1190,6 +1190,7 @@ public partial class EstimateView
             nativeReconcileTiming?.Dispose();
             using var nativeLinkedSeriesTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_linked_series") : null;
             financialBasis=WithLinkedLiteralPriceSeries(conn,tx,financialBasis,document,ct);
+            financialBasis=WithLinkedQuantities(conn,tx,financialBasis,identityCells,document,ct);
             nativeLinkedSeriesTiming?.Dispose();
             using var nativeRootSeriesTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_root_series") : null;
             if(financialBasis is not null && financialBasis.Original.Identity==identityCells?.Owner &&

@@ -395,6 +395,13 @@ internal static class Program
                 finally { kpSaleMaterialQtyApp.Shutdown(); }
                 return 0;
             }
+            if(args is ["--scoped-linked-qty-held-check"])
+            {
+                var app=CreateApplication();
+                try {GridEditInteraction.Install();ScopedLinkedQuantityChecks.Run();}
+                finally {app.Shutdown();}
+                return 0;
+            }
             if (args is ["--scoped-enter-warm-qty-kp-sale-check"])
             {
                 var warmQuantityApp = CreateApplication();

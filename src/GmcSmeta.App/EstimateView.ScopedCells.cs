@@ -120,6 +120,7 @@ public partial class EstimateView
         internal List<ScopedCellInput> Accepted { get; } = new();
         internal PendingIndependentRootProof? PendingRootProof {get;set;}
         internal HashSet<long>? CompanyRows;
+        internal SqlEstimateIdentityCommand.LinkedQuantitySeries? LinkedQuantities;
         internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries;
         internal ScopedFinancialBasis? FinancialRootBasis;
         internal object? FinancialRootOriginRows;
@@ -1703,7 +1704,7 @@ public partial class EstimateView
             witnessTiming?.Dispose();
             // The financial-root reservation published its immediate row and
             // canonical accumulated money draft BEFORE CPU preparation.
-            if (burst.FinancialRootBasis is null && burst.LinkedPriceSeries?.RootOnlyPrice!=true &&
+            if (burst.FinancialRootBasis is null && burst.LinkedPriceSeries?.RootOnlyPrice!=true && burst.LinkedQuantities is null &&
                 (burst.CostTabOwner is null || afterMaterialPurchase) && EstimateEditPreview.AffectsMoney(field))
             {
                 burst.CanProjectEstimateMoney &= (ScopedCellBurstCurrent(burst) || afterMaterialPurchase) && OrdinaryEstimateMoneyOwner &&
@@ -2550,6 +2551,8 @@ public partial class EstimateView
         if (_scopedCellBurst?.FinancialRootBasis is not null) return false;
         if (field=="purchase_price" && AddressedPurchaseEditorReady(row,out _,out _)) return true;
         if (field=="note" && AddressedNoteEditorReady(row,out _,out _)) return true;
+        if (field=="qty" && LinkedQuantityReady(row,out _,out _)) return true;
+        if (_scopedCellBurst?.LinkedQuantities is not null)return false;
         if (field=="price" && LinkedPriceSeriesEditorReady(row,out _,out _)) return true;
         if (_scopedCellBurst?.AddressedPurchaseLane==true || _scopedCellBurst?.LinkedPriceSeries is not null) return false;
         if (_scopedWritePending && _scopedCellBurst is null) return false;
@@ -2741,6 +2744,8 @@ public partial class EstimateView
             TryQueueFinancialRootIdentityText(row,row.Id,row.Source.Name,field,input,textBasis!,textOriginal!,editorCurrent:ownerBeforeAdmission) is bool textAccepted)
             return textAccepted;
         if(_scopedCellBurst?.FinancialRootBasis is not null) return false;
+        if(field=="qty" && TrySubmitLinkedQuantity(row,input,ownerBeforeAdmission,out var qtyAccepted))return qtyAccepted;
+        if(_scopedCellBurst?.LinkedQuantities is not null)return false;
         if(field=="price" && TrySubmitLinkedLiteralPrice(row,input,ownerBeforeAdmission,out var linkedAccepted))return linkedAccepted;
         if(_scopedCellBurst?.LinkedPriceSeries is not null)return false;
         if(field=="purchase_price" && AddressedPurchaseEditorReady(row,out var basis,out var proof) && proof!.AllowsLiteral(basis!.Original,input))

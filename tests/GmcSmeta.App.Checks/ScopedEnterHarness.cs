@@ -121,6 +121,17 @@ internal sealed class ScopedEnterHarness : IDisposable
             throw new InvalidOperationException("Refused/uncertain first SQL received fabricated Undo");
     }
 
+    internal void AckLinkedQuantity(long catalog)
+    {
+        if(!pending.TryDequeue(out var held) || held.Command.Adapter is not SqlEstimateIdentityCommand {IsLinkedIndependentQuantity:true} writer)
+            throw new InvalidOperationException("No dispatched linked quantity.");
+        var intent=writer.Intent;
+        var id=intent.Changes.Single(c=>c.Target.Field=="qty").Target.Id;
+        var payload=writer.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{id,new(catalog,catalog)}});
+        held.Done.SetResult(new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(intent,
+            intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))){GeneratedIdentity=payload}));
+    }
+
     internal void AckNext() => Finish(true,false);
     internal void RejectNext(bool unknown=false,bool isolated=false) => Finish(false,unknown,isolated);
     private void Finish(bool ack,bool unknown,bool isolated=false)

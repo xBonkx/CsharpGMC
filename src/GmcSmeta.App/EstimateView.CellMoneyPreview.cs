@@ -73,6 +73,11 @@ public partial class EstimateView
             _bulkMoneyBasis is not null||_pendingEstimateInserts.Count!=0||_bulkInsertPreview is not null||
             _draftDeleteHiddenIds.Count!=0||_cellMoneyUnknown)return false;
         if(_ordinaryRootSaleBasis is {} plain) return OrdinaryRootSaleCurrent(snapshot,burst,plain);
+        if(burst.LinkedQuantities is {} qty)
+            return snapshot.MoneyFromStages && _scopedEstimateFinancial is {} qtyBasis && ReferenceEquals(qtyBasis.LinkedQuantities,qty) &&
+                ReferenceEquals(_scopedIdentityCursor,burst.Cursor) && FinancialBasisCurrent(qtyBasis,burst.Cursor) &&
+                _scopedEstimateIdentity is {} identity && identity.Nonce==burst.Nonce && qtyBasis.Original.Identity==identity.Owner &&
+                _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null} && !snapshot.Locked;
         if(!snapshot.MoneyFromStages && burst.LinkedPriceSeries?.IsHistorical!=true)
             return OrdinaryEstimateMoneyOwner && burst.FinancialRootBasis?.FinancialRoots is not null &&
                 ReferenceEquals(burst.FinancialRootBasis,_scopedEstimateFinancial);
@@ -189,15 +194,20 @@ public partial class EstimateView
             _cellMoneyEdits.Count!=0&&!_rootSaleMode||_cellMoneyEdits.Count>=10_000)return false;
         try
         {
-            _rootSaleMode=true;_rootSaleBurst=burst;
-            _cellMoneyEdits.Add(new(row.Id,"price",input){LinkedPrice=new(basis.Original,series,row,input,amount)});
-            RequestCellMoneyPreview();
-            return true;
+            return StartLinkedRootMoney(burst,new(row.Id,"price",input){LinkedPrice=new(basis.Original,series,row,input,amount)});
         }
         catch(Exception)
         {
             AbandonRootSaleMoney();return false;
         }
+    }
+
+    private bool StartLinkedRootMoney(ScopedCellBurst burst,EstimateEditPreview.Edit edit)
+    {
+        _rootSaleMode=true;_rootSaleBurst=burst;
+        _cellMoneyEdits.Add(edit);
+        RequestCellMoneyPreview();
+        return true;
     }
 
     private bool TryTrackOrdinaryRootMoneyEdit(EstimateDocument snapshot,int rowId,string field,string input,EstimateEditPreview.Edit? edit)

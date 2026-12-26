@@ -65,7 +65,7 @@ public static partial class EstimateDeletePreview
 
         private static RootSaleProjection? CaptureCore(EstimateDocument source,EstimateEditPreview.LinkedPriceMoney? linkedOwner,CancellationToken token)
         {
-            if(source.Locked||source.MoneyFromStages!=(linkedOwner is not null && !linkedOwner.Series.IsHistorical)||source.RoundRows is not bool roundRows||
+            if(source.Locked||source.MoneyFromStages!=(linkedOwner is not null && !linkedOwner.IsHistorical)||source.RoundRows is not bool roundRows||
                 source.Positions<1||source.Positions!=source.Totals.Positions||
                 source.Positions!=source.PositionsInOrder.Count||source.Positions>ExactDecimalSum.MaxContributions)return null;
             var slots=new Dictionary<int,(int Row,int Position)>();
@@ -120,7 +120,7 @@ public static partial class EstimateDeletePreview
             if(linkedOwner is {} owner)
             {
                 if(edit.LinkedPrice is not {} linked||!ReferenceEquals(owner.Original,linked.Original)||
-                    !ReferenceEquals(owner.Series,linked.Series)||linkedEdited.Contains(edit.PositionId))return null;
+                    !ReferenceEquals(owner.Series,linked.Series)||!ReferenceEquals(owner.QuantitySeries,linked.QuantitySeries)||linkedEdited.Contains(edit.PositionId))return null;
                 edited=linkedEdited.Add(edit.PositionId);
             }
             else if(edit.LinkedPrice is not null)return null;

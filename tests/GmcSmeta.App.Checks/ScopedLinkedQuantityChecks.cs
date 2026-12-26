@@ -1,0 +1,88 @@
+using System.Reflection;
+using System.Windows.Controls;
+using GmcSmeta.App;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App.Checks;
+
+// A real WPF editor and the production FIFO with a deterministic held SQL delegate.
+// No database is opened. Its sealed native fixture is NOT evidence about any deployed KP.
+internal static class ScopedLinkedQuantityChecks
+{
+    private const BindingFlags Flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+    internal static void Run()
+    {
+        SuccessOrRefusal(null);SuccessOrRefusal(false);SuccessOrRefusal(true);
+    }
+
+    private static void SuccessOrRefusal(bool? unknown)
+    {
+        static void Need(bool b,string detail){if(!b)throw new InvalidOperationException("LINKED_QTY_HELD "+detail);}
+        static SqlWriteValue V(object? v)=>SqlWriteValue.From(v);
+        var heading=new EstimateRow(RowKind.System,0,0,0,false,"","System","",0,0,40,null,false,""){SystemId=8};
+        EstimateRow Root(int id,int sort)=>new EstimateRow(RowKind.Position,1,sort,id,false,sort.ToString(),"Material "+id,"m",2,10,20,null,false,"")
+            {SystemId=8,Formulas="{}"}.CaptureNativeSaleInputs(Totals.NativeClientValues.Read(2d,10d,null));
+        var a=Root(31,1);var b=Root(42,2);
+        var doc=new EstimateDocument(12,"KP","KP","","","",0m,true,false,"",1,2,[heading,a,b],[a,b],
+            new(12,"kp","",0,40,0,40,40,0,2)){MoneyFromStages=true,RoundRows=true,SmrMode="sum",Statistics=new(40,0,0)};
+        using var h=new ScopedEnterHarness(doc,new DocRow(12,14,"kp","KP","KP","","","",false,40,0,40,2){CompanyId=8});
+        var owner=new SqlSectionIdentity(12,14,h.Cursor.ProtocolEpoch,"","kp",8,null,null,"",null,null,null,false,true);
+        var roots=new[]{a,b};
+        var tree=new SqlEstimateIdentityOriginal(h.Nonce,owner,roots.Select(r=>new SqlEstimateIdentityOriginal.Row(r.Id,8,null,null,false,
+            V(r.Name),V(r.Unit),V(19L),V(2d),V(null),V(null),V("{}")))){EstimateCells=true};
+        var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
+        void C(long id,string field,object value)=>cells[new(SqlWriteEntity.Contract,id,field)]=V(value);
+        C(12,"smr_mode","sum");C(40,"stage_of",12L);C(40,"object_id",14L);C(40,"kind","kp");C(40,"locked",true);C(40,"stage_rest",false);C(40,"stage_sum",17d);
+        foreach(var r in roots){cells[new(SqlWriteEntity.Position,r.Id,"qty")]=V(2d);cells[new(SqlWriteEntity.Position,r.Id,"price")]=V(10d);}
+        var financial=new SqlFinancialGraphOriginal(h.Nonce,owner,new(12,cells)){EstimateCells=true};
+        // Reflection deliberately keeps this synthetic snapshot out of production admission.
+        var make=typeof(SqlEstimateIdentityCommand.LinkedQuantitySeries).GetConstructors(Flags).Single();
+        var series=(SqlEstimateIdentityCommand.LinkedQuantitySeries)make.Invoke([tree,financial,doc,h.Cursor,40L,17d,roots.ToDictionary(r=>(long)r.Id)]);
+        object NewNested(string type,object?[] args)=>Activator.CreateInstance(typeof(EstimateView).GetNestedType(type,BindingFlags.NonPublic)!,Flags,null,args,null)!;
+        var basis=NewNested("ScopedFinancialBasis",[h.Cursor,financial]);
+        basis.GetType().GetProperty("LinkedQuantities",Flags)!.SetValue(basis,series);
+        h.Set("_scopedEstimateFinancial",basis);h.Set("_scopedIdentityCursor",h.Cursor);h.Set("_scopedEstimateIdentity",tree);h.Set("_scopedStructureIdentity",owner);
+        h.Set("_scopedCells",NewNested("ScopedCells",[new Dictionary<long,SqlNoteWriteBaseline>(),new Dictionary<(long,string),SqlScopedNumericCell>(),new Dictionary<(long,string),SqlNoteWriteBaseline>()]));
+        var grid=(DataGrid)h.Page.FindName("EstimateGrid");
+        var column=grid.Columns.Single(c=>c.SortMemberPath=="qty");
+        var A=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==31);var B=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==42);
+        h.Window.Activate();
+        TextBox Edit(EditableEstimateRow row)=>ScopedEnterHarness.Begin(grid,row,column)??throw new InvalidOperationException("Missing linked quantity WPF editor "+row.Id);
+        Edit(A).Text="3";ScopedEnterHarness.Enter(grid);
+        ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"first actual linked quantity is held");
+        Need(A.DisplayAmount==30 && A.PreviewQtyText==EstimateVisualPolicy.Quantity(3),"first physical root postimage missing");
+        h.Set("_serverConflict",true);Need(ScopedEnterHarness.Begin(grid,B,column) is null,"peer conflict admitted B");h.Set("_serverConflict",false);
+        h.Set("_estimate",doc with{Locked=true});Need(ScopedEnterHarness.Begin(grid,B,column) is null,"signed replacement admitted B");h.Set("_estimate",doc);
+        Edit(B).Text="5";ScopedEnterHarness.Enter(grid);
+        Need(h.Submitted.Length==1 && A.DisplayAmount==30 && B.DisplayAmount==50 &&
+            B.PreviewQtyText==EstimateVisualPolicy.Quantity(5),"next distinct root waited or lost its native row");
+        if(unknown.HasValue)
+        {
+            h.RejectNext(unknown.Value);
+            ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"definitive/unknown failure drained");
+            Need(h.Submitted.Length==1 && h.Get("_serverConflict") is true &&
+                h.Get("_scopedUndo") is System.Collections.IList {Count:0},"tail replay or invented inverse after failure");
+            return;
+        }
+        ScopedEnterHarness.Wait(()=>((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(80m) &&
+            grid.Items.OfType<EditableEstimateRow>().Single(r=>r.IsSystem).DisplayAmount==80m,"canonical linked parent/footer before SQL ACK");
+        Need(h.Submitted.Length==1 && cells[new(SqlWriteEntity.Contract,40,"stage_sum")].Equals(V(17d)), "fixed stage amount/writer changed");
+        h.AckLinkedQuantity(19);ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"second ordered queue ticket");
+        h.AckLinkedQuantity(19);_=h.HoldConfirmedReadback();
+        var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+        Need(history.Count==2 && history.Select(x=>x.Command.Intent.OperationId).SequenceEqual(h.Submitted.Select(x=>x.Intent.OperationId)) &&
+            h.Submitted.Select(x=>x.Intent.OperationId).Distinct().Count()==2,"distinct own receipts not recorded in order");
+        foreach(var (cmd,result) in history)
+        {
+            var writer=(SqlEstimateIdentityCommand)cmd.Adapter;var receipt=result.Receipt!;
+            Need(series.OwnReceipt(writer,receipt,h.Session,tree) is not null && receipt.Changes.All(c=>c.Target.Entity==SqlWriteEntity.Position),
+                "stage changed or unverified receipt");
+            var inverse=writer.CreateInverse(h.Session,result,Guid.NewGuid());
+            Need(inverse.IsLinkedIndependentQuantity && inverse.Intent.Changes.All(c=>receipt.Changes.Any(d=>c.Target==d.Target&&c.Expected.Equals(d.After)&&c.Desired.Equals(d.Before))) &&
+                inverse.Intent.Expectations.Any(e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Contract,40,"stage_sum")&&e.Expected.Equals(V(17d))),"own inverse lost fixed-stage witness");
+        }
+        Console.WriteLine("LINKED_QTY_HELD_OFFLINE independent=2 receipts=2 own_inverses=2 parent_materials=80 fixed_stage_sum=17 SQL=controlled");
+    }
+}

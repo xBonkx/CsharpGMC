@@ -146,6 +146,8 @@ public partial class EstimateView
         SqlWriteFeedCursor floor,SqlWriteFeedPage page, SqlWriteFeedCursor cursor,CellReadback sparse,
         SqlEstimateIdentityOriginal before,ScopedFinancialBasis? prior,Guid session,CancellationToken token)
     {
+        if(sparse.Document.MoneyFromStages)
+            return TryReadLinkedQuantities(conn,tx,nonce,contract,floor,page,cursor,sparse,before,prior,session,token);
         if (prior is null || !ReferenceEquals(prior.Cursor,floor) || !ReferenceEquals(page.Cursor,cursor) ||
             !before.EstimateCells || before.Nonce!=nonce || prior.Original.Identity!=before.Owner ||
             prior.Original is not { EstimateCells:true, SummaryLink:null } || prior.Original.FixtureNonce!=nonce ||

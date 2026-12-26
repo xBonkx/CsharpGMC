@@ -16,7 +16,7 @@ namespace GmcSmeta.App.Checks;
 // Diagnostic of actual copied root input while its first SQL transaction is
 // deliberately outstanding. No private editor/queue invocation, no retry,
 // no artificial warming, and every known own receipt is inverted exactly.
-internal static class RuntimeLinkedHeldInputChecks
+internal static partial class RuntimeLinkedHeldInputChecks
 {
     private const string Database="GmcSmetaPilot_Test_Dot_LinkedInputHeld_20261226",Deployment="04cd1dfd3fdf47caa5bace6411c5c11e";
     private static readonly Guid DatabaseGuid=Guid.Parse("4af3f64f-db18-43ca-ac5f-5b057a1fee17"),Epoch=Guid.Parse("64fc23cd-1587-4579-91cd-3ebcd749078c");

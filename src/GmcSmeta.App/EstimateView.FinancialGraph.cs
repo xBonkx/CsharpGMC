@@ -9,6 +9,7 @@ public partial class EstimateView
 {
     private sealed record ScopedFinancialBasis(SqlWriteFeedCursor Cursor, SqlFinancialGraphOriginal Original)
     {
+        internal SqlEstimateIdentityCommand.LinkedQuantitySeries? LinkedQuantities { get; init; }
         internal OrdinarySalePublication<EstimateRow>? EstimateSales { get; init; }
         internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries { get; init; }
         internal SqlFinancialGraphCommand.FinancialRootSeries? FinancialRoots { get; init; }

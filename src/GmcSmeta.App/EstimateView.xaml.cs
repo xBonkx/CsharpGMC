@@ -822,7 +822,7 @@ public partial class EstimateView : UserControl
 
     private void CaptureAcceptedCellTab(ScopedCellBurst burst,WarmEstimateNumber? opposing=null)
     {
-        if(burst.LinkedPriceSeries is not null || burst.FinancialRootBasis is not null &&
+        if(burst.LinkedPriceSeries is not null || burst.LinkedQuantities is not null || burst.FinancialRootBasis is not null &&
             !CompanySummaryDisplayCandidate(burst))return; // other graph/stage owners remain local
         var grid = _visibleEstimateMode switch
         { "estimate" => EstimateGrid, "materials" => MaterialsGrid, "summary" => SummaryGrid, "totals" => TotalsGrid, _ => null };

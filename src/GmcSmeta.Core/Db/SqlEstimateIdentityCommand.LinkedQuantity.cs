@@ -22,6 +22,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         private readonly SqlWriteFeedCursor floor;
         private readonly long fixedStage;
         private readonly double fixedSum;
+        internal bool FromOwnReadback {get;private init;}
         private readonly FrozenDictionary<long,EstimateRow> roots;
 
         private LinkedQuantitySeries(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,
@@ -136,12 +137,60 @@ internal sealed partial class SqlEstimateIdentityCommand
             catch(Exception ex) when(ex is ArgumentException or InvalidDataException or OverflowException){return false;}
         }
 
+        internal bool MatchesDisplayChange(SqlFinancialGraphOriginal basis,EstimateDocument shown,EstimateRow row,string input,SqlWriteChange change) =>
+            TryLiteral(identity,basis,shown,floor,row,input,out var checkedChange) && checkedChange==change &&
+            row.NativeReadValues is {} raw && raw.MatchesSaleBefore("qty",change.Expected) &&
+            basis.Graph.Cells.TryGetValue(Target(row.Id,"price"),out var price) && raw.MatchesSaleBefore("price",price);
+
         internal SqlEstimateIdentityCommand Prepare(SqlEstimateIdentityOriginal original,SqlFinancialGraphOriginal basis,
             EstimateDocument displayed,SqlWriteFeedCursor cursor,EstimateRow row,string input,Guid operation,Guid session)
         {
             if(!TryLiteral(original,basis,displayed,cursor,row,input,out _) || session==Guid.Empty)
                 throw new SqlWriteDependencyException("Linked independent literal quantity is no longer admitted.");
             return CreateCore(original,"qty",[row.Id],input,operation,session,null,costTabRootText:false,linkedQuantity:this);
+        }
+
+        // A history ticket still uses its own original fixed-stage / no-copy SQL ranges.
+        // On this displayed checkpoint, require the same exact native stage and root as well.
+        internal bool CanVerifyReceipt(SqlEstimateIdentityOriginal shown,SqlFinancialGraphOriginal basis,EstimateDocument displayed,
+            SqlWriteFeedCursor cursor,SqlEstimateIdentityCommand command,SqlWriteReceipt receipt,Guid session,bool single,out SqlWriteAppliedChange? change)
+        {
+            change=null;
+            if(command.linkedQuantity is not {} captured || !ReferenceEquals(identity,shown) || !ReferenceEquals(financial,basis) ||
+                !ReferenceEquals(document,displayed) || !ReferenceEquals(floor,cursor) || command.selected is not [var id] ||
+                !roots.ContainsKey(id) || captured.fixedStage!=fixedStage || captured.fixedSum!=fixedSum ||
+                captured.identity.Owner!=identity.Owner || captured.identity.Nonce!=identity.Nonce ||
+                (command.previous is null ? !MatchesForwardCommand(command,shown,id) : !single) ||
+                command.OwnLiteralCompanyQuantity(receipt,session,shown) is not {} delta ||
+                !financial.Graph.Cells.TryGetValue(delta.Target,out var old) || !old.Equals(delta.Before))return false;
+            change=delta;
+            return true;
+        }
+
+        // All writes, including a single own inverse, already passed persisted receipts,
+        // native postimages, exact FIFO/checkpoint and the current linked ranges.
+        internal LinkedQuantitySeries? Retain(SqlEstimateIdentityOriginal native,SqlFinancialGraphOriginal terminal,
+            EstimateDocument published,SqlWriteFeedCursor next,IReadOnlyDictionary<long,SqlWriteAppliedChange> changes,CancellationToken token)
+        {
+            if(native.Owner!=identity.Owner || native.Nonce!=identity.Nonce || terminal.Identity!=financial.Identity ||
+                terminal.FixtureNonce!=financial.FixtureNonce || published.ContractId!=document.ContractId || published.Locked ||
+                !published.MoneyFromStages || published.SmrMode!="sum" || !next.IsCompletedContinuationOf(floor) ||
+                !changes.Keys.All(roots.ContainsKey))return null;
+            var kept=new Dictionary<long,EstimateRow>();
+            foreach(var r in published.PositionsInOrder)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!roots.TryGetValue(r.Id,out var old))continue;
+                if(changes.TryGetValue(r.Id,out var change))
+                {
+                    if(!MatchesAmount(change.After,r.Qty) || r.Amount!=Money.Amount(r.Qty,r.Price) ||
+                        (r with {Qty=old.Qty,Amount=old.Amount})!=old ||
+                        r.NativeReadValues is not {} raw || !raw.MatchesSaleBefore("qty",change.After))return null;
+                }
+                else if(!ReferenceEquals(r,old))continue;
+                if(!kept.TryAdd(r.Id,r))return null;
+            }
+            return changes.Keys.All(kept.ContainsKey)?new LinkedQuantitySeries(native,terminal,published,next,fixedStage,fixedSum,kept){FromOwnReadback=true}:null;
         }
 
         internal IEnumerable<SqlWriteExpectation> Dependencies(long id)
