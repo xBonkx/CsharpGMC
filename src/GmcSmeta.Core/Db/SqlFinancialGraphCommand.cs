@@ -122,9 +122,16 @@ internal sealed partial record SqlFinancialGraphOriginal(string FixtureNonce, Sq
             Original.EstimateCells && Original.SummaryLink is null && Original.FixtureNonce==nonce &&
             SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) &&
             Original.Identity.ContractId==contract && Original.Identity.ProtocolEpoch==Cursor.ProtocolEpoch &&
-            Original.Graph.OwnerId==contract && SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(Original.Graph,Original.Identity) &&
-            !Original.Graph.Cells.Any(p=>(p.Key.Entity,p.Key.Field) is (SqlWriteEntity.Position,"stage_src") or
-                (SqlWriteEntity.System,"stage_sys_src") && p.Value.Value is not null);
+            Original.Graph.OwnerId==contract &&
+            // The complete native decoder already visited every contract, act,
+            // act line and stage link. Its negative seal proves the same two
+            // membership traversals below, but not the object's archive flag.
+            (Original.Graph is {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false} graph
+                ? graph.Cells.TryGetValue(new(SqlWriteEntity.Object,Original.Identity.ObjectId,"archived"),out var archived) &&
+                    archived.MatchesNative(false)
+                : SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(Original.Graph,Original.Identity) &&
+                    !Original.Graph.Cells.Any(p=>(p.Key.Entity,p.Key.Field) is (SqlWriteEntity.Position,"stage_src") or
+                        (SqlWriteEntity.System,"stage_sys_src") && p.Value.Value is not null));
 
         internal bool Matches(string nonce,long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current) =>
             SqlFinancialGraphCommand.MaterialsPlanOwner(Original.Identity) && Original.Identity.Form is "" or "kp" &&

@@ -168,6 +168,8 @@ public sealed class FinancialSnapshotBasisTests
     [InlineData("membership",false)]
     [InlineData("act",false)]
     [InlineData("link",false)]
+    [InlineData("archive",false)]
+    [InlineData("archive-missing",false)]
     public void WarmCompanySummarySelectionRequiresTheSameCompletedAuthoritativeOwner(string mode,bool expected)
     {
         var graph=BorrowedCompanyGraph();
@@ -179,6 +181,13 @@ public sealed class FinancialSnapshotBasisTests
             "membership"=>graph with {IndependentCompanyQuantities=null},
             _=>graph
         };
+        if(mode is "archive" or "archive-missing")
+        {
+            var cells=graph.Graph.Cells.ToDictionary();
+            var archive=new SqlWriteTarget(SqlWriteEntity.Object,graph.Identity.ObjectId,"archived");
+            if(mode=="archive") cells[archive]=SqlWriteValue.From(true); else cells.Remove(archive);
+            graph=graph with {Graph=new(Owner,cells)};
+        }
         if(mode is "act" or "link")
         {
             var cells=graph.Graph.Cells.ToDictionary();
@@ -224,6 +233,50 @@ public sealed class FinancialSnapshotBasisTests
         Assert.DoesNotContain("SELECT a.id,a.contract_id",sql);
         Assert.DoesNotContain("SELECT l.id,l.act_id",sql);
         Assert.DoesNotContain("SELECT s.id,s.name,s.contract_id",sql);
+    }
+
+    // Opt in on the existing reviewed company-KP copy only. A DataTableReader
+    // must not acquire the real provider's completed native graph seal.
+    private const string WarmCompanyConnection = "GMC_WARM_COMPANY_SNAPSHOT_CONNECTION";
+    public sealed class WarmCompanySqlFactAttribute : FactAttribute
+    {
+        public WarmCompanySqlFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable(WarmCompanyConnection) is null)
+                Skip = "Requires the pinned disposable company-KP SQL Snapshot.";
+        }
+    }
+
+    [WarmCompanySqlFact]
+    public void CompleteUnlinkedCompanySnapshotMatchesTheConservativeProofAndRechecksRoles()
+    {
+        const string database="GmcSmetaPilot_Test_Dot_WorkCompanyPeer_20261225", nonce="6c4a433ad90443629092646bb0adf64b";
+        const int contract=37;
+        var target=new SqlRuntimeInstallTarget(Environment.GetEnvironmentVariable(WarmCompanyConnection)!,Environment.MachineName,
+            database,Guid.Parse("c7b49836-cc9c-4d3a-94ca-80869b8bff46"));
+        using var conn=new Microsoft.Data.SqlClient.SqlConnection(target.ConnectionString);
+        conn.Open();target.RequireIdentity(conn);
+        using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+        var floor=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,default);
+        Assert.Equal(Guid.Parse("3149bbdf-72a6-4bc2-b557-b97d0da12660"),floor.Cursor.ProtocolEpoch);
+        var original=SqlFinancialGraphOriginal.Capture(conn,tx,contract,nonce,estimateCells:true);
+        Assert.True(original.Graph.HasCompleteNativeSnapshot);
+        Assert.False(original.Graph.HasLinkedWarmTerms);
+        Assert.NotEmpty(original.IndependentCompanyQuantities!);
+        var source=new SqlFinancialGraphOriginal.UnchangedSummarySource(original,floor.Cursor,floor.EnabledKinds);
+        var current=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,default,displayed:floor.Cursor);
+        Assert.True(source.Matches(nonce,contract,current));
+        // Identical cells in a copied map do not carry the native proof.
+        var copied=new SqlLinkedFinancialGraph.Snapshot(contract,original.Graph.Cells.ToDictionary());
+        Assert.False(copied.HasCompleteNativeSnapshot);
+        Assert.True((source with {Original=original with {Graph=copied}}).Matches(nonce,contract,current));
+        Assert.False((source with {Original=original with {Identity=original.Identity with {ObjectId=long.MaxValue}}}).Matches(nonce,contract,current));
+        Assert.False(source.Matches(nonce,contract,current with {HistoryLost=true}));
+        var reread=SqlFinancialGraphOriginal.TryCaptureUnchangedCompanySummary(conn,tx,nonce,contract,current,source,null,default);
+        Assert.NotNull(reread);Assert.Same(original.Graph,reread.Graph);
+        Assert.True(original.IndependentCompanyQuantities!.SetEquals(reread.IndependentCompanyQuantities!));
+        Assert.False(reread.EstimateCells);
+        tx.Commit(); // SELECT-only Snapshot
     }
 
     private static SqlFinancialGraphOriginal BorrowedNumberedMainGraph()
