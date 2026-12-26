@@ -98,6 +98,17 @@ internal static class SqlSchema32NoteWriterChecks
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
             Exec(SqlSchema32ReviewChecks.SyntheticShapeDdl, tx);
+            // Synthetic concurrency fixture only: the reviewed runtime copy has
+            // these two leading edge indexes. The original pilot schema lacks
+            // them; its post-journal eligibility scan can deadlock on an adjacent
+            // writer's clustered page (observed SQL Server 1205). Keep a separate
+            // explicit no-index diagnostic; no production DDL/admission changes.
+            var noEdgeIndexes = Environment.GetEnvironmentVariable("GMC_S01_SCHEMA32_NOTE_NO_EDGE_INDEXES") == "1";
+            if (!noEdgeIndexes)
+                Exec("CREATE INDEX ix_positions_parent_id ON dbo.positions(parent_id); " +
+                    "CREATE INDEX ix_positions_stage_src ON dbo.positions(stage_src);", tx);
+            Console.WriteLine(noEdgeIndexes ? "NOTE schema32 synthetic no-index diagnostic: incoming position edges unindexed" :
+                "NOTE schema32 synthetic indexed fixture: parent_id and stage_src leading keys");
             if (firstReceiptFixture) firstReceiptSeed = SqlSchema32FirstReceiptChecks.SeedBeforeGuards(conn, tx, nonce);
             if (agreementSubjectFixture) agreementSubjectObject = SqlSchema32AgreementSubjectChecks.Seed(conn, tx, nonce);
             if (objectArchiveFixture)
@@ -2180,8 +2191,10 @@ internal static class SqlSchema32NoteWriterChecks
         Check(ReadLegacyRevisionWitness() == rev,"Fault probe touched global revision.");
         Pass("s1_schema32_note_post_trigger_changed_and_noop_identity_rollback");
 
-        // Emulate late journal-side drift inside a rollback-only owned transaction.
-        // Test a changed note AND a no-op; SQL collation can ignore the added space.
+        // Simulate drift after obtaining the provisional receipt but before the
+        // terminal journal row makes further business DML illegal. The terminal
+        // proof must refuse that stale receipt, even with SQL-collation-equal text.
+        // Test a changed note AND a no-op inside a rollback-only transaction.
         foreach (var estimateInput in new[] { "S01 direct terminal", "schema32 left" })
         {
             var estimateOriginal = Capture(row);
@@ -2196,11 +2209,11 @@ internal static class SqlSchema32NoteWriterChecks
                 Check(priorEstimate.State == SqlWriteJournalState.NotRecorded, "Expected a new estimate operation.");
                 estimateFault.Validate(faultConn, faultTx, estimateFault.Intent);
                 var actual = estimateFault.Apply(faultConn, faultTx, estimateFault.Intent);
-                SqlWriteReceiptStore.Record(faultConn, faultTx, estimateFault.Intent, actual);
                 estimateFault.VerifyTerminalEstimateText(faultConn, faultTx, actual);
                 using var perturb = new SqlCommand("UPDATE dbo.positions SET note=note+N' ' WHERE id=@row;", faultConn, faultTx);
                 perturb.Parameters.Add("@row", SqlDbType.BigInt).Value = row;
                 perturb.ExecuteNonQuery();
+                SqlWriteReceiptStore.Record(faultConn, faultTx, estimateFault.Intent, actual);
                 try
                 {
                     estimateFault.VerifyTerminalEstimateText(faultConn, faultTx, actual);
@@ -2214,6 +2227,42 @@ internal static class SqlSchema32NoteWriterChecks
                 "Rejected estimate text operation left changes or a receipt.");
         }
         Pass("s1_schema32_estimate_text_post_journal_changed_and_noop_native_rollback");
+
+        // In a separate fresh intent, prove the actual terminal DML barrier.
+        // This is distinct from the stale-receipt proof above and must not
+        // be retried if the SQL trigger refuses the statement.
+        var terminalOriginal = Capture(row);
+        var terminalProbe = Make(terminalOriginal, session, "S01 terminal guard probe");
+        var terminalPrepared = SqlWriteExecutor.Prepare(terminalProbe.Intent, terminalProbe);
+        using (var guardConn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce))
+        using (var guardTx = guardConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(guardConn, guardTx, nonce);
+            var terminalPrior = SqlWritePreparation.Read(guardConn, guardTx, terminalPrepared.ExecutionScope,
+                terminalProbe.Intent, admitMissing: true, schema32FixtureNonce: nonce);
+            Check(terminalPrior.State == SqlWriteJournalState.NotRecorded, "Terminal guard probe must be fresh.");
+            terminalProbe.Validate(guardConn, guardTx, terminalProbe.Intent);
+            var receipt = terminalProbe.Apply(guardConn, guardTx, terminalProbe.Intent);
+            SqlWriteReceiptStore.Record(guardConn, guardTx, terminalProbe.Intent, receipt);
+            terminalProbe.VerifyTerminalEstimateText(guardConn, guardTx, receipt);
+            using var forbidden = new SqlCommand("UPDATE dbo.positions SET note=note+N' ' WHERE id=@row;", guardConn, guardTx);
+            forbidden.Parameters.Add("@row", SqlDbType.BigInt).Value = row;
+            var refused = false;
+            try { forbidden.ExecuteNonQuery(); }
+            catch (SqlException error) when (error.Number == 51005 &&
+                error.Message.Contains("Missing operation ownership or terminal operation", StringComparison.Ordinal))
+            { refused = true; }
+            finally { if (guardTx.Connection is not null) guardTx.Rollback(); }
+            Check(refused, "Terminal journal failed to prohibit subsequent business DML.");
+        }
+        using (var evidence = new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_operations WHERE operation_id=@op;", conn))
+        {
+            evidence.Parameters.Add("@op", SqlDbType.UniqueIdentifier).Value = terminalProbe.Intent.OperationId;
+            Check(Equals(evidence.ExecuteScalar(), 0) && Capture(row).OriginalNote.Equals(terminalOriginal.OriginalNote),
+                "Terminal guard probe left changes or a durable receipt.");
+        }
+        Pass("s1_schema32_estimate_text_terminal_guard_refuses_late_business_dml");
+
 
         // A same-length substitution in the final text chunk must fail,
         // not just an oversized value or a changed first character.

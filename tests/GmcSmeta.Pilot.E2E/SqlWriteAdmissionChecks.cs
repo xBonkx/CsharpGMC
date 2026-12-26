@@ -95,7 +95,7 @@ internal static class SqlWriteAdmissionChecks
             throw new Exception("Additive installer altered fixture business data or legacy revision.");
         Pass("s1_additive_install_keeps_adapters_disabled_and_business_original_unchanged");
         CheckSchema28RuntimePrincipalAdmission(conn, nonce);
-        Pass("s1_schema28_runtime_principal_requires_exact_fixture_or_restricted_rights");
+        Pass("s1_schema28_runtime_principal_uses_exact_fixture_provenance_without_application_role_screen");
         // Explicit owned-fixture-only probe admission, outside the installer.
         using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -488,12 +488,12 @@ internal static class SqlWriteAdmissionChecks
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn, ordinaryTx, nonce);
             using var ordinary = new SqlCommand();
-            // Select the ordinary SQL guard before assigning the fixture
-            // connection. Its elevated owner must not pass that guard.
+            // The trusted full-access contract (826fc49cd) does not append
+            // application role checks to the ordinary SQL path. Do not execute
+            // an empty command; the exact fixture provenance is tested below.
             SqlWriteProtocolAdmission.AppendRequireSchema28RuntimePrincipal(ordinary);
-            ordinary.Connection = conn;
-            ordinary.Transaction = ordinaryTx;
-            Refuse(ordinary);
+            if (ordinary.CommandText.Length != 0 || ordinary.Parameters.Count != 0)
+                throw new InvalidOperationException("Ordinary SQL path unexpectedly adds a runtime principal screen.");
             if (ordinaryTx.Connection is not null) ordinaryTx.Rollback();
         }
         using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))

@@ -80,7 +80,7 @@ internal static class SummaryOpeningInputChecks
             var data = new CostSummaryData(systems, raw, [], [], 0);
             var options = Call("CaptureSummaryProjectionOptions")!;
             var original = typeof(EstimateView).GetMethod("PrepareSummaryProjection", BindingFlags.Static | BindingFlags.NonPublic)!
-                .Invoke(null, [data, options, CancellationToken.None, null, null, 0, false])!;
+                .Invoke(null, [data, options, CancellationToken.None, null, null, 0, false, null, false, null, null])!;
             var all = ((EstimateView.SummaryProjection)Property(original, "Result")!).Rows;
             var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 12, 1, 8);
             var leaseType = Field("_summaryOpening").FieldType;
@@ -126,6 +126,8 @@ internal static class SummaryOpeningInputChecks
             Check(!grid.BeginEdit(), "Read-only prefix admitted an editor.");
             var scroll = GridViewportOffsets.FindScrollViewer(grid)!;
             scroll.ScrollToVerticalOffset(2); Layout();
+            // A pixel offset alone does not ensure the selected row is physically mounted.
+            if (reentrant) { grid.ScrollIntoView(held, cell.Column); Layout(); }
             var offset = scroll.VerticalOffset;
             var changes = new List<object?>();
             void Changed(object? _, EventArgs __) => changes.Add(grid.ItemsSource);
@@ -137,6 +139,18 @@ internal static class SummaryOpeningInputChecks
                 Program.PumpUntil(() => bind.IsCompleted, "interrupted prefix");
                 Check(!bind.GetAwaiter().GetResult() && grid.Items.Count == 50 && ReferenceEquals(grid.ItemsSource, source),
                     "The first keystroke cleared or continued the old grid.");
+                if (reentrant)
+                {
+                    string? Key(object item) => item is Row row
+                        ? SummarySystemSelection.RowKey(row.Kind, row.SystemId, row.SupplierGroupKey, row.MemberIds) : null;
+                    var anchor = GridViewportOffsets.KeyedView.Capture(grid, Key);
+                    var heldKey = Key(held);
+                    Check(heldKey is not null && GridViewportOffsets.VisibleItems(grid).Any(item => ReferenceEquals(item, held)),
+                        "Fixture did not mount the selected row in the physical viewport before the worker.");
+                    Check(anchor.CurrentKey == heldKey && anchor.CurrentAnchor?.Key == heldKey &&
+                        anchor.Cells.Any(selected => selected.Key == heldKey && selected.Column == cell.Column),
+                        $"Fixture failed to capture its visible selection/anchor: held={heldKey}, current={anchor.CurrentKey}, anchor={anchor.CurrentAnchor?.Key}, cells={anchor.Cells.Length}.");
+                }
                 systems.Watch = true;
                 var latest = (Task)Call("PrepareLatestOpeningSummaryAsync", original, (Func<bool>)Owns)!;
                 Program.PumpUntil(() => systems.Started.IsSet || latest.IsCompleted, "off-dispatcher view");
@@ -189,10 +203,15 @@ internal static class SummaryOpeningInputChecks
                     panel.SummaryTileMatValue.Text == Money.Format(3300m) && panel.SummaryOpeningTiles.Visibility == tiles,
                     "Publication blanked the grid or did not use the single exact latest projection.");
                 if (reentrant)
-                    Check(grid.CurrentCell.Item is Row current && current.PositionId == held.PositionId &&
-                        grid.SelectedCells.Any(selected => ReferenceEquals(selected.Item, current) && selected.Column == cell.Column) &&
-                        GridViewportOffsets.VisibleItems(grid).Any(item => ReferenceEquals(item, current)),
-                        "The sorted/filter-matching row lost its current cell, selection or viewport anchor.");
+                {
+                    var current = grid.CurrentCell.Item as Row;
+                    Check(current?.PositionId == held.PositionId,
+                        $"The sorted/filter-matching row lost its current cell: expected={held.PositionId}, actual={current?.PositionId}.");
+                    Check(grid.SelectedCells.Any(selected => ReferenceEquals(selected.Item, current) && selected.Column == cell.Column),
+                        $"The sorted/filter-matching row lost its selection: expected={held.PositionId}, selected={grid.SelectedCells.Count}.");
+                    Check(GridViewportOffsets.VisibleItems(grid).Any(item => ReferenceEquals(item, current)),
+                        $"The sorted/filter-matching row lost its viewport anchor: expected={held.PositionId}, before={offset}, after={scroll.VerticalOffset}.");
+                }
             }
             finally { descriptor.RemoveValueChanged(grid, Changed); }
             if (!reentrant) CheckPublicationEditorFences(page, grid);
@@ -227,7 +246,7 @@ internal static class SummaryOpeningInputChecks
             began = true;
             view.EditItem(held);
         };
-        Call("SummaryReplaceRows", next, false, null, false);
+        Call("SummaryReplaceRows", next, false, null, false, null);
         Check(began && view.IsEditingItem && ReferenceEquals(view.CurrentEditItem, held) &&
             ReferenceEquals(grid.ItemsSource, source) && source.Count == 2 && ReferenceEquals(source[1], held) &&
             ReferenceEquals(Field("_summaryDeferredRows").GetValue(page), next),
@@ -243,7 +262,7 @@ internal static class SummaryOpeningInputChecks
         var fresh = new EstimateGridRowUpdates.BatchRows<Row>(new[] { Position(99, "Другой источник") });
         grid.ItemsSource = obsolete;
         old.PropertyChanged += (_, _) => grid.ItemsSource = fresh;
-        Call("SummaryReplaceRows", new List<Row> { Position(4, "Новое"), Position(6, "Чужой хвост") }, false, null, false);
+        Call("SummaryReplaceRows", new List<Row> { Position(4, "Новое"), Position(6, "Чужой хвост") }, false, null, false, null);
         Check(ReferenceEquals(grid.ItemsSource, fresh) && fresh.Count == 1 && fresh[0].PositionId == 99 &&
             obsolete.Count == 2 && obsolete[1].PositionId == 5,
             "Local Summary patch continued mutating old structure after source ownership changed.");

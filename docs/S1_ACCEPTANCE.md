@@ -364,7 +364,6 @@
 - <a id="s01-accept-a1015"></a>[№A1015 Точечная сверка собственного Undo/Redo клиентских ПНР и транспорта](S1_ACCEPT_A1000.md#s01-accept-a1015)
 - <a id="s01-accept-a1016"></a>[№A1016 Ctrl+V нескольких полных формульных семейств в существующий раздел](S1_ACCEPT_A1000.md#s01-accept-a1016)
 - <a id="s01-accept-a1017"></a>[№A1017 Недостающие ключи каталога при повторном импорте новых разделов](S1_ACCEPT_A1000.md#s01-accept-a1017)
-- <a id="s01-accept-a1018"></a>[№A1018 Поиск и сворачивание при первом открытии Сводной без сброса таблицы](S1_ACCEPT_A1000.md#s01-accept-a1018)
 - <a id="s01-accept-a1019"></a>[№A1019 Одна строка договора для холодных Итогов](S1_ACCEPT_A1000.md#s01-accept-a1019)
 - <a id="s01-accept-a1020"></a>[№A1020 Холодные Материалы и Сводная после accepted fixed-SMR скидки](S1_ACCEPT_A1000.md#s01-accept-a1020)
 - <a id="s01-accept-a1021"></a>[№A1021 Точечная сверка Undo/Redo всех восьми прямых статей Итогов](S1_ACCEPT_A1000.md#s01-accept-a1021)
@@ -384,7 +383,6 @@
 - <a id="s01-accept-a1037"></a>[№A1037 Owned fallback Сводной и Итогов: повторное чтение тегов (№17.2)](S1_ACCEPT_A1000.md#s01-accept-a1037)
 - <a id="s01-accept-a1038"></a>[№A1038 Pos-СМР без изменения цены: общий принятый снимок (№17.3)](S1_ACCEPT_A1000.md#s01-accept-a1038)
 - <a id="s01-accept-a1039"></a>[№A1039 Однородная literal FIFO цена/количество: точечный readback (№17.4)](S1_ACCEPT_A1000.md#s01-accept-a1039)
-- <a id="s01-accept-a1040"></a>[№A1040 КС-2: отсутствие extras по свежему индексу первого экрана (№13)](S1_ACCEPT_A1000.md#s01-accept-a1040)
 - <a id="s01-accept-a1041"></a>[№A1041 Итоги: собственная инверсия процентной СМР (№14)](S1_ACCEPT_A1000.md#s01-accept-a1041)
 - <a id="s01-accept-a1042"></a>[№A1042 Единый выбор ячейки и открытие редактора (№11-UI)](S1_ACCEPT_A1000.md#s01-accept-a1042)
 - <a id="s01-accept-a1043"></a>[№A1043 Материалы: один editor guard при хвостовом добавлении (№13/11)](S1_ACCEPT_A1000.md#s01-accept-a1043)
@@ -410,7 +408,6 @@
 - <a id="s01-accept-a1066"></a>[№A1066 Повторный импорт: неизменный корень с прямой комплектующей (№03/R45)](S1_ACCEPT_A1000.md#s01-accept-a1066)
 - <a id="s01-accept-a1067"></a>[№A1067 Supplier-work: обязательный префикс без повторного SQL (№17.2)](S1_ACCEPT_A1000.md#s01-accept-a1067)
 - <a id="s01-accept-a1068"></a>[№A1068 КС-2: одна локальная @ID и изменение её источника (№14)](S1_ACCEPT_A1000.md#s01-accept-a1068)
-- <a id="s01-accept-a1069"></a>[№A1069 Материалы: конечная коллекция видимых строк без промежуточного массива (№13)](S1_ACCEPT_A1000.md#s01-accept-a1069)
 - <a id="s01-accept-a1070"></a>[№A1070 КП Ctrl+D: формульные семьи между подразделами одного родителя (№15)](S1_ACCEPT_A1000.md#s01-accept-a1070)
 - <a id="s01-accept-a1071"></a>[№A1071 BUG: Новое КП, ошибка folder FORCESEEK 8622](S1_ACCEPT_A1000.md#s01-accept-a1071)
 - <a id="s01-accept-a1072"></a>[№A1072 Материалы price → тёплый КП qty до ACK (№11/16)](S1_ACCEPT_A1000.md#s01-accept-a1072)
@@ -594,7 +591,6 @@
 
 - <a id="s01-accept-a1244"></a>[№A1244 · №03 · Разрешение спорных совпадений при добавлении позиций](S1_ACCEPT_A1000.md#s01-accept-a1244)
 - <a id="s01-accept-a1245"></a>[№A1245 · №09 · Количество и цена одной строки КП подряд](S1_ACCEPT_A1000.md#s01-accept-a1245)
-- <a id="s01-accept-a1246"></a>[№A1246 · №11 · Сводная с авто-высотой строк: реальный первый экран](S1_ACCEPT_A1000.md#s01-accept-a1246)
 - <a id="s01-accept-a1247"></a>[№A1247 · №06 · Окончательное удаление подтверждённого пустого ДС](S1_ACCEPT_A1000.md#s01-accept-a1247)
 - <a id="s01-accept-a1248"></a>[№A1248 · №15.2 · Сводная из тёплого КП с организацией: повторный граф не нужен](S1_ACCEPT_A1000.md#s01-accept-a1248)
 
@@ -953,11 +949,9 @@
 
 **11 · Открытие вкладок**
 
-- 11.2 Проверять отсутствие доппозиций КС-2 без повторного обхода строк · [№A1040](S1_ACCEPT_A1000.md#s01-accept-a1040)
 - 11.7a Использовать один снимок native строк КС для трёх проверок · [№A1227](S1_ACCEPT_A1000.md#s01-accept-a1227)
 - 11.7.3a Общий native снимок строк КС для linked-графа · [№A1233](S1_ACCEPT_A1000.md#s01-accept-a1233)
 - 11.3.3a Порционная отрисовка подписанного и связанного КС · [№A1239](S1_ACCEPT_A1000.md#s01-accept-a1239)
-- 11.3.2a Первый экран реальных строк Сводной с авто-высотой · [№A1246](S1_ACCEPT_A1000.md#s01-accept-a1246)
 - 11.3.1a Авто-высота КП, Материалов, Сводной и КС — общий viewport · [№A1252](S1_ACCEPT_A1000.md#s01-accept-a1252)
 - 11.6.1a/11.6.2a Реальный viewport дополнительных группировок и сортировок Сводной · [№A1258](S1_ACCEPT_A1000.md#s01-accept-a1258)
 - 11.6.3a Порционный экран Сводной при широком поиске и missing · [№A1262](S1_ACCEPT_A1000.md#s01-accept-a1262)
@@ -1277,7 +1271,6 @@
 - 07.3/4 Existing bound letter draft + append-only own history · [№A1596](S1_ACCEPT_A1000.md#s01-accept-a1596)
 
 - 01.3/01.6/01.7 Common absent procurement numeric FIFO — [A1597](S1_ACCEPT_A1000.md#s01-accept-a1597)
-- 07.4 Bound letter native no-op and format — [A1599](S1_ACCEPT_A1000.md#s01-accept-a1599)
 - 12.8.1 Immutable linked money frame — [A1600](S1_ACCEPT_A1000.md#s01-accept-a1600)
 - 11.3.1 Material generated supplier ACK — [A1601](S1_ACCEPT_A1000.md#s01-accept-a1601)
 - 11.3.3 Summary retaining fact — [A1602](S1_ACCEPT_A1000.md#s01-accept-a1602)
@@ -1318,7 +1311,6 @@
 
 - 01.3/01.6/01.7 Ordinary Summary SMR 7/7; strict first Enter and company pending. - [A1635](S1_ACCEPT_A1000.md#s01-accept-a1635)
 
-- 07.5 existing protected local file Open offline WPF seam. - [A1645](S1_ACCEPT_A1000.md#s01-accept-a1645)
 
 - 01.3/01.7 large30 clean routed exact held/native restore, strict group/latency remains. - [A1684](S1_ACCEPT_A1000.md#s01-accept-a1684)
 

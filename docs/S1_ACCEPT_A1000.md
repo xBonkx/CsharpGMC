@@ -74,9 +74,6 @@ Windows Release: первичная общая сборка выявила C# 14
 
 Windows Release: первичная общая сборка выявила namespace синтетического теста, исправлено; итоговая сборка 17 предупреждений / 0 ошибок. Адресные xUnit 205/207 PASS, 0 пропусков. Два прежних source-сбоя (ColumnFitLayoutLifecycleSourceTests.HiddenTotalsDoNotPollOnUnrelatedLayoutAndVisibleGuardIsPreserved; ScopedEstimateHistorySourceTests.ToolbarAndShortcutsRequireOwnCurrentEpochAndRespectSignedNumericPolicy) воспроизведены на исходных src 1048a56 тем же бинарником. --summary-opening-stability-check PASS: 3300 строк, 0 tail invalidations, bounded fitting, stable selection без SQL; --tab-column-fit-check PASS (2500 строк/13 visible, scroll/edit/hidden); --materials-prewarm-check PASS. Живую проблему владелец сообщил на открытии; исправление подтверждено синтетикой, пользовательскую сборку не заменяли. Живая двухклиентская SQL/WPF, №785, полный прогон и релиз отдельно.
 
-<a id="s01-accept-a1018"></a>
-
-- [ ] **№A1018 Поиск и сворачивание при первом открытии Сводной без сброса таблицы (№13) - CODE READY, live acceptance NOT RUN.** При вводе поиска или стрелке раздела на первом настоящем read-only кадре сохраняется коллекция и выбор/scroll. Останавливается только устаревший хвост/фоновый вид, native read прежний. Последние параметры готовятся существующим PrepareSummaryProjection и _summarySearchProjection из полного подтверждённого снимка; точные source/lease/документ/ревизия/cursor/visit и повторная сверка опций в Dispatcher-turn публикации. Подтверждённые tiles и запись недоступны до канонической подготовки; при уходе/ошибке штатный rollback. Без синхронного полного rebuild при раннем вводе и без искусственной задержки.
 
 <a id="s01-accept-a1019"></a>
 
@@ -162,9 +159,6 @@ Windows Release общая сборка: ошибка проверки nullable 
 
 - [ ] **№A1039 Однородная literal FIFO цена/количество: точечный readback (№17.4) - CODE READY, live two-client acceptance NOT RUN.** 2–128 разных ordinary roots all-qty/all-price используют общие ordered native receipt, owner и indexed independence с уже доказанными mixed. Нативная проекция 128×2=256 в одном пакете, отдельная проверка terms и одна Project. Полное финансовое чтение 1→0; неизменённый companion не выдаётся как новый editable field. Повторы, linked, foreign/unknown conflict сохраняют полный fallback.
 
-<a id="s01-accept-a1040"></a>
-
-- [ ] **№A1040 КС-2: отсутствие extras по свежему индексу первого экрана (№13) - CODE READY, live two-client acceptance NOT RUN.** ActSheet.RefNumbers.Count == Positions.Count доказывает, что все строки обычные и уникальные. До первого кадра повторный проход 2600→0 проверок OutOfKp. Если не равны, сохраняется прежний Any и тот же ReadSharedExtras SQL; rules/owner/rights/UI не меняются.
 
 <a id="s01-accept-a1041"></a>
 
@@ -281,9 +275,6 @@ Windows-проверка общего пакета A1058–A1064 на изоли
 
 - [ ] **№A1068 КС-2: одна локальная @ID и изменение её источника (№14) - CODE READY, live two-client acceptance NOT RUN.** Одна private local reference на сохранённую обычную строку того же акта, own create/update/Undo/Redo, полный native graph и квитанция, RequireAllowedStoredReferences. Значения и формула обеих строк сверены тем же Snapshot; лишний SQL packet / 3 SELECT→0. Переназначения, чужие/подписанные/распределённые строки, каскады/несколько ссылок остаются на отдельном SQL.
 
-<a id="s01-accept-a1069"></a>
-
-- [ ] **№A1069 Материалы: конечная коллекция видимых строк без промежуточного массива (№13) - CODE READY, live two-client acceptance NOT RUN.** OpeningGridRows.Bind принимает измеренный viewport budget. Resize меньшего окна копирует только нужный prefix прямо в ObservableCollection (без дополнительного Take(...).ToArray); готовый ограниченный префикс передаётся фабрике напрямую. Native identities/order, selection, owner, edit guards и tail cancellation прежние.
 
 <a id="s01-accept-a1070"></a>
 
@@ -1069,9 +1060,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1245 · №09 · Количество и цена одной строки КП подряд · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary unsigned standalone root qty→sale/sale→qty before ACK, same preview and worker, exact predecessor gate existing ContractCellSaveQueue; distinct keys/formulas, untouched native original of second field. First receipt confirmed before second SQL; refusal/unknown/foreign blocks dependent. Ordered journal/native readback and separate own Undo, late ACK no overwrite. Cross-tab same root and longer dependent series remain.
 
-<a id="s01-accept-a1246"></a>
-
-- [ ] **№A1246 · №11 · Сводная с авто-высотой строк: реальный первый экран · 24.12.2026 · CODE READY, live acceptance NOT RUN.** AutoForWrappedValues=True sets RowHeight NaN; fixed-height gate previously disabled existing prefix. Minimum only bounds worker budget, shared OpeningGridRows.TryTrimToViewport (also KS) measures actual visible containers and trims +4 before first render, tail same row objects background. Ownership recheck after ItemsSource notification, selection/filter/scroll/editor/cursor and fixed-height route preserved. Other grouping/search/retained modes unchanged.
 
 <a id="s01-accept-a1247"></a>
 
@@ -2552,9 +2540,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1597 - 01.3/01.6/01.7 - Company numeric FIFO including exact absent procurement (narrow live verified, timing not done).** Owner physical diagnostic on 6cf4f48 PID32488, 119 routed next_input/32 editor_ready (not unique physical key count), first attempt to ready median 346.166/max 640.917 ms, admitted event to ready max 22.768 ms, legacy company sparse 11 and 10 full reads; common FinancialRootSeries originally required positive procurement ID. Same exact native FIFO now supports witnessed absence/NULL fact or existing exact NULL fact; common scoped range/membership, no fictional ID, preserve native receipts and own inverse. Test copy restored from owner's backup with exact 17-column lossless storage normalization (6268 native values/defaults verified), official installer verified 40 tables/72711 rows before commit. Doc37 616 roots absent, actual routed click commits 4/4, 3/3 independent next editors while first SQL held, native journal/Undo/Redo true, zero XE events dropped; p95/max 64.1 ms, strict budget FAIL, no Enter events. Two real SQL clients independent B commits while A blocked; 43/43 scopes, 447.6/93.2 ms SQL (not UI); stale overlap, own inverse, foreign Undo, unknown ACK recovered without replay, independent peer preserved. Company peer first procurement create not admitted; no claimed proof. Full five-tab/30-input clean and hardware acceptance, old single ACK retaining untouched fast series, complex roots/linked/fact remain.
 
 
-<a id="s01-accept-a1599"></a>
-
-- [ ] **A1599 - 07.4 - Bound letter draft native no-op/format.** Save/Close retain unchanged native spaces; own format-only save and inverse retain exact JSON, foreign markup remains read-only. Real WPF window check passed (no SQL). Date/number/auto needs exact unique native year/normalized index, same transactional allocator, exact requested and inverse receipt; not closed.
 
 <a id="s01-accept-a1600"></a>
 
@@ -2715,9 +2700,6 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 - [ ] **A1642 - Combined verification.** First build one exact scoped-cell identity epoch accessor error; corrected shared Release 0 errors/171 warnings; final test-only source fixture correction 0 errors/355 warnings. Core269/287 (18 exact old base source assertions, including 4 FinancialRootFifoAdmissionTests verified at 1c3cd6510; one stale cross assertion strengthened to require real note-only/full receipt continuation). WPF4/4, actual both30/30 and native two-client PASS, zero lost XE in both WPF/SQL runs. Prod +572/-168, tests +535/-51, 43 open/13. No work DB/version/release.
 
-<a id="s01-accept-a1645"></a>
-
-- [ ] **A1645 - 07.5 - Existing protected local archive attachment Open.** Uses same legacy Resolve+SHA through read-only file lease without constructing legacy archive, DDL or creating directories. Only existing exact canonical GUID path in configured local unredirected archive; actual bound draft card Snapshot read after hashing while lease held, owner/selection/root/file identity checked before existing shell path; no partial file-add enable, unknown/redirected/corrupt path refused. Legacy opening unchanged. Offline actual WPF seam PASS (exact owner/GUID/path/hash, existing root, held read-only file and refusal). No live external viewer or DB mutation claim. Add/other protected archive operations remain open.
 
 <a id="s01-accept-a1646"></a>
 
@@ -2929,11 +2911,6 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 
 
-<a id="s01-accept-a1780"></a>
-
-## A1780 · 02.6 / 01.3 · тёплый переход Материалы→КП · CODE READY
-
-- [ ] Количество независимой строки A в Материалах → цена другой независимой B в тёплой КП до первого SQL ACK. Один существующий FIFO, точный owner/cursor и actual observed visit, перенос только уже допущенного отображения при старом token retirement, не выдача новой SQL-authority. WPF с удержанным writer: A=30, B=24, footer94 уже до ACK, accepted2/submitted1, затем подтверждённая своя запись B и отдельная квитанция. Три случая success/unknown first/unknown second PASS, сохранение trusted state и отсутствие повторного неизвестного COMMIT. Прочие разные поля/вкладки и реальный SQL/WPF p95 отдельно.
 
 <a id="s01-accept-a1781"></a>
 
@@ -2998,11 +2975,6 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 - [ ] Тот же selected root mapper, canonical postimage и own receipt/Undo. Два SQL result sets→1 в том же round trip, точный NOT EXISTS любой физической дочерней строки в Snapshot, native qty/price/procurement/другие поля сохраняются. `SingleSummaryWorkLeafAckTests` и `OrdinarySummaryWorkFifoDeltaTests` PASS, trace `summary_single_work_leaf_readback`; native live отдельно.
 
-<a id="s01-accept-a1802"></a>
-
-## A1802 — 03.2 — активный редактор сложной группы и равная замена строки — CODE READY
-
-- [ ] Прежний маршрут смены имени/material→work, проверка физического ReferenceEquals в grid вместо record value equality. При равной замене группы с 2 корнями, retained нулевым фактом, компонентом и отсутствующей закупкой dirty raw «  Монтаж Valve  » сохранён ровно один раз; чужой editor не отправляет SQL. Изолированный реальный WPF `--summary-group-editor-owner-check` exit 0. Полный group save/own Undo и конкурентная SQL-проверка отдельно.
 
 
 <a id="s01-accept-a1804"></a>
@@ -3043,11 +3015,6 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 - [ ] На том же Snapshot owner/cursor компания исключает ordinary plain-root review (его существующий SQL требует company_id IS NULL). До 11 пустых root-review чанков для 2698 кандидатов заменяются отрицательным witness без выдачи новых прав; note/color/basis/cost/area и PrepareReviewTargets сохранены. CompanyPlainRootNegative и остальные адресные проверки PASS. Живой повторный замер после изменения отдельно.
 
-<a id="s01-accept-a1813"></a>
-
-## A1813 - 02.3 - Связанный КС-2: первые точные суммы - CODE READY
-
-- [ ] Подготовленный ActFooter один раз обходит акты вместо пяти; точная компактная строка видна вместе с первым viewport +4 до завершения native хвоста. Полный owner/cursor/header/totals witness, read-only, скрытые команды и отмена при смене owner сохранены. WPF --ks-opening-grid-check PASS: sum/percent/systems/pos, signed/draft, foreign owner excluded, cancel clears, точный TextRange до и после handoff; 2601 canonical rows. Native SQL opening отдельно.
 
 <a id="s01-accept-a1814"></a>
 
@@ -3109,11 +3076,6 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 - [ ] Enter/обычная СМР и точная розница используют существующий индекс того же снимка, монтирование строки — точный слот с прежним fallback, групповой допуск — точный порядок ID без повторной сортировки/склейки. FIFO, SQL, конфликт/Undo и signed guard сохранены. Windows на изолированной копии: обе колонки СМР внизу 2500+ строк, отдельно Enter→ячейка/сумма, следующий редактор p95≤50 мс, шапка системы и ACK; переключение вкладки до ACK.
 
-<a id="s01-accept-a1823"></a>
-
-## A1823 — 02.3 — Первый кадр связанной КС-2 с сортировкой — CODE READY (узкий набор)
-
-- [ ] Полная штатная WPF сортировка и якорь сохранены, первый индекс позиции и ordinals только viewport+4, несортированный список не копируется. Проверить фильтр/сортировку/якорь, первый и полный кадры и точность суммы в четырёх режимах СМР на Windows.
 
 
 <a id="s01-accept-a1824"></a>

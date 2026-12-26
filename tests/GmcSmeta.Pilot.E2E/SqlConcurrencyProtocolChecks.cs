@@ -373,13 +373,23 @@ internal static class SqlConcurrencyProtocolChecks
             CheckAsProbe(-1);
             Execute("GRANT VIEW DEFINITION TO [s1_metadata_probe];");
             CheckAsProbe(protocolPresent ? 1 : 0);
-            // Database-wide VIEW DEFINITION may coexist with a narrower
-            // object DENY. Reject absence proof even when the denied table
-            // would otherwise be unrelated to the currently visible protocol.
+            // The trusted full-access deployment contract (826fc49cd) proves
+            // legacy absence using visibility of the two mandatory core tables,
+            // not a role or database-wide permission screen. An unrelated DENY
+            // does not change that metadata witness; a visible footprint still wins.
             Execute("DENY VIEW DEFINITION ON OBJECT::dbo.positions TO [s1_metadata_probe];");
-            CheckAsProbe(protocolPresent ? 1 : -1);
+            CheckAsProbe(protocolPresent ? 1 : 0);
             Execute("REVOKE VIEW DEFINITION ON OBJECT::dbo.positions FROM [s1_metadata_probe];");
             CheckAsProbe(protocolPresent ? 1 : 0);
+            // Database-wide VIEW DEFINITION is insufficient if either mandatory
+            // witness is hidden. Test each separately and restore the grant case.
+            foreach (var mandatory in new[] { "meta", "contracts" })
+            {
+                Execute($"DENY VIEW DEFINITION ON OBJECT::dbo.[{mandatory}] TO [s1_metadata_probe];");
+                CheckAsProbe(protocolPresent ? 1 : -1);
+                Execute($"REVOKE VIEW DEFINITION ON OBJECT::dbo.[{mandatory}] FROM [s1_metadata_probe];");
+                CheckAsProbe(protocolPresent ? 1 : 0);
+            }
         }
         finally { Execute("DROP USER [s1_metadata_probe];"); }
     }
