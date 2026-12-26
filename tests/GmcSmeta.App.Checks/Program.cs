@@ -346,6 +346,13 @@ internal static class Program
                 finally { rawApp.Shutdown(); }
                 return 0;
             }
+            if (args is ["--scoped-enter-warm-qty-kp-sale-check"])
+            {
+                var app = CreateApplication();
+                try { GridEditInteraction.Install(); MaterialsScopedEnterChecks.RunWarmQtyKpSale(); }
+                finally { app.Shutdown(); }
+                return 0;
+            }
             if (args is ["--scoped-enter-check"] or ["--scoped-enter-check", "kp" or "materials" or "summary" or "totals" or "ks"])
             {
                 var enterApp = CreateApplication();
