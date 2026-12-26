@@ -16,6 +16,7 @@ public partial class EstimateView
         (_scopedCellBurst is null ? ScopedEstimateReady(document) :
             _scopedCellBurst is { CompanyRows: { } rows } burst && burst.AddressedPurchaseLane==addressed &&
             ReferenceEquals(burst.LinkedPriceSeries,linkedPrice) && ReferenceEquals(burst.LinkedQuantities,linkedQty) && ReferenceEquals(burst.FinancialRootBasis,financialRoot) &&
+            (linkedQty is null || rows.Count < SqlLinkedFinancialGraph.MaxLinkedTerminalPositions) &&
             (burst.Running || linkedQty is null && _saveAwaitingReadback && burst.Next == burst.Accepted.Count &&
                 burst.Preparation.IsCompletedSuccessfully &&
                 (financialRoot is null ? burst.Accepted.All(a => OwnCellReceipt(burst,a)) : _refreshing || ExactFinancialRootPrefix(burst))) &&

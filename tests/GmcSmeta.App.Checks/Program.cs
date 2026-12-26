@@ -397,9 +397,9 @@ internal static class Program
             }
             if(args is ["--scoped-linked-qty-held-check"])
             {
-                var app=CreateApplication();
+                var linkedQuantityApp=CreateApplication();
                 try {GridEditInteraction.Install();ScopedLinkedQuantityChecks.Run();}
-                finally {app.Shutdown();}
+                finally {linkedQuantityApp.Shutdown();}
                 return 0;
             }
             if (args is ["--scoped-enter-warm-qty-kp-sale-check"])
