@@ -11,6 +11,7 @@ internal static class SqlR66PairedController
     internal sealed record Edit(int Sequence,int Client,Target Target,string Original,string Expected,string Actual,
         long RequestStart,long RequestEnd);
     internal sealed record Pair(Edit Left,Edit Right,bool RequestIntervalsOverlap);
+    internal sealed record Failure(int Client,int Sequence,string Phase,string ErrorType);
 
     internal static int SelfCheck()
     {
@@ -51,16 +52,18 @@ internal static class SqlR66PairedController
         Array.Clear(commits);
         for(var i=0;i<ready.Length;i++) ready[i]=new(TaskCreationOptions.RunContinuationsAsynchronously);
         bool refusedDrift=false;
-        try { _=Run(Fake(0),Fake(1,true),30,TimeSpan.FromSeconds(15)).GetAwaiter().GetResult(); }
+        var failures=new System.Collections.Concurrent.ConcurrentBag<Failure>();
+        try { _=Run(Fake(0),Fake(1,true),30,TimeSpan.FromSeconds(15),observeFailure:failures.Add).GetAwaiter().GetResult(); }
         catch(InvalidOperationException) { refusedDrift=true; }
-        if(!refusedDrift || commits[0]!=2 || commits.Skip(1).Any(count=>count!=0))
+        if(!refusedDrift || commits[0]!=2 || commits.Skip(1).Any(count=>count!=0) ||
+            !failures.Any(f=>f is {Client:1,Sequence:1,Phase:"predecessor",ErrorType:"InvalidOperationException"}))
             throw new InvalidOperationException("R66 paired drift was not safely stopped.");
         Console.WriteLine("PASS R66 offline paired controller");
         return 0;
     }
 
     internal static async Task<Pair[]> Run<T>(Client<T> left,Client<T> right,int measuredEdits,
-        TimeSpan timeout,CancellationToken cancellation=default)
+        TimeSpan timeout,CancellationToken cancellation=default,Action<Failure>? observeFailure=null)
     {
         if(left.FixtureIdentity==Guid.Empty || left.FixtureIdentity!=right.FixtureIdentity ||
             left.LeaseIdentity is null || right.LeaseIdentity is null ||
@@ -79,29 +82,43 @@ internal static class SqlR66PairedController
         Task Worker(Client<T> client,int index)=>Task.Run(async ()=>
         {
             var previous="";
+            var sequence=0;
+            var phase="start";
             try
             {
-                for(var sequence=0;sequence<=measuredEdits;sequence++)
+                for(;sequence<=measuredEdits;sequence++)
                 {
+                    phase="capture";
                     stop.Token.ThrowIfCancellationRequested();
                     var (basis,original)=await client.Capture(stop.Token).ConfigureAwait(false);
+                    phase="predecessor";
                     if(!string.Equals(previous,original,StringComparison.Ordinal))
                         throw new InvalidOperationException("R66 exact predecessor changed.");
                     var desired=FormattableString.Invariant($"S-01 R66 pair {index}:{sequence}");
+                    phase="start-barrier";
                     barrier.SignalAndWait(stop.Token);
+                    phase="write";
                     var started=Stopwatch.GetTimestamp();
                     var confirmed=await client.Commit(basis,desired,stop.Token).ConfigureAwait(false);
                     var ended=Stopwatch.GetTimestamp();
                     if(!confirmed) throw new InvalidOperationException("R66 operation was not confirmed.");
+                    phase="readback";
                     var actual=await client.ReadBack(stop.Token).ConfigureAwait(false);
                     if(!string.Equals(actual,desired,StringComparison.Ordinal))
                         throw new InvalidOperationException("R66 readback changed.");
                     trace[index][sequence]=new(sequence,index,client.Target,original,desired,actual,started,ended);
                     previous=actual;
+                    phase="end-barrier";
                     barrier.SignalAndWait(stop.Token);
                 }
             }
-            catch { stop.Cancel(); throw; }
+            catch(Exception error)
+            {
+                stop.Cancel();
+                // Only safe synthetic identity/phase evidence; never a SQL error message or values.
+                observeFailure?.Invoke(new(index,sequence,phase,error.GetType().Name));
+                throw;
+            }
         });
         // Do not return or dispose the fixture until both workers have stopped.
         // Cancellation bounds cooperative callbacks; never abandon an in-flight commit.

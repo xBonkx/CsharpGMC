@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Data;
 using System.Diagnostics;
 using System.Globalization;
@@ -66,6 +66,8 @@ internal static class SqlConcurrencyBaselineChecks
         var created = false;
         var rowsPerDocument = 2500;
         SqlR66OwnedPairedNote.Evidence? pairedNote=null;
+        var pairedWrites=new ConcurrentBag<SqlR66OwnedPairedNote.WriteResult>();
+        var pairedFailures=new ConcurrentBag<SqlR66PairedController.Failure>();
         long? noteObservationRow=null;
         SqlR66NoteObservation.Series? noteObservation=null;
         var phase = "setup";
@@ -145,7 +147,8 @@ internal static class SqlConcurrencyBaselineChecks
             if(observePairedNote)
             {
                 phase="r66_owned_pair";
-                pairedNote=SqlR66OwnedPairedNote.Run(cs,nonce,seed,schema32Writer);
+                pairedNote=SqlR66OwnedPairedNote.Run(cs,nonce,seed,schema32Writer,
+                    pairedWrites.Add,pairedFailures.Add,value=>commandPhase.Value=value);
                 status="PASS";
                 return 0;
             }
@@ -345,6 +348,10 @@ internal static class SqlConcurrencyBaselineChecks
                 RowsPerDocument = rowsPerDocument, Documents = schema32Writer && !observePairedNote ? 8 : 2, AdditionalKsDocuments = schema32Writer && !observePairedNote ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer && !observePairedNote ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
                 Scope = financialGraphOnly ? "Targeted R11 financial graph fixture cases only; no baseline, smoke, performance or WPF suite" : strictFixtureOnly ? "Fresh isolated two-document schema32 fixture provisioning only; legacy seed setup is excluded from functional diagnostics" : observePairedNote ? "Owned two-client note probe; request-envelope overlap only, no paired benchmark or SQL isolation acceptance" : schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
                 Metrics = metrics, Samples = sorted, NoteObservation=noteObservation, PairedNote=pairedNote,
+                PairedWriteResults = observePairedNote ? pairedWrites.OrderBy(x=>x.Sequence).ThenBy(x=>x.Client).ToArray() : null,
+                PairedFailures = observePairedNote ? pairedFailures.OrderBy(x=>x.Sequence).ThenBy(x=>x.Client).ToArray() : null,
+                PairedUnfinishedProviderPhases = observePairedNote ? unfinishedProviderPhases
+                    .Where(key=>key.StartsWith("r66_pair/",StringComparison.Ordinal)).ToArray() : null,
                 NoteTraceContract = noteObservation is null ? null : "gmc-s01-serial-provider-handoff-v1",
                 NoteUnfinishedProviderPhases = noteObservation is null ? null : unfinishedProviderPhases
                     .Where(key=>key.StartsWith("r66_note/"+noteObservation?.Mode+"/",StringComparison.Ordinal)).ToArray(),

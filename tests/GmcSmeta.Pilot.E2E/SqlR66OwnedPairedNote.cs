@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Data;
 using System.Diagnostics;
 using System.Globalization;
@@ -11,14 +11,25 @@ using Microsoft.Data.SqlClient;
 internal static class SqlR66OwnedPairedNote
 {
     internal sealed record WriteTransport(int Client,int Sequence,string ConnectionIdHash);
+    internal sealed record WriteResult(int Client,int Sequence,SqlR66PairedController.Target Target,
+        Guid Operation,Guid Session,string State,string? ErrorType,int? SqlErrorNumber,bool AlreadyRecorded,
+        bool ReceiptPresent,bool Confirmed);
     internal sealed record Evidence(string Schema,string Mode,int Clients,SqlR66PairedController.Pair[] Pairs,
         int LeftObservedWriteConnections,int RightObservedWriteConnections,long StopwatchFrequency,WriteTransport[] WriteTransports);
-    internal static Evidence Run(string initialCs,string nonce,SqlConnection seed,bool scoped)
+    internal static Evidence Run(string initialCs,string nonce,SqlConnection seed,bool scoped,
+        Action<WriteResult>? observeWrite=null,Action<SqlR66PairedController.Failure>? observeFailure=null,
+        Action<string?>? setTracePhase=null)
     {
         var targets=PrepareTargets(initialCs,nonce,seed,scoped,out _);
         var cs=new SqlConnectionStringBuilder(initialCs){Pooling=false}.ConnectionString;
         using var leases=new WriteConnections(seed.Database);
         var identity=Guid.ParseExact(nonce,"N");
+        T Trace<T>(int client,int sequence,string phase,Func<T> callback)
+        {
+            setTracePhase?.Invoke(FormattableString.Invariant($"r66_pair/{client}/{sequence}/{phase}"));
+            try { return callback(); }
+            finally { setTracePhase?.Invoke(null); }
+        }
         SqlR66PairedController.Client<object> Client(int index)
         {
             var target=targets[index];
@@ -26,7 +37,7 @@ internal static class SqlR66OwnedPairedNote
             var writeSequence=0;
             // The opaque controller key is only a logical lease; WriteConnections
             // independently verifies physical connection identities in real write calls.
-            return new(identity,new object(),target,ct=>
+            return new(identity,new object(),target,ct=>Trace(index,writeSequence,"capture",()=>
             {
                 ct.ThrowIfCancellationRequested();
                 if(scoped)
@@ -44,10 +55,11 @@ internal static class SqlR66OwnedPairedNote
                 var source=basisLegacy.Snapshot.Rows("positions").Single(r=>Convert.ToInt64(r["id"],CultureInfo.InvariantCulture)==target.PositionId);
                 tx.Commit();
                 return Task.FromResult(((object)(rev,basisLegacy),(string)source["note"]!));
-            },(basis,text,ct)=>
+            }),(basis,text,ct)=>
             {
                 ct.ThrowIfCancellationRequested();
-                return Task.FromResult(leases.Write(index,writeSequence++,()=>
+                int sequence=writeSequence++;
+                return Trace(index,sequence,"write",()=>Task.FromResult(leases.Write(index,sequence,()=>
                 {
                     if(!scoped)
                     {
@@ -56,9 +68,14 @@ internal static class SqlR66OwnedPairedNote
                     }
                     var command=SqlSchema32NoteCommand.Create(nonce,(SqlNoteWriteBaseline)basis,Guid.NewGuid(),session,text);
                     var result=SqlWriteExecutor.Execute(cs,command.Intent,command);
-                    return !result.AlreadyRecorded && SqlWriteReceipt.IsConfirmed(session,command.Intent,result);
-                }));
-            },ct=>
+                    var confirmed=!result.AlreadyRecorded && SqlWriteReceipt.IsConfirmed(session,command.Intent,result);
+                    // Preserve terminal outcome and exact synthetic operation/session identity even on failure.
+                    // Never replay it here, and never log raw exception text, SQL or values.
+                    observeWrite?.Invoke(new(index,sequence,target,command.Intent.OperationId,session,result.State.ToString(),
+                        result.ErrorType,result.SqlErrorNumber,result.AlreadyRecorded,result.Receipt is not null,confirmed));
+                    return confirmed;
+                })));
+            },ct=>Trace(index,writeSequence-1,"readback",()=>
             {
                 ct.ThrowIfCancellationRequested();
                 using var conn=scoped?SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce):SqlServerDatabase.Open(cs);
@@ -73,9 +90,9 @@ internal static class SqlR66OwnedPairedNote
                 var value=read.ExecuteScalar() as string ?? throw new InvalidOperationException("R66 exact reread missing.");
                 tx.Commit();
                 return Task.FromResult(value);
-            });
+            }));
         }
-        var pairs=SqlR66PairedController.Run(Client(0),Client(1),30,TimeSpan.FromMinutes(8)).GetAwaiter().GetResult();
+        var pairs=SqlR66PairedController.Run(Client(0),Client(1),30,TimeSpan.FromMinutes(8),observeFailure:observeFailure).GetAwaiter().GetResult();
         var observed=leases.RequireDistinct();
         return new("gmc-s01-owned-two-note-probe-v2",scoped?"scoped":"legacy",2,pairs,31,31,
             Stopwatch.Frequency,observed);
