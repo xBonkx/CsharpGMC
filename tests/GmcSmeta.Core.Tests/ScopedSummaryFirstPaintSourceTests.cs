@@ -50,7 +50,7 @@ public sealed class ScopedSummaryFirstPaintSourceTests
     {
         var build = AppResourceSource.ReadSource("EstimateView.CostSummary.Projection.cs");
         Assert.Contains("owned.IsOwner(data)", build);
-        Assert.Contains("BuildSummaryProjection(Input(null, labels), token, firstRows, firstPaintRows, aggregateReady)", build);
+        Assert.Contains("BuildSummaryProjection(Input(null, labels), token, firstRows, firstPaintRows, aggregateReady,groupWorkLeaves)", build);
         Assert.Contains("options.Mode is \"kp\" or \"sup\" or \"same\"", build);
         Assert.Contains("var checkedPrefix = native is not null", build);
         Assert.Contains("input.SystemIds is null || input.CheckedOpeningPicker", build);
@@ -61,7 +61,7 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         Assert.Contains("options.Systems.Count == 0 || checkedPicker && options.Mode == \"kp\" && options.Sort == \"sell\"", build);
         Assert.Contains("!options.MissingOnly && string.IsNullOrWhiteSpace(options.Search)", build);
         Assert.Contains("prefix is not null && input.Mode == \"kp\" && plain ? native : null", build);
-        Assert.Contains("group.AppendRows(built, collapsed, ref stripe, token, prefix is not null || headerBuilder is not null ? CollectFirstRow : null)", build);
+        Assert.Contains("group.AppendRows(built, collapsed, ref stripe, token, prefix is not null || headerBuilder is not null || groupWorkLeaves is not null ? CollectFirstRow : null)", build);
         Assert.Contains("opening ?? BuildSummaryProjection", build);
         Assert.Contains("var bySystem = retained is null && ranges is null ? rows.ToLookup", build);
         Assert.Contains("AddRow(SummaryRowFromGroup(", build);

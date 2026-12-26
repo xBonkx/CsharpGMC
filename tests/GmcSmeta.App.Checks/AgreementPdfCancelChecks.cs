@@ -46,6 +46,7 @@ internal static class AgreementPdfCancelChecks
             _ => cursor
         };
         bool revokedChooser = kind.StartsWith("chooser-", StringComparison.Ordinal) && kind != "chooser-valid-continuation";
+        bool subjectOwner = kind.StartsWith("subject-owner-", StringComparison.Ordinal);
         var print = new SqlServerKsRequisites.Values(13, "Synthetic", "", "", "", "", "", "", "", "", "", "", "", "");
         var legal = new SqlServerAgreements.Values(17, 13, "01", "", null, "original subject", "", "original address", "", "", "", print);
         var basis = new SqlOwnedAgreementSubjectCommand.Original(epoch, 13, 17, 19, "01", legal.Subject);
@@ -71,10 +72,10 @@ internal static class AgreementPdfCancelChecks
         var snapshot = new SqlServerWorkspace.AgreementCardSnapshot(new ObjectProperties("Synthetic"), print, null, "", [], "displayed")
         {
             LegalEnabled = true, SelectedLegal = selectedOwner ? legal : null, RequiresLegalSelection = !selectedOwner,
-            LegalCards = kind == "chooser-selection-changed" ? [legal, legal with { Id = 18 }] : [legal], SignedLegalFiles = files,
+            LegalCards = kind is "chooser-selection-changed" or "subject-owner-selection" ? [legal, legal with { Id = 18 }] : [legal], SignedLegalFiles = files,
             ScopedPdfHistory = history ? new(new(17,13,@"C:\synthetic-pdf-owner",cursor),files) : null,
             ScopedCursor = legacy ? null : cursor,
-            OwnedSubjectBasis = kind == "subject" || kind == "stale" || kind.StartsWith("chooser-", StringComparison.Ordinal) ? basis : null,
+            OwnedSubjectBasis = kind == "subject" || kind == "stale" || subjectOwner || kind.StartsWith("chooser-", StringComparison.Ordinal) ? basis : null,
             OwnedAddressBasis = kind == "address" ? basis with { Subject = legal.CustomerAddress, Address = true, RowVersion = "0102030405060708" } : null,
             OwnedCompany = kind == "company" ? new(epoch, 13, 17, "0102030405060708", "synthetic", new(null, "", "", "")) : null
         };
@@ -108,6 +109,49 @@ internal static class AgreementPdfCancelChecks
             status.Text = "unchanged";
             var open = (Button)page.FindName("OpenLegalPdfButton");
             var add = (Button)page.FindName("AddLegalPdfButton");
+            if (subjectOwner)
+            {
+                // Use the ordinary card's shared paint predicate; do not make a
+                // detached subject writable by the test. The changed text is a
+                // real editor input and Save is the actual XAML button.
+                save.IsEnabled = (bool)Invoke(page, "CanSaveCard", snapshot, null)!;
+                Need(save.IsEnabled && !subject.IsReadOnly, "current subject was not admitted");
+                subject.Text = "unsaved subject edit";
+                bool revokedDuringPrepare = false;
+                if (kind == "subject-owner-reentrant")
+                    save.IsEnabledChanged += (_, _) =>
+                    {
+                        if (!save.IsEnabled)
+                        {
+                            revokedDuringPrepare = true;
+                            liveFloor = null;
+                        }
+                    };
+                else if (kind == "subject-owner-selection")
+                {
+                    // A reentrant legal-selector bind may supersede this
+                    // displayed snapshot before its editor event is delivered.
+                    var binding = typeof(AgreementCardView).GetField("_loadingLegal", Members)!;
+                    binding.SetValue(page, true);
+                    ((ComboBox)page.FindName("LegalSelector")).SelectedValue = 18L;
+                    binding.SetValue(page, false);
+                }
+                else liveFloor = null;
+                if (kind != "subject-owner-reentrant")
+                    Need(!(bool)Invoke(page, "CanSaveCard", snapshot, null)!, "stale subject remains admitted");
+                save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Need(!(bool)typeof(AgreementCardView).GetField("_saving", Members)!.GetValue(page)! &&
+                    typeof(AgreementCardView).GetField("_ownedLegalCreatePending", Members)!.GetValue(page) is null,
+                    "stale subject entered an async write or pending recovery");
+                Need(subject.Text == "unsaved subject edit", "unsubmitted subject text lost");
+                if (kind == "subject-owner-reentrant")
+                {
+                    Need(revokedDuringPrepare && !save.IsEnabled && subject.IsReadOnly &&
+                        status.Text.Contains("Карточка изменилась", StringComparison.Ordinal),
+                        "late subject refusal restored stale edit rights or lost its refusal status");
+                }
+                return;
+            }
             if (availability)
             {
                 var expectAdd = kind is "availability-legacy-first" or "availability-scoped-first" or "availability-readonly-one";
@@ -228,5 +272,11 @@ internal static class AgreementPdfCancelChecks
         }
         Console.WriteLine("PDF_OPEN_OWNER_RESULT 7/7 initial and modal owner cases; exact selected Open refused before SQL/file verification");
         Console.WriteLine("PDF_ADD_OWNER_RESULT 2/2 actual forced Add and late rejected OwnerChanged; no SQL/file operations");
+        foreach (var kind in new[] {"subject-owner-revoked","subject-owner-selection","subject-owner-reentrant"})
+        {
+            Check(kind);
+            Console.WriteLine("PASS SUBJECT Save owner: " + kind);
+        }
+        Console.WriteLine("SUBJECT_SAVE_OWNER_RESULT 3/3 actual Save stale or reentrant before queue, input retained; no SQL");
     }
 }

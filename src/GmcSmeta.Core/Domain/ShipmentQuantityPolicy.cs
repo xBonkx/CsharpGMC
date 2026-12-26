@@ -4,6 +4,7 @@ namespace GmcSmeta.Core.Domain;
 public static class ShipmentQuantityPolicy
 {
     private const decimal Eps = 0.000001m;
+    public const string NumberFormat = "0.######";
 
     // Zero removes the line; nonzero values at/below the tolerance must not silently delete it.
     public static bool IsValidEdit(decimal quantity) =>
@@ -11,7 +12,7 @@ public static class ShipmentQuantityPolicy
             decimal.Round(quantity, 6) == quantity);
 
     public static string Format(decimal quantity, System.Globalization.CultureInfo culture) =>
-        quantity.ToString("0.######", culture);
+        quantity.ToString(NumberFormat, culture);
 
     public static bool TryParseEdit(string text, out decimal quantity)
     {

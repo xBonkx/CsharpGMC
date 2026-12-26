@@ -136,7 +136,7 @@ public sealed class AgreementCardTests
         Assert.Contains("!snapshot.RequiresLegalSelection && (LegacyCardCurrent() || CanEditOwnedSubject(snapshot, resolvedPdf) ||", canSave);
         Assert.Contains("CanEditOwnedAddress(snapshot, resolvedPdf) || CanEditCompany(snapshot, resolvedPdf));", canSave);
         Assert.Contains("SaveButton.IsEnabled = CanSaveCard(snapshot);", page);
-        Assert.Contains("CanEditOwnedField(snapshot,snapshot.OwnedSubjectBasis,resolvedPdf);", page);
+        Assert.Contains("CanEditOwnedField(snapshot,snapshot.OwnedSubjectBasis,resolvedPdf) && LegalSelectionCurrent(snapshot);", page);
         Assert.Contains("LegalSubjectBox.IsReadOnly = _snapshot is not", page);
         Assert.Contains("_legacyAdmission?.Invoke() == true", page);
         Assert.Contains("if (!CardVisitCurrent(visit) || _saving || _loadingCard", page);

@@ -1,5 +1,6 @@
 using ClosedXML.Excel;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -60,7 +61,8 @@ public static class ShipmentExcelForms
             sheet.Cell(row, 2).Value = line.Name;
             sheet.Cell(row, 3).Value = line.Unit;
             sheet.Cell(row, 4).Value = (double)line.Quantity;
-            sheet.Cell(row, 4).Style.NumberFormat.Format = "0.###";
+            sheet.Cell(row, 4).Style.NumberFormat.Format = line.Quantity == decimal.Truncate(line.Quantity)
+                ? "0" : ShipmentQuantityPolicy.NumberFormat;
             sheet.Cell(row, 6).Value = line.Note;
             sheet.Range(row, 1, row, 6).Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
             sheet.Range(row, 1, row, 6).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;

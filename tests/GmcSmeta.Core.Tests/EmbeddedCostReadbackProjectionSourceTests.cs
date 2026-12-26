@@ -34,7 +34,7 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
             "!options.CollapsedSuppliers.SetEquals(old.CollapsedSuppliers)" })
             Assert.Contains(guard, projection);
         Assert.Contains("private static PreparedSummaryProjection PrepareSummaryProjection", projection);
-        Assert.Contains("opening ?? BuildSummaryProjection(input, token, firstRows, firstPaintRows, aggregateReady)", projection);
+        Assert.Contains("opening ?? BuildSummaryProjection(input, token, firstRows, firstPaintRows, aggregateReady,groupWorkLeaves)", projection);
         Assert.Contains("var indices = RefreshSummaryIndices(data, cache?.Indices, token", projection);
         Assert.Contains("Input(indices.Search, indices.Labels) with { OpeningSource = openingPicker ? indices : null }", projection);
         Assert.Contains("TryPublishPreparedSummary(data, forceRebind, continuePublication)) return;", Source("EstimateView.CostSummary.cs"));
@@ -237,10 +237,18 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("var withinGroupBudget = data.Rows.Count <= 10000",projection);
         Assert.Contains("input.Mode == \"kp\" && input.Sort == \"kp\" && withinGroupBudget", projection);
         Assert.Contains("group.Matches(members, title, collapsed, markKinds, token)", projection);
-        Assert.Contains("group.AppendRows(built, collapsed, ref stripe, token, prefix is not null || headerBuilder is not null ? CollectFirstRow : null)", projection);
+        Assert.Contains("group.AppendRows(built, collapsed, ref stripe, token, prefix is not null || headerBuilder is not null || groupWorkLeaves is not null ? CollectFirstRow : null)", projection);
         Assert.Contains("input.PrepareHeaderRefs && cacheTemplates && plain", projection);
         Assert.Contains("PrepareHeaderRefs=prepareHeaderRefs || openingPicker", projection);
         Assert.Contains("headerBuilder?.Add(row)", projection);
+        Assert.Contains("IReadOnlySet<long>? groupWorkLeaves=null", projection);
+        Assert.Contains("row.PositionId==id && groupWorkLeaves.Contains(id)", projection);
+        var aggregate = Source("EstimateView.CostSummary.Aggregates.cs");
+        Assert.Contains("candidate is {Complete:true,FixedDocument:true,AwaitStandaloneGroup:true,Text:false",aggregate);
+        Assert.Contains("groupWork.MatchesOwnedGroupComposition(touched)",aggregate);
+        Assert.Contains("!SqlPositionNumericPolicy.RequiresUnsigned(groupWork.Field) ||",aggregate);
+        Assert.Contains("AggregateLeafWork",Source("EstimateView.CostSummary.SalePreview.cs"));
+        Assert.Contains("groupWorkLeaves?.Contains(row.PositionId)==true && GroupWorkLeaf(row)",aggregate);
         Assert.Contains("HeaderRefs = !filtered && groupsResult is not null ? headerBuilder?.Finish(groupsResult,built.Count):null", projection);
         Assert.Contains("group!.ReusePositionTemplate(memberArray[i], records.Count - i, ref prior, token)", projection);
         Assert.Contains("group?.CanReusePositionTemplates(markKinds) == true", projection);

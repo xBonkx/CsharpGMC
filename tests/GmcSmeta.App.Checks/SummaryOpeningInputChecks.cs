@@ -80,7 +80,7 @@ internal static class SummaryOpeningInputChecks
             var data = new CostSummaryData(systems, raw, [], [], 0);
             var options = Call("CaptureSummaryProjectionOptions")!;
             var original = typeof(EstimateView).GetMethod("PrepareSummaryProjection", BindingFlags.Static | BindingFlags.NonPublic)!
-                .Invoke(null, [data, options, CancellationToken.None, null, null, 0, false, null, false, null, null])!;
+                .Invoke(null, [data, options, CancellationToken.None, null, null, 0, false, null, false, null, null, null])!;
             var all = ((EstimateView.SummaryProjection)Property(original, "Result")!).Rows;
             var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 12, 1, 8);
             var leaseType = Field("_summaryOpening").FieldType;

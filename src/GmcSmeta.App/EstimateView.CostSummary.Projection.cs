@@ -248,7 +248,8 @@ public partial class EstimateView
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
         SummaryProjectionOptions options, CancellationToken token, SummaryPreparationCache? cache = null,
         Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0, bool openingPicker = false, SummaryRawProjection? rawSales=null,
-        bool prepareHeaderRefs=false, Action<SummaryRow>? aggregateReady = null, CostSummaryData? confirmedSupplierSource=null)
+        bool prepareHeaderRefs=false, Action<SummaryRow>? aggregateReady = null, CostSummaryData? confirmedSupplierSource=null,
+        IReadOnlySet<long>? groupWorkLeaves=null)
     {
         var requested = options;
         var checkedPicker = openingPicker;
@@ -275,13 +276,13 @@ public partial class EstimateView
             HasNativeSummaryOpeningOwner(data);
         var indices = RefreshSummaryIndices(data, cache?.Indices, token, early ? labels =>
         {
-            opening = BuildSummaryProjection(Input(null, labels), token, firstRows, firstPaintRows, aggregateReady);
+            opening = BuildSummaryProjection(Input(null, labels), token, firstRows, firstPaintRows, aggregateReady,groupWorkLeaves);
         } : null);
         // This exact index was prepared from the captured publication. It can
         // supply a read-only first frame even when its rows have no native
         // system ranges. It is not a SQL original and never lends a range.
         var input = Input(indices.Search, indices.Labels) with { OpeningSource = openingPicker ? indices : null };
-        return new(options, input, opening ?? BuildSummaryProjection(input, token, firstRows, firstPaintRows, aggregateReady), indices.Missing, requested);
+        return new(options, input, opening ?? BuildSummaryProjection(input, token, firstRows, firstPaintRows, aggregateReady,groupWorkLeaves), indices.Missing, requested);
     }
 
     // Called on Dispatcher only after the native read. Rapid input supersedes just the view
@@ -414,7 +415,8 @@ public partial class EstimateView
     }
 
     internal static SummaryProjection BuildSummaryProjection(SummaryProjectionInput input, CancellationToken token,
-        Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0, Action<SummaryRow>? aggregateReady = null)
+        Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0, Action<SummaryRow>? aggregateReady = null,
+        IReadOnlySet<long>? groupWorkLeaves=null)
     {
         token.ThrowIfCancellationRequested();
         var data = input.Data;
@@ -484,6 +486,10 @@ public partial class EstimateView
             data.Rows.Count > firstPaintRows && (ordinaryKpPrefix || checkedPrefix || indexedPrefix) ? new(firstPaintRows) : null;
         void CollectFirstRow(SummaryRow row)
         {
+            // The group worker already formats each physical leaf. Emit
+            // only the requested affected labels from this same traversal.
+            if(groupWorkLeaves is not null && row is {Kind:"pos",MemberIds:[var id]} &&
+                row.PositionId==id && groupWorkLeaves.Contains(id))aggregateReady?.Invoke(row);
             headerBuilder?.Add(row);
             if (prefix is null) return;
             prefix.Add(row);
@@ -570,7 +576,7 @@ public partial class EstimateView
                             var live = SummaryKpGroupProjection.LiveRow(template, collapsed && template.IsSystemHeader,
                                 ref stripe, keepTemplate: templates is not null);
                             built.Add(live);
-                            if (prefix is not null || headerBuilder is not null) CollectFirstRow(live);
+                            if (prefix is not null || headerBuilder is not null || groupWorkLeaves is not null) CollectFirstRow(live);
                         }
                         AddRow(SummaryRowFromGroup(id, null, title, records, groupAmounts, collapsed));
                         aggregateReady?.Invoke(built[^1]);
@@ -599,7 +605,7 @@ public partial class EstimateView
                 totMCost += group.Amounts.MaterialCost; totMSell += group.Amounts.MaterialSell;
                 totWCost += group.Amounts.WorkCost; totWSell += group.Amounts.WorkSell;
                 var headerSlot = built.Count;
-                group.AppendRows(built, collapsed, ref stripe, token, prefix is not null || headerBuilder is not null ? CollectFirstRow : null);
+                group.AppendRows(built, collapsed, ref stripe, token, prefix is not null || headerBuilder is not null || groupWorkLeaves is not null ? CollectFirstRow : null);
                 aggregateReady?.Invoke(built[headerSlot]);
             }
         }
@@ -622,7 +628,7 @@ public partial class EstimateView
                     prior.Matches(members,title,collapsed,markKinds,token))
                 {
                     var start=built.Count;
-                    prior.AppendRows(built,collapsed,ref stripe,token,prefix is null?null:CollectFirstRow);
+                    prior.AppendRows(built,collapsed,ref stripe,token,prefix is null && groupWorkLeaves is null?null:CollectFirstRow);
                     aggregateReady?.Invoke(built[start]);
                     supplierGroups.Add(supplierKey,prior);
                     groupAmounts=prior.Amounts;
@@ -640,7 +646,7 @@ public partial class EstimateView
                             ref stripe,keepTemplate:templates is not null);
                         built.Add(live);
                         if(live.IsSystemHeader)aggregateReady?.Invoke(live);
-                        if(prefix is not null)CollectFirstRow(live);
+                        if(prefix is not null || groupWorkLeaves is not null)CollectFirstRow(live);
                     }
                     Add(SummaryRowFromGroup(sysId,supplierKey,title,sorted,groupAmounts,collapsed));
                     if(!collapsed)foreach(var r in sorted)

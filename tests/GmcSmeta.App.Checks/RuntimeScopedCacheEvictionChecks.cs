@@ -16,24 +16,47 @@ namespace GmcSmeta.App.Checks;
 internal static class RuntimeScopedCacheEvictionChecks
 {
     internal const string Flag="GMC_INPUT_SCOPED_CACHE_EVICTION_ONLY";
-    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1";
-    private const string Database="GmcSmetaPilot_Test_Dot_ScopedCacheEvict_20261227A",
-        Deployment="b5dd3aa9db5d44afbd85fab444cb8935";
-    private static readonly Guid DatabaseGuid=Guid.Parse("d253cd3f-7cb7-4ef1-9548-51c41ffbf798"),
-        Epoch=Guid.Parse("c277f09a-1fa6-4cb1-b7d3-f7d4888c8a76");
+    internal const string HitFlag="GMC_INPUT_SCOPED_CACHE_HIT_ONLY";
+    private static bool EvictionRequested=>Environment.GetEnvironmentVariable(Flag)=="1";
+    private static bool HitRequested=>Environment.GetEnvironmentVariable(HitFlag)=="1";
+    internal static bool RunRequested=>EvictionRequested||HitRequested;
+    private sealed record Fixture(string Database,string Deployment,Guid DatabaseGuid,Guid Epoch,string Attempt,bool Hit);
+    private static readonly Fixture FixtureEvictionA=new("GmcSmetaPilot_Test_Dot_ScopedCacheEvict_20261227A",
+        "b5dd3aa9db5d44afbd85fab444cb8935",Guid.Parse("d253cd3f-7cb7-4ef1-9548-51c41ffbf798"),
+        Guid.Parse("c277f09a-1fa6-4cb1-b7d3-f7d4888c8a76"),"scopedCacheEvictA-attempt.json",false);
+    private static readonly Fixture FixtureHitA=new("GmcSmetaPilot_Test_Dot_ScopedCacheHit_20261227A",
+        "f8367efcc6ac4fb89fb9b18e34fa0eb8",Guid.Parse("8a4f3f61-44cc-4e64-94f9-5a23419f7cde"),
+        Guid.Parse("5b34174d-a127-498f-8830-f05f494d4d9c"),"scopedCacheHitA-attempt.json",true);
+    private static Fixture? _fixture;
+    private static Fixture CurrentFixture=>_fixture??throw new InvalidOperationException("Exact scoped cache fixture not selected");
+    private static string Database=>CurrentFixture.Database;
+    private static string Deployment=>CurrentFixture.Deployment;
+    private static Guid DatabaseGuid=>CurrentFixture.DatabaseGuid;
+    private static Guid Epoch=>CurrentFixture.Epoch;
+    internal static string HitTraceDirectory=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        "GMC_S01_Dot_20261225","scopedCacheHitA-trace");
     private static readonly (int Id,int ObjectId,int Positions)[] Documents=
         [(39,13,16),(7,3,18),(6,3,30),(8,6,41),(24,1,47)];
     private static string AttemptPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        "GMC_S01_Dot_20261225","scopedCacheEvictA-attempt.json");
+        "GMC_S01_Dot_20261225",CurrentFixture.Attempt);
     private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("SCOPED_CACHE_EVICTION: "+why);}
     internal static void RequireTarget(string catalog,Guid databaseGuid,string deployment,Guid epoch,int document)
     {
-        Need(RunRequested&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&catalog==Database&&
-            databaseGuid==DatabaseGuid&&deployment==Deployment&&epoch==Epoch&&document==Documents[0].Id&&!File.Exists(AttemptPath),
+        var selected=new[]{FixtureEvictionA,FixtureHitA}.SingleOrDefault(f=>f.Database==catalog&&f.DatabaseGuid==databaseGuid&&
+            f.Deployment==deployment&&f.Epoch==epoch)
+            ??throw new InvalidOperationException("Exact reviewed scoped cache fixture required");
+        Need(RunRequested&&EvictionRequested!=HitRequested&&selected.Hit==HitRequested&&
+            Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&document==Documents[0].Id&&
+            (_fixture is null||ReferenceEquals(_fixture,selected)),
             "exact fresh reviewed read-only cache fixture required; do not replay");
+        if(selected.Hit)
+            Need(StartupTrace.Enabled&&Path.GetFullPath(Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR")!)==HitTraceDirectory,
+                "exact private cache-hit trace directory required");
+        _fixture=selected;
+        Need(!File.Exists(AttemptPath),"scoped cache fixture attempt already consumed; never replay");
     }
-    private sealed record Native(SqlWriteFeedCursor Cursor,DocRow[] Documents,long Journal);
-    private static Native Read(string cs,string nonce)
+    internal sealed record Native(SqlWriteFeedCursor Cursor,DocRow[] Documents,long Journal);
+    internal static Native Read(string cs,string nonce)
     {
         SqlRuntimeAdmission.RequireEpoch(Epoch);
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
@@ -143,6 +166,8 @@ internal static class RuntimeScopedCacheEvictionChecks
         var host=(ContentControl)window.FindName("PageHost");
         Need(host.Content is null&&window.RetentionCacheState() is {Entries:0,Settled:true,OverBudget:false},
             "read-only cache check must start before any estimate is opened");
+        if(CurrentFixture.Hit)
+            return RuntimeScopedCacheHitChecks.Run(window,host,cs,nonce,baseline);
         CollectDiagnosticEndpoint();var before=StartupTrace.CaptureMemory();
         var seen=new List<WeakReference<EstimateView>>();
         for(int i=0;i<baseline.Documents.Length;i++)

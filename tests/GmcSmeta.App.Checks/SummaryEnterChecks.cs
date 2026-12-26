@@ -11,6 +11,11 @@ internal static class SummaryEnterChecks
 {
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_SUMMARY_GROUP_WORK_HELD") is "1" or "sell")
+        {
+            SummaryGroupedWorkEnterChecks.Run();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_TAB_DRAFT_CHECK") == "1")
         {
             Scenario("kp",discardDraft:true);

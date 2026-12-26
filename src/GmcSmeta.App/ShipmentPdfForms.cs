@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using PdfSharp.Drawing;
 using PdfSharp.Pdf;
 
@@ -130,7 +131,7 @@ public static class ShipmentPdfForms
             var row = new[]
             {
                 (++index).ToString(CultureInfo.InvariantCulture), line.Name,
-                line.Unit, line.Quantity.ToString("0.###", Ru), "", line.Note
+                line.Unit, ShipmentQuantityPolicy.Format(line.Quantity, Ru), "", line.Note
             };
             var height = Height(row);
             if (y + height > Bottom) StartPage();

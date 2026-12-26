@@ -76,8 +76,8 @@ public partial class TrashWindow : Window
             }
             Title = fullId == 0 ? "Корзина" : "Корзина — этапы открытого КП и отдельные записи";
             System.Windows.Controls.ToolTipService.SetShowOnDisabled(RestoreButton, true);
-            TrashGrid.SelectionChanged += (_, _) => RefreshScopedSelectionButtons();
         }
+        TrashGrid.SelectionChanged += (_, _) => RefreshSelectionButtons();
         RestoreButton.IsEnabled = ForgetButton.IsEnabled = false;
         EmptyText.Text = "Загрузка корзины…";
         EmptyText.Visibility = Visibility.Visible;
@@ -136,8 +136,6 @@ public partial class TrashWindow : Window
             {
                 _scopedDisplayedCursor = snapshot.Cursor;
                 _revision = snapshot.Revision;
-                RestoreButton.IsEnabled = _scopedNonce is null && hasData;
-                ForgetButton.IsEnabled = _scopedNonce is null && hasData;
             }
         }
         catch (Exception ex)
@@ -151,15 +149,28 @@ public partial class TrashWindow : Window
         finally
         {
             _loadCancellation = null;
-            RefreshScopedSelectionButtons();
+            RefreshSelectionButtons();
         }
     }
 
-    private void RefreshScopedSelectionButtons()
+    private void RefreshSelectionButtons()
     {
-        if (_scopedNonce is null) return;
         var ready = _canWrite && IsLoaded && ScopedReadCurrent && _loadCancellation is null && !_mutationBusy &&
             !_commitUncertain;
+        ApplySelectionButtons(ready);
+    }
+
+    private void ApplySelectionButtons(bool ready)
+    {
+        if (_scopedNonce is null)
+        {
+            RestoreButton.IsEnabled = ForgetButton.IsEnabled = ready && LegacyAdmissionCurrent &&
+                !string.IsNullOrWhiteSpace(_revision) && TrashGrid.SelectedItems.Count == 1 &&
+                TrashGrid.SelectedItem is Row;
+            return;
+        }
+        // The scoped click routes already require a complete displayed cursor.
+        ready = ready && _scopedDisplayedCursor is { IsPartial: false };
         var row = ready && TrashGrid.SelectedItems.Count==1 ? TrashGrid.SelectedItem as Row : null;
         var selected=TrashGrid.SelectedItems.OfType<Row>().ToArray();
         RestoreButton.IsEnabled=ready&&(row is not null&&CanSelectScoped(row,forget:false)||CanSelectRestoreBatch(selected));
@@ -217,6 +228,7 @@ public partial class TrashWindow : Window
     {
         _mutationBusy = false;
         TrashGrid.IsEnabled = true;
+        RefreshSelectionButtons();
     }
 
     private async void Restore_Click(object sender, RoutedEventArgs e) => await RestoreAsync();
@@ -341,7 +353,7 @@ public partial class TrashWindow : Window
             if (IsLoaded && !token.IsCancellationRequested)
             {
                 TrashGrid.IsEnabled = true;
-                RefreshScopedSelectionButtons();
+                RefreshSelectionButtons();
                 EmptyText.Visibility = Visibility.Collapsed;
             }
         }
@@ -404,7 +416,7 @@ public partial class TrashWindow : Window
             if(IsLoaded && !token.IsCancellationRequested)
             {
                 TrashGrid.IsEnabled=true;
-                RefreshScopedSelectionButtons();
+                RefreshSelectionButtons();
                 EmptyText.Visibility=Visibility.Collapsed;
             }
         }

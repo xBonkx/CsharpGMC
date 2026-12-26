@@ -259,7 +259,7 @@ public partial class AgreementCardView : UserControl
 
     private bool CanEditOwnedSubject(SqlServerWorkspace.AgreementCardSnapshot snapshot,
         SqlAgreementPdfRegisterCommand? resolvedPdf = null) =>
-        CanEditOwnedField(snapshot,snapshot.OwnedSubjectBasis,resolvedPdf);
+        CanEditOwnedField(snapshot,snapshot.OwnedSubjectBasis,resolvedPdf) && LegalSelectionCurrent(snapshot);
     private bool CanEditOwnedAddress(SqlServerWorkspace.AgreementCardSnapshot snapshot,
         SqlAgreementPdfRegisterCommand? resolvedPdf=null) =>
         CanEditOwnedField(snapshot,snapshot.OwnedAddressBasis,resolvedPdf) && LegalSelectionCurrent(snapshot);

@@ -464,10 +464,19 @@ public partial class EstimateView
         before.MatMarginNeg==after.MatMarginNeg && before.WorkMarginNeg==after.WorkMarginNeg &&
         before.MatLegacyMargin==after.MatLegacyMargin && before.WorkLegacyMargin==after.WorkLegacyMargin;
 
-    // The projected rows are detached. Join only their affected aggregate labels to
-    // the mounted rows after sorting/filtering; never bind worker rows to editors.
+    // A group-work leaf label must describe exactly the mounted ordinary
+    // physical row, not a merged selector or a newly substituted editor.
+    private static bool GroupWorkLeaf(SummaryRow row) =>
+        row is {Kind:"pos",PositionId:>0,SystemId:>0,MemberIds:[var id],IsWork:false,IsFact:false,
+            HasKids:false,IsTransport:false,SupplierGroupKey:null,SupplierRaw.Length:0,SupplierMixed:false} &&
+        row.PositionId==id;
+
+    // The projected rows are detached. Join only their affected aggregate labels,
+    // or the explicitly proven group-work leaves, to the mounted rows after
+    // sorting/filtering; never bind worker rows to editors.
     internal static bool PublishProjectedSummaryGroups(System.Windows.Controls.DataGrid grid,
-        List<SummaryRow> painted, IReadOnlyDictionary<string, SummaryRow>? groups, bool showTotal, Func<bool> current)
+        List<SummaryRow> painted, IReadOnlyDictionary<string, SummaryRow>? groups, bool showTotal, Func<bool> current,
+        IReadOnlySet<long>? groupWorkLeaves=null)
     {
         if (!current()) return false;
         var labels = new Dictionary<SummaryRow, SummaryRow>(ReferenceEqualityComparer.Instance);
@@ -475,9 +484,12 @@ public partial class EstimateView
         if (groups is { Count: > 0 })
             for (int i = 0; i < grid.Items.Count; i++)
             {
-                if (grid.Items[i] is not SummaryRow row ||
-                    !(row.IsSystemHeader || row.IsMerged || row.IsTotalRow && showTotal) ||
+                if (grid.Items[i] is not SummaryRow row) continue;
+                var groupLeaf=groupWorkLeaves?.Contains(row.PositionId)==true && GroupWorkLeaf(row);
+                if (!(row.IsSystemHeader || row.IsMerged || row.IsTotalRow && showTotal || groupLeaf) ||
                     !groups.TryGetValue(SummaryRowSequence.Identity(row), out var label)) continue;
+                if(groupLeaf && (!GroupWorkLeaf(label) || label.PositionId!=row.PositionId ||
+                    label.SystemId!=row.SystemId || label.Name!=row.Name || label.Unit!=row.Unit))continue;
                 labels[row] = label;
                 slots[row] = i;
             }
@@ -779,8 +791,21 @@ public partial class EstimateView
             void Capture(EstimateDocument result) { image = result; ready?.Capture(result); }
             var held = options.Mode == "kp" && options.CollapsedSystems.Count != 0
                 ? _scopedCellBurst?.Accepted.Select(c => c.Id).ToHashSet() : null;
+            // Only the exact admitted ordinary system work draft owns its
+            // affected leaf labels. The existing aggregate-only route stays
+            // unchanged for other commands, group modes and filtered views.
+            var groupWorkContract=_contractId;
+            var groupWorkDraft= drafts is [var candidate] &&
+                candidate is {Complete:true,FixedDocument:true,AwaitStandaloneGroup:true,Text:false,
+                    DisplayWriter:{Adapter:SqlPurchasePriceKeyCommand {RequiresOwnedSummarySaleJournalProof:true} command} groupWriter} &&
+                command.Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
+                !command.IsOwnedSummarySupplierWorkCost &&
+                ReferenceEquals(command.Intent,groupWriter.Intent) && ReferenceEquals(candidate.Inputs,groupWriter.Intent.Changes) &&
+                options.Mode=="kp" && options.Sort=="kp" && ScopedSummaryUnfiltered &&
+                OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && SameContractBasis()
+                ?candidate:null;
             var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups,
-                bool SameMembers, ContractTotals? Contract, IReadOnlySet<long>? OutsideFolded)>(() =>
+                bool SameMembers, ContractTotals? Contract, IReadOnlySet<long>? OutsideFolded,IReadOnlySet<long>? GroupWorkLeaves)>(() =>
             {
                 var rowImages = new List<IReadOnlyDictionary<long, CostSummaryRow>>(combined);
                 foreach (var draft in singles)
@@ -814,15 +839,29 @@ public partial class EstimateView
                 var touched = rowImages.SelectMany(rows => rows.Keys).ToHashSet();
                 if(touchedWarm is not null) touched.UnionWith(touchedWarm);
                 var groups = new Dictionary<string, SummaryRow>(StringComparer.Ordinal);
+                IReadOnlySet<long>? groupWorkLeaves=null;
+                if(groupWorkDraft is {DisplayWriter:{Adapter:SqlPurchasePriceKeyCommand groupWork} exactWriter} exact &&
+                    sameMembers && exact.Rows.Count>0 && exact.Rows.Count==touched.Count &&
+                    (!SqlPositionNumericPolicy.RequiresUnsigned(groupWork.Field) ||
+                        SqlServerCostSummary.UnsignedMaterialOwner(exactWriter,groupWorkContract)) &&
+                    touched.SetEquals(groupWork.PositionIds) &&
+                    groupWork.MatchesOwnedGroupComposition(touched))
+                {
+                    var system=exact.Rows.Values.First().SystemId;
+                    if(exact.Rows.Values.All(r=>r is {Id:>0,SystemId:>0,Work:false,Kids:false,Fact:false,
+                        ProcurementIdentityKnown:true,NativeProcurementId:null,FactPrice:null,ComponentCost:0m,Supplier.Length:0} &&
+                        r.SystemId==system))groupWorkLeaves=touched;
+                }
                 var projected = PrepareSummaryProjection(next, options, token, cache, rawSales: rawDisplay, aggregateReady: row =>
                 {
                     if (row.IsTotalRow || row.MemberIds.Any(touched.Contains))
                         groups.Add(SummaryRowSequence.Identity(row), row);
-                });
+                },groupWorkLeaves:groupWorkLeaves);
                 var outside = held is { Count: > 0 } && projected.Result.FoldedVisible.HasValue
                     ? SummaryRowSequence.NonmatchingFoldedOwners(projected.Result.Rows, projected.Result.Shown,
                         options.CollapsedSystems, held, token) : null;
-                return (View: projected, Groups: groups, SameMembers: sameMembers, Contract: contract, OutsideFolded: outside);
+                return (View: projected, Groups: groups, SameMembers: sameMembers, Contract: contract, OutsideFolded: outside,
+                    GroupWorkLeaves:groupWorkLeaves);
             }, token);
             if (!request.IsCurrent) return;
             ready?.Complete(computed.Contract is not null && SameContractBasis() && ReferenceEquals(data, _costSummaryData));
@@ -879,7 +918,7 @@ public partial class EstimateView
                 }
                 var showTotal = computed.View is not null && cohortShown &&
                     (computed.View.Result.Filtered || knownDocument);
-                if (!PublishProjectedSummaryGroups(grid!, _summaryPaintedGroups, computed.Groups, showTotal, Current)) return;
+                if (!PublishProjectedSummaryGroups(grid!, _summaryPaintedGroups, computed.Groups, showTotal, Current,computed.GroupWorkLeaves)) return;
                 var missing = _summaryDisplayMissing = computed.View?.Missing ?? _summaryMissingIndex;
                 // Never quote totals for a different cohort or a guessed contractual sale/SMR.
                 if (showTotal && knownDocument)
@@ -903,7 +942,13 @@ public partial class EstimateView
 
     public sealed partial record SummaryRow
     {
-        internal void NotifyAggregateMoney() => NotifyMoneyPreview();
+        internal void NotifyAggregateMoney()
+        {
+            // Physical group labels use the same publication/removal as
+            // aggregates. Notify their work columns as well as money.
+            if(GroupWorkLeaf(this))NotifyAggregateLeafWork();
+            NotifyMoneyPreview();
+        }
     }
 
 }

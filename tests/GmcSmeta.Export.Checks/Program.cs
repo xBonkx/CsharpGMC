@@ -13,7 +13,12 @@ internal static class Program
     {
         try
         {
-            if (args.Length != 0 && args is not ["--requisites-only"] && args is not ["--spec-update-only"] && args is not ["--pto-excel-only"] && args is not ["--compare-excel-only"] && args is not ["--director-excel-only"] && args is not ["--gmcs-link-only"] && args is not ["--kp-internal-margin-only"] && args is not ["--xlsx-publication-only"] && args is not ["--kp-pdf-qty-only"]) return 2;
+            if (args.Length != 0 && args is not ["--requisites-only"] && args is not ["--spec-update-only"] && args is not ["--pto-excel-only"] && args is not ["--compare-excel-only"] && args is not ["--director-excel-only"] && args is not ["--gmcs-link-only"] && args is not ["--kp-internal-margin-only"] && args is not ["--xlsx-publication-only"] && args is not ["--kp-pdf-qty-only"] && args is not ["--shipment-qty-only"]) return 2;
+            if (args is ["--shipment-qty-only"])
+            {
+                ShipmentQuantityPrintChecks.Run();
+                return 0;
+            }
             if (args is ["--kp-pdf-qty-only"])
             {
                 KpPdfQuantityExportChecks.Run();
@@ -71,6 +76,7 @@ internal static class Program
             KpInternalMarginExportChecks.Run();
             XlsxPublicationChecks.Run();
             KpPdfQuantityExportChecks.Run();
+            ShipmentQuantityPrintChecks.Run();
             ProcurementExportChecks.Run(samples);
             KsRequisitesChecks.Run(Fixture);
             foreach (var (form, name) in new[]

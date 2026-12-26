@@ -235,6 +235,8 @@ public partial class EstimateView
         private SummaryRow? SharedMoney => LinkedMoney.TryGetValue(this,out var next)?next:null;
         private bool UnknownPrice => Prices?.Values.Any(slot => slot.Display.Current is not null && !slot.Display.HasForecast) == true;
         private SummaryRow? VisibleBurst => UnknownPrice ? null : SharedMoney ?? Prices?.Burst;
+        private SummaryRow? AggregateLeafWork => !UnknownPrice && GroupWorkLeaf(this) &&
+            SummaryAggregateLabels.TryGetValue(this,out var label) && GroupWorkLeaf(label) ? label:null;
         internal bool OwnsCrossFinancialMoney(SummaryRow next)=>ReferenceEquals(SharedMoney,next);
         internal void LinkMoney(SummaryRow? next)
         {
@@ -249,7 +251,8 @@ public partial class EstimateView
         private string PreviewText(string field, string fallback) => Prices?.GetValueOrDefault(field)?.Display.ForecastText ?? fallback;
         internal decimal? MarkupUnitCost { get; init; }
         public string PreviewMarkupText => VisibleBurst?.MarkupText ??
-            Prices?.Values.FirstOrDefault(k => k.Display.HasForecast && k.Markup is not null)?.Markup ?? MarkupText;
+            Prices?.Values.FirstOrDefault(k => k.Display.HasForecast && k.Markup is not null)?.Markup ??
+            AggregateLeafWork?.MarkupText ?? MarkupText;
         public string PreviewSupplierText => PreviewText("supplier", SupplierText);
         // Inspect the retained originating token's own projection independently of the
         // read-only linked return frame. The link can never supply an editor original.
@@ -288,11 +291,11 @@ public partial class EstimateView
 
         public bool PreviewCostMark => VisibleBurst?.CostMark ?? PreviewUnitMark("m_ucost", CostMark);
         public bool PreviewPriceMark => VisibleBurst?.PriceMark ?? PreviewUnitMark("m_uprice", PriceMark);
-        public bool PreviewWorkCostMark => VisibleBurst?.WorkCostMark ?? PreviewUnitMark("w_ucost", WorkCostMark);
-        public bool PreviewWorkSellMark => VisibleBurst?.WorkSellMark ?? PreviewUnitMark("w_usell", WorkSellMark);
+        public bool PreviewWorkCostMark => VisibleBurst?.WorkCostMark ?? PreviewUnitMark("w_ucost", AggregateLeafWork?.WorkCostMark ?? WorkCostMark);
+        public bool PreviewWorkSellMark => VisibleBurst?.WorkSellMark ?? PreviewUnitMark("w_usell", AggregateLeafWork?.WorkSellMark ?? WorkSellMark);
         public string PreviewCostText => VisibleBurst?.CostUnitText ?? PreviewText("m_ucost", CostUnitText);
-        public string PreviewWorkCostText => VisibleBurst?.WorkCostText ?? PreviewText("w_ucost", WorkCostText);
-        public string PreviewWorkSellText => VisibleBurst?.WorkSellText ?? PreviewText("w_usell", WorkSellText);
+        public string PreviewWorkCostText => VisibleBurst?.WorkCostText ?? PreviewText("w_ucost", AggregateLeafWork?.WorkCostText ?? WorkCostText);
+        public string PreviewWorkSellText => VisibleBurst?.WorkSellText ?? PreviewText("w_usell", AggregateLeafWork?.WorkSellText ?? WorkSellText);
         public string PreviewSalePriceText => VisibleBurst?.PriceUnitText ?? PreviewText("m_uprice", PriceUnitText);
 
         internal Action<PendingCellOutcome> BeginSalePricePreview(string text, string field = "m_uprice", string? markup = null, bool? marked = null,
@@ -329,6 +332,17 @@ public partial class EstimateView
         {
             try { Notify(nameof(ShownMoney)); Notify(nameof(PreviewTotalCostText)); Notify(nameof(PreviewTotalSellText)); }
             catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        }
+
+        private void NotifyAggregateLeafWork()
+        {
+            try
+            {
+                Notify(nameof(PreviewWorkCostMark)); Notify(nameof(PreviewWorkSellMark));
+                Notify(nameof(PreviewWorkCostText)); Notify(nameof(PreviewWorkSellText));
+                Notify(nameof(PreviewMarkupText));
+            }
+            catch(Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         }
 
         private void NotifySalePricePreview(string field)

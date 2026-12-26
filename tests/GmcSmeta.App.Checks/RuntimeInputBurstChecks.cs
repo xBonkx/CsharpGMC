@@ -110,13 +110,16 @@ internal static class RuntimeInputBurstChecks
                     throw new InvalidOperationException("Linked rest-copy test requires its exact fresh disposable target");
             }
             const string cacheEvictionFlag="GMC_INPUT_SCOPED_CACHE_EVICTION_ONLY";
-            bool cacheEviction=Environment.GetEnvironmentVariable(cacheEvictionFlag)=="1";
-            if(!cacheEviction && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(cacheEvictionFlag)))
+            const string cacheHitFlag="GMC_INPUT_SCOPED_CACHE_HIT_ONLY";
+            bool cacheEviction=RuntimeScopedCacheEvictionChecks.RunRequested;
+            if(new[]{cacheEvictionFlag,cacheHitFlag}.Any(name=>Environment.GetEnvironmentVariable(name) is {Length:>0} value&&value!="1"))
+                throw new InvalidOperationException("Scoped cache test requires an explicit valid selector");
+            if(!cacheEviction && (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(cacheEvictionFlag)) || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(cacheHitFlag))))
                 throw new InvalidOperationException("Scoped cache eviction requires its explicit run selector");
             if(cacheEviction)
             {
                 var cacheSelectors=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                {"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID",cacheEvictionFlag};
+                {"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID",cacheEvictionFlag,cacheHitFlag};
                 if(Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name=>
                     name.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!cacheSelectors.Contains(name)&&
                     !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))))

@@ -107,6 +107,24 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
     }
 
     [Fact]
+    public void SubjectSharesSelectedLegalOwnerAndRechecksAfterPreparingBeforeQueue()
+    {
+        var card=Source("AgreementCardView.xaml.cs");
+        Assert.Contains("CanEditOwnedField(snapshot,snapshot.OwnedSubjectBasis,resolvedPdf) && LegalSelectionCurrent(snapshot);",card);
+        Assert.Contains("CanEditOwnedField(snapshot,snapshot.OwnedAddressBasis,resolvedPdf) && LegalSelectionCurrent(snapshot);",card);
+        Assert.Contains("Equals(LegalSelector.SelectedValue,snapshot.SelectedLegal?.Id)",card);
+        Assert.Contains("snapshot.ScopedCursor?.IsCompletedContinuationOf(_scopedShellFloor?.Invoke())==true",card);
+        var modal=Source("AgreementCardView.OwnedLegalCreate.cs");
+        var prepare=modal.IndexOf("var prepared=SqlWriteExecutor.Prepare(command.Intent,adapter);",StringComparison.Ordinal);
+        var disable=modal.IndexOf("SaveButton.IsEnabled=false;",prepare,StringComparison.Ordinal);
+        var recheck=modal.IndexOf("!(subjectAttempt.IsAddress ? CanEditOwnedAddress(snapshot) : CanEditOwnedSubject(snapshot))",disable,StringComparison.Ordinal);
+        var queue=modal.IndexOf("var queue=new ContractCellSaveQueue",recheck,StringComparison.Ordinal);
+        Assert.True(prepare>=0 && disable>prepare && recheck>disable && queue>recheck);
+        Assert.Contains("RestoreUnsubmittedDraft();",modal[recheck..queue]);
+        Assert.Contains("SaveButton.IsEnabled=creating || CanSaveCard(snapshot);",modal[prepare..disable]);
+    }
+
+    [Fact]
     public void PendingCreationUsesJournalRecoveryAndExactAuthoritativeCard()
     {
         var modal=Source("AgreementCardView.OwnedLegalCreate.cs");

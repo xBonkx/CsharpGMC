@@ -173,7 +173,7 @@ public partial class AgreementCardView
                 LegalCustomerAddressBox.IsReadOnly=creating || !CanEditOwnedAddress(snapshot);
                 if (!PaintSignerEditors(creating?null:snapshot,()=>CardSnapshotCurrent(visit,snapshot))) return;
                 if(!CardSnapshotCurrent(visit,snapshot)) { _ownedLegalCreateDraft=false; return; }
-                SaveButton.IsEnabled=true;
+                SaveButton.IsEnabled=creating || CanSaveCard(snapshot);
             }
             _ownedLegalCreateDraft=false;
             SaveButton.IsEnabled=false;
@@ -195,7 +195,9 @@ public partial class AgreementCardView
                     ChangedSignerEditors(snapshot).Length != 0 || LegalSubjectBox.Text != snapshot.SelectedLegal!.Subject ||
                     LegalCustomerAddressBox.Text != snapshot.SelectedLegal.CustomerAddress ||
                     !Equals(LegalCompanySelector.SelectedValue,attempt.Company.Intent.Changes.Single(c=>c.Target.Field=="company_id").Desired.Value))) ||
-                attempt.Subject is { IsAddress:true } && !CanEditOwnedAddress(snapshot) || attempt.Signer is { } chosen && !SignerInputCurrent(chosen))
+                attempt.Subject is { } subjectAttempt &&
+                    !(subjectAttempt.IsAddress ? CanEditOwnedAddress(snapshot) : CanEditOwnedSubject(snapshot)) ||
+                attempt.Signer is { } chosen && !SignerInputCurrent(chosen))
             {
                 RestoreUnsubmittedDraft();
                 StatusText.Text="Карточка изменилась. Обновите реквизиты до сохранения.";
