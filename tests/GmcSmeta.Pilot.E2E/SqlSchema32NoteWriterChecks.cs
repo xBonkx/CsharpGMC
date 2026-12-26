@@ -807,7 +807,21 @@ internal static class SqlSchema32NoteWriterChecks
             Exec("ALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING;", tx);
             tx.Commit();
         }
-        var rev = SqlServerDatabase.Revision(conn);
+        // The journal table itself establishes a protocol footprint. The legacy
+        // revision API must refuse it, even before adapters are installed.
+        // On this disposable, nonce-bound fixture only, observe the existing
+        // revision sentinel to prove scoped writers never change it. This is
+        // not an admission/preflight for business operations.
+        string ReadLegacyRevisionWitness()
+        {
+            using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+            using var cmd = new SqlCommand(SqlServerDatabase.RevisionSql, conn, tx);
+            var witness = cmd.ExecuteScalar();
+            tx.Rollback();
+            return witness as string ?? throw new InvalidOperationException("Missing native legacy revision fixture sentinel.");
+        }
+        var rev = ReadLegacyRevisionWitness();
         var materialSupplierFixture = SqlSchema32MaterialSupplierCreateChecks.Enabled;
         var systemCreateFixture = materialUnitFixture || materialSupplierFixture || SqlSchema32SystemCreateChecks.Enabled;
         var contractHeaderFixture = SqlSchema32ContractHeaderChecks.Enabled;
@@ -934,7 +948,7 @@ internal static class SqlSchema32NoteWriterChecks
                     "Object archive restore did not prove native SQL NULL.");
                 var restoredObjectArchive = Read();
                 Check(!restoredObjectArchive.Object.Archived && restoredObjectArchive.Object.ArchivedOn == "" &&
-                    restoredObjectArchive.Documents.SequenceEqual(before.Documents) && SqlServerDatabase.Revision(conn) == rev,
+                    restoredObjectArchive.Documents.SequenceEqual(before.Documents) && ReadLegacyRevisionWitness() == rev,
                     "Object restore changed document data or the legacy revision.");
                 Pass("s1_schema32_object_archive_year_restore_signed_child_and_journal");
                 Pass("s1_schema32_object_archive_signed_special_annex_paired_ds_preserved");
@@ -1021,7 +1035,7 @@ internal static class SqlSchema32NoteWriterChecks
                     "A prepared peer note wrote to an archived KP.");
                 Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, archive.Intent).AlreadyRecorded,
                     "Archive confirmation did not reconcile by journal.");
-                Check(SqlServerDatabase.Revision(conn) == rev, "Archive changed the global revision.");
+                Check(ReadLegacyRevisionWitness() == rev, "Archive changed the global revision.");
                 GmcSmeta.Core.Domain.DocRow? ReadHistorical(SqlConnection c, SqlTransaction t, CancellationToken token) =>
                     GmcSmeta.Core.Domain.Workspace.ReadDocumentMetadata(c, otherContract, token, t);
                 var historical = SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, t, token) =>
@@ -1078,7 +1092,7 @@ internal static class SqlSchema32NoteWriterChecks
                 Check(SqlWriteExecutor.Execute(cs, staleRestore.Intent, staleRestore).State == SqlWriteExecutionState.Rejected,
                     "A stale second restore was accepted after physical deletion.");
                 Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, restore.Intent).AlreadyRecorded &&
-                    SqlServerDatabase.Revision(conn) == rev, "Restore did not reconcile by journal without changing meta.rev.");
+                    ReadLegacyRevisionWitness() == rev, "Restore did not reconcile by journal without changing meta.rev.");
                 Pass("s1_schema32_kp_restore_historical_link_exact_marker_terminal_absence_and_stale_peer");
                 Pass("s1_schema32_kp_archive_exact_marker_receipt_and_stale_peer_refusal");
                 Pass("s1_schema32_kp_archive_restore_nocount_provisional_rollback");
@@ -1182,7 +1196,7 @@ internal static class SqlSchema32NoteWriterChecks
                         default).GetAwaiter().GetResult(), "Group restore did not prove physical marker absence.");
                     Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, groupRestore.Intent).AlreadyRecorded &&
                         SqlWriteExecutor.Execute(cs, peerRestore.Intent, peerRestore).State == SqlWriteExecutionState.Rejected &&
-                        SqlServerDatabase.Revision(conn) == rev, "Group restore peer/receipt or global revision guard failed.");
+                        ReadLegacyRevisionWitness() == rev, "Group restore peer/receipt or global revision guard failed.");
                     Pass(withRest ? "s1_schema32_kp_archive_stage_group_locked_remainder_exact_derivation_restore" :
                         "s1_schema32_kp_archive_complete_stage_group_atomic_receipt_restore_peer_fault");
                 }
@@ -1557,7 +1571,7 @@ internal static class SqlSchema32NoteWriterChecks
         var legalUndoEdit=legalNoteEdit.CreateInverse(session,legalNoteAck,Guid.NewGuid());
         Check(SqlWriteReceipt.IsConfirmed(session,legalUndoEdit.Intent,Execute(legalUndoEdit)) &&
             LegalNote(ksRow).OriginalNote.Equals(legalNoteOriginal.OriginalNote) &&
-            LegalNoteActEvidence()==legalActsBefore && SqlServerDatabase.Revision(conn)==rev,
+            LegalNoteActEvidence()==legalActsBefore && ReadLegacyRevisionWitness()==rev,
             "Legal note inverse changed historical acts or lost native evidence.");
         SqlNoteWriteBaseline LegalColor() => SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
             [(ksContract,ksRow)],field:"cost_color",estimateScalarOnly:true).Single();
@@ -1634,7 +1648,7 @@ internal static class SqlSchema32NoteWriterChecks
         var undoParent=parentWrite.CreateInverse(peer,parentAck,Guid.NewGuid());
         Check(SqlWriteReceipt.IsConfirmed(peer,undoParent.Intent,Execute(undoParent)) &&
             ComponentNote(parentId).OriginalNote.Equals(parentOriginal.OriginalNote) &&
-            SqlServerDatabase.Revision(conn)==rev,
+            ReadLegacyRevisionWitness()==rev,
             "Note-only component or parent changed unrelated state/revision.");
         var componentColors=CaptureKpColors(reorderContract,parentId,childId);
         Check(componentColors.Length==2 && componentColors[0].ParentId is null &&
@@ -1752,7 +1766,7 @@ internal static class SqlSchema32NoteWriterChecks
             restoredFormatting.Color.OriginalNote.Equals(originalFormatting.Color.OriginalNote) &&
             ComponentNote(childId).OriginalNote.Equals(childOriginal.OriginalNote) &&
             ComponentNote(parentId).OriginalNote.Equals(parentOriginal.OriginalNote) &&
-            SqlServerDatabase.Revision(conn)==rev,
+            ReadLegacyRevisionWitness()==rev,
             "Component formatting inverse lost native originals or changed customer notes/revision.");
         // A selected parent and its component use the same material-note
         // batch while retaining both exact native histories.
@@ -1790,7 +1804,7 @@ internal static class SqlSchema32NoteWriterChecks
         Check(SqlWriteReceipt.IsConfirmed(session,undoRootNote.Intent,Execute(undoRootNote)) &&
             MaterialParentAndChild().Select(o=>o.Note.OriginalNote).SequenceEqual(materialTreeBefore.Select(o=>o.OriginalNote)) &&
             ComponentCostTexts().Color.OriginalNote.Equals(originalFormatting.Color.OriginalNote) &&
-            SqlServerDatabase.Revision(conn)==rev,"Root note inverse altered another field or legacy revision.");
+            ReadLegacyRevisionWitness()==rev,"Root note inverse altered another field or legacy revision.");
         Pass("s1_schema32_material_root_component_clear_recovery_and_exact_inverse");
 
         // Explicit parent/component palette selection is one atomic group;
@@ -1876,7 +1890,7 @@ internal static class SqlSchema32NoteWriterChecks
             ComponentColors().Select(o=>o.OriginalNote).SequenceEqual(componentColorOriginals.Select(o=>o.OriginalNote)) &&
             ComponentNote(childId).OriginalNote.Equals(childOriginal.OriginalNote) &&
             ComponentNote(parentId).OriginalNote.Equals(parentOriginal.OriginalNote) &&
-            SqlServerDatabase.Revision(conn)==rev,"Component color inverse changed note or global revision.");
+            ReadLegacyRevisionWitness()==rev,"Component color inverse changed note or global revision.");
         Pass("s1_schema32_estimate_note_component_parent_independent_history");
 
         // One admitted Snapshot across the whole large eligibility selection.
@@ -2014,7 +2028,7 @@ internal static class SqlSchema32NoteWriterChecks
         var missing = Make(Capture(row),session,"must never replay");
         Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,missing.Intent).State == SqlWriteExecutionState.ConfirmedFenced &&
             Execute(missing).State == SqlWriteExecutionState.ConfirmedFenced,"Fenced schema32 operation replayed.");
-        Check(SqlServerDatabase.Revision(conn) == rev, "Scoped notes touched the global revision.");
+        Check(ReadLegacyRevisionWitness() == rev, "Scoped notes touched the global revision.");
         Check(Equals(Scalar("SELECT note FROM dbo.positions WHERE id=@row"),"schema32 left"),"Authoritative note changed.");
         Pass("s1_schema32_note_overlap_ack_reconciliation_and_fence_preserve_meta_rev");
 
@@ -2057,7 +2071,7 @@ internal static class SqlSchema32NoteWriterChecks
                     "Rollback did not restore note and identity.");
             }
         }
-        Check(SqlServerDatabase.Revision(conn) == rev,"Fault probe touched global revision.");
+        Check(ReadLegacyRevisionWitness() == rev,"Fault probe touched global revision.");
         Pass("s1_schema32_note_post_trigger_changed_and_noop_identity_rollback");
 
         // Emulate late journal-side drift inside a rollback-only owned transaction.
@@ -2169,7 +2183,7 @@ internal static class SqlSchema32NoteWriterChecks
         var undoPaint = paint.CreateInverse(session,paintAck,Guid.NewGuid());
         Check(SqlWriteReceipt.IsConfirmed(session,undoPaint.Intent,Execute(undoPaint)) &&
             Colors().Select(o=>o.OriginalNote).SequenceEqual(originalColors.Select(o=>o.OriginalNote)) &&
-            Equals(Capture(row).OriginalNote.Value,"schema32 left") && SqlServerDatabase.Revision(conn)==rev,
+            Equals(Capture(row).OriginalNote.Value,"schema32 left") && ReadLegacyRevisionWitness()==rev,
             "Color inverse did not preserve original SQL values, note or revision.");
         // Exercise the real supported 2500-row limit using the existing
         // independent percent fixture (including procurement-linked rows),
@@ -2297,7 +2311,7 @@ internal static class SqlSchema32NoteWriterChecks
         var undoMaterial = ownMaterial.CreateInverse(session,ownMaterialAck,Guid.NewGuid());
         Check(SqlWriteReceipt.IsConfirmed(session,undoMaterial.Intent,Execute(undoMaterial)) &&
             MaterialNote().OriginalNote.Equals(materialOriginal.OriginalNote) &&
-            Capture(row).OriginalNote.Equals(customerOriginal) && SqlServerDatabase.Revision(conn)==rev,
+            Capture(row).OriginalNote.Equals(customerOriginal) && ReadLegacyRevisionWitness()==rev,
             "Material note inverse changed native original, customer note or legacy revision.");
         Pass("s1_schema32_material_note_display_clear_conflict_and_exact_own_history");
 
@@ -2373,7 +2387,7 @@ internal static class SqlSchema32NoteWriterChecks
         var undoProcurementNote = onlyNote.CreateInverse(session, noteAck, Guid.NewGuid());
         Check(SqlWriteReceipt.IsConfirmed(session, undoProcurementNote.Intent, Execute(undoProcurementNote)) &&
             ProcurementNote().OriginalNote.Equals(procurementOriginal.OriginalNote) &&
-            ProcurementWitness().SequenceEqual(procurementBefore) && SqlServerDatabase.Revision(conn) == rev,
+            ProcurementWitness().SequenceEqual(procurementBefore) && ReadLegacyRevisionWitness() == rev,
             "Procurement note history changed procurement or legacy revision.");
         var unrelated = SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (connection, transaction, token) =>
             SqlPlainPositionRead.ReadSchema32ComponentValues(connection, transaction,
@@ -2422,7 +2436,7 @@ internal static class SqlSchema32NoteWriterChecks
                 SqlSchema32NoteCommand.CaptureOwned(cs, nonce, materialGroupIds, field: "cost_note")
                     .Zip(materialGroupBefore).All(pair => pair.First.PositionId == pair.Second.PositionId &&
                         pair.First.OriginalNote.Equals(pair.Second.OriginalNote)) &&
-                SqlServerDatabase.Revision(conn) == rev, "Procurement note group inverse changed native originals.");
+                ReadLegacyRevisionWitness() == rev, "Procurement note group inverse changed native originals.");
         }
         Pass("s1_schema32_procurement_material_note_group_roots_and_exact_inverse");
 
@@ -2475,7 +2489,7 @@ internal static class SqlSchema32NoteWriterChecks
                     "Single note clear inverse lost exact original whitespace.");
             }
         }
-        Check(SqlServerDatabase.Revision(conn)==rev,"Single note clear changed the global revision.");
+        Check(ReadLegacyRevisionWitness()==rev,"Single note clear changed the global revision.");
         Pass("s1_schema32_single_note_clear_exact_null_empty_whitespace_and_inverse");
 
         var appliedGroup = Dispatch(group);
@@ -2540,7 +2554,7 @@ internal static class SqlSchema32NoteWriterChecks
             ReadGroup().Skip(1).All(o=>Equals(o.OriginalNote.Value,inputs[o.PositionId])),
             "Stale inverse overwrote a peer or partially applied the group.");
         Check(Equals(Capture(row+20).OriginalNote.Value,"peer inside group") &&
-            SqlServerDatabase.Revision(conn)==rev,"Stale inverse changed peer or global revision.");
+            ReadLegacyRevisionWitness()==rev,"Stale inverse changed peer or global revision.");
         Pass("s1_schema32_group_inverse_refuses_whole_group_after_peer_overlap");
 
         // Several own/peer operations since the last poll collapse to the
@@ -2622,7 +2636,7 @@ internal static class SqlSchema32NoteWriterChecks
         var restoredNumbers=ComponentNumbers().ToDictionary(c=>c.Field);
         Check(componentNumbers.All(c=>c.Value.Equals(restoredNumbers[c.Field].Value) &&
             c.FormulaEvidence.Equals(restoredNumbers[c.Field].FormulaEvidence)) &&
-            SqlServerDatabase.Revision(conn)==rev,"Component numeric inverse lost exact original or global revision.");
+            ReadLegacyRevisionWitness()==rev,"Component numeric inverse lost exact original or global revision.");
         Pass("s1_schema32_material_component_numeric_formula_peer_and_inverse");
 
         // A non-summary component has independent manual area, unlike a
@@ -2666,7 +2680,7 @@ internal static class SqlSchema32NoteWriterChecks
             Equals(Scalar(FormattableString.Invariant($"SELECT qty FROM dbo.positions WHERE id={parentId}")),parentQty) &&
             ComponentNumbers().All(c=>c.Value.Equals(restoredNumbers[c.Field].Value) &&
                 c.FormulaEvidence.Equals(restoredNumbers[c.Field].FormulaEvidence)) &&
-            SqlServerDatabase.Revision(conn)==rev,"Component area changed parent/peer values or global revision.");
+            ReadLegacyRevisionWitness()==rev,"Component area changed parent/peer values or global revision.");
         Pass("s1_schema32_component_manual_area_native_null_conflict_and_inverse");
         var finance = SqlSchema32FinancialFieldsChecks.Run(cs,nonce,epoch,session,peer,contract,row,
             otherContract,otherRow,signedContract,signedRow,percentContract);
@@ -2971,7 +2985,7 @@ internal static class SqlSchema32NoteWriterChecks
         Check(SqlWriteReceipt.IsConfirmed(session,redo.Intent,
                 SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,redo.Intent)) &&
             Equals(Capture(row+20).OriginalNote.Value,"peer inside group") &&
-            SqlServerDatabase.Revision(conn) == rev &&
+            ReadLegacyRevisionWitness() == rev &&
             Equals(Capture(row).OriginalNote.Value,"schema32 left") &&
             Equals(Capture(row+1).OriginalNote.Value,"schema32 right"),
             "Freeze changed confirmed business data.");
