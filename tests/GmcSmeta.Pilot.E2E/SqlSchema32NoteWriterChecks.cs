@@ -1221,14 +1221,27 @@ internal static class SqlSchema32NoteWriterChecks
                         SqlWriteClientAdmission.RequireOwnedFixture(conn, fault, nonce);
                         _ = SqlWritePreparation.Read(conn, fault, prepared.ExecutionScope, groupArchive.Intent,
                             admitMissing: true, schema32FixtureNonce: nonce);
-                        Exec($"""
+                        // CREATE TRIGGER is its own DDL batch, not the normal
+                        // fixture Exec helper which binds @contract to DML.
+                        using (var trigger = new SqlCommand($"""
                             CREATE TRIGGER dbo.s1_fixture_kp_group_archive_fault
                             ON dbo.gmc_write_operations AFTER INSERT AS
                             BEGIN
                                 SET NOCOUNT ON;
-                                {mutation}
+                                IF EXISTS(SELECT 1 FROM inserted WHERE operation_id='{groupArchive.Intent.OperationId:D}')
+                                BEGIN
+                                    {mutation}
+                                END;
                             END;
-                            """, fault);
+                            """, conn, fault))
+                        {
+                            try { trigger.ExecuteNonQuery(); }
+                            catch (SqlException error)
+                            {
+                                Console.Error.WriteLine("KP group fault trigger DDL SQL: " + error.Number);
+                                throw;
+                            }
+                        }
                         var failed = false;
                         try { _ = groupArchive.ApplyAndRecord(conn, fault, groupArchive.Intent); }
                         catch (Exception ex) when (ex is SqlWriteDependencyException or DBConcurrencyException or InvalidDataException)
@@ -1237,9 +1250,20 @@ internal static class SqlSchema32NoteWriterChecks
                             Check(SqlWriteReceiptStore.Lookup(conn, fault, groupArchive.Intent).State == SqlWriteJournalState.Recorded,
                                 "Group fault did not reach the after-journal proof.");
                         }
+                        catch (SqlException error) when (error.Number == 51005 &&
+                            error.Message.Contains("Missing operation ownership or terminal operation", StringComparison.Ordinal))
+                        { failed = true; } // The exact terminal guard can refuse the injected DML first.
                         finally { fault.Rollback(); }
                         Check(failed, "Archive accepted a partial marker/derived remainder fault.");
                         Check(ReadArchiveGroup().Rows.SequenceEqual(groupBefore.Rows), "Fault left partial archive state.");
+                        using var observationConn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
+                        using var observation = observationConn.BeginTransaction(IsolationLevel.ReadCommitted);
+                        SqlWriteClientAdmission.RequireOwnedFixture(observationConn, observation, nonce);
+                        SqlWriteScopeLocks.Acquire(observationConn, observation, new SqlWriteScopePlan(
+                            prepared.ExecutionScope.Requests.Take(SqlWriteScopeLocks.ReservedExecutorRequests)));
+                        Check(SqlWriteReceiptStore.Lookup(observationConn, observation, groupArchive.Intent).State == SqlWriteJournalState.NotRecorded,
+                            "Fault left a durable group archive receipt.");
+                        observation.Rollback();
                     }
                     CheckGroupFault($"DELETE dbo.meta WHERE [key]=N'gmc_kp_archived:{groupRest ?? groupStage}';");
                     if (groupRest is int computed)
