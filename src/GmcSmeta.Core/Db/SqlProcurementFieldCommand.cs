@@ -494,6 +494,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Требуется исходная операция заявки, поставщика материалов или факта по счёту.");
         token.ThrowIfCancellationRequested();
         IReadOnlyList<SqlProcurementFieldOriginal>? current=null;
+        bool soleDirectoryChoiceRead=false;
         if(capturePeer is not null && IsSingleOrdinaryMaterialInput && transaction.IsolationLevel==IsolationLevel.Snapshot)
         {
             // Same single physical row and the same two typed decoders as opening.
@@ -505,7 +506,15 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
                 if(roles.SingleOrDefault(r=>r.Field==Field) is {} selected)
                 {
                     current=[selected];
-                    if(roles.SingleOrDefault(r=>r.Field!=Field) is {} peer)capturePeer(peer);
+                    if(roles.SingleOrDefault(r=>r.Field!=Field) is {} peer)
+                    {
+                        capturePeer(peer);
+                        // The supplier operand already selected dbo.suppliers.name by this
+                        // physical ID. A cleared/previous or second choice still needs SQL.
+                        soleDirectoryChoiceRead=materialSupplier && supplierChoices is [var choice] &&
+                            selected.Value.Value is long id && selected.ProtocolEpoch==choice.ProtocolEpoch &&
+                            choice.MatchesNative(id,selected.SupplierName);
+                    }
                 }
             }
             catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException)
@@ -517,7 +526,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         RequireSummaryLeaves(connection, transaction, token);
         if (materialSupplier)
         {
-            SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
+            if(!soleDirectoryChoiceRead)SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
             if (materialGroup is not null) materialGroup.RequireCurrent(connection, transaction);
             supplierTransition?.RequireCurrent(connection, transaction, after: true, token);
         }

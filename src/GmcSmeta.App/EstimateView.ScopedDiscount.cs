@@ -700,14 +700,20 @@ public partial class EstimateView
             nativeIdentityTiming?.Dispose();
             using var nativeSystemsTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_system_tree") : null;
             SqlSectionCreateCommand.Original? systemCreateOriginal = null;
+            SqlSectionCreateCommand.SnapshotTree? confirmedSectionTree = null;
             if (enabled.Contains(SqlSectionCreateCommand.FixtureKind) && !cursor.IsPartial &&
                 structureIdentity is { } systemOwner && SqlSectionCreateCommand.Supports(systemOwner))
             {
                 try
                 {
-                    var original = SqlSectionCreateCommand.Read(conn, tx, _contractId, ct, systemOwner);
+                    var tree = pendingReadback?.Command.Adapter is SqlSectionCreateCommand
+                        ? SqlSectionCreateCommand.SnapshotTree.Capture(conn, tx, _contractId, systemOwner, ct) : null;
+                    var original = tree?.Tree ?? SqlSectionCreateCommand.Read(conn, tx, _contractId, ct, systemOwner);
                     if (original.Identity == systemOwner && SqlSectionCreateCommand.MatchesDisplayed(original, document))
+                    {
                         systemCreateOriginal = original;
+                        confirmedSectionTree = tree;
+                    }
                 }
                 catch (SqlWriteDependencyException) { /* unavailable exact system tree */ }
             }
@@ -884,7 +890,7 @@ public partial class EstimateView
             {
                 try
                 {
-                    var id = createSystem.ReadConfirmedSystem(conn, tx, structureIdentity, confirmedSystem.Receipt, ct);
+                    var id = createSystem.ReadConfirmedSystem(conn, tx, structureIdentity, confirmedSystem.Receipt, ct, confirmedSectionTree);
                     if (createSystem.MatchesCreatedProjection(document, id))
                         createdSystem = new(document, confirmedSystem.Receipt, id);
                 }

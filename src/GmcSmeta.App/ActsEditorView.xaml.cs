@@ -2342,7 +2342,7 @@ public partial class ActsEditorView : UserControl
         ContextMenuIcons.Set(ExportActMenuItem, "Download");
         ContextMenuIcons.Set(FillRestButton, "Check");
         ContextMenuIcons.Set(CloseSectionsMenuItem, "Layers");
-        ContextMenuIcons.Set(ClearButton, "X");
+        ContextMenuIcons.Set(ClearButton, "X", danger: true);
         ContextMenuIcons.Set(PreSignMenuItem, "Alert");
         ContextMenuIcons.Set(VorMenuItem, "Download");
         ContextMenuIcons.Set(ExportAllMenuItem, "Download");

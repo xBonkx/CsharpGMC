@@ -10,6 +10,8 @@ public sealed class SqlSupplierChoice
     public long Id { get; }
     public string Name { get; }
     public Guid ProtocolEpoch { get; }
+    internal bool MatchesNative(long id,string? name) =>
+        id==Id && string.Equals(name,Name,StringComparison.Ordinal);
 
     internal SqlSupplierChoice(long id, string name, Guid epoch)
     {
@@ -173,8 +175,7 @@ public sealed class SqlSupplierChoice
         cmd.CommandText = "SELECT id,name FROM dbo.suppliers WHERE id IN (" + string.Join(",", parameters) + ") ORDER BY id";
         using var reader = cmd.ExecuteReader();
         foreach (var choice in choices)
-            if (!reader.Read() || SqlInteger.ReadInt64(reader, 0) != choice.Id ||
-                !string.Equals(reader.GetString(1), choice.Name, StringComparison.Ordinal))
+            if (!reader.Read() || !choice.MatchesNative(SqlInteger.ReadInt64(reader, 0),reader.GetString(1)))
                 throw new SqlWriteDependencyException("Supplier identity/name changed after selection.");
         if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Unexpected supplier evidence.");
     }

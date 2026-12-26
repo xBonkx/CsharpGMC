@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
@@ -86,16 +87,12 @@ internal static class ContextMenuTarget
     // selected/current row. Compare container identity, not display text.
     private static bool OwnsKeyboardFocus(DataGrid grid)
     {
-        if (!grid.IsKeyboardFocusWithin ||
-            GridEditInteraction.IsEditorInput(Keyboard.FocusedElement as DependencyObject) ||
-            GridEditInteraction.HasActiveCellEditor(grid)) return false;
+        if (!grid.IsKeyboardFocusWithin || GridEditInteraction.HasActiveCellEditor(grid)) return false;
         var focused = Keyboard.FocusedElement as DependencyObject;
         DataGridCell? focusedCell = null;
         DataGridRow? focusedRow = null;
         for (var node = focused; node is not null;)
         {
-            if (node is System.Windows.Controls.Primitives.DataGridColumnHeader or
-                System.Windows.Controls.Primitives.ScrollBar) return false;
             if (node is DataGridCell cell) focusedCell ??= cell;
             if (node is DataGridRow row) focusedRow ??= row;
             if (node is DataGrid owner)
@@ -109,6 +106,9 @@ internal static class ContextMenuTarget
                     (!focusedCell.IsEditing &&
                      ReferenceEquals(focusedCell.Column, grid.CurrentCell.Column));
             }
+            // In particular, focus on the section expander is not focus on its
+            // number cell. Apply the same control boundary as typing/double-click.
+            if (node is not DataGridRowHeader && GridEditInteraction.IsInteractiveCellPart(node)) return false;
             node = node is Visual || node is Visual3D
                 ? VisualTreeHelper.GetParent(node) : LogicalTreeHelper.GetParent(node);
         }

@@ -263,7 +263,10 @@ public partial class EstimateView
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SummaryMoneyDraft,CostSummaryRow> _addressedSummaryBefore=new();
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SummaryProjection,AddressedSummaryHeaders> _addressedSummaryHeaders=new();
     internal sealed record AddressedSummaryHeaderRefs(IReadOnlyDictionary<long,SummaryRow> Systems,
-        SummaryRow Total,IReadOnlyDictionary<long,SummaryRow?> Positions,int Count);
+        SummaryRow Total,IReadOnlyDictionary<long,SummaryRow?> Positions,int Count)
+    {
+        internal IReadOnlyDictionary<SummaryRow,int>? AggregateSlots { get; init; }
+    }
 
     // The usual KP row emission already visits every live row. Capture its
     // exact detached references there, not by inspecting the virtualized
@@ -273,11 +276,13 @@ public partial class EstimateView
     {
         private readonly Dictionary<long,SummaryRow> systems=new();
         private readonly Dictionary<long,SummaryRow?> positions=new();
+        private readonly Dictionary<SummaryRow,int> slots=new(ReferenceEqualityComparer.Instance);
         private SummaryRow? total;
         private int count;
         private bool valid=true;
         internal void Add(SummaryRow row)
         {
+            if(row.IsSystemHeader || row.IsTotalRow)slots[row]=count;
             count++;
             if(row.IsSystemHeader && (row.SupplierGroupKey is not null || !systems.TryAdd(row.SystemId,row)))valid=false;
             if(row.IsTotalRow) {if(total is not null)valid=false;total=row;}
@@ -286,7 +291,7 @@ public partial class EstimateView
         }
         internal AddressedSummaryHeaderRefs? Finish(IReadOnlyDictionary<long,SummaryKpGroupProjection> groups,int expectedCount)=>
             valid && total is not null && count==expectedCount && systems.Count==groups.Count &&
-            groups.Keys.All(systems.ContainsKey) ? new(systems,total,positions,count):null;
+            groups.Keys.All(systems.ContainsKey) ? new(systems,total,positions,count){AggregateSlots=slots}:null;
     }
 
     private sealed record AddressedSummaryHeaders(object Items,long Generation,int Visit,int Load,

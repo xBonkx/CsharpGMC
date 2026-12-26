@@ -363,12 +363,15 @@ internal static class GridEditInteraction
     {
         for (; node is not null; node = Parent(node))
         {
-            if (node is ButtonBase or TextBoxBase or Selector or Thumb or PasswordBox or ScrollBar or DataGrid)
-                break;
+            if (node is DataGrid || IsInteractiveCellPart(node)) break;
             if (node is DataGridCell cell) return cell;
         }
         return null;
     }
+
+    // A control embedded in a cell owns its gesture, unlike passive cell content.
+    internal static bool IsInteractiveCellPart(DependencyObject node) =>
+        node is ButtonBase or TextBoxBase or Selector or Thumb or PasswordBox or ScrollBar;
 
     internal static void FocusTextEditor(DataGrid grid, DataGridPreparingCellForEditEventArgs e)
     {

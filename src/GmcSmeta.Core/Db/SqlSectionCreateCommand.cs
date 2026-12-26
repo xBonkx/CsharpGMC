@@ -18,6 +18,23 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         // direct native dependents and the physical stages of retained DS. Creation and copy still require absence.
         internal IReadOnlyList<DeletionDependent> DeletionDependents { get; init; }=[];
     }
+    // This witness stays on the read worker. Only its immutable Original is
+    // published; neither a later Snapshot nor a writer may borrow these rows.
+    internal sealed class SnapshotTree
+    {
+        private readonly SqlTransaction transaction;
+        internal Original Tree { get; }
+        private SnapshotTree(SqlTransaction tx, Original tree) => (transaction, Tree) = (tx, tree);
+        internal static SnapshotTree Capture(SqlConnection conn, SqlTransaction tx, long contractId,
+            SqlSectionIdentity owner, CancellationToken token)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn, tx);
+            return new(tx, Read(conn, tx, contractId, token, owner));
+        }
+        internal IReadOnlyList<Entry>? RowsIn(SqlConnection conn, SqlTransaction tx, long contractId, long objectId) =>
+            ReferenceEquals(transaction, tx) && ReferenceEquals(tx.Connection, conn) && tx.IsolationLevel == IsolationLevel.Snapshot &&
+            Tree.Identity.ContractId == contractId && Tree.Identity.ObjectId == objectId ? Tree.Sections : null;
+    }
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     internal long? CreatedParentId => plan.ParentId;
@@ -287,7 +304,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
     }
 
     internal long ReadConfirmedSystem(SqlConnection conn, SqlTransaction tx, SqlSectionIdentity? identity,
-        SqlWriteReceipt receipt, CancellationToken token)
+        SqlWriteReceipt receipt, CancellationToken token, SnapshotTree? snapshotTree = null)
     {
         if (identity != original.Identity || receipt.OperationId != Intent.OperationId ||
             receipt.ClientSessionId != Intent.ClientSessionId || receipt.RequestFingerprint != Intent.RequestFingerprint)
@@ -304,7 +321,8 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         var ordered = plan.ExistingRows.ToList();
         ordered.Insert(plan.InsertionIndex, new(id, plan.ParentId));
         SqlServerDatabase.VerifySectionInsertion(conn, tx, original.Identity.ContractId, original.Identity.ObjectId,
-            name, original.Sections, new(id, ordered), audit, Details, token, original.Title, requireIndependentOwner: true);
+            name, original.Sections, new(id, ordered), audit, Details, token, original.Title, requireIndependentOwner: true,
+            snapshotTree: snapshotTree?.Tree.Identity == identity ? snapshotTree : null);
         return id;
     }
 }

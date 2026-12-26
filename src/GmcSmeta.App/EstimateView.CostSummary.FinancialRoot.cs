@@ -10,7 +10,11 @@ public partial class EstimateView
         IReadOnlyDictionary<long,CostSummaryGroupDelta> Deltas);
     internal sealed record CrossSummaryHeader(SummaryRow Header,SummaryRow Total,long SystemId,string Title,long[] Members,bool Collapsed,
         long[] MountedMembers,SummaryRow DetachedHeader,CostSummaryGroupDelta? Delta,
-        IReadOnlyDictionary<long,SummaryKpGroupProjection> MountedGroups,SummaryKpMembership? MountedMembership);
+        IReadOnlyDictionary<long,SummaryKpGroupProjection> MountedGroups,SummaryKpMembership? MountedMembership)
+    {
+        internal int HeaderSlot { get; init; } = -1;
+        internal int TotalSlot { get; init; } = -1;
+    }
     internal sealed record CrossSummarySparse(SummaryProjection Projection,IReadOnlyDictionary<SummaryRow,SummaryRow> Labels,
         CostMissingPriceIndex Missing,IReadOnlyDictionary<long,CostSummaryGroupDelta> Deltas);
     private sealed record CrossSummaryFinancialFrame(CrossFinancialCostSource Source,CostSummaryData Data,SummaryProjection Baseline,
@@ -37,8 +41,11 @@ public partial class EstimateView
         if(SummaryGrid is not {} grid || _summaryAggregateBaseline is not {} baseline ||
             _summaryPublishedKpGroups is not {} groups ||
             MountedSummaryHeaders(baseline,grid,groups,_summaryViewRestoreGeneration) is not {} headers ||
-            headers.Systems.GetValueOrDefault(row.SystemId) is not {SupplierGroupKey:null,MemberIds:{Length:>0}} header ||
-            !GridSelectionScope.IsCurrentRow(grid,header) || !GridSelectionScope.IsCurrentRow(grid,headers.Total))return null;
+            headers.Systems.GetValueOrDefault(row.SystemId) is not {SupplierGroupKey:null,MemberIds:{Length:>0}} header)return null;
+        var slots=headers.Rows.AggregateSlots;
+        var headerSlot=slots?.GetValueOrDefault(header,-1)??-1;
+        var totalSlot=slots?.GetValueOrDefault(headers.Total,-1)??-1;
+        if(!MountedSummaryAggregate(grid,header,headerSlot) || !MountedSummaryAggregate(grid,headers.Total,totalSlot))return null;
         // Aggregate baseline intentionally drops templates/membership. The
         // separate mounted publication owns both, tied to the same data/amounts
         // and exact accepted view predicate (as addressed Summary purchases).
@@ -54,14 +61,21 @@ public partial class EstimateView
             header.MemberIds.Length>256 || !header.MemberIds.Contains(row.PositionId))return null;
         return new(header,headers.Total,header.SystemId,header.Name,
             header.MemberIds.Length<=256?header.MemberIds.ToArray():[],options.CollapsedSystems.Contains(header.SystemId),
-            header.MemberIds,header with {},delta,groups,member);
+            header.MemberIds,header with {},delta,groups,member){HeaderSlot=headerSlot,TotalSlot=totalSlot};
     }
+
+    // The slot is only a hint from emission of this exact view. Recheck the
+    // live WPF item across every synchronous callback; if moved, use the
+    // original exact lookup. A value-equal replacement cannot inherit a paint.
+    private static bool MountedSummaryAggregate(System.Windows.Controls.DataGrid grid,SummaryRow row,int slot) =>
+        (uint)slot < (uint)grid.Items.Count && ReferenceEquals(grid.Items[slot],row) ||
+        GridSelectionScope.IsCurrentRow(grid,row);
 
     private bool CrossSummaryHeaderCurrent(CrossSummaryHeader scope,System.Windows.Controls.DataGrid grid)=>
         ReferenceEquals(scope.MountedGroups,_summaryPublishedKpGroups) &&
         ReferenceEquals(scope.MountedMembership,_summaryPublishedKpMembership) &&
         ReferenceEquals(scope.MountedMembers,scope.Header.MemberIds) &&
-        GridSelectionScope.IsCurrentRow(grid,scope.Header) && GridSelectionScope.IsCurrentRow(grid,scope.Total);
+        MountedSummaryAggregate(grid,scope.Header,scope.HeaderSlot) && MountedSummaryAggregate(grid,scope.Total,scope.TotalSlot);
 
     // One exact affected system, with the same header formatter and exact
     // document amount snapshot. Advance only the native changed row and the

@@ -289,15 +289,21 @@ public static partial class SqlServerDatabase
     internal static void VerifySectionInsertion(SqlConnection conn, SqlTransaction tx,
         long contractId, long objectId, string cleanName, IReadOnlyList<SectionEntry> original,
         SectionInsertionEvidence inserted, long auditId, string details, CancellationToken token = default,
-        SectionAuditTitleBasis? titleBasis = null, bool requireIndependentOwner = false)
+        SectionAuditTitleBasis? titleBasis = null, bool requireIndependentOwner = false,
+        SqlSectionCreateCommand.SnapshotTree? snapshotTree = null)
     {
         if (inserted.OrderedRows.Count != original.Count + 1)
             throw new DBConcurrencyException("Некорректная квитанция создания раздела.");
         var byId = original.ToDictionary(row => row.Id);
         var created = new SectionNativeFields(cleanName, null, "", "", null);
         var lockHint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : "WITH (HOLDLOCK)";
+        var rows = snapshotTree?.RowsIn(conn, tx, contractId, objectId);
+        // The entire native tree is already known in this exact read Snapshot.
+        // Still check the new row's owner and all incoming references globally,
+        // including foreign sections. Writes retain the full terminal SQL read.
+        var fields = rows is null ? "sy.id,sy.parent_id,sy.[order],sy.name,sy.smr_amount,sy.heading,sy.source_num,sy.stage_sys_src" : "sy.id";
         using var cmd = new SqlCommand($"""
-            SELECT sy.id,sy.parent_id,sy.[order],sy.name,sy.smr_amount,sy.heading,sy.source_num,sy.stage_sys_src
+            SELECT {fields}
             FROM dbo.systems sy {lockHint}
             JOIN dbo.contracts c {lockHint} ON c.id=sy.contract_id
             JOIN dbo.objects o {lockHint} ON o.id=c.object_id
@@ -309,8 +315,8 @@ public static partial class SqlServerDatabase
               AND NOT EXISTS (SELECT 1 FROM dbo.positions p {lockHint} WHERE p.system_id=@id)
               AND NOT EXISTS (SELECT 1 FROM dbo.systems linked {lockHint} WHERE linked.parent_id=@id)
               AND NOT EXISTS (SELECT 1 FROM dbo.systems linked {lockHint} WHERE linked.stage_sys_src=@id)
-            ORDER BY sy.[order],sy.id;
-            """ + "\n" + SectionLifecycleAuditReadSql(deleting: false, lockRows: lockHint.Length != 0) +
+            """ + (rows is null ? " ORDER BY sy.[order],sy.id;" : " AND sy.id=@id;") +
+            "\n" + SectionLifecycleAuditReadSql(deleting: false, lockRows: lockHint.Length != 0) +
             (titleBasis is null ? "" : $"""
             SELECT c.kind,c.number,c.[date],c.name FROM dbo.contracts c {lockHint}
             WHERE c.id=@contract AND c.object_id=@object;
@@ -322,13 +328,16 @@ public static partial class SqlServerDatabase
         cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        if (rows is not null && (rows.Count != inserted.OrderedRows.Count ||
+            !reader.Read() || SqlInteger.ReadInt64(reader, 0) != inserted.Id))
+            throw new DBConcurrencyException("SQL не подтвердил состав разделов или связи нового раздела.");
         for (var order = 0; order < inserted.OrderedRows.Count; order++)
         {
             token.ThrowIfCancellationRequested();
-            if (!reader.Read())
+            if (rows is null && !reader.Read())
                 throw new DBConcurrencyException("SQL не подтвердил полный состав разделов после создания.");
             var expected = inserted.OrderedRows[order];
-            var actual = ReadNativeSectionEntry(reader);
+            var actual = rows is null ? ReadNativeSectionEntry(reader) : rows[order];
             var expectedNative = expected.Id == inserted.Id ? created :
                 byId.GetValueOrDefault(expected.Id)?.Native;
             if (expectedNative is null || actual.Id != expected.Id || actual.ParentId != expected.ParentId ||
