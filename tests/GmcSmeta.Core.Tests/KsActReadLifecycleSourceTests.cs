@@ -198,9 +198,16 @@ public sealed class KsActReadLifecycleSourceTests
         var clearCursor = loader.IndexOf("ScopedReadCursor = null;", captureOwner, StringComparison.Ordinal);
         var read = loader.IndexOf("displayed:ownerCursor,linked:linked", clearCursor, StringComparison.Ordinal);
         var verifyOwner = loader.IndexOf("!next.IsCompletedContinuationOf(ownerCursor)", read, StringComparison.Ordinal);
-        var publish = loader.IndexOf("ClearActSheetState();", verifyOwner, StringComparison.Ordinal);
+        // A newly selected ordinary act may retire its disabled predecessor
+        // before formatting; that is not the final accepted publication.
+        var openingRetire = loader.IndexOf("try { ClearActSheetState(); }", verifyOwner, StringComparison.Ordinal);
         Assert.True(captureOwner >= 0 && clearCursor > captureOwner && read > clearCursor &&
-            verifyOwner > read && publish > verifyOwner);
+            verifyOwner > read && openingRetire > verifyOwner);
+        var openingGuard = loader[verifyOwner..openingRetire];
+        Assert.Contains("var checkedOpening = !loaded.FeedHistoryLost && confirmedReadback is null && historyReadback is null", openingGuard);
+        Assert.Contains("if (checkedOpening && !requiredReadback && prefetched is null && _sheet is not null &&", openingGuard);
+        Assert.Contains("loaded.ActId != _publishedActId && LoadOwnerCurrent() && IsLoaded && IsVisible", openingGuard);
+        Assert.Contains("!GridEditInteraction.HasLayoutBlockingEdit(ActGrid)", openingGuard);
         Assert.Contains("ownerCursor is not null && !cursor.IsCompletedContinuationOf(ownerCursor)", loader);
         var checkpoint = loader.IndexOf("var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint", StringComparison.Ordinal);
         var reuse = loader.IndexOf("if(checkpoint.Unchanged)", checkpoint, StringComparison.Ordinal);
@@ -214,7 +221,12 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("!ReferenceEquals(launchCursor, _scopedActLaunchCursor)", loader);
         Assert.Contains("_scopedActFeedCursor = acceptedCursor ?? observedCursor;", loader);
         var accepted = loader.IndexOf("acceptedCursor = loaded.ScopedCursor;", verifyOwner, StringComparison.Ordinal);
-        Assert.True(accepted > verifyOwner && accepted < publish);
+        var publish = loader.IndexOf("ClearActSheetState();", accepted, StringComparison.Ordinal);
+        var loadOwner = loader.IndexOf("if (!LoadOwnerCurrent()) return null;", publish, StringComparison.Ordinal);
+        var publishCursor = loader.IndexOf("ScopedReadCursor = loaded.ScopedCursor;", publish, StringComparison.Ordinal);
+        Assert.True(accepted > openingRetire && accepted < publish && publish < loadOwner && loadOwner < publishCursor);
+        Assert.Contains("if (!ReferenceEquals(observedCursor, _scopedActFeedCursor) || !ReferenceEquals(launchCursor, _scopedActLaunchCursor))",
+            loader[openingRetire..accepted]);
         Assert.Contains("scopedNonce != _scopedReadNonce", loader);
         Assert.Contains("!ReferenceEquals(linked, _ownedLinkedAct)", loader);
         Assert.Contains("await PollScopedActFromFeedAsync();", editor);
