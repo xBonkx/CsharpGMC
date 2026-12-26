@@ -53,6 +53,30 @@ public sealed class LinkedStageClientMoneyTests
         Assert.Equal(120.5m,frame.After[1].Totals.Materials);
         Assert.Equal(60.25m,frame.After[2].Totals.Materials);
         Assert.Equal(top,frame.After[2].VatTop);
+        // A mixed quantity/work rate and header/section rate can belong to
+        // either owner. Compare its entire client record with a fresh full
+        // computation, including source-specific VAT/discount/rounding.
+        foreach(int edited in new[]{1,2})
+        {
+            var mixed=cells.ToDictionary();
+            void Set(SqlWriteEntity entity,long id,string field,double amount)=>
+                mixed[new(entity,id,field)]=SqlWriteValue.From(amount);
+            Set(SqlWriteEntity.Position,edited+20,"qty",3.125d);
+            Set(SqlWriteEntity.Position,edited+20,"work_price",4.235d);
+            Set(SqlWriteEntity.System,edited+10,"smr_amount",9.355d);
+            Set(SqlWriteEntity.Contract,edited,"smr_amount",12.115d);
+            Set(SqlWriteEntity.Contract,edited,"smr_percent",4.015d);
+            var terminal=new SqlLinkedFinancialGraph.Snapshot(1,mixed);
+            var result=Assert.IsType<LinkedStageClientMoney.Frame>(model.Project(original,terminal,default));
+            var independent=Assert.IsType<LinkedStageClientMoney>(LinkedStageClientMoney.FromNative(terminal,terms,orders));
+            var full=Assert.IsType<LinkedStageClientMoney.Frame>(independent.Project(terminal,terminal,default));
+            Assert.Equal(full.Before[1],result.After[1]);Assert.Equal(full.Before[2],result.After[2]);
+            Assert.NotSame(result.Before[edited],result.After[edited]);
+            Assert.Same(result.Before[3-edited],result.After[3-edited]);
+            Assert.Same(result,model.Project(original,terminal,default));
+            mixed[new(SqlWriteEntity.System,edited+10,"contract_id")]=SqlWriteValue.From((long)(3-edited));
+            Assert.Null(model.Project(original,new(1,mixed),default));
+        }
         // Exercise the real typed price command and its complete mounted
         // owner projection, not only the pure family arithmetic. A nonfixed
         // family has MoneyFromStages=false in the actual SQL reader.
@@ -176,7 +200,7 @@ public sealed class LinkedStageClientMoneyTests
                 Assert.Equal(own.Totals.Materials,workPreview.Parent.Totals.Materials);
                 Assert.Equal(own.Totals.VatRate,workPreview.Parent.Totals.VatRate);
                 Assert.Equal(own.Totals.DiscountPercent,workPreview.Parent.Totals.DiscountPercent);
-                if(id==1)Assert.Equal(workPreview.Owners.Before[2],workPreview.Owners.After[2]);
+                if(id==1)Assert.Same(workPreview.Owners.Before[2],workPreview.Owners.After[2]);
             }
         }
         Assert.Null(model.Project(after,projected,default)); // exact original reference

@@ -212,16 +212,32 @@ internal sealed partial class LinkedStageClientMoney
             // Expected is the existing writer's immutable postimage. Reject
             // any unrecognized structural or protected change; nothing here
             // can synthesize new graph membership or actual SQL authority.
+            var changedOwners=new HashSet<long>();
             foreach(var pair in before.Cells)
             {
                 token.ThrowIfCancellationRequested();
                 if(!after.Cells.TryGetValue(pair.Key,out var value))return null;
                 if(pair.Value.Equals(value))continue;
                 if(!IsClientEffect(pair.Key))return null;
+                // Membership cannot change in this projection: the same pass
+                // compares every native key, including every owner link.
+                var t=pair.Key;
+                long? owner=t.Entity switch
+                {
+                    C=>t.Id,
+                    S=>V(before,S,t.Id,"contract_id").Value as long?,
+                    P when V(before,P,t.Id,"system_id").Value is long sy=>V(before,S,sy,"contract_id").Value as long?,
+                    _=>null
+                };
+                if(owner is not long id)return null;
+                changedOwners.Add(id);
             }
             var current=CurrentMoney(token);
             if(ReferenceEquals(before,after))return new(current,current);
-            var frame=new Frame(current,Calculate(after,token));
+            if(changedOwners.Any(id=>id is <=0 or >int.MaxValue || !current.ContainsKey((int)id)))return null;
+            var terminal=changedOwners.Count==0?current:changedOwners.Count==current.Count?Calculate(after,token):
+                Calculate(after,token,changedOwners,current);
+            var frame=new Frame(current,terminal);
             Interlocked.Exchange(ref preparedMoney,new(after,frame));
             return frame;
         }
@@ -237,19 +253,22 @@ internal sealed partial class LinkedStageClientMoney
         return Interlocked.CompareExchange(ref currentMoney,current,null)??current;
     }
 
-    private IReadOnlyDictionary<int,SqlStageTargetCommand.ClientMoney> Calculate(SqlLinkedFinancialGraph.Snapshot graph,CancellationToken token)
+    private IReadOnlyDictionary<int,SqlStageTargetCommand.ClientMoney> Calculate(SqlLinkedFinancialGraph.Snapshot graph,CancellationToken token,
+        HashSet<long>? changedOwners=null,IReadOnlyDictionary<int,SqlStageTargetCommand.ClientMoney>? unchanged=null)
     {
         var ownerSet=owners.ToHashSet();
         long Owner(long sy)=>V(graph,S,sy,"contract_id").Value is long id && ownerSet.Contains(id)?id:
             throw new SqlWriteDependencyException("Изменился владелец раздела.");
-        var systems=Ids(graph,S,"contract_id").ToLookup(Owner);
+        var systems=Ids(graph,S,"contract_id").Where(s=>changedOwners is null || changedOwners.Contains(Owner(s))).ToLookup(Owner);
         long Section(long p)=>V(graph,P,p,"system_id").Value is long sy?sy:
             throw new SqlWriteDependencyException("Изменился раздел позиции.");
-        var positions=orders.Keys.OrderBy(Section).ThenBy(p=>orders[p]).ThenBy(p=>p).ToLookup(p=>Owner(Section(p)));
-        var result=new Dictionary<int,SqlStageTargetCommand.ClientMoney>();
+        var positions=orders.Keys.Where(p=>changedOwners is null || changedOwners.Contains(Owner(Section(p))))
+            .OrderBy(Section).ThenBy(p=>orders[p]).ThenBy(p=>p).ToLookup(p=>Owner(Section(p)));
+        var result=unchanged?.ToDictionary()??new Dictionary<int,SqlStageTargetCommand.ClientMoney>();
         foreach(long owner in owners)
         {
             token.ThrowIfCancellationRequested();
+            if(changedOwners is not null && !changedOwners.Contains(owner))continue;
             var form=V(graph,C,owner,"form").Value as string??"";
             var mode=V(graph,C,owner,"smr_mode").Value as string??"";
             if(mode is not ("sum" or "pos" or "percent" or "systems"))throw new SqlWriteDependencyException("Не подтверждён режим СМР.");
@@ -262,7 +281,7 @@ internal sealed partial class LinkedStageClientMoney
                 Amount(V(graph,P,p,"price")),Amount(V(graph,P,p,"work_price")),
                 V(graph,P,p,"out_of_kp").Value is true,V(graph,P,p,"parent_id").Value is not null)).ToArray();
             var total=Totals.CalculateOne(rules,header,sy,rows,rows.Length);
-            result.Add((int)owner,new(total,mode,rules.Has(form,"vat_top"),rules.ExactForm(form),vat,discount));
+            result[(int)owner]=new(total,mode,rules.Has(form,"vat_top"),rules.ExactForm(form),vat,discount);
         }
         return new System.Collections.ObjectModel.ReadOnlyDictionary<int,SqlStageTargetCommand.ClientMoney>(result);
     }
