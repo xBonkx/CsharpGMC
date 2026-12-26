@@ -103,7 +103,7 @@ public partial class MainWindow
             StatusText.Text = "Удаление папки…";
             await ReadOrDeleteAsync(() =>
             {
-                SqlServerWorkspace.DeleteObject(target.Connection, obj.Id, target.Revision, preview.DocumentIds, preview.ReviewedEmpty);
+                SqlServerWorkspace.DeleteObject(target.Connection, obj.Id, target.Revision, preview.DocumentIds, preview.ReviewedSnapshot);
                 return true;
             });
             InvalidateDeletedDocuments(preview.DocumentIds);

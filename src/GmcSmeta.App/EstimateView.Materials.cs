@@ -839,7 +839,7 @@ public partial class EstimateView
         try
         {
             completion=offer is SupplierNotePrefix
-                ? offer.Queue.EnqueueMaterialNoteAfterSupplier(note,ticket,offer.Prefix.Command,offer.Prefix.Completion)
+                ? offer.Queue.EnqueueMaterialInputAfterSupplier(note,ticket,offer.Prefix.Command,offer.Prefix.Completion,editor.CostTabIdentity)
                 : offer.Queue.EnqueueScoped(note,ticket);
         }
         catch(Exception ex)

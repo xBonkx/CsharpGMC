@@ -7,7 +7,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     // One unchanged physical leaf on the warm KP table. The wrapper identifies the
-    // displayed cell only; the original and the CAS both come from native Materials.
+    // displayed cell only; Materials and its cost-tab identity writer own the native original.
     private sealed record SupplierNotePrefix(AcceptedCellTab Tab, ScopedCellInput Prefix, ContractCellSaveQueue Queue,
         SqlProcurementFieldOriginal Supplier) : StandaloneMaterialTail(Tab,Prefix,Queue)
     {
@@ -22,7 +22,8 @@ public partial class EstimateView
 
     private ScopedMaterialsEditor? OpenSupplierNote(SupplierDisplayRow visual,DataGridColumn column)
     {
-        if(ScopedMaterialsField(column.Header?.ToString()??"")!="cost_note" ||
+        var field=ScopedMaterialsField(column.Header?.ToString()??"");
+        if(field is not ("cost_note" or "unit") ||
             ActiveSupplierMaterialDisplay is not {Note:{} offer,Active:{} frame} display ||
             !ReferenceEquals(offer.Tab,NavigableCellTab) || !offer.Tab.Navigated || offer.Prefix.Completion.IsCompleted ||
             _scopedMaterialsCursor is not {} cursor || _scopedMaterialsCells is not {} cells ||
@@ -46,6 +47,17 @@ public partial class EstimateView
         var lead=offer.Tab.Burst;var seen=_materialsFeedObserved;var built=_materialsBuilt;var visit=_materialsFeedVisit;
         var order=_materialsOrderVersion;var load=_materialsLoadVersion;var filter=CaptureMaterialsFilter();
         var revision=_serverRevision;var roles=_scopedFeedKinds;var supplierBasis=_scopedMaterialsSupplier;
+        var unit=field=="unit";
+        var identity=unit?MaterialsCostTabIdentity(native,"unit",cursor):null;
+        if(unit && (source is not {NativeProcurementId:null,Fact:null} || native.HasFact || shown.HasFact ||
+            source.Name!=shown.Name || source.Unit!=shown.Unit || !string.IsNullOrWhiteSpace(filter.Query) ||
+            filter.NoCost || filter.NoPrice || filter.SystemId is not null ||
+            identity is not {EstimateCells:true,Owner.CompanyId:null} ||
+            identity.Rows.GetValueOrDefault(source.Id) is not {Manual.Value:null,Outside:not true} root ||
+            !root.Name.Equals(original.Name) || !root.Unit.Equals(original.Unit) || !root.Catalog.Equals(original.CatalogId) ||
+            EstimateStatistics.IsWorkName(source.Name) || Area.AutoArea(source.Name,source.Unit).Value is not null))return null;
+        bool UnitCurrent()=>!unit || _costTabPreviews.Count==0 && ReferenceEquals(identity,MaterialsCostTabIdentity(native,"unit",cursor)) &&
+            !identity!.HasChildren(source.Id) && native.PreviewIdentityUnit==source.Unit && shown.PreviewIdentityUnit==source.Unit;
         bool Owner()=>!_detached && IsLoaded && IsVisible && IsEnabled && OrdinaryEstimateMoneyOwner &&
             _visibleEstimateMode=="materials" && MaterialsPanel.IsVisible && _materialsMode=="kp" && _materialsSort=="kp" &&
             !_refreshing && !_materialsLoading && !_materialsBusy && !_materialsSearchDirty && !_materialsFilterDeferred &&
@@ -65,7 +77,7 @@ public partial class EstimateView
             ReferenceEquals(data,_materialsData) && MaterialsRowsPublished(data) && ReferenceEquals(built,_materialsBuilt) &&
             ReferenceEquals(source,native.Source) && ReferenceEquals(source,shown.Source) && ReferenceEquals(source,_materialsById.GetValueOrDefault(source.Id)) &&
             ReferenceEquals(original,cells.AdditionalText.GetValueOrDefault((source.Id,"cost_note"))) &&
-            native.PendingNoteText==source.CostNote && ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
+            native.PendingNoteText==source.CostNote && UnitCurrent() && ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
             ReferenceEquals(visual,grid.CurrentCell.Item) && ReferenceEquals(column,grid.CurrentCell.Column) && GridSelectionScope.IsCurrentRow(grid,visual) &&
             (_scopedWritePending && Volatile.Read(ref _pendingWrites)==1 && !_saveAwaitingReadback &&
                 (_scopedConfirmedReadback is null && (ReferenceEquals(display,ActiveSupplierMaterialDisplay) ||
@@ -74,14 +86,15 @@ public partial class EstimateView
              !_scopedWritePending && Volatile.Read(ref _pendingWrites)==0 && _saveAwaitingReadback && _scopedConfirmedReadback is {} ack &&
                 ReferenceEquals(ack.Command,offer.Prefix.Command) && offer.Prefix.Completion.IsCompletedSuccessfully &&
                 ReferenceEquals(ack.Receipt,offer.Prefix.Completion.Result.ScopedResult?.Receipt) && ReferenceEquals(_withdrawSupplierRows,display));
-        return !Owner()?null:new(native,column,"cost_note",cells,cursor,lead.Nonce,_contractId,[source.Id],native.NoteText,
-            _scopedMaterialsSupplier,_scopedMaterialsInvoiceFact,visit,data,null,null)
+        return !Owner()?null:new(native,column,field,cells,cursor,lead.Nonce,_contractId,[source.Id],ScopedMaterialsInput(native,field),
+            _scopedMaterialsSupplier,_scopedMaterialsInvoiceFact,visit,data,null,null,identity)
             {SupplierNote=new(offer,visual,original,Owner)};
     }
 
-    private bool RecoverSupplierNote(ScopedMaterialsEditor editor,string input)=>
+    private bool RecoverSupplierNote(ScopedMaterialsEditor editor,string input,
+        string reason="Правка не отправлена: исходная строка или подтверждение поставщика изменились.")=>
         input==editor.Input || PreserveComplexCostDraft(editor.Ids,editor.Field,input,editor.Row.Name,editor.RecoveredDraft,
-            raw=>editor.RecoveredDraft=raw,"Пометка не отправлена: исходная строка или подтверждение поставщика изменились.");
+            raw=>editor.RecoveredDraft=raw,reason);
 
     private bool SubmitSupplierNote(ScopedMaterialsEditor editor,SupplierNoteInput opened,string input)
     {
@@ -89,19 +102,38 @@ public partial class EstimateView
         if(!opened.Owner())return RecoverSupplierNote(editor,input);
         try
         {
-            var writer=SqlSchema32NoteCommand.Create(editor.Nonce,opened.Original,Guid.NewGuid(),_scopedSession,input);
-            var note=SqlWriteExecutor.Prepare(writer.Intent,writer);
-            if(!ScopedQueueIntentCurrent(note,opened.Prefix.Tab.Burst.Connection,editor.Nonce,editor.Cursor.ProtocolEpoch) ||
-                note.Intent.Changes is not [{Expected:{} expected,Desired:{} desired}] || !expected.Equals(opened.Original.OriginalNote))
+            SqlWritePreparedCommand next;
+            var unit=editor.Field=="unit";
+            if(unit && editor.CostTabIdentity is {} identity)
+            {
+                var writer=SqlEstimateIdentityCommand.CreateCostTabRootText(identity,editor.Row.PositionId,"unit",input,Guid.NewGuid(),_scopedSession);
+                next=SqlWriteExecutor.Prepare(writer.Intent,writer);
+            }
+            else if(editor.Field=="cost_note")
+            {
+                var writer=SqlSchema32NoteCommand.Create(editor.Nonce,opened.Original,Guid.NewGuid(),_scopedSession,input);
+                next=SqlWriteExecutor.Prepare(writer.Intent,writer);
+            }
+            else return RecoverSupplierNote(editor,input);
+            if(!ScopedQueueIntentCurrent(next,opened.Prefix.Tab.Burst.Connection,editor.Nonce,editor.Cursor.ProtocolEpoch) ||
+                next.Intent.Changes is not [{Target:{Entity:SqlWriteEntity.Position} target,Expected:{} expected,Desired:{} desired}] ||
+                target.Id!=editor.Row.PositionId || target.Field!=editor.Field || !expected.Equals(unit?opened.Original.Unit:opened.Original.OriginalNote))
                 return RecoverSupplierNote(editor,input);
             if(expected.Equals(desired))return true;
-            return EnqueueStandaloneMaterialTail(opened.Prefix,editor,input,note,(entry,_)=>
+            if(unit && Area.AutoArea(editor.Row.Name,desired.Value as string).Value is not null)
+                return RecoverSupplierNote(editor,input,"Единица меняет расчёт площади. Ввод сохранён; примените его после обновления Материалов.");
+            return EnqueueStandaloneMaterialTail(opened.Prefix,editor,input,next,(entry,_)=>
             {
                 opened.Prefix.Painted=editor.Row;
-                var settle=PaintMaterialsCell(editor.Row,desired.Value as string??"",MaterialDisplayCell.Note,
-                    new(editor.Visit,editor.Contract,editor.Nonce,editor.Snapshot));
-                opened.Prefix.NotePaint=_materialsSalePreviews.GetValueOrDefault((editor.Row,null));
-                // No provisional note is evidence of an unknown COMMIT. The collector keeps its raw input.
+                var text=desired.Value as string??"";
+                Action<PendingCellOutcome>? settle;
+                if(unit)settle=BeginCostTabIdentityPreview(editor.Row,"unit",text);
+                else
+                {
+                    settle=PaintMaterialsCell(editor.Row,text,MaterialDisplayCell.Note,new(editor.Visit,editor.Contract,editor.Nonce,editor.Snapshot));
+                    opened.Prefix.NotePaint=_materialsSalePreviews.GetValueOrDefault((editor.Row,null));
+                }
+                // A provisional value is never evidence of an unknown COMMIT.
                 entry.PricePreview=outcome=>settle?.Invoke(outcome==PendingCellOutcome.Uncertain?PendingCellOutcome.Rejected:outcome);
             });
         }

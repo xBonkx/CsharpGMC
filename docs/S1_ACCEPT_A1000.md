@@ -3511,3 +3511,36 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1856 — 06.3 — Обычная комплектующая с ручной площадью — CODE READY (узкий набор)
 
 - [ ] Ordinary direct child при manual area на себе/root/sibling: exact native nullable FLOAT, retained witness, физические IDs, order/parent и procurement preserved, own Undo/Redo. Реальная свёртка м² и формульный граф не затронуты; глубокие деревья старый Del явно отклонял. Windows/изолированный SQL отдельно.
+
+
+<a id="s01-accept-a1857"></a>
+
+## A1857 — Ширина столбцов Сводной — CODE READY (живая проверка отдельно)
+
+- [ ] Регрессия 26.12: после ручного изменения ширины общий TableColumnMenu сохранял предпочтения, но SummaryColumnFit снова перераспределял ширину по viewport. Ручной профиль имеет приоритет, использует общий ApplySavedWidth и сохраняется при повторном открытии и фоновой отрисовке; сброс возвращает автоматический подбор. Проверить на Windows расширение/сужение имени и числовой колонки, смену вкладки, повторное открытие, сброс. ПК и БД не подключались.
+
+<a id="s01-accept-a1858"></a>
+
+## A1858 — 05.3.2 — Проверка состава связанного графа без двух полных обходов — CODE READY (узкий набор)
+
+- [ ] MatchesSeriesTerms для подтверждённого native/checked-shape снимка сравнивает точную кардинальность и каждый прочитанный ID договора/тега через обязательный ключ: 2 полных обхода graph.Cells → 0. Для недоказанной формы прежний SetEquals. SQL, отдельные owner guards, receipt и Undo сохранены; live linked price/purchase/own inverse отдельно.
+
+
+<a id="s01-accept-a1859"></a>
+
+## A1859 — 06.3 — Удаление отдельной комплектующей с локальными арифметическими формулами — CODE READY (узкий набор)
+
+- [ ] Ordinary direct child: точная карта local arithmetic (без ссылок) и её native FLOAT-результат у выбранной строки, родителя и соседей через существующий ColorFormulaNative.IsLocal. Свёртки, внешние @ID, связанные документы, устаревшие operands не допущены. Штатный Resize/каскад/receipt и собственные Undo/Redo сохранены. Живая проверка SQL/Windows отдельно.
+
+<a id="s01-accept-a1860"></a>
+
+## A1860 — 02.5 — Независимая единица после смены поставщика — CODE READY (узкий набор)
+
+- [ ] Existing ordinary A→B в Сводной → тёплые Материалы (КП/порядок КП, без фильтров), «Ед.» другой физической строки без закупки/компонентов/площади. Общий FIFO, exact Name/Unit/Catalog, штатный identity writer, preview, точный собственный predecessor ACK и terminal proof/Undo. Exclusive membership сериализуется без ослабления SQL-замков. Отказ/unknown сохраняет raw без replay. Имя/количество, более длинные серии и связанные остаются; live Windows/SQL отдельно.
+
+
+<a id="s01-accept-a1861"></a>
+
+## A1861 — 06.2 — Полный снимок при подтверждении удаления папки — CODE READY (preflight)
+
+- [ ] Existing prepare→double confirm→KeepObject сверяет digest полного уже проверенного trash payload и для непустой папки, не только ID документов. Изменение строки/реквизитов отменяет операцию; список ID повторно не читается. Полный native header пустой папки и прежние связанные/подписанные guards сохранены. Typed forward Object→Trash всё ещё отсутствует; восстановление архивных markers дочерних КП на новые ID не доказано. Новых запретов/обхода не введено.

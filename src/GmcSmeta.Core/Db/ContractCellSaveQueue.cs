@@ -123,22 +123,42 @@ public sealed class ContractCellSaveQueue
     // Unlike ordinary independent edits, this displayed successor must stop even on
     // an isolated predecessor rollback. Check the original ticket, not a later journal result.
     internal Task<Receipt> EnqueueMaterialNoteAfterSupplier(SqlWritePreparedCommand note, OrderedWriteGate.Ticket reservation,
-        SqlWritePreparedCommand prior, Task<Receipt> predecessor)
+        SqlWritePreparedCommand prior, Task<Receipt> predecessor) =>
+        EnqueueMaterialInputAfterSupplier(note,reservation,prior,predecessor,null);
+
+    internal Task<Receipt> EnqueueMaterialInputAfterSupplier(SqlWritePreparedCommand next, OrderedWriteGate.Ticket reservation,
+        SqlWritePreparedCommand prior, Task<Receipt> predecessor, SqlEstimateIdentityOriginal? unitOrigin)
     {
-        if (_scoped is null || !_scoped.Owns(prior.Intent) || prior.Adapter is not SqlProcurementFieldCommand {IsOwnedSummarySupplier:true} supplier ||
-            !ReferenceEquals(prior.Intent,supplier.Intent) || note.FixtureNonce!=prior.FixtureNonce ||
-            note.Adapter is not SqlSchema32NoteCommand {IsSingleMaterialNote:true} next || !ReferenceEquals(note.Intent,next.Intent) ||
-            note.Intent.Changes is not [{Target:{Entity:SqlWriteEntity.Position,Field:"cost_note"} target}] ||
+        if (_scoped is null || !_scoped.Owns(prior.Intent) || !_scoped.Owns(next.Intent) ||
+            prior.Adapter is not SqlProcurementFieldCommand {IsOwnedSummarySupplier:true} supplier ||
+            !ReferenceEquals(prior.Intent,supplier.Intent) || next.FixtureNonce!=prior.FixtureNonce ||
+            next.Intent.OperationId==prior.Intent.OperationId || next.Intent.Changes is not [{Target:{Entity:SqlWriteEntity.Position} target}] ||
             prior.Intent.Changes is not [{Target:{Entity:SqlWriteEntity.Procurement,Field:"source"} companion},
                 {Target:{Entity:SqlWriteEntity.Procurement,Field:"supplier_id"} value,Expected.Value:long oldId,Desired.Value:long newId}] ||
-            companion.Id!=value.Id || oldId<=0 || newId<=0 || oldId==newId ||
-            supplier.PositionIds.Contains(target.Id))
+            companion.Id!=value.Id || oldId<=0 || newId<=0 || oldId==newId || supplier.PositionIds.Contains(target.Id) ||
+            !(unitOrigin is null
+                ? target.Field=="cost_note" && next.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true} note && ReferenceEquals(next.Intent,note.Intent)
+                : target.Field=="unit" && unitOrigin.Owner.ContractId==supplier.ContractId &&
+                  next.Adapter is SqlEstimateIdentityCommand {IsCostTabRootText:true} &&
+                  SqlEstimateIdentityCommand.IndependentRootInput.Capture(unitOrigin,next,target.Id) is {IsIdentity:true} &&
+                  IndependentExceptMembership(unitOrigin.Owner.ContractId)))
         {
             DiscardUnusedReservation(reservation);
             throw new InvalidOperationException("Требуется смена поставщика другой позиции.");
         }
-        return EnqueueCore(null,reservation,note,()=>predecessor.IsCompletedSuccessfully &&
+        return EnqueueCore(null,reservation,next,()=>predecessor.IsCompletedSuccessfully &&
             predecessor.Result is {Saved:true} ack && !ack.RequiresScopedReconciliation(prior.Intent.ClientSessionId,prior.Intent));
+
+        // Only this contract membership fence is deliberately shared by two serialized
+        // writers. Both physical SQL commands retain their full exclusive membership.
+        bool IndependentExceptMembership(long contract)
+        {
+            var key=new SqlWriteScopeKey(SqlWriteEntity.Contract,contract,SqlWriteScopeRole.Membership);
+            return prior.DomainScope.TryGetMode(key,out var a) && a==SqlWriteLockMode.Exclusive &&
+                next.DomainScope.TryGetMode(key,out var b) && b==SqlWriteLockMode.Exclusive &&
+                next.DomainScope.Requests.All(r=>r.Key==key || !prior.DomainScope.TryGetMode(r.Key,out var mode) ||
+                    r.Mode==SqlWriteLockMode.Shared && mode==SqlWriteLockMode.Shared);
+        }
     }
 
     internal Task<Receipt> EnqueueAfterOwnEstimateNumber(SqlWritePreparedCommand command, OrderedWriteGate.Ticket reservation,

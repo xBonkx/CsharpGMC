@@ -154,7 +154,7 @@ public partial class EstimateView
             {
                 var f=view.CaptureMaterialsFilter();
                 return Tree(frame.Index.FilterCurrent(f.Query,f.NoCost,f.NoPrice,f.SystemId,view._materialsSearchDisclosure.SearchCollapsed));
-            },r=>Note?.Painted is {Source:{} original} own && !r.IsGroup && ReferenceEquals(original,r.Source) ? own.PendingNoteText:null);
+            },r=>Note?.Painted is {Source:{} original} own && !r.IsGroup && ReferenceEquals(original,r.Source) ? own:null);
             var next=Tree(rows);
             bool Current()=>owns() && ReferenceEquals(frame,_frame) && ReferenceEquals(source,view._materialsData) &&
                 (ReferenceEquals(hold,grid.ItemsSource) || ReferenceEquals(next,grid.ItemsSource));
@@ -170,7 +170,7 @@ public partial class EstimateView
             {
                 // Even an isolated rollback cannot dispatch this FIFO entry. Retain its exact
                 // raw input immediately, without waiting for the supplier's journal/fence.
-                view._cellRecovery.RecordFailure(unsent.Recovery,false,"Пометка не отправлена: смена поставщика не подтверждена.");
+                view._cellRecovery.RecordFailure(unsent.Recovery,false,"Правка не отправлена: смена поставщика не подтверждена.");
                 NotifyPendingCellOutcome(unsent.PricePreview,PendingCellOutcome.Rejected);
             }
             if(view.MaterialsGrid is {} editing && ReferenceEquals(editing.ItemsSource,_mounted) && HasGridEdit(editing))

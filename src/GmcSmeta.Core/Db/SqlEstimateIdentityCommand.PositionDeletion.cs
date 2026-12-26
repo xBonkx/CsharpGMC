@@ -44,8 +44,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             if(!chosen.Contains(parent))retainedRoots.Add(parent);
         }
         if(retainedRoots.Count==0 && !ids.Any(identity.HasChildren))return new(chosen,[]);
-        // A surviving family has its own exact financial witness. Do not
-        // admit partial/linked graphs or collapsed/formula-based family operands.
+        // A surviving family has its own exact financial witness. Never
+        // infer its operands from partial/linked graphs or collapsed rows.
         if(retainedRoots.Count!=0 && (financial.Graph is not {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false} ||
             DependentReplacement(financial.Graph) || financial.SummaryLink is not null))return null;
         var physical=new HashSet<long>(chosen);
@@ -53,10 +53,28 @@ internal sealed partial class SqlEstimateIdentityCommand
         // On an ordinary physical row, manual area is a per-unit display
         // operand, not the quantity of its parent. Ordinary excludes both
         // the summary and its collapsed originals (m2_sys/m2_order).
-        static bool LiteralFamily(SqlEstimateIdentityOriginal.Row row) => Ordinary(row) &&
-            (row.Manual.Value is null || row.Manual.Value is double area && area>=0d && area<=(double)NumberText.MaxNumber) &&
-            row.Formulas.Value is (null or "" or "{}");
-        if(retainedRoots.Any(id=>!LiteralFamily(identity.Rows[id])))return null;
+        bool LocalFamily(SqlEstimateIdentityOriginal.Row row)
+        {
+            if(!Ordinary(row) || !(row.Manual.Value is null ||
+                row.Manual.Value is double area && area>=0d && area<=(double)NumberText.MaxNumber))return false;
+            if(row.Formulas.Value is null or "" or "{}")return true;
+            // КП freezes temporary cell picks into arithmetic on save. Reuse
+            // the order/copy grammar, with native FLOATs from this very graph;
+            // it rejects stale results, reference tokens and child sale/СМР.
+            var cells=financial.Graph.Cells;
+            bool Float(string field,out double? number)
+            {
+                number=null;
+                if(!cells.TryGetValue(Target(row.Id,field),out var value) || value.Value is not (null or double))return false;
+                number=(double?)value.Value;
+                return true;
+            }
+            return row.Formulas.Value is string map && cells.TryGetValue(Target(row.Id,"formulas"),out var raw) &&
+                raw.Equals(row.Formulas) && Float("qty",out var qty) && row.Quantity.MatchesNative(qty) &&
+                Float("price",out var sale) && Float("purchase_price",out var plan) && Float("work_price",out var work) &&
+                new SqlPositionOrderOriginal.ColorFormulaNative(row.Id,row.Parent.HasValue,map,qty,sale,plan,work).IsLocal;
+        }
+        if(retainedRoots.Any(id=>!LocalFamily(identity.Rows[id])))return null;
         foreach(var row in identity.Rows.Values)
             if(row.Parent is long parent && (chosen.Contains(parent) || retainedRoots.Contains(parent)))
             {
@@ -64,7 +82,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                     !Ordinary(row) || identity.HasChildren(row.Id))return null;
                 if(retainedRoots.Contains(parent))
                 {
-                    if(!LiteralFamily(row))return null;
+                    if(!LocalFamily(row))return null;
                     if(!chosen.Contains(row.Id))retained.Add(row.Id);
                 }
                 else physical.Add(row.Id);
@@ -90,7 +108,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             bool MatchesShown(EstimateRow row) => row.SortKey>=0 && row.SortKey<document.Rows.Count &&
                 ReferenceEquals(document.Rows[row.SortKey],row) && !row.IsSystem && !row.IsAreaSummary && !row.OutOfKp &&
                 row.IsSub==row.ParentPositionId.HasValue && owner.Rows.TryGetValue(row.Id,out var native) &&
-                native.Parent==row.ParentPositionId && native.System==row.SystemId && native.Manual.MatchesNative(row.AreaManual);
+                native.Parent==row.ParentPositionId && native.System==row.SystemId && native.Manual.MatchesNative(row.AreaManual) &&
+                row.Formulas==(native.Formulas.Value as string??"");
             var physical=selected;
             if(members.Count!=selected.Length || selection.Retained.Length!=0)
             {

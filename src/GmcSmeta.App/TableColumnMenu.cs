@@ -337,14 +337,6 @@ public static class TableColumnMenu
                 double.IsFinite(manual) && manual is >= 36 and <= 2000 ? null : entry.Width.Value;
         }
 
-        private double SummaryPreferred(DataGridColumn column)
-        {
-            var entry = _entries.FirstOrDefault(e => e.Column == column);
-            return entry is not null && _prefs.Widths.TryGetValue(entry.Id, out var width) &&
-                double.IsFinite(width) && width is >= 36 and <= 2000
-                ? width : SummaryColumnFit.DefaultPreferred(column.SortMemberPath);
-        }
-
         internal void Rebuild(string newKey)
         {
             // Some ItemsSource changes reuse the same columns. Do not recapture
@@ -495,7 +487,10 @@ public static class TableColumnMenu
             ApplyProfile(Read(), restoreDefaults: retained is { Length: > 0 });
             if (key == "estimate-summary")
             {
-                _summaryFit ??= new SummaryColumnFit(grid, SummaryPreferred, OwnsSummaryFit);
+                // A manual drag saves the entire visible layout, as in КП. Do not
+                // let a queued fit or a later refresh redistribute those widths.
+                _summaryFit ??= new SummaryColumnFit(grid, c => SummaryColumnFit.DefaultPreferred(c.SortMemberPath),
+                    () => OwnsSummaryFit() && _prefs.Widths.Count == 0);
                 RequestSummaryFit();
             }
             else
@@ -561,8 +556,7 @@ public static class TableColumnMenu
                     if (!Current()) return;
                     if (latest.Widths.TryGetValue(entry.Id, out var width) &&
                         double.IsFinite(width) && width is >= 36 and <= 2000)
-                        entry.Column.Width = new DataGridLength(Math.Clamp(width, entry.Column.MinWidth,
-                            Math.Max(entry.Column.MinWidth, entry.Column.MaxWidth)));
+                        ApplySavedWidth(entry.Column, width);
                     else if (restoreDefaults)
                         entry.Column.Width = entry.Width;
                 }
@@ -581,6 +575,13 @@ public static class TableColumnMenu
 
         private bool CanHide(DataGridColumn column) => column.Visibility != Visibility.Visible ||
             grid.Columns.Count(c => c.Visibility == Visibility.Visible) > 1;
+
+        private static void ApplySavedWidth(DataGridColumn column, double width)
+        {
+            width = Math.Clamp(width, column.MinWidth, Math.Max(column.MinWidth, column.MaxWidth));
+            if (!column.Width.IsAbsolute || Math.Abs(column.Width.Value - width) > .001)
+                column.Width = new DataGridLength(width);
+        }
 
         private bool ApplyOrder(IEnumerable<string> preferred, Func<bool>? stillBound = null)
         {
@@ -802,12 +803,18 @@ public static class TableColumnMenu
             {
                 // Capture all visible widths once a manual resize actually changed a column.
                 // Hidden widths stay in the profile and reset clears manual mode.
-                foreach (var entry in _entries.Where(x => !x.Excluded &&
+                var entries = _entries;
+                var generation = _profileGeneration;
+                foreach (var entry in entries.Where(x => !x.Excluded &&
                     x.Column.Visibility == Visibility.Visible))
                 {
                     var actual = entry.Column.ActualWidth;
-                    if (double.IsFinite(actual) && actual >= 36)
-                        changed[entry.Id] = Math.Clamp(actual, 36, 2000);
+                    if (!double.IsFinite(actual) || actual < 36) continue;
+                    var width = changed[entry.Id] = Math.Clamp(actual, 36, 2000);
+                    // A header double-click or an early drag can leave an Auto/Star
+                    // column. Freeze it just as ApplyProfile does on the next visit.
+                    ApplySavedWidth(entry.Column, width);
+                    if (!ProfileStillBound(entries, generation)) return;
                 }
             }
             Save(prefs =>

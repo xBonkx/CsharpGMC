@@ -118,7 +118,7 @@ public static partial class SqlServerWorkspace
 
     public sealed record ObjectDeletePreview(ObjectDeleteInfo Info, IReadOnlyList<long> DocumentIds)
     {
-        internal string? ReviewedEmpty { get; init; }
+        internal string? ReviewedSnapshot { get; init; }
     }
 
     // Read-only preflight uses exactly the same snapshot policy as the writer.
@@ -129,10 +129,10 @@ public static partial class SqlServerWorkspace
         using var conn = SqlServerDatabase.Open(connection);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckRevision(conn, tx, revision);
-        var rows = SqlServerTrash.ValidateObjectDeletion(conn, tx, id, out var reviewedEmpty);
+        var rows = SqlServerTrash.ValidateObjectDeletion(conn, tx, id, out var reviewedSnapshot);
         var info = DescribeObjectForDelete(conn, tx, id);
         return new(info with { Details = info.Details.Concat(rows).ToArray() },
-            ReadDeletionDocumentIds(conn, tx, id)) { ReviewedEmpty = reviewedEmpty };
+            ReadDeletionDocumentIds(conn, tx, id)) { ReviewedSnapshot = reviewedSnapshot };
     }
 
     public static ContractDeleteInfo PrepareContractDelete(string connection, long id, long objectId, string revision)

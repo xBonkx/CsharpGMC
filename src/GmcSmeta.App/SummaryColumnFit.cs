@@ -9,8 +9,8 @@ using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
-/// <summary>Fits only the embedded summary to its real scroll viewport. The
-/// visible columns share the viewport; saved widths are preferences, not an opt-out.</summary>
+/// <summary>Fits the embedded summary to its scroll viewport in automatic mode.
+/// The layout owner restores manual widths and resumes fitting only on reset.</summary>
 internal sealed class SummaryColumnFit
 {
     private readonly DataGrid _grid;
@@ -373,8 +373,7 @@ internal sealed class SummaryColumnFit
         var inputs = visible.Select(c =>
         {
             var key = c.SortMemberPath;
-            // Qt ResizeToContents for values, Stretch for the name. Keep the
-            // user's saved widths as preferences, but never disable fitting.
+            // Qt ResizeToContents for values, Stretch for the name.
             var preferred = _preferred(c);
             return new EstimateColumnLayout.Column(key, preferred, minimums[c],
                 key == "name" ? EstimateColumnLayout.Role.Name : EstimateColumnLayout.Role.Fixed);

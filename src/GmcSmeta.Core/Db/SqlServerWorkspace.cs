@@ -1277,19 +1277,19 @@ public static partial class SqlServerWorkspace
         DeleteObject(connectionString, objectId, expectedRevision, expectedDocuments, null);
 
     internal static void DeleteObject(string connectionString, long objectId, string expectedRevision,
-        IReadOnlyList<long>? expectedDocuments, string? reviewedEmpty)
+        IReadOnlyList<long>? expectedDocuments, string? reviewedSnapshot)
     {
         RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckRevision(conn, tx, expectedRevision);
         var info = DescribeObjectForDelete(conn, tx, objectId);
-        if (expectedDocuments is not null &&
-            !ReadDeletionDocumentIds(conn, tx, objectId).SequenceEqual(expectedDocuments.OrderBy(id => id)))
+        var documentIds = ReadDeletionDocumentIds(conn, tx, objectId);
+        if (expectedDocuments is not null && !documentIds.SequenceEqual(expectedDocuments.OrderBy(id => id)))
             throw new DBConcurrencyException("Состав документов изменился после подтверждения.");
-        foreach (var documentId in ReadDeletionDocumentIds(conn, tx, objectId))
+        foreach (var documentId in documentIds)
             SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, documentId);
-        SqlServerTrash.KeepObject(conn, tx, objectId, reviewedEmpty);
+        SqlServerTrash.KeepObject(conn, tx, objectId, reviewedSnapshot);
         // Журнал до удаления: после DELETE владелец уже не определяется.
         Log(conn, tx, "object", objectId, "delete", info.Name, null, objectId);
 

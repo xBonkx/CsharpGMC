@@ -15,6 +15,7 @@ internal static partial class SqlLinkedFinancialGraph
         {
             OwnerId = source.OwnerId;
             hasOtherContract = source.hasOtherContract; // same immutable set of keys
+            checkedShapeCounts = source.KnownShapeCounts; // cardinalities only; never native provenance
             Cells = cells;
         }
 

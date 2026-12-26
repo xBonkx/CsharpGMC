@@ -48,14 +48,26 @@ internal static partial class SqlLinkedFinancialGraph
         // deliberately separate from nativeCellCounts/ordinaryRead and does
         // not give a projected or inverse graph a native Snapshot seal.
         private int[]? checkedShapeCounts;
+        private int[]? KnownShapeCounts=>nativeCellCounts??Volatile.Read(ref checkedShapeCounts);
         internal static bool SameMembership(Snapshot before,Snapshot after)
         {
             if(before.OwnerId!=after.OwnerId || before.Cells.Count!=after.Cells.Count ||
                 before.Cells.Keys.Any(k=>!after.Cells.ContainsKey(k)))return false;
-            var known=before.nativeCellCounts??Volatile.Read(ref before.checkedShapeCounts);
+            var known=before.KnownShapeCounts;
             if(known is not null && after.nativeCellCounts is null)
                 Interlocked.CompareExchange(ref after.checkedShapeCounts,known,null);
             return true;
+        }
+        // Native decoding emits exactly one of each canonical field per row.
+        // Equal cardinality plus membership of EVERY returned id proves set
+        // equality without enumerating the graph's unrelated position cells.
+        internal bool MatchesMemberIds(SqlWriteEntity entity,string field,IReadOnlySet<long> ids)
+        {
+            int i=Array.IndexOf(Entities,entity);
+            if(KnownShapeCounts is {} counts && i>=0 && Array.IndexOf(NativeColumns[i],field)>0)
+                return counts[i]==(long)ids.Count*(NativeColumns[i].Length-1) &&
+                    ids.All(id=>Cells.ContainsKey(new(entity,id,field)));
+            return ids.SetEquals(Cells.Keys.Where(k=>k.Entity==entity && k.Field==field).Select(k=>k.Id));
         }
         internal bool TryCopyCheckedShapeCounts(int[] destination)
         {
