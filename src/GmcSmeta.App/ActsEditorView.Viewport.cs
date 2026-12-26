@@ -13,7 +13,7 @@ namespace GmcSmeta.App;
 public partial class ActsEditorView
 {
     private readonly record struct ViewportKey(string Connection, int Document, long Act);
-    private readonly record struct RowKey(bool Section, long Id);
+    internal readonly record struct RowKey(bool Section, long Id);
     private sealed record CellKey(RowKey Row, DataGridColumn Column);
     private sealed record KeyedAnchor(RowKey Row, double Y);
     private sealed record ActViewport(double Vertical, double Horizontal, CellKey? Current, CellKey[] Selected,
@@ -66,11 +66,33 @@ public partial class ActsEditorView
         }
     }
 
-    private static OpeningActView PrepareOpeningActView(IReadOnlyList<KsRowVm> rows,
+    internal static OpeningActView PrepareOpeningActView(IReadOnlyList<KsRowVm> rows,
         SqlServerActs.ActSheetData sheet, string[] words, bool onlyAct, bool rest, bool restOutside,
         SortDescription[] sort, CultureInfo culture, int budget, RowKey? savedTop)
     {
         var filter = BuildActRowFilter(rows, sheet.Systems, words, onlyAct, rest, restOutside);
+        if (sort.Length == 0)
+        {
+            // The final source stays canonical. Bind only needs the measured prefix
+            // of its filtered view, not a second WPF view or every matching ordinal.
+            var ordinals = new List<int>(Math.Min(rows.Count, budget));
+            var seeking = savedTop.HasValue;
+            for (int i = 0; i < rows.Count; ++i)
+            {
+                var row = rows[i];
+                if (!filter(row)) continue;
+                if (seeking && ViewRowKey(row) == savedTop)
+                {
+                    ordinals.Clear();
+                    seeking = false;
+                }
+                // While seeking, retain the first page in case the anchor vanished
+                // or no longer matches. Never retain the intervening rows.
+                if (ordinals.Count < budget) ordinals.Add(i);
+                if (!seeking && ordinals.Count == budget) break;
+            }
+            return new(ordinals.ToArray(), filter, sort, culture, budget);
+        }
         // This detached WPF view uses the very same sort semantics as ActGrid.
         // No financial recalculation or parallel sorting implementation.
         var indices = rows.Select((row, i) => (row, i)).ToDictionary(x => x.row, x => x.i);

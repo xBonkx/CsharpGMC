@@ -92,7 +92,12 @@ internal static class KsActGridOpeningChecks
             CheckRememberColdActViewport(sheet, cursor, dispatcher);
             CheckFilteredSortedLegacyOpening(sheet, all, dispatcher);
             var outsideSheet=sheet with { Positions=positions.Select((p,i)=>i%2==0 ? p with {LineId=null,LineQty=0m} : p).ToArray() };
-            CheckFilteredSortedLegacyOpening(outsideSheet, ActsEditorView.PrepareActGridRows(outsideSheet,null,false,default), dispatcher, outside:true);
+            var outsideRows = ActsEditorView.PrepareActGridRows(outsideSheet,null,false,default);
+            CheckFilteredSortedLegacyOpening(outsideSheet, outsideRows, dispatcher, outside:true);
+            CheckNaturalOpeningBudget(sheet, all);
+            // Position 151 is visible outside the act; 152 no longer matches the filter.
+            foreach (long anchor in new[] {151L,152L})
+                CheckFilteredSortedLegacyOpening(outsideSheet, outsideRows, dispatcher, outside:true, naturalAnchor:anchor);
             CheckOutsideActFilters();
             CheckSameActGroups();
             CheckReadOnlyOpening(all);
@@ -101,8 +106,26 @@ internal static class KsActGridOpeningChecks
         Console.WriteLine("КС-2: checked 2601 canonical rows, first viewport +4, selection, cursor and cancellation (no SQL).");
     }
 
+    private static void CheckNaturalOpeningBudget(SqlServerActs.ActSheetData sheet, List<KsRowVm> all)
+    {
+        const int budget = 30;
+        // Count all indexer/enumerator accesses: no tail scan or full WPF
+        // reprojection before a saved viewport in an unsorted, unfiltered sheet.
+        foreach (var (anchor, first, visits) in new (long? Anchor, int First, int Visits)[]
+            { (null, 0, budget), (1, 1, 1 + budget), (211, 211, 211 + budget),
+              (999999, 0, all.Count), (2595, 2595, all.Count) })
+        {
+            var counted = new CountedRows<KsRowVm>(all);
+            var view = ActsEditorView.PrepareOpeningActView(counted, sheet, [], false, false, false, [],
+                CultureInfo.CurrentCulture, budget, anchor is long id ? new ActsEditorView.RowKey(false, id) : null);
+            if (counted.Visits != visits || !view.Ordinals.SequenceEqual(
+                Enumerable.Range(first, Math.Min(budget, all.Count - first))))
+                throw new Exception($"KS: natural prefix did not respect saved position or visit budget ({anchor}, {counted.Visits}).");
+        }
+    }
+
     private static void CheckFilteredSortedLegacyOpening(SqlServerActs.ActSheetData sheet, List<KsRowVm> all,
-        Dispatcher dispatcher, bool outside=false)
+        Dispatcher dispatcher, bool outside=false, long? naturalAnchor=null)
     {
         var owner = new ActsEditorView();
         var window = new Window { Width = 900, Height = 620, Content = owner, ShowInTaskbar = false };
@@ -111,22 +134,24 @@ internal static class KsActGridOpeningChecks
             window.Show(); window.UpdateLayout();
             var grid = (DataGrid)owner.FindName("ActGrid");
             ((Grid)owner.FindName("EditorRoot")).IsEnabled = false;
-            var method = typeof(ActsEditorView).GetMethod("PrepareOpeningActView", BindingFlags.Static | BindingFlags.NonPublic)!;
             var words=GridSearchQuery.Words(outside ? "Раздел" : "позиция 2");
-            var projection = (ActsEditorView.OpeningActView)method.Invoke(null, new object?[]
-            {
-                all, sheet, words, !outside, !outside, outside,
-                new[] { new SortDescription(nameof(KsRowVm.Name), ListSortDirection.Descending) },
-                CultureInfo.CurrentCulture, 50, null
-            })!;
-            var expected = projection.Ordinals.Select(i => all[i]).ToArray();
+            var projection = ActsEditorView.PrepareOpeningActView(all, sheet, words, !outside, !outside, outside,
+                naturalAnchor is null ? [new SortDescription(nameof(KsRowVm.Name), ListSortDirection.Descending)] : [],
+                CultureInfo.CurrentCulture, 50, naturalAnchor is long id ? new ActsEditorView.RowKey(false,id) : null);
+            var expected = naturalAnchor is null ? projection.Ordinals.Select(i => all[i]).ToArray() :
+                // The search matches the parent section and reveals every eligible outside-act child.
+                all.Where(row => row.IsSection || !row.InAct && row.RestRaw > 0.000001m).ToArray();
+            var first = naturalAnchor is long anchor ? Math.Max(0, Array.FindIndex(expected, r => !r.IsSection && r.PositionId == anchor)) : 0;
+            if (naturalAnchor is not null && !projection.Ordinals.Select(i => all[i]).SequenceEqual(expected.Skip(first).Take(50)))
+                throw new Exception("KS: filtered natural opening did not retain only the exact anchored page.");
             if (expected.Length <= 100 || !expected.Any(row => row.IsSection) ||
                 expected.Any(row => !row.IsSection && (outside ? row.InAct || row.RestRaw<=0.000001m : !row.MatchesSearch(words))))
                 throw new Exception("КС: projected filter must include exact matching leaves and their ancestor section.");
             var paint = owner.OfferActGridAsync(11, sheet, null, all, () => true, () => true,
                 () => Task.FromResult<IReadOnlyList<KsRowVm>>(all), "revision-legacy", 10, projection, () => true);
             if (grid.ItemsSource is not ObservableCollection<KsRowVm> source || source.Count == 0 ||
-                source.Count >= expected.Length || !grid.Items.Cast<KsRowVm>().SequenceEqual(expected.Take(source.Count)) ||
+                source.Count >= expected.Length || !grid.Items.Cast<KsRowVm>().SequenceEqual(expected.Skip(first).Take(source.Count)) ||
+                naturalAnchor is not null && source.Count != GridViewportOffsets.VisibleItems(grid).Count() + 4 ||
                 !grid.IsReadOnly || grid.CanUserSortColumns)
                 throw new Exception("КС: first sorted and filtered frame differs from the exact complete view.");
             var selected = grid.Items.Cast<KsRowVm>().First(row => !row.IsSection);
@@ -410,12 +435,12 @@ internal static class KsActGridOpeningChecks
         finally { window.Close(); }
     }
 
-    private sealed class CountedRows(IReadOnlyList<SqlServerActs.ActSheetRow> rows) : IReadOnlyList<SqlServerActs.ActSheetRow>
+    private sealed class CountedRows<T>(IReadOnlyList<T> rows) : IReadOnlyList<T>
     {
         internal int Visits;
         public int Count => rows.Count;
-        public SqlServerActs.ActSheetRow this[int i] { get { Visits++; return rows[i]; } }
-        public IEnumerator<SqlServerActs.ActSheetRow> GetEnumerator()
+        public T this[int i] { get { Visits++; return rows[i]; } }
+        public IEnumerator<T> GetEnumerator()
         {
             for (var i = 0; i < Count; ++i) yield return this[i];
         }
@@ -444,7 +469,7 @@ internal static class KsActGridOpeningChecks
         void Check(IEnumerable<SqlServerActs.ActSheetRow> source, bool manual, bool hasExtra, int expectedVisits)
         {
             var numbered = KsActSheetProjection.NumberLoadedRows([(1L, "Раздел", 0L)], source.ToList(), manual, default);
-            var counted = new CountedRows(numbered.Rows);
+            var counted = new CountedRows<SqlServerActs.ActSheetRow>(numbered.Rows);
             var sheet = new SqlServerActs.ActSheetData([new(1, "Раздел", false, 0)], counted,
                 numbered.RefNumbers, numbered.RefDisplay, manual, "");
             if (ActsEditorView.HasExtraInNumberedSheet(sheet) != hasExtra || counted.Visits != expectedVisits)
