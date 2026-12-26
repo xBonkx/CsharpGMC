@@ -7,6 +7,7 @@ using Microsoft.Data.SqlClient;
 // All SQL connections use the explicitly selected existing database and verified TLS.
 try
 {
+    var exportLaunch = args is ["--export-launch-config", _, _];
     var upgrade = args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application" or "--enable-procurement-first-receipt" or "--enable-system-copy" or "--enable-position-to-section" or "--enable-catalog-rename" or "--enable-catalog-unused-merge" or "--enable-catalog-history-merge" or "--enable-catalog-leaf-merge" or "--enable-catalog-delete" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--prepare-letter-ranges" or "--prepare-system-undo-ranges" or "--prepare-document-lifecycle-ranges", _, _, _];
     var catalogStatus = args is ["--catalog-purchase-status", _, _, _];
     var catalogRenameStatus = args is ["--catalog-rename-status", _, _, _];
@@ -26,8 +27,8 @@ try
     var systemRangesPrepare = args is ["--prepare-system-undo-ranges", _, _, _];
     var documentRangesStatus = args is ["--document-lifecycle-ranges-status", _, _, _];
     var documentRangesPrepare = args is ["--prepare-document-lifecycle-ranges", _, _, _];
-    if (!upgrade && !optionalStatus && !catalogStatus && !catalogRenameStatus && !catalogMergeStatus && !catalogHistoryMergeStatus && !catalogLeafMergeStatus && !catalogDeleteStatus && !companyContactStatus && !companyCreateStatus && !companyDeleteStatus && !companyMetadataStatus && !folderStatus && !letterRangesStatus && !systemRangesStatus && !documentRangesStatus && args is not ["--inspect" or "--install" or "--install-guid-runtime" or "--status" or "--object-create-status", _])
-        throw new InvalidOperationException("Usage: --inspect|--install|--install-guid-runtime|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-procurement-first-receipt|--enable-system-copy|--enable-position-to-section|--enable-catalog-rename|--catalog-rename-status|--enable-catalog-unused-merge|--catalog-unused-merge-status|--enable-catalog-history-merge|--catalog-history-merge-status|--enable-catalog-leaf-merge|--catalog-leaf-merge-status|--enable-catalog-delete|--catalog-delete-status|--enable-company-contact|--company-contact-status|--enable-company-create|--company-create-status|--enable-company-delete|--company-delete-status|--enable-company-metadata|--company-metadata-status|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status|--prepare-letter-ranges|--letter-ranges-status|--prepare-system-undo-ranges|--system-undo-ranges-status|--prepare-document-lifecycle-ranges|--document-lifecycle-ranges-status <approved target json> <deployment> <epoch>");
+    if (!exportLaunch && !upgrade && !optionalStatus && !catalogStatus && !catalogRenameStatus && !catalogMergeStatus && !catalogHistoryMergeStatus && !catalogLeafMergeStatus && !catalogDeleteStatus && !companyContactStatus && !companyCreateStatus && !companyDeleteStatus && !companyMetadataStatus && !folderStatus && !letterRangesStatus && !systemRangesStatus && !documentRangesStatus && args is not ["--inspect" or "--install" or "--install-guid-runtime" or "--status" or "--object-create-status", _])
+        throw new InvalidOperationException("Usage: --export-launch-config <approved target json> <absolute output runtime-launch.json> OR --inspect|--install|--install-guid-runtime|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-procurement-first-receipt|--enable-system-copy|--enable-position-to-section|--enable-catalog-rename|--catalog-rename-status|--enable-catalog-unused-merge|--catalog-unused-merge-status|--enable-catalog-history-merge|--catalog-history-merge-status|--enable-catalog-leaf-merge|--catalog-leaf-merge-status|--enable-catalog-delete|--catalog-delete-status|--enable-company-contact|--company-contact-status|--enable-company-create|--company-create-status|--enable-company-delete|--company-delete-status|--enable-company-metadata|--company-metadata-status|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status|--prepare-letter-ranges|--letter-ranges-status|--prepare-system-undo-ranges|--system-undo-ranges-status|--prepare-document-lifecycle-ranges|--document-lifecycle-ranges-status <approved target json> <deployment> <epoch>");
     var optionalBinding = optionalStatus || catalogStatus || catalogRenameStatus || catalogMergeStatus || catalogHistoryMergeStatus || catalogLeafMergeStatus || catalogDeleteStatus || companyContactStatus || companyCreateStatus || companyDeleteStatus || companyMetadataStatus || folderStatus || folderPrepare || letterRangesStatus || systemRangesStatus || systemRangesPrepare || documentRangesStatus || documentRangesPrepare ?
         SqlRuntimeOptionalAdapterStatus.ParseBinding(args[2], args[3]) : default;
     var contractVersion=args[0]=="--install-guid-runtime"?SqlRuntimeSecurity.GuidContractVersion:SqlRuntimeSecurity.LegacyContractVersion;
@@ -35,6 +36,9 @@ try
     var config = JsonSerializer.Deserialize<Configuration>(File.ReadAllText(configPath))
         ?? throw new InvalidOperationException("Missing configuration.");
     var target = new SqlRuntimeInstallTarget(config.ConnectionString, config.Server, config.Database, config.DatabaseGuid);
+    // Validate local output and password-free connection settings before opening SQL.
+    var launchPath = exportLaunch ? RuntimeLaunchConfig.ValidateNewPath(args[2]) : null;
+    var launchConnection = exportLaunch ? RuntimeLaunchConfig.Connection(config.ConnectionString) : null;
     if (optionalStatus)
     {
         var entries = SqlRuntimeOptionalAdapterStatus.Read(target, optionalBinding.Deployment!, optionalBinding.Epoch);
@@ -237,23 +241,15 @@ try
                 Operation = operation, target.Database, Backup = backupPath }));
         return 0;
     }
-    if(args[0]=="--status")
+    if(args[0]=="--status" || exportLaunch)
     {
-        using var command=new SqlCommand("SELECT r.deployment_id,p.epoch,r.contract_version FROM dbo.gmc_write_runtime r JOIN dbo.gmc_write_protocol p ON p.id=r.id AND p.epoch=r.epoch WHERE r.id=1;",conn);
-        using var reader=command.ExecuteReader();
-        if(!reader.Read())throw new InvalidOperationException("No matching installed runtime deployment.");
-        var installed=reader.GetString(0); var installedEpoch=reader.GetGuid(1);var installedVersion=reader.GetInt32(2);
-        if(!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(installed)||!SqlRuntimeSecurity.SupportedContractVersion(installedVersion)||reader.Read())
-            throw new InvalidOperationException("Ambiguous installed deployment.");
-        reader.Close();
-        bool guidFence=installedVersion==SqlRuntimeSecurity.GuidContractVersion;
-        if(guidFence)
+        var (installed, installedEpoch, installedVersion) = RuntimeLaunchConfig.ReadInstalled(conn, target, requireExactManifest: exportLaunch);
+        bool guidFence = installedVersion == SqlRuntimeSecurity.GuidContractVersion;
+        if (exportLaunch)
         {
-            using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
-            target.RequireIdentity(conn,tx);
-            if(!SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn,tx,installed,installedEpoch,installedVersion))
-                throw new InvalidOperationException("Exact GUID reader generation/manifest required.");
-            tx.Commit();
+            RuntimeLaunchConfig.WriteNew(launchPath!, launchConnection!, installed, installedEpoch, installedVersion);
+            Console.WriteLine("RUNTIME_LAUNCH_CONFIG_CREATED; DATABASE_METADATA_ONLY; runtime startup not verified.");
+            return 0;
         }
         Directory.CreateDirectory(config.EvidenceDirectory);
         var checks=new Dictionary<string,string> {
@@ -325,6 +321,13 @@ catch (Exception ex)
 {
     // Metadata/preflight messages contain no business rows or connection strings.
     // Raw SQL errors may contain unexpected input; retain them locally, no console dump.
+    if (args is ["--export-launch-config", ..])
+    {
+        // Do not echo raw parsing, SQL or filesystem errors from the approved configuration.
+        Console.Error.WriteLine(ex is SqlException query ? $"Launch config export refused: SQL {query.Number}." :
+            "Launch config export refused: validate the approved local target, installed manifest and new output path.");
+        return 1;
+    }
     if (ex is SqlException sql)
         Console.Error.WriteLine((args is ["--optional-kinds-status", ..] ? "SQL inspection rejected: " : "SQL installation rejected: ") + sql.Number);
     else Console.Error.WriteLine(ex.Message);
