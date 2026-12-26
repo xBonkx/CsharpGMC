@@ -55,17 +55,21 @@ internal sealed class ReferenceWindowOperation
         bool includeWindow = false)
     {
         window.Dispatcher.VerifyAccess();
-        var owners = new List<Window>();
-        for (var owner = includeWindow ? window : window.Owner; owner is not null; owner = owner.Owner)
-        {
-            owners.Add(owner);
-            owner.Closing += guard;
-        }
-        return new AncestorCloseLease(owners, guard);
+        var lease = new AncestorCloseLease(guard);
+        lease.Include(includeWindow ? window : window.Owner);
+        return lease;
     }
 
-    private sealed class AncestorCloseLease(List<Window> owners, CancelEventHandler guard) : IDisposable
+    internal sealed class AncestorCloseLease(CancelEventHandler guard) : IDisposable
     {
+        private readonly HashSet<Window> owners = new();
+
+        internal void Include(Window? window)
+        {
+            for (var owner = window; owner is not null; owner = owner.Owner)
+                if (owners.Add(owner)) owner.Closing += guard;
+        }
+
         public void Dispose()
         {
             foreach (var owner in owners) owner.Closing -= guard;

@@ -58,7 +58,7 @@ public partial class ActsEditorView
         _scopedHistoryReadback is { } own && own.Pending.ActId==requested &&
         own.Pending.ContractId==_contractId && own.Pending.Nonce==_scopedReadNonce &&
         own.Pending.ConnectionString==_connectionString ? own : null;
-    private readonly List<Window> _scopedWriteCloseOwners=new();
+    private ReferenceWindowOperation.AncestorCloseLease? _scopedWriteCloseGuard;
     internal Task? ScopedWriteCompletion { get; private set; }
 
     private bool ScopedCommandReady => IsVisible && ScopedCommandContextReady;
@@ -1475,21 +1475,14 @@ public partial class ActsEditorView
     // An owned window cannot cancel an ancestor's close by cancelling its
     // own Closing event. Retain the same guard through journal-only recovery
     // and required readback, not just while the worker is running.
-    private void AttachScopedWriteCloseGuards(Window window)
-    {
-        for(Window? owner=window;owner is not null;owner=owner.Owner)
-            if(!_scopedWriteCloseOwners.Contains(owner))
-            {
-                _scopedWriteCloseOwners.Add(owner);
-                owner.Closing+=ScopedWriteClosing;
-            }
-    }
+    private void AttachScopedWriteCloseGuards(Window window) =>
+        (_scopedWriteCloseGuard ??= new(ScopedWriteClosing)).Include(window);
 
     private void DetachScopedWriteCloseGuards()
     {
         if(_actCells is not null) return;
-        foreach(var owner in _scopedWriteCloseOwners) owner.Closing-=ScopedWriteClosing;
-        _scopedWriteCloseOwners.Clear();
+        _scopedWriteCloseGuard?.Dispose();
+        _scopedWriteCloseGuard = null;
     }
 
     private void ScopedWriteClosing(object? sender,CancelEventArgs e)

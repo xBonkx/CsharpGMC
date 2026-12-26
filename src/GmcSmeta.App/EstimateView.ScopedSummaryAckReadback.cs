@@ -177,7 +177,8 @@ public partial class EstimateView
             // persistent replacement map retains unrelated roots/fields;
             // actual receipts, not target-map enumeration, define the order.
             var graph=before.Graph;
-            foreach(var delta in ordered)graph=graph.ProjectCell(delta);
+            if(roots.Count==1 && ordered.Count==2)graph=graph.ProjectCells(ordered);
+            else foreach(var delta in ordered)graph=graph.ProjectCell(delta);
             var terminal=new ScopedFinancialBasis(cursor,before with {Graph=graph});
             if(PrepareConfirmedSummaryWorkRead(conn,tx,nonce,source,terminal,document,page,kinds,cells.Numbers,token,
                 requireNoProcurement:true) is not {} cost)return null;
@@ -238,12 +239,15 @@ public partial class EstimateView
             }
         }
         if(fields.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions)return null;
-        // A selected own-only history edge already proves every other graph
-        // slot immutable. Full native/other predecessors still need their
-        // exact complete before/after comparison, never display equality.
+        // A direct edge, including the two verified work rates of one leaf,
+        // retains every other native graph slot. Other predecessors still
+        // require the complete before/after comparison.
         var direct=changes.Count==1?changes.Values.Single():null;
-        if(direct is null || !SqlLinkedFinancialGraph.IsExactCellChange(before.Graph,after.Graph,
-            new(direct.Target,direct.Before,direct.After)))
+        var exactEdge=direct is not null ? SqlLinkedFinancialGraph.IsExactCellChange(before.Graph,after.Graph,
+            new(direct.Target,direct.Before,direct.After)) :
+            fields.Count==1 && changes.Count==2 && SqlLinkedFinancialGraph.IsExactCellChanges(before.Graph,after.Graph,
+                changes.Values.Select(d=>new SqlWriteChange(d.Target,d.Before,d.After)).ToArray());
+        if(!exactEdge)
             foreach(var (target,raw) in before.Graph.Cells)
             {
                 token.ThrowIfCancellationRequested();
@@ -272,7 +276,7 @@ public partial class EstimateView
         // Existing selected financial-root mapper, one bounded packed command
         // for the entire accepted FIFO (incl. strict native procurement proof).
         var view=SqlNoteFeedView.ForFinancialRows(owner.ContractId,ids,procurement);
-        var leaf=requireNoProcurement && direct is not null ? rows[direct.Target.Id] : null;
+        var leaf=requireNoProcurement && rows.Count==1 ? rows.Values.Single() : null;
         var observed=SqlServerCostSummary.ReadFinancialRootRows(conn,tx,view,ids,token,roundClientRows:old.Data.RoundClientRows,singleWorkLeaf:leaf);
         foreach(var row in observed)
         {

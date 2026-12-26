@@ -200,8 +200,12 @@ public partial class EstimateView
         var sameGroup = IsScopedSummarySamePriceGroup(hit);
         var materialGroup = systemHeading || sameGroup;
         var groupHeading = supplierHeading || materialGroup;
+        // A physical leaf under “Без поставщика” can already edit its customer
+        // price inline. Its heading is not a target for that scalar writer.
+        var supplierSale = SummarySupplierScalarLeaf(hit, "m_uprice");
+        var checkNativeValue = groupHeading || supplierSale is not null;
         if (selection.Length != 1 || !ReferenceEquals(selection[0], hit) ||
-            (!groupHeading && (_summaryMode != "kp" ||
+            (!groupHeading && (_summaryMode != "kp" && supplierSale is null ||
                 hit is not { Kind: "pos", HasKids: false, IsTransport: false, PositionId: > 0 } ||
                 hit.MemberIds is not [var id] || id != hit.PositionId)) ||
             _scopedReadNonce is not { } nonce || _scopedSummaryCursor is not { IsPartial: false } cursor ||
@@ -220,7 +224,7 @@ public partial class EstimateView
         var items = SummaryGrid.ItemsSource;
         if (!supplierHeading)
         {
-            if (!hit.IsFact) Add("m_ucost", "Очистить закупочную цену материала");
+            if (!hit.IsFact && supplierSale is null) Add("m_ucost", "Очистить закупочную цену материала");
             Add("m_uprice", "Очистить цену материала для клиента");
         }
         if (systemHeading || supplierHeading || SingleSummaryWorkSupplier(hit, "w_ucost") is not null)
@@ -231,10 +235,12 @@ public partial class EstimateView
 
         void Add(string field, string caption)
         {
-            if ((!groupHeading && string.IsNullOrWhiteSpace(SummaryInlineText(hit, field))) || !SummaryCellAllowed(hit, field) ||
+            if ((!checkNativeValue && string.IsNullOrWhiteSpace(SummaryInlineText(hit, field))) || !SummaryCellAllowed(hit, field) ||
                 SummaryGrid.Columns.FirstOrDefault(c => SummaryColumnKey(c) == field) is not { } column ||
                 CaptureSummaryEdit(hit, column, nonce, cursor, owner, observed) is not { } edit) return;
 
+            if (supplierSale is not null && (!ReferenceEquals(supplierSale, edit.ScalarSupplier) ||
+                _scopedCellBurst is not null || _scopedWritePending)) return;
             if (field is "w_ucost" or "w_usell")
             {
                 if (edit.SingleSaleBasis is not null || (!groupHeading && edit.SingleWorkSupplier is null) ||
@@ -243,7 +249,7 @@ public partial class EstimateView
             }
             // A blank aggregate can hide different prices. Inspect the native
             // values and own formula; an already-zero customer price needs no clear.
-            if (groupHeading && (edit.NumericOriginals is not { } originals ||
+            if (checkNativeValue && (edit.NumericOriginals is not { } originals ||
                 !edit.MemberIds.Any(memberId => originals.Numbers.TryGetValue(
                     (memberId, ScopedSummaryNumericField(field)!), out var number) &&
                     (number.FormulaEvidence.Value is not null ||
@@ -251,12 +257,13 @@ public partial class EstimateView
                          number.Value.Value is not null))))) return;
             bool Current() => menuOwnerCurrent() && window.IsLoaded && window.IsVisible &&
                 ReferenceEquals(window, Window.GetWindow(this)) && !HasGridEdit(SummaryGrid) &&
-                (!groupHeading || filter == _summaryTransportFilterVersion &&
+                (!(groupHeading || supplierSale is not null) || filter == _summaryTransportFilterVersion &&
                     ReferenceEquals(items, SummaryGrid.ItemsSource) && hit.Name == name && hit.Unit == unit) &&
                 (!systemHeading || IsScopedSummarySystemHeading(hit)) &&
                 (!sameGroup || IsScopedSummarySamePriceGroup(hit)) &&
                 ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit);
-            bool Ready() => Current() && SummaryCellAllowed(hit, field) && ScopedSummaryInlineAdmissionCurrent(edit);
+            bool Ready() => (supplierSale is null || _scopedCellBurst is null && !_scopedWritePending) &&
+                Current() && SummaryCellAllowed(hit, field) && ScopedSummaryInlineAdmissionCurrent(edit);
             var item = new MenuItem { Header = groupHeading ? $"{caption} ({edit.MemberIds.Length})" : caption };
             item.Click += async (_, _) =>
             {

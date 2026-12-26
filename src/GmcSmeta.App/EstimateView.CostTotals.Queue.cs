@@ -23,7 +23,7 @@ public partial class EstimateView
         internal PendingCellOutcome? Outcome { get; set; }
         internal Func<bool>? ExactFiguresCurrent { get; set; }
         internal Func<bool>? HiddenArticleFrameCurrent { get; set; }
-        // Display-only image of the exact distinct prefix on this visit. A
+        // Display-only image of the exact article prefix on this visit. A
         // new visit borrows its root/header snapshot instead of this cache.
         internal (int Visit,int Count,CostTotalsData Paint)? PreparedFigures { get; set; }
         internal Action? ClearFigures { get; set; }
@@ -257,14 +257,14 @@ public partial class EstimateView
             combined=image;
         }
         else if (!ReferenceEquals(burst.TotalsBasis,basis)) burst.TotalsBasis = null;
-        // A later distinct article in the SAME visit can use the completed
-        // visible prefix instead of applying all its already rendered lines
-        // again. Never borrow this across a new root handoff or a repeated cell.
-        var priorFigures=firstRoot is null && previous is null && !burst.Accepted.Any(a=>a.Field==field) &&
+        // A repeat uses its prepared predecessor's native postimage, not the
+        // opening article. Reuse only this mounted FIFO's completed paint.
+        var priorFigures=firstRoot is null &&
             _totalsPendingDisplay is {Batch:{} batch,PreparedFigures:{} prior,ExactFiguresCurrent:{} exact} pending &&
             ReferenceEquals(pending.Writer,burst) && pending.Visit==_totalsFeedVisit && prior.Visit==_totalsFeedVisit && prior.Count==batch.Count &&
-            exact() && CanRetainTotalsDisplay(pending) && IsMixedArticleBatch(burst,batch) &&
-            prior.Paint.MatchesShownArticle(transport.Row.Key,column,transport.Original.Value(transport.Article))
+            exact() && CanRetainTotalsDisplay(pending) &&
+            (root is null ? burst.MixedArticleRead is null && batch.Count==burst.Accepted.Count : IsMixedArticleBatch(burst,batch)) &&
+            prior.Paint.MatchesShownArticle(transport.Row.Key,column,prepared.Intent.Changes[0].Expected)
                 ? ((int Count,CostTotalsData Paint)?)(prior.Count,prior.Paint) : null;
         var connection = _sqlConnectionString; var session = _scopedSession;
         var source = grid.ItemsSource; var visit = _totalsFeedVisit; var load = _totalsLoadVersion;
@@ -301,7 +301,7 @@ public partial class EstimateView
         var display = item.InputDisplay;
         transport.Row.SetPendingDisplay(column, display);
         if (Owned() && transport.OwnerCurrent()) PreviewDirectTotalsTiles(transport, column, amount, pending, Owned,
-            priorFigures?.Paint ?? root?.Paint,priorFigures?.Count ?? root?.Image.MixedArticleCount ?? 0);
+            priorFigures?.Paint ?? root?.Paint,priorFigures?.Count ?? root?.Image.MixedArticleCount ?? 0,root is not null);
         if (root is not null && combined is not null && _acceptedCellTab is { } tab && ReferenceEquals(tab.Burst,burst) &&
             Owned() && root.Basis() && OwnsMixedArticlePublication(burst,root.Read))
         {
@@ -319,6 +319,8 @@ public partial class EstimateView
             // switch. A hidden failure must not resurrect its accepted label on return.
             item.Row.SetPendingDisplay(column, outcome == PendingCellOutcome.Uncertain ? display + " ?" : null);
             // On refusal/unknown show only the confirmed totals until publication.
+            pending.ExactFiguresCurrent = pending.HiddenArticleFrameCurrent = null;
+            pending.PreparedFigures = null;
             if (Owned()) pending.ClearFigures?.Invoke();
             if (Owned()) pending.RestoreTiles?.Invoke();
         };
@@ -328,7 +330,7 @@ public partial class EstimateView
     // scalar as entered; shares and parent reconciliation belong to OTHER document IDs.
     // Never project those from this table, or change which writer/Undo is used.
     private void PreviewDirectTotalsTiles(TotalsTransportInput transport, string column, decimal? amount,
-        TotalsPendingDisplay pending, Func<bool> isOwned,CostTotalsData? rootPreview=null,int alreadyPainted=0)
+        TotalsPendingDisplay pending, Func<bool> isOwned,CostTotalsData? prefix=null,int alreadyPainted=0,bool includesRoot=false)
     {
         pending.ExactFiguresCurrent = pending.HiddenArticleFrameCurrent = null;
         pending.PreparedFigures=null;
@@ -347,7 +349,7 @@ public partial class EstimateView
                 !data.MatchesShownArticle(transport.Row.Key, column, transport.Original.Value(transport.Article)))) return;
             // Round-trip the native SQL FLOAT using the same conversion as the reader.
             var value = amount is decimal input ? GmcSmeta.Core.Money.FromDouble((double)input) : (decimal?)null;
-            var preview = rootPreview ?? data;
+            var preview = prefix ?? data;
             if (pending.Batch is { } batch)
                 for (var i = alreadyPainted; i < batch.Count; i++)
                 {
@@ -366,7 +368,7 @@ public partial class EstimateView
                 var projected = BuildTotalsRows(preview, cost, sell);
                 if (rows.Select(r => r.Key).SequenceEqual(projected.Select(r => r.Key)))
                 {
-                    var changed = rows.Zip(projected).Where(pair => rootPreview is not null || ReferenceEquals(pair.First, transport.Row) ||
+                    var changed = rows.Zip(projected).Where(pair => includesRoot || ReferenceEquals(pair.First, transport.Row) ||
                         pending.Batch?.Any(item => ReferenceEquals(item.Row, pair.First)) == true || pair.First.IsSubtotal || pair.First.Kind is "vat" or "grand").ToArray();
                     pending.ClearFigures = () =>
                     {
@@ -387,11 +389,12 @@ public partial class EstimateView
                 var visit = _totalsFeedVisit; var owner = _scopedCursor; var nonce = _scopedReadNonce;
                 bool SameFrame() => isOwned() && SameDisplay() && ReferenceEquals(owner,_scopedCursor) && nonce==_scopedReadNonce && !_detached;
                 pending.ExactFiguresCurrent = () => SameFrame() && (pending.Writer is null ? visit : pending.Visit) == _totalsFeedVisit;
-                if (pending.Batch is {} mixed && pending.Writer is {} writer && IsMixedArticleBatch(writer,mixed))
+                if (pending.Batch is {} series && pending.Writer is {} writer)
                 {
-                    pending.PreparedFigures=(visit,mixed.Count,preview);
-                    pending.HiddenArticleFrameCurrent = () => SameFrame() && !TotalsPanel.IsVisible && _visibleEstimateMode=="estimate" &&
-                        pending.Visit+1==_totalsFeedVisit && ReferenceEquals(writer,_scopedCellBurst);
+                    pending.PreparedFigures=(visit,series.Count,preview);
+                    if (IsMixedArticleBatch(writer,series))
+                        pending.HiddenArticleFrameCurrent = () => SameFrame() && !TotalsPanel.IsVisible && _visibleEstimateMode=="estimate" &&
+                            pending.Visit+1==_totalsFeedVisit && ReferenceEquals(writer,_scopedCellBurst);
                 }
             }
         }
