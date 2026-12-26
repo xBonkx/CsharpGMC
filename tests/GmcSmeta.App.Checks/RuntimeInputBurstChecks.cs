@@ -59,9 +59,9 @@ internal static class RuntimeInputBurstChecks
             if(largeOrdinary)RuntimePhysicalInputChecks.RequireLargeOrdinaryFixture(cs,document,deployment,epoch);
             // The real footer check owns its own UI preferences; never make
             // the operator's hidden totals or persisted layout part of admission.
-            if(strict || RuntimePercentHeaderSummaryWorkChecks.Enabled)
+            if(strict || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled)
             {
-                var profile=Path.Combine(Path.GetTempPath(),(strict?"gmc-strict-burst-":"gmc-percent-header-check-")+Guid.NewGuid().ToString("N"));
+                var profile=Path.Combine(Path.GetTempPath(),(strict?"gmc-strict-burst-":openingOnly?"gmc-kp-open-check-":"gmc-percent-header-check-")+Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
             }
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
