@@ -54,9 +54,9 @@ public sealed class MaterialsNoteClearSourceTests
         var begin = source.Split("private void MaterialsGrid_BeginningEdit", StringSplitOptions.None)[1]
             .Split("if (!MaterialsCellReady", StringSplitOptions.None)[0];
         var commit = source.Split("private bool TrySubmitScopedMaterialsCell", StringSplitOptions.None)[1]
-            .Split("if (input == editor.Input", StringSplitOptions.None)[0];
+            .Split("if (CostEditorUnchanged(editor.NativeLiteral,editor.Input,input)", StringSplitOptions.None)[0];
 
-        Assert.Contains("_materialsFeedVisit, _materialsData!);", begin);
+        Assert.Contains("_materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),", begin);
         Assert.Contains("editor.Visit != _materialsFeedVisit || !ReferenceEquals(editor.Snapshot, _materialsData) ||", commit);
         Assert.Contains("editor.Cursor != _scopedMaterialsCursor", commit);
     }
@@ -76,7 +76,7 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.True(dialog > start && submit > dialog);
         var capture = source[start..dialog];
         var guard = source[dialog..submit];
-        Assert.Contains("var exactClear = field is \"cost_note\" or \"price\" || existingPlanClear;", capture);
+        Assert.Contains("var exactClear = field is \"cost_note\" or \"price\" or \"purchase_price\" ||", capture);
         Assert.Contains("var clearVisit = _materialsFeedVisit;", capture);
         Assert.Contains("var clearCursor = _scopedMaterialsCursor;", capture);
         Assert.Contains("var clearNonce = _scopedReadNonce;", capture);
@@ -199,10 +199,11 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.Contains("!cursor.IsPartial", feed);
         Assert.Contains("includeTransportNote: true, stageGroupHint: stageGroupHint.IsPhysicalStage || stageGroupHint.MoneyFromStages", feed);
         Assert.Contains("var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: _estimate?.MoneyFromStages == true);", feed);
-        Assert.Contains("ct, stageGroupHint)", feed);
+        Assert.Contains("ct, stageGroupHint,ordinaryHint:ordinaryHint)", feed);
         var materials = Read("src/GmcSmeta.App/EstimateView.Materials.cs");
         Assert.Contains("var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: displayed.MoneyFromStages);", materials);
-        Assert.Contains("ct, stageGroupHint)", materials);
+        Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,", materials);
+        Assert.Contains("ordinaryHint && !omitSale)",materials);
         var baseline = Read("src/GmcSmeta.Core/Db/SqlNoteWriteBaseline.cs");
         Assert.Contains("Field == \"cost_note\" && owner.Locked", baseline);
         var adapter = Read("src/GmcSmeta.Core/Db/SqlNoteWriteBatchAdapter.cs");

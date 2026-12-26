@@ -9,7 +9,7 @@ public sealed class ProcurementSupplierBatchAfterImageSourceTests
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, relativePath))) root = root.Parent;
         Assert.NotNull(root);
-        var source = File.ReadAllText(Path.Combine(root!.FullName, relativePath));
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relativePath)).ReplaceLineEndings("\n");
         var entryStart = source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
         var journalStart = source.IndexOf("internal SqlWriteReceipt ApplyAndRecord(", StringComparison.Ordinal);
         var coreStart = source.IndexOf("private SqlWriteReceipt ApplyCore(", StringComparison.Ordinal);

@@ -36,12 +36,11 @@ public sealed class SummaryRoundTripIntegrationSourceTests
         Assert.Contains("IsolationLevel.Serializable", source);
     }
 
-    [Theory]
-    [InlineData("EstimateView.SummaryRoundTrip.cs", "SummaryRoundTripCanImport(target)", "RunSummaryWriteAsync(target.Revision")]
-    [InlineData("CostSummaryPane.SummaryRoundTrip.cs", "RoundTripCanImport(target, attachment, generation)", "BeginCostOperation()")]
-    public void UiRechecksAfterExplicitPreviewAndRecordsOneUndo(string name, string guard, string queue)
+    [Fact]
+    public void UiRechecksAfterExplicitPreviewAndRecordsOneUndo()
     {
-        var source = Source("GmcSmeta.App/" + name);
+        var source = Source("GmcSmeta.App/EstimateView.SummaryRoundTrip.cs");
+        const string guard="SummaryRoundTripCanImport(target)", queue="RunSummaryWriteAsync(target.Revision";
         var preview = source.IndexOf("SummaryRoundTripUi.ReadPreviewAsync", StringComparison.Ordinal);
         var dialog = source.IndexOf("SummaryRoundTripUi.Confirm", preview, StringComparison.Ordinal);
         var recheck = source.IndexOf(guard, dialog, StringComparison.Ordinal);
@@ -49,6 +48,26 @@ public sealed class SummaryRoundTripIntegrationSourceTests
         var apply = source.IndexOf("SqlServerSummaryExcel.Apply(target.ConnectionString", gate, StringComparison.Ordinal);
         var undo = source.IndexOf("undo.RecordChange(target.ContractId, result.Before, result.After)", apply, StringComparison.Ordinal);
         Assert.True(preview >= 0 && dialog > preview && recheck > dialog && gate > recheck && apply > gate && undo > apply);
+    }
+
+    [Fact]
+    public void OwnedWorkbookRechecksAfterExplicitPreviewAndUsesReceiptOwnedHistory()
+    {
+        var source=Source("GmcSmeta.App/EstimateView.SummaryWorkbookExchange.cs");
+        var confirm=source.IndexOf("if(!Current() || !SummaryRoundTripUi.Confirm(window,preview))return;",StringComparison.Ordinal);
+        var after=source.IndexOf("await Fresh(ct);",confirm,StringComparison.Ordinal);
+        var guard=source.IndexOf("if(!Current())throw Changed();",after,StringComparison.Ordinal);
+        var queue=source.IndexOf("await SubmitScopedCellAsync(prepared,ids",guard,StringComparison.Ordinal);
+        Assert.True(confirm>=0 && after>confirm && guard>after && queue>guard);
+        Assert.Contains("OwnerCurrent);",source[queue..]);
+        var inverse=source[source.IndexOf("private async Task<bool> TryRunScopedSummaryWorkbookHistoryAsync",StringComparison.Ordinal)..
+            source.IndexOf("private static IReadOnlyList<SqlEstimateIdentityCommand.ExcelReplacement> SummaryReplacementInputs",StringComparison.Ordinal)];
+        Assert.Contains("ReferenceEquals(previous.Result,steps[^1].Result)",inverse);
+        Assert.Contains("command.Intent.ProtocolEpoch==cursor.ProtocolEpoch",inverse);
+        Assert.Contains("command.CreateInverse(session,previous.Result,Guid.NewGuid())",inverse);
+        Assert.Contains("if(!Ready())return true;",inverse);
+        Assert.Contains("ownerBeforeAdmission:OwnerCurrent",inverse);
+        Assert.DoesNotContain("SqlServerSummaryExcel.Apply",inverse);
     }
 
     [Fact]
@@ -73,13 +92,9 @@ public sealed class SummaryRoundTripIntegrationSourceTests
         Assert.True(first >= 0 && modal > first && second > modal && render > second);
 
         var estimate = Source("GmcSmeta.App/EstimateView.SummaryRoundTrip.cs");
-        var cost = Source("GmcSmeta.App/CostSummaryPane.SummaryRoundTrip.cs");
         Assert.Contains("_scopedReadNonce is null && MainWindow.LegacySummaryRoundTripCurrent(target.ConnectionString)", estimate);
-        Assert.Contains("MainWindow.LegacySummaryRoundTripCurrent(target.ConnectionString)", cost);
         Assert.Contains("() => SummaryRoundTripCurrent(target)", estimate);
         Assert.Contains("() => SummaryRoundTripCanImport(target)", estimate);
-        Assert.Contains("() => RoundTripCurrent(target, attachment, generation)", cost);
-        Assert.Contains("() => RoundTripCanImport(target, attachment, generation)", cost);
         Assert.Contains("_scopedReadNonce is not null || !MainWindow.LegacySummaryRoundTripCurrent", estimate);
         // Keep the existing non-editable scoped report; no legacy read fallback.
         Assert.Contains("SummaryExcel_Click(sender, e);", estimate);
@@ -126,6 +141,6 @@ public sealed class SummaryRoundTripIntegrationSourceTests
         Assert.Contains("IsDefault = false", ui);
         Assert.Contains("IsWritablePilot", ui);
         Assert.Contains("Click=\"SummaryExcelMenu_Click\"", Source("GmcSmeta.App/EstimateSummaryPanel.xaml"));
-        Assert.Contains("Click=\"SummaryRoundTripMenu_Click\"", Source("GmcSmeta.App/CostSummaryPane.xaml"));
+        Assert.Contains("SummaryRoundTripUi.OpenMenu(button, SummaryRoundTripCanImport(target)", Source("GmcSmeta.App/EstimateView.SummaryRoundTrip.cs"));
     }
 }

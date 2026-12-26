@@ -47,7 +47,7 @@ public sealed class SummaryViewSourceTests
             summary.IndexOf("private static string? SummaryInlineText", StringComparison.Ordinal)];
         Assert.Contains("ReferenceEquals(edit.Row, row)", edit);
         Assert.Contains("ReferenceEquals(edit.Column, column)", edit);
-        Assert.Contains("edit.Identity == SummaryRowSequence.Identity(row)", edit);
+        Assert.Contains("edit.Selector == SummaryEditSelector.Capture(row)", edit);
         Assert.Contains("edit.MemberIds.AsSpan().SequenceEqual(row.MemberIds)", edit);
         Assert.Contains("edit.OriginalText == SummaryInlineText", edit);
         Assert.Contains("ReferenceEquals(edit.Cursor, _scopedSummaryCursor)", edit);
@@ -203,21 +203,20 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("SummaryRefreshExplicitView();", source[sort..reset]);
         Assert.Contains("if (!SummaryViewChangeAllowed()) return;", source[reset..]);
         Assert.Contains("private void SummaryRebuild(bool forceRebind = false, Func<bool, bool>? continuePublication = null)", source);
-        Assert.Contains("SummaryReplaceRows(built, forceRebind, continuePublication);", source);
+        Assert.Contains("SummaryReplaceRows(built, forceRebind, continuePublication, directRows:", source);
         Assert.Contains("if (source is not null && !forceRebind)", source);
         Assert.Contains("var firstBind = source is null;", source);
     }
 
-    [Theory]
-    [InlineData("GridViewportOffsets.cs", "internal static KeyedView Capture(", "return new(selected.Where")]
-    [InlineData("CostSummaryPane.ViewState.cs", "private void ReplaceCostRows(", "grid.ItemsSource = source;")]
-    public void SummaryRefreshDoesNotPromoteStaleCurrentCellToAStableKey(
-        string file, string method, string publish)
+    [Fact]
+    public void SummaryRefreshDoesNotPromoteStaleCurrentCellToAStableKey()
     {
-        var source = SummarySource(file);
-        var captureAt = source.IndexOf(method, StringComparison.Ordinal);
+        var host=SummarySource("EstimateView.CostSummary.cs");
+        Assert.Contains("GridViewportOffsets.KeyedView.Capture(grid, CostViewportKey)",host);
+        var source = SummarySource("GridViewportOffsets.cs");
+        var captureAt = source.IndexOf("internal static KeyedView Capture(", StringComparison.Ordinal);
         Assert.True(captureAt >= 0);
-        var end = source.IndexOf(publish, captureAt, StringComparison.Ordinal);
+        var end = source.IndexOf("return new(selected.Where", captureAt, StringComparison.Ordinal);
         Assert.True(end > captureAt);
         var capture = source[captureAt..end];
         var guard = capture.IndexOf("GridSelectionScope.IsCurrentVisibleCell(grid, current)", StringComparison.Ordinal);
@@ -331,7 +330,8 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("SqlEstimateIdentityOriginal.Summary(source)",source);
         Assert.Contains("SummaryKnownDerivedArea(row,column)",source);
         Assert.Contains("!SummaryKnownDerivedArea(edit.Row,edit.Field)",source);
-        Assert.Contains("SummaryCommandPolicy.ExactPositionSelection(GridSelectionScope.Rows(SummaryGrid)",source);
+        Assert.Contains("SummarySelectedIds(GridSelectionScope.Rows(SummaryGrid))",source);
+        Assert.Contains("SummaryCommandPolicy.ExactPositionSelection(selectedRows.Select",source);
         Assert.Contains("SummaryCommandPolicy.SupplierTargetIds(GridSelectionScope.Rows(SummaryGrid)",source);
     }
 
@@ -473,47 +473,43 @@ public sealed class SummaryViewSourceTests
     }
 
     [Fact]
-    public void LegacySummaryPreservesVisibleIdentityAnchorAndSelectedCellRange()
+    public void EmbeddedSummaryPreservesVisibleIdentityAnchorAndSelectedCellRange()
     {
-        var source = SummarySource("CostSummaryPane.ViewState.cs");
-        Assert.Contains("GridViewportOffsets.RealizedRows(viewport)", source);
-        Assert.Contains("VirtualizingPanel.GetScrollUnit(grid) == ScrollUnit.Pixel", source);
-        Assert.Contains("SummaryViewportAnchor.Choose(active, top,", source);
-        Assert.Contains("GridRestoreIdentity.FindUnique(grid.Items.Cast<object>(), wanted", source);
-        Assert.Contains("grid.ScrollIntoView(item)", source);
-        Assert.Contains("SummaryViewportAnchor.Offset(", source);
-        Assert.Contains("!ReferenceEquals(grid.ItemsSource, source)", source);
-        Assert.Contains("!ReferenceEquals(row.Item, item)", source);
-        Assert.Contains("GridSelectionScope.CaptureVisibleCells<object>(grid)", source);
-        Assert.Contains("GridSelectionScope.RestoreResolvedCells(grid, cells, IsCurrent, target)", source);
-        Assert.Contains("GridSelectionScope.RestoreResolvedRows(grid, rows, null, restored, column, IsCurrent)", source);
-        var selectedRestore = source.IndexOf("bool selectionRestored;", StringComparison.Ordinal);
-        var abort = source.IndexOf("if (!selectionRestored) return;", StringComparison.Ordinal);
-        var scroll = source.IndexOf("if (CanScroll())", StringComparison.Ordinal);
-        Assert.True(selectedRestore >= 0 && abort > selectedRestore && scroll > abort);
-        var generation = source.IndexOf("var generation = _loadGeneration;", StringComparison.Ordinal);
-        var rebind = source.IndexOf("grid.ItemsSource = source;", StringComparison.Ordinal);
-        Assert.True(generation >= 0 && rebind > generation);
-        Assert.Contains("if (!hadSource || !IsCurrent()) return;", source);
-        Assert.Contains("generation != _loadGeneration", source);
-        Assert.Contains("return !GridEditInteraction.HasLayoutBlockingEdit(grid);", source);
-        Assert.Contains("HasPendingEdit(grid) || EditingCellContent(grid) is not null",
-            SummarySource("GridEditInteraction.cs"));
-        Assert.Contains("grid.SelectionUnit != selectionUnit", source);
-        Assert.Contains("!GridSelectionScope.IsCurrentRow(grid, item)", source);
-        var horizontal = source.IndexOf("target.ScrollToHorizontalOffset(horizontal);", StringComparison.Ordinal);
-        var vertical = source.IndexOf("target.ScrollToVerticalOffset(vertical);", StringComparison.Ordinal);
-        var realize = source.IndexOf("grid.ScrollIntoView(item);", StringComparison.Ordinal);
-        Assert.True(horizontal >= 0 && vertical > horizontal && realize > vertical);
-        const string scrollGuard = "if (!CanScroll() || !ReferenceEquals(GridViewportOffsets.FindScrollViewer(grid), target)) return;";
-        Assert.Contains(scrollGuard, source[horizontal..vertical]);
-        Assert.Contains(scrollGuard, source[vertical..realize]);
-        Assert.Contains("grid.ScrollIntoView(item);\n                if (!CanScroll()) return;", source);
-        var correction = source.IndexOf("updated.ScrollToVerticalOffset(SummaryViewportAnchor.Offset(", StringComparison.Ordinal);
-        var last = source.IndexOf("updated.ScrollToHorizontalOffset(horizontal);", StringComparison.Ordinal);
-        Assert.True(correction > realize && last > correction);
-        Assert.Contains("if (!CanScroll() || !ReferenceEquals(GridViewportOffsets.FindScrollViewer(grid), updated)) return;",
-            source[correction..last]);
+        var host=SummarySource("EstimateView.CostSummary.cs");
+        Assert.Contains("GridViewportOffsets.KeyedView.Capture(grid, CostViewportKey)",host);
+        Assert.Contains("state ??= CaptureSummaryView(grid)",host);
+        Assert.Contains("generation == _summaryViewRestoreGeneration",host);
+        Assert.Contains("ReferenceEquals(grid.ItemsSource, source)",host);
+        Assert.Contains("state.Restore(grid, CostViewportKey, () => IsCurrent() && !HasGridEdit(grid))",host);
+        var source=SummarySource("GridViewportOffsets.cs");
+        var capture=source[source.IndexOf("internal static KeyedView Capture(",StringComparison.Ordinal)..
+            source.IndexOf("internal bool Restore(DataGrid grid, Func<object, string?> identity",StringComparison.Ordinal)];
+        Assert.Contains("GridSelectionScope.CaptureVisibleCells<object>(grid)",capture);
+        Assert.Contains("GridSelectionScope.IsCurrentVisibleCell(grid, current)",capture);
+        Assert.Contains("GridRestoreIdentity.FindUnique(grid.Items.Cast<object>(), wanted",capture);
+        Assert.Contains("currentKey is not null && unique.ContainsKey(currentKey)",capture);
+        Assert.Contains("active is { } a && unique.ContainsKey(a.Key)",capture);
+        var restore=source[source.IndexOf("internal bool Restore(DataGrid grid, Func<object, string?> identity",StringComparison.Ordinal)..
+            source.IndexOf("internal void RestoreReferenceAnchorDeferred",StringComparison.Ordinal)];
+        Assert.Contains("!GridEditInteraction.HasLayoutBlockingEdit(grid)",restore);
+        Assert.Contains("ReferenceEquals(grid.ItemsSource, source)",restore);
+        Assert.Contains("GridRestoreIdentity.FindUnique",restore);
+        Assert.Contains("GridSelectionScope.TryReplaceResolvedCellsAndCurrent",restore);
+        Assert.Contains("currentCell, Owns)) return false",restore);
+        Assert.Contains("SummaryViewportAnchor.Choose(CurrentAnchor, TopAnchor",restore);
+        Assert.Contains("if (Owns()) Offsets?.RestoreResolvedAnchor(grid, resolved, Owns)",restore);
+        var scroll=source[source.IndexOf("private void RestoreAnchor(",StringComparison.Ordinal)..
+            source.IndexOf("internal void RestoreDeferred(",StringComparison.Ordinal)];
+        Assert.Contains("grid.CurrentCell.Equals(selectedCell)",scroll);
+        Assert.Contains("ReferenceEquals(template, grid.Template)",scroll);
+        Assert.Contains("!GridEditInteraction.HasLayoutBlockingEdit(grid)",scroll);
+        Assert.Contains("!ReferenceEquals(scroll, FindScrollViewer(grid))",scroll);
+        Assert.Contains("GridSelectionScope.IsCurrentRow(grid, anchor.Item)",scroll);
+        Assert.Contains("VirtualizingPanel.GetScrollUnit(grid) != ScrollUnit.Pixel",scroll);
+        Assert.Contains("ReferenceEquals(row.Item, anchor.Item)",scroll);
+        Assert.Contains("SummaryViewportAnchor.Offset(scroll.VerticalOffset, y, anchor.Y",scroll);
+        Assert.Contains("else if (realize) grid.ScrollIntoView(anchor.Item)",scroll);
+        Assert.Contains("if (realize && Owns()) grid.Dispatcher.BeginInvoke",scroll);
     }
 
     [Fact]

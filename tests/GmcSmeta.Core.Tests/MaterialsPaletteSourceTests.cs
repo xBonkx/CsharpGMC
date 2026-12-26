@@ -32,6 +32,7 @@ public sealed class MaterialsPaletteSourceTests
         Assert.Contains("ContextMenuIcons.Create(\"Цвет строки\", \"Edit\")", code);
         Assert.Contains("ContextMenuIcons.Create(\"Без цвета\", \"X\")", code);
         Assert.Contains("FillMaterialsColorItems(menu.Items, CanExecute);", code);
-        Assert.Contains("FillMaterialsColorItems(colors.Items, () => CanExecute() && MaterialsColorIds().SequenceEqual(colorIds));", code);
+        Assert.Contains("FillMaterialsColorItems(colors.Items, () => CanExecute() && MaterialsColorIds().SequenceEqual(colorIds) &&", code);
+        Assert.Contains("(!scoped || ReferenceEquals(originalPalette, _scopedMaterialsPalette) && MaterialsColorSelectionReady(colorIds))",code);
     }
 }

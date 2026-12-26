@@ -107,7 +107,7 @@ public sealed class ProcurementLargeSupplierDirectoryTests
         Assert.Contains("_request?.Cancel()",picker);
         var sql = File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlSupplierChoice.cs"));
         Assert.Contains("SELECT TOP (@limit) id,name FROM dbo.suppliers",sql);
-        Assert.Contains("cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, observed)",sql);
+        Assert.Contains("cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, observed, out _, SqlPositionFeedFields.Supplier)",sql);
         Assert.Contains("WHERE id>@after",sql);
         Assert.DoesNotContain("CHARINDEX",sql);
         Assert.Contains("name.Contains(search",sql);

@@ -74,7 +74,8 @@ public sealed class SharedCostViewPreparationSourceTests
             "Volatile.Read(ref _pendingWrites) == 0", "!HasUnsettledCacheWrites", "!editing" })
             Assert.Contains(check, guard);
         var materials = Read("EstimateView.Materials.Projection.cs");
-        Assert.Equal(3, materials.Split("CanPrepareCostViewInBackground(\"materials\"", StringSplitOptions.None).Length - 1);
+        Assert.Equal(2, materials.Split("CanPrepareCostViewInBackground(\"materials\"", StringSplitOptions.None).Length - 1);
+        Assert.Contains("CanPrepareCostViewInBackground(\"materials\"", Read("EstimateView.Materials.cs"));
         Assert.Contains("CanPrepareCostViewInBackground(\"summary\"", Read("EstimateView.CostSummary.Projection.cs"));
         var undo = Read("EstimateView.Undo.cs");
         Assert.Contains("!_materialsViewProjection.IsPending && !_summarySearchProjection.IsPending", undo);

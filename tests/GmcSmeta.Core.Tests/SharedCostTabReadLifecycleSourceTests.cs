@@ -320,7 +320,7 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("displayed, token, observedHistory, published, firstSummary, expense,", source[read..publish]);
         Assert.Contains("visit == _totalsFeedVisit && ReferenceEquals(observedHistory, _totalsFeedObserved)", source);
         Assert.DoesNotContain("_totalsFeedObserved = null", source);
-        Assert.Contains("observed, canReuse ? _totalsFeedKinds : null, token, published, expense)", source);
+        Assert.Contains("observed, canReuse ? _totalsFeedKinds : null, token, published, expense,ordinaryHint)", source);
         Assert.Contains("!result.Checkpoint.Cursor.IsCompletedContinuationOf(observed)", source);
         Assert.Contains("if (nonce is not null ? ScopedContextCurrent() :", source);
         Assert.Contains("ReferenceEquals(_totalsFeedOwner, _scopedCursor)", source);

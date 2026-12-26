@@ -10,7 +10,7 @@ public sealed class ProcurementCommandScopeSourceTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", file)))
             root = root.Parent;
         Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", file));
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", file)).ReplaceLineEndings("\n");
     }
 
     [Fact]
@@ -511,7 +511,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("PublishBuyReplacements(replacements)", incremental);
         Assert.Contains("CompleteScopedBuyReadback(pending, continuation: true, matches: matches);", incremental);
         Assert.Contains("basis.Originals.SetItems", sql);
-        Assert.Contains("ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)", sql);
+        Assert.Contains("ids.Chunk(MaxIncrementalBuyRows)", sql);
         var extras = Source("GmcSmeta.App/ProcurementPane.BulkExtras.cs");
         var navigation = Source("GmcSmeta.App/ProcurementPane.Navigation.cs");
         var deletion = Source("GmcSmeta.Core/Db/SqlServerProcurement.OwnedExtraDelete.cs");

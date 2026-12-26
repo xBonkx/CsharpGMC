@@ -204,7 +204,7 @@ public sealed class MaterialSupplierTransitionAddressedAckTests
         Assert.Contains("transition.MatchesPublishedBefore(old.Data,supplier.Originals,supplier.Absent",read);
         Assert.Contains("!writer!.MatchesMaterialSupplierPublication(projected,roles.Originals,roles.Absent",read);
         Assert.Contains("PrepareMaterialsProjection(projected,material.Options,token,previousCounts:material.Counts)",read);
-        Assert.Contains("proven,priorRows,prepared.ById,token",read);
+        Assert.Contains("proven,priorRows,byId,token",read);
         Assert.DoesNotContain("old.Data.Positions.ToDictionary",read);
         Assert.Contains("Originals=facts??invoice.Originals",read);
         Assert.Contains("Originals=markups??m.Originals",read);

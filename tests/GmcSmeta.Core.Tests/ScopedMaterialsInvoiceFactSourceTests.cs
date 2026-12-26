@@ -10,7 +10,7 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         var feed = Source("App/EstimateView.ScopedMaterialsFeed.cs");
         Assert.Contains("\"Факт по счёту\" => \"cost_price\"", grid);
         var submit = grid[grid.IndexOf("private bool TrySubmitScopedMaterialsCell(", StringComparison.Ordinal)..
-            grid.IndexOf("if (input == editor.Input", StringComparison.Ordinal)];
+            grid.IndexOf("if (CostEditorUnchanged(editor.NativeLiteral,editor.Input,input)", StringComparison.Ordinal)];
         Assert.Contains("editor.Visit != _materialsFeedVisit || !ReferenceEquals(editor.Snapshot, _materialsData) ||", submit);
         Assert.Contains("editor.Field is \"cost_price\" or \"material_fact_markup\"", submit);
         Assert.Contains("!ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact)", submit);
@@ -72,13 +72,14 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
     public void SharedSqlProjectionKeepsTheWideSupplierRowButCannotReturnAnIneligibleFact()
     {
         var reader = Source("Core/Db/SqlPlainPositionRead.cs");
-        var gate = reader[reader.IndexOf("private static string WithScopedMaterialInvoiceFactMask", StringComparison.Ordinal)..];
+        var gate = reader[reader.IndexOf("private const string MaterialInvoiceFactEligibility", StringComparison.Ordinal)..];
         Assert.Contains("(!allowIneligible || t.Fields != supplierWithFact)", reader);
         Assert.Contains("if (materialInvoiceFact) template = WithScopedMaterialInvoiceFactMask(template);", reader);
         Assert.Contains("AND NOT EXISTS(SELECT 1 FROM dbo.positions fact_child WHERE fact_child.parent_id=p.id)", gate);
         Assert.Contains("c.kind=N'kp' AND c.stage_of IS NULL", gate);
-        Assert.Contains("p.parent_id IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.positions fact_child", gate);
-        Assert.Contains("p.parent_id IS NOT NULL", gate);
+        Assert.Contains("AND (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions fact_parent", gate);
+        Assert.Contains("fact_parent.id=p.parent_id",gate);
+        Assert.Contains("MaterialSupplierHistoryAbsent",gate);
         Assert.Contains("fact_parent.system_id=p.system_id AND fact_parent.parent_id IS NULL", gate);
         Assert.Contains("fact_parent.stage_src IS NULL", gate);
         Assert.Contains("THEN requested.mask ELSE (requested.mask & ~128)", gate);
@@ -147,7 +148,9 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         Assert.Contains("ReferenceEquals(basis.Cursor, _scopedMaterialsCursor)", clear);
         Assert.Contains("field == \"cost_price\" && rows.Length != 1", grid);
         Assert.DoesNotContain("field == \"cost_price\" && (ids.Length != 1", grid);
-        Assert.Contains("ScopedMaterialsTargets(row, field) is not { } exact", grid);
+        Assert.Contains("ScopedMaterialsTargets(row, field, visibleRows: visible,", grid);
+        Assert.Contains("clearExistingPlan: ExistingMaterialsPlanClear(field, ids, rows)",grid);
+        Assert.Contains("supplierGroupCreation: firstGroups || supplierGroupCreation && rows.Length == 1) is not { } exact) return null;",grid);
         Assert.Contains("targets.SetEquals(ids)", grid);
         Assert.Contains("selection.Where(row => row.IsGroup).ToArray()", grid);
         Assert.Contains("MessageBoxResult.No", clear);
@@ -190,7 +193,9 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         Assert.Equal(2, grid.Split("inline: true").Length - 1);
         Assert.Contains("ScopedMaterialsTargets(scopedRow, field, inline: true)",grid);
         Assert.Contains("ScopedMaterialsTargets(row, editor.Field, inline: true)",grid);
-        Assert.Contains("ScopedMaterialsTargets(row, field) is not { } exact",grid);
+        Assert.Contains("ScopedMaterialsTargets(row, field, visibleRows: visible,",grid);
+        Assert.Contains("supplierGroupCreation: firstGroups || supplierGroupCreation && rows.Length == 1) is not { } exact) return null;",grid);
+        Assert.Contains("return targets.SetEquals(ids) ? rows : null;",grid);
         Assert.Contains("ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact)",grid);
         var read = Source("Core/Db/SqlPlainPositionRead.cs");
         Assert.Contains("CASE WHEN (admitted.mask & 128)<>0 THEN p.price END",read);

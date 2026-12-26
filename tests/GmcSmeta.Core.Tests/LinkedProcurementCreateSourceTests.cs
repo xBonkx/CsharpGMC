@@ -23,7 +23,7 @@ public sealed class LinkedProcurementCreateSourceTests
         Assert.Contains("ReferenceEquals(linked, currentLink)", grid);
         Assert.Contains("TrySubmitLinkedNote(linked, rawInput)", grid);
         Assert.Contains("SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis)", queue);
-        Assert.Contains("or SqlServerProcurement.OwnedLinkedNoteCreate) return false",
+        Assert.Contains("or SqlServerProcurement.OwnedLinkedNoteCreate or SqlServerProcurement.OwnedFirstReceipt) return false",
             Source("GmcSmeta.App", "ProcurementPane.Incremental.cs"));
     }
 

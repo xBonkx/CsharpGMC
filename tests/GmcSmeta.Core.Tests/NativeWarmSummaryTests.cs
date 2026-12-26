@@ -287,11 +287,11 @@ public sealed class NativeWarmSummaryTests
         var core=Path.Combine(app,"..","GmcSmeta.Core","Db");
         var reader=File.ReadAllText(Path.Combine(core,"SqlFinancialGraphCommand.LinkedPublication.cs"));
         var read=reader.Split("internal SqlFinancialGraphOriginal? ReadOwnLinkedRootPublication(")[1];
-        Assert.Contains("SqlLinkedFinancialGraph.LinkedTerminalCurrent(conn,tx,graph,ids,token)",read);
+        Assert.Contains("(terminal=LinkedStageClientMoney.TerminalRead.Capture(conn,tx,graph,ids,token)) is not null",read);
         Assert.DoesNotContain("SqlLinkedFinancialGraph.Read(conn,tx",read);
         Assert.Contains("ReadIndependentCompanyQuantities(conn,tx,current,token:token)",read);
         Assert.Contains("AddressedPurchase.CaptureAll(conn,tx,retained,token)",read);
-        Assert.Contains("LinkedStageClientMoney.TryReadOwnTerminal(conn,tx,retained,this,own,session,token)",read);
+        Assert.Contains("LinkedStageClientMoney.TryReadOwnTerminal(conn,tx,retained,this,own,session,token,fullParentOrders,terminal)",read);
         var sql=File.ReadAllText(Path.Combine(core,"SqlLinkedFinancialGraph.cs"));
         Assert.Contains("WarmLinkedTermsSql+\"\\n\"+PositionGraphSql+\" WHERE p.id IN (\"",sql);
         var ui=File.ReadAllText(Path.Combine(app,"EstimateView.ScopedDiscount.cs"));
