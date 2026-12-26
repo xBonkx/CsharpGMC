@@ -1,3 +1,13 @@
+<a id="s01-queue-20261226-pass8"></a>
+
+## S-01 - 26.12 - восьмой проход: адресные native чтения, связанный КС-2, диагностика
+
+[A1810-A1815 - приёмка](S1_ACCEPT_A1000.md#s01-accept-a1810) · [очередь](S1_START.md)
+
+- Шесть конкретных сценариев: свежий однократный linked trace (отрицательный smoke, без новой записи), scoped root без пустого area parent SELECT, отрицательный company native review до 11→0 пустых чанков, точный linked КС-2 footer (5 обходов→1), выбранный этап/родитель metadata 2+2→1+1, 2-root company supplier ACK. Существующие owner/checkpoint/legal/receipt/Undo и fallback сохранены. Остались 5 родительских пунктов / 24 строки; 03.1 mixed existing fact+absent+active ещё не доказан, linked rest copies и next-after-readback не расширены. Подготовлен отдельный raw тестовый клон для воспроизводимой native проверки, не рабочая БД.
+- Код +222/−79 без тестов/docs. Общая Windows Release 0 ошибок/556 предупреждений (после WPF корректировки); адресный тестовый проект 0 ошибок/23 предупреждения. xUnit 109/110 PASS, один прежний source-assert DocumentFileMenusRetainExplicitOwnedModeAndRejectStaleOwner на исходном e9dd3fb46; WPF Materials prewarm, controlled linked qty, KS opening 2601 rows + linked footer PASS. Проверка TextRange с тремя Inlines вместо пустого TextBlock.Text, закрытие/foreign owner проверены.
+- На точном e9dd3fb46 реальное read-only открытие КП13 2698 позиций: 28,006 мс, journal 1122→1122; отдельная navigation_sql_metadata 31,757 мс; estimate_sql_batch 18,683 мс, native after DTO 8,133 мс (native cells 5,740 мс), первая видимая часть после batch ~0,3 с. Это не сравнимый чистый замер и не доказательство ускорения; ранее неизвестный COMMIT не повторялся. Версия/release/рабочая БД не изменены.
+
 <a id="s01-queue-20261226-pass7"></a>
 
 ## S-01 — 26.12 — седьмая проходка: linked очередь, native identity, grid

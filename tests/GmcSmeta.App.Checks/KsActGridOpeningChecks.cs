@@ -146,7 +146,8 @@ internal static class KsActGridOpeningChecks
                     staged.Count != GridViewportOffsets.VisibleItems(grid).Count() + 4 || !grid.IsReadOnly ||
                     ((Button)owner.FindName("PropsButton")).IsEnabled || !staged.SequenceEqual(rows.Take(staged.Count)))
                     throw new Exception("Checked linked first viewport or read-only gate: " + mode);
-                var first = line.Text;
+                string Rendered() => new System.Windows.Documents.TextRange(line.ContentStart, line.ContentEnd).Text;
+                var first = Rendered();
                 var strip = (Grid)owner.FindName("ActTotalsStrip");
                 if (mode == "foreign" ? line.IsVisible : !line.IsVisible ||
                     !new[] { act.Materials, act.Smr, act.Total, signed ? peer.Total : act.Total, 904.67m }
@@ -163,7 +164,7 @@ internal static class KsActGridOpeningChecks
                 var mounted = paint.GetAwaiter().GetResult();
                 if (mode == "cancel")
                 {
-                    if (mounted is not null || grid.ItemsSource is not null || line.IsVisible || line.Text.Length != 0)
+                    if (mounted is not null || grid.ItemsSource is not null || line.IsVisible || Rendered().Length != 0)
                         throw new Exception("Cancelled linked owner retained the staged totals.");
                     continue;
                 }
@@ -173,7 +174,7 @@ internal static class KsActGridOpeningChecks
                 Set("_actId", 101L); Set("_acts", acts); Set("_totals", totals); Set("_building", true);
                 type.GetMethod("FillActFooter", flags)!.Invoke(owner, [footer]);
                 owner.CompleteOpeningActRows(11, exact, cursor, staged);
-                if (mode != "foreign" && (line.Text != first ||
+                if (mode != "foreign" && (Rendered() != first ||
                     ((TextBlock)owner.FindName("TotalValue")).Text != Money.Format(act.Total)))
                     throw new Exception("Confirmed and staged amounts differ: " + mode);
             }

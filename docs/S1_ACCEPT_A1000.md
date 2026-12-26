@@ -3576,3 +3576,39 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1809 — 01.1 / 01.2 / 02.2 — связанный родитель, две строго независимые qty — CODE READY
 
 - [ ] Existing LinkedQuantitySeries с точным no-copy/no-procurement/no-act/no-movement/фиксированным этапом подключён к той же CompanyQuantity FIFO, RootSaleProjection и ReadCompanyQuantityReceipts/ConfirmNativeRoots/LinkedTerminalCurrent. Реальный controlled WPF `--scoped-linked-qty-held-check` PASS: две физические qty до ACK, обе строки, привязанный раздел и материалы/итог 80, stage_sum 17 не изменён; две exact retained own receipts/inverse, отказ/unknown без хвостового повтора. Третий корень намеренно gated во время terminal readback, supersede=false. Native fixture с точным GUID отсутствует; реальный SQL тест отдельно. Корни 4486/4485 с incoming rest copy не включены, именно реальные KP13 проблемы остаются открыты.
+
+<a id="s01-accept-a1810"></a>
+
+## A1810 - 01.5 - Один физический связанный qty с точной атрибуцией - CODE READY
+
+- [ ] Новый явный opt-in режим запускает ровно один свежий физический ввод на закреплённой изолированной тестовой БД, сверяет точный owner, deployment/epoch, root/copy и исходные значения, фиксирует checkpoint перед жестом, связывает prepare/dispatch/worker/receipt/readback. Старые неизвестные намерения 4485/4486 не повторяются; попытка с прежним ID отказана до соединения. Реальный свежий жест и причина прежнего timeout ещё не доказаны.
+
+<a id="s01-accept-a1811"></a>
+
+## A1811 - 05.3 / 01.2 - Обычный корень без area parent - CODE READY
+
+- [ ] SaveCellCore использует parent_id уже удерживаемой точной строки на scoped root qty/name/unit; гарантированно пустой дополнительный SELECT RefreshAreaParent исключён, дочерний и legacy маршруты сохранены. Адресные тесты SqlRestStageSinglePrice / AreaComponentOwner PASS; native SQL сравнение отдельно.
+
+<a id="s01-accept-a1812"></a>
+
+## A1812 - 05.1 / 02.3 - Отрицательное native company evidence - CODE READY
+
+- [ ] На том же Snapshot owner/cursor компания исключает ordinary plain-root review (его существующий SQL требует company_id IS NULL). До 11 пустых root-review чанков для 2698 кандидатов заменяются отрицательным witness без выдачи новых прав; note/color/basis/cost/area и PrepareReviewTargets сохранены. CompanyPlainRootNegative и остальные адресные проверки PASS. Живой повторный замер после изменения отдельно.
+
+<a id="s01-accept-a1813"></a>
+
+## A1813 - 02.3 - Связанный КС-2: первые точные суммы - CODE READY
+
+- [ ] Подготовленный ActFooter один раз обходит акты вместо пяти; точная компактная строка видна вместе с первым viewport +4 до завершения native хвоста. Полный owner/cursor/header/totals witness, read-only, скрытые команды и отмена при смене owner сохранены. WPF --ks-opening-grid-check PASS: sum/percent/systems/pos, signed/draft, foreign owner excluded, cancel clears, точный TextRange до и после handoff; 2601 canonical rows. Native SQL opening отдельно.
+
+<a id="s01-accept-a1814"></a>
+
+## A1814 - 02.3 / 05.1 - Метаданные этапа и точного родителя - CODE READY
+
+- [ ] ReadOwnedDocumentLinkMetadataAsync читает выбранный этап с точным полным КП одним пакетом и одной legal проверкой вместо 2+2. Не заменяет прочие проверки связи/прав; навигация всего дерева не объявлена ускоренной. Адресная проверка LegalNavigationIdentity PASS.
+
+<a id="s01-accept-a1815"></a>
+
+## A1815 - 04.1 / 04.2 - Два существующих прямых company supplier roots - CODE READY
+
+- [ ] Общая подтверждённая Snapshot-сверка читает ровно два физических procurement ID одной range выборкой, проверяет их состав/владельца, при несовпадении использует прежний полный путь. Старый typed writer, receipt, own Undo и role guards сохранены; создание, >2, linked, legal отдельно. Адресные CompanyMaterialsSupplierAck/MaterialSupplierTransition/ScopedMaterialsInvoiceFactGroup PASS.
