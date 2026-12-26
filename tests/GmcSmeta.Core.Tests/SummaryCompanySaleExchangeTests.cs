@@ -193,7 +193,11 @@ public sealed class SummaryCompanySaleExchangeTests
         Assert.Contains("externalGuard:companySaleRows is not null ? (conn,tx) => RequireCompanySaleExchangeRows",writer);
         Assert.Contains("if (estimateRootQuantity is not null || catalogPurchase || independentWorkbookGuard) externalGuard?.Invoke(conn,tx);",writer);
         Assert.Contains("SqlWriteReceiptStore.Record(conn,tx,intent,receipt);\n        externalGuard?.Invoke(conn,tx);",writer);
-        Assert.Contains("externalGuard:externalGuard,extraDependencies:extraDependencies",writer);
+        // Historical KP has its own advancing proof. Ordinary/company Summary
+        // workbook inverses still carry exactly the guard and original dependencies.
+        Assert.Contains("externalGuard:externalGuard,extraDependencies:historical is null?extraDependencies:null",writer);
+        Assert.Contains("historical:historical?.Advance(expected)",writer);
+        Assert.Contains("independentWorkbookGuard:independentWorkbookGuard",writer);
         var native=File.ReadAllText(Path.Combine(db,"SqlFinancialGraphCommand.CompanyQuantity.cs"));
         Assert.Contains("CompanyQuantityCommand(conn,tx,owner,null,lockedPositions:batch,standaloneWorkbook:standalone,workbookPlanFacts:proof is not null)",native);
         Assert.Contains("ReadExactIndependentCompanyRows(cmd,batch,token,budget,proof)",native);
