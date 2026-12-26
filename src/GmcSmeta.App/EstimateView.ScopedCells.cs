@@ -1163,6 +1163,47 @@ public partial class EstimateView
             prefix.Image.Rows[row.Source.SortKey]==row.Source ? prefix : null;
     }
 
+
+    // The old display owner is retired synchronously after the next actual
+    // FIFO reservation. It cannot authorize another edit after that point.
+    // Carry only its exact already-admitted quantity image to paint this one
+    // independent destination; a new visit/checkpoint/token invalidates it.
+    private Func<bool>? CaptureDistinctWarmMaterialQuantity(ScopedCellBurst burst,WarmEstimateNumber prefix,
+        EditableEstimateRow destination,SqlWritePreparedCommand next)
+    {
+        if(NavigableCellTab is not {Mode:"materials",Row:MaterialsRow material} tab ||
+            !ReferenceEquals(tab.Burst,burst) || !ReferenceEquals(tab.InputPrefix,prefix) || !prefix.Basis() || !prefix.Owner() ||
+            prefix.Input.Id==destination.Id || !prefix.SamePeer(destination.Source) ||
+            _scopedQueue is not {} queue || _scopedCells is not {} kp || _scopedEstimateIdentity is not {} identity ||
+            _scopedMaterialsCells is not {} native || _materialsSalePreviews.GetValueOrDefault((material,null)) is not {} paint ||
+            paint.SettledAfter!=long.MaxValue || !CurrentMaterialMoneyPair(paint,material,prefix.Input,out _,out _,displayOnly:true) ||
+            !QuantityPreviews.TryGetValue(material,out var slot) || _costTabPreviews.GetValueOrDefault(slot) is not {} token ||
+            !ReferenceEquals(token.Row,material) || !slot.OwnsPaint(token.Edit,false))return null;
+        var visits=(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit);
+        var source=prefix.Source.Source;var target=destination.Source;
+        var floor=_materialsFeedObserved;var feed=_scopedFeedCursor??burst.Cursor;
+        bool Current()=>_visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible &&
+            ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.Document,_estimate) &&
+            ReferenceEquals(burst.Cursor,_scopedCursor) && ReferenceEquals(burst.Cursor,_scopedIdentityCursor) &&
+            ReferenceEquals(queue,_scopedQueue) && !queue.Blocked && ReferenceEquals(identity,_scopedEstimateIdentity) &&
+            ReferenceEquals(kp,_scopedCells) && ReferenceEquals(native,_scopedMaterialsCells) &&
+            ReferenceEquals(floor,_materialsFeedObserved) && floor?.IsSameCompletedCheckpoint(burst.Cursor)==true &&
+            ReferenceEquals(feed,_scopedFeedCursor??burst.Cursor) && feed.IsSameCompletedCheckpoint(burst.Cursor) &&
+            visits==(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit) &&
+            OrdinaryEstimateMoneyOwner && SharedSaleLayout && !_serverConflict && _scopedUnresolved is null && _saveError is null &&
+            burst.Accepted is [var first,var last] && ReferenceEquals(first,prefix.Input) && ReferenceEquals(last.Command,next) &&
+            ScopedQueueIntentCurrent(first.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
+            ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
+            PendingOrConfirmedPrice(first) && (!first.Completion.IsCompleted || OwnCellReceipt(burst,first)) && PendingOrConfirmedPrice(last) &&
+            ReferenceEquals(source,prefix.Source.Source) && ReferenceEquals(target,destination.Source) &&
+            ReferenceEquals(prefix.Source,RowViewIndex.MountedPosition(prefix.Source.Id)) &&
+            ReferenceEquals(destination,RowViewIndex.MountedPosition(destination.Id)) && prefix.SameRootNative() &&
+            prefix.SamePeer(target) && ReferenceEquals(paint,_materialsSalePreviews.GetValueOrDefault((material,null))) &&
+            paint.SettledAfter==long.MaxValue && CurrentMaterialMoneyPair(paint,material,first,out _,out _,displayOnly:true) &&
+            ReferenceEquals(token,_costTabPreviews.GetValueOrDefault(slot)) && slot.OwnsPaint(token.Edit,false);
+        return Current;
+    }
+
     private bool ScopedCellInputReady(EstimateDocument estimate, EditableEstimateRow row, string? field) =>
         _scopedCellBurst?.CompanyRows is null &&
         (!_inlineStagesOn || field is ("note" or "basis") && ScopedInlineNoteReady) &&
@@ -1481,6 +1522,12 @@ public partial class EstimateView
                 return false;
             }
         }
+        Func<bool>? retainedQuantity=null;
+        if(reverse is WarmEstimateNumber {Input.Field:"qty"} ownQuantityPrefix && ownQuantityPrefix.Input.Id!=id)
+        {
+            if(estimateRow is null || field!="price" ||
+                (retainedQuantity=CaptureDistinctWarmMaterialQuantity(burst,ownQuantityPrefix,estimateRow,prepared)) is null)return false;
+        }
         laneChecks?.Dispose();
         using var queueInputTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_scoped_queue_reserve");
         var recovery = preparedRecovery ?? (groupPrice ? _cellRecovery.Begin(pair!.Members, field, input, name) : prepared.Adapter is SqlTotalsArticleCommand
@@ -1584,7 +1631,7 @@ public partial class EstimateView
             {
                 // CaptureAcceptedCellTab released the temporary cross-tab paint. Adopt
                 // its exact first value under its real receipt, then project only B.
-                var settle=scalarPrefix.Basis() && PreparedGroupMoneyReady && OrdinaryEstimateMoneyOwner && SharedSaleLayout &&
+                var settle=(retainedQuantity?.Invoke() ?? scalarPrefix.Basis()) && PreparedGroupMoneyReady && OrdinaryEstimateMoneyOwner && SharedSaleLayout &&
                     ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(scalarPrefix.Source,RowViewIndex.MountedPosition(scalarPrefix.Source.Id))
                     ? BeginScopedPricePreview(scalarPrefix.Source,scalarPrefix.Input.Field,
                         scalarPrefix.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),preparedPrice:scalarPrefix.Value) : null;
