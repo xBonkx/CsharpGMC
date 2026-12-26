@@ -79,7 +79,7 @@ internal static class TotalsRowsCurrentChecks
         CheckPendingFigures(figures =>
         {
             var (cost, sell) = figures.ArticleSubtotals();
-            return (List<EstimateView.TotalsRow>)builder.Invoke(page, [figures, cost, sell])!;
+            return (List<EstimateView.TotalsRow>)builder.Invoke(page, [figures, cost, sell, null, null])!;
         });
         TotalsOpeningChecks.Run();
         Console.WriteLine("PASS Totals rows: an equal read keeps the bound rows; changed figures, stale article " +
