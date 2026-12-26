@@ -33,6 +33,12 @@ public sealed class SqlCostGroupOriginal
     internal bool IsOwnedSummary { get; }
     internal bool IsCompleteOwnedSummarySystem => IsOwnedSummary && Mode==SqlCostGroupMode.System &&
         summaryFullGroupIds is null && !IsOwnedSummarySupplierWorkCost;
+    // Display-only consumer of the already captured full native selector.
+    // It does not relax the complete-group FIFO or repeat the membership read.
+    internal bool MatchesFilteredOwnedSummarySystem(long system,IEnumerable<long> displayedIds) =>
+        IsOwnedSummary && Mode==SqlCostGroupMode.System && SystemId==system &&
+        summaryFullGroupIds is not null && !IsOwnedSummarySupplierWorkCost &&
+        displayedIds.Order().SequenceEqual(PositionIds);
     private readonly bool ownedSummaryUnsigned;
     private readonly HashSet<(string Name, string Unit)>? materialKeys;
     private readonly IReadOnlyList<long>? materialGroupIds;

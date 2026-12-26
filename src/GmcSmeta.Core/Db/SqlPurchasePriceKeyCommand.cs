@@ -1478,6 +1478,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool IsOwnedSummarySystemWorkGroup => RequiresOwnedSummarySaleJournalProof &&
         Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
         !markup && !materialsPriceClear && displayGroup?.IsCompleteOwnedSummarySystem==true;
+    internal bool MatchesOwnedFilteredSummarySystemWorkGroup(long system,IEnumerable<long> displayedIds) =>
+        RequiresOwnedSummarySaleJournalProof && Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
+        !markup && !materialsPriceClear && displayGroup?.MatchesFilteredOwnedSummarySystem(system,displayedIds)==true;
     internal bool RequiresOwnedSummaryWorkJournalProof =>
         FixtureNonce is not null && Field is SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell &&
         RequiresInEstimate && Intent.AtomicGroupId is null && displayGroup is null &&

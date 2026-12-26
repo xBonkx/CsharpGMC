@@ -26,6 +26,7 @@ public partial class EstimateView
     {
         internal bool AwaitStandaloneGroup { get; init; }
         internal SqlWritePreparedCommand? DisplayWriter { get; init; }
+        internal Func<bool>? FilteredSystemDisplayCurrent { get; init; }
         internal Task<SharedSaleFrame?>? EstimateSale { get; set; }
     }
     private static SummaryMoneyDraft DeferredSummaryText(Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?> resolve,
@@ -375,7 +376,7 @@ public partial class EstimateView
 
     private Action<PendingCellOutcome>? WithSummaryDraft(Action<PendingCellOutcome>? cell,
         SqlWritePreparedCommand prepared, SummaryMoneyDraft draft, Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null,bool deferRefresh=false,
-        SummarySingleWorkDisplay? sharedDisplay=null)
+        SummarySingleWorkDisplay? sharedDisplay=null,ScopedSummaryInlineEdit? groupEdit=null)
     {
         using var timing=GridEditInteraction.MeasureInputPhase(SummaryGrid,"summary_draft_publish");
         if (_summaryAggregateBaseline is not { } baseline || !ReferenceEquals(baseline.AmountSnapshot.Data, _costSummaryData)) return cell;
@@ -385,7 +386,22 @@ public partial class EstimateView
         // worker exactly once there, rather than computing a second group frame.
         var awaitingStandalone=cell is not null && _scopedCellBurst is null && _scopedWritePending &&
             _visibleEstimateMode=="summary" && StandaloneSummaryGroupWriter(prepared);
-        if (!_summaryMoneyDrafts.TryAdd(id, draft with { FinishIdleRow = CaptureSummaryDisplayIdleRow(prepared, baseline),AwaitStandaloneGroup=awaitingStandalone,DisplayWriter=prepared })) return cell;
+        // A search-only partial system already owns its selected and full native
+        // membership in this exact command. Retain the mounted edit/filter only
+        // for its read-side leaf labels, never for another write admission.
+        Func<bool>? filteredCurrent=null;
+        if(awaitingStandalone && groupEdit is {Unfiltered:false,Mode:"kp",Selector:{Kind:"system",SystemId:>0,
+            SupplierGroup:null,SupplierMixed:false,IsWork:false,IsFact:false,HasKids:false,IsTransport:false}} edit &&
+            _summarySort=="kp" && !_summaryMissingOn && _summarySelectedSystems.Count==0 && !string.IsNullOrWhiteSpace(SummarySearch.Text) &&
+            OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && ScopedSummaryInlineAdmissionCurrent(edit) &&
+            prepared.Adapter is SqlPurchasePriceKeyCommand group && group.MatchesOwnedFilteredSummarySystemWorkGroup(edit.Selector.SystemId,edit.MemberIds))
+        {
+            var options=CaptureSummaryProjectionOptions();var rows=SummaryGrid.ItemsSource;var filter=_summaryTransportFilterVersion;
+            filteredCurrent=()=>OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && filter==_summaryTransportFilterVersion &&
+                ReferenceEquals(rows,SummaryGrid.ItemsSource) && ScopedSummaryInlineAdmissionCurrent(edit) &&
+                SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(),options);
+        }
+        if (!_summaryMoneyDrafts.TryAdd(id, draft with { FinishIdleRow = CaptureSummaryDisplayIdleRow(prepared, baseline),AwaitStandaloneGroup=awaitingStandalone,DisplayWriter=prepared,FilteredSystemDisplayCurrent=filteredCurrent })) return cell;
         if (draft.PriceOwner is { } priceOwner) UpdateSummaryCombinedPrice(priceOwner, baseline.AmountSnapshot.Data, preparedPaint,sharedDisplay);
         if(!deferRefresh && !awaitingStandalone) RefreshSummaryMoneyDrafts(baseline);
         return outcome =>
@@ -791,9 +807,9 @@ public partial class EstimateView
             void Capture(EstimateDocument result) { image = result; ready?.Capture(result); }
             var held = options.Mode == "kp" && options.CollapsedSystems.Count != 0
                 ? _scopedCellBurst?.Accepted.Select(c => c.Id).ToHashSet() : null;
-            // Only the exact admitted ordinary system work draft owns its
-            // affected leaf labels. The existing aggregate-only route stays
-            // unchanged for other commands, group modes and filtered views.
+            // Only an exact admitted ordinary system work draft owns its
+            // affected leaf labels, including an independently proved partial
+            // search selector. All other views keep the aggregate-only route.
             var groupWorkContract=_contractId;
             bool ExactGroupDraft(SummaryMoneyDraft candidate) =>
                 candidate is {Complete:true,FixedDocument:true,Text:false,
@@ -801,10 +817,12 @@ public partial class EstimateView
                 command.Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
                 !command.IsOwnedSummarySupplierWorkCost && ReferenceEquals(command.Intent,groupWriter.Intent) &&
                 ReferenceEquals(candidate.Inputs,groupWriter.Intent.Changes);
-            var groupWorkDrafts=options.Mode=="kp" && options.Sort=="kp" && ScopedSummaryUnfiltered &&
+            var groupWorkDrafts=options.Mode=="kp" && options.Sort=="kp" &&
                 OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && SameContractBasis() &&
-                (drafts is [{AwaitStandaloneGroup:true}] && ExactGroupDraft(drafts[0]) ||
-                    _scopedCellBurst is {SummaryGroupLane:not null} groupBurst && groupBurst.Accepted.Count==drafts.Length &&
+                (drafts is [{AwaitStandaloneGroup:true}] && ExactGroupDraft(drafts[0]) &&
+                    (ScopedSummaryUnfiltered && drafts[0].DisplayWriter?.Adapter is SqlPurchasePriceKeyCommand {IsOwnedSummarySystemWorkGroup:true} ||
+                        drafts[0].FilteredSystemDisplayCurrent?.Invoke()==true) ||
+                    ScopedSummaryUnfiltered && _scopedCellBurst is {SummaryGroupLane:not null} groupBurst && groupBurst.Accepted.Count==drafts.Length &&
                     groupBurst.Accepted.All(a=>GroupWorkAccepted(groupBurst,a) &&
                         _summaryMoneyDrafts.TryGetValue(a.Command.Intent.OperationId,out var own) && ExactGroupDraft(own) &&
                         ReferenceEquals(own.DisplayWriter,a.Command))) ? drafts : Array.Empty<SummaryMoneyDraft>();
@@ -927,7 +945,8 @@ public partial class EstimateView
                 }
                 var showTotal = computed.View is not null && cohortShown &&
                     (computed.View.Result.Filtered || knownDocument);
-                if (!PublishProjectedSummaryGroups(grid!, _summaryPaintedGroups, computed.Groups, showTotal, Current,computed.GroupWorkLeaves)) return;
+                var groupLeaves=groupWorkDrafts.Any(d=>d.FilteredSystemDisplayCurrent?.Invoke()==false)?null:computed.GroupWorkLeaves;
+                if (!PublishProjectedSummaryGroups(grid!, _summaryPaintedGroups, computed.Groups, showTotal, Current,groupLeaves)) return;
                 var missing = _summaryDisplayMissing = computed.View?.Missing ?? _summaryMissingIndex;
                 // Never quote totals for a different cohort or a guessed contractual sale/SMR.
                 if (showTotal && knownDocument)

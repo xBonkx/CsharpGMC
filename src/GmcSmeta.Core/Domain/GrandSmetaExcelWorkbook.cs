@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using ExcelDataReader;
 
@@ -13,7 +14,7 @@ internal static class GrandSmetaExcelWorkbook
 
     static GrandSmetaExcelWorkbook() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
-    internal static IExcelDataReader Open(string path, CancellationToken ct)
+    internal static IExcelDataReader Open(string path, CancellationToken ct, out string sourceSha256)
     {
         var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
@@ -21,12 +22,15 @@ internal static class GrandSmetaExcelWorkbook
             if (stream.Length is <= 0 or > MaxBytes)
                 throw new InvalidDataException("Недопустимый размер файла КС.");
             ct.ThrowIfCancellationRequested();
-            return Path.GetExtension(path).ToLowerInvariant() switch
-            {
-                ".xls" => ExcelReaderFactory.CreateBinaryReader(stream),
-                ".xlsx" => ExcelReaderFactory.CreateOpenXmlReader(stream),
-                _ => throw new NotSupportedException("Ожидается КС в формате XLS или XLSX.")
-            };
+            var extension = Path.GetExtension(path).ToLowerInvariant();
+            if (extension is not (".xls" or ".xlsx"))
+                throw new NotSupportedException("Ожидается КС в формате XLS или XLSX.");
+            // Hash the same bounded read-only handle used to decode the book, not a separately reopened pathname.
+            sourceSha256 = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+            ct.ThrowIfCancellationRequested();
+            stream.Position = 0;
+            return extension == ".xls" ? ExcelReaderFactory.CreateBinaryReader(stream)
+                : ExcelReaderFactory.CreateOpenXmlReader(stream);
         }
         catch
         {

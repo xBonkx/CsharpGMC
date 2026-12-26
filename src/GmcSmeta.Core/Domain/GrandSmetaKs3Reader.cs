@@ -11,7 +11,7 @@ public static class GrandSmetaKs3Reader
 
     public static GrandSmetaKs3Preview ReadFile(string path, CancellationToken ct = default)
     {
-        using var book = GrandSmetaExcelWorkbook.Open(path, ct);
+        using var book = GrandSmetaExcelWorkbook.Open(path, ct, out var sourceSha256);
         GrandSmetaKs3Preview? preview = null;
         int scannedRows = 0, sheets = 0;
         do
@@ -31,7 +31,7 @@ public static class GrandSmetaKs3Reader
             }
             if (!form) continue;
             if (preview is not null) throw new InvalidDataException("Найдено несколько видимых справок КС-3. Выберите справку явно.");
-            preview = ParseSheet(book.Name, rows);
+            preview = ParseSheet(book.Name, rows) with { SourceSha256 = sourceSha256 };
         } while (book.NextResult());
         return preview ?? throw new InvalidDataException("Не найден видимый лист КС-3 формы 0322001.");
     }
@@ -209,6 +209,8 @@ public sealed record GrandSmetaKs3Preview(string Sheet, GrandSmetaKs3Identity? I
     GrandSmetaXmlScalar Net, GrandSmetaXmlScalar Vat, GrandSmetaXmlScalar Total, IReadOnlyList<string> ReviewReasons)
 {
     public string FormNumber => GrandSmetaKs3Reader.Form;
+    /// <summary>Exact source-file fingerprint; neither group membership nor import receipt is implied.</summary>
+    public string? SourceSha256 { get; init; }
 }
 
 public sealed record GrandSmetaKs2SummaryEvidence(long ActId, GrandSmetaKs3Identity Identity, decimal Net, decimal Vat, decimal Total);

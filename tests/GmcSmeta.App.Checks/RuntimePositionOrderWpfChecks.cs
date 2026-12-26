@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using System.Data;
 using System.Diagnostics;
 using System.IO;
@@ -19,13 +20,13 @@ internal static class RuntimePositionOrderWpfChecks
 {
     internal const string Flag="GMC_INPUT_POSITION_ORDER_WPF_ONLY";
     internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1";
-    private const string Database="GmcSmetaPilot_Test_Dot_PositionOrderWpfNight_20261227",Deployment="270e217985c5427ba3ef99c7175e1812";
-    private static readonly Guid DatabaseGuid=Guid.Parse("7a7f9110-3704-4c17-a488-a0a64275c52c"),Epoch=Guid.Parse("d2c3dce3-a9d8-44b9-97cd-11d6d3fb13d6");
+    private const string Database="GmcSmetaPilot_Test_Dot_PositionOrderProfileNight_20261227",Deployment="82fc44d4c8a14813a4db4f749031f71b";
+    private static readonly Guid DatabaseGuid=Guid.Parse("0c34ee24-0e0a-43f3-b0aa-d90ec3cd318d"),Epoch=Guid.Parse("424f8322-3b51-4b3c-b7b3-1c91957eee19");
     private const int Document=30072,SystemId=42949;
     private static readonly long[] Original=[71124,71125,71126,71127],Moved=[71126,71124,71125,71127],Selection=[71124,71125];
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static string AttemptPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        "GMC_S01_Dot_20261225","smr062-night","position-order-wpf-stage","native-order.consumed");
+        "GMC_S01_Dot_20261225","smr062-night","position-order-profile-stage","native-order.consumed");
     private static DataGrid? watchGrid;
     private static ContextMenu? openedMenu;
     private static int openedCount;
@@ -157,6 +158,16 @@ internal static class RuntimePositionOrderWpfChecks
         }
         finally{if(openedMenu is not null)openedMenu.IsOpen=false;watchGrid=null;}
         cell.Focus();Need(SelectionExact()&&ReferenceEquals(grid.CurrentItem,rows[0]),"context close changed selected block");
+        // Observe the actual existing collection notifications without replacing
+        // a source, intercepting handlers or changing the WPF event order.
+        var sourceRef=grid.ItemsSource;var events=sourceRef as INotifyCollectionChanged;
+        Need(events is not null,"actual mounted observable order source required");
+        var counts=new int[5];
+        void CountChange(object? sender,NotifyCollectionChangedEventArgs e)=>counts[(int)e.Action]++;
+        void CountReport(string phase)=>Console.WriteLine($"POSITION_ORDER_COLLECTION phase={phase} same_source={ReferenceEquals(sourceRef,grid.ItemsSource)} reset={counts[(int)NotifyCollectionChangedAction.Reset]} add={counts[(int)NotifyCollectionChangedAction.Add]} remove={counts[(int)NotifyCollectionChangedAction.Remove]} move={counts[(int)NotifyCollectionChangedAction.Move]} replace={counts[(int)NotifyCollectionChangedAction.Replace]}");
+        events!.CollectionChanged+=CountChange;
+        try
+        {
         using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write,FileShare.Read))
         {
             var bytes=System.Text.Encoding.UTF8.GetBytes($"{DateTime.UtcNow:O} session={owner:N} system={SystemId} selected=71124,71125");
@@ -179,6 +190,7 @@ internal static class RuntimePositionOrderWpfChecks
                 Need(State("_movePreview") is EstimateDocument preview&&preview.Totals==source.Totals&&State("_moveReadbackPending") is true&&
                     History("_scopedUndo").Length==0&&Frame(Moved)&&NativeExact(Read(connection,nonce),Original,0),"pre-ACK exact visible block/selection/totals and untouched native order required");
                 Console.WriteLine($"POSITION_ORDER_PREACK selected=71124,71125 moved=71126,71124,71125,71127 return_ms={returnMs:F2} visible_ms={visibleMs:F2} native_blocked={blocked} selection_retained=True totals_unchanged=True journal=0");
+                CountReport("forward-held");
             }
             finally{tx.Rollback();}
         }
@@ -197,12 +209,16 @@ internal static class RuntimePositionOrderWpfChecks
         Confirm(saved,Original,Moved);
         var terminal=Read(connection,nonce);
         Need(NativeExact(terminal,Moved,1)&&Frame(Moved)&&State("_estimate") is EstimateDocument published&&published.Totals==source.Totals,"terminal order or native collateral changed");
+        CountReport("forward-settled");
         var undo=(Button)page.FindName("UndoButton");Need(undo.IsEnabled,"real own order Undo unavailable");
         undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Until(()=>Idle()&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==1,"actual own toolbar order Undo");
         Confirm(History("_scopedRedo").Single(),Moved,Original);
         var restored=Read(connection,nonce);
         Need(NativeExact(restored,Original,2)&&Frame(Original)&&State("_estimate") is EstimateDocument original&&original.Totals==source.Totals,"full raw order/native graph/visible selection restore missing");
+        CountReport("inverse-settled");
         Console.WriteLine($"PASS REAL_POSITION_ORDER forward=1 own_undo=1 physical_order_fields=4+4 full_graph={baseline.Graph.Cells.Count} rows={baseline.Orders.Count} collateral_exact=True selection_retained=True restored=True journal=2");return 0;
+        }
+        finally{events.CollectionChanged-=CountChange;}
     }
 }

@@ -154,9 +154,10 @@ public partial class ContractDialog : Window
         CompanyCombo.ItemsSource = items;
 
         var selected = current is not null ? items.FirstOrDefault(x => x.Id == current) : null;
-        if (selected is null && current is null)
+        if (_isNew && selected is null && current is null)
         {
-            // Как _company_combo в Python: по умолчанию наша организация «ГМЦ».
+            // Только новый документ получает организацию по умолчанию; NULL
+            // существующего документа сохраняется при правке других реквизитов.
             selected = items.FirstOrDefault(x => x.Title.Contains("ГМЦ", StringComparison.OrdinalIgnoreCase))
                        ?? (items.Count > 1 ? items[1] : items[0]);
         }

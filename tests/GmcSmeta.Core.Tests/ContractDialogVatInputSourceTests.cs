@@ -3,6 +3,18 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ContractDialogVatInputSourceTests
 {
     [Fact]
+    public void ExistingDocumentKeepsUnassignedCompanyWhileNewDocumentGetsDefault()
+    {
+        var source = AppResourceSource.ReadSource("ContractDialog.xaml.cs");
+        Assert.Contains("_isNew = false;", source);
+        Assert.Contains("_isNew = true;", source);
+        Assert.Contains("FillCompanies(companies, info.CompanyId);", source);
+        Assert.Contains("FillCompanies(companies, defaultCompany);", source);
+        Assert.Contains("if (_isNew && selected is null && current is null)", source);
+        Assert.Contains("CompanyCombo.SelectedItem = selected ?? items[0];", source);
+    }
+
+    [Fact]
     public void VatInputIsValidatedBeforeConfirmationAndUsesSharedNullableParser()
     {
         var source = AppResourceSource.ReadSource("ContractDialog.xaml.cs");

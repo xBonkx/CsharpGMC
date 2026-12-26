@@ -18,7 +18,7 @@ public static class GrandSmetaKs2Reader
 
     private static GrandSmetaKs2Preview ReadCore(string path, GrandSmetaXmlEstimate? estimate, CancellationToken ct)
     {
-        using var book = GrandSmetaExcelWorkbook.Open(path, ct);
+        using var book = GrandSmetaExcelWorkbook.Open(path, ct, out var sourceSha256);
         var xml = estimate?.Chapters.SelectMany(c => c.Positions).ToLookup(p => p.Number, StringComparer.Ordinal);
         GrandSmetaKs2Preview? preview = null;
         int scannedRows = 0, sheets = 0;
@@ -109,6 +109,7 @@ public static class GrandSmetaKs2Reader
             preview = new(book.Name, Array.AsReadOnly(positions))
             {
                 HasXmlBasis = xml is not null,
+                SourceSha256 = sourceSha256,
                 NonPositionRows = nonPositions.AsReadOnly()
             };
         } while (book.NextResult());
@@ -129,6 +130,8 @@ public static class GrandSmetaKs2Reader
 public sealed record GrandSmetaKs2Preview(string Sheet, IReadOnlyList<GrandSmetaKs2Row> Rows)
 {
     public bool HasXmlBasis { get; init; }
+    /// <summary>Exact source-file fingerprint for later explicit duplicate review; not an import receipt.</summary>
+    public string? SourceSha256 { get; init; }
     /// <summary>Unclassified visible-table source evidence, not financial totals or additional position rows.</summary>
     public IReadOnlyList<GrandSmetaKs2EvidenceRow> NonPositionRows { get; init; } = Array.Empty<GrandSmetaKs2EvidenceRow>();
 }

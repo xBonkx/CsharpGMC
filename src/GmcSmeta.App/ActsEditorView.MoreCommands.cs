@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Globalization;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -26,6 +25,14 @@ public partial class ActsEditorView
             return null;
         }
         return snapshot.Target;
+    }
+
+    // Use the same numeric input as the grids and the existing AddExtraLine / SqlActExtraCommand limits.
+    internal static (decimal? Quantity, decimal? Price) ReadExtraDraftAmounts(string quantityText, string priceText)
+    {
+        var quantity = NumberText.Parse(quantityText);
+        var price = NumberText.Parse(priceText);
+        return (quantity is > 0.000001m ? quantity : null, price is >= 0m ? price : null);
     }
 
     /// <summary>«Добавить позицию вне сметы…» (acts.add_extra_line): позиция вне КП +
@@ -129,10 +136,7 @@ public partial class ActsEditorView
         panel.Children.Add(sumLabel);
         void UpdateSum()
         {
-            decimal? q = decimal.TryParse(qtyBox.Text.Trim().Replace(',', '.'), NumberStyles.Number,
-                CultureInfo.InvariantCulture, out var qv) ? qv : null;
-            decimal? p = decimal.TryParse(priceBox.Text.Trim().Replace(" ", "").Replace(',', '.'),
-                NumberStyles.Number, CultureInfo.InvariantCulture, out var pv) ? pv : null;
+            var (q, p) = ReadExtraDraftAmounts(qtyBox.Text, priceBox.Text);
             sumLabel.Text = q is not null && p is not null
                 ? Money.Format(decimal.Round(q.Value * p.Value, 2)) + " ₽" : "—";
         }
@@ -164,10 +168,7 @@ public partial class ActsEditorView
         {
             var name = nameBox.Text.Trim();
             var unit = unitBox.Text.Trim();
-            decimal? q = decimal.TryParse(qtyBox.Text.Trim().Replace(',', '.'), NumberStyles.Number,
-                CultureInfo.InvariantCulture, out var qv) ? qv : null;
-            decimal? p = decimal.TryParse(priceBox.Text.Trim().Replace(" ", "").Replace(',', '.'),
-                NumberStyles.Number, CultureInfo.InvariantCulture, out var pv) ? pv : null;
+            var (q, p) = ReadExtraDraftAmounts(qtyBox.Text, priceBox.Text);
             if (name.Length == 0)
             {
                 MessageBox.Show(dialog, "Впишите наименование позиции.", "Позиция вне сметы",
@@ -180,13 +181,13 @@ public partial class ActsEditorView
                     MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
-            if (q is null || q <= 0m)
+            if (q is null)
             {
-                MessageBox.Show(dialog, "Впишите количество числом больше нуля, например 4,11.",
+                MessageBox.Show(dialog, "Впишите количество больше 0,000001, например 4,11.",
                     "Позиция вне сметы", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
-            if (p is null || p < 0m)
+            if (p is null)
             {
                 MessageBox.Show(dialog, "Впишите цену числом, например 4 530,50.",
                     "Позиция вне сметы", MessageBoxButton.OK, MessageBoxImage.Warning);

@@ -18,8 +18,8 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
 {
     private const int Document=30072;
     private const long ASystem=42949,BSystem=42950;
-    private const string Database="GmcSmetaPilot_Test_Dot_GroupWorkFiltered_20261227",Deployment="8c55c87056bb48ee8d947823ba02b4aa";
-    private static readonly Guid DatabaseGuid=Guid.Parse("f2745d84-5328-46c4-829c-a8cfa0bba755"),Epoch=Guid.Parse("ded6b2ef-96ee-42a0-8ed9-87e945165959");
+    private const string Database="GmcSmetaPilot_Test_Dot_GroupWorkFilteredB_20261227",Deployment="8437176c114e45c1bb6ebd978e00d9d4";
+    private static readonly Guid DatabaseGuid=Guid.Parse("7427b3fc-f262-485d-8059-1969e9055fa0"),Epoch=Guid.Parse("015c3636-1ccb-439a-a10d-45a29cfc2112");
     private static readonly long[] A=[71124,71125,71126],B=[71129,71131];
     private static readonly long[] FullA=[71124,71125,71126,71127],FullB=[71128,71129,71130,71131];
     private static readonly long[] Ids=[..FullA,..FullB];
@@ -148,7 +148,7 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
             return (open,accepted);
         }
         Console.WriteLine($"FILTERED_GROUP_GATE A_standalone={Gate("SummaryCellAllowed",Header(ASystem),"w_usell")} B_standalone={Gate("SummaryCellAllowed",Header(BSystem),"w_ucost")} A_common={Gate("SummaryGroupWorkAvailable",Header(ASystem),"w_usell")} B_common={Gate("SummaryGroupWorkAvailable",Header(BSystem),"w_ucost")}");
-        bool preFrame=false,secondOpen=false,blocked=false;
+        bool preFrame=false,secondOpen=false,blocked=false;Func<bool>? filteredWitness=null;bool witnessWasCurrent=false;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -172,6 +172,10 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
                 secondOpen=Gesture(BSystem,"w_ucost","8",false).Opened;
                 timer.Restart();Program.PumpUntil(()=>Unsafe()||Exact(true,false)||timer.ElapsedMilliseconds>800,"filtered local group frame");
                 preFrame=Exact(true,true);
+                var heldDrafts=(System.Collections.IDictionary)S("_summaryMoneyDrafts")!;
+                filteredWitness=heldDrafts.Count==1 ? M(heldDrafts.Values.Cast<object>().Single(),"FilteredSystemDisplayCurrent") as Func<bool>:null;
+                witnessWasCurrent=filteredWitness?.Invoke()==true;
+                Console.WriteLine($"FILTERED_GROUP_DISPLAY_WITNESS current={witnessWasCurrent}");
                 Need(!Unsafe()&&ReferenceEquals(source,grid.ItemsSource)&&History("_scopedUndo").Length==0&&Read().Journal==0&&ledger.Count==0,
                     "filtered held owner/journal changed before release");
                 Console.WriteLine($"FILTERED_GROUP_PREACK actual_wait={blocked} second_editor={secondOpen} exact_frame={preFrame} journal=0");
@@ -184,7 +188,8 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
         var after=original;foreach(var change in desired)after=after.ProjectCell(change);
         Same(Read(saved),after,changed:true,journal:1,"saved filtered group");
         Need(Current()&&Exact(true,true),"filtered native mounted save differs");
-        Console.WriteLine("FILTERED_GROUP_SAVE native_exact=true own_receipt=true complete_selector=true");
+        bool retired=filteredWitness?.Invoke()==false;
+        Console.WriteLine($"FILTERED_GROUP_SAVE native_exact=true own_receipt=true complete_selector=true old_display_retired={retired}");
         var undo=(Button)page.FindName("UndoButton");Need(undo.IsEnabled,"actual filtered group Undo unavailable");
         undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Program.PumpUntil(()=>Unsafe()||Idle()&&History("_scopedUndo").Length==0,"actual filtered group own Undo");
@@ -193,7 +198,9 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
         var inverse=History("_scopedRedo").Single();Verify(inverse,true);
         Same(Read(inverse),original,changed:false,journal:2,"own filtered group inverse");
         Need(Current()&&Exact(false,true),"filtered mounted original not restored");
-        Console.WriteLine($"PASS FILTERED_GROUP_EXISTING_NATIVE own_save_undo=2 exact_native_graph=true exact_mounted=true preACK_frame={preFrame} next_editor={secondOpen}; next command was not submitted");
+        Need(preFrame&&witnessWasCurrent&&retired&&filteredWitness?.Invoke()==false&&!secondOpen,
+            "filtered preACK leaf/current witness or former owner retirement differs; native own inverse already restored");
+        Console.WriteLine($"PASS FILTERED_GROUP_EXISTING_NATIVE own_save_undo=2 exact_native_graph=true exact_mounted=true preACK_frame={preFrame} next_editor={secondOpen} retired_display=true; next command was not submitted");
         return 0;
 
         void Verify((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,bool inverse)

@@ -2093,7 +2093,7 @@ public partial class EstimateView
                         if (!Current()) return;
                         var exact = BeginAdmittedSummaryGroupRate(edit,rates,groupMoney);
                         if (!Current()) { NotifyPendingCellOutcome(exact,PendingCellOutcome.Rejected); return; }
-                        pricePreview = WithSummaryDraft(exact,prepared,groupDraft!);
+                        pricePreview = WithSummaryDraft(exact,prepared,groupDraft!,groupEdit:edit);
                     });
             }
             else

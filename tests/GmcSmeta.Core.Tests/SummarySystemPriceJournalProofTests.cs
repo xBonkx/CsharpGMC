@@ -652,6 +652,7 @@ public sealed class SummarySystemPriceJournalProofTests
     [InlineData(SqlPositionNumericField.WorkSell,SqlCostGroupMode.System,true,false)]
     [InlineData(SqlPositionNumericField.WorkCost,SqlCostGroupMode.Same,false,false)]
     [InlineData(SqlPositionNumericField.SalePrice,SqlCostGroupMode.System,false,false)]
+    [InlineData(SqlPositionNumericField.SalePrice,SqlCostGroupMode.System,true,false)]
     public void OnlyCompleteSystemWorkSelectorsOwnTheDistinctReadbackMarker(SqlPositionNumericField field,
         SqlCostGroupMode mode,bool filtered,bool expected)
     {
@@ -662,8 +663,14 @@ public sealed class SummarySystemPriceJournalProofTests
             :SqlCostGroupOriginal.FromOwnedSummary([cell],mode,name:"P",unit:cell.Identity.Unit.Value as string);
         var command=Build(cell,group);
         Assert.Equal(expected,command.IsOwnedSummarySystemWorkGroup);
+        var filteredDisplay=filtered && mode==SqlCostGroupMode.System && field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell);
+        Assert.Equal(filteredDisplay,command.MatchesOwnedFilteredSummarySystemWorkGroup(14,[15L]));
+        Assert.False(command.MatchesOwnedFilteredSummarySystemWorkGroup(99,[15L]));
+        Assert.False(command.MatchesOwnedFilteredSummarySystemWorkGroup(14,[16L]));
+        Assert.False(command.MatchesOwnedFilteredSummarySystemWorkGroup(14,[15L,16L]));
         var inverse=command.CreateInverse(command.Intent.ClientSessionId,Confirm(command),Guid.NewGuid());
         Assert.Equal(expected,inverse.IsOwnedSummarySystemWorkGroup);
+        Assert.Equal(filteredDisplay,inverse.MatchesOwnedFilteredSummarySystemWorkGroup(14,[15L]));
         Assert.Equal(command.HasDisplayedGroup,inverse.HasDisplayedGroup);
     }
 

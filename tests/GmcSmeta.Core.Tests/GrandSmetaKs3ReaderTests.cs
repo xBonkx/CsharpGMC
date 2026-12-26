@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Xml.Linq;
 using GmcSmeta.Core.Domain;
 
@@ -17,6 +18,7 @@ public sealed class GrandSmetaKs3ReaderTests
     {
         var p = GrandSmetaKs3Reader.ReadFile(Fixture(ext));
         Assert.Equal("Сводка проверки", p.Sheet);
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Fixture(ext)))).ToLowerInvariant(),p.SourceSha256);
         Assert.Equal("0322001", p.FormNumber);
         Assert.Empty(p.ReviewReasons);
         Assert.Equal(new GrandSmetaKs3Identity("17", new DateOnly(2026, 4, 28), new("Объект", "Проверка КС"),
@@ -82,6 +84,8 @@ public sealed class GrandSmetaKs3ReaderTests
                 sheet.Save(output);
             }
             var p = GrandSmetaKs3Reader.ReadFile(path);
+            Assert.NotEqual(GrandSmetaKs3Reader.ReadFile(Fixture("xlsx")).SourceSha256,p.SourceSha256);
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant(),p.SourceSha256);
             Assert.NotEmpty(p.ReviewReasons);
             Assert.Equal(missing ? null : 720802.93m, p.Vat.DecimalValue);
             Assert.Contains(p.ReviewReasons, s => s.Contains(missing ? "Пересохраните" : "не сходятся"));

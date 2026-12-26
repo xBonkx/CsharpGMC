@@ -192,6 +192,50 @@ internal static class ContractDialogLegalDefaultsChecks
         finally { host.Close(); }
     }
 
+    private static void CheckCompanyDefault(string kind)
+    {
+        CompanyInfo[] companies = [new(1, "Other company", 18m), new(2, "ГМЦ", 22m)];
+        ObjectTag[] tags = [new("", "Synthetic")];
+        bool newDocument = kind == "new-default";
+        bool assigned = kind == "existing-assigned";
+        bool choose = kind == "existing-explicit-assignment";
+        long? beforeCompany = assigned ? 1L : null;
+        var info = new ContractInfo(21, 13, "kp", "DOC", "02.02.2026", "Before",
+            beforeCompany, null, 7.5, "Before note", "", false, null, "sum", 0, 0,
+            0, "", 0, null, "", "");
+        var dialog = newDocument
+            ? new ContractDialog("Synthetic", Array.Empty<(long Id, string Title, string Kind)>(), companies, tags)
+            : new ContractDialog("Synthetic", info, companies, tags, [], false);
+        dialog.ShowInTaskbar = false;
+        dialog.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        Exception? failure = null;
+        bool exercised = false;
+        long? initialCompany = newDocument ? 2L : beforeCompany;
+        var initialVat = newDocument ? 22m : 7.5m;
+        dialog.Loaded += (_, _) => dialog.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            try
+            {
+                Need(dialog.SelectedCompanyId == initialCompany && dialog.VatValue() == initialVat,
+                    "opening dialog changed company or custom VAT: " + kind);
+                if (choose) ((ComboBox)dialog.FindName("CompanyCombo")).SelectedIndex = 2;
+                ((TextBox)dialog.FindName("NameBox")).Text = "Edited name";
+                if (!newDocument) ((TextBox)dialog.FindName("NoteBox")).Text = "Edited note";
+                exercised = true;
+                ((Button)dialog.FindName("OkButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            catch (Exception ex) { failure = ex; dialog.Close(); }
+        }));
+        var accepted = dialog.ShowDialog();
+        if (failure is not null) throw failure;
+        Need(exercised && accepted == true && dialog.Result is not null, "actual company default OK: " + kind);
+        var value = dialog.Result!;
+        Need(value.Kind == "kp" && value.Name == "Edited name" && value.Note == (newDocument ? "" : "Edited note") &&
+            value.CompanyId == (choose ? 2L : initialCompany) && value.VatRate == (choose ? 22m : initialVat),
+            "actual company or VAT leaked from an unrelated edit: " + kind);
+        Console.WriteLine("PASS CONTRACT COMPANY DEFAULT " + kind);
+    }
+
     internal static void Run()
     {
         foreach (var kind in new[] {"legacy-empty","explicit-selected","explicit-unselected","explicit-duplicate"})
@@ -202,5 +246,8 @@ internal static class ContractDialogLegalDefaultsChecks
         Console.WriteLine("CONTRACT_LEGAL_DEFAULTS_RESULT 4/4 actual modal, explicit/legacy results and distinct labels; no SQL");
         CheckActualCardAndExcel();
         Console.WriteLine("LEGAL_SELECTION_CAPTION_RESULT 3/3 actual ContractDialog/card/Excel distinct labels and exact selected IDs; no SQL/workbook I/O");
+        foreach (var kind in new[] {"existing-unassigned", "existing-assigned", "existing-explicit-assignment", "new-default"})
+            CheckCompanyDefault(kind);
+        Console.WriteLine("CONTRACT_COMPANY_DEFAULT_RESULT 4/4 existing NULL/assigned/explicit choice and new default; actual modal no SQL");
     }
 }

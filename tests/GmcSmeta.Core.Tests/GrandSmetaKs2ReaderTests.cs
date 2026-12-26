@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
 using GmcSmeta.Core.Domain;
@@ -37,6 +38,7 @@ public sealed class GrandSmetaKs2ReaderTests
         var preview = GrandSmetaKs2Reader.ReadFile(Fixture(ext), xml);
         Assert.Equal("Проверка 42", preview.Sheet);
         Assert.True(preview.HasXmlBasis);
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Fixture(ext)))).ToLowerInvariant(),preview.SourceSha256);
         Assert.Equal(46, preview.Rows.Count);
         Assert.All(preview.Rows, row =>
         {
@@ -63,6 +65,8 @@ public sealed class GrandSmetaKs2ReaderTests
     {
         var preview = GrandSmetaKs2Reader.ReadFile(Fixture(ext));
         Assert.False(preview.HasXmlBasis);
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Fixture(ext)))).ToLowerInvariant(),preview.SourceSha256);
+        Assert.Equal(GrandSmetaKs2Reader.ReadFile(Fixture(ext),Estimate()).SourceSha256,preview.SourceSha256);
         Assert.Equal(46,preview.Rows.Count);
         Assert.All(preview.Rows,row =>
         {
@@ -80,6 +84,37 @@ public sealed class GrandSmetaKs2ReaderTests
         Assert.Equal(9,preview.NonPositionRows.Count);
         Assert.Equal("Итого по акту",preview.NonPositionRows[^1].Cells[3]);
         Assert.Equal("29578",preview.NonPositionRows[^1].Cells[14]);
+    }
+
+    [Fact]
+    public void ReadFile_SourceFingerprintIsIndependentOfFilenameButChangesWithCachedSourceBytes()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"gmc-grand-renamed-{Guid.NewGuid():N}.xlsx");
+        try
+        {
+            var original=GrandSmetaKs2Reader.ReadFile(Fixture("xlsx"));
+            File.Copy(Fixture("xlsx"),path);
+            Assert.Equal(original.SourceSha256,GrandSmetaKs2Reader.ReadFile(path).SourceSha256);
+            using(var zip=ZipFile.Open(path,ZipArchiveMode.Update))
+            {
+                var old=zip.GetEntry("xl/worksheets/sheet1.xml")!;
+                XDocument sheet;
+                using(var input=old.Open()) sheet=XDocument.Load(input);
+                XNamespace ns=sheet.Root!.Name.Namespace;
+                sheet.Descendants(ns+"c").Single(c=>(string?)c.Attribute("r")=="O65").Element(ns+"v")!.Value="29579";
+                old.Delete();
+                using var output=zip.CreateEntry("xl/worksheets/sheet1.xml").Open();
+                sheet.Save(output);
+            }
+            var edited=GrandSmetaKs2Reader.ReadFile(path);
+            Assert.NotEqual(original.SourceSha256,edited.SourceSha256);
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant(),edited.SourceSha256);
+            Assert.Equal(original.Rows.Select(r=>r.EstimateNumber),edited.Rows.Select(r=>r.EstimateNumber));
+            Assert.Equal("29579",edited.NonPositionRows[^1].Cells[14]);
+            Assert.Equal("29578",original.NonPositionRows[^1].Cells[14]);
+            Assert.All(edited.Rows,row=>Assert.Null(row.MatchedPosition));
+        }
+        finally { File.Delete(path); }
     }
 
     [Fact]

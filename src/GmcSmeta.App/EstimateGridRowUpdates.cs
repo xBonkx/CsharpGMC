@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Windows.Controls;
 using System.Windows;
+using GmcSmeta.Core;
 
 namespace GmcSmeta.App;
 
@@ -196,6 +197,9 @@ internal static class EstimateGridRowUpdates
             ? (BatchRows<EditableEstimateRow>)grid.ItemsSource : null;
         if (reusable is not null && GridRowSequence.SameReferences(reusable, next)) return true;
 
+        // Measure the full move/bulk publication only when the existing trace
+        // is enabled. No change to its selection fence or collection policy.
+        using var captureTrace = preserveAllSelection ? StartupTrace.Measure("estimate_ui_full_order_capture") : null;
         var viewport = preserveViewport ? GridViewportOffsets.Capture(grid) : null;
         var primary = grid.SelectedItem is EditableEstimateRow selectedPrimary &&
             GridSelectionScope.IsCurrentRow(grid, selectedPrimary) ? selectedPrimary : null;
@@ -220,14 +224,22 @@ internal static class EstimateGridRowUpdates
         if (generation != version.Value || !ReferenceEquals(grid.ItemsSource, previousSource) ||
             GridEditInteraction.HasLayoutBlockingEdit(grid)) return false;
         var canRestore = BeginSelectionPublication(grid, expected);
-        if (reusable is not null)
-            reusable.ReplaceSnapshot(next);
-        else
-            grid.ItemsSource = expected;
-        if (RestoreDeleteSelection(grid, targets, neighbor, previousCell.Column, canRestore))
+        captureTrace?.Dispose();
+        using (preserveAllSelection ? StartupTrace.Measure(reusable is not null
+            ? "estimate_ui_full_order_reset_existing" : "estimate_ui_full_order_assign_source") : null)
         {
-            if (anchors is not null) viewport?.RestoreReferenceAnchorDeferred(grid, anchors, canRestore);
-            else viewport?.Restore(grid, canRestore);
+            if (reusable is not null)
+                reusable.ReplaceSnapshot(next);
+            else
+                grid.ItemsSource = expected;
+        }
+        using (preserveAllSelection ? StartupTrace.Measure("estimate_ui_full_order_restore_selection") : null)
+        {
+            if (RestoreDeleteSelection(grid, targets, neighbor, previousCell.Column, canRestore))
+            {
+                if (anchors is not null) viewport?.RestoreReferenceAnchorDeferred(grid, anchors, canRestore);
+                else viewport?.Restore(grid, canRestore);
+            }
         }
         // Another publication may supersede this one in a synchronous WPF
         // callback. Its selection and source must not be overwritten.
