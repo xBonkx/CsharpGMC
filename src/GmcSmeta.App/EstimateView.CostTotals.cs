@@ -500,10 +500,12 @@ public partial class EstimateView
             _totalsSourceSummary = null; // legacy cache; S-01 retains the typed source on financial.Opening
             // A read that reproduces the shown figures keeps the bound row
             // instances and tiles as they are.
-            var openingPaint = TryConfirmTotalsOpening(financial, PublicationCurrent);
-            if (!PublicationCurrent()) return;
-            if (!openingPaint && !TotalsRowsCurrent(data))
-                TotalsShow(preserveRows: true, publicationCurrent: PublicationCurrent);
+            if (!TryConfirmTotalsOpening(financial, PublicationCurrent))
+            {
+                if (!PublicationCurrent()) return;
+                if (!TotalsRowsCurrent(data))
+                    TotalsShow(preserveRows: true, publicationCurrent: PublicationCurrent);
+            }
             if (!PublicationCurrent()) return;
             if (financial.HistoryLost) ClearScopedEstimateHistory();
             _totalsFeedOwner = owner;
