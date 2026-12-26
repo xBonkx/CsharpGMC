@@ -21,13 +21,19 @@ internal static class RuntimeInlineGroupedStageChecks
 {
     internal static bool SetupRequested=>Environment.GetEnvironmentVariable("GMC_INPUT_INLINE_GROUP_STAGE_SETUP")=="1";
     internal static bool RunRequested=>Environment.GetEnvironmentVariable("GMC_INPUT_INLINE_GROUP_STAGE_ONLY")=="1";
-    private sealed record Fixture(string Database,Guid DatabaseGuid,string Deployment,Guid Epoch,string Manifest,bool TraceRequired);
+    private sealed record Fixture(string Database,Guid DatabaseGuid,string Deployment,Guid Epoch,string Manifest,bool TraceRequired,bool Transfer=false);
     private static readonly Fixture FixtureA=new("GmcSmetaPilot_Test_Dot_InlineGroupStage_20261227A",
         Guid.Parse("2fd240ca-23a0-44d8-a424-b3c6d40641fa"),"25b4bdc1b187476a950d362be2627277",
         Guid.Parse("ee4e6331-41a9-4c73-8cdb-66ceb1cd39c6"),"inlineGroupStageA-created.json",false);
     private static readonly Fixture FixtureB=new("GmcSmetaPilot_Test_Dot_InlineGroupStage_20261227B",
         Guid.Parse("22bddd3a-b057-4829-8d44-de6d17e288c5"),"510e04614ff84dfabfdb16062fc9a4f4",
         Guid.Parse("a72aaccd-9066-4d4e-aa44-f4d3fedea94d"),"inlineGroupStageB-created.json",true);
+    private static readonly Fixture FixtureTransferA=new("GmcSmetaPilot_Test_Dot_StageTransfer_20261227A",
+        Guid.Parse("bab189e9-874e-4db4-a100-f8b044c93ce5"),"243ef40b541c4a9e9a269f65fa987e33",
+        Guid.Parse("b1c15ae2-27fa-4207-9d01-965ab3e6a3fd"),"stageTransferA-created.json",false,true);
+    private static readonly Fixture FixtureTransferB=new("GmcSmetaPilot_Test_Dot_StageTransfer_20261227B",
+        Guid.Parse("8e854ca3-411c-4d2c-a6d8-f39f3427aec0"),"12e823a4734f45648f6f7e5c7ae7fa15",
+        Guid.Parse("1ea3075e-02a5-4124-b8d4-eb1f957fafa6"),"stageTransferB-created.json",false,true);
     private static Fixture? _fixture;
     private static Fixture CurrentFixture=>_fixture??throw new InvalidOperationException("Exact inline stage fixture not selected");
     private static string Database=>CurrentFixture.Database;
@@ -47,17 +53,20 @@ internal static class RuntimeInlineGroupedStageChecks
     private static SqlWriteTarget P(long id,string field)=>new(SqlWriteEntity.Position,id,field);
     private static string ManifestPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "GMC_S01_Dot_20261225",CurrentFixture.Manifest);
-    private sealed record Manifest(string Database,Guid DatabaseGuid,string Deployment,Guid Epoch,int Document,
+    internal sealed record Manifest(string Database,Guid DatabaseGuid,string Deployment,Guid Epoch,int Document,
         long[] Group,long Stage,long OtherStage,Guid StageOperation,Guid OtherStageOperation,
         Guid AllocationOperation,Guid OtherAllocationOperation,long[] Copies,long[] OtherCopies,long Journal);
-    private sealed record Native(SqlServerStages.ScopedDistribution Distribution,SqlLinkedFinancialGraph.Snapshot Graph,long Journal);
+    internal sealed record Native(SqlServerStages.ScopedDistribution Distribution,SqlLinkedFinancialGraph.Snapshot Graph,long Journal);
 
     // Called before the runtime opens even its ordinary startup connection.
     internal static void RequireTarget(string catalog,Guid databaseGuid,string deployment,Guid epoch,int document)
     {
-        var selected=new[]{FixtureA,FixtureB}.SingleOrDefault(f=>f.Database==catalog&&f.DatabaseGuid==databaseGuid&&
+        var selected=new[]{FixtureA,FixtureB,FixtureTransferA,FixtureTransferB}.SingleOrDefault(f=>f.Database==catalog&&f.DatabaseGuid==databaseGuid&&
             f.Deployment==deployment&&f.Epoch==epoch)
             ??throw new InvalidOperationException("Exact reviewed inline stage fixture identity required");
+        var transfer=Environment.GetEnvironmentVariable("GMC_INPUT_INLINE_GROUP_STAGE_TRANSFER");
+        Need(selected.Transfer?transfer=="1":string.IsNullOrEmpty(transfer),
+            "transfer mode requires its separately reviewed fresh test fixture");
         Need(SetupRequested!=RunRequested && Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
             document==Parent&&(_fixture is null||ReferenceEquals(_fixture,selected))&&
             (!RunRequested||!selected.TraceRequired||StartupTrace.Enabled), "exact fresh isolated setup/run identity and requested trace required");
@@ -121,7 +130,7 @@ internal static class RuntimeInlineGroupedStageChecks
         using var r=cmd.ExecuteReader();
         Need(r.Read()&&SqlInteger.ReadInt64(r,0)==stage&&!r.Read()&&!r.NextResult(),"stage creation marker differs");
     }
-    private static void VerifyJournal(SqlConnection conn,SqlTransaction? tx,Guid session,SqlWriteIntent intent,SqlWriteExecutionResult result)
+    internal static void VerifyJournal(SqlConnection conn,SqlTransaction? tx,Guid session,SqlWriteIntent intent,SqlWriteExecutionResult result)
     {
         var receipt=SqlWriteReceipt.RequireConfirmed(session,intent,result);
         using var cmd=new SqlCommand("SELECT request_hash,receipt_version,outcome,receipt FROM dbo.gmc_write_operations WHERE operation_id=@op AND client_session_id=@session",conn,tx);
@@ -233,7 +242,7 @@ internal static class RuntimeInlineGroupedStageChecks
         return 0;
     }
 
-    private static Native Read(string cs,string nonce)
+    internal static Native Read(string cs,string nonce)
     {
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
@@ -278,6 +287,8 @@ internal static class RuntimeInlineGroupedStageChecks
             tx.Commit();
         }
         var baseline=Read(cs,nonce);
+        if(CurrentFixture.Transfer)
+            return RuntimeStageSelectionTransferChecks.Run(page,cs,nonce,manifest,baseline);
         int index=baseline.Distribution.Stages.ToList().FindIndex(s=>s.Id==manifest.Stage);
         int otherIndex=baseline.Distribution.Stages.ToList().FindIndex(s=>s.Id==manifest.OtherStage);
         Need(index>=0&&otherIndex>=0&&index!=otherIndex&&baseline.Distribution.Stages.Count==2&&

@@ -51,10 +51,12 @@ internal static class RuntimeInputBurstChecks
                !builder.InitialCatalog.StartsWith("GmcSmetaPilot_Test_",StringComparison.Ordinal)) throw new InvalidOperationException("Use a disposable local measurement database");
             linkedTrace?.RequireTarget(builder.InitialCatalog,Env("GMC_INPUT_DATABASE_GUID"),Env("GMC_COST_DEPLOYMENT"),Env("GMC_COST_EPOCH"),Env("GMC_COST_DOCUMENT"));
             bool inlineGroupedStage=RuntimeInlineGroupedStageChecks.SetupRequested||RuntimeInlineGroupedStageChecks.RunRequested;
+            if(!inlineGroupedStage && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_INPUT_INLINE_GROUP_STAGE_TRANSFER")))
+                throw new InvalidOperationException("Stage transfer requires an explicit inline-group setup or run selector");
             if(inlineGroupedStage)
             {
                 var stageSelectors=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                {"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID","GMC_INPUT_INLINE_GROUP_STAGE_SETUP","GMC_INPUT_INLINE_GROUP_STAGE_ONLY"};
+                {"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID","GMC_INPUT_INLINE_GROUP_STAGE_SETUP","GMC_INPUT_INLINE_GROUP_STAGE_ONLY","GMC_INPUT_INLINE_GROUP_STAGE_TRANSFER"};
                 if(Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name=>
                     name.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!stageSelectors.Contains(name)&&
                     !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))))

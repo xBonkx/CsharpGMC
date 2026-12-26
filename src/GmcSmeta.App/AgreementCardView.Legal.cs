@@ -22,6 +22,15 @@ public partial class AgreementCardView
         _pendingPdfResult = null;
     }
 
+    // Button availability is derived from the exact selected legal file
+    // context, not from permission to edit unrelated card fields.
+    private bool HasLegalPdfContext(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
+        snapshot is { LegalEnabled: true, RequiresLegalSelection: false, SelectedLegal: not null } &&
+        (_scopedNonce is null || snapshot.ScopedPdfHistory is not null);
+
+    private bool CanOpenLegalPdf(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
+        HasLegalPdfContext(snapshot) && snapshot.SignedLegalFiles.Count != 0;
+
     private void InitializeLegal(SqlServerWorkspace.AgreementCardSnapshot snapshot)
     {
         _loadingLegal = true;
@@ -29,6 +38,8 @@ public partial class AgreementCardView
         {
             LegalSelectorPanel.Visibility = LegalDetailsPanel.Visibility = LegalCompanySelector.Visibility = snapshot.LegalEnabled ? Visibility.Visible : Visibility.Collapsed;
             CompanyBox.Visibility = snapshot.LegalEnabled ? Visibility.Collapsed : Visibility.Visible;
+            AddLegalPdfButton.IsEnabled = HasLegalPdfContext(snapshot);
+            OpenLegalPdfButton.IsEnabled = CanOpenLegalPdf(snapshot);
             AgreementNumberBox.IsReadOnly = AgreementDateBox.IsReadOnly = !snapshot.LegalEnabled;
             LegalSelector.ItemsSource = snapshot.LegalCards;
             LegalSelector.SelectedValue = snapshot.SelectedLegal?.Id;
@@ -105,13 +116,13 @@ public partial class AgreementCardView
         if (_saving || _loadingCard || _pendingPdf is not null || _ownedLegalCreateDraft || _ownedLegalCreatePending is not null ||
             _snapshot is not { SelectedLegal: { } legal } snapshot)
         { StatusText.Text = "Сначала сохраните договор."; return; }
-        if (_scopedNonce is not null && snapshot.ScopedPdfHistory is null) return;
+        if (!HasLegalPdfContext(snapshot)) return;
         if (_scopedNonce is null && HasUnsavedChanges() || HasUnsavedOwnedSubject(snapshot))
         { StatusText.Text = "Сначала сохраните реквизиты и папку документов."; return; }
         var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "PDF (*.pdf)|*.pdf", Title = "Подписанный договор" };
         if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
         if (!CardSnapshotCurrent(visit, snapshot) || _saving || _loadingCard || _pendingPdf is not null || _ownedLegalCreatePending is not null ||
-            _ownedLegalCreateDraft ||
+            _ownedLegalCreateDraft || !HasLegalPdfContext(snapshot) ||
             (_scopedNonce is null && HasUnsavedChanges()) || HasUnsavedOwnedSubject(snapshot)) return;
         var source = dialog.FileName;
         _saving = true;
@@ -351,7 +362,7 @@ public partial class AgreementCardView
     {
         var visit = _cardVisit;
         if (!CardVisitCurrent(visit) || _saving || _loadingCard || _pendingPdf is not null || _snapshot is not { SelectedLegal: { } legal } snapshot ||
-            snapshot.SignedLegalFiles.Count == 0) return;
+            !CanOpenLegalPdf(snapshot)) return;
         _saving = true;
         try
         {

@@ -358,7 +358,7 @@
                 </Border>
                 <Grid>
                 <DataGrid x:Name="EstimateGrid" CanUserReorderColumns="True" FrozenColumnCount="1" ClipToBounds="True" local:AdaptiveGridRowHeight.Enabled="True" MinColumnWidth="36" BorderThickness="0" Background="White"
-                          ContextMenuOpening="EstimateGrid_ContextMenuOpening" Sorting="EstimateGrid_Sorting"
+                          ContextMenuOpening="EstimateGrid_ContextMenuOpening" Sorting="EstimateGrid_Sorting" SelectionChanged="EstimateGrid_InlineStageSelectionChanged"
                        AllowDrop="True"
                        PreviewMouseLeftButtonDown="EstimateGrid_DragMouseDown"
                        PreviewMouseLeftButtonUp="EstimateGrid_DragMouseUp"

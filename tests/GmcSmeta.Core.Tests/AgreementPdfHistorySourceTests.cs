@@ -75,6 +75,22 @@ public sealed class AgreementPdfHistorySourceTests
     }
 
     [Fact]
+    public void PdfButtonsUseSameExactContextAsTheExistingHandlers()
+    {
+        var xaml=ReadSource("src/GmcSmeta.App/AgreementCardView.xaml");
+        Assert.Contains("x:Name=\"AddLegalPdfButton\" IsEnabled=\"False\"",xaml);
+        Assert.Contains("x:Name=\"OpenLegalPdfButton\" IsEnabled=\"False\"",xaml);
+        var ui=ReadSource("src/GmcSmeta.App/AgreementCardView.Legal.cs");
+        Assert.Contains("snapshot is { LegalEnabled: true, RequiresLegalSelection: false, SelectedLegal: not null }",ui);
+        Assert.Contains("(_scopedNonce is null || snapshot.ScopedPdfHistory is not null)",ui);
+        Assert.Contains("HasLegalPdfContext(snapshot) && snapshot.SignedLegalFiles.Count != 0",ui);
+        Assert.Contains("AddLegalPdfButton.IsEnabled = HasLegalPdfContext(snapshot);",ui);
+        Assert.Contains("OpenLegalPdfButton.IsEnabled = CanOpenLegalPdf(snapshot);",ui);
+        Assert.Contains("if (!HasLegalPdfContext(snapshot)) return;",ui);
+        Assert.Contains("!CanOpenLegalPdf(snapshot)) return;",ui);
+    }
+
+    [Fact]
     public void MultipleFileSelectionHasNoImplicitOpenOrWrites()
     {
         var dialog = ReadSource("src/GmcSmeta.App/AgreementPdfVersionDialog.cs");

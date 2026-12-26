@@ -86,6 +86,17 @@ public partial class EstimateView
         return ids;
     }
 
+    // Selection can change without loading or writing any allocation. Keep
+    // the existing stage buttons/guards in sync from the actual row event;
+    // no new owner, SQL read or button rebuild on the same snapshot.
+    private void EstimateGrid_InlineStageSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ReferenceEquals(sender, EstimateGrid) || !ReferenceEquals(e.OriginalSource, EstimateGrid) ||
+            e.AddedItems.Count == 0 && e.RemovedItems.Count == 0 || _detached ||
+            !_inlineStagesOn || _visibleEstimateMode != "estimate" || _inlineStagesData is null) return;
+        RefreshInlineStagesSelectionButtons();
+    }
+
     private void RefreshInlineStagesSelectionButtons()
     {
         using var trace = StartupTrace.MeasureElapsed("stage_inline_selection_buttons");

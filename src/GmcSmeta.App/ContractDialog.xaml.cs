@@ -295,12 +295,21 @@ public partial class ContractDialog : Window
             return;
         }
 
+        if (!TryReadVatInput(out var vat))
+        {
+            MessageBox.Show(this, "Введите корректную ставку НДС.",
+                "НДС", MessageBoxButton.OK, MessageBoxImage.Warning);
+            VatBox.Focus();
+            VatBox.SelectAll();
+            return;
+        }
+
         var kind = SelectedKind();
         var copyFrom = _isNew && CopyRadio.IsChecked == true ? SelectedId(SourceCombo) : null;
         Result = new ContractDialogResult(kind, _preserveLegacyLegalMetadata && kind=="main" && _legacyLegalMetadata is { } original ? original.Number : NumberBox.Text.Trim(),
             _preserveLegacyLegalMetadata && kind=="main" && _legacyLegalMetadata is { } originalDate ? originalDate.Date : date, NameBox.Text.Trim(),
             _preserveLegacyLegalMetadata && kind=="main" && _legacyLegalMetadata is { } originalCompany ? originalCompany.Company : SelectedId(CompanyCombo), kind == "dop" ? SelectedId(BaseCombo) : null,
-            VatValue(), NoteBox.Text, (TagCombo.SelectedItem as TagItem)?.Key ?? "", copyFrom) { AgreementId = kind == "main" && LegalAgreementCombo.SelectedValue is long agreementId ? agreementId : null, AnnexNumber = kind == "main" ? LegalAnnexNumberBox.Text.Trim() : "" };
+            vat, NoteBox.Text, (TagCombo.SelectedItem as TagItem)?.Key ?? "", copyFrom) { AgreementId = kind == "main" && LegalAgreementCombo.SelectedValue is long agreementId ? agreementId : null, AnnexNumber = kind == "main" ? LegalAnnexNumberBox.Text.Trim() : "" };
         DialogResult = true;
     }
 
@@ -311,10 +320,14 @@ public partial class ContractDialog : Window
 
     internal long? SelectedCompanyId => SelectedId(CompanyCombo);
 
-    internal decimal? VatValue()
+    internal decimal? VatValue() => GmcSmeta.Core.NumberText.Parse(VatBox.Text);
+
+    internal bool TryReadVatInput(out decimal? value)
     {
-        var text = VatBox.Text.Trim().Replace(',', '.');
-        return decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out var value)
-            ? value : null;
+        value = VatValue();
+        // A blank is the existing unspecified-rate fallback; malformed editable
+        // input is not a request for that fallback. Noneditable fields aren't validated.
+        return VatBox.Visibility != Visibility.Visible || VatBox.IsReadOnly || !VatBox.IsEnabled ||
+            string.IsNullOrWhiteSpace(VatBox.Text) || value.HasValue;
     }
 }

@@ -43,15 +43,28 @@ internal static class AgreementPdfCancelChecks
         var basis = new SqlOwnedAgreementSubjectCommand.Original(epoch, 13, 17, 19, "01", legal.Subject);
         var files = new SqlServerAgreementFiles.SignedFile[]
         {
-            new(1, "first.pdf", @"X:\nonexistent-qa.pdf", DateTime.UnixEpoch),
+            new(1, "first.pdf", @"X:\nonexistent-qa.pdf", DateTime.UnixEpoch)
+                { Hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("%PDF-1.7 synthetic A"u8)) },
             new(2, "second.pdf", @"X:\nonexistent-qa-2.pdf", DateTime.UnixEpoch)
+                { Hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("%PDF-1.7 synthetic B"u8)) }
         };
-        bool legacy = kind == "legacy" || kind == "revoked";
+        bool availability = kind.StartsWith("availability-", StringComparison.Ordinal);
+        bool legacy = kind == "legacy" || kind == "revoked" || kind == "availability-legacy-first";
         bool admitted = true;
-        bool editable = kind != "readonly";
+        bool editable = kind != "readonly" && !availability;
+        bool selectedOwner = kind != "availability-selection-only";
+        bool history = !legacy && selectedOwner && kind != "availability-missing-history";
+        files = kind switch
+        {
+            "availability-legacy-first" or "availability-scoped-first" => [],
+            "availability-missing-history" or "availability-readonly-one" => files.Take(1).ToArray(),
+            _ => files
+        };
         var snapshot = new SqlServerWorkspace.AgreementCardSnapshot(new ObjectProperties("Synthetic"), print, null, "", [], "displayed")
         {
-            LegalEnabled = true, SelectedLegal = legal, LegalCards = [legal], SignedLegalFiles = files,
+            LegalEnabled = true, SelectedLegal = selectedOwner ? legal : null, RequiresLegalSelection = !selectedOwner,
+            LegalCards = [legal], SignedLegalFiles = files,
+            ScopedPdfHistory = history ? new(new(17,13,@"C:\synthetic-pdf-owner",cursor),files) : null,
             ScopedCursor = legacy ? null : cursor,
             OwnedSubjectBasis = kind == "subject" || kind == "stale" ? basis : null,
             OwnedAddressBasis = kind == "address" ? basis with { Subject = legal.CustomerAddress, Address = true, RowVersion = "0102030405060708" } : null,
@@ -74,7 +87,7 @@ internal static class AgreementPdfCancelChecks
             Need(page.IsLoaded, "card did not load");
             SnapshotField.SetValue(page, snapshot);
             Invoke(page, "InitializeLegal", snapshot);
-            Invoke(page, "SetSelectionOnly", false);
+            Invoke(page, "SetSelectionOnly", snapshot.RequiresLegalSelection);
             fields.IsEnabled = true;
             save.IsEnabled = editable; // state of the already-displayed detached card
             var subject = (TextBox)page.FindName("LegalSubjectBox");
@@ -85,7 +98,24 @@ internal static class AgreementPdfCancelChecks
             var beforeAddress = address.Text;
             var status = (TextBlock)page.FindName("StatusText");
             status.Text = "unchanged";
-            var open = Descendants<Button>(page).Single(b => Equals(b.Content, "Открыть PDF"));
+            var open = (Button)page.FindName("OpenLegalPdfButton");
+            var add = (Button)page.FindName("AddLegalPdfButton");
+            if (availability)
+            {
+                var expectAdd = kind is "availability-legacy-first" or "availability-scoped-first" or "availability-readonly-one";
+                var expectOpen = kind == "availability-readonly-one";
+                Need(open.IsEnabled == expectOpen && add.IsEnabled == expectAdd &&
+                    Equals(open.ReadLocalValue(UIElement.IsEnabledProperty),expectOpen) &&
+                    Equals(add.ReadLocalValue(UIElement.IsEnabledProperty),expectAdd),
+                    "wrong availability for "+kind);
+                var count=Application.Current.Windows.Count;
+                if (!expectOpen) open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (!expectAdd) add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Need(Application.Current.Windows.Count==count &&
+                    !(bool)typeof(AgreementCardView).GetField("_saving", Members)!.GetValue(page)!,
+                    "unavailable PDF command did not stop before UI/SQL work: "+kind);
+                return;
+            }
             Need(open.IsEnabled && save.IsEnabled == editable, "incorrect displayed state: " + kind);
 
             var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(20) };
@@ -133,5 +163,12 @@ internal static class AgreementPdfCancelChecks
             Console.WriteLine("PASS PDF chooser cancel: " + kind);
         }
         Console.WriteLine("PDF_CANCEL_RESULT 7/7 actual Open PDF/Cancel cases; no SQL, file verification or shell launch");
+        foreach (var kind in new[] {"availability-legacy-first","availability-scoped-first","availability-missing-history",
+            "availability-readonly-one","availability-selection-only"})
+        {
+            Check(kind);
+            Console.WriteLine("PASS PDF action availability: "+kind);
+        }
+        Console.WriteLine("PDF_ACTION_RESULT 5/5 availability cases; no SQL, file selection or shell launch");
     }
 }

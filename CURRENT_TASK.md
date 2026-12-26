@@ -1,5 +1,7 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 02:50 — Wave 12: actual transfer two selected rows across stages button visible after first selection, no rebuild second; Cancel journal0, Yes+own Undo mapped generated IDs exact,6/6 native receipts incl setup. PDF availability5/5 + actual Cancel7/7; VAT common parser 11/11 private, Director notes reopened XLSX PASS. Core144/144, Release0/569, prod+51/−11. [Детали](docs/NIGHT_GMC_20261227.md#wave-12--перенос-этапов-и-три-функции). KS2 fixture Loaded red, linked native write proof next separate.
+
 - 27.12 02:40 — Wave 11: actual global linked closure4 rows+8 indexes one packet, A held15 RangeS-S and B read1,54ms, journal0/85 Core, write scope not proved. Visible WPF30/30 exact warm p95 Enter13,66/next5,46ms, cold87,05 fails strict50. Read-owner15/15+33 Core, КС date37/37, actual PTO+Compare XLSX PASS. Release0/569, prod+194/−71. [Детали](docs/NIGHT_GMC_20261227.md#wave-11--глобальные-связи-wpf-trace-read-owner-даты-два-xlsx). Stage transfer A refused before button, no writes beyond setup; WIP.
 
 - 27.12 02:27 — Wave 10: actual native linked seal 79 255 cells, bounded4 rows/1 SQL read, 6 spoof/retired proofs rejected0 SQL, journal0, 136 Core/1 skip; no admission yet. Summary exact own-reader after revisit WPF PASS +7 negatives,70 Core, 4/4 strict opt-ins; archived Files native menu PASS/journal0,24 Core; Replace Excel preview resize3/3+26 Core. Release0/568, prod +151/−62. [Детали](docs/NIGHT_GMC_20261227.md#wave-10--native-linked-seal-сводная-own-reader-архивное-меню-excel-resize). PTO/transfer pending, no version/release.

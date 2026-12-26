@@ -569,7 +569,7 @@ public partial class DirectorView : UserControl
             var sheet = book.Worksheets.Add("Лист1");
             XlsxExport.Header(sheet, 1, new[] { "Объект", "Договор, ₽", "Сдано по КС", "Маржа: материалы",
                 "Закуп известен", "Маржа: монтаж", "Докуплено вне сметы", "Заработано",
-                "Выдано на объект", "Просрочено поставок" });
+                "Выдано на объект", "Просрочено поставок", "Примечания к данным" });
             var row = 2;
             foreach (var rowItem in rows)
             {
@@ -584,11 +584,16 @@ public partial class DirectorView : UserControl
                 sheet.Cell(row, 8).Value = rowItem.Earned;
                 sheet.Cell(row, 9).Value = rowItem.Progress;
                 sheet.Cell(row, 10).Value = rowItem.Late;
+                // The exact warning/context from the captured director row is
+                // also available outside the UI tooltip. Do not recalculate it.
+                sheet.Cell(row, 11).Value = rowItem.WarningTip;
                 row++;
             }
             sheet.SheetView.FreezeRows(1);
             token.ThrowIfCancellationRequested();
             sheet.Columns().AdjustToContents(1, Math.Min(sheet.LastRowUsed()?.RowNumber() ?? 1, 200));
+            sheet.Column(11).Width = 70;
+            sheet.Column(11).Style.Alignment.WrapText = true;
             return book;
         }
         catch

@@ -31,7 +31,7 @@
       <StackPanel x:Name="LegalDetailsPanel" Visibility="Collapsed">
        <TextBlock Text="Подписанный PDF договора"/>
        <TextBox x:Name="LegalPdfBox" IsReadOnly="True" MinHeight="{StaticResource LayoutFieldMinHeight}" Margin="0,4,0,6"/>
-       <WrapPanel Margin="0,0,0,12"><Button Content="Добавить подписанный PDF…" ContentTemplate="{StaticResource IconLabelUpload}" Click="LegalPdf_Add" Style="{StaticResource PythonToolbarButton}"/><Button Content="Открыть PDF" ContentTemplate="{StaticResource IconLabelOpen}" Click="LegalPdf_Open" Style="{StaticResource PythonToolbarButton}" Margin="8,0,0,0"/></WrapPanel>
+       <WrapPanel Margin="0,0,0,12"><Button x:Name="AddLegalPdfButton" IsEnabled="False" Content="Добавить подписанный PDF…" ContentTemplate="{StaticResource IconLabelUpload}" Click="LegalPdf_Add" Style="{StaticResource PythonToolbarButton}"/><Button x:Name="OpenLegalPdfButton" IsEnabled="False" Content="Открыть PDF" ContentTemplate="{StaticResource IconLabelOpen}" Click="LegalPdf_Open" Style="{StaticResource PythonToolbarButton}" Margin="8,0,0,0"/></WrapPanel>
        <TextBlock Text="Предмет договора"/><TextBox x:Name="LegalSubjectBox" TextChanged="AddressEditor_Changed" MinHeight="48" AcceptsReturn="True" TextWrapping="Wrap" Margin="0,4,0,10"/>
        <TextBlock Text="Адрес заказчика"/><TextBox x:Name="LegalCustomerAddressBox" TextChanged="AddressEditor_Changed" MinHeight="{StaticResource LayoutFieldMinHeight}" Margin="0,4,0,10"/>
        <TextBlock Text="Подрядчик для печати"/><TextBox x:Name="LegalContractorFullBox" MinHeight="{StaticResource LayoutFieldMinHeight}" Margin="0,4,0,10"/>

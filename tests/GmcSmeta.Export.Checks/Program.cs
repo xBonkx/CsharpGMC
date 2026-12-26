@@ -13,7 +13,12 @@ internal static class Program
     {
         try
         {
-            if (args.Length != 0 && args is not ["--requisites-only"] && args is not ["--spec-update-only"] && args is not ["--pto-excel-only"] && args is not ["--compare-excel-only"]) return 2;
+            if (args.Length != 0 && args is not ["--requisites-only"] && args is not ["--spec-update-only"] && args is not ["--pto-excel-only"] && args is not ["--compare-excel-only"] && args is not ["--director-excel-only"]) return 2;
+            if (args is ["--director-excel-only"])
+            {
+                DirectorExportChecks.Run();
+                return 0;
+            }
             if (args is ["--compare-excel-only"])
             {
                 CompareExportChecks.Run();
@@ -41,6 +46,7 @@ internal static class Program
             SpecUpdateReportChecks.Run();
             PtoExcelPublicationChecks.Run();
             CompareExportChecks.Run();
+            DirectorExportChecks.Run();
             ProcurementExportChecks.Run(samples);
             KsRequisitesChecks.Run(Fixture);
             foreach (var (form, name) in new[]
