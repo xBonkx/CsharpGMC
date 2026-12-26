@@ -348,9 +348,9 @@ internal static class Program
             }
             if (args is ["--scoped-enter-warm-qty-kp-sale-check"])
             {
-                var app = CreateApplication();
+                var warmQuantityApp = CreateApplication();
                 try { GridEditInteraction.Install(); MaterialsScopedEnterChecks.RunWarmQtyKpSale(); }
-                finally { app.Shutdown(); }
+                finally { warmQuantityApp.Shutdown(); }
                 return 0;
             }
             if (args is ["--scoped-enter-check"] or ["--scoped-enter-check", "kp" or "materials" or "summary" or "totals" or "ks"])
