@@ -52,6 +52,34 @@ public sealed class KsLocalReferenceReadbackTests
         Assert.True(Matches(undo.CreateInverse(Owner,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(undo)),Guid.NewGuid()),after));
     }
 
+    [Theory]
+    [InlineData("sum")]
+    [InlineData("percent")]
+    [InlineData("systems")]
+    [InlineData("pos")]
+    public void AbsentNativeSourceIntroductionKeepsExactOwnReceiptInEverySmrMode(string mode)
+    {
+        var absent=Line(61,2) with {Quantity=SqlWriteValue.From(null),HistoricalPrice=null,HistoricalWorkPrice=null};
+        var dependent=Line(62,3);
+        var positional=mode=="pos";
+        var before=Graph(mode,positional ? V(7.5) : null,absent,dependent);
+        var command=Prepare(before,62,0m,"@61+5");
+        var changed=dependent with {Quantity=V(5),Formula="@61+5"};
+        var after=before with {Rows=[absent,changed],PositionalSmr=positional ? V(12.5) : null};
+        Assert.True(Matches(command,after));
+        Assert.False(Matches(command,after with {Rows=[absent with {Quantity=V(0)},changed]}));
+        Assert.False(Matches(command,after with {Rows=[absent with {PositionId=63},changed]}));
+        Assert.False(Matches(command,after with {Rows=[absent,changed with {Formula="@61+5.0"}]}));
+        Assert.False(Matches(command,after with {Rows=[absent,changed with {Quantity=V(Math.BitIncrement(5d))}]}));
+        Assert.False(Matches(command,after with {OtherLines=[new(7,52,61,V(1))]}));
+        if(positional) Assert.False(Matches(command,after with {PositionalSmr=V(Math.BitIncrement(12.5))}));
+        var undo=command.CreateInverse(Owner,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(command)),Guid.NewGuid());
+        Assert.True(Matches(undo,before));
+        Assert.False(Matches(undo,before,Receipt(command)));
+        var redo=undo.CreateInverse(Owner,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(undo)),Guid.NewGuid());
+        Assert.True(Matches(redo,after));
+    }
+
     [Fact]
     public void AbsentNativeSourceAndCompleteLocalChangesShareTheSameWitness()
     {

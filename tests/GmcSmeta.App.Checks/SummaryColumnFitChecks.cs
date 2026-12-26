@@ -10,6 +10,7 @@ internal static class SummaryColumnFitChecks
     {
         RenderingResourceChecks();
         StableSummaryScroll();
+        ManualSummaryProfileRoundTrip();
         string[] keys = ["name", "unit", "qty", "m_ucost", "m_uprice", "m_mcost", "m_msell",
             "w_ucost", "w_usell", "w_wcost", "w_wsell", "markup", "t_cost", "t_sell",
             "mat_margin", "work_margin"];
@@ -318,6 +319,127 @@ internal static class SummaryColumnFitChecks
     private static void Require(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
+    }
+    // Real Summary panel and its actual WPF header grippers, not a substituted layout.
+    // The test drives routed drag events; it does not move the OS pointer or edit user preferences.
+    private static void ManualSummaryProfileRoundTrip()
+    {
+        var previous = TableColumnMenu.TestProfileDirectory;
+        var directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "summary-width-" + Guid.NewGuid().ToString("N"));
+        TableColumnMenu.TestProfileDirectory = directory;
+        var path = System.IO.Path.Combine(directory, "estimate-summary.json");
+        var window = new Window
+        {
+            Width = 1800, Height = 600, ShowActivated = false, ShowInTaskbar = false,
+            Left = -10000, Top = -10000, WindowStartupLocation = WindowStartupLocation.Manual
+        };
+        try
+        {
+            var first = new EstimateSummaryPanel();
+            var tabHost = new Grid();
+            tabHost.Children.Add(first);
+            var other = new Border { Visibility = Visibility.Collapsed };
+            tabHost.Children.Add(other);
+            window.Content = tabHost;
+            var grid = first.SummaryGrid;
+            grid.ItemsSource = Enumerable.Range(1, 200).Select(i => new EstimateView.SummaryRow
+                { PositionId = i, Name = "Material " + i, QtyText = "1" }).ToArray();
+            window.Show();
+            void Layout()
+            {
+                window.UpdateLayout();
+                window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                window.UpdateLayout();
+            }
+            Layout();
+            DataGridColumn Column(DataGrid target, string key) => target.Columns.Single(c => c.SortMemberPath == key);
+            IEnumerable<T> Descendants<T>(DependencyObject source) where T : DependencyObject
+            {
+                for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(source); i++)
+                {
+                    var child = System.Windows.Media.VisualTreeHelper.GetChild(source, i);
+                    if (child is T match) yield return match;
+                    foreach (var nested in Descendants<T>(child)) yield return nested;
+                }
+            }
+            Dictionary<string, double> Saved()
+            {
+                if (!System.IO.File.Exists(path)) return new();
+                using var json = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(path));
+                return json.RootElement.GetProperty("Widths").EnumerateObject()
+                    .ToDictionary(p => p.Name, p => p.Value.GetDouble());
+            }
+            void Drag(string key, double delta)
+            {
+                var column = Column(grid, key);
+                var header = Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(grid)
+                    .Single(h => ReferenceEquals(h.Column, column));
+                header.ApplyTemplate();
+                var thumb = Descendants<System.Windows.Controls.Primitives.Thumb>(header)
+                    .Single(t => t.Name == "PART_RightHeaderGripper");
+                var before = column.ActualWidth;
+                thumb.RaiseEvent(new System.Windows.Controls.Primitives.DragStartedEventArgs(0, 0)
+                    { RoutedEvent = System.Windows.Controls.Primitives.Thumb.DragStartedEvent });
+                thumb.RaiseEvent(new System.Windows.Controls.Primitives.DragDeltaEventArgs(delta, 0)
+                    { RoutedEvent = System.Windows.Controls.Primitives.Thumb.DragDeltaEvent });
+                window.UpdateLayout();
+                thumb.RaiseEvent(new System.Windows.Controls.Primitives.DragCompletedEventArgs(delta, 0, false)
+                    { RoutedEvent = System.Windows.Controls.Primitives.Thumb.DragCompletedEvent });
+                Layout();
+                Require(delta > 0 ? column.ActualWidth > before + 2 : column.ActualWidth < before - 2,
+                    "Native Summary header drag did not change " + key + " in the requested direction.");
+                Require(column.Width.IsAbsolute && Saved().Count > 1,
+                    "Summary header drag did not persist its complete visible manual frame.");
+            }
+            Drag("name", 55);
+            Drag("name", -25);
+            Drag("qty", 45);
+            Drag("qty", -15);
+            var expected = grid.Columns.Where(c => c.Visibility == Visibility.Visible)
+                .ToDictionary(c => c.SortMemberPath, c => c.Width.Value);
+            void AssertWidths(DataGrid target)
+            {
+                Require(expected.All(pair =>
+                {
+                    var c = Column(target, pair.Key);
+                    return c.Width.IsAbsolute && Math.Abs(c.Width.Value - pair.Value) < .02;
+                }), "Automatic fit redistributed a persisted Summary manual frame.");
+            }
+            AssertWidths(grid);
+            window.Width -= 180;
+            grid.ItemsSource = Enumerable.Range(1, 200).Select(i => new EstimateView.SummaryRow
+                { PositionId = i, Name = new string('W', 150), QtyText = "1000000000" }).ToArray();
+            TableColumnMenu.InvalidateSummaryFit(grid);
+            Layout();
+            AssertWidths(grid);
+            first.Visibility = Visibility.Collapsed; other.Visibility = Visibility.Visible; Layout();
+            other.Visibility = Visibility.Collapsed; first.Visibility = Visibility.Visible; Layout();
+            AssertWidths(grid);
+
+            // Recreate the genuine Summary panel and read the actual saved profile.
+            var reopened = new EstimateSummaryPanel();
+            reopened.SummaryGrid.ItemsSource = grid.ItemsSource;
+            tabHost.Children.Remove(first); tabHost.Children.Remove(other); tabHost.Children.Add(reopened);
+            Layout();
+            AssertWidths(reopened.SummaryGrid);
+            var menu = new ContextMenu();
+            TableColumnMenu.AppendDynamicMenu(reopened.SummaryGrid, menu);
+            var columns = menu.Items.OfType<MenuItem>().Single();
+            var reset = columns.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Вернуть ширину столбцов по умолчанию"));
+            Require(reset.IsEnabled, "Summary reset menu is disabled.");
+            reset.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Layout();
+            Require(Saved().Count == 0, "Summary reset left a manual profile on disk.");
+            Require(expected.Any(pair => Math.Abs(Column(reopened.SummaryGrid, pair.Key).Width.Value - pair.Value) > 1),
+                "Summary reset did not resume automatic fitting.");
+            Console.WriteLine("PASS actual Summary manual profile: native routed name/quantity resize both ways, resize and source refresh, tab roundtrip, reopened persisted frame and reset (no SQL).");
+        }
+        finally
+        {
+            window.Close();
+            TableColumnMenu.TestProfileDirectory = previous;
+            if (System.IO.Directory.Exists(directory)) System.IO.Directory.Delete(directory, recursive: true);
+        }
     }
     private static void RenderingResourceChecks()
     {

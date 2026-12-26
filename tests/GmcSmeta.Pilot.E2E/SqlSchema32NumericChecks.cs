@@ -581,15 +581,26 @@ internal static class SqlSchema32NumericChecks
         var tag = "S1 KP " + Guid.NewGuid().ToString("N");
         void SetIdentity(long position, object? name, object? unit)
         {
-            using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
-            using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
-            using var update = new SqlCommand("UPDATE dbo.positions SET name=@name,unit=@unit WHERE id=@id",conn,tx);
-            update.Parameters.Add("@name",SqlDbType.NVarChar,255).Value = name ?? DBNull.Value;
-            update.Parameters.Add("@unit",SqlDbType.NVarChar,32).Value = unit ?? DBNull.Value;
-            update.Parameters.Add("@id",SqlDbType.BigInt).Value = position;
-            Check(update.ExecuteNonQuery()==1,"Missing owned KP group fixture member.");
-            tx.Commit();
+            // A real peer edit must use the same guarded adapter as an ordinary
+            // name/unit edit, with its exact displayed original and receipt.
+            foreach (var (field, requested) in new[] { ("name", name), ("unit", unit) })
+            {
+                var original = SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[((long)contract,position)],field:field).Single();
+                var exact = SqlWriteValue.From(requested);
+                if (original.OriginalNote.Equals(exact)) continue;
+                Check(requested is string, "Peer identity writer cannot create a raw SQL NULL: " + field);
+                var command = SqlSchema32NoteCommand.Create(nonce,original,Guid.NewGuid(),peer,(string)requested!);
+                var change = command.Intent.Changes.Single();
+                Check(change.Target == new SqlWriteTarget(SqlWriteEntity.Position,position,field) &&
+                    change.Expected.Equals(original.OriginalNote) && change.Desired.Equals(exact),
+                    "Peer identity writer cannot produce the exact raw fixture value: " + field);
+                var result = SqlWriteExecutor.Execute(cs,command.Intent,command);
+                Check(SqlWriteReceipt.IsConfirmed(peer,command.Intent,result),
+                    "Peer identity write failed: " + result.ErrorType + "/" + result.SqlErrorNumber);
+                var current = SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[((long)contract,position)],field:field).Single();
+                Check(current.OriginalNote.Equals(exact) && command.MatchesEstimateTextReadback(result.Receipt!,current),
+                    "Peer identity write lost its exact receipt/current postimage: " + field);
+            }
         }
         SetIdentity(kpIds[0],tag+" Ё","м²");
         SetIdentity(kpIds[1],tag+" Е","м2.");
