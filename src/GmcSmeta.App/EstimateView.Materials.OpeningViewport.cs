@@ -157,13 +157,18 @@ public partial class EstimateView
         async Task Paint()
         {
             if (!Live() || grid.ItemsSource is not null) return;
-            if (VisibleBudget() == 0)
-                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded, token);
             var measured = VisibleBudget();
+            if (measured == 0)
+            {
+                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded, token);
+                measured = VisibleBudget();
+            }
             if (measured <= 0 || !Live() || grid.ItemsSource is not null) return;
             IReadOnlyList<MaterialsRow> prefix = first.Task.Result;
-            // A resized window may exceed the original worker budget.
-            if (prefix.Count == budget && measured > budget) prefix = await Full();
+            // A larger viewport may use more rows if already prepared. Never hold
+            // back the available prefix for a full projection after a resize.
+            if (prefix.Count == budget && measured > budget && work.IsCompletedSuccessfully)
+                prefix = work.Result.InitialVisibility!.PreparedVisibleRows;
             if (!Live() || grid.ItemsSource is not null) return;
             async Task<IReadOnlyList<MaterialsRow>> Complete()
             {

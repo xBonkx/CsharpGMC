@@ -511,10 +511,7 @@ public sealed class AttachmentWindow : Window
     {
         e.Handled = true;
         if (_loading || _pendingWrite is not null || ContextMenuTarget.SelectRow<AttachmentRow>(_grid, e) is not { } row) return;
-        var menu = new ContextMenu { PlacementTarget = _grid,
-            Placement = e.CursorLeft < 0 && e.CursorTop < 0
-                ? System.Windows.Controls.Primitives.PlacementMode.Bottom
-                : System.Windows.Controls.Primitives.PlacementMode.MousePoint };
+        var menu = new ContextMenu();
         var selected = CaptureSelectionStamp();
         var open = ContextMenuIcons.Create("Открыть файл", "Open", _grid.SelectedItems.Count == 1);
         open.Click += async (_, _) =>
@@ -548,7 +545,7 @@ public sealed class AttachmentWindow : Window
             };
             menu.Items.Add(delete);
         }
-        menu.IsOpen = true;
+        ContextMenuTarget.OpenRowMenu(_grid, e, menu);
     }
 
     private static void ValidatePdf(string path)

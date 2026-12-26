@@ -457,18 +457,16 @@ public partial class PeopleView : UserControl
     private void OpenEntryMenu(bool person, ContextMenuEventArgs e)
     {
         e.Handled = true;
-        if (IsScoped) { if (!person) OpenScopedEntryMenu(e); return; }
         if (_closed || _loading || _operationBusy || _inlinePending || string.IsNullOrWhiteSpace(_revision)) return;
+        // In S-01 only the car active/inactive action has a writer.
+        if (IsScoped && (person || _pendingCarActive is not null || _scopedBasis is null)) return;
         var grid = person ? PeopleGrid : CarsGrid;
         if (person ? ContextMenuTarget.SelectRow<PeoplePerson>(grid, e) is null :
             ContextMenuTarget.SelectRow<PeopleCar>(grid, e) is null) return;
         var entries = SelectedEntries(person);
         if (entries.Length == 0) return;
         var revision = _revision;
-        var menu = new ContextMenu { PlacementTarget = grid,
-            Placement = e.CursorLeft < 0 && e.CursorTop < 0
-                ? System.Windows.Controls.Primitives.PlacementMode.Bottom
-                : System.Windows.Controls.Primitives.PlacementMode.MousePoint };
+        var menu = new ContextMenu();
         void Add(string title, string glyph, Action action, bool enabled = true, bool danger = false)
         {
             var item = ContextMenuIcons.Create(title, glyph, enabled, danger: danger);
@@ -486,9 +484,12 @@ public partial class PeopleView : UserControl
             Add("Снова работает", "Check",
                 () => ChangeActive(person, entries, true, revision),
                 entries.Any(p => !p.Active));
-        menu.Items.Add(new Separator());
-        Add("Удалить из базы…", "Trash", () => DeleteEntries(person, entries, revision), danger: true);
-        menu.IsOpen = true;
+        if (!IsScoped)
+        {
+            menu.Items.Add(new Separator());
+            Add("Удалить из базы…", "Trash", () => DeleteEntries(person, entries, revision), danger: true);
+        }
+        ContextMenuTarget.OpenRowMenu(grid, e, menu);
     }
 
     private async void ChangeActive(bool person, (long Id, bool Active, string Name)[] entries,

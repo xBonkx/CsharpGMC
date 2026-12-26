@@ -465,38 +465,4 @@ public partial class PeopleView
         if (e.Key == Key.Z) BeginUndoScopedCarActive();
         else BeginRedoScopedCarActive();
     }
-
-    private void OpenScopedEntryMenu(ContextMenuEventArgs e)
-    {
-        e.Handled = true;
-        if (_closed || _loading || _operationBusy || _inlinePending || _pendingCarActive is not null ||
-            string.IsNullOrWhiteSpace(_revision)) return;
-        if (_scopedBasis is null || ContextMenuTarget.SelectRow<PeopleCar>(CarsGrid, e) is null) return;
-        var entries = SelectedEntries(false);
-        if (entries.Length == 0) return;
-        var revision = _revision;
-        var menu = new ContextMenu
-        {
-            PlacementTarget = CarsGrid,
-            Placement = e.CursorLeft < 0 && e.CursorTop < 0
-                ? System.Windows.Controls.Primitives.PlacementMode.Bottom
-                : System.Windows.Controls.Primitives.PlacementMode.MousePoint
-        };
-        void Add(string title, string glyph, Action action, bool enabled)
-        {
-            var item = ContextMenuIcons.Create(title, glyph, enabled);
-            item.Click += (_, _) =>
-            {
-                if (!_operationBusy && IsMenuSnapshot(false, entries, revision)) action();
-                else MessageBox.Show(OwnerWindow, "Выбор изменился. Откройте меню снова.", Title);
-            };
-            menu.Items.Add(item);
-        }
-        Add("Не работает у нас (скрыть из новых списков)", "X",
-            () => ChangeActive(false, entries, false, revision), entries.Any(p => p.Active));
-        if (ShowInactive.IsChecked == true)
-            Add("Снова работает", "Check",
-                () => ChangeActive(false, entries, true, revision), entries.Any(p => !p.Active));
-        menu.IsOpen = true;
-    }
 }

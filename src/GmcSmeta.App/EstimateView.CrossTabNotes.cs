@@ -329,6 +329,14 @@ public partial class EstimateView
             command.Intent.Changes is [_,{Target.Field:"purchase_price",Desired.Value:double raw}] &&
             double.IsFinite(raw) && raw>=0 && raw<=(double)GmcSmeta.Core.NumberText.MaxNumber);
 
+    // Both edit start and commit use the same target. A cost note on a
+    // different root needs its own native note, never a money forecast.
+    private static bool UnitMaterialTarget(string mode,string field,SqlScopedNumericCell? number,SqlNoteWriteBaseline? note,
+        SqlWritePreparedCommand? command=null) => mode=="materials" &&
+        (note is not null ? field=="cost_note" && note.Field==field && number is null &&
+            (command is null || command.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true}) :
+            UnitMaterialNumber(field,number?.Field) && (command is null || UnitMaterialWriter(field,command)));
+
     private CrossNoteAdmission? CrossTabNoteEditor(ScopedCellBurst burst,object row,long id,string? field,string mode)
     {
         if(burst.CrossNotesJoined || _refreshing || _reloadCancellation is not null || burst.SupersededOwnRead is not null ||
@@ -338,7 +346,7 @@ public partial class EstimateView
         var note=field==OrdinaryRootNoteField(mode)?MixedRootNote(mode,id):null;
         var number=field is ("qty" or "price" or "purchase_price")?MixedRootNumber(mode,id,field):null;
         if(offer.Native.Command.Adapter is SqlPurchasePriceKeyCommand && note is null)return null;
-        if(offer.UnitOrigin is not null && (mode!="materials" || !UnitMaterialNumber(field,number?.Field)))return null;
+        if(offer.UnitOrigin is not null && !UnitMaterialTarget(mode,field,number,note))return null;
         if(note is not null)
         {
             if(!SqlEstimateIdentityCommand.MatchesPlainRootNote(offer.Identity,note))return null;
@@ -389,8 +397,7 @@ public partial class EstimateView
     {
         if(!admission.Current() || !ReferenceEquals(admission.Offer.Tab.Burst,burst) ||
             !ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
-            admission.Offer.UnitOrigin is not null && (_visibleEstimateMode!="materials" ||
-                !UnitMaterialNumber(admission.Field,admission.Number?.Field) || !UnitMaterialWriter(admission.Field,next)) ||
+            admission.Offer.UnitOrigin is not null && !UnitMaterialTarget(_visibleEstimateMode,admission.Field,admission.Number,admission.Note,next) ||
             (admission.Note is {} original ? next.Adapter is not SqlSchema32NoteCommand note ||
                 !(original.Field=="note"?note.IsDirectEstimateTextReadback:note.IsSingleMaterialNote) :
                 admission.Number is null || !DirectInput(next) || next.Adapter is not SqlPurchasePriceKeyCommand) ||
