@@ -17,7 +17,12 @@ internal sealed partial class SqlEstimateIdentityCommand
         IReadOnlyDictionary<long,long>? RetainedPlans=null,IReadOnlySet<long>? RetainedFacts=null,
         decimal? RetainedRootFact=null);
     private static readonly string[] ExcelReplaceFields = ["name","unit","qty","price","purchase_price","formulas","catalog_item_id"];
-    internal sealed record ExcelReplacement(SqlServerDatabase.ReplaceUpdate Input, int Order);
+    internal sealed record ExcelReplacement(SqlServerDatabase.ReplaceUpdate Input, int Order)
+    {
+        // Legacy replacement uses an omitted price as "keep". The reviewed
+        // Summary roundtrip may explicitly own clearing the nullable plan.
+        internal bool ClearPurchase {get;init;}
+    }
 
     internal static bool SupportsExcelReplacement(SqlEstimateIdentityOriginal original, IReadOnlyList<long> ids)
     {
@@ -101,9 +106,9 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     private static string Key(Row row) => Catalog.Key(row.Name.Value as string ?? "", row.Unit.Value as string ?? "");
 
-    internal static Row PlanExcelReplacement(Row row, SqlServerDatabase.ReplaceUpdate input)
+    internal static Row PlanExcelReplacement(Row row, SqlServerDatabase.ReplaceUpdate input,bool clearPurchase=false)
     {
-        if (input.PositionId!=row.Id || input.Name is {Length:0 or >2000} || input.Unit is {Length:>32} ||
+        if (clearPurchase && input.PurchasePrice is not null || input.PositionId!=row.Id || input.Name is {Length:0 or >2000} || input.Unit is {Length:>32} ||
             input.Qty is <0 || input.Price is <0 || input.PurchasePrice is <0)
             throw new SqlWriteDependencyException("Данные замены не прошли проверку.");
         static SqlWriteValue Number(SqlWriteValue current, decimal? value, bool nullIsZero)
@@ -118,7 +123,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             Unit=input.Unit is null?row.Unit:SqlWriteValue.From(input.Unit),
             Quantity=Number(row.Quantity,input.Qty,true),
             Price=Number(row.Price,input.Price,true),
-            Purchase=Number(row.Purchase,input.PurchasePrice,false)
+            Purchase=clearPurchase?SqlWriteValue.From(null):Number(row.Purchase,input.PurchasePrice,false)
         };
         if (result==row) return row;
         if (string.IsNullOrWhiteSpace(result.Name.Value as string) || Key(result).Length>600)
@@ -163,13 +168,14 @@ internal sealed partial class SqlEstimateIdentityCommand
         SqlWriteValue Native(long id,string field) => financial.Graph.Cells.TryGetValue(Target(id,field),out var value)
             ?value:throw new SqlWriteDependencyException("Нет исходных финансовых значений выбранных строк.");
         var before=new Dictionary<long,Row>(); var after=new Dictionary<long,Row>();
-        foreach(var (input,order) in replacements)
+        foreach(var replacement in replacements)
         {
+            var (input,order)=replacement;
             var old=original.Rows[input.PositionId] with {Price=Native(input.PositionId,"price"),
                 Purchase=Native(input.PositionId,"purchase_price"),Order=SqlWriteValue.From(order)};
             if (order<0 || !old.Quantity.Equals(Native(old.Id,"qty")) || !old.Formulas.Equals(Native(old.Id,"formulas")))
                 throw new SqlWriteDependencyException("Порядок или снимок цен не соответствует смете.");
-            before.Add(old.Id,old); after.Add(old.Id,PlanExcelReplacement(old,input));
+            before.Add(old.Id,old); after.Add(old.Id,PlanExcelReplacement(old,input,replacement.ClearPurchase));
         }
         var terms=CaptureExcelReplacementTerms(conn,tx,original,financial,ids,shown,checkpoint.Cursor,ct,before,after);
         var retarget=after.Values.Where(row=>!row.Name.Equals(before[row.Id].Name) ||
