@@ -138,11 +138,10 @@ internal static class SqlSchema32NoteWriterChecks
                 // Same bounded relationship indexes as the normal runtime.
                 Exec(SqlRuntimeInstaller.LegalIndexDdl, tx);
                 // A historical standalone KP with existing legal/base links.
-                // Legacy return permits both, unlike archive creation. The
-                // base Pilot schema is NOT NULL; this optional fixture models
-                // historical nullable metadata for the terminal fault below.
+                // Keep the admitted native metadata shape NOT NULL. The
+                // old nullable shape is deliberately refused by schema review;
+                // stale/terminal marker drift is exercised with exact values.
                 using var historical = new SqlCommand("""
-                    ALTER TABLE dbo.meta ALTER COLUMN [value] nvarchar(max) NULL;
                     UPDATE dbo.contracts SET base_contract_id=@base WHERE id=@historical;
                     INSERT dbo.meta ([key],[value])
                     VALUES (N'gmc_kp_archived:'+CONVERT(nvarchar(32),@historical),@marker);
@@ -1031,27 +1030,28 @@ internal static class SqlSchema32NoteWriterChecks
                 }
                 var archive = SqlServerWorkspace.SqlKpArchiveCommand.CaptureAsync(cs, nonce, archiveOriginal.Cursor,
                     archiveOriginal.Document, Guid.NewGuid(), owner).GetAwaiter().GetResult();
-                // A concurrent/external re-creation with SQL NULL looks
-                // active in the shell, but is not the captured absent row.
+                // A peer/native marker insertion must refuse the captured
+                // absent marker without overwriting the intervening owner.
                 using (var drift = conn.BeginTransaction(IsolationLevel.ReadCommitted))
                 {
                     var prepared = SqlWriteExecutor.Prepare(archive.Intent, archive);
                     SqlWriteClientAdmission.RequireOwnedFixture(conn, drift, nonce);
                     _ = SqlWritePreparation.Read(conn, drift, prepared.ExecutionScope, archive.Intent,
                         admitMissing: true, schema32FixtureNonce: nonce);
-                    using var insertNull = new SqlCommand("INSERT dbo.meta ([key],[value]) VALUES (@key,NULL);", conn, drift);
-                    insertNull.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value =
+                    using var insertPeer = new SqlCommand("INSERT dbo.meta ([key],[value]) VALUES (@key,@marker);", conn, drift);
+                    insertPeer.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value =
                         "gmc_kp_archived:" + archive.DocumentId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                    insertNull.ExecuteNonQuery();
+                    insertPeer.Parameters.Add("@marker", SqlDbType.NVarChar, 32).Value = "2026-12-24 peer";
+                    insertPeer.ExecuteNonQuery();
                     try
                     {
                         _ = archive.ApplyAndRecord(conn, drift, archive.Intent);
-                        throw new InvalidOperationException("Archive accepted a stale absent-marker owner over native NULL.");
+                        throw new InvalidOperationException("Archive accepted an intervening native marker.");
                     }
                     catch (SqlWriteDependencyException)
                     {
                         Check(SqlWriteReceiptStore.Lookup(conn, drift, archive.Intent).State == SqlWriteJournalState.NotRecorded,
-                            "Archive with stale tri-state wrote a receipt before aborting.");
+                            "Archive with a stale marker wrote a receipt before aborting.");
                     }
                     finally { drift.Rollback(); }
                 }
@@ -1102,14 +1102,14 @@ internal static class SqlSchema32NoteWriterChecks
                         BEGIN
                             SET NOCOUNT ON;
                             INSERT dbo.meta ([key],[value])
-                            VALUES (N'gmc_kp_archived:{otherContract.ToString(System.Globalization.CultureInfo.InvariantCulture)}',NULL);
+                            VALUES (N'gmc_kp_archived:{otherContract.ToString(System.Globalization.CultureInfo.InvariantCulture)}',N'2026-12-25 late peer');
                         END;
                         """, conn, faultTx);
                     fault.ExecuteNonQuery();
                     try
                     {
                         _ = restore.ApplyAndRecord(conn, faultTx, restore.Intent);
-                        throw new InvalidOperationException("Restore accepted a re-created SQL NULL marker.");
+                        throw new InvalidOperationException("Restore accepted a re-created native marker.");
                     }
                     catch (DBConcurrencyException)
                     {
