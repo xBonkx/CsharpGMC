@@ -44,8 +44,11 @@ public sealed class CatalogMutationScopeTests
         Assert.Contains("Catalog price history was not redirected.", sql);
         Assert.Contains("SqlDmlCount.Execute(redirect,", sql);
         Assert.Contains("expectedUses is long uses && redirected != uses", sql);
-        Assert.Contains("SqlDmlCount.Execute(detach,", sql);
-        Assert.Contains("expectedUses is long uses && detached != uses", sql);
+        Assert.Contains("RedirectCatalogPositions(conn,tx,itemId,null,expectedUses);", sql);
+        Assert.Contains("RedirectCatalogPositions(conn,tx,itemId,mergeInto,expectedUses);", sql);
+        Assert.Contains("UPDATE dbo.positions SET catalog_item_id=@other WHERE catalog_item_id=@id", sql);
+        Assert.Contains("mergeInto is long destination?destination:DBNull.Value", sql);
+        Assert.Contains("Catalog positions were not redirected.", sql);
         Assert.Contains("Catalog item was not deleted.", sql);
         Assert.Contains("SqlDmlCount.Execute(update) != 1", sql);
         Assert.Contains("SqlDmlCount.Execute(cmd) != 1", sql);

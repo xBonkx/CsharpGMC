@@ -254,7 +254,10 @@ public sealed class SqlScopedPurchasePriceTests
         Assert.Contains("NativeInvoiceFact=reader.IsDBNull(11)?null:reader.GetDouble(11)", witness);
         var feed = Read("GmcSmeta.App/EstimateView.ScopedSummaryFeed.cs");
         Assert.Contains("allowProcurementFact: factKeys.Length != 0", feed);
-        Assert.Contains("SqlNoteWriteBaseline.MaxRefreshPositions - keys.Length", feed);
+        Assert.Contains("SqlServerCostSummary.SummarySupplierWorkTargets(summary,suppliers,contract,locked,enabledKinds)", feed);
+        Assert.Contains("SqlNoteWriteBaseline.MaxRefreshPositions - keys.Length", witness);
+        Assert.Contains("if (factKeys.Length > remaining) factKeys = [];", witness);
+        Assert.Contains("strictOpeningPrefix: keys.Length != 0 && factKeys.Length != 0 ? keys.Length : null", feed);
         Assert.Contains("catch (SqlWriteDependencyException) when (factKeys.Length != 0)", feed);
         Assert.Contains("conn, tx, keys, token, new SqlFeedProjectionBudget(), allowIneligible: true);", feed);
         var ui = Read("GmcSmeta.App/EstimateView.CostSummary.cs");
@@ -318,7 +321,7 @@ public sealed class SqlScopedPurchasePriceTests
         var command = Read("GmcSmeta.Core/Db/SqlPurchasePriceKeyCommand.cs");
         Assert.Contains("materialsPriceClear || Field == SqlPositionNumericField.PurchasePrice", command);
         Assert.Contains("Field, displayGroup, FixtureNonce, materialsPriceClear);", command);
-        Assert.Contains("materialsPriceClear: materialsPriceClear);", command);
+        Assert.Contains("materialsPriceClear: materialsPriceClear,preparedGroupMoney:preparedGroupMoney);", command);
         var writer = Read("GmcSmeta.Core/Db/SqlPurchasePriceWriteSql.cs");
         Assert.Contains("verifyUnchangedMaterialsPurchase || materialsPriceClear", writer);
         Assert.Contains("materialsPriceClear && terminalGroup is null)", writer);

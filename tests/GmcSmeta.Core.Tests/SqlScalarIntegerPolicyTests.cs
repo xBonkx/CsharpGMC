@@ -118,7 +118,6 @@ public sealed class SqlScalarIntegerPolicyTests
             ("src/GmcSmeta.Core/Db/SqlServerShipments.cs", "SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 0L)"),
             ("src/GmcSmeta.Core/Db/SqlServerMetalWarehouse.Writes.cs", "SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 0L)"),
             ("tests/GmcSmeta.Core.Tests/Legacy/LegacyDocuments.cs", "SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 1L)"),
-            ("src/GmcSmeta.App/ProcurementPane.xaml.cs", "SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 0L)"),
             ("src/GmcSmeta.App/RateTransferDialog.xaml.cs", "checked((int)SqlInteger.RequireInt64(read.ExecuteScalar() ?? 0L))"),
             ("src/GmcSmeta.Cli/SqlLive.cs", "SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 0L)"),
         }, entry =>
@@ -129,5 +128,21 @@ public sealed class SqlScalarIntegerPolicyTests
             Assert.NotNull(root);
             Assert.Contains(entry.Needle, File.ReadAllText(Path.Combine(root!.FullName, entry.Relative)));
         });
+        // The old pane ObjectIdOfPosition helper was deleted after losing its
+        // only caller. The active movement writer reads the strict native
+        // object ID from its admitted row batch, not a null-to-zero scalar.
+        DirectoryInfo? workspace = new(AppContext.BaseDirectory);
+        while (workspace is not null && !File.Exists(Path.Combine(workspace.FullName, "GmcSmeta.slnx")))
+            workspace = workspace.Parent;
+        Assert.NotNull(workspace);
+        string Read(string path) => File.ReadAllText(Path.Combine(workspace!.FullName, path));
+        var pane = Read("src/GmcSmeta.App/ProcurementPane.xaml.cs");
+        Assert.DoesNotContain("ObjectIdOfPosition", pane);
+        var movement = Read("src/GmcSmeta.Core/Db/SqlServerProcurement.Movements.cs");
+        Assert.Contains("SELECT p.id,p.name,p.system_id,c.object_id", movement);
+        Assert.Contains("SqlInteger.ReadInt64(reader, 2), SqlInteger.ReadInt64(reader, 3)", movement);
+        Assert.Contains("if (chunk.Any(row => !names.ContainsKey(row.PositionId))) return null;", movement);
+        Assert.Contains("return names.Count == rows.Count ? names : null;", movement);
+
     }
 }

@@ -89,7 +89,13 @@ public sealed class DestructiveCommandScopeSourceTests
         Assert.Contains("reader.GetDouble(4),expected.RowsExact)!=expected",lifecycle);
         Assert.Contains("current.Header.UnselectedAmounts.SequenceEqual(h.UnselectedAmounts)",lifecycle);
         Assert.Contains("SELECT id,position_id,qty,qty_formula,price,work_price",lifecycle);
-        Assert.Contains("SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(reader.IsDBNull(column)?null:reader.GetValue(column)))",lifecycle);
+        Assert.Contains("SqlNativeValueWitness.WriteEvidence(writer,reader,column,token)",lifecycle);
+        var nativeWitness=Source("GmcSmeta.Core/Db/SqlNativeValueWitness.cs");
+        Assert.Contains("SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(reader.IsDBNull(ordinal)?null:reader.GetValue(ordinal)))",nativeWitness);
+        Assert.Contains("reader.GetTextReader(ordinal)",nativeWitness);
+        Assert.Contains("BinaryPrimitives.WriteUInt16LittleEndian",nativeWitness);
+        Assert.Contains("writer.Write(length);",nativeWitness);
+        Assert.Contains("writer.Write(hash.GetHashAndReset());",nativeWitness);
         var native=lifecycle.IndexOf("deletion.DeletionLinesDigest!=ReadNativeDeletionLines",StringComparison.Ordinal);
         var final=lifecycle.IndexOf("VerifyDraftDeletion(plan,h.ActId,after)",write,StringComparison.Ordinal);
         var receipt=lifecycle.IndexOf("return new(intent,applied);",final,StringComparison.Ordinal);

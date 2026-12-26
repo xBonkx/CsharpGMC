@@ -492,7 +492,7 @@ public sealed class SqlScopedFormulaPostJournalTests
         Assert.Contains("summaryWorkDirect || directEstimateRoot", physical[..journal]);
         Assert.Contains("SqlPlainPositionRead.PlainOwnedRootReceiptEligibility", physical[..journal]);
         Assert.Contains("var exactPreimageFormula = directMaterialsPrice || directEstimateRoot", physical[..journal]);
-        Assert.Contains("var verifyAreaRole = directEstimateRoot ||", physical[..journal]);
+        Assert.Contains("var verifyAreaRole = preparedGroupMoney || directEstimateRoot ||", physical[..journal]);
         Assert.Contains("|| directFormulaJournalProof)", physical);
     }
 }
