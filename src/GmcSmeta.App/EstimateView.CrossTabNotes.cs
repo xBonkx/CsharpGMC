@@ -291,10 +291,13 @@ public partial class EstimateView
             burst.CrossNoteSeries is not {Origin:{Tab.Mode:"materials",MaterialNoteReturn:{} source}} pair ||
             burst.Accepted is not [var first,var last] || !ReferenceEquals(pair.Origin.First,first) ||
             first.Field!="cost_note" || first.Command.Adapter is not SqlSchema32NoteCommand {IsSingleMaterialNote:true} ||
-            last.Field!="qty" || last.Id==first.Id ||
-            last.Command.Adapter is not SqlPurchasePriceKeyCommand {Field:SqlPositionNumericField.Quantity,IsOrdinaryInputLiteral:true} ||
+            last.Field is not ("qty" or "price") || last.Id==first.Id ||
+            last.Command.Adapter is not SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} writer ||
+            (last.Field,writer.Field) is not (("qty",SqlPositionNumericField.Quantity) or ("price",SqlPositionNumericField.SalePrice)) ||
+            last.Field=="price" && (_scopedCells is not {} cells || cells.Numbers.GetValueOrDefault((last.Id,"qty")) is not {} qty ||
+                !writer.MatchesDirectSaleQuantity(qty,cells.Numbers)) ||
             !ReferenceEquals(ExactCrossNoteMoneyTail(burst),last.Command) || last.PricePreview is null ||
-            last.Command.Intent.Changes.SingleOrDefault(c=>c.Target.Id==last.Id && c.Target.Field=="qty")?.Desired.Value is not double raw ||
+            last.Command.Intent.Changes.SingleOrDefault(c=>c.Target.Id==last.Id && c.Target.Field==last.Field)?.Desired.Value is not double raw ||
             raw<0 || raw>(double)GmcSmeta.Core.NumberText.MaxNumber ||
             tab.Row is not EditableEstimateRow row || row.Id!=last.Id || _rowViewIndex is not {} index ||
             !ReferenceEquals(index.MountedPosition(row.Id),row) || _materialsById.GetValueOrDefault(row.Id) is not {} material ||
@@ -304,7 +307,7 @@ public partial class EstimateView
             ReferenceEquals(ExactCrossNoteMoneyTail(burst),last.Command) && source() && generation==_cellMoneyGeneration &&
             !_cellMoneyUnknown && !_estimateProjectionPublishing && ReferenceEquals(index,_rowViewIndex) &&
             ReferenceEquals(index.MountedPosition(row.Id),row) && ReferenceEquals(before,row.Source) &&
-            row.OwnsRootNumberPreview("qty",amount);
+            row.OwnsRootNumberPreview(last.Field,amount);
         // Existing shared owner, not a bespoke visit counter or new image.
         tab.MaterialsOriginReturn=ArmAcceptedCostVisits(tab,"materials",Stable);
     }

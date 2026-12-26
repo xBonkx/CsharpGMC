@@ -353,6 +353,13 @@ internal static class Program
                 finally { summaryTotalsReturnApp.Shutdown(); }
                 return 0;
             }
+            if (args is ["--scoped-enter-material-note-kp-sale-return-check"])
+            {
+                var noteSaleApp = CreateApplication();
+                try { GridEditInteraction.Install(); MaterialsScopedEnterChecks.RunWarmMaterialNoteKpSaleReturn(); }
+                finally { noteSaleApp.Shutdown(); }
+                return 0;
+            }
             if (args is ["--scoped-enter-kp-sale-material-qty-check"])
             {
                 var kpSaleMaterialQtyApp = CreateApplication();

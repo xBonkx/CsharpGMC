@@ -13,6 +13,14 @@ namespace GmcSmeta.App.Checks;
 // The harness holds only the SQL writer/reader. Never issue an SQL command.
 internal static class MaterialsScopedEnterChecks
 {
+    internal static void RunWarmMaterialNoteKpSaleReturn()
+    {
+        Scenario(false,materialNoteKpSale:true);
+        Scenario(true,materialNoteKpSale:true);
+        Scenario(true,materialNoteKpSale:true,firstUnknown:true);
+        Scenario(true,materialNoteKpSale:true,rejectMiddle:true);
+    }
+
     internal static void RunWarmKpSaleMaterialQty()
     {
         Scenario(false,saleFirst:true,distinctSaleQuantity:true);
@@ -29,6 +37,7 @@ internal static class MaterialsScopedEnterChecks
 
     internal static void Run()
     {
+        RunWarmMaterialNoteKpSaleReturn();
         RunWarmKpSaleMaterialQty();
         RunWarmQtyKpSale();
         Scenario(null,discardDraft:true);
@@ -159,7 +168,7 @@ internal static class MaterialsScopedEnterChecks
         h.Set("_materialsData",data);Call("MaterialsPrepareCache");Call("MaterialsRebuild",true);
         Need(ReferenceEquals(rows[0].Source,data.Positions[0])&&rows.All(r=>r.PendingAmountText==Money.Format(2.67m)),"exact reverse display did not restore native cents");
     }
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false,bool distinctQuantitySale=false,bool distinctSaleQuantity=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false,bool distinctQuantitySale=false,bool distinctSaleQuantity=false,bool materialNoteKpSale=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -184,7 +193,7 @@ internal static class MaterialsScopedEnterChecks
         void Check(bool result,string detail){if (!result) throw new InvalidOperationException(detail);}
         // The offline harness binds its isolated nonce after opening. Enable
         // the production visibility observers for this actual warm handoff.
-        if(distinctQuantitySale || distinctSaleQuantity)Call("InitializeScopedEstimateFeed");
+        if(distinctQuantitySale || distinctSaleQuantity || materialNoteKpSale)Call("InitializeScopedEstimateFeed");
         var tab=(Border)h.Page.FindName("MaterialsPanel"); Call("EnsureMaterialsView");
         h.Set("_estimate",null); h.Page.RetentionCostMode("materials"); h.Set("_estimate",doc);
         var panel=(EstimateMaterialsPanel)tab.Child; var grid=panel.MaterialsGrid;
@@ -272,6 +281,44 @@ internal static class MaterialsScopedEnterChecks
             var kp=(DataGrid)h.Page.FindName("EstimateGrid");
             var a=kp.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==roots[0].Id && !r.IsSystem);
             h.Window.Activate();
+            if(materialNoteKpSale)
+            {
+                var b=kp.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==roots[1].Id && !r.IsSystem);
+                h.Set("_estimate",null);((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;h.Set("_estimate",doc);
+                var noteColumn=grid.Columns.Single(c=>RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")=="cost_note");
+                var box=ScopedEnterHarness.Begin(grid,rows[0],noteColumn)??throw new InvalidOperationException("Materials note editor unavailable");
+                const string noteText="retained note A";
+                box.Text=noteText;ScopedEnterHarness.Enter(grid);
+                ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && rows[0].PendingNoteText==noteText,"held Materials note");
+                Check(h.Submitted[0].Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true},"not the native note writer");
+                ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
+                var sale=kp.Columns.Single(c=>c.SortMemberPath=="price");
+                Check(ScopedEnterHarness.Begin(kp,a,sale) is null,"same-row cross note was admitted");
+                var observed=h.Get("_materialsFeedObserved");h.Set("_materialsFeedObserved",null);
+                Check(ScopedEnterHarness.Begin(kp,b,sale) is null,"stale Materials acquired an independent price");
+                h.Set("_materialsFeedObserved",observed);
+                var price=ScopedEnterHarness.Begin(kp,b,sale)??throw new InvalidOperationException("Distinct KP sale waited for Materials note");
+                price.Text="12";ScopedEnterHarness.Enter(kp);
+                ScopedEnterHarness.Wait(()=>b.DisplayAmount==24 && ((TextBlock)h.Page.FindName("TotalText")).Text==EstimateVisualPolicy.AmountText(start+4),
+                    "exact KP row and total before note ACK");
+                ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
+                ScopedEnterHarness.Wait(()=>rows[0].PendingNoteText==noteText && rows[1].PendingSaleText==Money.Format(12) &&
+                    rows[1].PendingAmountText==Money.Format(24) && rows[1].PendingPurchaseAmount==Money.Format(6) &&
+                    panel.MatTileRevValue.Text==Money.Format(start+4) && panel.MatContractPreview.Text.Contains(Money.Format(start+4)),
+                    "return shows exact accepted note and unrelated KP sale, group tiles and contract before ACK");
+                Check(h.Submitted.Length==1 && ReferenceEquals(rows[1].Source,positions[1]) && positions[1].Price==10m &&
+                    ScopedEnterHarness.Begin(grid,rows[2],noteColumn) is null,"unverified third write or mutation of native opening");
+                if(firstUnknown)h.FinishCrossTab(1,true,false);
+                else
+                {
+                    h.AckNext();ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"note then sale FIFO");
+                    Check(h.Submitted[1].Intent.Changes.Any(d=>d.Target.Id==b.Id && d.Target.Field=="price" &&
+                        d.Expected.MatchesNative(10d) && d.Desired.MatchesNative(12d)),"native KP sale original replaced");
+                    h.FinishCrossTab(2,unknown,rejectMiddle);
+                }
+                Console.WriteLine($"PASS warm Materials note -> KP sale -> Materials before ACK; unknown={unknown} firstUnknown={firstUnknown} rejected={rejectMiddle}");
+                return;
+            }
             if(planPair)
             {
                 var b=kp.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==roots[1].Id && !r.IsSystem);
