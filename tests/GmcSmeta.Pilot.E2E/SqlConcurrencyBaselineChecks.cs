@@ -71,6 +71,7 @@ internal static class SqlConcurrencyBaselineChecks
         var pairedFailures=new ConcurrentBag<SqlR66PairedController.Failure>();
         var scalarAttempts=new ConcurrentBag<SqlR66EstimateScalarFive.Attempt>();
         var scalarChecks=new List<string>();
+        var scalarCycles=new List<SqlR66EstimateScalarFive.VerifiedCycle>();
         long? noteObservationRow=null;
         SqlR66NoteObservation.Series? noteObservation=null;
         var phase = "setup";
@@ -150,7 +151,7 @@ internal static class SqlConcurrencyBaselineChecks
             if(scalarFive)
             {
                 phase="r66_scalar_five_setup";
-                SqlR66EstimateScalarFive.Run(cs,nonce,seed,scalarAttempts.Add,scalarChecks.Add,value=>commandPhase.Value=value);
+                SqlR66EstimateScalarFive.Run(cs,nonce,seed,scalarAttempts.Add,scalarCycles.Add,scalarChecks.Add,value=>commandPhase.Value=value);
                 status="PASS";
                 return 0;
             }
@@ -359,6 +360,7 @@ internal static class SqlConcurrencyBaselineChecks
                 Scope = scalarFive ? "Native current scalar note, five synthetic sessions (3+2), exact receipt/Undo and same-cell conflict; not WPF, LAN or benchmark" : financialGraphOnly ? "Targeted R11 financial graph fixture cases only; no baseline, smoke, performance or WPF suite" : strictFixtureOnly ? "Fresh isolated two-document schema32 fixture provisioning only; legacy seed setup is excluded from functional diagnostics" : observePairedNote ? "Owned two-client note probe; request-envelope overlap only, no paired benchmark or SQL isolation acceptance" : schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
                 Metrics = metrics, Samples = sorted, NoteObservation=noteObservation, PairedNote=pairedNote,
                 ScalarFiveAttempts = scalarFive ? scalarAttempts.OrderBy(x=>x.RequestStart).ToArray() : null,
+                ScalarFiveCycles = scalarFive ? scalarCycles.ToArray() : null,
                 ScalarFiveChecks = scalarFive ? scalarChecks.ToArray() : null,
                 ScalarFiveUnfinishedProviderPhases = scalarFive ? unfinishedProviderPhases
                     .Where(key=>key.StartsWith("r66_scalar_five/",StringComparison.Ordinal)).ToArray() : null,

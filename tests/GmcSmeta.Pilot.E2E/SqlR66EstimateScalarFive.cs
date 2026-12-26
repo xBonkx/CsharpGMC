@@ -11,11 +11,15 @@ internal static class SqlR66EstimateScalarFive
     internal sealed record Attempt(string Phase,int Client,long Document,long Position,Guid Session,Guid Operation,
         string State,string? ErrorType,int? SqlErrorNumber,bool AlreadyRecorded,bool Confirmed,bool Conflict,
         long RequestStart,long RequestEnd);
+    // Written only after both native readbacks and journal checks. Only the known
+    // synthetic note markers in this isolated fixture are captured, never a project row.
+    internal sealed record VerifiedCycle(Guid Mutation,Guid Undo,string Before,string After,
+        string UndoBefore,string UndoAfter,long MutationVerifiedAt,long UndoVerifiedAt);
     private sealed record Work(int Client,SqlNoteWriteBaseline Original,Guid Session,SqlSchema32NoteCommand Command);
     private sealed record Outcome(Work Work,SqlWriteExecutionResult Result,long Start,long End);
 
     internal static void Run(string connection,string nonce,SqlConnection seed,Action<Attempt> observe,
-        Action<string> check,Action<string?> setTracePhase)
+        Action<VerifiedCycle> observeCycle,Action<string> check,Action<string?> setTracePhase)
     {
         var docs=SqlR66OwnedPairedNote.PrepareTargets(connection,nonce,seed,scoped:true,out _);
         var cs=new SqlConnectionStringBuilder(connection){Pooling=false,Enlist=false,ConnectRetryCount=0}.ConnectionString;
@@ -65,6 +69,7 @@ internal static class SqlR66EstimateScalarFive
         var expected=independent.Select(w=>w.Command.Intent.Changes.Single().Desired).ToArray();
         VerifyAll(expected,saved);
         RequireAllJournal(saved);
+        var savedVerifiedAt=Stopwatch.GetTimestamp();
         check("5 fresh confirmed receipts, native postimages and journals; 3+2 same-time edits");
         for(int i=0;i<saved.Length;i++)
         {
@@ -72,6 +77,7 @@ internal static class SqlR66EstimateScalarFive
             expected[i]=originals[i].OriginalNote;
             VerifyAll(expected,[undo]);
             RequireAllJournal([undo]);
+            RecordCycle(saved[i],undo,savedVerifiedAt);
         }
         check("5 own Undo operations restore exact originals and preserve every peer value");
 
@@ -92,13 +98,26 @@ internal static class SqlR66EstimateScalarFive
         VerifyAll(expected,[winner]);
         RequireAllJournal([winner]);
         RequireJournal(loser,false);
+        var winnerVerifiedAt=Stopwatch.GetTimestamp();
         check("One fresh same-field receipt and one exact conflict with no terminal write for loser");
         var restore=Undo("same-field-undo",winner);
         expected[0]=same.OriginalNote;
         VerifyAll(expected,[restore]);
         RequireAllJournal([restore]);
+        RecordCycle(winner,restore,winnerVerifiedAt);
         check("Winner own Undo restores exact original; all other roots remain unchanged");
 
+        void RecordCycle(Outcome forward,Outcome inverse,long mutationVerifiedAt)
+        {
+            var a=forward.Result.Receipt!;
+            var b=inverse.Result.Receipt!;
+            var x=a.Changes.Single(); var y=b.Changes.Single();
+            Require(a.ClientSessionId==b.ClientSessionId && a.OperationId!=b.OperationId &&
+                x.Target==y.Target && x.Before.Equals(y.After) && x.After.Equals(y.Before),
+                "Own Undo receipts do not form an exact inverse.");
+            observeCycle(new(a.OperationId,b.OperationId,(string)x.Before.Value!,(string)x.After.Value!,
+                (string)y.Before.Value!,(string)y.After.Value!,mutationVerifiedAt,Stopwatch.GetTimestamp()));
+        }
         Outcome[] Parallel(string phase,Work[] work)
         {
             Require(work.Select(w=>w.Session).Distinct().Count()==work.Length,"Distinct client sessions required.");

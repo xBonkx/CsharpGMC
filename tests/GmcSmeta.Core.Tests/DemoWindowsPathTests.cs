@@ -66,6 +66,30 @@ public sealed class DemoWindowsPathTests
     }
 
     [Fact]
+    public void ObjectAccessListExportSuggestsOnlyExistingOwnWorkspaceFoldersInDemo()
+    {
+        var root = Directory.CreateTempSubdirectory("gmc-demo-access-");
+        try
+        {
+            var workspace = root.CreateSubdirectory("demo/workspace").FullName;
+            var own = Directory.CreateDirectory(Path.Combine(workspace, "site")).FullName;
+            var office = root.CreateSubdirectory("office-appdata/site").FullName;
+            var other = root.CreateSubdirectory("other-demo/site").FullName;
+            var missing = Path.Combine(workspace, "missing");
+            Assert.Equal(own, AppConfig.InitialObjectExportDirectory(own, workspace));
+            foreach (var outside in new[] { office, other, missing, "", null })
+                Assert.Equal(workspace, AppConfig.InitialObjectExportDirectory(outside, workspace));
+            Assert.False(Directory.Exists(missing));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(office));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(other));
+            Assert.Equal(office, AppConfig.InitialObjectExportDirectory(office, null));
+            Assert.Equal(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                AppConfig.InitialObjectExportDirectory(missing, null));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public void StrictWindowsRootBoundaryDoesNotAcceptCaseVariant()
     {
         if (!OperatingSystem.IsWindows()) return;

@@ -303,7 +303,7 @@ public static class SqlServerAgreementFiles
         });
     }
 
-    private static void PublishPdf(long agreementId,string sourceFile,string folder,Action<PublishedPdf> register)
+    internal static void PublishPdf(long agreementId,string sourceFile,string folder,Action<PublishedPdf> register)
     {
         if(agreementId<=0)throw new ArgumentOutOfRangeException(nameof(agreementId));
         AgreementPdfIntegrity.RequirePdfPath(sourceFile);
@@ -311,17 +311,22 @@ public static class SqlServerAgreementFiles
         if(original.Length==0 || original.Length>255)throw new ArgumentException("Некорректное имя PDF (до 255 символов).");
         var destination=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder,Guid.NewGuid().ToString("N")+".pdf"));
         if(destination.Length>2000) throw new ArgumentException("Слишком длинный путь PDF (до 2000 символов).");
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
         FileStream? output=null;
+        var createAttempted=false;
         var retainFile=false;
         Exception? failure=null;
         try
         {
-            // Hold the exact copied/hashed file through registration. There is no
-            // second path lookup or interval in which the hash can become stale.
-            output=new FileStream(GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None);
+            // A missing or unreadable source must not touch the archive. Release the
+            // source before SQL; keep the exact copied file locked through registration.
             using(var input=new FileStream(sourceFile,FileMode.Open,FileAccess.Read,FileShare.Read))
+            {
+                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
+                var target=GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination);
+                createAttempted=true;
+                output=new FileStream(target,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None);
                 input.CopyTo(output);
+            }
             output.Flush(flushToDisk:true);
             output.Position=0;
             var hash=AgreementPdfIntegrity.ReadHash(output);
@@ -333,7 +338,7 @@ public static class SqlServerAgreementFiles
             retainFile=error is RegistrationUnconfirmedException or RegistrationFencedException;
             // A failed CreateNew may have been executed remotely. A path is
             // owned only after we obtain the file handle.
-            failure=output is null ? new IOException(
+            failure=createAttempted && output is null ? new IOException(
                 "Создание PDF не подтверждено. Путь не удалялся; проверьте его состояние: "+
                 destination+"\n"+error.Message,error) : error;
         }

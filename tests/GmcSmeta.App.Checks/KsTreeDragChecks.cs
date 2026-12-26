@@ -88,6 +88,7 @@ internal static class KsTreeDragChecks
                 { CanReadOverview = () => false, CanNavigate = () => true };
             if ((bool)Call(other, "CanDropTreePayload", payload, "2")!) throw new Exception("Foreign tree payload accepted.");
             layer.Remove(marker);
+            Ks3GroupTransferMenuChecks.Run(view, tree, scope);
             Console.WriteLine("KS tree drag: embedded layer, snapped target, moving preview/cancel at 96/144/192 DPI, date/signed/stale/foreign guards PASS (no SQL).");
         }
         finally { host.Close(); }

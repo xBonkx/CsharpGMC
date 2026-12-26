@@ -787,8 +787,7 @@ public partial class PeopleView : UserControl
         var showInactive = ShowInactive.IsChecked == true;
         var companies = _companies.ToArray();
         var intro = IntroBox.Text;
-        var initialFolder = await Task.Run(() => Directory.Exists(site.Folder) ? site.Folder :
-                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+        var initialFolder = await Task.Run(() => GmcSmeta.Core.AppConfig.InitialObjectExportDirectory(site.Folder));
         var picker = new SaveFileDialog
         {
             Title = "Сохранить список на допуск",

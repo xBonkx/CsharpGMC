@@ -129,6 +129,12 @@ public partial class AllContractActsWindow
     private static bool HasGroupDeductions(SqlServerKsContractScope.Scope scope, string key) =>
         scope.ExplicitGroups.Groups.Any(g => g.Number == key && g.Deductions is { IsEmpty: false });
 
+    private enum GroupTransferState { Ready, Signed, Withheld }
+
+    private static GroupTransferState TransferState(KsWorkspaceProjection.Ks3Group group, Func<string,bool> withheld) =>
+        group.Acts.Any(a => a.Signed) ? GroupTransferState.Signed :
+        withheld(group.Key) ? GroupTransferState.Withheld : GroupTransferState.Ready;
+
     private string? TransferBlockReason(long id, string to)
     {
         if (!CanUseTree) return "Дождитесь сохранения или обновите список КС.";
@@ -141,11 +147,14 @@ public partial class AllContractActsWindow
         var target = _groups.SingleOrDefault(g => g.Key == to);
         if (from == to) return "КС-2 уже находится в этой КС-3.";
         if (source is null || target is null) return "Группа КС-3 изменилась. Обновите список.";
-        if (act.Signed || source.Acts.Any(a => a.Signed))
+        bool Withheld(string key) => HasGroupDeductions(scope, key);
+        var sourceState = TransferState(source, Withheld);
+        if (act.Signed || sourceState == GroupTransferState.Signed)
             return $"В КС-3 № {from} есть подписанные КС-2. Сначала снимите статус подписания.";
-        if (target.Acts.Any(a => a.Signed))
+        var targetState = TransferState(target, Withheld);
+        if (targetState == GroupTransferState.Signed)
             return $"В КС-3 № {to} есть подписанные КС-2. Сначала снимите статус подписания.";
-        if (HasGroupDeductions(scope, from) || HasGroupDeductions(scope, to))
+        if (sourceState == GroupTransferState.Withheld || targetState == GroupTransferState.Withheld)
             return "Сначала обнулите удержания затронутых КС-3.";
         return null;
     }
@@ -445,8 +454,9 @@ public partial class AllContractActsWindow
             !(_scopedNonce is not null ? _scopedCursor is not null : !string.IsNullOrWhiteSpace(scope.Revision)) ||
             !_groups.Any(g => ReferenceEquals(g, group))) return;
         var key = group.Key;
+        var menuCursor = _scopedCursor;
         bool StillCurrent() => cardCurrent?.Invoke() != false && anchor.IsLoaded && anchor.IsVisible && CanUseTree && ReferenceEquals(scope, _scope) &&
-            _groups.Any(g => ReferenceEquals(g, group));
+            ReferenceEquals(menuCursor, _scopedCursor) && _groups.Any(g => ReferenceEquals(g, group));
         var editable = HasGroupWriteSnapshot(scope) && scope.LegalAgreementId is not null && group.Acts.All(a => !a.Signed);
         var deductions = HasGroupDeductions(scope, key);
         var compositionReason = !editable
@@ -474,29 +484,50 @@ public partial class AllContractActsWindow
         Add("Удержания…", editable, () => EditDeductions(group, cardCurrent));
         Add("Скорректировать начальные стоимости…", HasGroupWriteSnapshot(scope) && scope.LegalAgreementId is not null,
             () => EditInitialCosts(cardCurrent));
-        var add = new MenuItem { Header = "Добавить существующую КС-2", IsEnabled = editable };
-        foreach (var act in _acts.Where(a => CanTransfer(a.Id, key)))
+        // A displayed group is a partition of the same immutable, unique act rows.
+        // TransferBlockReason treats a signed member or any group deduction as
+        // a bar for the entire group, not just for the selected act. Compute that
+        // display hint once per group. It never authorizes a transfer.
+        var otherKeys = new HashSet<string>(StringComparer.Ordinal);
+        if (compositionReason is null)
         {
-            var id = act.Id;
-            var entry = new MenuItem { Header = $"КС-2 № {act.Number} · {act.SourceName}" };
-            entry.Click += async (_, _) => { if (StillCurrent()) await TransferAsync(id, key, cardCurrent); };
-            add.Items.Add(entry);
+            var withheld = scope.ExplicitGroups.Groups.Where(g => g.Deductions is { IsEmpty: false })
+                .Select(g => g.Number).ToHashSet(StringComparer.Ordinal);
+            foreach (var other in _groups)
+                if (other.Key != key && other.Acts.Count != 0 &&
+                    TransferState(other, withheld.Contains) == GroupTransferState.Ready)
+                    otherKeys.Add(other.Key);
         }
-        if (add.Items.Count == 0) add.IsEnabled = false;
+        bool TransferMenuCurrent() => StillCurrent() && HasGroupWriteSnapshot(scope);
+        var add = new MenuItem { Header = "Добавить существующую КС-2", IsEnabled = otherKeys.Count != 0 };
+        DeferTransferChoices(add, TransferMenuCurrent, () =>
+        {
+            foreach (var act in _acts.Where(a => otherKeys.Contains(KsWorkspaceProjection.GroupKey(a))))
+            {
+                var id = act.Id;
+                var entry = new MenuItem { Header = $"КС-2 № {act.Number} · {act.SourceName}" };
+                entry.Click += async (_, _) => { if (StillCurrent()) await TransferAsync(id, key, cardCurrent); };
+                add.Items.Add(entry);
+            }
+        });
         ExplainDisabled(add, compositionReason ?? (_groups.Any(g => g.Key != key)
             ? "Нет подходящей КС-2 из другой КС-3 без подписанных актов и удержаний."
             : "Нет другой КС-3, из которой можно добавить КС-2."));
         menu.Items.Add(add);
         AppendMarkedMergeCommand(menu, StillCurrent, cardCurrent);
-        AddMarkedTransferCommands(menu, group, StillCurrent);
-        var edit = new MenuItem { Header = "Перенести КС-2 из этой КС-3", IsEnabled = editable };
-        foreach (var act in group.Acts)
+        AddMarkedTransferCommands(menu, group, StillCurrent, otherKeys);
+        var edit = new MenuItem { Header = "Перенести КС-2 из этой КС-3",
+            IsEnabled = compositionReason is null && group.Acts.Count != 0 };
+        DeferTransferChoices(edit, TransferMenuCurrent, () =>
         {
-            var entry = new MenuItem { Header = $"КС-2 № {act.Number} · {act.SourceName}" };
-            AddSingleActTransferDestinations(entry, group, act, compositionReason is null, StillCurrent, cardCurrent);
-            if (entry.Items.Count > 0) edit.Items.Add(entry);
-        }
-        edit.IsEnabled = editable && edit.Items.Count > 0;
+            foreach (var act in group.Acts)
+            {
+                var entry = new MenuItem { Header = $"КС-2 № {act.Number} · {act.SourceName}" };
+                DeferTransferChoices(entry, TransferMenuCurrent, () =>
+                    AddSingleActTransferDestinations(entry, group, act, compositionReason is null, StillCurrent, cardCurrent));
+                edit.Items.Add(entry);
+            }
+        });
         ExplainDisabled(edit, compositionReason ?? "Нет КС-2 для переноса.");
         menu.Items.Add(edit);
         // An automatic group has no saved membership to remove. A deliberate
@@ -514,6 +545,30 @@ public partial class AllContractActsWindow
             Add("Сохранить комплект в PDF…", true, () => OpenGroupKs3(key, "pdf"));
         }
         OpenOverviewMenu(menu);
+    }
+
+    // A native WPF submenu requires a child for keyboard/arrow discovery. The
+    // placeholder cannot execute. Build exactly the level that was opened;
+    // a child SubmenuOpened also bubbles to its parent, so ignore that event.
+    private static void DeferTransferChoices(MenuItem entry, Func<bool> current, Action populate)
+    {
+        if (!entry.IsEnabled) return;
+        var placeholder = new MenuItem { Header = "Список КС…", IsEnabled = false };
+        entry.Items.Add(placeholder);
+        entry.SubmenuOpened += (_, args) =>
+        {
+            if (!ReferenceEquals(args.OriginalSource, entry)) return;
+            if (!current())
+            {
+                entry.IsSubmenuOpen = false;
+                entry.IsEnabled = false;
+                entry.Items.Clear();
+                return;
+            }
+            if (!entry.Items.Contains(placeholder)) return;
+            populate();
+            entry.Items.Remove(placeholder);
+        };
     }
 
     private void AddSingleActTransferDestinations(MenuItem entry, KsWorkspaceProjection.Ks3Group group,
@@ -538,7 +593,7 @@ public partial class AllContractActsWindow
     }
 
     private void AddMarkedTransferCommands(ContextMenu menu, KsWorkspaceProjection.Ks3Group group,
-        Func<bool> stillCurrent)
+        Func<bool> stillCurrent, HashSet<string> otherKeys)
     {
         var marked = MarkedActs();
         if (marked.Length < 2) return;
@@ -558,21 +613,26 @@ public partial class AllContractActsWindow
         if (from != group.Key)
         {
             var addMarked = new MenuItem { Header = $"Добавить отмеченные КС-2 ({ids.Length})",
-                IsEnabled = CanMove(group.Key) };
+                IsEnabled = otherKeys.Contains(from) };
             addMarked.Click += async (_, _) => await Move(group.Key);
             menu.Items.Add(addMarked);
             return;
         }
 
-        var moveMarked = new MenuItem { Header = $"Перенести отмеченные КС-2 ({ids.Length})" };
-        foreach (var target in _groups.Where(g => g.Key != from && ids.All(id => CanTransfer(id, g.Key))))
+        var moveMarked = new MenuItem { Header = $"Перенести отмеченные КС-2 ({ids.Length})",
+            IsEnabled = otherKeys.Count != 0 };
+        DeferTransferChoices(moveMarked,
+            () => stillCurrent() && _scope is { } scope && HasGroupWriteSnapshot(scope) &&
+                MarkedActs().Select(r => r.Id).ToHashSet().SetEquals(ids), () =>
         {
-            var to = target.Key;
-            var destination = new MenuItem { Header = "КС-3 № " + to };
-            destination.Click += async (_, _) => await Move(to);
-            moveMarked.Items.Add(destination);
-        }
-        moveMarked.IsEnabled = moveMarked.Items.Count > 0;
+            foreach (var target in _groups.Where(g => otherKeys.Contains(g.Key)))
+            {
+                var to = target.Key;
+                var destination = new MenuItem { Header = "КС-3 № " + to };
+                destination.Click += async (_, _) => await Move(to);
+                moveMarked.Items.Add(destination);
+            }
+        });
         menu.Items.Add(moveMarked);
     }
 

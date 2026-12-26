@@ -112,7 +112,7 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("CheckOwner(conn,tx,agreementId,objectId,objectFolder);",agreement);
         Assert.Contains("commitAttempted=true;",agreement);
         Assert.Contains("catch(Exception error) when(commitAttempted)",agreement);
-        var publication=agreement[agreement.IndexOf("private static void PublishPdf",StringComparison.Ordinal)..];
+        var publication=agreement[agreement.IndexOf("internal static void PublishPdf",StringComparison.Ordinal)..];
         publication=publication[..publication.IndexOf("private static string ReadActiveFolder",StringComparison.Ordinal)];
         var handle=publication.IndexOf("output=new FileStream",StringComparison.Ordinal);
         var hash=publication.IndexOf("AgreementPdfIntegrity.ReadHash(output)",StringComparison.Ordinal);
@@ -122,7 +122,7 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.True(handle>=0 && hash>handle && submit>hash && retain>submit && cleanup>retain);
         Assert.Contains("FileAccess.ReadWrite,FileShare.None",publication);
         Assert.Contains("retainFile=error is RegistrationUnconfirmedException or RegistrationFencedException",publication);
-        Assert.Contains("failure=output is null ? new IOException(",publication);
+        Assert.Contains("failure=createAttempted && output is null ? new IOException(",publication);
         Assert.Contains("output is null ? [] : [destination],retainFile,failure",publication);
         Assert.Contains("ExceptionDispatchInfo.Capture(failure).Throw()",publication);
         Assert.Contains("throw new RegistrationFencedException(pdf.Path)",agreement);

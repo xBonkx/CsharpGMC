@@ -63,8 +63,7 @@ public static class AppConfig
 
         if (GmcSmeta.Core.Demo.DemoMode.Active)
         {
-            var workspace = Path.Combine(GmcSmeta.Core.Demo.DemoMode.ProfileRoot, "workspace");
-            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(workspace);
+            var workspace = DemoWorkspaceDirectory();
             data["db_path"] = ToElement(GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(workspace, "workspace.marker")));
             docs = workspace;
         }
@@ -89,6 +88,21 @@ public static class AppConfig
                 data[key] = ToElement(docs);
         }
         return data;
+    }
+
+    private static string DemoWorkspaceDirectory() => Demo.DemoMode.EnsureProfileDirectory(
+        Path.Combine(Demo.DemoMode.ProfileRoot, "workspace"));
+
+    // The directory suggested by the object is not an explicit user export choice.
+    public static string InitialObjectExportDirectory(string? siteFolder) =>
+        InitialObjectExportDirectory(siteFolder, Demo.DemoMode.Active ? DemoWorkspaceDirectory() : null);
+
+    internal static string InitialObjectExportDirectory(string? siteFolder, string? demoWorkspace)
+    {
+        if (demoWorkspace is not null && (siteFolder is null ||
+            !Demo.DemoMode.IsUnredirectedProfilePath(demoWorkspace, siteFolder))) return demoWorkspace;
+        return Directory.Exists(siteFolder) ? siteFolder! :
+            demoWorkspace ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
     }
 
     public static void SaveSettings(Dictionary<string, JsonElement> data)

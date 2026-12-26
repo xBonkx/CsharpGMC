@@ -246,7 +246,7 @@ public static class GrandSmetaXmlParser
     private static bool NameIs(XElement element, string name) =>
         string.Equals(element.Name.LocalName, name, StringComparison.Ordinal);
 
-    private static GrandSmetaXmlScalar Scalar(string raw) => new(raw, TryDecimal(raw));
+    internal static GrandSmetaXmlScalar Scalar(string raw) => new(raw, TryDecimal(raw));
 
     private static decimal? TryDecimal(string? raw)
     {
