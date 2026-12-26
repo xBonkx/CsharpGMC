@@ -61,7 +61,7 @@ public partial class EstimateView
         bool Target(string mode)=>Owns() && (mode=="summary" || mode=="totals" && warmTotals() ||
             mode=="estimate" && SharedSaleLayout && PreparedGroupMoneyReady && !_estimateProjectionPublishing && !HasActiveEstimateEdit() &&
             _rowViewIndex is {} index && ReferenceEquals(index.Rows,_rows) &&
-            frame.Delta.Sections.All(p=>index.FindSection(p.Before.SystemId) is {} row && ReferenceEquals(row.Source,p.Before) && (row.DisplayNote==p.Before.Note || tab.Display is not null && row.DisplayNote==p.After.Note)));
+            (tab.Display is not null && _visibleEstimateMode=="estimate" || frame.Delta.Sections.All(p=>index.FindSection(p.Before.SystemId) is {} row && ReferenceEquals(row.Source,p.Before) && row.DisplayNote==p.Before.Note)));
         tab.WarmDiscountTarget=Target;
         tab.BeginOwnMove=(from,to)=>Target(to)?visits.Begin(from,to,Stable):null;
         tab.Delta=Task.FromResult<AcceptedMoneyImage?>(frame.Delta);

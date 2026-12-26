@@ -1475,6 +1475,7 @@ public partial class EstimateView
                     if (!Owns() || index.FindSection(old.SystemId) is not { } section || section.Source != old) return;
                     if(delta.SystemTransferWriter is not null)
                     {
+                        if(section.DisplayNote!=old.Note)return;
                         undo.Push(()=>section.SetSectionDiscountPreview(null,null));
                         section.SetSectionDiscountPreview(null,next.Note);
                         continue;
