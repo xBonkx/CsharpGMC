@@ -139,6 +139,13 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally { app.Shutdown(); }
         }
+        if (args is ["--summary-group-editor-owner-check"])
+        {
+            var app = CreateApplication();
+            try { GridEditInteraction.Install(); SummaryGroupEditorOwnerChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--ui-response-check"])
         {
             var app = CreateApplication();
