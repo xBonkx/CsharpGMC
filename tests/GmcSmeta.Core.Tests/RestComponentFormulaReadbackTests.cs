@@ -47,12 +47,20 @@ public sealed class RestComponentFormulaReadbackTests
         var legacy = group.IndexOf("SyncParentMoney(conn, tx, fullId);", StringComparison.Ordinal);
         Assert.True(scoped >= 0 && parent > scoped && completion > parent &&
             proofAfterCompletion > completion && exit > proofAfterCompletion && legacy > exit);
-        var restore = File.ReadAllText(Path.Combine(Path.GetDirectoryName(stagesPath)!, "SqlServerTrashRestore.cs"));
+        var restore = File.ReadAllText(Path.Combine(Path.GetDirectoryName(stagesPath)!, "SqlServerTrashRestore.cs")).ReplaceLineEndings("\n");
         var restoreRefresh = restore.IndexOf("afterRefresh: scoped ? CompleteRestore : null", StringComparison.Ordinal);
         var verifyRestored = restore.IndexOf("VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns);", StringComparison.Ordinal);
         Assert.True(restoreRefresh >= 0 && verifyRestored > restoreRefresh);
         Assert.Contains("if (!scoped || stageParent is null)\n            CompleteRestore();", restore);
         Assert.Contains("void CompleteRestore()", restore);
+        var batch=restore[restore.IndexOf("internal static IReadOnlyList<SqlStandaloneTrashRestoreCommand.NativeRestoreIdentity> RestoreStageBatchCore",StringComparison.Ordinal)..
+            restore.IndexOf("// Verify the exact remapped rows",StringComparison.Ordinal)];
+        var batchRefresh=batch.IndexOf("RefreshStageGroup(conn,tx,fullId,verifyMoney:true,distribution:distribution.Rows,afterRefresh:",StringComparison.Ordinal);
+        var completeBatch=batch.IndexOf("CompleteRemappedSnapshot(",batchRefresh,StringComparison.Ordinal);
+        var recordBatch=batch.IndexOf("recordReceipt(identities.AsReadOnly());",completeBatch,StringComparison.Ordinal);
+        var verifyBatch=batch.IndexOf("VerifyRestoredRows(conn,tx,"contract"",recordBatch,StringComparison.Ordinal);
+        Assert.True(batchRefresh>=0&&completeBatch>batchRefresh&&recordBatch>completeBatch&&verifyBatch>recordBatch);
+        Assert.Single(batch.Split("RefreshStageGroup(").Skip(1));
         Assert.Contains("RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney, componentPlan!, deferredMoney)", stages);
         var capture = stages.IndexOf("ReadRestRootsAndComponents(conn, tx, fullId, restId, rows, out componentPlan)", StringComparison.Ordinal);
         var firstWrite = stages.IndexOf("componentPlan?.Prepare(row.SrcId);", capture, StringComparison.Ordinal);

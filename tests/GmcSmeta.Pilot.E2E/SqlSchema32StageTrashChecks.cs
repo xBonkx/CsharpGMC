@@ -9,7 +9,7 @@ internal static class SqlSchema32StageTrashChecks
 {
     internal const string Flag="GMC_S01_STAGE_TRASH_FIXTURE";
     internal sealed record Family(long Object,long Full,long? Agreement,long Source);
-    internal sealed record Fixture(Family Forward,Family Backward,long ForgetA,long ForgetB,long ProtectedTrash);
+    internal sealed record Fixture(Family Forward,Family Backward,long ForgetA,long ForgetB,long ProtectedTrash,long RetainedMetalObject);
     private static void Check(bool ok,string message){if(!ok)throw new InvalidOperationException("STAGE_TRASH: "+message);}
     private static T Await<T>(Task<T> t)=>t.WaitAsync(TimeSpan.FromSeconds(90)).GetAwaiter().GetResult();
 
@@ -21,6 +21,23 @@ internal static class SqlSchema32StageTrashChecks
         using(var index=new SqlCommand(SqlRuntimeInstaller.LegalIndexDdl,conn,tx)) index.ExecuteNonQuery();
         SqlGeneratedSystemRanges.Ensure(conn,tx);
         SqlDocumentLifecycleRanges.Ensure(conn,tx);
+        // PilotSchema intentionally has no legacy metal table. Object trash
+        // does read its real incoming object link, so use the reviewed shape
+        // in schema_reference.sql (native bigint IDs / nvarchar on SQL
+        // Server) only in this owned fixture; no production reader fallback.
+        using(var metalDdl=new SqlCommand("""
+            IF OBJECT_ID(N'dbo.metal_entries',N'U') IS NULL
+            CREATE TABLE dbo.metal_entries(
+                id bigint IDENTITY(1,1) NOT NULL PRIMARY KEY,
+                category nvarchar(32) NOT NULL,material nvarchar(80) NOT NULL,kind nvarchar(24) NOT NULL,
+                quantity bigint NOT NULL,pieces bigint NOT NULL,reservation bigint NOT NULL,
+                lot_id bigint NULL REFERENCES dbo.metal_entries(id),
+                supplier nvarchar(255) NOT NULL,invoice nvarchar(120) NOT NULL,
+                source nvarchar(80) NOT NULL,destination nvarchar(80) NOT NULL,object_name nvarchar(255) NOT NULL,
+                object_id bigint NULL REFERENCES dbo.objects(id) ON DELETE SET NULL,
+                note nvarchar(max) NOT NULL,[user] nvarchar(64) NOT NULL,created_at datetime2 NOT NULL
+            );
+            """,conn,tx)) metalDdl.ExecuteNonQuery();
         Family Create(string title,bool legal)
         {
             using var seed=new SqlCommand("""
@@ -93,6 +110,23 @@ internal static class SqlSchema32StageTrashChecks
             remove.Parameters.Add("@whole",SqlDbType.Bit).Value=f==forgetB;
             remove.ExecuteNonQuery();
         }
+        // The standalone retired document does not own its live object.
+        // An actual unrelated legacy metal row on that object must remain,
+        // and a whole-object dump with the live link must be refused.
+        using(var metal=new SqlCommand("""
+            INSERT dbo.metal_entries(category,material,kind,quantity,pieces,reservation,supplier,invoice,source,destination,
+                object_name,object_id,note,[user],created_at)
+            VALUES(N'fixture',N'fixture',N'fixture',10,1,0,N'',N'',N'',N'',N'S1 ordinary discard document',@object,
+                N'Keep exact live metal link',N'fixture',SYSUTCDATETIME());
+            """,conn,tx))
+        {
+            metal.Parameters.Add("@object",SqlDbType.BigInt).Value=forgetA.Object;
+            Check(SqlDmlCount.Execute(metal)==1,"missing live legacy link");
+        }
+        var linkedObjectRefused=false;
+        try{_=SqlServerTrash.KeepObject(conn,tx,forgetA.Object);}
+        catch(InvalidOperationException){linkedObjectRefused=true;}
+        Check(linkedObjectRefused,"object snapshot ignored a live legacy metal link");
         using var rejected=new SqlCommand("""
             DECLARE @ids TABLE(id bigint);
             INSERT dbo.trash(kind,title,object_name,[rows],deleted_at,deleted_by,data) OUTPUT inserted.id INTO @ids
@@ -100,7 +134,7 @@ internal static class SqlSchema32StageTrashChecks
                 N'{"contracts":[{"id":900000004,"object_id":900000003,"kind":"kp","locked":false}],"acts":[{"id":1}]}');
             SELECT id FROM @ids;
             """,conn,tx);
-        return new(a,b,trashA,trashB,SqlInteger.RequireInt64(rejected.ExecuteScalar()));
+        return new(a,b,trashA,trashB,SqlInteger.RequireInt64(rejected.ExecuteScalar()),forgetA.Object);
     }
 
     private static void AdmitDrift(SqlConnection conn,SqlTransaction tx,string nonce,Guid epoch,Guid peer,string kind,long owner)
@@ -438,6 +472,17 @@ internal static class SqlSchema32StageTrashChecks
             discardAck.Receipt.Changes.All(c=>values.TryGetValue(c.Target,out var value)&&value.Equals(c.After))&&
             !Trash().Entries.Any(e=>discardIds.Contains(e.Id))&&Trash().Entries.Any(e=>e.Id==fixture.ProtectedTrash),
             "discard did not preserve protected snapshot or complete receipt");
+        var retainedMetal=Read((conn,tx,ct)=>
+        {
+            using var q=new SqlCommand("""
+                SELECT COUNT_BIG(*) FROM dbo.metal_entries m JOIN dbo.objects o ON o.id=m.object_id
+                WHERE m.object_id=@object AND m.quantity=10 AND m.pieces=1 AND m.reservation=0
+                AND m.note=N'Keep exact live metal link' AND o.archived=0;
+                """,conn,tx);
+            q.Parameters.Add("@object",SqlDbType.BigInt).Value=fixture.RetainedMetalObject;
+            return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(q,ct));
+        });
+        Check(retainedMetal==1,"discard modified unrelated live metal link or object");
         Pass("s1_trash_forget_atomic_batch_positive_and_second_rollback");
         return results.ToArray();
     }
