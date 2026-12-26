@@ -274,12 +274,12 @@ internal static class GridSelectionScopeChecks
         grid.CurrentCell = new DataGridCellInfo(c, first);
         grid.UnselectAllCells();
         grid.SelectedCells.Add(new DataGridCellInfo(c, first));
-        var captured = GridSelectionScope.CaptureVisibleCells<Row>(grid);
+        var capturedLiveCells = GridSelectionScope.CaptureVisibleCells<Row>(grid);
         var anchorBefore = grid.CurrentCell;
         grid.UnselectAllCells();
         grid.CurrentCell = default;
         batch.ReplaceSnapshot([a, c, b]); // c: 2 -> 1; b now occupies 2
-        Require(GridSelectionScope.RestoreResolvedCells(grid, captured, () => true, anchorBefore) &&
+        Require(GridSelectionScope.RestoreResolvedCells(grid, capturedLiveCells, () => true, anchorBefore) &&
             ReferenceEquals(grid.ItemsSource, batch) && ReferenceEquals(grid.CurrentCell.Item, c) &&
             grid.SelectedCells.Count == 1 && ReferenceEquals(grid.SelectedCells[0].Item, c) &&
             grid.SelectedCells[0].Column == first,

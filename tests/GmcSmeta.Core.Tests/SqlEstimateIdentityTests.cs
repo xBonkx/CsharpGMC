@@ -246,7 +246,7 @@ public sealed class SqlEstimateIdentityTests
         var native=Owner() with {Form="kp"};var cursor=new SqlWriteFeedCursor(native.ProtocolEpoch,7,1,1);
         var owner=new DocRow(12,14,"kp","","","","","",false,0m,0m,0m,2);
         Row[] rows=[R(40,quantity:2.67500049d),R(41,parent:40,quantity:0.00000017d)];
-        var total=new ContractTotals(12,"kp","kp",0m,0m,0m,0m,0m,2);
+        var total=new ContractTotals(12,"kp","kp",0m,0m,0m,0m,0m,0m,2);
         var document=new EstimateDocument(12,"","","","","kp",0m,false,false,"",1,2,[],[],total)
         {
             MoneyFromStages=true,NativeSectionSources=new Dictionary<int,long?>{{11,null}},
