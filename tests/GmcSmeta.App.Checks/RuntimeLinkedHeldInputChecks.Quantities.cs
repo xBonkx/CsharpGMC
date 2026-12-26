@@ -76,8 +76,12 @@ internal static partial class RuntimeLinkedHeldInputChecks
                 Until(()=>Get(S("_rootSaleMoney"),"Applied") is 2 && S("_rootSalePublished") is 2,"both canonical parent projections before ACK");
                 var predicted=Get(S("_rootSaleMoney"),"Document") as EstimateDocument;
                 groupsAndFooter=predicted is not null && ((TextBlock)page.FindName("TotalText")).Text==N2(predicted.Totals.Total) &&
-                    candidates.All(r=>grid.Items.OfType<EditableEstimateRow>().Single(h=>h.IsSystem&&h.Source.SystemId==r.Source.SystemId).DisplayAmount==
-                        predicted.Rows.Single(h=>h.IsSystem&&h.SystemId==r.Source.SystemId).Amount);
+                    candidates.All(r=>
+                    {
+                        var section=grid.Items.OfType<EditableEstimateRow>().Single(h=>h.IsSystem&&h.Source.SystemId==r.Source.SystemId);
+                        var expectedAmount=predicted.Rows.Single(h=>h.IsSystem&&h.SystemId==r.Source.SystemId).Amount;
+                        return section.DisplayAmountText==N2(expectedAmount)&&section.OwnsSectionAmountPreview(expectedAmount);
+                    });
             }
             finally{tx.Rollback();}
         }

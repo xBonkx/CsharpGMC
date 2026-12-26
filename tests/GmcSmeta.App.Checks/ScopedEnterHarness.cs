@@ -414,6 +414,26 @@ internal sealed class ScopedEnterHarness : IDisposable
         return new(new SqlNoteWriteBaseline(reader,contract,r.Id,true),key,SqlWriteValue.From(value),SqlWriteValue.From(null));
     }
 
+    // Called ONLY after the isolated WPF check has reported its assertions.
+    // The test owns a deliberately nonexistent SQL transport and its entire
+    // local ledger; do not ask for user confirmation to abandon that fixture.
+    internal void FinishLinkedQuantityFixture()
+    {
+        Set("_detached",true);
+        ((EstimateRefreshScheduler)Get("_reloadTimer")!).Stop();
+        // Cancel every existing test reader before the fixture window unloads.
+        foreach(var read in readers.Keys)
+            if(!read.IsCancellationRequested)read.Cancel();
+        if(Get("_reloadCancellation") is CancellationTokenSource active && !active.IsCancellationRequested)
+            active.Cancel();
+        // Release only this in-memory fake transport. This does not claim
+        // human data or a real SQL transaction was committed.
+        while(pending.TryDequeue(out var held))
+            held.Done.TrySetResult(new(SqlWriteExecutionState.Rejected,errorType:"LinkedQtyFixtureDisposed"));
+        if(Get("_cellRecovery") is CellEditRecoveryLedger ledger)ledger.Acknowledge(ledger.Snapshot());
+        typeof(EstimateView).GetMethod("DetachSaveCloseGuard",Private)!.Invoke(Page,[true]);
+    }
+
     public void Dispose()
     {
         // No real connection or user data: suppress pending test layout work and

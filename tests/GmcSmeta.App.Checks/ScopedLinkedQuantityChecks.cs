@@ -17,6 +17,18 @@ internal static class ScopedLinkedQuantityChecks
         SuccessOrRefusal(null);SuccessOrRefusal(false);SuccessOrRefusal(true);
     }
 
+    private static void WaitBounded(Func<bool> done,string operation)
+    {
+        var watch=System.Diagnostics.Stopwatch.StartNew();
+        ScopedEnterHarness.Wait(()=>done()||watch.ElapsedMilliseconds>8000,operation);
+        if(!done())throw new TimeoutException("LINKED_QTY_HELD "+operation);
+    }
+
+    private static void Step(string phase)
+    {
+        Console.WriteLine("LINKED_QTY_PHASE "+phase);Console.Out.Flush();
+    }
+
     private static void SuccessOrRefusal(bool? unknown)
     {
         static void Need(bool b,string detail){if(!b)throw new InvalidOperationException("LINKED_QTY_HELD "+detail);}
@@ -27,7 +39,11 @@ internal static class ScopedLinkedQuantityChecks
         var a=Root(31,1);var b=Root(42,2);
         var doc=new EstimateDocument(12,"KP","KP","","","",0m,true,false,"",1,2,[heading,a,b],[a,b],
             new(12,"kp","",0,40,0,40,40,0,2)){MoneyFromStages=true,RoundRows=true,SmrMode="sum",Statistics=new(40,0,0)};
+        Step($"construct fixture scenario={unknown?.ToString()??"success"}");
         using var h=new ScopedEnterHarness(doc,new DocRow(12,14,"kp","KP","KP","","","",false,40,0,40,2){CompanyId=8});
+        Step("fixture ready");
+        try
+        {
         var owner=new SqlSectionIdentity(12,14,h.Cursor.ProtocolEpoch,"","kp",8,null,null,"",null,null,null,false,true);
         var roots=new[]{a,b};
         var tree=new SqlEstimateIdentityOriginal(h.Nonce,owner,roots.Select(r=>new SqlEstimateIdentityOriginal.Row(r.Id,8,null,null,false,
@@ -50,27 +66,50 @@ internal static class ScopedLinkedQuantityChecks
         var A=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==31);var B=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==42);
         h.Window.Activate();
         TextBox Edit(EditableEstimateRow row)=>ScopedEnterHarness.Begin(grid,row,column)??throw new InvalidOperationException("Missing linked quantity WPF editor "+row.Id);
+        Step("editor A");
         Edit(A).Text="3";ScopedEnterHarness.Enter(grid);
-        ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"first actual linked quantity is held");
+        Step("first Enter");
+        WaitBounded(()=>h.Submitted.Length==1 || h.Get("_serverConflict") is true,"first actual linked quantity is held");
+        Need(h.Submitted.Length==1,"first command failed preparation");
         Need(A.DisplayAmount==30 && A.PreviewQtyText==EstimateVisualPolicy.Quantity(3),"first physical root postimage missing");
         h.Set("_serverConflict",true);Need(ScopedEnterHarness.Begin(grid,B,column) is null,"peer conflict admitted B");h.Set("_serverConflict",false);
         h.Set("_estimate",doc with{Locked=true});Need(ScopedEnterHarness.Begin(grid,B,column) is null,"signed replacement admitted B");h.Set("_estimate",doc);
+        Step("editor B");
         Edit(B).Text="5";ScopedEnterHarness.Enter(grid);
+        Step("second Enter");
         Need(h.Submitted.Length==1 && A.DisplayAmount==30 && B.DisplayAmount==50 &&
             B.PreviewQtyText==EstimateVisualPolicy.Quantity(5),"next distinct root waited or lost its native row");
         if(unknown.HasValue)
         {
+            Step("injected definitive/unknown refusal");
             h.RejectNext(unknown.Value);
-            ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"definitive/unknown failure drained");
+            WaitBounded(()=>h.Get("_scopedWritePending") is false,"definitive/unknown failure drained");
             Need(h.Submitted.Length==1 && h.Get("_serverConflict") is true &&
                 h.Get("_scopedUndo") is System.Collections.IList {Count:0},"tail replay or invented inverse after failure");
+            Step("refusal assertions passed");
             return;
         }
-        ScopedEnterHarness.Wait(()=>((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(80m) &&
-            grid.Items.OfType<EditableEstimateRow>().Single(r=>r.IsSystem).DisplayAmount==80m,"canonical linked parent/footer before SQL ACK");
+        Step("waiting canonical projection");
+        var section=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.IsSystem);
+        string materials()=>((TextBlock)h.Page.FindName("MaterialsText")).Text;
+        string total()=>((TextBlock)h.Page.FindName("TotalText")).Text;
+        string expectedAmount=EstimateVisualPolicy.AmountText(80m);
+        bool projected()=>materials()==expectedAmount && total()==expectedAmount && section.DisplayAmountText==expectedAmount &&
+            section.OwnsSectionAmountPreview(80m);
+        try{WaitBounded(projected,"canonical linked parent/footer before SQL ACK");}
+        catch
+        {
+            Console.Error.WriteLine($"LINKED_QTY_HELD materials={materials()} total={total()} section={section.DisplayAmountText} root_mode={h.Get("_rootSaleMode")} unknown={h.Get("_cellMoneyUnknown")} root_published={h.Get("_rootSalePublished")}");
+            throw;
+        }
+        Step("canonical visible projection confirmed");
         Need(h.Submitted.Length==1 && cells[new(SqlWriteEntity.Contract,40,"stage_sum")].Equals(V(17d)), "fixed stage amount/writer changed");
-        h.AckLinkedQuantity(19);ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"second ordered queue ticket");
+        Step("ACK A");
+        h.AckLinkedQuantity(19);WaitBounded(()=>h.Submitted.Length==2 || h.Get("_serverConflict") is true,"second ordered queue ticket");
+        Need(h.Submitted.Length==2,"second ticket refused");
+        Step("ACK B");
         h.AckLinkedQuantity(19);_=h.HoldConfirmedReadback();
+        Step("confirmed reader held");
         var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
         Need(history.Count==2 && history.Select(x=>x.Command.Intent.OperationId).SequenceEqual(h.Submitted.Select(x=>x.Intent.OperationId)) &&
             h.Submitted.Select(x=>x.Intent.OperationId).Distinct().Count()==2,"distinct own receipts not recorded in order");
@@ -84,5 +123,17 @@ internal static class ScopedLinkedQuantityChecks
                 inverse.Intent.Expectations.Any(e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Contract,40,"stage_sum")&&e.Expected.Equals(V(17d))),"own inverse lost fixed-stage witness");
         }
         Console.WriteLine("LINKED_QTY_HELD_OFFLINE independent=2 receipts=2 own_inverses=2 parent_materials=80 fixed_stage_sum=17 SQL=controlled");
+        Console.Out.Flush();
+        }
+        catch(Exception ex)
+        {
+            Console.Error.WriteLine(ex);Console.Error.Flush();throw;
+        }
+        finally
+        {
+            Step("fixture cleanup");
+            h.FinishLinkedQuantityFixture();
+            Step("fixture guards released");
+        }
     }
 }
