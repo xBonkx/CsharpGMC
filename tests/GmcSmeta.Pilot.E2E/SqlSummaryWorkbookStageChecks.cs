@@ -1,0 +1,339 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+internal static class SqlSummaryWorkbookStageChecks
+{
+    internal static bool Enabled => Environment.GetEnvironmentVariable("GMC_S01_STAGED_SUMMARY_WORKBOOK_FIXTURE") == "1";
+    internal sealed record Seed(long Contract, long A, long B, long SupplierA, long SupplierB);
+    private sealed record Draft(SqlMixedCellWriteCommand Outer, SqlSummaryWorkbookPart[] Parts);
+    private sealed record Position(string Name, string Unit, double Qty, double Price, double? Purchase,
+        long? Catalog, string? CatalogKey, string? Formulas, int Order);
+    private sealed record Procurement(long Id, long SupplierId, string Name, DateTime UpdatedAt, string UpdatedBy);
+    private sealed record Native(Dictionary<long,Position> Positions, Dictionary<long,Procurement> Purchases,
+        SqlWriteValue[] Transport, Dictionary<string,long> Catalogs, Dictionary<string,long> Suppliers);
+
+    private const string A = "QA workbook identity A", B = "QA workbook identity B";
+    private const string SA = "QA workbook supplier A", SB = "QA workbook supplier B";
+    private const string Unit = "шт";
+    private static string NewA(string nonce) => "QA workbook changed A " + nonce[..8];
+    private static string NewB(string nonce) => "QA workbook changed B " + nonce[..8];
+    private static string Supplier(string nonce) => "QA workbook new supplier " + nonce[..8];
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    internal static Seed SeedBeforeGuards(SqlConnection conn, SqlTransaction tx, string nonce)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+        using var seed = new SqlCommand("""
+            INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,
+                archived,form,works_start)
+            VALUES(N'QA staged workbook object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N'');
+            DECLARE @object bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                pnr_amount,transport_note,transport_cost,locked,locked_by)
+            VALUES(@object,N'kp',N'QA staged workbook',N'',N'QA-STAGED',N'24.12.2026',22,0,20.125,N'',N'',1,
+                SYSUTCDATETIME(),N'sum',0,N'',N'volumes',0,N'',N'',0,N'old calculator ',10.25,0,N'');
+            DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+            VALUES(@doc,N'QA workbook native roots',1,N'',N'');
+            DECLARE @sys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.catalog_items([key],name,unit) VALUES(@keyA,@a,@unit);
+            DECLARE @catA bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.catalog_items([key],name,unit) VALUES(@keyB,@b,@unit);
+            DECLARE @catB bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,unit,qty,price,purchase_price,[order],catalog_item_id)
+            VALUES(@sys,@a,@unit,2.25,11.125,7.25,20,@catA);
+            DECLARE @aId bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,unit,qty,price,purchase_price,[order],catalog_item_id)
+            VALUES(@sys,@b,@unit,3.5,12.25,8.5,10,@catB);
+            DECLARE @bId bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,unit,qty,price,purchase_price,[order])
+            VALUES(@sys,@sa,@unit,4.25,13.25,9.25,30);
+            DECLARE @saId bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,unit,qty,price,purchase_price,[order])
+            VALUES(@sys,@sb,@unit,5.5,14.125,10.5,40);
+            SELECT @doc,@aId,@bId,@saId,CONVERT(bigint,SCOPE_IDENTITY());
+            """, conn, tx);
+        seed.Parameters.Add("@a", SqlDbType.NVarChar, 255).Value = A;
+        seed.Parameters.Add("@b", SqlDbType.NVarChar, 255).Value = B;
+        seed.Parameters.Add("@sa", SqlDbType.NVarChar, 255).Value = SA;
+        seed.Parameters.Add("@sb", SqlDbType.NVarChar, 255).Value = SB;
+        seed.Parameters.Add("@unit", SqlDbType.NVarChar, 32).Value = Unit;
+        seed.Parameters.Add("@keyA", SqlDbType.NVarChar, 600).Value = Catalog.Key(A, Unit);
+        seed.Parameters.Add("@keyB", SqlDbType.NVarChar, 600).Value = Catalog.Key(B, Unit);
+        using var reader = seed.ExecuteReader();
+        Check(reader.Read(), "Missing workbook fixture seed.");
+        var result = new Seed(reader.GetInt64(0),reader.GetInt64(1),reader.GetInt64(2),reader.GetInt64(3),reader.GetInt64(4));
+        Check(!reader.Read() && !reader.NextResult() && result.A < result.B && result.SupplierA < result.SupplierB,
+            "Ambiguous workbook fixture selection.");
+        return result;
+    }
+
+    private static T Snapshot<T>(string cs, string nonce, Func<SqlConnection,SqlTransaction,CancellationToken,T> read) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,read,default).GetAwaiter().GetResult();
+
+    private static Native ReadNative(string cs,string nonce,Seed seed) => Snapshot(cs,nonce,(conn,tx,ct)=>
+    {
+        using var cmd = new SqlCommand("""
+            SELECT p.id,p.name,p.unit,p.qty,p.price,p.purchase_price,p.catalog_item_id,i.[key],p.formulas,p.[order]
+            FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id LEFT JOIN dbo.catalog_items i ON i.id=p.catalog_item_id
+            WHERE sy.contract_id=@doc ORDER BY p.id;
+            SELECT q.position_id,q.id,s.id,s.name,q.updated_at,q.updated_by
+            FROM dbo.procurement q JOIN dbo.positions p ON p.id=q.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+            LEFT JOIN dbo.suppliers s ON s.id=q.supplier_id WHERE sy.contract_id=@doc ORDER BY p.id,q.id;
+            SELECT transport_cost,transport_amount,transport_note FROM dbo.contracts WHERE id=@doc;
+            SELECT [key],id FROM dbo.catalog_items WHERE [key] IN(@oldA,@oldB,@newA,@newB) ORDER BY id;
+            SELECT name,id FROM dbo.suppliers WHERE name=@supplier ORDER BY id;
+            """,conn,tx);
+        cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=seed.Contract;
+        void Key(string arg,string value)=>cmd.Parameters.Add(arg,SqlDbType.NVarChar,600).Value=value;
+        Key("@oldA",Catalog.Key(A,Unit));Key("@oldB",Catalog.Key(B,Unit));
+        Key("@newA",Catalog.Key(NewA(nonce),"м"));Key("@newB",Catalog.Key(NewB(nonce),Unit));
+        Key("@supplier",Supplier(nonce));
+        using var reader=cmd.ExecuteReader();
+        long? Id(int i)=>reader.IsDBNull(i)?null:reader.GetInt64(i);
+        string? Text(int i)=>reader.IsDBNull(i)?null:reader.GetString(i);
+        double? Number(int i)=>reader.IsDBNull(i)?null:reader.GetDouble(i);
+        var positions=new Dictionary<long,Position>();
+        while(reader.Read()) positions.Add(reader.GetInt64(0),new(reader.GetString(1),reader.GetString(2),
+            reader.GetDouble(3),reader.GetDouble(4),Number(5),Id(6),Text(7),Text(8),reader.GetInt32(9)));
+        Check(positions.Keys.ToHashSet().SetEquals([seed.A,seed.B,seed.SupplierA,seed.SupplierB]) && reader.NextResult(),
+            "Native workbook owner differs from the seed.");
+        var purchases=new Dictionary<long,Procurement>();
+        while(reader.Read()) purchases.Add(reader.GetInt64(0),new(reader.GetInt64(1),reader.GetInt64(2),reader.GetString(3),
+            reader.GetDateTime(4),reader.GetString(5)));
+        Check(reader.NextResult() && reader.Read() && reader.FieldCount==3,"Missing native transport.");
+        var transport=Enumerable.Range(0,reader.FieldCount).Select(i=>SqlWriteValue.From(reader.IsDBNull(i)?null:reader.GetValue(i))).ToArray();
+        Check(!reader.Read() && reader.NextResult(),"Ambiguous native transport.");
+        var catalogs=new Dictionary<string,long>(StringComparer.Ordinal);
+        while(reader.Read()) catalogs.Add(reader.GetString(0),reader.GetInt64(1));
+        Check(reader.NextResult(),"Missing supplier directory result.");
+        var suppliers=new Dictionary<string,long>(StringComparer.Ordinal);
+        while(reader.Read()) suppliers.Add(reader.GetString(0),reader.GetInt64(1));
+        Check(!reader.NextResult(),"Unexpected native workbook result.");
+        return new Native(positions,purchases,transport,catalogs,suppliers);
+    });
+
+    private static bool SameMap<K,V>(Dictionary<K,V> a,Dictionary<K,V> b) where K:notnull =>
+        a.Count==b.Count && a.All(pair=>b.TryGetValue(pair.Key,out var value) && EqualityComparer<V>.Default.Equals(pair.Value,value));
+
+    private static bool SameBusiness(Native a,Native b) => SameMap(a.Positions,b.Positions) &&
+        SameMap(a.Purchases,b.Purchases) && a.Transport.SequenceEqual(b.Transport);
+    private static bool SameAll(Native a,Native b) => SameBusiness(a,b) &&
+        SameMap(a.Catalogs,b.Catalogs) && SameMap(a.Suppliers,b.Suppliers);
+
+    private static Draft Capture(string cs,string nonce,Seed seed,Guid operation,Guid session,Guid group)=>
+        Snapshot(cs,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:cursor);
+            var graph=SqlFinancialGraphOriginal.Capture(conn,tx,seed.Contract,nonce,token:ct);
+            var native=SqlEstimateIdentityOriginal.Capture(conn,tx,nonce,graph.Identity,ct);
+            // B precedes A in the displayed order despite its larger SQL ID.
+            var identity=SqlEstimateIdentityCommand.PrepareExcelReplacementInSnapshot(conn,tx,native,graph,
+                [new(new(seed.B,NewB(nonce),Unit,8.5m,82.125m,42.5m),10),
+                 new(new(seed.A,NewA(nonce),"м",7.125m,71.25m,31.25m),20)],
+                cursor,checkpoint,session,operation,null,ct).AsWorkbookPart();
+            var missing=SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn,tx,seed.Contract,
+                [seed.SupplierB,seed.SupplierA],ct,projectFirstAssignment:true).ToDictionary(x=>x.PositionId);
+            Check(missing.Count==2,"Both distinct first procurement roots must be absent in the same Snapshot.");
+            var supplier=SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,
+                [(missing[seed.SupplierB],(long?)null),(missing[seed.SupplierA],(long?)null)],null,Supplier(nonce),operation,session)
+                .AsWorkbookPart();
+            var header=SqlTotalsArticleOriginal.Read(conn,tx,seed.Contract,ct,schema32Fixture:true,includeTransportNote:true);
+            var transport=SqlTotalsArticleCommand.CreateOwnedTransport(nonce,header,operation,session,125.25m,207.125m,"",[],group)
+                .AsWorkbookTransportPart();
+            // The input domain order is deliberately reversed; the outer
+            // operation owns canonical domain order and physical mappings.
+            SqlSummaryWorkbookPart[] parts=[identity,supplier,transport];
+            return new Draft(SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,
+                parts.Reverse()),parts);
+        });
+
+    private static Dictionary<SqlSummaryWorkbookPartKind,byte[]> Decode(Draft draft,SqlWriteReceipt receipt,string nonce)
+    {
+        using var reader=new BinaryReader(new MemoryStream(receipt.GeneratedIdentity??throw new InvalidOperationException("No outer generated proof.")));
+        var intent=draft.Outer.Intent;
+        Check(SqlWriteBinaryCodec.MatchesJournalIdentity(reader,1,intent.OperationId,intent.ClientSessionId,intent.ProtocolEpoch,intent.RequestFingerprint) &&
+            SqlWriteBinaryCodec.ReadGuid(reader)==Guid.ParseExact(nonce,"N") &&
+            SqlWriteBinaryCodec.ReadJournalCount(reader,1+32+sizeof(int),draft.Parts.Length)==draft.Parts.Length,
+            "Outer workbook receipt identity/order is not exact.");
+        var artifacts=new Dictionary<SqlSummaryWorkbookPartKind,byte[]>();
+        foreach(var part in draft.Parts.OrderBy(p=>p.PartKind))
+        {
+            Check(reader.ReadByte()==(byte)part.PartKind &&
+                reader.ReadBytes(32).SequenceEqual(Convert.FromHexString(part.Intent.RequestFingerprint)) &&
+                reader.ReadInt32()==part.ArtifactBytes,"Wrong nested receipt partition.");
+            var bytes=reader.ReadBytes(part.ArtifactBytes);
+            Check(bytes.Length==part.ArtifactBytes,"Truncated child proof.");
+            artifacts.Add(part.PartKind,bytes);
+        }
+        Check(reader.BaseStream.Position==reader.BaseStream.Length,"Trailing outer generated proof.");
+        return artifacts;
+    }
+
+    private static void VerifyForwardMappings(Draft draft,SqlWriteReceipt receipt,Native before,Native after,Seed seed,string nonce)
+    {
+        var proofs=Decode(draft,receipt,nonce);
+        var identity=(SqlEstimateIdentityCommand)draft.Parts.Single(p=>p.PartKind==SqlSummaryWorkbookPartKind.Identity).NativeAdapter;
+        var catalog=identity.DecodeProof(proofs[SqlSummaryWorkbookPartKind.Identity],new(identity.Intent));
+        foreach(var id in new[]{seed.A,seed.B})
+        {
+            var row=after.Positions[id];var newName=id==seed.A?NewA(nonce):NewB(nonce);
+            Check(row.Name==newName && row.Catalog is >0 && row.CatalogKey==Catalog.Key(row.Name,row.Unit) &&
+                catalog[id].Before==before.Positions[id].Catalog && catalog[id].After==row.Catalog &&
+                after.Catalogs[row.CatalogKey!]==row.Catalog,"Wrong display-root to generated catalog ID mapping.");
+        }
+        Check(after.Positions[seed.A].Catalog!=after.Positions[seed.B].Catalog &&
+            after.Positions[seed.A].Qty==7.125 && after.Positions[seed.A].Price==71.25 &&
+            after.Positions[seed.A].Purchase==31.25 && after.Positions[seed.B].Qty==8.5 &&
+            after.Positions[seed.B].Price==82.125 && after.Positions[seed.B].Purchase==42.5,
+            "Workbook identity/numeric postimage is not exact.");
+        var supplier=(SqlMaterialSupplierCreateCommand)draft.Parts.Single(p=>p.PartKind==SqlSummaryWorkbookPartKind.Supplier).NativeAdapter;
+        var mapped=supplier.DecodeWorkbookArtifact(proofs[SqlSummaryWorkbookPartKind.Supplier],new(supplier.Intent));
+        var order=new[]{seed.SupplierA,seed.SupplierB};
+        Check(mapped.Length==2 && after.Purchases.Count==2 && mapped[0].Id!=mapped[1].Id,"Not two distinct procurement identities.");
+        for(var i=0;i<order.Length;i++)
+        {
+            var actual=after.Purchases[order[i]];var proof=mapped[i];
+            Check(proof.Id==actual.Id && proof.Supplier.Id==actual.SupplierId && proof.Supplier.Name==actual.Name &&
+                actual.Name==Supplier(nonce) && proof.UpdatedAt==actual.UpdatedAt && proof.UpdatedBy==actual.UpdatedBy &&
+                after.Suppliers[actual.Name]==actual.SupplierId && after.Positions[order[i]]==before.Positions[order[i]],
+                "Supplier generated IDs/touches were attached to the wrong physical roots.");
+        }
+        Check(proofs[SqlSummaryWorkbookPartKind.Transport].Length==0 &&
+            after.Transport.SequenceEqual(new[]{SqlWriteValue.From(125.25d),SqlWriteValue.From(207.125d),SqlWriteValue.From("")}),
+            "Native transport cost/sale/note did not match the same operation.");
+    }
+
+    private static long JournalCount(string cs,string nonce,Guid? operation=null)=>Snapshot(cs,nonce,(conn,tx,ct)=>
+    {
+        using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations"+
+            (operation.HasValue?" WHERE operation_id=@operation;":";"),conn,tx);
+        if(operation is Guid id)cmd.Parameters.Add("@operation",SqlDbType.UniqueIdentifier).Value=id;
+        return SqlInteger.RequireInt64(cmd.ExecuteScalar()!);
+    });
+
+    private static SqlWriteExecutionResult Confirm(string cs,string nonce,Seed seed,SqlMixedCellWriteCommand command,
+        Guid session,SqlWriteExecutionResult result)
+    {
+        Check(SqlWriteReceipt.IsConfirmed(session,command.Intent,result),
+            "Staged workbook was not confirmed: "+result.ErrorType+"/"+result.SqlErrorNumber);
+        var receipt=SqlWriteReceipt.RequireConfirmed(session,command.Intent,result);
+        Check(receipt.Changes.Count==command.Intent.Changes.Count &&
+            JournalCount(cs,nonce,command.Intent.OperationId)==1 &&
+            Snapshot(cs,nonce,(conn,tx,ct)=>command.ReadOwnedSummaryReceiptValues(conn,tx,seed.Contract,nonce,
+                command.Intent.ProtocolEpoch!.Value,session,receipt,ct)?.Count)==receipt.Changes.Count,
+            "One exact journal and all native child postimages were required.");
+        return result;
+    }
+
+    private static void LateRollback(string cs,string nonce,Seed seed,Draft draft,Native original)
+    {
+        var command=draft.Outer;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            try
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                Check(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,command.Intent,admitMissing:true,
+                    requiredKinds:command.RequiredKinds,schema32FixtureNonce:nonce,stagedSummary:command).State==SqlWriteJournalState.NotRecorded,
+                    "Unexpected staged fault receipt.");
+                // Transport is the last native phase. Its trigger mutates a
+                // previous identity part before the outer provisional journal.
+                // Only the subsequent common terminal witness should reject.
+                using var fault=new SqlCommand($"""
+                    CREATE TRIGGER dbo.s1_fixture_staged_workbook_last ON dbo.contracts AFTER UPDATE AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF UPDATE(transport_amount) AND EXISTS(SELECT 1 FROM inserted WHERE id={seed.Contract} AND transport_amount=207.125)
+                            UPDATE dbo.positions SET name=N'QA deliberately stale terminal identity' WHERE id={seed.A};
+                    END;
+                    """,conn,tx);
+                fault.ExecuteNonQuery();
+                try
+                {
+                    _=command.ApplyAndRecordStagedSummary(conn,tx,command.Intent);
+                    throw new InvalidOperationException("Terminal workbook accepted an earlier member changed by its last phase.");
+                }
+                catch(SqlWriteDependencyException)
+                {
+                    Check(SqlWriteReceiptStore.Lookup(conn,tx,command.Intent).State==SqlWriteJournalState.Recorded,
+                        "Fault was not detected at the common terminal after the provisional outer journal.");
+                }
+            }
+            finally{tx.Rollback();}
+        }
+        Check(JournalCount(cs,nonce,command.Intent.OperationId)==0 && SameAll(original,ReadNative(cs,nonce,seed)),
+            "Terminal rollback left a member, generated directory key or durable journal.");
+    }
+
+    internal static string[] Run(string cs,string nonce,SqlConnection conn,Seed seed)
+    {
+        var outcomes=new List<string>();
+        void Pass(string name){outcomes.Add(name);Console.WriteLine("PASS "+name);}
+        var kinds=new[]{SqlMixedCellWriteCommand.FixtureKind,SqlSchema32NoteCommand.CommandKind,
+            SqlMaterialSupplierCreateCommand.FixtureKind,SqlTotalsArticleCommand.FixtureKind};
+        void Enable(bool value)
+        {
+            using var cmd=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=@enabled WHERE kind IN (@mixed,@identity,@supplier,@transport);",conn);
+            cmd.Parameters.Add("@enabled",SqlDbType.Bit).Value=value;
+            var parameters=new[]{"@mixed","@identity","@supplier","@transport"};
+            for(var i=0;i<kinds.Length;i++)cmd.Parameters.Add(parameters[i],SqlDbType.NVarChar,64).Value=kinds[i];
+            Check(cmd.ExecuteNonQuery()==kinds.Length,"Missing exact staged workbook adapter registry.");
+        }
+        Enable(true);
+        try
+        {
+            var session=Guid.NewGuid();var group=Guid.NewGuid();var baseline=ReadNative(cs,nonce,seed);
+            Check(baseline.Purchases.Count==0 && baseline.Catalogs.Count==2 && baseline.Suppliers.Count==0 &&
+                baseline.Positions[seed.B].Order<baseline.Positions[seed.A].Order,"Invalid native workbook seed.");
+            var late=Capture(cs,nonce,seed,Guid.NewGuid(),session,group);
+            LateRollback(cs,nonce,seed,late,baseline);Pass("s1_staged_workbook_late_terminal_rolls_back_all_members_and_ids");
+
+            var next=Capture(cs,nonce,seed,Guid.NewGuid(),session,group);
+            var peerSession=Guid.NewGuid();
+            var stale=Capture(cs,nonce,seed,Guid.NewGuid(),peerSession,Guid.NewGuid());
+            var journalBefore=JournalCount(cs,nonce);
+            var saved=Confirm(cs,nonce,seed,next.Outer,session,SqlWriteExecutor.Execute(cs,next.Outer.Intent,next.Outer));
+            var receipt=SqlWriteReceipt.RequireConfirmed(session,next.Outer.Intent,saved);
+            var after=ReadNative(cs,nonce,seed);
+            Check(JournalCount(cs,nonce)==journalBefore+1,"Staged workbook recorded multiple child journals.");
+            VerifyForwardMappings(next,receipt,baseline,after,seed,nonce);
+            var reconciled=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,next.Outer.Intent);
+            Check(reconciled.AlreadyRecorded && SqlWriteReceipt.RequireConfirmed(session,next.Outer.Intent,reconciled)
+                .GeneratedIdentity!.SequenceEqual(receipt.GeneratedIdentity!),"Exact workbook artifact was not recovered from one journal.");
+            Pass("s1_staged_workbook_native_catalog_procurement_order_and_transport_one_receipt");
+            Check(SqlWriteExecutor.Execute(cs,stale.Outer.Intent,stale.Outer).State==SqlWriteExecutionState.Rejected &&
+                SameAll(after,ReadNative(cs,nonce,seed)),"Stale independent workbook overwrote native member state.");
+            Pass("s1_staged_workbook_stale_peer_refuses_whole_operation");
+
+            var inverse=next.Outer.CreateInverse(session,reconciled,Guid.NewGuid());
+            var undone=Confirm(cs,nonce,seed,inverse,session,SqlWriteExecutor.Execute(cs,inverse.Intent,inverse));
+            var restored=ReadNative(cs,nonce,seed);
+            Check(SameBusiness(baseline,restored),"Own workbook undo did not restore all exact native values and first-procurement absence.");
+            var redo=inverse.CreateInverse(session,undone,Guid.NewGuid());
+            var redone=Confirm(cs,nonce,seed,redo,session,SqlWriteExecutor.Execute(cs,redo.Intent,redo));
+            var again=ReadNative(cs,nonce,seed);
+            Check(SameMap(after.Positions,again.Positions) && after.Transport.SequenceEqual(again.Transport) &&
+                again.Purchases.Keys.ToHashSet().SetEquals(after.Purchases.Keys) &&
+                again.Purchases.All(pair=>pair.Value.SupplierId==after.Purchases[pair.Key].SupplierId &&
+                    pair.Value.Name==after.Purchases[pair.Key].Name),"Workbook redo lost a generated root or native header.");
+            var finalUndo=redo.CreateInverse(session,redone,Guid.NewGuid());
+            Confirm(cs,nonce,seed,finalUndo,session,SqlWriteExecutor.Execute(cs,finalUndo.Intent,finalUndo));
+            Check(SameBusiness(baseline,ReadNative(cs,nonce,seed)),"Final own inverse lost native baseline.");
+            Pass("s1_staged_workbook_own_undo_redo_and_exact_native_reset");
+            return outcomes.ToArray();
+        }
+        finally{Enable(false);}
+    }
+}

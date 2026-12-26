@@ -41,6 +41,14 @@ internal static class SqlSchema32NoteWriterChecks
             SqlSchema32MaterialSupplierCreateChecks.Enabled || noteObservationRow is not null ||
             !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE"))))
             throw new InvalidOperationException("Run the first receipt fixture profile by itself.");
+        var stagedWorkbookFixture = SqlSummaryWorkbookStageChecks.Enabled;
+        if (stagedWorkbookFixture && (agreementSubjectFixture || objectArchiveFixture || kpArchiveFixture || materialUnitFixture ||
+            firstReceiptFixture || SqlSchema32ContractHeaderChecks.Enabled || SqlSchema32SystemCreateChecks.Enabled ||
+            SqlSchema32MaterialSupplierCreateChecks.Enabled || noteObservationRow is not null ||
+            Environment.GetEnvironmentVariable("GMC_S01_STAGE_TRASH_FIXTURE") == "1" ||
+            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE"))))
+            throw new InvalidOperationException("Run the staged Summary workbook fixture profile by itself.");
+        SqlSummaryWorkbookStageChecks.Seed? stagedWorkbookSeed = null;
         SqlSchema32FirstReceiptChecks.Seed? firstReceiptSeed = null;
         SqlSchema32AgreementSubjectChecks.Fixture? objectArchiveSeed = null;
         var stageTrashFixture=Environment.GetEnvironmentVariable(SqlSchema32StageTrashChecks.Flag)=="1";
@@ -132,6 +140,7 @@ internal static class SqlSchema32NoteWriterChecks
                 family.ExecuteNonQuery();
             }
             filesFixture.SeedAgreements(conn,tx);
+            if (stagedWorkbookFixture) stagedWorkbookSeed=SqlSummaryWorkbookStageChecks.SeedBeforeGuards(conn,tx,nonce);
             SqlSchema32EmptyAgreementCreateChecks.SeedBeforeGuards(conn,tx,nonce);
             SqlSchema32RootPositionInsertChecks.SeedBeforeGuards(conn,tx,nonce);
             // The other contract is deliberately linked. It must not be
@@ -850,7 +859,7 @@ internal static class SqlSchema32NoteWriterChecks
             return witness as string ?? throw new InvalidOperationException("Missing native legacy revision fixture sentinel.");
         }
         var rev = ReadLegacyRevisionWitness();
-        var materialSupplierFixture = SqlSchema32MaterialSupplierCreateChecks.Enabled;
+        var materialSupplierFixture = SqlSchema32MaterialSupplierCreateChecks.Enabled || stagedWorkbookFixture;
         var systemCreateFixture = stageTrashFixture || materialUnitFixture || materialSupplierFixture || SqlSchema32SystemCreateChecks.Enabled;
         var contractHeaderFixture = SqlSchema32ContractHeaderChecks.Enabled;
         var epoch = firstReceiptFixture
@@ -924,6 +933,12 @@ internal static class SqlSchema32NoteWriterChecks
         if(stageTrashSeed is { } stageTrash)
         {
             foreach(var scenario in SqlSchema32StageTrashChecks.Run(cs,nonce,epoch,stageTrash)) Pass(scenario);
+            return results.ToArray();
+        }
+
+        if (stagedWorkbookSeed is { } stagedWorkbook)
+        {
+            foreach (var scenario in SqlSummaryWorkbookStageChecks.Run(cs,nonce,conn,stagedWorkbook)) results.Add(scenario);
             return results.ToArray();
         }
 
