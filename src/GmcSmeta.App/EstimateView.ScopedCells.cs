@@ -1154,9 +1154,10 @@ public partial class EstimateView
                 ReferenceEquals(scalar.Source,row) && prefix.Image.Rows[row.Source.SortKey]==scalar.After && scalar.SameRootNative() &&
                 kp.Numbers.TryGetValue((row.Id,field),out var other) && scalar.Input.Command.Adapter is SqlPurchasePriceKeyCommand first &&
                 first.CanFollowLiteralEstimateField(other) ? scalar : null;
-        // A warm cost quantity's newly proved continuation is its opposing
-        // price on this exact root. Do not silently widen other-row admission.
-        if (prefix is WarmEstimateNumber { Input.Field:"qty" }) return null;
+        // For a different root the quantity origin must be Materials and the
+        // unchanged target must have its own native sale on both warm pages.
+        if (prefix is WarmEstimateNumber { Input.Field:"qty" } &&
+            (field!="price" || NavigableCellTab?.Mode!="materials"))return null;
         return (prefix is WarmEstimateArticle article ? article.PriorRoot is null ||
             article.PriorRoot.Id!=row.Id : prefix.Input.Id!=row.Id) &&
             prefix.Image.Rows[row.Source.SortKey]==row.Source ? prefix : null;
@@ -1213,6 +1214,14 @@ public partial class EstimateView
         if (afterPurchase && reverse is null && (PendingMaterialPurchaseForEstimatePrice(burst, row, field) is not { } purchase ||
             prepared.Adapter is not SqlPurchasePriceKeyCommand sale || !purchase.AllowsEstimatePriceAfterMaterialPurchase(sale)))
             return false;
+        if (reverse is WarmEstimateNumber {Input.Field:"qty"} materialQty && materialQty.Input.Id!=row.Id &&
+            (field!="price" || _scopedEstimateIdentity is not {} identity ||
+             materialQty.Input.Command.Adapter is not SqlPurchasePriceKeyCommand firstQty ||
+             prepared.Adapter is not SqlPurchasePriceKeyCommand nextSale || !firstQty.AllowsIndependentRepeatOf(nextSale) ||
+             _scopedCells is not {} kp || kp.Numbers.GetValueOrDefault((row.Id,"qty")) is not {} targetQty ||
+             !nextSale.MatchesDirectSaleQuantity(targetQty,kp.Numbers) ||
+             IndependentRootInput(identity,"materials",materialQty.Input.Command,materialQty.Input.Id,"qty") is not {} origin ||
+             IndependentRootInput(identity,"estimate",prepared,row.Id,field) is not {} target || !origin.CanPrecede(target)))return false;
         var precedingField=reverse is WarmEstimateNumber same && same.Input.Id==row.Id
             ? same.Input : FollowingEstimateNumber(burst,row,field);
         var otherFieldOriginal=precedingField is null ? null : _scopedCells!.Numbers[(row.Id,field)];

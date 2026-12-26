@@ -393,8 +393,16 @@ public partial class EstimateView
         bool Owns() => current() && target.PreviewQtyText==EstimateVisualPolicy.Quantity(pair.After.Qty) &&
             target.PreviewPriceText==target.DisplayPriceText && target.DisplayAmount==pair.After.DisplayAmount;
         if(Basis() && Owns())
-            tab.InputPrefix=new WarmEstimateNumber(first,target,pair.After.Qty,delta.Document,pair.After,SameNative,Basis,Owns,
-                row=>row==pair.Before && SameNative());
+        {
+            var identity=_scopedEstimateIdentity;var materialData=_materialsData;
+            bool SamePeer(EstimateRow row)=>row.Id==first.Id ? row==pair.Before && SameNative() :
+                tab.Mode=="materials" && ReferenceEquals(identity,_scopedEstimateIdentity) && identity is not null &&
+                ReferenceEquals(burst.Cursor,_scopedIdentityCursor) && ReferenceEquals(materialData,_materialsData) &&
+                ReferenceEquals(materialData,_materialsKpPublished) && _materialsById.TryGetValue(row.Id,out var cost) &&
+                SameWarmMaterialPlanNative(burst,row,cost) && cells.Numbers.GetValueOrDefault((row.Id,"price")) is {} priceBasis &&
+                SqlEstimateIdentityCommand.SupportsIndependentRootNumber(identity,priceBasis);
+            tab.InputPrefix=new WarmEstimateNumber(first,target,pair.After.Qty,delta.Document,pair.After,SameNative,Basis,Owns,SamePeer);
+        }
     }
 
     private Action? _clearPreparedGroupPricePreview;

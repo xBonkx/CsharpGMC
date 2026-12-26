@@ -15,6 +15,9 @@ internal static class MaterialsScopedEnterChecks
 {
     internal static void Run()
     {
+        Scenario(false,reverse:true,quantityFirst:true,distinctQuantitySale:true);
+        Scenario(true,reverse:true,quantityFirst:true,distinctQuantitySale:true);
+        Scenario(true,reverse:true,quantityFirst:true,distinctQuantitySale:true,firstUnknown:true);
         Scenario(null,discardDraft:true);
         Scenario(null,failedDraft:true); Scenario(null,failedDraft:true,draftUnknown:true);
         Scenario(null,precise:"qty"); Scenario(null,precise:"price"); Scenario(null); Scenario(false); Scenario(true); Scenario(false,3);
@@ -143,7 +146,7 @@ internal static class MaterialsScopedEnterChecks
         h.Set("_materialsData",data);Call("MaterialsPrepareCache");Call("MaterialsRebuild",true);
         Need(ReferenceEquals(rows[0].Source,data.Positions[0])&&rows.All(r=>r.PendingAmountText==Money.Format(2.67m)),"exact reverse display did not restore native cents");
     }
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false,bool distinctQuantitySale=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -437,7 +440,28 @@ internal static class MaterialsScopedEnterChecks
                     ScopedEnterHarness.Wait(()=>a.DisplayAmount==30 && estimateFooter.Text==EstimateVisualPolicy.AmountText(start+10),
                         "Materials quantity painted on warm КП");
                     var saleColumn=kp.Columns.Single(c=>c.SortMemberPath=="price");
-                    Check(ScopedEnterHarness.Begin(kp,b,saleColumn) is null,"quantity prefix must not authorize another root");
+                    Check(ScopedEnterHarness.Begin(kp,b,qty) is null,"quantity prefix must not authorize every field on another root");
+                    if(distinctQuantitySale)
+                    {
+                        var floor=h.Get("_materialsFeedObserved");h.Set("_materialsFeedObserved",null);
+                        Check(ScopedEnterHarness.Begin(kp,b,saleColumn) is null,"stale Materials floor admitted KP sale");
+                        h.Set("_materialsFeedObserved",floor);
+                        var editor=ScopedEnterHarness.Begin(kp,b,saleColumn)??throw new Exception("Distinct KP price waits for Materials qty");
+                        editor.Text="12";ScopedEnterHarness.Enter(kp);
+                        ScopedEnterHarness.Wait(()=>a.DisplayAmount==30 && b.DisplayAmount==24 &&
+                            estimateFooter.Text==EstimateVisualPolicy.AmountText(start+14),"exact distinct A+B money before ACK");
+                        Check(h.Submitted.Length==1,"successor submitted before first receipt");
+                        if(firstUnknown)h.FinishCrossTab(1,true,false);
+                        else
+                        {
+                            h.AckNext();ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered independent sale");
+                            Check(h.Submitted[1].Intent.Changes.Any(d=>d.Target.Id==b.Id && d.Target.Field=="price" &&
+                                d.Expected.Value is 10d && d.Desired.Value is 12d),"successor did not use own native original");
+                            h.FinishCrossTab(2,unknown,false);
+                        }
+                        Console.WriteLine($"PASS warm Materials quantity -> distinct KP sale before ACK; unknown={unknown}; firstUnknown={firstUnknown}");
+                        return;
+                    }
                     var currentFeed=h.Get("_materialsFeedObserved"); h.Set("_materialsFeedObserved",null);
                     Check(ScopedEnterHarness.Begin(kp,a,saleColumn) is null,"wrong feed acquired the quantity prefix");
                     h.Set("_materialsFeedObserved",currentFeed);
