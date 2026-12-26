@@ -19,6 +19,38 @@ public static partial class SqlServerCostSummary
         Totals.NativeClientValues.Bits(value.Value,out var bits) &&
         (field==SqlPositionNumericField.WorkCost?raw.WorkCost:raw.WorkSell)==bits;
 
+    // A confirmed presence change rebuilds the plain-cell map in the current
+    // Snapshot. Only borrow the disjoint supplier pairs; do not copy any old
+    // plain cells. The complete before/after cohort and its byte-exact work
+    // operands must still pass the same proof as a supplier reassignment.
+    internal static bool TryAppendUnchangedSupplierWork(CostSummaryData before,CostSummaryData after,
+        IReadOnlyDictionary<long,SummarySupplierWitness> oldSuppliers,IReadOnlyDictionary<long,SummarySupplierWitness> newSuppliers,
+        IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> previous,SqlSectionIdentity owner,IReadOnlySet<string> kinds,
+        ((long ContractId,long PositionId)[] Keys,(long ContractId,long PositionId)[] FactKeys) next,
+        Dictionary<(long,string),SqlScopedNumericCell> destination,CancellationToken token)
+    {
+        if(owner.ContractId is <=0 or >int.MaxValue || next.Keys.Length+next.FactKeys.Length is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions ||
+            !kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind))return false;
+        var retained=new Dictionary<(long,string),SqlScopedNumericCell>();
+        foreach(var (_,id) in next.Keys.Concat(next.FactKeys))
+        {
+            token.ThrowIfCancellationRequested();
+            // The changed root(s) received fresh witnesses from this receipt.
+            // A work row in that set, even if it looks equal, must take SQL.
+            if(!oldSuppliers.TryGetValue(id,out var old) || !newSuppliers.TryGetValue(id,out var current) ||
+                !ReferenceEquals(old,current))return false;
+            foreach(var field in WorkPairFields)
+                if(destination.ContainsKey((id,field)) || !previous.TryGetValue((id,field),out var cell) ||
+                    !retained.TryAdd((id,field),cell))return false;
+        }
+        var prior=SummarySupplierWorkTargets(before,oldSuppliers,checked((int)owner.ContractId),false,kinds);
+        if(!CanRetainSummarySupplierWorkPairs(before,after,oldSuppliers,newSuppliers,prior,next,retained,owner,token))return false;
+        foreach(var pair in retained)destination.Add(pair.Key,pair.Value);
+        return true;
+    }
+
+    private static readonly string[] WorkPairFields=["work_cost","work_sell"];
+
     // Caller has already verified the exact single own supplier receipt,
     // directory/legal selection, same complete checkpoint and unchanged
     // parent graph; this is only native capability-map reuse. The retained

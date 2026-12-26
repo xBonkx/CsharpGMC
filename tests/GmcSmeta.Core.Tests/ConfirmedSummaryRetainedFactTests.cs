@@ -226,6 +226,53 @@ public sealed class ConfirmedSummaryRetainedFactTests
         Assert.False(SqlServerCostSummary.CanRetainSummarySupplierWorkPairs(baseline,projected,oldSuppliers,newSuppliers,prior,
             (current.Keys.Skip(1).ToArray(),current.FactKeys),pairs,owner));
     }
+    [Theory]
+    [InlineData(null,0d)]
+    [InlineData(0d,null)]
+    public void PresenceReceiptOutsideSupplierCohortBorrowsOnlyItsTwoUnchangedNativeCells(double? from,double? to)
+    {
+        var epoch=Guid.NewGuid();var owner=new SqlSectionIdentity(42,9,epoch,"kp","kp",null,null,null,"",null,null,null,false,true);
+        var witness=new SqlServerCostSummary.SummarySupplierWitness(54,10,"buy","A",2,9,"QA","m","kp",null);
+        var unrelated=witness with {ProcurementId=55,SupplierId=null,SupplierName=null,NativeInvoiceFact=from};
+        var oldSuppliers=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>{{1,witness},{2,unrelated}};
+        var suppliers=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>(oldSuppliers){[2]=unrelated with {NativeInvoiceFact=to}};
+        var peer=Read(1,54,10,"A",null);var changed=Read(2,55,null,"",to);
+        var baseline=new CostSummaryData([],SqlServerCostSummary.OwnFinancialRows([peer,Read(2,55,null,"",from)],default),[],[],0m);
+        var projected=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(baseline,
+            new Dictionary<long,SqlPositionFeedFields>{{2,SqlPositionFeedFields.FactCost}},[changed],out _));
+        var oldCells=new Dictionary<(long,string),SqlScopedNumericCell>();
+        foreach(var (field,column,value) in new[]{(SqlPositionNumericField.WorkCost,"work_cost",3d),(SqlPositionNumericField.WorkSell,"work_sell",4d)})
+            oldCells.Add((1,column),new(FactOriginal(1,54,epoch,null).Identity,field,SqlWriteValue.From(value),SqlWriteValue.From(null)));
+        var plain=oldCells[(1,"work_cost")];
+        oldCells.Add((99,"work_cost"),plain); // not a selected supplier key; must never cross the receipt
+        var output=new Dictionary<(long,string),SqlScopedNumericCell>{{(98,"purchase_price"),plain}};
+        var kinds=new HashSet<string>{SqlPurchasePriceKeyCommand.FixtureKind};
+        var targets=SqlServerCostSummary.SummarySupplierWorkTargets(projected,suppliers,42,false,kinds);
+        Assert.Equal((42L,1L),Assert.Single(targets.Keys));Assert.Empty(targets.FactKeys);
+        bool Borrow()=>SqlServerCostSummary.TryAppendUnchangedSupplierWork(baseline,projected,oldSuppliers,suppliers,
+            oldCells,owner,kinds,targets,output,default);
+        var cost=oldCells[(1,"work_cost")];var sell=oldCells[(1,"work_sell")];
+        Assert.True(Borrow());Assert.Equal(3,output.Count);Assert.Same(cost,output[(1,"work_cost")]);Assert.Same(sell,output[(1,"work_sell")]);
+        Assert.Same(plain,output[(98,"purchase_price")]);Assert.False(output.ContainsKey((99,"work_cost")));
+        output.Clear();
+        suppliers[1]=witness with {};Assert.False(Borrow());Assert.Empty(output); // touched witness
+        suppliers[1]=witness;oldCells.Remove((1,"work_sell"));Assert.False(Borrow());Assert.Empty(output); // incomplete pair
+        oldCells.Add((1,"work_sell"),sell);output.Add((1,"work_sell"),plain);
+        Assert.False(Borrow());Assert.Single(output); // exact current plain table may not be overwritten
+    }
+
+    [Fact]
+    public void PresenceRoleRebuildUsesProvedCohortOrOriginalBoundedSqlRead()
+    {
+        var src=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"EstimateView.ScopedSummaryAckReadback.cs"));
+        var route=src.Split("private static OwnedSummarySnapshot? RebuildSummaryProcurementRoles(")[1].Split("// WPF's row transaction")[0];
+        Assert.Contains("ReadScopedSummaryNumbers(conn,tx",route);
+        Assert.Contains("SummarySupplierWorkTargets(projected,suppliers",route);
+        Assert.Contains("TryAppendUnchangedSupplierWork(old.Data,projected,oldSuppliers,suppliers,",route);
+        Assert.Contains("else if(!AppendExactRegroupedSummaryWork(conn,tx,projected,suppliers,owner,cursor,targets,numbers,token))return null;",route);
+        Assert.Contains("summary_presence_ack_supplier_work_reused",route);
+    }
+
     [Fact]
     public void ActiveSupplierReadbackUsesSamePublishedRowProofBeforeAndAfterWithoutNewSummaryReader()
     {

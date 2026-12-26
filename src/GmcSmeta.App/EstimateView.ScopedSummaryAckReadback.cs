@@ -616,8 +616,15 @@ public partial class EstimateView
             token,exclusions,"kp",[],null,0,out _):null;
         if(kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) && candidates.Length!=0 && numbers is null)return null;
         var targets=SqlServerCostSummary.SummarySupplierWorkTargets(projected,suppliers,contract,false,kinds);
-        if(targets.Keys.Length!=0 || targets.FactKeys.Length!=0)numbers??=new();
-        if(numbers is not null && !AppendExactRegroupedSummaryWork(conn,tx,projected,suppliers,owner,cursor,targets,numbers,token))return null;
+        if(targets.Keys.Length!=0 || targets.FactKeys.Length!=0)
+        {
+            numbers??=new();
+            if(old.Suppliers is {} oldSuppliers && old.Numbers is {} oldCells &&
+                SqlServerCostSummary.TryAppendUnchangedSupplierWork(old.Data,projected,oldSuppliers,suppliers,
+                    oldCells.Numbers,owner,kinds,targets,numbers,token))
+                StartupTrace.Mark("summary_presence_ack_supplier_work_reused");
+            else if(!AppendExactRegroupedSummaryWork(conn,tx,projected,suppliers,owner,cursor,targets,numbers,token))return null;
+        }
         ScopedCells? cells=numbers is null?null:new(new Dictionary<long,SqlNoteWriteBaseline>(),numbers,new Dictionary<(long,string),SqlNoteWriteBaseline>());
         var financial=source.Tab with {Cursor=cursor,Original=source.Tab.Original with {Graph=terminal.Original.Graph},FinancialRoots=null};
         var planCandidates=SummaryPlanCandidates(projected,cells,false,"kp",cursor,kinds);
