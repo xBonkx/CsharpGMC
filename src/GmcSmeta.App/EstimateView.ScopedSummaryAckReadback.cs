@@ -277,7 +277,10 @@ public partial class EstimateView
         // for the entire accepted FIFO (incl. strict native procurement proof).
         var view=SqlNoteFeedView.ForFinancialRows(owner.ContractId,ids,procurement);
         var leaf=requireNoProcurement && rows.Count==1 ? rows.Values.Single() : null;
-        var observed=SqlServerCostSummary.ReadFinancialRootRows(conn,tx,view,ids,token,roundClientRows:old.Data.RoundClientRows,singleWorkLeaf:leaf);
+        // Every selected preimage above is a proved leaf. If all have exact
+        // procurement IDs, use the same child-absence query as supplier/fact.
+        var observed=SqlServerCostSummary.ReadFinancialRootRows(conn,tx,view,ids,token,roundClientRows:old.Data.RoundClientRows,
+            singleWorkLeaf:leaf,existingProcurementLeaves:procurement.Count==ids.Count);
         foreach(var row in observed)
         {
             if(!fields.TryGetValue(row.Id,out var mask) ||

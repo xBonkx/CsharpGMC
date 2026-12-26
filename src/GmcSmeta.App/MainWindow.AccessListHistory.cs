@@ -37,7 +37,9 @@ public partial class MainWindow
             grid.Columns.Add(WorkspaceWindowUi.Column("Вид", "Kind", 115));
             grid.Columns.Add(WorkspaceWindowUi.Column("ФИО / модель", "Name", 0));
             grid.Columns.Add(WorkspaceWindowUi.Column("Должность / госномер", "Detail", 0));
+            TableColumnMenu.SetProtect(grid, "ФИО / модель");
         }
+        TableColumnMenu.SetKey(grid, showOrders ? "issued-orders-history" : "access-list-history");
         root.Children.Add(grid); window.Content = root;
         var cancellation = new CancellationTokenSource();
         var pending = false;

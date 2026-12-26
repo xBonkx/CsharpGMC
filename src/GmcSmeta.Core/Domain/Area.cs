@@ -325,10 +325,6 @@ public static class Area
         catch (JsonException) { return false; }
     }
 
-    /// <summary>round(x, n) в Python: половина — к чётному. Для площадей расхождение невозможно проверить глазом.</summary>
-    private static double PythonRound(double value, int digits) =>
-        Math.Round(value, digits, MidpointRounding.ToEven);
-
     /// <summary>math.hypot в Python — тот же корень из суммы квадратов.</summary>
     private static double Hypot(double a, double b) =>
         Math.Sqrt(a * a + b * b);

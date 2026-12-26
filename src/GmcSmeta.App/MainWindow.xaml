@@ -792,7 +792,8 @@
                                     <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                                 </ItemsControl>
                             </ScrollViewer>
-                            <DataGrid x:Name="CardSearchResults" Grid.Row="3" Visibility="Collapsed" IsReadOnly="True" IsSynchronizedWithCurrentItem="False"
+                            <DataGrid x:Name="CardSearchResults" local:TableColumnMenu.Key="card-position-search" local:TableColumnMenu.Protect="Система / раздел|Наименование"
+                                      Grid.Row="3" Visibility="Collapsed" IsReadOnly="True" IsSynchronizedWithCurrentItem="False"
                                       AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column" SelectionMode="Single"
                                       EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
                                       MouseDoubleClick="CardSearchResult_Open" PreviewKeyDown="CardSearchResult_KeyDown">

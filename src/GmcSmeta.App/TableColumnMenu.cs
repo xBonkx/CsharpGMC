@@ -32,9 +32,7 @@ public static class TableColumnMenu
             if (!ContextMenuTarget.IsKeyboardInvocation(e) || GetHeaderMenu(grid) is not { } open ||
                 Keyboard.FocusedElement is not DataGridColumnHeader header || HeaderFrom(header, grid) != header) return;
             e.Handled = true;
-            if (header.IsLoaded && header.IsVisible && header.IsEnabled &&
-                header.Column is { Visibility: Visibility.Visible } column && grid.Columns.Contains(column))
-                OpenHeaderMenu(grid, open, header, PlacementMode.Bottom);
+            OpenHeaderMenu(grid, open, header, PlacementMode.Bottom);
         }));
 
     public static readonly DependencyProperty KeyProperty = DependencyProperty.RegisterAttached(
@@ -168,17 +166,20 @@ public static class TableColumnMenu
             var header = HeaderFrom(grid.InputHitTest(e.GetPosition(grid)) as DependencyObject, grid);
             if (header is null) return;
             e.Handled = true;
-            OpenHeaderMenu(grid, open, grid, PlacementMode.MousePoint);
+            OpenHeaderMenu(grid, open, header, PlacementMode.MousePoint);
         }), true);
     }
 
     private static void OpenHeaderMenu(DataGrid grid, Action<FrameworkElement, PlacementMode> open,
-        FrameworkElement anchor, PlacementMode placement)
+        DataGridColumnHeader header, PlacementMode placement)
     {
-        if (CanChange(grid)) open(anchor, placement);
+        // The WPF filler header has no column; never offer it a column or row menu.
+        if (!header.IsLoaded || !header.IsVisible || !header.IsEnabled ||
+            header.Column is not { Visibility: Visibility.Visible } column || !grid.Columns.Contains(column)) return;
+        if (CanChange(grid)) open(header, placement);
         else
         {
-            var notice = new ContextMenu { PlacementTarget = anchor, Placement = placement };
+            var notice = new ContextMenu { PlacementTarget = header, Placement = placement };
             notice.Items.Add(new MenuItem { Header = "Завершите редактирование, чтобы настроить столбцы", IsEnabled = false });
             notice.IsOpen = true;
         }

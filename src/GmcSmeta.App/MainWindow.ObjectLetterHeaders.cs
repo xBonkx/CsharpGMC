@@ -57,6 +57,8 @@ public partial class MainWindow
         foreach (var (columnTitle, field, width) in new[] { ("Исходящий №", "Number", 115), ("Дата", "Date", 105),
                      ("Тема", "Subject", 0), ("Кому", "Recipient", 0), ("Статус", "Status", 120) })
             grid.Columns.Add(WorkspaceWindowUi.Column(columnTitle, field, width));
+        TableColumnMenu.SetProtect(grid, "Тема");
+        TableColumnMenu.SetKey(grid, showObject ? "letters-all-objects" : "letters-in-object");
         var open = new Button { Content = "Просмотреть письмо…", IsEnabled = false };
         WorkspaceWindowUi.StyleButton(open);
         DockPanel.SetDock(open, Dock.Bottom);

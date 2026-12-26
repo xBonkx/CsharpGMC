@@ -3758,3 +3758,10 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1837 — 04.1 — Точное продолжение Материалов после плановой цены — CODE READY (узкий набор)
 
 - [ ] Обычная одиночная физическая строка existing procurement: после plan-ACK сохраняются прежние native Fact/Supplier, Plan обновляется из exact terminal receipt, сверенной с графом. Проверки old bits, qty/price, native owner/row/procurement, NULL vs 0 и unknown supplier остаются. Следующий fact/supplier и собственный Undo; при несовпадении полный защищённый readback, без replay. Windows/SQL Pilot и наличие реального сокращения полного чтения проверить отдельно.
+
+
+<a id="s01-accept-a1838"></a>
+
+## A1838 — 04.3 — Сверка СМР Сводной с существующей закупкой — CODE READY (узкий набор)
+
+- [ ] Подтверждённый work-ACK/собственная отмена для точных ordinary existing procurement leaves: общий FinancialPositionsSelectSql/MapSummaryPosition сохраняет exact qty/price/work/fact, supplier и NULL; все positive procurement ID, no children проверяются в том же Snapshot. Один result set вместо двух, появление ребёнка/смена ID или duplicated row → отказ от точечного readback, mixed/absent procurement не расширены. Живая SQL/Windows приёмка отдельно.

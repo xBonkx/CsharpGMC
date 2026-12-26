@@ -142,7 +142,7 @@ public partial class MainWindow
 
     private void CardSearchResult_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter && CardSearchResults.SelectedItem is CardPositionHit hit)
+        if (e.Key == Key.Enter && CardSearchResults.IsVisible && ContextMenuTarget.KeyboardRow<CardPositionHit>(CardSearchResults) is { } hit)
         { e.Handled = true; OpenCardPosition(hit); }
     }
 
