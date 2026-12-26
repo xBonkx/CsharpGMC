@@ -500,7 +500,9 @@ public partial class EstimateView
             _totalsSourceSummary = null; // legacy cache; S-01 retains the typed source on financial.Opening
             // A read that reproduces the shown figures keeps the bound row
             // instances and tiles as they are.
-            if (!TotalsRowsCurrent(data))
+            var openingPaint = TryConfirmTotalsOpening(financial, PublicationCurrent);
+            if (!PublicationCurrent()) return;
+            if (!openingPaint && !TotalsRowsCurrent(data))
                 TotalsShow(preserveRows: true, publicationCurrent: PublicationCurrent);
             if (!PublicationCurrent()) return;
             if (financial.HistoryLost) ClearScopedEstimateHistory();
@@ -644,7 +646,7 @@ public partial class EstimateView
                 CostText = TotalsMoney(line.Cost),
                 CostRaw = costRaw,
                 SellText = GmcSmeta.Core.Domain.TotalsDisplayPolicy.SellText(line.Sell),
-                SellRaw = sellEditable && line.Sell is decimal s ? NumberText.QtyText(s) : "",
+                SellRaw = TotalsSellInput(line, sellEditable),
                 SellTip = sellTip,
                 Margin = TotalsMargin(line.Cost, line.Sell),
                 CostEditable = costEditable, SellEditable = sellEditable,
@@ -752,6 +754,9 @@ public partial class EstimateView
         }
         return true;
     }
+
+    private static string TotalsSellInput(CostTotalsLine line, bool editable) =>
+        editable && line.Sell is decimal value ? NumberText.QtyText(value) : "";
 
     // The only line inputs that the write original contributes to a row.
     private (bool CostEditable, bool SellEditable, string CostRaw) TotalsArticleInputs(CostTotalsLine line)

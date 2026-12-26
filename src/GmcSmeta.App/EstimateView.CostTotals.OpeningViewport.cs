@@ -16,6 +16,8 @@ public partial class EstimateView
         internal readonly Stack<Action> Undo = new();
         internal ObservableCollection<TotalsRow>? Source;
         internal bool Complete, Retain;
+        internal Func<bool>? FiguresCurrent;
+        internal IReadOnlyList<TotalsRow>? PaintedRows;
     }
 
     private CheckedTotalsOpening? _totalsOpening;
@@ -86,7 +88,15 @@ public partial class EstimateView
                     if (SameSource()) view.TotalsTileMarginValue.Text = held.Margin;
                     if (SameSource()) view.TotalsTileMarginValue.Foreground = held.Color;
                 });
-                RenderTotalsTiles(data, view, cost, sell, Painting);
+                if (RenderTotalsTiles(data, view, cost, sell, Painting))
+                {
+                    var painted = TileImage();
+                    opening.PaintedRows = rows;
+                    opening.FiguresCurrent = () => SameSource() && TileImage() == painted;
+                }
+                (string, string, string, string, System.Windows.Media.Brush) TileImage() =>
+                    (view.TotalsTileCostValue.Text, view.TotalsTileSellCaption.Text, view.TotalsTileSellValue.Text,
+                        view.TotalsTileMarginValue.Text, view.TotalsTileMarginValue.Foreground);
             }
             opening.Complete = await paint;
             return await read;
@@ -96,6 +106,48 @@ public partial class EstimateView
             // The SQL worker keeps its physical read slot until it has exited.
             try { await read; } catch { }
             throw;
+        }
+    }
+
+    // The checked producer supplied the same immutable monetary image twice:
+    // first without write authority, now with the SQL article original. Only
+    // input permissions/raw edit strings can change on this exact mounted grid.
+    private bool TryConfirmTotalsOpening(SqlServerCostTotals.OwnedTotals read, Func<bool> owner)
+    {
+        if (_totalsOpening is not { Complete: true, Source: { } source, PaintedRows: { } rows,
+                FiguresCurrent: { } figures } opening || opening.Version != _totalsLoadVersion || read.HistoryLost ||
+            !ReferenceEquals(read.Cursor, opening.Cursor) || !ReferenceEquals(read.Totals, opening.Data) ||
+            _totalsPendingDisplay is not null || _totalsProjection.IsPending || TotalsGrid is not { } grid ||
+            !owner() || !figures() || !source.SequenceEqual(rows, ReferenceEqualityComparer.Instance)) return false;
+        bool Current() => ReferenceEquals(opening, _totalsOpening) && owner() && figures() && source.Count == rows.Count;
+        var lines = opening.Data.Lines;
+        _totalsShownData = null;
+        for (int i = 0; i < lines.Count; i++)
+        {
+            if (!Current() || !ReferenceEquals(source[i], rows[i])) return false;
+            var line = lines[i];
+            var (cost, sell, raw) = TotalsArticleInputs(line);
+            source[i].ApplyOpeningInputs(cost, sell, raw, TotalsSellInput(line, sell));
+        }
+        if (!Current() || !source.SequenceEqual(rows, ReferenceEqualityComparer.Instance)) return false;
+        _totalsShownData = opening.Data;
+        TakeAcceptedColdView("totals", grid)?.Restore(grid, CostViewportKey, Current);
+        return true;
+    }
+
+    public sealed partial class TotalsRow
+    {
+        private static readonly System.Reflection.PropertyInfo[] OpeningInputProperties =
+            typeof(TotalsRow).GetProperties().Where(p => p.Name is nameof(CostEditable) or nameof(SellEditable)
+                or nameof(CostRaw) or nameof(SellRaw)).ToArray();
+
+        internal void ApplyOpeningInputs(bool cost, bool sell, string costRaw, string sellRaw)
+        {
+            if (CostEditable == cost && SellEditable == sell && CostRaw == costRaw && SellRaw == sellRaw) return;
+            GridPresentationPatch.Apply(this, new TotalsRow
+            {
+                CostEditable = cost, SellEditable = sell, CostRaw = costRaw, SellRaw = sellRaw
+            }, OpeningInputProperties, property => PropertyChanged?.Invoke(this, new(property)));
         }
     }
 
