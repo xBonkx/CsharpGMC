@@ -87,6 +87,7 @@ public static class NumberText
     {
         var t = (text ?? "")
             .Replace("\u00a0", "", StringComparison.Ordinal)
+            .Replace("\u202f", "", StringComparison.Ordinal)
             .Replace(" ", "", StringComparison.Ordinal)
             .Replace(",", ".", StringComparison.Ordinal)
             .Replace("₽", "", StringComparison.Ordinal)

@@ -72,7 +72,19 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("!ReferenceEquals(_scopedInputs?.ExtraEditHeader,displayedExtraHeader)",scoped);
         Assert.Contains("!displayedExtraHeader.Identity.SameNative(basis.Header.Identity)",scoped);
         Assert.Contains("!displayedExtraHeader.Value.Equals(basis.Header.Value)",scoped);
-        Assert.Contains("SelectedPositionStates(rows).Where(row=>row.LineQty!=0m)",scoped);
+        var clearAvailability=scoped[scoped.IndexOf("private bool CanClearScopedSelection(",StringComparison.Ordinal)..
+            scoped.IndexOf("private async Task ClearScopedMixedAsync(",StringComparison.Ordinal)];
+        Assert.Contains("Func<List<KsBatchPosition>>? resolve = null", clearAvailability);
+        Assert.Contains("if(!ScopedCanSubmit || ScopedChargeHasPendingInput()) return false;", clearAvailability);
+        Assert.Contains("var active=(resolve?.Invoke() ?? SelectedPositionStates(rows)).Where(row=>row.LineQty!=0m).ToArray();",clearAvailability);
+        Assert.Contains("if(active.Length==0) return false;", clearAvailability);
+        Assert.Contains("_scopedInputs!.Quantities.ContainsKey(row.PositionId)", clearAvailability);
+        Assert.Contains("List<KsBatchPosition> ResolveOpeningStates() => openingStates ??= SelectedPositionStates(menuRows);",code);
+        Assert.Contains("clear.IsEnabled = CanClear(ResolveOpeningStates) && menuRows.Length>0;",code);
+        Assert.Contains("openingStates = null; // no retained opening projection on the menu",code);
+        Assert.Contains("clear.Click += (_, _) => { if (CanClear()) ClearSelected_Click(sender, new RoutedEventArgs()); };",code);
+        Assert.Contains("if(!CanClearScopedSelection(scopedSelection)) return;",code);
+        Assert.Contains("CanClearScopedSelection(selection) && _scopedInputs?.FormulaGraph is not null",scoped);
         Assert.Contains("KsBatchQuantities.Clear(SelectedPositionStates(selection)).SequenceEqual(edits)",scoped);
         Assert.Contains("var scopedStates=SelectedPositionStates(scopedSelection)",code);
         Assert.Contains("if(extraIds.Count!=0)",code);

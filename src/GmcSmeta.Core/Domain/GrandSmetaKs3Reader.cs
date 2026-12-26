@@ -20,6 +20,7 @@ public static class GrandSmetaKs3Reader
             if (++sheets > GrandSmetaExcelWorkbook.MaxSheets) throw new InvalidDataException("Слишком много листов для предпросмотра КС-3.");
             if (!GrandSmetaExcelWorkbook.Visible(book)) continue;
             var rows = new List<GrandSmetaExcelCell[]>();
+            var physicalRows = new List<int>();
             bool form = false;
             while (book.Read())
             {
@@ -28,15 +29,16 @@ public static class GrandSmetaKs3Reader
                 var row = Enumerable.Range(0, Columns).Select(i => GrandSmetaExcelWorkbook.Cell(book, i)).ToArray();
                 if (row.Any(c => Label(c.Raw) == "форма по окуд") && row.Any(c => c.IsForm(Form))) form = true;
                 rows.Add(row);
+                physicalRows.Add(book.Depth + 1);
             }
             if (!form) continue;
             if (preview is not null) throw new InvalidDataException("Найдено несколько видимых справок КС-3. Выберите справку явно.");
-            preview = ParseSheet(book.Name, rows) with { SourceSha256 = sourceSha256 };
+            preview = ParseSheet(book.Name, rows, physicalRows) with { SourceSha256 = sourceSha256 };
         } while (book.NextResult());
         return preview ?? throw new InvalidDataException("Не найден видимый лист КС-3 формы 0322001.");
     }
 
-    private static GrandSmetaKs3Preview ParseSheet(string sheet, List<GrandSmetaExcelCell[]> rows)
+    private static GrandSmetaKs3Preview ParseSheet(string sheet, List<GrandSmetaExcelCell[]> rows, IReadOnlyList<int> physicalRows)
     {
         var issues = new List<string>();
         var report = UniqueRow(Enumerable.Range(0, rows.Count).Where(i => RowHas(rows[i], "справка")), "заголовок «Справка»");
@@ -113,7 +115,27 @@ public static class GrandSmetaKs3Reader
             }
             catch (OverflowException) { issues.Add("Слишком большие итоговые суммы."); }
         }
-        return new(sheet, identity, net, vat, gross, issues.AsReadOnly());
+        // Preserve additional printed cumulative columns as independent evidence. Missing or duplicate
+        // cumulative values must not be filled from the current period or selected for group matching.
+        var cumulative = new List<GrandSmetaKs3CumulativeEvidence>();
+        if (amountHeader >= 0 && amountColumn >= 0 && netRow > amountHeader && netRow < vatRow && vatRow < grossRow)
+        {
+            var columns = Cells(amountHeader, amountHeader + 1)
+                .Select(p => (p.Column, p.Cell, Scope: CumulativeScope(p.Cell.Raw)))
+                .Where(p => p.Scope.HasValue).ToArray();
+            foreach (var column in columns)
+            {
+                var review = new List<string>();
+                if (columns.Count(c => c.Scope == column.Scope) != 1)
+                    review.Add("Повтор заголовка накопительной стоимости: требуется ручная сверка колонки.");
+                cumulative.Add(new(column.Scope!.Value, physicalRows[amountHeader], column.Column + 1, column.Cell.Raw,
+                    physicalRows[netRow], physicalRows[vatRow], physicalRows[grossRow],
+                    ReadAmount(netRow, column.Column, "итог без НДС", review),
+                    ReadAmount(vatRow, column.Column, "НДС", review),
+                    ReadAmount(grossRow, column.Column, "всего с НДС", review), review.AsReadOnly()));
+            }
+        }
+        return new(sheet, identity, net, vat, gross, issues.AsReadOnly()) { CumulativeColumns = cumulative.AsReadOnly() };
 
         int UniqueRow(IEnumerable<int> source, string field)
         {
@@ -164,16 +186,24 @@ public static class GrandSmetaKs3Reader
         int TotalRow(string field, Func<string, bool> predicate) =>
             UniqueRow(Cells(amountHeader + 1, rows.Count)
                 .Where(p => p.Column < amountColumn && predicate(Label(p.Cell.Raw))).Select(p => p.Row), field);
-        GrandSmetaXmlScalar Amount(int row, string field)
+        GrandSmetaXmlScalar Amount(int row, string field) => ReadAmount(row, amountColumn, field, issues);
+        GrandSmetaXmlScalar ReadAmount(int row, int column, string field, List<string> review)
         {
-            var scalar = GrandSmetaXmlParser.Scalar(row >= 0 && amountColumn >= 0 ? rows[row][amountColumn].Raw : "");
+            var scalar = GrandSmetaXmlParser.Scalar(row >= 0 && column >= 0 ? rows[row][column].Raw : "");
             if (scalar.DecimalValue is not {} value)
-                issues.Add($"Нет сохранённого числового значения: {field}. Пересохраните/пересчитайте книгу в Excel.");
+                review.Add($"Нет сохранённого числового значения: {field}. Пересохраните/пересчитайте книгу в Excel.");
             else if (decimal.Round(value, 2) != value)
-                issues.Add($"Сохранённое значение содержит доли копейки: {field}.");
+                review.Add($"Сохранённое значение содержит доли копейки: {field}.");
             return scalar;
         }
     }
+
+    private static GrandSmetaKs3CumulativeScope? CumulativeScope(string raw) => Label(raw) switch
+    {
+        "с начала проведения работ" or "с начала работ" => GrandSmetaKs3CumulativeScope.SinceStart,
+        "с начала года" => GrandSmetaKs3CumulativeScope.SinceYear,
+        _ => null
+    };
 
     private static string Label(string raw) =>
         string.Join(" ", raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
@@ -211,6 +241,13 @@ public sealed record GrandSmetaKs3Preview(string Sheet, GrandSmetaKs3Identity? I
     public string FormNumber => GrandSmetaKs3Reader.Form;
     /// <summary>Exact source-file fingerprint; neither group membership nor import receipt is implied.</summary>
     public string? SourceSha256 { get; init; }
+    /// <summary>Separate cached cumulative evidence; never used to establish a current-period group candidate.</summary>
+    public IReadOnlyList<GrandSmetaKs3CumulativeEvidence> CumulativeColumns { get; init; } = Array.Empty<GrandSmetaKs3CumulativeEvidence>();
 }
+
+public enum GrandSmetaKs3CumulativeScope { SinceStart, SinceYear }
+public sealed record GrandSmetaKs3CumulativeEvidence(GrandSmetaKs3CumulativeScope Scope, int HeaderRow, int Column,
+    string HeaderText, int NetRow, int VatRow, int TotalRow, GrandSmetaXmlScalar Net, GrandSmetaXmlScalar Vat,
+    GrandSmetaXmlScalar Total, IReadOnlyList<string> ReviewReasons);
 
 public sealed record GrandSmetaKs2SummaryEvidence(long ActId, GrandSmetaKs3Identity Identity, decimal Net, decimal Vat, decimal Total);

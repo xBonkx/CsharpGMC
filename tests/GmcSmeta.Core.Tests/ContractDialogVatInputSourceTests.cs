@@ -15,6 +15,20 @@ public sealed class ContractDialogVatInputSourceTests
     }
 
     [Fact]
+    public void ExistingDocumentRateIsRestoredForOriginalCompanyIncludingNull()
+    {
+        var source = AppResourceSource.ReadSource("ContractDialog.xaml.cs");
+        Assert.Contains("_initialCompanyId = info.CompanyId;", source);
+        Assert.Contains("_initialVatText = info.VatRate.ToString(", source);
+        var apply = source.IndexOf("private void ApplyCompanyVat()", StringComparison.Ordinal);
+        var restore = source.IndexOf("if (_initialVatText is not null && companyId == _initialCompanyId)", apply, StringComparison.Ordinal);
+        var vat = source.IndexOf("VatBox.Text = _initialVatText;", restore, StringComparison.Ordinal);
+        var hint = source.IndexOf("ShowVatHint();", vat, StringComparison.Ordinal);
+        var directory = source.IndexOf("_vatByCompany.TryGetValue(id, out var vat)", hint, StringComparison.Ordinal);
+        Assert.True(apply >= 0 && restore > apply && vat > restore && hint > vat && directory > hint);
+    }
+
+    [Fact]
     public void VatInputIsValidatedBeforeConfirmationAndUsesSharedNullableParser()
     {
         var source = AppResourceSource.ReadSource("ContractDialog.xaml.cs");

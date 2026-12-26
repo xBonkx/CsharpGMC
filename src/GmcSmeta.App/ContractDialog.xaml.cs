@@ -41,6 +41,8 @@ public partial class ContractDialog : Window
     };
 
     private readonly bool _isNew;
+    private readonly long? _initialCompanyId;
+    private readonly string? _initialVatText;
     private readonly AgreementPresentation.Requisites? _agreement;
     private readonly Dictionary<long, decimal> _vatByCompany = new();
     private IReadOnlyDictionary<long, long?>? _baseCompanies;
@@ -57,6 +59,8 @@ public partial class ContractDialog : Window
         InitializeComponent();
         Loaded += FocusInitialField;
         _isNew = false;
+        _initialCompanyId = info.CompanyId;
+        _initialVatText = info.VatRate.ToString("0.###", CultureInfo.CurrentCulture);
         _preserveLegacyLegalMetadata=info.Kind=="main" && !makeContract;
         _agreement = makeContract ? agreement : null;
         ContentPanel.Visibility = Visibility.Collapsed;
@@ -74,7 +78,7 @@ public partial class ContractDialog : Window
         DateBox.Text = info.Date;
         NameBox.Text = info.Name;
         NoteBox.Text = info.Note;
-        VatBox.Text = info.VatRate.ToString("0.###", CultureInfo.CurrentCulture);
+        VatBox.Text = _initialVatText;
         ShowVatHint();                 // подсказка по организации, но НДС документа не меняем
         SyncKind();
     }
@@ -252,8 +256,21 @@ public partial class ContractDialog : Window
     /// <summary>Как Python: при выборе организации НДС ставится по ней же.</summary>
     private void ApplyCompanyVat()
     {
-        if (CompanyCombo?.SelectedItem is not IdItem { Id: long id }) return;
-        if (!_vatByCompany.TryGetValue(id, out var vat)) return;
+        if (CompanyCombo is null || VatBox is null || VatHint is null) return;
+        var companyId = SelectedId(CompanyCombo);
+        // Returning to the original company (including NULL) restores the
+        // document rate, not the current default from the company directory.
+        if (_initialVatText is not null && companyId == _initialCompanyId)
+        {
+            VatBox.Text = _initialVatText;
+            ShowVatHint();
+            return;
+        }
+        if (companyId is not long id || !_vatByCompany.TryGetValue(id, out var vat))
+        {
+            ShowVatHint();
+            return;
+        }
         VatBox.Text = vat.ToString("0.###", CultureInfo.CurrentCulture);
         VatHint.Text = $"НДС {vat.ToString("0.###", CultureInfo.CurrentCulture)}% — по организации";
     }

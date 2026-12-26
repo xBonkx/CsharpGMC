@@ -28,6 +28,77 @@ public sealed class GrandSmetaKs3ReaderTests
         Assert.Equal(3997179.83m, p.Total.DecimalValue);
     }
 
+    [Theory]
+    [InlineData("xls")]
+    [InlineData("xlsx")]
+    public void ReadFile_PreservesSeparateCumulativeSourceEvidenceWithoutInferringMissingValues(string ext)
+    {
+        var preview=GrandSmetaKs3Reader.ReadFile(Fixture(ext));
+        Assert.Empty(preview.ReviewReasons);
+        var columns=preview.CumulativeColumns;
+        Assert.Equal(2,columns.Count);
+        var start=Assert.Single(columns.Where(c=>c.Scope==GrandSmetaKs3CumulativeScope.SinceStart));
+        Assert.Equal((25,6,29,30,31),(start.HeaderRow,start.Column,start.NetRow,start.VatRow,start.TotalRow));
+        Assert.Equal("с начала проведения работ",start.HeaderText);
+        Assert.Equal(9876543.21m,decimal.Round(start.Net.DecimalValue!.Value,2));
+        if(ext=="xlsx")
+        {
+            // ExcelDataReader exposes the numeric cell as a double, not its XML lexical token.
+            var decoded=double.Parse("9876543.210000001",System.Globalization.CultureInfo.InvariantCulture)
+                .ToString("R",System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Equal(decoded,start.Net.Raw);
+        }
+        if(decimal.Round(start.Net.DecimalValue.Value,2)!=start.Net.DecimalValue.Value)
+            Assert.Contains(start.ReviewReasons,x=>x.Contains("доли копейки"));
+        Assert.Equal(111.11m,start.Vat.DecimalValue);
+        Assert.Equal(9876654.32m,start.Total.DecimalValue);
+        var year=Assert.Single(columns.Where(c=>c.Scope==GrandSmetaKs3CumulativeScope.SinceYear));
+        Assert.Equal((25,8,29,30,31),(year.HeaderRow,year.Column,year.NetRow,year.VatRow,year.TotalRow));
+        Assert.Equal("с начала года",year.HeaderText);
+        Assert.Null(year.Net.DecimalValue);
+        Assert.Null(year.Vat.DecimalValue);
+        Assert.Equal("3\u00a0997\u00a0179.83",year.Total.Raw);
+        Assert.Equal(3997179.83m,year.Total.DecimalValue);
+        Assert.Equal(2,year.ReviewReasons.Count);
+        Assert.Equal(3276376.91m,preview.Net.DecimalValue);
+        Assert.Equal(720802.92m,preview.Vat.DecimalValue);
+        Assert.Equal(3997179.83m,preview.Total.DecimalValue);
+    }
+
+    [Fact]
+    public void ReadFile_AmbiguousCumulativeHeaderRetainsBothAndDoesNotInventCurrentPeriodMembership()
+    {
+        var path=Path.Combine(Path.GetTempPath(),$"gmc-grand-ks3-cumulative-{Guid.NewGuid():N}.xlsx");
+        try
+        {
+            File.Copy(Fixture("xlsx"),path);
+            using(var zip=ZipFile.Open(path,ZipArchiveMode.Update))
+            {
+                var old=zip.GetEntry("xl/worksheets/sheet1.xml")!;
+                XDocument sheet;
+                using(var input=old.Open()) sheet=XDocument.Load(input);
+                XNamespace ns=sheet.Root!.Name.Namespace;
+                var h25=sheet.Descendants(ns+"c").Single(c=>(string?)c.Attribute("r")=="H25");
+                h25.AddBeforeSelf(new XElement(ns+"c",new XAttribute("r","G25"),new XAttribute("t","inlineStr"),
+                    new XElement(ns+"is",new XElement(ns+"t","с начала года"))));
+                old.Delete();
+                using var output=zip.CreateEntry("xl/worksheets/sheet1.xml").Open();
+                sheet.Save(output);
+            }
+            var preview=GrandSmetaKs3Reader.ReadFile(path);
+            Assert.Empty(preview.ReviewReasons);
+            var year=preview.CumulativeColumns.Where(c=>c.Scope==GrandSmetaKs3CumulativeScope.SinceYear).ToArray();
+            Assert.Equal(new[]{7,8},year.Select(c=>c.Column));
+            Assert.All(year,column=>Assert.Contains(column.ReviewReasons,x=>x.Contains("Повтор заголовка")));
+            Assert.Null(year[0].Total.DecimalValue);
+            Assert.Equal(3997179.83m,year[1].Total.DecimalValue);
+            var original=GrandSmetaKs3Reader.ReadFile(Fixture("xlsx"));
+            var known=new GrandSmetaKs2SummaryEvidence(1,original.Identity!,3276376.91m,720802.92m,3997179.83m);
+            Assert.Same(known,Assert.Single(GrandSmetaKs3Reader.FindCandidates(preview,[known])));
+        }
+        finally { File.Delete(path); }
+    }
+
     [Fact]
     public void FindCandidates_RequiresAllEvidence_LeavesOneOrManyAsCandidatesOnly()
     {

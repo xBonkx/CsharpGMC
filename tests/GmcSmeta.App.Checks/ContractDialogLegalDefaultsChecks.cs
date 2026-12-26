@@ -196,9 +196,10 @@ internal static class ContractDialogLegalDefaultsChecks
     {
         CompanyInfo[] companies = [new(1, "Other company", 18m), new(2, "ГМЦ", 22m)];
         ObjectTag[] tags = [new("", "Synthetic")];
-        bool newDocument = kind == "new-default";
-        bool assigned = kind == "existing-assigned";
-        bool choose = kind == "existing-explicit-assignment";
+        bool newDocument = kind is "new-default" or "new-roundtrip";
+        bool assigned = kind is "existing-assigned" or "existing-assigned-roundtrip" or "existing-assigned-final-change";
+        bool choose = kind is "existing-explicit-assignment" or "existing-assigned-final-change";
+        bool roundtrip = kind is "existing-assigned-roundtrip" or "existing-unassigned-roundtrip" or "new-roundtrip";
         long? beforeCompany = assigned ? 1L : null;
         var info = new ContractInfo(21, 13, "kp", "DOC", "02.02.2026", "Before",
             beforeCompany, null, 7.5, "Before note", "", false, null, "sum", 0, 0,
@@ -218,7 +219,19 @@ internal static class ContractDialogLegalDefaultsChecks
             {
                 Need(dialog.SelectedCompanyId == initialCompany && dialog.VatValue() == initialVat,
                     "opening dialog changed company or custom VAT: " + kind);
-                if (choose) ((ComboBox)dialog.FindName("CompanyCombo")).SelectedIndex = 2;
+                var company = (ComboBox)dialog.FindName("CompanyCombo");
+                if (choose) company.SelectedIndex = 2;
+                if (roundtrip)
+                {
+                    company.SelectedIndex = newDocument ? 1 : 2;
+                    Need(dialog.SelectedCompanyId == (newDocument ? 1L : 2L) &&
+                         dialog.VatValue() == (newDocument ? 18m : 22m), "company change did not use the target default: " + kind);
+                    company.SelectedIndex = newDocument ? 2 : assigned ? 1 : 0;
+                    var hint = (TextBlock)dialog.FindName("VatHint");
+                    Need(dialog.SelectedCompanyId == initialCompany && dialog.VatValue() == initialVat &&
+                         (initialCompany is null ? hint.Text.Length == 0 : hint.Text.Contains(newDocument ? "22" : "18")),
+                         "returning to the original company lost the document rate or retained a foreign hint: " + kind);
+                }
                 ((TextBox)dialog.FindName("NameBox")).Text = "Edited name";
                 if (!newDocument) ((TextBox)dialog.FindName("NoteBox")).Text = "Edited note";
                 exercised = true;
@@ -246,8 +259,9 @@ internal static class ContractDialogLegalDefaultsChecks
         Console.WriteLine("CONTRACT_LEGAL_DEFAULTS_RESULT 4/4 actual modal, explicit/legacy results and distinct labels; no SQL");
         CheckActualCardAndExcel();
         Console.WriteLine("LEGAL_SELECTION_CAPTION_RESULT 3/3 actual ContractDialog/card/Excel distinct labels and exact selected IDs; no SQL/workbook I/O");
-        foreach (var kind in new[] {"existing-unassigned", "existing-assigned", "existing-explicit-assignment", "new-default"})
+        foreach (var kind in new[] {"existing-unassigned", "existing-assigned", "existing-explicit-assignment", "new-default",
+            "existing-assigned-roundtrip", "existing-unassigned-roundtrip", "existing-assigned-final-change", "new-roundtrip"})
             CheckCompanyDefault(kind);
-        Console.WriteLine("CONTRACT_COMPANY_DEFAULT_RESULT 4/4 existing NULL/assigned/explicit choice and new default; actual modal no SQL");
+        Console.WriteLine("CONTRACT_COMPANY_DEFAULT_RESULT 8/8 existing NULL/assigned/explicit choice, VAT roundtrips and new default; actual modal no SQL");
     }
 }

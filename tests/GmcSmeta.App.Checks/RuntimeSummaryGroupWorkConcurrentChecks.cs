@@ -9,9 +9,9 @@ namespace GmcSmeta.App.Checks;
 internal static class RuntimeSummaryGroupWorkConcurrentChecks
 {
     private const int Document=30072;
-    private const long SystemA=42949,SystemB=42951;
-    private static readonly long[] A=[71124,71125,71126,71127],B=[71132,71133,71134,71135];
+    private const long SystemA=42949;
     private static readonly Guid Epoch=Guid.Parse("8cb7953d-e924-4cf4-9798-70214ce88059");
+    private static readonly Guid FilteredEpoch=Guid.Parse("d72e3cac-7d5d-4afd-85d4-98b59f725758");
     private static void Need(bool condition,string message)
     {if(!condition)throw new InvalidOperationException("ORDINARY_GROUP_WORK: "+message);}
     private sealed record Work(SqlWriteValue Cost,SqlWriteValue Sell);
@@ -41,14 +41,23 @@ internal static class RuntimeSummaryGroupWorkConcurrentChecks
 
     internal static int Run(string cs,SqlRuntimeInstallTarget target,string deployment,Guid epoch,int document)
     {
-        Need(target.Database=="GmcSmetaPilot_Test_Dot_GroupWorkPeer_20261227"&&
+        bool filtered=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_GROUP_FILTERED")=="1";
+        Need((filtered ? target.Database=="GmcSmetaPilot_Test_Dot_GroupWorkFilteredPeer_20261227"&&
+            target.DatabaseGuid==Guid.Parse("e5ce64c7-1082-4b98-8b87-9fb50e4253f8")&&
+            deployment=="fa8cf639e4c949bdbb67b1da5dcb896a"&&epoch==FilteredEpoch :
+            target.Database=="GmcSmetaPilot_Test_Dot_GroupWorkPeer_20261227"&&
             target.DatabaseGuid==Guid.Parse("da262617-cb80-49c1-b08b-308f3bc77047")&&
-            deployment=="ace5833890294219a8804d3880b91be0"&&epoch==Epoch&&document==Document,
+            deployment=="ace5833890294219a8804d3880b91be0"&&epoch==Epoch)&&document==Document,
             "exact fresh ordinary group test copy required");
+        // Previously mounted search=123, exact partial A3/full4 and B2/full4.
+        long SystemB=filtered?42950:42951;
+        long[] fullA=[71124,71125,71126,71127],fullB=filtered?[71128,71129,71130,71131]:[71132,71133,71134,71135];
+        long[] A=filtered?[71124,71125,71126]:fullA,B=filtered?[71129,71131]:fullB;
+        Need(!fullA.Intersect(fullB).Any()&&A.All(fullA.Contains)&&B.All(fullB.Contains),"full selector reservation overlaps");
         using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,deployment,epoch,default).GetAwaiter().GetResult();
         Need(lease.Documents.Any(d=>d.Id==Document&&d.Kind=="kp"&&!d.IsStage&&!d.StageRest),"ordinary unlocked standalone KP required");
         var sa=Guid.NewGuid();var sb=Guid.NewGuid();
-        var targets=A.Concat(B).Select(id=>((long)Document,id)).ToArray();
+        var targets=fullA.Concat(fullB).Select(id=>((long)Document,id)).ToArray();
         Image Read(params (SqlPurchasePriceKeyCommand Command,SqlWriteExecutionResult Result)[] terminal)
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
@@ -68,10 +77,12 @@ internal static class RuntimeSummaryGroupWorkConcurrentChecks
                     CASE WHEN EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id) THEN 1 ELSE 0 END,
                     CASE WHEN EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id) THEN 1 ELSE 0 END
                 FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
-                    WHERE s.contract_id=@doc AND s.id IN(42949,42951) ORDER BY p.id;
+                    WHERE s.contract_id=@doc AND s.id IN(@systemA,@systemB) ORDER BY p.id;
                 SELECT COUNT_BIG(*),COUNT_BIG(CASE WHEN outcome=1 THEN 1 END) FROM dbo.gmc_write_operations;
                 """,conn,tx);
             sql.Parameters.Add("@doc",SqlDbType.BigInt).Value=Document;
+            sql.Parameters.Add("@systemA",SqlDbType.BigInt).Value=SystemA;
+            sql.Parameters.Add("@systemB",SqlDbType.BigInt).Value=SystemB;
             string owner,systems,other;long journal,applied;
             var work=new Dictionary<long,Work>();
             using(var r=sql.ExecuteReader())
@@ -89,7 +100,7 @@ internal static class RuntimeSummaryGroupWorkConcurrentChecks
                         "selected group member linked, hidden, has procurement or children");
                     (r.GetInt64(1)==SystemA?actualA:actualB).Add(r.GetInt64(0));
                 }
-                Need(actualA.SequenceEqual(A)&&actualB.SequenceEqual(B)&&r.NextResult()&&r.Read(),"full native group membership changed");
+                Need(actualA.SequenceEqual(fullA)&&actualB.SequenceEqual(fullB)&&r.NextResult()&&r.Read(),"full native group membership changed");
                 journal=r.GetInt64(0);applied=r.GetInt64(1);Need(!r.Read()&&!r.NextResult(),"unexpected native snapshot result");
             }
             var numbers=SqlScopedNumericCell.FromProjection(
@@ -98,31 +109,40 @@ internal static class RuntimeSummaryGroupWorkConcurrentChecks
                 .ToDictionary(c=>(c.PositionId,SqlPositionNumericPolicy.Column(c.Field)));
             Need(numbers.Count==16&&numbers.Values.All(c=>c.ContractId==Document&&c.Identity.ProtocolEpoch==epoch&&
                 c.Identity is {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false}&&
-                c.Identity.SystemId==(A.Contains(c.PositionId)?SystemA:SystemB)&&c.FormulaEvidence.Value is null&&
+                c.Identity.SystemId==(fullA.Contains(c.PositionId)?SystemA:SystemB)&&c.FormulaEvidence.Value is null&&
                 c.Value.Equals(c.Field==SqlPositionNumericField.WorkCost?work[c.PositionId].Cost:work[c.PositionId].Sell)),"exact selected native planning originals changed");
             Need(terminal.All(t=>t.Command.MatchesOrdinarySummaryWorkReadback(conn,tx,t.Result.Receipt!,numbers,default)),
                 "exact full group terminal receipt/native selector differs");
             tx.Commit();return new(cursor,owner,systems,other,work,numbers,journal,applied);
         }
         var original=Read();
-        Need(original.Journal==0&&original.Applied==0&&A.All(id=>original.Values[id]==new Work(SqlWriteValue.From(null),SqlWriteValue.From(null)))&&
-            B.All(id=>original.Values[id]==new Work(SqlWriteValue.From(321d),SqlWriteValue.From(312312d))),"not the pristine native group baseline; no replay");
-        SqlPurchasePriceKeyCommand Make(long system,long[] ids,SqlPositionNumericField field,string input,Guid session)
+        var nulls=new Work(SqlWriteValue.From(null),SqlWriteValue.From(null));
+        Need(original.Journal==0&&original.Applied==0&&fullA.All(id=>original.Values[id]==nulls)&&
+            fullB.All(id=>original.Values[id]==(filtered?nulls:new Work(SqlWriteValue.From(321d),SqlWriteValue.From(312312d)))),
+            "not the pristine native group baseline; no replay");
+        SqlPurchasePriceKeyCommand Make(long system,long[] ids,SqlPositionNumericField field,string input,Guid session,long[]? full=null)
         {
             string column=SqlPositionNumericPolicy.Column(field);
             var cells=ids.Select(id=>original.Numbers[(id,column)]).ToArray();
-            var group=SqlCostGroupOriginal.FromOwnedSummary(cells,SqlCostGroupMode.System,systemId:system);
+            var group=SqlCostGroupOriginal.FromOwnedSummary(cells,SqlCostGroupMode.System,systemId:system,fullGroupIds:full);
             var cmd=SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(lease.Nonce,cells,Guid.NewGuid(),session,
                 cells.ToDictionary(c=>c.PositionId,_=>input),Guid.NewGuid(),group,requireInEstimate:true);
             Need(cmd.RequiresOwnedSummarySaleJournalProof&&cmd.MatchesOwnedGroupComposition(ids)&&
+                (full is null || !cmd.IsOwnedSummarySystemWorkGroup&&cmd.MatchesOwnedFilteredSummarySystemWorkGroup(system,ids))&&
                 cmd.Intent.Changes.Count==ids.Length&&cmd.Intent.Changes.All(c=>c.Target.Field==column&&
                     c.Expected.Equals(original.Numbers[(c.Target.Id,column)].Value)),"normal full typed group writer not prepared");
             return cmd;
         }
-        var a=Make(SystemA,A,SqlPositionNumericField.WorkCost,"7",sa);
-        var b=Make(SystemB,B,SqlPositionNumericField.WorkSell,"0",sb);
-        var stale=Make(SystemA,A,SqlPositionNumericField.WorkCost,"8",sb);
-        var partial=Make(SystemB,B[..^1],SqlPositionNumericField.WorkSell,"9",sa);
+        var a=Make(SystemA,A,SqlPositionNumericField.WorkCost,"7",sa,filtered?fullA:null);
+        var b=Make(SystemB,B,SqlPositionNumericField.WorkSell,"0",sb,filtered?fullB:null);
+        var stale=Make(SystemA,A,SqlPositionNumericField.WorkCost,"8",sb,filtered?fullA:null);
+        // A plausible filtered packet missing one *unselected* member must
+        // still fail the native full membership check, not just row count.
+        var partial=filtered?Make(SystemB,B,SqlPositionNumericField.WorkSell,"9",sa,[71129,71130,71131]):
+            Make(SystemB,B[..^1],SqlPositionNumericField.WorkSell,"9",sa);
+        if(filtered)Need(!a.IsOwnedSummarySystemWorkGroup&&!b.IsOwnedSummarySystemWorkGroup&&
+            a.MatchesOwnedFilteredSummarySystemWorkGroup(SystemA,A)&&b.MatchesOwnedFilteredSummarySystemWorkGroup(SystemB,B),
+            "complete-only FIFO marker must not be borrowed");
         var ap=SqlWriteExecutor.Prepare(a.Intent,a);var bp=SqlWriteExecutor.Prepare(b.Intent,b);
         var sp=SqlWriteExecutor.Prepare(stale.Intent,stale);
         Need(!ap.DomainScope.ConflictsWith(bp.DomainScope)&&!ap.ExecutionScope.ConflictsWith(bp.ExecutionScope)&&
@@ -192,11 +212,11 @@ internal static class RuntimeSummaryGroupWorkConcurrentChecks
                 actual.Values.Count==expected.Count&&expected.All(x=>actual.Values.TryGetValue(x.Key,out var value)&&value==x.Value)&&
                 actual.Applied==applied,step+": full native owner/header/systems/position values or journal differs");
         }
-        Refuse(partial,"incomplete native system membership");
+        Refuse(partial,filtered?"malformed filtered full native membership (omitted unselected row)":"incomplete native system membership");
         Same(Read(),original.Values,0,"incomplete membership did not mutate");
         var both=RuntimeFinancialRootSeriesConcurrentChecks.ConcurrentHeld(cs,lease.Nonce,ap,bp,(holder,hold)=>
         {
-            // Exactly the four selected physical rows; seek each existing
+            // Exactly the selected physical rows; seek each existing
             // native PK, with no DML and no whole-document/table lock.
             using var row=new SqlCommand("""
                 SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK,ROWLOCK,FORCESEEK)
@@ -207,13 +227,13 @@ internal static class RuntimeSummaryGroupWorkConcurrentChecks
             foreach(var id in A)
             {
                 idParam.Value=id;
-                Need(Convert.ToInt64(row.ExecuteScalar())==id,"cannot hold complete exact physical A system");
+                Need(Convert.ToInt64(row.ExecuteScalar())==id,"cannot hold exact selected physical A system");
             }
         },r=>Confirm(a,r,"held grouped A"),r=>Confirm(b,r,"independent grouped B"),heldB=>
         {
             var current=Read((b,heldB));
             Same(current,Project(b),1,"B durable while A physically held");
-            Console.WriteLine("PASS B's full group native readback and exactly one applied durable receipt before A lock release; all A originals remain NULL");
+            Console.WriteLine($"PASS B's native readback ({B.Length}/{fullB.Length} members) and exactly one applied durable receipt before A lock release; all A originals and omitted A/B remain unchanged");
         });
         Same(Read((a,both.A),(b,both.B)),Project(a,b),2,"both independently committed groups");
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce))
@@ -238,10 +258,12 @@ internal static class RuntimeSummaryGroupWorkConcurrentChecks
         var undoneA=Execute(inverseA,"A own group inverse");
         Same(Read((inverseA,undoneA),(b,both.B)),Project(b),3,"A restored NULL; B peer zero retained");
         var inverseB=b.CreateInverse(sb,both.B,Guid.NewGuid());
-        Need(inverseB.Intent.Changes.Count==B.Length&&inverseB.Intent.Changes.All(c=>c.Desired.MatchesNative(312312d)),"B own inverse native bits changed");
+                Need(inverseB.Intent.Changes.Count==B.Length&&inverseB.Intent.Changes.All(c=>filtered?c.Desired.Value is null:c.Desired.MatchesNative(312312d)),"B own inverse native bits changed");
+        if(filtered)Need(inverseA.MatchesOwnedFilteredSummarySystemWorkGroup(SystemA,A)&&inverseB.MatchesOwnedFilteredSummarySystemWorkGroup(SystemB,B)&&
+            !inverseA.IsOwnedSummarySystemWorkGroup&&!inverseB.IsOwnedSummarySystemWorkGroup,"own inverse lost exact filtered selector");
         var undoneB=Execute(inverseB,"B own group inverse");
         Same(Read((inverseA,undoneA),(inverseB,undoneB)),original.Values,4,"both own groups exact native restore");
-        Console.WriteLine("PASS ORDINARY_GROUP_WORK independent native SQL sessions; 4 applied full-group receipts, 16 physical changes, complete native owner and NULL/zero/positive bits restored, no foreign Undo (not WPF input acceptance)");
+        Console.WriteLine($"PASS {(filtered?"FILTERED_GROUP_WORK_PEER":"ORDINARY_GROUP_WORK")} independent native SQL sessions; 4 applied exact group receipts, {2*(A.Length+B.Length)} physical changes, A={A.Length}/{fullA.Length} B={B.Length}/{fullB.Length}, complete native owner and original bits restored, omitted members unchanged, no foreign Undo (not WPF input acceptance)");
         return 0;
     }
 }

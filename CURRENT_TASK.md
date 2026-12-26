@@ -1,5 +1,8 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 06:41 - Wave 29: filtered native peer4 receipts/10 changes exact, B durable during held A; standalone total discount5.25 actual Save+Undo. VAT roundtrip15/15, common narrow grouping22/22, GRAND cumulative evidence. Core361/361 Release0/575 (3 test warnings) prod+65/-10. Order ACK delta207.52->8.14ms but real Undo blocked, WIP withheld. [Details](docs/NIGHT_GMC_20261227.md#wave-29---native-filtered-peer-proof-and-standalone-discount).
+
+
 - 27.12 06:29 - Wave 28: filtered SMR preACK leaves/heading/all6 exact, Enter16.49ms, 2 own receipts/full restore; next B denied separate. Real reorder diagnostic reselection132.435ms vs Reset33.027ms (239ms total), no speed claim. Compare native read-only PASS, common Company default existing NULL retained, extra parser and GRAND source hash. Core243/243 relevant, broader88/89 old stale oracle documented; Release0/572 prod+92/-41. [Details](docs/NIGHT_GMC_20261227.md#wave-28---filtered-smr-immediate-leaves-and-precise-reorder-profile).
 
 
