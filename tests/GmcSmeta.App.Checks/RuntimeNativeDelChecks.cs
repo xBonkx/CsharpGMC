@@ -63,7 +63,7 @@ internal static class RuntimeNativeDelChecks
                 // Reviewed on this exact clone: a single ordinary root with a
                 // procurement row and a retained neighboring root/control.
                 scope=new(6,0,Read("ROOT"),Read("CONTROL"),Read("SYSTEM"),Read("PROCUREMENT"));
-                Need(scope is {Target:3211, Peer:3212, System:307, Procurement:1005} or {Target:3213, Peer:3214, System:307, Procurement:1007},"reviewed_root_fixture");
+                Need(scope is {Target:3211, Peer:3212, System:307, Procurement:1005} or {Target:3213, Peer:3214, System:307, Procurement:1007} or {Target:3215, Peer:3216, System:307, Procurement:1009},"reviewed_root_fixture");
                 break;
             case "child":
                 // Separate explicit mode; not asserted as an available fixture.
@@ -142,11 +142,17 @@ internal static class RuntimeNativeDelChecks
         object? Field(string name)=>typeof(EstimateView).GetField(name,Private)!.GetValue(page);
         bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
         bool Unsafe()=>Field("_serverConflict") is true || Field("_saveError") is not null || Field("_scopedUnresolved") is not null;
+        void ReportPreflight(string phase)
+        {
+            Console.WriteLine($"NATIVE_DEL_PREFLIGHT phase={phase} materials_loading={Field("_materialsLoading")} materials_prewarm={Field("_materialsLoadingAsPrewarm")} materials_prewarm_scheduled={Field("_materialsPrewarmScheduled")} nested_async={page.NestedCacheAsyncInProgress} nested_activity={page.HasNestedCacheActivity} cache_busy={page.CacheReadOrWriteInProgress} unsettled={page.HasUnsettledCacheWrites} idle={Idle()} unsafe={Unsafe()}");
+            Console.Out.Flush();
+        }
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(string name) =>
             ((IEnumerable<(SqlWritePreparedCommand,SqlWriteExecutionResult)>)Field(name)!).ToArray();
         var session=(Guid)Field("_scopedSession")!;
         var grid=(DataGrid)page.FindName("EstimateGrid");
         var floor=Field("_scopedCursor") as SqlWriteFeedCursor;
+        ReportPreflight("initial_state");
         Need(session!=Guid.Empty && !Unsafe() && Idle() && Field("_estimate") is EstimateDocument {Locked:false,MoneyFromStages:false,NativePositionOrders:not null} doc && doc.ContractId==scope.Document &&
             floor is {IsPartial:false} && floor.ProtocolEpoch==Epoch && Field("_scopedEstimateIdentity") is SqlEstimateIdentityOriginal tree &&
             tree.Nonce==nonce && tree.Owner is {Kind:"kp",Form:"",Locked:false,StageOf:null,AgreementId:null,BaseContractId:null,AnnexNumber:""} && tree.Owner.ContractId==scope.Document &&
@@ -197,6 +203,7 @@ internal static class RuntimeNativeDelChecks
             var opening=Field("_initialEstimateOpening") is not null;
             var focus=grid.IsKeyboardFocusWithin;
             var activeEditor=GridEditInteraction.HasActiveCellEditor(grid);
+            ReportPreflight("before_production_admission");
             var remove=RemoveReady();
             var keyboard=KeyboardReady();
             Console.WriteLine($"NATIVE_DEL_ADMISSION opening={opening} focus={focus} active_editor={activeEditor} remove={remove} keyboard={keyboard}");
@@ -454,7 +461,7 @@ internal static class RuntimeNativeDelChecks
                 !rows.Values.Any(row=>row["parent_id"] is not null&&Number(row,"parent_id")==scope.Peer),"reviewed_two_child_family");
         else
             Need(rows[scope.Target]["parent_id"] is null&&rows[scope.Peer]["parent_id"] is null &&
-                before.Procurement.TryGetValue(scope.Target==3211?1006:1008,out var control)&&Number(control,"position_id")==scope.Peer,"reviewed_root_control_procurement");
+                before.Procurement.TryGetValue(scope.Target switch {3211=>1006L,3213=>1008L,3215=>1010L,_=>throw new InvalidOperationException("NATIVE_DEL unreviewed root control")},out var control)&&Number(control,"position_id")==scope.Peer,"reviewed_root_control_procurement");
         var targetPurchases=before.Procurement.Values.Where(q=>Number(q,"position_id")==scope.Target).ToArray();
         Need(scope.Procurement==0?targetPurchases.Length==0:
             targetPurchases.Length==1&&before.Procurement.TryGetValue(scope.Procurement,out var purchase)&&Number(purchase,"position_id")==scope.Target,
