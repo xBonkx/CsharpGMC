@@ -346,6 +346,13 @@ internal static class Program
                 finally { rawApp.Shutdown(); }
                 return 0;
             }
+            if (args is ["--summary-totals-return-check"])
+            {
+                var summaryTotalsReturnApp = CreateApplication();
+                try { GridEditInteraction.Install(); SummaryTotalsReturnChecks.Run(); }
+                finally { summaryTotalsReturnApp.Shutdown(); }
+                return 0;
+            }
             if (args is ["--scoped-enter-warm-qty-kp-sale-check"])
             {
                 var warmQuantityApp = CreateApplication();
