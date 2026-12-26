@@ -82,7 +82,22 @@ public sealed partial class SqlMixedCellWriteCommand
     // Ordinary mixed orders keep their existing terminal check. For the new
     // profile the same outer journal triggers must not alter any of its
     // independent native roots or the supplier assignment after its DML.
-    internal void VerifyTerminalSummary(SqlConnection conn,SqlTransaction tx,SqlWriteReceipt outer)
+    internal IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? ReadOwnedSummaryReceiptValues(SqlConnection conn,SqlTransaction tx,
+        long contract,string nonce,Guid epoch,Guid session,SqlWriteReceipt receipt,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(summaryContractId!=contract || FixtureNonce!=nonce || Intent.ProtocolEpoch!=epoch ||
+            Intent.ClientSessionId!=session || receipt.ClientSessionId!=session)return null;
+        try
+        {
+            VerifyTerminalSummary(conn,tx,receipt,token);
+            return receipt.Changes.ToDictionary(c=>c.Target,c=>c.After);
+        }
+        catch(SqlWriteDependencyException){return null;}
+        catch(System.IO.InvalidDataException){return null;}
+    }
+
+    internal void VerifyTerminalSummary(SqlConnection conn,SqlTransaction tx,SqlWriteReceipt outer,CancellationToken token=default)
     {
         if(summaryContractId is not long contract)return;
         if(outer.OperationId!=Intent.OperationId || outer.ClientSessionId!=Intent.ClientSessionId ||
@@ -90,6 +105,7 @@ public sealed partial class SqlMixedCellWriteCommand
         var written=outer.Changes.ToDictionary(c=>c.Target);
         foreach(var part in parts)
         {
+            token.ThrowIfCancellationRequested();
             var receipt=new SqlWriteReceipt(part.Intent,part.Intent.Changes.Select(c=>written[c.Target]));
             switch(part.Adapter)
             {

@@ -801,7 +801,11 @@ public partial class EstimateView
             SqlSystemSmrTransferOriginal? systemTerminal = null;
             IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summarySupplierNative=null;
             SqlMaterialSupplierCreateCommand.CreationReadback? supplierCreationNative=null;
-            var structural = pending?.Adapter is SqlEstimateIdentityCommand identity
+            var structural = pendingReadback is { Command.Adapter:SqlMixedCellWriteCommand {IsOwnedSummaryWorkbook:true} workbook } workbookAck
+                ? enabled.Contains(workbook.Kind) && workbook.RequiredKinds.All(enabled.Contains)
+                    ? workbook.ReadOwnedSummaryReceiptValues(conn,tx,_contractId,nonce,cursor.ProtocolEpoch,literalSession,workbookAck.Receipt,ct)
+                    : null
+                : pending?.Adapter is SqlEstimateIdentityCommand identity
                 ? companySparse?.StructuralReceipt ?? identity.ReadReceiptValues(conn, tx, _contractId, ct)
                 : pending?.Adapter is SqlMaterialComponentUnitCommand unit
                 ? unit.ReadReceiptValues(conn, tx, _contractId, ct)
@@ -2329,7 +2333,8 @@ public partial class EstimateView
                 return loaded.ContractHeaderReadbackOperation == pending.Command.Intent.OperationId;
             if (pending.Command.Adapter is SqlServerWorkspace.SqlContractLockCommand)
                 return MatchesScopedStructuralChange(loaded, change);
-            if (pending.Command.Adapter is SqlEstimateIdentityCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlMaterialComponentUnitCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlPositionToSectionCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlEmptyDopTrashRestoreCommand or SqlSystemSmrTransferCommand ||
+            if (pending.Command.Adapter is SqlMixedCellWriteCommand {IsOwnedSummaryWorkbook:true} ||
+                pending.Command.Adapter is SqlEstimateIdentityCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlMaterialComponentUnitCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlPositionToSectionCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlEmptyDopTrashRestoreCommand or SqlSystemSmrTransferCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return MatchesScopedStructuralChange(loaded,change);
             if (pending.HistoryOwnerCurrent && pending.Command.Adapter is SqlTotalsArticleCommand { IsDirectOwnInverse:true } directArticle &&

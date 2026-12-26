@@ -47,6 +47,20 @@ public sealed class SqlMixedSummaryWorkbookTests
         Assert.Throws<SqlWriteDependencyException>(()=>Make([name],[qty with {Original=new(Row(epoch,13),SqlPositionNumericField.Quantity,V(2d),V("3+4"))}],[Purchase(15)]));
     }
 
+    [Fact]
+    public void MixedWorkbookUsesCommonPostCommitReadbackAndDedicatedUndo()
+    {
+        var app=AppResourceSource.AppDirectory();
+        var source=File.ReadAllText(Path.Combine(app,"EstimateView.ScopedDiscount.cs"));
+        Assert.Contains("workbook.ReadOwnedSummaryReceiptValues(conn,tx,_contractId,nonce,cursor.ProtocolEpoch,literalSession,workbookAck.Receipt,ct)",source);
+        Assert.Contains("workbook.RequiredKinds.All(enabled.Contains)",source);
+        Assert.Contains("pending.Command.Adapter is SqlMixedCellWriteCommand {IsOwnedSummaryWorkbook:true} ||",source);
+        Assert.Contains("TryRunScopedSummaryWorkbookHistoryAsync(undo, previous)",source);
+        var ui=File.ReadAllText(Path.Combine(app,"EstimateView.SummaryWorkbookExchange.cs"));
+        Assert.Contains("command.CreateInverse(session,previous.Result,Guid.NewGuid())",ui);
+        Assert.Contains("SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(inverse.Intent,inverse)",ui);
+    }
+
     private static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
     private static SqlNoteWriteBaseline Row(Guid epoch,long id,long? catalog=null)
     {
