@@ -22,6 +22,8 @@ internal static class SqlSummaryWorkbookStageChecks
     private static string Supplier(string nonce) => "QA workbook new supplier " + nonce[..8];
     private static string LinkedName(string nonce) => "QA workbook same root " + nonce[..8];
     private static string LinkedSupplier(string nonce) => "QA workbook same root supplier " + nonce[..8];
+    private static string GroupedName(string nonce,bool second) => "QA workbook grouped " +(second?"B ":"A ")+nonce[..8];
+    private static string GroupedSupplier(string nonce) => "QA workbook grouped supplier " + nonce[..8];
     private static string RetainedName(string nonce,bool clear) =>
         "QA workbook retained "+(clear?"clear ":"rename ")+nonce[..8];
     private static string RetainedOldSupplier(string nonce) => "QA workbook retained before " + nonce[..8];
@@ -99,8 +101,8 @@ internal static class SqlSummaryWorkbookStageChecks
             FROM dbo.procurement q JOIN dbo.positions p ON p.id=q.position_id JOIN dbo.systems sy ON sy.id=p.system_id
             LEFT JOIN dbo.suppliers s ON s.id=q.supplier_id WHERE sy.contract_id=@doc ORDER BY p.id,q.id;
             SELECT transport_cost,transport_amount,transport_note FROM dbo.contracts WHERE id=@doc;
-            SELECT [key],id FROM dbo.catalog_items WHERE [key] IN(@oldA,@oldB,@newA,@newB,@linkedKey,@retainedKey,@clearKey) ORDER BY id;
-            SELECT name,id FROM dbo.suppliers WHERE name IN(@supplier,@linkedSupplier,@retainedOld,@retainedNew) ORDER BY id;
+            SELECT [key],id FROM dbo.catalog_items WHERE [key] IN(@oldA,@oldB,@newA,@newB,@linkedKey,@retainedKey,@clearKey,@groupA,@groupB) ORDER BY id;
+            SELECT name,id FROM dbo.suppliers WHERE name IN(@supplier,@linkedSupplier,@retainedOld,@retainedNew,@groupSupplier) ORDER BY id;
             """,conn,tx);
         cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=seed.Contract;
         void Key(string arg,string value)=>cmd.Parameters.Add(arg,SqlDbType.NVarChar,600).Value=value;
@@ -108,6 +110,8 @@ internal static class SqlSummaryWorkbookStageChecks
         Key("@newA",Catalog.Key(NewA(nonce),"м"));Key("@newB",Catalog.Key(NewB(nonce),Unit));
         Key("@supplier",Supplier(nonce));Key("@linkedKey",Catalog.Key(LinkedName(nonce),Unit));
         Key("@linkedSupplier",LinkedSupplier(nonce));
+        Key("@groupA",Catalog.Key(GroupedName(nonce,false),Unit));Key("@groupB",Catalog.Key(GroupedName(nonce,true),Unit));
+        Key("@groupSupplier",GroupedSupplier(nonce));
         Key("@retainedKey",Catalog.Key(RetainedName(nonce,false),Unit));
         Key("@clearKey",Catalog.Key(RetainedName(nonce,true),Unit));
         Key("@retainedOld",RetainedOldSupplier(nonce));Key("@retainedNew",RetainedNewSupplier(nonce));
@@ -206,6 +210,33 @@ internal static class SqlSummaryWorkbookStageChecks
                 parts.Reverse(),link),parts);
         });
 
+    private static Draft CaptureGrouped(string cs,string nonce,Seed seed,Guid operation,Guid session,Guid group,bool reverse) =>
+        Snapshot(cs,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:cursor);
+            var graph=SqlFinancialGraphOriginal.Capture(conn,tx,seed.Contract,nonce,token:ct);
+            var native=SqlEstimateIdentityOriginal.Capture(conn,tx,nonce,graph.Identity,ct);
+            var ids=new[]{seed.A,seed.B};
+            // Display order is B then A but the exact child envelope is sorted by physical root.
+            var missing=SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn,tx,seed.Contract,[seed.B,seed.A],ct,
+                projectFirstAssignment:true).ToDictionary(x=>x.PositionId);
+            var oldCatalogs=ids.ToDictionary(id=>id,id=>(long?)native.Rows[id].Catalog.Value);
+            Check(missing.Count==ids.Length && oldCatalogs.Values.All(id=>id is >0) &&
+                oldCatalogs.Values.Distinct().Count()==ids.Length,"Grouped fixture must have two distinct old catalogues and absent plans.");
+            var identity=SqlEstimateIdentityCommand.PrepareExcelReplacementInSnapshot(conn,tx,native,graph,
+                [new(new(seed.B,GroupedName(nonce,true),Unit,null,null,null),ReadNativeOrder(conn,tx,seed.Contract,seed.B)),
+                 new(new(seed.A,GroupedName(nonce,false),Unit,null,null,null),ReadNativeOrder(conn,tx,seed.Contract,seed.A))],
+                cursor,checkpoint,session,operation,null,ct).AsGroupedWorkbookPart();
+            var links=((ISqlSummaryWorkbookGroupedIdentityPart)identity).CreateRootLinks(ids.ToDictionary(id=>id,
+                id=>new SqlSummaryWorkbookRootBefore(missing[id],oldCatalogs[id],null)));
+            SqlSummaryWorkbookPart SupplierPart(long id)=>SqlMaterialSupplierCreateCommand.CreateSummary(nonce,
+                missing[id],oldCatalogs[id],null,GroupedSupplier(nonce),operation,session,exactFirstName:true).AsWorkbookPart();
+            SqlSummaryWorkbookPart[] parts=[identity,SupplierPart(seed.B),SupplierPart(seed.A)];
+            return new Draft(SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,
+                reverse?parts.Reverse():parts,groupLinks:links),parts);
+        });
+
     private static SqlSummaryWorkbookRetainedProcurement ReadRetained(string cs,string nonce,long root) =>
         Snapshot(cs,nonce,(conn,tx,ct)=>SqlMaterialSupplierCreateCommand.ReadWorkbookRetainedProcurement(conn,tx,root,ct)
             ??throw new InvalidOperationException("Expected exact unprotected retained plan."));
@@ -250,7 +281,10 @@ internal static class SqlSummaryWorkbookStageChecks
             {GeneratedIdentity=artifact};
     }
 
-    private static Dictionary<SqlSummaryWorkbookPartKind,byte[]> Decode(Draft draft,SqlWriteReceipt receipt,string nonce)
+    private static Dictionary<SqlSummaryWorkbookPartKind,byte[]> Decode(Draft draft,SqlWriteReceipt receipt,string nonce) =>
+        DecodeAll(draft,receipt,nonce).ToDictionary(pair=>pair.Key.PartKind,pair=>pair.Value);
+
+    private static Dictionary<SqlSummaryWorkbookPart,byte[]> DecodeAll(Draft draft,SqlWriteReceipt receipt,string nonce)
     {
         using var reader=new BinaryReader(new MemoryStream(receipt.GeneratedIdentity??throw new InvalidOperationException("No outer generated proof.")));
         var intent=draft.Outer.Intent;
@@ -258,15 +292,15 @@ internal static class SqlSummaryWorkbookStageChecks
             SqlWriteBinaryCodec.ReadGuid(reader)==Guid.ParseExact(nonce,"N") &&
             SqlWriteBinaryCodec.ReadJournalCount(reader,1+32+sizeof(int),draft.Parts.Length)==draft.Parts.Length,
             "Outer workbook receipt identity/order is not exact.");
-        var artifacts=new Dictionary<SqlSummaryWorkbookPartKind,byte[]>();
-        foreach(var part in draft.Parts.OrderBy(p=>p.PartKind))
+        var artifacts=new Dictionary<SqlSummaryWorkbookPart,byte[]>();
+        foreach(var part in draft.Parts.OrderBy(p=>p.PartKind).ThenBy(p=>p.PositionIds.DefaultIfEmpty(0L).Min()))
         {
             Check(reader.ReadByte()==(byte)part.PartKind &&
                 reader.ReadBytes(32).SequenceEqual(Convert.FromHexString(part.Intent.RequestFingerprint)) &&
                 reader.ReadInt32()==part.ArtifactBytes,"Wrong nested receipt partition.");
             var bytes=reader.ReadBytes(part.ArtifactBytes);
             Check(bytes.Length==part.ArtifactBytes,"Truncated child proof.");
-            artifacts.Add(part.PartKind,bytes);
+            artifacts.Add(part,bytes);
         }
         Check(reader.BaseStream.Position==reader.BaseStream.Length,"Trailing outer generated proof.");
         return artifacts;
@@ -484,6 +518,86 @@ internal static class SqlSummaryWorkbookStageChecks
         pass("s1_staged_workbook_same_root_first_undo_redo_exact_reset");
     }
 
+    private static void CheckGrouped(string cs,string nonce,Seed seed,Action<string> pass)
+    {
+        var session=Guid.NewGuid();var group=Guid.NewGuid();
+        var baseline=ReadNative(cs,nonce,seed);
+        var roots=new[]{seed.A,seed.B};
+        var supplierName=GroupedSupplier(nonce);
+        Check(roots.All(id=>!baseline.Purchases.ContainsKey(id)) && baseline.Purchases.ContainsKey(seed.SupplierA) &&
+            !baseline.Suppliers.ContainsKey(supplierName) &&
+            roots.Select(id=>Catalog.Key(GroupedName(nonce,id==seed.B),Unit)).All(key=>!baseline.Catalogs.ContainsKey(key)),
+            "Grouped workbook must start with two absent catalogues / first procurements and a free supplier name.");
+        var fault=CaptureGrouped(cs,nonce,seed,Guid.NewGuid(),session,group,reverse:true);
+        LateLinkedJournalRollback(cs,nonce,seed,fault,baseline,seed.B);
+        pass("s1_staged_workbook_grouped_link_last_root_terminal_rollback");
+        var operation=Guid.NewGuid();
+        var forward=CaptureGrouped(cs,nonce,seed,operation,session,group,reverse:true);
+        var opposite=CaptureGrouped(cs,nonce,seed,operation,session,group,reverse:false);
+        Check(forward.Outer.Intent.RequestFingerprint==opposite.Outer.Intent.RequestFingerprint,
+            "Grouped workbook fingerprint depends on caller part order.");
+        var stale=CaptureGrouped(cs,nonce,seed,Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),reverse:false);
+        var journalBefore=JournalCount(cs,nonce);
+        var saved=Confirm(cs,nonce,seed,forward.Outer,session,SqlWriteExecutor.Execute(cs,forward.Outer.Intent,forward.Outer));
+        var receipt=SqlWriteReceipt.RequireConfirmed(session,forward.Outer.Intent,saved);
+        var artifacts=DecodeAll(forward,receipt,nonce);
+        var identity=forward.Parts.Single(p=>p.PartKind==SqlSummaryWorkbookPartKind.Identity);
+        var catalog=((SqlEstimateIdentityCommand)identity.NativeAdapter).DecodeProof(artifacts[identity],new(identity.Intent));
+        var after=ReadNative(cs,nonce,seed);
+        Check(JournalCount(cs,nonce)==journalBefore+1 && after.Suppliers.Count==baseline.Suppliers.Count+1 &&
+            baseline.Suppliers.All(p=>after.Suppliers.TryGetValue(p.Key,out var id)&&id==p.Value) &&
+            after.Suppliers.TryGetValue(supplierName,out var directoryId) && directoryId>0 &&
+            after.Catalogs.Count==baseline.Catalogs.Count+2 &&
+            baseline.Catalogs.All(p=>after.Catalogs.TryGetValue(p.Key,out var id)&&id==p.Value) &&
+            after.Purchases.Keys.ToHashSet().SetEquals(baseline.Purchases.Keys.Concat(roots)) &&
+            baseline.Purchases.All(p=>after.Purchases[p.Key]==p.Value) &&
+            roots.Select(id=>after.Purchases[id].Id).Distinct().Count()==roots.Length &&
+            roots.Select(id=>after.Positions[id].Catalog).Distinct().Count()==roots.Length &&
+            after.Transport.SequenceEqual(baseline.Transport) &&
+            baseline.Positions.Where(p=>!roots.Contains(p.Key)).All(p=>after.Positions[p.Key]==p.Value),
+            "Grouped workbook did not produce exactly one new supplier / receipt, two catalogues, or two exact physical procurements.");
+        foreach(var id in roots)
+        {
+            var row=after.Positions[id];var procurement=after.Purchases[id];
+            var supplier=forward.Parts.Single(p=>p.PartKind==SqlSummaryWorkbookPartKind.Supplier && p.PositionIds.SequenceEqual([id]));
+            var child=Child(supplier,receipt,artifacts[supplier]);
+            var created=((ISqlSummaryWorkbookLinkedSupplierPart)supplier).ResolveCreatedProcurement(child);
+            var touch=((SqlMaterialSupplierCreateCommand)supplier.NativeAdapter).DecodeWorkbookArtifact(artifacts[supplier],new(supplier.Intent)).Single();
+            Check(row.Name==GroupedName(nonce,id==seed.B) && row.Catalog is >0 && row.CatalogKey==Catalog.Key(row.Name,row.Unit) &&
+                catalog[id].Before==baseline.Positions[id].Catalog && catalog[id].After==row.Catalog &&
+                after.Catalogs[row.CatalogKey!]==row.Catalog &&
+                row==(baseline.Positions[id] with {Name=row.Name,Catalog=row.Catalog,CatalogKey=row.CatalogKey}) &&
+                created.PositionId==id && created.ProcurementId==procurement.Id && created.SupplierId==procurement.SupplierId &&
+                procurement.SupplierId==after.Suppliers[supplierName] && procurement.Name==supplierName &&
+                touch.Id==procurement.Id && touch.Supplier.Name==supplierName && touch.Supplier.Id==procurement.SupplierId &&
+                touch.UpdatedAt==procurement.UpdatedAt && touch.UpdatedBy==procurement.UpdatedBy,
+                "Grouped receipt or native catalogue, procurement, shared directory identity, or touch was bound to the wrong root.");
+        }
+        var recovered=Recover(cs,nonce,seed,forward.Outer,session,saved,after);
+        Check(SqlWriteExecutor.Execute(cs,stale.Outer.Intent,stale.Outer).State==SqlWriteExecutionState.Rejected &&
+            SameAll(after,ReadNative(cs,nonce,seed)),"Stale grouped workbook replaced a native root or shared supplier.");
+        pass("s1_staged_workbook_grouped_link_two_roots_shared_supplier_one_receipt_recovery_stale_peer");
+        var inverse=forward.Outer.CreateInverse(session,recovered,Guid.NewGuid());
+        var undone=Confirm(cs,nonce,seed,inverse,session,SqlWriteExecutor.Execute(cs,inverse.Intent,inverse));
+        var restored=ReadNative(cs,nonce,seed);
+        Check(SameBusiness(baseline,restored) && SameMap(after.Suppliers,restored.Suppliers) && SameMap(after.Catalogs,restored.Catalogs),
+            "Grouped Undo did not restore both native roots/absence while retaining the exact created directory identities.");
+        var redo=inverse.CreateInverse(session,undone,Guid.NewGuid());
+        var redone=Confirm(cs,nonce,seed,redo,session,SqlWriteExecutor.Execute(cs,redo.Intent,redo));
+        var repeated=ReadNative(cs,nonce,seed);
+        Check(SameMap(after.Positions,repeated.Positions) && SameMap(after.Suppliers,repeated.Suppliers) &&
+            SameMap(after.Catalogs,repeated.Catalogs) && repeated.Transport.SequenceEqual(baseline.Transport) &&
+            repeated.Purchases.Keys.ToHashSet().SetEquals(baseline.Purchases.Keys.Concat(roots)) &&
+            baseline.Purchases.All(p=>repeated.Purchases[p.Key]==p.Value) &&
+            roots.Select(id=>repeated.Purchases[id].Id).Distinct().Count()==roots.Length &&
+            roots.All(id=>repeated.Purchases[id].SupplierId==after.Suppliers[supplierName] && repeated.Purchases[id].Name==supplierName),
+            "Grouped Redo did not recreate both own distinct procurements with the same exact directory identity.");
+        var reset=redo.CreateInverse(session,redone,Guid.NewGuid());
+        Confirm(cs,nonce,seed,reset,session,SqlWriteExecutor.Execute(cs,reset.Intent,reset));
+        Check(SameBusiness(baseline,ReadNative(cs,nonce,seed)),"Grouped final inverse lost native baseline.");
+        pass("s1_staged_workbook_grouped_link_two_roots_exact_undo_redo");
+    }
+
     private static void VerifyRetainedState(string cs,string nonce,Seed seed,Native unrelated,Position expected,
         SqlSummaryWorkbookRetainedProcurement original,SqlServerSuppliers.Identity? supplier)
     {
@@ -651,6 +765,7 @@ internal static class SqlSummaryWorkbookStageChecks
             Pass("s1_staged_workbook_own_undo_redo_and_exact_native_reset");
             CheckFirstLink(cs,nonce,seed,Pass);
             CheckRetainedPlan(cs,nonce,seed,Pass);
+            CheckGrouped(cs,nonce,seed,Pass);
             return outcomes.ToArray();
         }
         finally{Enable(false);}
