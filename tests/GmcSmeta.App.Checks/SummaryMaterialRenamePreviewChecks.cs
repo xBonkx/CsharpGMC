@@ -77,6 +77,7 @@ internal static class SummaryMaterialRenamePreviewChecks
             !before.Rows.Where(r => r.IsPositionRow).All(r => order.Any(p => ReferenceEquals(r, p))))
             throw new Exception("Reverse rename lost the exact order, matching sums, queue owners or original.");
         RunFilteredCompleteGroup();
+        SummaryGroupEditorOwnerChecks.Run();
     }
 
     private static void RunFilteredCompleteGroup()

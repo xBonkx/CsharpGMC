@@ -85,7 +85,7 @@ public sealed class SummaryViewSourceTests
         var check = summary[summary.IndexOf("private bool ScopedSummaryInlineAdmissionCurrent", StringComparison.Ordinal)..
             summary.IndexOf("private static string? SummaryInlineText", StringComparison.Ordinal)];
         Assert.Contains("ScopedSummaryInlinePublicationCurrent(edit, edit.Row, edit.Column)", check);
-        Assert.Contains("SummaryGrid.Items.Contains(edit.Row)", check);
+        Assert.Contains("SummaryRowMounted(edit.Row)", check);
         Assert.Contains("ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers)", check);
         Assert.Contains("ReferenceEquals(edit.Articles, _scopedSummaryArticles)", check);
         Assert.Contains("ReferenceEquals(edit.Data, _costSummaryData)", check);

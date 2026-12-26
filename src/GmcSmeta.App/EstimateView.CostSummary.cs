@@ -1856,11 +1856,15 @@ public partial class EstimateView
         native.Nonce==_scopedReadNonce && native.Owner.ContractId==_contractId && native.Owner.ProtocolEpoch==owner.ProtocolEpoch &&
         row.MemberIds.Any(id=>native.Rows.TryGetValue(id,out var source) && SqlEstimateIdentityOriginal.Summary(source));
 
+    // SummaryRow is a record. A value-equal replacement can already own the
+    // collection while WPF is still ending the old container's edit.
+    private bool SummaryRowMounted(SummaryRow row) =>
+        SummaryGrid.ItemsSource is ObservableCollection<SummaryRow> current &&
+        current.Any(candidate => ReferenceEquals(candidate, row));
+
     private bool SummaryCellAllowed(SummaryRow row, string column)
     {
-        if (_estimate is not { } estimate ||
-            SummaryGrid.ItemsSource is not ObservableCollection<SummaryRow> current ||
-            !current.Any(candidate => ReferenceEquals(candidate, row)) || SummaryKnownDerivedArea(row,column)) return false;
+        if (_estimate is not { } estimate || !SummaryRowMounted(row) || SummaryKnownDerivedArea(row,column)) return false;
         if (column == "supplier" && (row.MemberIds.Length == 0 || row.MemberIds.Any(id => id <= 0))) return false;
         if (!SummaryCommandPolicy.CanEdit(row.Kind, column, row.IsTransport, row.IsWork,
                 row.MemberIds.Length, row.PositionId, estimate.Locked)) return false;
@@ -1915,6 +1919,7 @@ public partial class EstimateView
     // If its native owner is retired, do not send its text to the NEW group,
     // and don't let a later Cancel/navigation discard an unsubmitted draft.
     private bool SummaryGroupEditorCurrent(ScopedSummaryInlineEdit edit) =>
+        SummaryRowMounted(edit.Row) &&
         ScopedSummaryInlinePublicationCurrent(edit, edit.Row, edit.Column) && ReferenceEquals(edit.Data, _costSummaryData) &&
         ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers) && edit.Unfiltered == ScopedSummaryUnfiltered &&
         (edit.GroupIdentitySort is null || ReferenceEquals(edit.CostTabIdentity, SummaryGroupIdentity(edit.Row, edit.Field)));
@@ -1968,7 +1973,7 @@ public partial class EstimateView
         !_summarySearchDirty && !_summaryProjection.IsPending && !_summarySearchProjection.IsPending &&
         _summaryDeferredRows is null &&
         ScopedSummaryInlinePublicationCurrent(edit, edit.Row, edit.Column) &&
-        !SummaryKnownDerivedArea(edit.Row,edit.Field) && SummaryGrid.Items.Contains(edit.Row) && edit.Unfiltered == ScopedSummaryUnfiltered &&
+        !SummaryKnownDerivedArea(edit.Row,edit.Field) && SummaryRowMounted(edit.Row) && edit.Unfiltered == ScopedSummaryUnfiltered &&
         ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers) &&
         (edit.ScalarSupplier is null || ReferenceEquals(edit.ScalarSupplier, SummarySupplierScalarLeaf(edit.Row, edit.Field))) &&
         (edit.SingleSaleBasis is null || ReferenceEquals(edit.SingleSaleBasis, _scopedSummaryFinancial)) &&
