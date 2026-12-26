@@ -70,7 +70,9 @@ internal static class AttachmentPickerAdmissionChecks
         var entry = new SqlServerAttachments.Entry(41, "signed.pdf", @"\\s1-fixture.invalid\never-open\signed.pdf",
             12, "synthetic", DateTime.UnixEpoch, "", "signed_contract", true);
         var basis = new SqlServerAttachments.ScopedSnapshot(11, 7, folder, true, [entry], observed);
-        var window = new AttachmentWindow(connection, 11, "Synthetic", true, nonce, 7, launch);
+        var scopeRead = true;
+        var window = new AttachmentWindow(connection, 11, "Synthetic", true, nonce, 7, launch,
+            readAdmission: () => scopeRead);
         try
         {
             Set(window, "_scopedObservedCursor", observed);
@@ -79,6 +81,9 @@ internal static class AttachmentPickerAdmissionChecks
             Need(!Descendants<Button>(window).Single(b => Equals(b.Content, "Добавить файл…")).IsEnabled,
                 "archived comparison unexpectedly writable");
             AssertState(window, true, observed, "archived current read-only");
+            scopeRead = false;
+            AssertState(window, false, null, "external scoped read owner expired");
+            scopeRead = true;
 
             Set(window, "_loading", true);
             AssertState(window, false, null, "loading/delayed click refused");
@@ -123,15 +128,36 @@ internal static class AttachmentPickerAdmissionChecks
             Set(window, "_loading", false);
             window.Close();
         }
+        var viewerRead = true;
         var viewer = new AttachmentWindow("invalid legacy read-only target", 11, "Synthetic", true, null,
-            legacyAdmission: () => false);
+            legacyAdmission: () => false, readAdmission: () => viewerRead);
         try
         {
             AssertState(viewer, true, null, "legacy viewer remains available without write admission");
             Set(viewer, "_loading", true);
             AssertState(viewer, false, null, "legacy busy re-entry refused");
+            Set(viewer, "_loading", false);
+            var row = new AttachmentRow { Id=41, Name="probe.pdf", Path="relative-probe.pdf", Role="signed_contract", IsPrimary=true };
+            var rows = new[] { row };
+            Set(viewer,"_rows",rows);
+            var grid = (DataGrid)typeof(AttachmentWindow).GetField("_grid", Members)!.GetValue(viewer)!;
+            grid.ItemsSource=rows;
+            grid.SelectedItem=row;
+            Paint(viewer);
+            var open=Descendants<Button>(viewer).Single(b=>Equals(b.Content,"Открыть"));
+            Need(open.IsEnabled && !Descendants<Button>(viewer).Single(b=>Equals(b.Content,"Добавить файл…")).IsEnabled,
+                "valid legacy viewer read permission conflated with write refusal");
+            viewerRead=false;
+            AssertState(viewer,false,null,"legacy external read owner expired");
+            Need(!open.IsEnabled,"expired owner can still open selected file");
+            var count=Application.Current.Windows.Count;
+            open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Need(Application.Current.Windows.Count==count &&
+                typeof(AttachmentWindow).GetField("_openCancellation",Members)!.GetValue(viewer) is null,
+                "stale Open event started file validation or another window");
+            Console.WriteLine("PASS ATTACHMENT_PICKER legacy valid read-only Open available; stale forced Open refused before file validation");
         }
         finally { Set(viewer, "_loading", false); viewer.Close(); }
-        Console.WriteLine("ATTACHMENT_PICKER_RESULT 13/13 states; exact accepted floor, real button, no SQL or file operations");
+        Console.WriteLine("ATTACHMENT_PICKER_RESULT 15/15 picker states plus selected-file read-owner guard; no SQL or file operations");
     }
 }

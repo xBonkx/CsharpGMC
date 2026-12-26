@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -31,38 +32,49 @@ internal sealed partial class SqlFinancialGraphCommand
             {
                 // Same reviewed leading-key metadata shape as the native
                 // procurement ledger seek admission, batched for this scope.
-                using var cmd=new SqlCommand("""
-                    SELECT w.slot,chosen.name
-                    FROM (VALUES (0,N'contracts',N'stage_of'),(1,N'positions',N'stage_src'),
-                        (2,N'positions',N'parent_id'),(3,N'act_lines',N'position_id'),(4,N'acts',N'contract_id'),
-                        (5,N'procurement',N'position_id'),(6,N'shipment_lines',N'position_id'),
-                        (7,N'movements',N'position_id')) w(slot,t,col)
-                    OUTER APPLY(
-                        SELECT TOP(1) i.name FROM sys.indexes i
-                        JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id AND k.key_ordinal=1
-                        JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
-                        WHERE i.object_id=OBJECT_ID(N'dbo.'+w.t,N'U') AND i.type IN(1,2) AND i.data_space_id>0
-                            AND i.is_disabled=0 AND i.is_hypothetical=0 AND i.has_filter=0
-                            AND c.name=w.col AND c.system_type_id=TYPE_ID(N'bigint')
-                            AND c.user_type_id=c.system_type_id AND c.max_length=8 AND c.is_computed=0
-                        ORDER BY i.index_id
-                    ) chosen ORDER BY w.slot;
-                    """,conn,tx);
+                using var cmd=new SqlCommand(MetadataSql,conn,tx);
                 using var cancel=SqlReadCancellation.Register(cmd,token);
                 using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+                return DecodeCurrentResult(reader,token) is {} indexes&&!reader.NextResult()?indexes:null;
+            }
+
+            // Reuse the same metadata result inside a caller-owned bounded
+            // native witness packet; no second cursor or metadata roundtrip.
+            internal const string MetadataSql="""
+                SELECT w.slot,chosen.name
+                FROM (VALUES (0,N'contracts',N'stage_of'),(1,N'positions',N'stage_src'),
+                    (2,N'positions',N'parent_id'),(3,N'act_lines',N'position_id'),(4,N'acts',N'contract_id'),
+                    (5,N'procurement',N'position_id'),(6,N'shipment_lines',N'position_id'),
+                    (7,N'movements',N'position_id')) w(slot,t,col)
+                OUTER APPLY(
+                    SELECT TOP(1) i.name FROM sys.indexes i
+                    JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id AND k.key_ordinal=1
+                    JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+                    WHERE i.object_id=OBJECT_ID(N'dbo.'+w.t,N'U') AND i.type IN(1,2) AND i.data_space_id>0
+                        AND i.is_disabled=0 AND i.is_hypothetical=0 AND i.has_filter=0
+                        AND c.name=w.col AND c.system_type_id=TYPE_ID(N'bigint')
+                        AND c.user_type_id=c.system_type_id AND c.max_length=8 AND c.is_computed=0
+                    ORDER BY i.index_id
+                ) chosen ORDER BY w.slot;
+                """;
+            internal static Indexes? DecodeCurrentResult(DbDataReader reader,CancellationToken token)
+            {
                 var names=new string[Fields.Length];
                 for(int i=0;i<names.Length;i++)
                 {
+                    token.ThrowIfCancellationRequested();
                     if(!reader.Read() || reader.GetInt32(0)!=i || reader.IsDBNull(1) || reader.GetString(1) is not {Length:>0 and <=128} name)
                         return null;
                     names[i]=name;
                 }
-                return !reader.Read() && !reader.NextResult()?new(names):null;
+                return !reader.Read()?new(names):null;
             }
+
+            internal bool SameAs(Indexes current)=>names.SequenceEqual(current.names,StringComparer.Ordinal);
 
             internal void RequireCurrent(SqlConnection conn,SqlTransaction tx)
             {
-                if(Read(conn,tx) is not { } current || !names.SequenceEqual(current.names,StringComparer.Ordinal))
+                if(Read(conn,tx) is not { } current || !SameAs(current))
                     throw new SqlWriteDependencyException("Addressed linked sale native seek indexes changed.");
             }
 

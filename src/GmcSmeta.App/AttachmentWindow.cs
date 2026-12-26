@@ -53,6 +53,7 @@ public sealed class AttachmentWindow : Window
     private static readonly HashSet<Window> DirectOpenOwners = new();
     private readonly string? _scopedNonce;
     private readonly Func<bool>? _legacyAdmission;
+    private readonly Func<bool>? _readAdmission;
     private readonly SqlWriteFeedCursor? _scopedLaunchCursor;
     private SqlServerAttachments.ScopedSnapshot? _scopedBasis;
     private SqlWriteFeedCursor? _scopedObservedCursor;
@@ -66,6 +67,11 @@ public sealed class AttachmentWindow : Window
     private string _objectFolder = "";
     private bool _archived = true;
     private readonly List<(Button Button, Func<bool> Available)> _commands = new();
+    // A readable owner is independent of permission to mutate it.
+    private bool ReadOwnerCurrent => !_closed && !_ownerRevoked && (_readAdmission?.Invoke() ?? true);
+    private bool CanOpenSelected => ReadOwnerCurrent && !_loading && _pendingWrite is null &&
+        (_scopedNonce is null || _scopedBasis is not null) &&
+        _grid.SelectedItems.Count == 1 && _grid.SelectedItem is AttachmentRow;
     private bool LegacyAdmissionCurrent => _scopedNonce is null && !_closed && !_ownerRevoked &&
         (_legacyAdmission?.Invoke() ?? MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString));
     private bool CanWriteLegacy => LegacyAdmissionCurrent && !_loading && !string.IsNullOrWhiteSpace(_revision) &&
@@ -87,12 +93,13 @@ public sealed class AttachmentWindow : Window
 
     internal AttachmentWindow(string connectionString, long contractId, string contractTitle, bool signedOnly,
         string? ownedSchema32Nonce, long? expectedObjectId = null, SqlWriteFeedCursor? displayed = null,
-        Func<bool>? legacyAdmission = null, bool pinnedReadOnly = false)
+        Func<bool>? legacyAdmission = null, bool pinnedReadOnly = false, Func<bool>? readAdmission = null)
     {
         if (ownedSchema32Nonce is not null)
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedSchema32Nonce);
         _scopedNonce = ownedSchema32Nonce;
         _legacyAdmission = legacyAdmission;
+        _readAdmission = readAdmission;
         _scopedLaunchCursor = displayed;
         _openedObjectId = expectedObjectId;
         _connectionString = connectionString;
@@ -150,11 +157,12 @@ public sealed class AttachmentWindow : Window
             var existing = new Button { Content = "Из прикреплённых…", Padding = LayoutSpacing.Get("LayoutCompactAttachmentPadding"), Margin = LayoutSpacing.Get("LayoutHeaderActionGap") };
             existing.Click += async (_, _) =>
             {
-                if (!CanOpenExisting(out var floor)) return;
+                if (!CanOpenExisting(out var floor)) { if (!_closed) UpdateCommands(); return; }
                 new AttachmentWindow(_connectionString, _contractId, Title, false, _scopedNonce, _openedObjectId,
-                    floor, () => LegacyAdmissionCurrent, pinnedReadOnly: _pinnedReadOnly)
+                    floor, () => LegacyAdmissionCurrent, pinnedReadOnly: _pinnedReadOnly, readAdmission: () => ReadOwnerCurrent)
                     { Owner = this }.ShowDialog();
-                await ReloadAsync(allowClose: true);
+                if (ReadOwnerCurrent) await ReloadAsync(allowClose: true);
+                else if (!_closed) UpdateCommands();
             };
             _commands.Add((existing, () => CanOpenExisting(out _)));
             footer.Children.Add(existing);
@@ -182,7 +190,7 @@ public sealed class AttachmentWindow : Window
         StyleButton(del, "Trash");
         WorkspaceWindowUi.StyleButton(close);
         _commands.Add((add, () => CanWrite));
-        _commands.Add((open, () => !_loading && _pendingWrite is null && _grid.SelectedItems.Count == 1));
+        _commands.Add((open, () => CanOpenSelected));
         _commands.Add((del, () => CanWrite && !_signedOnly && _grid.SelectedItems.Count > 0));
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
 
@@ -240,7 +248,7 @@ public sealed class AttachmentWindow : Window
     private bool CanOpenExisting(out SqlWriteFeedCursor? floor)
     {
         floor = null;
-        if (_closed || _ownerRevoked || _loading || _pendingWrite is not null) return false;
+        if (!ReadOwnerCurrent || _loading || _pendingWrite is not null) return false;
         if (_scopedNonce is null) return true;
         if (_openedObjectId is not > 0 ||
             _scopedBasis is { } basis && (basis.ObjectId != _openedObjectId || basis.ContractId != _contractId))
@@ -424,7 +432,7 @@ public sealed class AttachmentWindow : Window
 
     internal static async Task OpenSignedAsync(Window owner, string connectionString, long contractId,
         string title, Func<bool> validTarget, string? ownedSchema32Nonce = null, SqlWriteFeedCursor? displayed = null,
-        long? expectedObjectId = null, Func<SqlWriteFeedCursor?>? scopedReadFloor = null)
+        long? expectedObjectId = null, Func<SqlWriteFeedCursor?>? scopedReadFloor = null, Func<bool>? modalReadAdmission = null)
     {
         if (!owner.IsLoaded || !validTarget() || !DirectOpenOwners.Add(owner)) return;
         using var cancellation = new CancellationTokenSource();
@@ -481,10 +489,12 @@ public sealed class AttachmentWindow : Window
                 throw new SqlWriteDependencyException("Снимок вложений устарел. Откройте список заново.");
             if (selection.Row is not { } row)
             {
+                var readCurrent = modalReadAdmission ?? validTarget;
+                if (!readCurrent()) return;
                 var chooser = new AttachmentWindow(connectionString, contractId, title, signedOnly: true, ownedSchema32Nonce: ownedSchema32Nonce,
-                    expectedObjectId: selection.ObjectId, displayed: selection.Cursor ?? displayed, legacyAdmission: validTarget)
+                    expectedObjectId: selection.ObjectId, displayed: selection.Cursor ?? displayed, legacyAdmission: validTarget, readAdmission: readCurrent)
                     { Owner = owner };
-                if (ownedSchema32Nonce is not null && (!CanPublish() || !CoversLiveFloor()))
+                if (!CanPublish() || !readCurrent() || !CoversLiveFloor())
                 {
                     chooser.Close();
                     return;
@@ -542,7 +552,7 @@ public sealed class AttachmentWindow : Window
         if (_loading || _pendingWrite is not null || ContextMenuTarget.SelectRow<AttachmentRow>(_grid, e) is not { } row) return;
         var menu = new ContextMenu();
         var selected = CaptureSelectionStamp();
-        var open = ContextMenuIcons.Create("Открыть файл", "Open", _grid.SelectedItems.Count == 1);
+        var open = ContextMenuIcons.Create("Открыть файл", "Open", CanOpenSelected);
         open.Click += async (_, _) =>
         {
             if (SelectionIsCurrent(selected) && ReferenceEquals(_grid.SelectedItem, row)) await OpenSelectedAsync();
@@ -897,19 +907,23 @@ public sealed class AttachmentWindow : Window
 
     private async Task OpenSelectedAsync()
     {
-        if (_loading || _closed || _pendingWrite is not null || _grid.SelectedItems.Count != 1 || _grid.SelectedItem is not AttachmentRow row) return;
+        if (!CanOpenSelected || _grid.SelectedItem is not AttachmentRow row)
+        {
+            if (!_closed) UpdateCommands();
+            return;
+        }
         var original = _scopedBasis;
-        if (_scopedNonce is not null && original is null) return;
         using var cancellation = new CancellationTokenSource();
         _openCancellation = cancellation;
         var token = cancellation.Token;
         _loading = true;
         _allowCloseDuringRead = true;
         UpdateCommands();
-        bool CanPublish() => !_closed && !token.IsCancellationRequested &&
+        bool CanPublish() => ReadOwnerCurrent && !token.IsCancellationRequested &&
             _grid.SelectedItems.Count == 1 && ReferenceEquals(_grid.SelectedItem, row) && _rows.Contains(row);
         try
         {
+            if (!CanPublish()) return;
             await Task.Run(() => ValidateOpenFile(row, _signedOnly), token);
             if (!CanPublish()) return;
             if (_scopedNonce is { } nonce && original is not null)

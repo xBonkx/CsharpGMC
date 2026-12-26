@@ -979,7 +979,7 @@ public partial class MainWindow : Window
         var mode = CurrentMode;
         bool Current() => button.IsLoaded && button.IsVisible && button.IsEnabled &&
             Equals(button.Tag, id) && mode == CurrentMode && CardDocumentCurrent(target);
-        AddDocumentFileMenu(menu, target, Current);
+        AddDocumentFileMenu(menu, target, Current, cardOwner: true);
         if (CanOfferOwnedEmptyDopTrash(target) && _sqlConnectionString is { } connection &&
             CaptureDocumentFileRoute(connection) is { Nonce: not null } dopRoute)
         {
@@ -1034,7 +1034,13 @@ public partial class MainWindow : Window
         route.Nonce is null && SqlWritesEnabled && DocumentFileRouteCurrent(route) &&
         _docs.Any(current => Equals(current, doc));
 
-    private void AddDocumentFileMenu(ContextMenu menu, DocRow doc, Func<bool>? menuTarget = null)
+    // Keep this modal read-owner check independent of both write admission and
+    // the initiating menu/button's visual state (WPF disables its owner).
+    private bool AttachmentReadOwnerCurrent(DocumentFileRoute route, DocRow doc, NavigationMode mode, bool cardOwner = false) =>
+        DocumentFileRouteCurrent(route) && mode == CurrentMode &&
+        (cardOwner ? CardDocumentCurrent(doc) : _docs.Any(current => current.Id == doc.Id && Equals(current, doc)));
+
+    private void AddDocumentFileMenu(ContextMenu menu, DocRow doc, Func<bool>? menuTarget = null, bool cardOwner = false)
     {
         var connection = _sqlConnectionString;
         var route = connection is null ? null : CaptureDocumentFileRoute(connection);
@@ -1042,9 +1048,9 @@ public partial class MainWindow : Window
         // Only the scoped owner projection proves archived КП attachments.
         // Do not reopen an archived document through the legacy file writer.
         if (archiveReadOnly && (doc.Kind != "kp" || route is not { Nonce: not null, Cursor.IsPartial: false })) return;
-        bool ValidTarget() => route is not null && DocumentFileRouteCurrent(route) &&
-            menuTarget?.Invoke() != false &&
-            _docs.Any(current => current.Id == doc.Id && Equals(current, doc));
+        var mode = CurrentMode;
+        bool ReadTarget() => route is not null && AttachmentReadOwnerCurrent(route, doc, mode, cardOwner);
+        bool ValidTarget() => ReadTarget() && menuTarget?.Invoke() != false;
         if (doc.Kind is "main" or "dop")
         {
             var signed = ContextMenuIcons.Create("Подписанный PDF", "Check");
@@ -1053,7 +1059,8 @@ public partial class MainWindow : Window
             {
                 if (route is not null && ValidTarget())
                     await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, ValidTarget,
-                        route.Nonce, route.Cursor, expectedObjectId: doc.ObjectId, scopedReadFloor: () => ScopedShellCursor);
+                        route.Nonce, route.Cursor, expectedObjectId: doc.ObjectId, scopedReadFloor: () => ScopedShellCursor,
+                        modalReadAdmission: ReadTarget);
             };
             menu.Items.Add(signed);
             var select = new MenuItem { Header = "Добавить / выбрать PDF документа…", IsEnabled = route is not null };
@@ -1062,7 +1069,7 @@ public partial class MainWindow : Window
                 if (route is not null && ValidTarget())
                     new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce,
                         expectedObjectId: doc.ObjectId, displayed: route.Cursor,
-                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc))
+                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc), readAdmission: ReadTarget)
                         { Owner = this }.ShowDialog();
             };
             menu.Items.Add(select);
@@ -1084,7 +1091,7 @@ public partial class MainWindow : Window
                 // into a writer. Reopen from the active document to edit files.
                 new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce,
                         expectedObjectId: doc.ObjectId, displayed: floor,
-                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc), pinnedReadOnly: archiveReadOnly)
+                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc), pinnedReadOnly: archiveReadOnly, readAdmission: ReadTarget)
                      { Owner = this }.ShowDialog();
             }
         };
@@ -1164,7 +1171,7 @@ public partial class MainWindow : Window
         {
             var mode = CurrentMode;
             await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, () =>
-                DocumentFileRouteCurrent(route) && mode == CurrentMode && CardDocumentCurrent(doc),
+                AttachmentReadOwnerCurrent(route, doc, mode, cardOwner: true),
                 route.Nonce, route.Cursor, expectedObjectId: doc.ObjectId, scopedReadFloor: () => ScopedShellCursor);
         }
     }
@@ -1177,14 +1184,15 @@ public partial class MainWindow : Window
         var menu = new ContextMenu { PlacementTarget = button,
             Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
         var mode = CurrentMode;
+        bool ReadTarget() => AttachmentReadOwnerCurrent(route, doc, mode, cardOwner: true);
         // Python object_view.py: signed PDF split-button menu has no icon.
         var select = new MenuItem { Header = "Добавить / выбрать подписанный PDF…" };
         select.Click += (_, _) =>
         {
-            if (button.IsLoaded && DocumentFileRouteCurrent(route) && mode == CurrentMode && CardDocumentCurrent(doc))
+            if (button.IsLoaded && ReadTarget())
                 new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce,
                         expectedObjectId: doc.ObjectId, displayed: route.Cursor,
-                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc))
+                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc), readAdmission: ReadTarget)
                     { Owner = this }.ShowDialog();
         };
         menu.Items.Add(select);
@@ -1196,10 +1204,14 @@ public partial class MainWindow : Window
         e.Handled = true;
         if (CardFileTarget(sender) is { } doc && _sqlConnectionString is { } connection &&
             CaptureDocumentFileRoute(connection) is { } route && DocumentFileRouteCurrent(route))
+        {
+            var mode = CurrentMode;
+            bool ReadTarget() => AttachmentReadOwnerCurrent(route, doc, mode, cardOwner: true);
             new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce,
                         expectedObjectId: doc.ObjectId, displayed: route.Cursor,
-                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc))
+                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc), readAdmission: ReadTarget)
                 { Owner = this }.ShowDialog();
+        }
     }
 
     private void DocumentCard_Click(object sender, RoutedEventArgs e)

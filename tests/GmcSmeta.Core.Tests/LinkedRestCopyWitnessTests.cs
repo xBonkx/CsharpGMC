@@ -16,6 +16,10 @@ public sealed class LinkedRestCopyWitnessTests
         ["name","unit","system_id","stage_src","parent_id","out_of_kp","qty","price","purchase_price","formulas",
         "work_price","work_sell","work_cost"];
 
+    private static readonly string[] Member=["object_id","kind","stage_of","stage_rest","stage_sum","locked","smr_mode"];
+    private static readonly string[] Fixed=["object_id","kind","stage_of","stage_rest","stage_sum","locked"];
+    private static readonly string[] Absent=["has_child","has_act_line","has_procurement","has_shipment","has_movement","has_signed_act","has_based"];
+
     // Synthetic exact native graph/row decoder tests, NOT a SQL admission
     // test; no copied-root witness is wired to the live queue by this change.
     private static (SqlFinancialGraphOriginal Basis,SqlWriteFeedCursor Floor) Basis(
@@ -57,7 +61,9 @@ public sealed class LinkedRestCopyWitnessTests
     private static DataTable NativeRows(SqlFinancialGraphOriginal basis,Action<DataTable>? alter=null)
     {
         var rows=new DataTable();
-        foreach(var f in new[]{"id"}.Concat(Fields).Concat(new[]{"area_manual","extra_json","has_procurement","has_shipment","has_movement"}))
+        foreach(var f in new[]{"id"}.Concat(Fields).Concat(new[]{"area_manual","extra_json","incoming_count"}).Concat(Absent)
+            .Concat(new[]{"member_contract_id","member_stage_sys_src"}).Concat(Member.Select(f=>"member_"+f))
+            .Concat(new[]{"member_archived","member_company_id","member_agreement_id","member_base_contract_id"}).Concat(Fixed.Select(f=>"fixed_"+f)))
             rows.Columns.Add(f,typeof(object));
         foreach(var id in Positions)
         {
@@ -65,7 +71,17 @@ public sealed class LinkedRestCopyWitnessTests
             foreach(var field in Fields)
                 row[field]=basis.Graph.Cells.TryGetValue(P(id,field),out var value)?value.Value??DBNull.Value:DBNull.Value;
             row["area_manual"]=DBNull.Value;row["extra_json"]=id==AC?"{\"m2\":null}":DBNull.Value;
-            row["has_procurement"]=false;row["has_shipment"]=false;row["has_movement"]=false;
+            bool root=id is A or B;
+            row["incoming_count"]=root?1L:0L;
+            foreach(var field in Absent)row[field]=false;
+            long system=id switch{A=>591,AC=>831,B=>590,_=>830};long member=root?13:17;
+            object Cell(SqlWriteEntity entity,long key,string field)=>basis.Graph.Cells.TryGetValue(new(entity,key,field),out var value)?value.Value??DBNull.Value:DBNull.Value;
+            row["member_contract_id"]=Cell(SqlWriteEntity.System,system,"contract_id");
+            row["member_stage_sys_src"]=Cell(SqlWriteEntity.System,system,"stage_sys_src");
+            foreach(var f in Member)row["member_"+f]=Cell(SqlWriteEntity.Contract,member,f);
+            row["member_archived"]=Cell(SqlWriteEntity.Object,2,"archived");row["member_company_id"]=2L;
+            row["member_agreement_id"]=DBNull.Value;row["member_base_contract_id"]=DBNull.Value;
+            foreach(var f in Fixed)row["fixed_"+f]=Cell(SqlWriteEntity.Contract,15,f);
             rows.Rows.Add(row);
         }
         alter?.Invoke(rows);
@@ -163,6 +179,23 @@ public sealed class LinkedRestCopyWitnessTests
     [InlineData("missing-column")]
     [InlineData("missing-row")]
     [InlineData("duplicate-row")]
+    [InlineData("foreign-root-copy")]
+    [InlineData("foreign-copy-of-copy")]
+    [InlineData("global-copy-missing")]
+    [InlineData("foreign-child")]
+    [InlineData("foreign-act")]
+    [InlineData("unknown-child")]
+    [InlineData("signed-member")]
+    [InlineData("foreign-base")]
+    [InlineData("stale-system-owner")]
+    [InlineData("stale-system-source")]
+    [InlineData("stale-stage-lock")]
+    [InlineData("stale-stage-rest")]
+    [InlineData("stale-stage-sum")]
+    [InlineData("stale-fixed-sum")]
+    [InlineData("stale-company")]
+    [InlineData("legal-member")]
+    [InlineData("archived-member")]
     public void AuxiliaryNativeRowsCannotBeInferredFromGraph(string fault)
     {
         var (basis,floor)=Basis();
@@ -182,6 +215,23 @@ public sealed class LinkedRestCopyWitnessTests
                 case "missing-column":rows.Columns.Remove("has_shipment");break;
                 case "missing-row":rows.Rows.Remove(Row(rows,BC));break;
                 case "duplicate-row":rows.Rows.Add(Row(rows,AC).ItemArray);break;
+                case "foreign-root-copy":Row(rows,A)["incoming_count"]=2L;break;
+                case "foreign-copy-of-copy":Row(rows,AC)["incoming_count"]=1L;break;
+                case "global-copy-missing":Row(rows,A)["incoming_count"]=0L;break;
+                case "foreign-child":Row(rows,AC)["has_child"]=true;break;
+                case "foreign-act":Row(rows,A)["has_act_line"]=true;break;
+                case "unknown-child":Row(rows,A)["has_child"]=DBNull.Value;break;
+                case "signed-member":Row(rows,AC)["has_signed_act"]=true;break;
+                case "foreign-base":Row(rows,A)["has_based"]=true;break;
+                case "stale-system-owner":Row(rows,AC)["member_contract_id"]=40L;break;
+                case "stale-system-source":Row(rows,AC)["member_stage_sys_src"]=590L;break;
+                case "stale-stage-lock":Row(rows,AC)["member_locked"]=true;break;
+                case "stale-stage-rest":Row(rows,AC)["member_stage_rest"]=false;break;
+                case "stale-stage-sum":Row(rows,AC)["member_stage_sum"]=0d;break;
+                case "stale-fixed-sum":Row(rows,A)["fixed_stage_sum"]=100.0001d;break;
+                case "stale-company":Row(rows,AC)["member_company_id"]=3L;break;
+                case "legal-member":Row(rows,AC)["member_base_contract_id"]=40L;break;
+                case "archived-member":Row(rows,AC)["member_archived"]=true;break;
             }
         }));
     }

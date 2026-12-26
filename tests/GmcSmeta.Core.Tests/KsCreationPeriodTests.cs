@@ -92,9 +92,11 @@ public sealed class KsCreationPeriodTests
         Assert.Contains("if (!manualTo) last.SelectedDate = selected.Date", source);
         Assert.Contains("finally { syncing = false; }", source);
         var submit = source.Split("create.Click +=")[1];
-        Assert.Contains("DateTime.TryParse(date.Text, out var d)", submit);
-        Assert.Contains("manualFrom && !DateTime.TryParse(first.Text, out f)", submit);
-        Assert.Contains("manualTo && !DateTime.TryParse(last.Text, out t)", submit);
+        Assert.Contains("TryParseVisibleDate(date, out var d)", submit);
+        Assert.Contains("manualFrom && !TryParseVisibleDate(first, out f)", submit);
+        Assert.Contains("manualTo && !TryParseVisibleDate(last, out t)", submit);
+        Assert.Contains("DateTime.TryParse(picker.Text, picker.Language.GetSpecificCulture(), DateTimeStyles.None, out parsed)", source);
+        Assert.DoesNotContain("DateTime.TryParse(date.Text", source);
         Assert.Contains("var f = KsCreationPeriod.SuggestStart(previousActs, contractStart, d)", submit);
         Assert.Contains("var t = d.Date", submit);
         Assert.Contains("new KsCreationPeriod(d.Date, f.Date, t.Date)", submit);

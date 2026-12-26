@@ -416,7 +416,7 @@ public partial class CompareDialog : Window
         sheet.Cell(2, 1).Value = "Стало: " + res.TitleB;
         sheet.Range(1, 1, 2, 1).Style.Font.Bold = true;
         XlsxExport.Header(sheet, 4, new[] { "Система", "Наименование", "Ед.", "Кол-во было", "Кол-во стало",
-            "Цена было", "Цена стало", "Сумма было", "Сумма стало", "Разница", "Что" });
+            "Цена было", "Цена стало", "Сумма было", "Сумма стало", "Разница", "Что", "Было в системе" });
         var row = 5;
         foreach (var r in res.Rows)
         {
@@ -436,6 +436,9 @@ public partial class CompareDialog : Window
             sheet.Cell(row, 9).Value = r.QtyB is null ? "" : (double)r.SumB;
             sheet.Cell(row, 10).Value = r.Diff == 0m ? "" : (double)r.Diff;
             sheet.Cell(row, 11).Value = word;
+            // Keep the same proven system move that the comparison window
+            // displays, without modifying the exported raw position name.
+            sheet.Cell(row, 12).Value = r.Changed.Contains("sys") ? r.SysWas : "";
             row++;
         }
         if (row > 5) sheet.Range(5, 6, row - 1, 10).Style.NumberFormat.Format = "#,##0.00";

@@ -178,9 +178,9 @@ public static class PtoExcel
     /// <summary>All extra indices retain the same Python registry.xlsx layout and print margins.</summary>
     private static void SaveWorkbook(XLWorkbook book,string path)
     {
-        if(GmcSmeta.Core.Demo.DemoMode.Active)
-            GmcSmeta.Core.ExportFilePublication.Write(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path),stream=>book.SaveAs(stream));
-        else book.SaveAs(path);
+        var destination=GmcSmeta.Core.Demo.DemoMode.Active
+            ? GmcSmeta.Core.Demo.DemoMode.ProfilePath(path) : path;
+        GmcSmeta.Core.ExportFilePublication.Write(destination,stream=>book.SaveAs(stream));
     }
 
     private static string CreateIndex(PtoPackage p,string target,string label,string fileStem,

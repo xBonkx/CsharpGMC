@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using GmcSmeta.Core.Domain;
@@ -119,15 +120,15 @@ internal static class KsCreateActDialog
         {
             // DatePicker.SelectedDate still contains the old value while its
             // text is incomplete. Parse the visible text before committing.
-            if (!DateTime.TryParse(date.Text, out var d))
+            if (!TryParseVisibleDate(date, out var d))
             {
                 error.Text = "Укажите корректную дату акта.";
                 return;
             }
             var f = KsCreationPeriod.SuggestStart(previousActs, contractStart, d);
             var t = d.Date;
-            if ((manualFrom && !DateTime.TryParse(first.Text, out f)) ||
-                (manualTo && !DateTime.TryParse(last.Text, out t)))
+            if ((manualFrom && !TryParseVisibleDate(first, out f)) ||
+                (manualTo && !TryParseVisibleDate(last, out t)))
             {
                 error.Text = "Укажите корректные даты периода.";
                 return;
@@ -140,4 +141,9 @@ internal static class KsCreateActDialog
         };
         return dialog.ShowDialog() == true ? result : null;
     }
+
+    // WPF displays/parses DatePicker input in its Language, not necessarily
+    // the thread's regional culture (03.04 must remain 3 April in ru-RU).
+    internal static bool TryParseVisibleDate(DatePicker picker, out DateTime parsed) =>
+        DateTime.TryParse(picker.Text, picker.Language.GetSpecificCulture(), DateTimeStyles.None, out parsed);
 }

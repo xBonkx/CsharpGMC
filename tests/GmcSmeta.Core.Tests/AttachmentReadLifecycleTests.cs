@@ -52,7 +52,9 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("await RequireLegacyAdmissionAsync();\n                    var confirmed = SqlServerAttachments.Read", source.Replace("\r\n", "\n"));
         Assert.Contains("if (_scopedNonce is null) await RequireLegacyAdmissionAsync();\n                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder)", source.Replace("\r\n", "\n"));
         Assert.Contains("floor, () => LegacyAdmissionCurrent, pinnedReadOnly: _pinnedReadOnly", source);
-        Assert.Contains("if (!CanOpenExisting(out var floor)) return;", source);
+        Assert.Contains("if (!CanOpenExisting(out var floor)) { if (!_closed) UpdateCommands(); return; }", source);
+        Assert.Contains("readAdmission: () => ReadOwnerCurrent", source);
+        Assert.Contains("private bool ReadOwnerCurrent => !_closed && !_ownerRevoked && (_readAdmission?.Invoke() ?? true);", source);
         Assert.Contains("_commands.Add((existing, () => CanOpenExisting(out _)));", source);
         Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(_scopedLaunchCursor, _scopedObservedCursor)", source);
         Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(floor, _scopedBasis?.Cursor)", source);
@@ -165,7 +167,10 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("CaptureOpenSelectionOwnedSchema32Async(_connectionString, nonce", source);
         Assert.Contains("RequireSameOpenEntry", source);
         Assert.Contains("signedOnly: true, ownedSchema32Nonce: ownedSchema32Nonce", source);
-        Assert.Contains("_pendingWrite is not null || _grid.SelectedItems.Count != 1", source);
+        Assert.Contains("private bool CanOpenSelected => ReadOwnerCurrent && !_loading && _pendingWrite is null", source);
+        Assert.Contains("_commands.Add((open, () => CanOpenSelected));", source);
+        Assert.Contains("if (!CanOpenSelected || _grid.SelectedItem is not AttachmentRow row)", source);
+        Assert.Contains("bool CanPublish() => ReadOwnerCurrent && !token.IsCancellationRequested", source);
         Assert.Contains("SignedPdfSelection.DirectId(fresh.Entries.Select", source);
         Assert.Contains("if (freshId != id)", source);
         Assert.Contains("RequireSameOpenEntry(expected, fresh.Entries)", source);
@@ -176,6 +181,11 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, () =>", main);
         Assert.Contains("route.Nonce is null && SqlWritesEnabled && DocumentFileRouteCurrent(route)", main);
         Assert.Equal(4, main.Split("legacyAdmission: () => LegacyAttachmentCurrent(route, doc)", StringSplitOptions.None).Length - 1);
+        Assert.Equal(4, main.Split("readAdmission: ReadTarget", StringSplitOptions.None).Length - 1);
+        Assert.Contains("modalReadAdmission: ReadTarget", main);
+        Assert.Contains("DocumentFileRouteCurrent(route) && mode == CurrentMode &&", main);
+        Assert.Contains("cardOwner ? CardDocumentCurrent(doc) : _docs.Any", main);
+        Assert.Contains("bool ValidTarget() => ReadTarget() && menuTarget?.Invoke() != false;", main);
     }
 
 
@@ -208,7 +218,8 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("contractId, null, null, true, token, readFloor)", open);
         var show = open.IndexOf("chooser.ShowDialog();", reopen, StringComparison.Ordinal);
         Assert.True(show > reopen);
-        Assert.Contains("ownedSchema32Nonce is not null && (!CanPublish() || !CoversLiveFloor())", open[reopen..show]);
+        Assert.Contains("legacyAdmission: validTarget, readAdmission: readCurrent", open[reopen..show]);
+        Assert.Contains("if (!CanPublish() || !readCurrent() || !CoversLiveFloor())", open[reopen..show]);
         Assert.Contains("chooser.Close();", open[reopen..show]);
         Assert.Contains("CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, readFloor,", source);
         Assert.Contains("_openedObjectId = expectedObjectId;", source);
