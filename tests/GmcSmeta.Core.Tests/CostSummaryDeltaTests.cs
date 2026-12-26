@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Tests;
@@ -9,6 +10,18 @@ public sealed class CostSummaryDeltaTests
     private static CostSummaryRow Row() => new(1, 2, "QA", "m", 2m, "A",
         12m, 20m, 6m, 8m, false, false, false, false,
         5m, 10m, 3m, 4m, false, 5m, true, false);
+
+    // Exercise the same accumulator used by the active embedded Summary, not
+    // the retired separate cost window's financial grouping implementation.
+    private static (decimal MaterialCost,decimal MaterialSell,decimal WorkCost,decimal WorkSell)
+        GroupSums(IEnumerable<CostSummaryRow> rows)
+    {
+        var amounts=new SummaryGroupAccumulator();
+        foreach(var row in rows)amounts.Add(row.MCost,row.MSell,row.WCost,row.WSell,
+            row.UCost,row.UPrice,row.UWcost,row.UWsell,false,false,false,false,
+            row.NoCost,row.NoPrice,row.NowCost,row.NowSell);
+        return (amounts.MaterialCost,amounts.MaterialSell,amounts.WorkCost,amounts.WorkSell);
+    }
 
     [Fact]
     public void ExistingSupplierRegroupRecomputesGlobalNoFactPriorityAndWholeFactGroups()
@@ -273,11 +286,11 @@ public sealed class CostSummaryDeltaTests
         Assert.Equal(0,Assert.Single(changed!));
         var amounts=Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(snapshot,advance));
         Assert.Same(snapshot.Amounts,amounts.Amounts); // actual contributions are unchanged
-        var groupBefore=CostSummaryGrouping.Build(data,"same","kp").Single();
-        var groupAfter=CostSummaryGrouping.Build(advance,"same","kp").Single();
-        Assert.Equal(groupBefore.PositionIds,groupAfter.PositionIds);
-        Assert.Equal((groupBefore.MaterialPurchase,groupBefore.MaterialRetail,groupBefore.WorkPurchase,groupBefore.WorkRetail),
-            (groupAfter.MaterialPurchase,groupAfter.MaterialRetail,groupAfter.WorkPurchase,groupAfter.WorkRetail));
+        var groupBefore=Assert.Single(CostViewGroups.InFirstSeenOrder(data.Rows,r=>MaterialsMerge.IdentityKey(r.Name,r.Unit)));
+        var groupAfter=Assert.Single(CostViewGroups.InFirstSeenOrder(advance.Rows,r=>MaterialsMerge.IdentityKey(r.Name,r.Unit)));
+        Assert.Equal(groupBefore.Key,groupAfter.Key);
+        Assert.Equal(groupBefore.Members.Select(r=>r.Id),groupAfter.Members.Select(r=>r.Id));
+        Assert.Equal(GroupSums(groupBefore.Members),GroupSums(groupAfter.Members));
     }
 
     [Theory]
@@ -474,10 +487,11 @@ public sealed class CostSummaryDeltaTests
         Assert.False(SqlFinancialArticleSnapshot.TryPlanWindow(floor,Page(new SqlWriteTarget(SqlWriteEntity.Procurement,99,"supplier_id")),roots,out _,procurements:procurements));
         var next=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(data,mask,[moved],out var missing));
         Assert.Equal(0,missing); Assert.Same(a,next.Rows[0]); Assert.Same(c,next.Rows[2]); Assert.Same(moved,next.Rows[1]);
-        var groups=CostSummaryGrouping.Build(next,"sup","kp").ToDictionary(g=>g.Label);
-        Assert.Equal(new long[]{1},groups["A"].PositionIds.ToArray());
-        Assert.Equal(new long[]{2,3},groups["B"].PositionIds.ToArray());
-        Assert.Equal(12m,groups["A"].MaterialPurchase); Assert.Equal(12m,groups["B"].MaterialPurchase);
+        var groups=SummaryProjectionGroups.InViewOrder(next.Rows,next.Systems,new Dictionary<long,string>(),
+            true,r=>r,default).ToDictionary(g=>g.SupplierKey!,g=>g.Items.ToArray());
+        Assert.Equal(new long[]{1},groups["A"].Select(r=>r.Id).ToArray());
+        Assert.Equal(new long[]{2,3},groups["B"].Select(r=>r.Id).ToArray());
+        Assert.Equal(12m,GroupSums(groups["A"]).MaterialCost); Assert.Equal(12m,GroupSums(groups["B"]).MaterialCost);
         Assert.Equal(36m,data.Amounts.MaterialCost); Assert.Equal(24m,next.Amounts.MaterialCost);
         Assert.Equal(data.Amounts.MaterialSell,next.Amounts.MaterialSell);
         Assert.Equal(next.Amounts,Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(CostSummaryAmounts.PrepareSnapshot(data),next)).Amounts);
@@ -608,11 +622,12 @@ public sealed class CostSummaryDeltaTests
             new Dictionary<long,SqlPositionFeedFields>{{1,SqlPositionFeedFields.Supplier|SqlPositionFeedFields.FactCost}},
             [current],out _));
         Assert.Same(current,next.Rows[0]);Assert.Same(untouched,next.Rows[1]);
-        var groups=CostSummaryGrouping.Build(next,"sup","kp").ToDictionary(g=>g.Label);
-        Assert.Equal(new[]{2L},groups["A"].PositionIds.ToArray());
-        Assert.Equal(new[]{1L},groups["B"].PositionIds.ToArray());
-        Assert.Equal(12m,groups["A"].MaterialPurchase);
-        Assert.Equal(6m,groups["B"].MaterialPurchase); // retained component subtotal + zero fact
+        var groups=SummaryProjectionGroups.InViewOrder(next.Rows,next.Systems,new Dictionary<long,string>(),
+            true,r=>r,default).ToDictionary(g=>g.SupplierKey!,g=>g.Items.ToArray());
+        Assert.Equal(new[]{2L},groups["A"].Select(r=>r.Id).ToArray());
+        Assert.Equal(new[]{1L},groups["B"].Select(r=>r.Id).ToArray());
+        Assert.Equal(12m,GroupSums(groups["A"]).MaterialCost);
+        Assert.Equal(6m,GroupSums(groups["B"]).MaterialCost); // retained component subtotal + zero fact
         Assert.Equal(18m,next.Amounts.MaterialCost);
         Assert.Equal(NativeSummaryComponents.Empty,a.NativeComponents);
     }

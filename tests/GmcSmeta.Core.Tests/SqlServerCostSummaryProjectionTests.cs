@@ -453,7 +453,7 @@ public sealed class SqlServerCostSummaryProjectionTests
     }
 
     [Fact]
-    public void Grouping_KeepsEmptySystemsAndStablePositionMembership()
+    public void EmbeddedGroupingOmitsEmptySummaryHeadersAndKeepsStablePositionMembership()
     {
         CostSummaryRow Row(long id, long sys, string name, string supplier, string color = "") =>
             new(id, sys, name, "шт", 2m, supplier,
@@ -469,20 +469,22 @@ public sealed class SqlServerCostSummaryProjectionTests
             },
             Array.Empty<(string Name, decimal Cost, decimal Sell, string Kind)>(),
             Array.Empty<string>(), 0m);
-        var bySystem = CostSummaryGrouping.Build(data, "kp", "kp");
-        Assert.Equal(3, bySystem.Count);
-        Assert.True(bySystem[2].IsEmpty);
-        Assert.Equal(new long[] { 8, 9 }, bySystem[1].PositionIds);
-        var same = CostSummaryGrouping.Build(data, "same", "kp");
-        Assert.Equal(2, same.Count);
-        Assert.Equal(new long[] { 7, 8 }, same[0].PositionIds);
-        Assert.Equal(40m, same[0].MaterialPurchase);
-        Assert.Equal(80m, same[0].MaterialRetail);
-        var supplier = CostSummaryGrouping.Build(data, "sup", "kp");
-        Assert.Equal(new long[] { 7, 8 }, supplier[0].PositionIds);
-        var sameSupplier = CostSummaryGrouping.Build(data, "sup_same", "kp");
-        Assert.Equal(2, sameSupplier.Count);
-        Assert.Equal(7L, CostSummaryGrouping.Build(data, "kp", "color")[0].Rows[0].Id);
+        var bySystem=SummaryProjectionGroups.InViewOrder(data.Rows,data.Systems,
+            new Dictionary<long,string>(),false,r=>r,default).ToArray();
+        // Embedded Summary only emits matched systems; empty metadata is
+        // still present in the input, but is not a displayed financial group.
+        Assert.Equal(new long[] {1,2},bySystem.Select(g=>g.SystemId));
+        Assert.Equal(new long[] {8,9},bySystem[1].Items.Select(r=>r.Id));
+        var same=CostViewGroups.InFirstSeenOrder(data.Rows,r=>MaterialsMerge.IdentityKey(r.Name,r.Unit));
+        Assert.Equal(2,same.Count);
+        Assert.Equal(new long[] {7,8},same[0].Members.Select(r=>r.Id));
+        Assert.Equal(40m,same[0].Members.Sum(r=>r.MCost));
+        Assert.Equal(80m,same[0].Members.Sum(r=>r.MSell));
+        var supplier=SummaryProjectionGroups.InViewOrder(data.Rows,data.Systems,
+            new Dictionary<long,string>(),true,r=>r,default).ToArray();
+        Assert.Equal(new long[] {7,8},supplier[0].Items.Select(r=>r.Id));
+        Assert.Equal(7L,bySystem[0].Items.First().Id);
+        Assert.Same(data.Rows[0],bySystem[0].Items.First());
     }
 
     [Fact]
@@ -502,20 +504,32 @@ public sealed class SqlServerCostSummaryProjectionTests
         var data = new CostSummaryData(systems, rows,
             Array.Empty<(string Name, decimal Cost, decimal Sell, string Kind)>(),
             Array.Empty<string>(), 0m);
-        foreach (var mode in CostSummaryGrouping.Modes)
+        var labels=new Dictionary<long,string>();
+        // These are the three active embedded modes (kp, same, sup). The
+        // retired separate cost window also defined unrelated sup_same mode.
+        var groupsByMode=new[]
         {
-            var groups = CostSummaryGrouping.Build(data, mode, "cost_down");
-            var ids = groups.SelectMany(x => x.PositionIds).ToArray();
-            Assert.Equal(rows.Length, ids.Length);
-            Assert.Equal(2800, ids.Distinct().Count());
-            Assert.Equal(2800 * 120m, groups.Sum(g => g.MaterialPurchase));
+            SummaryProjectionGroups.InViewOrder(data.Rows,data.Systems,labels,false,r=>r,default)
+                .Select(g=>g.Items).ToArray(),
+            CostViewGroups.InFirstSeenOrder(data.Rows,r=>MaterialsMerge.IdentityKey(r.Name,r.Unit))
+                .Select(g=>(IEnumerable<CostSummaryRow>)g.Members).ToArray(),
+            SummaryProjectionGroups.InViewOrder(data.Rows,data.Systems,labels,true,r=>r,default)
+                .Select(g=>g.Items).ToArray()
+        };
+        foreach(var groups in groupsByMode)
+        {
+            var ids=groups.SelectMany(g=>g.Select(r=>r.Id)).ToArray();
+            Assert.Equal(rows.Length,ids.Length);
+            Assert.Equal(2800,ids.Distinct().Count());
+            Assert.Equal(2800*120m,groups.Sum(g=>g.Sum(r=>r.MCost)));
         }
-        Assert.Equal(2, CostSummaryGrouping.Build(data, "kp", "kp").Count(x => x.IsEmpty));
+        Assert.Equal(40,groupsByMode[0].Length); // two empty systems are metadata only
+
     }
 
 
     [Fact]
-    public void ManySystemsKeepSortedMembershipAndEmptyHeaders()
+    public void ManySystemsPreserveNativeOrderAndDoNotEmitEmptySummaryHeaders()
     {
         var rows = Enumerable.Range(1, 25000).Select(i => new CostSummaryRow(
             i, i % 200 + 1, "Позиция " + i % 29, "шт", 1, "",
@@ -524,16 +538,17 @@ public sealed class SqlServerCostSummaryProjectionTests
         var data = new CostSummaryData(
             Enumerable.Range(1, 202).Select(i => ((long)i, "Система " + i, false)).ToArray(),
             rows, Array.Empty<(string, decimal, decimal, string)>(), Array.Empty<string>(), 0);
-        var groups = CostSummaryGrouping.Build(data, "kp", "cost_down");
-        Assert.Equal(202, groups.Count);
-        Assert.Equal(25000, groups.Sum(g => g.Rows.Count));
-        Assert.Equal(2, groups.Count(g => g.IsEmpty));
-        var ordered = rows.OrderBy(r => r.UCost is null ? 1 : 0)
-            .ThenByDescending(r => r.UCost ?? 0m)
-            .ThenBy(r => r.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
-        for (var i = 0; i < groups.Count; i++)
-            Assert.Equal(ordered.Where(r => r.SystemId == i + 1).Select(r => r.Id),
-                groups[i].Rows.Select(r => r.Id));
+        var groups=SummaryProjectionGroups.InViewOrder(data.Rows,data.Systems,
+            new Dictionary<long,string>(),false,r=>r,default).ToArray();
+        Assert.Equal(200,groups.Length);
+        Assert.Equal(25000,groups.Sum(g=>g.Items.Count()));
+        Assert.Equal(Enumerable.Range(1,200).Select(i=>(long)i),groups.Select(g=>g.SystemId));
+        for(var i=0;i<groups.Length;i++)
+            Assert.Equal(rows.Where(r=>r.SystemId==i+1).Select(r=>r.Id),
+                groups[i].Items.Select(r=>r.Id));
+        // Active WPF BuildSummaryProjection sorting and group-template
+        // invalidation are exercised by SummaryRowSequenceChecks, not a second
+        // imitation of its old cost-window sorting policy.
     }
 
 }
