@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -74,9 +76,18 @@ public partial class EstimateView
         };
     }
 
+    // A receipt, reconciliation or an older FIFO worker must not be attributed
+    // to whichever edit happens to be active on that thread.
+    private static readonly ConditionalWeakTable<SqlWritePreparedCommand, StartupTrace.CorrelatedOperation> IdentityQuantityTraces = new();
+    private static StartupTrace.CorrelatedOperation? IdentityQuantityTrace(SqlWritePreparedCommand prepared) =>
+        StartupTrace.Enabled && IdentityQuantityTraces.TryGetValue(prepared, out var trace) ? trace : null;
+
     private async Task SubmitIdentityInputAsync(EditableEstimateRow row, string field, string input,
         Func<bool>? editorCurrent)
     {
+        var trace = field == "qty" ? StartupTrace.NewCorrelatedOperation() : null;
+        using var lifetime = trace?.Phase("identity_qty_input");
+        SqlWritePreparedCommand? tracedCommand = null;
         var original = _scopedEstimateIdentity; var document = _estimate; var cursor = _scopedCursor;
         var source=row.Source;
         var connection = _sqlConnectionString; var session = _scopedSession;
@@ -119,23 +130,45 @@ public partial class EstimateView
         {
             if (original is null || !Current() || editorCurrent?.Invoke() == false ||
                 ordinaryHandoff && rootManualArea && _scopedAreaEdit?.Visit != visit)
+            {
+                trace?.Sample("identity_qty_owner_refused_entry");
                 throw new SqlWriteDependencyException("Изменился исходный редактор КП.");
+            }
             _scopedWritePending = true; preparing = true;
             SetStatus("Подготовка изменения КП…", false);
             // The input has now been copied from the verified editor. Reentrant
             // status events must still be checked before releasing that editor.
             _scopedWritePending = false; preparing = false;
             if (!Current() || editorCurrent?.Invoke() == false)
+            {
+                trace?.Sample("identity_qty_owner_refused_release");
                 throw new SqlWriteDependencyException("Изменился исходный редактор КП.");
+            }
             _scopedWritePending = true; preparing = true;
-            inputPreview = BeginScopedPricePreview(row, field, input);
+            using (trace?.Phase("identity_qty_preview"))
+                inputPreview = BeginScopedPricePreview(row, field, input);
+            using var awaitingPreparation = trace?.Phase("identity_qty_prepare_await");
             var prepared = await Task.Run(() =>
             {
+                using var preparation = trace?.Phase("identity_qty_prepare_worker");
+                using var create = trace?.Phase("identity_qty_create_command");
                 var command = SqlEstimateIdentityCommand.Create(original, field, ids, input, Guid.NewGuid(), session, groupKey);
+                create?.Dispose();
+                using var validate = trace?.Phase("identity_qty_prepare_executor");
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             });
+            awaitingPreparation?.Dispose();
             _scopedWritePending = false; preparing = false;
-            if (!Current()) throw new SqlWriteDependencyException("Данные КП изменились во время подготовки; ввод сохранён.");
+            if (!Current())
+            {
+                trace?.Sample("identity_qty_owner_refused_prepared");
+                throw new SqlWriteDependencyException("Данные КП изменились во время подготовки; ввод сохранён.");
+            }
+            if (trace is not null)
+            {
+                IdentityQuantityTraces.Add(prepared, trace);
+                tracedCommand = prepared;
+            }
             await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input,
                 ordinaryHandoff || contractHandoff ? HandoffCurrent : Current,
                 field=="qty" ? outcome=>NotifyPendingCellOutcome(inputPreview,outcome) : inputPreview,displayAccepted:field!="qty" ? null : ()=>
@@ -148,10 +181,15 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
+            trace?.Sample("identity_qty_input_exception");
             NotifyPendingCellOutcome(inputPreview, PendingCellOutcome.Rejected);
             _cellRecovery.RecordFailure(recovery, false, ex.Message);
             SetStatus(ex.Message, true); ScheduleCellRecoveryReport();
         }
-        finally { if (preparing) _scopedWritePending = false; }
+        finally
+        {
+            if (preparing) _scopedWritePending = false;
+            if (tracedCommand is not null) IdentityQuantityTraces.Remove(tracedCommand);
+        }
     }
 }

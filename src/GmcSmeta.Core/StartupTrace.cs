@@ -59,6 +59,23 @@ public static class StartupTrace
     public static IDisposable? Measure(string phase) => Enabled ? new PhaseScope(phase, true) : null;
     public static IDisposable? MeasureElapsed(string phase) => Enabled ? new PhaseScope(phase, false) : null;
 
+    // A long-lived FIFO consumer may carry a different ExecutionContext from
+    // the submitting editor. Explicit probes use the same CSV and opaque
+    // process-local sequence, without changing either participant's context.
+    internal static CorrelatedOperation? NewCorrelatedOperation() =>
+        Enabled ? new(Interlocked.Increment(ref _operationSequence)) : null;
+
+    internal sealed class CorrelatedOperation(long sequence)
+    {
+        internal void Sample(string phase) => WriteMetrics(phase, 0, 0, 0, 0, sequence);
+
+        internal IDisposable Phase(string phase)
+        {
+            Sample(phase + "_begin");
+            return new PhaseScope(phase + "_end", false, sequence);
+        }
+    }
+
     private sealed class OperationScope : IDisposable
     {
         private readonly long _previous = Operation.Value;
@@ -124,13 +141,14 @@ public static class StartupTrace
         private readonly string _phase;
         private readonly long _started = Stopwatch.GetTimestamp();
         private readonly int _thread = Environment.CurrentManagedThreadId;
-        private readonly long _operation = Operation.Value;
+        private readonly long _operation;
         private readonly long _allocated = GC.GetAllocatedBytesForCurrentThread();
         private readonly bool _trackAllocation;
         private bool _disposed;
 
-        public PhaseScope(string phase, bool trackAllocation)
+        public PhaseScope(string phase, bool trackAllocation, long? operation = null)
         {
+            _operation = operation ?? Operation.Value;
             _phase = phase;
             _trackAllocation = trackAllocation;
         }

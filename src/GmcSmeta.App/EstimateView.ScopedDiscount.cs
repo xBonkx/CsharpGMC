@@ -1992,10 +1992,15 @@ public partial class EstimateView
         Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
         SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null, SqlFinancialGraphOriginal? checkedInverseBasis = null, HeaderTotalsHistoryInput? headerHistory = null, SystemTransferFrame? systemFrame = null)
     {
+        var trace = IdentityQuantityTrace(prepared);
+        using var submission = trace?.Phase("identity_qty_submit");
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
             !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
+        {
+            trace?.Sample("identity_qty_owner_refused_submit");
             throw new InvalidOperationException(caption + ": контекст изменился.");
+        }
         if (prepared.Adapter is SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlStageRestoreCommand or SqlEmptyDopTrashRestoreCommand &&
             Window.GetWindow(this) is MainWindow shell && !shell.CanStartScopedTrashLifecycle(prepared.Adapter, this))
             throw new InvalidOperationException("Сначала завершите операции затронутых документов и сверку корзины.");
@@ -2164,7 +2169,9 @@ public partial class EstimateView
                 return;
             }
         }
-        await ReloadDocumentAsync();
+        using (trace?.Phase("identity_qty_readback"))
+            await ReloadDocumentAsync();
+        trace?.Sample(_scopedConfirmedReadback is null && !_saveAwaitingReadback ? "identity_qty_readback_idle" : "identity_qty_readback_pending");
         if (_scopedConfirmedReadback is not null) _reloadTimer.Start();
         UpdateUndoButtons();
     }
@@ -2179,7 +2186,11 @@ public partial class EstimateView
     private ContractCellSaveQueue GetOrCreateScopedQueue(string connectionString, Guid epoch) =>
         _scopedQueue ??= new ContractCellSaveQueue(new SqlWriteQueueMode(
             _scopedSession, epoch,
-            submitted => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connectionString, submitted))));
+            submitted =>
+            {
+                using var worker = IdentityQuantityTrace(submitted)?.Phase("identity_qty_execute_prepared");
+                return Task.FromResult(SqlWriteExecutor.ExecutePrepared(connectionString, submitted));
+            }));
 
     private sealed record ScopedDispatchOutcome(SqlWriteExecutionResult? Confirmed, bool Unknown, string? Failure,
         bool DirectConflict = false, bool OwnerRefused = false);
@@ -2188,6 +2199,8 @@ public partial class EstimateView
         string connectionString, string nonce, Guid epoch, Func<bool>? ownerBeforeAdmission = null, Action? displayAccepted = null,
         Action<Task<ContractCellSaveQueue.Receipt>>? admitted = null,Action? awaitingReconciliation=null, Action? rejectedBeforeDrain=null)
     {
+        var trace = IdentityQuantityTrace(prepared);
+        using var dispatch = trace?.Phase("identity_qty_dispatch");
         string? failure = null;
         SqlWriteExecutionResult? confirmed = null;
         var unknown = false;
@@ -2198,16 +2211,25 @@ public partial class EstimateView
             // synchronous callbacks. Refuse stale owners before taking a FIFO
             // ticket; after admission only the receipt/journal decides the outcome.
             if (ownerBeforeAdmission?.Invoke() == false)
+            {
+                trace?.Sample("identity_qty_owner_refused_admission");
                 return new(null, false, "Команда не отправлена: смета или выделение изменились.", OwnerRefused: true);
+            }
             if (!ScopedQueueIntentCurrent(prepared, connectionString, nonce, epoch))
+            {
+                trace?.Sample("identity_qty_owner_refused_intent");
                 return new(null, false, "Правка не отправлена: контекст очереди S-01 изменился.");
+            }
             // Keep the local reference: tab unload may drop the field while
             // this exact command is still in the shared FIFO.
             var queue = GetOrCreateScopedQueue(connectionString, epoch);
+            using var reserve = trace?.Phase("identity_qty_reserve");
             var reservation = _scopedOrder.Reserve();
             Task<ContractCellSaveQueue.Receipt> completion;
             try
             {
+                reserve?.Dispose();
+                using var enqueue = trace?.Phase("identity_qty_enqueue");
                 completion = queue.EnqueueScoped(prepared, reservation);
             }
             catch
@@ -2219,15 +2241,20 @@ public partial class EstimateView
                 throw;
             }
             unknown = true; // an admitted task may have reached SQL
+            using var publish = trace?.Phase("identity_qty_publish_admission");
             try { displayAccepted?.Invoke(); }
             catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
             try { admitted?.Invoke(completion); }
             catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+            publish?.Dispose();
+            using var wait = trace?.Phase("identity_qty_receipt_wait");
             var receipt = await completion;
             Withdraw();
+            wait?.Dispose();
 
             var execution = receipt.ScopedResult;
             unknown = receipt.RequiresScopedReconciliation(_scopedSession, prepared.Intent);
+            trace?.Sample(unknown ? "identity_qty_receipt_unknown" : receipt.Saved ? "identity_qty_receipt_saved" : "identity_qty_receipt_not_saved");
             directConflict = !unknown && execution is { State: SqlWriteExecutionState.Rejected, Conflict: not null } &&
                 SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, prepared.Intent, execution, journalOnly: false);
             directConflict |= !unknown && execution is { State: SqlWriteExecutionState.Rejected, Conflict: null } &&
@@ -2245,14 +2272,17 @@ public partial class EstimateView
             // An explicit FIFO refusal has no SQL dispatch and no possible
             // COMMIT. Preserve the entered input without inserting a fence.
             // Retire a failed queue even if journal reconciliation later fails.
+            using var drain = trace?.Phase("identity_qty_drain");
             if (!receipt.Saved || unknown)
             {
                 await queue.SealScopedAndDrainAsync();
                 if (ReferenceEquals(_scopedQueue, queue)) _scopedQueue = null;
             }
             else await queue.WhenIdleAsync();
+            drain?.Dispose();
             if (unknown)
             {
+                using var reconcile = trace?.Phase("identity_qty_reconcile");
                 // Journal lookup/fence only; a possible COMMIT is never replayed.
                 execution = await Task.Run(() =>
                     SqlWriteExecutor.ReconcileOwnedSchema32(connectionString, nonce, prepared));
