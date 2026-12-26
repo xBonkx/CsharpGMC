@@ -1,4 +1,4 @@
-﻿# Isolated build-input and four-asset compatibility checks. No network, UI, SQL or installation.
+﻿# Isolated build-input and five-asset compatibility checks. No network, UI, SQL or installation.
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
@@ -49,24 +49,29 @@ try {
     Check ($initial -ne (Fingerprint)) 'linked icon is included'
     $assets = Join-Path $fixtureRoot 'assets'
     New-Item -ItemType Directory -Path $assets | Out-Null
-    foreach ($name in 'GMC-Smeta-Next-win-x64.zip', 'GMC-Smeta-CSharp-Start.exe', 'GmcSmeta.Launcher.exe') {
+    foreach ($name in 'GMC-Smeta-Next-win-x64.zip', 'GMC-Smeta-Next-win-x64-fx.zip', 'GMC-Smeta-CSharp-Start.exe', 'GmcSmeta.Launcher.exe') {
         [IO.File]::WriteAllText((Join-Path $assets $name), 'synthetic ' + $name)
     }
     & $checksumTool -Directory $assets -LauncherSourceHash $initial
-    Check (@(Get-ChildItem -LiteralPath $assets -File).Count -eq 4) 'exactly four release assets'
+    Check (@(Get-ChildItem -LiteralPath $assets -File).Count -eq 5) 'exactly five release assets'
     $manifest = @(Get-Content -LiteralPath (Join-Path $assets 'SHA256SUMS.txt'))
     Check ($manifest[0] -eq "# launcher-source-sha256: $initial") 'source identity is in checksum comment'
     # Existing launchers ignore comment lines: only 64-character hexadecimal hashes are accepted.
     $legacy = @($manifest | Where-Object { $_ -match '^([0-9a-fA-F]{64})  (.+)$' })
-    Check ($legacy.Count -eq 3) 'legacy checksum entries remain readable'
+    Check ($legacy.Count -eq 4) 'legacy checksum entries remain readable'
     foreach ($line in $legacy) {
         $parts = $line -split '  ', 2
         Check ($parts[0] -eq (Get-FileHash -LiteralPath (Join-Path $assets $parts[1]) -Algorithm SHA256).Hash.ToLowerInvariant()) ('verified ' + $parts[1])
     }
-    [IO.File]::WriteAllText((Join-Path $assets 'GMC-Smeta-Next-win-x64-fx.zip'), 'unwanted duplicate')
+    [IO.File]::WriteAllText((Join-Path $assets 'unwanted.zip'), 'unexpected asset')
     $rejected = $false
     try { & $checksumTool -Directory $assets -LauncherSourceHash $initial } catch { $rejected = $true }
-    Check $rejected 'duplicate release file is rejected'
+    Check $rejected 'unexpected release file is rejected'
+    Remove-Item -LiteralPath (Join-Path $assets 'unwanted.zip')
+    Remove-Item -LiteralPath (Join-Path $assets 'GMC-Smeta-Next-win-x64-fx.zip')
+    $rejected = $false
+    try { & $checksumTool -Directory $assets -LauncherSourceHash $initial } catch { $rejected = $true }
+    Check $rejected 'missing compact update is rejected'
     foreach ($script in @($hashTool, $checksumTool, (Join-Path $repoRoot 'tools/publish-release.ps1'), (Join-Path $repoRoot 'tools/Build-ReleasePackage.ps1'), (Join-Path $repoRoot 'tools/install-desktop-launcher.ps1'))) {
         $tokens = $null; $errors = $null
         [void][Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)

@@ -96,13 +96,13 @@ jobs:
           & ./tools/local-qa/Invoke-ReleaseAcceptance.ps1 -Version $env:VERSION
           if ($LASTEXITCODE -ne 0) { throw "Release acceptance failed: $LASTEXITCODE" }
 
-      - name: Build one shared-runtime bundle and small entry points
+      - name: Build full and compact bundles and small entry points
         shell: pwsh
         run: |
           & ./tools/Build-ReleasePackage.ps1 -Version $env:VERSION -SchemaVersion ([int]$env:SQL_SCHEMA_VERSION) `
             -WorkDirectory 'artifacts/build' -OutputDirectory 'artifacts/release'
 
-      - name: Verify the shared-runtime package
+      - name: Verify both package variants
         shell: pwsh
         run: |
           & ./tools/local-qa/Test-SingleReleasePackage.ps1 -PackageDirectory 'artifacts/release'

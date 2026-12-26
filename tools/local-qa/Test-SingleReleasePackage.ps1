@@ -7,6 +7,16 @@ $fixture = Join-Path ([IO.Path]::GetTempPath()) ('gmc-single-package-' + [guid]:
 New-Item -ItemType Directory -Path $fixture | Out-Null
 $bootstrap = Join-Path $package 'GmcSmeta.Launcher.exe'
 function Check([bool]$ok,[string]$message) { if (!$ok) { throw $message }; Write-Output "PASS $message" }
+function Read-EntryText($archive,[string]$name) {
+    $reader = [IO.StreamReader]::new($archive.GetEntry($name).Open())
+    try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
+function EntryHash($archive,[string]$name) {
+    $stream = $archive.GetEntry($name).Open()
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($stream)) }
+    finally { $stream.Dispose(); $sha.Dispose() }
+}
 function Invoke-Bootstrap([string]$path) {
     $process = Start-Process -FilePath $bootstrap -ArgumentList @('--bootstrap-test',('"' + $path + '"')) -WindowStyle Hidden -Wait -PassThru
     return $process.ExitCode
@@ -31,11 +41,17 @@ function FixtureZip([string]$path,[bool]$traversal) {
 }
 try {
     $files = @(Get-ChildItem -LiteralPath $package -File)
-    Check ($files.Count -eq 4) 'one archive, two entry points and SHA256 manifest'
-    Check (@($files | Where-Object Length -gt 1MB).Count -eq 1) 'exactly one large uploaded file'
+    $expected = @('GMC-Smeta-Next-win-x64.zip','GMC-Smeta-Next-win-x64-fx.zip','GmcSmeta.Launcher.exe','GMC-Smeta-CSharp-Start.exe','SHA256SUMS.txt')
+    Check ($files.Count -eq $expected.Count -and @($files | Where-Object Name -notin $expected).Count -eq 0) 'full and compact archives, two entry points and SHA256 manifest'
+    $fullZip = Get-Item -LiteralPath (Join-Path $package 'GMC-Smeta-Next-win-x64.zip')
+    $compactZip = Get-Item -LiteralPath (Join-Path $package 'GMC-Smeta-Next-win-x64-fx.zip')
+    Check ($compactZip.Length -lt $fullZip.Length) 'compact update is smaller than the full bundle'
+    Check (@($files | Where-Object Length -gt 1MB).Count -eq 2) 'only archives are large uploaded files'
+    Write-Output ("SIZE full={0:N2} MiB; compact={1:N2} MiB" -f ($fullZip.Length / 1MB),($compactZip.Length / 1MB))
     Check ((Get-Item -LiteralPath $bootstrap).Length -lt 100KB) 'bootstrap is under 100 KB'
     Check ((Get-FileHash -LiteralPath $bootstrap).Hash -eq (Get-FileHash -LiteralPath (Join-Path $package 'GMC-Smeta-CSharp-Start.exe')).Hash) 'office and generic entry points are identical small binaries'
     $sumLines = @(Get-Content -LiteralPath (Join-Path $package 'SHA256SUMS.txt'))
+    Check (@($sumLines | Where-Object { $_ -match '^[0-9a-fA-F]{64}  ' }).Count -eq 4) 'one checksum per asset'
     foreach ($asset in $files | Where-Object Name -ne 'SHA256SUMS.txt') {
         $hash = (Get-FileHash -LiteralPath $asset.FullName -Algorithm SHA256).Hash
         Check (@($sumLines | Where-Object { $_ -ieq "$hash  $($asset.Name)" }).Count -eq 1) ('SHA256 ' + $asset.Name)
@@ -51,14 +67,44 @@ try {
     $traversal = Join-Path $fixture 'traversal'
     FixtureZip $traversal $true
     Check ((Invoke-Bootstrap $traversal) -ne 0 -and !(Test-Path -LiteralPath (Join-Path $traversal 'escape.txt'))) 'ZIP traversal rejected'
-    $archive = [IO.Compression.ZipArchive]::new([IO.File]::OpenRead((Join-Path $package 'GMC-Smeta-Next-win-x64.zip')))
-    try {
-        foreach ($name in 'hostfxr.dll','coreclr.dll','GmcSmeta.Launcher.dll','GMC-Smeta-Next.exe','GMC-Smeta-CSharp-Start.exe') {
-            Check ($null -ne $archive.GetEntry($name)) ('shared bundle contains ' + $name)
-        }
-        Check (@($archive.Entries | Where-Object FullName -match '(^|/)coreclr.dll$').Count -eq 1) 'runtime stored once'
-    } finally { $archive.Dispose() }
-    Write-Output 'RESULT single release package PASS; no network, SQL or installation performed'
+    $fullVersion = $null
+    $fullSchema = $null
+    foreach ($flavor in @('sc','fx')) {
+        $asset = if ($flavor -eq 'sc') { $fullZip } else { $compactZip }
+        $archive = [IO.Compression.ZipArchive]::new([IO.File]::OpenRead($asset.FullName))
+        try {
+            foreach ($name in @('GmcSmeta.Launcher.exe','GmcSmeta.Launcher.dll','GmcSmeta.Launcher.deps.json','GmcSmeta.Launcher.runtimeconfig.json',
+                                'GMC-Smeta-Next.exe','GMC-Smeta-Next.dll','GMC-Smeta-Next.deps.json','GMC-Smeta-Next.runtimeconfig.json','GmcSmeta.Core.dll',
+                                'GMC-Smeta-CSharp-Start.exe','gmc-package-version.txt','gmc-package-schema.txt','s01-runtime-capability.txt')) {
+                Check ($null -ne $archive.GetEntry($name)) ("$flavor contains $name")
+            }
+            Check ((EntryHash $archive 'GmcSmeta.Launcher.exe') -eq (EntryHash $archive 'GMC-Smeta-CSharp-Start.exe')) "$flavor inner entry points are identical"
+            $version = (Read-EntryText $archive 'gmc-package-version.txt').Trim()
+            $schema = (Read-EntryText $archive 'gmc-package-schema.txt').Trim()
+            $marker = (Read-EntryText $archive 's01-runtime-capability.txt').Trim() -replace '\r?\n', ';'
+            Check ($version -match '^\d+\.\d+\.\d+(\.\d+)?$' -and $schema -match '^\d+$') "$flavor valid version and schema metadata"
+            Check ($marker -ceq "GMC-S01-RUNTIME-1;schema=$schema;contracts=1,2") "$flavor runtime capability matches package schema"
+            foreach ($runtime in @('hostfxr.dll','hostpolicy.dll','coreclr.dll','PresentationFramework.dll','System.Private.CoreLib.dll')) {
+                $count = @($archive.Entries | Where-Object FullName -match ('(^|[/\\])' + [regex]::Escape($runtime) + '$')).Count
+                Check ($count -eq $(if ($flavor -eq 'sc') { 1 } else { 0 })) "$flavor has expected runtime copy count of $runtime"
+            }
+            foreach ($name in @('GMC-Smeta-Next.runtimeconfig.json','GmcSmeta.Launcher.runtimeconfig.json')) {
+                $config = (Read-EntryText $archive $name | ConvertFrom-Json).runtimeOptions
+                if ($flavor -eq 'sc') {
+                    Check (@($config.includedFrameworks | Where-Object name -eq 'Microsoft.WindowsDesktop.App').Count -eq 1) "$flavor $name includes Desktop runtime"
+                } else {
+                    Check (@($config.frameworks | Where-Object { $_.name -eq 'Microsoft.WindowsDesktop.App' -and $_.version -match '^10\.' }).Count -eq 1) "$flavor $name references Desktop 10 runtime"
+                }
+            }
+            if ($flavor -eq 'sc') {
+                $fullVersion = $version
+                $fullSchema = $schema
+            } else {
+                Check ($version -ceq $fullVersion -and $schema -ceq $fullSchema) 'full and compact version/schema match'
+            }
+        } finally { $archive.Dispose() }
+    }
+    Write-Output 'RESULT both release package variants PASS; no network, SQL or installation performed'
 } finally {
     $absolute = [IO.Path]::GetFullPath($fixture)
     $allowed = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())

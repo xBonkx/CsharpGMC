@@ -52,13 +52,14 @@ CSV создаются отдельно для лаунчера и WPF, соде
 | Вложение | Назначение |
 |---|---|
 | `GMC-Smeta-Next-win-x64.zip` | единый автономный пакет приложения и WPF-лаунчера с одной общей .NET 10 |
+| `GMC-Smeta-Next-win-x64-fx.zip` | Компактный ZIP: .NET 10 Desktop x64 required |
 | `GmcSmeta.Launcher.exe` | маленький запускающий файл для общего режима (Windows .NET Framework) |
 | `GMC-Smeta-CSharp-Start.exe` | тот же маленький запускающий файл под штатным именем рабочего режима |
 | `SHA256SUMS.txt` | SHA-256 трёх файлов и метка исходников/SDK лаунчера |
 
-## Один большой архив выпуска — 04.12.2026
+## Full and compact release packages
 
-Новая схема RELEASE-SINGLE-BUNDLE-01 подготовлена в исходниках и пока не опубликована. Рабочая Windows уже содержит .NET Framework для маленьких входных EXE; отдельная установка .NET 10 не требуется. Автономные приложение и WPF-лаунчер находятся в ZIP рядом с единственной копией runtime. Архив fx больше не собирается и не публикуется. Версия и схема находятся внутри ZIP, отдельные version.txt/sql-schema-version.txt не нужны. Старые опубликованные выпуски не меняются.
+Full and compact packages ship together. The first-install bootstrap continues to use the self-contained ZIP with one copy of the shared runtime. Systems with installed .NET Desktop 10 x64 use the compact FX ZIP, which has the identical application and launcher version and schema but does not contain .NET. Both archives and the two small entry points have independent SHA-256 checksums. The package metadata stays inside both ZIPs.
 
 Существующий лаунчер узнаёт прежние имена основного ZIP и GmcSmeta.Launcher.exe; если он предпочитал fx, используется штатный fallback на sc. SHA-256 остаётся обязательной. При самообновлении устанавливается маленький входной EXE, а не второй экземпляр runtime. Все аргументы (включая фоновые обновления и rollback) передаются WPF-лаунчеру. Входной файл ищет host в текущей установленной версии по installed.txt. Если такого host ещё нет, он проверяет локальный комплект ZIP+SHA256SUMS.txt или скачивает его из latest, сверяет хеш и безопасно извлекает host с runtime. WPF-лаунчер выполняет существующую проверку/установку пакета. Для автономной первой установки положить рядом маленький EXE, ZIP и SHA256SUMS.txt из одного доверенного выпуска.
 
