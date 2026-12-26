@@ -132,7 +132,32 @@ public sealed record CostMaterialsData(
     // Late native evidence only. The early grid and this data stay immutable;
     // no formatted value, grouping, aggregate or write admission consults the proof.
     internal OrdinarySalePublication<CostMaterialsPosition>? CaptureOrdinarySales(long contractId, SqlWriteFeedCursor cursor,
-        Func<long, long, object?, object?, OrdinarySaleEvidence?> capture, CancellationToken token = default)
+        Func<long, long, object?, object?, OrdinarySaleEvidence?> capture, CancellationToken token = default) =>
+        CaptureOrdinarySalesCore(contractId,cursor,(row,qty,price)=>capture(row.SystemId,row.Id,qty,price),token);
+
+    // Prior targets have exact confirmed replacements. Other projected rows
+    // must carry their own old reference. Reuse the prepared projection index
+    // for uniqueness instead of building a second full index of the old rows.
+    internal OrdinarySalePublication<CostMaterialsPosition>? RebindProcurementOrdinarySales(long contractId,SqlWriteFeedCursor cursor,
+        CostMaterialsData previous,SqlWriteFeedCursor floor,OrdinarySalePublication<CostMaterialsPosition> publication,
+        IReadOnlyDictionary<long,CostMaterialsPosition> priorTargets,IReadOnlyDictionary<long,CostMaterialsPosition> preparedRows,
+        CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(!cursor.IsCompletedContinuationOf(floor) || previous.Positions.Count!=Positions.Count ||
+            preparedRows.Count!=Positions.Count)return null;
+        var invalid=false;
+        var result=CaptureOrdinarySalesCore(contractId,cursor,(row,_,_)=>
+        {
+            if(!preparedRows.TryGetValue(row.Id,out var current) || !ReferenceEquals(current,row))
+            { invalid=true;return null; }
+            return publication.For(previous,floor,priorTargets.GetValueOrDefault(row.Id,row));
+        },token);
+        return invalid?null:result;
+    }
+
+    private OrdinarySalePublication<CostMaterialsPosition>? CaptureOrdinarySalesCore(long contractId,SqlWriteFeedCursor cursor,
+        Func<CostMaterialsPosition,double,double,OrdinarySaleEvidence?> capture,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (contractId <= 0 || cursor.IsPartial || Locked) return null;
@@ -142,7 +167,7 @@ public sealed record CostMaterialsData(
             {
                 token.ThrowIfCancellationRequested();
                 if (row.NativeSaleInputs is not { } pair || row.ParentId is not null || row.Work || row.IsAreaSummary) continue;
-                var proof = capture(row.SystemId, row.Id, pair.Qty, pair.Price);
+                var proof = capture(row, pair.Qty, pair.Price);
                 if (proof is not null && proof.MatchesRaw(contractId, row.SystemId, row.Id, pair.Qty, pair.Price) &&
                     Money.FromDouble(pair.Qty) == row.Qty && Money.FromDouble(pair.Price) == row.Price)
                     yield return (row, proof);

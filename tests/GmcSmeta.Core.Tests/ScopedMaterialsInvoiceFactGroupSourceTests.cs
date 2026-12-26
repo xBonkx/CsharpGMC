@@ -100,7 +100,7 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Assert.Contains("!MatchesMaterialCreationRoles(roles,refreshed,creation!,ids)",src);
         Assert.Contains("ReadScopedMaterialsCells(conn,tx,nonce,checked((int)owner.ContractId),common,terminal.Cursor",src);
         Assert.Contains("row.ConfirmProcurementReadback(prior,current,sale,plan)",src);
-        Assert.Contains("Originals=facts!",src);
+        Assert.Contains("Originals=facts??invoice.Originals",src);
         Assert.Contains("Originals=suppliers",src);
         Assert.Contains("newSource.Length>oldSource.Length",src);
         Assert.Contains("WithFinancialRootSeries(financial,newMarkup?.Originals,token)",src);

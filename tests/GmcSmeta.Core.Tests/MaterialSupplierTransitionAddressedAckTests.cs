@@ -12,19 +12,8 @@ public sealed class MaterialSupplierTransitionAddressedAckTests
     {
         const string nonce="abcdef0123456789abcdef0123456789";
         var epoch=Guid.NewGuid();var session=Guid.NewGuid();
-        SqlProcurementFieldOriginal Root(long id,long procurement,long? supplier,string? name)
-        {
-            var identity=(SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
-            void Set(string property,object value)=>typeof(SqlNoteWriteBaseline)
-                .GetField($"<{property}>k__BackingField",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!
-                .SetValue(identity,value);
-            Set("Field","supplier");Set("ProtocolEpoch",epoch);Set("Schema32Fixture",true);
-            Set("ContractId",5L);Set("SystemId",10L);Set("ObjectId",6L);Set("PositionId",id);
-            Set("Name",SqlWriteValue.From("Material"));Set("Unit",SqlWriteValue.From("ea"));
-            Set("CatalogId",SqlWriteValue.From(null));Set("Form",SqlWriteValue.From("kp"));
-            return new(identity,procurement,SqlProcurementField.Supplier,SqlWriteValue.From(supplier),
-                SqlWriteValue.From("shop"),name,materialSupplier:true);
-        }
+        SqlProcurementFieldOriginal Root(long id,long procurement,long? supplier,string? name) =>
+            SupplierRoot(epoch,id,procurement,supplier,name);
         var selected=Root(1,21,assign?null:32L,assign?null:"B");
         var peer=Root(3,23,32L,"B");
         var absent=new SqlMaterialSupplierAbsence(5,2,epoch,10,6,null,"Material","ea",false,null,null)
@@ -85,6 +74,92 @@ public sealed class MaterialSupplierTransitionAddressedAckTests
         Assert.Same(absentRow,undone.Positions[1]);Assert.Same(peerRow,undone.Positions[2]);
     }
 
+    private static SqlProcurementFieldOriginal SupplierRoot(Guid epoch,long id,long procurement,long? supplier,string? name)
+    {
+        var identity=(SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+        void Set(string property,object value)=>typeof(SqlNoteWriteBaseline)
+            .GetField($"<{property}>k__BackingField",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(identity,value);
+        Set("Field","supplier");Set("ProtocolEpoch",epoch);Set("Schema32Fixture",true);
+        Set("ContractId",5L);Set("SystemId",10L);Set("ObjectId",6L);Set("PositionId",id);
+        Set("Name",SqlWriteValue.From("Material"));Set("Unit",SqlWriteValue.From("ea"));
+        Set("CatalogId",SqlWriteValue.From(null));Set("Form",SqlWriteValue.From("kp"));
+        return new(identity,procurement,SqlProcurementField.Supplier,SqlWriteValue.From(supplier),
+            SqlWriteValue.From("shop"),name,materialSupplier:true);
+    }
+
+    private sealed class CountRows(CostMaterialsPosition[] rows) : IReadOnlyList<CostMaterialsPosition>
+    {
+        public int Visits { get; set; }
+        public int Count=>rows.Length;
+        public CostMaterialsPosition this[int index] { get { Visits++;return rows[index]; } }
+        public IEnumerator<CostMaterialsPosition> GetEnumerator()
+        { for(var i=0;i<Count;i++)yield return this[i]; }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()=>GetEnumerator();
+    }
+
+    [Fact]
+    public void MultiRootSupplierAckUsesPreparedIndexWithoutRescanningPriorRowsOrBorrowingStaleEvidence()
+    {
+        const string nonce="abcdef0123456789abcdef0123456789";
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();
+        var floor=new SqlWriteFeedCursor(epoch,61,2,10);var next=new SqlWriteFeedCursor(epoch,62,2,10);
+        var selected=new[]{SupplierRoot(epoch,1,21,31,"Alpha"),SupplierRoot(epoch,2,22,31,"Alpha")};
+        var peer=SupplierRoot(epoch,3,23,32,"Beta");
+        var choice=new SqlSupplierChoice(32,"Beta",epoch);
+        var ids=selected.Select(x=>x.PositionId).ToHashSet();
+        var roles=selected.Append(peer).ToDictionary(x=>x.PositionId);
+        var absent=new Dictionary<long,SqlMaterialSupplierAbsence>();
+        var transition=SqlCostGroupOriginal.SupplierTransition.CreateMultiple(selected.Append(peer).ToArray(),ids,choice);
+        var command=SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,selected,Guid.NewGuid(),session,
+            choice,Guid.NewGuid(),[],transition);
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var rows=Enumerable.Range(1,2501).Select(i=>
+        {
+            var r=roles.GetValueOrDefault(i);
+            return new CostMaterialsPosition(i,10,null,r is null?"Other":"Material","ea",2m,7m,4m,null,
+                r?.SupplierName??"","","",false){NativeProcurementId=r?.ProcurementId}
+                .CaptureNativeSaleInputs(2d,7d).CaptureNativeCostInputs(4d,null,true,r?.Value.Value as long?);
+        }).ToArray();
+        var counted=new CountRows(rows);
+        var previous=new CostMaterialsData([(10L,"System",false,null)],counted,0m,null,false);
+        Assert.True(transition.MatchesPublishedBefore(previous,roles,absent,epoch,default));
+        var publication=previous.CaptureOrdinarySales(5,floor,(s,id,q,p)=>OrdinarySaleEvidence.Capture(5,s,id,false,q,p))!;
+        var priors=ids.ToDictionary(id=>id,id=>rows[(int)id-1]);
+        var now=new Dictionary<long,SqlProcurementFieldOriginal>(roles);
+        foreach(var r in selected)now[r.PositionId]=r.WithConfirmed(SqlWriteValue.From(choice.Id),r.Companion,choice.Name);
+        var projected=MaterialsProjection.PreviewRows(previous,ids,r=>r.ConfirmProcurementReadback(roles[r.Id],now[r.Id],
+            r.NativeReadValues!.Value,SqlWriteValue.From(4d))!);
+        Assert.True(command.MatchesMaterialSupplierPublication(projected,now,absent,epoch,receipt,default));
+        var stale=new Dictionary<long,SqlProcurementFieldOriginal>(now){[3]=SupplierRoot(epoch,3,99,32,"Beta")};
+        Assert.False(command.MatchesMaterialSupplierPublication(projected,stale,absent,epoch,receipt,default));
+        var map=MaterialsProjection.BuildLookup(projected.Positions).ById;
+        counted.Visits=0;
+        var rebound=projected.RebindProcurementOrdinarySales(5,next,previous,floor,publication,priors,map)!;
+        Assert.Equal(0,counted.Visits);
+        foreach(var id in new[]{1L,2L,3L,2501L})
+        {
+            var proof=publication.For(previous,floor,rows[(int)id-1]);
+            Assert.NotNull(proof);
+            Assert.Same(proof,rebound.For(projected,next,map[id]));
+        }
+        Assert.NotSame(rows[0],map[1]);Assert.NotSame(rows[1],map[2]);
+        Assert.Same(rows[2],map[3]);Assert.Same(rows[^1],map[2501]);
+        // An unrelated refresh may carry identical raw money. Neither equal
+        // values nor a stale lookup may lend it the old row's publication.
+        var clone=new CostMaterialsPosition(rows[^1].Id,10,null,"Other","ea",2m,7m,4m,null,"","","",false)
+            .CaptureNativeSaleInputs(2d,7d);
+        var later=projected with {Positions=[..projected.Positions.Take(2500),clone]};
+        Assert.Null(later.RebindProcurementOrdinarySales(5,next,previous,floor,publication,priors,map));
+        var refreshed=later.RebindProcurementOrdinarySales(5,next,previous,floor,publication,priors,
+            MaterialsProjection.BuildLookup(later.Positions).ById)!;
+        Assert.Null(refreshed.For(later,next,clone));
+        var duplicate=projected with {Positions=[..projected.Positions.Take(2500),rows[2]]};
+        Assert.Null(duplicate.RebindProcurementOrdinarySales(5,next,previous,floor,publication,priors,
+            MaterialsProjection.BuildLookup(duplicate.Positions).ById));
+        Assert.Null(projected.RebindProcurementOrdinarySales(5,new(Guid.NewGuid(),62,2,10),previous,floor,publication,priors,map));
+    }
+
     [Fact]
     public void SparseGroupAckPinsExactPublicationMarkerAndBothMembershipsBeforePublishing()
     {
@@ -98,6 +173,10 @@ public sealed class MaterialSupplierTransitionAddressedAckTests
         Assert.Contains("transition.MatchesPublishedBefore(old.Data,supplier.Originals,supplier.Absent",read);
         Assert.Contains("!writer!.MatchesMaterialSupplierPublication(projected,roles.Originals,roles.Absent",read);
         Assert.Contains("PrepareMaterialsProjection(projected,material.Options,token,previousCounts:material.Counts)",read);
+        Assert.Contains("proven,priorRows,prepared.ById,token",read);
+        Assert.DoesNotContain("old.Data.Positions.ToDictionary",read);
+        Assert.Contains("Originals=facts??invoice.Originals",read);
+        Assert.Contains("Originals=markups??m.Originals",read);
         var common=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlCostGroupOriginal.cs"));
         Assert.Contains("token,before,requireNative:true",common);
         Assert.Contains("token,after,requireNative:false",common);

@@ -94,10 +94,13 @@ public partial class EstimateView
             old.Data.TransportAmount!=document.Totals.Transport || !old.Data.MatchesRowRounding(document))return null;
         if(transition is not null && !transition.MatchesPublishedBefore(old.Data,supplier.Originals,supplier.Absent,
             source.Parent.Cursor.ProtocolEpoch,token))return null;
-        var invoice=supplier.InvoiceFact;var facts=invoice is null?null:new Dictionary<long,SqlProcurementFieldOriginal>(invoice.Originals);
-        var suppliers=new Dictionary<long,SqlProcurementFieldOriginal>(supplier.Originals);
+        // The published native roles are immutable. Fork only the role whose
+        // operands actually change; a group supplier ACK never writes invoice facts.
+        var invoice=supplier.InvoiceFact;
+        var facts=isFact && invoice is not null?new Dictionary<long,SqlProcurementFieldOriginal>(invoice.Originals):null;
+        Dictionary<long,SqlProcurementFieldOriginal>? suppliers=null;
         var directory=supplier.Directory;
-        var markups=old.Markup is {} markup?new Dictionary<long,SqlMaterialMarkupOriginal>(markup.Originals):null;
+        Dictionary<long,SqlMaterialMarkupOriginal>? markups=null;
         var ids=(isCreation?creation!.Created.Select(c=>c.Absence.PositionId):
             isReassignment?intent.Changes.Select(c=>c.Target.Id):writer!.PositionIds).ToHashSet();
         if(ids.Count is <1 or >SqlProcurementFieldCommand.MaxOwnedPositions ||
@@ -117,7 +120,7 @@ public partial class EstimateView
             token.ThrowIfCancellationRequested();var id=prior.PositionId;
             if(!ids.Contains(id) || actual.ContainsKey(id) || prior.ContractId!=owner.ContractId || prior.ProtocolEpoch!=terminal.Cursor.ProtocolEpoch ||
                 prior.LegalOwner is not null || prior.DocumentLocked || !prior.SameOwnership(current) ||
-                supplier.Absent.ContainsKey(id) || !suppliers.TryGetValue(id,out var supplierOriginal) ||
+                supplier.Absent.ContainsKey(id) || !supplier.Originals.TryGetValue(id,out var supplierOriginal) ||
                 !priorRows.TryGetValue(id,out var row) || supplierOriginal.ProcurementId!=prior.ProcurementId || !supplierOriginal.Value.MatchesNative(row.NativeCostValues?.SupplierId) ||
                 row.Supplier!=(supplierOriginal.SupplierName??"") || !SqlPlainPositionRead.SameIdentity(supplierOriginal.Identity,prior.Identity) ||
                 Totals.NativeClientValues.ReadSale(after.Graph,id) is not {} sale ||
@@ -128,11 +131,11 @@ public partial class EstimateView
                 if(facts is null || !facts.TryGetValue(id,out var captured) || !captured.SameEvidence(prior))return null;
                 rebuildSupplierRoles |= !StableMaterialInvoiceOperands(prior,current);
                 facts[id]=current;
-                if(markups?.TryGetValue(id,out var operand)==true)
+                if(old.Markup is {} markup && markup.Originals.TryGetValue(id,out var operand))
                 {
                     if(operand.ProcurementId!=prior.ProcurementId || !operand.Fact.Equals(prior.Value) ||
                         !SqlPlainPositionRead.SameIdentity(operand.Sale.Identity,prior.Identity))return null;
-                    markups[id]=operand with {Fact=current.Value};
+                    (markups??=new(markup.Originals))[id]=operand with {Fact=current.Value};
                 }
             }
             else
@@ -156,7 +159,7 @@ public partial class EstimateView
                 // issue any extra role SQL merely because the ID was generated.
                 rebuildSupplierRoles |= (current.SupplierName?.Length??0)>(prior.SupplierName?.Length??0) ||
                     newSource.Length>oldSource.Length;
-                suppliers[id]=current;
+                (suppliers??=new(supplier.Originals))[id]=current;
             }
             actual.Add(id,next);
         }
@@ -175,18 +178,18 @@ public partial class EstimateView
                         !captured.Value.MatchesNative(proof.Supplier.Id) || captured.SupplierName!=proof.Supplier.Name ||
                         invoice is null || !invoice.Originals.TryGetValue(id,out var fact) || fact.ProcurementId!=proof.Id || fact.Value.Value is not null :
                     !supplier.Absent.TryGetValue(id,out var expectedAbsence) || expectedAbsence!=absence || supplier.Originals.ContainsKey(id))return null;
-                if(markups?.TryGetValue(id,out var operand)==true)
+                if(old.Markup is {} markup && markup.Originals.TryGetValue(id,out var operand))
                 {
                     if(operand.ProcurementId!=row.NativeProcurementId || operand.Fact.Value is not null)return null;
-                    markups[id]=operand with {ProcurementId=next.NativeProcurementId};
+                    (markups??=new(markup.Originals))[id]=operand with {ProcurementId=next.NativeProcurementId};
                 }
                 if(!actual.TryAdd(id,next))return null;
             }
         }
         if(!actual.Keys.ToHashSet().SetEquals(ids))return null;
         var projected=MaterialsProjection.PreviewRows(old.Data,ids,p=>actual[p.Id]);
-        var roles=supplier with {Cursor=terminal.Cursor,Originals=suppliers,Directory=directory,
-            InvoiceFact=invoice is null?null:invoice with {Cursor=terminal.Cursor,Originals=facts!}};
+        var roles=supplier with {Cursor=terminal.Cursor,Originals=suppliers??supplier.Originals,Directory=directory,
+            InvoiceFact=invoice is null?null:invoice with {Cursor=terminal.Cursor,Originals=facts??invoice.Originals}};
         if(rebuildSupplierRoles || isCreation)
         {
             // NULL/zero/nonzero changes move formula budgets and optional plan
@@ -204,16 +207,7 @@ public partial class EstimateView
         // rows came from the existing typed terminal read above.
         if(transition is not null && !writer!.MatchesMaterialSupplierPublication(projected,roles.Originals,roles.Absent,
             terminal.Cursor.ProtocolEpoch,receipt,token))return null;
-        // Reattach the same read-side native sale proof to exact replacement
-        // row references; no changed sale/qty or pending preview is borrowed.
-        OrdinarySalePublication<CostMaterialsPosition>? sales=null;
-        if(old.OrdinarySales is {} proven)
-        {
-            var saleRows=old.Data.Positions.ToDictionary(p=>p.Id);
-            sales=projected.CaptureOrdinarySales(owner.ContractId,terminal.Cursor,(_,id,_,_)=>
-                proven.For(old.Data,old.Cursor,saleRows[id]),token);
-        }
-        var newMarkup=old.Markup is {} m?m with {Cursor=terminal.Cursor,Originals=markups!}:null;
+        var newMarkup=old.Markup is {} m?m with {Cursor=terminal.Cursor,Originals=markups??m.Originals}:null;
         var financial=source.Tab with {Cursor=terminal.Cursor,Original=tab with {Graph=after.Graph}};
         if(source.Tab.FinancialRoots is not null)
         {
@@ -234,9 +228,13 @@ public partial class EstimateView
             if(cells is null)return null;
             palette=ReadMaterialsPalette(conn,tx,checked((int)owner.ContractId),owner.Kind,projected,cells,terminal.Cursor,kinds,token,false);
         }
+        var prepared=PrepareMaterialsProjection(projected,material.Options,token,previousCounts:material.Counts);
+        OrdinarySalePublication<CostMaterialsPosition>? sales=null;
+        if(old.OrdinarySales is {} proven &&
+            (sales=projected.RebindProcurementOrdinarySales(owner.ContractId,terminal.Cursor,old.Data,old.Cursor,
+                proven,priorRows,prepared.ById,token)) is null)return null;
         var snapshot=old with {Cursor=terminal.Cursor,Data=projected,Financial=financial,Markup=newMarkup,PlanLeaf=leaf,
             Suppliers=roles,Cells=cells,Palette=palette,OrdinarySales=sales};
-        var prepared=PrepareMaterialsProjection(projected,material.Options,token,previousCounts:material.Counts);
         return new(source,terminal,Materials:snapshot,MaterialsProjection:prepared);
     }
     private static bool MatchesMaterialCreationRoles(ScopedMaterialsSupplierBasis before,ScopedMaterialsSupplierBasis after,
