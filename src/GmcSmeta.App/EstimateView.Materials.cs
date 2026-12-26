@@ -354,7 +354,12 @@ public partial class EstimateView
         bool clearExistingPlan = false, IReadOnlySet<MaterialsRow>? visibleRows = null, bool supplierGroupCreation = false,
         bool probeReadback = false, bool pendingKnownFirstSupplier = false)
     {
-        if (_scopedCellBurst is {AdoptedPrefix:not null} && (!inline && !probeReadback || field!="price")) return null;
+        if (_scopedCellBurst is {AdoptedPrefix:not null} adopted && (!inline && !probeReadback || field!="price" &&
+            // A warm price→quantity prefix may retain only a proved distinct
+            // pending scalar tail. Leave menu/group/readback probes gated.
+            !(inline && field=="qty" && adopted.Accepted.Count is 2 or 3 &&
+                ExactWarmSaleQuantityTail(adopted) && !adopted.Accepted.Any(a=>a.Id==row.PositionId) &&
+                adopted.Accepted.All(a=>!a.Completion.IsCompleted && a.ConfirmedReceipt is null)))) return null;
         if (_estimate is not { } estimate ||
             !(ScopedEstimateReady(estimate) || field=="supplier" && pendingKnownFirstSupplier &&
                 PendingFirstMaterialSupplier(row) is not null || inline && (MaterialNoteAfterDiscount(row,field,
