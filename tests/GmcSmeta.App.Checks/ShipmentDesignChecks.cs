@@ -74,16 +74,19 @@ internal static class ShipmentDesignChecks
         Require(search.ActualHeight >= 32 - Tolerance && search.ActualHeight <= 44,
             $"SHIP-VIS-01: adaptive search height is {search.ActualHeight:0.#}, outside the 32-44 DIP field range.");
 
-        var loupe = Descendants(host).OfType<Viewbox>().Single();
-        var loupePath = Descendants(loupe).OfType<System.Windows.Shapes.Path>().Single();
+        var templateChrome = (Grid)search.Template.FindName("SearchChrome", search);
+        Require(!GridSearchChrome.GetEnabled(search) && !templateChrome.IsVisible,
+            "SHIP-VIS-01: legacy external search chrome must not share a visible template chrome.");
+        var loupePath = Descendants(host).OfType<System.Windows.Shapes.Path>()
+            .Single(path => path.IsVisible && ReferenceEquals(path.Data,pane.FindResource("GlyphSearch")));
         Require(ReferenceEquals(loupePath.Data, pane.FindResource("GlyphSearch")),
             "SHIP-VIS-01: the search loupe is not the original GlyphSearch geometry.");
         Require(ColorOf(loupePath.Stroke) == Color.FromRgb(0x94, 0xA3, 0xB8),
             $"SHIP-VIS-01: loupe stroke is {ColorOf(loupePath.Stroke)}, expected #94A3B8.");
-        var placeholder = Descendants(host).OfType<TextBlock>().Single(t => t.Text == "Найти…");
+        var placeholder = host.Children.OfType<TextBlock>().Single(t => t.Text == "Найти…");
         Require(placeholder.Visibility == Visibility.Visible,
             "SHIP-VIS-01: the empty-search placeholder must be visible.");
-        var clear = Descendants(host).OfType<Button>().Single();
+        var clear = host.Children.OfType<Button>().Single();
         Require(clear.Visibility == Visibility.Collapsed,
             "SHIP-VIS-01: the clear button must be hidden while the search is empty.");
         Require(ReferenceEquals(clear.ContentTemplate, pane.FindResource("IconOnlyX")),
@@ -95,8 +98,9 @@ internal static class ShipmentDesignChecks
         fixture.Flush();
         Require(search.Text == "ф315" && placeholder.Visibility == Visibility.Collapsed,
             "SHIP-VIS-01: typing must hide the placeholder.");
-        Require(clear.Visibility == Visibility.Visible,
-            "SHIP-VIS-01: typing must reveal the clear button.");
+        Require(clear.Visibility == Visibility.Visible &&
+            Descendants(host).OfType<Button>().Count(b => b.IsVisible && Equals(b.Content,clear.Content)) == 1,
+            "SHIP-VIS-01: typing must reveal exactly one visible clear button.");
         clear.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
         fixture.Flush();
         Require(search.Text == "", $"SHIP-VIS-01: clear left '{search.Text}' in the search box.");
