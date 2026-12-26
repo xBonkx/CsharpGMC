@@ -280,7 +280,7 @@ public partial class EstimateView
         _visibleEstimateMode == "estimate" && EstimateTablePanel.IsVisible &&
         _estimate is not null && _scopedCursor is { IsPartial: false } owner &&
         NeedsMaterialsPrewarm(owner.ProtocolEpoch) && !_inlineStagesOn &&
-        !_materialsLoading && !_materialsBusy && _costTabSavingMode is null &&
+        !_scopedPositionRemovalPreparing && !_materialsLoading && !_materialsBusy && _costTabSavingMode is null &&
         !_reloadTimer.IsEnabled && !_refreshing && !_reloadAfterAttach && !_serverConflict &&
         Volatile.Read(ref _pendingWrites) == 0 && !_saveAwaitingReadback && !_cellSaveQueue.Blocked &&
         CanReadSettledEstimate && !HasCellRecovery && !HasActiveCostGridEdit() &&

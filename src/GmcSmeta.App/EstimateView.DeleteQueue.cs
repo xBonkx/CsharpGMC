@@ -15,9 +15,10 @@ public partial class EstimateView
     }
 
     private PositionDeleteSession? _positionDeleteSession;
+    private bool _scopedPositionRemovalPreparing;
 
     private bool CanRemoveScopedPosition(IReadOnlyList<EditableEstimateRow> selection) =>
-        selection.Count is >0 and <=EstimateDragPlan.MaxPositions &&
+        !_scopedPositionRemovalPreparing && selection.Count is >0 and <=EstimateDragPlan.MaxPositions &&
         EstimateGrid.SelectedItem is EditableEstimateRow primary && selection.Any(row=>ReferenceEquals(row,primary)) &&
         _estimate is { MoneyFromStages:false,NativePositionOrders:not null } snapshot &&
         ScopedExcelReplacementContextReady(snapshot) && ScopedOrderViewReady && !HasNestedCacheActivity &&
@@ -48,10 +49,25 @@ public partial class EstimateView
             !_inlineStagesOn && EstimateWriteStateCurrent() && ScopedOrderViewReady && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
             _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true;
         bool Current()=>OwnerCurrent() && ScopedEstimateReady(snapshot);
+        bool ConfirmCurrent()
+        {
+            if(Current())return true;
+            // No write has been submitted. Report refusal only on this exact
+            // visible owner, never on a document/tab opened while preparing.
+            if(!_detached && IsLoaded && IsVisible && EstimateTablePanel.IsVisible && _visibleEstimateMode=="estimate" &&
+                ReferenceEquals(snapshot,_estimate) && ReferenceEquals(window,Window.GetWindow(this)) &&
+                _scopedSession==session && _scopedEstimateVisit==visit && _scopedReadNonce==nonce && _sqlConnectionString==connection)
+                SetStatus("Удаление не начато: выделение или данные изменились. Проверьте строки и повторите команду.",true);
+            return false;
+        }
+        // A scheduled passive Materials read used to start during the worker
+        // await and invalidate Current() before the confirmation was shown.
+        // This is a local Del reentry/prewarm fence, not a document write lock.
+        _scopedPositionRemovalPreparing=true;
         try
         {
             var command=await SqlEstimateIdentityCommand.PreparePositionRemovalAsync(connection,original,money.Original,snapshot,sources,cursor,session);
-            if(!Current())return;
+            if(!ConfirmCurrent())return;
             var names=sources.OrderBy(row=>row.SortKey).Select(row=>row.Name).ToArray();
             var physical=command.Intent.Changes.Select(change=>change.Target.Id).ToArray();
             // Build from the same immutable snapshot and the prepared command's
@@ -62,7 +78,9 @@ public partial class EstimateView
                     ? EstimateDeletePreview.TryCreate(snapshot,physical) : null;
                 return (priced??EstimateDeletePreview.TryHideRows(snapshot,physical),priced is null);
             });
-            if(!Current() || new DeletePositionsDialog(names,physical.Length-names.Length){Owner=window}.ShowDialog()!=true || !Current())return;
+            if(!ConfirmCurrent())return;
+            if(new DeletePositionsDialog(names,physical.Length-names.Length){Owner=window}.ShowDialog()!=true)return;
+            if(!ConfirmCurrent())return;
             EditableEstimateRow[]? afterSelection=null;
             bool SameView()=>!_detached && IsLoaded && EstimateTablePanel.IsVisible &&
                 visit==_scopedEstimateVisit && ReferenceEquals(window,Window.GetWindow(this)) && ReferenceEquals(snapshot,_estimate);
@@ -88,6 +106,13 @@ public partial class EstimateView
                 ownerBeforeAdmission:OwnerCurrent,recoveryPositions:physical,displayAccepted:Begin,cellOutcome:Complete);
         }
         catch(Exception ex){if(Current())ShowPositionDeleteError(ex.Message);}
+        finally
+        {
+            _scopedPositionRemovalPreparing=false;
+            // Reoffer the one normal idle prewarm if its callback was deferred.
+            // Its original owner/epoch/settled gate still decides whether to read.
+            ScheduleMaterialsPrewarm();
+        }
     }
 
     // This is the ONLY exception to the general pending-write fence:
