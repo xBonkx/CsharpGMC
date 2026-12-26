@@ -356,7 +356,7 @@
             </DataGrid>
 
             <!-- итоги одной строкой (когда плитки свернуты) + объём выделенного -->
-            <Grid Grid.Row="4" Margin="2,3,0,0">
+            <Grid x:Name="ActTotalsStrip" Grid.Row="4" Margin="2,3,0,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto" MaxWidth="240"/>

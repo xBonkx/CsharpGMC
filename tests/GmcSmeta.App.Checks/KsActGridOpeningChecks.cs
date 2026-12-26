@@ -147,11 +147,16 @@ internal static class KsActGridOpeningChecks
                     ((Button)owner.FindName("PropsButton")).IsEnabled || !staged.SequenceEqual(rows.Take(staged.Count)))
                     throw new Exception("Checked linked first viewport or read-only gate: " + mode);
                 var first = line.Text;
+                var strip = (Grid)owner.FindName("ActTotalsStrip");
                 if (mode == "foreign" ? line.IsVisible : !line.IsVisible ||
                     !new[] { act.Materials, act.Smr, act.Total, signed ? peer.Total : act.Total, 904.67m }
                         .All(amount => first.Contains(Money.Format(amount))) ||
                     !first.Contains((signed ? "20%" : "5%")))
-                    throw new Exception("Exact signed/draft amount not displayed in first frame: " + mode + ": " + first);
+                    throw new Exception($"Exact signed/draft amount not displayed in first frame: {mode}: {first}; " +
+                        $"strip={strip.Visibility}/{strip.IsVisible}; line={line.Visibility}/{line.IsVisible}; " +
+                        $"inlines={line.Inlines.Count}; owner={type.GetField("_contractId", flags)!.GetValue(owner)}; " +
+                        $"native={exact.NativeOwner}; header={footer.Act.ContractId}/{footer.Act.Id}; totals={footer.Totals.Id}; " +
+                        $"partial={cursor.IsPartial}; tile visibility={((FrameworkElement)owner.FindName("TilesPanel")).Visibility}");
                 if (mode == "cancel") sameOwner = false;
                 native.SetResult(rows);
                 Program.PumpUntil(() => paint.IsCompleted, "linked KS-2 footer");

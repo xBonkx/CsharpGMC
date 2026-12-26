@@ -185,13 +185,17 @@ public partial class ActsEditorView
                 bool Owns() => Active() && current() && ReferenceEquals(ActGrid.ItemsSource, source);
                 if (Owns())
                 {
+                    EditorRoot.Visibility = Visibility.Visible;
+                    if (!Owns()) return await complete();
+                    ActLoadingPanel.Visibility = Visibility.Collapsed;
+                    if (!Owns()) return await complete();
                     // Do not publish a header, editor, signature action or a SQL owner early.
                     // Expose only the canonical compact line, after the exact linked sheet
                     // and collection agree. The normal handoff restores the user's tile mode.
                     if (linkedFooter is { } footer && cursor is { IsPartial:false } &&
                         sheet.NativeOwner == (footer.Act.ContractId, footer.Act.Id) &&
                         footer.Act.ContractId == _contractId && footer.Act.Id == opening.ActId &&
-                        footer.Totals.Id == _contractId && TotLine.Parent is Grid strip)
+                        footer.Totals.Id == _contractId)
                     {
                         opening.Undo.Push(() =>
                         {
@@ -201,17 +205,13 @@ public partial class ActsEditorView
                                 TotLine.Visibility = Visibility.Collapsed;
                             }
                         });
-                        RenderActTotalsLine(footer, Owns);
-                        if (!Owns()) return await complete();
                         SelectionQty.Visibility = Visibility.Collapsed;
                         if (!Owns()) return await complete();
-                        strip.Visibility = Visibility.Visible;
+                        ActTotalsStrip.Visibility = Visibility.Visible;
+                        if (!Owns()) return await complete();
+                        RenderActTotalsLine(footer, Owns);
                         if (!Owns()) return await complete();
                     }
-                    EditorRoot.Visibility = Visibility.Visible;
-                    if (!Owns()) return await complete();
-                    ActLoadingPanel.Visibility = Visibility.Collapsed;
-                    if (!Owns()) return await complete();
                     if (projected is not null)
                     {
                         ActGrid.UpdateLayout();
