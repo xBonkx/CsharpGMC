@@ -69,7 +69,7 @@ internal sealed class SqlStageRenameCommand : ISqlWriteAdapter
         var lifecycleHint = protectLifecycleKeys ? " WITH (HOLDLOCK,FORCESEEK)" : "";
         using var cmd = new SqlCommand($$"""
             SELECT pm.epoch,f.object_id,f.name,s.name,f.agreement_id,
-                   CONVERT(varchar(16),g.row_version,2),f.company_id
+                   {{SqlSectionOrderOriginal.AgreementVersionHexSql}},f.company_id
             FROM dbo.contracts s
             JOIN dbo.contracts f ON f.id=s.stage_of AND f.object_id=s.object_id
             JOIN dbo.objects o ON o.id=f.object_id

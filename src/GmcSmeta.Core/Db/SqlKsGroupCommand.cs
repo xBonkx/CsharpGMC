@@ -140,7 +140,7 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
     private static (Guid Epoch,long AgreementId,string AgreementVersion) ReadIdentity(
         SqlConnection conn,SqlTransaction tx,long document,CancellationToken token=default)
     {
-        using var cmd=new SqlCommand("SELECT pm.epoch,g.id,CONVERT(varchar(16),g.row_version,2) "+
+        using var cmd=new SqlCommand($"SELECT pm.epoch,g.id,{SqlSectionOrderOriginal.AgreementVersionHexSql} "+
             "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id "+
             "JOIN dbo.agreements g ON g.id=c.agreement_id AND g.object_id=c.object_id "+
             "CROSS JOIN dbo.gmc_write_protocol pm WHERE c.id=@id AND c.kind IN (N'main',N'dop') "+

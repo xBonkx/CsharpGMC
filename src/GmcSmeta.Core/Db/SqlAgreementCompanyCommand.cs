@@ -89,7 +89,7 @@ internal sealed class SqlAgreementCompanyCommand : ISqlWriteAdapter
         var hold = write ? " WITH(HOLDLOCK)" : "";
         var own = write ? " WITH(UPDLOCK,HOLDLOCK)" : "";
         using var cmd = new SqlCommand($$"""
-            SELECT CONVERT(varchar(16),a.row_version,2),a.company_id,a.contractor_full,a.contractor_post,a.contractor_name
+            SELECT {{SqlSectionOrderOriginal.AgreementVersionHexSqlForA}},a.company_id,a.contractor_full,a.contractor_post,a.contractor_name
             FROM dbo.agreements a{{own}} JOIN dbo.objects o{{hold}} ON o.id=a.object_id AND o.archived=0
             WHERE a.id=@id AND a.object_id=@object AND a.archived=0
             """, conn, tx);

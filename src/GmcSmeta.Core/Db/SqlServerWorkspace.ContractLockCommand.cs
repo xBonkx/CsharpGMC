@@ -248,7 +248,7 @@ public static partial class SqlServerWorkspace
                 (includeContent
                     ? ",c.name,c.number,c.[date],c.ks_site_part,c.annex_number,c.smr_mode,c.vat_rate,c.smr_amount," +
                       "c.smr_percent,c.transport_amount,c.pnr_amount,c.declared_material,c.declared_total,c.discount_percent," +
-                      "c.stage_sum,c.kp_phase,c.m2_mode,o.name,co.name,CONVERT(varchar(16),g.row_version,2),t.[key],t.rules," +
+                      $"c.stage_sum,c.kp_phase,c.m2_mode,o.name,co.name,{SqlSectionOrderOriginal.AgreementVersionHexSql},t.[key],t.rules," +
                       "b.id,b.object_id,b.kind,b.agreement_id,b.number,b.locked,b.stage_rest,b.company_id," +
                       "pdoc.id,pdoc.object_id,pdoc.kind,pdoc.agreement_id,pdoc.number,pdoc.locked,pdoc.stage_rest,pdoc.company_id"
                     : "") +

@@ -206,7 +206,7 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     private static Original Read(SqlConnection conn,SqlTransaction tx,long contract,CancellationToken token=default)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contract,token);
-        using var cmd=new SqlCommand("SELECT pm.epoch,c.object_id,g.id,CONVERT(varchar(16),g.row_version,2),"+
+        using var cmd=new SqlCommand($"SELECT pm.epoch,c.object_id,g.id,{SqlSectionOrderOriginal.AgreementVersionHexSql},"+
             "c.base_contract_id,c.discount_percent,o.name,t.rules FROM dbo.contracts c "+
             SqlActChargeOriginal.DocumentJoins+" LEFT JOIN dbo.tags t ON t.[key]=c.form "+
             "WHERE c.id=@id AND c.locked=0 "+SqlActChargeOriginal.DocumentEligibility+

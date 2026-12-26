@@ -391,7 +391,7 @@ public static partial class SqlServerWorkspace
                 cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = agreement;
                 var range = write ? ",HOLDLOCK" : "";
                 cmd.CommandText += $$"""
-                    SELECT CONVERT(varchar(16),g.row_version,2)
+                    SELECT {{SqlSectionOrderOriginal.AgreementVersionHexSql}}
                     FROM dbo.agreements g{{hold}} WHERE g.id=@agreement AND g.object_id=@object AND g.archived=0
                       AND NOT EXISTS (SELECT 1 FROM dbo.contracts member WITH(FORCESEEK(IX_s1_subject_member(agreement_id)){{range}})
                         JOIN dbo.acts a WITH(FORCESEEK(IX_s1_subject_acts(contract_id)){{range}}) ON a.contract_id=member.id

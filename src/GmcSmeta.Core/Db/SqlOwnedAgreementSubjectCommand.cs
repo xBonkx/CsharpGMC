@@ -187,7 +187,7 @@ internal sealed class SqlOwnedAgreementSubjectCommand : ISqlWriteAdapter
         // The only permitted identifiers come from the closed two-field choice.
         var column=key.Address ? "customer_address" : "subject";
         if(key.Address) collateral=collateral.Replace("a.customer_address","a.subject",StringComparison.Ordinal);
-        var version=key.Address ? ",CONVERT(varchar(16),a.row_version,2)" : "";
+        var version=key.Address ? $",{SqlSectionOrderOriginal.AgreementVersionHexSqlForA}" : "";
         var addressOwner=key.Address ? " AND DATALENGTH(c.form)=0 AND DATALENGTH(c.annex_number)=0" +
             " AND (c.company_id=a.company_id OR c.company_id IS NULL AND a.company_id IS NULL)" : "";
         var actFilter=key.Address ? "" : " AND signed=1";

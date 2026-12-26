@@ -30,6 +30,60 @@ public sealed class SummaryAgreementRowVersionTests
         }
     }
 
+    [Theory]
+    [InlineData("SqlActChargeCommand", "g")]
+    [InlineData("SqlActLifecycleCommand", "g")]
+    [InlineData("SqlAgreementCompanyCommand", "a")]
+    [InlineData("SqlContractDiscountCommand", "g")]
+    [InlineData("SqlFinancialGraphCommand.HistoricalKpSale", "g")]
+    [InlineData("SqlKsCustomerSignerCommand", "a")]
+    [InlineData("SqlKsGroupCommand", "g")]
+    [InlineData("SqlKsSitePartCommand", "g")]
+    [InlineData("SqlOwnedAgreementSubjectCommand", "a")]
+    [InlineData("SqlServerWorkspace.ContractHeaderCommand", "g")]
+    [InlineData("SqlServerWorkspace.ContractLockCommand", "g")]
+    [InlineData("SqlStageCreationCommand", "g")]
+    [InlineData("SqlStageRenameCommand", "g")]
+    public void LegalOwnerReaderUsesCanonicalProjectionForItsPhysicalAlias(string file, string alias)
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", file + ".cs"));
+        var member = alias == "a" ? nameof(SqlSectionOrderOriginal.AgreementVersionHexSqlForA)
+            : nameof(SqlSectionOrderOriginal.AgreementVersionHexSql);
+        Assert.Contains("{" + nameof(SqlSectionOrderOriginal) + "." + member + "}", source);
+        Assert.DoesNotContain("CONVERT(varchar(16)," + alias + ".row_version,2)", source);
+        Assert.Equal($"CONVERT(varchar(16),CONVERT(binary(8),{alias}.row_version),2)",
+            alias == "a" ? SqlSectionOrderOriginal.AgreementVersionHexSqlForA : SqlSectionOrderOriginal.AgreementVersionHexSql);
+    }
+
+    [Theory]
+    [InlineData("00000000000007D3", "00000000000007D4")]
+    [InlineData("FF000000000007D3", "FE000000000007D3")]
+    public void StageIntentAndCardSignerKeepExactOriginalAndRejectPeerVersion(string native, string peer)
+    {
+        var epoch = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var nonce = Guid.NewGuid().ToString("N");
+        var stage = new SqlStageRenameCommand.Original(epoch, 7, 23, 24, "Parent", "Original", 9, native, 4);
+        var target = new SqlWriteTarget(SqlWriteEntity.Agreement, 9, "row_version");
+        SqlWriteValue Expected(SqlStageRenameCommand.Original owner) =>
+            SqlStageRenameCommand.CreateOwnedSchema32(nonce, owner, "Next", operation, session)
+                .Intent.Expectations.Single(x => x.Target == target).Expected;
+        Assert.Equal(SqlWriteValue.From(native), Expected(stage));
+        Assert.NotEqual(Expected(stage), Expected(stage with { AgreementVersion = peer }));
+
+        var card = new SqlOwnedAgreementSubjectCommand.Original(epoch, 7, 9, 23, "A1", "Address")
+            { Address = true, RowVersion = native };
+        var signer = new SqlKsCustomerSignerCommand.Basis(epoch, 23, 7, 9, "A1", "", native, "Original");
+        Assert.True(SqlKsCustomerSignerCommand.MatchesCard(signer, card));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlKsCustomerSignerCommand.CreateCardSigner(nonce, signer,
+            card with { RowVersion = peer }, SqlKsCustomerSignerCommand.Field.Name, "Next", operation, session));
+    }
+
     [Fact]
     public void NativeOwnerReceiptKeepsAllLeadingZerosAndDistinguishesNextAgreementVersion()
     {

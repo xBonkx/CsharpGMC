@@ -125,7 +125,7 @@ internal sealed class SqlKsSitePartCommand : ISqlWriteAdapter
              c.pnr_cost,c.consumables_cost,c.other_cost,c.reserve_cost,c.locked_by,c.locked_at,c.discount_percent
             """ : "";
         using var cmd=new SqlCommand($$"""
-            SELECT c.kind,c.base_contract_id,c.number,c.annex_number,CONVERT(varchar(16),g.row_version,2),c.ks_site_part{{controls}}
+            SELECT c.kind,c.base_contract_id,c.number,c.annex_number,{{SqlSectionOrderOriginal.AgreementVersionHexSql}},c.ks_site_part{{controls}}
             FROM dbo.contracts c{{row}} JOIN dbo.agreements g{{shared}} ON g.id=c.agreement_id AND g.object_id=c.object_id
             JOIN dbo.objects o{{shared}} ON o.id=c.object_id
             WHERE c.id=@id AND c.object_id=@owner AND g.id=@agreement AND g.archived=0 AND o.archived=0

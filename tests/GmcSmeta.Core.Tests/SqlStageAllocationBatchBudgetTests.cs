@@ -786,7 +786,7 @@ public sealed class SqlStageAllocationBatchBudgetTests
         Assert.Contains($"new(new(SqlWriteEntity.Object, {owner}, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared)", source);
         Assert.DoesNotContain($"new(new(SqlWriteEntity.Object, {owner}, SqlWriteScopeRole.Identity), SqlWriteLockMode.Exclusive)", source);
         var header = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlStageCreationCommand.cs"));
-        Assert.Contains("CONVERT(varchar(16),g.row_version,2),o.name", header);
+        Assert.Contains("{SqlSectionOrderOriginal.AgreementVersionHexSql},o.name", header);
         var objectWriter = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerWorkspace.ObjectHeaderCommand.cs"));
         Assert.Contains("new(new(SqlWriteEntity.Object,ObjectId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive)", objectWriter);
     }

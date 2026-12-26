@@ -68,10 +68,10 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, fullId, token);
         var protectRestTag = rest && allocationMoney is not null;
-        using var cmd = new SqlCommand("""
+        using var cmd = new SqlCommand($"""
             SELECT pm.epoch,f.object_id,f.agreement_id,f.name,f.number,f.[date],f.vat_rate,
                    f.company_id,f.smr_mode,f.smr_percent,f.kp_phase,f.form,f.m2_mode,
-                   CONVERT(varchar(16),g.row_version,2),o.name,
+                   {SqlSectionOrderOriginal.AgreementVersionHexSql},o.name,
                    CASE WHEN @rest=1 THEN f.smr_amount END,
                    CASE WHEN @rest=1 THEN f.transport_amount END,
                    CASE WHEN @rest=1 THEN f.pnr_amount END

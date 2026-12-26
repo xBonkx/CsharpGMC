@@ -126,7 +126,10 @@ internal sealed class SqlSectionOrderOriginal
     // SQL Server timestamp/rowversion needs an explicit binary(8) cast
     // before style 2; converting timestamp straight to varchar emits 8 raw
     // characters instead of the exact 16 hex digits (including leading zeros).
-    internal const string AgreementVersionHexSql = "CONVERT(varchar(16),CONVERT(binary(8),g.row_version),2)";
+    private const string HexPrefix = "CONVERT(varchar(16),CONVERT(binary(8),";
+    private const string HexSuffix = ".row_version),2)";
+    internal const string AgreementVersionHexSql = HexPrefix + "g" + HexSuffix;
+    internal const string AgreementVersionHexSqlForA = HexPrefix + "a" + HexSuffix;
     internal const string OwnedIdentityColumns = $"""
         pm.epoch,c.object_id,c.form,c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
                {AgreementVersionHexSql},c.number,b.number,c.locked,c.stage_of,

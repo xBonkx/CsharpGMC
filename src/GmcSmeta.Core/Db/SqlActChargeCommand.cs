@@ -459,8 +459,8 @@ internal sealed class SqlActChargeOriginal
             formProjection+=",CASE WHEN DATALENGTH(initial_net.[value])<=@maxTextBytes THEN initial_net.[value] END";
         if(captureNativeRequisites)
             formProjection+=string.Concat(RequisiteColumns.Select(column=>$",CONVERT(varbinary(max),a.{column}) AS {column}_native"));
-        using var cmd=new SqlCommand("""
-            SELECT pm.epoch,c.object_id,c.agreement_id,CONVERT(varchar(16),g.row_version,2),
+        using var cmd=new SqlCommand($"""
+            SELECT pm.epoch,c.object_id,c.agreement_id,{SqlSectionOrderOriginal.AgreementVersionHexSql},
                    c.number,c.form,a.number,a.[date],a.period_from,a.period_to,
             """ + " ISNULL(c.smr_mode,N''),c.kind,c.base_contract_id,c.annex_number,b.number," +
             string.Join(",",selection.Select(field=>"a.["+Column(field)+"]")) + ", " + """

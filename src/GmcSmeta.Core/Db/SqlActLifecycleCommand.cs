@@ -161,8 +161,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         var eligibility=SqlActChargeOriginal.DocumentOwnerEligibility+
             " AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) ";
-        using var cmd=new SqlCommand("""
-            SELECT pm.epoch,g.id,CONVERT(varchar(16),g.row_version,2),c.discount_percent,
+        using var cmd=new SqlCommand($"""
+            SELECT pm.epoch,g.id,{SqlSectionOrderOriginal.AgreementVersionHexSql},c.discount_percent,
                 c.vat_rate,c.form,o.name,ft.id,ft.[key],
                 CASE WHEN DATALENGTH(ft.rules)<=@maxTextBytes THEN ft.rules END,c.object_id
             """+" "+"""

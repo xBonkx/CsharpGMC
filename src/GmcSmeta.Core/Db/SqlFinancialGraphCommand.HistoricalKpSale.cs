@@ -57,7 +57,7 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             var h=locked?" WITH(HOLDLOCK)":"";
             return $"""
-                SELECT d.id,d.agreement_id,CONVERT(varchar(16),g.row_version,2)
+                SELECT d.id,d.agreement_id,{SqlSectionOrderOriginal.AgreementVersionHexSql}
                 FROM dbo.contracts c{h} JOIN dbo.contracts d{h} ON d.base_contract_id=c.id
                 JOIN dbo.agreements g{h} ON g.id=d.agreement_id AND g.object_id=c.object_id
                 WHERE c.id=@id AND c.kind=N'kp' AND c.company_id>0 AND c.company_id=g.company_id

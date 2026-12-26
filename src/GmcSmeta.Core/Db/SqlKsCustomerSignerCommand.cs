@@ -243,7 +243,7 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
         // siblings rather than assume that a partial/filtered display lists
         // every derived or attached legal record which the signer would affect.
         using var cmd = new SqlCommand($$"""
-            SELECT c.number,c.annex_number,CONVERT(varchar(16),a.row_version,2),a.cust_name,{{position}},{{organization}}{{collateral}}
+            SELECT c.number,c.annex_number,{{SqlSectionOrderOriginal.AgreementVersionHexSqlForA}},a.cust_name,{{position}},{{organization}}{{collateral}}
             FROM dbo.agreements a{{update}}
             JOIN dbo.objects o{{shared}} ON o.id=a.object_id AND o.archived=0
             JOIN dbo.contracts c{{shared}} ON c.id=@doc AND c.agreement_id=a.id AND c.object_id=o.id
