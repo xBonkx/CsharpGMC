@@ -19,6 +19,10 @@ internal static class SqlSchema32StageTrashChecks
     {
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
         using(var index=new SqlCommand(SqlRuntimeInstaller.LegalIndexDdl,conn,tx)) index.ExecuteNonQuery();
+        // The small Pilot schema also omits four leading native incoming
+        // ranges (systems.contract_id, act_lines.position_id and positions
+        // parent/stage). Use the same reviewed admin preparation as runtime.
+        SqlCatalogPurchaseIndexes.Ensure(conn,tx);
         SqlGeneratedSystemRanges.Ensure(conn,tx);
         SqlDocumentLifecycleRanges.Ensure(conn,tx);
         // PilotSchema intentionally has no legacy metal table. Object trash
