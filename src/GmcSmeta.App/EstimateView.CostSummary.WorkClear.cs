@@ -7,6 +7,80 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    // Source and postimage are display-only. Real save, receipt, inverse and
+    // unknown-COMMIT recovery remain exclusively in the existing command queue.
+    private sealed record SystemTransferFrame(AcceptedMoneyImage Delta,SummaryProjection Before,CostSummaryAmounts.Snapshot After)
+    {
+        internal Action? Withdraw;
+        internal void Outcome(PendingCellOutcome outcome)
+        {
+            if(outcome!=PendingCellOutcome.Confirmed)Withdraw?.Invoke();
+            Withdraw=null;
+        }
+    }
+
+    private static SystemTransferFrame? PrepareSystemTransferFrame(EstimateDocument source,
+        SqlSystemSmrTransferOriginal native,SqlWritePreparedCommand writer,SummaryProjection? baseline)
+    {
+        if(baseline is not {AmountSnapshot:{Exact:true} amounts} ||
+            AcceptedMoneyImage.FromSystemTransfer(source,native,writer,default) is not {} image ||
+            image.ProjectSummary(amounts.Data,amounts,default) is not {Exact:true} after ||
+            !ReferenceEquals(after.Data.Rows,amounts.Data.Rows) || !ReferenceEquals(after.Data.Extra,amounts.Data.Extra))return null;
+        return new(image,baseline,after);
+    }
+
+    private void CaptureAdmittedSystemTransfer(SystemTransferFrame frame,SqlWritePreparedCommand writer,
+        Task<ContractCellSaveQueue.Receipt> completion,CellEditRecoveryLedger.Attempt recovery)
+    {
+        var doc=frame.Delta.Basis;var before=frame.Before;var data=before.AmountSnapshot.Data;
+        if(!ReferenceEquals(frame.Delta.SystemTransferWriter,writer) || _scopedCursor is not {IsPartial:false} owner ||
+            _scopedReadNonce is not {} nonce || _scopedSummaryTransfer is not {OrdinarySystemsAggregate:true} native ||
+            _scopedEstimatePollTimer is null || _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible ||
+            native.Identity.ObjectId!=_objectId || !ReferenceEquals(before,_summaryAggregateBaseline) || _summaryMode!="kp" || _doc.CompanyId is not null ||
+            SummaryGrid is not {} grid || grid.ItemsSource is not {} rows || HasGridEdit(grid))return;
+        var session=_scopedSession;var conn=_sqlConnectionString;var basis=_scopedSummaryCursor;var seen=_summaryFeedObserved;
+        var filter=_summaryTransportFilterVersion;var options=CaptureSummaryProjectionOptions();var kinds=_scopedFeedKinds;
+        var visits=new AcceptedCostVisits(()=>(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit),page=>page switch
+            {"estimate"=>EstimateTablePanel.IsVisible,"summary"=>SummaryPanel.IsVisible,"materials"=>MaterialsPanel.IsVisible,_=>TotalsPanel.IsVisible},()=>_totalsFeedVisit);
+        bool Same(SqlWriteFeedCursor? c)=>c?.IsSameCompletedCheckpoint(owner)==true;
+        bool Source()=>!_detached && ReferenceEquals(doc,_estimate) && ReferenceEquals(owner,_scopedCursor) &&
+            session==_scopedSession && conn==_sqlConnectionString && nonce==_scopedReadNonce && ReferenceEquals(native,_scopedSummaryTransfer) &&
+            ReferenceEquals(before,_summaryAggregateBaseline) && ReferenceEquals(before.AmountSnapshot,_summaryPublishedAmounts) &&
+            ReferenceEquals(data,_costSummaryData) && ReferenceEquals(grid,SummaryGrid) && ReferenceEquals(rows,grid.ItemsSource) &&
+            _summaryMoneyDrafts.Count==0 && _summaryDeferredRows is null && !_summaryProjection.IsPending && !_summarySearchProjection.IsPending &&
+            filter==_summaryTransportFilterVersion && SummaryOptionsStillCurrent(options);
+        bool Stable()=>Source() && OrdinaryEstimateMoneyOwner && !_serverConflict && _scopedUnresolved is null &&
+            _saveError is null && !_summaryBusy && !_summaryLoading && _publishedEstimateRevision==_serverRevision &&
+            _summaryRevision==_serverRevision && ReferenceEquals(owner,_scopedSummaryOwner) && ReferenceEquals(basis,_scopedSummaryCursor) &&
+            ReferenceEquals(basis,_summaryFeedBasis) && Same(basis) && ReferenceEquals(seen,_summaryFeedObserved) && Same(seen) &&
+            Same(_scopedFeedCursor??owner) && ReferenceEquals(kinds,_scopedFeedKinds) && kinds is not null && kinds.Contains(writer.Intent.Kind) &&
+            _summaryFeedKinds?.SetEquals(kinds)==true;
+        bool Owns()=>!completion.IsCompleted && visits.Current && Stable();
+        if(StartStandaloneMoney(doc,owner,nonce,doc.ContractId,writer,completion,recovery,frame.Outcome,Owns,"smr_mode") is not {} tab)return;
+        var warmTotals=CaptureAcceptedWarmTotals(doc,owner,nonce,Stable);
+        bool Target(string mode)=>Owns() && (mode=="summary" || mode=="totals" && warmTotals() ||
+            mode=="estimate" && SharedSaleLayout && PreparedGroupMoneyReady && !_estimateProjectionPublishing && !HasActiveEstimateEdit() &&
+            _rowViewIndex is {} index && ReferenceEquals(index.Rows,_rows) &&
+            frame.Delta.Sections.All(p=>index.FindSection(p.Before.SystemId) is {} row && ReferenceEquals(row.Source,p.Before) && (row.DisplayNote==p.Before.Note || tab.Display is not null && row.DisplayNote==p.After.Note)));
+        tab.WarmDiscountTarget=Target;
+        tab.BeginOwnMove=(from,to)=>Target(to)?visits.Begin(from,to,Stable):null;
+        tab.Delta=Task.FromResult<AcceptedMoneyImage?>(frame.Delta);
+        tab.AcceptedSummarySource=data;
+        KeepAcceptedMoney(tab,frame.Delta.Document,Owns,frame.After);
+        void Paint()
+        {
+            bool Current()=>Owns() && ReferenceEquals(tab,NavigableCellTab) && _visibleEstimateMode=="summary";
+            if(Current())PaintSummaryTileValues(before with {AmountSnapshot=frame.After},_summaryMissingIndex,publicationCurrent:Current,
+                provisionalContract:frame.Delta.Document.Totals);
+        }
+        tab.SummaryOriginReturn=Owns;
+        tab.RestoreSummaryAggregate=Paint;
+        frame.Withdraw=()=>
+        {
+            if(Source())PaintSummaryTileValues(before,_summaryMissingIndex,publicationCurrent:Source);
+        };
+        Paint();
+    }
     internal static SummaryRow[] SummaryNativeClearRows(SummaryRow[] selection, string field, IEnumerable<SqlWriteChange> changes)
     {
         var cleared = changes.Where(c => c.Target.Entity == SqlWriteEntity.Position && c.Target.Field == field &&

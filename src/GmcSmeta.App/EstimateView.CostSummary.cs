@@ -3085,6 +3085,8 @@ public partial class EstimateView
             AttachSaveCloseGuard();
             _scopedWritePending = true;
             Interlocked.Increment(ref _pendingWrites);
+            var baseline=ReferenceEquals(_summaryAggregateBaseline?.AmountSnapshot.Data,data) ? _summaryAggregateBaseline : null;
+            SystemTransferFrame? frame=null;
             SqlWritePreparedCommand prepared;
             try
             {
@@ -3094,7 +3096,10 @@ public partial class EstimateView
                     using var timing = StartupTrace.Measure("summary_smr_transfer_prepare");
                     var command = SqlSystemSmrTransferCommand.CreateOwnedSchema32(nonce, original,
                         Guid.NewGuid(), session, Guid.NewGuid());
-                    return SqlWriteExecutor.Prepare(command.Intent, command);
+                    var write=SqlWriteExecutor.Prepare(command.Intent, command);
+                    try {frame=PrepareSystemTransferFrame(estimate,original,write,baseline);}
+                    catch(Exception ex) when(ex is OverflowException or ArgumentException or InvalidOperationException) {System.Diagnostics.Trace.WriteLine(ex);}
+                    return write;
                 });
             }
             finally
@@ -3106,8 +3111,8 @@ public partial class EstimateView
             }
             if (!Ready())
                 throw new SqlWriteDependencyException("Изменилась смета или сводная. Перенос СМР не отправлен; откройте команду заново.");
-            await SubmitScopedCellAsync(prepared, Array.Empty<long>(), "Перенос СМР", "smr_mode", "По системам",
-                ownerBeforeAdmission: OwnerCurrent);
+            await SubmitScopedEstimateAsync(prepared, "Перенос СМР", "smr_mode", "По системам",
+                ownerBeforeAdmission: OwnerCurrent, cellOutcome: frame is null ? null : frame.Outcome, systemFrame: frame);
         }
         catch (Exception ex)
         {

@@ -257,6 +257,8 @@ public partial class EstimateView
     {
         if (!ReferenceEquals(tab,NavigableCellTab)) return false;
         if (mode == tab.Mode) return true;
+        if(tab.Delta is {IsCompletedSuccessfully:true} system && system.Result?.SystemTransferWriter is not null)
+            return tab.WarmDiscountTarget?.Invoke(mode)==true;
         if (tab.WithdrawSummaryGroup is not null) return mode=="totals" && tab.CompanySummaryTotals?.Current()==true;
         if (mode=="materials" && _submittedDiscountNote is {Tail.Accepted:[{Field:"cost_price"}]} invoice &&
             ReferenceEquals(invoice.Tab,tab) && invoice.Owner()) return true;
@@ -1471,6 +1473,12 @@ public partial class EstimateView
                 foreach (var (old, next) in delta.Sections)
                 {
                     if (!Owns() || index.FindSection(old.SystemId) is not { } section || section.Source != old) return;
+                    if(delta.SystemTransferWriter is not null)
+                    {
+                        undo.Push(()=>section.SetSectionDiscountPreview(null,null));
+                        section.SetSectionDiscountPreview(null,next.Note);
+                        continue;
+                    }
                     if(rootPrefix is not null)
                     {
                         if(!section.OwnsSectionAmountPreview(next.Amount)) return;

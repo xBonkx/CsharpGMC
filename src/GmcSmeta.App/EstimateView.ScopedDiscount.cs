@@ -1990,7 +1990,7 @@ public partial class EstimateView
         string field, string input, int historyDirection = 0, long? recoveryPosition = null,
         IReadOnlyList<long>? recoveryPositions = null, Func<bool>? ownerBeforeAdmission = null,
         Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
-        SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null, SqlFinancialGraphOriginal? checkedInverseBasis = null, HeaderTotalsHistoryInput? headerHistory = null)
+        SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null, SqlFinancialGraphOriginal? checkedInverseBasis = null, HeaderTotalsHistoryInput? headerHistory = null, SystemTransferFrame? systemFrame = null)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
@@ -2057,6 +2057,8 @@ public partial class EstimateView
         try
         {
             var outcome = await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission, displayAccepted,
+                historyDirection==0 && systemFrame is not null && ReferenceEquals(systemFrame.Delta.SystemTransferWriter,prepared) ?
+                    completion=>CaptureAdmittedSystemTransfer(systemFrame,prepared,completion,recovery) :
                 historyDirection==0 && _visibleEstimateMode=="summary" && cellOutcome is not null && StandaloneSummaryGroupWriter(prepared) ?
                     completion=>CaptureAdmittedSummaryGroup(prepared,completion,recovery,cellOutcome) :
                 field is not ("price" or "cost_price") || cellOutcome is null ? null :
