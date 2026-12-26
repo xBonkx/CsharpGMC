@@ -133,7 +133,13 @@ public sealed class VisibleTotalsTransportSubmitTests
         Assert.Contains("pending.Visit == _totalsFeedVisit",pane);
         Assert.Contains("!RetainingAcceptedCellTab || !CanRetainTotalsDisplay(pending)",pane);
         Assert.Contains("ReferenceEquals(read,_totalsPublishedRead)",visual);
-        Assert.Contains("outcome == PendingCellOutcome.Confirmed || TotalsGrid?.IsVisible != true",visual);
+        Assert.Contains("bool Owned() => ReferenceEquals(pending, _totalsPendingDisplay)",visual);
+        var settle = visual[visual.IndexOf("item.Outcome = outcome;",StringComparison.Ordinal)..];
+        Assert.Contains("if (outcome == PendingCellOutcome.Confirmed) return;",settle);
+        Assert.Contains("item.Row.SetPendingDisplay(column, outcome == PendingCellOutcome.Uncertain ? display + \" ?\" : null)",settle);
+        Assert.Contains("if (Owned()) pending.RestoreTiles?.Invoke();",settle);
+        Assert.Contains("bool CurrentDisplay() => isOwned() && SameDisplay() && transport.OwnerCurrent()",visual);
+        Assert.Contains("ReferenceEquals(view.TotalsGrid.ItemsSource, source) && _contractId == contract",visual);
         Assert.DoesNotContain("AppendDirectFifo",visual);
     }
 

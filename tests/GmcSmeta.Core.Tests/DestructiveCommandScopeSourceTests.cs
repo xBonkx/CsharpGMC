@@ -101,7 +101,10 @@ public sealed class DestructiveCommandScopeSourceTests
         var receipt=lifecycle.IndexOf("return new(intent,applied);",final,StringComparison.Ordinal);
         Assert.True(native>=0 && write>native && final>write && receipt>final);
         Assert.Contains("after.Acts.Select(NativeAct)",lifecycle);
-        Assert.Contains("after.Storage!.Ledger : after.Storage!.Order",lifecycle);
+        Assert.Contains("item.Target.Field==\"ks3_explicit\"",lifecycle);
+        Assert.Contains("after.Storage!.Ledger : item.Target.Field==\"ks3_optional_deductions\"",lifecycle);
+        Assert.Contains("? after.Storage!.OptionalDeductions : after.Storage!.Order",lifecycle);
+        Assert.Contains("if(!actual.Equals(item.Desired))",lifecycle);
         Assert.Contains("p.Shared || p.RetainOnDelete",lifecycle);
         Assert.Contains("peerLines!=ReadNativeDeletionLines",lifecycle);
         var extra=Source("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
