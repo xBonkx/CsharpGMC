@@ -20,7 +20,9 @@ public sealed class SqlLinkedIndependentQuantityTests
         var original=new SqlEstimateIdentityOriginal(nonce,owner,new long[]{10,20}.Select(id=>
             new SqlEstimateIdentityOriginal.Row(id,3L,null,null,false,V("A"),V("m"),V(19L),V(2d),V(null),V(null),V("{}")))){EstimateCells=true};
         var graph=new SqlLinkedFinancialGraph.Snapshot(1,new Dictionary<SqlWriteTarget,SqlWriteValue>{
-            [new(SqlWriteEntity.Contract,4,"stage_of")]=V(1L)});
+            [new(SqlWriteEntity.Contract,4,"stage_of")]=V(1L),
+            [new(SqlWriteEntity.Position,10,"qty")]=V(2d),[new(SqlWriteEntity.Position,20,"qty")]=V(2d),
+            [new(SqlWriteEntity.Position,10,"price")]=V(10d),[new(SqlWriteEntity.Position,20,"price")]=V(10d)});
         var financial=new SqlFinancialGraphOriginal(nonce,owner,graph){EstimateCells=true};
         EstimateRow Row(int id)=>new(RowKind.Position,1,id,id,false,"1","A","m",2m,10m,20m,null,false,"")
             {SystemId=3,Formulas="{}"};
@@ -65,6 +67,32 @@ public sealed class SqlLinkedIndependentQuantityTests
         Assert.Null(proof.OwnReceipts(original,floor,Page(),writes.Reverse().ToArray(),session));
         Assert.Null(proof.OwnReceipts(original,floor,Page(true),writes,session));
         Assert.Null(proof.OwnReceipts(original,floor,Page(),writes.Take(1).ToArray(),session));
+        // Retaining the source-reference stamped sparse row must NOT compare an old raw
+        // quantity to the new one. Check raw postimages explicitly: equal formatted values
+        // without the native decoder evidence or a changed price/name cannot acquire admission.
+        var delta=proof.OwnReceipt(a,ra,session,original)!;
+        var native=original.AfterOwnCompanyQuantity(nonce,owner,original.Rows[10] with {Quantity=delta.After},delta)!;
+        var terminal=financial with {Graph=graph.ProjectCell(new(delta.Target,delta.Before,delta.After))};
+        EstimateRow Post(double rawQty,double rawPrice,string? name=null)
+        {
+            var fresh=Row(10) with {Qty=4,Amount=40,Name=name??"A"};
+            return fresh.CaptureNativeSaleInputs(Totals.NativeClientValues.Read(rawQty,rawPrice,null));
+        }
+        EstimateDocument Published(EstimateRow row)=>doc with {Rows=[row,rows[1]],PositionsInOrder=[row,rows[1]]};
+        var fresh=Post(4d,10d);var published=Published(fresh);var head=Page().Cursor;
+        var effects=new Dictionary<long,SqlWriteAppliedChange>{{10,delta}};
+        var retained=proof.Retain(native,terminal,published,head,effects,default);
+        Assert.NotNull(retained);
+        Assert.True(retained!.FromOwnReadback);
+        Assert.True(retained.CanReserve(native,terminal,published,head,fresh));
+        Assert.True(retained.CanReserve(native,terminal,published,head,rows[1]));
+        Assert.False(retained.CanReserve(original,terminal,published,head,fresh));
+        Assert.False(retained.CanReserve(native,financial,published,head,fresh));
+        Assert.Null(proof.Retain(native,terminal,Published(Post(2d,10d)),head,effects,default));
+        Assert.Null(proof.Retain(native,terminal,Published(Post(4d,10.00000000001d)),head,effects,default));
+        Assert.Null(proof.Retain(native,terminal,Published(Post(4d,10d,"other")),head,effects,default));
+        Assert.Null(proof.Retain(native,terminal,Published(fresh with{}),head,effects,default));
+        Assert.Null(proof.Retain(native,financial,published,head,effects,default));
         var inverse=a.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,ra),Guid.NewGuid());
         Assert.True(inverse.IsLinkedIndependentQuantity);
         Assert.Contains(inverse.Intent.Expectations,Fixed);

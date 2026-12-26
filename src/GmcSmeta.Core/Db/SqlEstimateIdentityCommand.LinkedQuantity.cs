@@ -183,9 +183,14 @@ internal sealed partial class SqlEstimateIdentityCommand
                 if(!roots.TryGetValue(r.Id,out var old))continue;
                 if(changes.TryGetValue(r.Id,out var change))
                 {
-                    if(!MatchesAmount(change.After,r.Qty) || r.Amount!=Money.Amount(r.Qty,r.Price) ||
+                    var qty=Target(r.Id,"qty");var price=Target(r.Id,"price");
+                    if(!native.Rows.TryGetValue(r.Id,out var post) || !identity.MatchesOwnCompanyQuantity(native.Nonce,native.Owner,post,change) ||
+                        !financial.Graph.Cells.TryGetValue(qty,out var from) || !from.Equals(change.Before) ||
+                        !terminal.Graph.Cells.TryGetValue(qty,out var to) || !to.Equals(change.After) ||
+                        !financial.Graph.Cells.TryGetValue(price,out var oldPrice) || !terminal.Graph.Cells.TryGetValue(price,out var newPrice) ||
+                        !oldPrice.Equals(newPrice) || !MatchesAmount(change.After,r.Qty) || r.Amount!=Money.Amount(r.Qty,r.Price) ||
                         (r with {Qty=old.Qty,Amount=old.Amount})!=old ||
-                        r.NativeReadValues is not {} raw || !raw.MatchesSaleBefore("qty",change.After))return null;
+                        r.NativeReadValues is not {} raw || !raw.MatchesSaleBefore("qty",change.After) || !raw.MatchesSaleBefore("price",newPrice))return null;
                 }
                 else if(!ReferenceEquals(r,old))continue;
                 if(!kept.TryAdd(r.Id,r))return null;
