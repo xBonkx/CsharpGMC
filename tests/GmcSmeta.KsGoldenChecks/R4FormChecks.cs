@@ -83,14 +83,9 @@ internal static partial class Program
             }
         }
         CheckCodes(book);
-        using (var savedCodes = new MemoryStream())
-        {
-            book.SaveAs(savedCodes);
-            savedCodes.Position = 0;
-            using var reopenedCodes = new XLWorkbook(savedCodes);
-            CheckCodes(reopenedCodes);
-        }
-        Roundtrip(book, "r4_ORIGINAL_FORM.xlsx", writeArtifact: true);
+        // ClosedXML retains its last SaveAs stream; reuse the one roundtrip
+        // for the original form, artifact and persisted fixed-code assertions.
+        Roundtrip(book, "r4_ORIGINAL_FORM.xlsx", writeArtifact: true, verifyReopened: CheckCodes);
         var newPackage = package with { Scope = package.Scope with
             { OptionalDeductionsActIds = package.Report.Acts.Select(a => a.Id).ToHashSet() } };
         using var fresh = KsCustomerForms.Create(newPackage);
