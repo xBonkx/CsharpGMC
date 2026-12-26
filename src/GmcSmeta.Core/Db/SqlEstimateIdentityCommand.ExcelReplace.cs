@@ -168,9 +168,13 @@ internal sealed partial class SqlEstimateIdentityCommand
         SqlEstimateIdentityOriginal original,SqlFinancialGraphOriginal financial,IReadOnlyList<ExcelReplacement> replacements,
         SqlWriteFeedCursor shown,SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,Guid session,Guid operation,
         SqlSectionOrderOriginal? sections,CancellationToken ct,SqlSummaryWorkbookRetainedProcurement? retainedProcurement=null,
-        IReadOnlyDictionary<long,SqlSummaryWorkbookRetainedProcurement>? retainedProcurements=null)
+        IReadOnlyDictionary<long,SqlSummaryWorkbookRetainedProcurement>? retainedProcurements=null,
+        SqlSummaryWorkbookLegalTransportLink? legalTransport=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(legalTransport is not null && (retainedProcurement is not null || retainedProcurements is {Count:>0} ||
+            !ExactLegalTransportLink(original.Owner,original.Nonce,operation,session,legalTransport)))
+            throw InvalidReplacementTerms();
         var ids=replacements.Select(r=>r.Input.PositionId).Order().ToArray();
         if (!checkpoint.Cursor.IsCompletedContinuationOf(shown) ||
             !checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) ||
@@ -200,7 +204,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             before.Add(old.Id,old); after.Add(old.Id,PlanExcelReplacement(old,input,replacement.ClearPurchase,
                 replacement.WorkCost,replacement.WorkSell));
         }
-        var terms=CaptureExcelReplacementTerms(conn,tx,original,financial,ids,shown,checkpoint.Cursor,ct,before,after);
+        var terms=CaptureExcelReplacementTerms(conn,tx,original,financial,ids,shown,checkpoint.Cursor,ct,before,after,legalTransport);
         // The reviewed work fields are direct native scalars for independent
         // ordinary roots. A legal/linked money calculation requires its own
         // complete graph instead of this replacement projection.
@@ -712,6 +716,45 @@ internal sealed partial class SqlEstimateIdentityCommand
         var part=new RetainedWorkbookReplacementPart(this,link,reversing:false);
         if(!part.MatchesRetainedLink(link,false))throw InvalidReplacementTerms();
         return part;
+    }
+
+    private bool MatchesLegalWorkbookTransport(SqlSummaryWorkbookLegalTransportLink link)
+    {
+        if(!IsExcelReplacement || resize is not null ||
+            excelReplacementTerms is not {Dependent:false,Terminal:null,Transport:{} transport} ||
+            !ExactLegalTransportLink(original.Owner,Nonce,Intent.OperationId,Intent.ClientSessionId,link))return false;
+        return transport.Changes.SequenceEqual(link.NativeTransport.Intent.Changes) &&
+            transport.MaskedPeerDigest==link.MaskedPeerDigest &&
+            SqlTotalsArticleCommand.SameLegalMixedTransportHeader(transport.Before,link.Before) &&
+            SqlTotalsArticleCommand.SameLegalMixedTransportHeader(transport.After,link.After) &&
+            excelReplacementTerms.Graph.Cells.TryGetValue(link.Amount.Target,out var beforeAmount) && beforeAmount.Equals(link.Amount.Expected) &&
+            transport.AfterGraph.Cells.TryGetValue(link.Amount.Target,out var afterAmount) && afterAmount.Equals(link.Amount.Desired);
+    }
+
+    internal SqlSummaryWorkbookPart AsLegalTransportWorkbookPart(SqlSummaryWorkbookLegalTransportLink link)
+    {
+        if(!MatchesLegalWorkbookTransport(link))throw InvalidReplacementTerms();
+        return new LegalTransportWorkbookReplacementPart(this,link);
+    }
+
+    private sealed class LegalTransportWorkbookReplacementPart(SqlEstimateIdentityCommand command,
+        SqlSummaryWorkbookLegalTransportLink link) : WorkbookReplacementPart(command),ISqlSummaryWorkbookLegalIdentityPart
+    {
+        public SqlSummaryWorkbookLegalTransportLink LegalTransportLink=>link;
+        public bool MatchesLegalTransport(SqlSummaryWorkbookLegalTransportLink other) =>
+            ReferenceEquals(link,other) && command.MatchesLegalWorkbookTransport(other);
+
+        internal override SqlSummaryWorkbookPart CreateInverse(Guid session,SqlWriteExecutionResult confirmedPart,Guid operation) =>
+            throw InvalidReplacementTerms(); // requires the exact paired transport inverse
+
+        public SqlSummaryWorkbookPart CreateLegalTransportInverse(Guid session,SqlWriteExecutionResult confirmedIdentity,
+            Guid operation,SqlSummaryWorkbookLegalTransportLink reversedLink)
+        {
+            if(!MatchesLegalTransport(link))throw InvalidReplacementTerms();
+            var receipt=SqlWriteReceipt.RequireConfirmed(session,Intent,confirmedIdentity);
+            _=command.DecodeProof(receipt.GeneratedIdentity??throw new InvalidDataException("Нет подтверждения каталога замены."),new(Intent));
+            return command.CreateInverse(session,confirmedIdentity,operation).AsLegalTransportWorkbookPart(reversedLink);
+        }
     }
 
     private class WorkbookReplacementPart(SqlEstimateIdentityCommand command) : SqlSummaryWorkbookPart,
@@ -1295,6 +1338,7 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     private SqlWriteReceipt ApplyExcelReplacementAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
+        if(excelReplacementTerms?.Transport is not null)throw InvalidReplacementTerms();
         var state=PrepareExcelReplacementExecution(conn,tx);
         var receipt=ExecuteExcelReplacement(conn,tx,state);
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);

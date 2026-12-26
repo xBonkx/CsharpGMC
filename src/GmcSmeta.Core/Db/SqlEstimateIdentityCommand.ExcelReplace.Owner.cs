@@ -40,15 +40,54 @@ internal sealed partial class SqlEstimateIdentityCommand
         financial.Graph.OwnerId==original.Owner.ContractId &&
         (!DependentReplacement(financial.Graph) || financial.Graph.HasCompleteNativeSnapshot);
 
+    private sealed record ExcelReplacementTransportTerms(SqlLinkedFinancialGraph.Snapshot AfterGraph,
+        SqlTotalsArticleCommand.StageTransportPostimage Before,SqlTotalsArticleCommand.StageTransportPostimage After,
+        IReadOnlyList<SqlWriteChange> Changes,string MaskedPeerDigest,bool Reversing=false)
+    {
+        internal string Digest=>SqlActSignatureCommand.Digest(new {AfterGraph=SqlLinkedFinancialGraph.Digest(AfterGraph),
+            Before=SqlTotalsArticleCommand.LegalMixedTransportDigest(Before),After=SqlTotalsArticleCommand.LegalMixedTransportDigest(After),Changes,MaskedPeerDigest,Reversing});
+        internal ExcelReplacementTransportTerms Reverse(SqlLinkedFinancialGraph.Snapshot beforeGraph) =>
+            new(beforeGraph,After,Before,Changes.Select(change=>new SqlWriteChange(change.Target,change.Desired,change.Expected)).ToArray(),
+                MaskedPeerDigest,!Reversing);
+    }
+
     private sealed record ExcelReplacementTerms(SqlLinkedFinancialGraph.Snapshot Graph,string PeerDigest,bool Dependent=false,
         SqlLinkedFinancialGraph.Snapshot? Terminal=null,long[]? RecalculateActs=null,
-        SqlServerKsContractScope.Scope? LegalBefore=null,SqlServerKsContractScope.Scope? LegalAfter=null)
+        SqlServerKsContractScope.Scope? LegalBefore=null,SqlServerKsContractScope.Scope? LegalAfter=null,
+        ExcelReplacementTransportTerms? Transport=null)
     {
-        internal string Digest=>SqlActSignatureCommand.Digest(new {Terms=SqlLinkedFinancialGraph.Digest(Graph),PeerDigest,
-            Terminal=Terminal is null?null:SqlLinkedFinancialGraph.Digest(Terminal),RecalculateActs,LegalBefore,LegalAfter});
-        internal ExcelReplacementTerms Reverse()=>Terminal is null?this:this with {Graph=Terminal,Terminal=Graph,
+        internal string Digest=>Transport is {} transport ? SqlActSignatureCommand.Digest(new {
+            Terms=SqlLinkedFinancialGraph.Digest(Graph),PeerDigest,Transport=transport.Digest}) :
+            SqlActSignatureCommand.Digest(new {Terms=SqlLinkedFinancialGraph.Digest(Graph),PeerDigest,
+                Terminal=Terminal is null?null:SqlLinkedFinancialGraph.Digest(Terminal),RecalculateActs,LegalBefore,LegalAfter});
+        internal ExcelReplacementTerms Reverse()=>Transport is {} transport ? this with
+            {Graph=transport.AfterGraph,Transport=transport.Reverse(Graph)} : Terminal is null?this:this with {Graph=Terminal,Terminal=Graph,
             LegalBefore=LegalAfter,LegalAfter=LegalBefore};
+        // Transport belongs exclusively to its paired direct article writer.
+        // Never project a transport delta into replacement's act changes.
         internal IReadOnlyList<SqlWriteChange> ActChanges=>Terminal is null?[]:SqlLinkedFinancialGraph.Changes(Graph,Terminal);
+    }
+
+    private static bool DirectLegalReplacementTransport(SqlSectionIdentity owner,SqlTotalsArticleCommand transport) =>
+        owner is {Schema32Fixture:true,Kind:"main" or "dop",AgreementId:>0,Locked:false,StageOf:null,ParentKind:null,ParentBaseId:null} &&
+        transport.RequiresLegalTransportJournalProof && SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(transport.FixtureNonce) &&
+        transport.Intent.ProtocolEpoch==owner.ProtocolEpoch && transport.Intent.Changes.Count==3 &&
+        transport.Intent.Changes.All(c=>c.Target.Entity==SqlWriteEntity.Contract && c.Target.Id==owner.ContractId) &&
+        transport.Intent.Changes.Select(c=>c.Target.Field).ToHashSet(StringComparer.Ordinal)
+            .SetEquals(["transport_cost","transport_amount","transport_note"]);
+
+    private static bool ExactLegalTransportLink(SqlSectionIdentity owner,string nonce,Guid operation,Guid session,
+        SqlSummaryWorkbookLegalTransportLink link)
+    {
+        var native=link.NativeTransport;
+        if(!DirectLegalReplacementTransport(owner,native) || link.Owner!=owner || link.Nonce!=nonce ||
+            native.FixtureNonce!=nonce || native.Intent.OperationId!=operation || native.Intent.ClientSessionId!=session ||
+            link.MaskedPeerDigest is not {Length:64} || !link.MaskedPeerDigest.All(char.IsAsciiHexDigit) ||
+            link.Amount!=native.Intent.Changes.Single(c=>c.Target.Field=="transport_amount"))return false;
+        return native.CanUseDirectLegalWorkbookTransport(owner,link.Before) &&
+            SqlTotalsArticleCommand.SameLegalMixedTransportHeader(native.ProjectLegalMixedTransport(link.Before),link.After) &&
+            link.Before.Articles.Value(SqlTotalsArticle.TransportAmount).Equals(link.Amount.Expected) &&
+            link.After.Articles.Value(SqlTotalsArticle.TransportAmount).Equals(link.Amount.Desired);
     }
 
     // Retain every canonical peer, stage allocation, signed act and amount.
@@ -65,8 +104,10 @@ internal sealed partial class SqlEstimateIdentityCommand
         SqlEstimateIdentityOriginal original,SqlFinancialGraphOriginal? financial,IReadOnlyList<long> ids,
         SqlWriteFeedCursor shown,SqlWriteFeedCursor current,CancellationToken token,
         IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row>? before=null,
-        IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row>? after=null)
+        IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row>? after=null,SqlSummaryWorkbookLegalTransportLink? legalTransport=null)
     {
+        if(legalTransport is not null && (financial is null || LegacyExcelReplacementOwner(original.Owner) ||
+            DependentReplacement(financial.Graph)))throw InvalidReplacementTerms();
         if(LegacyExcelReplacementOwner(original.Owner) && (financial is null || !DependentReplacement(financial.Graph)))return null;
         if(financial is null || !SupportsExcelReplacementFinancial(original,financial) ||
             current.Version!=shown.Version)throw InvalidReplacementTerms();
@@ -112,7 +153,22 @@ internal sealed partial class SqlEstimateIdentityCommand
         var graph=new SqlLinkedFinancialGraph.Snapshot(financial.Graph.OwnerId,financial.Graph.Cells.Where(p=>
             p.Key.Entity is SqlWriteEntity.Contract or SqlWriteEntity.System or SqlWriteEntity.Tag)
             .ToDictionary(p=>p.Key,p=>p.Value));
-        return new(graph,ReadExcelReplacementTerms(conn,tx,original.Owner,graph,token));
+        var unmasked=ReadExcelReplacementTerms(conn,tx,original.Owner,graph,token);
+        if(legalTransport is null)return new(graph,unmasked);
+        if(!ExactLegalTransportLink(original.Owner,original.Nonce,
+            legalTransport.NativeTransport.Intent.OperationId,legalTransport.NativeTransport.Intent.ClientSessionId,legalTransport))
+            throw InvalidReplacementTerms();
+        // Direct transport proves its native amount and the two other header
+        // fields in a separate child. Project the known amount only; the
+        // financial peer digest masks the exact cost and note targets.
+        var amount=legalTransport.Amount;
+        if(!graph.Cells.TryGetValue(amount.Target,out var shownAmount) || !shownAmount.Equals(amount.Expected))
+            throw InvalidReplacementTerms();
+        var masked=ReadExcelReplacementTermsForLegalTransport(conn,tx,original.Owner,graph,legalTransport.NativeTransport,token);
+        if(masked!=legalTransport.MaskedPeerDigest)throw InvalidReplacementTerms();
+        var projected=graph.ProjectCell(amount);
+        return new(graph,unmasked,Transport:new(projected,legalTransport.Before,legalTransport.After,
+            Array.AsReadOnly(legalTransport.NativeTransport.Intent.Changes.ToArray()),masked));
     }
 
     internal static bool IsReplacementActEffect(SqlWriteChange change) => change.Target is
@@ -162,7 +218,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     private static string ReadExcelReplacementTerms(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
-        SqlLinkedFinancialGraph.Snapshot graph,CancellationToken token)
+        SqlLinkedFinancialGraph.Snapshot graph,CancellationToken token,IReadOnlyList<SqlWriteChange>? transportChanges=null)
     {
         if(tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted))throw InvalidReplacementTerms();
         var hold=tx.IsolationLevel==IsolationLevel.ReadCommitted?" WITH(HOLDLOCK)":"";
@@ -186,7 +242,17 @@ internal sealed partial class SqlEstimateIdentityCommand
         // The existing legal financial witness preserves VAT, discount,
         // other amounts, signed peer act rows and legal storage. Its direct
         // transport mask is covered by the exact unmodified terms above.
-        return SqlStageTargetCommand.ReadArticleFinancialWitness(conn,tx,owner.ContractId,owner,[],token,preserveDirectTransportPeers:true);
+        return transportChanges is null
+            ? SqlStageTargetCommand.ReadArticleFinancialWitness(conn,tx,owner.ContractId,owner,[],token,preserveDirectTransportPeers:true)
+            : SqlStageTargetCommand.ReadArticleFinancialWitness(conn,tx,owner.ContractId,owner,transportChanges,token,preserveDirectTransportPeers:true);
+    }
+
+    internal static string ReadExcelReplacementTermsForLegalTransport(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
+        SqlLinkedFinancialGraph.Snapshot graph,SqlTotalsArticleCommand transport,CancellationToken token)
+    {
+        if(!DirectLegalReplacementTransport(owner,transport) || graph.OwnerId!=owner.ContractId ||
+            DependentReplacement(graph))throw InvalidReplacementTerms();
+        return ReadExcelReplacementTerms(conn,tx,owner,graph,token,transport.Intent.Changes);
     }
 
     private static string ReadDependentReplacementTerms(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
@@ -205,6 +271,19 @@ internal sealed partial class SqlEstimateIdentityCommand
     {
         if(excelReplacementTerms is {} terms)
         {
+            if(terms.Transport is {} transport)
+            {
+                if(terms.Dependent || terms.Terminal is not null)throw InvalidReplacementTerms();
+                // The original, unmasked header is still witnessed before
+                // forward/Redo and after Undo. For the other exact image
+                // the transport child alone owns cost/note; its complete
+                // native receipt and masked legal peer witness are required.
+                bool masked=terminal!=transport.Reversing;
+                var graph=terminal?transport.AfterGraph:terms.Graph;
+                var observed=ReadExcelReplacementTerms(conn,tx,original.Owner,graph,token,masked?transport.Changes:null);
+                if(observed!=(masked?transport.MaskedPeerDigest:terms.PeerDigest))throw InvalidReplacementTerms();
+                return;
+            }
             var digest=terms.Dependent ? ReadDependentReplacementTerms(conn,tx,original.Owner,
                 terminal?terms.Terminal??terms.Graph:terms.Graph,
                 physicalIds?.ToHashSet()??selected.Concat(excelReplacementFamily?.Children.Select(r=>r.Id)??[]).ToHashSet(),
