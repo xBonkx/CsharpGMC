@@ -17,9 +17,9 @@ public sealed class PriceLikeMenuSourceTests
     public void PriceMenuUsesWholeSnapshotAndExistingGuardedWriter()
     {
         var source = Source("EstimateView.TemporaryView.cs");
-        Assert.Contains("PriceLikeBatchPlan.Preview(snapshot.PositionsInOrder, selected.Id)", source);
-        Assert.Contains("preview.ClientCount > 0", source);
-        Assert.Contains("preview.PurchaseCount > 0", source);
+        Assert.Contains("await Task.Run(() => PriceLikeBatchPlan.Preview(snapshot.PositionsInOrder, sourceId))", source);
+        Assert.Contains("preview.ClientPrice, preview.ClientCount);",source);
+        Assert.Contains("purchase, preview.PurchaseCount);",source);
         Assert.Contains("var priceNonce = _scopedReadNonce;", source);
         Assert.Contains("var priceCursor = _scopedCursor;", source);
         Assert.Contains("var priceOriginals = _scopedCells;", source);
@@ -27,11 +27,19 @@ public sealed class PriceLikeMenuSourceTests
         Assert.Contains("priceNonce is null ? CanWrite() && revision == _serverRevision", source);
         Assert.Contains("ReferenceEquals(priceCursor, _scopedCursor)", source);
         Assert.Contains("ReferenceEquals(priceOriginals, _scopedCells)", source);
-        Assert.Contains("writeGuard: () => PriceReady(\"price\")", source);
-        Assert.Contains("writeGuard: () => PriceReady(\"purchase_price\")", source);
-        Assert.Contains("revision != _serverRevision", source);
-        Assert.Contains("SavePriceLikeAsync(selected.Id, \"price\", preview.ExpectedPlan(\"price\"), SelectionCurrent)", source);
-        Assert.Contains("SavePriceLikeAsync(selected.Id, \"purchase_price\", preview.ExpectedPlan(\"purchase_price\"), SelectionCurrent)", source);
+        Assert.Contains("bool Ready() => PriceContextCurrent()",source);
+        Assert.Contains("priceNonce is null || ScopedPriceLikeReady(preview, field)",source);
+        Assert.Contains("count <= PriceLikeBatchPlan.MaxChanges && Ready()",source);
+        Assert.Contains("writeGuard: Ready, parent: prices",source);
+        Assert.Contains("menuVisit == _scopedEstimateVisit",source);
+        Assert.Contains("ReferenceEquals(snapshot, _estimate)",source);
+        var worker=source.IndexOf("await Task.Run(() => PriceLikeBatchPlan.Preview",StringComparison.Ordinal);
+        Assert.True(worker>=0 && source.IndexOf("if (!Current())",worker,StringComparison.Ordinal)>worker);
+        Assert.Contains("bool Current() => menu.IsOpen && SelectionCurrent() && PriceContextCurrent();",source);
+        Assert.Contains("SavePriceLikeAsync(sourceId, field, preview.ExpectedPlan(field), SelectionCurrent)",source);
+        Assert.Contains("var sourceId = selected.Id;",source);
+        Assert.Contains("if (count == 0) return;",source);
+        Assert.Contains("AddPrice(\"purchase_price\"",source);
         Assert.DoesNotContain("PriceLike_Click", source);
         Assert.DoesNotContain("SqlServerPriceLike.SamePriceCount", source);
         Assert.Contains("SqlServerPriceLike.SetPriceLike", Source("EstimateView.Cells.cs"));

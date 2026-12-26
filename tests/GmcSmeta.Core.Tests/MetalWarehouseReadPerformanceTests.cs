@@ -72,7 +72,8 @@ public sealed class MetalWarehouseReadPerformanceTests
         Assert.Contains("public MetalSnapshot ReadSnapshot() => ReadSnapshot(CancellationToken.None);", sql);
         Assert.Contains("SqlServerWorkspace.RequirePilotDatabase(_connectionString)", sql);
         Assert.Contains("SqlReadCancellation.Open(_connectionString, token)", sql);
-        Assert.Contains("SqlReadCancellation.Scalar(rev, token)", sql);
+        Assert.Contains("SqlWriteClientAdmission.ReadLegacyRevision(conn, token, tx)",sql);
+        Assert.Contains("conn.BeginTransaction(IsolationLevel.Serializable)",sql);
         Assert.Contains("SqlReadCancellation.ExecuteReader(cmd, token)", sql);
         var code = Source("GmcSmeta.App/MetalWarehouseWindow.xaml.cs");
         Assert.Contains("_snapshotRead?.Cancel();", code);

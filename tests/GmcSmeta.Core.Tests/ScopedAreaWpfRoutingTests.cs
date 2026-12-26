@@ -33,9 +33,10 @@ public sealed class ScopedAreaWpfRoutingTests
         var route = ReadApp("EstimateView.ScopedArea.cs");
         Assert.Contains("if (_scopedReadNonce is not null) _ = CollapseScopedAreaAsync(rectangularOnly: true);", buttons);
         Assert.Contains("else TransformArea(whole: false, rectangularOnly: true);", buttons);
-        Assert.Contains("Current() && CanStartScopedArea(snapshot, rectangularOnly: true)", menu);
+        Assert.Contains("nav => CanStartScopedArea(snapshot, rectangularOnly, whole, nav)",menu);
+        Assert.Contains("CollapseAreaRectSystem_Click, rectangularOnly: true",menu);
         Assert.Contains("(rectangularOnly ? basis.RectangularVariant : basis)) is not { } selected", route);
-        Assert.Contains("!ScopedAreaOwnerCurrent(publication, snapshot)", route);
+        Assert.Contains("!ScopedAreaOwnerCurrent(publication, snapshot, forMenuNavigation)", route);
         Assert.Contains("!CanStartScopedArea(snapshot, rectangularOnly, whole)", route);
     }
 
@@ -48,7 +49,8 @@ public sealed class ScopedAreaWpfRoutingTests
         Assert.Contains("if (_scopedReadNonce is not null) _ = CollapseScopedAreaAsync(whole: true);", buttons);
         Assert.Contains("if (_scopedReadNonce is not null) _ = CollapseScopedAreaAsync(rectangularOnly: true, whole: true);", buttons);
         Assert.Contains("else TransformArea(whole: true, rectangularOnly: true);", buttons);
-        Assert.Contains("CanStartScopedArea(snapshot, rectangularOnly: true, whole: true)", menu);
+        Assert.Contains("CollapseAreaRectWhole_Click, rectangularOnly: true, whole: true",menu);
+        Assert.Contains("nav => CanStartScopedArea(snapshot, rectangularOnly, whole, nav)",menu);
         Assert.Contains("basis.WholeRectangularVariant", route);
         Assert.Contains("basis.WholeVariant", route);
     }
@@ -58,12 +60,16 @@ public sealed class ScopedAreaWpfRoutingTests
     {
         var route = ReadApp("EstimateView.ScopedArea.cs");
         var menu = ReadApp("EstimateView.DocumentActions.cs");
-        Assert.Contains("ScopeRefusal: { } reason", route);
-        Assert.Contains("&& ScopedAreaOwnerCurrent(area, snapshot)", route);
-        Assert.Contains("Current() && CanStartScopedArea(snapshot)", menu);
-        Assert.Contains("Current() && CanExpandOwnScopedArea(snapshot)", menu);
-        Assert.Contains("ScopedAreaUnavailableReason(snapshot, undo: false)", menu);
-        Assert.Contains("ScopedAreaUnavailableReason(snapshot, undo: true)", menu);
+        Assert.Contains("(area.ScopeRefusal ?? (undo ? null : area.CollapseRefusal)) is { } reason",route);
+        Assert.Contains("&& ScopedAreaOwnerCurrent(area, snapshot, forMenuNavigation)", route);
+        Assert.Contains("ActionOriginCurrent() && scopedReady(actionMode != \"estimate\")",menu);
+        Assert.Contains("if (!SourceReady()) return;",menu);
+        Assert.Contains("if (!ActionDocumentCurrent() || _visibleEstimateMode != \"estimate\" ||",menu);
+        Assert.Contains("!EstimateTablePanel.IsVisible || !CanTransferDocument || !scopedReady(false)",menu);
+        Assert.Contains("nav => CanStartScopedArea(snapshot, rectangularOnly, whole, nav)",menu);
+        Assert.Contains("nav => CanExpandOwnScopedArea(snapshot, forMenuNavigation: nav)", menu);
+        Assert.Contains("ScopedAreaUnavailableReason(snapshot, false, rectangularOnly, whole, actionMode != \"estimate\")", menu);
+        Assert.Contains("ScopedAreaUnavailableReason(snapshot, undo: true, forMenuNavigation: actionMode != \"estimate\")", menu);
         var rowMenu = ReadApp("EstimateView.TemporaryView.cs");
         Assert.Contains("ExplainDisabled(expandArea,", rowMenu);
         Assert.Contains("ScopedAreaUnavailableReason(document, undo: true)", rowMenu);
@@ -170,7 +176,7 @@ public sealed class ScopedAreaWpfRoutingTests
         Assert.Contains("!source.CanExpand(_scopedSession,summaryId)",target);
         Assert.Contains("if (area.CanExpand is null) return source;",target);
         Assert.Contains("summaryId is not long selected",target);
-        Assert.Contains("!OwnAreaExpansionStepCurrent(step)",target);
+        Assert.Contains("!OwnAreaExpansionStepCurrent(step,forMenuNavigation)",target);
         Assert.Contains("IsPartialOwnRecollapse:true",target);
         Assert.Contains("own.HasOwnSummary(step.Result,_scopedSession,selected) ? null : source",target);
         var expand=route.Split("private async Task ExpandOwnScopedAreaAsync(")[1].Split("private async Task<bool> TryRunScopedAreaHistoryAsync(")[0];

@@ -130,7 +130,7 @@ public sealed class AgreementCardTests
         Assert.Contains("return savedLegalId;", write);
         var page = File.ReadAllText(Path.Combine(app, "AgreementCardView.xaml.cs"));
         Assert.Contains("await LoadCard(savedLegalId)", page);
-        Assert.Contains("(LegacyCardCurrent() || CanEditOwnedSubject(snapshot) || CanEditOwnedAddress(snapshot));", page);
+        Assert.Contains("(LegacyCardCurrent() || CanEditOwnedSubject(snapshot) || CanEditOwnedAddress(snapshot) || CanEditCompany(snapshot));", page);
         Assert.Contains("CanEditOwnedField(snapshot,snapshot.OwnedSubjectBasis,resolvedPdf);", page);
         Assert.Contains("LegalSubjectBox.IsReadOnly = _snapshot is not", page);
         Assert.Contains("_legacyAdmission?.Invoke() == true", page);

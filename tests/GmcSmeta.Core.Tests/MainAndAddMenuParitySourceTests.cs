@@ -62,7 +62,7 @@ public sealed class MainAndAddMenuParitySourceTests
             menu.IndexOf("Group(\"Готовые позиции\")", StringComparison.Ordinal));
         Assert.Contains("SequenceEqual(selected, ReferenceEqualityComparer.Instance)", menu);
         Assert.Contains("if (!item.IsEnabled || !Ready())", menu);
-        Assert.Contains("_scopedReadNonce is null || scopedGuard is null ? Current() :", menu);
+        Assert.Contains("nonce is null || scopedGuard is null ? Current() :", menu);
         Assert.Contains("CanEditEstimateHeader(_contractId, _objectId)", menu);
         Assert.Contains("glyph: \"Copy\"", menu);
         Assert.Contains("glyph: \"Download\"", menu);
@@ -76,8 +76,10 @@ public sealed class MainAndAddMenuParitySourceTests
             .Split("private void EstimateSearch_TextChanged", StringSplitOptions.None)[0];
         var option = menu.Split("Add(\"Загрузить строки из файла Excel…\", ImportFile_Click,", StringSplitOptions.None)[1]
             .Split(");", StringSplitOptions.None)[0];
-        Assert.Contains("scopedGuard: () => CanStartScopedExcelAppend(snapshot)", option);
+        Assert.Contains("scopedGuard: () => CanRequestScopedExcelAppend(snapshot)", option);
         var import = Source("EstimateView.Import.cs");
+        Assert.Contains("if(!CanRequestScopedExcelAppend(snapshot))",import);
+        Assert.Contains("if(!CanStartScopedExcelAppend(snapshot))return;",import);
         Assert.Contains("if (!RouteIdentityCurrent() || !CanStartScopedExcelAppend(snapshot))", import);
         Assert.Contains("ImportStructuredExcelFile(picker.FileName, revision, null, RouteIdentityCurrent)", import);
     }

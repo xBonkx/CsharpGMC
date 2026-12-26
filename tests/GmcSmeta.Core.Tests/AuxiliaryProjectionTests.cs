@@ -29,7 +29,7 @@ public sealed class AuxiliaryProjectionTests
         Assert.Contains("if (!ReferenceEquals(_reportRow, row))", import);
         Assert.Contains("var duplicate = ObjectId is long id", import);
         Assert.Contains("if (_report.Text != text) _report.Text = text;", import);
-        Assert.Contains("var baseCompany = SelectedBaseCompany();", import);
+        Assert.Contains("var baseCompany = local is null ? SelectedBaseCompany() : annexCompany;", import);
         Assert.Contains("if (row.Apply == apply) continue;", update);
         Assert.Contains("if (changed) _grid.Items.Refresh();", update);
     }

@@ -231,7 +231,14 @@ public sealed class CarActiveWriteSafetyTests
             window.IndexOf("private void ToggleSelectedActive(", StringComparison.Ordinal)];
         Assert.Contains("if (IsScoped)\n        {\n            if (person) return;\n            await ChangeCarActiveScopedAsync(entries, active, revision);\n            return;\n        }", change);
         Assert.Contains("await MutateAsync(expected => _db.SetActiveBatch(person, ids, active, expected));", change);
-        Assert.Contains("if (IsScoped) { if (!person) OpenScopedEntryMenu(e); return; }", window);
+        var menu = window[window.IndexOf("private void OpenEntryMenu(",StringComparison.Ordinal)..
+            window.IndexOf("private async void ChangeActive(",StringComparison.Ordinal)];
+        Assert.Contains("if (IsScoped && (person || _pendingCarActive is not null || _scopedBasis is null)) return;",menu);
+        Assert.Contains("if (!_operationBusy && IsMenuSnapshot(person, entries, revision)) action();",menu);
+        Assert.Contains("if (!IsScoped)",menu);
+        Assert.Contains("DeleteEntries(person, entries, revision)",menu);
+        Assert.Contains("ChangeActive(person, entries, false, revision)",menu);
+        Assert.Contains("ChangeActive(person, entries, true, revision)",menu);
 
         var host = Read("src", "GmcSmeta.App", "MainWindow.PeopleWorkspace.cs");
         Assert.Contains("var nonce = ScopedShellNonce;", host);

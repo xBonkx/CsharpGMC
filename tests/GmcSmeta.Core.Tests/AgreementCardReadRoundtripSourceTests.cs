@@ -83,7 +83,7 @@ public sealed class AgreementCardReadRoundtripSourceTests
             "Fields.IsEnabled = true;",
             "if (!Current()) return false;",
             "SaveButton.IsEnabled = !snapshot.RequiresLegalSelection &&",
-            "(LegacyCardCurrent() || CanEditOwnedSubject(snapshot) || CanEditOwnedAddress(snapshot));",
+            "(LegacyCardCurrent() || CanEditOwnedSubject(snapshot) || CanEditOwnedAddress(snapshot) || CanEditCompany(snapshot));",
             "if (!Current()) return false;",
             "published = Current();",
             "if (!published)",
@@ -214,7 +214,9 @@ public sealed class AgreementCardReadRoundtripSourceTests
         Assert.Contains("if (!Enabled(conn, tx, token)) return Array.Empty<Values>();", code);
         Assert.Contains("return ReadEnabled(conn, objectId, tx, token);", code);
         Assert.Contains("internal static IReadOnlyList<Values> ReadEnabled", code);
-        Assert.Contains("WHERE a.object_id=@id AND a.archived=0 ORDER BY a.id", code);
+        Assert.Contains("WHERE a.object_id=@id AND a.archived=0",code);
+        Assert.Contains("(agreementId.HasValue ? \" AND a.id=@agreement\" : \"\") + \" ORDER BY a.id\"",code);
+        Assert.Contains("if (agreementId is long legalId) cmd.Parameters.Add(\"@agreement\", SqlDbType.BigInt).Value = legalId;",code);
         Assert.Contains("cmd.Parameters.Add(\"@id\", SqlDbType.BigInt).Value = objectId;", code);
         Assert.Contains("SqlReadCancellation.Register(cmd, token)", code);
     }

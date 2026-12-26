@@ -11,7 +11,7 @@ public sealed class SearchAndExcelPreviewCancellationTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", path)))
             root = root.Parent;
         Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", path));
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", path)).Replace("\r\n","\n");
     }
 
     [Fact]
@@ -47,7 +47,7 @@ public sealed class SearchAndExcelPreviewCancellationTests
         var sql = Source("GmcSmeta.Core/Db/SqlServerWorkspaceNavigation.cs");
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", sql);
         Assert.Contains("SearchOnConnectionAsync(conn, tx, query, ct)", sql);
-        Assert.Contains("ReadAgreementHitsAsync(conn, tx, words, hits, cancellationToken)", sql);
+        Assert.Contains("reader => AppendAgreementHitsAsync(reader, hits, cancellationToken)", sql);
         Assert.Contains("if (tx is null || words.Length == 0)", sql);
         Assert.Contains("if (words.Length == 0) return hits;", sql);
         Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, tx)", sql);
@@ -55,7 +55,7 @@ public sealed class SearchAndExcelPreviewCancellationTests
         Assert.Contains("(legalEnabled ? AgreementSearchSql(words) + \";\" : \"\")", sql);
         Assert.Contains("contractSql + \";\" + positionSql + \";\"", sql);
         var batch = sql[sql.IndexOf("new SqlCommand(objectSql", StringComparison.Ordinal)..
-            sql.IndexOf("else\n        {\n            if (legalEnabled)\n                await ReadAgreementHitsAsync", StringComparison.Ordinal)];
+            sql.IndexOf("else\n        {\n            if (legalEnabled)\n                await ReadOne(AgreementSearchSql(words)", StringComparison.Ordinal)];
         var objects = batch.IndexOf("await ReadObjects(reader)", StringComparison.Ordinal);
         var agreement = batch.IndexOf("await AppendAgreementHitsAsync(reader", StringComparison.Ordinal);
         var contracts = batch.IndexOf("await ReadContracts(reader)", StringComparison.Ordinal);

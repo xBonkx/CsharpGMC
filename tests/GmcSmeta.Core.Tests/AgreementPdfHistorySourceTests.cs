@@ -212,7 +212,9 @@ public sealed class AgreementPdfHistorySourceTests
     {
         var host=ReadSource("src/GmcSmeta.App/AgreementCardView.xaml.cs");
         var ui=ReadSource("src/GmcSmeta.App/AgreementCardView.Legal.cs");
-        Assert.Contains("if (_scopedNonce is not null) Loaded += (_, _) => UpdatePdfRecovery();", host);
+        var scopedHost = host[host.IndexOf("if (_scopedNonce is not null)",StringComparison.Ordinal)..
+            host.IndexOf("else SourceGrid.Columns.Remove(EditOwnedApplicationColumn)",StringComparison.Ordinal)];
+        Assert.Contains("Loaded += (_, _) => UpdatePdfRecovery();",scopedHost);
         var paint=ui[ui.IndexOf("private void UpdatePdfRecovery",StringComparison.Ordinal)..
             ui.IndexOf("private async void RecoverPdf_Click",StringComparison.Ordinal)];
         Assert.Contains("var visit = _cardVisit;",paint);

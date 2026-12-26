@@ -206,7 +206,9 @@ public sealed class SqlPositionTransferPreservationSourceTests
         var menu = AppResourceSource.ReadSource("EstimateView.TemporaryView.cs");
         Assert.Contains("CanStartScopedPositionTransferFromPicker(selection)", menu);
         var shortcuts = AppResourceSource.ReadSource("EstimateView.Undo.cs");
-        Assert.Contains("selection.Any(row => ReferenceEquals(row, anchor)) && CanStartScopedPositionTransferFromPicker(selection)", shortcuts);
+        var move = shortcuts[shortcuts.IndexOf("if (key == Key.M)",StringComparison.Ordinal)..];
+        Assert.Contains("if (!selection.Any(row => ReferenceEquals(row, anchor))) return false;",move);
+        Assert.Contains("if (_scopedReadNonce is not null) return CanStartScopedPositionTransferFromPicker(selection);",move);
         var history = AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
         Assert.Contains("SqlPositionTransferCommand positionTransfer => PrepareInverse(positionTransfer.CreateInverse(", history);
     }
