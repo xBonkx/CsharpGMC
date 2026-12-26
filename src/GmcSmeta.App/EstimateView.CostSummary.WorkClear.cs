@@ -9,7 +9,7 @@ public partial class EstimateView
 {
     // Source and postimage are display-only. Real save, receipt, inverse and
     // unknown-COMMIT recovery remain exclusively in the existing command queue.
-    private sealed record SystemTransferFrame(AcceptedMoneyImage Delta,SummaryProjection Before,CostSummaryAmounts.Snapshot After)
+    private sealed record SystemTransferFrame(AcceptedMoneyImage Delta,SqlSystemSmrTransferOriginal Native,SummaryProjection Before,CostSummaryAmounts.Snapshot After)
     {
         internal Action? Withdraw;
         internal void Outcome(PendingCellOutcome outcome)
@@ -26,15 +26,16 @@ public partial class EstimateView
             AcceptedMoneyImage.FromSystemTransfer(source,native,writer,default) is not {} image ||
             image.ProjectSummary(amounts.Data,amounts,default) is not {Exact:true} after ||
             !ReferenceEquals(after.Data.Rows,amounts.Data.Rows) || !ReferenceEquals(after.Data.Extra,amounts.Data.Extra))return null;
-        return new(image,baseline,after);
+        return new(image,native,baseline,after);
     }
 
     private void CaptureAdmittedSystemTransfer(SystemTransferFrame frame,SqlWritePreparedCommand writer,
         Task<ContractCellSaveQueue.Receipt> completion,CellEditRecoveryLedger.Attempt recovery)
     {
-        var doc=frame.Delta.Basis;var before=frame.Before;var data=before.AmountSnapshot.Data;
+        var doc=frame.Delta.Basis;var before=frame.Before;var data=before.AmountSnapshot.Data;var native=frame.Native;
         if(!ReferenceEquals(frame.Delta.SystemTransferWriter,writer) || _scopedCursor is not {IsPartial:false} owner ||
-            _scopedReadNonce is not {} nonce || _scopedSummaryTransfer is not {OrdinarySystemsAggregate:true} native ||
+            _scopedReadNonce is not {} nonce || !ReferenceEquals(native,_scopedSummaryTransfer) || writer.FixtureNonce!=nonce ||
+            writer.Intent.ProtocolEpoch!=owner.ProtocolEpoch || writer.Intent.ClientSessionId!=_scopedSession ||
             _scopedEstimatePollTimer is null || _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible ||
             native.Identity.ObjectId!=_objectId || !ReferenceEquals(before,_summaryAggregateBaseline) || _summaryMode!="kp" || _doc.CompanyId is not null ||
             SummaryGrid is not {} grid || grid.ItemsSource is not {} rows || HasGridEdit(grid))return;
@@ -58,8 +59,9 @@ public partial class EstimateView
         bool Owns()=>!completion.IsCompleted && visits.Current && Stable();
         if(StartStandaloneMoney(doc,owner,nonce,doc.ContractId,writer,completion,recovery,frame.Outcome,Owns,"smr_mode") is not {} tab)return;
         var warmTotals=CaptureAcceptedWarmTotals(doc,owner,nonce,Stable);
+        // A mode change loans amounts only, not the old fixed-mode KP header/editor.
         bool Target(string mode)=>Owns() && (mode=="summary" || mode=="totals" && warmTotals() ||
-            mode=="estimate" && SharedSaleLayout && PreparedGroupMoneyReady && !_estimateProjectionPublishing && !HasActiveEstimateEdit() &&
+            mode=="estimate" && doc.SmrMode=="systems" && SharedSaleLayout && PreparedGroupMoneyReady && !_estimateProjectionPublishing && !HasActiveEstimateEdit() &&
             _rowViewIndex is {} index && ReferenceEquals(index.Rows,_rows) &&
             (tab.Display is not null && _visibleEstimateMode=="estimate" || frame.Delta.Sections.All(p=>index.FindSection(p.Before.SystemId) is {} row && ReferenceEquals(row.Source,p.Before) && row.DisplayNote==p.Before.Note)));
         tab.WarmDiscountTarget=Target;

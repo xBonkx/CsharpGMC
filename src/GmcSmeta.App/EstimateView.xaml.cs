@@ -198,7 +198,7 @@ public partial class EstimateView : UserControl
         ApplyEstimateZoom();
         _uiSettingsReady = true;
         InitializeEstimateColumnLayout();
-        TableColumnMenu.InstallHeaderMenu(EstimateGrid, header => ShowEstimateColumns(header, PlacementMode.MousePoint, includePurchase: true));
+        TableColumnMenu.InstallHeaderMenu(EstimateGrid, (anchor, placement) => ShowEstimateColumns(anchor, placement, includePurchase: true));
         KpDocumentTabs.Visibility = _isContract ? Visibility.Collapsed : Visibility.Visible;
         ContractDocumentTabs.Visibility = _isContract ? Visibility.Visible : Visibility.Collapsed;
         PhaseButton.Visibility = _isKp ? Visibility.Visible : Visibility.Collapsed;

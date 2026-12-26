@@ -809,6 +809,7 @@ public partial class EstimateView
             long? createdPosition = null;
             SqlSystemSmrTransferOriginal? systemTerminal = null;
             IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summarySupplierNative=null;
+            SqlProcurementFieldOriginal? materialPeer=null;
             SqlMaterialSupplierCreateCommand.CreationReadback? supplierCreationNative=null;
             var structural = pendingReadback is { Command.Adapter:SqlMixedCellWriteCommand {IsOwnedSummaryWorkbook:true} workbook } workbookAck
                 ? enabled.Contains(workbook.Kind) && workbook.RequiredKinds.All(enabled.Contains)
@@ -830,7 +831,8 @@ public partial class EstimateView
                 : pendingReadback is { Command.Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: null } procurement } materialAck &&
                     (procurement.IsMaterialInvoiceFact || procurement.IsMaterialSupplier)
                 ? enabled.Contains(SqlProcurementFieldCommand.FixtureKind)
-                    ? procurement.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, materialAck.Receipt, ct,out summarySupplierNative)
+                    ? procurement.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, materialAck.Receipt, ct,out summarySupplierNative,
+                        capturedMaterialsProcurement is {Parent.Original.Identity.CompanyId:null} ? peer=>materialPeer=peer : null)
                     : null
                 : pending is null or { Adapter: SqlSectionCreateCommand or SqlAreaBySystemCommand } or { Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: not null } } ? null :
                     ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity, out createdPosition,
@@ -1074,7 +1076,7 @@ public partial class EstimateView
                 try
                 {
                     var page=(ReferenceEquals(materialProcurement.Parent.Cursor,requiredDisplayed)?mixedSupplierPage:null) ?? checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,materialProcurement.Parent.Cursor,token:ct);
-                    addressedCost=PrepareConfirmedMaterialsProcurementRead(conn,tx,nonce,materialProcurement,materialTerminal,document,page,enabled,summarySupplierNative,supplierCreationNative,ct);
+                    addressedCost=PrepareConfirmedMaterialsProcurementRead(conn,tx,nonce,materialProcurement,materialTerminal,document,page,enabled,summarySupplierNative,supplierCreationNative,materialPeer,ct);
                 }
                 catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException)
                 { /* authoritative complete Materials fallback */ }

@@ -3738,3 +3738,16 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1834 — 02.3/04.6 — Холодный leaf этап: native terms — CODE READY (узкий набор)
 
 - [ ] Обычный неподписанный этап без тёплого родителя: тот же живой Snapshot полного EstimateReader и canonical leaf graph, exact owner/stage_of/полный набор физических ID: НДС, скидка и p.[order] из готового чтения, 1→0 sidecar SQL. Тёплый родитель первый, sparse/projected receipt/другой владелец, signed/rest остаются прежними. Windows: холодный leaf с VAT/скидкой/null-order в четырёх режимах, копейки и marker estimate_scoped_leaf_stage_native_terms_reused; иной tx/состав → fallback.
+
+
+<a id="s01-accept-a1835"></a>
+
+## A1835 — 05.2.1 — «Суммой»→«По системам» перед ACK — CODE READY (узкий набор)
+
+- [ ] Обычный КП и полный exact transfer по всем native ID систем, source/nonce/session/epoch проверены, фиксированная сумма сверена с native header. Сводная/тёплые Итоги показывают только подготовленные значения после FIFO до SQL; refusal возвращает те же прежние значения, неполная карта не заимствует preview. Fixed-редактор не получает новый original; receipt/Undo/SQL прежние. Windows: исходные 100, разделы 30+12 → 42 до ACK, отказ→100; исключённая система не публикуется.
+
+<a id="s01-accept-a1836"></a>
+
+## A1836 — 04.1 — Один native postimage факта и поставщика — CODE READY (узкий набор)
+
+- [ ] Для одиночного обычного корня existing procurement один SELECT post-COMMIT читает FactCost и Supplier/source/name вместе; exact receipt своего поля и соседний native original обязательны, NULL/0 и разные supplier ID при одинаковом имени различимы. Расхождение → полная сверка без повтора DML; свой Undo тот же inverse/receipt/reader. После plan ACK ConfirmSaleReadback пока не удерживает NativeCostValues, план→факт/поставщик может уйти в полное чтение. Native live серия и проверка peer/Undo отдельно.

@@ -7,6 +7,7 @@
     </ResourceDictionary.MergedDictionaries>
         <!-- Block 6: shared PySide6-like table headers / numeric cells / destructive buttons. -->
         <Style x:Key="ReportGridHeader" TargetType="DataGridColumnHeader">
+            <Setter Property="Focusable" Value="True"/>
             <Setter Property="Background" Value="{StaticResource TableHeaderSurface}"/>
             <Setter Property="Foreground" Value="#475569"/>
             <Setter Property="FontFamily" Value="{StaticResource UiFontFamily}"/>
@@ -59,6 +60,11 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Path=(local:TableColumnMenu.HeaderMenu), RelativeSource={RelativeSource AncestorType=DataGrid}}" Value="{x:Null}">
+                    <Setter Property="Focusable" Value="False"/>
+                </DataTrigger>
+            </Style.Triggers>
         </Style>
         <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource ReportGridHeader}"/>
         <Style x:Key="ReportGridMaterialsHeader" TargetType="DataGridColumnHeader" BasedOn="{StaticResource ReportGridHeader}">

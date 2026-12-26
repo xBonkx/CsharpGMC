@@ -13,15 +13,29 @@ internal static class ContextMenuTarget
     internal static bool IsKeyboardInvocation(ContextMenuEventArgs e) =>
         e.CursorLeft < 0 && e.CursorTop < 0;
 
-    internal static void OpenRowMenu(DataGrid grid, ContextMenuEventArgs e, ContextMenu menu)
+    internal static void OpenRowMenu(FrameworkElement anchor, ContextMenuEventArgs e, ContextMenu menu)
     {
         e.Handled = true;
-        if (!grid.IsLoaded || !grid.IsVisible || !grid.IsEnabled || menu.Items.Count == 0) return;
-        menu.PlacementTarget = grid;
+        if (!anchor.IsLoaded || !anchor.IsVisible || !anchor.IsEnabled || menu.Items.Count == 0) return;
+        menu.PlacementTarget = anchor;
         menu.Placement = IsKeyboardInvocation(e)
             ? System.Windows.Controls.Primitives.PlacementMode.Bottom
             : System.Windows.Controls.Primitives.PlacementMode.MousePoint;
         menu.IsOpen = true;
+    }
+
+    // Navigation uses explicit containers; data-bound trees select the header's model.
+    // An inner control, another tree, or a stale selected item is not a keyboard target.
+    internal static TreeViewItem? KeyboardTreeNode(TreeView tree)
+    {
+        if (!tree.IsKeyboardFocusWithin ||
+            Keyboard.FocusedElement is not TreeViewItem { IsSelected: true, IsEnabled: true, IsVisible: true } item ||
+            !(ReferenceEquals(tree.SelectedItem, item) || ReferenceEquals(tree.SelectedItem, item.Header)))
+            return null;
+        ItemsControl? owner = ItemsControl.ItemsControlFromItemContainer(item);
+        while (owner is TreeViewItem parent)
+            owner = ItemsControl.ItemsControlFromItemContainer(parent);
+        return ReferenceEquals(owner, tree) ? item : null;
     }
 
     internal static bool MenuScopeCurrent<T>(DataGrid grid, IReadOnlyList<T> selection, T? hit)

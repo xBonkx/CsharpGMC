@@ -53,7 +53,7 @@ public partial class EstimateView
     private static AddressedCostReadback? PrepareConfirmedMaterialsProcurementRead(SqlConnection conn,SqlTransaction tx,string nonce,AddressedCostRead source,
         ScopedFinancialBasis terminal,EstimateDocument document,SqlWriteFeedPage page,IReadOnlySet<string> kinds,
         IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? native,
-        SqlMaterialSupplierCreateCommand.CreationReadback? creation,CancellationToken token)
+        SqlMaterialSupplierCreateCommand.CreationReadback? creation,SqlProcurementFieldOriginal? materialPeer,CancellationToken token)
     {
         if(source.Materials is not {} material || source.Readback.Writes is not [(var adapter,var receipt)])return null;
         var writer=adapter as SqlProcurementFieldCommand;var create=adapter as SqlMaterialSupplierCreateCommand;
@@ -138,6 +138,15 @@ public partial class EstimateView
                 Totals.NativeClientValues.ReadSale(after.Graph,id) is not {} sale ||
                 !after.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"purchase_price"),out var plan) ||
                 row.ConfirmProcurementReadback(prior,current,sale,plan) is not {} next)return null;
+            if(!companySupplier && writer?.IsSingleOrdinaryMaterialInput==true)
+            {
+                // Fact ACK cannot retain an inferred supplier (id/name/source);
+                // supplier ACK cannot retain an inferred invoice (SQL NULL is not zero).
+                var previousPeer=isFact?supplierOriginal:invoice?.Originals.GetValueOrDefault(id);
+                if(materialPeer is null || previousPeer?.SameEvidence(materialPeer)!=true ||
+                    !isFact && (row.NativeCostValues?.MatchesBefore("cost_price",materialPeer.Value)!=true ||
+                        row.Fact!=(materialPeer.Value.Value is double f?Money.FromDouble(f):(decimal?)null)))return null;
+            }
             if(isFact)
             {
                 if(facts is null || !facts.TryGetValue(id,out var captured) || !captured.SameEvidence(prior))return null;

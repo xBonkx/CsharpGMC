@@ -17,6 +17,26 @@ namespace GmcSmeta.App;
 /// Mode-controlled columns are excluded explicitly; no row menu is replaced.</summary>
 public static class TableColumnMenu
 {
+    // Handle a focused header before its grid's row-menu instance handler.
+    // WPF raises this same event for Shift+F10 and the Menu key.
+    private static readonly DependencyPropertyKey HeaderMenuPropertyKey = DependencyProperty.RegisterAttachedReadOnly(
+        "HeaderMenu", typeof(Action<FrameworkElement, PlacementMode>), typeof(TableColumnMenu), new PropertyMetadata(null));
+    public static readonly DependencyProperty HeaderMenuProperty = HeaderMenuPropertyKey.DependencyProperty;
+    public static Action<FrameworkElement, PlacementMode>? GetHeaderMenu(DependencyObject target) =>
+        (Action<FrameworkElement, PlacementMode>?)target.GetValue(HeaderMenuProperty);
+
+    static TableColumnMenu() => EventManager.RegisterClassHandler(typeof(DataGrid), ContextMenuService.ContextMenuOpeningEvent,
+        new ContextMenuEventHandler((sender, e) =>
+        {
+            var grid = (DataGrid)sender;
+            if (!ContextMenuTarget.IsKeyboardInvocation(e) || GetHeaderMenu(grid) is not { } open ||
+                Keyboard.FocusedElement is not DataGridColumnHeader header || HeaderFrom(header, grid) != header) return;
+            e.Handled = true;
+            if (header.IsLoaded && header.IsVisible && header.IsEnabled &&
+                header.Column is { Visibility: Visibility.Visible } column && grid.Columns.Contains(column))
+                OpenHeaderMenu(grid, open, header, PlacementMode.Bottom);
+        }));
+
     public static readonly DependencyProperty KeyProperty = DependencyProperty.RegisterAttached(
         "Key", typeof(string), typeof(TableColumnMenu), new PropertyMetadata("", KeyChanged));
     public static void SetKey(DependencyObject target, string value) => target.SetValue(KeyProperty, value);
@@ -126,7 +146,7 @@ public static class TableColumnMenu
         Layouts.Add(grid, layout);
         grid.Loaded += (_, _) => layout.OnLoaded();
         grid.Unloaded += (_, _) => layout.OnUnloaded();
-        if (ownHeaderMenu) InstallHeaderMenu(grid, anchor => layout.Show(anchor));
+        if (ownHeaderMenu) InstallHeaderMenu(grid, layout.Show);
         grid.ColumnReordered += (_, _) => layout.SaveOrder();
         grid.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler(layout.ResizeStarted), true);
         grid.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler(layout.ResizeCompleted), true);
@@ -137,8 +157,9 @@ public static class TableColumnMenu
     // Preview route distinguishes real column headers (including their resize
     // grippers) from cells, row headers, scrollbars and background. Handle the
     // input before ContextMenuService opens the grid's existing row menu.
-    internal static void InstallHeaderMenu(DataGrid grid, Action<FrameworkElement> open)
+    internal static void InstallHeaderMenu(DataGrid grid, Action<FrameworkElement, PlacementMode> open)
     {
+        grid.SetValue(HeaderMenuPropertyKey, open);
         // Use the tunneling mouse event rather than the re-raised direct
         // right-button event; hit-test the actual point rather than selection.
         grid.AddHandler(Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler((_, e) =>
@@ -147,14 +168,20 @@ public static class TableColumnMenu
             var header = HeaderFrom(grid.InputHitTest(e.GetPosition(grid)) as DependencyObject, grid);
             if (header is null) return;
             e.Handled = true;
-            if (CanChange(grid)) open(grid);
-            else
-            {
-                var notice = new ContextMenu { PlacementTarget = grid, Placement = PlacementMode.MousePoint };
-                notice.Items.Add(new MenuItem { Header = "Завершите редактирование, чтобы настроить столбцы", IsEnabled = false });
-                notice.IsOpen = true;
-            }
+            OpenHeaderMenu(grid, open, grid, PlacementMode.MousePoint);
         }), true);
+    }
+
+    private static void OpenHeaderMenu(DataGrid grid, Action<FrameworkElement, PlacementMode> open,
+        FrameworkElement anchor, PlacementMode placement)
+    {
+        if (CanChange(grid)) open(anchor, placement);
+        else
+        {
+            var notice = new ContextMenu { PlacementTarget = anchor, Placement = placement };
+            notice.Items.Add(new MenuItem { Header = "Завершите редактирование, чтобы настроить столбцы", IsEnabled = false });
+            notice.IsOpen = true;
+        }
     }
 
     private static DataGridColumnHeader? HeaderFrom(DependencyObject? node, DataGrid grid)
@@ -583,12 +610,11 @@ public static class TableColumnMenu
         private bool MatchesProfile(Entry[] snapshot, long generation) =>
             ProfileStillBound(snapshot, generation) && CanChange(grid);
 
-        internal void Show(FrameworkElement anchor)
+        internal void Show(FrameworkElement anchor, PlacementMode placement)
         {
             // Loaded / RefreshDynamic prepare the profile. Opening a menu must not read its file.
             if (!Ready()) return;
-            // Keep the popup anchored to the grid even if the clicked header is hidden.
-            var menu = new ContextMenu { PlacementTarget = grid, Placement = PlacementMode.MousePoint };
+            var menu = new ContextMenu { PlacementTarget = anchor, Placement = placement };
             if (Populate(menu)) menu.IsOpen = true;
         }
 

@@ -473,6 +473,10 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     // group transition, first INSERT, directory creation or invoice has a different proof.
     internal bool IsOwnedSummarySupplier => FixtureNonce is not null && materialSupplier && summaryLeaves &&
         supplierTransition is null && Field==SqlProcurementField.Supplier;
+    internal bool IsSingleOrdinaryMaterialInput => (materialInvoiceFact || materialSupplier) &&
+        FixtureNonce is not null && !summaryLeaves && materialGroup is null && supplierTransition is null &&
+        originals is [{LegalOwner:null,LegalBase:null,NativeParentId:null,MaterialCompanyId:null,DocumentLocked:false,
+            Identity:{Schema32Fixture:true,ParentId:null,StageSourceId:null,Form.Value:"" or "kp"}}];
     // Only the procurement fields that this request/material command wrote
     // are read for the estimate owner's ACK. Native ownership remains exact.
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadRequestReceiptValues(
@@ -481,7 +485,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
 
     private IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> ReadRequestReceiptValues(
         SqlConnection connection,SqlTransaction transaction,long contractId,CancellationToken token,
-        out IReadOnlyList<SqlProcurementFieldOriginal>? native)
+        out IReadOnlyList<SqlProcurementFieldOriginal>? native,Action<SqlProcurementFieldOriginal>? capturePeer=null)
     {
         native=null;
         if (!(requestProof.Length != 0 && Field == SqlProcurementField.OrderRef ||
@@ -489,7 +493,25 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             ContractId != contractId || FixtureNonce is null)
             throw new SqlWriteDependencyException("Требуется исходная операция заявки, поставщика материалов или факта по счёту.");
         token.ThrowIfCancellationRequested();
-        var current = SqlProcurementFieldOriginal.ReadCurrent(connection, transaction,
+        IReadOnlyList<SqlProcurementFieldOriginal>? current=null;
+        if(capturePeer is not null && IsSingleOrdinaryMaterialInput && transaction.IsolationLevel==IsolationLevel.Snapshot)
+        {
+            // Same single physical row and the same two typed decoders as opening.
+            // The invoice mask can omit a fact even when the supplier is writable.
+            try
+            {
+                var roles=SqlProcurementFeedProjection.CaptureEligibleOwned(connection,transaction,contractId,
+                    [originals[0].PositionId],token,new(),SqlPositionFeedFields.Supplier|SqlPositionFeedFields.FactCost,materialSupplier:true);
+                if(roles.SingleOrDefault(r=>r.Field==Field) is {} selected)
+                {
+                    current=[selected];
+                    if(roles.SingleOrDefault(r=>r.Field!=Field) is {} peer)capturePeer(peer);
+                }
+            }
+            catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException)
+            { /* An optional peer cannot invalidate the native receipt for the actual field. */ }
+        }
+        current ??= SqlProcurementFieldOriginal.ReadCurrent(connection, transaction,
             originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, schema32Fixture: true,
             materialSupplier: materialSupplier || materialInvoiceFact, materialInvoiceFact: materialInvoiceFact);
         RequireSummaryLeaves(connection, transaction, token);
@@ -530,8 +552,9 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadOwnedMaterialReceiptValues(
         SqlConnection connection,SqlTransaction transaction,long contractId,string nonce,Guid epoch,Guid session,
         SqlWriteReceipt receipt,CancellationToken token,
-        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative) =>
-        ReadOwnedMaterialReceiptValuesCore(connection,transaction,contractId,nonce,epoch,session,receipt,token,out summaryNative,transition:false);
+        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative,
+        Action<SqlProcurementFieldOriginal>? capturePeer=null) =>
+        ReadOwnedMaterialReceiptValuesCore(connection,transaction,contractId,nonce,epoch,session,receipt,token,out summaryNative,transition:false,capturePeer:capturePeer);
 
     // A material supplier regroup still requires its complete retained
     // publication proof; expose only the same exact native terminal reader.
@@ -544,7 +567,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     private IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadOwnedMaterialReceiptValuesCore(
         SqlConnection connection,SqlTransaction transaction,long contractId,string nonce,Guid epoch,Guid session,
         SqlWriteReceipt receipt,CancellationToken token,
-        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative,bool transition)
+        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative,bool transition,
+        Action<SqlProcurementFieldOriginal>? capturePeer=null)
     {
         summaryNative=null;
         if(transition ? !materialSupplier || supplierTransition is null : supplierTransition is not null)return null;
@@ -552,7 +576,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         {
             IReadOnlyList<SqlProcurementFieldOriginal>? actual=null;
             var verified=MatchOwnedMaterialReceiptCore(contractId,nonce,epoch,session,receipt,
-                ()=>ReadRequestReceiptValues(connection,transaction,contractId,token,out actual));
+                ()=>ReadRequestReceiptValues(connection,transaction,contractId,token,out actual,capturePeer));
             if(verified is not null && actual is not null && actual.Count==originals.Length)
                 summaryNative=originals.Zip(actual,(before,after)=>(Before:before,After:after)).ToArray();
             return verified;

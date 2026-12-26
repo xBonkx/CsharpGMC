@@ -161,7 +161,7 @@
                       PreviewMouseLeftButtonUp="TreeClickUp"
                       PreviewMouseMove="TreeDragMove" AllowDrop="True"
                       PreviewDragOver="TreeDragOver" DragLeave="TreeDragLeave" PreviewDrop="TreeDrop"
-                      PreviewMouseRightButtonUp="TreeContextMenu"/>
+                      ContextMenuOpening="TreeContextMenu"/>
             </AdornerDecorator>
             </Grid>
         </Border>

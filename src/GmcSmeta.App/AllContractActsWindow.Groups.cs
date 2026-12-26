@@ -421,20 +421,21 @@ public partial class AllContractActsWindow
         }
     }
 
-    private void TreeContextMenu(object sender, MouseButtonEventArgs e)
+    private void TreeContextMenu(object sender, ContextMenuEventArgs e)
     {
-        if (!CanUseTree || TreeItemAt(e.OriginalSource) is not { } item) return;
+        e.Handled = true;
+        if (!CanUseTree) return;
+        var item = ContextMenuTarget.IsKeyboardInvocation(e)
+            ? ContextMenuTarget.KeyboardTreeNode(ActsTree) : TreeItemAt(e.OriginalSource);
+        if (item is null) return;
         if (item.DataContext is Ks2RowVm row)
         {
-            e.Handled = true;
             ShowActActionsMenu(row, item);
             return;
         }
-        if (item.DataContext is not Ks3GroupVm vm) return;
-        var group = _groups.SingleOrDefault(g => g.Key == vm.Info.Key);
-        if (group is null) return;
-        e.Handled = true;
-        ShowGroupActionsMenu(group, item, includeNavigationAndExport: true);
+        // An unchanged group can keep its displayed container across a refresh.
+        if (item.DataContext is Ks3GroupVm vm && _groups.SingleOrDefault(g => g.Key == vm.Info.Key) is { } group)
+            ShowGroupActionsMenu(group, item, includeNavigationAndExport: true);
     }
 
     private void ShowGroupActionsMenu(KsWorkspaceProjection.Ks3Group group, FrameworkElement anchor,

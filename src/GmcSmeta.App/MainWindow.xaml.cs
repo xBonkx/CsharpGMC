@@ -972,14 +972,14 @@ public partial class MainWindow : Window
     {
         e.Handled = true;
         if (sender is not Button { Tag: int id } button ||
+            ContextMenuTarget.IsKeyboardInvocation(e) && !button.IsKeyboardFocused ||
             _docs.FirstOrDefault(doc => doc.Id == id) is not { } target ||
             !CardDocumentCurrent(target)) return;
-        var menu = new ContextMenu { PlacementTarget = button,
-            Placement = e.CursorLeft < 0 && e.CursorTop < 0
-                ? System.Windows.Controls.Primitives.PlacementMode.Bottom
-                : System.Windows.Controls.Primitives.PlacementMode.MousePoint };
+        var menu = new ContextMenu();
         var mode = CurrentMode;
-        AddDocumentFileMenu(menu, target, () => button.IsLoaded && mode == CurrentMode && CardDocumentCurrent(target));
+        bool Current() => button.IsLoaded && button.IsVisible && button.IsEnabled &&
+            Equals(button.Tag, id) && mode == CurrentMode && CardDocumentCurrent(target);
+        AddDocumentFileMenu(menu, target, Current);
         if (CanOfferOwnedEmptyDopTrash(target) && _sqlConnectionString is { } connection &&
             CaptureDocumentFileRoute(connection) is { Nonce: not null } dopRoute)
         {
@@ -987,11 +987,10 @@ public partial class MainWindow : Window
             var delete = ContextMenuIcons.Create("Удалить допсоглашение…", "Trash", false, danger: true);
             delete.ToolTip = ScopedDocumentDeleteUnavailable;
             ToolTipService.SetShowOnDisabled(delete, true);
-            BindOwnedEmptyDopTrash(menu, delete, target, () => button.IsLoaded && mode == CurrentMode &&
-                CardDocumentCurrent(target) && DocumentFileRouteCurrent(dopRoute));
+            BindOwnedEmptyDopTrash(menu, delete, target, () => Current() && DocumentFileRouteCurrent(dopRoute));
             menu.Items.Add(delete);
         }
-        menu.IsOpen = true;
+        ContextMenuTarget.OpenRowMenu(button, e, menu);
     }
 
     private void BindOwnedEmptyDopTrash(ContextMenu menu, MenuItem delete, DocRow doc, Func<bool> targetCurrent)
@@ -1313,10 +1312,7 @@ public partial class MainWindow : Window
     }
 
     // A selected tree node can remain selected while a different editor owns focus.
-    private TreeViewItem? FocusedNavigationNode() =>
-        NavigationTree.IsKeyboardFocusWithin &&
-        Keyboard.FocusedElement is TreeViewItem node &&
-        ReferenceEquals(NavigationTree.SelectedItem, node) ? node : null;
+    private TreeViewItem? FocusedNavigationNode() => ContextMenuTarget.KeyboardTreeNode(NavigationTree);
 
     private void RenameObject(ObjectRow? target)
     {
@@ -1349,7 +1345,7 @@ public partial class MainWindow : Window
         }
         // ПКМ по пустой области не должен использовать ранее выбранный объект.
         // Клавиатурный вызов требует фактического фокуса на выбранном узле.
-        var keyboard = e.CursorLeft < 0 && e.CursorTop < 0;
+        var keyboard = ContextMenuTarget.IsKeyboardInvocation(e);
         TreeViewItem? target = keyboard ? FocusedNavigationNode() : NavigationNodeUnderMouse();
         if (keyboard && target is null)
         {
@@ -1743,12 +1739,7 @@ public partial class MainWindow : Window
             }
         }
 
-        menu.PlacementTarget = keyboard ? target! : NavigationTree;
-        menu.Placement = keyboard
-            ? System.Windows.Controls.Primitives.PlacementMode.Bottom
-            : System.Windows.Controls.Primitives.PlacementMode.MousePoint;
-        e.Handled = true;
-        menu.IsOpen = true;
+        ContextMenuTarget.OpenRowMenu(keyboard ? target! : NavigationTree, e, menu);
     }
 
     private TreeViewItem? NavigationNodeUnderMouse()

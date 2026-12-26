@@ -104,13 +104,15 @@ public sealed class SqlSystemSmrTransferOriginal
             yield return new(new(SqlWriteEntity.Contract, ContractId, "smr_transfer_source"), SqlWriteValue.From(SourceProof));
     }
 
-    internal static bool OrdinarySystemsOwner(SqlTotalsArticleOriginal owner) =>
+    private static bool OrdinaryTransferOwner(SqlTotalsArticleOriginal owner,string mode) =>
         owner is {Schema32Fixture:true,LegalOwner:{Kind:"kp",CompanyId:null,AgreementId:null,BaseContractId:null,
-            StageOf:null,AnnexNumber:"",Locked:false},Locked.Value:false,SmrMode.Value:"systems",
-            StageGroup:false,StageGroupAllocated:false,StageHasTarget:false,LegalHasActs:false};
+            StageOf:null,AnnexNumber:"",Locked:false},Locked.Value:false,
+            StageGroup:false,StageGroupAllocated:false,StageHasTarget:false,LegalHasActs:false} && owner.SmrMode.MatchesNative(mode);
 
-    internal bool OrdinarySystemsAggregate => DirectSystemId is null && SourceProof is not null &&
-        Entries.Count>0 && OrdinarySystemsOwner(Identity);
+    internal static bool OrdinarySystemsOwner(SqlTotalsArticleOriginal owner) => OrdinaryTransferOwner(owner,"systems");
+    internal bool OrdinaryDisplayAggregate(string mode) => mode is ("sum" or "systems") && DirectSystemId is null &&
+        SourceProof is not null && Entries.Count>0 && OrdinaryTransferOwner(Identity,mode);
+    internal bool OrdinarySystemsAggregate => OrdinaryDisplayAggregate("systems");
 
     // Independent company readback is a separate existing authority. It is
     // not the no-company owner and does not authorize quantity/plan writes.
@@ -154,6 +156,7 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
     internal long? DirectSystemId => original.DirectSystemId;
+    internal bool OwnsTransferDisplay(SqlSystemSmrTransferOriginal source) => ReferenceEquals(source,original);
     internal bool IsLegalDirect => DirectSystemId is not null && original.Identity.LegalOwner is { Kind: "main" or "dop" };
 
     private SqlSystemSmrTransferCommand(SqlSystemSmrTransferOriginal original, SqlWriteIntent intent, string? fixtureNonce = null)
