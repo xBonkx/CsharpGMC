@@ -219,7 +219,7 @@ public sealed class KsPersistentTreeSourceTests
         Assert.Contains("_markedIds.RemoveWhere(id => !visibleRows.TryGetValue(id, out var row) || !row.CanMark)", code);
         Assert.Contains("SetEquals(ids)", code);
         Assert.Contains("CanUseTree", code);
-        Assert.Contains("version != _selectionVersion", selection);
+        Assert.Contains("version == _selectionVersion && IsLoaded && IsVisible && CanRead", selection);
         Assert.Contains("CaptureExpansion()", code);
         Assert.Contains("ReportRequested is not", code);
         Assert.Contains("PreviewMouseLeftButtonUp=\"TreeClickUp\"", Source("AllContractActsWindow.xaml"));

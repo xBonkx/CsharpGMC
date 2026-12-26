@@ -100,16 +100,14 @@ public sealed class SqlActInitialCostsCreationWorkflowTests
         Assert.True(command.RequiresTerminalGraph);
         var plan=command.PrepareScope(command.Intent);
         var aggregate=new SqlWriteScopeKey(SqlWriteEntity.Agreement,Agreement,SqlWriteScopeRole.Aggregate);
-        Assert.Equal(linked?SqlWriteLockMode.Exclusive:SqlWriteLockMode.Shared,
-            Assert.Single(plan.Requests.Where(r=>r.Key==aggregate)).Mode);
-        if(linked)
-        {
-            var main=new SqlWriteScopeKey(SqlWriteEntity.Contract,42,SqlWriteScopeRole.State);
-            var mainWriter=new SqlWriteScopePlan([new(main,SqlWriteLockMode.Shared)]);
-            Assert.True(plan.ConflictsWith(mainWriter));
-            var otherAgreement=new SqlWriteScopeKey(SqlWriteEntity.Agreement,33,SqlWriteScopeRole.Aggregate);
-            Assert.False(plan.ConflictsWith(new SqlWriteScopePlan([new(otherAgreement,SqlWriteLockMode.Shared)])));
-        }
+        // Initial-cost evidence is agreement-wide even for an ordinary act.
+        // Exclusive agreement and the actual parent-or-own contract state must be held by both routes.
+        Assert.Equal(SqlWriteLockMode.Exclusive, Assert.Single(plan.Requests.Where(r=>r.Key==aggregate)).Mode);
+        var main=new SqlWriteScopeKey(SqlWriteEntity.Contract,linked?42L:doc,SqlWriteScopeRole.State);
+        var mainWriter=new SqlWriteScopePlan([new(main,SqlWriteLockMode.Shared)]);
+        Assert.True(plan.ConflictsWith(mainWriter));
+        var otherAgreement=new SqlWriteScopeKey(SqlWriteEntity.Agreement,33,SqlWriteScopeRole.Aggregate);
+        Assert.False(plan.ConflictsWith(new SqlWriteScopePlan([new(otherAgreement,SqlWriteLockMode.Shared)])));
         var exact=Assert.Single(command.Intent.Expectations.Where(e=>e.Target.Field=="ks3_initial_net"));
         Assert.Equal(Agreement,exact.Target.Id);
         Assert.Equal(Raw,exact.Expected.Value);

@@ -101,7 +101,7 @@ public sealed class KsSummaryPresentationSourceTests
         var export = File.ReadAllText(Path.Combine(app, "ContractActsWorkspace.Export.cs"));
         Assert.Contains("!CanExportOwnedProgress(_ownedProgressCursor)", export);
         Assert.Contains("ReferenceEquals(cursor, _ownedProgressCursor)", export);
-        Assert.Contains("nonce is null || OwnedVisitCurrent()", export);
+        Assert.Contains("nonce is null || OwnedVisitCurrent(verified)", export);
         Assert.Contains("cursor is { IsPartial: false }", export);
         Assert.Contains("CoversProgressFloor(cursor, launch, recheck)", export);
         Assert.Contains("CoversProgressFloor(cursor, observed, recheck)", export);

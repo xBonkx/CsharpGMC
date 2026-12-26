@@ -47,7 +47,15 @@ public sealed class ActMenuSourceTests
         var menus = document.Descendants(wpf + "ContextMenu")
             .Where(e => (string?)e.Attribute("Opened") == "ActMoreMenu_Opened").ToArray();
         Assert.Equal(3, menus.Length);
-        Assert.Equal(expected.Length, menus.SelectMany(m => m.Elements(wpf + "MenuItem")).Count());
+        var items = menus.SelectMany(m => m.Elements(wpf + "MenuItem")).ToArray();
+        Assert.Equal(expected.Length + 1, items.Length);
+        // Rejected input is retained by its own copy/recovery item, invisible
+        // until there is an actual rejected draft to inspect.
+        var recovery = Assert.Single(items.Where(e => (string?)e.Attribute("Click") == "LastRejectedQuantity_Click"));
+        Assert.Equal("LastRejectedQuantity", (string?)recovery.Attribute(xaml + "Name"));
+        Assert.Equal("Collapsed", (string?)recovery.Attribute("Visibility"));
+        Assert.Contains("LastRejectedQuantity.Visibility=Visibility.Visible;",
+            File.ReadAllText(Path.Combine(app, "ActsEditorView.ScopedRecovery.cs")));
         void AssertMenu(string button, params string[] handlers)
         {
             var owner = Assert.Single(document.Descendants(wpf + "Button")
@@ -59,7 +67,7 @@ public sealed class ActMenuSourceTests
         AssertMenu("CloseVolumesButton", "FillRest_Click", "CloseSections_Click", "FillIssued_Click",
             "FillAllRest_Click", "ClearSelected_Click");
         AssertMenu("SaveButton", "ExportAct_Click", "ExportVor_Click", "ExportAll_Click");
-        AssertMenu("MoreButton", "PreSignCheck_Click", "ActDiscount_Click", "SectionAmounts_Click",
+        AssertMenu("MoreButton", "LastRejectedQuantity_Click", "PreSignCheck_Click", "ActDiscount_Click", "SectionAmounts_Click",
             "AddExtra_Click", "DeleteAct_Click");
         Assert.DoesNotContain("BarMore_Click", code);
         Assert.Contains("var ready = IsVisible && target is not null && current is not null && _sheet is not null;", code);
@@ -148,7 +156,12 @@ public sealed class ActMenuSourceTests
         Assert.Contains("CaptureMoreCommand(sender, selectionRequired: true)", code);
         Assert.Contains("!ReferenceEquals(sheet, _sheet)", code);
         var export = Read("GmcSmeta.App/ActsEditorView.Export.cs");
-        Assert.Contains("OpenGroupReport(KsWorkspaceProjection.GroupKey(current), target.Revision, current.Id, () => IsCurrentReadCommand(target))", export);
+        // Group report navigation now belongs to the tree, not the act export menu.
+        var tree = Read("GmcSmeta.App/AllContractActsWindow.xaml.cs");
+        Assert.Contains("!_groups.Any(g => g.Key == key) || ReportRequested is not { } open", tree);
+        Assert.Contains("expectedAgreementId:scope.LegalAgreementId", tree);
+        Assert.Contains("report.EmbeddedSourceCurrent = () => CanUseTree && ReferenceEquals(scope, _scope) && _selectedGroupKey == key;", tree);
+        Assert.Contains("return report.IsEmbeddedInstalled;", tree);
         Assert.Contains("var target = CaptureReadCommand(sender);", export);
         Assert.Contains("SequenceEqual(snapshot.Selection)", export);
         foreach (var handler in new[] { "FillRest_Click", "ClearSelected_Click", "CloseSections_Click" })

@@ -29,11 +29,14 @@ public sealed class KsReportWindowLifecycleSourceTests
     [Fact]
     public void FinancialOverviewRetainsPeriodAndSkipsQueuedReadAfterClose()
     {
-        var code = ReadApp("Ks3ReportWindow.xaml.cs");
-        Assert.Contains("период с {from:dd.MM.yyyy} по {to:dd.MM.yyyy}", code);
-        Assert.Equal(2, code.Split("ActInfoText.Text = _actInfo;", StringSplitOptions.None).Length - 1);
-        Assert.Contains("SqlServerActs.Ks3Figures(_connectionString, _actId, token), token)", code);
-        Assert.Contains("if (_closed || !IsLoaded) return;", code);
+        var code = ReadApp("KsGroupReportWindow.xaml.cs");
+        Assert.Contains("r.PeriodFrom?.ToString(\"dd.MM.yyyy\")", code);
+        Assert.Contains("r.PeriodTo?.ToString(\"dd.MM.yyyy\")", code);
+        Assert.Contains("bool CurrentView() => !_closed && IsLoaded && !token.IsCancellationRequested", code);
+        Assert.Contains("SqlServerKsPrintData.ReadForAct(_connectionString, _contractId, id,", code);
+        Assert.Contains("_expectedRevision ?? \"\", token, forceGroup: true)", code);
+        Assert.Contains("if (!CurrentView()) return;", code);
+        Assert.Contains("_lifetime.Cancel();", code);
     }
 
     [Fact]

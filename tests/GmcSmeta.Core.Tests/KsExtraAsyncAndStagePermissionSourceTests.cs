@@ -130,7 +130,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         var admission = editor.Split("private bool CanOpenExtraEdit(", StringSplitOptions.None)[1]
             .Split("private void ActGrid_DoubleClick(", StringSplitOptions.None)[0];
         Assert.Contains("_scopedReadNonce is null ? !_signed && !_contractLocked : ScopedExtraEditRowAvailable(row)", admission);
-        Assert.Contains("!row.IsSection && row.OutOfKp && row.InAct", admission);
+        Assert.Contains("!row.IsSection && !ActSameGroupRowCollapsed(row) && row.OutOfKp && row.InAct", admission);
         var doubleClick = editor.Split("private void ActGrid_DoubleClick(", StringSplitOptions.None)[1]
             .Split("private void ActGrid_ContextMenuOpening(", StringSplitOptions.None)[0];
         Assert.Contains("ContextMenuTarget.MouseCellAt(ActGrid, e.GetPosition(ActGrid))", doubleClick);
@@ -256,7 +256,8 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
             method.IndexOf("await SubmitScopedExtraQuantityInput(row,sheet,SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand),input)",StringComparison.Ordinal));
         Assert.Contains("if(graphOnly)\n                throw",method);
         Assert.Contains("if(!ScopedExtraQuantityRowAvailable(row) || !IsCurrentReadCommand(target)",method);
-        Assert.Contains("ScopedExtraQuantityRowAvailable(scopedRow)",Read("GmcSmeta.App/ActsEditorView.xaml.cs"));
+        Assert.Contains("CanOpenScopedQuantity(scopedRow)",Read("GmcSmeta.App/ActsEditorView.xaml.cs"));
+        Assert.Contains("ScopedExtraQuantityRowAvailable(row)",Read("GmcSmeta.App/ActsEditorView.ScopedCells.cs"));
         Assert.Contains("!ScopedExtraQuantityRowAvailable(row) || !SameView() || CaptureScopedReadTarget()",method);
         Assert.Contains("(_scopedInputs?.ExtraDeleteOnlyGraph is null && ScopedExtraRowAvailable(row)) ||",scoped);
         Assert.Contains("FormulaGraph is {FullFormulaScope:true} graph",scoped);
@@ -306,14 +307,15 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
     public void ScopedExtraOriginalReadsUseOneOverflowRowAndRejectIncompleteEvidence()
     {
         var code = Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
-        Assert.Contains("private const int MaxOriginalRows=10000;", code);
-        Assert.Equal(6, code.Split("TOP(@maxOriginalRowsPlusOne)").Length - 1);
+        Assert.Contains("internal const int MaxOriginalRows=10000;", code);
+        Assert.Equal(8, code.Split("TOP(@maxOriginalRowsPlusOne)").Length - 1);
         Assert.Equal(2, code.Split("Value=MaxOriginalRows+1;").Length - 1);
         Assert.Contains("positions.Count>=MaxOriginalRows", code);
         Assert.Contains("peerLines.Count>=MaxOriginalRows", code);
         Assert.Contains("lines.Count>=MaxOriginalRows", code);
         Assert.Contains("sources.Count==MaxOriginalRows", code);
-        Assert.Contains("WHERE p.system_id=@system ORDER BY p.id", code);
+        Assert.Contains("var inSystems=positionSystems is not {Count:>1} ? \"=@system\" : \"IN(SELECT id FROM @payableSystems)\";", code);
+        Assert.Contains("WHERE p.system_id {{inSystems}} ORDER BY p.id", code);
         Assert.Contains("WHERE al.act_id=@act ORDER BY al.position_id,al.id", code);
         Assert.Contains("AND l.act_id<>@act ORDER BY l.id", code);
         var graph=Read("GmcSmeta.Core/Db/SqlActExtraCommand.FormulaDeletion.cs");
@@ -327,7 +329,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("MaxFormulaRows = EstimateDragPlan.MaxPositions",quantity);
         Assert.Contains("fullFormulaScope ? Array.Empty<string>()",quantity);
         Assert.Contains("wholeContractScope=original.FullFormulaScope",quantity);
-        Assert.Equal(6,graph.Split("TOP(@maxOriginalRowsPlusOne)").Length-1);
+        Assert.Equal(7,graph.Split("TOP(@maxOriginalRowsPlusOne)").Length-1);
         Assert.Contains("lines.Count is <1 or >MaxFormulaDeletionRows",graph);
         Assert.Contains("after.ExistingLineIds.SequenceEqual",graph);
         Assert.Contains("after.ProtectedLinks!=Evidence.ProtectedLinks",graph);
@@ -359,11 +361,13 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("FullMutationProblem(conn, null, fullId, token)", sql);
         Assert.Contains("FullMutationProblem(conn, tx, fullId, CancellationToken.None)", sql);
         Assert.Contains("WITH (UPDLOCK,HOLDLOCK)", sql);
-        var code = Read("GmcSmeta.App/StagesDialog.xaml.cs");
-        Assert.Contains("ReadFullStageMutationProblem(conn, _fullId, token)", code);
-        Assert.Contains("enabled && FullEditable", code);
-        Assert.Contains("readOnly: !FullEditable || stage.Locked", code);
-        Assert.Contains("FullEditable && !_closed && !_building", code);
+        var code = Read("GmcSmeta.App/EstimateView.InlineStages.cs");
+        Assert.Contains("ReadFullStageMutationProblem(conn, full, token)", code);
+        var batch = Read("GmcSmeta.App/EstimateView.InlineStages.Batch.cs");
+        Assert.Contains("snapshot.FullMutationProblem is null && _estimate is { Locked: false } && !_doc.StageRest", batch);
+        Assert.Contains("InlineStageParentEditable(snapshot)", batch);
+        Assert.Contains("!InlineStageParentEditable(data) || s.Rest || s.Locked || s.StageSum is not null", code);
+        Assert.Contains("BulkStageAllowed && ReferenceEquals(snapshot, _inlineStagesData)", Read("GmcSmeta.App/EstimateView.InlineStages.Commands.cs"));
     }
 
     [Fact]
@@ -381,9 +385,9 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         var batch = Read("GmcSmeta.App/EstimateView.InlineStages.Batch.cs");
         Assert.Contains("snapshot.FullMutationProblem is null", batch);
         Assert.Contains("stage.Locked || stage.Rest || stage.StageSum is not null", batch);
-        var dialog = Read("GmcSmeta.App/StagesDialog.xaml.cs");
-        Assert.Contains("OpenStageRequested?.Invoke(checked((int)stageId))", dialog);
-        Assert.Contains("!ReferenceEquals(rest, _restDocument)", dialog);
+        Assert.Contains("stage.Rest ? ReferenceEquals(snapshot.Rest, stage)", menu);
+        Assert.Contains("snapshot.Stages.Any(item => ReferenceEquals(item, stage))", menu);
+        Assert.Contains("main.NavigateToStageEstimate(this, checked((int)stage.Id)", menu);
     }
 
     [Fact]

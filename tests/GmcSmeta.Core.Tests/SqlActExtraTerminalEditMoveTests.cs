@@ -307,7 +307,8 @@ public sealed class SqlActExtraTerminalEditMoveTests
         var apply=extra[extra.IndexOf("private SqlWriteReceipt ApplyCore(",StringComparison.Ordinal)..];
         Assert.True(apply.IndexOf("SqlWriteReceiptStore.Record",StringComparison.Ordinal)<
             apply.IndexOf("after.Header.ExtraFinancialStorageDigest!=current.Header.ExtraFinancialStorageDigest",StringComparison.Ordinal));
-        var dependencies=charge[charge.IndexOf("internal IEnumerable<SqlWriteExpectation> Dependencies(",StringComparison.Ordinal)..];
+        var dependencies=charge[charge.IndexOf("internal IEnumerable<SqlWriteExpectation> Dependencies(",StringComparison.Ordinal)..
+            charge.IndexOf("internal SqlActChargeOriginal Advance(",StringComparison.Ordinal)];
         Assert.DoesNotContain("ExtraFinancialStorageDigest",dependencies);
     }
 

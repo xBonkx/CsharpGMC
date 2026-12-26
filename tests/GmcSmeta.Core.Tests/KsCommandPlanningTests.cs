@@ -106,7 +106,7 @@ public sealed class KsCommandPlanningTests
         var code = Source("ActsEditorView.Export.cs");
         var start = code.IndexOf("private async Task ExportActFileAsync", StringComparison.Ordinal);
         var export = code[start..];
-        var guard = export.IndexOf("!IsVisible || !IsCurrentActCommand(target)", StringComparison.Ordinal);
+        var guard = export.IndexOf("!IsVisible || !IsCurrentReadCommand(target)", StringComparison.Ordinal);
         var startWorker = export.IndexOf("_exportInProgress = true;", StringComparison.Ordinal);
         Assert.True(guard >= 0 && startWorker > guard);
         Assert.Contains("var generation = target.ReadGeneration;", export);

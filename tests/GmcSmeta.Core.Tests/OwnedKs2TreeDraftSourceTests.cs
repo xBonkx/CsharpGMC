@@ -72,7 +72,11 @@ public sealed class OwnedKs2TreeDraftSourceTests
         var stage = export.IndexOf("ExportFilePublication.Stage(destination,", StringComparison.Ordinal);
         Assert.True(proof >= 0 && stage > proof);
         Assert.Contains("expectedAgreementId != _scopedActAgreementId", export);
-        Assert.Contains("expectedAgreementId: _scopedActAgreementId", export);
+        Assert.Contains("var expectedAgreementId = _scopedActAgreementId;", export);
+        // Group preview is owned by the tree; its independent cursor and agreement are pinned there.
+        var tree = Source("AllContractActsWindow.xaml.cs");
+        Assert.Contains("member:member,liveCursor:CurrentReportFloor", tree);
+        Assert.Contains("expectedAgreementId:scope.LegalAgreementId", tree);
         var group = Source("KsGroupReportWindow.xaml.cs");
         var read = group.IndexOf("await SqlServerKsPrintData.ReadOwnedActAsync", StringComparison.Ordinal);
         var check = group.IndexOf("package.Scope.LegalAgreementId != agreement", StringComparison.Ordinal);

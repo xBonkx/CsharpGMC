@@ -122,7 +122,8 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("graph.AllowChildStage && !graph.AllowExtraFinancialMetadata",quantity);
         Assert.Contains("e.Original.FullRestOnly || e.Original.Identity.Signed",charge);
         Assert.Contains("o.FullRestOnly!=(fullRestGraph is not null)",charge);
-        Assert.Contains("{ FullRestOnly=FullRestOnly,DisplayedOpeningGraph=DisplayedOpeningGraph,SpecialFinancialCharge=SpecialFinancialCharge }",charge);
+        Assert.Contains("{ FullRestOnly=FullRestOnly,DisplayedOpeningGraph=DisplayedOpeningGraph,SpecialFinancialCharge=SpecialFinancialCharge,",charge);
+        Assert.Contains("ChargeFinancialStorageAbsent=ChargeFinancialStorageAbsent,ReviewedChargeReadbackGraph=ReviewedChargeReadbackGraph",charge);
         Assert.Contains("_scopedInputs?.FormulaGraph is {Header.Identity.GrossAdjustmentCents:not 0L}",scoped);
         Assert.Contains("_scopedInputs?.FormulaGraph is {HasManualFinancialSettings:true,FixedExtras.Count:>0}",scoped);
         Assert.Contains("!(positional && fullFormulaScope)",quantity);

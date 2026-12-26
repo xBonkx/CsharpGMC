@@ -329,10 +329,12 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("AttachScopedWriteCloseGuards(pending.Owner);",write[..reserve]);
         Assert.Contains("try { await RunScopedActWriteCoreAsync(pending,reconcileOnly); }",write[..reserve]);
         Assert.Contains("if(_scopedPending is null) DetachScopedWriteCloseGuards();",write[..reserve]);
-        Assert.Contains("for(Window? owner=window;owner is not null;owner=owner.Owner)",scoped);
-        Assert.Contains("if(!_scopedWriteCloseOwners.Contains(owner))",scoped);
-        Assert.Contains("owner.Closing+=ScopedWriteClosing;",scoped);
-        Assert.Contains("foreach(var owner in _scopedWriteCloseOwners) owner.Closing-=ScopedWriteClosing;",scoped);
+        Assert.Contains("(_scopedWriteCloseGuard ??= new(ScopedWriteClosing)).Include(window);",scoped);
+        Assert.Contains("_scopedWriteCloseGuard?.Dispose();",scoped);
+        var sharedGuard = AppResourceSource.ReadSource("ReferenceWindowOperation.cs");
+        Assert.Contains("for (var owner = window; owner is not null; owner = owner.Owner)",sharedGuard);
+        Assert.Contains("if (owners.Add(owner)) owner.Closing += guard;",sharedGuard);
+        Assert.Contains("foreach (var owner in owners) owner.Closing -= guard;",sharedGuard);
         Assert.DoesNotContain("owner.Closing-=ScopedWriteClosing;",write);
         Assert.Contains("unknown=reservation.HasQueueAdmission;",write[transfer..yield]);
         Assert.Contains("reservation?.DiscardIfUnused();",write[transfer..yield]);

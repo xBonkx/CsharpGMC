@@ -7,7 +7,7 @@ public sealed class KsOwnedPrintDialogSourceTests
     {
         var menu = Source("ContractActsWorkspace.Commands.cs");
         var handler = Source("ContractActsWorkspace.xaml.cs");
-        Assert.Contains("RequisitesMenuItem.IsEnabled = target is { ScopedNonce: null } or { PrintScope: not null };", menu);
+        Assert.Contains("RequisitesMenuItem.IsEnabled = target is { ScopedNonce: null } or { PrintScope: not null } or { ViewReportRequisites: not null };", menu);
         Assert.Contains("_allActs?.CaptureOwnedPrintRequisitesTarget(_contractId) is not null", menu);
         Assert.Contains("IsCurrentSettingsBinding(target)", handler);
         Assert.Contains("current.Cursor.IsCompletedContinuationOf(print.Cursor)", handler);

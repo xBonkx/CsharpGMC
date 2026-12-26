@@ -111,7 +111,7 @@ public sealed class KsReadCancellationTests
     [InlineData("ActsEditorView.Export.cs", "SqlServerKsPrintData.ReadOwnedActAsync")]
     [InlineData("ActsEditorView.Loading.cs", "_actExportCancellation?.Cancel()")]
     [InlineData("AllContractActsWindow.xaml.cs", "ReadOverview(_connectionString, _contractId, token)")]
-    [InlineData("Ks3ReportWindow.xaml.cs", "Ks3Figures(_connectionString, _actId, token)")]
+    [InlineData("KsGroupReportWindow.xaml.cs", "await SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,floor,contractId,member.Id,")]
     [InlineData("KsGroupReportWindow.xaml.cs", "_connectionString,_contractId,_groupKey, token")]
     [InlineData("KsRequisitesWindow.xaml.cs", "ReadSnapshot(_connectionString, _contractId, token)")]
     public void SharedContextAndCancellationAreConnectedToTheUi(string file, string expected)

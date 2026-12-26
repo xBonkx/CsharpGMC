@@ -56,7 +56,9 @@ public sealed class KsGridPresentationTests
         Assert.Contains(markup.Descendants(), e => (string?)e.Attribute(x + "Name") == "WrapNamesToggle");
         var layout = Source("TableColumnMenu.cs");
         Assert.Contains("prefs.Widths.Remove(flex.Id)", layout);
-        Assert.Contains("column.Width.IsStar && width.Value == column.Width.Value", layout);
+        Assert.Contains("IsKsNameFlexKey(key) && _entries.FirstOrDefault(e => e.Width.IsStar && !e.Excluded)", layout);
+        Assert.Contains("flex.Column.Width = flex.Width;", layout);
+        Assert.Contains("if (!Current()) return;", layout);
         var editor = Source("ActsEditorView.xaml.cs");
         Assert.Contains("KsQuantityDisplay.Editor(now, nowText.Length != 0)", editor);
         Assert.Contains("KsQuantityDisplay.Editor(p.LineQty, nowText.Length != 0)", editor);

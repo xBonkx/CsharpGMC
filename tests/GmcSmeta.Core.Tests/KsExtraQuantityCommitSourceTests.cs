@@ -47,7 +47,11 @@ public sealed class KsExtraQuantityCommitSourceTests
         var begin=scoped.IndexOf("_scopedExtraQuantityPreparing=true;",StringComparison.Ordinal);
         var yield=scoped.IndexOf("await Task.Yield();",begin,StringComparison.Ordinal);
         Assert.True(begin>=0 && yield>begin);
-        Assert.Contains("finally { _scopedExtraQuantityPreparing=false; }",scoped);
+        var prepare = scoped[scoped.IndexOf("private async Task CommitScopedExtraQuantityAsync(",StringComparison.Ordinal)..
+            scoped.IndexOf("private bool NeedsScopedQuantityGraph(",StringComparison.Ordinal)];
+        Assert.Contains("finally",prepare);
+        Assert.Contains("if(draft is not null) row.CompleteQuantityPreview(draft,PendingCellOutcome.Rejected);",prepare);
+        Assert.Contains("_scopedExtraQuantityPreparing=false;",prepare);
         var admission=scoped[scoped.IndexOf("private bool ScopedCommandReady",StringComparison.Ordinal)..
             scoped.IndexOf("private bool ScopedSignatureCanSubmit",StringComparison.Ordinal)];
         Assert.DoesNotContain("_scopedExtraQuantityPreparing",admission);

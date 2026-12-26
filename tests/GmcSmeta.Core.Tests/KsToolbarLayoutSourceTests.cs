@@ -22,7 +22,13 @@ public sealed class KsToolbarLayoutSourceTests
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var doc = XDocument.Parse(markup);
         var actions = Assert.Single(doc.Descendants().Where(e => (string?)e.Attribute(x + "Name") == "TreeActionsPanel"));
-        Assert.Empty(actions.Descendants().Where(e => (string?)e.Attribute("Click") == "Refresh_Click"));
+        // The dedicated recovery control is hidden except for an unsettled owned write.
+        var recovery = Assert.Single(actions.Descendants().Where(e => (string?)e.Attribute("Click") == "Refresh_Click"));
+        Assert.Equal("RecoverGroupButton", (string?)recovery.Attribute(x + "Name"));
+        Assert.Equal("Collapsed", (string?)recovery.Attribute("Visibility"));
+        var tree = Source("AllContractActsWindow.xaml.cs");
+        Assert.Contains("RecoverGroupButton.Visibility=HasUnsettledScopedGroup ? Visibility.Visible : Visibility.Collapsed", tree);
+        Assert.Contains("RecoverGroupButton.IsEnabled=HasUnsettledScopedGroup && !_loading && !_mutating", tree);
         Assert.Single(actions.Descendants().Where(e => (string?)e.Attribute("Click") == "MergePreview_Click"));
         Assert.Contains("Ошибка чтения актов:", Source("AllContractActsWindow.xaml.cs"));
     }

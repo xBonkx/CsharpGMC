@@ -44,7 +44,7 @@ public sealed class KsScopedRecoverySourceTests
         Assert.Contains("_scopedReadNonce is not null || IsOwnedQuantityOrigin(e)",view);
         Assert.Contains("_scopedReadNonce is not null || draft is not null",charge);
         Assert.Contains("draft is {Retired:false} && ActInputOwnerCurrent(draft.Owner)",charge);
-        Assert.Contains("PreserveRetiredActDrafts();\n            _exportAttachmentGeneration++",view);
+        Assert.Contains("PreserveRetiredActDrafts();\n            _exportAttachmentGeneration++",view.Replace("\r\n","\n"));
         Assert.Contains("RememberActRecoveryText",recovery);
         Assert.DoesNotContain("EnqueueScoped",recovery);
     }

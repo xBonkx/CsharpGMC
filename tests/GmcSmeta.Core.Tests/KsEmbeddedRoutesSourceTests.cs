@@ -150,8 +150,8 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("if (_closed || !ReferenceEquals(cursor,_scopedCursor)) return null;", overview);
         Assert.Contains("RequiredOverviewCursor(cursor,_scopedOverviewFeedCursor,launch)", overview);
         Assert.Contains("member:member,liveCursor:CurrentReportFloor", overview);
-        Assert.Contains("liveCursor: () => IsCurrentReadCommand(target) ? _scopedActFeedCursor : null",
-            Source("ActsEditorView.Export.cs"));
+        Assert.Contains("expectedAgreementId:scope.LegalAgreementId", overview);
+        Assert.Contains("memberActId.HasValue && member is null", overview);
         var load = report[report.IndexOf("private async Task ReadInitialReportAsync(", StringComparison.Ordinal)..
             report.IndexOf("private static void ShowDeduction(", StringComparison.Ordinal)];
         const string floorGuard = "!package.ReadCursor!.IsCompletedContinuationOf(_scopedReadFloor!.Invoke())";
@@ -401,10 +401,12 @@ public sealed class KsEmbeddedRoutesSourceTests
     [Fact]
     public void GroupReportUsesExistingControlAndCancelsWhenLeavingHost()
     {
-        var export = Source("ActsEditorView.Export.cs");
-        Assert.Contains("new KsGroupReportWindow(_connectionString, _contractId, key, expectedRevision, memberActId: memberActId)", export);
-        Assert.Contains("open(this, report);", export);
-        Assert.DoesNotContain("host.ShowDialog()", export);
+        var tree = Source("AllContractActsWindow.xaml.cs");
+        Assert.Contains("new KsGroupReportWindow(_connectionString, sourceDocumentId ?? _contractId, key, scope.Revision,", tree);
+        Assert.Contains("memberActId: memberActId);", tree);
+        Assert.Contains("report.EmbeddedSourceCurrent = () => CanUseTree && ReferenceEquals(scope, _scope) && _selectedGroupKey == key;", tree);
+        Assert.Contains("open(this, report);", tree);
+        Assert.Contains("return report.IsEmbeddedInstalled;", tree);
         var host = Source("ContractActsWorkspace.GroupReport.cs");
         Assert.Contains("EditorGroupHost.Content = report;", host);
         Assert.Contains("report.Dispose();", host);
@@ -413,7 +415,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("overview.TryOpenReportAct(report, act)", host);
         Assert.Contains("overview.TryOpenReportActions(report, anchor)", host);
         var workspace = Source("ContractActsWorkspace.xaml.cs");
-        Assert.Contains("GroupReportRequested += (_, report) => ShowEditorGroupReport(report)", workspace);
+        Assert.Contains("overview.ReportRequested += (_, group) => ShowEditorGroupReport(group)", workspace);
         Assert.Contains("Unloaded += (_, _) => { SuspendEditorGroupReport(); _allActs?.CancelOverviewRead();", workspace);
         Assert.Contains("if (progress)", workspace);
         Assert.Contains("CloseEditorGroupReport(refresh: false);", workspace);

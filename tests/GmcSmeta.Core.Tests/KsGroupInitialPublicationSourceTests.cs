@@ -25,8 +25,12 @@ public sealed class KsGroupInitialPublicationSourceTests
         var source = Source("KsGroupReportWindow.xaml.cs");
         var files = source.IndexOf("private async void Excel_Click", StringComparison.Ordinal);
         var initial = source[..files];
-        Assert.Contains("ReferenceEquals(ActGrid.ItemsSource, r.Acts)", initial);
-        Assert.Contains("ReferenceEquals(PreviousGrid.ItemsSource, r.Previous)", initial);
+        Assert.Contains("ReferenceEquals(ActGrid.ItemsSource, actsSource)", initial);
+        Assert.Contains("ReferenceEquals(PreviousGrid.ItemsSource, previousSource)", initial);
+        Assert.Contains("OpeningGridRows.BindReadOnly(ActGrid, r.Acts, CanContinue", initial);
+        Assert.Contains("OpeningGridRows.BindReadOnly(PreviousGrid, r.Previous, CanContinue", initial);
+        Assert.Contains("await Task.WhenAll(actsPaint, previousPaint)", initial);
+        Assert.Contains("actsSource is null || previousSource is null || !CanContinue()", initial);
         var controls = initial.IndexOf("SetExportButtons(true, CanPublish, package)", StringComparison.Ordinal);
         var authority = initial.IndexOf("_package=package;", StringComparison.Ordinal);
         Assert.True(controls >= 0 && authority > controls);

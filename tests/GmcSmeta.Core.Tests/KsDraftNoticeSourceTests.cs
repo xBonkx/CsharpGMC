@@ -21,9 +21,13 @@ public sealed class KsDraftNoticeSourceTests
     {
         var scoped = Source("ActsEditorView.ScopedWrites.cs");
         var modal = scoped.IndexOf("private bool _scopedQuantityConfirmationOpen", StringComparison.Ordinal);
-        var capture = scoped.IndexOf("RememberActRecoveryText(recovery);", StringComparison.Ordinal);
+        var quantity = scoped.IndexOf("private void CommitScopedQuantity(", StringComparison.Ordinal);
+        Assert.True(quantity >= 0);
+        var capture = scoped.IndexOf("RememberActRecoveryText(recovery);", quantity, StringComparison.Ordinal);
         Assert.True(capture >= 0 && modal > capture);
-        var rejection = scoped[capture..modal];
+        var rejectionEnd = scoped.IndexOf("private async Task CommitScopedFormulaQuantityAsync", capture, StringComparison.Ordinal);
+        Assert.True(rejectionEnd > capture && rejectionEnd < modal);
+        var rejection = scoped[capture..rejectionEnd];
         Assert.Contains("SetStatus(\"Объём не сохранён: \"+ex.Message,true)", rejection);
         Assert.DoesNotContain("ShowActRecoveryText", rejection);
         Assert.Contains("ShowActRecoveryText(text)", scoped[modal..]);

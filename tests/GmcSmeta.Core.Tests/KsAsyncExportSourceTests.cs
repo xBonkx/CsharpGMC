@@ -131,7 +131,7 @@ public sealed class KsAsyncExportSourceTests
     {
         var code = AppResourceSource.ReadSource("ActsEditorView.Export.cs");
         var start = code.IndexOf("private async void ExportAct_Click(", StringComparison.Ordinal);
-        var end = code.IndexOf("private void ExportGroup_Click(", start, StringComparison.Ordinal);
+        var end = code.Length; // ExportGroup_Click was retired; all remaining handlers belong to this editor export route.
         Assert.True(start >= 0 && end > start);
         var export = code[start..end];
         Assert.DoesNotContain("GetAwaiter().GetResult()", export);

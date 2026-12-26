@@ -12,8 +12,8 @@ public sealed class KsActTransitionSourceTests
             root = root.Parent;
         Assert.NotNull(root);
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
-        var loader = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs"));
-        var editor = File.ReadAllText(Path.Combine(app, "ActsEditorView.xaml.cs"));
+        var loader = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs")).Replace("\r\n", "\n");
+        var editor = File.ReadAllText(Path.Combine(app, "ActsEditorView.xaml.cs")).Replace("\r\n", "\n");
         var begin = loader.IndexOf("private async Task<bool?> ReloadAsync(", StringComparison.Ordinal);
         var read = loader.IndexOf("await Task.Run", begin, StringComparison.Ordinal);
         Assert.True(begin >= 0 && read > begin);
@@ -46,8 +46,8 @@ public sealed class KsActTransitionSourceTests
             root = root.Parent;
         Assert.NotNull(root);
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
-        var loader = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs"));
-        var editor = File.ReadAllText(Path.Combine(app, "ActsEditorView.xaml.cs"));
+        var loader = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs")).Replace("\r\n", "\n");
+        var editor = File.ReadAllText(Path.Combine(app, "ActsEditorView.xaml.cs")).Replace("\r\n", "\n");
         Assert.Contains("ApplyActSnapshot(loaded, LoadOwnerCurrent);", loader);
         Assert.Contains("if (!BuildGrid(isCurrent, loaded.PreparedRows)) return false;", editor);
         Assert.Contains("if (!LoadOwnerCurrent() || !applied) return null;\n            _actsRevision = loaded.Revision;\n            _revision = loaded.Revision;\n            ScopedReadCursor = loaded.ScopedCursor;", loader);

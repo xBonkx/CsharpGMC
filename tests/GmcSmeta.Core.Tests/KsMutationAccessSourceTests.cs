@@ -252,7 +252,9 @@ public sealed class KsMutationAccessSourceTests
         Assert.Contains("a.pnr_amount",lifecycle);
         Assert.Contains("a.note,a.smr_by_system,a.created_at",lifecycle);
         Assert.Contains("a.discount_percent,a.discount_override,a.manual_total_cents,a.section_amounts_json",lifecycle);
-        Assert.Contains("writer.Write(agreementId.HasValue?0L:actId)",lifecycle);
+        Assert.Contains("var peerScope=agreementId.HasValue || stageFullId.HasValue;", lifecycle);
+        Assert.Contains("writer.Write(peerScope?0L:actId)",lifecycle);
+        Assert.Contains("if(peerScope) writer.Write((agreementId??stageFullId)!.Value);", lifecycle);
         Assert.Contains("AND c.kind IN (N'main',N'dop') AND a.id<>@act",lifecycle);
         Assert.Contains("created.Total!=0m || created.Ks3Net!=0m || created.Vat!=0m",lifecycle);
         Assert.Contains("SELECT TOP(2) l.entity_id,CONVERT(bit,CASE WHEN EXISTS(",lifecycle);
