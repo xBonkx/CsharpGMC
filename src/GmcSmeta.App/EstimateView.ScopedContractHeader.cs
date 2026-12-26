@@ -319,7 +319,9 @@ public partial class EstimateView
     private async Task OpenScopedKpPhaseAsync(Button button, EstimateDocument snapshot)
     {
         if (_scopedContractHeaderOpening) return;
-        if (_visibleEstimateMode != "estimate" || !CanTransferDocument || !CanStartScopedContractHeader(snapshot) || _scopedReadNonce is not { } nonce ||
+        // A phase is a header field, not a document transfer. The shared
+        // header guard already fences foreground operations and recovery.
+        if (_visibleEstimateMode != "estimate" || !CanStartScopedContractHeader(snapshot) || _scopedReadNonce is not { } nonce ||
             _scopedCursor is not { } cursor || Window.GetWindow(this) is not MainWindow main)
         {
             SetStatus("Изменение этапа подготовки недоступно: проверьте, что КП открыто, не подписано и данные обновлены.", true);
@@ -337,7 +339,7 @@ public partial class EstimateView
             _scopedEstimateVisit == visit && _sqlConnectionString == connection &&
             _scopedReadNonce == nonce && _scopedSession == session && button.IsVisible &&
             ScopedContractHeaderLifecycleCurrent(snapshot);
-        bool Current() => OwnerBeforeAdmission() && ScopedEstimateReady(snapshot) && CanTransferDocument;
+        bool Current() => OwnerBeforeAdmission() && ScopedContractHeaderCurrent(snapshot);
 
         _scopedContractHeaderOpening = true;
         try

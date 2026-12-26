@@ -54,6 +54,15 @@ def retention_report(run="retention-a"):
     return rows
 
 
+def retention_resource_report():
+    rows = retention_report()
+    for i, row in enumerate(rows[1:-1]):
+        row["memory"].update(AllocatedBytes=1000 + i * 100, GcPauseMs=5 + i * 0.25)
+        row.update(allocationBytesPerSecond=10000 if i else 0,
+                   gcPauseDeltaMs=0.25 if i else 0)
+    return rows
+
+
 def jsonl(rows):
     return "\n".join(json.dumps(r) for r in rows)
 
@@ -242,6 +251,99 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             adapter.retention(jsonl(rows))
 
+
+    def test_retention_resource_deltas_match_raw_cumulative_counters(self):
+        rows = retention_resource_report()
+        _, _, samples, correctness, _, metrics = adapter.retention(jsonl(rows))
+        self.assertEqual(len(samples), 61)
+        self.assertEqual(correctness, "UNVERIFIED")
+        self.assertIn("retained_bytes", metrics)
+        self.assertNotIn("retained_bytes", samples[-1])
+        # Every later interval must agree, even a superseded-open sample.
+        for path, value in [(("memory", "AllocatedBytes"), -1),
+                            (("memory", "AllocatedBytes"), True),
+                            (("memory", "AllocatedBytes"), 0),
+                            (("memory", "GcPauseMs"), 0),
+                            (("memory", "GcPauseMs"), float("nan")),
+                            (("allocationBytesPerSecond",), float("inf")),
+                            (("allocationBytesPerSecond",), 10001),
+                            (("gcPauseDeltaMs",), -1),
+                            (("gcPauseDeltaMs",), 0.26)]:
+            with self.subTest(path=path, value=value):
+                bad = retention_resource_report()
+                nested = bad[6]["memory"] if len(path) == 2 else bad[6]
+                nested[path[-1]] = value
+                with self.assertRaises(ValueError):
+                    adapter.retention(jsonl(bad))
+
+    def test_retention_resource_quartet_partial_or_missing_sibling_rejected(self):
+        for keys in [("memory", "GcPauseMs"), ("allocationBytesPerSecond",)]:
+            rows = retention_resource_report()
+            if len(keys) == 2:
+                del rows[4]["memory"][keys[-1]]
+            else:
+                del rows[4][keys[0]]
+            with self.assertRaises(ValueError):
+                adapter.retention(jsonl(rows))
+        rows = retention_resource_report()
+        for key in ("AllocatedBytes", "GcPauseMs"):
+            del rows[4]["memory"][key]
+        for key in ("allocationBytesPerSecond", "gcPauseDeltaMs"):
+            del rows[4][key]
+        with self.assertRaises(ValueError):
+            adapter.retention(jsonl(rows))
+        # Reports with none of the quartet remain legacy UNVERIFIED.
+        self.assertEqual(adapter.retention(jsonl(retention_report()))[3], "UNVERIFIED")
+
+    def test_retention_resource_baseline_bounds_and_zero_duration(self):
+        rows = retention_resource_report()
+        # Baseline preceding counters are unknown: this nonzero bounded
+        # baseline is valid, not required to equal cumulative totals.
+        rows[1]["allocationBytesPerSecond"] = 100
+        rows[1]["gcPauseDeltaMs"] = 0.1
+        adapter.retention(jsonl(rows))
+        rows[1]["gcPauseDeltaMs"] = 6
+        with self.assertRaises(ValueError):
+            adapter.retention(jsonl(rows))
+        rows = retention_resource_report()
+        rows[1]["allocationBytesPerSecond"] = 100001
+        with self.assertRaises(ValueError):
+            adapter.retention(jsonl(rows))
+
+        rows = retention_resource_report()
+        rows[2]["finishedTimestamp"] = rows[2]["startedTimestamp"]
+        rows[2]["memory"]["MonotonicTicks"] = rows[2]["finishedTimestamp"]
+        rows[2]["elapsedMs"] = 0
+        rows[2]["allocationBytesPerSecond"] = 0
+        rows[3]["startedTimestamp"] = rows[2]["finishedTimestamp"]
+        rows[3]["elapsedMs"] = 20
+        rows[3]["allocationBytesPerSecond"] = 5000
+        adapter.retention(jsonl(rows))
+        rows[2]["allocationBytesPerSecond"] = 1
+        with self.assertRaises(ValueError):
+            adapter.retention(jsonl(rows))
+
+    def test_resource_integrity_enforced_by_converter_before_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "context.json"
+            context = {k: "fixture" for k in matrix.KEYS}
+            context.update(scenario="workspace_retention", client="CSharp",
+                           topology="LOCAL", build="Release", rows=300, contracts=4)
+            config.write_text(json.dumps(context))
+            source = root / "input.jsonl"
+            rows = retention_resource_report()
+            source.write_text(jsonl(rows))
+            output = root / "valid"
+            result = adapter.convert("retention", source, config, output)
+            self.assertEqual(json.loads(result.read_text())["correctness"], "UNVERIFIED")
+            self.assertEqual((output / "source.json").read_bytes(), source.read_bytes())
+            rows[6]["allocationBytesPerSecond"] = 1
+            source.write_text(jsonl(rows))
+            bad = root / "rejected"
+            with self.assertRaises(ValueError):
+                adapter.convert("retention", source, config, bad)
+            self.assertFalse(bad.exists())
     def test_retention_uses_whole_cycle_and_never_claims_retained_bytes(self):
         _, _, rows, correctness, contracts, metrics = adapter.retention(jsonl(retention_report()))
         self.assertEqual(len(rows), 61)

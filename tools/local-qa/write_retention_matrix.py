@@ -14,7 +14,7 @@ import re
 import sys
 
 import performance_matrix as matrix
-from retention_evidence_counts import validate_counts
+from retention_evidence_counts import validate_counts, validate_resource_deltas
 from retention_heap_evidence import validate_heap_attribution
 from write_evidence_integrity import validate_report_integrity
 
@@ -170,6 +170,7 @@ def retention(source):
             last_closed = end
         previous = end
     validate_counts(records)
+    validate_resource_deltas(records)
     retention_endpoint_summary(records)
     validate_heap_attribution(records)
     # Post-GC counters are evidence, not retained byte attribution or a leak-free verdict.

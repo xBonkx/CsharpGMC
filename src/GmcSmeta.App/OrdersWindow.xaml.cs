@@ -116,12 +116,7 @@ public partial class OrdersWindow : Window
                 if (string.IsNullOrWhiteSpace(directory.Revision) || directory.Revision != db.OrderReadRevision(token))
                     throw new System.Data.DBConcurrencyException("Данные приказов изменились при загрузке. Откройте окно заново.");
                 token.ThrowIfCancellationRequested();
-                var folder = GmcSmeta.Core.Demo.DemoMode.Active
-                    ? GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(GmcSmeta.Core.Demo.DemoMode.ProfileRoot,
-                        "workspace", "orders", PeopleRules.SafeFileName(site.Name), "допуск"))
-                    : Directory.Exists(site.Folder) ? Path.Combine(site.Folder, "допуск") :
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                        "Допуск", PeopleRules.SafeFileName(site.Name), "допуск");
+                var folder = DefaultFolder(site);
                 var uncheckedNames = DisabledTemplates();
                 var templates = PeopleDocuments.Templates().Select(path => new OrderTemplateChoice
                 {
@@ -291,17 +286,23 @@ public partial class OrdersWindow : Window
                 : Directory.Exists(folder) ? folder :
                     Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
             if (_closed) return;
-            var choose = new OpenFolderDialog
-            {
-                Title = "Папка для выданных приказов",
-                InitialDirectory = initial
-            };
+            var choose = CreateOutputFolderPicker(initial);
             if (choose.ShowDialog(this) == true && !_closed)
             {
                 _folder = GmcSmeta.Core.Demo.DemoMode.ProfilePath(choose.FolderName);
                 FolderInfo.Text = _folder;
             }
         });
+    internal static OpenFolderDialog CreateOutputFolderPicker(string initial)
+    {
+        var safeInitial = GmcSmeta.Core.Demo.DemoMode.ProfilePath(initial);
+        var choose = DemoFileDialogPolicy.Apply(new OpenFolderDialog { Title = "Папка для выданных приказов" });
+        // Unlike a generic file chooser, this action starts in the existing
+        // order output folder; ProfilePath rechecks that it remains in our DEMO profile.
+        choose.InitialDirectory = safeInitial;
+        return choose;
+    }
+
     private void History_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         _historyOpenCancellation?.Cancel();

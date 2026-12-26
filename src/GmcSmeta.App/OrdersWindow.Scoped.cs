@@ -68,7 +68,7 @@ public partial class OrdersWindow
                     _scopedConnectionString, _scopedNonce!, _objectId, _documentId, floor, token)
                     .GetAwaiter().GetResult();
                 token.ThrowIfCancellationRequested();
-                var folder = ScopedDefaultFolder(snapshot.Site);
+                var folder = DefaultFolder(snapshot.Site);
                 var uncheckedNames = DisabledTemplates();
                 var templates = PeopleDocuments.Templates().Select(path => new OrderTemplateChoice
                 {
@@ -129,7 +129,7 @@ public partial class OrdersWindow
         }
     }
 
-    private static string ScopedDefaultFolder(AccessSite site) => GmcSmeta.Core.Demo.DemoMode.Active
+    private static string DefaultFolder(AccessSite site) => GmcSmeta.Core.Demo.DemoMode.Active
         ? GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(GmcSmeta.Core.Demo.DemoMode.ProfileRoot,
             "workspace", "orders", PeopleRules.SafeFileName(site.Name), "допуск"))
         : Directory.Exists(site.Folder) ? Path.Combine(site.Folder, "допуск") :

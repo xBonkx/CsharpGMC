@@ -159,6 +159,35 @@ public sealed class DemoWindowsPathTests
     }
 
     [Fact]
+    public void OrdersUseOneDefaultFolderAndRetainItsGuardedDemoPickerLocation()
+    {
+        var legacy = AppResourceSource.ReadSource("OrdersWindow.xaml.cs");
+        var scoped = AppResourceSource.ReadSource("OrdersWindow.Scoped.cs");
+        Assert.Contains("var folder = DefaultFolder(site);", legacy);
+        Assert.Contains("var folder = DefaultFolder(snapshot.Site);", scoped);
+        Assert.DoesNotContain("PeopleRules.SafeFileName(site.Name)", legacy);
+        var defaultFolder = scoped[scoped.IndexOf("private static string DefaultFolder(AccessSite site)", StringComparison.Ordinal)..
+            scoped.IndexOf("private void UpdateScopedControls()", StringComparison.Ordinal)];
+        Assert.Contains("DemoMode.Active", defaultFolder);
+        Assert.Contains("DemoMode.ProfilePath(Path.Combine(GmcSmeta.Core.Demo.DemoMode.ProfileRoot,", defaultFolder);
+        Assert.Contains("\"workspace\", \"orders\", PeopleRules.SafeFileName(site.Name), \"допуск\"", defaultFolder);
+        Assert.Contains("Directory.Exists(site.Folder) ? Path.Combine(site.Folder, \"допуск\")", defaultFolder);
+        Assert.Contains("Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)", defaultFolder);
+
+        var output = legacy[legacy.IndexOf("private async void OutputFolder_Click(", StringComparison.Ordinal)..
+            legacy.IndexOf("internal static OpenFolderDialog CreateOutputFolderPicker(", StringComparison.Ordinal)];
+        Assert.Contains("DemoMode.EnsureProfileDirectory(folder)", output);
+        Assert.Contains("var choose = CreateOutputFolderPicker(initial);", output);
+        Assert.Contains("if (choose.ShowDialog(this) == true && !_closed)", output);
+        Assert.Contains("_folder = GmcSmeta.Core.Demo.DemoMode.ProfilePath(choose.FolderName);", output);
+        var factory = legacy.IndexOf("internal static OpenFolderDialog CreateOutputFolderPicker(", StringComparison.Ordinal);
+        var recheck = legacy.IndexOf("DemoMode.ProfilePath(initial);", factory, StringComparison.Ordinal);
+        var policy = legacy.IndexOf("DemoFileDialogPolicy.Apply(new OpenFolderDialog", recheck, StringComparison.Ordinal);
+        var initial = legacy.IndexOf("choose.InitialDirectory = safeInitial;", policy, StringComparison.Ordinal);
+        Assert.True(factory >= 0 && recheck > factory && policy > recheck && initial > policy);
+    }
+
+    [Fact]
     public void StrictWindowsRootBoundaryDoesNotAcceptCaseVariant()
     {
         if (!OperatingSystem.IsWindows()) return;

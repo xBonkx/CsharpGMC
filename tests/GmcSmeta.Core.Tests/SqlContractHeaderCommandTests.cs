@@ -595,7 +595,12 @@ public sealed class SqlContractHeaderCommandTests
         Assert.Contains("main.IsCurrentEstimatePage(_contractId, _objectId, this)", lifecycle);
         foreach (var notDuringOwnPending in new[] { "ScopedEstimateReady", "CanTransferDocument", "_pendingWrites", "_scopedWritePending" })
             Assert.DoesNotContain(notDuringOwnPending, guard + lifecycle);
-        Assert.Contains("OwnerBeforeAdmission() && ScopedEstimateReady(snapshot) && CanTransferDocument", source);
+        var phase = source[source.IndexOf("private async Task OpenScopedKpPhaseAsync", StringComparison.Ordinal)..];
+        Assert.Contains("OwnerBeforeAdmission() && ScopedContractHeaderCurrent(snapshot)", phase);
+        var shared = source[source.IndexOf("private bool ScopedContractHeaderCurrent(", StringComparison.Ordinal)
+            ..source.IndexOf("private string ScopedHeaderUnavailableReason(", StringComparison.Ordinal)];
+        Assert.Contains("ScopedContractHeaderLifecycleCurrent(snapshot) && ScopedEstimateReady(snapshot)", shared);
+        Assert.Contains("IsSettledForRead(allowHiddenMaterialsPrewarm: true) && !HasCellRecovery", shared);
         Assert.Contains("ownerBeforeAdmission: OwnerBeforeAdmission", source);
 
         var submit = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs"));

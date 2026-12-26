@@ -1,0 +1,254 @@
+using System.Data;
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using GmcSmeta.App;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+using Command = GmcSmeta.Core.Db.SqlServerWorkspace.SqlContractHeaderCommand;
+
+namespace GmcSmeta.App.Checks;
+
+// CTX-023: actual header menu and its existing typed phase/own inverse,
+// exact fresh DB only. Never invoke CreateKpPhase to perform the UI write.
+internal static class RuntimeKpPhaseMenuChecks
+{
+    internal const string Flag="GMC_INPUT_KP_PHASE_MENU_ONLY";
+    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1";
+    private sealed record Fixture(string Database,string Deployment,Guid DatabaseGuid,Guid Epoch,string Attempt);
+    private static readonly Fixture FixtureA=new("GmcSmetaPilot_Test_Dot_KpPhase_20261227A",
+        "b0e8e251de4b4115b4c69e298b2df551",Guid.Parse("ea7ac9b0-0e39-4402-a7ce-7b08b88a8e60"),
+        Guid.Parse("0543e5e6-fb8e-40fd-9728-63d83229e484"),"kpPhaseA-attempt.json");
+    private static readonly Fixture FixtureB=new("GmcSmetaPilot_Test_Dot_KpPhase_20261227B",
+        "bf53cda60a28422fac9b5484dd3369ce",Guid.Parse("e36ff6cc-6033-4008-b0eb-cb0fd0abfc62"),
+        Guid.Parse("629b5fd7-8994-48be-8f70-e1f8029530b0"),"kpPhaseB-attempt.json");
+    private static readonly Fixture FixtureC=new("GmcSmetaPilot_Test_Dot_KpPhase_20261227C",
+        "ad1788c1cc7e438b875225e5e437916d",Guid.Parse("ba6e398b-35c7-4ce5-9208-11ed685aa5ed"),
+        Guid.Parse("12d30ce5-3da5-493d-ae13-b3f1ad9d60ec"),"kpPhaseC-attempt.json");
+    private static Fixture? _fixture;
+    private static Fixture CurrentFixture=>_fixture??throw new InvalidOperationException("Exact KP phase fixture not selected");
+    private static string Database=>CurrentFixture.Database;
+    private static string Deployment=>CurrentFixture.Deployment;
+    private static Guid DatabaseGuid=>CurrentFixture.DatabaseGuid;
+    private static Guid Epoch=>CurrentFixture.Epoch;
+    private const int Document=24,ObjectId=1;
+    private static string AttemptPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        "GMC_S01_Dot_20261225",CurrentFixture.Attempt);
+    private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+    private static object? Get(object o,string name)=>o.GetType().GetField(name,Members)?.GetValue(o)??o.GetType().GetProperty(name,Members)?.GetValue(o);
+    private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("KP_PHASE_MENU: "+why);}
+    internal static void RequireTarget(string catalog,Guid databaseGuid,string deployment,Guid epoch,int document)
+    {
+        var selected=new[]{FixtureA,FixtureB,FixtureC}.SingleOrDefault(f=>f.Database==catalog&&f.DatabaseGuid==databaseGuid&&
+            f.Deployment==deployment&&f.Epoch==epoch)
+            ??throw new InvalidOperationException("Exact reviewed KP phase fixture required");
+        Need(RunRequested&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
+            document==Document&&(_fixture is null||ReferenceEquals(_fixture,selected)),
+            "exact fresh reviewed test identity required; never replay");
+        _fixture=selected;
+        Need(!File.Exists(AttemptPath),"phase fixture attempt already consumed; never replay");
+    }
+    private sealed record Native(Command.Basis Basis,DocRow Metadata,SqlLinkedFinancialGraph.Snapshot Graph,
+        SqlWriteFeedCursor Cursor,long Journal);
+
+    private static Native Read(string cs,string nonce,bool pristine=false)
+    {
+        SqlRuntimeAdmission.RequireEpoch(Epoch);
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+        using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+        SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+        using(var verify=new SqlCommand("""
+            SELECT CONVERT(bit,CASE WHEN DB_NAME()=@db AND @@SERVERNAME=@server AND
+                EXISTS(SELECT 1 FROM sys.database_recovery_status WHERE database_id=DB_ID() AND database_guid=@guid)
+                AND EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.id=@doc AND c.object_id=@obj AND c.company_id=2
+                    AND c.kind=N'kp' AND c.locked=0 AND c.stage_of IS NULL AND c.stage_rest=0 AND c.agreement_id IS NULL
+                    AND c.base_contract_id IS NULL)
+                AND NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE stage_of=@doc)
+                AND NOT EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id=@doc)
+                AND (SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc)=47
+                THEN 1 ELSE 0 END);
+            """,conn,tx))
+        {
+            verify.Parameters.AddWithValue("@db",Database);verify.Parameters.AddWithValue("@server",Environment.MachineName);
+            verify.Parameters.AddWithValue("@guid",DatabaseGuid);verify.Parameters.AddWithValue("@doc",Document);
+            verify.Parameters.AddWithValue("@obj",ObjectId);
+            Need(verify.ExecuteScalar() is true,"wrong native test identity/owner");
+        }
+        var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);
+        Need(cursor.ProtocolEpoch==Epoch&&!cursor.IsPartial,"invalid native checkpoint");
+        var basis=Command.ReadInSnapshot(conn,tx,Document,ObjectId,Epoch,default);
+        var metadata=Workspace.ReadDocumentMetadata(conn,Document,default,tx)??throw new InvalidOperationException("native metadata absent");
+        var graph=SqlLinkedFinancialGraph.Read(conn,tx,Document);
+        using var count=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations",conn,tx);
+        long journal=(long)count.ExecuteScalar()!;
+        Need(basis is {Id:Document,Card:null,Controls:not null}&&basis.Identity.ObjectId==ObjectId&&
+            basis.Identity.CompanyId==2&&basis.Identity.DocumentKind=="kp"&&
+            metadata is {Id:Document,ObjectId:ObjectId,CompanyId:2,Kind:"kp",StageOf:null,Locked:false,StageRest:false,IsKpArchived:false}&&
+            graph.HasCompleteNativeSnapshot&&!graph.HasOtherContract,
+            "native header is not ordinary reviewed KP");
+        if(pristine)Need(journal==0&&basis.Controls!.KpPhase=="","fixture consumed or original native empty phase differs");
+        tx.Commit();return new(basis,metadata,graph,cursor,journal);
+    }
+
+    internal static int Run(EstimateView page,string cs,string nonce,int document)
+    {
+        RequireTarget(new SqlConnectionStringBuilder(cs).InitialCatalog,Guid.Parse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID")!),
+            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")!,Guid.Parse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH")!),document);
+        var baseline=Read(cs,nonce,pristine:true);
+        using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write))
+            JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Document,StartedUtc=DateTime.UtcNow});
+        object? F(string name)=>Get(page,name);
+        bool Failed()=>F("_serverConflict") is true||F("_saveError") is not null||F("_scopedUnresolved") is not null||page.HasCellRecovery;
+        bool Ready()=>page.CanTransferDocument&&!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&
+            F("_scopedContractHeaderOpening") is false&&!Failed();
+        void Wait(string phase,Func<bool> until)
+        {
+            Program.PumpUntil(()=>Failed()||until(),phase);
+            Need(!Failed()&&until(),phase+" failed; no replay");
+        }
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(bool undo=true)=>
+            ((IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)F(undo?"_scopedUndo":"_scopedRedo")!).ToArray();
+        var session=(Guid)F("_scopedSession")!;
+        var button=(Button)page.FindName("PhaseButton");
+        var label=(TextBlock)page.FindName("PhaseButtonText");
+        void Frame(string phase,long journal)
+        {
+            var a=Read(cs,nonce);
+            Need(a.Journal==journal&&a.Basis.Controls!.KpPhase==phase&&
+                a.Basis.Controls==(baseline.Basis.Controls! with {KpPhase=phase})&&a.Basis.Identity.SameNative(baseline.Basis.Identity)&&
+                a.Basis.Row.Equals(baseline.Basis.Row)&&SqlLinkedFinancialGraph.Same(baseline.Graph,a.Graph)&&
+                a.Metadata==(baseline.Metadata with {KpPhase=phase}),"native phase, collateral or unchanged graph mismatch");
+            Need(F("_estimate") is EstimateDocument d&&d.ContractId==Document&&d.KpPhase==phase&&
+                F("_doc") is DocRow m&&m.Id==Document&&m.KpPhase==phase&&
+                F("_scopedCursor") is SqlWriteFeedCursor displayed&&displayed.IsSameCompletedCheckpoint(a.Cursor),
+                "displayed phase/owner/checkpoint differs");
+            string expected=phase==""?"? · Этап подготовки не указан":"2 · Цены";
+            Need(button.IsVisible&&button.IsEnabled&&label.Text==expected,"actual phase button caption differs");
+        }
+        bool menuFoundWhileHiddenPrewarm=false;
+        ContextMenu Open(string current)
+        {
+            Wait("header naturally ready",Ready);
+            Need(button.IsVisible&&button.IsEnabled,"actual phase button inaccessible");
+            var visit=F("_scopedEstimateVisit");var shown=F("_estimate");var doc=F("_doc");var cursor=F("_scopedCursor");
+            var nonceBefore=F("_scopedReadNonce");var sessionBefore=F("_scopedSession");
+            var main=Window.GetWindow(page) as MainWindow??throw new InvalidOperationException("phase main owner missing");
+            var status=(TextBlock)main.FindName("StatusText");
+            string? last=null;var observations=new List<string>();
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            bool Header(string method)=>shown is EstimateDocument&&
+                (bool)typeof(EstimateView).GetMethod(method,Members)!.Invoke(page,[shown])!;
+            void Observe(string transition)
+            {
+                string state=$"opening={F("_scopedContractHeaderOpening")} transfer={page.CanTransferDocument} "+
+                    $"header_current={Header("ScopedContractHeaderCurrent")} lifecycle={Header("ScopedContractHeaderLifecycleCurrent")} "+
+                    $"estimate_ready={Header("ScopedEstimateReady")} start={Header("CanStartScopedContractHeader")} "+
+                    $"doc_same={ReferenceEquals(doc,F("_doc"))} estimate_same={ReferenceEquals(shown,F("_estimate"))} "+
+                    $"cursor_same={ReferenceEquals(cursor,F("_scopedCursor"))} visit_same={Equals(visit,F("_scopedEstimateVisit"))} "+
+                    $"nonce_same={Equals(nonceBefore,F("_scopedReadNonce"))} session_same={Equals(sessionBefore,F("_scopedSession"))} "+
+                    $"same_main={ReferenceEquals(main,Window.GetWindow(page))} mounted={main.IsCurrentEstimatePage(Document,ObjectId,page)} "+
+                    $"button_visible={button.IsVisible} button_enabled={button.IsEnabled} mode={F("_visibleEstimateMode")} "+
+                    $"busy={page.CacheReadOrWriteInProgress} unsettled={page.HasUnsettledCacheWrites} recovery={page.HasCellRecovery} "+
+                    $"nested_async={page.NestedCacheAsyncInProgress} nested={page.HasNestedCacheActivity} "+
+                    $"materials_loading={F("_materialsLoading")} prewarm={F("_materialsLoadingAsPrewarm")} "+
+                    $"prewarm_scheduled={F("_materialsPrewarmScheduled")} status=<{status.Text}> color={status.Foreground}";
+                if(transition=="poll"&&state==last)return;
+                last=state;observations.Add($"KP_PHASE_OPEN_STATE phase={transition} ms={watch.Elapsed.TotalMilliseconds:F3} {state}");
+            }
+            var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+            timer.Tick+=(_,_)=>Observe("poll");
+            Observe("before_click");timer.Start();
+            ContextMenu menu;
+            try
+            {
+                menu=CostTabToolbarChecks.OpenMenu(button,()=>
+                {
+                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Observe("after_click_return");
+                });
+                Observe("menu_found");
+                menuFoundWhileHiddenPrewarm|=!page.CanTransferDocument&&F("_materialsLoading") is true&&
+                    F("_materialsLoadingAsPrewarm") is true&&Header("ScopedContractHeaderCurrent");
+            }
+            finally
+            {
+                timer.Stop();Observe("final");
+                foreach(var line in observations)Console.WriteLine(line);
+            }
+            var choices=menu.Items.OfType<MenuItem>().ToArray();
+            var phases=SqlServerWorkspace.KpWorkflowPhases.ToArray();
+            Need(phases.Length==5&&choices.Length==6&&menu.Items.OfType<Separator>().Count()==1,"phase menu choices incomplete");
+            for(int i=0;i<5;i++)
+                Need(Equals(choices[i].Header,$"{i+1}. {phases[i].Value}")&&choices[i].IsCheckable&&choices[i].IsEnabled&&
+                    choices[i].IsChecked==(current==phases[i].Key),"incorrect phase choice/checked state");
+            Need(Equals(choices[5].Header,"Этап не указан")&&choices[5].IsEnabled&&choices[5].IsCheckable&&
+                choices[5].IsChecked==(current==""),"incorrect clear phase state");
+            return menu;
+        }
+        void Choose(ContextMenu menu,int index)
+        {
+            var item=menu.Items.OfType<MenuItem>().ElementAt(index);
+            menu.IsOpen=false;item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        }
+        Wait("initial header owner",Ready);
+        Need(History().Length==0&&History(false).Length==0,"history not fresh");
+        Frame("",0);
+        Open("").IsOpen=false; // actual dismissal, no click
+        Wait("phase dismissal",Ready);Frame("",0);
+        Choose(Open(""),5); // same visible no-phase, do not create a write
+        Wait("same phase no-op",Ready);Frame("",0);
+        Need(History().Length==0&&History(false).Length==0,"no-op created own history");
+        Console.WriteLine("KP_PHASE_MENU_OPEN choices=5+clear checked_empty=true dismiss_no_write=true same_no_write=true");
+
+        var operations=new HashSet<Guid>();
+        void Verify((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,string before,string after)
+        {
+            var cmd=step.Command;
+            Need(cmd.Adapter is Command {IsKpPhaseChange:true}&&operations.Add(cmd.Intent.OperationId)&&
+                cmd.Intent.Changes is [var change]&&change.Target==new SqlWriteTarget(SqlWriteEntity.Contract,Document,"kp_phase")&&
+                change.Expected.MatchesNative(before)&&change.Desired.MatchesNative(after),"wrong phase intent/owner");
+            var receipt=SqlWriteReceipt.RequireConfirmed(session,cmd.Intent,step.Result);
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            RuntimeInlineGroupedStageChecks.VerifyJournal(conn,tx,session,cmd.Intent,step.Result);
+            var basis=Command.ReadInSnapshot(conn,tx,Document,ObjectId,Epoch,default);
+            Need(((Command)cmd.Adapter).MatchesReadback(basis,receipt)&&basis.Controls!.KpPhase==after,
+                "phase native receipt readback mismatch");
+            tx.Commit();
+            Console.WriteLine($"KP_PHASE_RECEIPT operation={cmd.Intent.OperationId:D} before=<{before}> after=<{after}> native=true");
+        }
+        void Set(string before,string after,int item,int history,long journal)
+        {
+            Choose(Open(before),item);
+            Wait("phase command and authoritative UI",()=>Ready()&&History().Length==history&&
+                F("_estimate") is EstimateDocument d&&d.KpPhase==after);
+            Frame(after,journal);Verify(History()[^1],before,after);
+        }
+        Set("","prices",1,1,1);
+        Set("prices","",5,2,2);
+        void Undo(string before,string after,int prior,long journal)
+        {
+            var undo=(Button)page.FindName("UndoButton");
+            Need(undo.IsVisible&&undo.IsEnabled,"actual own Undo not enabled");
+            undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait("phase own Undo and authoritative UI",()=>Ready()&&History().Length==prior-1&&
+                F("_estimate") is EstimateDocument d&&d.KpPhase==after);
+            Frame(after,journal);Verify(History(false)[^1],before,after);
+            Open(after).IsOpen=false; // checked current after each exact native inverse
+            Wait("phase reopened",Ready);
+        }
+        Undo("","prices",2,3);
+        Undo("prices","",1,4);
+        Need(operations.Count==4&&History().Length==0&&History(false).Length==2,"wrong phase receipt/own history count");
+        Frame("",4);
+        Console.WriteLine($"KP_PHASE_MENU_OVERLAP actual_menu_found_while_hidden_materials_prewarm={menuFoundWhileHiddenPrewarm}");
+        Console.WriteLine("KP_PHASE_MENU PASS: five phases and clear, current selection, no-op/dismiss journal0, select/clear/Undo/Undo exact four receipts, native original NONNULL empty and full other graph restored.");
+        return 0;
+    }
+}

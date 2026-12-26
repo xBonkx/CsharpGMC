@@ -21,22 +21,38 @@ public static class XlsxExport
     /// One file with individual acts and a combined KS-3 sheet.
     /// </summary>
     public static bool SaveWorkbook(Window? owner, string suggestedName,
-        Action<XLWorkbook> fill, bool autoFit = true)
+        Action<XLWorkbook> fill, bool autoFit = true) =>
+        SaveCore(owner, suggestedName, () => CreateFilledWorkbook(fill), autoFit, "В книге не создан ни один лист.");
+
+    /// <summary>Save a preformatted workbook, including embedded customer XLSX templates.</summary>
+    public static bool SaveCreatedWorkbook(Window? owner, string suggestedName,
+        Func<XLWorkbook> create) =>
+        SaveCore(owner, suggestedName, create, autoFit: false, "В книге нет листов.");
+
+    private static XLWorkbook CreateFilledWorkbook(Action<XLWorkbook> fill)
+    {
+        var workbook = new XLWorkbook();
+        try
+        {
+            fill(workbook);
+            return workbook;
+        }
+        catch
+        {
+            workbook.Dispose();
+            throw;
+        }
+    }
+
+    private static bool SaveCore(Window? owner, string suggestedName, Func<XLWorkbook> create,
+        bool autoFit, string emptyMessage)
     {
         var destination = ContractDocumentSave.Destination(owner, "Сохранить в Excel",
             "Excel (*.xlsx)|*.xlsx", ".xlsx", SanitizeFileName(suggestedName));
         if (destination is null) return false;
         try
         {
-            using var workbook = new XLWorkbook();
-            fill(workbook);
-            if (workbook.Worksheets.Count == 0)
-                throw new InvalidOperationException("В книге не создан ни один лист.");
-            if (autoFit)
-                foreach (var sheet in workbook.Worksheets)
-                    sheet.Columns().AdjustToContents(
-                        1, Math.Min(sheet.LastRowUsed()?.RowNumber() ?? 1, 200));
-            ExportFilePublication.Write(destination, stream => workbook.SaveAs(stream));
+            PublishWorkbook(destination, create, autoFit, emptyMessage);
         }
         catch (Exception ex)
         {
@@ -55,32 +71,20 @@ public static class XlsxExport
         return true;
     }
 
-    /// <summary>Save a preformatted workbook, including embedded customer XLSX templates.</summary>
-    public static bool SaveCreatedWorkbook(Window? owner, string suggestedName,
-        Func<XLWorkbook> create)
+    private static void PublishWorkbook(string destination, Func<XLWorkbook> create, bool autoFit, string emptyMessage)
     {
-        var destination = ContractDocumentSave.Destination(owner, "Сохранить в Excel",
-            "Excel (*.xlsx)|*.xlsx", ".xlsx", SanitizeFileName(suggestedName));
-        if (destination is null) return false;
-        try
-        {
-            using var workbook = create();
-            if (workbook.Worksheets.Count == 0)
-                throw new InvalidOperationException("В книге нет листов.");
-            ExportFilePublication.Write(destination, stream => workbook.SaveAs(stream));
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(owner, ex.Message, "Экспорт", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return false;
-        }
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(destination)
-            { UseShellExecute = true });
-        }
-        catch { /* Excel viewer is optional. */ }
-        return true;
+        // Publish only to the exact approved XLSX path, before creating a
+        // workbook or a staged sibling. Do not repair a different extension.
+        if (!string.Equals(Path.GetExtension(destination), ".xlsx", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Выберите имя файла с расширением .xlsx. Книга не сохранена.");
+        using var workbook = create();
+        if (workbook.Worksheets.Count == 0)
+            throw new InvalidOperationException(emptyMessage);
+        if (autoFit)
+            foreach (var sheet in workbook.Worksheets)
+                sheet.Columns().AdjustToContents(
+                    1, Math.Min(sheet.LastRowUsed()?.RowNumber() ?? 1, 200));
+        ExportFilePublication.Write(destination, stream => workbook.SaveAs(stream));
     }
 
     internal static string SanitizeFileName(string name)

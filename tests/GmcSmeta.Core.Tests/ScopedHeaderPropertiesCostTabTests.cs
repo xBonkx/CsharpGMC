@@ -24,5 +24,9 @@ public sealed class ScopedHeaderPropertiesCostTabTests
 
         var phase = header[header.IndexOf("private async Task OpenScopedKpPhaseAsync", StringComparison.Ordinal)..];
         Assert.Contains("_visibleEstimateMode != \"estimate\"", phase);
+        Assert.Contains("!CanStartScopedContractHeader(snapshot)", phase);
+        Assert.Contains("bool Current() => OwnerBeforeAdmission() && ScopedContractHeaderCurrent(snapshot);", phase);
+        Assert.DoesNotContain("CanTransferDocument", phase);
+        Assert.Contains("IsSettledForRead(allowHiddenMaterialsPrewarm: true) && !HasCellRecovery", header);
     }
 }

@@ -1,5 +1,8 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 03:42 - Wave 16: actual phase C195,6ms hidden prewarm, four receipts and exact restore + Core74/74; XLSX common publication actual reopen+27; Orders 2→1 default11/11+111 Core incl corrected prior stale source; retention29/29. Core212/212, product+54/−47 and offline+60/−1, retry build0. Linked actual Enter48/23ms both before SQL, 4 own receipts/79 255 restore, strict group format oracle pending fresh; grouped SMR leaves missing, frame restore exact, independent gate pending. [Детали](docs/NIGHT_GMC_20261227.md#wave-16--фаза-кп-общий-xlsx-папка-приказов-точная-диагностика-ввода).
+
+
 - 27.12 03:27 - Wave 15: linked copied readback 2 proof packets, 10/10 actual durable receipts and full79 255 restore; mixed foreign rejects before SQL; App not yet. WPF PDF19/19+45 Core, DEMO Excel picker3/3+73, internal KP actual XLSX NULL/zero parity +4, Core52 linked, Release0/569 prod+203/−27. Phase native full PASS/old oracle pending; grouped SMR A Enter14,13ms but B/C denied, frame test not proved, WIP excluded. [Детали](docs/NIGHT_GMC_20261227.md#wave-15--copied-readback-смр-групповой-диагностический-проход-pdf-excel).
 
 
