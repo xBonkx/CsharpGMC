@@ -19,6 +19,7 @@ internal static class SummaryGroupedWorkEnterChecks
         const int contract=41,obj=14;
         const BindingFlags priv=BindingFlags.Instance|BindingFlags.NonPublic;
         var sale=Environment.GetEnvironmentVariable("GMC_SUMMARY_GROUP_WORK_HELD")=="sell";
+        var confirm=Environment.GetEnvironmentVariable("GMC_SUMMARY_GROUP_WORK_CONFIRM")=="1";
         var firstColumn=sale?"w_usell":"w_ucost";
         var nextColumn=sale?"w_ucost":"w_usell";
         var nativeField=sale?"work_sell":"work_cost";
@@ -101,6 +102,32 @@ internal static class SummaryGroupedWorkEnterChecks
             baseline.Where(x=>!ReferenceEquals(x.Key,total)&&x.Key.SystemId!=7).All(x=>Paint(x.Key).SequenceEqual(x.Value))&&
             Work(total)==Money.Format(28m)&&Total(total)==Money.Format(sale?148m:88m)&&
             Tiles().SequenceEqual(expectedTiles);
+        var allCost=sale?68m:28m;var allSell=sale?28m:68m;
+        var combinedTiles=new[]{120m,allSell,60m+allCost,120m,60m,-allCost}.Select(Money.Format).ToArray();
+        bool FrameABC()
+        {
+            if(!ReferenceEquals(source,grid.ItemsSource))return false;
+            foreach(var system in systems)
+            {
+                var rate=system==7?7m:system==8?8m:9m;
+                var cost=(system==7?!sale:sale)?rate:0m;
+                var sell=(system==7?sale:!sale)?rate:0m;
+                var group=groups[system];
+                if(group.PreviewWorkCostText!=(cost==0m?baseline[group][4]:Money.Format(cost)) ||
+                    group.PreviewWorkSellText!=(sell==0m?baseline[group][5]:Money.Format(sell)) ||
+                    group.ShownMoney.Value.WCostText!=(cost==0m?baseline[group][0]:Money.Format(cost*4)) || group.ShownMoney.Value.WSellText!=(sell==0m?baseline[group][1]:Money.Format(sell*4)) ||
+                    group.PreviewTotalCostText!=Money.Format(20+cost*4) || group.PreviewTotalSellText!=Money.Format(40+sell*4))return false;
+                foreach(var leaf in positions.Where(r=>r.SystemId==system))
+                    if(leaf.PreviewWorkCostText!=(cost==0m?baseline[leaf][4]:Money.Format(cost)) ||
+                        leaf.PreviewWorkSellText!=(sell==0m?baseline[leaf][5]:Money.Format(sell)) ||
+                        leaf.ShownMoney.Value.WCostText!=(cost==0m?baseline[leaf][0]:Money.Format(cost*2)) || leaf.ShownMoney.Value.WSellText!=(sell==0m?baseline[leaf][1]:Money.Format(sell*2)) ||
+                        leaf.PreviewTotalCostText!=Money.Format(10+cost*2) || leaf.PreviewTotalSellText!=Money.Format(20+sell*2) ||
+                        leaf.WorkCostText!=baseline[leaf][4] || leaf.WorkSellText!=baseline[leaf][5])return false;
+            }
+            return total.ShownMoney.Value.WCostText==Money.Format(allCost)&&total.ShownMoney.Value.WSellText==Money.Format(allSell)&&
+                total.PreviewTotalCostText==Money.Format(60+allCost)&&total.PreviewTotalSellText==Money.Format(120+allSell)&&
+                Tiles().SequenceEqual(combinedTiles);
+        }
         // Observe the actual existing display worker/idle publication,
         // not an arbitrary sleep or a wait for a guessed monetary result.
         var request=(GridSearchRequestSlot)h.Get("_summaryMoneyRequest")!;
@@ -183,7 +210,12 @@ internal static class SummaryGroupedWorkEnterChecks
         ScopedEnterHarness.Wait(()=>h.Submitted.Length>=1,"A actual grouped FIFO dispatch");
         var queueMs=watch.Elapsed.TotalMilliseconds;
         var first=h.Submitted[0];
-        bool canonical=false,restored=false,blocked=false;
+        bool canonical=false,restored=false,blocked=false,finished=false;
+        var ledger=(CellEditRecoveryLedger)h.Get("_cellRecovery")!;
+        var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+        object? Burst()=>h.Get("_scopedCellBurst");
+        SqlWritePreparedCommand[] Accepted()=>((System.Collections.IEnumerable?)Member(Burst(),"Accepted"))?.Cast<object>()
+            .Select(item=>(SqlWritePreparedCommand)Member(item,"Command")!).ToArray()??[];
         try
         {
             Need(first.Intent.Changes.SequenceEqual(new[]{1L,2L}.Select(id=>new SqlWriteChange(
@@ -200,36 +232,79 @@ internal static class SummaryGroupedWorkEnterChecks
             var c=Gesture("C-A-held",groups[9],nextColumn,"9");
             State("after-C",groups[9],nextColumn);
             foreach(var entry in events)Console.WriteLine(entry);
-            blocked=!b.Accepted&&!c.Accepted&&h.Submitted.Length==1;
-            Need(blocked,"unexpected group continuation; preserve native receipt and inspect separately");
-            ReportFrame("after-C-before-worker-settle",first);
-            ScopedEnterHarness.Wait(DisplaySettled,"A actual owned display worker settled");
-            canonical=FrameA();
-            ReportFrame("preACK-worker-settled",first);
-            Console.WriteLine($"GROUP_SMR_FRAME A_enter_to_first_observed_queue_ms={queueMs:F2} canonical={canonical} first_intents={h.Submitted.Length} B_no_submit={!b.Accepted} C_no_submit={!c.Accepted} owner_unchanged={ReferenceEquals(h.Get("_costSummaryData"),data)}");
+            var overlap=Gesture("A-overlap",groups[7],nextColumn,"99");
+            blocked=!overlap.Accepted&&!overlap.Opened;
+            Need(b.Accepted&&c.Accepted&&blocked,"independent B/C must enter while A is held; overlapping physical A refused");
+            ScopedEnterHarness.Wait(()=>Accepted().Length==3&&DisplaySettled(),"A/B/C complete prepared group intents and canonical display settled before ACK");
+            var accepted=Accepted();
+            Need(h.Submitted.Length==1&&ReferenceEquals(h.Submitted[0],accepted[0])&&
+                accepted.Select((cmd,i)=>cmd.Intent.Changes.SequenceEqual(new[]{(long)i*2+1,(long)i*2+2}.Select(id=>new SqlWriteChange(
+                    new(SqlWriteEntity.Position,id,i==0?nativeField:sale?"work_cost":"work_sell"),SqlWriteValue.From(null),SqlWriteValue.From(7d+i)))) &&
+                    cmd.Intent.AtomicGroupId is not null && cmd.Adapter is SqlPurchasePriceKeyCommand {RequiresOwnedSummarySaleJournalProof:true} work &&
+                    work.MatchesOwnedGroupComposition(new[]{(long)i*2+1,(long)i*2+2})).All(x=>x)&&
+                accepted.Select((a,i)=>accepted.Take(i).All(p=>!p.DomainScope.ConflictsWith(a.DomainScope))).All(x=>x),
+                "complete native scopes/physical targets/order differ; only A may dispatch before ACK");
+            var lane=Member(Burst(),"SummaryGroupLane");
+            Need(Member(lane,"Members") is IEnumerable<long> reserved&&reserved.ToHashSet().SetEquals(Enumerable.Range(1,6).Select(i=>(long)i)),
+                "complete six physical members not reserved");
+            canonical=FrameABC();
+            ReportFrame("ABC-preACK-worker-settled",first);
+            Console.WriteLine($"GROUP_SMR_FRAME A_enter_to_first_observed_queue_ms={queueMs:F2} canonicalABC={canonical} dispatched={h.Submitted.Length} prepared={accepted.Length} overlap_refused={blocked} owner_unchanged={ReferenceEquals(h.Get("_costSummaryData"),data)}");
+            Need(canonical,"all three group/leaf/footer/tiles not painted before A ACK");
+            if(confirm)
+            {
+                h.AckNext();ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"B dispatched only after exact A receipt");
+                Need(FrameABC(),"positive A receipt retired B/C accepted forecast");
+                h.AckNext();ScopedEnterHarness.Wait(()=>h.Submitted.Length==3,"C dispatched only after exact B receipt");
+                h.FinishCrossTab(3,false,false);finished=true;
+                Need(history.Count==3&&history.Select(x=>x.Command).SequenceEqual(accepted)&&ledger.Count==0,"group own history order or recovery mismatch");
+                var read=Call("CaptureCellReadback");
+                Need(Member(read,"SummaryGroupWork") is true && Member(read,"Writes") is IEnumerable<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> writes&&
+                    writes.Select(w=>w.Receipt.OperationId).SequenceEqual(accepted.Select(x=>x.Intent.OperationId)),"ordered full native group receipt readback marker missing");
+                // The exact approved group lane is the only source of this
+                // marker. A replaced anchor or missing receipt cannot carry it.
+                var proofs=(System.Collections.IDictionary)h.Get("_scopedCellReadbacks")!;
+                var firstKey=history[0].Result.Receipt!.Changes[0].Target;var secondKey=history[1].Result.Receipt!.Changes[0].Target;
+                var firstProof=proofs[firstKey];
+                try
+                {
+                    proofs[firstKey]=proofs[secondKey];
+                    Need(Call("CaptureCellReadback") is null,"foreign group receipt borrowed the first anchor");
+                    proofs.Remove(firstKey);
+                    Need(Call("CaptureCellReadback") is null,"incomplete group window admitted");
+                }
+                finally{proofs[firstKey]=firstProof;}
+                Need(Member(Call("CaptureCellReadback"),"SummaryGroupWork") is true,"exact group marker not restored");
+                foreach(var (cmd,result) in history)
+                {
+                    var number=(SqlPurchasePriceKeyCommand)cmd.Adapter;
+                    Need(number.CreateInverse(h.Session,result,Guid.NewGuid()).Intent.Changes.SequenceEqual(result.Receipt!.Changes
+                        .Select(c=>new SqlWriteChange(c.Target,c.After,c.Before))),"full own group inverse did not preserve native NULLs");
+                }
+                Console.WriteLine("PASS all three actual routed groups retained exact prepared/confirmed FIFO and full own inverse; mandatory native readback retained, fake transport only.");
+            }
         }
         finally
         {
-            // The test owns the actual dispatched fake executor. Never leave a
-            // held first operation unconfirmed merely because its paint oracle
-            // failed; use a definite rejection and collect that terminal result.
             try
             {
-                h.RejectNext();
-                ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false && DisplaySettled(),"A controlled rejection and display settled");
-                restored=Initial();
-                ReportFrame("definite-rejection",first);
-                Need(h.Submitted.Length==1 && ((System.Collections.ICollection)h.Get("_scopedUndo")!).Count==0,
-                    "rejected attempt has receipt, replay or extra writer");
-                Console.WriteLine($"GROUP_SMR_DIAGNOSTIC terminal=true A_refused_exact_restored={restored} B_C_disjoint_group_key_refused={blocked} writes={h.Submitted.Length} controlled_rejection receipts=0 undo=0");
+                if(!confirm && !finished)
+                {
+                    h.RejectNext();
+                    ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false && DisplaySettled(),"A controlled rejection and failed queued groups settled");
+                    restored=Initial();finished=true;
+                    ReportFrame("definite-rejection",first);
+                    var failures=ledger.Snapshot();
+                    Need(h.Submitted.Length==1&&history.Count==0&&failures.Length==3&&failures.Select((f,i)=>
+                        !f.UnknownCommit&&f.Edit.PositionIds.SequenceEqual(new[]{(long)i*2+1,(long)i*2+2})&&
+                        f.Edit.Input==(7+i).ToString()).All(x=>x),"definite rejection lost exact full-member raw recovery or dispatched/replayed a tail");
+                    Console.WriteLine($"GROUP_SMR_DIAGNOSTIC terminal=true A_refused_exact_restored={restored} all_three_raw_recoveries={failures.Length} writes={h.Submitted.Length} receipts=0 undo=0");
+                }
             }
             finally {h.FinishLinkedQuantityFixture();}
         }
-        // This pass closes only the affected leaf display + exact rejection.
-        // Keep the separate independent-group input failure explicit.
-        Need(canonical && restored && blocked,
-            $"canonical_preACK={canonical} exact_restore={restored} next_independent_group={!blocked}");
-        Console.WriteLine($"PASS grouped SMR {nativeField} preACK paint: affected leaf rates/sums, group/footer/six tiles; rejection exact. OPEN independent group input: B/C refused before native submit.");
+        Need(canonical&&blocked&&finished&&(confirm||restored),"combined group preACK/receipt or rejection restoration failed");
+        Console.WriteLine($"PASS grouped SMR {nativeField}: A/B/C independent user edits and exact full frame before ACK; same-member refusal; {(confirm?"all exact receipts and own inverse":"definite rejection restores full frame and retains all drafts")}. Native SQL not exercised by this fixture.");
 
     }
 }

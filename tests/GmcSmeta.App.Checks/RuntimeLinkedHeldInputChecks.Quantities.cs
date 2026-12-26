@@ -19,20 +19,25 @@ internal static partial class RuntimeLinkedHeldInputChecks
     private static readonly Guid RestWpfGuid=Guid.Parse("a357b0c7-72c2-45a9-bac6-63315d0ada88"), RestWpfEpoch=Guid.Parse("49003a30-71c6-427f-a302-f3f1d9fe84f3");
     private const string RestDirectDatabase="GmcSmetaPilot_Test_Dot_LinkedRestDirectNight_20261227",RestDirectDeployment="4d9f6aa4aa934d6c927e8e2076a23952";
     private static readonly Guid RestDirectGuid=Guid.Parse("ce6b9174-3883-483b-b443-b884a688811c"),RestDirectEpoch=Guid.Parse("4c4614de-4588-4225-8d7b-27a133949827");
+    private const string RestOpenDirectDatabase="GmcSmetaPilot_Test_Dot_LinkedRestOpenDirectNight_20261227",RestOpenDirectDeployment="b2a0ecfcc5fd4c72a04423cfcf0af070";
+    private static readonly Guid RestOpenDirectGuid=Guid.Parse("0ff59d6b-1a69-4087-bf45-88861d6a3394"),RestOpenDirectEpoch=Guid.Parse("73cc54d9-a1df-4c0e-92ec-c32599c2d525");
     private static readonly (long Root,long Copy,double Quantity,double Price)[] RestWpfPairs=[(4496,7852,1d,1325d),(4489,7849,2d,533d)];
 
     internal static void RequireRestCopyTarget(string catalog,Guid guid,string? deployment,Guid epoch,int document,bool direct)
     {
-        Need(catalog==(direct?RestDirectDatabase:RestWpfDatabase)&&guid==(direct?RestDirectGuid:RestWpfGuid)&&
-            deployment==(direct?RestDirectDeployment:RestWpfDeployment)&&epoch==(direct?RestDirectEpoch:RestWpfEpoch)&&document==Document,
-            "linked copied quantity requires its exact fresh disposable target");
+        bool original=catalog==(direct?RestDirectDatabase:RestWpfDatabase)&&guid==(direct?RestDirectGuid:RestWpfGuid)&&
+            deployment==(direct?RestDirectDeployment:RestWpfDeployment)&&epoch==(direct?RestDirectEpoch:RestWpfEpoch);
+        bool openDirect=direct&&catalog==RestOpenDirectDatabase&&guid==RestOpenDirectGuid&&
+            deployment==RestOpenDirectDeployment&&epoch==RestOpenDirectEpoch;
+        Need(document==Document&&(original||openDirect),"linked copied quantity requires its exact fresh disposable target");
     }
 
     internal static int RunQuantities(EstimateView page,string connection,string nonce,int document,bool restCopy=false,bool direct=false)
     {
         Need(!direct||restCopy,"direct mode is only for the exact copied-root scenario");
-        var expectedEpoch=direct?RestDirectEpoch:restCopy?RestWpfEpoch:Epoch;
         var catalog=new SqlConnectionStringBuilder(connection).InitialCatalog;
+        bool openDirect=direct&&catalog==RestOpenDirectDatabase;
+        var expectedEpoch=direct?(openDirect?RestOpenDirectEpoch:RestDirectEpoch):restCopy?RestWpfEpoch:Epoch;
         bool hasGuid=Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid);
         var deployment=Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT");
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
@@ -65,6 +70,7 @@ internal static partial class RuntimeLinkedHeldInputChecks
             bool Raw(long id,string field,object value)=>before.Graph.Cells.TryGetValue(P(id,field),out var raw)&&raw.MatchesNative(value);
             Need(RestWpfPairs.All(p=>Raw(p.Root,"qty",p.Quantity)&&Raw(p.Copy,"qty",p.Quantity)&&Raw(p.Root,"price",p.Price)&&
                 Raw(p.Copy,"price",p.Price)&&Raw(p.Copy,"stage_src",p.Root)),"fresh copied roots differ from reviewed native image");
+            if(openDirect)Need(ready.Length==306&&before.Graph.Cells.Count==79255,"exact copied opening cohort or graph changed; do not edit");
             Console.WriteLine($"LINKED_COPY_OPEN native_candidates={ready.Length} graph_cells={before.Graph.Cells.Count} roots={string.Join(",",candidates.Select(r=>r.Id))} journal={before.Journal}");
         }
         var expected=new List<SqlWriteChange>();
@@ -78,7 +84,7 @@ internal static partial class RuntimeLinkedHeldInputChecks
         var seen=new HashSet<Guid>();
         if(restCopy)
         {
-            var directory=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225","smr062-night",direct?"linked-rest-direct-stage":"linked-rest-wpf-proof-stage");
+            var directory=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225","smr062-night",direct?(openDirect?"linked-rest-open-direct-stage":"linked-rest-direct-stage"):"linked-rest-wpf-proof-stage");
             var marker=Path.Combine(directory,$"{guid:N}-{expectedEpoch:N}-{Document}-copy-wpf.consumed");
             using var stream=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.Read);
             stream.Write(System.Text.Encoding.UTF8.GetBytes($"{DateTime.UtcNow:O} session={session:D} roots=4496,4489 copies=7852,7849"));stream.Flush(true);

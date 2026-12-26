@@ -831,7 +831,9 @@ public partial class EstimateView : UserControl
         var previous = _acceptedCellTab is { Navigated: true } old && ReferenceEquals(old.Burst,burst) ? old : null;
         var returning=opposing is not null && previous is not null ? CaptureReverseCost(previous,opposing) : null;
         _acceptedCellTab?.RetireSharedPrice();
-        _acceptedCellTab = new(burst, _visibleEstimateMode, grid, grid.ItemsSource, grid.CurrentCell.Item)
+        _acceptedCellTab = new(burst, _visibleEstimateMode, grid, grid.ItemsSource,
+            burst.SummaryGroupLane is { } lane && burst.Accepted.Count<=lane.Reservations.Count ?
+                lane.Reservations[burst.Accepted.Count-1].Edit.Row : grid.CurrentCell.Item)
             { Navigated = previous is not null, PreviousMode = previous?.Mode == _visibleEstimateMode ? previous.PreviousMode : previous?.Mode,
                 DisplayKinds=previous?.DisplayKinds ?? _scopedFeedKinds, DisplaySession=previous?.DisplaySession ?? _scopedSession,
                 ReverseCost=returning };
@@ -850,7 +852,8 @@ public partial class EstimateView : UserControl
 
     // Keep writer/admission callers on the original ordinary lane. A company
     // graph can lend only its completed Summary money display to warm Totals.
-    private AcceptedCellTab? NavigableCellTab => CurrentAcceptedCellTab is {Burst:{LinkedPriceSeries:null,FinancialRootBasis:null}} tab ? tab : null;
+    private AcceptedCellTab? NavigableCellTab => CurrentAcceptedCellTab is {Burst:{LinkedPriceSeries:null,FinancialRootBasis:null}} tab &&
+        (tab.Burst.SummaryGroupLane is not { } groups || groups.Reservations.Count==tab.Burst.Accepted.Count) ? tab : null;
     private AcceptedCellTab? CompanySummaryDisplayFor(string? mode) => mode is ("summary" or "totals") &&
         _visibleEstimateMode is ("summary" or "totals") && CurrentAcceptedCellTab is {CompanySummaryTotals:{} proof} tab && proof.Current() ? tab : null;
     private string? CompanySummaryMode(RadioButton target)=>!_isKp?null:target==SummaryModeTab?"summary":target==TotalsModeTab?"totals":null;

@@ -60,8 +60,9 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
 
         internal static LinkedQuantitySeries? Capture(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal identity,
-            SqlFinancialGraphOriginal financial,EstimateDocument document,SqlWriteFeedCursor floor,CancellationToken token) =>
-            CaptureCore(conn,tx,identity,financial,document,floor,token,null,null,false);
+            SqlFinancialGraphOriginal financial,EstimateDocument document,SqlWriteFeedCursor floor,CancellationToken token,
+            SqlFeedSnapshot.OwnedProjectionCheckpoint? checkpoint=null) =>
+            CaptureCore(conn,tx,identity,financial,document,floor,token,null,null,false,checkpoint);
 
         // Explicit typed native command route only. No App caller and no
         // opportunistic enlargement of the existing no-copy Capture.
@@ -77,7 +78,8 @@ internal sealed partial class SqlEstimateIdentityCommand
 
         private static LinkedQuantitySeries? CaptureCore(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal identity,
             SqlFinancialGraphOriginal financial,EstimateDocument document,SqlWriteFeedCursor floor,CancellationToken token,
-            FrozenDictionary<long,LinkedRestCopyWitness>? restCopies,FrozenSet<string>? restKinds,bool openingSubset)
+            FrozenDictionary<long,LinkedRestCopyWitness>? restCopies,FrozenSet<string>? restKinds,bool openingSubset,
+            SqlFeedSnapshot.OwnedProjectionCheckpoint? checkpoint=null)
         {
             SqlFeedSnapshot.RequireSnapshot(conn,tx);
             var owner=identity.Owner;
@@ -96,6 +98,16 @@ internal sealed partial class SqlEstimateIdentityCommand
             // Reuse the already-decoded row originals. Only linked-root absence
             // predicates absent from those originals need this bounded ID reader.
             if(restCopies is not null&&restCopies.Values.Any(p=>p.FixedStage!=stage||p.FixedSum!=sum))return null;
+            // Every possible no-copy displayed root has an already decoded
+            // *positive* incoming edge in the same complete native Snapshot.
+            // No absence is inferred from the owner graph. A mixed, missing,
+            // stale or unsealed source still uses the original global SQL.
+            if(restCopies is null&&checkpoint is {} sealedCheckpoint&&ReferenceEquals(sealedCheckpoint.Cursor,floor)&&
+                sealedCheckpoint.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)&&sealedCheckpoint.IsLinkedReadIn(tx)&&financial.IsLinkedReadIn(tx)&&
+                PositiveNoCopyExclusion(financial.Graph,document,token))
+            {
+                StartupTrace.Mark("estimate_scoped_linked_no_copy_sql_excluded");return null;
+            }
             var eligible=restCopies is null?ReadIds(conn,tx,owner,stage,sum,null,token):restCopies.Keys.ToHashSet();
             if(eligible is null || eligible.Count==0)return null;
             var roots=new Dictionary<long,EstimateRow>();
@@ -103,8 +115,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             {
                 token.ThrowIfCancellationRequested();
                 long id=row.Id;
-                if(!eligible.Contains(id) || id<=0 || row.SystemId<=0 || row.IsSystem || row.IsSub || row.ParentPositionId is not null ||
-                    row.OutOfKp || row.IsAreaSummary || row.AreaManual is not null || !identity.Supports(id,"qty") || identity.HasChildren(id) ||
+                if(!eligible.Contains(id) || !PhysicalRoot(row) || !identity.Supports(id,"qty") || identity.HasChildren(id) ||
                     !identity.Rows.TryGetValue(id,out var native) || native is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false} ||
                     native.Manual.Value is not null || native.System!=row.SystemId || !PlainExtra(native.Extra) ||
                     !purchases.TryGetValue(id,out var purchase) || !purchase.MatchesDisplay(financial,id,row.SystemId,row.Name,row.Unit) ||
@@ -129,6 +140,32 @@ internal sealed partial class SqlEstimateIdentityCommand
             if(roots.Count==0||restCopies is not null&&!openingSubset&&roots.Count!=restCopies.Count)return null;
             var captured=restCopies is not null&&roots.Count!=restCopies.Count?restCopies.Where(p=>roots.ContainsKey(p.Key)).ToFrozenDictionary():restCopies;
             return new(identity,financial,document,floor,stage,sum,roots){restCopies=captured,restKinds=restKinds};
+        }
+
+        // Common physical candidate superset for both native capture routes.
+        internal static bool PhysicalRoot(EstimateRow row) => row.Id>0&&row.SystemId>0&&!row.IsSystem&&!row.IsSub&&
+            row.ParentPositionId is null&&!row.OutOfKp&&!row.IsAreaSummary&&row.AreaManual is null;
+
+        // Pure negative conclusion; the caller must own the complete native
+        // graph and checkpoint seals. Every candidate must be an exact root
+        // of this owner AND have a known incoming edge. One unknown candidate
+        // means the ordinary global no-copy query is still required.
+        internal static bool PositiveNoCopyExclusion(SqlLinkedFinancialGraph.Snapshot graph,EstimateDocument document,CancellationToken token=default)
+        {
+            if(graph.OwnerId!=document.ContractId||!graph.HasOtherContract||document.Positions<1||document.Positions!=document.PositionsInOrder.Count)return false;
+            var topology=graph.LinkedTopology(token);
+            bool any=false;
+            foreach(var row in document.PositionsInOrder)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!PhysicalRoot(row))continue;
+                any=true;
+                bool Is(SqlWriteEntity entity,long id,string field,object? value)=>graph.Cells.TryGetValue(new(entity,id,field),out var cell)&&cell.MatchesNative(value);
+                if(!Is(SqlWriteEntity.Position,row.Id,"system_id",(long)row.SystemId)||
+                    !Is(SqlWriteEntity.Position,row.Id,"parent_id",null)||!Is(SqlWriteEntity.Position,row.Id,"stage_src",null)||
+                    !Is(SqlWriteEntity.System,row.SystemId,"contract_id",(long)document.ContractId)||topology.Incoming(row.Id).Count==0)return false;
+            }
+            return any;
         }
 
         private static bool MatchesAmount(SqlWriteValue native,decimal shown) => shown>=0 && (native.Value switch

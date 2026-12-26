@@ -16,7 +16,7 @@ public partial class EstimateView
             // Keep the existing no-incoming-copy series as the first choice.
             // A genuine copied-root owner may use the same series/queue only
             // when its opening has the exact native graph/checkpoint seal.
-            var proof=SqlEstimateIdentityCommand.LinkedQuantitySeries.Capture(conn,tx,identity,basis.Original,document,basis.Cursor,token);
+            var proof=SqlEstimateIdentityCommand.LinkedQuantitySeries.Capture(conn,tx,identity,basis.Original,document,basis.Cursor,token,checkpoint);
             if(proof is null&&checkpoint is not null&&ReferenceEquals(checkpoint.Cursor,basis.Cursor)&&
                 SqlEstimateIdentityCommand.LinkedRestCopyWitness.CaptureEligible(conn,tx,basis.Original,checkpoint,document,token) is {} copies)
             {

@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -115,7 +114,7 @@ public sealed class MaterialsMarkupDialog : Window
         _syncing = true;
         var v = Parse(_factor.Text);
         _percent.Text = v is decimal value
-            ? ((value - 1m) * 100m).ToString("0.###", CultureInfo.CurrentCulture) : "";
+            ? Money.EditorText((value - 1m) * 100m) : "";
         _syncing = false;
     }
 
@@ -127,7 +126,7 @@ public sealed class MaterialsMarkupDialog : Window
         // Apply reads the coefficient. Never leave a previous valid value there
         // while the percentage box is empty or contains an unfinished expression.
         _factor.Text = v is decimal value
-            ? (1m + value / 100m).ToString("0.###", CultureInfo.CurrentCulture) : "";
+            ? Money.EditorText(1m + value / 100m) : "";
         _syncing = false;
     }
 

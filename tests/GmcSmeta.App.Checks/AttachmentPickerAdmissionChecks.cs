@@ -57,6 +57,47 @@ internal static class AttachmentPickerAdmissionChecks
         Console.WriteLine("PASS ATTACHMENT_PICKER " + why);
     }
 
+    private static void CheckSelectedRowCurrent(AttachmentWindow window, SqlServerAttachments.Entry entry, string branch)
+    {
+        AttachmentRow Row() => new()
+        {
+            Id = entry.Id, Name = entry.Name, Path = entry.Path, Size = entry.Size,
+            AddedBy = entry.AddedBy, AddedAt = entry.AddedAt, Note = entry.Note, Role = entry.Role, IsPrimary = entry.IsPrimary
+        };
+        var first = Row();
+        var replacement = Row();
+        var previousRows = new[] { first };
+        var freshRows = new[] { replacement };
+        var grid = (DataGrid)typeof(AttachmentWindow).GetField("_grid", Members)!.GetValue(window)!;
+        Set(window, "_rows", previousRows);
+        grid.ItemsSource = previousRows;
+        grid.SelectedItem = first;
+        Paint(window);
+        var open = Descendants<Button>(window).Single(b => Equals(b.Content, "Открыть"));
+        Need(open.IsEnabled, "current read-only Open unavailable: " + branch);
+
+        // A real reload replaces _rows before rebinding the grid. A still
+        // selected old row with identical ID/metadata is not the current image.
+        Set(window, "_rows", freshRows);
+        Need(ReferenceEquals(grid.SelectedItem, first) && first.Id == replacement.Id,
+            "test did not retain the old selected row");
+        Paint(window);
+        Need(!open.IsEnabled, "old selected row still exposes Open: " + branch);
+        var count = Application.Current.Windows.Count;
+        open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Need(Application.Current.Windows.Count == count &&
+            typeof(AttachmentWindow).GetField("_openCancellation", Members)!.GetValue(window) is null &&
+            !(bool)typeof(AttachmentWindow).GetField("_loading", Members)!.GetValue(window)!,
+            "old selected row started busy/file validation: " + branch);
+
+        grid.ItemsSource = freshRows;
+        grid.SelectedItem = replacement;
+        Paint(window);
+        Need(ReferenceEquals(grid.SelectedItem, replacement) && open.IsEnabled,
+            "fresh exact same-ID row did not restore Open: " + branch);
+        Console.WriteLine("PASS ATTACHMENT_CURRENT_ROW " + branch + " current/old/fresh actual Open");
+    }
+
     private static void MutationOwner(string connection, string nonce, SqlServerAttachments.ScopedSnapshot active,
         bool scoped)
     {
@@ -182,6 +223,7 @@ internal static class AttachmentPickerAdmissionChecks
             Need(!Descendants<Button>(window).Single(b => Equals(b.Content, "Добавить файл…")).IsEnabled,
                 "archived comparison unexpectedly writable");
             AssertState(window, true, observed, "archived current read-only");
+            CheckSelectedRowCurrent(window, entry, "scoped archived read-only");
             scopeRead = false;
             AssertState(window, false, null, "external scoped read owner expired");
             scopeRead = true;
@@ -235,6 +277,7 @@ internal static class AttachmentPickerAdmissionChecks
         try
         {
             AssertState(viewer, true, null, "legacy viewer remains available without write admission");
+            CheckSelectedRowCurrent(viewer, entry, "legacy read-only");
             Set(viewer, "_loading", true);
             AssertState(viewer, false, null, "legacy busy re-entry refused");
             Set(viewer, "_loading", false);
@@ -263,5 +306,6 @@ internal static class AttachmentPickerAdmissionChecks
         MutationOwner(connection, nonce, basis with { Archived = false }, scoped: true);
         MutationOwner(connection, nonce, basis with { Archived = false }, scoped: false);
         Console.WriteLine("ATTACHMENT_MUTATION_OWNER_RESULT 4/4 scoped/legacy actual stale buttons and late refusal; no SQL or file operations");
+        Console.WriteLine("ATTACHMENT_CURRENT_ROW_RESULT 2/2 current/old/fresh actual Open, no stale busy or file validation");
     }
 }

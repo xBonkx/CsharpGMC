@@ -220,8 +220,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             if(!original.IsLinkedReadIn(tx)||!checkpoint.IsLinkedReadIn(tx)||document.ContractId!=original.Identity.ContractId||
                 !document.MoneyFromStages||document.Locked||document.SmrMode!="sum"||document.Positions!=document.PositionsInOrder.Count)return null;
             SqlFeedSnapshot.RequireSnapshot(conn,tx);
-            var ids=document.PositionsInOrder.Where(r=>!r.IsSystem&&!r.IsSub&&r.ParentPositionId is null&&!r.OutOfKp&&!r.IsAreaSummary&&
-                r.AreaManual is null&&r.Id>0).Select(r=>(long)r.Id).ToArray();
+            var ids=document.PositionsInOrder.Where(LinkedQuantitySeries.PhysicalRoot).Select(r=>(long)r.Id).ToArray();
             var floor=checkpoint.Cursor;
             if(Select(original,floor,ids,token,openingSubset:true) is not {} candidates)return null;
             using var cmd=NativeCommand(conn,tx,candidates,null,wholeOpening:true);

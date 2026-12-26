@@ -18,6 +18,8 @@ internal static class RuntimeSummaryGroupSaveChecks
         if(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" ||
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_SAVE")!="1")
             throw new InvalidOperationException("Explicit disposable Summary group fixture required");
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_WORK_BURST")=="1")
+            return RuntimeSummaryGroupWorkBurstChecks.Run(page,connection,nonce,contract);
         object? Field(string name)=>typeof(EstimateView).GetField(name,Members)?.GetValue(page);
         bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
         bool Failed()=>Field("_serverConflict") is true || Field("_saveError") is not null || Field("_scopedUnresolved") is not null;

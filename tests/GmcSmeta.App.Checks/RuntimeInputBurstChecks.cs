@@ -141,6 +141,20 @@ internal static class RuntimeInputBurstChecks
                 RuntimeKpHeaderCostTabsChecks.RequireTarget(builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),
                     Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),int.Parse(Env("GMC_COST_DOCUMENT")));
             }
+            bool childStageRename=RuntimeChildStageRenameChecks.RunRequested;
+            if(!childStageRename && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimeChildStageRenameChecks.Flag)))
+                throw new InvalidOperationException("Child stage rename requires its explicit run selector");
+            if(childStageRename)
+            {
+                var stageRenameSelectors=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID",RuntimeChildStageRenameChecks.Flag};
+                if(Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name=>
+                    name.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!stageRenameSelectors.Contains(name)&&
+                    !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))))
+                    throw new InvalidOperationException("Child stage rename requires a clean set of GMC_INPUT selectors");
+                RuntimeChildStageRenameChecks.RequireTarget(builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),
+                    Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),int.Parse(Env("GMC_COST_DOCUMENT")));
+            }
             var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")));
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
             var deployment=Env("GMC_COST_DEPLOYMENT"); var epoch=Guid.Parse(Env("GMC_COST_EPOCH")); var document=int.Parse(Env("GMC_COST_DOCUMENT"));
@@ -150,7 +164,7 @@ internal static class RuntimeInputBurstChecks
             if(leafStage)RuntimeLeafStageReadbackChecks.RequireTarget(builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),document);
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,deployment,epoch,default).GetAwaiter().GetResult();
             if(!lease.Documents.Any(d=>d.Id==document && d.Kind=="kp" && !d.StageRest &&
-                (leafStage?d.StageOf==RuntimeLeafStageReadbackChecks.Parent && !d.Locked:!d.IsStage))) throw new InvalidOperationException("Exact ordinary KP required");
+                (childStageRename?d.Id==40&&d.StageOf==13&&!d.Locked:leafStage?d.StageOf==RuntimeLeafStageReadbackChecks.Parent && !d.Locked:!d.IsStage))) throw new InvalidOperationException("Exact ordinary KP required");
             if(leafSetup)return RuntimeLeafStageFixtureChecks.Run(cs,lease.Nonce,document);
             if(RuntimeInlineGroupedStageChecks.SetupRequested)return RuntimeInlineGroupedStageChecks.Setup(cs,lease.Nonce,document);
             if(RuntimeComputedRestChecks.SetupRequested)return RuntimeComputedRestChecks.Setup(cs,lease.Nonce,document);
@@ -161,7 +175,7 @@ internal static class RuntimeInputBurstChecks
             // The real footer check owns its own UI preferences; never make
             // the operator's hidden totals or persisted layout part of admission.
             if(linkedTrace is not null) EstimateUiSettings.CheckProfileDirectory=linkedTrace.CreatePrivateProfile();
-            else if(physicalMixed || largeOrdinary || clickCommit || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || cacheEviction || kpHeaderCostTabs ||
+            else if(physicalMixed || largeOrdinary || clickCommit || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || cacheEviction || kpHeaderCostTabs || childStageRename ||
                 Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_PAIR_062") is "before" or "after" or "profile-before" or "profile-after" ||
                 RuntimeLargeSummaryWorkInputChecks.SlotPairSide is ("before" or "after"))
             {
@@ -190,7 +204,7 @@ internal static class RuntimeInputBurstChecks
             bool warmPlanPair=Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR")=="1";
 
             var opened=Stopwatch.StartNew(); window.RetentionOpen(document); var host=(ContentControl)window.FindName("PageHost");
-            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(linkedTrace is not null || openingOnly || physicalMixed || historicalSale || ordinaryRawSale || acceptedPrewarm || summaryWorkRead || summaryWorkBurst || warmPlanPair || leafStage || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || kpHeaderCostTabs ? 1 : 2500),"real large KP");
+            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(linkedTrace is not null || openingOnly || physicalMixed || historicalSale || ordinaryRawSale || acceptedPrewarm || summaryWorkRead || summaryWorkBurst || warmPlanPair || leafStage || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || kpHeaderCostTabs || childStageRename ? 1 : 2500),"real large KP");
             var page=(EstimateView)host.Content;
             Console.WriteLine($"OPEN document={document} row_weight={page.CacheRowWeight} elapsed_ms={opened.Elapsed.TotalMilliseconds:F1} utc={DateTime.UtcNow:O}");
             if(linkedTrace is not null)return RuntimePhysicalInputChecks.RunLinkedTrace(page,cs,lease.Nonce,linkedTrace);
@@ -199,6 +213,7 @@ internal static class RuntimeInputBurstChecks
             if(RuntimeComputedRestChecks.RunRequested)return RuntimeComputedRestChecks.Run(page,cs,lease.Nonce,document);
             if(kpPhase)return RuntimeKpPhaseMenuChecks.Run(page,cs,lease.Nonce,document);
             if(kpHeaderCostTabs)return RuntimeKpHeaderCostTabsChecks.Run(page,cs,lease.Nonce,document);
+            if(childStageRename)return RuntimeChildStageRenameChecks.Run(page,cs,lease.Nonce,document);
             if(linkedRestCopy)return RuntimeLinkedHeldInputChecks.RunQuantities(page,cs,lease.Nonce,document,restCopy:true,direct:linkedRestDirect);
             if(openingOnly)
             {

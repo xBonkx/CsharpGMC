@@ -27,7 +27,7 @@ public static class ContractDocumentSave
         if (cancellationToken.IsCancellationRequested || isCurrent?.Invoke() == false) return false;
         var path = Destination(owner, "Экспорт Excel", "Excel (*.xlsx)|*.xlsx", ".xlsx", proposedName);
         if (path is null || cancellationToken.IsCancellationRequested || isCurrent?.Invoke() == false) return false;
-        return await SaveAsync(owner, path, stream =>
+        return await SaveAsync(owner, path, ".xlsx", stream =>
         {
             using var workbook = create();
             if (workbook.Worksheets.Count == 0)
@@ -47,7 +47,7 @@ public static class ContractDocumentSave
         if (isCurrent?.Invoke() == false) return false;
         var path = Destination(owner, "Экспорт PDF", "PDF (*.pdf)|*.pdf", ".pdf", proposedName);
         if (path is null || isCurrent?.Invoke() == false) return false;
-        return await SaveAsync(owner, path, stream =>
+        return await SaveAsync(owner, path, ".pdf", stream =>
         {
             var bytes = create();
             if (bytes.Length < 100 || bytes[0] != '%' || bytes[1] != 'P' ||
@@ -77,7 +77,21 @@ public static class ContractDocumentSave
         });
     }
 
-    private static async Task<bool> SaveAsync(Window? owner, string destination,
+    internal static void RequireDestinationExtension(string destination, string extension)
+    {
+        // Never repair a path after the user approved its exact overwrite target.
+        if (!string.Equals(Path.GetExtension(destination), extension, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Выберите имя файла с расширением " + extension + ". " +
+                (extension == ".xlsx" ? "Книга не сохранена." : "Документ не сохранён."));
+    }
+
+    private static ExportFilePublication.PreparedExport StageDocument(string destination, string extension, Action<Stream> generate)
+    {
+        RequireDestinationExtension(destination, extension);
+        return ExportFilePublication.Stage(destination, generate);
+    }
+
+    private static async Task<bool> SaveAsync(Window? owner, string destination, string extension,
         Action<Stream> generate, CancellationToken cancellationToken = default, Func<bool>? isCurrent = null,
         Func<CancellationToken, Task>? requireFresh = null)
     {
@@ -87,7 +101,7 @@ public static class ContractDocumentSave
             prepared = await Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                return ExportFilePublication.Stage(destination, generate);
+                return StageDocument(destination, extension, generate);
             });
             // The UI can change during rendering. Check the owner on the
             // Dispatcher before committing the staged file.

@@ -15,6 +15,37 @@ public sealed class SqlLinkedIndependentQuantityTests
         {GeneratedIdentity=command.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{id,new(19L,19L)}})};
 
     [Fact]
+    public void AllPhysicalRootsNeedPositiveNativeIncomingEvidenceToExcludeNoCopyRead()
+    {
+        EstimateRow Row(int id)=>new(RowKind.Position,1,id,id,false,"1","A","m",2m,10m,20m,null,false,""){SystemId=3};
+        EstimateRow[] rows=[Row(10),Row(20)];
+        var doc=new EstimateDocument(1,"KP","KP","Object","Company","",0,false,false,"",1,2,rows,rows,
+            new(1,"kp","",0,40,1,41,41,0,2)){MoneyFromStages=true,SmrMode="sum",RoundRows=true};
+        var complete=new Dictionary<SqlWriteTarget,SqlWriteValue>{[new(SqlWriteEntity.Contract,4,"stage_of")]=V(1L),
+            [new(SqlWriteEntity.System,3,"contract_id")]=V(1L),[new(SqlWriteEntity.Position,100,"stage_src")]=V(10L),
+            [new(SqlWriteEntity.Position,200,"stage_src")]=V(20L)};
+        foreach(long id in new long[]{10,20})
+        {
+            complete[new(SqlWriteEntity.Position,id,"system_id")]=V(3L);
+            complete[new(SqlWriteEntity.Position,id,"parent_id")]=V(null);
+            complete[new(SqlWriteEntity.Position,id,"stage_src")]=V(null);
+        }
+        SqlLinkedFinancialGraph.Snapshot Graph(Action<Dictionary<SqlWriteTarget,SqlWriteValue>>? alter=null,long owner=1)
+        {var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>(complete);alter?.Invoke(cells);return new(owner,cells);}
+        Assert.True(Series.PositiveNoCopyExclusion(Graph(),doc));
+        // A genuine possible no-copy root, or an edge to a different root,
+        // must continue through its existing global native query.
+        Assert.False(Series.PositiveNoCopyExclusion(Graph(c=>c.Remove(new(SqlWriteEntity.Position,200,"stage_src"))),doc));
+        Assert.False(Series.PositiveNoCopyExclusion(Graph(c=>c[new(SqlWriteEntity.Position,200,"stage_src")]=V(99L)),doc));
+        // Missing exact native candidate membership, a foreign graph/owner,
+        // or an incomplete DTO never suppresses native inspection.
+        Assert.False(Series.PositiveNoCopyExclusion(Graph(c=>c.Remove(new(SqlWriteEntity.Position,20,"system_id"))),doc));
+        Assert.False(Series.PositiveNoCopyExclusion(Graph(c=>c[new(SqlWriteEntity.System,3,"contract_id")]=V(2L)),doc));
+        Assert.False(Series.PositiveNoCopyExclusion(Graph(owner:2),doc));
+        Assert.False(Series.PositiveNoCopyExclusion(Graph(),doc with {Positions=3}));
+    }
+
+    [Fact]
     public void LiteralOwnReceiptAndInverseRetainFixedStageAndIndependentRootScopes()
     {
         Guid epoch=Guid.NewGuid(),session=Guid.NewGuid();

@@ -69,9 +69,12 @@ public sealed class AttachmentWindow : Window
     private readonly List<(Button Button, Func<bool> Available)> _commands = new();
     // A readable owner is independent of permission to mutate it.
     private bool ReadOwnerCurrent => !_closed && !_ownerRevoked && (_readAdmission?.Invoke() ?? true);
+    private bool SingleCurrentAttachment(AttachmentRow row) =>
+        _grid.SelectedItems.Count == 1 && ReferenceEquals(_grid.SelectedItem, row) && _rows.Contains(row) &&
+        GridSelectionScope.IsCurrentRow(_grid, row);
     private bool CanOpenSelected => ReadOwnerCurrent && !_loading && _pendingWrite is null &&
         (_scopedNonce is null || _scopedBasis is not null) &&
-        _grid.SelectedItems.Count == 1 && _grid.SelectedItem is AttachmentRow;
+        _grid.SelectedItem is AttachmentRow row && SingleCurrentAttachment(row);
     private bool LegacyAdmissionCurrent => _scopedNonce is null && !_closed && !_ownerRevoked &&
         (_legacyAdmission?.Invoke() ?? MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString));
     private bool CanWriteLegacy => LegacyAdmissionCurrent && !_loading && !string.IsNullOrWhiteSpace(_revision) &&
@@ -627,7 +630,7 @@ public sealed class AttachmentWindow : Window
     // The toolbar, popup and dispatch must admit the same exact operation.
     // Historical non-PDF marks can still be removed, never added/promoted.
     private bool CanChangeRole(AttachmentRow row, bool signed, bool primary) =>
-        CanWrite && _grid.SelectedItems.Count == 1 && ReferenceEquals(_grid.SelectedItem, row) && _rows.Contains(row) &&
+        CanWrite && SingleCurrentAttachment(row) &&
         (signed ? Path.GetExtension(row.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase) &&
             (row.Role != "signed_contract" || primary && !row.IsPrimary) :
             !primary && row.Role == "signed_contract");
@@ -929,8 +932,7 @@ public sealed class AttachmentWindow : Window
         _loading = true;
         _allowCloseDuringRead = true;
         UpdateCommands();
-        bool CanPublish() => ReadOwnerCurrent && !token.IsCancellationRequested &&
-            _grid.SelectedItems.Count == 1 && ReferenceEquals(_grid.SelectedItem, row) && _rows.Contains(row);
+        bool CanPublish() => ReadOwnerCurrent && !token.IsCancellationRequested && SingleCurrentAttachment(row);
         try
         {
             if (!CanPublish()) return;

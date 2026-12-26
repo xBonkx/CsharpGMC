@@ -645,6 +645,28 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.True(a.Command.MatchesOwnedReadback(ownA.Receipt!,all));
     }
 
+    [Theory]
+    [InlineData(SqlPositionNumericField.WorkCost,SqlCostGroupMode.System,false,true)]
+    [InlineData(SqlPositionNumericField.WorkSell,SqlCostGroupMode.System,false,true)]
+    [InlineData(SqlPositionNumericField.WorkCost,SqlCostGroupMode.System,true,false)]
+    [InlineData(SqlPositionNumericField.WorkSell,SqlCostGroupMode.System,true,false)]
+    [InlineData(SqlPositionNumericField.WorkCost,SqlCostGroupMode.Same,false,false)]
+    [InlineData(SqlPositionNumericField.SalePrice,SqlCostGroupMode.System,false,false)]
+    public void OnlyCompleteSystemWorkSelectorsOwnTheDistinctReadbackMarker(SqlPositionNumericField field,
+        SqlCostGroupMode mode,bool filtered,bool expected)
+    {
+        var row=Row(15,4d,false,name:"P");
+        var cell=new SqlScopedNumericCell(row.Identity,field,row.Value,SqlWriteValue.From(null));
+        var group=mode==SqlCostGroupMode.System
+            ?SqlCostGroupOriginal.FromOwnedSummary([cell],mode,systemId:14,fullGroupIds:filtered?new[]{15L,16L}:null)
+            :SqlCostGroupOriginal.FromOwnedSummary([cell],mode,name:"P",unit:cell.Identity.Unit.Value as string);
+        var command=Build(cell,group);
+        Assert.Equal(expected,command.IsOwnedSummarySystemWorkGroup);
+        var inverse=command.CreateInverse(command.Intent.ClientSessionId,Confirm(command),Guid.NewGuid());
+        Assert.Equal(expected,inverse.IsOwnedSummarySystemWorkGroup);
+        Assert.Equal(command.HasDisplayedGroup,inverse.HasDisplayedGroup);
+    }
+
     [Fact]
     public void MixedDirectPlanningReceiptsCheckTheirOwnNativeRowAndField()
     {

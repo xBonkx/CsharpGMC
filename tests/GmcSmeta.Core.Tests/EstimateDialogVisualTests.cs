@@ -61,7 +61,8 @@ public sealed class EstimateDialogVisualTests
         var source = Source("AttachmentWindow.cs");
         Assert.Contains("WorkspaceWindowUi.StyleTable(_grid)", source);
         Assert.Contains("MinRowHeight = 27", source);
-        Assert.Contains("CanWrite && _grid.SelectedItems.Count == 1", source);
+        Assert.Contains("CanWrite && SingleCurrentAttachment(row)", source);
+        Assert.Contains("_grid.SelectedItems.Count == 1 && ReferenceEquals(_grid.SelectedItem, row) && _rows.Contains(row)", source);
         Assert.Contains("if (_loading && !_allowCloseDuringRead)", source);
         Assert.Contains("ChangeRoleAsync(row, signed, primary, _revision)", source);
     }

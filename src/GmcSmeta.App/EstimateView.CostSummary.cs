@@ -1423,7 +1423,7 @@ public partial class EstimateView
 
     private bool SummaryBurstScalarReady(SummaryRow row, string column, bool resumingRead = false)
     {
-        if(_scopedCellBurst?.CrossNotesJoined==true)return false;
+        if(_scopedCellBurst?.CrossNotesJoined==true || _scopedCellBurst?.SummaryGroupLane is not null)return false;
         if(!resumingRead && _scopedCellBurst is {} noteBurst &&
             CrossTabNoteEditor(noteBurst,row,row.PositionId,ScopedSummaryNumericField(column),"summary") is not null)return true;
         if (_scopedCellBurst?.FinancialRootBasis is not null)
@@ -1668,6 +1668,7 @@ public partial class EstimateView
 
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)
     {
+        if (_scopedCellBurst?.SummaryGroupLane is not null) return SummaryGroupWorkAvailable(row,column);
         if (_scopedCellBurst is not null) return SummaryBurstScalarReady(row, column);
         if (SummaryFinancialRoot(row,column,estimate) is not null) return true;
         if (ScopedSummarySingleWorkBasis(row, column, estimate) is not null) return true;
@@ -2188,7 +2189,8 @@ public partial class EstimateView
             else TryContinueScopedInputReadback("summary");
         }
         if (_scopedReadNonce is not null && _scopedWritePending &&
-            (e.Row.Item is not SummaryRow quantity || !SummaryBurstScalarReady(quantity, SummaryColumnKey(e.Column))))
+            (e.Row.Item is not SummaryRow quantity || !SummaryBurstScalarReady(quantity, SummaryColumnKey(e.Column)) &&
+                !SummaryGroupWorkAvailable(quantity,SummaryColumnKey(e.Column))))
         {
             e.Cancel = true;
             return;
@@ -2341,7 +2343,7 @@ public partial class EstimateView
             if (originalEdit is not null && PreserveRetiredSummaryGroupDraft(originalEdit,row,e.Column,editor.Text))
                 SetStatus("Исходная группа изменилась. Ввод сохранён в «Несохранённых правках».", true);
         }
-        if (!SummarySnapshotReady && !SummaryBurstScalarReady(row,column)) { RefuseUnsubmittedSummaryInput(); return; }
+        if (!SummarySnapshotReady && !SummaryBurstScalarReady(row,column) && !SummaryGroupWorkAvailable(row,column)) { RefuseUnsubmittedSummaryInput(); return; }
         if (!SummaryCellAllowed(row, column)) { RefuseUnsubmittedSummaryInput(); return; }
         var text = editor.Text;
         if(originalEdit?.FinancialRoot is {} root &&
@@ -2495,6 +2497,12 @@ public partial class EstimateView
                 }
                 if (IsScopedSummaryRate(column))
                 {
+                    if(edit.IsComplexGroup && column is ("w_ucost" or "w_usell") && TryQueueSummaryGroupWork(edit,text) is bool grouped)
+                    {
+                        e.Cancel=!grouped;
+                        if(grouped)_scopedSummaryInlineEdit=null;
+                        return;
+                    }
                     var plan = SummaryRatePlan(edit);
                     if (SummaryBurstScalarReady(row, column))
                     {

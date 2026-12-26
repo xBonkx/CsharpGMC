@@ -1,5 +1,8 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 05:28 - Wave 24: actual group SMR 3 full groups before ACK Enter21.54/3.67/8.33ms, exact 6 receipts/24 changes and 3 own Undo restore; linked A Enter->B editor13.02ms, 1 SQL/10,235 reads removed +4 receipts full79,255 restore; stage rename hidden prewarm real Save/Undo exact. Attachments26, markup15, exports PASS. Core466/466; Release0/572 prod+461/-67. [Details](docs/NIGHT_GMC_20261227.md#wave-24---real-instant-group-smr-own-undo-and-linked-sql-optimization).
+
+
 - 27.12 05:14 - Wave 23: actual group SMR A/B/C preACK 12 roots, 3 native confirmed but wrong KP pair readback blocks Undo; precise fix next. Stage rename hidden prewarm false guard proved. Linked opening removed exact 1 SQL/10,235 reads but direct regression pending; WIP excluded. Attachments5/5+PDF29, KS merge12/12, three KP XLSX actual precision; Core200/200; Release0/572 prod+64/-24. [Details](docs/NIGHT_GMC_20261227.md#wave-23---group-sql-confirmation-diagnosis-attachments-ks-and-kp-print).
 
 

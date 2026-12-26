@@ -1473,6 +1473,11 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell &&
         RequiresInEstimate && Intent.AtomicGroupId is not null &&
         displayGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System };
+    // Read-side discriminator only. A filtered selector retains its separate
+    // full membership and cannot join the complete ordinary group receipt lane.
+    internal bool IsOwnedSummarySystemWorkGroup => RequiresOwnedSummarySaleJournalProof &&
+        Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
+        !markup && !materialsPriceClear && displayGroup?.IsCompleteOwnedSummarySystem==true;
     internal bool RequiresOwnedSummaryWorkJournalProof =>
         FixtureNonce is not null && Field is SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell &&
         RequiresInEstimate && Intent.AtomicGroupId is null && displayGroup is null &&

@@ -35,6 +35,32 @@ public sealed class ScopedChildStageRenameSourceTests
     }
 
     [Fact]
+    public void ChildRenameAllowsOnlyTheExistingHiddenMaterialsReadExceptionThroughoutItsExactOwnerRoute()
+    {
+        var stages = Read("EstimateView.ScopedStages.cs");
+        var at = stages.IndexOf("private bool ChildStageRenameReadSettled", StringComparison.Ordinal);
+        Assert.True(at >= 0);
+        var route = stages[at..stages.IndexOf("private async Task InvokeScopedStageActionAsync(", at, StringComparison.Ordinal)];
+        Assert.Contains("IsSettledForRead(allowHiddenMaterialsPrewarm: true) && !HasCellRecovery", route);
+        Assert.Contains("ScopedEstimateReady(snapshot) && ChildStageRenameReadSettled && !snapshot.Locked", route);
+        Assert.Contains("SamePage() && owner() && ChildStageRenameReadSettled", route);
+        Assert.Contains("SamePage() && admissionOwner() && !HasActiveEstimateEdit() &&", route);
+        Assert.Contains("!HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm: true) && !HasCellRecovery", route);
+        Assert.Contains("!_serverConflict && _scopedUnresolved is null && _saveError is null && !_saveAwaitingReadback", route);
+        Assert.Contains("ReferenceEquals(document, _doc) && visit == _scopedEstimateVisit", route);
+        Assert.Contains("CaptureScopedStageOwner(null, nonce, forOwnSubmission: true)", route);
+        Assert.Contains("original.MatchesDisplayedChild(document)", route);
+        Assert.Contains("ownerBeforeAdmission: BeforeAdmission", route);
+        Assert.DoesNotContain("CanTransferDocument", route);
+        var cache = Read("EstimateView.xaml.cs");
+        Assert.Contains("_materialsLoading && !(allowHiddenMaterialsPrewarm && _materialsLoadingAsPrewarm &&", cache);
+        Assert.Contains("_visibleEstimateMode == \"estimate\" && EstimateTablePanel.IsVisible && !MaterialsPanel.IsVisible)", cache);
+        Assert.Contains("!HasUnsettledCacheWrites && !HasActiveEstimateEdit() && !HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm)", cache);
+        Assert.Contains("internal bool CanTransferDocument => CanReadSettledEstimate && !HasCellRecovery", cache);
+        Assert.Contains("CanReadSettledEstimate => IsSettledForRead(allowHiddenMaterialsPrewarm: false)", cache);
+    }
+
+    [Fact]
     public void ExactOwnerWitnessRejectsASiblingStaleNameAndAnotherAgreement()
     {
         var original = new SqlStageRenameCommand.Original(Guid.NewGuid(), 7, 17, 18, "Объект", "Объект — Монтаж", 3, "0000000000000001", 6);

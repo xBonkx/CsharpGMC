@@ -31,6 +31,8 @@ public sealed class SqlCostGroupOriginal
     private readonly bool ownedMaterialsUnsigned;
     internal bool IsOwnedMaterials => ownedMaterials;
     internal bool IsOwnedSummary { get; }
+    internal bool IsCompleteOwnedSummarySystem => IsOwnedSummary && Mode==SqlCostGroupMode.System &&
+        summaryFullGroupIds is null && !IsOwnedSummarySupplierWorkCost;
     private readonly bool ownedSummaryUnsigned;
     private readonly HashSet<(string Name, string Unit)>? materialKeys;
     private readonly IReadOnlyList<long>? materialGroupIds;

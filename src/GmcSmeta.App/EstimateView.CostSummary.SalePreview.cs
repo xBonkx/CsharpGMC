@@ -52,7 +52,7 @@ public partial class EstimateView
     }
 
     private Action<PendingCellOutcome>? BeginAdmittedSummaryGroupRate(ScopedSummaryInlineEdit edit,
-        EstimateGroups.PreparedRateFrame? rates, SummaryRow? preparedMoney)
+        EstimateGroups.PreparedRateFrame? rates, SummaryRow? preparedMoney,ScopedCellBurst? burst=null)
     {
         if (!edit.IsComplexGroup || rates is null || rates.Rates.Count != edit.MemberIds.Length ||
             !ScopedSummaryInlineAdmissionCurrent(edit)) return null;
@@ -62,8 +62,21 @@ public partial class EstimateView
         // filter can change its membership, so only paint the rate in that view.
         var label = _summaryMissingOn ? null : preparedMoney;
         var markup = edit.Row.IsMerged && edit.Field is ("w_ucost" or "w_usell") ? label?.MarkupText : null;
-        return BeginSummaryDisplay([edit.Row], row => row.BeginSalePricePreview(text, edit.Field, markup,
-            money: label is null ? null : new Lazy<SummaryRow?>(() => label)), () => ScopedSummaryInlineAdmissionCurrent(edit));
+        Action<PendingCellOutcome> Begin(SummaryRow row)=>row.BeginSalePricePreview(text,edit.Field,markup,
+            money:label is null?null:new Lazy<SummaryRow?>(()=>label));
+        if(burst is null)return BeginSummaryDisplay([edit.Row],Begin,()=>ScopedSummaryInlineAdmissionCurrent(edit));
+        if(burst.SummaryGroupLane is not { } lane || !lane.Owner())return null;
+        if(burst.SummaryPrices is not { } token)
+        {
+            if(BeginSummaryDisplay([edit.Row],Begin,()=>lane.Owner()&&ScopedSummaryInlineAdmissionCurrent(edit)) is null ||
+                _summarySalePreviewOwner is not {Cells.Count:1} first)return null;
+            burst.SummaryPrices=first;return first.Cells[0];
+        }
+        if(!ReferenceEquals(token,_summarySalePreviewOwner))return null;
+        var complete=Begin(edit.Row);
+        if(!ReferenceEquals(token,_summarySalePreviewOwner)||!lane.Owner()||!ScopedSummaryInlineAdmissionCurrent(edit))
+        {complete(PendingCellOutcome.Rejected);return null;}
+        token.Cells.Add(complete);return complete;
     }
 
     private Action<PendingCellOutcome>? BeginSummaryTransportDisplay(ScopedSummaryInlineEdit edit,

@@ -144,7 +144,9 @@ public sealed class AttachmentReadLifecycleTests
         var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "AttachmentWindow.cs"));
         var gate = source[source.IndexOf("private bool CanChangeRole", StringComparison.Ordinal)..
             source.IndexOf("private async Task ChangeRoleAsync", StringComparison.Ordinal)];
-        Assert.Contains("CanWrite && _grid.SelectedItems.Count == 1 && ReferenceEquals(_grid.SelectedItem, row) && _rows.Contains(row)", gate);
+        Assert.Contains("CanWrite && SingleCurrentAttachment(row)", gate);
+        Assert.Contains("_grid.SelectedItems.Count == 1 && ReferenceEquals(_grid.SelectedItem, row) && _rows.Contains(row)", source);
+        Assert.Contains("GridSelectionScope.IsCurrentRow(_grid, row);", source);
         Assert.Contains("""Path.GetExtension(row.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase)""", gate);
         Assert.Contains("""row.Role != "signed_contract" || primary && !row.IsPrimary""", gate);
         Assert.Contains("""!primary && row.Role == "signed_contract" """.TrimEnd(), gate);
@@ -200,7 +202,8 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("private bool CanOpenSelected => ReadOwnerCurrent && !_loading && _pendingWrite is null", source);
         Assert.Contains("_commands.Add((open, () => CanOpenSelected));", source);
         Assert.Contains("if (!CanOpenSelected || _grid.SelectedItem is not AttachmentRow row)", source);
-        Assert.Contains("bool CanPublish() => ReadOwnerCurrent && !token.IsCancellationRequested", source);
+        Assert.Contains("bool CanPublish() => ReadOwnerCurrent && !token.IsCancellationRequested && SingleCurrentAttachment(row);", source);
+        Assert.Contains("_grid.SelectedItem is AttachmentRow row && SingleCurrentAttachment(row);", source);
         Assert.Contains("SignedPdfSelection.DirectId(fresh.Entries.Select", source);
         Assert.Contains("if (freshId != id)", source);
         Assert.Contains("RequireSameOpenEntry(expected, fresh.Entries)", source);

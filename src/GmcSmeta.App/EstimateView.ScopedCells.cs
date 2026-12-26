@@ -113,6 +113,7 @@ public partial class EstimateView
         internal EstimatePurchasePair? PurchasePair { get; set; }
         internal Action? FinishCostRow { get; set; }
         internal SummarySalePreviewOwner? SummaryPrices { get; set; }
+        internal SummaryGroupWorkLane? SummaryGroupLane { get; init; }
         internal EstimateDocument Document { get; } = document;
         internal SqlWriteFeedCursor Cursor { get; } = cursor;
         internal string Nonce { get; } = nonce;
@@ -159,7 +160,8 @@ public partial class EstimateView
         ScalarStructure? Structure = null, SqlTotalsArticleOriginal? HeaderOriginal = null, SqlServerCostTotals.OwnedTotals? MixedTotals = null,int[]? MixedRootSlots = null,int MixedRootCount = 1,
         SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries = null,
         SqlFinancialGraphOriginal? FinancialRootOriginal = null,SqlFinancialGraphCommand.FinancialRootSeries? FinancialNoteSeries=null,
-        IReadOnlyDictionary<long,SqlNoteWriteBaseline>? FinancialNoteOriginals=null,SqlEstimateIdentityOriginal? FinancialIdentitySource=null);
+        IReadOnlyDictionary<long,SqlNoteWriteBaseline>? FinancialNoteOriginals=null,SqlEstimateIdentityOriginal? FinancialIdentitySource=null,
+        bool SummaryGroupWork=false);
 
     private sealed record ScalarStructure(SqlWriteFeedCursor Cursor, SqlEstimateIdentityOriginal Identity,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? Inserts)
@@ -233,13 +235,18 @@ public partial class EstimateView
                 single.HistoryOwnerCurrent && single.Command.Adapter is SqlEstimateIdentityCommand identityHistory && identityHistory.Nonce==_scopedReadNonce &&
                 ReferenceEquals(_scopedIdentityCursor,cursor) && _scopedEstimateIdentity is { } historyIdentity &&
                 identityHistory.OwnLiteralCompanyQuantity(single.Receipt,_scopedSession,historyIdentity) is not null))
-            return new(document, cells, [(single.Command.Adapter, single.Receipt)]);
+            return new(document,cells,[(single.Command.Adapter,single.Receipt)],SummaryGroupWork:single.HistoryOwnerCurrent &&
+                single.Command.Adapter is SqlPurchasePriceKeyCommand {IsOwnedSummarySystemWorkGroup:true} &&
+                OrdinaryEstimateMoneyOwner && _doc.CompanyId is null);
         if (_scopedCellBurst is not { Running: false } burst || _scopedConfirmedReadback is not null ||
             _scopedCellReadbacks.Count == 0 ||
             _scopedCellReadbackEpoch != cursor.ProtocolEpoch || !ReferenceEquals(burst.Document, document) ||
             !ReferenceEquals(burst.Cursor, cursor) || burst.Nonce != _scopedReadNonce ||
             burst.Connection != _sqlConnectionString) return null;
         var latest = _scopedCellReadbacks.Values.ToArray();
+        if(burst.SummaryGroupLane is not null)
+            return CompleteGroupWorkReceipts(burst)
+                ? new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray(),SummaryGroupWork:true) : null;
         if (burst.MixedArticleRead is {} mixed && burst.TotalsBasis is { MixedFinancial:{HasExactClientBasis:true} } read &&
             ReferenceEquals(read,mixed) && ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(burst.ParentTotalsCells,cells) &&
             burst.Accepted.Count is >=2 and <=SqlTotalsArticlePolicy.MaxMixedSeries && (burst.Accepted.Count==2 || burst.FooterMixed is null) &&
@@ -488,7 +495,9 @@ public partial class EstimateView
                 SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } => "note",
                 _ => ""
             };
-            var directWork = adapter is SqlPurchasePriceKeyCommand { RequiresOwnedSummaryWorkJournalProof: true };
+            var groupWork=basis.SummaryGroupWork && adapter is SqlPurchasePriceKeyCommand {IsOwnedSummarySystemWorkGroup:true};
+            if(basis.SummaryGroupWork && !groupWork)return null;
+            var directWork = adapter is SqlPurchasePriceKeyCommand { RequiresOwnedSummaryWorkJournalProof: true } || groupWork;
             if (!directWork && field is not ("price" or "qty" or "purchase_price" or "work_price" or "note")) return null;
             fields |= SqlPositionFeedProjection.GroupFor(field);
             foreach (var change in receipt.Changes)
@@ -577,7 +586,7 @@ public partial class EstimateView
     private bool ScopedInputLaneReady(EstimateDocument document,string mode,IWarmInput? requiredPrefix=null) =>
         mode == _visibleEstimateMode && ReferenceEquals(document,_estimate) && !document.Locked &&
         (_scopedCellBurst is { } burst
-            ? burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
+            ? burst.SummaryGroupLane is null && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
                 (requiredPrefix is null && ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode) ||
                  WarmLane(burst,mode) is {} owner && (requiredPrefix is null || ReferenceEquals(owner,requiredPrefix)))
             : requiredPrefix is null && ScopedEstimateReady(document));
@@ -614,7 +623,7 @@ public partial class EstimateView
             OwnsMixedArticlePublication(burst,input.Read)) &&
         input.Basis() && input.Owner() ? input : null;
 
-    private IWarmInput? WarmLane(ScopedCellBurst burst,string mode) => mode switch
+    private IWarmInput? WarmLane(ScopedCellBurst burst,string mode) => burst.SummaryGroupLane is not null ? null : mode switch
     {
         "estimate"=>WarmEstimateInput(burst), "totals"=>WarmTotalsInput(burst), _=>WarmSiblingInput(burst,mode)
     };
@@ -1002,7 +1011,7 @@ public partial class EstimateView
         });
 
     private bool CanContinueInputReadback(long request,CancellationTokenSource read,ScopedCellBurst burst) =>
-        (_financialRootPassive is null || !ReferenceEquals(_financialRootPassive.Burst,burst) ||
+        burst.SummaryGroupLane is null && (_financialRootPassive is null || !ReferenceEquals(_financialRootPassive.Burst,burst) ||
             _financialRootPassive is {Active:true} cross && burst.FinancialReservations is {Count:1} &&
             CrossFinancialRootModeCurrent(burst,cross.Target.Mode)) &&
         _refreshing && ReferenceEquals(read,_reloadCancellation) && !read.IsCancellationRequested && _reloadGate.IsLatest(request) &&
@@ -1508,7 +1517,8 @@ public partial class EstimateView
         SqlScopedNumericCell? otherFieldOriginal=null,CrossNoteAdmission? noteHandoff=null,Func<bool>? noteTargetOwner=null)
     {
         using var laneChecks=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_enqueue_lane_checks");
-        if (burst.CrossNotesJoined || burst.PurchasePair?.Projection?.MemberQuantity is not null) return false;
+        if (burst.CrossNotesJoined || burst.PurchasePair?.Projection?.MemberQuantity is not null ||
+            burst.SummaryGroupLane is not null && !GroupWorkEnqueue(burst,id,field,prepared,preparedRecovery)) return false;
         var crossNoteNative=noteHandoff is null?null:CanAppendCrossTabNote(noteHandoff,burst,prepared);
         if (noteHandoff is not null && (crossNoteNative is null ||
             (_visibleEstimateMode!="estimate")!=(noteTargetOwner is not null) || noteTargetOwner?.Invoke()==false))return false;
@@ -1875,7 +1885,13 @@ public partial class EstimateView
                         // original. A later same-cell input never rebases from SQL.
                         try
                         {
-                            if (item.Command.Adapter is SqlPurchasePriceKeyCommand number && burst.PurchasePair?.Operation != item.Command.Intent.OperationId)
+                            if (burst.SummaryGroupLane is not null)
+                            {
+                                // The genuine complete group receipt is not a scalar baseline.
+                                // Physical members stay reserved until authoritative readback.
+                                if(!GroupWorkAccepted(burst,item))throw new SqlWriteDependencyException("Exact group receipt owner changed.");
+                            }
+                            else if (item.Command.Adapter is SqlPurchasePriceKeyCommand number && burst.PurchasePair?.Operation != item.Command.Intent.OperationId)
                                 burst.Numbers[(item.Id, item.Field)] = number.AdvanceOwnedLogical(_scopedSession, confirmed);
                             else if (item.Command.Adapter is SqlSchema32NoteCommand note)
                                 burst.Text[(item.Id, item.Field)] = note.AdvanceConfirmed(confirmed).Single();

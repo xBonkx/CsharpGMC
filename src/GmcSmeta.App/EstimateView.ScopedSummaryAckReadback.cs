@@ -9,6 +9,62 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    // Distinct receipt proof from the current native full Snapshot. Unlike
+    // EstimatePurchasePairProof it owns every ordered complete Summary group.
+    private sealed record SummaryGroupReceiptProof(SqlWriteFeedCursor Cursor,SqlSectionIdentity Owner,Guid Session,string Nonce,
+        (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[] Writes,IReadOnlyDictionary<(long,string),SqlScopedNumericCell> Numbers)
+    {
+        internal bool Owns(ISqlWriteAdapter adapter,SqlWriteReceipt receipt,IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? native) =>
+            ReferenceEquals(Numbers,native) && Writes.Any(w=>ReferenceEquals(w.Adapter,adapter)&&ReferenceEquals(w.Receipt,receipt));
+    }
+
+    private (ScopedCells Cells,SummaryGroupReceiptProof Proof)? ReadSummaryGroupReceipts(SqlConnection conn,SqlTransaction tx,string nonce,
+        CellReadback read,ScopedCells cells,EstimateDocument document,SqlSectionIdentity? oldOwner,SqlSectionIdentity? currentOwner,
+        SqlWriteFeedCursor floor,SqlWriteFeedCursor cursor,SqlWriteFeedPage page,IReadOnlySet<string> kinds,Guid session,CancellationToken token)
+    {
+        var writes=read.Writes;
+        if(!read.SummaryGroupWork || writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+            oldOwner is not {Schema32Fixture:true,Kind:"kp",Locked:false,CompanyId:null,StageOf:null,AgreementId:null,BaseContractId:null,AnnexNumber:""} ||
+            currentOwner!=oldOwner || oldOwner.ContractId!=document.ContractId || document.Locked || document.MoneyFromStages ||
+            oldOwner.ProtocolEpoch!=cursor.ProtocolEpoch || floor.ProtocolEpoch!=cursor.ProtocolEpoch ||
+            floor.IsPartial || cursor.IsPartial || !page.Cursor.IsSameCompletedCheckpoint(cursor) || page.MoreInWindow ||
+            !page.HasValidContinuationFrom(floor))return null;
+        var ids=new HashSet<long>();var ownEvents=page.Notifications.Where(n=>n.ClientSessionId==session).ToArray();int next=0;long last=0;
+        foreach(var (adapter,receipt) in writes)
+        {
+            token.ThrowIfCancellationRequested();
+            if(adapter is not SqlPurchasePriceKeyCommand {IsOwnedSummarySystemWorkGroup:true} number ||
+                number.FixtureNonce!=nonce || number.Intent.ProtocolEpoch!=cursor.ProtocolEpoch || number.Intent.ClientSessionId!=session ||
+                receipt.ClientSessionId!=session || receipt.OperationId!=number.Intent.OperationId || receipt.RequestFingerprint!=number.Intent.RequestFingerprint ||
+                receipt.GeneratedIdentity is not null || !kinds.Contains(number.Kind) ||
+                !receipt.Changes.SequenceEqual(number.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) ||
+                !number.MatchesOwnedGroupComposition(receipt.Changes.Select(c=>c.Target.Id)) ||
+                receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position || c.Target.Field!=SqlPositionNumericPolicy.Column(number.Field) || !ids.Add(c.Target.Id)))return null;
+            var targets=receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray();
+            // A confirmed no-op has no notification; still require the real
+            // complete journal continuation and the exact native membership/value.
+            if(targets.Length==0){if(!page.HasSilentJournalEntries)return null;continue;}
+            if(next>=ownEvents.Length || ownEvents[next++] is not {} notice || !page.ContainsNotificationAfter(floor,notice) ||
+                notice.CommitVersion<=last || notice.OperationId!=receipt.OperationId || notice.RequestFingerprint!=receipt.RequestFingerprint ||
+                !targets.SequenceEqual(notice.Targets))return null;
+            last=notice.CommitVersion;
+        }
+        if(next!=ownEvents.Length || ids.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions)return null;
+        // The entire fresh parent has already been read, including any peer
+        // changes. Reuse its native selected-cell transport once, then verify
+        // every full native selector in this same Snapshot. Never claim an
+        // own-only feed when an unrelated peer notification is present.
+        try
+        {
+            var updated=ReadCellOriginals(conn,tx,nonce,new(document,cells,writes,SummaryGroupWork:true),cursor.ProtocolEpoch,token,out var observed,out _);
+            if(updated is null || !observed.SetEquals(ids) || !writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand number &&
+                number.MatchesOrdinarySummaryWorkReadback(conn,tx,w.Receipt,updated.Numbers,token)))return null;
+            return (updated,new(cursor,oldOwner,session,nonce,writes,updated.Numbers));
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException)
+        {return null;}
+    }
+
     private static bool IsSummaryWorkReadback(SqlPurchasePriceKeyCommand writer) =>
         writer.Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
         (writer.IsOwnedSummarySupplierWorkCost || writer.RequiresOwnedSummaryWorkJournalProof || writer.RequiresOwnedSummarySaleJournalProof);
@@ -40,6 +96,15 @@ public partial class EstimateView
         if(pending is {HistoryOwnerCurrent:true} own && ReferenceEquals(SummaryPlanningIntent(own.Command.Adapter),own.Command.Intent) &&
             kinds.Contains(own.Command.Adapter.Kind))
             writes=[(own.Command.Adapter,own.Receipt)];
+        else if(pending is null && _scopedCellBurst is {SummaryGroupLane:not null} groupBurst &&
+            ReferenceEquals(groupBurst.Document,document) && ReferenceEquals(groupBurst.Cursor,floor) &&
+            groupBurst.Nonce==nonce && groupBurst.Connection==connection && CompleteGroupWorkReceipts(groupBurst) &&
+            groupBurst.Accepted.All(a=>kinds.Contains(a.Command.Adapter.Kind)))
+        {
+            // Exact FIFO of complete native groups; never use the scalar-only sparse reader.
+            writes=groupBurst.Accepted.Select(a=>(a.Command.Adapter,a.ConfirmedReceipt!)).ToArray();
+            capturedBurst=groupBurst;
+        }
         else if(pending is null && _scopedCellBurst is {Running:false,CostTabOwner:not null,Arrival:null,FinancialRootBasis:null,
                 LinkedPriceSeries:null,AddressedPurchaseLane:false,CompanyRows:null} burst &&
             _summaryMode=="kp" && _summarySort=="kp" && ScopedSummaryUnfiltered &&
@@ -203,7 +268,8 @@ public partial class EstimateView
 
     private static AddressedCostReadback? PrepareConfirmedSummaryWorkRead(SqlConnection conn,SqlTransaction tx,string nonce,
         AddressedCostRead source,ScopedFinancialBasis terminal,EstimateDocument document,SqlWriteFeedPage page,
-        IReadOnlySet<string> kinds,IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? native,CancellationToken token,bool requireNoProcurement=false)
+        IReadOnlySet<string> kinds,IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? native,CancellationToken token,bool requireNoProcurement=false,
+        SummaryGroupReceiptProof? verifiedGroup=null)
     {
         var writes=source.Readback.Writes;
         if(source.Summary is not {} summary || writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands || native is null ||
@@ -216,15 +282,17 @@ public partial class EstimateView
         foreach(var (adapter,receipt) in writes)
         {
             token.ThrowIfCancellationRequested();
+            bool groupVerified=verifiedGroup is {} group && ReferenceEquals(group.Cursor,terminal.Cursor) && group.Owner==owner &&
+                group.Session==source.Session && group.Nonce==nonce && group.Owns(adapter,receipt,native);
             if(adapter is not SqlPurchasePriceKeyCommand writer || !IsSummaryWorkReadback(writer) ||
-                writes.Length>1 && !writer.RequiresOwnedSummaryWorkJournalProof ||
+                writes.Length>1 && !writer.RequiresOwnedSummaryWorkJournalProof && !(writer.IsOwnedSummarySystemWorkGroup&&groupVerified) ||
                 writer.FixtureNonce!=nonce || writer.Intent.ProtocolEpoch!=terminal.Cursor.ProtocolEpoch ||
                 writer.Intent.ClientSessionId!=source.Session || receipt.ClientSessionId!=source.Session || receipt.GeneratedIdentity is not null ||
                 !kinds.Contains(writer.Kind) || receipt.OperationId!=writer.Intent.OperationId ||
                 receipt.RequestFingerprint!=writer.Intent.RequestFingerprint ||
                 !receipt.Changes.SequenceEqual(writer.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) ||
                 !(writer.IsOwnedSummarySupplierWorkCost ? writer.MatchesOwnedReadback(receipt,native) :
-                    writer.MatchesOrdinarySummaryWorkReadback(conn,tx,receipt,native,token)))return null;
+                    groupVerified || writer.MatchesOrdinarySummaryWorkReadback(conn,tx,receipt,native,token)))return null;
             var column=SqlPositionNumericPolicy.Column(writer.Field);var mask=SqlPositionFeedProjection.GroupFor(column);
             var positions=writer.PositionIds.ToHashSet();
             if(positions.Count!=receipt.Changes.Count || positions.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions)return null;

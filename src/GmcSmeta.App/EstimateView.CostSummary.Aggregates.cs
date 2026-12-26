@@ -795,15 +795,19 @@ public partial class EstimateView
             // affected leaf labels. The existing aggregate-only route stays
             // unchanged for other commands, group modes and filtered views.
             var groupWorkContract=_contractId;
-            var groupWorkDraft= drafts is [var candidate] &&
-                candidate is {Complete:true,FixedDocument:true,AwaitStandaloneGroup:true,Text:false,
+            bool ExactGroupDraft(SummaryMoneyDraft candidate) =>
+                candidate is {Complete:true,FixedDocument:true,Text:false,
                     DisplayWriter:{Adapter:SqlPurchasePriceKeyCommand {RequiresOwnedSummarySaleJournalProof:true} command} groupWriter} &&
                 command.Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
-                !command.IsOwnedSummarySupplierWorkCost &&
-                ReferenceEquals(command.Intent,groupWriter.Intent) && ReferenceEquals(candidate.Inputs,groupWriter.Intent.Changes) &&
-                options.Mode=="kp" && options.Sort=="kp" && ScopedSummaryUnfiltered &&
-                OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && SameContractBasis()
-                ?candidate:null;
+                !command.IsOwnedSummarySupplierWorkCost && ReferenceEquals(command.Intent,groupWriter.Intent) &&
+                ReferenceEquals(candidate.Inputs,groupWriter.Intent.Changes);
+            var groupWorkDrafts=options.Mode=="kp" && options.Sort=="kp" && ScopedSummaryUnfiltered &&
+                OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && SameContractBasis() &&
+                (drafts is [{AwaitStandaloneGroup:true}] && ExactGroupDraft(drafts[0]) ||
+                    _scopedCellBurst is {SummaryGroupLane:not null} groupBurst && groupBurst.Accepted.Count==drafts.Length &&
+                    groupBurst.Accepted.All(a=>GroupWorkAccepted(groupBurst,a) &&
+                        _summaryMoneyDrafts.TryGetValue(a.Command.Intent.OperationId,out var own) && ExactGroupDraft(own) &&
+                        ReferenceEquals(own.DisplayWriter,a.Command))) ? drafts : Array.Empty<SummaryMoneyDraft>();
             var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups,
                 bool SameMembers, ContractTotals? Contract, IReadOnlySet<long>? OutsideFolded,IReadOnlySet<long>? GroupWorkLeaves)>(() =>
             {
@@ -840,17 +844,22 @@ public partial class EstimateView
                 if(touchedWarm is not null) touched.UnionWith(touchedWarm);
                 var groups = new Dictionary<string, SummaryRow>(StringComparer.Ordinal);
                 IReadOnlySet<long>? groupWorkLeaves=null;
-                if(groupWorkDraft is {DisplayWriter:{Adapter:SqlPurchasePriceKeyCommand groupWork} exactWriter} exact &&
-                    sameMembers && exact.Rows.Count>0 && exact.Rows.Count==touched.Count &&
-                    (!SqlPositionNumericPolicy.RequiresUnsigned(groupWork.Field) ||
-                        SqlServerCostSummary.UnsignedMaterialOwner(exactWriter,groupWorkContract)) &&
-                    touched.SetEquals(groupWork.PositionIds) &&
-                    groupWork.MatchesOwnedGroupComposition(touched))
+                if(sameMembers && groupWorkDrafts.Length>0)
                 {
-                    var system=exact.Rows.Values.First().SystemId;
-                    if(exact.Rows.Values.All(r=>r is {Id:>0,SystemId:>0,Work:false,Kids:false,Fact:false,
-                        ProcurementIdentityKnown:true,NativeProcurementId:null,FactPrice:null,ComponentCost:0m,Supplier.Length:0} &&
-                        r.SystemId==system))groupWorkLeaves=touched;
+                    var proved=new HashSet<long>();bool exactLeaves=true;
+                    foreach(var exact in groupWorkDrafts)
+                    {
+                        if(exact.DisplayWriter is not {Adapter:SqlPurchasePriceKeyCommand groupWork} exactWriter ||
+                            exact.Rows.Count==0 || !groupWork.MatchesOwnedGroupComposition(exact.Rows.Keys) ||
+                            SqlPositionNumericPolicy.RequiresUnsigned(groupWork.Field) &&
+                                !SqlServerCostSummary.UnsignedMaterialOwner(exactWriter,groupWorkContract))
+                        {exactLeaves=false;break;}
+                        var system=exact.Rows.Values.First().SystemId;
+                        if(!exact.Rows.Values.All(r=>r is {Id:>0,SystemId:>0,Work:false,Kids:false,Fact:false,
+                            ProcurementIdentityKnown:true,NativeProcurementId:null,FactPrice:null,ComponentCost:0m,Supplier.Length:0} &&
+                            r.SystemId==system && proved.Add(r.Id))) {exactLeaves=false;break;}
+                    }
+                    if(exactLeaves && proved.SetEquals(touched))groupWorkLeaves=touched;
                 }
                 var projected = PrepareSummaryProjection(next, options, token, cache, rawSales: rawDisplay, aggregateReady: row =>
                 {

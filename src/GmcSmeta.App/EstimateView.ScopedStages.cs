@@ -383,8 +383,13 @@ public partial class EstimateView
         catch (Exception ex) { if (rest || SamePage() && owner?.Invoke() == true) SetStatus("Этапы: " + ex.Message, true); }
     }
 
+    // The child's header belongs to the shown estimate, not the hidden Materials
+    // preparation. Keep the same strict foreground/readback/recovery barriers.
+    private bool ChildStageRenameReadSettled =>
+        IsSettledForRead(allowHiddenMaterialsPrewarm: true) && !HasCellRecovery;
+
     private bool CanStartScopedChildStageRename(EstimateDocument snapshot) =>
-        !_stageRenameOpening && ScopedEstimateReady(snapshot) && CanTransferDocument && !snapshot.Locked &&
+        !_stageRenameOpening && ScopedEstimateReady(snapshot) && ChildStageRenameReadSettled && !snapshot.Locked &&
         _doc is { Kind: "kp", StageOf: > 0, StageRest: false, Locked: false, IsKpArchived: false,
             BaseContractId: null, LegalIdentity: not null } &&
         _scopedFeedKinds?.Contains(SqlStageRenameCommand.FixtureKind) == true &&
@@ -417,8 +422,9 @@ public partial class EstimateView
         bool SamePage() => ReferenceEquals(document, _doc) && visit == _scopedEstimateVisit &&
             main.IsCurrentEstimatePage(stageId, document.ObjectId, this) &&
             _scopedFeedKinds?.Contains(SqlStageRenameCommand.FixtureKind) == true;
-        bool Current() => SamePage() && owner() && CanTransferDocument;
-        bool BeforeAdmission() => SamePage() && admissionOwner() && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
+        bool Current() => SamePage() && owner() && ChildStageRenameReadSettled;
+        bool BeforeAdmission() => SamePage() && admissionOwner() && !HasActiveEstimateEdit() &&
+            !HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm: true) && !HasCellRecovery &&
             !_serverConflict && _scopedUnresolved is null && _saveError is null && !_saveAwaitingReadback;
 
         _stageRenameOpening = true;

@@ -75,8 +75,7 @@ public static class XlsxExport
     {
         // Publish only to the exact approved XLSX path, before creating a
         // workbook or a staged sibling. Do not repair a different extension.
-        if (!string.Equals(Path.GetExtension(destination), ".xlsx", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Выберите имя файла с расширением .xlsx. Книга не сохранена.");
+        ContractDocumentSave.RequireDestinationExtension(destination, ".xlsx");
         using var workbook = create();
         if (workbook.Worksheets.Count == 0)
             throw new InvalidOperationException(emptyMessage);
