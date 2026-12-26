@@ -520,7 +520,7 @@ public sealed class SpecificationUpdateEntrySourceTests
         var joins = sql.IndexOf("private const string ExistingPreservedSectionJoins", StringComparison.Ordinal);
         var capture = sql.IndexOf("private static void CaptureExistingPreserved(", StringComparison.Ordinal);
         var terminal = sql.IndexOf("private static void VerifyExistingPreserved(", StringComparison.Ordinal);
-        var end = sql.IndexOf("private const string ProtectedProcurement", StringComparison.Ordinal);
+        var end = sql.IndexOf("internal const string ProtectedProcurement", StringComparison.Ordinal);
         Assert.True(projection >= 0 && joins > projection && capture > joins && terminal > capture && end > terminal);
         var values = sql[projection..joins];
         Assert.Contains("sy.id AS physical_system_id,sy.contract_id AS system_contract_id,sy.parent_id AS system_parent_id", values);
@@ -574,7 +574,7 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("ExistingMetadataDiffers(\"e.old_extra\")", sql);
         Assert.Contains("ExistingMetadataDiffers(\"e.new_extra\")", sql);
         var preserved = sql[sql.IndexOf("private static void VerifyExistingPreserved(", StringComparison.Ordinal)..
-            sql.IndexOf("private const string ProtectedProcurement", StringComparison.Ordinal)];
+            sql.IndexOf("internal const string ProtectedProcurement", StringComparison.Ordinal)];
         Assert.Contains("LEFT JOIN dbo.positions p ON p.id=e.id", preserved);
         Assert.Contains("WHERE p.id IS NULL OR p.extra_json IS NULL", preserved);
         Assert.Contains("OR p.qty IS NULL", preserved);
