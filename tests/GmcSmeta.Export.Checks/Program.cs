@@ -13,6 +13,9 @@ internal static class Program
     {
         try
         {
+            if (args.Length != 0 && args is not ["--requisites-only"]) return 2;
+            Assert(CentsEqual(33.33,33.33m) && !CentsEqual(33.34,33.33m) && !CentsEqual(33.32,33.33m),
+                "The export financial oracle must reject a one-cent error.");
             if (args.Length == 1 && args[0] == "--requisites-only")
             {
                 KsRequisitesChecks.Run(Fixture);
@@ -50,7 +53,7 @@ internal static class Program
                         var ks3=ks.Worksheets.Single(w=>w.Name.StartsWith("кс-3",StringComparison.OrdinalIgnoreCase));
                         var grossCell=ks3.Cell(form=="dns"?"G32":"G29");
                         var actualGross=grossCell.GetDouble();
-                        Assert(Math.Abs(actualGross-(double)package.Report.PeriodGross)<0.011,
+                        Assert(CentsEqual(actualGross,package.Report.PeriodGross),
                             "KS-3 gross differs from authoritative SQL amount: "+form+
                             " actual="+actualGross.ToString(System.Globalization.CultureInfo.InvariantCulture));
                         Roundtrip(ks, count==2 && !string.IsNullOrWhiteSpace(samples)
@@ -132,9 +135,9 @@ internal static class Program
                 using var workbook=KsCustomerForms.Create(grossOpening);
                 var summary=workbook.Worksheets.Single(x=>
                     x.Name.StartsWith("кс-3",StringComparison.OrdinalIgnoreCase));
-                Assert(Math.Abs(summary.Cell(startCell).GetDouble()-1289.45)<0.011,
+                Assert(CentsEqual(summary.Cell(startCell).GetDouble(),1289.45m),
                     "Gross opening inception amount lost in "+form);
-                Assert(Math.Abs(summary.Cell(yearCell).GetDouble()-1089.45)<0.011,
+                Assert(CentsEqual(summary.Cell(yearCell).GetDouble(),1089.45m),
                     "Gross opening year amount lost in "+form);
                 Roundtrip(workbook);
             }
@@ -158,8 +161,8 @@ internal static class Program
                     Assert(summary.CellsUsed().Any(cell=>cell.FormulaA1.Contains(
                         "'"+sheets[i*2].Name.Replace("'","''")+"'!",StringComparison.Ordinal)),
                         "KS-3 must refer to its own KS-2: "+form);
-                    Assert(Math.Abs(summary.Cell(form=="dns"?"G32":"G29").GetDouble()-
-                        (double)expected.Report.PeriodGross)<0.011,"Wrong KS-3 gross: "+form);
+                    Assert(CentsEqual(summary.Cell(form=="dns"?"G32":"G29").GetDouble(),
+                        expected.Report.PeriodGross),"Wrong KS-3 gross: "+form);
                 }
                 Roundtrip(book);
             }
@@ -263,6 +266,9 @@ internal static class Program
             1,"Система В1","Изделие "+i,"шт",i.ToString(),2m,100m,0m,false,"БО-1","БО-1")).ToList();
         return new SqlServerKsPrintData.Package(scope,report,customer,lines,contractors);
     }
+    // Excel uses binary doubles; compare displayed monetary cents, not a +/- one-cent tolerance.
+    internal static bool CentsEqual(double actual,decimal expected) => double.IsFinite(actual) &&
+        decimal.Round((decimal)actual,2,MidpointRounding.AwayFromZero)==decimal.Round(expected,2,MidpointRounding.AwayFromZero);
     private static void Assert(bool ok,string message)
     {
         if(!ok) throw new InvalidDataException(message);

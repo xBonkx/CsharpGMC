@@ -76,9 +76,9 @@ internal static class KsRequisitesChecks
                     ks3.Cell("G31").FormulaA1.Contains(reference + "H30", StringComparison.Ordinal) &&
                     ks3.Cell("G32").FormulaA1.Contains(reference + "H31", StringComparison.Ordinal),
                     "DNS summary must point to the newly built act");
-                Require(Math.Abs(ks2.Cell("H29").GetDouble() - (double)act.Ks3Net) < .011 &&
-                    Math.Abs(ks2.Cell("H30").GetDouble() - (double)act.Vat) < .011 &&
-                    Math.Abs(ks2.Cell("H31").GetDouble() - (double)act.Total) < .011,
+                Require(Program.CentsEqual(ks2.Cell("H29").GetDouble(),act.Ks3Net) &&
+                    Program.CentsEqual(ks2.Cell("H30").GetDouble(),act.Vat) &&
+                    Program.CentsEqual(ks2.Cell("H31").GetDouble(),act.Total),
                     "DNS rebuilt act financial totals differ from source");
             }
             if (form == "r4")
@@ -86,7 +86,7 @@ internal static class KsRequisitesChecks
                     !c.HasFormula && (c.GetString().Contains("Цурупий") || c.GetString().Contains("Фактория"))), "R4 leaked template requisites.");
             var originalGross = p.Report.PeriodGross;
             var gross = ks3.Cell(form == "dns" ? "G32" : "G29").GetDouble();
-            Require(Math.Abs(gross - (double)originalGross) < .011, "Requisites changed a financial total: " + form);
+            Require(Program.CentsEqual(gross,originalGross), "Requisites changed a financial total: " + form);
             using var data = new MemoryStream();
             book.SaveAs(data);
             data.Position = 0;
