@@ -40,7 +40,7 @@ internal static class RuntimeNativeDelChecks
     private static string Env(string name) => Environment.GetEnvironmentVariable(name) ??
         throw new InvalidOperationException("NATIVE_DEL missing " + name);
 
-    private static (string Connection,Scope Scope) VerifyRequest()
+    private static (string Connection,Scope Scope) VerifyRequest(bool readOnly)
     {
         Need(Env("GMC_NATIVE_DEL") == "1" && Env("GMC_INPUT_DISPOSABLE_COPY") == "YES" &&
             Guid.TryParse(Env("GMC_INPUT_DATABASE_GUID"), out var guid) && guid == DatabaseGuid &&
@@ -77,7 +77,7 @@ internal static class RuntimeNativeDelChecks
         var builder = new SqlConnectionStringBuilder(cs);
         Need(builder.InitialCatalog == Database && builder.IntegratedSecurity && !builder.TrustServerCertificate,
             "verified_test_connection");
-        Need(!File.Exists(Marker(scope)), "gesture_already_consumed");
+        Need(readOnly ? File.Exists(Marker(scope)) && scope is {Document:6,Target:3213,Peer:3214,System:307,Procurement:1007} : !File.Exists(Marker(scope)), readOnly?"read_only_consumed_fixture":"gesture_already_consumed");
         return (cs, scope);
     }
 
@@ -92,14 +92,14 @@ internal static class RuntimeNativeDelChecks
         file.Flush(flushToDisk: true);
     }
 
-    internal static int Run()
+    internal static int Run(bool readOnly=false)
     {
         var previousProfile = EstimateUiSettings.CheckProfileDirectory;
         Application? app = null;
         MainWindow? window = null;
         try
         {
-            var (connection, scope) = VerifyRequest();
+            var (connection, scope) = VerifyRequest(readOnly);
             var target = new SqlRuntimeInstallTarget(connection,Environment.MachineName,Database,DatabaseGuid);
             using (var check = new SqlConnection(target.ConnectionString))
             { check.Open(); target.RequireIdentity(check); }
@@ -120,14 +120,14 @@ internal static class RuntimeNativeDelChecks
             Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress &&
                 !p.HasUnsettledCacheWrites && !p.NestedCacheAsyncInProgress && p.CacheRowWeight>0 &&
                 typeof(EstimateView).GetField("_initialEstimateOpening",Private)!.GetValue(p) is null,"native Del document");
-            RunFamily((EstimateView)host.Content,window,connection,lease.Nonce,scope);
+            RunFamily((EstimateView)host.Content,window,connection,lease.Nonce,scope,readOnly);
             return 0;
         }
         catch (Exception ex)
         {
             // No fallback, no retry and no inverse if the tested action did not
             // produce exact own terminal evidence. Leave the marker in place.
-            Console.Error.WriteLine(ex);
+            if(readOnly) Console.Error.WriteLine("NATIVE_DEL_READ_ONLY failed_type="+ex.GetType().Name); else Console.Error.WriteLine(ex);
             return 1;
         }
         finally
@@ -137,7 +137,7 @@ internal static class RuntimeNativeDelChecks
         }
     }
 
-    private static void RunFamily(EstimateView page,Window window,string connection,string nonce,Scope scope)
+    private static void RunFamily(EstimateView page,Window window,string connection,string nonce,Scope scope,bool readOnly)
     {
         object? Field(string name)=>typeof(EstimateView).GetField(name,Private)!.GetValue(page);
         bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
@@ -173,6 +173,7 @@ internal static class RuntimeNativeDelChecks
         window.Activate();
         FocusPosition();
         RequireAdmission();
+        if(readOnly){ReadOnlyPreparation();return;}
         Consume(scope,session); // persistent before the first destructive gesture, even the canceled one
 
         void FocusPosition()
@@ -205,6 +206,69 @@ internal static class RuntimeNativeDelChecks
             Need(!opening && focus && !activeEditor && remove && keyboard && Idle() && !Unsafe(),"production_delete_admission");
         }
 
+        void ReadOnlyPreparation()
+        {
+            // This mode is mutually exclusive with the gesture route and only
+            // admitted for an already-consumed exact root. Same production
+            // preparation snapshot, but NO command submission, modal or inverse.
+            var snapshot=(EstimateDocument)Field("_estimate")!;
+            var cursor=(SqlWriteFeedCursor)Field("_scopedCursor")!;
+            var identity=(SqlEstimateIdentityOriginal)Field("_scopedEstimateIdentity")!;
+            var money=Field("_scopedEstimateFinancial")!;
+            var original=(SqlFinancialGraphOriginal)money.GetType().GetProperty("Original",BindingFlags.Public|Private)!.GetValue(money)!;
+            var row=Selected();var source=row.Source;
+            var visit=Field("_scopedEstimateVisit");
+            var status=(TextBlock)window.FindName("StatusText");
+            string statusBefore=status.Text;
+            bool selectionChanged=false,itemsChanged=false;
+            SelectionChangedEventHandler selectionWatch=(_,e)=>{if(ReferenceEquals(e.OriginalSource,grid))selectionChanged=true;};
+            System.Collections.Specialized.NotifyCollectionChangedEventHandler itemsWatch=(_,_)=>itemsChanged=true;
+            void Observe(string phase)
+            {
+                var feed=Field("_scopedFeedCursor") as SqlWriteFeedCursor;
+                bool sameOwner=ReferenceEquals(window,Window.GetWindow(page)) && ReferenceEquals(snapshot,Field("_estimate")) &&
+                    ReferenceEquals(cursor,Field("_scopedCursor")) && ReferenceEquals(identity,Field("_scopedEstimateIdentity")) &&
+                    ReferenceEquals(money,Field("_scopedEstimateFinancial")) && Equals(visit,Field("_scopedEstimateVisit")) &&
+                    Equals(session,Field("_scopedSession")) && Equals(nonce,Field("_scopedReadNonce"));
+                bool sameSelection=ReferenceEquals(row,grid.SelectedItem) && ReferenceEquals(source,row.Source) && grid.SelectedItems.Count==1;
+                bool ready=(bool)typeof(EstimateView).GetMethod("ScopedEstimateReady",Private)!.Invoke(page,new object[]{snapshot})!;
+                Console.WriteLine($"NATIVE_DEL_READ_ONLY phase={phase} same_owner={sameOwner} same_selection={sameSelection} selection_event={selectionChanged} items_event={itemsChanged} feed_present={feed is not null} feed_same={cursor.IsSameCompletedCheckpoint(feed)} ready={ready} idle={Idle()} unsafe={Unsafe()} status_changed={statusBefore!=status.Text}");
+                Console.Out.Flush();
+            }
+            grid.SelectionChanged+=selectionWatch;((System.Collections.Specialized.INotifyCollectionChanged)grid.Items).CollectionChanged+=itemsWatch;
+            bool preparationPassed=false;
+            try
+            {
+                Observe("before");
+                // RunOwnedSchema32Async -> Snapshot read -> SqlWriteExecutor.Prepare.
+                // The prepared object stays local, is never executed or persisted.
+                var task=SqlEstimateIdentityCommand.PreparePositionRemovalAsync(connection,identity,original,snapshot,new[]{source},cursor,session);
+                Program.PumpUntil(()=>task.IsCompleted,"native Del read-only preparation");
+                try
+                {
+                    var prepared=task.GetAwaiter().GetResult();
+                    preparationPassed=prepared.Adapter is SqlEstimateIdentityCommand {IsPositionRemoval:true} &&
+                        prepared.Intent.Changes.Count==1 && prepared.Intent.Changes[0].Target==new SqlWriteTarget(SqlWriteEntity.Position,scope.Target,"position_deletion");
+                    Console.WriteLine($"NATIVE_DEL_READ_ONLY preparation_exact={preparationPassed}");
+                }
+                catch(Exception ex)
+                {
+                    // Error type/SQL number only, no connection or business data.
+                    Console.WriteLine($"NATIVE_DEL_READ_ONLY preparation_error={ex.GetType().Name} sql_number={(ex is SqlException sql?sql.Number:0)}");
+                }
+                Observe("after");
+            }
+            finally
+            {
+                grid.SelectionChanged-=selectionWatch;((System.Collections.Specialized.INotifyCollectionChanged)grid.Items).CollectionChanged-=itemsWatch;
+            }
+            var after=ReadImage(connection,nonce,scope,session);
+            Need(before.Cursor.IsSameCompletedCheckpoint(after.Cursor) && SameRows(before.Rows,after.Rows) &&
+                SameRows(before.Procurement,after.Procurement) && after.Journal.Count==0 && History("_scopedUndo").Length==0 &&
+                History("_scopedRedo").Length==0,"read_only_no_write");
+            Console.WriteLine("NATIVE_DEL_READ_ONLY exact_no_write=true no_gesture=true no_submit=true");
+            Need(preparationPassed,"read_only_preparation_refused");
+        }
         void Gesture(bool confirm)
         {
             FocusPosition(); RequireAdmission();

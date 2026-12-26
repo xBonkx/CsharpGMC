@@ -27,6 +27,7 @@ internal static class Program
         return OwnedS01TabChecks.Run();
 #else
         if (args is ["--runtime-native-del-check"]) return RuntimeNativeDelChecks.Run();
+        if (args is ["--runtime-native-del-preflight-check"]) return RuntimeNativeDelChecks.Run(readOnly:true);
         if (args is ["--estimate-money-labels-check"]) return EstimateMoneyLabelsChecks.Run();
         if (args is ["--runtime-excel-quantity-review-check"]) return RuntimeExcelQuantityReviewChecks.Run();
         if (args is ["--runtime-excel-mixed-review-check"]) return RuntimeExcelQuantityReviewChecks.Run(mixed:true);
