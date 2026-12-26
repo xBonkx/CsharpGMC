@@ -589,7 +589,7 @@ public partial class AllContractActsWindow
         panel.Children.Add(datePicker);
         var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = "Отмена", IsCancel = true, Margin = LayoutSpacing.Get("LayoutDialogActionGap") };
-        var ok = new Button { Content = "Сохранить", IsDefault = true };
+        var ok = new Button { Content = "Сохранить" };
         DynamicFormLayout.StyleActions(ok, cancel);
         actions.Children.Add(cancel);
         actions.Children.Add(ok);
@@ -598,7 +598,8 @@ public partial class AllContractActsWindow
             ResizeMode = ResizeMode.NoResize, Owner = Window.GetWindow(this), WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = panel };
         ok.Click += (_, _) => dialog.DialogResult = true;
-        dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
+        ModalFormKeyboard.Configure(dialog, input, cancel, input, datePicker, cancel, ok);
+        dialog.Loaded += (_, _) => { if (input.IsKeyboardFocused) input.SelectAll(); };
         if (dialog.ShowDialog() != true || !CanUseTree || !ReferenceEquals(scope, _scope)) return;
         var number = input.Text.Trim();
         if (datePicker.SelectedDate is not DateTime date) return;

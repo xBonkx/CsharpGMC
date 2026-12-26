@@ -22,6 +22,10 @@ public sealed class PromptDialog : Window
         SupplierCompletion.AttachDeferredNames(Box,capturedNames,initialRows,cancel.Token,connectionString);
     }
 
+    // Enter submits an ordinary single-row edit, never a change spread over a selection.
+    internal PromptDialog(string title, string label, string value, int affectedRows)
+        : this(title, label, value, allowDefault: affectedRows == 1) { }
+
     public PromptDialog(string title, string label, string value, bool allowDefault = true)
     {
         Title = title;

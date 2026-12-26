@@ -421,7 +421,7 @@ public partial class ProcurementPane
             else
             {
                 var dialog = new PromptDialog("Поставщик для выделенных", "Поставщик (новое имя — создать, пусто — очистить):",
-                    initialName) { Owner = owner };
+                    initialName, affectedRows: originals.Length) { Owner = owner };
                 dialog.EnableSupplierCompletion(ScopedSupplierNames(basis), initialRows: 32);
                 if (dialog.ShowDialog() != true) return;
                 if (!SqlSupplierChoice.TryResolveDirectoryName(basis.Suppliers, dialog.Value, out choice))

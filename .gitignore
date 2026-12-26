@@ -3,6 +3,11 @@ bin/
 obj/
 artifacts/
 tools/launcher/publish/
+csharp/tools/launcher/publish/
+
+# Python helper cache (never source-controlled)
+__pycache__/
+*.py[cod]
 
 # Local databases and parity fixtures
 /db/

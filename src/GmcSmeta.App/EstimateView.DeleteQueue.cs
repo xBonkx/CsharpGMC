@@ -54,10 +54,38 @@ public partial class EstimateView
             if(!Current())return;
             var names=sources.OrderBy(row=>row.SortKey).Select(row=>row.Name).ToArray();
             var physical=command.Intent.Changes.Select(change=>change.Target.Id).ToArray();
-            if(new DeletePositionsDialog(names,physical.Length-names.Length){Owner=window}.ShowDialog()!=true || !Current())return;
+            // Build from the same immutable snapshot and the prepared command's
+            // physical IDs (not row names or the current WPF selection).
+            var (preview,moneyPending)=await Task.Run(() =>
+            {
+                var priced=SqlRootPositionInsertCommand.BatchMoneyBasis(snapshot)
+                    ? EstimateDeletePreview.TryCreate(snapshot,physical) : null;
+                return (priced??EstimateDeletePreview.TryHideRows(snapshot,physical),priced is null);
+            });
+            if(!Current() || new DeletePositionsDialog(names,physical.Length-names.Length){Owner=window}.ShowDialog()!=true || !Current())return;
+            EditableEstimateRow[]? afterSelection=null;
+            bool SameView()=>!_detached && IsLoaded && EstimateTablePanel.IsVisible &&
+                visit==_scopedEstimateVisit && ReferenceEquals(window,Window.GetWindow(this)) && ReferenceEquals(snapshot,_estimate);
+            void Begin()
+            {
+                // TryHideRows includes direct children. Publish only if it hid
+                // exactly the already-verified command vector, with no extras.
+                if(preview is null || snapshot.Rows.Count-preview.Rows.Count!=physical.Length || !OwnerCurrent())return;
+                if(PublishPreparedDeletePreview(preview,moneyPending,SameView))
+                    afterSelection=EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+            }
+            void Complete(PendingCellOutcome outcome)
+            {
+                if(outcome==PendingCellOutcome.Confirmed || preview is null ||
+                    !ReferenceEquals(preview,_deletePreview) || !SameView())return;
+                // On an unknown COMMIT show the last confirmed state while the
+                // shared FIFO reconciles. Only its receipt can create history.
+                var sameSelection=afterSelection is not null && GridSelectionScope.MatchesRows(EstimateGrid,afterSelection);
+                RestoreRejectedDelete(snapshot,sameSelection?selected:null,SameView);
+            }
             var caption=names.Length==1?"Удаление позиции":$"Удаление позиций: {names.Length}";
             await SubmitScopedEstimateAsync(command,caption,"position_deletion",names.Length==1?names[0]:caption,
-                ownerBeforeAdmission:OwnerCurrent,recoveryPositions:physical);
+                ownerBeforeAdmission:OwnerCurrent,recoveryPositions:physical,displayAccepted:Begin,cellOutcome:Complete);
         }
         catch(Exception ex){if(Current())ShowPositionDeleteError(ex.Message);}
     }

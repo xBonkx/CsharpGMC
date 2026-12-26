@@ -6,9 +6,8 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>
-/// Команды каталога на SQL Server — перенос catalog-служебных операций builder
-/// (SQLite-референс Domain/CatalogOperations.cs): переименование/слияние элемента,
-/// удаление элемента и подстановка стоимости работ из каталога. Каждая операция —
+/// Команды каталога на SQL Server: переименование, слияние, удаление элемента
+/// и подстановка стоимости работ из каталога. Каждая операция —
 /// одна транзакция Serializable с проверкой и заменой meta.rev и журналом.
 /// </summary>
 public static class SqlServerCatalog

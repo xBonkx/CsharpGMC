@@ -2853,7 +2853,7 @@ public partial class EstimateView
         var dialog = new PromptDialog("Поставщик",
             firstAssignment ? $"Первый поставщик для {target}. Введите новое имя или точное имя из справочника:" :
             $"Поставщик для {target} (пусто — убрать поставщика):" +
-            (suppliers.Length > 1 ? "\nСейчас поставщики различаются." : ""), initial)
+            (suppliers.Length > 1 ? "\nСейчас поставщики различаются." : ""), initial, affectedRows: count)
         { Owner = Window.GetWindow(this) };
         var supplierNames = SummaryRecs.Select(p => p.Supplier).ToArray();
         dialog.EnableSupplierCompletion(supplierNames, initialRows: 32, connectionString: connection);

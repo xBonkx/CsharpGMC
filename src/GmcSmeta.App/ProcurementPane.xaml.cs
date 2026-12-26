@@ -899,16 +899,16 @@ public partial class ProcurementPane : UserControl
         var current = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>()
             .Select(x => x.Supplier).Distinct(StringComparer.Ordinal).ToList();
         var initial = current.Count == 1 ? current[0] : "";
+        var ids = SelectedBuyingIds().ToArray();
         var dialog = new PromptDialog("Поставщик для выделенных",
             "Поставщик для выделенных строк (пустое значение очищает):",
-            initial) { Owner = Window.GetWindow(this) };
+            initial, affectedRows: ids.Length) { Owner = Window.GetWindow(this) };
         var supplierNames = _allRows.Select(r => r.Supplier).ToArray();
         dialog.EnableSupplierCompletion(supplierNames, initialRows: 32, connectionString: _connectionString);
         var revision = _revision;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selected = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
-        var ids = SelectedBuyingIds().ToArray();
         if (ids.Length == 0 || dialog.ShowDialog() != true) return;
         if (!CanStartOperation || _revision != revision || attachment != _attachmentGeneration ||
             generation != _reloadGeneration || !CurrentBuyingSelection(selected) ||
@@ -1200,34 +1200,35 @@ public partial class ProcurementPane : UserControl
             GridEditInteraction.IsEditorInput(e.OriginalSource as DependencyObject)) return;
         if (!BuyGrid.IsKeyboardFocusWithin) return;
         e.Handled = true;
+        if (e.IsRepeat) return;
+        var target = ContextMenuTarget.KeyboardCell(BuyGrid);
         if (_scopedBuyNonce is not null)
         {
-            if (e.IsRepeat || !CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid) ||
-                BuyGrid.CurrentItem is not ProcurementPreviewRow scopedAnchor ||
-                !GridSelectionScope.ContainsCell(BuyGrid, BuyGrid.CurrentCell)) return;
+            if (!CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid) ||
+                !target.IsValid || target.Item is not ProcurementPreviewRow scopedAnchor) return;
             var scopedSelection = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
             if (scopedSelection.Any(row => ReferenceEquals(row, scopedAnchor)))
                 OpenScopedBuyOrder(scopedSelection);
             return;
         }
-        if (e.IsRepeat || !CanStartOperation) return;
+        if (!CanStartOperation) return;
         if (GridEditInteraction.HasActiveCellEditor(BuyGrid))
         {
             SetStatus("Завершите редактирование ячейки и повторите F4.");
             return;
         }
-        var anchor = BuyGrid.CurrentItem as ProcurementPreviewRow;
+        if (!target.IsValid || target.Item is not ProcurementPreviewRow anchor) return;
         var selection = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
         var ids = SelectedBuyingIds().ToArray();
-        if (anchor is null || !GridSelectionScope.ContainsCell(BuyGrid, BuyGrid.CurrentCell) ||
-            !selection.Any(row => ReferenceEquals(row, anchor)) || ids.Length == 0)
+        if (!selection.Any(row => ReferenceEquals(row, anchor)) || ids.Length == 0)
             return;
         var revision = _revision;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         if (!GridEditInteraction.TryCommitEditor(BuyGrid) || !CanStartOperation ||
             revision != _revision || attachment != _attachmentGeneration || generation != _reloadGeneration ||
-            !ReferenceEquals(anchor, BuyGrid.CurrentItem) || !CurrentBuyingSelection(selection) ||
+            !ReferenceEquals(anchor, BuyGrid.CurrentItem) || !ContextMenuTarget.KeyboardCell(BuyGrid).Equals(target) ||
+            !CurrentBuyingSelection(selection) ||
             !SelectedBuyingIds().SequenceEqual(ids))
         {
             SetStatus("Выбор или данные изменились. Повторите F4 после сохранения.");

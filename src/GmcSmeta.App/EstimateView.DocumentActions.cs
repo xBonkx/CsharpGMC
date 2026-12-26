@@ -171,7 +171,14 @@ public partial class EstimateView
             ? Write(false) : Current() && CanStartScopedChildStageRename(snapshot), document.IsStage && !document.StageRest,
             disabledReason: _scopedReadNonce is null ? null : ScopedChildStageRenameUnavailableReason);
         Add(snapshot.Locked ? "Снять блокировку сметы" : "Заблокировать — смета подписана",
-            LockToggle_Click, "Check", () => Current() && (_scopedReadNonce is null
+            (s, args) =>
+            {
+                // Closing the popup can run WPF callbacks before this handler. Never
+                // interpret the old "unlock" caption as "sign" on a new snapshot.
+                if (ActionDocumentCurrent() && visit == _scopedEstimateVisit) LockToggle_Click(s, args);
+                else if (main.IsCurrentEstimatePage(document.Id, document.ObjectId, this))
+                    SetStatus("Смета изменилась. Откройте «Действия» снова.", true);
+            }, "Check", () => Current() && (_scopedReadNonce is null
                 ? Write(true) : CanStartScopedContractLock(snapshot)) && (!_isKp || snapshot.Locked),
             !_doc.StageRest && (!_isKp || snapshot.Locked));
         Add("Создать копию КП (вариант)…", CopyContract_Click, "Duplicate",

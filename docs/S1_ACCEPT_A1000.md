@@ -3646,3 +3646,28 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1877 — Общий профиль ручной ширины и этапы КП — CODE READY (живая проверка отдельно)
 
 - [ ] Материалы/Итоги/КС: фактическая граница гриппера (включая предыдущую видимую слева) фиксирует выбранную ширину тем же ApplySavedWidth, что при открытии; соседние flexible колонки не закрепляются, Сводная сохраняет полный manual frame. КП с этапами: ручные widths по stable ID переживают перестроение/переименование/добавление, удалённые ID очищаются, сброс и выход прежние. Проверить окно, число/имя, hide/show, повторное открытие и reset. Windows отдельно.
+
+
+<a id="s01-accept-a1878"></a>
+
+## A1878 — CTX-041.02 — Все девять реальных сочетаний — CODE READY (целый C-пункт)
+
+- [ ] F2/F4/Del и Ctrl+C/V/D/M/K/Ctrl+Shift+V идут в существующие обработчики, а не только InputGestureText. F4 общий KeyboardCell (не stale CurrentCell при фокусе в шапке), Ctrl+M общий MoveSection_Click со своей точной legacy preview queue, scoped transfer guard прежний. Del/ПКМ единые CanRemoveScopedPosition и RemoveScopedPositionAsync, ограничения writer не сняты. Живая клавиатура CTX-041.04 отдельно.
+
+<a id="s01-accept-a1879"></a>
+
+## A1879 — CTX-009.04 — Опасные групповые подтверждения — CODE READY (целый C-пункт)
+
+- [ ] Production inventory 499 App files; 93 YesNo/YesNoCancel/OKCancel (90 No, 2 Cancel, 1 benign open-folder), 4 ConfirmDelete, static IsDefault и 11 прямых Key.Enter/Return. КС-3 renumber, копия системы S‑01, 5 supplier и 2 delivery deadline bulk paths используют общий явный выбор, не default Enter из поля. Одиночный обычный ввод неизменён. Проверить Cancel/Esc, DatePicker popup, Enter из поля и с явно выбранной кнопки на Windows.
+
+<a id="s01-accept-a1880"></a>
+
+## A1880 — CTX-020.01 — Разблокировка привязана к показанной команде — CODE READY (часть)
+
+- [ ] После закрытия меню повторно проверяется точный документ/snapshot/revision/connection/nonce/cursor/visit. Старый «Снять» не превращается в «Заблокировать». Existing SQL locked=false, locked_by='', locked_at=NULL и changelog с exact terminal receipt, отказ/unknown без replay. Del отдельно A1881. Регрессия/живая приёмка отдельно, полный исторический пункт не объявлен DONE.
+
+<a id="s01-accept-a1881"></a>
+
+## A1881 — PERF-060.01 / 06.3 — Оптимистичный Del обычного КП — CODE READY (узкий набор)
+
+- [ ] Exact physical vector prepared typed command (ordinary roots/прямые дети, одиночный/группа) используется для общего EstimateDeletePreview. До диалога подготовка фоном; после согласия, на admission, скрываются ровно эти ID, общие суммы при точной ordinary basis, иначе показ последнего подтверждённого/ожидания. При отказе/unknown снять собственный preview с точным owner/visit, не перехватывать более новый выбор; readback/own receipt и Undo прежние. Смена владельца/Cancel не меняет снимок. Связанные/м²/act и отдельное удаление раздела не расширены. Live отдельно.

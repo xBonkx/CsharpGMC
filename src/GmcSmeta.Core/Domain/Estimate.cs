@@ -176,7 +176,6 @@ public static class EstimateFilter
 public static partial class EstimateReader
 {
     // Один батч вместо последовательных LoadHead/TagRules/Systems/Positions.
-    // Только простые SELECT: одинаково работает на SQL Server и SQLite (офлайн-тесты).
     private const string HeadSql =
         "SELECT c.id, c.kind, c.number, c.[date], c.name, o.name, COALESCE(co.name, ''), " +
         "       c.form, c.smr_mode, c.vat_rate, c.locked, c.locked_by, COALESCE(c.kp_phase, ''), " +

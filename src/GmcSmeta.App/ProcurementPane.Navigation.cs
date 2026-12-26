@@ -199,7 +199,7 @@ public partial class ProcurementPane
             var common = dates[0].InputText;
             var initial = dates.All(original => original.InputText == common) ? common : "";
             var prompt = new PromptDialog("Ожидаем поставку",
-                "Дата: 25.11, 25.11.2026 или +7. Пустое поле оставит сроки без изменений.", initial)
+                "Дата: 25.11, 25.11.2026 или +7. Пустое поле оставит сроки без изменений.", initial, affectedRows: dates.Length)
             { Owner = owner };
             if (prompt.ShowDialog() == true && !string.IsNullOrWhiteSpace(prompt.Value) && prompt.Value != initial)
                 Submit(SqlProcurementField.DueDate, dates, prompt.Value);
@@ -307,7 +307,7 @@ public partial class ProcurementPane
         var generation = _reloadGeneration;
         var selection = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
         var ids = SelectedBuyingIds().ToArray();
-        var prompt = new PromptDialog("Ожидаем поставку", "Дата: 25.11, 25.11.2026 или +7 (пусто — очистить)", "")
+        var prompt = new PromptDialog("Ожидаем поставку", "Дата: 25.11, 25.11.2026 или +7 (пусто — очистить)", "", allowDefault: false)
         { Owner = Window.GetWindow(this) };
         if (prompt.ShowDialog() != true) return;
         if (!CanStartOperation || _revision != revision || attachment != _attachmentGeneration ||

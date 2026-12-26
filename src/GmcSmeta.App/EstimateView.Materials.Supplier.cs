@@ -831,7 +831,7 @@ public partial class EstimateView
             first is not null || firstBatch is not null || existing is not null || existingComponent is not null
                 ? "Поставщик (можно ввести нового):" :
                 $"Существующий поставщик для {ids.Length} строк (пусто — очистить):",
-            initial.Length == 1 ? initial[0] : "") { Owner = Window.GetWindow(this) };
+            initial.Length == 1 ? initial[0] : "", affectedRows: ids.Length) { Owner = Window.GetWindow(this) };
         var supplierNames = basis.Directory?.Select(s => s.Name).ToArray() ?? [];
         dialog.EnableSupplierCompletion(supplierNames, initialRows: 32);
         _materialsBusy = true;

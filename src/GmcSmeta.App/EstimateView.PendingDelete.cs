@@ -27,7 +27,7 @@ public partial class EstimateView
         return PublishPreparedDeletePreview(preview, priced is null);
     }
 
-    private bool PublishPreparedDeletePreview(EstimateDocument preview, bool moneyPending)
+    private bool PublishPreparedDeletePreview(EstimateDocument preview, bool moneyPending, Func<bool>? owner = null)
     {
         var original = RowViewIndex.BySortKey;
         var rows = preview.Rows.Select(row =>
@@ -43,7 +43,8 @@ public partial class EstimateView
         _deletePreviewIndex = new EstimateRowViewIndex(rows);
         _deletePreview = preview;
         _deleteMoneyPending = moneyPending;
-        ApplyFilter();
+        var published = ApplyFilter();
+        if (owner is not null && (!published || !ReferenceEquals(preview,_deletePreview) || !owner())) return false;
         if (moneyPending)
         {
             // These are display controls only. All header writes remain fenced
@@ -80,21 +81,24 @@ public partial class EstimateView
         return EstimateDeletePreview.CompareReadback(before, current, positionIds);
     }
 
-    private void RestoreRejectedDelete(EstimateDocument snapshot, IReadOnlyList<EditableEstimateRow> selection)
+    private void RestoreRejectedDelete(EstimateDocument snapshot, IReadOnlyList<EditableEstimateRow>? selection,
+        Func<bool>? owner = null)
     {
         if (_deletePreview is null) return;
         _deletePreview = null;
         _deletePreviewIndex = null;
         _deleteMoneyPending = false;
         ApplyFilter(deleteReadback: true);
+        bool SameView()=>ReferenceEquals(snapshot,_estimate) && _deletePreview is null && owner?.Invoke()!=false;
+        if (!SameView()) return; // collection notifications may have replaced this projection
         PublishEstimateMoney(snapshot);
         if (_inlineStagesOn && _inlineStagesData is { } data && data.Revision == _serverRevision)
             DrawInlineStageCards();
-        // Keep the original selection on a definite refusal, unless the page has been closed.
-        if (_detached || !EstimateGrid.IsVisible) return;
+        // A caller can retain a newer user selection instead of restoring the
+        // one that started the command. Do not truncate a large original set.
+        bool Current()=>!_detached && EstimateGrid.IsVisible && SameView();
+        if (selection is null || !Current()) return;
         EstimateGrid.SelectedItems.Clear();
-        foreach (var row in selection.Take(32))
-            if (EstimateGrid.Items.Contains(row))
-                EstimateGrid.SelectedItems.Add(row);
+        GridSelectionScope.RestoreResolvedRows(EstimateGrid,selection,null,null,null,Current);
     }
 }

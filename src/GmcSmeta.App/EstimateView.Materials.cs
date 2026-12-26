@@ -3257,7 +3257,7 @@ public partial class EstimateView
             ? MaterialsGrid.CurrentCell.Item : null) as MaterialsRow)?.Supplier ?? "";
         if (current == "разные") current = "";
         var dialog = new PromptDialog("Поставщик",
-            $"Поставщик для {ids.Count} строк (можно ввести нового):", current)
+            $"Поставщик для {ids.Count} строк (можно ввести нового):", current, affectedRows: ids.Count)
         { Owner = Window.GetWindow(this) };
         var supplierNames = _materialsById.Values.Select(p => p.Supplier).ToArray();
         dialog.EnableSupplierCompletion(supplierNames, initialRows: 32, connectionString: _sqlConnectionString);

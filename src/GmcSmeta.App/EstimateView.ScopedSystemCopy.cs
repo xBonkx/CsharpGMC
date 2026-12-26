@@ -91,7 +91,7 @@ public partial class EstimateView
             else
             {
                 var dialog = new PromptDialog("Копировать систему в текущее КП",
-                    source.ParentSystemId is null ? "Название копии системы (без распределения по этапам)" : "Название копии подраздела",suggested) { Owner = window };
+                    source.ParentSystemId is null ? "Название копии системы (без распределения по этапам)" : "Название копии подраздела", suggested, allowDefault: false) { Owner = window };
                 if (dialog.ShowDialog() != true || !OwnerCurrent()) return;
                 name = dialog.Value.Trim();
             }

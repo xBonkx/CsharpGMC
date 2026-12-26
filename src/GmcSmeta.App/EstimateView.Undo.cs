@@ -327,19 +327,6 @@ public partial class EstimateView
         if (inTable && ctrl && e.Key == Key.M)
         {
             e.Handled = true;
-            var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
-            if (CanQueueContextMove)
-            {
-                if (!IsMovePickerPinned && DragSelectionCurrent(selection) && selection.All(row => !row.IsSystem))
-                    QueuePositionMoveFromPicker();
-                return;
-            }
-            if (_scopedReadNonce is not null ? !CanStartScopedPositionTransferFromPicker(selection) :
-                !CommandSelectionCurrent(selection) || selection.Any(row => row.IsSystem))
-            {
-                SetStatus("Выбери только реальные позиции для переноса.", true);
-                return;
-            }
             MoveSection_Click(sender, e);
             return;
         }
@@ -495,8 +482,15 @@ public partial class EstimateView
 
         if (key == Key.Delete && selection.Any(row => row.IsPendingInsert))
             return selection.Any(row => ReferenceEquals(row, anchor)) && CanDeletePendingDrafts(selection);
-        if (_scopedReadNonce is not null && key == Key.M)
-            return selection.Any(row => ReferenceEquals(row, anchor)) && CanStartScopedPositionTransferFromPicker(selection);
+        if (key == Key.M)
+        {
+            if (!selection.Any(row => ReferenceEquals(row, anchor))) return false;
+            if (_scopedReadNonce is not null) return CanStartScopedPositionTransferFromPicker(selection);
+            // A live move preview has its own selection and queue; the ordinary
+            // import guard below correctly refuses other writes during readback.
+            if (CanQueueContextMove)
+                return !IsMovePickerPinned && DragSelectionCurrent(selection) && selection.All(row => !row.IsSystem);
+        }
         var reorder = modifiers == ModifierKeys.Alt && key is Key.Up or Key.Down;
         if (!CommandSelectionCurrent(selection, allowAreaSummary: reorder) || !selection.Any(row => ReferenceEquals(row, anchor)))
             return false;
