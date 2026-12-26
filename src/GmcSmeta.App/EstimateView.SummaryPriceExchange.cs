@@ -138,8 +138,8 @@ public partial class EstimateView
                     if(mixed?.Sale.LinkedSale is not null)
                     {
                         verified=await SqlKpExportProjection.VerifyAsync(connection,nonce,observed,kinds,
-                            (conn,tx,ct)=>{SqlFinancialGraphCommand.RequireMixedExchangeSources(conn,tx,mixed,ct);return true;},
-                            valid=>valid,token,alwaysRead:true);
+                            (conn,tx,ct)=>{SqlFinancialGraphCommand.RequireMixedExchangeSources(conn,tx,mixed,ct);return mixed;},
+                            valid=>ReferenceEquals(valid,mixed),token,alwaysRead:true);
                         return;
                     }
                     if (source.Transport is { } transport)
