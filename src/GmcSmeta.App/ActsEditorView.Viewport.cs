@@ -139,7 +139,8 @@ public partial class ActsEditorView
     internal async Task<ObservableCollection<KsRowVm>?> OfferActGridAsync(long generation,
         SqlServerActs.ActSheetData sheet, SqlWriteFeedCursor? cursor, IReadOnlyList<KsRowVm> prefix,
         Func<bool> current, Func<bool> visitCurrent, Func<Task<IReadOnlyList<KsRowVm>>> complete,
-        string revision = "", long actId = 0, OpeningActView? projected = null, Func<bool>? presentationCurrent = null)
+        string revision = "", long actId = 0, OpeningActView? projected = null, Func<bool>? presentationCurrent = null,
+        ActFooter? linkedFooter = null)
     {
         if (prefix.Count == 0 || !current() || ActGrid.ItemsSource is not null || _openingGrid is not null) return null;
         // Only the real table is interactive. The chrome still represents an unpublished
@@ -184,6 +185,29 @@ public partial class ActsEditorView
                 bool Owns() => Active() && current() && ReferenceEquals(ActGrid.ItemsSource, source);
                 if (Owns())
                 {
+                    // Do not publish a header, editor, signature action or a SQL owner early.
+                    // Expose only the canonical compact line, after the exact linked sheet
+                    // and collection agree. The normal handoff restores the user's tile mode.
+                    if (linkedFooter is { } footer && cursor is { IsPartial:false } &&
+                        sheet.NativeOwner == (footer.Act.ContractId, footer.Act.Id) &&
+                        footer.Act.ContractId == _contractId && footer.Act.Id == opening.ActId &&
+                        footer.Totals.Id == _contractId && TotLine.Parent is Grid strip)
+                    {
+                        opening.Undo.Push(() =>
+                        {
+                            if (!opening.Retain && _sheet is null)
+                            {
+                                TotLine.Text = "";
+                                TotLine.Visibility = Visibility.Collapsed;
+                            }
+                        });
+                        RenderActTotalsLine(footer, Owns);
+                        if (!Owns()) return await complete();
+                        SelectionQty.Visibility = Visibility.Collapsed;
+                        if (!Owns()) return await complete();
+                        strip.Visibility = Visibility.Visible;
+                        if (!Owns()) return await complete();
+                    }
                     EditorRoot.Visibility = Visibility.Visible;
                     if (!Owns()) return await complete();
                     ActLoadingPanel.Visibility = Visibility.Collapsed;

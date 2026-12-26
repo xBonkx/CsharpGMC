@@ -89,6 +89,7 @@ internal static class KsActGridOpeningChecks
                 }
                 finally { window.Close(); }
             }
+            CheckLinkedFooter(sheet, cursor);
             CheckRememberColdActViewport(sheet, cursor, dispatcher);
             CheckFilteredSortedLegacyOpening(sheet, all, dispatcher);
             var outsideSheet=sheet with { Positions=positions.Select((p,i)=>i%2==0 ? p with {LineId=null,LineQty=0m} : p).ToArray() };
@@ -104,6 +105,76 @@ internal static class KsActGridOpeningChecks
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
         Console.WriteLine("КС-2: checked 2601 canonical rows, first viewport +4, selection, cursor and cancellation (no SQL).");
+    }
+
+    private static void CheckLinkedFooter(SqlServerActs.ActSheetData sheet, SqlWriteFeedCursor cursor)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var date = new DateTime(2026, 12, 24);
+        foreach (var mode in new[] { "sum", "percent", "systems", "pos", "cancel", "foreign" })
+        {
+            var signed = mode is "sum" or "systems";
+            var act = new SqlServerActs.ActInfo(101, "1.1", date, date, date, signed, 2600, 237.11m,
+                ContractId: 7, Materials: 212.10m, Smr: 19.01m, Transport: 5m, Pnr: 1m);
+            var peer = act with { Id = 102, Signed = !signed, Total = 58.22m, Smr = 3m, Transport = 2m, Pnr = 1m };
+            var acts = new List<SqlServerActs.ActInfo> { act, peer };
+            var totals = new ContractTotals(7, "dop", "", 0m, 1000m, 200m, 1200m, 1200m, 0m, 2600);
+            var details = new SqlServerActs.ActDetails(101, 7, "1.1", date, date, date, signed, false,
+                act.Smr, act.Transport, act.Pnr, mode == "systems", mode is "foreign" or "cancel" ? "sum" : mode);
+            var exact = sheet with { NativeOwner = (7, 101) };
+            if (!ActsEditorView.HasCheckedActOpeningOwner(7, 101, exact, details, acts))
+                throw new Exception("Invalid exact linked act fixture: " + mode);
+            var rows = ActsEditorView.PrepareActGridRows(exact, details, true, default);
+            var footer = ActsEditorView.ActFooter.For(acts, act, totals);
+            var owner = new ActsEditorView();
+            var host = new Window { Width = 900, Height = 620, Content = owner, ShowInTaskbar = false };
+            var type = typeof(ActsEditorView);
+            void Set(string field, object value) => type.GetField(field, flags)!.SetValue(owner, value);
+            try
+            {
+                host.Show(); host.UpdateLayout();
+                Set("_contractId", 7);
+                var grid = (DataGrid)owner.FindName("ActGrid");
+                var line = (TextBlock)owner.FindName("TotLine");
+                ((Grid)owner.FindName("EditorRoot")).IsEnabled = false;
+                var native = new TaskCompletionSource<IReadOnlyList<KsRowVm>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                bool sameOwner = true;
+                var paint = owner.OfferActGridAsync(11, exact, cursor, rows.Take(60).ToArray(),
+                    () => sameOwner, () => sameOwner, () => native.Task, actId: 101,
+                    linkedFooter: mode == "foreign" ? footer with { Act = act with { ContractId = 8 } } : footer);
+                if (grid.ItemsSource is not ObservableCollection<KsRowVm> staged || paint.IsCompleted ||
+                    staged.Count != GridViewportOffsets.VisibleItems(grid).Count() + 4 || !grid.IsReadOnly ||
+                    ((Button)owner.FindName("PropsButton")).IsEnabled || !staged.SequenceEqual(rows.Take(staged.Count)))
+                    throw new Exception("Checked linked first viewport or read-only gate: " + mode);
+                var first = line.Text;
+                if (mode == "foreign" ? line.IsVisible : !line.IsVisible ||
+                    !new[] { act.Materials, act.Smr, act.Total, signed ? peer.Total : act.Total, 904.67m }
+                        .All(amount => first.Contains(Money.Format(amount))) ||
+                    !first.Contains((signed ? "20%" : "5%")))
+                    throw new Exception("Exact signed/draft amount not displayed in first frame: " + mode + ": " + first);
+                if (mode == "cancel") sameOwner = false;
+                native.SetResult(rows);
+                Program.PumpUntil(() => paint.IsCompleted, "linked KS-2 footer");
+                var mounted = paint.GetAwaiter().GetResult();
+                if (mode == "cancel")
+                {
+                    if (mounted is not null || grid.ItemsSource is not null || line.IsVisible || line.Text.Length != 0)
+                        throw new Exception("Cancelled linked owner retained the staged totals.");
+                    continue;
+                }
+                if (!ReferenceEquals(mounted, staged) || !staged.SequenceEqual(rows))
+                    throw new Exception("Linked footer handoff replaced native rows.");
+                Set("_sheet", exact);
+                Set("_actId", 101L); Set("_acts", acts); Set("_totals", totals); Set("_building", true);
+                type.GetMethod("FillActFooter", flags)!.Invoke(owner, [footer]);
+                owner.CompleteOpeningActRows(11, exact, cursor, staged);
+                if (mode != "foreign" && (line.Text != first ||
+                    ((TextBlock)owner.FindName("TotalValue")).Text != Money.Format(act.Total)))
+                    throw new Exception("Confirmed and staged amounts differ: " + mode);
+            }
+            finally { host.Close(); }
+        }
+        Console.WriteLine("KS-2 linked footer: sum/percent/systems/pos, signed/draft, replacement owner excluded, cancel clears.");
     }
 
     private static void CheckNaturalOpeningBudget(SqlServerActs.ActSheetData sheet, List<KsRowVm> all)

@@ -517,7 +517,7 @@ public partial class ActsEditorView : UserControl
             RestAllMenuItem.IsEnabled=!_signed&&!_contractLocked&&!manualSections;
 
             if (!BuildGrid(isCurrent, loaded.PreparedRows)) return false;
-            FillTiles();
+            FillActFooter(loaded.PreparedFooter);
             if (!isCurrent()) return false;
             // The complete header, rows and totals are prepared before reveal.
             EmptyPanel.Visibility = Visibility.Collapsed;
@@ -860,22 +860,48 @@ public partial class ActsEditorView : UserControl
         if (TilesPanel.Columns != columns) TilesPanel.Columns = columns;
     }
 
-    private void FillTiles()
+    internal sealed record ActFooter(SqlServerActs.ActInfo Act, ContractTotals Totals,
+        IReadOnlyList<SqlServerActs.ActInfo> Source, decimal OtherSmr, decimal OtherTransport, decimal OtherPnr,
+        decimal SignedPercent, decimal Pending, decimal Left)
+    {
+        internal static ActFooter For(IReadOnlyList<SqlServerActs.ActInfo> acts, SqlServerActs.ActInfo current,
+            ContractTotals totals, CancellationToken token = default)
+        {
+            decimal signed = 0m, pending = 0m, smr = 0m, transport = 0m, pnr = 0m;
+            foreach (var act in acts)
+            {
+                token.ThrowIfCancellationRequested();
+                if (act.Signed) signed += act.Total; else pending += act.Total;
+                if (act.Id == current.Id) continue;
+                smr += act.Smr;
+                transport += act.Transport;
+                pnr += act.Pnr;
+            }
+            var pct = totals.Total == 0m ? 0m : decimal.Round(signed / totals.Total * 100m, 0, MidpointRounding.ToEven);
+            return new(current, totals, acts, smr, transport, pnr, pct, pending, totals.Total - signed - pending);
+        }
+    }
+
+    private void FillTiles() => FillActFooter(null);
+
+    private void FillActFooter(ActFooter? prepared)
     {
         var current = Current;
         var totals = _totals;
         if (current is null || totals is null) return;
+        var footer = prepared is not null && ReferenceEquals(prepared.Source, _acts) && ReferenceEquals(prepared.Act, current) &&
+            ReferenceEquals(prepared.Totals, totals) ? prepared : ActFooter.For(_acts, current, totals);
         MatValue.Text = Money.Format(current.Materials);
         SmrInput.Text = FormatChargeInput(current.Smr);
-        var otherSmr = _acts.Where(a => a.Id != current.Id).Sum(a => a.Smr);
+        var otherSmr = footer.OtherSmr;
         SmrHint.Text = (_isPosSmr ? "работа закрытых строк · " : "") +
                        $"по договору СМР {Money.Format(totals.Smr)}, останется {Money.Format(totals.Smr - otherSmr)}";
-        var otherTr = _acts.Where(a => a.Id != current.Id).Sum(a => a.Transport);
+        var otherTr = footer.OtherTransport;
         TrTile.Visibility = totals.Transport != 0m || current.Transport != 0m
             ? Visibility.Visible : Visibility.Collapsed;
         TrInput.Text = FormatChargeInput(current.Transport);
         TrHint.Text = $"останется {Money.Format(totals.Transport - otherTr)}";
-        var otherPnr = _acts.Where(a => a.Id != current.Id).Sum(a => a.Pnr);
+        var otherPnr = footer.OtherPnr;
         PnrTile.Visibility = totals.Pnr != 0m || current.Pnr != 0m
             ? Visibility.Visible : Visibility.Collapsed;
         LayoutActTiles(TilesPanel.ActualWidth);
@@ -896,20 +922,28 @@ public partial class ActsEditorView : UserControl
             : $"В т.ч. НДС {FormatRate(_vatRate)}%: {Money.Format(current.Vat)}";
 
         // прогресс по договору (acts.contract_progress): «Сдано по КС» = только подписанные
-        var signed = _acts.Where(a => a.Signed).Sum(a => a.Total);
-        var pending = _acts.Where(a => !a.Signed).Sum(a => a.Total);
-        var total = totals.Total;
-        var pct = total == 0m ? 0m : decimal.Round(signed / total * 100m, 0, MidpointRounding.ToEven);
-        var left = total - signed - pending;
+        RenderActTotalsLine(footer);
+    }
+
+    private void RenderActTotalsLine(ActFooter footer, Func<bool>? stillOpening = null)
+    {
+        var current = footer.Act;
+        var pct = footer.SignedPercent;
+        var pending = footer.Pending;
+        var left = footer.Left;
         TotLine.Inlines.Clear();
+        if (stillOpening?.Invoke() == false) return;
         TotLine.Inlines.Add(
             $"Материалы в акте {Money.Format(current.Materials)}   ·   СМР {Money.Format(current.Smr)}   ·   ");
+        if (stillOpening?.Invoke() == false) return;
         TotLine.Inlines.Add(new System.Windows.Documents.Run(
             $"ИТОГО по акту с НДС {Money.Format(current.Total)} ₽") { FontWeight = FontWeights.Bold });
+        if (stillOpening?.Invoke() == false) return;
         TotLine.Inlines.Add($"   ·   подписано {pct:0}%" +
             (pending != 0m ? $", на сдаче {Money.Format(pending)}" : "") +
             $", остаток {Money.Format(left)}");
-        ApplyTilesVisibility();
+        if (stillOpening is null) ApplyTilesVisibility();
+        else if (stillOpening()) TotLine.Visibility = Visibility.Visible;
     }
 
     private static string FormatRate(decimal rate) =>
