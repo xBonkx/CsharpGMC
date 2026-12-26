@@ -6,7 +6,10 @@ using Microsoft.Data.SqlClient;
 internal static class SqlSummaryWorkbookStageChecks
 {
     internal static bool Enabled => Environment.GetEnvironmentVariable("GMC_S01_STAGED_SUMMARY_WORKBOOK_FIXTURE") == "1";
-    internal sealed record Seed(long Contract, long A, long B, long SupplierA, long SupplierB);
+    internal sealed record LegalSeed(long Contract,long Object,long Agreement,long Root,long PeerObject,long PeerAgreement,long PeerContract,long PeerRoot);
+    internal sealed record Seed(long Contract, long A, long B, long SupplierA, long SupplierB,LegalSeed? Legal);
+    private sealed record LegalNative(string Name,string Unit,long Catalog,string CatalogKey,SqlWriteValue[] Transport,
+        Dictionary<string,long> Catalogs,SqlWriteValue[] Unchanged);
     private sealed record Draft(SqlMixedCellWriteCommand Outer, SqlSummaryWorkbookPart[] Parts);
     private sealed record Position(string Name, string Unit, double Qty, double Price, double? Purchase,
         long? Catalog, string? CatalogKey, string? Formulas, int Order);
@@ -28,6 +31,8 @@ internal static class SqlSummaryWorkbookStageChecks
         "QA workbook retained "+(clear?"clear ":"rename ")+nonce[..8];
     private static string RetainedOldSupplier(string nonce) => "QA workbook retained before " + nonce[..8];
     private static string RetainedNewSupplier(string nonce) => "QA workbook retained after " + nonce[..8];
+    private const string LegalName = "QA workbook legal active root";
+    private static string LegalChanged(string nonce) => "QA workbook legal new catalog " + nonce[..8];
 
     private static void Check(bool condition, string message)
     {
@@ -41,6 +46,7 @@ internal static class SqlSummaryWorkbookStageChecks
     internal static Seed SeedBeforeGuards(SqlConnection conn, SqlTransaction tx, string nonce)
     {
         SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+        var legal=Environment.GetEnvironmentVariable("GMC_S01_STAGED_LEGAL_TRANSPORT_FIXTURE")=="1"?SeedLegalBeforeGuards(conn,tx):null;
         using var seed = new SqlCommand("""
             INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
                 cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,
@@ -82,10 +88,67 @@ internal static class SqlSummaryWorkbookStageChecks
         seed.Parameters.Add("@keyB", SqlDbType.NVarChar, 600).Value = Catalog.Key(B, Unit);
         using var reader = seed.ExecuteReader();
         Check(reader.Read(), "Missing workbook fixture seed.");
-        var result = new Seed(reader.GetInt64(0),reader.GetInt64(1),reader.GetInt64(2),reader.GetInt64(3),reader.GetInt64(4));
+        var result = new Seed(reader.GetInt64(0),reader.GetInt64(1),reader.GetInt64(2),reader.GetInt64(3),reader.GetInt64(4),legal);
         Check(!reader.Read() && !reader.NextResult() && result.A < result.B && result.SupplierA < result.SupplierB,
             "Ambiguous workbook fixture selection.");
         return result;
+    }
+
+    private static LegalSeed SeedLegalBeforeGuards(SqlConnection conn,SqlTransaction tx)
+    {
+        // Two independent agreements, one editable MAIN with no acts/stages,
+        // one foreign signed MAIN. Seed before native guards are installed.
+        using var cmd=new SqlCommand("""
+            INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,archived,form,works_start)
+            VALUES(N'QA legal workbook object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N'');
+            DECLARE @obj bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.agreements(object_id,number) VALUES(@obj,N'QA-LEGAL-WORKBOOK');
+            DECLARE @agreement bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                pnr_amount,transport_note,transport_cost,locked,locked_by,agreement_id,annex_number)
+            VALUES(@obj,N'main',N'QA legal workbook MAIN',N'',N'QA-LEGAL-WORKBOOK',N'24.12.2026',22,0,20.125,N'',N'',0,
+                SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'old legal calculator',10.25,0,N'',@agreement,N'');
+            DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.systems(contract_id,name,[order],heading,source_num) VALUES(@doc,N'QA legal active system',0,N'',N'');
+            DECLARE @sys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.catalog_items([key],name,unit) VALUES(@key,@name,@unit);
+            DECLARE @catalog bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,unit,qty,price,purchase_price,[order],catalog_item_id)
+            VALUES(@sys,@name,@unit,5.25,13.125,7.25,0,@catalog);
+            DECLARE @root bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,archived,form,works_start)
+            VALUES(N'QA legal workbook protected object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N'');
+            DECLARE @peerObj bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.agreements(object_id,number) VALUES(@peerObj,N'QA-PROTECTED-WORKBOOK');
+            DECLARE @peerAgreement bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                pnr_amount,transport_note,transport_cost,locked,locked_by,agreement_id,annex_number)
+            VALUES(@peerObj,N'main',N'QA protected signed MAIN',N'',N'QA-PROTECTED-WORKBOOK',N'24.12.2026',22,2.25,15.5,N'',N'',0,
+                SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',1.25,N'protected calc',6.25,1,N'QA signed owner',@peerAgreement,N'');
+            DECLARE @peerDoc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.systems(contract_id,name,[order],heading,source_num) VALUES(@peerDoc,N'QA protected system',0,N'',N'');
+            DECLARE @peerSys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,unit,qty,price,purchase_price,[order]) VALUES(@peerSys,N'QA protected root',@unit,4.5,23.75,8.5,0);
+            DECLARE @peerRoot bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed,smr_amount,transport_amount,pnr_amount)
+            VALUES(@peerDoc,N'1','20261214','20261201','20261214',1,2.25,15.5,1.25);
+            DECLARE @act bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.act_lines(act_id,position_id,qty,price,work_price) VALUES(@act,@peerRoot,1.5,23.75,0);
+            SELECT @doc,@obj,@agreement,@root,@peerObj,@peerAgreement,@peerDoc,@peerRoot;
+            """,conn,tx);
+        cmd.Parameters.Add("@name",SqlDbType.NVarChar,255).Value=LegalName;
+        cmd.Parameters.Add("@unit",SqlDbType.NVarChar,32).Value=Unit;
+        cmd.Parameters.Add("@key",SqlDbType.NVarChar,600).Value=Catalog.Key(LegalName,Unit);
+        using var reader=cmd.ExecuteReader();
+        Check(reader.Read(),"Missing staged legal seed.");
+        var seed=new LegalSeed(reader.GetInt64(0),reader.GetInt64(1),reader.GetInt64(2),reader.GetInt64(3),
+            reader.GetInt64(4),reader.GetInt64(5),reader.GetInt64(6),reader.GetInt64(7));
+        Check(!reader.Read() && !reader.NextResult() && seed.Contract!=seed.PeerContract,"Ambiguous staged legal seed.");
+        return seed;
     }
 
     private static T Snapshot<T>(string cs, string nonce, Func<SqlConnection,SqlTransaction,CancellationToken,T> read) =>
@@ -139,6 +202,71 @@ internal static class SqlSummaryWorkbookStageChecks
         return new Native(positions,purchases,transport,catalogs,suppliers);
     });
 
+    private static LegalNative ReadLegalNative(string cs,string nonce,LegalSeed seed) => Snapshot(cs,nonce,(conn,tx,ct)=>
+    {
+        using var cmd=new SqlCommand("""
+            SELECT p.name,p.unit,p.catalog_item_id,i.[key] FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                JOIN dbo.catalog_items i ON i.id=p.catalog_item_id WHERE sy.contract_id=@doc AND p.id=@root;
+            SELECT transport_cost,transport_amount,transport_note FROM dbo.contracts WHERE id=@doc;
+            SELECT [key],id FROM dbo.catalog_items WHERE [key] IN(@old,@new) ORDER BY id;
+            SELECT c.* FROM dbo.contracts c WHERE c.id=@doc;
+            SELECT p.* FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@doc ORDER BY p.id;
+            SELECT o.* FROM dbo.objects o WHERE o.id IN(@obj,@peerObj) ORDER BY o.id;
+            SELECT a.* FROM dbo.agreements a WHERE a.id IN(@agreement,@peerAgreement) ORDER BY a.id;
+            SELECT c.* FROM dbo.contracts c WHERE c.id=@peerDoc OR c.stage_of=@doc OR c.base_contract_id=@doc ORDER BY c.id;
+            SELECT s.* FROM dbo.systems s WHERE s.contract_id IN(@doc,@peerDoc) ORDER BY s.id;
+            SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@peerDoc ORDER BY p.id;
+            SELECT a.* FROM dbo.acts a WHERE a.contract_id IN(@doc,@peerDoc) ORDER BY a.id;
+            SELECT l.* FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id WHERE a.contract_id IN(@doc,@peerDoc) ORDER BY l.id;
+            SELECT q.* FROM dbo.procurement q JOIN dbo.positions p ON p.id=q.position_id JOIN dbo.systems s ON s.id=p.system_id
+                WHERE s.contract_id IN(@doc,@peerDoc) ORDER BY q.id;
+            SELECT f.* FROM dbo.agreement_files f WHERE f.agreement_id IN(@agreement,@peerAgreement) ORDER BY f.id;
+            SELECT m.* FROM dbo.agreement_migration_links m WHERE m.agreement_id IN(@agreement,@peerAgreement) ORDER BY m.document_id;
+            SELECT a.* FROM dbo.attachments a WHERE a.contract_id IN(@doc,@peerDoc) ORDER BY a.id;
+            """,conn,tx);
+        foreach(var (arg,id) in new[]{("@doc",seed.Contract),("@root",seed.Root),("@obj",seed.Object),
+            ("@peerObj",seed.PeerObject),("@agreement",seed.Agreement),("@peerAgreement",seed.PeerAgreement),("@peerDoc",seed.PeerContract)})
+            cmd.Parameters.Add(arg,SqlDbType.BigInt).Value=id;
+        cmd.Parameters.Add("@old",SqlDbType.NVarChar,600).Value=Catalog.Key(LegalName,Unit);
+        cmd.Parameters.Add("@new",SqlDbType.NVarChar,600).Value=Catalog.Key(LegalChanged(nonce),Unit);
+        using var r=cmd.ExecuteReader();
+        Check(r.Read(),"Missing native legal identity root.");
+        var name=r.GetString(0);var unit=r.GetString(1);var catalog=r.GetInt64(2);var key=r.GetString(3);
+        Check(!r.Read() && r.NextResult() && r.Read() && r.FieldCount==3,"Missing native legal transport.");
+        var transport=Enumerable.Range(0,r.FieldCount).Select(i=>SqlWriteValue.From(r.IsDBNull(i)?null:r.GetValue(i))).ToArray();
+        Check(!r.Read() && r.NextResult(),"Missing legal catalogue mapping.");
+        var catalogs=new Dictionary<string,long>(StringComparer.Ordinal);
+        while(r.Read())catalogs.Add(r.GetString(0),r.GetInt64(1));
+        Check(r.NextResult(),"Missing full immutable legal witness.");
+        var witness=new List<SqlWriteValue>();var result=0;
+        void Add(object? value)=>witness.Add(SqlWriteValue.From(value is byte[] bytes?Convert.ToHexString(bytes):value));
+        do
+        {
+            // Exactly three header fields and two identity fields belong to
+            // this command. Every other native column, signed act and peer
+            // row is independently compared, including binary row versions.
+            var fields=Enumerable.Range(0,r.FieldCount).Where(i=>result switch
+            {
+                0=>r.GetName(i) is not ("transport_cost" or "transport_amount" or "transport_note"),
+                1=>r.GetName(i) is not ("name" or "catalog_item_id"),
+                _=>true
+            }).ToArray();
+            Add(fields.Length);
+            foreach(var field in fields){Add(r.GetName(field));Add(r.GetDataTypeName(field));}
+            while(r.Read())
+            {
+                Add(true);foreach(var field in fields)Add(r.IsDBNull(field)?null:r.GetValue(field));
+            }
+            Add(false);result++;
+        }while(r.NextResult());
+        return new LegalNative(name,unit,catalog,key,transport,catalogs,witness.ToArray());
+    });
+
+    private static bool SameLegalBusiness(LegalNative a,LegalNative b)=>a.Name==b.Name && a.Unit==b.Unit &&
+        a.Catalog==b.Catalog && a.CatalogKey==b.CatalogKey && a.Transport.SequenceEqual(b.Transport) &&
+        a.Unchanged.SequenceEqual(b.Unchanged);
+    private static bool SameLegalAll(LegalNative a,LegalNative b)=>SameLegalBusiness(a,b) && SameMap(a.Catalogs,b.Catalogs);
+
     private static bool SameMap<K,V>(Dictionary<K,V> a,Dictionary<K,V> b) where K:notnull =>
         a.Count==b.Count && a.All(pair=>b.TryGetValue(pair.Key,out var value) && EqualityComparer<V>.Default.Equals(pair.Value,value));
 
@@ -146,6 +274,32 @@ internal static class SqlSummaryWorkbookStageChecks
         SameMap(a.Purchases,b.Purchases) && a.Transport.SequenceEqual(b.Transport);
     private static bool SameAll(Native a,Native b) => SameBusiness(a,b) &&
         SameMap(a.Catalogs,b.Catalogs) && SameMap(a.Suppliers,b.Suppliers);
+
+    private static Draft CaptureLegal(string cs,string nonce,LegalSeed seed,Guid operation,Guid session,Guid group) =>
+        Snapshot(cs,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:cursor);
+            var graph=SqlFinancialGraphOriginal.Capture(conn,tx,seed.Contract,nonce,estimateCells:true,token:ct);
+            var native=SqlEstimateIdentityOriginal.Capture(conn,tx,nonce,graph.Identity,ct,estimateCells:true);
+            var header=SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,seed.Contract,"main",ct,includeTransportNote:true);
+            Check(graph.Identity.ContractId==seed.Contract && graph.Identity.ObjectId==seed.Object &&
+                graph.Identity.AgreementId==seed.Agreement && graph.Identity.Kind=="main" && !graph.Graph.HasOtherContract &&
+                native.Rows.ContainsKey(seed.Root) && header.LegalOwner==graph.Identity,
+                "Legal fixture did not capture the exact independent MAIN native owner.");
+            var view=SqlServerCostSummary.Summary(conn,checked((int)seed.Contract),out _,out _,ct,tx,32);
+            var transport=SqlSummaryPriceExchange.CaptureTransport(header,view,cursor,conn.DataSource,conn.Database,nonce)
+                ??throw new InvalidOperationException("Missing real legal transport workbook source.");
+            var part=SqlSummaryPriceExchange.PrepareLegalTransportWorkbookPart(conn,tx,transport,graph,new Dictionary<long,string>
+                {[(long)SqlTotalsArticle.TransportCost]="31.125",[(long)SqlTotalsArticle.TransportAmount]="42.125"},
+                nonce,operation,session,group,ct);
+            var link=((ISqlSummaryWorkbookLegalTransportPart)part).LegalTransportLink;
+            var identity=SqlEstimateIdentityCommand.PrepareExcelReplacementInSnapshot(conn,tx,native,graph,
+                [new(new(seed.Root,LegalChanged(nonce),Unit,null,null,null),ReadNativeOrder(conn,tx,seed.Contract,seed.Root))],
+                cursor,checkpoint,session,operation,null,ct,legalTransport:link).AsLegalTransportWorkbookPart(link);
+            SqlSummaryWorkbookPart[] parts=[identity,part];
+            return new Draft(SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,parts.Reverse()),parts);
+        });
 
     private static Draft Capture(string cs,string nonce,Seed seed,Guid operation,Guid session,Guid group)=>
         Snapshot(cs,nonce,(conn,tx,ct)=>
@@ -357,6 +511,9 @@ internal static class SqlSummaryWorkbookStageChecks
     });
 
     private static SqlWriteExecutionResult Confirm(string cs,string nonce,Seed seed,SqlMixedCellWriteCommand command,
+        Guid session,SqlWriteExecutionResult result)=>Confirm(cs,nonce,seed.Contract,command,session,result);
+
+    private static SqlWriteExecutionResult Confirm(string cs,string nonce,long contract,SqlMixedCellWriteCommand command,
         Guid session,SqlWriteExecutionResult result)
     {
         Check(SqlWriteReceipt.IsConfirmed(session,command.Intent,result),
@@ -364,7 +521,7 @@ internal static class SqlSummaryWorkbookStageChecks
         var receipt=SqlWriteReceipt.RequireConfirmed(session,command.Intent,result);
         Check(receipt.Changes.Count==command.Intent.Changes.Count &&
             JournalCount(cs,nonce,command.Intent.OperationId)==1 &&
-            Snapshot(cs,nonce,(conn,tx,ct)=>command.ReadOwnedSummaryReceiptValues(conn,tx,seed.Contract,nonce,
+            Snapshot(cs,nonce,(conn,tx,ct)=>command.ReadOwnedSummaryReceiptValues(conn,tx,contract,nonce,
                 command.Intent.ProtocolEpoch!.Value,session,receipt,ct)?.Count)==receipt.Changes.Count,
             "One exact journal and all native child postimages were required.");
         return result;
@@ -412,7 +569,10 @@ internal static class SqlSummaryWorkbookStageChecks
             "Terminal rollback left a member, generated directory key or durable journal.");
     }
 
-    private static void LateLinkedJournalRollback(string cs,string nonce,Seed seed,Draft draft,Native original,long root)
+    private static void LateLinkedJournalRollback(string cs,string nonce,Seed seed,Draft draft,Native original,long root)=>
+        LateLinkedJournalRollback(cs,nonce,draft,root,()=>SameAll(original,ReadNative(cs,nonce,seed)));
+
+    private static void LateLinkedJournalRollback(string cs,string nonce,Draft draft,long root,Func<bool> sameOriginal)
     {
         var command=draft.Outer;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
@@ -450,7 +610,7 @@ internal static class SqlSummaryWorkbookStageChecks
             }
             finally{tx.Rollback();}
         }
-        Check(JournalCount(cs,nonce,command.Intent.OperationId)==0 && SameAll(original,ReadNative(cs,nonce,seed)),
+        Check(JournalCount(cs,nonce,command.Intent.OperationId)==0 && sameOriginal(),
             "Linked terminal fault left a durable member, directory key, or receipt.");
     }
 
@@ -711,6 +871,54 @@ internal static class SqlSummaryWorkbookStageChecks
         // require the latest exact touch, not the old creation's stale receipt.
     }
 
+    private static void CheckLegal(string cs,string nonce,LegalSeed seed,Action<string> pass)
+    {
+        var baseline=ReadLegalNative(cs,nonce,seed);
+        Check(baseline.Name==LegalName && baseline.Catalogs.Count==1 && baseline.Catalogs[baseline.CatalogKey]==baseline.Catalog,
+            "Legal workbook seed must start with exactly one old catalogue and a free new key.");
+        var session=Guid.NewGuid();var group=Guid.NewGuid();
+        var fault=CaptureLegal(cs,nonce,seed,Guid.NewGuid(),session,group);
+        LateLinkedJournalRollback(cs,nonce,fault,seed.Root,()=>SameLegalAll(baseline,ReadLegalNative(cs,nonce,seed)));
+        pass("s1_staged_workbook_legal_main_late_terminal_rolls_back_catalog_and_header");
+        var next=CaptureLegal(cs,nonce,seed,Guid.NewGuid(),session,group);
+        var stale=CaptureLegal(cs,nonce,seed,Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid());
+        var before=JournalCount(cs,nonce);
+        SqlWriteExecutionResult ConfirmLegal(SqlMixedCellWriteCommand command,SqlWriteExecutionResult result)=>
+            Confirm(cs,nonce,seed.Contract,command,session,result);
+        SqlWriteExecutionResult Save(SqlMixedCellWriteCommand command)=>ConfirmLegal(command,SqlWriteExecutor.Execute(cs,command.Intent,command));
+        var saved=Save(next.Outer);
+        var receipt=SqlWriteReceipt.RequireConfirmed(session,next.Outer.Intent,saved);
+        var after=ReadLegalNative(cs,nonce,seed);
+        var artifacts=Decode(next,receipt,nonce);
+        var identity=(SqlEstimateIdentityCommand)next.Parts.Single(p=>p.PartKind==SqlSummaryWorkbookPartKind.Identity).NativeAdapter;
+        var delta=identity.DecodeProof(artifacts[SqlSummaryWorkbookPartKind.Identity],new(identity.Intent))[seed.Root];
+        Check(JournalCount(cs,nonce)==before+1 && delta.Before==baseline.Catalog && delta.After==after.Catalog &&
+            after.Catalog>0 && baseline.Catalog!=after.Catalog && after.Name==LegalChanged(nonce) && after.Unit==baseline.Unit &&
+            after.CatalogKey==Catalog.Key(after.Name,after.Unit) && after.Catalogs.Count==baseline.Catalogs.Count+1 &&
+            after.Catalogs[baseline.CatalogKey]==baseline.Catalog && after.Catalogs[after.CatalogKey]==after.Catalog &&
+            after.Transport.SequenceEqual(new[]{SqlWriteValue.From(31.125d),SqlWriteValue.From(42.125d),SqlWriteValue.From("")}) &&
+            after.Unchanged.SequenceEqual(baseline.Unchanged) && artifacts[SqlSummaryWorkbookPartKind.Transport].Length==0,
+            "Legal native catalogue, header transport cost/sale/note, protected peer or outer receipt was not exact.");
+        var recovered=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,next.Outer);
+        ConfirmLegal(next.Outer,recovered);
+        Check(recovered.AlreadyRecorded && SqlWriteReceipt.RequireConfirmed(session,next.Outer.Intent,recovered).GeneratedIdentity!.SequenceEqual(receipt.GeneratedIdentity!) &&
+            JournalCount(cs,nonce)==before+1 && SameLegalAll(after,ReadLegalNative(cs,nonce,seed)),
+            "Typed legal recovery changed the native owner, protected peer or existing generated proof.");
+        Check(SqlWriteExecutor.Execute(cs,stale.Outer.Intent,stale.Outer).State==SqlWriteExecutionState.Rejected &&
+            SameLegalAll(after,ReadLegalNative(cs,nonce,seed)),"Stale legal workbook overwrote native identity/header.");
+        pass("s1_staged_workbook_legal_main_catalog_transport_one_receipt_recovery_stale_peer");
+        var inverse=next.Outer.CreateInverse(session,recovered,Guid.NewGuid());
+        var undone=Save(inverse);
+        Check(SameLegalBusiness(baseline,ReadLegalNative(cs,nonce,seed)),"Legal inverse lost the old native catalogue/header or changed a protected peer.");
+        var redo=inverse.CreateInverse(session,undone,Guid.NewGuid());
+        var redone=Save(redo);
+        Check(SameLegalAll(after,ReadLegalNative(cs,nonce,seed)),"Legal redo did not restore the same physical generated catalogue/header.");
+        var reset=redo.CreateInverse(session,redone,Guid.NewGuid());
+        Save(reset);
+        Check(SameLegalBusiness(baseline,ReadLegalNative(cs,nonce,seed)),"Legal final inverse lost native baseline.");
+        pass("s1_staged_workbook_legal_main_own_undo_redo_protected_peer");
+    }
+
     internal static string[] Run(string cs,string nonce,SqlConnection conn,Seed seed)
     {
         var outcomes=new List<string>();
@@ -728,6 +936,9 @@ internal static class SqlSummaryWorkbookStageChecks
         Enable(true);
         try
         {
+            // Independent opt-in profile; do not make previous ordinary/retained
+            // scenario results depend on the newly reviewed direct legal route.
+            if(seed.Legal is {} legal){CheckLegal(cs,nonce,legal,Pass);return outcomes.ToArray();}
             var session=Guid.NewGuid();var group=Guid.NewGuid();var baseline=ReadNative(cs,nonce,seed);
             Check(baseline.Purchases.Count==0 && baseline.Catalogs.Count==2 && baseline.Suppliers.Count==0 &&
                 baseline.Positions[seed.B].Order<baseline.Positions[seed.A].Order,"Invalid native workbook seed.");
