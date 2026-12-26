@@ -143,9 +143,6 @@ Windows Release общая сборка: ошибка проверки nullable 
 
 - [ ] **№A1038 Pos-СМР без изменения цены: общий принятый снимок (№17.3) - CODE READY, live two-client acceptance NOT RUN.** Если скидка меняет только work_price, существующий точный AcceptedMoneyImage/lease после фактического admission переносится в тёплые Материалы/Сводную; own Undo/Redo. Материалы сохраняют исходные строки; Сводная обновляет договорные плитки, не retail work price. 0 повторных SQL, 0 полных UI-проекций строк. Cold pos, другие режимы и два принятых графа остаются.
 
-<a id="s01-accept-a1039"></a>
-
-- [ ] **№A1039 Однородная literal FIFO цена/количество: точечный readback (№17.4) - CODE READY, live two-client acceptance NOT RUN.** 2–128 разных ordinary roots all-qty/all-price используют общие ordered native receipt, owner и indexed independence с уже доказанными mixed. Нативная проекция 128×2=256 в одном пакете, отдельная проверка terms и одна Project. Полное финансовое чтение 1→0; неизменённый companion не выдаётся как новый editable field. Повторы, linked, foreign/unknown conflict сохраняют полный fallback.
 
 
 <a id="s01-accept-a1041"></a>
@@ -213,9 +210,6 @@ Windows-проверка общего пакета A1053–A1057 на изоли
 
 - [ ] **№A1059 Спецификация: один enabled-kind set на сравнение (№03/R45) - CODE READY, live two-client acceptance NOT RUN.** Ленивый common capability set одного CompareOwnedSpecificationAsync/Snapshot обслуживает qty→append и append→mapping; одинаковый SELECT kind 2→1 (если не используется 0). Кэш не покидает transaction callback, отдельный SQL на наличие колонки квитанции оставлен, write-time credentials/guards читаются заново.
 
-<a id="s01-accept-a1060"></a>
-
-- [ ] **№A1060 Итоги→Сводная: отрицательное proof для недопустимых roots (№17.2) - CODE READY, live two-client acceptance NOT RUN.** BorrowSummary exact nonce/DB/contract/full journal+version и общий ObserveCandidate из native pr.id. Warm 2500 заведомо excluded roots KP with procurement/fact=NULL либо main/dop: keyed native batches 10→0 (по 256). Unknown PK/eligible читаются прежним reader, прежний лимит до отрицательного фильтра, отдельно manifest/nonce, supplier/receipt guards. Отрицательный probe не переносит значения/права.
 
 
 <a id="s01-accept-a1062"></a>
@@ -330,9 +324,6 @@ Windows-проверка общего пакета A1083–A1088 на изоли
 
 - [ ] **№A1092 Спецификация: готовые кандидаты для неоднозначных строк (№13/17.2) - CODE READY, live two-client acceptance NOT RUN.** В одном Build exact group, source-key и Excel key/ordinal уже подготовлены. MappingCandidates использует группу текущего плана: 16×482=7712 повторных вычислений имени/ключа КП и 16 построений Excel key set→0. Locked/used IDs и повторная сверка файла/SHA/owner/SQL перед записью сохранены; новый compare получает свой индекс. Никакого межвладельческого cache.
 
-<a id="s01-accept-a1093"></a>
-
-- [ ] **№A1093 Редактор КС: точный raw signer как в AgreementCard (№07/R41) - CODE READY, live two-client acceptance NOT RUN.** Общий ordinal dirty/save в уже admitted signer route: edge whitespace в raw Text не обрезается, неизменённые соседние реквизиты не пишутся, own native before/after/receipt/inverse. NULL admission, SitePart, legacy unchanged. Проверка Save и exact cust_name в offline WPF.
 
 <a id="s01-accept-a1094"></a>
 
@@ -359,9 +350,6 @@ Windows-проверка общего пакета A1089–A1094 на изоли
 
 Windows-проверка общего пакета A1095–A1099 на изолированной копии main `278ccc4b8352b3d295795b6be134c64c76e6b90d`: Release 0 ошибок/486 предупреждений (20.37 с), адресные xUnit 118/118 PASS (244 ms). WPF materials PASS (15 сценариев including resumed/mixed), KS PASS (2500 строк). Первичный Summary тест ошибочно после serverConflict (правильно отозванный AcceptedCellTab) сбрасывал flag и ожидал возрождения прежней вкладки. Исправлен только тест: отдельный conflict fixture с проверкой физического отзыва/сохранности reader+квитанций и отказа после сброса flag; позитивные fresh fixtures сохраняют exact owner. App.Checks incremental 0 ошибок/16 предупреждений (1.65 с); Summary 15/15 PASS, включая полный ACK 2/2 и 9/9, mixed 1/2 и 2/9, unknown/reject/own Undo; conflict no new SQL/lease resurrection. WPF в итоге 3/3, без повторного полного прогона и изменений production. +141/−43 source lines без тестов/docs; git diff --check PASS. Рабочая БД/версия/релиз не затронуты.
 
-<a id="s01-accept-a1100"></a>
-
-- [ ] **№A1100 Импорт 1:1: только продолжаемые неоднозначные варианты (№03/R45) - CODE READY, live two-client acceptance NOT RUN.** ScopedMappingOffer.Available использует один допустимый остаточный matching PairRemaining и освобождаемые цепочки без замены закреплённых пар. A→{11,22}, B→{11}: раньше A 2 предложения, одно после подтверждения обязательно отвергалось; теперь только 22, B ручной 11. Не автоподтверждает даже единственный; Choose и native approval/write/typed Undo/Redo прежние, SQL +0.
 
 <a id="s01-accept-a1101"></a>
 
@@ -381,9 +369,6 @@ Windows-проверка общего пакета A1100–A1103 на изоли
 
 - [ ] **№A1105 Повторный импорт с сохранением ручного обоснования (№03/R45) - CODE READY, live two-client acceptance NOT RUN.** Изолированная existing imported ordinary row с непустым manually changed `positions.basis`; исходная колонка Excel точно совпадает с canonical `extra_json.basis` + source name/ordinal/imported qty. AttestKeptRows сохраняет прочие физические проверки; existing row не записывается, append/Undo только new IDs, preview объясняет сохранение. Families/empty/unknown/other Extra/price/qty change закрыты; SQL +0.
 
-<a id="s01-accept-a1106"></a>
-
-- [ ] **№A1106 КС-2: реквизиты и лист в одном owned SQL пакете (№13/14) - CODE READY, live two-client acceptance NOT RUN.** Ordinary owned schema32 с готовыми positionTotals, opening и own readback: прежние ReadDetails/ActSheet systems/positions SELECT (3) в одном batch вместо 2 команд. Server `@@ROWCOUNT=1` после exact header, reader сохраняет ID/owner/23+3+17 fields/order/cancel/extra-resultset checks. Other modes/rights/signature/KS-3 no change.
 
 
 Windows-проверка общего пакета A1104–A1107 на изолированной копии main `ce43773129868db1328843d2a628dc444ff9b37c`: Release 0 ошибок/486 предупреждений (19.93 с), адресные xUnit 62/62 PASS (175 ms, 0 skipped); WPF 4/4: Totals Enter (ПНР 13, тёплый итог 127 до SQL), prewarm Summary 2601→20 / selection+rollback & Materials 10/324 +5, KS Enter 2500/KS opening 2601+4/selection/cancel. +204/−78 source lines без тестов/docs; git diff --check PASS. Без БД в этих проверках. Mixed writer/readback Итоги→КП не открыт; 17.1 late getters не являются активным денежным путём, не добавляли SQL-поля без полного end-to-end. Версия/релиз не затронуты.
@@ -392,9 +377,6 @@ Windows-проверка общего пакета A1104–A1107 на изоли
 
 - [ ] **№A1108 Точная цена редактора и native no-op во всех трёх представлениях (№17.1 partial) - CODE READY, live two-client acceptance NOT RUN.** При exact confirmed ordinary sale cell/owner/epoch обе cost-вкладки используют общий SqlScopedNumericCell.InputText + SamePlainLiteral, как КП. При SQL 2.67500049 F2 открывает exact значение; неизменённый Enter 0 записей, явное 2.675 отправляет exact before/desired FLOAT и проверяемый собственный inverse. Дополнительного SQL/новых прав нет, display price/row amount/contract rounding не изменены; чужой cursor fallback. Сквозная native row amount policy ещё не активирована.
 
-<a id="s01-accept-a1109"></a>
-
-- [ ] **№A1109 Excel 1:1: независимый reference-only root не мешает qty-мэппингу (№03/R45) - CODE READY, live two-client acceptance NOT RUN.** Общий IsReferenceOnlyNewRoot позволяет независимую новую строку для сравнения в точно существующей корневой секции рядом с явным 1:1 matching, нулевые вставки. Прежний повторный выбор SQL ID проверен 45→73 и новое освобождение 45, ручной выбор 81; native receipt/Undo/Redo только подтверждённые 73/81, новая строка не добавляется. New section/component/similar/wrong owner reject. SQL +0.
 
 <a id="s01-accept-a1110"></a>
 
@@ -403,13 +385,7 @@ Windows-проверка общего пакета A1104–A1107 на изоли
 
 Windows-проверка общего пакета A1108–A1111 на изолированной копии main `018bdc1e655deee4586cc330050fc4de09de03fc`: Release 0 ошибок/486 предупреждений (20.01 s); xUnit 52/54 PASS (209 ms, 0 skipped); два source assertions `EstimateDocumentActionsSourceTests.ScopedContractDiscountUsesOneOwnedSnapshotFifoAndReadback` (:350) и `.DocumentActionsDoNotDuplicateRefreshOrContractCardTools` (:204) проверяют unchanged base файлы MainWindow.xaml.cs/EstimateView.xaml.cs, новый diff test в другом методе. WPF 3/3 без БД: MaterialsGrid и SummaryGrid exact native price, unchanged Enter, retired owner, deliberate precision change and own inverse; прежние FIFO и KS 2500 PASS. Нет отдельного существующего KP drag WPF switch; 2500-row drag proof проверен адресным xUnit, не выдаём за live WPF move acceptance. +139/−30 source lines без тестов/docs; git diff --check PASS. Рабочая БД/версия/релиз не затронуты. Сквозная смена row amounts 17.1 ещё требует общего raw frame до first displayReady и same proof A/B через ACK/Undo.
 
-<a id="s01-accept-a1112"></a>
 
-- [ ] **№A1112 Excel 1:1: ручная строка вне записи (№03/R45) - REGRESSION ONLY, existing CODE READY.** Parser и explicit mappings 1→73, 2→45; только qty/extra_json выбранных импортированных строк. Независимая точная manual 90 с пользовательскими ценой, примечанием и JSON отсутствует в mapping, native write и own Undo/Redo. Изменение manual qty в сравнении блокирует путь; код +0.
-
-<a id="s01-accept-a1113"></a>
-
-- [ ] **№A1113 Материалы: отрицательное native evidence в общем Snapshot (№17.2) - CODE READY, live two-client acceptance NOT RUN.** Observed parent_id / physical pr.id>0 исключают только очевидно невалидные plain roots из ReviewSchema32NoteTargets. При 2500 таких roots 10→0 keyed eligibility chunks; неизвестное/чужой owner/другая tx/partial cursor сохраняют прежний запрос, order и complete budget. Fixture/manifest/ID validation до фильтра, note/component/native originals и CAS/receipt/Undo отдельно.
 
 <a id="s01-accept-a1114"></a>
 
@@ -452,7 +428,7 @@ Windows-проверка общего пакета A1117–A1118 на exact base
   Нужны штатные индексы и включённые fixture32_agreement_company и fixture32_contract_header. Обновление существующей БД не запускалось. Сборка, SQL и WPF не проверены.
 
 Предыдущее состояние на момент разработки №07
-Довести редактирование юридических реквизитов: организацию и форму связанных документов. Для связанной формы нужна проверка всего комплекта, не только текущего КП. [R41](S1_REMAINING_STEPS_20261214.md#s01-queue-r41) Адрес заказчика одиночного неподписанного MAIN готов лишь при отдельном opt-in fixture32_agreement_customer_address и доказанных индексах; стандартная схема read-only; общая организация и связанные формы остаются. [№873](S1_ACCEPT_662.md#s01-accept-873). Организация подписанта заказчика cust_org готова при двух отдельным образом доказанных optional допусках; подрядчик company_id, связанные формы и штатная схема остаются. [№A1005](S1_ACCEPT_A1000.md#s01-accept-a1005). Должность и ФИО подписанта заказчика используют общий legal signer writer с организацией; исправлен допуск enabled signer-kind в том же SQL shape. Обычная схема, связанная форма и компания остаются. [№A1011](S1_ACCEPT_A1000.md#s01-accept-a1011). Legacy LegalCompany_Changed меняет company и 3 поля подписанта, исходный native NULL нормализуется; linked scope не содержит originals company/form всех участников. Не открывать без exact complete witness+inverse. KS requisites raw signer совпадает с AgreementCard: ordinal dirty/save, не обрезать trailing spaces и не менять соседнее поле [№A1093](S1_ACCEPT_A1000.md#s01-accept-a1093).
+Довести редактирование юридических реквизитов: организацию и форму связанных документов. Для связанной формы нужна проверка всего комплекта, не только текущего КП. [R41](S1_REMAINING_STEPS_20261214.md#s01-queue-r41) Адрес заказчика одиночного неподписанного MAIN готов лишь при отдельном opt-in fixture32_agreement_customer_address и доказанных индексах; стандартная схема read-only; общая организация и связанные формы остаются. [№873](S1_ACCEPT_662.md#s01-accept-873). Организация подписанта заказчика cust_org готова при двух отдельным образом доказанных optional допусках; подрядчик company_id, связанные формы и штатная схема остаются. [№A1005](S1_ACCEPT_A1000.md#s01-accept-a1005). Должность и ФИО подписанта заказчика используют общий legal signer writer с организацией; исправлен допуск enabled signer-kind в том же SQL shape. Обычная схема, связанная форма и компания остаются. [№A1011](S1_ACCEPT_A1000.md#s01-accept-a1011). Legacy LegalCompany_Changed меняет company и 3 поля подписанта, исходный native NULL нормализуется; linked scope не содержит originals company/form всех участников. Не открывать без exact complete witness+inverse. KS requisites raw signer совпадает с AgreementCard: ordinal dirty/save, не обрезать trailing spaces и не менять соседнее поле [№A1093](S1_COMPLETED.md#s01-accept-a1093).
 
 <a id="s01-accept-a1122"></a>
 
@@ -506,9 +482,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1133 · №09/15.3 · ПНР Итогов → клиентская цена КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Одно ПНР и независимая literal цена клиенту в тёплом обычном КП, возврат к Итогам до ACK. Existing AcceptedMoneyImage/FIFO, exact two own receipts ProvesPnrRootWrites и общий qty/price sparse readback. Проверить peer, отказ/unknown, собственный Undo, смену вкладки. Живая скорость отдельно.
 
 
-<a id="s01-accept-a1135"></a>
-
-- [ ] **№A1135 · №15.2 · Общая проверка и native чтение Материалов · 24.12.2026 · CODE READY, live acceptance NOT RUN.** ReadScopedCellsForIds использует тот же combined cost-tab projection что Сводная для точного same-Snapshot MaterialRootReview, 2500 обычных unsigned строк: 10 eligibility + 30 native →10 combined SELECT (signed plan 20→10), неизменные nonce/manifest, другие queries не считаются. Owner/epoch/transaction/mask/partial/linked guards и text budget сохранены. Живой замер отдельно.
 
 Общие проверки A1130–A1135: общая Windows-target Release App.Checks 142 предупреждения / 0 ошибок после устранения CS0136 (имя локальной reviewTargets); Core.Tests 223/224 PASS, 0 пропусков. Один прежний source-сбой SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback с тем же assertion воспроизведён на src 84d96b0. Живая WPF/SQL, фактическое быстродействие и двухклиентская приёмка отдельно NOT RUN. Рабочая БД, версия и релиз не менялись.
 
@@ -532,9 +505,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1140 · №09/15.3 · КП количество → ПНР Итогов · 24.12.2026 · CODE READY, live acceptance NOT RUN.** При точном owner/opening checkpoint ordinary qty accepted image и независимая ПНР в тёплых Итогах до первого ACK, общий FIFO/AcceptedMoneyImage, exact two own receipts in actual order, existing mixed sparse reader. Отказ/unknown, peer, возврат, own Undo; другие статьи/sale→ПНР/longer/cold отдельно.
 
-<a id="s01-accept-a1141"></a>
-
-- [ ] **№A1141 · №15.2 · Общая проверка и native чтение КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Полное ordinary unsigned КП использует typed OwnedRootProjection как Материалы/Сводная, точный same-Snapshot/nonce/manifest/owner, id/mask/width и text budget; eligibility+native проекции 2500 rows 10+50→10, 10000 40+197→40 по коду данного участка. Signed, partial, numeric-only, linked/stage/special readback strict fallback. Живая скорость отдельно.
 
 Общие проверки A1136–A1141: Windows-target Release App.Checks 142 предупреждения / 0 ошибок после устранения CS0136 (nativeKinds); Core.Tests 308/310 PASS, 0 пропусков. Source assertion ExcelImportSqlSafetyTests уточнён по размеру новой root/section-карты, проверяет лимит до GetString и точное число ID; проходит. Два старых source-сбоя SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback и VisibleTotalsTransportSubmitTests.VerifiedParentCanPaintTheSameTotalsReadWithoutASecondSqlFetch воспроизведены на src 7457526. Живая WPF/SQL и двухклиентская приёмка отдельно NOT RUN. Рабочая БД, версия и релиз не менялись.
 
@@ -584,9 +554,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1152 · №13 · Сохранение порядка по цветам полных прямых семей · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary flat parent+direct components в одном разделе, no formulas/м²/procurement/fact/linked/movement/nested; existing frozen order by root color moves whole family, child color не отделяет строку. Async read-only selected section proof после menu open, button only exact view/cursor, reuse prepared intent; existing order receipt/after-journal and Undo/Redo. Flat route unchanged. Проверить peers/links/new child и late ACK.
 
-<a id="s01-accept-a1153"></a>
-
-- [ ] **№A1153 · №15.2 · Материалы: один narrow eligibility SELECT после первого экрана · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Same Snapshot native root qty/price/plan/formulas/name/unit/catalog/notes/color уже прочитаны; shared WholeOwnerRootProof id+epoch, >256 independent remaining candidates (2500:10 keyed SELECT→1), budget/owner/tx/epoch/exact membership same, prior manifest/nonce and fallback. Opening positions SQL и пассивный offer прежние, proof только после displayReady. Нет live SQL timing.
 
 Общие проверки A1148–A1153: Windows-target Release App.Checks 150 предупреждений / 0 ошибок после устранения двух ошибок интеграции C# (header.Field, this.field). Core.Tests 480/482 PASS, 0 пропусков. Source assertions MaterialsSnapshotProjectionSourceTests и CostTabIdentityPreviewSourceTests уточнены с сохранением first-paint/owner/readback fence, проходят. Два старых source-сбоя SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback и VisibleTotalsTransportSubmitTests.VerifiedParentCanPaintTheSameTotalsReadWithoutASecondSqlFetch воспроизведены на src ad4a610. Живая WPF/SQL и двухклиентская приёмка отдельно NOT RUN. Рабочая БД, версия и релиз не менялись.
 
@@ -637,9 +604,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1164 · №13 · Порядок по цветам КП с организацией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary positive company ID + independent root/direct family или local arithmetic formulas, existing frozen displayed order, selected-section native proof before enable; shared company field и exclusive section structure, точные before/postjournal и собственный Undo/Redo. Временная сортировка не меняет БД; legal/linked/area/stage/procurement/nested отдельно.
 
-<a id="s01-accept-a1165"></a>
-
-- [ ] **№A1165 · №15.2 · Сводная: объединение native proof обычных строк и supplier-work · 24.12.2026 · CODE READY, live acceptance NOT RUN.** После first paint >256 eligible ordinary rows + до 256 standalone no-invoice supplier groups: два прежних запроса в одной SQL command/two resultsets, supplier FLOAT/NULL повторно используется из same opening snapshot при exact owner/procurement id, canonical supplier eligibility, отдельные бюджеты, fallback на прежний SQL при несовпадении/partial/fact. 2→1 roundtrips на доказанном маршруте; live latency отдельно.
 
 Общие проверки A1160–A1165: Windows-target Release App.Checks 142 предупреждения / 0 ошибок; Core.Tests 498/501 PASS, 0 пропусков. Все три source-сбоя воспроизведены на исходном a96c69c: SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback; VisibleTotalsTransportSubmitTests.VerifiedParentCanPaintTheSameTotalsReadWithoutASecondSqlFetch; SqlScopedPurchasePriceTests.MaterialsSaleClearUsesTerminalProofEvenForStandaloneNoOpsAndInverse. После проверки восстановлен точный hash сборки. Live WPF/SQL, двухклиентская приёмка и скорость NOT RUN; рабочая БД не открывалась.
 
@@ -664,9 +628,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1170 · №04 · Транспортные суммы XLSX КП с организацией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** «Загрузить суммы транспорта» в independent company KP: CreateOwnedTransport / CompanyArticle eligibility, exact CompanyId legal owner, одна квитанция и Undo. Blank закуп=SQL NULL, blank клиент=0, note clear вместе с cost, explicit 0 distinct. Сложные формы и company position sale/mixed workbook отдельно.
 
-<a id="s01-accept-a1171"></a>
-
-- [ ] **№A1171 · №15.2 · Сводная: все выбранные плановые позиции уже с закупкой · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Independent company КП, весь выбранный plan set имеет native закупку без факта. Узкая quantity id/extra_json и exact plan SELECT в одном ExecuteReader через shared SummarySelection/AppendPurchased. 2→1 SQL roundtrip, число SELECT/объём прежние, first paint до доказательства, owner/epoch/ID/ordering/filter/fallback unchanged.
 
 Общие проверки A1166–A1171: Windows-target Release App.Checks 150 warnings / 0 errors; Core.Tests 637/643 PASS, 0 skipped. Все шесть source-сбоев воспроизведены на прежнем 1848325 (три из A1160–A1165 и ScopedSummaryFeedSourceTests.ExplicitSummaryRecoveryRetainsRevokedDisplayFloorAndRechecksBothObservations, SameSummaryCanRecoverOwnPriceHistoryOnlyAfterItsReadPublishes, SummaryPollingUsesSharedCheckpointAndNeverPublishesAnUnprovedDelta); восстановлен exact hash сборки. Live WPF/SQL, скорость и двухклиентская приёмка NOT RUN; рабочая БД не открывалась.
 
@@ -691,9 +652,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1176 · №13 · Ctrl+V смешанного пакета обычной строки с формульным семейством · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Обычный material leaf (literal или local formula) + complete direct family local arithmetic. Shared opening stamp count=0 for exact leaf, exact source publication/order/parents, existing FirstFormulaOriginal Verify/FreezeClipboardGraph, one generated receipt/Undo/Redo. Mixed live Ctrl+D, nested/partial/foreign refs/new catalog отдельно.
 
-<a id="s01-accept-a1177"></a>
-
-- [ ] **№A1177 · №15.4 · Сверка примечания КП без повторного финансового графа · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Own single note/cost_note ordinary independent unsigned КП: exact receipt/postimage/own-only journal/native owner+structure, common LiteralTermsCurrent; original immutable graph remains exact, 8→2 SELECT в финансовом подмаршруте (только contract/tag). Full graph fallback on mismatch/linked/foreign/signed. Live latency отдельно.
 
 Общие проверки A1172–A1177: Windows-target Release App.Checks 150 warnings / 0 errors; Core.Tests 846/854 PASS, 0 skipped. Восемь прежних failures воспроизведены повторной сборкой исходного a002cba: шесть из A1166–A1171 и SqlSchema32NoteAdmissionTests.LogicalNumericGroupRequiresExplicitIdentityAndBoundsBeforeSql, FinancialCaptureRejectsOrdinaryTargetsBeforeNetwork. Возвращён точный hash проверенных исходников. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.
 
@@ -986,9 +944,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1242 · №08 · Штатное переименование справочника при подтверждённых индексах · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Reuse existing SqlCatalogRenameCommand/CatalogWindow.ScopedRename, exact catalog unique key and two leading native seek indices positions.catalog_item_id/price_history.item_id. Shared installer range DDL, exact verified default runtime kind; incompatible named index not rebuilt. Existing installations explicit backup/idle/epoch admin upgrade --enable-catalog-rename and read-only status. No actual DB/DDL run. Other company/price/merge and live activation separate.
 
-<a id="s01-accept-a1243"></a>
-
-- [ ] **№A1243 · №15.2 · Большая Сводная: общий opening proof с работами поставщика и фактом · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Large ordinary Summary >256 + supplier СМР groups up to 256 supplier IDs mixed no-fact/fact: one ExecuteReader instead of two. Work_cost/work_sell native no repeat, same Snapshot raw fact/ID bit exact, optional suffix separate bound, required no-fact prefix preserved upon overflow, first display before proof. No added edit admission. Other financial reads/larger groups remain.
 
 Общие проверки A1238–A1243: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests 1962/1974 PASS, 0 skipped; 12 прежних сбоев, новых нет. Исправлены только тестовые имена переменных и ожидания точного manifest 66 kinds вместо 65 (добавлен отдельный exact catalog case); production hash неизменен после исправлений тестов. Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.
 
@@ -1027,9 +982,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1252 · №11 · Проверка авто-высоты всех основных вкладок · 24.12.2026 · CODE READY, live acceptance NOT RUN.** КП already used NaN→min+trim, now shared RowHeightBound/TryTrimToViewport with source/scroll recheck. Материалы hardcoded27/chrome64 and no trim → actual viewport and shared height bound+trim; fixed-height unchanged. Сводная/КС previous common helper kept; already-prepared Materials/Summary generic OpeningGridRows.Bind adaptive path uses common trim. Итоги only 8–10 rows vertical scroll disabled, no analogous first-viewport gate. Actual visible+4, tail background; owner/version/edit/filter/scroll/identity preserved. P2 BuyGrid full list separate. Live WPF speed not measured.
 
-<a id="s01-accept-a1253"></a>
-
-- [ ] **№A1253 · №15.2 · Сводная: дочитать только недостающие плановые операнды · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Mixed company Summary previously discarded proved raw subset if one eligibility root absent. Same Snapshot accumulate exact native operands, canonical ReadCurrent only missing IDs, same bounded OperandReader/OrderComplete, native fact/procurement/owner, supports unchanged. On 2500 candidates with one missing, repeat row reads 2500→1, roundtrip same. Conflict/missing purchased/budget/changed snapshot full fallback.
 
 <a id="s01-accept-a1254"></a>
 
@@ -2771,11 +2723,6 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 - [ ] Два roots при смене поставщика: существующий ById после подтверждённого состава и exact receipt переиспользован для rebind native ordinary-sale facts; повторного обхода старых 2501 позиций нет (0 посещений дополнительно вместо 2501); карты неизменных фактов/наценок без копии. Проверки before/after membership, stale native peer procurement ID, own receipt и построение публикации сохранены. `MaterialSupplierTransitionAddressedAckTests` и остальные профильные проверки PASS. SQL и broader group/реальная приёмка отдельно.
 
-<a id="s01-accept-a1788"></a>
-
-## A1788 — 02.5 / 01.3 — КП price A → Материалы qty B — CODE READY
-
-- [ ] Существующая общая очередь, тёплый exact owner/visit и двусторонняя native dependency proof. Различные физические строки: до ACK цена A=24, количество/сумма B=30, закупка B=9, итог=94; stale/conflict/third blocked, отдельные квитанции/Undo, отказ при unknown первой/второй записи без повторения. WPF `--scoped-enter-kp-sale-material-qty-check` 3/3 PASS. Остальные пары и живой SQL отдельно.
 
 
 
@@ -2785,11 +2732,6 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1792 — 05.1 — отсутствие связей в полном native снимке — CODE READY
 
 - [ ] При полном авторитетном native snapshot с отрицательным `HasLinkedWarmTerms` прежние два обхода graph.Cells заменены адресной native проверкой архива. Повторно используются доказательство декодера и точные owner/checkpoint; для projected/linked/shared-read/ручного снимка полностью сохранён прежний обход и отдельные native роли/terms/procurement. Адресные unit-теории PASS; положительный provider-тест на закреплённой тестовой WorkCompanyPeer SKIP: база отсутствует, TLS проверен. Не считать живой SQL-проверкой; закреплённый сценарий остаётся в приёмке, общий 05.1 открыт.
-<a id="s01-accept-a1793"></a>
-
-## A1793 — 02.5 / 01.3 — примечание Материалов A → цена КП B → Материалы — CODE READY
-
-- [ ] Существующий `ExactCrossNoteMoneyTail` + `ArmAcceptedCostVisits`, точный native direct sale/qty proof другой позиции. При возврате до обеих ACK примечание A, цена/сумма B, закупка, группа/плитки/договорный итог сразу точны; stale/third запрещены. WPF `--scoped-enter-material-note-kp-sale-return-check` 4/4 PASS: ACK, unknown первой/второй, reject; отдельные квитанции/Undo, без повтора неизвестной записи. Native SQL/прочие пары отдельно.
 
 
 
@@ -2824,11 +2766,6 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 - [ ] При полном несourced parent с фиксированным этапом и exact native SQL owner/conn/tx/cursor/metadata/секции/полная позиционная карта порядок+ID и значения читаются прежним DisplayRead: повторный SELECT TOP native identity позиций 1→0. Shared MatchesDisplayOwner для sparse/historical не расширен; любое несовпадение/locked/stage/rest/неполные → прежний fallback. Адресные SqlEstimateIdentityTests PASS; marker estimate_fixed_parent_identity_shared. Не объявлять снижение 24.07s до реального замера.
 
-<a id="s01-accept-a1809"></a>
-
-## A1809 — 01.1 / 01.2 / 02.2 — связанный родитель, две строго независимые qty — CODE READY
-
-- [ ] Existing LinkedQuantitySeries с точным no-copy/no-procurement/no-act/no-movement/фиксированным этапом подключён к той же CompanyQuantity FIFO, RootSaleProjection и ReadCompanyQuantityReceipts/ConfirmNativeRoots/LinkedTerminalCurrent. Реальный controlled WPF `--scoped-linked-qty-held-check` PASS: две физические qty до ACK, обе строки, привязанный раздел и материалы/итог 80, stage_sum 17 не изменён; две exact retained own receipts/inverse, отказ/unknown без хвостового повтора. Третий корень намеренно gated во время terminal readback, supersede=false. Native fixture с точным GUID отсутствует; реальный SQL тест отдельно. Корни 4486/4485 с incoming rest copy не включены, именно реальные KP13 проблемы остаются открыты.
 
 <a id="s01-accept-a1810"></a>
 

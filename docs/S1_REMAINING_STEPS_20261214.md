@@ -567,7 +567,7 @@
 - <a id="s01-accept-545"></a>[№545](S1_ACCEPTANCE.md#s01-accept-545)
 - <a id="s01-accept-546"></a>[№546](S1_ACCEPTANCE.md#s01-accept-546)
 - <a id="s01-accept-547"></a>[№547](S1_ACCEPTANCE.md#s01-accept-547)
-- <a id="s01-accept-548"></a>[№548](S1_ACCEPTANCE.md#s01-accept-548)
+- <a id="s01-accept-548"></a>[№548](S1_COMPLETED.md#s01-accept-548)
 - <a id="s01-accept-549"></a>[№549](S1_ACCEPTANCE.md#s01-accept-549)
 - <a id="s01-accept-550"></a>[№550](S1_ACCEPTANCE.md#s01-accept-550)
 - <a id="s01-accept-551"></a>[№551](S1_ACCEPTANCE.md#s01-accept-551)

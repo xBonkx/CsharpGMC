@@ -663,6 +663,8 @@ public sealed class SqlLiteralFinancialReadbackTests
     [InlineData(4, null, "repeat-nonfirst", false, false)]
     [InlineData(2, SqlPositionNumericField.SalePrice, "ok", true, true)]
     [InlineData(3, SqlPositionNumericField.SalePrice, "ok", true, true)]
+    [InlineData(SqlWriteQueueMode.MaxPendingCommands, SqlPositionNumericField.SalePrice, "ok", true, true)]
+    [InlineData(2, SqlPositionNumericField.Quantity, "ok", true, true)]
     [InlineData(SqlWriteQueueMode.MaxPendingCommands, SqlPositionNumericField.Quantity, "ok", true, true)]
     [InlineData(3, SqlPositionNumericField.Quantity, "repeat-nonfirst", false, false)]
     [InlineData(3, SqlPositionNumericField.SalePrice, "stale-last", true, false)]

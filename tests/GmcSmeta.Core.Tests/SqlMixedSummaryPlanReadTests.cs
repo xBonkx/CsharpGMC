@@ -217,6 +217,45 @@ public sealed class SqlMixedSummaryPlanReadTests
         if(mode!="ok") Assert.Null(selection.Complete);
     }
 
+    [Fact]
+    public void LargeExactMixedCaptureReadsOnlyOneMissingOf2500NativeOperands()
+    {
+        Guid epoch=Guid.NewGuid();
+        long[] shown=Enumerable.Range(1,2500).Select(id=>(long)id).ToArray();
+        const long missingId=2499;
+        var purchases=shown.Where(id=>id%2==0).ToDictionary(id=>id,id=>id+10000);
+        var selection=new SqlMaterialMarkupOriginal.SummarySelection(null!,1,shown,purchases);
+        var operands=new SqlMaterialMarkupOriginal.OperandReader(1);
+        using var prior=ScriptedReader.Of(
+            (Names,shown.Where(id=>id%2!=0 && id!=missingId).Select(id=>Row(epoch,id,null)).ToArray()),
+            (Names,shown.Where(purchases.ContainsKey).Select(id=>Row(epoch,id,purchases[id])).ToArray()));
+        var found=new Dictionary<long,SqlMaterialMarkupOriginal>();
+        while(prior.Read())
+        {
+            long id=prior.GetInt64(14);
+            found.Add(id,operands.Read(prior,id));
+        }
+        Assert.True(selection.ReadPurchased(prior,found,operands,default));
+        Assert.False(prior.NextResult());
+        Assert.Equal(2499,found.Count);
+        selection.Finish(found,epoch,operands);
+        Assert.Null(selection.Complete);
+        Assert.Equal(new[]{missingId},selection.MissingPositions(epoch));
+        using var tail=ScriptedReader.Of((Names,[Row(epoch,missingId,null)]));
+        var complete=selection.DecodeMissing(tail,[missingId],epoch,default);
+        Assert.NotNull(complete);
+        Assert.Equal(shown,complete.Select(row=>row.PositionId));
+        Assert.Equal(2499,prior.MaterialOperandEpochReads);
+        Assert.Equal(1,tail.MaterialOperandEpochReads);
+        foreach(var entry in complete)
+        {
+            Assert.True(entry.Plan.Price.MatchesNative(Math.BitIncrement(1d)));
+            if(entry.PositionId!=missingId) Assert.Same(found[entry.PositionId],entry);
+            Assert.Equal(purchases.TryGetValue(entry.PositionId,out var pr)?(long?)pr:null,entry.ProcurementId);
+        }
+        Assert.Null(selection.MissingPositions(epoch));
+    }
+
     [Theory]
     [InlineData("wrong-procurement")]
     [InlineData("fact-zero")]

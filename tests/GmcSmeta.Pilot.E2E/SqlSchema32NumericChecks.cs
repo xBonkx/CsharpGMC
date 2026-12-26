@@ -664,19 +664,80 @@ internal static class SqlSchema32NumericChecks
         }
         void RejectPriceLikeJournalMembership(SqlPurchasePriceKeyCommand edit, bool requireProvisionalJournal = false)
         {
-            // Join a fourth pre-existing ordinary root without changing any
-            // target row. Only the complete post-journal membership can see it.
-            RejectPostTrigger(edit.Intent,edit,FormattableString.Invariant($"""
-                CREATE TRIGGER dbo.s1_fixture_price_like_after_journal ON dbo.gmc_write_operations AFTER INSERT AS
-                BEGIN
-                    SET NOCOUNT ON;
-                    UPDATE p SET name=s.name,unit=s.unit
-                    FROM dbo.positions p CROSS JOIN dbo.positions s
-                    WHERE p.id={id} AND s.id={kpIds[0]}
-                        AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{edit.Intent.OperationId:D}');
-                END;
-                """), ex=>ex is SqlWriteDependencyException && ex.Message=="Displayed cost group membership changed.",
-                formulaJournalFault:requireProvisionalJournal);
+            var before = edit.PositionIds.Append(id).Distinct().Select(position => Read(position,SqlPositionNumericField.PurchasePrice)).ToArray();
+            var mutation = FormattableString.Invariant($"""
+                UPDATE p SET name=s.name,unit=s.unit
+                FROM dbo.positions p CROSS JOIN dbo.positions s
+                WHERE p.id={id} AND s.id={kpIds[0]};
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing exact membership fault target',1;
+                """);
+            var prepared = SqlWriteExecutor.Prepare(edit.Intent,edit);
+            var unchanged = edit.Intent.Changes.All(c=>c.Expected.Equals(c.Desired));
+            Check(!requireProvisionalJournal || unchanged,"Expected an exact no-op group witness.");
+            void RequireRollback()
+            {
+                using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+                using var evidence = new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_operations WHERE operation_id=@op;",conn);
+                evidence.Parameters.Add("@op",SqlDbType.UniqueIdentifier).Value=edit.Intent.OperationId;
+                Check(Equals(evidence.ExecuteScalar(),0),"Membership fault left a durable terminal receipt.");
+                foreach(var original in before)
+                {
+                    var current=Read(original.PositionId,SqlPositionNumericField.PurchasePrice);
+                    Check(SqlPlainPositionRead.SameIdentity(original.Identity,current.Identity) &&
+                        original.Price.Equals(current.Price) && original.Formulas.Equals(current.Formulas),
+                        "Membership fault retained a changed native row or formula map.");
+                }
+            }
+            using (var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using (var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                Check(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                    "Membership drift test requires an unrecorded intent.");
+                edit.Validate(conn,tx,edit.Intent);
+                // A changed edit can induce drift after actual DML/audit, before
+                // recording; a no-op has no audit INSERT and injects after validation.
+                using var inject=new SqlCommand(unchanged ? mutation :
+                    "CREATE TRIGGER dbo.s1_fixture_price_like_before_journal ON dbo.change_log AFTER INSERT AS BEGIN SET NOCOUNT ON; " +
+                    mutation+" END;",conn,tx);
+                inject.ExecuteNonQuery();
+                var refused=false;
+                try { edit.ApplyAndRecordOwnedPurchaseGroup(conn,tx,edit.Intent); }
+                catch(SqlWriteDependencyException ex) when(ex.Message=="Displayed cost group membership changed.")
+                {
+                    Check(SqlWriteReceiptStore.Lookup(conn,tx,edit.Intent).State==
+                        (unchanged ? SqlWriteJournalState.NotRecorded : SqlWriteJournalState.Recorded),
+                        "Membership drift was rejected at an unexpected phase.");
+                    refused=true;
+                }
+                finally { if(tx.Connection is not null) tx.Rollback(); }
+                Check(refused,"Group admitted a fourth root entering after validation.");
+            }
+            RequireRollback();
+            // Separately prove the real terminal barrier with a known rollback,
+            // not a disabled guard or a retry of an uncertain COMMIT.
+            using (var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using (var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                Check(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                    "Terminal membership probe requires an unrecorded intent.");
+                edit.Validate(conn,tx,edit.Intent);
+                edit.ApplyAndRecordOwnedPurchaseGroup(conn,tx,edit.Intent);
+                Check(SqlWriteReceiptStore.Lookup(conn,tx,edit.Intent).State==SqlWriteJournalState.Recorded,
+                    "Terminal membership probe did not record its receipt.");
+                using var forbidden=new SqlCommand(mutation,conn,tx);
+                var refused=false;
+                try { forbidden.ExecuteNonQuery(); }
+                catch(SqlException ex) when(ex.Number==51005 &&
+                    ex.Message.Contains("Missing operation ownership or terminal operation",StringComparison.Ordinal))
+                { refused=true; }
+                finally { if(tx.Connection is not null) tx.Rollback(); }
+                Check(refused,"Terminal journal did not prohibit membership DML.");
+            }
+            RequireRollback();
         }
         RejectPriceLikeJournalMembership(priceLike);
         Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"=10+1");

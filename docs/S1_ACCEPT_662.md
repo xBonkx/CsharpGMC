@@ -1179,9 +1179,6 @@ Windows Release `dotnet build GmcSmeta.slnx`: 454 предупреждения /
 
 - [ ] **№953 · №20.1, совпадение строки с round_rows.** В штатном S-01 полном открытии Сводной и защищённом financial capture для ordinary nonwork КП с точным тегом round_rows=true применяется Money.Amount как КП/Материалы; тот же RoundClientRows передаётся в preview/точечный финансовый readback. Проверить ±1,005, 1,015, 3×0,335, неполные/чужие формы, «Монтаж»/комплектующие. Старый маршрут/Excel и закуп/СМР/договорные НДС/скидки/подписанные КС не менялись. False/неизвестный тег и Python float parity отдельно.
 
-<a id="s01-accept-954"></a>
-
-- [ ] **№954 · №20.2, один запрос numeric phase Сводной.** Для полного opening snapshot и >256 подходящих IDs общий native RAW qty/price/purchase/work_cost/work_sell взят из исходного ридера. SqlPositionFeedProjection.TryReadOpeningNumbers использует один owner-scoped SQL за identity/формулами с прежним предикатом/без повторной передачи пяти FLOAT. Число пакетов по коду 255/256:1→1; 257:2→1; 10 000:40→1. Дальнейший financial graph остаётся, это не полный счётчик SQL открытия и не живой замер. Проверить exact double, NULL, signed zero, неожиданный/дублированный ID, cap, partial/history/owner, retained/source fallback, budget и отсутствие повышения admission.
 
 <a id="s01-accept-955"></a>
 
@@ -1252,9 +1249,6 @@ Windows Release `dotnet build GmcSmeta.slnx`: 454 предупреждения /
   - 164/164 адресно. Общая сборка остановилась на CS0136 в App. После переименования собран только App без зависимостей, 0 ошибок, 117 предупреждений. Проверка групповой цены привязана к действующему FinancialGraph и AcceptPreparedGroupPrice.
 
 
-<a id="s01-accept-970"></a>
-
-- [ ] **№970 · Одиночный literal readback финансового графа для наценки (№14) — CODE READY, live acceptance NOT RUN.** №17.4: передача точного owner #956 и единого проверенного графа при одной обычной literal цене/количестве. Точный native term/tag recheck и Project вместо полного ReadScopedFinancialBasisForMarkupPublication. Чужой/неполный receipt, epoch, вид связи, правила, акты и формулы сохраняют полный fallback. Смешанные и системные/связанные сценарии открыты.
 
 <a id="s01-accept-971"></a>
 
@@ -1274,9 +1268,6 @@ Windows Release `dotnet build GmcSmeta.slnx`: 464 предупреждения /
 
 - [ ] **№974 · Общий каскад проверенного холодного снимка Материалов (№13) — CODE READY, live acceptance NOT RUN.** Штатная MaterialsGrid и настоящие канонические MaterialsRow на высоту+4, точные суммы разделов с первого кадра. Работник завершает форматирование; общий BindOpeningRows<T> теперь в OpeningViewport, одна коллекция, порции по 64, сохранение фокуса/выделения/прокрутки. Проверены идентичность префикса, owner, снимок и отмена; готовность записи только после полного binding. Пассивный №943 и прочие режимы не расширены.
 
-<a id="s01-accept-975"></a>
-
-- [ ] **№975 · Смешанный снимок Сводной: один SQL-пакет для планов (№17) — CODE READY, live acceptance NOT RUN.** №17.2: обычная часть декодируется из текущего CompanyQuantity resultset, только закупочные позиции — вторым resultset того же SqlCommand через канонический MaterialOperandSql. Один OperandReader budget и OrderComplete, native FLOAT/порядок сохранены. При несовпадении состава либо receipt остаётся ReadCurrent full fallback. Отдельный SELECT/roundtrip для планов убран в доказанном смешанном КП.
 
 <a id="s01-accept-976"></a>
 
@@ -1300,9 +1291,6 @@ Windows Release `dotnet build GmcSmeta.slnx`: 467 предупреждений /
 
 - [ ] **№980 · Холодные Материалы: один реальный каскад вместо отдельного предпросмотра (№13) — CODE READY, live acceptance NOT RUN.** Маршрут №943 теперь подаёт ранние строки того же снимка в PrepareCheckedMaterialsGridAsync → общий BindOpeningRows №974. Штатные колонки, канонические MaterialsRow, точные суммы разделов перед первым кадром, высота+4, остальное по 64 в той же коллекции. Удалены отдельные DTO/XAML/привязка. Hidden prewarm ждёт клика/размера, проверяет курсор, сокрытие stale/failed, при подмене только проверенная замена без повтора SQL. Другие виды/фильтры/вкладки отдельно.
 
-<a id="s01-accept-981"></a>
-
-- [ ] **№981 · Два независимых qty/price: один адресный readback финансового графа (№17) — CODE READY, live acceptance NOT RUN.** №17.4: два разных корня обычного КП, обе точные receipt/session и own-only окно; четыре свежих raw числовых originals включая untouched companion уже в ReadCellOriginals, fresh identity, отсутствие stage/act и точные rules+RoundRows. Один terms SELECT и общий Project вместо широкого перечитывания. Иные серии/системные/связанные и сомнительное окно → full fallback.
 
 <a id="s01-accept-982"></a>
 
@@ -1332,9 +1320,6 @@ Windows Release `dotnet build GmcSmeta.slnx`: 469 предупреждений /
 
 Windows Release `dotnet build GmcSmeta.slnx`: 469 предупреждений / 0 ошибок. Адресные xUnit 230/233 PASS, 0 пропусков. Три прежних source-сбоя EstimateReloadSchedulingSourceTests.Audit2500ReusesStageRowsRestoresEscapeAndPreparesGroupsOffDispatcher, SqlMaterialsPlannedPurchaseTests.SummaryIndentForARegularSystemPositionDoesNotBlockIdentityInput и ScopedMaterialsFeedSourceTests.SupplierRequestUsesTheEstimateOwnerAndChecksExactAckAndUndo воспроизведены с исходными src 8df537f и тем же тестовым бинарником. 14 golden ожиданий независимо сверены CPython. Живая SQL/WPF на 2500+ строк/двух клиентах, полный прогон и №785 не выполнялись.
 
-<a id="s01-accept-988"></a>
-
-- [ ] **№988 · Адресная сверка смешанной серии qty/price в разных корнях КП (№14) — CODE READY, live acceptance NOT RUN.** №17.4: 3–128 независимых обычных literal roots, native FIFO budget, точное окно receipt в порядке, session/owner, обе величины каждого корня включая raw companions, точные rules. Общая проверка AllowsIndependentRepeatOf по двум индексам за O(sum dependencies), одна terms SELECT и один Project. Повтор корня, немикс, больше бюджета, чужая/частичная/неизвестная или reordered receipt, collision между любыми элементами → full fallback.
 
 <a id="s01-accept-989"></a>
 
