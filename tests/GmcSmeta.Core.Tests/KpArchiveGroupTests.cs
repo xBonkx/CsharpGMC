@@ -106,6 +106,47 @@ public sealed class KpArchiveGroupTests
         Assert.Equal(new[] { first }, SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, [root, first]));
     }
     [Fact]
+    public void LinkedHistoricalRestoreOffersOnlyTheRootWithItsExactActiveParentAndSingleLegalCard()
+    {
+        var parent = Root(7);
+        var linked = Root() with { BaseContractId = 7, KpArchivedOn = "2026-12-24",
+            LegalIdentity = new(9, true, "Historical card", "", null, "") };
+        static DocRow[]? Select(DocRow root, params DocRow[] other) =>
+            SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, other.Prepend(root));
+
+        Assert.Empty(Select(linked, parent)!);
+        Assert.Empty(Select(linked with { BaseContractId = null })!);
+        Assert.Empty(Select(linked with { LegalIdentity = parent.LegalIdentity }, parent)!);
+        Assert.Null(Select(linked));
+        Assert.Null(Select(linked, parent, parent));
+        foreach (var bad in new[]
+        {
+            linked with { KpArchivedOn = "" }, linked with { Locked = true }, linked with { StageNo = 5 },
+            linked with { StageRest = true }, linked with { BaseContractId = linked.Id },
+            linked with { LegalIdentity = linked.LegalIdentity! with { ActiveCard = false } },
+            linked with { LegalIdentity = linked.LegalIdentity! with { AnnexNumber = "A" } },
+            linked with { LegalIdentity = linked.LegalIdentity! with { CompanyId = 2 } },
+            linked with { LegalIdentity = null }
+        })
+            Assert.Null(Select(bad, parent));
+        foreach (var bad in new[]
+        {
+            parent with { ObjectId = 8 }, parent with { CompanyId = 2 }, parent with { Locked = true },
+            parent with { Kind = "main" }, parent with { KpArchivedOn = linked.KpArchivedOn },
+            parent with { StageOf = 60 }, parent with { StageNo = 2 }, parent with { BaseContractId = 50 },
+            parent with { LegalIdentity = linked.LegalIdentity }
+        })
+            Assert.Null(Select(linked, bad));
+        Assert.Null(Select(linked, parent, Stage(11)));
+        Assert.Null(Select(linked, parent, Root(33) with { BaseContractId = linked.Id }));
+        Assert.Null(Select(linked, parent, Root(33) with { BaseContractId = parent.Id }));
+        Assert.Null(Select(linked, parent, Root(33) with { StageOf = parent.Id }));
+        Assert.Null(Select(linked, parent, Root(33) with { ObjectId = 9, LegalIdentity = linked.LegalIdentity }));
+        Assert.Null(Select(linked, parent, Root(33) with { Kind = "dop", Locked = true,
+            BaseContractId = parent.Id, LegalIdentity = linked.LegalIdentity }));
+    }
+
+    [Fact]
     public void RetainedStageMustPreserveExactNativeNullMarkerOrAbsence()
     {
         Func<bool,bool,string?,bool> matches=SqlServerWorkspace.SqlKpArchiveCommand.MatchesRetainedMarker;

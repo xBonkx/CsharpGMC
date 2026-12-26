@@ -1040,16 +1040,24 @@ internal static class SqlSchema32NoteWriterChecks
                     GmcSmeta.Core.Domain.Workspace.ReadDocumentMetadata(c, otherContract, token, t);
                 var historical = SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, t, token) =>
                     (Cursor: SqlFeedSnapshot.CaptureSchema32ReadCursor(c, t, token),
-                     Document: ReadHistorical(c, t, token) ?? throw new InvalidOperationException("Missing linked archived KP.")),
+                     Document: ReadHistorical(c, t, token) ?? throw new InvalidOperationException("Missing linked archived KP."),
+                     Parent: GmcSmeta.Core.Domain.Workspace.ReadDocumentMetadata(c, structuralContract, token, t)
+                        ?? throw new InvalidOperationException("Missing linked archived KP parent.")),
                     default).GetAwaiter().GetResult();
                 Check(historical.Document.IsKpArchived && historical.Document.BaseContractId == structuralContract &&
                     historical.Document.KpArchivedOn == historicalKpMarker[..32],
                     "Historical restore fixture is not the expected linked archived KP.");
+                var selectedHistorical = SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(
+                    historical.Document, [historical.Document, historical.Parent]);
+                Check(selectedHistorical is { Length: 0 }, "UI gate refused the valid native historical owner.");
                 SqlServerWorkspace.SqlKpArchiveCommand CaptureRestore(Guid session) =>
                     SqlServerWorkspace.SqlKpArchiveCommand.CaptureAsync(cs, nonce, historical.Cursor,
-                        historical.Document, Guid.NewGuid(), session).GetAwaiter().GetResult();
+                        historical.Document, Guid.NewGuid(), session, stages: selectedHistorical).GetAwaiter().GetResult();
                 var restore = CaptureRestore(owner);
                 var staleRestore = CaptureRestore(staleWriterSession);
+                SqlKpHistoricalArchiveChecks.CheckStaleOwners(conn, nonce, restore, historical.Parent.Id,
+                    historical.Document.LegalIdentity?.AgreementId ?? throw new InvalidOperationException("Missing legal owner."));
+                Pass("s1_schema32_kp_historical_link_stale_native_parent_card_refusal");
                 CheckMarkerWriteWithNoCount(restore);
                 using (var faultTx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
                 {
@@ -1077,6 +1085,9 @@ internal static class SqlSchema32NoteWriterChecks
                         Check(SqlWriteReceiptStore.Lookup(conn, faultTx, restore.Intent).State == SqlWriteJournalState.Recorded,
                             "Restore fault was not caught after recording the provisional receipt.");
                     }
+                    catch (SqlException error) when (error.Number == 51005 &&
+                        error.Message.Contains("Missing operation ownership or terminal operation", StringComparison.Ordinal))
+                    { } // The exact terminal business guard can refuse before the postimage read.
                     finally { faultTx.Rollback(); }
                 }
                 var restoreAck = SqlWriteExecutor.Execute(cs, restore.Intent, restore);
@@ -1087,6 +1098,7 @@ internal static class SqlSchema32NoteWriterChecks
                 {
                     var current = ReadHistorical(c, t, token);
                     return current == (historical.Document with { KpArchivedOn = "" }) &&
+                        GmcSmeta.Core.Domain.Workspace.ReadDocumentMetadata(c, structuralContract, token, t) == historical.Parent &&
                         restore.IsPublishedMarker(c, t, current, owner, restoreAck, token);
                 }, default).GetAwaiter().GetResult(), "Restore did not remove the marker and preserve the original document.");
                 Check(SqlWriteExecutor.Execute(cs, staleRestore.Intent, staleRestore).State == SqlWriteExecutionState.Rejected,

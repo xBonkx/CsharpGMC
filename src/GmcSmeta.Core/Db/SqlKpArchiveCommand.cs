@@ -29,9 +29,12 @@ public static partial class SqlServerWorkspace
         private readonly Dictionary<int, KpArchiveState> originals;
         private readonly string? marker;
         private readonly string? originalRestProof;
+        private sealed record HistoricalLinkProof(long? BaseId, long? AgreementId, string Digest);
+        private readonly HistoricalLinkProof? originalLinkProof;
 
         private SqlKpArchiveCommand(string nonce, SqlWriteFeedCursor cursor, int documentId,
-            Dictionary<int, KpArchiveState> before, string? restProof, bool archive, Guid operation, Guid session, bool retainsActiveStages)
+            Dictionary<int, KpArchiveState> before, string? restProof, HistoricalLinkProof? linkProof,
+            bool archive, Guid operation, Guid session, bool retainsActiveStages)
         {
             if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || cursor.IsPartial)
                 throw new SqlWriteDependencyException("Требуется подтверждённый снимок архива КП.");
@@ -40,6 +43,7 @@ public static partial class SqlServerWorkspace
             DocumentId = documentId;
             originals = before;
             originalRestProof = restProof;
+            originalLinkProof = linkProof;
             DocumentIds = Array.AsReadOnly(before.Keys.Order().ToArray());
             Archive = archive;
             RetainsActiveStages = retainsActiveStages;
@@ -54,6 +58,8 @@ public static partial class SqlServerWorkspace
                     new(Target(p.Key, "kp_archive_key_exists"), SqlWriteValue.From(p.Value.MarkerExists))
                 }).Concat(restProof is null ? [] : [
                     new SqlWriteExpectation(Target(documentId, "kp_archive_rest_original"), SqlWriteValue.From(restProof))
+                ]).Concat(linkProof is null ? [] : [
+                    new SqlWriteExpectation(Target(documentId, "kp_archive_link_original"), SqlWriteValue.From(linkProof.Digest))
                 ]), protocolEpoch: cursor.ProtocolEpoch);
         }
 
@@ -70,12 +76,39 @@ public static partial class SqlServerWorkspace
                 throw new SqlWriteDependencyException("КП больше не находится в архиве.");
         }
 
+        internal static bool IsLinkedHistoricalRestore(DocRow root) => root.IsKpArchived &&
+            (root.BaseContractId.HasValue || root.LegalIdentity?.AgreementId is not null);
+
+        // Only historical root-only links have this marker-only inverse.
+        // Navigation is a candidate filter: the writer proves the same native
+        // links, legal card version and entire bounded incoming set again.
+        private static bool HistoricalLinkCandidate(DocRow root, IEnumerable<DocRow> documents)
+        {
+            if (root is not { Id: > 0, ObjectId: > 0, Kind: "kp", IsKpArchived: true, Locked: false,
+                    StageOf: null, StageNo: 0, StageRest: false } ||
+                root.LegalIdentity is not { AnnexNumber: "" } legal ||
+                root.BaseContractId is <= 0 || root.BaseContractId == root.Id ||
+                legal.AgreementId is <= 0 ||
+                legal.AgreementId.HasValue && (!legal.ActiveCard || legal.CompanyId != root.CompanyId) ||
+                documents.Any(d => d.StageOf == root.Id || d.BaseContractId == root.Id ||
+                    legal.AgreementId.HasValue && d.Id != root.Id && d.LegalIdentity?.AgreementId == legal.AgreementId))
+                return false;
+            if (root.BaseContractId is not int parentId) return true;
+            var parents = documents.Where(d => d.Id == parentId).ToArray();
+            return parents is [{ Kind: "kp", Locked: false, StageOf: null, StageNo: 0, StageRest: false,
+                    BaseContractId: null, IsKpArchived: false, LegalIdentity: { AgreementId: null, AnnexNumber: "" } } parent] &&
+                parent.ObjectId == root.ObjectId && parent.CompanyId == root.CompanyId &&
+                !documents.Any(d => d.StageOf == parentId || d.BaseContractId == parentId && d.Id != root.Id);
+        }
+
         // Separate restore of an historically archived root with active dependents
         // is preserved. If any stage is archived, only the complete eligible group
         // may be restored; never publish an active root with archived children.
         internal static DocRow[]? SelectDisplayedStages(DocRow root, IEnumerable<DocRow> documents)
         {
             var stages = documents.Where(d => d.StageOf == root.Id).OrderBy(d => d.Id).ToArray();
+            if (IsLinkedHistoricalRestore(root))
+                return stages.Length == 0 && HistoricalLinkCandidate(root, documents) ? [] : null;
             var historical = root.IsKpArchived && stages.All(d => !d.IsKpArchived);
             bool Eligible(DocRow d) => d.Id > 0 && d.ObjectId == root.ObjectId && d.Kind == "kp" &&
                 d.Locked == d.StageRest && d.BaseContractId is null && d.CompanyId == root.CompanyId &&
@@ -119,8 +152,8 @@ public static partial class SqlServerWorkspace
                 var archive = !doc.IsKpArchived;
                 var retainsActive = !archive && requested.Length != 0 && requested.All(d=>!d.IsKpArchived);
                 var before = ReadStates(conn, tx, doc.Id, expected.Select(d => d.Id).ToArray(), archive,
-                    out var restProof, snapshot: true, token: ct, retainsActiveStages:retainsActive);
-                return new SqlKpArchiveCommand(nonce, cursor, doc.Id, before, restProof, archive, operation, session,retainsActive);
+                    out var restProof, out var linkProof, snapshot: true, token: ct, retainsActiveStages:retainsActive);
+                return new SqlKpArchiveCommand(nonce, cursor, doc.Id, before, restProof, linkProof, archive, operation, session,retainsActive);
             }, token);
         }
 
@@ -168,10 +201,11 @@ public static partial class SqlServerWorkspace
         }
 
         private static Dictionary<int, KpArchiveState> ReadStates(SqlConnection conn, SqlTransaction tx,
-            int root, IReadOnlyList<int> ids, bool archive, out string? restProof, bool snapshot = false,
+            int root, IReadOnlyList<int> ids, bool archive, out string? restProof, out HistoricalLinkProof? linkProof, bool snapshot = false,
             CancellationToken token = default, bool retainsActiveStages=false)
         {
             restProof = null;
+            linkProof = null;
             var group = ids.Count > 1;
             if (group && !MatchesCompleteGroupMembership(conn, tx, root, ids, snapshot))
                 throw new SqlWriteDependencyException("Состав этапов КП изменился.");
@@ -209,11 +243,122 @@ public static partial class SqlServerWorkspace
                     restProof = SqlServerStages.ReadRestArchiveProof(conn, tx, root, restId, token);
                 }
             }
+            if (!archive && !group)
+                linkProof = ReadHistoricalLinkProof(conn, tx, root, owner, snapshot, token);
             // Also verify original independent roots for signed/foreign acts,
             // not just grouped roots. This proof applies before/after journal.
             RequireGroupGraph(conn, tx, root, ids.Count);
             return states;
         }
+
+        // A linked archived KP is not an ordinary independent document. Its
+        // marker may be removed only when every referenced native owner is
+        // known. More involved legal families/paired documents remain closed.
+        // Reuse the same graph, exact membership and native header readers as
+        // the existing KP/group route, before and after the journal.
+        private static HistoricalLinkProof? ReadHistoricalLinkProof(SqlConnection conn, SqlTransaction tx,
+            int root, KpArchiveState owner, bool snapshot, CancellationToken token)
+        {
+            var agreement = owner.Header[^2].Value as long?;
+            var parentId = owner.BaseContractId;
+            if (owner.Header[^1].Value is not (null or "") ||
+                owner.Header[^2].Value is not (null or long) || agreement is <= 0 ||
+                parentId is <= 0 or > int.MaxValue || parentId == root)
+                throw InvalidHistoricalLink();
+            if (agreement is null && parentId is null) return null;
+            if (owner.ObjectArchived != false ||
+                !SqlExcelCreateCommand.ReviewedLegalShape(conn, tx, token, ds: true, firstMain: true) ||
+                !MatchesGroupMembership(conn, tx, root, [root], snapshot))
+                throw InvalidHistoricalLink();
+
+            KpArchiveState? parent = null;
+            if (parentId is long baseId)
+            {
+                var id = checked((int)baseId);
+                if (!MatchesGroupMembership(conn, tx, id, [id, root], snapshot))
+                    throw InvalidHistoricalLink();
+                parent = ReadKpArchiveState(conn, tx, id, KpArchiveKey(id), archive: false, legalEnabled: true,
+                    snapshot: snapshot);
+                if (parent.ObjectId != owner.ObjectId || parent.ObjectArchived != false ||
+                    parent.Locked != false || parent.StageRest != false || parent.BaseContractId is not null ||
+                    parent.StageOf is not null || parent.Marker is not null || !parent.Header[2].Equals(owner.Header[2]) ||
+                    parent.Header[4].Value is not (null or 0) || parent.Header[20].Value is not null ||
+                    parent.Header[^2].Value is not null || parent.Header[^1].Value is not (null or ""))
+                    throw InvalidHistoricalLink();
+                RequireGroupGraph(conn, tx, id, 1);
+            }
+
+            string? legalVersion = null;
+            string? legalNumber = null;
+            var hold = snapshot ? "" : ",HOLDLOCK";
+            if (agreement is long card)
+            {
+                // Exact same-object active legal card, with no files or
+                // migration-era edges. The existing rowversion binds the
+                // native legal header without treating display text as evidence.
+                using var cmd = new SqlCommand($"""
+                    SELECT a.company_id,CONVERT(varchar(16),a.row_version,2),a.number
+                    FROM dbo.agreements a WITH(FORCESEEK{hold})
+                    WHERE a.id=@agreement AND a.object_id=@object AND a.archived=0
+                      AND EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.agreements',N'U')
+                        AND name=N'row_version' AND system_type_id=TYPE_ID(N'timestamp') AND user_type_id=system_type_id
+                        AND max_length=8 AND is_nullable=0 AND is_computed=0)
+                      AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links WITH(FORCESEEK(IX_s1_subject_migration(agreement_id)){hold})
+                        WHERE agreement_id=@agreement)
+                      AND NOT EXISTS(SELECT 1 FROM dbo.agreement_files WITH(FORCESEEK(IX_s1_agreement_files_history(agreement_id)){hold})
+                        WHERE agreement_id=@agreement);
+                    SELECT TOP(2) id FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_member(agreement_id)){hold})
+                        WHERE agreement_id=@agreement ORDER BY id;
+                    """, conn, tx);
+                cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = card;
+                cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = owner.ObjectId;
+                using var cancellation = SqlReadCancellation.Register(cmd, token);
+                using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+                if (!reader.Read() || !owner.Header[2].MatchesNative(reader.IsDBNull(0) ? null : reader.GetValue(0)) ||
+                    reader.IsDBNull(1) || reader.GetString(1) is not { Length: 16 } version || reader.IsDBNull(2))
+                    throw InvalidHistoricalLink();
+                legalVersion = version;
+                legalNumber = reader.GetString(2);
+                if (reader.Read() || !reader.NextResult() || !reader.Read() ||
+                    SqlInteger.RequireInt64(reader.GetValue(0)) != root || reader.Read() || reader.NextResult())
+                    throw InvalidHistoricalLink();
+            }
+            // Legal and historical KS-3 ledgers or registered attachments
+            // may retain evidence even when no current act/member exists.
+            // Reuse the canonical meta keys, excluding all such owners.
+            using (var history = new SqlCommand($"""
+                SELECT CONVERT(bit, CASE WHEN
+                    NOT EXISTS(SELECT 1 FROM dbo.attachments WITH(FORCESEEK(IX_s1_attachments_owner(contract_id)){hold}) WHERE contract_id=@root)
+                    AND NOT EXISTS(SELECT 1 FROM dbo.attachments WITH(FORCESEEK(IX_s1_attachments_owner(contract_id)){hold}) WHERE contract_id=@parent)
+                    AND NOT EXISTS(SELECT 1 FROM dbo.meta WITH(FORCESEEK{hold}) WHERE [key] IN
+                        (@rootOpening,@baseOpening,@legalOpening,@ks3,@order,@deductions,@initial))
+                    THEN 1 ELSE 0 END);
+                """, conn, tx))
+            {
+                history.Parameters.Add("@root", SqlDbType.BigInt).Value = root;
+                history.Parameters.Add("@parent", SqlDbType.BigInt).Value = (object?)parentId ?? DBNull.Value;
+                string Opening(string? number) => SqlServerKsContractScope.OpeningKey(owner.ObjectId, number?.Trim() ?? "");
+                var rootOpening = Opening(owner.Header[0].Value as string);
+                // Repeated known keys preserve the exact negative predicate
+                // without an unproved address when an optional link is absent.
+                void Key(string parameter, string? key) =>
+                    history.Parameters.Add(parameter, SqlDbType.NVarChar, 512).Value = key ?? rootOpening;
+                Key("@rootOpening", rootOpening);
+                Key("@baseOpening", parent is null ? null : Opening(parent.Header[0].Value as string));
+                Key("@legalOpening", legalNumber is null ? null : Opening(legalNumber));
+                Key("@ks3", agreement is long k1 ? SqlServerKsExplicitGroups.Key(k1) : null);
+                Key("@order", agreement is long k2 ? SqlServerKsExplicitGroups.OrderKey(k2) : null);
+                Key("@deductions", agreement is long k3 ? SqlServerKsExplicitGroups.OptionalDeductionsKey(k3) : null);
+                Key("@initial", agreement is long k4 ? SqlServerKsInitialCosts.Key(k4) : null);
+                using var cancellation = SqlReadCancellation.Register(history, token);
+                if (!SqlFlag.Require(SqlReadCancellation.Scalar(history, token))) throw InvalidHistoricalLink();
+            }
+            return new(parentId, agreement, SqlActSignatureCommand.Digest(new
+                { Root = root, owner.ObjectId, Base = parentId, Agreement = agreement, parent, legalVersion }));
+        }
+
+        private static SqlWriteDependencyException InvalidHistoricalLink() =>
+            new("Не подтверждены действующая карточка, исходное КП или полный состав исторических связей. Подписанные и другие связанные документы не изменены.");
 
         private static void RequireGroupGraph(SqlConnection conn, SqlTransaction tx, int root, int count)
         {
@@ -242,8 +387,9 @@ public static partial class SqlServerWorkspace
             Dictionary<int,KpArchiveState> observed;
             try
             {
-                observed=ReadStates(conn,tx,DocumentId,DocumentIds,Archive,out _,snapshot:true,token:token,
+                observed=ReadStates(conn,tx,DocumentId,DocumentIds,Archive,out _,out var linkProof,snapshot:true,token:token,
                     retainsActiveStages:RetainsActiveStages);
+                if (linkProof != originalLinkProof) return false;
             }
             catch (Exception ex) when (ex is InvalidOperationException or DBConcurrencyException or System.IO.InvalidDataException)
             { return false; }
@@ -299,10 +445,22 @@ public static partial class SqlServerWorkspace
             return new(new[] {
                 new SqlWriteScopeRequest(new(SqlWriteEntity.Object, ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
                 new SqlWriteScopeRequest(new(SqlWriteEntity.Object, ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared)
-            }.Concat(DocumentIds.SelectMany(id => new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Structure,
+            }.Concat(HistoricalLinkScopes()).Concat(DocumentIds.SelectMany(id => new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Structure,
                 SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership, SqlWriteScopeRole.Aggregate }
                 .Select(role => new SqlWriteScopeRequest(new(SqlWriteEntity.Contract, id, role), SqlWriteLockMode.Exclusive))
                 .Append(SqlPlainPositionRead.FieldScope(Target(id, "kp_archive_marker"), SqlWriteLockMode.Exclusive)))));
+        }
+
+        private IEnumerable<SqlWriteScopeRequest> HistoricalLinkScopes()
+        {
+            if (originalLinkProof is not { } link) yield break;
+            if (link.BaseId is long parent)
+                foreach (var role in new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Structure,
+                    SqlWriteScopeRole.Membership, SqlWriteScopeRole.Aggregate })
+                    yield return new(new(SqlWriteEntity.Contract, parent, role), SqlWriteLockMode.Shared);
+            if (link.AgreementId is long card)
+                foreach (var role in new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership })
+                    yield return new(new(SqlWriteEntity.Agreement, card, role), SqlWriteLockMode.Shared);
         }
 
         public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
@@ -316,7 +474,8 @@ public static partial class SqlServerWorkspace
         internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
         {
             RequireIntent(intent);
-            var before = ReadStates(conn, tx, DocumentId, DocumentIds, Archive, out var beforeRestProof,retainsActiveStages:RetainsActiveStages);
+            var before = ReadStates(conn, tx, DocumentId, DocumentIds, Archive, out var beforeRestProof,out var beforeLinkProof,retainsActiveStages:RetainsActiveStages);
+            if (beforeLinkProof != originalLinkProof) throw InvalidHistoricalLink();
             if (!StringComparer.Ordinal.Equals(originalRestProof, beforeRestProof))
                 throw new SqlWriteDependencyException("Изменились исходные количества или строки остатка.");
             foreach (var (id, native) in before)
@@ -330,7 +489,9 @@ public static partial class SqlServerWorkspace
             var receipt = new SqlWriteReceipt(intent, before.Where(p=>WritesMarker(p.Key)).Select(p => new SqlWriteAppliedChange(
                 Target(p.Key, "kp_archive_marker"), SqlWriteValue.From(p.Value.Marker), SqlWriteValue.From(marker))));
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-            var after = ReadStates(conn, tx, DocumentId, DocumentIds, Archive, out var afterRestProof,retainsActiveStages:RetainsActiveStages);
+            var after = ReadStates(conn, tx, DocumentId, DocumentIds, Archive, out var afterRestProof,out var afterLinkProof,retainsActiveStages:RetainsActiveStages);
+            if (afterLinkProof != beforeLinkProof)
+                throw new DBConcurrencyException("Изменились исторические связи КП после записи.");
             if (!StringComparer.Ordinal.Equals(beforeRestProof, afterRestProof) ||
                 DocumentIds.Any(id => !SameNativeState(WritesMarker(id)?before[id] with { MarkerExists = Archive, Marker = marker }:before[id], after[id])))
                 throw new DBConcurrencyException("Состояние КП или этапов изменилось при записи в архиве.");

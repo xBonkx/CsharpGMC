@@ -26,6 +26,43 @@ public sealed class KpArchiveLegalPostimageTests
     }
 
     [Fact]
+    public void HistoricalLinkedRestoreReusesMarkerWriterWithExactNativeLegalWitnessAndReadback()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.Core/Db/SqlKpArchiveCommand.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var core = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var witness = core[core.IndexOf("private static HistoricalLinkProof? ReadHistoricalLinkProof(", StringComparison.Ordinal)..
+            core.IndexOf("private static void RequireGroupGraph(", StringComparison.Ordinal)];
+        Assert.Contains("MatchesGroupMembership(conn, tx, root, [root], snapshot)", witness);
+        Assert.Contains("MatchesGroupMembership(conn, tx, id, [id, root], snapshot)", witness);
+        Assert.Contains("ReadKpArchiveState(conn, tx, id, KpArchiveKey(id)", witness);
+        Assert.Contains("parent.Locked != false", witness);
+        Assert.Contains("RequireGroupGraph(conn, tx, id, 1)", witness);
+        Assert.Contains("a.id=@agreement AND a.object_id=@object AND a.archived=0", witness);
+        Assert.Contains("a.row_version", witness);
+        Assert.Contains("IX_s1_subject_member(agreement_id)", witness);
+        Assert.Contains("IX_s1_subject_migration(agreement_id)", witness);
+        Assert.Contains("IX_s1_agreement_files_history(agreement_id)", witness);
+        Assert.Contains("IX_s1_attachments_owner(contract_id)", witness);
+        Assert.Contains("SqlServerKsInitialCosts.Key", witness);
+        Assert.Contains("SqlServerKsExplicitGroups.Key", witness);
+        Assert.Contains("SqlServerKsContractScope.OpeningKey", witness);
+        Assert.Contains("HistoricalLinkScopes()", core);
+        Assert.Contains("SqlWriteEntity.Agreement, card, role), SqlWriteLockMode.Shared", core);
+        Assert.Contains("beforeLinkProof != originalLinkProof", core);
+        Assert.Contains("linkProof != originalLinkProof", core);
+        var journal = core.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
+        Assert.True(journal >= 0 && core.IndexOf("afterLinkProof != beforeLinkProof", StringComparison.Ordinal) > journal);
+        var ui = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/MainWindow.KpArchive.cs"));
+        Assert.Contains("CanStartDocumentMutation(retainedBase)", ui);
+        Assert.Contains("DocumentLocallyCurrent(retainedBase)", ui);
+        Assert.Contains("RunOwnedKpArchive(doc, nonce)", ui);
+        Assert.DoesNotContain("BumpRevision", core);
+    }
+
+    [Fact]
     public void ArchiveVerifiesLegalHeaderInsideItsExistingAfterAuditProbe()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);
@@ -240,7 +277,7 @@ public sealed class KpArchiveLegalPostimageTests
         Assert.Contains("else if (!before.MarkerExists || before.Marker is null)", adapter);
         Assert.Contains("archive: archive, legalEnabled: true", adapter);
         Assert.Contains("MarkerExists = Archive, Marker = marker", adapter);
-        Assert.Contains("observed=ReadStates(conn,tx,DocumentId,DocumentIds,Archive,out _,snapshot:true", adapter);
+        Assert.Contains("observed=ReadStates(conn,tx,DocumentId,DocumentIds,Archive,out _,out var linkProof,snapshot:true", adapter);
         Assert.Contains("var native=observed[id];", adapter);
         Assert.Contains("!MatchesRetainedMarker(originals[id].MarkerExists,native.MarkerExists,native.Marker)",adapter);
         Assert.Contains("if (!reader.Read()) return !reader.NextResult() && !archive;", adapter);

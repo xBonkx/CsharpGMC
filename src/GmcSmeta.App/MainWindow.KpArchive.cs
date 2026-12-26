@@ -44,9 +44,15 @@ public partial class MainWindow
             !_objects.Any(o => o.Id == doc.ObjectId && !o.Archived) ||
             !DocumentLocallyCurrent(doc) || !CanStartDocumentMutation(doc)) return;
         var stages = SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(doc, _docs);
-        if (stages is null || !stages.All(CanStartDocumentMutation))
+        var historicalLink = SqlServerWorkspace.SqlKpArchiveCommand.IsLinkedHistoricalRestore(doc);
+        var retainedBase = historicalLink && doc.BaseContractId is int baseId
+            ? _docs.FirstOrDefault(d => d.Id == baseId) : null;
+        if (stages is null || !stages.All(CanStartDocumentMutation) ||
+            retainedBase is not null && !CanStartDocumentMutation(retainedBase))
         {
-            StatusText.Text = "Не подтверждён полный доступный набор этапов КП.";
+            StatusText.Text = historicalLink
+                ? "Не подтверждены исходное КП, юридические связи или готовность связанных документов. Архив не изменён."
+                : "Не подтверждён полный доступный набор этапов КП.";
             return;
         }
         var members = stages.Prepend(doc).ToArray();
@@ -67,8 +73,10 @@ public partial class MainWindow
         var page = PageHost.Content;
         bool CurrentOwner() => !_startupClosed && connection == _sqlConnectionString && nonce == ScopedShellNonce &&
             generation == _estimateOpenGeneration && dataGeneration == _navigationDataGeneration &&
-            ReferenceEquals(PageHost.Content, page) && members.All(DocumentLocallyCurrent) && !ArchiveSharesBusyShell();
+            ReferenceEquals(PageHost.Content, page) && members.All(DocumentLocallyCurrent) &&
+            (retainedBase is null || DocumentLocallyCurrent(retainedBase)) && !ArchiveSharesBusyShell();
         bool Current() => CurrentOwner() && members.All(CanStartDocumentMutation) &&
+            (retainedBase is null || CanStartDocumentMutation(retainedBase)) &&
             SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(doc, _docs) is { } currentStages &&
             currentStages.Select(d => d.Id).SequenceEqual(stages.Select(d => d.Id));
         try
@@ -85,7 +93,8 @@ public partial class MainWindow
                             "\n\nПапка и остальные документы не изменятся."
                         : command.Archive
                             ? $"Перенести только КП «{doc.NavigationName}» в архив?\n\nПапка и остальные документы останутся в работе. Все данные КП сохранятся."
-                            : $"Вернуть КП «{doc.NavigationName}» в работу в исходной папке?",
+                            : $"Вернуть КП «{doc.NavigationName}» в работу в исходной папке?" +
+                                (historicalLink ? "\n\nИсходное КП и юридические связи сохраняются. Изменится только отметка архива." : ""),
                     command.Archive ? "Архивирование КП" : "Возврат КП в работу", MessageBoxButton.YesNo, MessageBoxImage.Question,
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (!Current() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
@@ -342,8 +351,15 @@ public partial class MainWindow
         if ((nonce is null ? SqlWritesEnabled : !doc.IsStage && !doc.StageRest) &&
             _objects.Any(o => o.Id == doc.ObjectId && !o.Archived))
         {
+            var linked = nonce is not null && SqlServerWorkspace.SqlKpArchiveCommand.IsLinkedHistoricalRestore(doc);
             var restore = new Button { Content = "Вернуть КП в работу…",
+                IsEnabled = !linked || SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(doc, _docs) is not null,
                 Style = (Style)FindResource("PythonToolbarButton"), HorizontalAlignment = HorizontalAlignment.Left };
+            if (!restore.IsEnabled)
+            {
+                restore.ToolTip = "Не подтверждены исходное КП или юридические связи.";
+                ToolTipService.SetShowOnDisabled(restore, true);
+            }
             restore.Click += (_, _) =>
             {
                 if (!ReferenceEquals(PageHost.Content, panel) || _openDocumentId != doc.Id ||
