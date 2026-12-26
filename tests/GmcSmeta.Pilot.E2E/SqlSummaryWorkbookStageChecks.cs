@@ -497,6 +497,7 @@ internal static class SqlSummaryWorkbookStageChecks
         Check(SameUnrelated(unrelated,native,root) && native.Positions[root]==expected &&
             retained.ProcurementId==original.ProcurementId && retained.NativeDigest==original.NativeDigest &&
             retained.Supplier==supplier && row.Id==retained.ProcurementId &&
+            original.Supplier is {} oldDirectory && native.Suppliers.TryGetValue(oldDirectory.Name,out var oldId) && oldId==oldDirectory.Id &&
             row.SupplierId==retained.Supplier?.Id && row.Name==retained.Supplier?.Name &&
             row.UpdatedAt==retained.UpdatedAt && row.UpdatedBy==retained.UpdatedBy,
             "Retained plan lost its physical identity, native source digest, or exact current supplier/touch.");
