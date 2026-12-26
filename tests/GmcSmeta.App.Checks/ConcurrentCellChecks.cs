@@ -89,7 +89,7 @@ internal static class ConcurrentCellChecks
         void Reload()
         {
             var task = (Task)typeof(EstimateView).GetMethod("ReloadDocumentAsync", Private)!
-                .Invoke(page, new object[] { false, false })!;
+                .Invoke(page, new object?[] { false, false, null, System.Threading.CancellationToken.None, null })!;
             Program.PumpUntil(() => task.IsCompleted && Idle(), "authoritative readback");
             task.GetAwaiter().GetResult(); StopTimer();
         }
