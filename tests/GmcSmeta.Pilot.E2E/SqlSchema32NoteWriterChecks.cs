@@ -1110,9 +1110,19 @@ internal static class SqlSchema32NoteWriterChecks
                 var selectedHistorical = SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(
                     historical.Document, [historical.Document, historical.Parent]);
                 Check(selectedHistorical is { Length: 0 }, "UI gate refused the valid native historical owner.");
-                SqlServerWorkspace.SqlKpArchiveCommand CaptureRestore(Guid session) =>
-                    SqlServerWorkspace.SqlKpArchiveCommand.CaptureAsync(cs, nonce, historical.Cursor,
-                        historical.Document, Guid.NewGuid(), session, stages: selectedHistorical).GetAwaiter().GetResult();
+                SqlServerWorkspace.SqlKpArchiveCommand CaptureRestore(Guid session)
+                {
+                    try
+                    {
+                        return SqlServerWorkspace.SqlKpArchiveCommand.CaptureAsync(cs, nonce, historical.Cursor,
+                            historical.Document, Guid.NewGuid(), session, stages: selectedHistorical).GetAwaiter().GetResult();
+                    }
+                    catch (SqlWriteDependencyException error) when (error.Data["HistoricalLinkGuard"] is string)
+                    {
+                        Console.Error.WriteLine("Historical link guard: " + (string)error.Data["HistoricalLinkGuard"]!);
+                        throw;
+                    }
+                }
                 var restore = CaptureRestore(owner);
                 var staleRestore = CaptureRestore(staleWriterSession);
                 SqlKpHistoricalArchiveChecks.CheckStaleOwners(conn, nonce, restore, historical.Parent.Id, contract,

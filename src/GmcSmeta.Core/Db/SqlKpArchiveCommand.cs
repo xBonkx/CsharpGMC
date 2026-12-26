@@ -264,19 +264,20 @@ public static partial class SqlServerWorkspace
             if (owner.Header[^1].Value is not (null or "") ||
                 owner.Header[^2].Value is not (null or long) || agreement is <= 0 ||
                 parentId is <= 0 or > int.MaxValue || parentId == root)
-                throw InvalidHistoricalLink();
+                throw InvalidHistoricalLink("root-link-shape");
             if (agreement is null && parentId is null) return null;
-            if (owner.ObjectArchived != false ||
-                !SqlExcelCreateCommand.ReviewedLegalShape(conn, tx, token, ds: true, firstMain: true) ||
-                !MatchesGroupMembership(conn, tx, root, [root], snapshot))
-                throw InvalidHistoricalLink();
+            if (owner.ObjectArchived != false) throw InvalidHistoricalLink("inactive-folder");
+            if (!SqlExcelCreateCommand.ReviewedLegalShape(conn, tx, token, ds: true, firstMain: true))
+                throw InvalidHistoricalLink("owner-index-shape");
+            if (!MatchesGroupMembership(conn, tx, root, [root], snapshot))
+                throw InvalidHistoricalLink("root-incoming");
 
             KpArchiveState? parent = null;
             if (parentId is long baseId)
             {
                 var id = checked((int)baseId);
                 if (!MatchesGroupMembership(conn, tx, id, [id, root], snapshot))
-                    throw InvalidHistoricalLink();
+                    throw InvalidHistoricalLink("base-incoming");
                 parent = ReadKpArchiveState(conn, tx, id, KpArchiveKey(id), archive: false, legalEnabled: true,
                     snapshot: snapshot);
                 if (parent.ObjectId != owner.ObjectId || parent.ObjectArchived != false ||
@@ -284,7 +285,7 @@ public static partial class SqlServerWorkspace
                     parent.StageOf is not null || parent.Marker is not null || !parent.Header[2].Equals(owner.Header[2]) ||
                     parent.Header[4].Value is not (null or 0) || parent.Header[20].Value is not null ||
                     parent.Header[^2].Value is not null || parent.Header[^1].Value is not (null or ""))
-                    throw InvalidHistoricalLink();
+                    throw InvalidHistoricalLink("base-header");
                 RequireGroupGraph(conn, tx, id, 1);
             }
 
@@ -316,12 +317,12 @@ public static partial class SqlServerWorkspace
                 using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
                 if (!reader.Read() || !owner.Header[2].MatchesNative(reader.IsDBNull(0) ? null : reader.GetValue(0)) ||
                     reader.IsDBNull(1) || reader.GetString(1) is not { Length: 16 } version || reader.IsDBNull(2))
-                    throw InvalidHistoricalLink();
+                    throw InvalidHistoricalLink("legal-card");
                 legalVersion = version;
                 legalNumber = reader.GetString(2);
                 if (reader.Read() || !reader.NextResult() || !reader.Read() ||
                     SqlInteger.RequireInt64(reader.GetValue(0)) != root || reader.Read() || reader.NextResult())
-                    throw InvalidHistoricalLink();
+                    throw InvalidHistoricalLink("legal-membership");
             }
             // Legal and historical KS-3 ledgers or registered attachments
             // may retain evidence even when no current act/member exists.
@@ -351,14 +352,31 @@ public static partial class SqlServerWorkspace
                 Key("@deductions", agreement is long k3 ? SqlServerKsExplicitGroups.OptionalDeductionsKey(k3) : null);
                 Key("@initial", agreement is long k4 ? SqlServerKsInitialCosts.Key(k4) : null);
                 using var cancellation = SqlReadCancellation.Register(history, token);
-                if (!SqlFlag.Require(SqlReadCancellation.Scalar(history, token))) throw InvalidHistoricalLink();
+                if (!SqlFlag.Require(SqlReadCancellation.Scalar(history, token))) throw InvalidHistoricalLink("legal-history");
             }
             return new(parentId, agreement, SqlActSignatureCommand.Digest(new
                 { Root = root, owner.ObjectId, Base = parentId, Agreement = agreement, parent, legalVersion }), parent);
         }
 
-        private static SqlWriteDependencyException InvalidHistoricalLink() =>
-            new("Не подтверждены действующая карточка, исходное КП или полный состав исторических связей. Подписанные и другие связанные документы не изменены.");
+        private static SqlWriteDependencyException InvalidHistoricalLink(string guard)
+        {
+            var reason = guard switch
+            {
+                "root-link-shape" => "Некорректны исходные ссылки или номер приложения.",
+                "inactive-folder" => "Исходная папка не подтверждена как активная.",
+                "owner-index-shape" => "Не подтверждена структура адресных юридических связей.",
+                "root-incoming" => "У КП есть другие входящие зависимые документы.",
+                "base-incoming" => "У исходного КП есть дополнительные связанные документы.",
+                "base-header" => "Исходное КП не является активным неподписанным КП этого владельца.",
+                "legal-card" => "Не подтверждена активная юридическая карточка этого объекта и компании.",
+                "legal-membership" => "В юридической карточке есть другие документы.",
+                "legal-history" => "Обнаружена история КС-3 или прикреплённые документы.",
+                _ => "Изменились исходные реквизиты или юридические связи."
+            };
+            var error = new SqlWriteDependencyException(reason + " Архив и связанные документы не изменены.");
+            error.Data["HistoricalLinkGuard"] = guard;
+            return error;
+        }
 
         private static void RequireGroupGraph(SqlConnection conn, SqlTransaction tx, int root, int count)
         {
@@ -485,7 +503,7 @@ public static partial class SqlServerWorkspace
         {
             RequireIntent(intent);
             var before = ReadStates(conn, tx, DocumentId, DocumentIds, Archive, out var beforeRestProof,out var beforeLinkProof,retainsActiveStages:RetainsActiveStages);
-            if (!SameHistoricalLinkProof(originalLinkProof, beforeLinkProof)) throw InvalidHistoricalLink();
+            if (!SameHistoricalLinkProof(originalLinkProof, beforeLinkProof)) throw InvalidHistoricalLink("retained-owner-changed");
             if (!StringComparer.Ordinal.Equals(originalRestProof, beforeRestProof))
                 throw new SqlWriteDependencyException("Изменились исходные количества или строки остатка.");
             foreach (var (id, native) in before)
