@@ -257,7 +257,8 @@ public sealed class ConfirmedSummaryRetainedFactTests
         Assert.Contains("SelectUniqueSummaryRows(baseline,ids,token)",proof);
         Assert.DoesNotContain("TryGetUniqueById",proof);
         Assert.Contains("TryPatchPlanningRows(baseline,ids.ToDictionary",proof);
-        Assert.Contains("PrepareSummaryProjection(projected,summary.Options,token,cache)",proof);
+        Assert.Contains("PrepareSummaryProjection(projected,summary.Options,token,cache,",proof);
+        Assert.Contains("confirmedSupplierSource:old.Data)",proof);
         var core=Path.Combine(Directory.GetParent(app)!.FullName,"GmcSmeta.Core","Db");
         var delta=File.ReadAllText(Path.Combine(core,"SqlServerCostSummary.Delta.cs"));
         Assert.Contains("supplierWitnesses is not null ? SupplierPositionsSelectSql",delta);
@@ -383,7 +384,8 @@ public sealed class ConfirmedSummaryRetainedFactTests
         Assert.Contains("SelectUniqueSummaryRows(baseline,ids,token)",proof);
         Assert.Contains("TryPatchPlanningRows(baseline,ids.",proof);
         Assert.Contains("CanRetainSummarySupplierWorkPairs(baseline,projected,originalSuppliers,suppliers",proof);
-        Assert.Contains("PrepareSummaryProjection(projected,summary.Options,token,cache)",proof);
+        Assert.Contains("PrepareSummaryProjection(projected,summary.Options,token,cache,",proof);
+        Assert.Contains("confirmedSupplierSource:old.Data)",proof);
         Assert.Contains("else if(!AppendExactRegroupedSummaryWork",proof);
         Assert.DoesNotContain("witness.NativeInvoiceFact is not null",proof);
         Assert.DoesNotContain("SqlServerCostSummary.Summary(",proof);

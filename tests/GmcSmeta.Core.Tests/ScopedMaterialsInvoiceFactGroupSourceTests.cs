@@ -73,7 +73,7 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
             Assert.Null(action.MatchOwnedMaterialReceipt(12, nonce, epoch, session, receipt, Read));
         }
         var route = Source("App/EstimateView.ScopedDiscount.cs");
-        Assert.Contains("procurement.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, materialAck.Receipt, ct,out summarySupplierNative)", route);
+        Assert.Contains("procurement.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, materialAck.Receipt, ct,out summarySupplierNative,", route);
         Assert.Contains("invoice.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, receipt, ct)", route);
         var reader = Source("Core/Db/SqlProcurementFieldCommand.cs");
         Assert.Contains("()=>ReadRequestReceiptValues(connection,transaction,contractId,token,out actual)", reader);
@@ -107,7 +107,7 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Assert.Contains("PrepareMaterialsProjection(projected,material.Options,token,previousCounts:material.Counts)",src);
         var route=Source("App/EstimateView.ScopedDiscount.cs");
         Assert.Contains("structural is not null)",route);
-        Assert.Contains("PrepareConfirmedMaterialsProcurementRead(conn,tx,nonce,materialProcurement,materialTerminal,document,page,enabled,summarySupplierNative,supplierCreationNative,ct)",route);
+        Assert.Contains("PrepareConfirmedMaterialsProcurementRead(conn,tx,nonce,materialProcurement,materialTerminal,document,page,enabled,summarySupplierNative,supplierCreationNative,materialPeer,ct)",route);
         Assert.Contains("authoritative complete Materials fallback",route);
     }
 

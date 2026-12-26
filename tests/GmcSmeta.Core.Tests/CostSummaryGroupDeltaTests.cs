@@ -127,7 +127,7 @@ public sealed class CostSummaryGroupDeltaTests
         Assert.Contains("ReferenceEquals(scope.MountedMembers,scope.Header.MemberIds)",forward);
         Assert.Contains("ReferenceEquals(scope.MountedGroups,_summaryPublishedKpGroups)",forward);
         Assert.Contains("ReferenceEquals(scope.MountedMembership,_summaryPublishedKpMembership)",forward);
-        Assert.Contains("KpGroups = null, KpMembership = null",App("EstimateView.CostSummary.cs"));
+        Assert.Contains("KpGroups=null,KpMembership=null",App("EstimateView.CostSummary.cs"));
         Assert.DoesNotContain("ReferenceEquals(baseline.KpGroups,groups)",forward);
         Assert.Contains("ReferenceEquals(_summaryPublishedAmounts,baseline.AmountSnapshot)",forward);
         Assert.Contains("ReferenceEquals(groups,member.Groups)",forward);

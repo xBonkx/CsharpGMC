@@ -246,7 +246,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("HistorySource: historySource", owner);
         Assert.Contains("!ReferenceEquals(source[^1], pending.HistorySource)", owner);
         Assert.Contains("!observed.IsCompletedContinuationOf(pending.Cursor)", owner);
-        Assert.Contains("new ScopedBuyHistory(pending.Command, result, observed, historyRows)", owner);
+        Assert.Contains("new ScopedBuyHistory(pending.Command, result, observed, historyRows, firstReceipt)", owner);
         Assert.Contains("SubmitScopedBuyPrepared(inverse, basis, undo ? -1 : 1, previous)", owner);
         var run = owner.IndexOf("private void RunScopedBuyHistory", StringComparison.Ordinal);
         var prepare = owner.IndexOf("command.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid())", run, StringComparison.Ordinal);
@@ -705,7 +705,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.True(7*(SqlProcurementFieldBatch.BulkThreshold-1)+4<2100);
         Assert.True(SqlProcurementFieldBatch.BulkThreshold<=1000);
         var command=Source("GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs");
-        Assert.Contains("SqlWriteScopeLocks.RequireDomainBudget(scope);",command);
+        Assert.Contains("SqlWriteScopeLocks.RequireDomainBudget(scope, financialSelection: expanded);",command);
         Assert.Contains("rows.Length > PositionLimit(fixtureNonce is not null)",command);
         Assert.Contains("originals.Take(MaxOwnedPositions + 1)",command);
         var writer=Source("GmcSmeta.Core/Db/SqlProcurementFieldSql.cs");

@@ -103,10 +103,15 @@ public sealed class AcceptedCostNavigationSourceTests
         var end=materials.IndexOf("private void MaterialsFilter_Click",start,StringComparison.Ordinal);
         var handler=materials[start..end];
         Assert.Contains("DispatcherPriority.Background",handler);
-        Assert.Contains("if (!e.Cancel && sender is DataGrid grid && ReferenceEquals(grid, MaterialsGrid))",handler);
-        Assert.Contains("GridEditInteraction.FinishIdleRowEdit(grid);",handler);
+        Assert.Contains("GridEditInteraction.FinishRowAfterCellEdit(grid, e",handler);
+        Assert.Contains("visit == _materialsFeedVisit && ReferenceEquals(grid, MaterialsGrid)",handler);
         Assert.Contains("_ = MaterialsCommitAsync(column, row, ids, text);",handler);
         var shared=Source("GridEditInteraction.cs");
+        var defer=shared[shared.IndexOf("internal static void FinishRowAfterCellEdit",StringComparison.Ordinal)..
+            shared.IndexOf("internal static bool FinishIdleRowEdit",StringComparison.Ordinal)];
+        Assert.Contains("if (Current() && !e.Cancel",defer);
+        Assert.Contains("ReferenceEquals(view.CurrentEditItem, row)",defer);
+        Assert.Contains("FinishIdleRowEdit(grid, Current)",defer);
         var finish=shared[shared.IndexOf("internal static bool FinishIdleRowEdit",StringComparison.Ordinal)..];
         Assert.Contains("if (EditingCellContent(grid) is not null) return false;",finish);
     }

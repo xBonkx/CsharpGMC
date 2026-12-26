@@ -50,7 +50,7 @@ public sealed class ScopedSummaryFirstPaintSourceTests
     {
         var build = AppResourceSource.ReadSource("EstimateView.CostSummary.Projection.cs");
         Assert.Contains("owned.IsOwner(data)", build);
-        Assert.Contains("BuildSummaryProjection(Input(null, labels), token, firstRows, firstPaintRows)", build);
+        Assert.Contains("BuildSummaryProjection(Input(null, labels), token, firstRows, firstPaintRows, aggregateReady)", build);
         Assert.Contains("options.Mode is \"kp\" or \"sup\" or \"same\"", build);
         Assert.Contains("var checkedPrefix = native is not null", build);
         Assert.Contains("input.SystemIds is null || input.CheckedOpeningPicker", build);

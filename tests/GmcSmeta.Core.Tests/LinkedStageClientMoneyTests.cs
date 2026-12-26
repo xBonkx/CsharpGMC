@@ -240,7 +240,7 @@ public sealed class LinkedStageClientMoneyTests
         var finance=File.ReadAllText(Path.Combine(app,"EstimateView.FinancialGraph.cs"));
         Assert.Contains("HasUnsettledCacheWrites || navigation && !CanTransferDocument",finance);
         Assert.Contains("linkedOpening?.TryBorrowStage(original,linkedDocument,cursor,kinds,token)",finance);
-        Assert.Contains("borrowed??LinkedStageClientMoney.TryRead(connection,transaction,original,token)",finance);
+        Assert.Contains("borrowed??LinkedStageClientMoney.TryRead(connection,transaction,original,token,fullParentOrders)",finance);
         var stages=File.ReadAllText(Path.Combine(app,"EstimateView.ScopedStages.cs"));
         Assert.Contains("CaptureLinkedMoneySource(connection,nonce,floor,navigation:false)",stages);
         var distribution=File.ReadAllText(Path.Combine(db,"SqlServerStages.ScopedRead.cs"));

@@ -32,7 +32,8 @@ public sealed class ScopedSummaryBulkMarkupOwnershipTests
         var compute = owner.IndexOf("CreateSummaryMarkup(financial.Original, planIds, percent", StringComparison.Ordinal);
         var fifo = owner.IndexOf("SubmitPreparedSummaryMarkupAsync(prepared, planIds", StringComparison.Ordinal);
         Assert.True(capture >= 0 && filter > capture && prompt > filter && compute > prompt && fifo > compute);
-        Assert.Contains("selectedIds.SetEquals(SummarySelectedIds())", owner[filter..fifo]);
+        Assert.Contains("SummaryMarkupSelectionCurrent(selection, selectedIds)", owner[filter..fifo]);
+        AssertExactMarkupSelection(source);
         Assert.Contains("ReferenceEquals(financial, _scopedSummaryFinancial)", owner[filter..fifo]);
         Assert.Contains("onlyEmpty && prepared.Intent.Changes.All", owner[compute..fifo]);
         Assert.DoesNotContain("ApplySmrMarkupWithRevision", owner);
@@ -72,8 +73,18 @@ public sealed class ScopedSummaryBulkMarkupOwnershipTests
         Assert.Contains("ReferenceEquals(cursor, _scopedSummaryCursor)", owner);
         Assert.Contains("ReferenceEquals(owner, _scopedSummaryOwner)", owner);
         Assert.Contains("ReferenceEquals(data, _costSummaryData)", owner);
-        Assert.Contains("selectedIds.SetEquals(SummarySelectedIds())", owner);
+        Assert.Contains("SummaryMarkupSelectionCurrent(selection, selectedIds)", owner);
+        AssertExactMarkupSelection(AppResourceSource.ReadSource("EstimateView.CostSummary.cs"));
         Assert.DoesNotContain("ScopedSummaryInputReady", owner);
+    }
+
+    private static void AssertExactMarkupSelection(string source)
+    {
+        var helper=source[source.IndexOf("private bool SummaryMarkupSelectionCurrent(",StringComparison.Ordinal)..
+            source.IndexOf("private bool ScopedSummaryMarkupReady(",StringComparison.Ordinal)];
+        Assert.Contains("var current = GridSelectionScope.Rows(SummaryGrid)",helper);
+        Assert.Contains("current.SequenceEqual<object>(expected, ReferenceEqualityComparer.Instance)",helper);
+        Assert.Contains("ids.SetEquals(SummarySelectedIds(current))",helper);
     }
 
     private static string BulkMarkup()

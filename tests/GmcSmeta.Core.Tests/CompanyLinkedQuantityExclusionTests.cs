@@ -40,14 +40,14 @@ public sealed class CompanyLinkedQuantityExclusionTests
         string Read(string path)=>File.ReadAllText(Path.Combine(root!.FullName,path));
         var source=Read("src/GmcSmeta.Core/Db/SqlFinancialGraphCommand.LinkedPublication.cs");
         var actual=source.Split("internal SqlFinancialGraphOriginal? ReadOwnLinkedRootPublication(")[1];
-        int current=actual.IndexOf("SqlLinkedFinancialGraph.LinkedTerminalCurrent(conn,tx,graph,ids,token)",StringComparison.Ordinal),
+        int current=actual.IndexOf("(terminal=LinkedStageClientMoney.TerminalRead.Capture(conn,tx,graph,ids,token)) is not null",StringComparison.Ordinal),
             proof=actual.IndexOf("VerifiedDirectStageExcludesCompanyQuantities(retained,current)",StringComparison.Ordinal);
         Assert.True(current>=0&&current<proof);
         Assert.Contains("if(retained is null)return null;",actual);
         Assert.Contains("IndependentCompanyQuantities=noCompanyQuantities?FrozenSet<long>.Empty",actual);
         Assert.Contains("ReadIndependentCompanyQuantities(conn,tx,current,token:token)",actual);
         Assert.Contains("AddressedPurchase.CaptureAll(conn,tx,retained,token)",actual);
-        Assert.Contains("LinkedStageClientMoney.TryReadOwnTerminal(conn,tx,retained,this,own,session,token)",actual);
+        Assert.Contains("LinkedStageClientMoney.TryReadOwnTerminal(conn,tx,retained,this,own,session,token,fullParentOrders,terminal)",actual);
         Assert.Contains("AND NOT EXISTS(SELECT 1 FROM dbo.contracts linked{hold} WHERE linked.stage_of=c.id)",
             Read("src/GmcSmeta.Core/Db/SqlFinancialGraphCommand.CompanyQuantity.cs"));
         var graph=Read("src/GmcSmeta.Core/Db/SqlLinkedFinancialGraph.cs");

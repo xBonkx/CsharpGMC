@@ -58,7 +58,7 @@ public sealed class CompanyMaterialsSupplierAckTests
     }
 
     [Fact]
-    public void TwoPhysicalPairsShareOneSelectedSnapshotAndRejectPartialDuplicateSwappedOrForeignKeys()
+    public void BoundedPhysicalPairsShareOneSelectedSnapshotAndRejectPartialDuplicateSwappedOrForeignKeys()
     {
         var roots=new Dictionary<long,long>{{1,21},{2,22}};
         bool Decodes(params (long Position,long? Plan)[] rows)
@@ -80,7 +80,23 @@ public sealed class CompanyMaterialsSupplierAckTests
             query.Replace("CROSS APPLY (SELECT TOP(2) native.id FROM dbo.procurement native WHERE native.position_id=p.id) pr","").Trim());
         Assert.Contains("p.id IN (@root0,@root1)",query);
         Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(true,lockedPositionsCount:2,confirmedSupplierRoots:true));
-        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,snapshotPositionsCount:3,confirmedSupplierRoots:true));
+        // Selected supplier ACKs now share one bounded packet (not only two roots).
+        var three=new Dictionary<long,long>{{1,21},{2,22},{3,23}};
+        bool DecodesThree(params (long Position,long? Plan)[] rows)
+        {
+            using var dt=new DataTable();dt.Columns.Add("id",typeof(long));dt.Columns.Add("extra",typeof(string));
+            dt.Columns.Add("procurement",typeof(long));
+            foreach(var (id,plan) in rows)dt.Rows.Add(id,DBNull.Value,(object?)plan??DBNull.Value);
+            using var reader=dt.CreateDataReader();
+            return SqlFinancialGraphCommand.DecodeExactIndependentCompanyRows(reader,[3,2,1],confirmedSupplierRoots:three);
+        }
+        Assert.True(DecodesThree((2,22),(1,21),(3,23)));
+        Assert.False(DecodesThree((2,22),(1,21)));
+        Assert.False(DecodesThree((2,23),(1,21),(3,22)));
+        Assert.False(DecodesThree((2,22),(1,21),(3,23),(3,24)));
+        Assert.Contains("p.id IN (@root0,@root1,@root2)",SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,snapshotPositionsCount:3,confirmedSupplierRoots:true));
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,snapshotPositionsCount:0,confirmedSupplierRoots:true));
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,snapshotPositionsCount:SqlWriteQueueMode.MaxPendingCommands+1,confirmedSupplierRoots:true));
     }
 
     [Fact]
@@ -95,7 +111,7 @@ public sealed class CompanyMaterialsSupplierAckTests
         Assert.Contains("ConfirmedCompanySupplierRoots(before.Identity,native,before.IndependentCompanyQuantities)",route);
         Assert.Contains("!tabQuantities.SetEquals(priorQuantities)",route);
         Assert.Contains("!priorQuantities.SetEquals(freshQuantities)",route);
-        Assert.Contains("confirmedRoots.Count==2 && transition is null",route);
+        Assert.Contains("confirmedRoots.Count>1 && transition is null",route);
         Assert.Contains("ids.ToArray(),token,confirmedRoots)",route);
         Assert.Contains("row.ConfirmProcurementReadback(prior,current,sale,plan)",route);
     }

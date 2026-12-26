@@ -104,7 +104,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, tx)",common);
         Assert.Contains("if (!graphAndMarkup)",common);
         Assert.Contains("MaterialsDataInSnapshot(conn, tx, contractId, token, captureProcurementIdentity)",common);
-        Assert.Contains("new SqlCommand(BatchSql, conn, tx)",common);
+        Assert.Contains("new SqlCommand((openingSales?.Prefix(\"@owner\")??\"\")+BatchSql, conn, tx)",common);
         Assert.Contains("SqlLinkedFinancialGraph.BatchSql(PositionsSql, materialSystems: true)",common);
         Assert.Contains("catch (SqlLinkedFinancialGraph.IncompleteMaterialSystems)",common);
         Assert.Contains("return DisplayOnly();",common);
@@ -342,9 +342,9 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         // original through validation failure, but retire it on commit/escape.
         var editEnd = code[code.IndexOf("private void MaterialsGrid_CellEditEnding",StringComparison.Ordinal)..];
         var scopedEnd = editEnd[..editEnd.IndexOf("if (!MaterialsCellReady)",StringComparison.Ordinal)];
-        Assert.Contains("if (!e.Cancel) _scopedMaterialsEditor = null;",scopedEnd);
+        Assert.Contains("if (!e.Cancel) { _scopedMaterialsEditor = null; _addressedMaterialsPurchase = null; }",scopedEnd);
         var submit = scopedEnd.IndexOf("!TrySubmitScopedMaterialsCell",StringComparison.Ordinal);
-        var clear = scopedEnd.IndexOf("if (!e.Cancel) _scopedMaterialsEditor = null;",StringComparison.Ordinal);
+        var clear = scopedEnd.IndexOf("if (!e.Cancel) { _scopedMaterialsEditor = null; _addressedMaterialsPurchase = null; }",StringComparison.Ordinal);
         Assert.True(submit >= 0 && clear > submit);
         Assert.Contains("if (e.EditAction != DataGridEditAction.Commit)",scopedEnd);
         Assert.Contains("ReferenceEquals(editor.Originals, _scopedMaterialsCells)",scoped);

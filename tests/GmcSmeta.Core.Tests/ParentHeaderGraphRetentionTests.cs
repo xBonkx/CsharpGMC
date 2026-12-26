@@ -92,7 +92,7 @@ public sealed class ParentHeaderGraphRetentionTests
         Assert.Contains("unchanged.Nonce==nonce && unchanged.Owner==cellOwner",app);
         Assert.Contains("identityCells=unchanged",app);
         Assert.Contains("identityCells ??= identityRead?.Complete",app);
-        Assert.Contains("retainedHeaderFinancial ?? ReadScopedFinancialBasisForMarkupPublication",app);
+        Assert.Contains("retainedHeaderFinancial ?? retainedSystemFinancial ?? retainedMixedSupplierFinancial ?? ReadScopedFinancialBasisForMarkupPublication",app);
         Assert.DoesNotContain("dbo.positions",SqlLinkedFinancialGraph.LiteralTermsSql);
         Assert.DoesNotContain("dbo.act_lines",SqlLinkedFinancialGraph.LiteralTermsSql);
     }

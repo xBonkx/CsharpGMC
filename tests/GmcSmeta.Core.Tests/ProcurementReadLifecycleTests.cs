@@ -393,7 +393,7 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("ReadBuyProjection(conn, tx, contractId, day, ct, includeProcurementIdentity: true)", scoped);
         Assert.Contains("ReadCompleteWindow(conn, tx, basis.Cursor, token: ct)", scoped);
         Assert.Contains("TryPlanOwnedBuyFeed(basis, page, out var ids, ct)", scoped);
-        Assert.Contains("next with { Cursor = page.Cursor, HistoryLost = false }", scoped);
+        Assert.Contains("next with { Cursor = page.Cursor, HistoryLost = false, FirstReceiptRegistered = firstReceiptRegistered }", scoped);
         Assert.Contains("CaptureOwnedBuySnapshot(conn, tx, contractId, ct, observed, basis.Cursor)", scoped);
         Assert.Contains("return Full(page.RequiresResync && page.Reason != \"CompleteWindowBudgetExceeded\");", scoped);
         Assert.Contains("if (!observed.IsCompletedContinuationOf(basis.Cursor))", scoped);

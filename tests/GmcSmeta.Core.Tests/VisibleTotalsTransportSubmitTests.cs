@@ -84,7 +84,7 @@ public sealed class VisibleTotalsTransportSubmitTests
         var helper=AppResourceSource.ReadSource("EstimateView.CostTotals.Queue.cs");
         var prior=helper[helper.IndexOf("var priorFigures=",StringComparison.Ordinal)..
             helper.IndexOf("var connection = _sqlConnectionString; var session",helper.IndexOf("var priorFigures=",StringComparison.Ordinal),StringComparison.Ordinal)];
-        foreach(var fence in new[]{"firstRoot is null","previous is null","!burst.Accepted.Any(a=>a.Field==field)",
+        foreach(var fence in new[]{"firstRoot is null","ReferenceEquals(pending.Writer,burst)","pending.Visit==_totalsFeedVisit",
             "prior.Visit==_totalsFeedVisit","prior.Count==batch.Count","exact()","CanRetainTotalsDisplay(pending)",
             "IsMixedArticleBatch(burst,batch)","prior.Paint.MatchesShownArticle"})
             Assert.Contains(fence,prior);
@@ -173,7 +173,7 @@ public sealed class VisibleTotalsTransportSubmitTests
             "IsCompletedContinuationOf(_totalsFeedObserved)"}) Assert.Contains(fence,route);
         Assert.Contains("PublishScopedTotals(read.Financial,read.Financial.Cursor,loaded.Revision,pending,parentCurrent)",route);
         Assert.DoesNotContain("CaptureOwnedTotalsAsync",route);
-        Assert.Contains("if (_visibleEstimateMode == \"totals\" && !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent)) _ = LoadCostTotalsAsync()",doc);
+        Assert.Contains("if (_visibleEstimateMode == \"totals\" && !TryPublishMixedArticleTerminal(FocusOwnerCurrent) &&\n            !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent)) _ = LoadCostTotalsAsync()",doc);
         Assert.Contains("expenseReadback = new(sparse.Writes, expense, financial, fresh, confirmedReadback?.TotalsInverse?.Input.Visit)",parent);
     }
 
