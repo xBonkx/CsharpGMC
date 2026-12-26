@@ -28,6 +28,7 @@ internal static class RuntimeInputBurstChecks
             string Env(string n)=>Environment.GetEnvironmentVariable(n)??throw new InvalidOperationException("Missing "+n);
             if(Env("GMC_INPUT_DISPOSABLE_COPY")!="YES") throw new InvalidOperationException("Explicit disposable test copy required");
             bool strict=RuntimePhysicalInputChecks.StrictBurst;
+            var linkedTrace=RuntimePhysicalInputChecks.ReadLinkedTraceRequest();
             if(strict)
             {
                 // Fail before even opening SQL if a stale fixture selector could
@@ -42,6 +43,7 @@ internal static class RuntimeInputBurstChecks
             var cs=Env("GMC_SMETA_SQL_CONNECTION"); var builder=new SqlConnectionStringBuilder(cs);
             if(!builder.InitialCatalog.StartsWith("GmcSmetaPilot_TxMeasure_",StringComparison.Ordinal) &&
                !builder.InitialCatalog.StartsWith("GmcSmetaPilot_Test_",StringComparison.Ordinal)) throw new InvalidOperationException("Use a disposable local measurement database");
+            linkedTrace?.RequireTarget(builder.InitialCatalog,Env("GMC_INPUT_DATABASE_GUID"),Env("GMC_COST_DEPLOYMENT"),Env("GMC_COST_EPOCH"),Env("GMC_COST_DOCUMENT"));
             var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")));
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
             var deployment=Env("GMC_COST_DEPLOYMENT"); var epoch=Guid.Parse(Env("GMC_COST_EPOCH")); var document=int.Parse(Env("GMC_COST_DOCUMENT"));
@@ -59,7 +61,8 @@ internal static class RuntimeInputBurstChecks
             if(largeOrdinary)RuntimePhysicalInputChecks.RequireLargeOrdinaryFixture(cs,document,deployment,epoch);
             // The real footer check owns its own UI preferences; never make
             // the operator's hidden totals or persisted layout part of admission.
-            if(strict || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled)
+            if(linkedTrace is not null) EstimateUiSettings.CheckProfileDirectory=linkedTrace.CreatePrivateProfile();
+            else if(strict || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled)
             {
                 var profile=Path.Combine(Path.GetTempPath(),(strict?"gmc-strict-burst-":openingOnly?"gmc-kp-open-check-":"gmc-percent-header-check-")+Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
@@ -87,9 +90,10 @@ internal static class RuntimeInputBurstChecks
                 Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS")=="1" ||
                 Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_MIXED")=="1";
             var opened=Stopwatch.StartNew(); window.RetentionOpen(document); var host=(ContentControl)window.FindName("PageHost");
-            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(openingOnly || physicalMixed || historicalSale || ordinaryRawSale || acceptedPrewarm || summaryWorkRead || summaryWorkBurst || warmPlanPair || leafStage ? 1 : 2500),"real large KP");
+            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(linkedTrace is not null || openingOnly || physicalMixed || historicalSale || ordinaryRawSale || acceptedPrewarm || summaryWorkRead || summaryWorkBurst || warmPlanPair || leafStage ? 1 : 2500),"real large KP");
             var page=(EstimateView)host.Content;
             Console.WriteLine($"OPEN document={document} row_weight={page.CacheRowWeight} elapsed_ms={opened.Elapsed.TotalMilliseconds:F1} utc={DateTime.UtcNow:O}");
+            if(linkedTrace is not null)return RuntimePhysicalInputChecks.RunLinkedTrace(page,cs,lease.Nonce,linkedTrace);
             if(leafStage)return RuntimeLeafStageReadbackChecks.Run(page,cs,lease.Nonce,document);
             if(openingOnly)
             {
@@ -319,6 +323,11 @@ internal static class RuntimeInputBurstChecks
                 if(lat.Length>0) Console.WriteLine($"RESULT {tab} edits={edits.Count}/30 p95_ms={lat[(int)Math.Ceiling(lat.Length*.95)-1]:F1} max_ms={lat[^1]:F1} enter_max_ms={edits.Max(e=>e.EnterMs):F1}");
             }
             return failed?1:0;
+        }
+        catch(Exception ex) when(RuntimePhysicalInputChecks.LinkedTraceRequested)
+        {
+            // Provider details can contain host names, connection or test data.
+            Console.Error.WriteLine("LINKED_FIRST_TRACE stopped="+ex.GetType().Name+" no_replay=true");return 1;
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
         finally
