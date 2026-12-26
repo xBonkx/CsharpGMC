@@ -399,7 +399,7 @@ public sealed class SqlAddressedPurchaseReadbackTests
         Assert.Contains("!checkpoint.HistoryLost && enabled.SetEquals(probeKinds!)",branch);
         Assert.Contains("history:addressedHistory || addressedNoteHistory",branch);
         Assert.Contains("!addressedHistory && !addressedNoteOnly",branch);
-        Assert.Contains("companySparse?.Financial ?? ReadScopedFinancialBasisForMarkupPublication",load);
+        Assert.Contains("historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? retainedMixedSupplierFinancial ?? ReadScopedFinancialBasisForMarkupPublication",load);
         var projection=App("EstimateView.AddressedPurchaseReadback.cs");
         Assert.Contains("noteOnly && !sparse.Document.MoneyFromStages",projection);
         Assert.Contains("SqlFinancialGraphCommand.ReadOwnAddressedPurchaseSeries",projection);
