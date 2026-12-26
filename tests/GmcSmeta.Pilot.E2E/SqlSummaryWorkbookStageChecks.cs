@@ -22,6 +22,10 @@ internal static class SqlSummaryWorkbookStageChecks
     private static string Supplier(string nonce) => "QA workbook new supplier " + nonce[..8];
     private static string LinkedName(string nonce) => "QA workbook same root " + nonce[..8];
     private static string LinkedSupplier(string nonce) => "QA workbook same root supplier " + nonce[..8];
+    private static string RetainedName(string nonce,bool clear) =>
+        "QA workbook retained "+(clear?"clear ":"rename ")+nonce[..8];
+    private static string RetainedOldSupplier(string nonce) => "QA workbook retained before " + nonce[..8];
+    private static string RetainedNewSupplier(string nonce) => "QA workbook retained after " + nonce[..8];
 
     private static void Check(bool condition, string message)
     {
@@ -95,8 +99,8 @@ internal static class SqlSummaryWorkbookStageChecks
             FROM dbo.procurement q JOIN dbo.positions p ON p.id=q.position_id JOIN dbo.systems sy ON sy.id=p.system_id
             LEFT JOIN dbo.suppliers s ON s.id=q.supplier_id WHERE sy.contract_id=@doc ORDER BY p.id,q.id;
             SELECT transport_cost,transport_amount,transport_note FROM dbo.contracts WHERE id=@doc;
-            SELECT [key],id FROM dbo.catalog_items WHERE [key] IN(@oldA,@oldB,@newA,@newB,@linkedKey) ORDER BY id;
-            SELECT name,id FROM dbo.suppliers WHERE name IN(@supplier,@linkedSupplier) ORDER BY id;
+            SELECT [key],id FROM dbo.catalog_items WHERE [key] IN(@oldA,@oldB,@newA,@newB,@linkedKey,@retainedKey,@clearKey) ORDER BY id;
+            SELECT name,id FROM dbo.suppliers WHERE name IN(@supplier,@linkedSupplier,@retainedOld,@retainedNew) ORDER BY id;
             """,conn,tx);
         cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=seed.Contract;
         void Key(string arg,string value)=>cmd.Parameters.Add(arg,SqlDbType.NVarChar,600).Value=value;
@@ -104,6 +108,9 @@ internal static class SqlSummaryWorkbookStageChecks
         Key("@newA",Catalog.Key(NewA(nonce),"м"));Key("@newB",Catalog.Key(NewB(nonce),Unit));
         Key("@supplier",Supplier(nonce));Key("@linkedKey",Catalog.Key(LinkedName(nonce),Unit));
         Key("@linkedSupplier",LinkedSupplier(nonce));
+        Key("@retainedKey",Catalog.Key(RetainedName(nonce,false),Unit));
+        Key("@clearKey",Catalog.Key(RetainedName(nonce,true),Unit));
+        Key("@retainedOld",RetainedOldSupplier(nonce));Key("@retainedNew",RetainedNewSupplier(nonce));
         using var reader=cmd.ExecuteReader();
         long? Id(int i)=>reader.IsDBNull(i)?null:reader.GetInt64(i);
         string? Text(int i)=>reader.IsDBNull(i)?null:reader.GetString(i);
@@ -197,6 +204,43 @@ internal static class SqlSummaryWorkbookStageChecks
             SqlSummaryWorkbookPart[] parts=[identity,supplier];
             return new Draft(SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,
                 parts.Reverse(),link),parts);
+        });
+
+    private static SqlSummaryWorkbookRetainedProcurement ReadRetained(string cs,string nonce,long root) =>
+        Snapshot(cs,nonce,(conn,tx,ct)=>SqlMaterialSupplierCreateCommand.ReadWorkbookRetainedProcurement(conn,tx,root,ct)
+            ??throw new InvalidOperationException("Expected exact unprotected retained plan."));
+
+    private static Draft CaptureRetained(string cs,string nonce,Seed seed,bool clear,Guid operation,Guid session,Guid group)=>
+        Snapshot(cs,nonce,(conn,tx,ct)=>
+        {
+            var root=seed.SupplierA;
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:cursor);
+            var graph=SqlFinancialGraphOriginal.Capture(conn,tx,seed.Contract,nonce,token:ct);
+            var native=SqlEstimateIdentityOriginal.Capture(conn,tx,nonce,graph.Identity,ct);
+            var old=SqlProcurementFieldOriginal.ReadCurrent(conn,tx,[(seed.Contract,root)],SqlProcurementField.Supplier,
+                schema32Fixture:true,materialSupplier:true).Single();
+            var retained=SqlMaterialSupplierCreateCommand.ReadWorkbookRetainedProcurement(conn,tx,root,ct)
+                ??throw new InvalidOperationException("Missing ordinary retained plan.");
+            var identityBefore=new SqlMaterialSupplierAbsence(old.ContractId,old.PositionId,old.ProtocolEpoch,old.Identity.SystemId,
+                old.Identity.ObjectId,null,(string)old.Identity.Name.Value!,(string)old.Identity.Unit.Value!,
+                old.DocumentLocked,old.DocumentLockedBy,old.DocumentLockedAt){OrdinaryRootForm=(string)old.Identity.Form.Value!};
+            Check(retained.ProcurementId==old.ProcurementId && retained.Supplier is not null,
+                "Retained linked scenario requires one exact existing assigned buy plan.");
+            var beforeCatalog=(long?)native.Rows[root].Catalog.Value;
+            var identity=SqlEstimateIdentityCommand.PrepareExcelReplacementInSnapshot(conn,tx,native,graph,
+                [new(new(root,RetainedName(nonce,clear),Unit,null,null,null),ReadNativeOrder(conn,tx,seed.Contract,root))],
+                cursor,checkpoint,session,operation,null,ct,retainedProcurement:retained)
+                .AsRetainedWorkbookPart(identityBefore,beforeCatalog,retained);
+            var supplier=(clear
+                ? SqlMaterialSupplierCreateCommand.ClearSummaryForWorkbook(nonce,old,retained,operation,session)
+                : SqlMaterialSupplierCreateCommand.ReassignSummaryForWorkbook(nonce,old,retained,null,RetainedNewSupplier(nonce),operation,session))
+                .AsWorkbookPart();
+            Check(((ISqlSummaryWorkbookRetainedIdentityPart)identity).RetainedLink.AfterCatalogId==0,
+                "Retained scenario did not capture a distinct new catalogue target.");
+            SqlSummaryWorkbookPart[] parts=[identity,supplier];
+            return new Draft(SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,
+                parts.Reverse()),parts);
         });
 
     private static SqlWriteReceipt Child(SqlSummaryWorkbookPart part,SqlWriteReceipt receipt,byte[] artifact)
@@ -440,6 +484,106 @@ internal static class SqlSummaryWorkbookStageChecks
         pass("s1_staged_workbook_same_root_first_undo_redo_exact_reset");
     }
 
+    private static void VerifyRetainedState(string cs,string nonce,Seed seed,Native unrelated,Position expected,
+        SqlSummaryWorkbookRetainedProcurement original,SqlServerSuppliers.Identity? supplier)
+    {
+        var root=seed.SupplierA;
+        var native=ReadNative(cs,nonce,seed);
+        var retained=ReadRetained(cs,nonce,root);
+        var row=native.Purchases[root];
+        // An inverse is a new confirmed assignment and therefore has a new
+        // actual touch. Its typed readback verifies that touch; never fabricate
+        // the old timestamp to make history appear unchanged.
+        Check(SameUnrelated(unrelated,native,root) && native.Positions[root]==expected &&
+            retained.ProcurementId==original.ProcurementId && retained.NativeDigest==original.NativeDigest &&
+            retained.Supplier==supplier && row.Id==retained.ProcurementId &&
+            row.SupplierId==retained.Supplier?.Id && row.Name==retained.Supplier?.Name &&
+            row.UpdatedAt==retained.UpdatedAt && row.UpdatedBy==retained.UpdatedBy,
+            "Retained plan lost its physical identity, native source digest, or exact current supplier/touch.");
+    }
+
+    private static void CheckRetainedPlanVariant(string cs,string nonce,Seed seed,bool clear,Action<string> pass)
+    {
+        var root=seed.SupplierA;
+        var session=Guid.NewGuid();var group=Guid.NewGuid();
+        var baseline=ReadNative(cs,nonce,seed);
+        var prior=ReadRetained(cs,nonce,root);
+        var variant=clear?"clear":"reassign";
+        var fault=CaptureRetained(cs,nonce,seed,clear,Guid.NewGuid(),session,group);
+        LateLinkedJournalRollback(cs,nonce,seed,fault,baseline,root);
+        Check(ReadRetained(cs,nonce,root)==prior,"Linked retained fault altered a native plan or its prior touch.");
+        pass("s1_staged_workbook_retained_"+variant+"_late_journal_rollback");
+        var next=CaptureRetained(cs,nonce,seed,clear,Guid.NewGuid(),session,group);
+        var stale=CaptureRetained(cs,nonce,seed,clear,Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid());
+        var journalBefore=JournalCount(cs,nonce);
+        var saved=Confirm(cs,nonce,seed,next.Outer,session,SqlWriteExecutor.Execute(cs,next.Outer.Intent,next.Outer));
+        var receipt=SqlWriteReceipt.RequireConfirmed(session,next.Outer.Intent,saved);
+        var artifacts=Decode(next,receipt,nonce);
+        var identity=next.Parts.Single(p=>p.PartKind==SqlSummaryWorkbookPartKind.Identity);
+        var supplier=next.Parts.Single(p=>p.PartKind==SqlSummaryWorkbookPartKind.Supplier);
+        var retainedIdentity=(ISqlSummaryWorkbookRetainedIdentityPart)identity;
+        var link=retainedIdentity.RetainedLink;
+        var actualCatalog=retainedIdentity.ResolveRetainedCatalog(link,false,
+            Child(identity,receipt,artifacts[identity.PartKind]));
+        var proof=((ISqlSummaryWorkbookRetainedSupplierPart)supplier).ResolveRetainedProcurement(link,
+            Child(supplier,receipt,artifacts[supplier.PartKind]));
+        var current=ReadRetained(cs,nonce,root);
+        var after=ReadNative(cs,nonce,seed);
+        var native=after.Positions[root];
+        Check(JournalCount(cs,nonce)==journalBefore+1 && proof.Current==current &&
+            proof.OperationId==next.Outer.Intent.OperationId && proof.Session==session &&
+            proof.Epoch==next.Outer.Intent.ProtocolEpoch && proof.Fingerprint==supplier.Intent.RequestFingerprint &&
+            actualCatalog is >0 && actualCatalog==native.Catalog && native.CatalogKey==Catalog.Key(native.Name,native.Unit) &&
+            native.Name==RetainedName(nonce,clear) &&
+            native==(baseline.Positions[root] with {Name=native.Name,Catalog=native.Catalog,CatalogKey=native.CatalogKey}) &&
+            (clear?current.Supplier is null:current.Supplier?.Name==RetainedNewSupplier(nonce) &&
+                current.Supplier?.Id==after.Suppliers[RetainedNewSupplier(nonce)]),
+            "Retained rename/supplier generated artifact does not bind the same plan, catalogue and touch.");
+        VerifyRetainedState(cs,nonce,seed,baseline,native,prior,current.Supplier);
+        var recovered=Recover(cs,nonce,seed,next.Outer,session,saved,after);
+        Check(SqlWriteExecutor.Execute(cs,stale.Outer.Intent,stale.Outer).State==SqlWriteExecutionState.Rejected &&
+            SameAll(after,ReadNative(cs,nonce,seed)) && ReadRetained(cs,nonce,root)==current,
+            "A stale retained workbook changed the actual existing plan.");
+        pass("s1_staged_workbook_retained_"+variant+"_native_catalog_plan_touch_one_receipt_stale_peer");
+        var inverse=next.Outer.CreateInverse(session,recovered,Guid.NewGuid());
+        var undone=Confirm(cs,nonce,seed,inverse,session,SqlWriteExecutor.Execute(cs,inverse.Intent,inverse));
+        VerifyRetainedState(cs,nonce,seed,baseline,baseline.Positions[root],prior,prior.Supplier);
+        var redo=inverse.CreateInverse(session,undone,Guid.NewGuid());
+        var redone=Confirm(cs,nonce,seed,redo,session,SqlWriteExecutor.Execute(cs,redo.Intent,redo));
+        VerifyRetainedState(cs,nonce,seed,baseline,native,prior,current.Supplier);
+        var reset=redo.CreateInverse(session,redone,Guid.NewGuid());
+        Confirm(cs,nonce,seed,reset,session,SqlWriteExecutor.Execute(cs,reset.Intent,reset));
+        VerifyRetainedState(cs,nonce,seed,baseline,baseline.Positions[root],prior,prior.Supplier);
+        pass("s1_staged_workbook_retained_"+variant+"_undo_redo_exact_plan");
+    }
+
+    private static void CheckRetainedPlan(string cs,string nonce,Seed seed,Action<string> pass)
+    {
+        var root=seed.SupplierA;
+        var owner=Guid.NewGuid();
+        var command=Snapshot(cs,nonce,(conn,tx,ct)=>
+        {
+            var absence=SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn,tx,seed.Contract,[root],ct,
+                projectFirstAssignment:true).Single();
+            return SqlMaterialSupplierCreateCommand.CreateSummary(nonce,absence,null,null,
+                RetainedOldSupplier(nonce),Guid.NewGuid(),owner);
+        });
+        var result=SqlWriteExecutor.Execute(cs,command.Intent,command);
+        Check(SqlWriteReceipt.IsConfirmed(owner,command.Intent,result),"Could not create the retained-plan native fixture: "+
+            result.ErrorType+"/"+result.SqlErrorNumber);
+        var receipt=SqlWriteReceipt.RequireConfirmed(owner,command.Intent,result);
+        var created=command.DecodeWorkbookArtifact(receipt.GeneratedIdentity!,new(command.Intent)).Single();
+        var initial=ReadRetained(cs,nonce,root);
+        Check(initial.ProcurementId==created.Id && initial.Supplier?.Id==created.Supplier.Id &&
+            initial.Supplier?.Name==RetainedOldSupplier(nonce) &&
+            initial.UpdatedAt==created.UpdatedAt && initial.UpdatedBy==created.UpdatedBy,
+            "The retained-plan seed is not the first native confirmed ordinary buy plan.");
+        CheckRetainedPlanVariant(cs,nonce,seed,clear:false,pass);
+        CheckRetainedPlanVariant(cs,nonce,seed,clear:true,pass);
+        // Keep the fixture's original existing plan. Its own inverse would
+        // require the latest exact touch, not the old creation's stale receipt.
+    }
+
     internal static string[] Run(string cs,string nonce,SqlConnection conn,Seed seed)
     {
         var outcomes=new List<string>();
@@ -505,6 +649,7 @@ internal static class SqlSummaryWorkbookStageChecks
             Check(SameBusiness(baseline,ReadNative(cs,nonce,seed)),"Final own inverse lost native baseline.");
             Pass("s1_staged_workbook_own_undo_redo_and_exact_native_reset");
             CheckFirstLink(cs,nonce,seed,Pass);
+            CheckRetainedPlan(cs,nonce,seed,Pass);
             return outcomes.ToArray();
         }
         finally{Enable(false);}
