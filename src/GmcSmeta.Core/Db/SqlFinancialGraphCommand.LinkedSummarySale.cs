@@ -15,10 +15,12 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyDictionary<long,(SqlWriteValue Smr,SqlWriteValue Transport)> AllocatedCharges)
     {
         internal CompanyFamilySaleBasis? CompanyFamily {get;init;}
+        internal bool DirectTransportMasked {get;init;}
         private string LegalDigest=>SqlActSignatureCommand.Digest(new {LegalOwner,Legal,Sections,Native,Charges=AllocatedCharges.OrderBy(p=>p.Key).Select(p=>new {Act=p.Key,p.Value.Smr,p.Value.Transport})});
-        internal string Digest=>CompanyFamily is null ? LegalDigest :
+        internal string Digest=>DirectTransportMasked?SqlActSignatureCommand.Digest(new{LegalDigest,DirectTransportMasked}):
+            CompanyFamily is null ? LegalDigest :
             SqlActSignatureCommand.Digest(new {LegalDigest,CompanyFamily.Owner,CompanyFamily.Roots,CompanyFamily.Digest});
-        internal bool Same(LinkedSaleBasis other)=>LegalOwner==other.LegalOwner && Native==other.Native &&
+        internal bool Same(LinkedSaleBasis other)=>DirectTransportMasked==other.DirectTransportMasked && LegalOwner==other.LegalOwner && Native==other.Native &&
             Sections.SequenceEqual(other.Sections) && SameCharges(other) && SameLegal(Legal,other.Legal) &&
             (CompanyFamily is null ? other.CompanyFamily is null : other.CompanyFamily is {} family &&
                 CompanyFamily.Owner==family.Owner && CompanyFamily.Digest==family.Digest && CompanyFamily.Roots.SequenceEqual(family.Roots));
@@ -29,16 +31,16 @@ internal sealed partial class SqlFinancialGraphCommand
     private sealed record LinkedSalePostimage(LinkedSaleBasis Before,SqlServerKsContractScope.Scope? After)
     {
         internal string Digest=>SqlActSignatureCommand.Digest(new {Original=Before.Digest,After});
-        internal void RequireBefore(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original)
+        internal void RequireBefore(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,SqlTotalsArticleOriginal? transport=null)
         {
-            if(!Before.Same(ReadLinkedSaleBasis(conn,tx,original,default,retainedCompanyFamily:Before.CompanyFamily)))
+            if(!Before.Same(ReadLinkedSaleBasis(conn,tx,original,default,retainedCompanyFamily:Before.CompanyFamily,directTransport:transport)))
                 throw new SqlWriteDependencyException("Изменились связанные КС, разделы или финансовые реквизиты книги.");
         }
         internal void RequireAfter(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,
-            SqlLinkedFinancialGraph.Snapshot expected)
+            SqlLinkedFinancialGraph.Snapshot expected,SqlTotalsArticleOriginal? transport=null)
         {
-            var actual=ReadLinkedSaleBasis(conn,tx,original with {Graph=expected},default,retainedCompanyFamily:Before.CompanyFamily);
-            if(Before.LegalOwner!=actual.LegalOwner || Before.Native!=actual.Native ||
+            var actual=ReadLinkedSaleBasis(conn,tx,original with {Graph=expected},default,retainedCompanyFamily:Before.CompanyFamily,directTransport:transport);
+            if(Before.DirectTransportMasked!=actual.DirectTransportMasked || Before.LegalOwner!=actual.LegalOwner || Before.Native!=actual.Native ||
                 !Before.Sections.SequenceEqual(actual.Sections) || !Before.SameCharges(actual) || !SameLegal(After,actual.Legal))
                 throw new SqlWriteDependencyException("Не подтверждён юридический финансовый результат книги после журнала.");
         }
@@ -50,7 +52,7 @@ internal sealed partial class SqlFinancialGraphCommand
             SqlServerKsContractScope.MatchesGroupWrite(a,b);
 
     internal static LinkedSaleBasis ReadLinkedSaleBasis(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,
-        CancellationToken token,IReadOnlyList<long>? companyFamilyRoots=null,CompanyFamilySaleBasis? retainedCompanyFamily=null,bool estimateReplacement=false)
+        CancellationToken token,IReadOnlyList<long>? companyFamilyRoots=null,CompanyFamilySaleBasis? retainedCompanyFamily=null,bool estimateReplacement=false,SqlTotalsArticleOriginal? directTransport=null)
     {
         var owner=original.Identity;
         // A company-backed standalone component book needs the same
@@ -98,11 +100,19 @@ internal sealed partial class SqlFinancialGraphCommand
         var absent=SqlWriteValue.From(null);
         var charges=(scope?.Acts??[]).Where(a=>!a.Signed && (a.SmrBySystem || a.SectionAmountsJson.Length!=0))
             .ToDictionary(a=>a.Id,_=>(Smr:absent,Transport:absent));
+        if(directTransport is not null && (company is not null || estimateReplacement ||
+            !SqlTotalsArticleCommand.SupportsDirectLegalMixedTransport(directTransport,original)))throw InvalidSaleExchange();
+        // Existing legal SQL masks only these two exact owner header fields;
+        // amount is already masked by the complete graph. The separate
+        // typed native transport proof accounts for every value.
+        var mask=directTransport is null?Array.Empty<SqlWriteChange>():
+            new[]{new SqlWriteChange(directTransport.Target(SqlTotalsArticle.TransportCost),directTransport.Value(SqlTotalsArticle.TransportCost),directTransport.Value(SqlTotalsArticle.TransportCost)),
+                new SqlWriteChange(directTransport.TransportNoteTarget,directTransport.TransportNote!,directTransport.TransportNote!)};
         var native=SqlStageTargetCommand.ReadArticleFinancialWitness(conn,tx,owner.StageOf??owner.ContractId,
-            legalOwner,[],token,saleGraph:original.Graph,saleCharges:charges.Count==0?null:charges);
+            legalOwner,mask,token,saleGraph:original.Graph,saleCharges:charges.Count==0?null:charges);
         return new(original,legalOwner,scope,sections,native,
             new System.Collections.ObjectModel.ReadOnlyDictionary<long,(SqlWriteValue Smr,SqlWriteValue Transport)>(charges))
-            {CompanyFamily=company};
+            {CompanyFamily=company,DirectTransportMasked=directTransport is not null};
     }
 
     private static IReadOnlyList<SaleSection> ReadLinkedSaleSections(SqlConnection conn,SqlTransaction tx,

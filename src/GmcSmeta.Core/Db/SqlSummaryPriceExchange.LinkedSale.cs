@@ -162,9 +162,11 @@ internal static partial class SqlSummaryPriceExchange
     }
 
     internal static SqlFinancialGraphCommand.LinkedSaleBasis ReadLinkedSaleSource(SqlConnection conn,SqlTransaction tx,
-        Source source,CancellationToken token)
+        Source source,CancellationToken token,SqlTotalsArticleOriginal? directTransport=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(source.LinkedSale?.DirectTransportMasked!=(directTransport is not null))
+            throw new SqlWriteDependencyException("Не подтверждена совмещённая транспортная книга.");
         var original=source.LinkedSale?.Original??throw new InvalidDataException("Нет исходных связанных цен книги.");
         var fresh=original.SummaryLink is not null
             ? SqlFinancialGraphCommand.ReadSummaryPlanBasis(conn,tx,original.FixtureNonce,source.Contract,
@@ -172,7 +174,7 @@ internal static partial class SqlSummaryPriceExchange
             : SqlFinancialGraphOriginal.Capture(conn,tx,source.Contract,original.FixtureNonce,allowNumberedMainPrice:original.IsNumberedMain,
                 estimateCells:original.EstimateCells,token:token);
         return SqlFinancialGraphCommand.ReadLinkedSaleBasis(conn,tx,fresh,token,
-            retainedCompanyFamily:source.LinkedSale!.CompanyFamily);
+            retainedCompanyFamily:source.LinkedSale!.CompanyFamily,directTransport:directTransport);
     }
 
     internal static bool MatchesLinkedSaleSource(Source source,SqlFinancialGraphCommand.LinkedSaleBasis fresh) =>

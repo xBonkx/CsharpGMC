@@ -44,7 +44,9 @@ internal static partial class SqlSummaryPriceExchange
     }
     internal sealed record MixedSource(Source Sale,Source Plan)
     {
-        internal int ChangeLimit => Sale.ChangeLimit+Plan.ChangeLimit;
+        internal Source? Transport {get;init;}
+        internal SqlTotalsArticleCommand.StageTransportPostimage? TransportBefore {get;init;}
+        internal int ChangeLimit => Sale.ChangeLimit+Plan.ChangeLimit+(Transport?.ChangeLimit??0);
     }
 
     // A mixed book is the intersection of the two exact native sources.
@@ -95,7 +97,7 @@ internal static partial class SqlSummaryPriceExchange
     // away. The exact linked legal witness remains attached to the sale sheet.
     internal static MixedSource? CaptureLegalMixed(Source? sale,Source? plan)
     {
-        if (sale is null || plan is null || !LegalMixedSources(sale,plan)) return null;
+        if (sale is null || plan is null || sale.LinkedSale?.DirectTransportMasked==true || !LegalMixedSources(sale,plan)) return null;
         var stamp=SqlActSignatureCommand.Digest(new {Sale=sale.Owner,Plan=plan.Owner,Ids=sale.Rows.Select(r=>r.Id).ToArray()});
         return new(sale with {Owner="mixed-sale:"+stamp},plan with {Owner="mixed-plan:"+stamp});
     }

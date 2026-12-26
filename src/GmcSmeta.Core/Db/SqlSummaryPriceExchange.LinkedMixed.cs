@@ -10,7 +10,7 @@ internal static partial class SqlSummaryPriceExchange
     internal static MixedSource? CaptureLinkedMixed(Source? sale,CostSummaryData data)
     {
         if(sale?.LinkedSale is not {} linked || !LinkedLeafPlanOwner(linked.Original) ||
-            linked.CompanyFamily is not null || data.Origin?.ContractId!=sale.Contract ||
+            linked.CompanyFamily is not null || linked.DirectTransportMasked || data.Origin?.ContractId!=sale.Contract ||
             data.Rows.Select(r=>r.Id).Distinct().Count()!=data.Rows.Count) return null;
         var basis=linked.Original;
         var shown=data.Rows.ToDictionary(r=>r.Id);

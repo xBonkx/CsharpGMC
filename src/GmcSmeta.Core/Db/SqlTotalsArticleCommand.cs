@@ -619,19 +619,24 @@ public sealed partial class SqlTotalsArticleOriginal
         new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode, Schema32Fixture, note, LegalOwner, LegalHasActs, StageGroup,
             StageGroupAllocated, StageHasTarget);
 
-    internal SqlTotalsArticleOriginal Advance(SqlWriteReceipt receipt)
+    internal SqlTotalsArticleOriginal Advance(SqlWriteReceipt receipt)=>AdvanceValues(receipt.Changes);
+
+    internal SqlTotalsArticleOriginal ProjectExpected(SqlWriteIntent intent)=>
+        AdvanceValues(intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)).ToArray());
+
+    private SqlTotalsArticleOriginal AdvanceValues(IReadOnlyCollection<SqlWriteAppliedChange> changes)
     {
         var next = (SqlWriteValue[])values.Clone();
         foreach (var article in SqlTotalsArticlePolicy.Articles)
         {
             var target = Target(article);
-            var change = receipt.Changes.SingleOrDefault(c => c.Target == target);
+            var change = changes.SingleOrDefault(c => c.Target == target);
             if (change is null) continue;
             if (!Value(article).Equals(change.Before)) throw new InvalidOperationException("Article receipt lost its original.");
             next[(int)article] = change.After;
         }
         var note = TransportNote;
-        var noteChange = receipt.Changes.SingleOrDefault(change => change.Target == TransportNoteTarget);
+        var noteChange = changes.SingleOrDefault(change => change.Target == TransportNoteTarget);
         if (noteChange is not null)
         {
             if (note is null || !note.Equals(noteChange.Before))
@@ -1333,7 +1338,11 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         return ReadTransportPostimage(conn,tx,token);
     }
 
-    private StageTransportPostimage ReadTransportPostimage(SqlConnection conn,SqlTransaction tx,CancellationToken token)
+    private StageTransportPostimage ReadTransportPostimage(SqlConnection conn,SqlTransaction tx,CancellationToken token)=>
+        ReadTransportPostimage(conn,tx,original,token);
+
+    private static StageTransportPostimage ReadTransportPostimage(SqlConnection conn,SqlTransaction tx,
+        SqlTotalsArticleOriginal original,CancellationToken token)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, original.ContractId, token);
         var legalDocument=original.LegalOwner is not null && !original.ExtendedOwner;

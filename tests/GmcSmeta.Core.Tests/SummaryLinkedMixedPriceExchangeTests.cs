@@ -6,10 +6,12 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SummaryLinkedMixedPriceExchangeTests
 {
     [Theory]
-    [InlineData("main",false)]
-    [InlineData("dop",true)]
-    [InlineData("stage",true)]
-    public void LinkedMixedBookChangesDraftFamilySaleAndLeafPlanButKeepsSignedPeer(string shape,bool allocated)
+    [InlineData("main",false,false)]
+    [InlineData("dop",true,false)]
+    [InlineData("stage",true,false)]
+    [InlineData("main",false,true)]
+    [InlineData("dop",true,true)]
+    public void LinkedMixedBookChangesDraftFamilySaleAndLeafPlanButKeepsSignedPeer(string shape,bool allocated,bool transport)
     {
         const long owner=10;
         var stage=shape=="stage";var kind=stage?"kp":shape;
@@ -20,7 +22,7 @@ public sealed class SummaryLinkedMixedPriceExchangeTests
         var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
         void Put(SqlWriteEntity entity,long key,string field,object? value)=>cells[new(entity,key,field)]=SqlWriteValue.From(value);
         void C(string field,object? value)=>Put(SqlWriteEntity.Contract,owner,field,value);
-        C("object_id",9L);C("kind",kind);C("stage_of",id.StageOf);C("locked",false);C("stage_rest",false);C("form","");C("smr_mode","sum");
+        C("object_id",9L);C("kind",kind);C("stage_of",id.StageOf);C("locked",false);C("stage_rest",false);C("form","");C("smr_mode","sum");C("transport_amount",14d);
         Put(SqlWriteEntity.Object,9,"archived",false);Put(SqlWriteEntity.System,5,"contract_id",owner);Put(SqlWriteEntity.System,5,"name","Раздел");
         void Position(long key,long? parent,double price,double? plan,long? inherited=null)
         {
@@ -67,8 +69,34 @@ public sealed class SummaryLinkedMixedPriceExchangeTests
         Assert.Equal(13L,Assert.Single(mixed.Plan.Rows).Id);
         Assert.True(mixed.Plan.LinkedLeafPlan);
         var sales=new Dictionary<long,string>{{11,"12.5"}};var plans=new Dictionary<long,string>{{13,"4.25"}};
+        var transportEdits=new Dictionary<long,string>();
+        if(transport)
+        {
+            var values=SqlTotalsArticlePolicy.Articles.Select(_=>SqlWriteValue.From(null)).ToArray();
+            values[(int)SqlTotalsArticle.TransportCost]=SqlWriteValue.From(11d);
+            values[(int)SqlTotalsArticle.TransportAmount]=SqlWriteValue.From(14d);
+            var articles=(SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal)
+                .GetConstructors(System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)
+                .Single().Invoke([owner,9L,epoch,SqlWriteValue.From(""),values,SqlWriteValue.From(false),
+                    SqlWriteValue.From("sum"),true,SqlWriteValue.From("Нативная заметка"),id,true,false,false,false]);
+            var transportData=data with{Extra=[("Транспорт",11m,14m,"trans")]};
+            var transportSource=Assert.IsType<SqlSummaryPriceExchange.Source>(
+                SqlSummaryPriceExchange.CaptureTransport(articles,transportData,cursor,"server","db",nonce));
+            var masked=legal with{DirectTransportMasked=true,Native="masked-native-peer"};
+            mixed=mixed with
+            {
+                Sale=mixed.Sale with{LinkedSale=masked},
+                Transport=transportSource with{Owner="mixed-transport:"+mixed.Sale.Owner["mixed-sale:".Length..]},
+                TransportBefore=new(articles,SqlWriteValue.From(2d))
+            };
+            Assert.True(SqlSummaryPriceExchange.LegalMixedTransportSource(mixed));
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphCommand.CreateLinkedSummarySaleExchange(mixed.Sale,
+                sales,Guid.NewGuid(),session));
+            transportEdits.Add((long)SqlTotalsArticle.TransportCost,"12.5");
+            transportEdits.Add((long)SqlTotalsArticle.TransportAmount,"16");
+        }
         SqlFinancialGraphCommand Prepare(SqlSummaryPriceExchange.MixedSource s,IReadOnlyDictionary<long,string>? plan=null)=>
-            SqlFinancialGraphCommand.CreateSummaryMixedExchange(s,sales,plan??plans,Guid.NewGuid(),session);
+            SqlFinancialGraphCommand.CreateSummaryMixedExchange(s,sales,plan??plans,transportEdits,Guid.NewGuid(),session);
         var command=Prepare(mixed);
         var changes=command.Intent.Changes;
         Assert.Contains(changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.ActLine,81,"price") && c.Desired.MatchesNative(12.5d));
@@ -77,6 +105,15 @@ public sealed class SummaryLinkedMixedPriceExchangeTests
         Assert.DoesNotContain(changes,c=>c.Target.Entity==SqlWriteEntity.ActLine && c.Target.Id==91);
         Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="summary_plan_linked_leaf" && e.Target.Id==13);
         Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="linked_sale_legal");
+        if(transport)
+        {
+            Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="legal_mixed_transport_header");
+            Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="legal_mixed_transport_intent");
+            Assert.Equal(16d,command.ExpectedGraph.Cells[new(SqlWriteEntity.Contract,owner,"transport_amount")].Value);
+            Assert.Contains(changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Contract,owner,"transport_cost") && c.Desired.MatchesNative(12.5d));
+            Assert.Contains(changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Contract,owner,"transport_note") && c.Desired.MatchesNative(""));
+            Assert.Single(changes.Where(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Contract,owner,"transport_amount")));
+        }
         var projected=SqlFinancialGraphCommand.ProjectLinkedSaleLegal(legal,command.ExpectedGraph)!;
         Assert.Equal(signed,projected.Acts[0]);
         Assert.Equal(25m,projected.Acts[1].Materials);
@@ -84,6 +121,15 @@ public sealed class SummaryLinkedMixedPriceExchangeTests
         var receipt=new SqlWriteReceipt(command.Intent,changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
         var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
         Assert.True(SqlLinkedFinancialGraph.Same(original.Graph,undo.ExpectedGraph));
+        if(transport)
+        {
+            Assert.Equal(14d,undo.ExpectedGraph.Cells[new(SqlWriteEntity.Contract,owner,"transport_amount")].Value);
+            Assert.Contains(undo.Intent.Changes,c=>c.Target.Field=="transport_note" && c.Desired.MatchesNative("Нативная заметка"));
+            Assert.Contains(undo.Intent.Changes,c=>c.Target.Field=="transport_cost" && c.Desired.MatchesNative(11d));
+            Assert.Single(undo.Intent.Changes.Where(c=>c.Target.Field=="transport_amount"));
+            Assert.Throws<SqlWriteDependencyException>(()=>Prepare(mixed with{TransportBefore=null}));
+            Assert.Throws<SqlWriteDependencyException>(()=>Prepare(mixed with{Sale=mixed.Sale with{LinkedSale=legal}}));
+        }
         Assert.Throws<SqlWriteDependencyException>(()=>Prepare(mixed,new Dictionary<long,string>{{11,"4.25"}}));
         Assert.Throws<SqlWriteDependencyException>(()=>Prepare(mixed with{Plan=mixed.Plan with
             {Rows=[mixed.Plan.Rows[0] with{Price=99m}]}}));
@@ -95,7 +141,7 @@ public sealed class SummaryLinkedMixedPriceExchangeTests
         {
             var inexact=new Dictionary<long,(SqlWriteValue Smr,SqlWriteValue Transport)>
                 {{80,(SqlWriteValue.From(3.0000001d),SqlWriteValue.From(2d))}};
-            Assert.Throws<SqlWriteDependencyException>(()=>Prepare(mixed with{Sale=mixed.Sale with{LinkedSale=legal with{AllocatedCharges=inexact}}}));
+            Assert.Throws<SqlWriteDependencyException>(()=>Prepare(mixed with{Sale=mixed.Sale with{LinkedSale=mixed.Sale.LinkedSale! with{AllocatedCharges=inexact}}}));
         }
     }
 

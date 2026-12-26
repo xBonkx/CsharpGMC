@@ -11,10 +11,12 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             if(!(plan.LinkedLeafPlan?SqlSummaryPriceExchange.LinkedMixedSources(sale,plan):SqlSummaryPriceExchange.LegalMixedSources(sale,plan)) ||
                 !sale.Owner.StartsWith("mixed-sale:",StringComparison.Ordinal) || sale.Owner.Length!=75 ||
-                plan.Owner!="mixed-plan:"+sale.Owner["mixed-sale:".Length..]) throw InvalidMixed();
+                plan.Owner!="mixed-plan:"+sale.Owner["mixed-sale:".Length..] ||
+                (sale.LinkedSale.DirectTransportMasked ? !SqlSummaryPriceExchange.LegalMixedTransportSource(source) :
+                    source.Transport is not null || source.TransportBefore is not null)) throw InvalidMixed();
             return plan.PlanBasis!;
         }
-        if (plan.LinkedLeafPlan || plan.PlanBasis is not { } basis || !SqlSummaryPriceExchange.MixedOwner(basis,sale) ||
+        if (source.Transport is not null || source.TransportBefore is not null || plan.LinkedLeafPlan || plan.PlanBasis is not { } basis || !SqlSummaryPriceExchange.MixedOwner(basis,sale) ||
             basis.SummaryLink is not null || sale.IsPlan || sale.Transport is not null ||
             plan.Transport is not null || plan.CompanySaleBasis is not null || sale.Contract!=plan.Contract || sale.Object!=plan.Object ||
             sale.Form!=plan.Form || sale.Graph!=plan.Graph || sale.Contract!=basis.Identity.ContractId ||
@@ -40,7 +42,14 @@ internal sealed partial class SqlFinancialGraphCommand
             if(source.Plan.LinkedLeafPlan)
                 _=RequireLinkedWorkbookPlanTargets(source.Plan,new Dictionary<long,string>());
             else _=RequireSummaryPlanExchange(source.Plan,new Dictionary<long,string>(),includeAll:true,legalMixed:true);
-            var fresh=SqlSummaryPriceExchange.ReadLinkedSaleSource(conn,tx,source.Sale,token);
+            SqlTotalsArticleOriginal? mask=null;
+            if(source.TransportBefore is {} before)
+            {
+                var current=SqlTotalsArticleCommand.CaptureLegalMixedTransportHeader(conn,tx,before.Articles,token);
+                if(!SqlTotalsArticleCommand.SameLegalMixedTransportHeader(before,current))throw InvalidMixed();
+                mask=current.Articles;
+            }
+            var fresh=SqlSummaryPriceExchange.ReadLinkedSaleSource(conn,tx,source.Sale,token,mask);
             if(!SqlSummaryPriceExchange.MatchesLinkedSaleSource(source.Sale,fresh)) throw InvalidMixed();
             RequireSummaryPlanExchangeSources(conn,tx,source.Plan,token);
             return;
@@ -52,12 +61,18 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     internal static SqlFinancialGraphCommand CreateSummaryMixedExchange(SqlSummaryPriceExchange.MixedSource source,
-        IReadOnlyDictionary<long,string> sales,IReadOnlyDictionary<long,string> plans,Guid operation,Guid session)
+        IReadOnlyDictionary<long,string> sales,IReadOnlyDictionary<long,string> plans,Guid operation,Guid session)=>
+        CreateSummaryMixedExchange(source,sales,plans,new Dictionary<long,string>(),operation,session);
+
+    internal static SqlFinancialGraphCommand CreateSummaryMixedExchange(SqlSummaryPriceExchange.MixedSource source,
+        IReadOnlyDictionary<long,string> sales,IReadOnlyDictionary<long,string> plans,IReadOnlyDictionary<long,string> transport,
+        Guid operation,Guid session)
     {
-        if (sales.Count+plans.Count<1 || (long)sales.Count+plans.Count>source.ChangeLimit) throw InvalidMixed();
+        var count=(long)sales.Count+plans.Count+transport.Count;
+        if(count<1 || count>source.ChangeLimit || source.Transport is null && transport.Count!=0) throw InvalidMixed();
         var basis=RequireMixedBasis(source);
         if(source.Sale.LinkedSale is not null)
-            return CreateLegalMixedPriceExchange(source,basis,sales,plans,operation,session);
+            return CreateLegalMixedPriceExchange(source,basis,sales,plans,transport,operation,session);
         var (_,targets)=RequireSummaryPlanExchange(source.Plan,plans,includeAll:true);
         var rows=RequireSaleExchangeRows(source.Sale,basis,sales);
         var sale=PrepareFinancialCellBatch(basis,"price",sales,preserveFormulaMap:true);
@@ -89,7 +104,7 @@ internal sealed partial class SqlFinancialGraphCommand
 
     private static SqlFinancialGraphCommand CreateLegalMixedPriceExchange(SqlSummaryPriceExchange.MixedSource source,
         SqlFinancialGraphOriginal basis,IReadOnlyDictionary<long,string> sales,IReadOnlyDictionary<long,string> plans,
-        Guid operation,Guid session)
+        IReadOnlyDictionary<long,string> transport,Guid operation,Guid session)
     {
         if(!SqlSummaryPriceExchange.MatchesLinkedSaleRows(source.Sale,basis,sales,allowEmptyInputs:true))
             throw InvalidMixed();
@@ -109,7 +124,9 @@ internal sealed partial class SqlFinancialGraphCommand
             return modified.Length==0?first:modified[0];
         }).ToArray();
         var direct=Combine(sale.Direct.Concat(plan.Direct));
-        var witnesses=Combine(sale.Witnesses.Concat(plan.Witnesses));
+        var transportPart=source.TransportBefore is {} before?
+            new DirectMixedTransport(SqlSummaryPriceExchange.LegalMixedTransportCommand(source,transport,operation,session),before):null;
+        var witnesses=Combine(sale.Witnesses.Concat(plan.Witnesses).Concat(transportPart is null?Array.Empty<SqlWriteChange>():transportPart.Command.Intent.Changes));
         // The independent legal book has no stages. The linked-leaf book
         // uses the exact same sale graph projection and stage refresh as the
         // protected sale-only writer. Purchase plans do not propagate prices.
@@ -118,6 +135,7 @@ internal sealed partial class SqlFinancialGraphCommand
             (c.Desired.Value is null?(decimal?)null:Convert.ToDecimal(c.Desired.Value,System.Globalization.CultureInfo.InvariantCulture))).Select(c=>c.Target.Id).ToHashSet();
         var refresh=source.Plan.LinkedLeafPlan && linkedIds.Count!=0;
         var expected=SqlLinkedFinancialGraph.ProjectPlanned(basis.Graph,direct,true,refresh,linkedIds);
+        if(transportPart is not null)expected=expected.ProjectCell(transportPart.Amount);
         var linked=source.Sale.LinkedSale!;
         var legalProof=new LinkedSalePostimage(linked,ProjectLinkedSaleLegal(linked,expected));
         var command=new SqlFinancialGraphCommand(basis,expected,operation,session,(conn,tx,money)=>
@@ -129,7 +147,7 @@ internal sealed partial class SqlFinancialGraphCommand
             if(refresh)SqlServerStages.RefreshLinkedPrices(conn,tx,basis.Identity.ContractId,linkedIds,money,scopedIds:true);
         },externalGuard:(conn,tx)=>RequireSummaryPlanClearFacts(conn,tx,targets),
             extraDependencies:SummaryPlanClearDependencies(targets,linked:basis),witnesses:witnesses,
-            numberedMainPrice:basis.IsNumberedMain,summaryPlanClear:targets,linkedSale:legalProof,legalMixedExchange:true);
+            numberedMainPrice:basis.IsNumberedMain,summaryPlanClear:targets,linkedSale:legalProof,legalMixedExchange:true,mixedTransport:transportPart);
         RequireExchangeGraph(command,source.Sale);
         return command;
     }
