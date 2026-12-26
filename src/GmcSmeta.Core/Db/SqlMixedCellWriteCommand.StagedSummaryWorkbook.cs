@@ -14,6 +14,7 @@ public sealed partial class SqlMixedCellWriteCommand
     private sealed record GroupedState(IReadOnlyDictionary<long,SqlSummaryWorkbookRootLink> Links,bool Reversing,
         IReadOnlyDictionary<long,SqlSummaryWorkbookRootNative> Current);
     private readonly GroupedState? stagedGrouped;
+    private readonly SqlSummaryWorkbookLegalTransportLink? stagedLegalTransport;
     private readonly int groupedIdentityIndex=-1;
     private readonly IReadOnlyDictionary<int,long>? groupedSupplierRoots;
     private readonly int linkedIdentityIndex=-1;
@@ -49,9 +50,33 @@ public sealed partial class SqlMixedCellWriteCommand
         if(contract<=0 || epoch is null || epoch==Guid.Empty ||
             prior is not null && (prior.Parts.Length!=staged.Length || prior.ChildFingerprints.Length!=staged.Length || prior.Owner.ClientSessionId!=session ||
                 prior.Owner.ProtocolEpoch!=epoch || prior.Owner.OperationId==operation) ||
-            staged.Any(p=>p.ContractId!=contract || p.Intent.ProtocolEpoch!=epoch ||
-                p.Intent.Expectations.Any(e=>e.Target.Entity==SqlWriteEntity.Contract && e.Target.Id!=contract)))
+            staged.Any(p=>p.ContractId!=contract || p.Intent.ProtocolEpoch!=epoch))
             throw InvalidStaged();
+        // A legal catalog/header exchange is a distinct, exact two-phase
+        // profile, never a permission for ordinary supplier/other graph parts
+        // to acquire legal ownership. The native wrappers share the very
+        // same freshly captured transport link, including all header values.
+        var legalIdentity=staged.OfType<ISqlSummaryWorkbookLegalIdentityPart>().SingleOrDefault();
+        var legalTransport=staged.OfType<ISqlSummaryWorkbookLegalTransportPart>().SingleOrDefault();
+        if(legalIdentity is not null || legalTransport is not null)
+        {
+            if(legalIdentity is null || legalTransport is null || staged.Length!=2 ||
+                !ReferenceEquals(staged[0],legalIdentity) || !ReferenceEquals(staged[1],legalTransport) ||
+                staged[0].PartKind!=SqlSummaryWorkbookPartKind.Identity || staged[1].PartKind!=SqlSummaryWorkbookPartKind.Transport ||
+                transition is not null || retained is not null || grouped is not null)throw InvalidStaged();
+            var link=legalTransport.LegalTransportLink;
+            if(!ReferenceEquals(legalIdentity.LegalTransportLink,link) || !legalIdentity.MatchesLegalTransport(link) ||
+                !link.Matches(staged[1]) || link.Nonce!=nonce || link.Owner.ContractId!=contract ||
+                link.Owner.ProtocolEpoch!=epoch || link.Owner is not {Kind:"main" or "dop",AgreementId:>0,Locked:false,StageOf:null} ||
+                !ReferenceEquals(link.NativeTransport,staged[1].NativeAdapter))throw InvalidStaged();
+            stagedLegalTransport=link;
+        }
+
+        // A legal DOP may retain the precise pre-existing base identity
+        // dependencies. No other foreign contract expectation is introduced.
+        var legalDependencies=stagedLegalTransport?.Owner.Dependencies().ToHashSet()??new HashSet<SqlWriteExpectation>();
+        if(staged.Any(p=>p.Intent.Expectations.Any(e=>e.Target.Entity==SqlWriteEntity.Contract &&
+            e.Target.Id!=contract && !legalDependencies.Contains(e))))throw InvalidStaged();
         stagedLink=transition;
         if(transition is {} linkState)
         {
@@ -130,6 +155,12 @@ public sealed partial class SqlMixedCellWriteCommand
         // read/write dependency is removed.
         var common=new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership}
             .Select(role=>new SqlWriteScopeKey(SqlWriteEntity.Contract,contract,role)).ToHashSet();
+        // This pair has no legal aggregate DML except the explicitly linked
+        // native transport and catalog effects. Both original legal scopes
+        // remain present in the union at their strongest mode; only their
+        // internal conflict on this exact agreement fencing key is coalesced.
+        if(stagedLegalTransport?.Owner.AgreementId is long legalAgreement)
+            common.Add(new(SqlWriteEntity.Agreement,legalAgreement,SqlWriteScopeRole.Aggregate));
         var plans=staged.Select(p=>p.Scope).ToArray();
         RequireStagedScopeCompatibility(plans,common,(a,b,key)=>
             connectedRoot is long root && a==linkedIdentityIndex && b==linkedSupplierIndex && LinkedPairKey(root,key) ||
@@ -156,6 +187,10 @@ public sealed partial class SqlMixedCellWriteCommand
                     Current=groupedEvidence.Current.OrderBy(p=>p.Key).ToArray(),groupedEvidence.Reversing,
                     Identity=staged[groupedIdentityIndex].Intent.RequestFingerprint,
                     Suppliers=groupedSupplierRoots!.OrderBy(p=>p.Value).Select(p=>new{Root=p.Value,Part=staged[p.Key].Intent.RequestFingerprint}).ToArray()})))).ToArray();
+        if(stagedLegalTransport is {} legalEvidence)
+            history=history.Append(new(new(SqlWriteEntity.Contract,contract,"summary_workbook_legal_transport"),SqlWriteValue.From(
+                SqlActSignatureCommand.Digest(new {legalEvidence.Digest,Identity=staged[0].Intent.RequestFingerprint,
+                    Transport=staged[1].Intent.RequestFingerprint})))).ToArray();
         Intent=new(operation,session,FixtureKind,staged.SelectMany(p=>p.Intent.Changes),
             staged.SelectMany(p=>p.Intent.Expectations).Concat(history),group,epoch);
         FixtureNonce=nonce;summaryContractId=contract;orderContractId=null;parts=[];
@@ -572,9 +607,24 @@ public sealed partial class SqlMixedCellWriteCommand
         var terminal=stagedLink is null?null:ResolveTerminalLink(staged,children);
         var retainedTerminal=stagedRetained is null?null:ResolveRetainedTerminal(staged,children);
         var groupedTerminal=stagedGrouped is null?null:ResolveGroupedTerminal(staged,children);
+        // Legal history first builds the native transport inverse from its
+        // own exact child receipt. The identity inverse consumes that actual
+        // reversed link, never an independently fabricated header or digest.
+        SqlSummaryWorkbookPart? reversedLegalTransport=null;
+        SqlSummaryWorkbookLegalTransportLink? reversedLegalLink=null;
+        if(stagedLegalTransport is not null)
+        {
+            reversedLegalTransport=staged[1].CreateInverse(session,
+                new(SqlWriteExecutionState.ConfirmedApplied,children[1]),operation);
+            reversedLegalLink=(reversedLegalTransport as ISqlSummaryWorkbookLegalTransportPart)?.LegalTransportLink
+                ??throw InvalidStaged();
+        }
         var inverses=staged.Select((p,i)=>
         {
             var childResult=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,children[i]);
+            if(reversedLegalLink is {} legal)
+                return i==0?((ISqlSummaryWorkbookLegalIdentityPart)p).CreateLegalTransportInverse(session,childResult,operation,legal)
+                    :reversedLegalTransport??throw InvalidStaged();
             if(stagedGrouped is {} grouped && groupedSupplierRoots?.TryGetValue(i,out var root)==true)
             {
                 var state=groupedTerminal![root];var link=grouped.Links[root];

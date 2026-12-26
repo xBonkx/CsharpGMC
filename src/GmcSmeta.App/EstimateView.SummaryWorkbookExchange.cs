@@ -147,8 +147,47 @@ public partial class EstimateView
                     SummarySupplierSelectionDocument && !estimate.MoneyFromStages && kinds.Contains(SqlMixedCellWriteCommand.FixtureKind) &&
                     (rowEdits.Length==0 || RowsReady()) && (supplierEdits.Length==0 || SupplierReady()) &&
                     (transportEdits.Length==0 || TransportReady()) && (workEdits.Length==0 || numbers is not null);
+                // The exact independent legal owner may combine catalog/row
+                // edits and direct transport in one receipt. Price-only legal
+                // workbooks keep the existing full-graph mixed writer below.
+                var legalCatalogTransport=rowEdits.Length>0 && transportEdits.Length>0 &&
+                    rowEdits.Length+transportEdits.Length==file.Edits.Count &&
+                    rowEdits.Any(e=>e.Field is "name" or "unit" or "qty") &&
+                    rowEdits.All(e=>e.Field is "name" or "unit" or "qty" or "price" or "purchase_price") &&
+                    !doc.IsStage && !estimate.MoneyFromStages && RowsReady() && TransportReady() &&
+                    graph!.Original.Identity is {Kind:"main" or "dop",AgreementId:>0,Locked:false,StageOf:null} &&
+                    !graph.Original.Graph.HasOtherContract && !graph.Original.Graph.Cells.Keys.Any(k=>k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine) &&
+                    kinds.Contains(SqlMixedCellWriteCommand.FixtureKind);
                 SqlWritePreparedCommand prepared;
-                if(stagedProfile)
+                if(legalCatalogTransport)
+                {
+                    prepared=await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,t)=>
+                    {
+                        var cp=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,t,displayed:capture.Cursor);
+                        if(!cp.MatchesDisplayFloor(capture.Cursor,kinds) || !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,t))throw Changed();
+                        var operation=Guid.NewGuid();var group=Guid.NewGuid();
+                        var proof=SqlSummaryPriceExchange.ReadTransportProof(conn,tx,articles!,t);
+                        var source=SqlSummaryPriceExchange.CaptureTransport(articles!,data,cursor,settings.DataSource,settings.InitialCatalog,nonce,proof.Group)
+                            ??throw Changed();
+                        var values=transportEdits.ToDictionary(e=>(long)(e.Field=="transport_cost"?SqlTotalsArticle.TransportCost:SqlTotalsArticle.TransportAmount),
+                            e=>e.New is decimal v?SqlSummaryPriceExchange.PriceText(v):"");
+                        // Both child intents consume this one exact native header
+                        // witness and the same owner/checkpoint. The outer orders
+                        // identity then transport, and commits neither separately.
+                        var transport=SqlSummaryPriceExchange.PrepareLegalTransportWorkbookPart(conn,tx,source,graph!.Original,values,
+                            nonce,operation,session,group,t);
+                        var link=(transport as ISqlSummaryWorkbookLegalTransportPart)?.LegalTransportLink??throw Changed();
+                        var updates=SummaryReplacementInputs(file with {Edits=rowEdits},estimate,identity!,graph.Original);
+                        var sections=updates.Select(r=>identity!.Rows[r.Input.PositionId].System).Distinct().Skip(1).Any()
+                            ?SqlSectionOrderOriginal.FromDisplayed(identity!.Owner,estimate):null;
+                        var replacement=SqlEstimateIdentityCommand.PrepareExcelReplacementInSnapshot(conn,tx,identity!,graph.Original,
+                            updates,capture.Cursor,cp,session,operation,sections,t,legalTransport:link).AsLegalTransportWorkbookPart(link);
+                        var outer=SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,[replacement,transport]);
+                        if(!outer.RequiredKinds.All(kinds.Contains))throw Changed();
+                        return SqlWriteExecutor.Prepare(outer.Intent,outer);
+                    },ct);
+                }
+                else if(stagedProfile)
                 {
                     // Freeze all parts from this exact Snapshot and prepare
                     // one outer operation. Do not submit a child from here.
