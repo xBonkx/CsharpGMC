@@ -58,8 +58,8 @@ try {
     }
     $good = Join-Path $fixture 'valid'
     FixtureZip $good $false
-    Check ((Invoke-Bootstrap $good) -eq 0) 'Framework bootstrap verified extraction and rejects external installed-state path'
-    Check (Test-Path -LiteralPath (Join-Path $good 'test-result.txt')) 'test completed without network, shortcut or installation'
+    Check ((Invoke-Bootstrap $good) -eq 0) 'Framework bootstrap verifies SC/FX installed host, missing runtime fallback and external state paths'
+    Check ((Get-Content -LiteralPath (Join-Path $good 'test-result.txt') -Raw) -match 'SC/FX installed host resolution, missing runtime fallback, hash checks') 'test completed without network, shortcut or installation'
     $corrupt = Join-Path $fixture 'corrupt'
     FixtureZip $corrupt $false
     [IO.File]::AppendAllText((Join-Path $corrupt 'GMC-Smeta-Next-win-x64.zip'),'corruption')

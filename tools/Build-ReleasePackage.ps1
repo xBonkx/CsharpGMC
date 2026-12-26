@@ -63,7 +63,8 @@ try {
         /reference:System.IO.Compression.FileSystem.dll /reference:Microsoft.CSharp.dll `
         ("/win32icon:" + (Join-Path $repo 'src/GmcSmeta.App/Assets/app.ico')) `
         ("/out:" + (Join-Path $out 'GmcSmeta.Launcher.exe')) `
-        (Join-Path $PSScriptRoot 'launcher/bootstrap/Bootstrap.cs') $info
+        (Join-Path $PSScriptRoot 'launcher/bootstrap/Bootstrap.cs') `
+        (Join-Path $PSScriptRoot 'launcher/GmcSmeta.Launcher/RuntimeProbe.cs') $info
     if ($LASTEXITCODE -ne 0) { throw 'Bootstrap compile failed.' }
     Copy-Item -LiteralPath (Join-Path $out 'GmcSmeta.Launcher.exe') -Destination (Join-Path $out 'GMC-Smeta-CSharp-Start.exe')
     & (Join-Path $PSScriptRoot 'verify-brand-icons.ps1') -ExePaths @((Join-Path $out 'GmcSmeta.Launcher.exe'))

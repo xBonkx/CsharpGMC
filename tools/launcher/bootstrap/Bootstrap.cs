@@ -98,7 +98,7 @@ internal static class Bootstrap
         }
     }
 
-    private static string InstalledHost(string root, bool office, string stateName = "installed.txt")
+    private static string InstalledHost(string root, bool office, string stateName = "installed.txt", Func<bool> desktopRuntime = null)
     {
         var state = Path.Combine(root, stateName);
         if (!File.Exists(state)) return null;
@@ -125,10 +125,80 @@ internal static class Bootstrap
             name.Length == expected.Length + 7 && name.Substring(expected.Length + 1).All(char.IsDigit))) return null;
         SafeExistingPath(directory);
         var host = Path.Combine(directory, office ? OfficeExe : "GmcSmeta.Launcher.exe");
-        if (!File.Exists(host) || !File.Exists(Path.Combine(directory, "GmcSmeta.Launcher.dll")) ||
-            !File.Exists(Path.Combine(directory, "hostfxr.dll"))) return null;
-        Regular(host);
-        return host;
+        if (flavor == "sc")
+        {
+            foreach (var required in new[] { host, Path.Combine(directory, "GmcSmeta.Launcher.dll"), Path.Combine(directory, "hostfxr.dll") })
+            {
+                if (!File.Exists(required)) return null;
+                Regular(required);
+            }
+            return host;
+        }
+
+        // Framework-dependent hosts do not contain hostfxr.dll. Use the same
+        // x64 Desktop 10 runtime probe as the app installer, not an x86 or
+        // directory-name-only check. Only fixture tests inject the probe.
+        if (!(desktopRuntime ?? new Func<bool>(GmcSmeta.Launcher.RuntimeProbe.HasDesktopRuntime10))()) return null;
+        return VerifiedFrameworkHost(directory, host, version, values) ? host : null;
+    }
+
+    private static bool IsHash(string value)
+    {
+        return value != null && value.Length == 64 && value.All(Uri.IsHexDigit);
+    }
+
+    private static string HashFile(string path)
+    {
+        Regular(path);
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var sha = SHA256.Create())
+            return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+    }
+
+    // The WPF launcher verifies all sealed files on explicit rollback. Avoid
+    // rehashing the entire app on ordinary start: verify the sealed manifest
+    // and the precise code/configuration needed to start its launcher.
+    private static bool VerifiedFrameworkHost(string directory, string host, string version, Dictionary<string, string> values)
+    {
+        try
+        {
+            string schema, manifestHash, archiveHash, exe;
+            int schemaNumber;
+            if (!values.TryGetValue("packageSchema", out schema) || !int.TryParse(schema, out schemaNumber) || schemaNumber <= 0 ||
+                !values.TryGetValue("manifestHash", out manifestHash) || !IsHash(manifestHash) ||
+                !values.TryGetValue("sha256", out archiveHash) || !IsHash(archiveHash) ||
+                !values.TryGetValue("exe", out exe) || !Path.IsPathRooted(exe) ||
+                !string.Equals(Path.GetFullPath(exe), Path.Combine(directory, "GMC-Smeta-Next.exe"), StringComparison.OrdinalIgnoreCase))
+                return false;
+            var manifest = Path.Combine(directory, "gmc-install-files.json");
+            Regular(manifest);
+            byte[] bytes;
+            using (var stream = new FileStream(manifest, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                // A normal manifest has hundreds of short entries.
+                if (stream.Length > 4 * 1024 * 1024) return false;
+                using (var memory = new MemoryStream()) { stream.CopyTo(memory); bytes = memory.ToArray(); }
+            }
+            using (var sha = SHA256.Create())
+                if (!string.Equals(BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", ""), manifestHash,
+                    StringComparison.OrdinalIgnoreCase)) return false;
+            var hashes = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(Encoding.UTF8.GetString(bytes));
+            if (hashes == null) return false;
+            foreach (var name in new[] { Path.GetFileName(host), "GmcSmeta.Launcher.dll", "GmcSmeta.Launcher.deps.json",
+                "GmcSmeta.Launcher.runtimeconfig.json", "GMC-Smeta-Next.exe", "gmc-package-version.txt", "gmc-package-schema.txt", "s01-runtime-capability.txt" })
+            {
+                string expected;
+                if (!hashes.TryGetValue(name, out expected) || !IsHash(expected) ||
+                    !string.Equals(HashFile(Path.Combine(directory, name)), expected, StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            return string.Equals(File.ReadAllText(Path.Combine(directory, "gmc-package-version.txt")).Trim(), version, StringComparison.Ordinal) &&
+                string.Equals(File.ReadAllText(Path.Combine(directory, "gmc-package-schema.txt")).Trim(), schema, StringComparison.Ordinal);
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (ArgumentException) { return false; }
+        catch (InvalidOperationException) { return false; }
+        catch (System.Security.SecurityException) { return false; }
     }
 
     private static void DownloadBundle(string destination)
@@ -238,6 +308,42 @@ internal static class Bootstrap
         if (InstalledHost(pointerRoot, false) != null) throw new Exception("Duplicate state key accepted.");
         File.WriteAllText(Path.Combine(pointerRoot, "previous-installed.txt"), "version=1.2.3\nflavor=sc\ndirectory=" + installed);
         if (InstalledHost(pointerRoot, false, "previous-installed.txt") == null) throw new Exception("Rollback host fallback failed.");
-        File.WriteAllText(result, "PASS verified extraction, installed host resolution, duplicate/external state rejection; no network/UI/install.");
+        var fx = Path.Combine(pointerRoot, "apps", "1.2.4-fx");
+        SafeDirectory(fx);
+        var hashes = new Dictionary<string, string>();
+        foreach (var name in new[] { "GmcSmeta.Launcher.exe", OfficeExe, "GmcSmeta.Launcher.dll", "GmcSmeta.Launcher.deps.json",
+            "GmcSmeta.Launcher.runtimeconfig.json", "GMC-Smeta-Next.exe", "gmc-package-version.txt", "gmc-package-schema.txt", "s01-runtime-capability.txt" })
+        {
+            var content = name == "gmc-package-version.txt" ? "1.2.4" : name == "gmc-package-schema.txt" ? "32" : "fixture";
+            var file = Path.Combine(fx, name);
+            File.WriteAllText(file, content);
+            hashes.Add(name, HashFile(file));
+        }
+        var manifest = Path.Combine(fx, "gmc-install-files.json");
+        File.WriteAllText(manifest, new JavaScriptSerializer().Serialize(hashes));
+        var statePath = Path.Combine(pointerRoot, "installed.txt");
+        var fxState = "version=1.2.4\nflavor=fx\ndirectory=" + fx + "\nexe=" + Path.Combine(fx, "GMC-Smeta-Next.exe") +
+            "\npackageSchema=32\nmanifestHash=" + HashFile(manifest) + "\nsha256=" + new string('A', 64);
+        File.WriteAllText(statePath, fxState);
+        Func<bool> runtimePresent = () => true;
+        Func<bool> runtimeMissing = () => false;
+        if (InstalledHost(pointerRoot, false, "installed.txt", runtimePresent) != Path.Combine(fx, "GmcSmeta.Launcher.exe") ||
+            InstalledHost(pointerRoot, true, "installed.txt", runtimePresent) != Path.Combine(fx, OfficeExe))
+            throw new Exception("Installed FX host resolution failed without bundled runtime.");
+        if (InstalledHost(pointerRoot, false, "installed.txt", runtimeMissing) != null ||
+            InstalledHost(pointerRoot, false, "previous-installed.txt", runtimeMissing) != Path.Combine(installed, "GmcSmeta.Launcher.exe"))
+            throw new Exception("Missing Desktop Runtime did not fall back to SC.");
+        File.WriteAllText(statePath, fxState.Replace("directory=" + fx, "directory=" + target));
+        if (InstalledHost(pointerRoot, false, "installed.txt", runtimePresent) != null) throw new Exception("External FX state path accepted.");
+        File.WriteAllText(statePath, fxState);
+        var runtimeConfig = Path.Combine(fx, "GmcSmeta.Launcher.runtimeconfig.json");
+        File.WriteAllText(runtimeConfig, "tampered");
+        if (InstalledHost(pointerRoot, false, "installed.txt", runtimePresent) != null) throw new Exception("Damaged FX configuration accepted.");
+        File.Delete(runtimeConfig);
+        if (InstalledHost(pointerRoot, false, "installed.txt", runtimePresent) != null) throw new Exception("Missing FX runtime config accepted.");
+        File.WriteAllText(runtimeConfig, "fixture");
+        File.AppendAllText(manifest, " ");
+        if (InstalledHost(pointerRoot, false, "installed.txt", runtimePresent) != null) throw new Exception("Damaged FX manifest accepted.");
+        File.WriteAllText(result, "PASS verified extraction, SC/FX installed host resolution, missing runtime fallback, hash checks, duplicate/external state rejection; no network/UI/install.");
     }
 }
