@@ -6,10 +6,16 @@ namespace GmcSmeta.Core.Db;
 // initially absent procurement on one ordinary root and its one exact
 // catalogue transition. Zero is the reviewed generated-catalog sentinel.
 internal sealed record SqlSummaryWorkbookSupplierLink(SqlMaterialSupplierAbsence Before,long? BeforeCatalogId,
-    string AfterName,string AfterUnit,long? AfterCatalogId);
+    string AfterName,string AfterUnit,long? AfterCatalogId)
+{
+    internal bool PreserveIdentity {get;init;}
+}
 internal sealed record SqlSummaryWorkbookCreatedProcurement(long PositionId,long ProcurementId,long SupplierId,
     Guid OperationId,Guid Session,Guid Epoch,string Fingerprint);
-internal sealed record SqlSummaryWorkbookTransitionNative(long? CatalogId,SqlSummaryWorkbookCreatedProcurement? OwnProcurement);
+internal sealed record SqlSummaryWorkbookTransitionNative(long? CatalogId,SqlSummaryWorkbookCreatedProcurement? OwnProcurement)
+{
+    internal SqlSummaryWorkbookSupplierDirectoryProof? DirectoryProof {get;init;}
+}
 internal sealed record SqlSummaryWorkbookLinkedStaged(SqlWriteReceipt Receipt,
     Action<SqlConnection,SqlTransaction,SqlSummaryWorkbookTransitionNative> VerifyTerminal);
 

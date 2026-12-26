@@ -131,15 +131,18 @@ public partial class EstimateView
                 foreach(var e in file.Edits)
                     change.Add(new(e,e.PositionId is long id?actual[id].Name:"Транспорт",e.Old,SummaryRoundTripPlan.Status.Apply));
                 var preview=new SummaryRoundTripPlan.Preview(file.Document,stamp,change);
-                var rowEdits=file.Edits.Where(e=>e.Field is "name" or "unit" or "qty" or "price" or "purchase_price").ToArray();
+                var identityIds=file.Edits.Where(e=>e.Field is "name" or "unit" or "qty" or "price" or "purchase_price")
+                    .Select(e=>e.PositionId).ToHashSet();
+                var rowEdits=file.Edits.Where(e=>e.Field is "name" or "unit" or "qty" or "price" or "purchase_price" ||
+                    e.Field is ("work_cost" or "work_sell") && identityIds.Contains(e.PositionId)).ToArray();
                 var supplierEdits=file.Edits.Where(e=>e.Field=="supplier").ToArray();
-                var workEdits=file.Edits.Where(e=>e.Field is "work_cost" or "work_sell").ToArray();
+                var workEdits=file.Edits.Where(e=>e.Field is ("work_cost" or "work_sell") && !identityIds.Contains(e.PositionId)).ToArray();
                 var transportEdits=file.Edits.Where(e=>e.Field is "transport_cost" or "transport_amount").ToArray();
                 var domains=new[]{rowEdits.Length,supplierEdits.Length,workEdits.Length,transportEdits.Length}.Count(n=>n>0);
-                var retainedCandidate=rowEdits.Select(e=>e.PositionId).Distinct().Count()==1 &&
-                    rowEdits.Any(e=>e.Field is "name" or "unit") &&
-                    data.Rows.Any(r=>r.Id==rowEdits[0].PositionId && r.NativeProcurementId is >0);
-                var stagedProfile=(domains>1 || supplierEdits.Select(e=>e.New).Distinct().Count()>1 || workEdits.Length>0 || retainedCandidate) &&
+                var displayedRows=data.Rows.ToDictionary(r=>r.Id);
+                var retainedIds=rowEdits.Select(e=>e.PositionId!.Value).Distinct().Where(id=>
+                    displayedRows.TryGetValue(id,out var row) && row.NativeProcurementId is >0).ToArray();
+                var stagedProfile=(domains>1 || supplierEdits.Select(e=>e.New).Distinct().Count()>1 || workEdits.Length>0 || retainedIds.Length!=0) &&
                     rowEdits.Length+supplierEdits.Length+workEdits.Length+transportEdits.Length==file.Edits.Count &&
                     SummarySupplierSelectionDocument && !estimate.MoneyFromStages && kinds.Contains(SqlMixedCellWriteCommand.FixtureKind) &&
                     (rowEdits.Length==0 || RowsReady()) && (supplierEdits.Length==0 || SupplierReady()) &&
@@ -155,23 +158,32 @@ public partial class EstimateView
                         if(!cp.MatchesDisplayFloor(capture.Cursor,kinds) || !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,t))throw Changed();
                         var operation=Guid.NewGuid();var group=Guid.NewGuid();
                         var parts=new List<SqlSummaryWorkbookPart>();
-                        SqlSummaryWorkbookPart? rowPart=null;
+                        var capturedSuppliers=supplierEdits.Length==0?null:SqlServerSummaryExcel.CaptureWorkbookSupplierParts(
+                            conn,tx,contract,capture.Cursor,kinds,data,suppliers!,supplierEdits,t);
+                        var rootBefore=new Dictionary<long,SqlSummaryWorkbookRootBefore>();
+                        var retainedProofs=new Dictionary<long,SqlSummaryWorkbookRetainedProcurement>();
                         if(rowEdits.Length!=0)
                         {
                             var updates=SummaryReplacementInputs(file with {Edits=rowEdits},estimate,identity!,graph!.Original);
                             var sections=updates.Select(r=>identity!.Rows[r.Input.PositionId].System).Distinct().Skip(1).Any()
                                 ?SqlSectionOrderOriginal.FromDisplayed(identity!.Owner,estimate):null;
-                            if(retainedCandidate && updates.Count==1)
+                            var supplierNative=capturedSuppliers?.Native.ToDictionary(n=>n.PositionId)??new();
+                            var retainedWithoutSupplierEdit=retainedIds.Where(id=>!supplierNative.ContainsKey(id)).ToArray();
+                            if(retainedWithoutSupplierEdit.Length!=0)
                             {
-                                var id=updates[0].Input.PositionId;
+                                var loaded=SqlProcurementFieldOriginal.ReadCurrent(conn,tx,retainedWithoutSupplierEdit.Select(id=>((long)contract,id)).ToArray(),
+                                    SqlProcurementField.Supplier,schema32Fixture:true,materialSupplier:true);
+                                foreach(var row in loaded)supplierNative.Add(row.PositionId,row);
+                            }
+                            foreach(var id in retainedIds)
+                            {
                                 var before=identity!.Rows[id];
-                                var displayed=data.Rows.Single(r=>r.Id==id);
+                                var displayed=displayedRows[id];
                                 var retained=SqlMaterialSupplierCreateCommand.ReadWorkbookRetainedProcurement(conn,tx,id,t)
                                     ??throw Changed();
-                                var old=SqlProcurementFieldOriginal.ReadCurrent(conn,tx,[((long)contract,id)],SqlProcurementField.Supplier,
-                                    schema32Fixture:true,materialSupplier:true).Single();
-                                if(displayed.NativeProcurementId!=retained.ProcurementId || old.ProcurementId!=retained.ProcurementId ||
-                                    retained.Supplier?.Name!=old.SupplierName || retained.Supplier?.Id!=(long?)old.Value.Value ||
+                                if(!supplierNative.TryGetValue(id,out var old) || displayed.NativeProcurementId!=retained.ProcurementId ||
+                                    old.ProcurementId!=retained.ProcurementId || retained.Supplier?.Name!=old.SupplierName ||
+                                    retained.Supplier?.Id!=(long?)old.Value.Value ||
                                     (retained.Supplier?.Name??"")!=displayed.Supplier ||
                                     old.Identity.SystemId!=before.System || !old.Identity.Name.Equals(before.Name) ||
                                     !old.Identity.Unit.Equals(before.Unit) || !old.Identity.CatalogId.Equals(before.Catalog) ||
@@ -179,42 +191,34 @@ public partial class EstimateView
                                 var descriptor=new SqlMaterialSupplierAbsence(contract,id,cursor.ProtocolEpoch,before.System,obj,null,
                                     (string?)before.Name.Value??"",(string?)before.Unit.Value??"",old.DocumentLocked,old.DocumentLockedBy,old.DocumentLockedAt)
                                     {OrdinaryRootForm=(string?)old.Identity.Form.Value};
-                                var command=SqlEstimateIdentityCommand.PrepareExcelReplacementInSnapshot(conn,tx,identity,graph!.Original,
-                                    updates,capture.Cursor,cp,session,operation,sections,t,retained);
-                                rowPart=command.AsRetainedWorkbookPart(descriptor,(long?)before.Catalog.Value,retained);
+                                retainedProofs.Add(id,retained);
+                                rootBefore.Add(id,new(descriptor,(long?)before.Catalog.Value,retained));
                             }
-                            else
+                            var absences=capturedSuppliers?.Absences.ToDictionary(n=>n.PositionId)??new();
+                            foreach(var id in updates.Select(r=>r.Input.PositionId).Intersect(supplierEdits.Select(e=>e.PositionId!.Value)))
                             {
-                                var command=SqlEstimateIdentityCommand.PrepareExcelReplacementInSnapshot(conn,tx,identity!,graph!.Original,
-                                    updates,capture.Cursor,cp,session,operation,sections,t);
-                                rowPart=command.AsWorkbookPart();
+                                if(rootBefore.ContainsKey(id))continue;
+                                if(!absences.TryGetValue(id,out var absence) || !suppliers!.TryGetValue(id,out var supplier) ||
+                                    !supplier.IsProcurementAbsent || !identity!.Rows.TryGetValue(id,out var native) ||
+                                    supplier.CatalogId!=(long?)native.Catalog.Value)throw Changed();
+                                rootBefore.Add(id,new(absence,supplier.CatalogId,null));
                             }
-                            parts.Add(rowPart);
+                            var command=SqlEstimateIdentityCommand.PrepareExcelReplacementInSnapshot(conn,tx,identity!,graph!.Original,
+                                updates,capture.Cursor,cp,session,operation,sections,t,retainedProcurements:retainedProofs.Count==0?null:retainedProofs);
+                            parts.Add(rootBefore.Count==0?command.AsWorkbookPart():command.AsGroupedWorkbookPart());
                         }
-                        SqlSummaryWorkbookSupplierLink? link=null;
+                        IReadOnlyDictionary<long,SqlSummaryWorkbookRootLink>? groupLinks=null;
+                        if(rootBefore.Count!=0)
+                        {
+                            var identityPart=parts.Single() as ISqlSummaryWorkbookGroupedIdentityPart??throw Changed();
+                            groupLinks=identityPart.CreateRootLinks(rootBefore);
+                        }
                         if(supplierEdits.Length!=0)
                         {
-                            var retainedLink=(rowPart as ISqlSummaryWorkbookRetainedIdentityPart)?.RetainedLink;
                             var assignment=SqlServerSummaryExcel.PrepareWorkbookSupplierParts(conn,tx,nonce,contract,session,operation,group,
-                                capture.Cursor,kinds,data,suppliers!,supplierEdits,t,retainedLink);
-                            foreach(var selected in assignment)
-                            {
-                                if(rowPart is not null && selected.Part.PositionIds.Intersect(rowPart.PositionIds).Any())
-                                {
-                                    if(retainedLink is not null && selected.Part is ISqlSummaryWorkbookRetainedSupplierPart)
-                                    {
-                                        parts.Add(selected.Part);
-                                        continue;
-                                    }
-                                    if(link is not null || rowPart is not ISqlSummaryWorkbookLinkedIdentityPart transition ||
-                                        selected.LoneAbsence is not {} absence || rowPart.PositionIds.Count!=1 ||
-                                        !rowPart.PositionIds.Contains(absence.PositionId))throw new SqlWriteDependencyException("Недоступен совместный исходный снимок номенклатуры и закупки.");
-                                    link=transition.CreateSupplierLink(absence,selected.Catalog);
-                                }
-                                parts.Add(selected.Part);
-                            }
+                                capture.Cursor,kinds,data,suppliers!,supplierEdits,t,rootLinks:groupLinks,capture:capturedSuppliers);
+                            parts.AddRange(assignment.Select(a=>a.Part));
                         }
-                        var displayedRows=data.Rows.ToDictionary(r=>r.Id);
                         foreach(var work in workEdits.GroupBy(e=>e.Field))
                         {
                             if(!kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind))throw Changed();
@@ -245,7 +249,7 @@ public partial class EstimateView
                                 e=>e.New is decimal v?SqlSummaryPriceExchange.PriceText(v):"");
                             parts.Add(SqlSummaryPriceExchange.PrepareTransportWorkbookPart(source,values,nonce,operation,session,group));
                         }
-                        var outer=SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,parts,link);
+                        var outer=SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,parts,groupLinks:groupLinks);
                         if(!outer.RequiredKinds.All(kinds.Contains))throw Changed();
                         return SqlWriteExecutor.Prepare(outer.Intent,outer);
                     },ct);
@@ -338,7 +342,7 @@ public partial class EstimateView
                         preview=preview with {Changes=preview.Changes.Append(new SummaryRoundTripPlan.Change(
                             new(null,null,null,null,"transport_note",note.Value,"Очистить"),"Транспорт",note.Value,SummaryRoundTripPlan.Status.Apply)).ToArray()};
                 }
-                else if(file.Edits.All(e=>e.Field is "name" or "unit" or "qty" or "price" or "purchase_price") && RowsReady())
+                else if(rowEdits.Length==file.Edits.Count && RowsReady())
                 {
                     var updates=SummaryReplacementInputs(file,estimate,identity!,graph!.Original);
                     var sections=updates.Select(r=>identity!.Rows[r.Input.PositionId].System).Distinct().Skip(1).Any()
@@ -434,9 +438,19 @@ public partial class EstimateView
                     throw Invalid();
             }
             object? Value(string key)=>fields.GetValueOrDefault(key)?.New;
+            if(fields.Values.Any(e=>e.QuantityBasis.HasValue))
+            {
+                if(!graph.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,row.Id,"qty"),out var rawQty))throw Invalid();
+                var qty=Value("qty") is decimal q?q:rawQty.Value is double nativeQty?Convert.ToDecimal(nativeQty):0m;
+                if(fields.Values.Any(e=>e.QuantityBasis is decimal basis && basis!=qty))throw Invalid();
+            }
             result.Add(new SqlEstimateIdentityCommand.ExcelReplacement(new(row.Id,(string?)Value("name"),(string?)Value("unit"),(decimal?)Value("qty"),
                 (decimal?)Value("price"),(decimal?)Value("purchase_price")),order)
-                {ClearPurchase=fields.TryGetValue("purchase_price",out var plan) && plan.New is null});
+                {
+                    ClearPurchase=fields.TryGetValue("purchase_price",out var plan) && plan.New is null,
+                    WorkCost=fields.TryGetValue("work_cost",out var wc)?SqlWriteValue.From(wc.New is decimal cv?(object)(double)cv:null):null,
+                    WorkSell=fields.TryGetValue("work_sell",out var ws)?SqlWriteValue.From(ws.New is decimal sv?(object)(double)sv:null):null
+                });
         }
         if(result.Count!=groups.Count || !SqlEstimateIdentityCommand.SupportsExcelReplacement(identity,result.Select(r=>r.Input.PositionId).ToArray()))throw Invalid();
         return result;

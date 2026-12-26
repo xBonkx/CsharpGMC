@@ -8,11 +8,17 @@ internal sealed record SqlSummaryWorkbookRetainedProcurement(long PositionId,lon
     DateTime? UpdatedAt,string? UpdatedBy,string NativeDigest);
 internal sealed record SqlSummaryWorkbookRetainedLink(SqlSummaryWorkbookRetainedProcurement Before,
     SqlMaterialSupplierAbsence IdentityBefore,SqlEstimateIdentityOriginal.Row BeforeIdentity,long? BeforeCatalogId,
-    string AfterName,string AfterUnit,long? AfterCatalogId);
+    string AfterName,string AfterUnit,long? AfterCatalogId)
+{
+    internal bool PreserveIdentity {get;init;}
+}
 internal sealed record SqlSummaryWorkbookRetainedProof(SqlSummaryWorkbookRetainedProcurement Current,
     Guid OperationId,Guid Session,Guid Epoch,string Fingerprint);
 internal sealed record SqlSummaryWorkbookRetainedNative(long? CatalogId,SqlSummaryWorkbookRetainedProcurement Current,
-    SqlSummaryWorkbookRetainedProof? OwnSupplierProof);
+    SqlSummaryWorkbookRetainedProof? OwnSupplierProof)
+{
+    internal SqlSummaryWorkbookSupplierDirectoryProof? DirectoryProof {get;init;}
+}
 internal sealed record SqlSummaryWorkbookRetainedStaged(SqlWriteReceipt Receipt,
     Action<SqlConnection,SqlTransaction,SqlSummaryWorkbookRetainedNative> VerifyTerminal);
 

@@ -11,6 +11,11 @@ public sealed partial class SqlMixedCellWriteCommand
     private sealed record RetainedState(SqlSummaryWorkbookRetainedLink Link,bool Reversing,
         SqlSummaryWorkbookRetainedProcurement Current,long? CurrentCatalog);
     private readonly RetainedState? stagedRetained;
+    private sealed record GroupedState(IReadOnlyDictionary<long,SqlSummaryWorkbookRootLink> Links,bool Reversing,
+        IReadOnlyDictionary<long,SqlSummaryWorkbookRootNative> Current);
+    private readonly GroupedState? stagedGrouped;
+    private readonly int groupedIdentityIndex=-1;
+    private readonly IReadOnlyDictionary<int,long>? groupedSupplierRoots;
     private readonly int linkedIdentityIndex=-1;
     private readonly int linkedSupplierIndex=-1;
     private readonly SqlSummaryWorkbookPart[]? stagedWorkbook;
@@ -18,20 +23,22 @@ public sealed partial class SqlMixedCellWriteCommand
     internal bool UsesStagedSummaryWorkbook=>stagedWorkbook is not null;
 
     internal static SqlMixedCellWriteCommand CreateStagedSummaryWorkbook(string nonce,Guid operation,Guid session,Guid group,
-        IEnumerable<SqlSummaryWorkbookPart> parts,SqlSummaryWorkbookSupplierLink? link=null)=>
-        new(nonce,operation,session,group,parts,null,link is null?null:new(link,false,link.BeforeCatalogId));
+        IEnumerable<SqlSummaryWorkbookPart> parts,SqlSummaryWorkbookSupplierLink? link=null,
+        IReadOnlyDictionary<long,SqlSummaryWorkbookRootLink>? groupLinks=null)=>
+        new(nonce,operation,session,group,parts,null,link is null?null:new(link,false,link.BeforeCatalogId),
+            grouped:groupLinks is null?null:new(groupLinks.ToDictionary(p=>p.Key,p=>p.Value),false,InitialGroupState(groupLinks)));
 
     private SqlMixedCellWriteCommand(string nonce,Guid operation,Guid session,Guid group,
-        IEnumerable<SqlSummaryWorkbookPart> source,SummaryPrior? prior,SummaryLinkState? transition=null,RetainedState? retained=null)
+        IEnumerable<SqlSummaryWorkbookPart> source,SummaryPrior? prior,SummaryLinkState? transition=null,RetainedState? retained=null,GroupedState? grouped=null)
     {
         if(!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || operation==Guid.Empty || session==Guid.Empty || group==Guid.Empty)
             throw InvalidStaged();
         // A part is ordered by its closed domain and first immutable root,
         // never the user's selection order nor the order of SQL OUTPUT IDs.
         // Multiple supplier/financial parts are permitted only on distinct roots.
-        var staged=source.Take(MaxCells+2).OrderBy(p=>p.PartKind).ThenBy(p=>p.PositionIds.Count==0?0:p.PositionIds.Min())
+        var staged=source.Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions+2).OrderBy(p=>p.PartKind).ThenBy(p=>p.PositionIds.Count==0?0:p.PositionIds.Min())
             .ThenBy(p=>p.NativeAdapter is SqlPurchasePriceKeyCommand number?(int)number.Field:-1).ToArray();
-        if(staged.Length is <1 or >MaxCells+1 || staged.Length==1 && staged[0].PartKind!=SqlSummaryWorkbookPartKind.Financial && staged[0] is not ISqlSummaryWorkbookRetainedIdentityPart ||
+        if(staged.Length<1 || staged.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions+1 || staged.Length==1 && staged[0].PartKind!=SqlSummaryWorkbookPartKind.Financial && staged[0] is not ISqlSummaryWorkbookRetainedIdentityPart && grouped is null ||
             staged.Count(p=>p.PartKind==SqlSummaryWorkbookPartKind.Identity)>1 ||
             staged.Count(p=>p.PartKind==SqlSummaryWorkbookPartKind.Transport)>1 ||
             staged.Any(p=>p.Nonce!=nonce || p.Intent.OperationId!=operation || p.Intent.ClientSessionId!=session ||
@@ -57,7 +64,7 @@ public sealed partial class SqlMixedCellWriteCommand
                 staged[linkedSupplierIndex] is not ISqlSummaryWorkbookLinkedSupplierPart supplier ||
                 !supplier.MatchesSupplierLink(link,linkState.Removing,linkState.ResolvedCurrentCatalog))throw InvalidStaged();
         }
-        if(staged.FirstOrDefault(p=>p is ISqlSummaryWorkbookRetainedIdentityPart) is {} retainedPart &&
+        if(grouped is null && staged.FirstOrDefault(p=>p is ISqlSummaryWorkbookRetainedIdentityPart) is {} retainedPart &&
             retainedPart is ISqlSummaryWorkbookRetainedIdentityPart retainedIdentity)
         {
             if(stagedLink is not null)throw InvalidStaged();
@@ -77,6 +84,17 @@ public sealed partial class SqlMixedCellWriteCommand
                 !supplier.MatchesRetainedLink(link,state.Reversing,state.CurrentCatalog,state.Current)))throw InvalidStaged();
         }
         else if(retained is not null)throw InvalidStaged();
+        if(grouped is {} rootGroup)
+        {
+            if(stagedLink is not null || stagedRetained is not null || rootGroup.Links.Count==0 ||
+                !rootGroup.Links.Keys.ToHashSet().SetEquals(rootGroup.Current.Keys))throw InvalidStaged();
+            groupedIdentityIndex=Array.FindIndex(staged,p=>p.PartKind==SqlSummaryWorkbookPartKind.Identity &&
+                p is ISqlSummaryWorkbookGroupedIdentityPart);
+            if(groupedIdentityIndex<0 || staged[groupedIdentityIndex] is not ISqlSummaryWorkbookGroupedIdentityPart identity ||
+                !identity.MatchesRootLinks(rootGroup.Links,rootGroup.Reversing))throw InvalidStaged();
+            groupedSupplierRoots=ValidateGroupedPairs(staged,groupedIdentityIndex,rootGroup,contract,epoch.Value);
+            stagedGrouped=rootGroup;
+        }
         long? connectedRoot=stagedLink?.Link.Before.PositionId??stagedRetained?.Link.Before.PositionId;
         // Native leaf/family envelope must not overlap. The reviewed header
         // part has no roots. No part may touch contract owner/state/structure.
@@ -98,11 +116,12 @@ public sealed partial class SqlMixedCellWriteCommand
                         _=>true
                     }))throw InvalidStaged();
         }
-        if(roots.Count>MaxCells)throw InvalidStaged();
+        if(roots.Count>SqlPurchasePriceKeyCommand.MaxOwnedPositions)throw InvalidStaged();
         bool AdmitRoot(long id,SqlSummaryWorkbookPart part,int index)
         {
             if(roots.Add(id)){firstPartByRoot.Add(id,part);return true;}
             return connectedRoot==id && index==linkedSupplierIndex ||
+                groupedSupplierRoots?.TryGetValue(index,out var groupedRoot)==true && groupedRoot==id ||
                 IndependentWorkPair(firstPartByRoot[id],part);
         }
         // These are protective ancestor fences of the same immutable ordinary
@@ -112,12 +131,9 @@ public sealed partial class SqlMixedCellWriteCommand
         var common=new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership}
             .Select(role=>new SqlWriteScopeKey(SqlWriteEntity.Contract,contract,role)).ToHashSet();
         var plans=staged.Select(p=>p.Scope).ToArray();
-        var conflictPlans=plans.Select(p=>new SqlWriteScopePlan(p.Requests.Where(r=>!common.Contains(r.Key)))).ToArray();
-        for(var i=0;i<plans.Length;i++)
-            for(var j=0;j<i;j++)
-                if(conflictPlans[i].ConflictsWith(conflictPlans[j]) &&
-                    !(connectedRoot is long root && i==linkedSupplierIndex && j==linkedIdentityIndex &&
-                        LinkedPairScopesCompatible(conflictPlans[i],conflictPlans[j],root)))throw InvalidStaged();
+        RequireStagedScopeCompatibility(plans,common,(a,b,key)=>
+            connectedRoot is long root && a==linkedIdentityIndex && b==linkedSupplierIndex && LinkedPairKey(root,key) ||
+            a==groupedIdentityIndex && groupedSupplierRoots?.TryGetValue(b,out var groupedRoot)==true && LinkedPairKey(groupedRoot,key));
         var history=prior is null?Array.Empty<SqlWriteExpectation>():
             new[] {new SqlWriteExpectation(new(SqlWriteEntity.Contract,contract,"summary_workbook_history_operation"),SqlWriteValue.From(prior.Owner.OperationId.ToString("N"))),
                 new(new(SqlWriteEntity.Contract,contract,"summary_workbook_history_fingerprint"),SqlWriteValue.From(prior.Owner.RequestFingerprint)),
@@ -131,11 +147,21 @@ public sealed partial class SqlMixedCellWriteCommand
                 SqlActSignatureCommand.Digest(new {retainedEvidence.Link,retainedEvidence.Reversing,retainedEvidence.Current,retainedEvidence.CurrentCatalog,
                     Identity=staged[linkedIdentityIndex].Intent.RequestFingerprint,
                     Supplier=linkedSupplierIndex<0?null:staged[linkedSupplierIndex].Intent.RequestFingerprint})))).ToArray();
+        if(stagedGrouped is {} groupedEvidence)
+            history=history.Append(new(new(SqlWriteEntity.Contract,contract,"summary_workbook_root_links"),SqlWriteValue.From(
+                SqlActSignatureCommand.Digest(new {
+                    Links=groupedEvidence.Links.OrderBy(p=>p.Key).Select(p=>new {p.Key,p.Value,
+                        MissingPreserve=p.Value.Missing?.PreserveIdentity,RetainedPreserve=p.Value.Retained?.PreserveIdentity,
+                        Form=p.Value.Missing?.Before.OrdinaryRootForm??p.Value.Retained?.IdentityBefore.OrdinaryRootForm}).ToArray(),
+                    Current=groupedEvidence.Current.OrderBy(p=>p.Key).ToArray(),groupedEvidence.Reversing,
+                    Identity=staged[groupedIdentityIndex].Intent.RequestFingerprint,
+                    Suppliers=groupedSupplierRoots!.OrderBy(p=>p.Value).Select(p=>new{Root=p.Value,Part=staged[p.Key].Intent.RequestFingerprint}).ToArray()})))).ToArray();
         Intent=new(operation,session,FixtureKind,staged.SelectMany(p=>p.Intent.Changes),
             staged.SelectMany(p=>p.Intent.Expectations).Concat(history),group,epoch);
         FixtureNonce=nonce;summaryContractId=contract;orderContractId=null;parts=[];
         stagedWorkbook=staged;stagedPrior=prior;
-        scope=new(plans.SelectMany(p=>p.Requests).Concat(history.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared))));
+        scope=new(plans.SelectMany(p=>p.Requests).Concat(history.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared))),
+            estimateColorSelection:false,financialSelection:true);
         RequiredKinds=Array.AsReadOnly(staged.Select(p=>p.Intent.Kind).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray());
         _=EnvelopeSize(staged);
     }
@@ -150,15 +176,42 @@ public sealed partial class SqlMixedCellWriteCommand
         // coalescing for work pairs, including same physical row.
         !a.Scope.ConflictsWith(b.Scope);
 
-    private static bool LinkedPairScopesCompatible(SqlWriteScopePlan first,SqlWriteScopePlan second,long root)
+    private sealed class StagedScopeOwners
+    {
+        internal readonly List<int> Shared=[];
+        internal int? Exclusive;
+    }
+
+    private static void RequireStagedScopeCompatibility(SqlWriteScopePlan[] plans,IReadOnlySet<SqlWriteScopeKey> common,
+        Func<int,int,SqlWriteScopeKey,bool> linkedPair)
+    {
+        // One compatibility pass over actual scopes, not a quadratic
+        // comparison between thousands of individually linked roots.
+        var seen=new Dictionary<SqlWriteScopeKey,StagedScopeOwners>();
+        for(var i=0;i<plans.Length;i++)
+            foreach(var request in plans[i].Requests)
+            {
+                if(common.Contains(request.Key))continue;
+                if(!seen.TryGetValue(request.Key,out var owners))
+                    seen.Add(request.Key,owners=new());
+                if(owners.Exclusive is int writer && !linkedPair(writer,i,request.Key))throw InvalidStaged();
+                if(request.Mode==SqlWriteLockMode.Exclusive)
+                {
+                    if(owners.Shared.Any(reader=>!linkedPair(reader,i,request.Key)))throw InvalidStaged();
+                    owners.Exclusive=i;
+                }
+                else owners.Shared.Add(i);
+            }
+    }
+
+    private static bool LinkedPairKey(long root,SqlWriteScopeKey key)
     {
         // Only the exact linked root's identity/membership and the three
         // native identity fields may overlap in this one proven transition.
         var permitted=new[]{SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership,SqlWriteScopeRole.Identity}
             .Select(role=>new SqlWriteScopeKey(SqlWriteEntity.Position,root,role))
             .Concat(new[]{"name","unit","catalog_item_id"}.Select(field=>new SqlWriteScopeKey(SqlWriteEntity.Position,root,SqlWriteScopeRole.Field,field))).ToHashSet();
-        return !new SqlWriteScopePlan(first.Requests.Where(r=>!permitted.Contains(r.Key)))
-            .ConflictsWith(new SqlWriteScopePlan(second.Requests.Where(r=>!permitted.Contains(r.Key))));
+        return permitted.Contains(key);
     }
 
     private static bool StagedKindAllowed(SqlSummaryWorkbookPartKind part,string kind)=>part switch
@@ -263,12 +316,13 @@ public sealed partial class SqlMixedCellWriteCommand
         // Link receipts also carry cross-domain generated identity. Prove
         // their typed pairing without reading mutable business rows; a
         // later peer edit must not erase the already confirmed own COMMIT.
-        if(stagedLink is not null || stagedRetained is not null)
+        if(stagedLink is not null || stagedRetained is not null || stagedGrouped is not null)
         {
             var byTarget=receipt.Changes.ToDictionary(c=>c.Target);
             var children=staged.Select((p,i)=>ChildReceipt(p,receipt,artifacts[i],byTarget)).ToArray();
             if(stagedLink is not null)_=ResolveTerminalLink(staged,children);
             if(stagedRetained is not null)_=ResolveRetainedTerminal(staged,children);
+            if(stagedGrouped is not null)_=ResolveGroupedTerminal(staged,children);
         }
         return receipt;
     }
@@ -297,7 +351,8 @@ public sealed partial class SqlMixedCellWriteCommand
         if(stagedPrior is {} prior)RequireEnvelope(conn,tx,prior.Owner,prior.Envelope,default);
         // No DML before every native preimage and prior generated proof has
         // passed. Prepared witnesses live only in this executor transaction.
-        var effects=stagedLink is {} linked?ApplyLinkedParts(conn,tx,staged,linked):
+        var effects=stagedGrouped is {} grouped?ApplyGroupedParts(conn,tx,staged,grouped):
+            stagedLink is {} linked?ApplyLinkedParts(conn,tx,staged,linked):
             stagedRetained is {} retained && linkedSupplierIndex>=0?ApplyRetainedParts(conn,tx,staged,retained):
             ApplyIndependentParts(conn,tx,staged);
         var children=effects.Select(x=>x.Receipt).ToArray();
@@ -309,10 +364,41 @@ public sealed partial class SqlMixedCellWriteCommand
         return receipt;
     }
 
+    private sealed class StagedDirectoryTracker(SqlWriteIntent outer,string nonce)
+    {
+        private readonly Dictionary<string,SqlSummaryWorkbookSupplierDirectoryProof> earlier=new(StringComparer.Ordinal);
+
+        internal SqlSummaryWorkbookSupplierDirectoryProof? Prior(SqlSummaryWorkbookPart part)=>
+            part is ISqlSummaryWorkbookDirectoryPart {RequestedDirectoryName:{} name} && earlier.TryGetValue(name,out var found)?found:null;
+
+        internal void Accept(SqlSummaryWorkbookPart part,SqlWriteReceipt own)
+        {
+            if(part is not ISqlSummaryWorkbookDirectoryPart {RequestedDirectoryName:{} name} directory)return;
+            var proof=directory.ResolveDirectoryProof(own)??throw InvalidStaged();
+            if(proof.RequestedName!=name || proof.Supplier.Id<=0 || proof.Supplier.Name!=name ||
+                proof.OperationId!=outer.OperationId || proof.Session!=outer.ClientSessionId ||
+                proof.Epoch!=outer.ProtocolEpoch || proof.Nonce!=nonce || proof.Fingerprint!=part.Intent.RequestFingerprint ||
+                !part.PositionIds.Contains(proof.PositionId))throw InvalidStaged();
+            if(earlier.TryGetValue(name,out var previous))
+            {
+                if(previous.Supplier!=proof.Supplier)throw InvalidStaged();
+            }
+            else earlier.Add(name,proof);
+        }
+
+        internal SqlSummaryWorkbookPart.Staged Apply(SqlConnection conn,SqlTransaction tx,SqlSummaryWorkbookPart part,SqlSummaryWorkbookPart.Prepared prepared)
+        {
+            var result=part is ISqlSummaryWorkbookDirectoryPart directory?
+                directory.ApplyStagedWithDirectory(conn,tx,prepared,Prior(part)):part.ApplyStaged(conn,tx,prepared);
+            Accept(part,result.Receipt);return result;
+        }
+    }
+
     private SqlSummaryWorkbookPart.Staged[] ApplyIndependentParts(SqlConnection conn,SqlTransaction tx,SqlSummaryWorkbookPart[] staged)
     {
         var originals=staged.Select((p,i)=>p.ValidatePreimage(conn,tx,stagedPrior?.Parts[i])).ToArray();
-        return staged.Select((p,i)=>p.ApplyStaged(conn,tx,originals[i])).ToArray();
+        var directory=new StagedDirectoryTracker(Intent,FixtureNonce!);
+        return staged.Select((p,i)=>directory.Apply(conn,tx,p,originals[i])).ToArray();
     }
 
     private SqlSummaryWorkbookPart.Staged[] ApplyLinkedParts(SqlConnection conn,SqlTransaction tx,SqlSummaryWorkbookPart[] staged,SummaryLinkState linked)
@@ -341,10 +427,12 @@ public sealed partial class SqlMixedCellWriteCommand
         // change. On inverse the supplier's own generated procurement is
         // deleted first, so the identity writer sees the original absence.
         SqlSummaryWorkbookLinkedStaged identityEffect,supplierEffect;
+        var directory=new StagedDirectoryTracker(Intent,FixtureNonce!);
         long? afterCatalog;
         if(linked.Removing)
         {
             supplierEffect=supplier.ApplyLinked(conn,tx,originals[linkedSupplierIndex],link,true,preimage);
+            directory.Accept(staged[linkedSupplierIndex],supplierEffect.Receipt);
             identityEffect=identity.ApplyLinked(conn,tx,originals[linkedIdentityIndex],link,true);
             afterCatalog=identity.ResolveSupplierCatalog(link,true,identityEffect.Receipt);
             if(afterCatalog!=beforeCatalog)throw InvalidStaged();
@@ -354,7 +442,9 @@ public sealed partial class SqlMixedCellWriteCommand
             identityEffect=identity.ApplyLinked(conn,tx,originals[linkedIdentityIndex],link,false);
             afterCatalog=identity.ResolveSupplierCatalog(link,false,identityEffect.Receipt);
             RequireRenamedCatalog(link,afterCatalog);
-            supplierEffect=supplier.ApplyLinked(conn,tx,originals[linkedSupplierIndex],link,false,new(afterCatalog,null));
+            supplierEffect=supplier.ApplyLinked(conn,tx,originals[linkedSupplierIndex],link,false,
+                new SqlSummaryWorkbookTransitionNative(afterCatalog,null){DirectoryProof=directory.Prior(staged[linkedSupplierIndex])});
+            directory.Accept(staged[linkedSupplierIndex],supplierEffect.Receipt);
         }
         var own=supplier.ResolveCreatedProcurement(supplierEffect.Receipt);
         RequireCreatedProcurement(link,own,Intent.OperationId,Intent.ClientSessionId,Intent.ProtocolEpoch,
@@ -363,7 +453,7 @@ public sealed partial class SqlMixedCellWriteCommand
         return staged.Select((p,i)=>i==linkedIdentityIndex?
             new SqlSummaryWorkbookPart.Staged(identityEffect.Receipt,(c,t)=>identityEffect.VerifyTerminal(c,t,terminal)):
             i==linkedSupplierIndex?new SqlSummaryWorkbookPart.Staged(supplierEffect.Receipt,(c,t)=>supplierEffect.VerifyTerminal(c,t,terminal)):
-                p.ApplyStaged(conn,tx,originals[i])).ToArray();
+                directory.Apply(conn,tx,p,originals[i])).ToArray();
     }
 
     private static void RequireRenamedCatalog(SqlSummaryWorkbookSupplierLink link,long? actual)
@@ -413,11 +503,13 @@ public sealed partial class SqlMixedCellWriteCommand
             i==linkedSupplierIndex?supplier.ValidateRetainedPreimage(conn,tx,stagedPrior?.Parts[i],link,retained.Reversing,supplierPre):
                 p.ValidatePreimage(conn,tx,stagedPrior?.Parts[i])).ToArray();
         SqlSummaryWorkbookRetainedStaged identityEffect,supplierEffect;
+        var directory=new StagedDirectoryTracker(Intent,FixtureNonce!);
         SqlSummaryWorkbookRetainedProof current;
         long? afterCatalog;
         if(retained.Reversing)
         {
             supplierEffect=supplier.ApplyRetained(conn,tx,originals[linkedSupplierIndex],link,true,supplierPre with {CatalogId=renamed});
+            directory.Accept(staged[linkedSupplierIndex],supplierEffect.Receipt);
             current=supplier.ResolveRetainedProcurement(link,supplierEffect.Receipt);
             RequireRetainedProof(link,current,Intent.OperationId,Intent.ClientSessionId,Intent.ProtocolEpoch,staged[linkedSupplierIndex].Intent.RequestFingerprint);
             identityEffect=identity.ApplyRetained(conn,tx,originals[linkedIdentityIndex],link,true,new(renamed,current.Current,current));
@@ -429,7 +521,9 @@ public sealed partial class SqlMixedCellWriteCommand
             identityEffect=identity.ApplyRetained(conn,tx,originals[linkedIdentityIndex],link,false,identityPre);
             afterCatalog=identity.ResolveRetainedCatalog(link,false,identityEffect.Receipt);
             RequireRetainedCatalog(link,afterCatalog);
-            supplierEffect=supplier.ApplyRetained(conn,tx,originals[linkedSupplierIndex],link,false,new(afterCatalog,retained.Current,oldProof));
+            supplierEffect=supplier.ApplyRetained(conn,tx,originals[linkedSupplierIndex],link,false,
+                new SqlSummaryWorkbookRetainedNative(afterCatalog,retained.Current,oldProof){DirectoryProof=directory.Prior(staged[linkedSupplierIndex])});
+            directory.Accept(staged[linkedSupplierIndex],supplierEffect.Receipt);
             current=supplier.ResolveRetainedProcurement(link,supplierEffect.Receipt);
             RequireRetainedProof(link,current,Intent.OperationId,Intent.ClientSessionId,Intent.ProtocolEpoch,staged[linkedSupplierIndex].Intent.RequestFingerprint);
         }
@@ -437,7 +531,7 @@ public sealed partial class SqlMixedCellWriteCommand
         return staged.Select((p,i)=>i==linkedIdentityIndex?
             new SqlSummaryWorkbookPart.Staged(identityEffect.Receipt,(c,t)=>identityEffect.VerifyTerminal(c,t,terminal)):
             i==linkedSupplierIndex?new SqlSummaryWorkbookPart.Staged(supplierEffect.Receipt,(c,t)=>supplierEffect.VerifyTerminal(c,t,terminal)):
-                p.ApplyStaged(conn,tx,originals[i])).ToArray();
+                directory.Apply(conn,tx,p,originals[i])).ToArray();
     }
 
     private static void RequireRetainedCatalog(SqlSummaryWorkbookRetainedLink link,long? actual)
@@ -477,9 +571,17 @@ public sealed partial class SqlMixedCellWriteCommand
         var children=staged.Select((p,i)=>ChildReceipt(p,confirmed,artifacts[i],byTarget)).ToArray();
         var terminal=stagedLink is null?null:ResolveTerminalLink(staged,children);
         var retainedTerminal=stagedRetained is null?null:ResolveRetainedTerminal(staged,children);
+        var groupedTerminal=stagedGrouped is null?null:ResolveGroupedTerminal(staged,children);
         var inverses=staged.Select((p,i)=>
         {
             var childResult=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,children[i]);
+            if(stagedGrouped is {} grouped && groupedSupplierRoots?.TryGetValue(i,out var root)==true)
+            {
+                var state=groupedTerminal![root];var link=grouped.Links[root];
+                return link.Missing is {} missing?
+                    ((ISqlSummaryWorkbookLinkedSupplierPart)p).CreateTransitionInverse(session,childResult,operation,missing,state.CatalogId):
+                    ((ISqlSummaryWorkbookRetainedSupplierPart)p).CreateRetainedTransitionInverse(session,childResult,operation,link.Retained!,state.CatalogId);
+            }
             return stagedLink is {} linked && i==linkedSupplierIndex?
                 ((ISqlSummaryWorkbookLinkedSupplierPart)p).CreateTransitionInverse(session,childResult,operation,linked.Link,terminal!.CatalogId):
                 stagedRetained is {} retained && i==linkedSupplierIndex?
@@ -494,7 +596,9 @@ public sealed partial class SqlMixedCellWriteCommand
             new(new(Intent),confirmed.GeneratedIdentity!.ToArray(),artifacts,staged.Select(p=>p.Intent.RequestFingerprint).ToArray()),
             stagedLink is {} linkedState?new(linkedState.Link,!linkedState.Removing,linkedState.Removing?linkedState.Link.BeforeCatalogId:terminal!.CatalogId):null,
             stagedRetained is {} retainedState?new(retainedState.Link,!retainedState.Reversing,retainedTerminal!.Current,
-                retainedState.Reversing?retainedState.Link.BeforeCatalogId:retainedTerminal.CatalogId):null);
+                retainedState.Reversing?retainedState.Link.BeforeCatalogId:retainedTerminal.CatalogId):null,
+            stagedGrouped is {} groupedState?new(groupedState.Links,!groupedState.Reversing,groupedTerminal!.ToDictionary(p=>p.Key,p=>
+                p.Value with {CatalogId=groupedState.Reversing?BeforeCatalog(groupedState.Links[p.Key]):p.Value.CatalogId})):null);
         // Some exact native generated-ID history parts require extra immutable
         // prior-proof dependencies; all logical changes still must be the precise inverse.
         if(!inverse.Intent.Changes.SequenceEqual(Intent.Changes.Select(c=>new SqlWriteChange(c.Target,c.Desired,c.Expected))))
@@ -513,11 +617,23 @@ public sealed partial class SqlMixedCellWriteCommand
         var children=staged.Select((p,i)=>ChildReceipt(p,outer,artifacts[i],byTarget)).ToArray();
         var terminal=stagedLink is null?null:ResolveTerminalLink(staged,children);
         var retainedTerminal=stagedRetained is null?null:ResolveRetainedTerminal(staged,children);
+        var groupedTerminal=stagedGrouped is null?null:ResolveGroupedTerminal(staged,children);
         for(var i=0;i<staged.Length;i++)
         {
             token.ThrowIfCancellationRequested();
             var child=children[i];
-            var actual=(stagedLink is {} linked && i==linkedIdentityIndex?
+            IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? actual;
+            if(stagedGrouped is {} grouped && i==groupedIdentityIndex)
+                actual=((ISqlSummaryWorkbookGroupedIdentityPart)staged[i]).ReadGroupedReceiptValues(conn,tx,child,grouped.Links,
+                    grouped.Reversing,groupedTerminal!,token);
+            else if(stagedGrouped is {} supplierGroup && groupedSupplierRoots?.TryGetValue(i,out var root)==true)
+            {
+                var link=supplierGroup.Links[root];var native=groupedTerminal![root];
+                actual=link.Missing is {} missing?
+                    ((ISqlSummaryWorkbookLinkedSupplierPart)staged[i]).ReadLinkedReceiptValues(conn,tx,child,missing,supplierGroup.Reversing,MissingNative(native),token):
+                    ((ISqlSummaryWorkbookRetainedSupplierPart)staged[i]).ReadRetainedReceiptValues(conn,tx,child,link.Retained!,supplierGroup.Reversing,RetainedNative(native),token);
+            }
+            else actual=(stagedLink is {} linked && i==linkedIdentityIndex?
                 ((ISqlSummaryWorkbookLinkedIdentityPart)staged[i]).ReadLinkedReceiptValues(conn,tx,child,linked.Link,linked.Removing,terminal!,token):
                 stagedLink is {} supplierLink && i==linkedSupplierIndex?
                     ((ISqlSummaryWorkbookLinkedSupplierPart)staged[i]).ReadLinkedReceiptValues(conn,tx,child,supplierLink.Link,supplierLink.Removing,terminal!,token):
@@ -525,7 +641,8 @@ public sealed partial class SqlMixedCellWriteCommand
                         ((ISqlSummaryWorkbookRetainedIdentityPart)staged[i]).ReadRetainedReceiptValues(conn,tx,child,retained.Link,retained.Reversing,retainedTerminal!,token):
                         stagedRetained is {} retainedSupplier && i==linkedSupplierIndex?
                             ((ISqlSummaryWorkbookRetainedSupplierPart)staged[i]).ReadRetainedReceiptValues(conn,tx,child,retainedSupplier.Link,retainedSupplier.Reversing,retainedTerminal!,token):
-                            staged[i].ReadConfirmedReceiptValues(conn,tx,child,token))??throw InvalidStaged();
+                            staged[i].ReadConfirmedReceiptValues(conn,tx,child,token));
+            if(actual is null)throw InvalidStaged();
             foreach(var change in child.Changes)
                 if(!actual.TryGetValue(change.Target,out var value) || !change.After.Equals(value) || !values.TryAdd(change.Target,value))
                     throw InvalidStaged();

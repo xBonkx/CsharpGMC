@@ -98,7 +98,7 @@ public static class SqlWriteExecutor
             fixtureNonce is not null && intent.Changes.All(change => change.Target.Entity == SqlWriteEntity.Position &&
                 change.Target.Field == "cost_color");
         var financialSelection = (adapter is SqlPurchasePriceKeyCommand { IsOwnedFinancialSelection: true } or SqlFinancialGraphCommand or SqlEstimateIdentityCommand or
-            SqlProcurementFieldCommand { IsOwnedLargeMaterialSupplier: true }) && fixtureNonce is not null;
+            SqlProcurementFieldCommand { IsOwnedLargeMaterialSupplier: true } or SqlMixedCellWriteCommand {UsesStagedSummaryWorkbook:true}) && fixtureNonce is not null;
         SqlWriteScopeLocks.RequireDomainBudget(domain, estimateColorSelection, financialSelection);
         var plan = domain.WithExecutorPrefix(intent.OperationId);
         return new(intent, adapter, domain, plan, fixtureNonce);
