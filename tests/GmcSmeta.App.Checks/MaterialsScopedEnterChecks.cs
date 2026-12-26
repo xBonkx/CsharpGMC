@@ -283,7 +283,11 @@ internal static class MaterialsScopedEnterChecks
             h.Window.Activate();
             if(materialNoteKpSale)
             {
-                var b=kp.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==roots[1].Id && !r.IsSystem);
+                // Real estimate opening publishes the mounted index. This offline
+                // harness assigned _rows directly, as in the other warm reverse tests.
+                var index=(EstimateRowViewIndex)typeof(EstimateView).GetProperty("RowViewIndex",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(h.Page)!;
+                _=index.ByPositionId;
+                var b=index.MountedPosition(roots[1].Id)!;
                 h.Set("_estimate",null);((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;h.Set("_estimate",doc);
                 var noteColumn=grid.Columns.Single(c=>RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")=="cost_note");
                 var noteBox=ScopedEnterHarness.Begin(grid,rows[0],noteColumn)??throw new InvalidOperationException("Materials note editor unavailable");
