@@ -198,20 +198,24 @@ public static class Workspace
     private static bool LegalMetadataEnabled(DbConnection conn, CancellationToken token = default) =>
         conn is Microsoft.Data.SqlClient.SqlConnection sql && SqlServerAgreements.Enabled(sql, token: token);
 
-    private static string DocumentQuery(int? objectId, int? contractId = null, bool legal = false, bool sqlServer = false)
+    private static string DocumentQuery(int? objectId, int? contractId = null, bool legal = false, bool sqlServer = false,
+        bool includeFull = false)
     {
+        // Selected stage and its exact expected root of the same object. No other
+        // document is needed, and both rows use the same legal metadata branch.
+        var sqlScope = contractId.HasValue
+            ? includeFull ? "WHERE c.object_id=@object AND c.id IN (@contract,@full) " : "WHERE c.id=@contract "
+            : objectId.HasValue ? "WHERE c.object_id=@object " : "";
         var archive = sqlServer ? ",(SELECT CONVERT(nvarchar(32),m.[value]) FROM dbo.meta m WHERE m.[key]=" +
             "N'gmc_kp_archived:' + CONVERT(nvarchar(32),c.id))" : "";
         if (legal)
             return "SELECT c.id,c.object_id,c.kind,c.number,c.[date],c.name,c.locked,c.stage_of,c.stage_no,c.stage_rest,c.kp_phase,c.base_contract_id,c.[order],c.company_id," +
                 "c.agreement_id,a.id,a.number,a.agreement_date,a.company_id,c.annex_number" + archive + " " +
                 "FROM dbo.contracts c LEFT JOIN dbo.agreements a ON a.id=c.agreement_id AND a.object_id=c.object_id AND a.archived=0 " +
-                (contractId.HasValue ? "WHERE c.id=@contract " : objectId.HasValue ? "WHERE c.object_id=@object " : "") +
-                "ORDER BY c.object_id,c.[order],c.id";
+                sqlScope + "ORDER BY c.object_id,c.[order],c.id";
         if (sqlServer)
             return "SELECT c.id,c.object_id,c.kind,c.number,c.[date],c.name,c.locked,c.stage_of,c.stage_no,c.stage_rest,c.kp_phase,c.base_contract_id,c.[order],c.company_id" + archive +
-                " FROM dbo.contracts c " + (contractId.HasValue ? "WHERE c.id=@contract " : objectId.HasValue ? "WHERE c.object_id=@object " : "") +
-                "ORDER BY c.object_id,c.[order],c.id";
+                " FROM dbo.contracts c " + sqlScope + "ORDER BY c.object_id,c.[order],c.id";
         return "SELECT id, object_id, kind, number, [date], name, locked, stage_of, stage_no, stage_rest, kp_phase, base_contract_id, \"order\", company_id FROM contracts " +
             (contractId.HasValue ? "WHERE id=@contract " : objectId.HasValue ? "WHERE object_id=@object " : "") +
             "ORDER BY object_id, \"order\", id";
@@ -400,36 +404,48 @@ public static class Workspace
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            var metadata = ReadNavigationMetadata(conn, objectId, null, ct, tx, contractId);
+            var metadata = ReadNavigationMetadata(conn, objectId, null, ct, tx, contractId, fullId);
             var parent = metadata.Objects.SingleOrDefault();
-            var document = metadata.Documents.SingleOrDefault();
-            if (parent is null || document?.ObjectId != parent.Id) document = null;
-            DocRow? full = null;
-            if (fullId is int id && document is { Kind: "kp", IsKpArchived: false } &&
-                (document.StageOf ?? document.Id) == id)
-            {
-                full = id == contractId ? document : ReadDocumentMetadata(conn, id, ct, tx);
-                if (full is not { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } ||
-                    full.ObjectId != document.ObjectId) full = null;
-            }
+            var (document, full) = ResolveDocumentLink(parent, metadata.Documents, contractId, fullId);
             return (parent, document, cursor, full);
         }, token);
+
+    // Check exactly the same membership after the single native result set.
+    // In particular a candidate root is not permission evidence by itself.
+    internal static (DocRow? Document, DocRow? FullDocument) ResolveDocumentLink(ObjectRow? parent,
+        IReadOnlyList<DocRow> documents, int contractId, int? fullId)
+    {
+        var document = documents.SingleOrDefault(d => d.Id == contractId);
+        if (parent is null || document?.ObjectId != parent.Id) document = null;
+        DocRow? full = null;
+        if (fullId is int id && document is { Kind: "kp", IsKpArchived: false } &&
+            (document.StageOf ?? document.Id) == id)
+        {
+            full = id == contractId ? document : documents.SingleOrDefault(d => d.Id == id);
+            if (full is not { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } ||
+                full.ObjectId != document.ObjectId) full = null;
+        }
+        return (document, full);
+    }
 
     private static (List<ObjectRow> Objects, List<DocRow> Documents) ReadNavigationMetadata(
         Microsoft.Data.SqlClient.SqlConnection conn, int? objectId,
         IReadOnlyDictionary<int, ContractTotals>? totals, CancellationToken token = default,
-        Microsoft.Data.SqlClient.SqlTransaction? tx = null, int? contractId = null)
+        Microsoft.Data.SqlClient.SqlTransaction? tx = null, int? contractId = null, int? fullId = null)
     {
         token.ThrowIfCancellationRequested();
         using var timing = StartupTrace.Measure("navigation_sql_metadata");
+        var includeFull = objectId.HasValue && contractId.HasValue && fullId is > 0 && fullId != contractId;
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = ObjectQuery(objectId, sqlServer: true, nativeEmptyMode: tx?.IsolationLevel==System.Data.IsolationLevel.Snapshot) + ";" +
             DocumentQuery(objectId, contractId, legal: tx is null ? LegalMetadataEnabled(conn, token) :
-                SqlServerAgreements.Enabled(conn, tx, token), sqlServer: true);
+                SqlServerAgreements.Enabled(conn, tx, token), sqlServer: true, includeFull: includeFull);
         if (objectId is int id) AddObjectParameter(cmd, id);
         if (contractId is int selected)
             cmd.Parameters.Add("@contract", System.Data.SqlDbType.Int).Value = selected;
+        if (includeFull)
+            cmd.Parameters.Add("@full", System.Data.SqlDbType.Int).Value = fullId!.Value;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         var objects = ReadObjectRows(reader, token);

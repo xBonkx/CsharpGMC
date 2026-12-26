@@ -77,10 +77,17 @@ public sealed class DocumentFilePermissionSourceTests
             workspace.IndexOf("private static void AddObjectParameter", StringComparison.Ordinal)];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", projection);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", projection);
-        Assert.Contains("ReadNavigationMetadata(conn, objectId, null, ct, tx, contractId)", projection);
-        Assert.Contains("id == contractId ? document : ReadDocumentMetadata(conn, id, ct, tx)", projection);
+        Assert.Contains("ReadNavigationMetadata(conn, objectId, null, ct, tx, contractId, fullId)", projection);
+        Assert.Contains("id == contractId ? document : documents.SingleOrDefault(d => d.Id == id)", projection);
+        Assert.DoesNotContain("ReadDocumentMetadata(conn,", projection);
+        Assert.Equal(1, projection.Split("var metadata = ReadNavigationMetadata(", StringSplitOptions.None).Length - 1);
         Assert.Contains("DocumentQuery(objectId, contractId", projection);
+        Assert.Contains("SqlServerAgreements.Enabled(conn, tx, token)", projection);
+        Assert.Equal(1, projection.Split("SqlServerAgreements.Enabled(conn, tx, token)", StringSplitOptions.None).Length - 1);
+        Assert.Equal(1, projection.Split("SqlReadCancellation.ExecuteReader(cmd, token)", StringSplitOptions.None).Length - 1);
         Assert.Contains("cmd.Parameters.Add(\"@contract\"", projection);
+        Assert.Contains("cmd.Parameters.Add(\"@full\"", projection);
+        Assert.Contains("WHERE c.object_id=@object AND c.id IN (@contract,@full)", workspace);
     }
 
     [Fact]

@@ -62,6 +62,35 @@ public sealed class LegalNavigationIdentityTests
     }
 
     [Fact]
+    public void ExactStageAndRootBatchNeverSuppliesMismatchedFullKpAndRetainsNativeMetadata()
+    {
+        var parent = new ObjectRow(1, "Owner", "", "", false, "");
+        var root = Doc(1, "kp") with { ObjectId = parent.Id, Locked = true };
+        var stage = Doc(2, "kp") with { ObjectId = parent.Id, StageOf = root.Id, StageNo = 5, StageRest = true };
+        var other = Doc(3, "kp") with { ObjectId = parent.Id };
+        var result = Workspace.ResolveDocumentLink(parent, new[] { stage, root }, stage.Id, root.Id);
+        // Returning the original references preserves each legal/locked/stage
+        // value for the caller's independent snapshot and permission check.
+        Assert.Same(stage, result.Document);
+        Assert.Same(root, result.FullDocument);
+        Assert.Same(root, Workspace.ResolveDocumentLink(parent, new[] { root }, root.Id, root.Id).FullDocument);
+        Assert.Null(Workspace.ResolveDocumentLink(parent, new[] { stage }, stage.Id, root.Id).FullDocument);
+        Assert.Null(Workspace.ResolveDocumentLink(parent, new[] { stage, other }, stage.Id, other.Id).FullDocument);
+        Assert.Null(Workspace.ResolveDocumentLink(parent, new[] { stage }, stage.Id, stage.Id).FullDocument);
+        Assert.Null(Workspace.ResolveDocumentLink(null, new[] { root, stage }, stage.Id, root.Id).Document);
+        Assert.Null(Workspace.ResolveDocumentLink(parent with { Id = 99 }, new[] { root, stage }, stage.Id, root.Id).Document);
+        foreach (var invalid in new[]
+            { root with { ObjectId = 99 }, root with { Kind = "main" }, root with { StageOf = 3 },
+                root with { StageRest = true }, root with { KpArchivedOn = "2026-12-26" } })
+            Assert.Null(Workspace.ResolveDocumentLink(parent, new[] { stage, invalid }, stage.Id, root.Id).FullDocument);
+        Assert.Null(Workspace.ResolveDocumentLink(parent, new[] { stage with { KpArchivedOn = "2026-12-26" }, root },
+            stage.Id, root.Id).FullDocument);
+        Assert.Null(Workspace.ResolveDocumentLink(parent, new[] { stage with { Kind = "main" }, root },
+            stage.Id, root.Id).FullDocument);
+        Assert.Null(Workspace.ResolveDocumentLink(parent, new[] { stage, root }, stage.Id, null).FullDocument);
+    }
+
+    [Fact]
     public void SchemaProjectionIsScopedAndOldSchemaQueryRemainsAvailable()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
