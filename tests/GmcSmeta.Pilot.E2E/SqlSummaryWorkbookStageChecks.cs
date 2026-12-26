@@ -23,7 +23,11 @@ internal static class SqlSummaryWorkbookStageChecks
 
     private static void Check(bool condition, string message)
     {
-        if (!condition) throw new InvalidOperationException(message);
+        if (!condition)
+        {
+            Console.Error.WriteLine("Staged workbook assertion: "+message);
+            throw new InvalidOperationException(message);
+        }
     }
 
     internal static Seed SeedBeforeGuards(SqlConnection conn, SqlTransaction tx, string nonce)
@@ -309,9 +313,18 @@ internal static class SqlSummaryWorkbookStageChecks
             var after=ReadNative(cs,nonce,seed);
             Check(JournalCount(cs,nonce)==journalBefore+1,"Staged workbook recorded multiple child journals.");
             VerifyForwardMappings(next,receipt,baseline,after,seed,nonce);
-            var reconciled=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,next.Outer.Intent);
-            Check(reconciled.AlreadyRecorded && SqlWriteReceipt.RequireConfirmed(session,next.Outer.Intent,reconciled)
-                .GeneratedIdentity!.SequenceEqual(receipt.GeneratedIdentity!),"Exact workbook artifact was not recovered from one journal.");
+            Pass("s1_staged_workbook_forward_generated_ids_native_match");
+            // Ordinary intent-only reconciliation deliberately does not own
+            // the generated envelope. Use the exact staged adapter to read
+            // and validate the separate durable proof without resubmitting DML.
+            var reconciled=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,next.Outer);
+            Check(reconciled.AlreadyRecorded,"Exact typed workbook recovery did not observe the original journal: "+
+                reconciled.State+"/"+reconciled.ErrorType+"/"+reconciled.SqlErrorNumber);
+            Confirm(cs,nonce,seed,next.Outer,session,reconciled);
+            Check(SqlWriteReceipt.RequireConfirmed(session,next.Outer.Intent,reconciled).GeneratedIdentity is {} recovered &&
+                recovered.SequenceEqual(receipt.GeneratedIdentity!),"Exact workbook generated artifact was not recovered from one journal.");
+            Check(JournalCount(cs,nonce)==journalBefore+1 && SameAll(after,ReadNative(cs,nonce,seed)),
+                "Typed reconciliation changed data or created another durable journal.");
             Pass("s1_staged_workbook_native_catalog_procurement_order_and_transport_one_receipt");
             Check(SqlWriteExecutor.Execute(cs,stale.Outer.Intent,stale.Outer).State==SqlWriteExecutionState.Rejected &&
                 SameAll(after,ReadNative(cs,nonce,seed)),"Stale independent workbook overwrote native member state.");
