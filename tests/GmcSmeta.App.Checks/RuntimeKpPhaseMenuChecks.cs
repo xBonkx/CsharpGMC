@@ -54,13 +54,13 @@ internal static class RuntimeKpPhaseMenuChecks
         Need(!File.Exists(AttemptPath),"phase fixture attempt already consumed; never replay");
     }
     internal sealed record Native(Command.Basis Basis,DocRow Metadata,SqlLinkedFinancialGraph.Snapshot Graph,
-        SqlWriteFeedCursor Cursor,long Journal);
+        SqlWriteFeedCursor Cursor,long Journal,long? IncomingBase=null);
 
     private static Native Read(string cs,string nonce,bool pristine=false)=>
         ReadStandaloneNative(cs,nonce,Database,DatabaseGuid,Epoch,pristine);
 
-    // Shared exact doc24 native oracle, after the caller's distinct target guard.
-    internal static Native ReadStandaloneNative(string cs,string nonce,string database,Guid databaseGuid,Guid epoch,bool pristine=false)
+    // Shared exact reviewed standalone native oracle; defaults retain doc24, after the caller's target guard.
+    internal static Native ReadStandaloneNative(string cs,string nonce,string database,Guid databaseGuid,Guid epoch,bool pristine=false,bool includeNumberAdmission=false, int document=Document,int objectId=ObjectId,int positions=47)
     {
         SqlRuntimeAdmission.RequireEpoch(epoch);
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
@@ -74,29 +74,36 @@ internal static class RuntimeKpPhaseMenuChecks
                     AND c.base_contract_id IS NULL)
                 AND NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE stage_of=@doc)
                 AND NOT EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id=@doc)
-                AND (SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc)=47
+                AND (SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc)=@positions
                 THEN 1 ELSE 0 END);
             """,conn,tx))
         {
             verify.Parameters.AddWithValue("@db",database);verify.Parameters.AddWithValue("@server",Environment.MachineName);
-            verify.Parameters.AddWithValue("@guid",databaseGuid);verify.Parameters.AddWithValue("@doc",Document);
-            verify.Parameters.AddWithValue("@obj",ObjectId);
+            verify.Parameters.AddWithValue("@guid",databaseGuid);verify.Parameters.AddWithValue("@doc",document);
+            verify.Parameters.AddWithValue("@obj",objectId);verify.Parameters.AddWithValue("@positions",positions);
             Need(verify.ExecuteScalar() is true,"wrong native test identity/owner");
         }
         var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);
         Need(cursor.ProtocolEpoch==epoch&&!cursor.IsPartial,"invalid native checkpoint");
-        var basis=Command.ReadInSnapshot(conn,tx,Document,ObjectId,epoch,default);
-        var metadata=Workspace.ReadDocumentMetadata(conn,Document,default,tx)??throw new InvalidOperationException("native metadata absent");
-        var graph=SqlLinkedFinancialGraph.Read(conn,tx,Document);
+        var basis=Command.ReadInSnapshot(conn,tx,document,objectId,epoch,default,includeNumberAdmission:includeNumberAdmission);
+        var metadata=Workspace.ReadDocumentMetadata(conn,document,default,tx)??throw new InvalidOperationException("native metadata absent");
+        var graph=SqlLinkedFinancialGraph.Read(conn,tx,document);
         using var count=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations",conn,tx);
         long journal=(long)count.ExecuteScalar()!;
-        Need(basis is {Id:Document,Card:null,Controls:not null}&&basis.Identity.ObjectId==ObjectId&&
+        Need(basis is {Card:null,Controls:not null}&&basis.Id==document&&basis.Identity.ObjectId==objectId&&
             basis.Identity.CompanyId==2&&basis.Identity.DocumentKind=="kp"&&
-            metadata is {Id:Document,ObjectId:ObjectId,CompanyId:2,Kind:"kp",StageOf:null,Locked:false,StageRest:false,IsKpArchived:false}&&
+            metadata is {CompanyId:2,Kind:"kp",StageOf:null,Locked:false,StageRest:false,IsKpArchived:false}&&
+            metadata.Id==document&&metadata.ObjectId==objectId&&
             graph.HasCompleteNativeSnapshot&&!graph.HasOtherContract,
             "native header is not ordinary reviewed KP");
         if(pristine)Need(journal==0&&basis.Controls!.KpPhase=="","fixture consumed or original native empty phase differs");
-        tx.Commit();return new(basis,metadata,graph,cursor,journal);
+        long? incoming=null;
+        if(includeNumberAdmission)
+        {
+            using var references=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.contracts WHERE base_contract_id=@doc",conn,tx);
+            references.Parameters.AddWithValue("@doc",document);incoming=(long)references.ExecuteScalar()!;
+        }
+        tx.Commit();return new(basis,metadata,graph,cursor,journal,incoming);
     }
 
     internal static int Run(EstimateView page,string cs,string nonce,int document)

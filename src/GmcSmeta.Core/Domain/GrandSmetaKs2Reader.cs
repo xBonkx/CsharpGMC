@@ -23,6 +23,7 @@ public static class GrandSmetaKs2Reader
             int lastHeaderRow = -1;
             var header = new int[] { -100, -100, -100, -100 };
             List<(int Row, string[] Cells)> data = [];
+            List<GrandSmetaKs2EvidenceRow> nonPositions = [];
             while (book.Read())
             {
                 ct.ThrowIfCancellationRequested();
@@ -48,14 +49,20 @@ public static class GrandSmetaKs2Reader
                     if (inTable) lastHeaderRow = row;
                     continue;
                 }
-                var a = Cell(0); var b = Cell(1); var c3 = Cell(2); var d4 = Cell(3);
+                var cells = Enumerable.Range(0, Columns).Select(Cell).ToArray();
+                var a = cells[0]; var b = cells[1]; var c3 = cells[2]; var d4 = cells[3];
                 // Numbered column legend, not the first act row. Some groups are merged.
                 if (row == lastHeaderRow + 1 && a == "1" && b == "2" && c3 == "3" && d4 == "4" &&
-                    IsPositive(Cell(6)) && IsPositive(Cell(7)) && !xml[b].Any(p => p.Code == c3 && p.Caption == d4)) continue;
-                // Section titles, totals and footers must never become positions simply because a print helper repeats them.
-                bool detail = d4.Length != 0 && Cell(6).Length != 0 && Cell(7).Length != 0;
-                if (!IsPositive(a) && !IsPositive(b) && !(detail && c3.Length != 0)) continue;
-                var cells = Enumerable.Range(0, Columns).Select(Cell).ToArray();
+                    IsPositive(cells[6]) && IsPositive(cells[7]) && !xml[b].Any(p => p.Code == c3 && p.Caption == d4)) continue;
+                // Keep source evidence for review, separately from matched positions.
+                // A section, printed total or footer must never be treated as another position or summed automatically.
+                bool detail = d4.Length != 0 && cells[6].Length != 0 && cells[7].Length != 0;
+                if (!IsPositive(a) && !IsPositive(b) && !(detail && c3.Length != 0))
+                {
+                    if (cells.Any(cell => cell.Length != 0))
+                        nonPositions.Add(new(row, Array.AsReadOnly(cells)));
+                    continue;
+                }
                 data.Add((row, cells));
             }
             if (!okud) continue;
@@ -89,7 +96,7 @@ public static class GrandSmetaKs2Reader
                     numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5], numbers[6], numbers[7],
                     issues.Count == 0 ? position[0] : null, issues.AsReadOnly());
             }).ToArray();
-            preview = new(book.Name, Array.AsReadOnly(positions));
+            preview = new(book.Name, Array.AsReadOnly(positions)) { NonPositionRows = nonPositions.AsReadOnly() };
         } while (book.NextResult());
         return preview ?? throw new InvalidDataException("Не найден видимый лист КС-2 формы 0322005.");
     }
@@ -105,7 +112,14 @@ public static class GrandSmetaKs2Reader
     }
 }
 
-public sealed record GrandSmetaKs2Preview(string Sheet, IReadOnlyList<GrandSmetaKs2Row> Rows);
+public sealed record GrandSmetaKs2Preview(string Sheet, IReadOnlyList<GrandSmetaKs2Row> Rows)
+{
+    /// <summary>Unclassified visible-table source evidence, not financial totals or additional position rows.</summary>
+    public IReadOnlyList<GrandSmetaKs2EvidenceRow> NonPositionRows { get; init; } = Array.Empty<GrandSmetaKs2EvidenceRow>();
+}
+
+/// <summary>Decoded cached A:O values at their physical worksheet row. No formula evaluation or classification.</summary>
+public sealed record GrandSmetaKs2EvidenceRow(int SheetRow, IReadOnlyList<string> Cells);
 
 public sealed record GrandSmetaKs2Row(int SheetRow, string ActRowNumber, string EstimateNumber,
     string Code, string Caption, string Unit,

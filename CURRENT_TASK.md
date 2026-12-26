@@ -1,5 +1,8 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 06:01 - Wave 26: two real group SMR clients fully PASS, Enter28.5/27.0ms, B durable before A, both peers visible, 4 own receipts/full native restore. Number menu doc24 protected incoming vs doc39 actual change+Undo exact. KS2/NewKS3 date and GRAND raw evidence, Core78/78 Release0/572 prod+33/-10. Company grouped unsupported native route; dirty legal Back WIP modal blocked. [Details](docs/NIGHT_GMC_20261227.md#wave-26---two-real-group-smr-clients-and-guarded-number-change).
+
+
 - 27.12 05:42 - Wave 25: real group warm tabs under held SQL 28.66/12.02/9.01/6.99ms, 3 accepted+3 own Undo exact; natural real A27->B38->C24 no late publish journal0. Two clients B durable before A, B peer oracle timed out (Summary independent continuation), no inverses WIP. Legal dirty Back private modal timeout WIP. Exact remembered markup5/5, KS/VOR shared export actual PASS, Core104/104 Release0/572 prod+17/-27. [Details](docs/NIGHT_GMC_20261227.md#wave-25---real-warm-group-tabs-and-natural-document-supersession).
 
 

@@ -150,8 +150,17 @@ internal static class KsActPropertiesDialog
             (Labeled("Период по", to), 1));
         plus.Click += (_, _) =>
         {
-            var date = DateTime.TryParse(dt.Text, System.Globalization.CultureInfo.GetCultureInfo("ru-RU"),
-                System.Globalization.DateTimeStyles.None, out var parsed) ? parsed.Date : details.Date;
+            DateTime date;
+            try
+            {
+                date = KsDraftDates.ParseRuDate(dt.Text);
+            }
+            catch (FormatException ex)
+            {
+                MessageBox.Show(dialog, ex.Message, "Свойства КС-2", MessageBoxButton.OK, MessageBoxImage.Warning);
+                dt.Focus();
+                return;
+            }
             var created = NewGroup(dialog, groups, date);
             if (created is null) return;
             foreach (var pending in choices.Where(c => c.IsNew).ToArray()) choices.Remove(pending);

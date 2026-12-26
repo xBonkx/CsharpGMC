@@ -3,6 +3,26 @@ namespace GmcSmeta.Core.Tests;
 public sealed class KsNewGroupDateSourceTests
 {
     [Fact]
+    public void ParentActDateUsesTheSameStrictParserBeforeOpeningNewGroup()
+    {
+        var source = AppResourceSource.ReadSource("KsActPropertiesDialog.cs");
+        var plus = source[source.IndexOf("plus.Click +=", StringComparison.Ordinal)..
+            source.IndexOf("TextBox? dsNo", StringComparison.Ordinal)];
+        var parse = plus.IndexOf("date = KsDraftDates.ParseRuDate(dt.Text);", StringComparison.Ordinal);
+        var invalid = plus.IndexOf("catch (FormatException ex)", parse, StringComparison.Ordinal);
+        var focus = plus.IndexOf("dt.Focus();", invalid, StringComparison.Ordinal);
+        var refuse = plus.IndexOf("return;", focus, StringComparison.Ordinal);
+        var open = plus.IndexOf("var created = NewGroup(dialog, groups, date);", refuse, StringComparison.Ordinal);
+        var change = plus.IndexOf("choices.Add(created);", open, StringComparison.Ordinal);
+        Assert.True(parse >= 0 && invalid > parse && focus > invalid && refuse > focus && open > refuse && change > open);
+        Assert.Contains("MessageBoxButton.OK, MessageBoxImage.Warning", plus[invalid..refuse]);
+        Assert.Contains("if (created is null) return;", plus[open..change]);
+        Assert.DoesNotContain("DateTime.TryParse", plus);
+        Assert.DoesNotContain("details.Date", plus);
+        Assert.Contains("KsDraftDates.Normalize(dt.Text, fr.Text, to.Text)", source);
+    }
+
+    [Fact]
     public void NewGroupAcceptsOnlyTheVisibleDateThroughTheExistingKsParser()
     {
         var source = AppResourceSource.ReadSource("KsActPropertiesDialog.cs");

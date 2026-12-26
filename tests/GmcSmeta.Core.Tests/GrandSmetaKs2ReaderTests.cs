@@ -55,6 +55,61 @@ public sealed class GrandSmetaKs2ReaderTests
         Assert.Null(changed[0].BaseCoefficients.DecimalValue);
     }
 
+    [Theory]
+    [InlineData("xlsx")]
+    [InlineData("xls")]
+    public void ReadFile_RetainsSectionAndTotalEvidenceSeparatelyFromPositions(string ext)
+    {
+        var preview = GrandSmetaKs2Reader.ReadFile(Fixture(ext), Estimate());
+        Assert.Equal(46, preview.Rows.Count);
+        var evidence = preview.NonPositionRows;
+        Assert.Equal(new[]{11,18,25,32,39,46,53,60,65}, evidence.Select(row => row.SheetRow));
+        Assert.All(evidence, row => Assert.Equal(15, row.Cells.Count));
+        Assert.Equal(Enumerable.Range(1,8).Select(i=>$"Раздел {i}"), evidence.Take(8).Select(row=>row.Cells[3]));
+        Assert.Equal("Итого по акту", evidence[^1].Cells[3]);
+        Assert.Equal("29578", evidence[^1].Cells[14]);
+        Assert.DoesNotContain(preview.Rows, row => row.SheetRow == evidence[^1].SheetRow);
+    }
+
+    [Fact]
+    public void ReadFile_EvidenceKeepsRawTotalsAndIgnoresHiddenHelperOnlyRow()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"gmc-grand-evidence-{Guid.NewGuid():N}.xlsx");
+        try
+        {
+            File.Copy(Fixture("xlsx"), path);
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Update))
+            {
+                var old = zip.GetEntry("xl/worksheets/sheet1.xml")!;
+                XDocument sheet;
+                using (var input = old.Open()) sheet = XDocument.Load(input);
+                XNamespace ns = sheet.Root!.Name.Namespace;
+                XElement Inline(string address,string text) => new(ns+"c",new XAttribute("r",address),
+                    new XAttribute("t","inlineStr"),new XElement(ns+"is",new XElement(ns+"t",text)));
+                var footer = sheet.Descendants(ns+"row").Single(r=>(string?)r.Attribute("r")=="65");
+                const string rawBase = "297\u00a0875,51";
+                const string rawCurrent = "3\u00a0508\u00a0029.69";
+                var current = footer.Elements(ns+"c").Single(c=>(string?)c.Attribute("r")=="O65");
+                current.AddBeforeSelf(Inline("M65",rawBase));
+                current.ReplaceWith(Inline("O65",rawCurrent));
+                footer.AddAfterSelf(new XElement(ns+"row",new XAttribute("r","66"),Inline("AE66","скрытый дубль")));
+                sheet.Root.Element(ns+"dimension")!.SetAttributeValue("ref","A3:AE66");
+                old.Delete();
+                using var output = zip.CreateEntry("xl/worksheets/sheet1.xml").Open();
+                sheet.Save(output);
+            }
+            var preview = GrandSmetaKs2Reader.ReadFile(path, Estimate());
+            Assert.Equal(46,preview.Rows.Count);
+            Assert.Equal(9,preview.NonPositionRows.Count);
+            var footerEvidence = preview.NonPositionRows[^1];
+            Assert.Equal(65,footerEvidence.SheetRow);
+            Assert.Equal("297\u00a0875,51",footerEvidence.Cells[12]);
+            Assert.Equal("3\u00a0508\u00a0029.69",footerEvidence.Cells[14]);
+            Assert.DoesNotContain(preview.NonPositionRows,r=>r.SheetRow==66);
+        }
+        finally { File.Delete(path); }
+    }
+
     [Fact]
     public void ReadFile_AmbiguousMissingAndMismatchedSource_AreNeverSilentlyMapped()
     {
