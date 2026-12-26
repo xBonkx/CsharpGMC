@@ -3477,3 +3477,38 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1792 — 05.1 — отсутствие связей в полном native снимке — CODE READY
 
 - [ ] При полном авторитетном native snapshot с отрицательным `HasLinkedWarmTerms` прежние два обхода graph.Cells заменены адресной native проверкой архива. Повторно используются доказательство декодера и точные owner/checkpoint; для projected/linked/shared-read/ручного снимка полностью сохранён прежний обход и отдельные native роли/terms/procurement. Адресные unit-теории PASS; положительный provider-тест на закреплённой тестовой WorkCompanyPeer SKIP: база отсутствует, TLS проверен. Не считать живой SQL-проверкой; закреплённый сценарий остаётся в приёмке, общий 05.1 открыт.
+<a id="s01-accept-a1793"></a>
+
+## A1793 — 02.5 / 01.3 — примечание Материалов A → цена КП B → Материалы — CODE READY
+
+- [ ] Существующий `ExactCrossNoteMoneyTail` + `ArmAcceptedCostVisits`, точный native direct sale/qty proof другой позиции. При возврате до обеих ACK примечание A, цена/сумма B, закупка, группа/плитки/договорный итог сразу точны; stale/third запрещены. WPF `--scoped-enter-material-note-kp-sale-return-check` 4/4 PASS: ACK, unknown первой/второй, reject; отдельные квитанции/Undo, без повтора неизвестной записи. Native SQL/прочие пары отдельно.
+
+<a id="s01-accept-a1794"></a>
+
+## A1794 — 04.1 — первая запись поставщика Материалов и свой Undo — CODE READY
+
+- [ ] Общий `SqlProcurementFieldOriginal.SamePeerRoles` сравнивает точное множество и native evidence незатронутых ролей. Четыре копии словарей и две сортировки → 0, terminal map не перечисляется целиком. Тест 2501 позиций, чужой ID/состав/system/fact/qty/price отклоняются, собственная обратная операция сохраняется. SQL/права не менялись. Company/linked/legal маршруты остаются защищёнными полными сверками.
+
+<a id="s01-accept-a1795"></a>
+
+## A1795 — 04.3 — одиночная смена существующего поставщика Сводной — CODE READY
+
+- [ ] Общий с work/fact ACK `SummaryAckBasis`, `SelectUniqueSummaryRows`, точный indexed predecessor суммы: два полных обхода → один, поиск и дельта только выбранной строки. `SingleSupplierReceiptAndOwnInverseReuseOneExactAmountPredecessor` PASS: 1 из 2500, singleton writer/receipt и own inverse, прежняя сумма/сосед, отказ при изменении native qty/sale/fact. Отдельные native owner/SQL/роли/квитанция сохраняются.
+
+<a id="s01-accept-a1796"></a>
+
+## A1796 — 05.3.1 / 04.5 — смешанная серия qty → note/cost_note → price — CODE READY
+
+- [ ] Один `ExactFinancialRootChain` вместо двух, в том числе два обхода detached native graph.Cells→1. Независимые native note operands, порядок feed, fingerprint, terms, currentRoots и terminal original сохранены. `SqlFinancialRootSeriesTests` PASS, четыре варианта mixed и отказ чужой строки/ветвления, Undo цены сохраняет qty A. SQL-запросы не уменьшались.
+
+<a id="s01-accept-a1797"></a>
+
+## A1797 — 05.2.1 / 02.4 — финансовая правка КП → тёплая Сводная — CODE READY
+
+- [ ] Повторно используется exact immutable amount index исходной уже показанной проекции, не создаётся на Dispatcher. WPF `--summary-row-sequence-check` PASS: 2500 rows, one sparse slot, full fallback 1→0, 2 метки, stale отказан, возврат восстановлен. Native guards, суммы и Undo сохраняются; живой SQL отдельно.
+
+<a id="s01-accept-a1798"></a>
+
+## A1798 — 02.3 — холодные Итоги: подтверждение той же денежной проекции — CODE READY
+
+- [ ] Exact reference data/cursor/current owner, mounted rows и неизменные tiles; при native confirmation повторные ArticleSubtotals/BuildTotalsRows 2→0, патчатся только четыре raw/edit поля через GridPresentationPatch и TotalsArticleInputs; fallback при изменении owner/tiles. WPF `--totals-rows-check` PASS: 2601 позиции × sum/pos/percent/systems extra_article_passes=0, protected 0, changed tile=2, отказ/смена/foreign. Source guards сохраняют отсутствие writer authority в read-only offer.
