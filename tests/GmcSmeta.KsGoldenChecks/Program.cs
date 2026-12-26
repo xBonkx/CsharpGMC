@@ -20,6 +20,7 @@ internal static partial class Program
     [STAThread]
     private static int Main()
     {
+        Check("money oracle: one-kopeck errors must fail", CheckMoneyOracle);
         Check("money: round_rows vs rows_exact at half kopeck", CheckRounding);
         Check("money: split SMR across systems without residual loss", CheckSystemSmr);
         foreach (var count in new[] { 300, 2500, 10000 })
@@ -115,19 +116,34 @@ internal static partial class Program
 
     private static void MoneyEquals(decimal expected, decimal actual, string label)
     {
-        Assert(Math.Abs(expected - actual) <= 0.01m,
+        // Workbook numeric cells are read through double; compare their exact
+        // monetary cents, without granting a full kopeck of tolerance.
+        Assert(decimal.Round(expected, 2, MidpointRounding.AwayFromZero) ==
+            decimal.Round(actual, 2, MidpointRounding.AwayFromZero),
             label + ": expected " + expected.ToString("0.00", CultureInfo.InvariantCulture) +
             ", actual " + actual.ToString("0.00", CultureInfo.InvariantCulture));
+    }
+
+    private static void CheckMoneyOracle()
+    {
+        MoneyEquals(0.68m, (decimal)0.68d, "exact displayed cents");
+        foreach (var (expected, actual) in new[] { (0.68m, 0.67m), (0.67m, 0.68m), (33.34m, 33.33m) })
+        {
+            bool rejected = false;
+            try { MoneyEquals(expected, actual, "intentional one-kopeck mismatch"); }
+            catch (InvalidDataException) { rejected = true; }
+            Assert(rejected, "Money oracle accepted a one-kopeck mismatch");
+        }
     }
 
     private static void CheckRounding()
     {
         var rows = new[] { (Quantity: 1m, Price: 0.335m),
                            (Quantity: 1m, Price: 0.335m) };
-        MoneyEquals(0.68m, KsFinancialPolicy.Materials(rows, false, true),
-            "round_rows half-up");
-        MoneyEquals(0.67m, KsFinancialPolicy.Materials(rows, true, false),
-            "rows_exact sum then round");
+        Assert(KsFinancialPolicy.Materials(rows, false, true) == 0.68m,
+            "round_rows half-up must be exactly 0.68");
+        Assert(KsFinancialPolicy.Materials(rows, true, false) == 0.67m,
+            "rows_exact sum then round must be exactly 0.67");
         var vatTop = KsFinancialPolicy.Calculate(1000m, 200m, 30m, 20m,
             20m, true, 5);
         MoneyEquals(1500.05m, vatTop.Gross, "VAT on top plus 5 kopecks");

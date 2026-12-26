@@ -13,8 +13,6 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
-        if (args is ["--s01-order-issue-live"]) return SqlOrderIssueLiveChecks.Run();
-        if (args is ["--s01-r11-financial-graph"]) return SqlConcurrencyBaselineChecks.Run(financialGraphOnly: true);
 #if S01_STRICT_TEST
         // Packaged Pilot cannot enter legacy, network, restored-copy or normal E2E routes.
         if (args is ["--s01-provision-fixture"]) return SqlConcurrencyBaselineChecks.Run(strictFixtureOnly: true);
@@ -27,6 +25,8 @@ internal static class Program
         Console.Error.WriteLine("S01 package: only isolated provisioning and strict functional cases are allowed.");
         return 2;
 #else
+        if (args is ["--s01-order-issue-live"]) return SqlOrderIssueLiveChecks.Run();
+        if (args is ["--s01-r11-financial-graph"]) return SqlConcurrencyBaselineChecks.Run(financialGraphOnly: true);
         if (args is ["--s01-strict-owned-read-check"]) return SqlStrictOwnedReadChecks.Run();
         if (args is ["--s01-strict-meta-rev-check"]) return SqlStrictMetaRevChecks.Run();
         if (args.Length==1 && args[0]=="--r66-pair-controller-self-check")
@@ -100,13 +100,15 @@ internal static class Program
             return F61TimingChecks.Run();
         if (args.Length == 1 && args[0] == "--materials-drag-wpf")
             return F61TimingChecks.Run(materialsDrag: true);
-        if (args.Length > 0 && args[0] == "--concurrent-cell-check")
-            return ConcurrentCellChecks.Run(args.Contains("--wpf"));
-        if (args.Length > 0 && args[0] == "--kp-delete-link-check")
-            return KpDeleteLinkChecks.Run(args.Contains("--expect-blocked"));
-        if (args.Length > 0 && args[0] == "--verify-reopen")
+        if (args is ["--concurrent-cell-check"] or ["--concurrent-cell-check", "--wpf"])
+            return ConcurrentCellChecks.Run(args.Length == 2);
+        if (args is ["--kp-delete-link-check"] or ["--kp-delete-link-check", "--expect-blocked"])
+            return KpDeleteLinkChecks.Run(args.Length == 2);
+        if (args is ["--verify-reopen"])
             return PilotRunner.VerifyFreshProcess();
-        return new PilotRunner().Run();
+        if (args.Length == 0) return new PilotRunner().Run();
+        Console.Error.WriteLine("Unknown Pilot mode or arguments; no tests were run.");
+        return 2;
 #endif
     }
 }
