@@ -74,6 +74,18 @@ public sealed class StageRestoreBatchTests
     }
 
     [Fact]
+    public void CombinedLiveAndRestoredFamilyCannotExceedExistingNativeBound()
+    {
+        var basis=Basis();
+        var group=basis.Common.Group with
+        {Members=Enumerable.Range(1,SqlStageRestoreCommand.RestoreBatchLimit-1)
+            .Select(i=>new SqlStageCreationCommand.Member(3000+i,3000+i,false,false,"keep",false)).ToArray()};
+        var oversized=basis with{Common=basis.Common with{Group=group}};
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlStageRestoreCommand.CreateOwnedBatchSchema32(
+            Guid.NewGuid().ToString("N"),oversized,Guid.NewGuid(),Guid.NewGuid()));
+    }
+
+    [Fact]
     public void TwoStageQuantitiesAggregateBeforeOneRestForecastAndIgnoreExcludedRows()
     {
         var a=JsonSerializer.Deserialize<JsonElement>("""

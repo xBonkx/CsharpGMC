@@ -140,6 +140,8 @@ internal sealed partial class SqlStageRestoreCommand : ISqlWriteAdapter
         var snapshot=snapshots[0].Snapshot;
         var group = SqlStageCreationCommand.Read(conn, tx, snapshot.FullId, false, token, validateCreation: false);
         RequireNoStageLedger(conn,tx,group,snapshots.Select(s=>s.Snapshot.OldId),token);
+        if(snapshots.Count>1&&group.Members.Count+snapshots.Count>RestoreBatchLimit)
+            throw new SqlWriteDependencyException("Восстановление превысит допустимый размер семьи этапов.");
         if (snapshots.Any(x=>x.Snapshot.OldId<=0 || x.Snapshot.Number<=0 || x.Snapshot.ObjectId!=group.ObjectId ||
             group.AgreementId!=x.Snapshot.AgreementId || group.Members.Any(m=>m.Number==x.Snapshot.Number)))
             throw new SqlWriteDependencyException("Исходное КП или номер восстанавливаемого этапа изменились.");

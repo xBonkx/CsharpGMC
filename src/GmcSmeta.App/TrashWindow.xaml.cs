@@ -167,7 +167,7 @@ public partial class TrashWindow : Window
         ForgetButton.ToolTip=selected.Length>1
             ? "Только независимые записи (до 16). Связанные этапы и допсоглашения проверяются отдельно." : null;
         RestoreButton.ToolTip=selected.Length>1
-            ?"Восстановление группы доступно только для этапов одного КП (до 16)."
+            ?$"Восстановление группы доступно только для этапов одного КП (до {SqlStageRestoreCommand.RestoreBatchLimit})."
             : row?.Entry is { IsPairedEmptyDop: true, PairedEmptyDopRestoreAvailable: false }
             ? "Восстановление допсоглашения пока не допущено на этом подключении. Запись остаётся в корзине." : null;
     }
@@ -374,7 +374,8 @@ public partial class TrashWindow : Window
             if(forget) batch=await SqlTrashForgetCommand.CaptureOwnedEntriesAsync(_connectionString,nonce,entries,_scopedEpoch,token,shown);
             else group=await SqlStageRestoreCommand.CaptureOwnedEntriesAsync(_connectionString,nonce,entries,_scopedEpoch,token,shown);
             if(!SameSelection()) return;
-            var details=string.Join("\n",selected.Select(row=>$"№{row.Id}: {row.ObjectName} — {row.Title} (позиций: {row.RowsText})"));
+            var details=string.Join("\n",selected.Take(16).Select(row=>$"№{row.Id}: {row.ObjectName} — {row.Title} (позиций: {row.RowsText})"));
+            if(selected.Length>16) details+=$"\nЕщё {selected.Length-16} выделенных этапов того же КП.";
             var action=forget?"Удалить навсегда":"Восстановить";
             var warning=forget?"Снимки будут удалены без возможности возврата.":
                 "Все этапы получат новые ID. Общее распределение и остаток будут пересчитаны один раз.";

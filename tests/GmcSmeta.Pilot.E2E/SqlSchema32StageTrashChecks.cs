@@ -197,6 +197,11 @@ internal static class SqlSchema32StageTrashChecks
             Check(rows.Count>1,"missing native stage rows");
             return SqlActSignatureCommand.Digest(rows);
         });
+        long JournalCount()=>Read((conn,tx,ct)=>
+        {
+            using var q=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations;",conn,tx);
+            return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(q,ct));
+        });
         string ParentMoney(long full)=>Read((conn,tx,ct)=>
         {
             using var q=new SqlCommand("SELECT smr_mode,smr_amount,transport_amount,pnr_amount,smr_percent FROM dbo.contracts WHERE id=@id;",conn,tx);
@@ -251,6 +256,9 @@ internal static class SqlSchema32StageTrashChecks
             var trashA=Delete(stageA);var trashB=Delete(stageB);
             long[] trashIds=[trashA,trashB];
             var before=Payloads(trashIds);var retired=new HashSet<long>{stageA,stageB};
+            var parentDeleted=ParentMoney(family.Full);var restDeleted=NativeStage(rest);var retainedDeleted=NativeStage(retained);
+            bool UnchangedAfterRefusal()=>before.SequenceEqual(Payloads(trashIds))&&
+                ParentMoney(family.Full)==parentDeleted&&NativeStage(rest)==restDeleted&&NativeStage(retained)==retainedDeleted;
             (SqlStageRestoreCommand Command,SqlStageRestoreCommand.BatchOriginal Basis) Capture(Guid owner)
             {
                 var (entries,cursor)=Trash();
@@ -278,7 +286,7 @@ internal static class SqlSchema32StageTrashChecks
                     bool refused=false;
                     try{_=Capture(peer);}catch(SqlWriteDependencyException){refused=true;}
                     Check(refused&&Execute(stale,stale.Intent).State==SqlWriteExecutionState.Rejected&&
-                        before.SequenceEqual(Payloads(trashIds)),"KS3 second old root accepted");
+                        UnchangedAfterRefusal(),"KS3 second old root accepted");
                 }
                 finally{SetLedger(false);}
                 var signed=Capture(session).Command;long act=0;
@@ -297,7 +305,7 @@ internal static class SqlSchema32StageTrashChecks
                     bool refused=false;
                     try{_=Capture(peer);}catch(SqlWriteDependencyException){refused=true;}
                     Check(refused&&Execute(signed,signed.Intent).State==SqlWriteExecutionState.Rejected&&
-                        before.SequenceEqual(Payloads(trashIds)),"foreign signed act accepted");
+                        UnchangedAfterRefusal(),"foreign signed act accepted");
                 }
                 finally{Drift(family.Full,SqlStageRestoreCommand.FixtureKind,(conn,tx)=>
                 {
@@ -307,6 +315,7 @@ internal static class SqlSchema32StageTrashChecks
                     Check(SqlDmlCount.Execute(q)==1,"missing private signed fault");
                 });}
                 var (fault,basis)=Capture(peer);
+                var journalBeforeFault=JournalCount();
                 var firstNumber=basis.Members[0].Snapshot.Number;var secondNumber=basis.Members[1].Snapshot.Number;
                 using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
                 using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
@@ -337,7 +346,7 @@ internal static class SqlSchema32StageTrashChecks
                     }
                     finally{tx.Rollback();SqlWriteProtocolAdmission.Clear(conn);}
                 }
-                Check(before.SequenceEqual(Payloads(trashIds))&&
+                Check(UnchangedAfterRefusal()&&JournalCount()==journalBeforeFault&&
                     SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,fault.Intent).State==SqlWriteExecutionState.ConfirmedFenced,
                     "both exact payloads or durable receipt lost after second insert fault");
                 var absence=Read((conn,tx,ct)=>
@@ -357,7 +366,9 @@ internal static class SqlSchema32StageTrashChecks
                 Pass("s1_stage_batch_restore_exact_second_insert_rollback_and_signed_ledger_refusal");
             }
             var (command,selected)=Capture(session);
+            var journalBefore=JournalCount();
             var ack=Applied(command,command.Intent);
+            Check(JournalCount()==journalBefore+1,"restore must add one durable receipt, not one per member");
             var identities=Await(command.ReadConfirmedRestoredIdsAsync(cs,session,ack));
             Check(identities.Count==2&&ack.Receipt!.Changes.Count>=3,"complete receipt missing");
             var after=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,family.Full));

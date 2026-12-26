@@ -7,7 +7,10 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlStageRestoreCommand
 {
-    internal const int RestoreBatchLimit=16;
+    // The existing native StageTarget reader accepts at most 200 members,
+    // including the calculated remainder. Reject a larger final family
+    // before insertion rather than splitting it into separate operations.
+    internal const int RestoreBatchLimit=200;
 
     internal sealed record BatchMember(Snapshot Snapshot,string Title,long[] Systems,long[] Positions,string NativeDigest);
     internal sealed record BatchOriginal(Original Common,IReadOnlyList<BatchMember> Members);
@@ -23,7 +26,7 @@ internal sealed partial class SqlStageRestoreCommand
             batch.Common.Group.ObjectId!=members[0].Snapshot.ObjectId ||
             batch.Common.Group.FullId!=members[0].Snapshot.FullId ||
             batch.Common.Group.AgreementId!=members[0].Snapshot.AgreementId ||
-            batch.Common.Money.HasProtectedDocuments ||
+            batch.Common.Money.HasProtectedDocuments || batch.Common.Group.Members.Count+members.Length>RestoreBatchLimit ||
             batch.Common.Group.Members.Any(m=>members.Any(s=>s.Snapshot.OldId==m.Id||s.Snapshot.Number==m.Number)))
             throw new SqlWriteDependencyException("Изменился исходный состав выбранных этапов.");
         var immutable=batch with{Members=Array.AsReadOnly(members)};
@@ -33,7 +36,7 @@ internal sealed partial class SqlStageRestoreCommand
     private static void RequireCompatibleStages(IReadOnlyCollection<BatchMember> members)
     {
         if(members.Count is <2 or >RestoreBatchLimit)
-            throw new SqlWriteDependencyException("Выберите от 2 до 16 этапов одного КП.");
+            throw new SqlWriteDependencyException($"Выберите от 2 до {RestoreBatchLimit} этапов одного КП.");
         var owner=members.First().Snapshot;
         var trash=new HashSet<long>();var docs=new HashSet<long>();var numbers=new HashSet<int>();
         var systems=new HashSet<long>();var positions=new HashSet<long>();
@@ -56,7 +59,9 @@ internal sealed partial class SqlStageRestoreCommand
     {
         var entries=displayed.OrderBy(e=>e.Id).ToArray();
         if(entries.Length is <2 or >RestoreBatchLimit || entries.Select(e=>e.Id).Distinct().Count()!=entries.Length ||
-            entries[0].StageOf is not long fullId || entries.Any(e=>e.StageOf!=fullId || e.IsPairedEmptyDop || e.Kind!="contract"))
+            entries[0].StageOf is not long fullId || fullId<=0 ||
+            entries.Any(e=>e.StageOf!=fullId || e.IsPairedEmptyDop || e.Kind!="contract" || e.Rows<0 || e.Rows>SqlWriteGeneratedIds.MaxCount) ||
+            entries.Sum(e=>e.Rows)>SqlWriteGeneratedIds.MaxCount)
             throw new SqlWriteDependencyException("Выберите обычные этапы одного КП.");
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
@@ -66,16 +71,25 @@ internal sealed partial class SqlStageRestoreCommand
             var records=new List<SqlServerTrash.StageRestoreRecord>(entries.Length);
             try
             {
+                long nativeRows=0;
                 foreach(var entry in entries)
                 {
                     var r=SqlServerTrash.ReadStageRestoreRecord(conn,tx,entry.Id,token:ct);
                     records.Add(r);
                     if(!SqlServerTrash.SameTrashMetadata(r.Entry,entry))
                         throw new SqlWriteDependencyException("Запись корзины изменилась. Обновите список.");
+                    var root=r.Document.RootElement;
+                    nativeRows+=1L+root.GetProperty("systems").GetArrayLength()+root.GetProperty("positions").GetArrayLength();
+                    if(nativeRows>SqlWriteGeneratedIds.MaxCount)
+                        throw new SqlWriteDependencyException("Не подтверждён объём исходных данных этапов.");
                 }
                 var captured=ReadBatch(conn,tx,records,false,ct);
                 if(captured.Common.Group.Epoch!=epoch || captured.Common.Group.FullId!=fullId)
                     throw new SqlWriteDependencyException("Изменилось поколение протокола или исходное КП.");
+                // Validate the entire intent, receipt payload and canonical
+                // lock scope budget on the worker, before confirmation.
+                _=SqlWriteGeneratedIds.PayloadBytes(captured.Members.Count*2);
+                _=CreateOwnedBatchSchema32(nonce,captured,Guid.NewGuid(),Guid.NewGuid());
                 return captured;
             }
             finally { foreach(var r in records) r.Dispose(); }
@@ -179,7 +193,12 @@ internal sealed partial class SqlStageRestoreCommand
             // Canonical trash order; all logical scopes are held by the
             // common executor before any native work begins.
             foreach(var member in basis.Members)
-                records.Add(SqlServerTrash.ReadStageRestoreRecord(conn,tx,member.Snapshot.TrashId,forWrite:true));
+            {
+                var record=SqlServerTrash.ReadStageRestoreRecord(conn,tx,member.Snapshot.TrashId,forWrite:true);
+                records.Add(record);
+                if(record.Digest!=member.Snapshot.Digest||record.PayloadDigest!=member.NativeDigest)
+                    throw new SqlWriteDependencyException("Снимок этапа изменился после подтверждения.");
+            }
             var current=ReadBatch(conn,tx,records,true,default);
             if(BatchDigest(current)!=BatchDigest(basis))
                 throw new SqlWriteDependencyException("Корзина или исходное распределение изменились после подтверждения.");
