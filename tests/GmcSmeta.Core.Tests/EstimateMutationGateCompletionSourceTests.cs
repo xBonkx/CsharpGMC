@@ -72,7 +72,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
         AssertOrdered(file, "inline && (MaterialNoteAfterDiscount", "_scopedCellBurst is {} active && (active.CostTabOwner is not null", "MaterialsBurstScalarReady(row, field)",
             "bool Eligible(long id)", "private bool MaterialsBurstScalarReady", "NativeProcurementId: null",
             "SqlPlainPositionRead.SameIdentity(cell.Identity, reference.Identity)", "cell.FormulaEvidence.Equals(reference.FormulaEvidence)",
-            """ScopedCellBurstCurrent(burst, "materials")""", "CostRowPriceInputReady(burst, cell)",
+            """ScopedCellBurstCurrent(burst, "materials")""", "CostRowPriceInputReady(burst,cell)",
             "ReferenceEquals(editor, _scopedMaterialsEditor)", "ScopedQueueIntentCurrent(prepared,", "ReferenceEquals(editor.Snapshot, _materialsData)",
             "GridSelectionScope.IsCurrentRow(grid, row)", "CostTabOwner = Owns", "pairPaint = PrepareMaterialsPricePair(editor, prepared, burst, Owns)", "return EnqueueScopedBurstInput",
             "BeginPreparedCostTabQuantityPreview(", "BeginMaterialsPreparedPreview(", "CaptureCostGridIdleRow(grid, row",
