@@ -59,7 +59,13 @@ public sealed class EstimateEditorPolicyTests
     {
         var code = Source("EstimateView.Cells.cs");
         var start = code.IndexOf("private void EstimateGrid_CellEditEnding", StringComparison.Ordinal);
-        var guard = code.IndexOf("!CanEditEstimateCell(row, field)", start, StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var admission = code.IndexOf("admitted=CanEditEstimateCell(row,field);", start, StringComparison.Ordinal);
+        var guard = code.IndexOf("if (!admitted)", admission, StringComparison.Ordinal);
+        var scoped = code.IndexOf("e.Cancel = !TrySubmitScopedCell", guard, StringComparison.Ordinal);
+        Assert.True(admission > start && guard > admission && scoped > guard);
+        Assert.Contains("e.Cancel = true;", code[guard..scoped]);
+        Assert.Contains("return;", code[guard..scoped]);
         var write = code.IndexOf("QueueGroupSave(row, field, input)", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && guard > start && write > guard);
     }

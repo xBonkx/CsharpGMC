@@ -41,9 +41,12 @@ public sealed class ContextNavigationAndClearSourceTests
         Assert.Contains("ReferenceEquals(currentNode, node)", route);
         Assert.Contains("RenameObject(target);", route);
         Assert.DoesNotContain("RenameSelectedObject", route);
-        Assert.Contains("NavigationTree.IsKeyboardFocusWithin", main);
-        Assert.Contains("Keyboard.FocusedElement is TreeViewItem node", main);
-        Assert.Contains("ReferenceEquals(NavigationTree.SelectedItem, node) ? node : null", main);
+        Assert.Contains("FocusedNavigationNode() => ContextMenuTarget.KeyboardTreeNode(NavigationTree)", main);
+        var shared = Source("ContextMenuTarget.cs");
+        Assert.Contains("!tree.IsKeyboardFocusWithin", shared);
+        Assert.Contains("Keyboard.FocusedElement is not TreeViewItem { IsSelected: true, IsEnabled: true, IsVisible: true } item", shared);
+        Assert.Contains("ReferenceEquals(tree.SelectedItem, item) || ReferenceEquals(tree.SelectedItem, item.Header)", shared);
+        Assert.Contains("return ReferenceEquals(owner, tree) ? item : null;", shared);
         Assert.Contains("menu.PlacementTarget = keyboard ? target! : NavigationTree;", main);
     }
 

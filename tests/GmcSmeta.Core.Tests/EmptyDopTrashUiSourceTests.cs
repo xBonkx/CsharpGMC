@@ -52,7 +52,8 @@ public sealed class EmptyDopTrashUiSourceTests
             .Split("private void BindOwnedEmptyDopTrash(")[0];
         Assert.Contains("CanOfferOwnedEmptyDopTrash(target)", card);
         Assert.Contains("DocumentFileRouteCurrent(dopRoute)", card);
-        Assert.Contains("button.IsLoaded && mode == CurrentMode && CardDocumentCurrent(target)", card);
+        Assert.Contains("button.IsLoaded && button.IsVisible && button.IsEnabled", card);
+        Assert.Contains("Equals(button.Tag, id) && mode == CurrentMode && CardDocumentCurrent(target)", card);
         Assert.Contains("ContextMenuIcons.Create(\"Удалить допсоглашение…\", \"Trash\", false, danger: true)", card);
         Assert.Contains("BindOwnedEmptyDopTrash(menu, delete, target,", card);
         var shared = shell.Split("private void BindOwnedEmptyDopTrash(")[1].Split("private sealed record DocumentFileRoute")[0];

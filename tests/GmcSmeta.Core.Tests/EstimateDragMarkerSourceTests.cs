@@ -200,7 +200,9 @@ public sealed class EstimateDragMarkerSourceTests
         Assert.Contains("await DropScopedOrderAsync(snapshot, source, destination)", drag);
         Assert.Contains("allowCrossSystem: false", drag);
         Assert.Contains("await ApplyScopedOrderAsync(snapshot, selected, step.Preview,", drag);
-        Assert.Contains("_dragMarkerLayer?.Remove(_dragMarker)", drag);
+        Assert.Contains("ClearDragMarker() => EstimateInsertionAdorner.Clear(ref _dragMarker)", drag);
+        Assert.Contains("marker._layer?.Remove(marker)", marker);
+        Assert.Contains("marker = null;", marker);
         Assert.DoesNotContain("row.BorderThickness =", drag);
         Assert.Contains("IsHitTestVisible = false", marker);
         Assert.Contains("ReferenceEquals(_item, row.Item)", marker);

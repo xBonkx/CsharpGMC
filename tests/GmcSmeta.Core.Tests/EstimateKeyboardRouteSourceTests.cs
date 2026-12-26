@@ -53,7 +53,7 @@ public sealed class EstimateKeyboardRouteSourceTests
         Assert.Contains("SqlSectionRenameCommand.FixtureKind", route);
         Assert.Contains("SqlSectionOrderCommand.FixtureKind", route);
         Assert.Contains("context.Nonce == _scopedReadNonce && context.Owner == _scopedSession", route);
-        Assert.Contains("context.Connection == _sqlConnectionString && context.Identity == _scopedStructureIdentity", route);
+        Assert.Contains("context.Connection == _sqlConnectionString && context.Identity == (_scopedStructureIdentity ?? _scopedArticleOriginal?.LegalOwner)", route);
         Assert.Contains("_scopedCursor?.IsCompletedContinuationOf(context.Cursor) == true", route);
         var rename = route.IndexOf("private async Task RenameScopedSectionAsync", StringComparison.Ordinal);
         var capture = route.IndexOf("CaptureScopedSectionContext(snapshot, row)", rename, StringComparison.Ordinal);
@@ -103,7 +103,9 @@ public sealed class EstimateKeyboardRouteSourceTests
         Assert.Contains("DeleteSection_Click(sender, e);", source);
         Assert.Contains("ReferenceEquals(EstimateGrid.CurrentItem, selectedSection)", source);
         Assert.Contains("if (e.IsRepeat) return;", source);
-        Assert.Contains("!CommandSelectionCurrent(selection) || selection.Any(row => row.IsSystem)", source);
+        Assert.Contains("selection.Any(row => ReferenceEquals(row, anchor)) && CanDeletePendingDrafts(selection)", source);
+        Assert.Contains("if (key == Key.Delete && selection.All(row => !row.IsSystem))", source);
+        Assert.Contains("return CanQueuePositionDelete(selection);", source);
         Assert.Contains("TextBoxBase or PasswordBox or ComboBox", source);
     }
 
@@ -166,7 +168,7 @@ public sealed class EstimateKeyboardRouteSourceTests
         Assert.Contains("grid.IsEnabled && grid.IsKeyboardFocusWithin", source);
         Assert.Contains("ReferenceEquals(cell.Item, grid.CurrentItem)", source);
         Assert.Contains("GridSelectionScope.IsCurrentVisibleCell(grid, cell)", source);
-        Assert.Contains("GridSelectionScope.ContainsCell(grid, cell) : GridSelectionScope.IsSelectedRow(grid, cell.Item)", source);
+        Assert.Contains("grid.SelectedCells.Contains(cell) : GridSelectionScope.IsSelectedRow(grid, cell.Item)", source);
         Assert.Contains("GridSelectionScope.IsCurrentRow(grid, current)", source);
         Assert.Contains("GridSelectionScope.IsSelectedRow(grid, current) ? current : null", source);
         var scope = Source("GridSelectionScope.cs");
@@ -211,11 +213,15 @@ public sealed class EstimateKeyboardRouteSourceTests
         Assert.True(start >= 0 && end > start);
         var route = source[start..end];
         Assert.Contains("GridEditInteraction.IsEditorInput", route);
-        Assert.Contains("e.IsRepeat || !CanStartOperation", route);
+        Assert.Contains("if (e.IsRepeat) return;", route);
+        Assert.Contains("if (!CanStartOperation) return;", route);
+        Assert.Contains("GridEditInteraction.HasPendingEdit(BuyGrid)", route);
+        Assert.Contains("OpenScopedBuyOrder(scopedSelection)", route);
         Assert.Contains("GridEditInteraction.HasActiveCellEditor(BuyGrid)", route);
         Assert.Contains("ReferenceEquals(row, anchor)", route);
         Assert.Contains("revision != _revision || attachment != _attachmentGeneration || generation != _reloadGeneration", route);
-        Assert.Contains("!ReferenceEquals(anchor, BuyGrid.CurrentItem) || !CurrentBuyingSelection(selection)", route);
+        Assert.Contains("!ReferenceEquals(anchor, BuyGrid.CurrentItem) || !ContextMenuTarget.KeyboardCell(BuyGrid).Equals(target)", route);
+        Assert.Contains("!CurrentBuyingSelection(selection)", route);
         Assert.Contains("!SelectedBuyingIds().SequenceEqual(ids)", route);
         var commit = route.IndexOf("GridEditInteraction.TryCommitEditor(BuyGrid)", StringComparison.Ordinal);
         Assert.True(commit >= 0 && commit < route.IndexOf("ProcurementOrder_Click(sender, e)", StringComparison.Ordinal));
@@ -226,9 +232,11 @@ public sealed class EstimateKeyboardRouteSourceTests
     {
         var source = Source("ContextMenuTarget.cs");
         Assert.Contains("return KeyboardCell(grid);", source);
-        Assert.Contains("SelectCellRow<T>(grid, e, TargetCell(grid, e))", source);
-        Assert.Contains("return KeyboardCell(grid).Equals(cell) ? cell.Item as T : null", source);
-        Assert.Contains("!GridSelectionScope.IsCurrentVisibleCell(grid, cell)", source);
+        Assert.Contains("var current = KeyboardCell(grid);", source);
+        Assert.Contains("current.IsValid && (captured is not { } expected ||", source);
+        Assert.Contains("ReferenceEquals(current.Item, expected.Item) && current.Equals(expected)", source);
+        Assert.Contains("var cell = captured ?? MouseCellAt(grid, Mouse.GetPosition(grid));", source);
+        Assert.Contains("captured.HasValue && !GridSelectionScope.IsCurrentVisibleCell(grid, cell)", source);
         Assert.Contains("!ReferenceEquals(owningGrid, grid)", source);
         Assert.Contains("ItemsControl.ItemsControlFromItemContainer(row) != grid", source);
     }
@@ -303,10 +311,11 @@ public sealed class EstimateKeyboardRouteSourceTests
     public void SharedKeyboardTargetRequiresActualFocusedRowOrCell()
     {
         var source = Source("ContextMenuTarget.cs");
-        Assert.Contains("GridEditInteraction.IsEditorInput(Keyboard.FocusedElement as DependencyObject)", source);
         Assert.Contains("GridEditInteraction.HasActiveCellEditor(grid)", source);
-        Assert.Contains("System.Windows.Controls.Primitives.DataGridColumnHeader or", source);
-        Assert.Contains("System.Windows.Controls.Primitives.ScrollBar", source);
+        Assert.Contains("if (!ReferenceEquals(owner, grid)) return false;", source);
+        Assert.Contains("if (focusedRow is null ||", source);
+        Assert.Contains("node is not DataGridRowHeader && GridEditInteraction.IsInteractiveCellPart(node)", source);
+        Assert.Contains("node is ButtonBase or TextBoxBase or Selector or Thumb or PasswordBox or ScrollBar", Source("GridEditInteraction.cs"));
         Assert.Contains("ItemsControl.ItemsControlFromItemContainer(focusedRow) != grid", source);
         Assert.Contains("!ReferenceEquals(focusedRow.Item, grid.CurrentItem)", source);
         Assert.Contains("ReferenceEquals(focusedCell.Column, grid.CurrentCell.Column)", source);
@@ -315,7 +324,7 @@ public sealed class EstimateKeyboardRouteSourceTests
     public void EditingAndClipboardShortcutsRequireTheActualFocusedCellAndMenuScope()
     {
         var source = Source("EstimateView.Undo.cs");
-        var gate = source.IndexOf("!CanRunEditingClipboardShortcut(key, modifiers)", StringComparison.Ordinal);
+        var gate = source.IndexOf("!CanRunEditingClipboardShortcut(key, modifiers, replacementClipboard)", StringComparison.Ordinal);
         Assert.True(gate >= 0);
         foreach (var route in new[] { "RenameSection_Click(sender, e)", "DeletePosition_Click(sender, e)",
             "MoveSection_Click(sender, e)", "ReplaceRows_Click(sender, e)", "CopySelectedRows()",

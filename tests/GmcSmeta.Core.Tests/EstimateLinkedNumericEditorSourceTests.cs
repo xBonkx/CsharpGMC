@@ -13,7 +13,7 @@ public sealed class EstimateLinkedNumericEditorSourceTests
         Assert.Contains("!ReferenceEquals(pinned.Financial, EstimateFormulaFinancialBasis(", formula);
         Assert.Contains("!original.SameOwner(current)", formula);
         var graph = Read("EstimateView.FinancialGraph.cs");
-        Assert.Contains("NeedsFinancialEditorGraph(ids,field) ? _scopedEstimateFinancial", graph);
+        Assert.Contains("NeedsFinancialEditorGraph(ids,field) ? FinancialForEditor(ids,field)", graph);
         Assert.Contains("SqlFinancialGraphCommand.TryGetEditorEvidence(basis.Original, id, field", graph);
         Assert.Contains("SqlScopedNumericCell.DisplayEvidence(native, formula)", graph);
     }
@@ -26,8 +26,8 @@ public sealed class EstimateLinkedNumericEditorSourceTests
         Assert.Contains("""field == "qty" && (row.IsGroup || row.Source.ParentPositionId is not null)""", graph);
         Assert.Contains("SqlFinancialGraphCommand.CreateEstimateRootQuantity", graph);
         Assert.Contains("""field == "qty" && NeedsFinancialEditorGraph([row.Id], field)""", cells);
-        Assert.Contains("var basis = _scopedEstimateFinancial;", graph);
-        Assert.Contains("ReferenceEquals(basis, _scopedEstimateFinancial)", graph);
+        Assert.Contains("var basis = ordinaryGroup?_scopedEstimateFinancial:FinancialForEditor(ids,field);", graph);
+        Assert.Contains("ReferenceEquals(basis, ordinaryGroup?_scopedEstimateFinancial:FinancialForEditor(ids,field))", graph);
     }
 
     [Fact]
@@ -42,12 +42,13 @@ public sealed class EstimateLinkedNumericEditorSourceTests
         Assert.True(dispatch.IndexOf("_scopedWritePending = true", StringComparison.Ordinal) <
             dispatch.IndexOf("await DispatchScopedEstimateAsync", StringComparison.Ordinal));
         Assert.Contains("Interlocked.Increment(ref _pendingWrites)", dispatch);
-        Assert.Contains("SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, HandoffCurrent, pricePreview)", route);
+        Assert.Contains("SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, HandoffCurrent,", route);
         var handoff = route[route.IndexOf("bool HandoffCurrent()", StringComparison.Ordinal)..route.IndexOf("        try", StringComparison.Ordinal)];
         Assert.Contains("OwnerCurrent() && ScopedIdentityHandoffReady()", handoff);
         Assert.DoesNotContain("ScopedEstimateReady", handoff);
         Assert.DoesNotContain("CanEditFinancialCell", handoff);
-        Assert.Contains("row.GroupMemberIds.SequenceEqual(ids)", handoff);
+        Assert.Contains("ReferenceEquals(row.GroupMemberIds,displayedMembers)", handoff);
+        Assert.Contains("_rows.Contains(row) && ids.Count == 1 && row.Id == ids[0]", handoff);
         Assert.Contains("FinancialBasisCurrent(basis, cursor)", handoff);
         Assert.Contains("visit == _scopedEstimateVisit", route);
         Assert.Contains("await Task.Run", route);

@@ -14,7 +14,7 @@ public sealed class EstimateScopedCatalogContextSourceTests
         Assert.True(begin >= 0, "The row context menu still gates catalog on the legacy checker.");
         var route = source[begin..source.IndexOf("Add(\"Добавить систему\"", begin, StringComparison.Ordinal)];
         Assert.Contains("catalogNonce == _scopedReadNonce", route);
-        Assert.Contains("catalogVisit == _scopedEstimateVisit", route);
+        Assert.Contains("menuVisit == _scopedEstimateVisit", route);
         Assert.Contains("CanOpenScopedCatalogFromEstimate()", route);
         Assert.Contains("AddFromCatalog_Click", route);
         Assert.Contains("ordinaryAnchor && CatalogReady()", route);

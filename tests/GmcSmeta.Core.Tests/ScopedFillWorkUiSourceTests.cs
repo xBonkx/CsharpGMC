@@ -18,13 +18,14 @@ public sealed class ScopedFillWorkUiSourceTests
         Assert.True(entry.IndexOf("await FillScopedWorkAsync(snapshot);", StringComparison.Ordinal) <
             entry.IndexOf("SqlServerCatalog.FillWorkFromCatalogWithReceipt(", StringComparison.Ordinal));
         var menu = Read("EstimateView.DocumentActions.cs");
-        Assert.Contains("Current() && CanStartScopedFillWork(snapshot)", menu);
+        Assert.Contains("nav => ScopedFillWorkUnavailableReason(snapshot, nav) is null", menu);
+        Assert.Contains("if (!CanStartScopedFillWork(snapshot)", Read("EstimateView.ScopedFillWork.cs"));
         var scoped = Read("EstimateView.ScopedFillWork.cs");
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", scoped);
         Assert.Contains("SqlFinancialGraphOriginal.Capture(conn, tx, contractId, nonce,", scoped);
         Assert.Contains("estimateCells: shown.Original.Identity.Kind == \"main\"", scoped);
         Assert.Contains("SqlFinancialGraphCommand.SupportsFillWork(_scopedEstimateFinancial.Original)", scoped);
-        Assert.Contains("ScopedFillWorkUnavailableReason(snapshot) ??", menu);
+        Assert.Contains("ScopedFillWorkUnavailableReason(snapshot, actionMode !=", menu);
         Assert.Contains("SqlCatalogFillWorkSource.Read(conn, tx, contractId)", scoped);
         Assert.Contains("SqlLinkedFinancialGraph.Same(shown.Original.Graph, original.Graph)", scoped);
         Assert.Contains("SubmitScopedCellAsync", scoped);
