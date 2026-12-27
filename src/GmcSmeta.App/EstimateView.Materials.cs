@@ -3925,8 +3925,21 @@ public partial class EstimateView
                     dialog.CalculationNote, suppliers, Guid.NewGuid(), dialog.PreserveCalculationNote);
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
+            // The direct ordinary article can use the published immutable
+            // Materials/frame and the existing FIFO admission notification.
+            // Linked/stage transport keeps its guarded native route unchanged.
+            bool PreviewOwner() => !_detached && IsLoaded && IsVisible && _visibleEstimateMode == "materials" &&
+                OrdinaryEstimateMoneyOwner && _doc.CompanyId is null &&
+                contract == _contractId && connection == _sqlConnectionString && nonce == _scopedReadNonce &&
+                revision == _materialsRevision && revision == _serverRevision &&
+                visit == _materialsFeedVisit && version == _materialsLoadVersion &&
+                ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(displayed, _scopedMaterialsCursor) &&
+                ReferenceEquals(estimate, _estimate) && ReferenceEquals(original, _scopedMaterialsArticles) &&
+                ReferenceEquals(data, _materialsData);
+            var preview = CaptureScopedMaterialsTransportDisplay(prepared, estimate, original, data, PreviewOwner);
             _materialsBusy = false;
-            await SubmitScopedEstimateAsync(prepared, "Транспорт в материалах", "transport", input);
+            await SubmitScopedEstimateAsync(prepared, "Транспорт в материалах", "transport", input,
+                cellOutcome: preview?.Outcome, displayAccepted: preview?.Accepted);
         }
         catch (Exception ex)
         {

@@ -62,6 +62,7 @@ internal static class MaterialsPrewarmChecks
 
             MaterialsEarlyNativeOpeningChecks.Run(page, panel);
             type.GetMethod("EnsureMaterialsView", Private)!.Invoke(page, null);
+            MaterialsTransportPreviewChecks.Run(page);
             var grid = (DataGrid)((EstimateMaterialsPanel)panel.Child).FindName("MaterialsGrid");
             int Rows() => GridViewportOffsets.RealizedRows(grid).Count();
             CostMaterialsPosition Position(long id, long system, long? parent) =>
