@@ -148,10 +148,10 @@ public sealed class SqlLinkedIndependentQuantityTests
         Assert.Contains("targetSystem.stage_sys_src IS NULL",range);
     }
 
-    [Fact]
-    public void RestCopyNativeCommandScopesBindOnlyItsOwnRootAndCopyAndDoNotLendWarmReadback()
+    private static (SqlEstimateIdentityOriginal Original, SqlFinancialGraphOriginal Financial,EstimateDocument Doc,
+        SqlWriteFeedCursor Floor,EstimateRow[] Rows,Witness[] Witnesses) RestFixture()
     {
-        Guid epoch=Guid.NewGuid(),session=Guid.NewGuid();string nonce=Guid.NewGuid().ToString("N");
+        Guid epoch=Guid.NewGuid();string nonce=Guid.NewGuid().ToString("N");
         var owner=new SqlSectionIdentity(1,2,epoch,"","kp",8,null,null,"",null,null,null,false,true);
         var original=new SqlEstimateIdentityOriginal(nonce,owner,new long[]{10,20}.Select(id=>
             new SqlEstimateIdentityOriginal.Row(id,id==10?3L:5L,null,null,false,V("A"),V("m"),V(19L),V(2d),V(null),V(null),V("{}")))){EstimateCells=true};
@@ -181,10 +181,30 @@ public sealed class SqlLinkedIndependentQuantityTests
                 [root,copy,7L,4L,10d,v],null)!;
             return (Witness)ctor.Invoke([financial,floor,candidate,v,null]);
         }
-        var witnesses=new[]{Mutable(10,110,3,13),Mutable(20,120,5,15)};
-        var constructor=typeof(Series).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
-        var proof=(Series)constructor.Invoke([original,financial,doc,floor,4L,10d,rows.ToDictionary(r=>(long)r.Id)]);
-        typeof(Series).GetProperty("restCopies",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(proof,witnesses.ToFrozenDictionary(p=>p.Root));
+        return (original,financial,doc,floor,rows,[Mutable(10,110,3,13),Mutable(20,120,5,15)]);
+    }
+
+    private static Series Cohort(SqlEstimateIdentityOriginal original,SqlFinancialGraphOriginal financial,EstimateDocument doc,
+        SqlWriteFeedCursor floor,EstimateRow[] rows,params Witness[] witnesses)
+    {
+        var ctor=typeof(Series).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
+        var proof=(Series)ctor.Invoke([original,financial,doc,floor,4L,10d,rows.ToDictionary(r=>(long)r.Id)]);
+        if(witnesses.Length!=0)
+        {
+            typeof(Series).GetProperty("restCopies",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(proof,witnesses.ToFrozenDictionary(p=>p.Root));
+            typeof(Series).GetProperty("restKinds",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(proof,
+                new[]{SqlPurchasePriceKeyCommand.FixtureKind}.ToFrozenSet(StringComparer.Ordinal));
+        }
+        return proof;
+    }
+
+    [Fact]
+    public void RestCopyNativeCommandScopesBindOnlyItsOwnRootAndCopyAndDoNotLendWarmReadback()
+    {
+        var (original,financial,doc,floor,rows,witnesses)=RestFixture();
+        var session=Guid.NewGuid();
+        SqlWriteTarget P(long id,string f)=>new(SqlWriteEntity.Position,id,f);
+        var proof=Cohort(original,financial,doc,floor,rows,witnesses);
         Assert.False(witnesses[0].IsNativeFor(financial,floor,10));
         Assert.False(witnesses[0].SameOwnHistory(witnesses[0]));
         Assert.Null(witnesses[0].AdvanceVerified(financial,floor,null));
@@ -214,6 +234,38 @@ public sealed class SqlLinkedIndependentQuantityTests
         Assert.False(proof.CanVerifyReceipt(original,financial,doc,floor,a,receipt,session,true,out _));
         Assert.Null(proof.Retain(original,financial,doc,floor,new Dictionary<long,SqlWriteAppliedChange>(),default));
         Assert.Throws<InvalidOperationException>(()=>a.CreateInverse(Guid.NewGuid(),new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void OneOpeningKeepsCopiedAndUncopiedRootsInOneSeriesWithDifferentNativeGuards()
+    {
+        var (identity,basis,doc,floor,rows,witnesses)=RestFixture();
+        Series Plain(EstimateDocument d,SqlWriteFeedCursor f,params EstimateRow[] r)=>Cohort(identity,basis,d,f,r);
+        var copied=Cohort(identity,basis,doc,floor,[rows[0]],witnesses[0]);
+        Assert.Null(copied.WithUncopiedOpening(Plain(doc,floor,rows[0]))); // same root
+        Assert.Null(copied.WithUncopiedOpening(Plain(doc,floor,rows[1] with {Id=110}))); // its copy
+        Assert.Null(copied.WithUncopiedOpening(Plain(doc with {},floor,rows[1])));
+        Assert.Null(copied.WithUncopiedOpening(Plain(doc,new(floor.ProtocolEpoch,floor.Version,1,7),rows[1])));
+        var series=Assert.IsType<Series>(copied.WithUncopiedOpening(Plain(doc,floor,rows[1])));
+        var session=Guid.NewGuid();
+        var a=series.Prepare(identity,basis,doc,floor,rows[0],"4",Guid.NewGuid(),session);
+        var b=series.Prepare(identity,basis,doc,floor,rows[1],"5",Guid.NewGuid(),session);
+        Assert.True(a.IsLinkedRestCopyQuantity);Assert.True(b.IsLinkedIndependentQuantity);Assert.False(b.IsLinkedRestCopyQuantity);
+        Assert.False(a.PrepareScope(a.Intent).ConflictsWith(b.PrepareScope(b.Intent)));
+        Assert.Contains("p.id=@qtyRestRoot",series.CurrentRangeSql(true,10));
+        Assert.Contains("dbo.positions copy WITH(HOLDLOCK,FORCESEEK)",series.CurrentRangeSql(true,20));
+        Assert.Throws<SqlWriteDependencyException>(()=>series.CurrentRangeSql(true,110));
+        Assert.Contains(a.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Position,110,"qty"));
+        Assert.Contains(b.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Position,20,"linked_quantity_independent"));
+        Assert.DoesNotContain(b.Intent.Expectations,e=>e.Target.Id==110);
+        foreach(var (cmd,id) in new[]{(a,10L),(b,20L)})
+        {
+            var receipt=Receipt(cmd,id);
+            Assert.NotNull(series.OwnReceipt(cmd,receipt,session,identity));
+            var inverse=cmd.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+            Assert.Equal(cmd.IsLinkedRestCopyQuantity,inverse.IsLinkedRestCopyQuantity);
+            Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Guid.NewGuid(),new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid()));
+        }
     }
 
 }

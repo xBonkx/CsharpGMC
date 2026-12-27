@@ -11,22 +11,27 @@ public partial class EstimateView
         SqlEstimateIdentityOriginal? identity,EstimateDocument document,CancellationToken token,SqlFeedSnapshot.OwnedProjectionCheckpoint? checkpoint=null)
     {
         if(basis is null || basis.LinkedQuantities is not null || !document.MoneyFromStages || identity is null)return basis;
+        SqlEstimateIdentityCommand.LinkedQuantitySeries? proof=null;
         try
         {
-            // Keep the existing no-incoming-copy series as the first choice.
-            // A genuine copied-root owner may use the same series/queue only
-            // when its opening has the exact native graph/checkpoint seal.
-            var proof=SqlEstimateIdentityCommand.LinkedQuantitySeries.Capture(conn,tx,identity,basis.Original,document,basis.Cursor,token,checkpoint);
-            if(proof is null&&checkpoint is not null&&ReferenceEquals(checkpoint.Cursor,basis.Cursor)&&
+            // The very same owner can contain both shapes. Keep globally proven
+            // no-copy roots even if the optional copied cohort is absent/refused.
+            proof=SqlEstimateIdentityCommand.LinkedQuantitySeries.Capture(conn,tx,identity,basis.Original,document,basis.Cursor,token,checkpoint);
+            if(checkpoint is not null&&ReferenceEquals(checkpoint.Cursor,basis.Cursor)&&
+                (proof is null||proof.MayHaveCopiedRoot(token))&&
                 SqlEstimateIdentityCommand.LinkedRestCopyWitness.CaptureEligible(conn,tx,basis.Original,checkpoint,document,token) is {} copies)
             {
-                proof=SqlEstimateIdentityCommand.LinkedQuantitySeries.CaptureRestCopies(conn,tx,identity,basis.Original,document,checkpoint,copies,token,openingSubset:true);
-                if(proof is not null)StartupTrace.Mark("estimate_scoped_linked_rest_copy_series_native");
+                var copied=SqlEstimateIdentityCommand.LinkedQuantitySeries.CaptureRestCopies(conn,tx,identity,basis.Original,document,checkpoint,copies,token,openingSubset:true);
+                if(copied is not null && (proof is null?copied:copied.WithUncopiedOpening(proof)) is {} combined)
+                {
+                    proof=combined;
+                    StartupTrace.Mark("estimate_scoped_linked_rest_copy_series_native");
+                }
             }
-            return proof is null ? basis : basis with {LinkedQuantities=proof};
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or SqlException or System.IO.InvalidDataException or ArgumentException or OverflowException)
-        {return basis;} // No optional proof: keep the original exclusive route.
+        { } // Optional capture failed: never admit its rows on partial evidence.
+        return proof is null ? basis : basis with {LinkedQuantities=proof};
     }
 
     private bool LinkedQuantityReady(EditableEstimateRow row,out ScopedFinancialBasis? basis,out SqlEstimateIdentityCommand.LinkedQuantitySeries? series)
