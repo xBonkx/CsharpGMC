@@ -97,7 +97,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var opening=feed.IndexOf("var common = SqlMaterialsSnapshotRead.Read(",StringComparison.Ordinal);
         var roots=feed.IndexOf("var cells = ReadScopedMaterialsCells(",StringComparison.Ordinal);
         Assert.True(opening>=0 && roots>opening);
-        Assert.Contains("token), checkpoint.HistoryLost",feed);
+        Assert.Contains("ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token, companyFirstHint), checkpoint.HistoryLost",feed);
         Assert.Contains("Markup = ReadScopedMaterialsMarkup(common, data, cursor)",feed);
         Assert.Contains("shared: common)",feed);
         var common=Read("Db/SqlMaterialsSnapshotRead.cs");
@@ -274,7 +274,8 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var expectedEpoch=history.IndexOf("expectedEpoch:",includeCostNote,StringComparison.Ordinal);
         var receiptNotes=history[includeCostNote..expectedEpoch];
         Assert.Equal("includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == \"cost_note\" || " +
-            "c.Target.Field == \"cost_color\" && pending.Adapter is not SqlSchema32NoteCommand { IsEstimateColorSelection: true }) == true || materialNoteTail.Length!=0,",
+            "c.Target.Field == \"cost_color\" && pending.Adapter is not (SqlSchema32NoteCommand { IsEstimateColorSelection: true } or " +
+            "SqlSchema32NoteCommand { IsDirectEstimateColor: true })) == true || materialNoteTail.Length!=0,",
             string.Join(" ",receiptNotes.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)));
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical",scoped);
         Assert.Contains("SubmitScopedCellAsync",scoped);
@@ -334,22 +335,40 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("includeEstimateFields: !document.Locked",shared);
         var readback=Read("EstimateView.ScopedDiscount.cs","GmcSmeta.App");
         Assert.Contains("ReadScopedCells(conn, tx, nonce, _contractId, document, ct,",readback);
-        Assert.Contains("planning.Field is SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell",readback);
+        Assert.Contains("pending?.Adapter is SqlPurchasePriceKeyCommand planning && !planning.IsOwnedSummarySupplierWorkCost",readback);
+        Assert.Contains("planning.Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell)",readback);
+        Assert.Contains("(!planning.IsIndependentSummaryWork || cells is not null && planning.PositionIds.All(id=>cells.Numbers.ContainsKey((id,\"purchase_price\")))))",readback);
+        Assert.Contains("if (planning.HasMarkupCostDependency) field |= SqlPositionFeedFields.WorkCost;",readback);
         Assert.Contains("pending.Intent.Changes.Select(change => change.Target.Id), field, ct, expectedEpoch: cursor.ProtocolEpoch",readback);
         Assert.Contains("requireInEstimate: RequiresInEstimate",Read("Db/SqlPurchasePriceKeyCommand.cs"));
-        Assert.Contains("!TrySubmitScopedMaterialsCell(scoped, scopedRow, e.Column, scopedEditor.Text)",code);
-        // WPF keeps the editor alive on Cancel. Retain the immutable
-        // original through validation failure, but retire it on commit/escape.
+        // WPF keeps the original through ordinary validation failure. The
+        // current exact editor/recovery ticket (rather than a replacement
+        // row/column) alone may hand it off or clear the scoped context.
         var editEnd = code[code.IndexOf("private void MaterialsGrid_CellEditEnding",StringComparison.Ordinal)..];
         var scopedEnd = editEnd[..editEnd.IndexOf("if (!MaterialsCellReady)",StringComparison.Ordinal)];
-        Assert.Contains("if (!e.Cancel) { _scopedMaterialsEditor = null; _addressedMaterialsPurchase = null; }",scopedEnd);
+        Assert.Contains("var exactOrigin=_materialsEditorOrigins.Original(e,endingEditor);",scopedEnd);
+        Assert.Contains("ReferenceEquals(active.Column,e.Column)",scopedEnd);
+        Assert.Contains("ReferenceEquals(active.Row,e.Row.Item) || ReferenceEquals(active.SupplierNote?.Visual,e.Row.Item)",scopedEnd);
+        Assert.Contains("if(scoped is not null && ReferenceEquals(scoped,_scopedMaterialsEditor))_scopedMaterialsEditor=null;",scopedEnd);
+        Assert.Contains("if(purchase is not null && ReferenceEquals(purchase,_addressedMaterialsPurchase))_addressedMaterialsPurchase=null;",scopedEnd);
+        Assert.Contains("Action? onReserved=ReferenceEquals(scoped,exactOrigin) && MaterialsEditorRecoveryOwner(scoped)?GroupReserved:null;",scopedEnd);
+        Assert.Contains("if(scoped is null || e.Row.Item is not MaterialsRow scopedRow || endingEditor is null)",scopedEnd);
+        Assert.Contains("e.Cancel=!TrySubmitScopedMaterialsCell(scoped,scopedRow,e.Column,raw,onReserved) && !reserved;",scopedEnd);
+        var reserve = scopedEnd.IndexOf("void GroupReserved()",StringComparison.Ordinal);
         var submit = scopedEnd.IndexOf("!TrySubmitScopedMaterialsCell",StringComparison.Ordinal);
-        var clear = scopedEnd.IndexOf("if (!e.Cancel) { _scopedMaterialsEditor = null; _addressedMaterialsPurchase = null; }",StringComparison.Ordinal);
-        Assert.True(submit >= 0 && clear > submit);
+        var clear = scopedEnd.IndexOf("if (!e.Cancel)",submit,StringComparison.Ordinal);
+        Assert.True(reserve>=0 && submit>reserve && clear>submit);
+        Assert.Contains("scoped.GroupReservationAccepted=true;",scopedEnd[reserve..submit]);
+        Assert.Contains("scoped.HandedOffInput=raw;",scopedEnd[reserve..submit]);
+        Assert.Contains("ResolveNativeEditor(raw);",scopedEnd[reserve..submit]);
+        Assert.Contains("ClearEdit();",scopedEnd[reserve..submit]);
+        Assert.Contains("if(exactOrigin is not null && exactOrigin.RecoveredDraft!=raw)exactOrigin.HandedOffInput=raw;",scopedEnd[clear..]);
+        Assert.Contains("ClearEdit();",scopedEnd[clear..]);
         Assert.Contains("if (e.EditAction != DataGridEditAction.Commit)",scopedEnd);
+        Assert.Contains("if(!FinishRetiredMaterialsPriceEditor(exactOrigin,endingEditor.Text)){e.Cancel=true;return;}",scopedEnd);
         Assert.Contains("ReferenceEquals(editor.Originals, _scopedMaterialsCells)",scoped);
         Assert.Contains("ids.SequenceEqual(editor.Ids)",scoped);
-        Assert.Contains("if (scoped is not null || _scopedReadNonce is not null || _addressedMaterialsPurchase is not null)",code);
+        Assert.Contains("if (active is not null || _scopedReadNonce is not null || _addressedMaterialsPurchase is not null)",scopedEnd);
         Assert.Contains("componentNumericIds: (pending?.Adapter as SqlPurchasePriceKeyCommand)?.ComponentPositionIds",readback);
         Assert.Contains("ActiveEstimateDeleteWriter() => _scopedReadNonce is null",
             Read("EstimateView.CommandSelection.cs","GmcSmeta.App"));

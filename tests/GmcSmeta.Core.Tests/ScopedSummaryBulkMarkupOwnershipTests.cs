@@ -8,13 +8,13 @@ public sealed class ScopedSummaryBulkMarkupOwnershipTests
         var source = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
         var helpers = AppResourceSource.ReadSource("EstimateView.CostSummary.Markup.cs");
         var menu = source[source.IndexOf("internal void SummaryGrid_ContextMenuOpening(", StringComparison.Ordinal)..
-            source.IndexOf("private long[] SummarySupplierIds()", StringComparison.Ordinal)];
+            source.IndexOf("private long[] SummarySupplierIds(", StringComparison.Ordinal)];
         Assert.Contains("Заполнить пустую розницу СМР", menu);
         Assert.Contains("ApplyScopedSummaryMarkupAsync(ids, allRows: false, onlyEmpty: true)", menu);
         Assert.Contains("MenuCurrent() && new HashSet<long>(ids).SetEquals(SummarySelectedIds())", menu);
         Assert.Contains("original.Graph.Cells[new(SqlWriteEntity.Position, id, \"work_sell\")].Value is null", helpers);
         var scope = helpers[helpers.IndexOf("private bool ScopedSummaryFillEmptyMarkupScope", StringComparison.Ordinal)..
-            helpers.IndexOf("// Both entry points", StringComparison.Ordinal)];
+            helpers.IndexOf("private MenuItem? CreateScopedSummarySupplierMarkupMenuItem", StringComparison.Ordinal)];
         Assert.Contains("""_doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false }""", scope);
         Assert.Contains("Kind: \"pos\", HasKids: false, IsTransport: false", scope);
         Assert.Contains("SupplierMixed: false, SupplierGroupKey: null", scope);
@@ -27,11 +27,21 @@ public sealed class ScopedSummaryBulkMarkupOwnershipTests
         Assert.DoesNotContain("row.IsFact", scope);
         var owner = BulkMarkup();
         var capture = owner.IndexOf("var selectedIds = planIds.ToHashSet()", StringComparison.Ordinal);
-        var filter = owner.IndexOf("planIds = EmptySummaryWorkSellTargets(financial.Original, planIds).ToArray()", StringComparison.Ordinal);
+        var filter = owner.IndexOf("planIds = native is not null ? planIds.Where", StringComparison.Ordinal);
         var prompt = owner.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal);
-        var compute = owner.IndexOf("CreateSummaryMarkup(financial.Original, planIds, percent", StringComparison.Ordinal);
+        var compute = owner.IndexOf("CreateSummaryMarkup(financial!.Original, planIds, percent", StringComparison.Ordinal);
         var fifo = owner.IndexOf("SubmitPreparedSummaryMarkupAsync(prepared, planIds", StringComparison.Ordinal);
-        Assert.True(capture >= 0 && filter > capture && prompt > filter && compute > prompt && fifo > compute);
+        var nativeCompute = owner.IndexOf("SummaryNativeMarkupPairs(native,planIds)", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && filter > capture && prompt > filter &&
+            nativeCompute > prompt && compute > nativeCompute && fifo > compute);
+        Assert.Contains("allRows || financial is null || !ScopedSummaryFillEmptyMarkupScope(selection, selectedIds.Count, financial.Original)", owner[..filter]);
+        Assert.Contains("""planIds.Where(id=>native.Numbers[(id,"work_sell")].Value.Value is null).ToArray()""", owner[filter..prompt]);
+        Assert.Contains("EmptySummaryWorkSellTargets(financial.Original, planIds).ToArray()", owner[filter..prompt]);
+        Assert.Contains("if (planIds.Length == 0) return;", owner[filter..prompt]);
+        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(nonce,pairs,", owner[nativeCompute..compute]);
+        Assert.Contains("return SqlWriteExecutor.Prepare(markup.Intent,markup);", owner[nativeCompute..compute]);
+        Assert.Contains("ReferenceEquals(originals, _scopedSummaryNumbers)", owner[filter..fifo]);
+        Assert.Contains("ScopedSummaryFillEmptyMarkupScope(selection, selectedIds.Count, financial.Original)", owner[filter..fifo]);
         Assert.Contains("SummaryMarkupSelectionCurrent(selection, selectedIds)", owner[filter..fifo]);
         AssertExactMarkupSelection(source);
         Assert.Contains("ReferenceEquals(financial, _scopedSummaryFinancial)", owner[filter..fifo]);
@@ -46,11 +56,12 @@ public sealed class ScopedSummaryBulkMarkupOwnershipTests
         var accepted = owner.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal);
         var reserve = owner.IndexOf("Interlocked.Increment(ref _pendingWrites)", StringComparison.Ordinal);
         var worker = owner.IndexOf("await Task.Run", StringComparison.Ordinal);
-        var prepare = owner.IndexOf("SqlFinancialGraphCommand.CreateSummaryMarkup(financial.Original, planIds, percent", StringComparison.Ordinal);
+        var prepare = owner.IndexOf("SqlFinancialGraphCommand.CreateSummaryMarkup(financial!.Original, planIds, percent", StringComparison.Ordinal);
+        var native = owner.IndexOf("SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(nonce,pairs,", StringComparison.Ordinal);
         var release = owner.IndexOf("Interlocked.Decrement(ref _pendingWrites)", StringComparison.Ordinal);
         var queue = owner.IndexOf("SubmitPreparedSummaryMarkupAsync(prepared, planIds", StringComparison.Ordinal);
         Assert.True(accepted >= 0 && accepted < reserve && reserve < worker && worker < prepare &&
-            prepare < release && release < queue);
+            native > worker && native < prepare && prepare < release && release < queue);
         Assert.Contains("AttachSaveCloseGuard();", owner[accepted..reserve]);
         Assert.Contains("_scopedWritePending = true;", owner[accepted..reserve]);
         Assert.Contains("finally", owner[prepare..release]);

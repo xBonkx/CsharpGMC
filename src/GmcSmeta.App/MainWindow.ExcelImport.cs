@@ -17,9 +17,13 @@ public partial class MainWindow
     private PendingExcelCreate? _excelCreatePending;
     private bool _excelCreateBusy;
     private bool _excelCreateCloseGuardInstalled;
+    private static bool ExcelImportPageReady(object? page) =>
+        page is not EstimateView editor || editor.CanTransferDocument;
+
     private bool CanOpenExcelImport => _ready && !_startupClosed && !_excelCreateBusy &&
         (SqlWritesEnabled || ScopedShellNonce is not null &&
-            (_excelCreatePending is not null || CurrentMode != NavigationMode.Archive));
+            (_excelCreatePending is not null ||
+                CurrentMode != NavigationMode.Archive && ExcelImportPageReady(PageHost.Content)));
 
     private bool CanOfferObjectExcelImport(ObjectRow obj, NavigationMode mode) =>
         !_startupClosed && _serverConn is not null && !obj.Archived &&
@@ -66,11 +70,14 @@ public partial class MainWindow
         var page = PageHost.Content;
         var visit = _estimateOpenGeneration;
         bool ContextCurrent() => !_startupClosed && sourceCurrent?.Invoke() != false && (scopedNonce is null ? SqlWritesEnabled :
-            scopedNonce == ScopedShellNonce && (page is not EstimateView editor || editor.CanTransferDocument)) &&
+            scopedNonce == ScopedShellNonce && ExcelImportPageReady(page)) &&
             connection == _sqlConnectionString &&
             ReferenceEquals(server, _serverConn) && ReferenceEquals(page, PageHost.Content) &&
             visit == _estimateOpenGeneration && modeAtStart == CurrentMode &&
             (preferred is null || _objects.Any(obj => Equals(obj, preferred)));
+        // A live scoped editor already refuses this owner after the dialog.
+        // Do not open the picker just to discard the user's selection.
+        if (scopedNonce is not null && !ContextCurrent()) return;
         var fileDialog = CreateExcelCreatePicker();
         if (fileDialog.ShowDialog(this) != true || !ContextCurrent()) return;
 

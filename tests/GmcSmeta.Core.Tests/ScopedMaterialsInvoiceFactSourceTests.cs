@@ -24,7 +24,23 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         Assert.Contains("ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token, companyFirstHint)", feed);
         Assert.Contains("_scopedMaterialsInvoiceFact = scoped.Suppliers?.InvoiceFact", feed);
         Assert.Single(supplier.Split("IsSchema32ProjectionAdmitted(", StringSplitOptions.None).Skip(1));
-        Assert.Single(supplier.Split("CaptureEligibleOwned(", StringSplitOptions.None).Skip(1));
+        var projections = supplier.Split("CaptureEligibleOwned(", StringSplitOptions.None).Skip(1).ToArray();
+        Assert.Equal(2, projections.Length);
+        // The extra projection admits only ordinary Work roots' supplier IDs,
+        // not actual invoice prices nor material-markup sales/plan witnesses.
+        Assert.Contains("budget, fields, materialSupplier: true, materialMarkup: markup", projections[0]);
+        Assert.Contains("!invoiceFacts.TryAdd(original.PositionId, original)", projections[0]);
+        Assert.Contains("workBudget, SqlPositionFeedFields.Supplier, materialSupplier: true)", projections[1]);
+        var work = supplier[supplier.IndexOf("if (existingWork.Length != 0)", StringComparison.Ordinal)..
+            supplier.IndexOf("if (originals.Count == 0", StringComparison.Ordinal)];
+        Assert.Contains("data.Positions.Where(p => p is { ParentId: null, NativeProcurementId: > 0, Work: true, IsAreaSummary: false })", supplier);
+        Assert.Contains("var workBudget = budget.Fork();", work);
+        Assert.Contains("row.ProtocolEpoch != cursor.ProtocolEpoch || row.ContractId != contract", work);
+        Assert.Contains("row.Field != SqlProcurementField.Supplier || row.NativeParentId is not null || originals.ContainsKey(row.PositionId)", work);
+        Assert.Contains("work.Select(row => row.PositionId).Distinct().Count() != work.Length", work);
+        Assert.Contains("foreach (var row in work) originals.Add(row.PositionId, row);", work);
+        Assert.DoesNotContain("materialMarkup:", work);
+        Assert.DoesNotContain("invoiceFacts", work);
         Assert.DoesNotContain("CaptureEligibleOwned(", fact);
         Assert.Contains("row.IsGroup || row.IsSub", fact);
         Assert.Contains("original.ProcurementId == source.NativeProcurementId", fact);

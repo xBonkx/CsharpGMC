@@ -23,13 +23,44 @@ public sealed class NewContractExcelImportSourceTests
         var import = File.ReadAllText(Path.Combine(app, "MainWindow.ExcelImport.cs"));
         Assert.Contains("e.CanExecute = CanOpenExcelImport", import);
         Assert.Contains("!CanOpenExcelImport", import); // also recheck before opening a file on click
-        Assert.Contains("_excelCreatePending is not null || CurrentMode != NavigationMode.Archive", import);
+        Assert.Contains("_excelCreatePending is not null ||", import);
+        Assert.Contains("CurrentMode != NavigationMode.Archive && ExcelImportPageReady(PageHost.Content)", import);
 
         // Independent create buttons still fail closed: removing the panel's old binding
         // must not enable the second copy of «Новый договор» in a read-only shell.
         var emptyCreate = Assert.Single(markup.Descendants().Where(n => n.Attributes().Any(a =>
             a.Name.LocalName == "Name" && a.Value == "EmptyNewObjectButton")));
         Assert.Equal("{Binding IsEnabled, ElementName=NewObjectButton}", (string?)emptyCreate.Attribute("IsEnabled"));
+    }
+
+    [Fact]
+    public void ScopedShellExcelCommandAndPrePickerUseTheSameCurrentEditorGateWithoutBlockingRecovery()
+    {
+        var import = ReadShellSource("MainWindow.ExcelImport.cs");
+        var gate = import[import.IndexOf("private static bool ExcelImportPageReady(", StringComparison.Ordinal)..
+            import.IndexOf("private bool CanOfferObjectExcelImport(", StringComparison.Ordinal)];
+        Assert.Contains("page is not EstimateView editor || editor.CanTransferDocument", gate);
+        Assert.Contains("_ready && !_startupClosed && !_excelCreateBusy", gate);
+        Assert.Contains("SqlWritesEnabled || ScopedShellNonce is not null", gate);
+        Assert.Contains("_excelCreatePending is not null ||", gate);
+        Assert.Contains("CurrentMode != NavigationMode.Archive && ExcelImportPageReady(PageHost.Content)", gate);
+        Assert.DoesNotContain("HasGridEdit", gate); // no duplicate editor policy
+        var method = import[import.IndexOf("private async Task ImportExcelForObjectAsync(", StringComparison.Ordinal)..];
+        var recovery = method.IndexOf("if (scopedNonce is not null && _excelCreatePending is not null)", StringComparison.Ordinal);
+        var context = method.IndexOf("bool ContextCurrent()", StringComparison.Ordinal);
+        var prePicker = method.IndexOf("if (scopedNonce is not null && !ContextCurrent()) return;", StringComparison.Ordinal);
+        var picker = method.IndexOf("var fileDialog = CreateExcelCreatePicker();", StringComparison.Ordinal);
+        var after = method.IndexOf("if (fileDialog.ShowDialog(this) != true || !ContextCurrent()) return;", StringComparison.Ordinal);
+        Assert.True(recovery >= 0 && recovery < context && context < prePicker && prePicker < picker && picker < after);
+        Assert.Contains("await RunOwnedExcelCreateAsync(scopedNonce, null, null, null, () => false);", method[recovery..context]);
+        Assert.Contains("return; // A recovery request never re-opens or resubmits the workbook.", method[recovery..context]);
+        Assert.Contains("if (scopedNonce is null && !SqlWritesEnabled) return;", method[..recovery]);
+        Assert.Contains("scopedNonce is null ? SqlWritesEnabled :", method[context..prePicker]);
+        Assert.Contains("scopedNonce == ScopedShellNonce && ExcelImportPageReady(page)", method[context..prePicker]);
+        Assert.Contains("sourceCurrent?.Invoke() != false", method[context..prePicker]);
+        Assert.Contains("ReferenceEquals(server, _serverConn) && ReferenceEquals(page, PageHost.Content)", method[context..prePicker]);
+        Assert.Contains("visit == _estimateOpenGeneration && modeAtStart == CurrentMode", method[context..prePicker]);
+        Assert.Contains("preferred is null || _objects.Any(obj => Equals(obj, preferred))", method[context..prePicker]);
     }
 
     [Fact]

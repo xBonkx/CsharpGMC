@@ -487,7 +487,18 @@ public sealed class PreparedEstimateSaleGroupTests
             dir = dir.Parent ?? throw new DirectoryNotFoundException();
         var physical = File.ReadAllText(Path.Combine(dir.FullName,"src","GmcSmeta.Core","Db","SqlPurchasePriceWriteSql.cs"));
         Assert.Contains("!terminalGroup.PositionIds.SequenceEqual(edits.Select(e => e.Original.PositionId))",physical);
-        Assert.Contains("preparedGroupMoney ? SqlPlainPositionRead.PlainOwnedRootReceiptEligibility",physical);
+        // Prepared SALE remains on the plain-root postimage; the physical
+        // read now shares this branch with other independently admitted routes.
+        Assert.Contains("var preparedSaleGroup = preparedGroupMoney && field == SqlPositionNumericField.SalePrice;",physical);
+        var postimage = physical[physical.IndexOf("var finalReadStart = sql.Length;",StringComparison.Ordinal)..
+            physical.IndexOf("var verifyTerminalGroup =",StringComparison.Ordinal)];
+        Assert.Contains("else if (preparedBulkPurchase || preparedSaleGroup || summarySaleGroup || directEstimateRoot || clipboardPrice || materialsPriceClear && terminalGroup is null)",postimage);
+        Assert.Contains("sql.Append(\" WHERE 1=1 \").Append(SqlPlainPositionRead.PlainOwnedRootReceiptEligibility)",postimage);
+        Assert.Contains("var requireUnsigned = SqlPositionNumericPolicy.RequiresUnsigned(field)",postimage);
+        Assert.Contains("requireUnsigned, edits[0].Original.Identity.Schema32Fixture",postimage);
+        Assert.Contains("!intent.Expectations.Contains(terminalGroup.Evidence)",physical);
+        Assert.Contains("terminalGroup is not { Mode: SqlCostGroupMode.EstimateSame, IsOwnedEstimateColor: false }",physical);
+        Assert.Contains("edits.Any(e => e.Original.Identity is not { Schema32Fixture: true, ParentId: null, ComponentNumeric: false })",physical);
         Assert.Contains("if (preparedGroupMoney && (!directFormulaJournalProof || !recordTerminalGroup",physical);
         var terminal = physical[physical.IndexOf("SqlWriteReceiptStore.Record(",StringComparison.Ordinal)..];
         Assert.Contains("replay + finalRead + terminalGroup!.BindCurrent(cmd)",terminal);

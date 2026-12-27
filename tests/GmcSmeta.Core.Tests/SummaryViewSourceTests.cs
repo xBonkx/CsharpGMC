@@ -26,9 +26,29 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("GridEditInteraction.FinishRowAfterCellEdit(grid, e, DispatcherPriority.Loaded,", summary);
         Assert.Contains("visit == _summaryFeedVisit && ReferenceEquals(grid, SummaryGrid)", summary);
         var interaction = SummarySource("GridEditInteraction.cs");
-        Assert.Contains("if (Current() && !e.Cancel && items is System.ComponentModel.IEditableCollectionView view &&", interaction);
-        Assert.Contains("ReferenceEquals(view.CurrentEditItem, row)", interaction);
-        Assert.Contains("FinishIdleRowEdit(grid, Current);", interaction);
+        var finish = interaction[interaction.IndexOf("internal static void FinishRowAfterCellEdit(", StringComparison.Ordinal)..
+            interaction.IndexOf("internal static bool FinishIdleRowEdit(", StringComparison.Ordinal)];
+        Assert.Contains("if (Current() && !e.Cancel)", finish);
+        Assert.Contains("var ending=EndingNativeEditor(grid,e)", finish);
+        Assert.Contains("ReferenceEquals(grid.ItemsSource, source) && ReferenceEquals(grid.Items, items)", finish);
+        Assert.Contains("current is null || ending is not null && ReferenceEquals(ending,AcceptedCurrentEditor(grid))", finish);
+        Assert.Contains("items is System.ComponentModel.IEditableCollectionView view && ReferenceEquals(view.CurrentEditItem,row)", finish);
+        Assert.Contains("!HasPendingEdit(grid)))FinishIdleRowEdit(grid,Current);", finish);
+        Assert.Contains("RetireSettledNativeEditors(grid,Current)", finish);
+        var idle = interaction[interaction.IndexOf("internal static bool FinishIdleRowEdit(", StringComparison.Ordinal)..
+            interaction.IndexOf("internal static bool IsEditorInput(", StringComparison.Ordinal)];
+        Assert.Contains("if(!FinishAcceptedCurrentEditor(grid,ownerCurrent))return false;", idle);
+        Assert.Contains("EditingCellContent(grid) is not null || HasUnacceptedTrackedEditor(grid)", idle);
+        Assert.Contains("!SameContext() || !editView.IsEditingItem || editView.IsAddingNew", idle);
+        Assert.Contains("!ReferenceEquals(editView.CurrentEditItem, owner)", idle);
+        Assert.Contains("!grid.CommitEdit(DataGridEditingUnit.Row,true) || !SameContext() || HasPendingEdit(grid)", idle);
+        var accepted = interaction[interaction.IndexOf("private static bool FinishAcceptedCurrentEditor(", StringComparison.Ordinal)..
+            interaction.IndexOf("private static bool HasTrackedEditingCell(", StringComparison.Ordinal)];
+        Assert.Contains("AcceptedCurrentEditor(grid) is not {} ticket || ownerCurrent?.Invoke()==false", accepted);
+        Assert.Contains("ReferenceEquals(ticket.Source,grid.ItemsSource)", accepted);
+        Assert.Contains("ReferenceEquals(ticket.Item,grid.CurrentCell.Item) && ReferenceEquals(ticket.Column,grid.CurrentCell.Column)", accepted);
+        Assert.Contains("SameCell() && ReferenceEquals(AcceptedCurrentEditor(grid),ticket)", accepted);
+        Assert.Contains("grid.CommitEdit(DataGridEditingUnit.Cell,true) && SameCell() && EditingCellContent(grid) is null", accepted);
         var recovery = SummarySource("EstimateView.CostSummary.CacheRecovery.cs");
         Assert.Contains("return GridEditInteraction.FinishIdleRowEdit(grid);", recovery);
         Assert.Contains("CacheReadOrWriteInProgress || NestedCacheAsyncInProgress || IsEnabled", recovery);
@@ -126,8 +146,19 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("identity.Name.Value as string ?? \"\", row.Name", proof);
         Assert.Contains("ReferenceEquals(edit.IdentityTextOriginal, ScopedSummaryIdentityTextOriginal(row))", source);
         Assert.Contains("identityTextField is not null && identityTextOriginal is null", source);
-        Assert.Contains("originalEdit?.IdentityTextField ?? (column == \"markup\"", source);
-        Assert.Contains("_ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text,", source);
+        var ending = source[source.IndexOf("internal void SummaryGrid_CellEditEnding", StringComparison.Ordinal)..
+            source.IndexOf("private sealed record SummaryWriteReceipt", StringComparison.Ordinal)];
+        var markup = ending.IndexOf("if (column == \"markup\")", ending.IndexOf("try", StringComparison.Ordinal), StringComparison.Ordinal);
+        var prepareIdentity = ending.IndexOf("PrepareScopedSummaryIdentityText(originalEdit, text)", StringComparison.Ordinal);
+        var field = ending.IndexOf("originalEdit?.IdentityTextField ?? ScopedSummaryNumericField(column)!", StringComparison.Ordinal);
+        var exact = ending.IndexOf("if (originalEdit?.IdentityTextField is not null)", field, StringComparison.Ordinal);
+        var submit = ending.IndexOf("_ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text,", exact, StringComparison.Ordinal);
+        Assert.True(markup >= 0 && markup < prepareIdentity && prepareIdentity < field && field < exact && exact < submit);
+        Assert.Contains("if (originalEdit is not { } edit || !ScopedSummaryInlineAdmissionCurrent(edit))", ending);
+        Assert.Contains(": SubmitFinancialSummaryMarkupInputAsync(edit, text);", ending[markup..prepareIdentity]);
+        Assert.Contains("return;", ending[markup..prepareIdentity]);
+        Assert.Contains("ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit)", ending[submit..]);
+        Assert.Contains("originalEdit is { IdentityTextField: not null }", ending[markup..prepareIdentity]);
     }
 
     [Fact]
@@ -258,7 +289,25 @@ public sealed class SummaryViewSourceTests
         var preserve=ending.IndexOf("PreserveRetiredSummaryGroupDraft(originalEdit,row,e.Column,editor.Text)",StringComparison.Ordinal);
         var ready=ending.IndexOf("!SummarySnapshotReady && !SummaryBurstScalarReady(row,column)",StringComparison.Ordinal);
         Assert.True(stale>=0 && preserve>stale && ready>preserve);
-        Assert.Contains("PreserveRetiredSummaryGroupDraft(originalEdit,row,e.Column,text)",ending);
+        var resolve=ending[ending.IndexOf("bool ResolveUnsubmittedSummaryGroup()",StringComparison.Ordinal)..
+            ending.IndexOf("void RefuseUnsubmittedSummaryInput()",StringComparison.Ordinal)];
+        Assert.Contains("if(originalEdit is not {} draft || draft.HandedOffInput is not null)return false;",resolve);
+        Assert.Contains("var raw=editor.Text;",resolve);
+        Assert.Contains("PreserveRetiredSummaryGroupDraft(draft,row,e.Column,raw)",resolve);
+        Assert.Contains("ClearEdit(draft);ResolvedNativeEditor(raw);",resolve);
+        Assert.Contains("!ReferenceEquals(draft,exactOrigin) || !draft.IsComplexGroup",resolve);
+        Assert.Contains("!ReferenceEquals(terminal.Document,_estimate) || !ReferenceEquals(terminal.Cursor,draft.Owner)",resolve);
+        Assert.Contains("PreserveComplexCostDraft(draft.MemberIds,field,raw,draft.RecoveryLabel,draft.RecoveredDraft,",resolve);
+        Assert.DoesNotContain("SubmitScoped",resolve);
+        Assert.DoesNotContain("row.MemberIds",resolve);
+        Assert.Contains("e.Cancel=!ResolveUnsubmittedSummaryGroup()",ending);
+        Assert.Contains("if(ResolveUnsubmittedSummaryGroup())return;",ending);
+        var retired=source[source.IndexOf("private bool FinishRetiredSummaryEditor(",StringComparison.Ordinal)..
+            source.IndexOf("private bool SummaryGroupEditorCurrent(",StringComparison.Ordinal)];
+        Assert.Contains("if(edit.HandedOffInput is {} handed && handed==input)return true;",retired);
+        Assert.Contains("edit.Contract!=_contractId || edit.Nonce!=_scopedReadNonce || edit.Connection!=_sqlConnectionString",retired);
+        Assert.Contains("if(!PreserveComplexCostDraft(edit.MemberIds,edit.Field,input,edit.RecoveryLabel,edit.RecoveredDraft,",retired);
+        Assert.DoesNotContain("SubmitScoped",retired);
         var cancel=source[source.IndexOf("private void CancelSummaryRead()",StringComparison.Ordinal)..
             source.IndexOf("private void InvalidateCostSummary()",StringComparison.Ordinal)];
         Assert.Contains("_summaryDeferredRows = null;",cancel);
@@ -332,7 +381,7 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("!SummaryKnownDerivedArea(edit.Row,edit.Field)",source);
         Assert.Contains("SummarySelectedIds(GridSelectionScope.Rows(SummaryGrid))",source);
         Assert.Contains("SummaryCommandPolicy.ExactPositionSelection(selectedRows.Select",source);
-        Assert.Contains("SummaryCommandPolicy.SupplierTargetIds(GridSelectionScope.Rows(SummaryGrid)",source);
+        AssertSupplierSelection(source);
     }
 
     [Fact]
@@ -410,7 +459,21 @@ public sealed class SummaryViewSourceTests
         var menu = source[source.IndexOf("internal void SummaryGrid_ContextMenuOpening", StringComparison.Ordinal)..
             source.IndexOf("private long[] SummarySupplierIds", StringComparison.Ordinal)];
         Assert.Contains("new MenuItem { Header = \"Наценка на СМР…\", IsEnabled = _estimate?.Locked == false &&", menu);
-        Assert.Contains("nonce is null || ScopedSummaryMarkupReady(ids, allRows: false)", menu);
+        Assert.Contains("var selectedRows = GridSelectionScope.Rows(SummaryGrid);", menu);
+        Assert.Contains("var ids = SummarySelectedIds(selectedRows);", menu);
+        Assert.Contains("var scopedMarkupReady = nonce is not null && ScopedSummaryMarkupReady(ids, allRows: false, capturedRows: selectedRows);", menu);
+        Assert.Contains("nonce is null || scopedMarkupReady", menu);
+        var ready = source[source.IndexOf("private bool ScopedSummaryMarkupReady(", StringComparison.Ordinal)..
+            source.IndexOf("private async Task ApplyScopedSummaryMarkupAsync(", StringComparison.Ordinal)];
+        Assert.Contains("var selected=allRows ? null : capturedRows ?? GridSelectionScope.Rows(SummaryGrid);", ready);
+        Assert.Contains("ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count", ready);
+        Assert.Contains("OrdinarySummaryMarkupPairsReady(ids,_scopedSummaryNumbers)", ready);
+        Assert.Contains("new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds(selected!))", ready);
+        var selector = source[source.IndexOf("private bool SummaryMarkupSelectionCurrent(", StringComparison.Ordinal)..
+            source.IndexOf("private bool ScopedSummaryMarkupReady(", StringComparison.Ordinal)];
+        Assert.Contains("var current = GridSelectionScope.Rows(SummaryGrid);", selector);
+        Assert.Contains("current.SequenceEqual<object>(expected, ReferenceEqualityComparer.Instance)", selector);
+        Assert.Contains("ids.SetEquals(SummarySelectedIds(current))", selector);
         var guard = menu[menu.IndexOf("bool MenuCurrent()", StringComparison.Ordinal)..
             menu.IndexOf("var menu = new ContextMenu()", StringComparison.Ordinal)];
         Assert.Contains("_scopedReadNonce == nonce", guard);
@@ -433,7 +496,7 @@ public sealed class SummaryViewSourceTests
     public void SupplierCommandRechecksScopeAfterModalAndUsesSharedWriteQueue()
     {
         var source = SummarySource("EstimateView.CostSummary.cs");
-        Assert.Contains("SummaryCommandPolicy.SupplierTargetIds(GridSelectionScope.Rows(SummaryGrid)", source);
+        AssertSupplierSelection(source);
         Assert.Contains("new HashSet<long>(ids).SetEquals(SummarySupplierIds())", source);
         var start = source.IndexOf("private async Task SummarySupplierAsync(", StringComparison.Ordinal);
         Assert.True(start >= 0);
@@ -664,5 +727,20 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("_cellRecovery.RecordFailure(recovery, false", queue);
         Assert.Contains("purchaseBaseline: baseline, afterIsolatedConflict: afterIsolatedConflict, preservePurchaseGrouping: true", source);
         Assert.Contains("documentBaseline: baseline", source);
+    }
+
+    private static void AssertSupplierSelection(string source)
+    {
+        var menu = source[source.IndexOf("internal void SummaryGrid_ContextMenuOpening", StringComparison.Ordinal)..
+            source.IndexOf("private long[] SummarySupplierIds(", StringComparison.Ordinal)];
+        Assert.Contains("var selectedRows = GridSelectionScope.Rows(SummaryGrid);", menu);
+        Assert.Contains("_scopedReadNonce is null ? SummarySupplierIds(selectedRows) : Array.Empty<long>()", menu);
+        var selection = source[source.IndexOf("private long[] SummarySupplierIds(", StringComparison.Ordinal)..
+            source.IndexOf("private async Task SummarySupplierAsync(", StringComparison.Ordinal)];
+        Assert.Contains("IEnumerable<object>? capturedRows=null", selection);
+        Assert.Contains("SummaryCommandPolicy.SupplierTargetIds((capturedRows ?? GridSelectionScope.Rows(SummaryGrid))", selection);
+        Assert.Contains("item is SummaryRow row", selection);
+        Assert.Contains("(row.Kind, (IReadOnlyList<long>)row.MemberIds)", selection);
+        Assert.Contains("ids.Length > 0 && new HashSet<long>(ids).SetEquals(SummarySupplierIds())", selection);
     }
 }

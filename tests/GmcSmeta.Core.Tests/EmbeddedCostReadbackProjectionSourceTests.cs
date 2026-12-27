@@ -244,10 +244,37 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("IReadOnlySet<long>? groupWorkLeaves=null", projection);
         Assert.Contains("row.PositionId==id && groupWorkLeaves.Contains(id)", projection);
         var aggregate = Source("EstimateView.CostSummary.Aggregates.cs");
-        Assert.Contains("candidate is {Complete:true,FixedDocument:true,AwaitStandaloneGroup:true,Text:false",aggregate);
-        Assert.Contains("groupWork.MatchesOwnedGroupComposition(touched)",aggregate);
-        Assert.Contains("!SqlPositionNumericPolicy.RequiresUnsigned(groupWork.Field) ||",aggregate);
-        Assert.Contains("AggregateLeafWork",Source("EstimateView.CostSummary.SalePreview.cs"));
+        Assert.Contains("candidate is {Complete:true,Text:false,",aggregate);
+        Assert.Contains("DisplayWriter:{Adapter:SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} command} groupWriter",aggregate);
+        Assert.Contains("ReferenceEquals(command.Intent,groupWriter.Intent)",aggregate);
+        Assert.Contains("ReferenceEquals(candidate.Inputs,groupWriter.Intent.Changes)",aggregate);
+        Assert.Contains("var groupWorkDrafts=OrdinaryEstimateMoneyOwner && SameContractBasis()",aggregate);
+        Assert.Contains("drafts is [{AwaitStandaloneGroup:true}] && ExactGroupDraft(drafts[0])",aggregate);
+        Assert.Contains("groupBurst.Accepted.Count==drafts.Length",aggregate);
+        Assert.Contains("groupBurst.Accepted.All(a=>GroupWorkAccepted(groupBurst,a)",aggregate);
+        Assert.Contains("ReferenceEquals(own.DisplayWriter,a.Command)",aggregate);
+        var basis=aggregate[aggregate.IndexOf("bool SameContractBasis()",StringComparison.Ordinal)..
+            aggregate.IndexOf("var tab = _acceptedCellTab;",StringComparison.Ordinal)];
+        Assert.Contains("_publishedEstimateRevision == _serverRevision",basis);
+        Assert.Contains("ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(owner, _scopedSummaryOwner)",basis);
+        Assert.Contains("summaryCursor.IsCompletedContinuationOf(owner) && summaryCursor.Version == owner!.Version",basis);
+        Assert.Contains("exact.Rows.Count==0 || !groupWork.MatchesOwnedGroupComposition(exact.Rows.Keys)",aggregate);
+        Assert.Contains("SqlPositionNumericPolicy.RequiresUnsigned(groupWork.Field) &&",aggregate);
+        Assert.Contains("!SqlServerCostSummary.UnsignedMaterialOwner(exactWriter,groupWorkContract)",aggregate);
+        Assert.Contains("ProcurementIdentityKnown:true,ComponentCost:0m",aggregate);
+        Assert.Contains("proved.UnionWith(exact.Rows.Keys)",aggregate);
+        Assert.Contains("if(exactLeaves && proved.SetEquals(touched))groupWorkLeaves=touched;",aggregate);
+        // The detached group leaf exposes its exact aggregate work rate
+        // only through preview labels; unknown price masks the label.
+        var salePreview = Source("EstimateView.CostSummary.SalePreview.cs");
+        Assert.Contains("private SummaryRow? AggregateLeafRates => !UnknownPrice && GroupWorkLeaf(this) &&",salePreview);
+        Assert.Contains("SummaryAggregateLabels.TryGetValue(this,out var label) && GroupWorkLeaf(label) ? label:null",salePreview);
+        Assert.Contains("PreviewText(\"w_ucost\", AggregateLeafRates?.WorkCostText ?? WorkCostText)",salePreview);
+        Assert.Contains("PreviewText(\"w_usell\", AggregateLeafRates?.WorkSellText ?? WorkSellText)",salePreview);
+        Assert.Contains("if(GroupWorkLeaf(this))NotifyAggregateLeafRates();",aggregate);
+        Assert.Contains("if(groupLeaf && (!GroupWorkLeaf(label) || label.PositionId!=row.PositionId ||",aggregate);
+        Assert.Contains("label.SystemId!=row.SystemId || label.Name!=row.Name || label.Unit!=row.Unit",aggregate);
+        Assert.Contains("row => slots[row] < grid.Items.Count && ReferenceEquals(grid.Items[slots[row]], row)",aggregate);
         Assert.Contains("groupWorkLeaves?.Contains(row.PositionId)==true && GroupWorkLeaf(row)",aggregate);
         Assert.Contains("HeaderRefs = !filtered && groupsResult is not null ? headerBuilder?.Finish(groupsResult,built.Count):null", projection);
         Assert.Contains("group!.ReusePositionTemplate(memberArray[i], records.Count - i, ref prior, token)", projection);

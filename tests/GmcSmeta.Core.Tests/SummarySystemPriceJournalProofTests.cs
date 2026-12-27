@@ -37,7 +37,9 @@ public sealed class SummarySystemPriceJournalProofTests
     {
         var entry = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
         var menuStart = entry.IndexOf("internal void SummaryGrid_ContextMenuOpening(", StringComparison.Ordinal);
-        var menu = entry[menuStart..entry.IndexOf("private long[] SummarySupplierIds()", menuStart, StringComparison.Ordinal)];
+        var menuEnd = entry.IndexOf("private long[] SummarySupplierIds(IEnumerable<object>? capturedRows=null)", menuStart, StringComparison.Ordinal);
+        Assert.True(menuStart >= 0 && menuEnd > menuStart);
+        var menu = entry[menuStart..menuEnd];
         Assert.Contains("AddScopedSummaryWorkClearItems(menu, selection, hit, MenuOwnerCurrent);", menu);
         var clear = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
         Assert.Contains("AddSummaryMaterialClearItems(menu, selection, hit, MenuOwnerCurrent);", menu);
@@ -92,7 +94,9 @@ public sealed class SummarySystemPriceJournalProofTests
     {
         var entry = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
         var menuStart = entry.IndexOf("internal void SummaryGrid_ContextMenuOpening(", StringComparison.Ordinal);
-        var menu = entry[menuStart..entry.IndexOf("private long[] SummarySupplierIds()", menuStart, StringComparison.Ordinal)];
+        var menuEnd = entry.IndexOf("private long[] SummarySupplierIds(IEnumerable<object>? capturedRows=null)", menuStart, StringComparison.Ordinal);
+        Assert.True(menuStart >= 0 && menuEnd > menuStart);
+        var menu = entry[menuStart..menuEnd];
         Assert.Contains("AddScopedSummaryWorkClearItems(menu, selection, hit, MenuOwnerCurrent);", menu);
 
         var clear = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
@@ -388,8 +392,12 @@ public sealed class SummarySystemPriceJournalProofTests
         var sql = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db", "SqlPurchasePriceWriteSql.cs"));
         var start = sql.IndexOf("if (preimageOnly)", StringComparison.Ordinal);
         var query = sql[start..sql.IndexOf("cmd.CommandText", start, StringComparison.Ordinal)];
-        Assert.Contains("else if (summarySaleGroup) sql.AppendLine(\"SELECT id,bp FROM @actual ORDER BY id;\");", query);
+        Assert.Contains("if (summarySaleGroup && hasFormula || clipboardPrice) sql.AppendLine(\"SELECT id,bp,bf FROM @actual ORDER BY id;\");", query);
+        Assert.Contains("else if (summarySaleGroup || independentSummaryMarkup) sql.AppendLine(\"SELECT id,bp FROM @actual ORDER BY id;\");", query);
         Assert.Contains("reader.GetInt64(0) != change.Target.Id", sql);
+        Assert.Contains("!witness.Matches(reader, 1, change.Expected)",sql);
+        Assert.Contains("exactPreimageFormula && !witness.Matches(reader, 2, edit.Formulas.Expected)",sql);
+        Assert.Contains("if (reader.Read() || reader.NextResult()) throw WrongPreimage();",sql);
     }
 
     [Theory]
@@ -793,14 +801,24 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Empty(rejectedSql.Parameters.Cast<Microsoft.Data.SqlClient.SqlParameter>());
         using var ordinary=ScriptedReader.Of((["id","system_id","name","unit","supplier","epoch"],[[15L,14L,null,null,null,epoch]]));
         Assert.Equal(epoch,full.ReadCurrentResult(ordinary));
-        string[] names=["id","system_id","name","unit","supplier","epoch","procurement","supplier_id","source","fact"];
-        object?[] a=[15L,14L,"P",unit,"Vendor",epoch,81L,7L,"native",null];
-        object?[] b=[16L,14L,"P",unit,"Vendor",epoch,82L,7L,"native",null];
+        // The supplier selector owns physical procurement/supplier membership;
+        // source and invoice fact are no longer fields of this result shape.
+        string[] names=["id","system_id","name","unit","supplier","epoch","procurement","supplier_id"];
+        object?[] a=[15L,14L,"P",unit,"Vendor",epoch,81L,7L];
+        object?[] b=[16L,14L,"P",unit,"Vendor",epoch,82L,7L];
         using var exact=ScriptedReader.Of((names,[a,b]));
         Assert.Equal(epoch,supplier.ReadCurrentResult(exact));
-        b[8]="changed";
+        b[6]=83L; // same visible supplier caption, different physical procurement record
         using var stale=ScriptedReader.Of((names,[a,b]));
         Assert.Throws<SqlWriteDependencyException>(()=>supplier.ReadCurrentResult(stale));
+        b[6]=82L; b[7]=8L; // same visible caption, different native supplier identity
+        using var wrongSupplier=ScriptedReader.Of((names,[a,b]));
+        Assert.Throws<SqlWriteDependencyException>(()=>supplier.ReadCurrentResult(wrongSupplier));
+        string[] retiredNames=[..names,"source","fact"];
+        object?[] retiredA=[..a,"native",null];
+        object?[] retiredB=[..b,"native",null];
+        using var retired=ScriptedReader.Of((retiredNames,[retiredA,retiredB]));
+        Assert.Throws<System.IO.InvalidDataException>(()=>supplier.ReadCurrentResult(retired));
     }
 
     [Theory]

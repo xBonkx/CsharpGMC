@@ -151,7 +151,10 @@ public sealed class ScopedAreaWpfRoutingTests
         var explicitExpand=route[route.IndexOf("private async Task ExpandOwnScopedAreaAsync",StringComparison.Ordinal)..
             route.IndexOf("private async Task<bool> TryRunScopedAreaHistoryAsync",StringComparison.Ordinal)];
         Assert.Contains("TopOwnAreaHistoryStep(previous)",explicitExpand);
-        Assert.Contains("session != _scopedSession || !Handoff() || !ScopedEstimateReady(snapshot)",explicitExpand);
+        Assert.Contains("bool Ready() => ScopedEstimateReady(snapshot) && Handoff();",explicitExpand);
+        Assert.Contains("bool Handoff() => owner() && selectionCurrent?.Invoke() != false",explicitExpand);
+        Assert.Contains("retained ? OwnAreaExpansionStepCurrent(previous)",explicitExpand);
+        Assert.Contains("if (session != _scopedSession || !Ready()) return;",explicitExpand);
         Assert.Contains("ownerBeforeAdmission: Handoff",explicitExpand);
         Assert.DoesNotContain("_scopedUndo.Remove",explicitExpand);
         Assert.DoesNotContain("undo ? -1 : 1",explicitExpand);
@@ -183,7 +186,10 @@ public sealed class ScopedAreaWpfRoutingTests
         Assert.Contains("var reopened=retained ? null : TryGetReopenedAreaExpansion",expand);
         Assert.Contains("if (retained && summaryId is null && previous.Command?.Adapter",expand);
         Assert.Contains("reopened.Prepare(Guid.NewGuid(),session,summaryId)",expand);
-        Assert.Contains("ReferenceEquals(reopened,TryGetReopenedAreaExpansion(snapshot,summaryId))",expand);
+        Assert.Contains("ScopedEstimateReady(snapshot) ? CurrentReopenedAreaExpansion(snapshot,summaryId,forMenuNavigation) : null",target);
+        Assert.Contains("ReferenceEquals(reopened,CurrentReopenedAreaExpansion(snapshot,summaryId))",expand);
+        Assert.Contains("bool Ready() => ScopedEstimateReady(snapshot) && Handoff();",expand);
+        Assert.Contains("ownerBeforeAdmission: Handoff",expand);
         Assert.DoesNotContain("_scopedUndo.Remove",expand);
     }
 

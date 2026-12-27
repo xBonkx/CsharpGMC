@@ -22,13 +22,27 @@ public sealed class ScopedSummaryPriceFeedbackSourceTests
         var source = Source("EstimateView.CostSummary.cs");
         var route = source[source.IndexOf("private async Task SubmitScopedSummarySinglePriceAsync", StringComparison.Ordinal)..
             source.IndexOf("private static string? SummaryInlineText", StringComparison.Ordinal)];
-        Assert.Contains("if (!edit.IsComplexGroup) pricePreview = BeginScopedSummarySalePreview(edit, input);", route);
+        var tentative=route.IndexOf("pricePreview = BeginScopedSummarySalePreview(edit, input);",StringComparison.Ordinal);
+        var preparation=route.IndexOf("await Task.Run",StringComparison.Ordinal);
+        Assert.True(tentative>=0 && preparation>tentative);
         Assert.Contains("EstimateGroups.PreparedRates(ids,field,command.Intent.Changes,", route);
         var group = route[route.IndexOf("if (edit.IsComplexGroup)", StringComparison.Ordinal)..];
         var admitted = group.IndexOf("displayAccepted: () =>", StringComparison.Ordinal);
         Assert.True(admitted >= 0 && group.IndexOf("BeginAdmittedSummaryGroupRate(edit,rates,groupMoney)", StringComparison.Ordinal) > admitted);
-        Assert.Contains("pricePreview = WithSummaryDraft(exact,prepared,groupDraft!)",group);
+        Assert.Contains("NotifyPendingCellOutcome(tentative,PendingCellOutcome.Rejected)",group[admitted..]);
+        Assert.Contains("if (!Current()) { NotifyPendingCellOutcome(exact,PendingCellOutcome.Rejected); return; }",group[admitted..]);
+        Assert.Contains("pricePreview = WithSummaryDraft(exact,prepared,groupDraft!,groupEdit:edit)",group);
         var labels = Source("EstimateView.CostSummary.SalePreview.cs");
+        var tentativeRate=labels[labels.IndexOf("private Action<PendingCellOutcome>? BeginScopedSummarySalePreview",StringComparison.Ordinal)..
+            labels.IndexOf("private Action<PendingCellOutcome>? BeginAdmittedSummarySingleRate",StringComparison.Ordinal)];
+        // Instant tentative group feedback owns only the entered rate token;
+        // dependent money still belongs to the exact admitted native frame.
+        Assert.Contains("!ScopedSummaryInlineAdmissionCurrent(edit)",tentativeRate);
+        Assert.Contains("if(problem is not null)return null;",tentativeRate);
+        Assert.Contains("edit.MemberIds.All(id=>originals.Numbers.TryGetValue((id,field),out var native)",tentativeRate);
+        Assert.Contains("native.Identity.ProtocolEpoch==edit.Cursor.ProtocolEpoch && native.ContractId==edit.Contract",tentativeRate);
+        Assert.Contains("edit.IsComplexGroup ? planning || materialGroup ? row.BeginSalePricePreview(text,edit.Field) : null",tentativeRate);
+        Assert.DoesNotContain("money:",tentativeRate);
         Assert.Contains("SummaryGroupRateText(rates.Uniform)", labels);
         Assert.Contains("SummaryMoneyDisplay.Unit(rates.Uniform, !rates.IsUniform, false)", labels);
         var markup=Source("EstimateView.CostSummary.Markup.cs");

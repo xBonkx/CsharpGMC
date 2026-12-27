@@ -206,8 +206,19 @@ public sealed class SqlServerSectionsTests
         Assert.Contains("ReferenceEquals(window, Window.GetWindow(this))", guard);
         Assert.Contains("ReferenceEquals(original, _scopedSystemCreateOriginal)", guard);
         Assert.Contains("ReferenceEquals(selectedSource, anchorRow?.Source)", guard);
-        Assert.Contains("EstimateGrid.SelectedItems.Count == 0", guard);
-        Assert.Contains("CommandSelectionCurrent([selected])", guard);
+        Assert.Contains("ScopedSystemSelectionCurrent(selection)", guard);
+        var selection = caller.Split("private bool ScopedSystemSelectionCurrent(", StringSplitOptions.None)[1]
+            .Split("private string? ScopedSystemSelectionIssue()", StringSplitOptions.None)[0];
+        Assert.Contains("ReferenceEquals(scope.Primary, EstimateGrid.SelectedItem)", selection);
+        Assert.Contains("scope.SystemId is null && scope.Rows.Length == 0 && GridSelectionScope.MatchesRows(EstimateGrid, scope.Rows)", selection);
+        Assert.Contains("scope.Primary.Source.SystemId == scope.SystemId", selection);
+        Assert.Contains("scope.Rows.Any(row => ReferenceEquals(row, scope.Primary))", selection);
+        Assert.Contains("scope.Rows.All(row => row.Source.SystemId == scope.SystemId) && CommandSelectionCurrent(scope.Rows)", selection);
+        var grid = App("GridSelectionScope.cs");
+        Assert.Contains("grid.SelectedItems.Count != 0 || grid.SelectedCells.Count != 0", grid);
+        Assert.Contains("if (expected.Count == 0) return !HasSelection(grid);", grid);
+        Assert.Contains("!ReferenceEquals(selected[i], row) || !IsCurrentRow(grid, row)", grid);
+        Assert.Contains("IsRealCommandSelection(rows, allowAreaSummary) && GridSelectionScope.MatchesRows(EstimateGrid, rows)", App("EstimateView.CommandSelection.cs"));
         Assert.DoesNotContain("CanStartScopedSectionCreate", guard);
         Assert.DoesNotContain("ScopedEstimateReady", guard);
         var dispatcher = App("EstimateView.ScopedDiscount.cs");

@@ -188,13 +188,26 @@ public sealed class ScopedEstimateHistorySourceTests
         var record = history[recordStart..recordEnd];
         var confirmed = record.IndexOf("SqlWriteReceipt.RequireConfirmed(", StringComparison.Ordinal);
         var neutral = record.IndexOf("IsScopedHistoryNeutral(prepared.Adapter)", StringComparison.Ordinal);
-        var inverse = record.IndexOf("CanReverseScopedStage(prepared, confirmed)", StringComparison.Ordinal);
+        var inverse = record.IndexOf("CanReverseScopedConditionalHistory(prepared, confirmed)", StringComparison.Ordinal);
+        Assert.True(inverse > neutral);
         var barrier = record.IndexOf("ClearScopedEstimateHistory();", inverse, StringComparison.Ordinal);
         var direction = record.IndexOf("if (direction != 0)", StringComparison.Ordinal);
         Assert.True(confirmed >= 0 && neutral > confirmed && inverse > neutral && barrier > inverse && direction > barrier);
         Assert.Contains("!((prepared.Adapter as SqlPurchasePriceKeyCommand)?.PreparedBulkChanged ?? receipt.Changes.Any(c => !c.Before.Equals(c.After)))", record);
         Assert.Contains("source.Count != 0 && ReferenceEquals(source[^1].Command, historySource)", record);
         Assert.Contains("return;", record[barrier..direction]);
+        var conditionalSource=File.ReadAllText(Path.Combine(app, "EstimateView.ScopedStages.cs"));
+        var conditional=conditionalSource[conditionalSource.IndexOf("private bool CanReverseScopedConditionalHistory", StringComparison.Ordinal)..
+            conditionalSource.IndexOf("private async Task UndoOwnEmptyRestAsync", StringComparison.Ordinal)];
+        Assert.Contains("allocation.CreateInverse(_scopedSession, result, Guid.NewGuid())",conditional);
+        Assert.Contains("money.CreateInverse(_scopedSession, result, Guid.NewGuid())",conditional);
+        Assert.Contains("SqlStageDeleteCommand { IsEmptyRest: true }",conditional);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, result)",conditional);
+        Assert.Contains("rates.CreateInverse(Guid.NewGuid(), _scopedSession, result)",conditional);
+        Assert.Contains("else return false;",conditional);
+        Assert.Contains("catch (InvalidOperationException) { return false; }",conditional);
+        Assert.Contains("catch (ArgumentException) { return false; }",conditional);
+        Assert.Contains("catch (OverflowException) { return false; }",conditional);
         var readback = history[history.IndexOf("private bool VerifyScopedFinancialReadback", StringComparison.Ordinal)..];
         Assert.Contains("clearHistory: !IsScopedHistoryNeutral(pending.Command.Adapter) &&", readback);
         Assert.Contains("pending.HistoryOwnerCurrent || !scopedContinuation ||", readback);

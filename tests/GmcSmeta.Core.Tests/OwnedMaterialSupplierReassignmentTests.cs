@@ -14,8 +14,29 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         Assert.NotNull(root);
         var ui = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.Supplier.cs"));
         Assert.Contains("SqlMaterialSupplierCreateCommand.ReassignByName(", ui);
-        Assert.Contains("ScopedMaterialsSupplierTargets(group, basis.Cursor, firstGroup) is { } complete && complete.SequenceEqual(ids)", ui);
-        Assert.Contains("ScopedMaterialsReassignmentGroup(basis, selection, ids) == groupKey", ui);
+        var group=ui[ui.IndexOf("private (string Name, string Unit)? ScopedMaterialsReassignmentGroup(",StringComparison.Ordinal)..
+            ui.IndexOf("internal sealed class SupplierDisplayRow(",StringComparison.Ordinal)];
+        Assert.Contains("bool firstGroup = false",group);
+        Assert.Contains("""_materialsMode == "same" &&""",group);
+        Assert.Contains("selection is [{ IsGroup: true, IsSystemHeader: false, IsSub: false } group]",group);
+        Assert.Contains("ScopedMaterialsSupplierTargets(group, basis.Cursor, firstGroup,",group);
+        Assert.Contains("companyBatch: firstGroup && ScopedMaterialsCompanyFirstBatch(basis, selection, ids)) is { } complete && complete.SequenceEqual(ids)",group);
+        var target=ui[ui.IndexOf("private long[]? ScopedMaterialsSupplierTargets(",StringComparison.Ordinal)..
+            ui.IndexOf("private bool ScopedMaterialsCompanyFirstBatch(",StringComparison.Ordinal)];
+        Assert.Contains("!ReferenceEquals(basis.Cursor, cursor)",target);
+        Assert.Contains("original.ContractId == _contractId && original.ProtocolEpoch == cursor.ProtocolEpoch",target);
+        Assert.Contains("original.PositionId == id && original.ProcurementId == source.NativeProcurementId",target);
+        Assert.Contains("original.NativeParentId == source.ParentId && original.LegalOutOfKp != true",target);
+        Assert.Contains("string.Equals(original.SupplierName ?? \"\", source.Supplier, StringComparison.Ordinal)",target);
+        Assert.Contains("absent.MaterialCompanyId is null || companyBatch && _doc?.CompanyId == absent.MaterialCompanyId",target);
+        Assert.Contains("absent.ContractId == _contractId && absent.ProtocolEpoch == cursor.ProtocolEpoch",target);
+        // Existing procurement reassign has its own live exact visible group,
+        // never the first-group/company-absence permission.
+        var reassign=ui[ui.IndexOf("var command = SqlMaterialSupplierCreateCommand.ReassignByName(",StringComparison.Ordinal)..];
+        Assert.Contains("groupKey, groupKeys, MaterialSupplierFacts(basis, existing)",reassign);
+        Assert.Contains("ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == \"materials\"",reassign);
+        Assert.Contains("GroupsCurrent() && ScopedMaterialsReassignmentGroup(basis, selection, ids) == groupKey &&",reassign);
+        Assert.Contains("MenuSelectionCurrent()",reassign);
     }
     [Fact]
     public void ReassignmentReusesLegacyUpdateAndConfirmsAssignmentsAfterJournal()

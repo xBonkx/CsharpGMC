@@ -14,14 +14,43 @@ public sealed class SqlSystemAuxiliaryMetadataTests
         "gmc_metal_lots","gmc_metal_materials","gmc_metal_movements","gmc_metal_opening","gmc_metal_register","gmc_metal_register_history"];
 
     [Fact]
-    public void AuxiliaryExceptionIsExactSystemOnlyAndKeepsExistingNativeFences()
+    public void AuxiliaryExceptionIsExactSystemAndFullLetterOnlyAndKeepsExistingNativeFences()
     {
         var system=SqlKpCopyUndoSql.SchemaSql(systemOnly:true);var full=SqlKpCopyUndoSql.SchemaSql();
         foreach(var table in AuxiliaryTables)
         {
             Assert.Contains($"(N'{table}',0x",system,StringComparison.Ordinal);
-            Assert.DoesNotContain(table,full,StringComparison.Ordinal);
+            Assert.Contains($"(N'{table}',0x",full,StringComparison.Ordinal);
         }
+        // Full copy Undo shares the structural hash, but the additional
+        // conjunct admits only these five reviewed native letter tables.
+        const string letters="N'gmc_letters',N'gmc_letter_files',N'gmc_letter_history',N'gmc_letter_releases',N'gmc_letter_sending'";
+        var restriction="t.name IN("+letters+") AND EXISTS(SELECT 1 FROM (VALUES";
+        Assert.Contains(restriction,full,StringComparison.Ordinal);
+        Assert.DoesNotContain(restriction,system,StringComparison.Ordinal);
+        Assert.Contains("auxiliary.tbl=t.name COLLATE Latin1_General_100_BIN2",full);
+        Assert.Contains("auxiliary.shape=HASHBYTES('SHA2_256'",full);
+        Assert.Contains("OBJECT_ID(N'dbo.contracts'),OBJECT_ID(N'dbo.systems'),OBJECT_ID(N'dbo.positions')",full);
+        Assert.Contains(SqlServerWorkspace.SqlEmptyKpTrashCommand.IncomingMetadataVisiblePredicate,full);
+        Assert.DoesNotContain("GRANT ",full,StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("CREATE INDEX",full,StringComparison.OrdinalIgnoreCase);
+        // Presence of any of the five requires the complete native owner/key
+        // proof, plus strict current/history soft-link checks on both sides
+        // of the physical removal and journal receipt, not just metadata.
+        var undo=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlKpCopyCommand.OwnUndo.cs");
+        Assert.Contains("return !letters || SqlLetterOwnerRanges.ReadStatus(conn,tx,token).Ready;",undo);
+        Assert.Contains("new(new(SqlWriteEntity.Contract,target,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive)",undo);
+        var before=undo.IndexOf("RequireNoIncoming(conn,tx,undo.Map,removed:false,letters)",StringComparison.Ordinal);
+        var remove=undo.IndexOf("RemoveOnlyMappedRows(conn,tx,basis.ObjectId,undo.Map)",StringComparison.Ordinal);
+        var receipt=undo.IndexOf("SqlWriteReceiptStore.RecordKpCopy(conn,tx,this,receipt)",StringComparison.Ordinal);
+        var after=undo.IndexOf("RequireNoIncoming(conn,tx,undo.Map,removed:true,letters)",StringComparison.Ordinal);
+        Assert.True(before>=0 && remove>before && receipt>remove && after>receipt);
+        Assert.Contains("if(SqlKpCopyUndoSql.RequireSchema(conn,tx)!=letters)",undo[receipt..after]);
+        Assert.Contains("if(letters) SqlServerTrash.RequireNoIncomingCopyLetterOwners(conn,tx,map.TargetId);",undo);
+        var dependency=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/TrashExternalDependencies.cs");
+        Assert.Contains("ExternalDependencyTables.Where(t=>t.Name is \"gmc_letters\" or \"gmc_letter_history\")",dependency);
+        Assert.Contains("referenced = scope.MatchesPayload(reader.GetString(table.PayloadIndex));",dependency);
+        Assert.Contains("if (referenced)",dependency);
         Assert.Contains("auxiliary.tbl=t.name COLLATE Latin1_General_100_BIN2",system);
         Assert.Contains("auxiliary.shape=HASHBYTES('SHA2_256'",system);
         Assert.Contains("sys.computed_columns",system);

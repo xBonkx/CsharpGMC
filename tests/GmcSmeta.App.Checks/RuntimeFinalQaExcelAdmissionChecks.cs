@@ -106,21 +106,29 @@ internal static class RuntimeFinalQaExcelAdmissionChecks
             var original=editor.Text;
             Need(ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,column)&&!page.HasUnsettledCacheWrites&&
                 F(main,"_excelCreatePending") is null&&F(main,"_excelCreateBusy") is false,"active editor owner changed or unexpected write");
-            var activeCan=CanExecute();var naturalButton=button.IsEnabled;
+            var activeCan=CanExecute();
+            // Drain the already scheduled WPF input/focus requery once before
+            // the explicit shared CommandManager requery. No polling/typing.
+            System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { },System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            var naturalButton=button.IsEnabled;
             // Exercise the real WPF requery; no Execute and no global input.
             CommandManager.InvalidateRequerySuggested();Program.PumpUntil(()=>button.IsEnabled==activeCan,"routed availability requery");
             var queriedButton=button.IsEnabled;
             Console.WriteLine($"FINAL_QA_EXCEL_GATE_ACTIVE transfer={page.CanTransferDocument} command={activeCan} natural_button={naturalButton} queried_button={queriedButton} expected={expectedActive} raw_unchanged={editor.Text==original}");
             Need(editor.Text==original,"editor was changed by command query");
             phase="cancel_editor";grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);
+            System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { },System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            var cancelledNatural=button.IsEnabled;
             CommandManager.InvalidateRequerySuggested();Program.PumpUntil(()=>Ready()&&CanExecute()&&button.IsEnabled&&!GridEditInteraction.HasLayoutBlockingEdit(grid),"cancelled editor re-enables routed command");
+            Console.WriteLine($"FINAL_QA_EXCEL_GATE_CANCEL transfer={page.CanTransferDocument} command={CanExecute()} natural_button={cancelledNatural} queried_button={button.IsEnabled}");
             var after=Native();var final=Capture();
             Need(after.Journal==before.Journal&&after.Cursor.IsSameCompletedCheckpoint(before.Cursor)&&after.Metadata==before.Metadata&&
                 after.Basis.Identity.SameNative(before.Basis.Identity)&&after.Basis.Row==before.Basis.Row&&after.Basis.Controls==before.Basis.Controls&&
                 SqlLinkedFinancialGraph.Same(before.Graph,after.Graph)&&final.ObjectNative==basis.ObjectNative&&final.VatNative==basis.VatNative&&
                 final.Members.SequenceEqual(basis.Members)&&F(main,"_excelCreatePending") is null&&F(main,"_excelCreateBusy") is false,
                 "read-only editor cancellation, exact folder or native graph changed");
-            Need(activeCan==expectedActive&&queriedButton==expectedActive,"actual active editor import admission differs from requested expectation");
+            Need(activeCan==expectedActive&&naturalButton==expectedActive&&queriedButton==expectedActive&&cancelledNatural,
+                "actual active/cancel editor import command or naturally requeried button differs from requested expectation");
             Console.WriteLine("FINAL_QA_EXCEL_GATE PASS actual idle/active/cancel, picker=0, writes=0, journal unchanged, original exact");return 0;
         }
         catch(Exception ex){Console.Error.WriteLine("FINAL_QA_EXCEL_GATE FAIL phase="+phase+" "+ex);return 1;}

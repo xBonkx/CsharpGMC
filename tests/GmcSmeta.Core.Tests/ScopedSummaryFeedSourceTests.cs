@@ -1,4 +1,4 @@
-﻿namespace GmcSmeta.Core.Tests;
+namespace GmcSmeta.Core.Tests;
 
 public sealed class ScopedSummaryFeedSourceTests
 {
@@ -21,7 +21,9 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("command.Intent.AtomicGroupId is null && !number.PositionIds.Skip(1).Any()", gate);
         var owner = summary[summary.IndexOf("private Func<bool> CaptureSummaryPriceHistoryOwner(", StringComparison.Ordinal)..
             summary.IndexOf("private void RevokeScopedSummaryRead()", StringComparison.Ordinal)];
-        Assert.Contains("RequiresOwnedSummarySaleJournalProof: true", owner);
+        Assert.Contains("previous.Command.Adapter is not SqlPurchasePriceKeyCommand number",owner);
+        Assert.Contains("!(number.RequiresOwnedSummarySaleJournalProof || number.IsIndependentSummaryWork && number.HasMarkupCostDependency)",owner);
+        Assert.Contains("previous.Result.Receipt is { } receipt && _scopedSummaryNumbers is { } numbers",owner);
         Assert.Contains("number.MatchesOwnedReadback(receipt, numbers.Numbers)", owner);
         Assert.DoesNotContain("SelectedItem", owner);
         Assert.DoesNotContain("SummaryGrid.Items", owner);
@@ -154,7 +156,13 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers, rules)", summary);
         Assert.Contains("source?.Data ?? SqlServerCostSummary.Summary(conn, contract, out document, out rules, token,", summary);
         Assert.Contains("financial ??= ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, summaryPlans: sharedPlans);", summary);
-        Assert.Contains("ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct,ordinaryHint:ordinaryHint)", summary);
+        Assert.Contains("var companyMetadataOwner=SummaryCompanyMetadataHint(_doc,contract,document.MoneyFromStages);",summary);
+        Assert.Contains("ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct,ordinaryHint:ordinaryHint,companyMetadataOwner:companyMetadataOwner)", summary);
+        Assert.Contains("!checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)",summary);
+        Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(observed)",summary);
+        Assert.Contains("CompanyOpeningMetadataMatches(companyMetadataOwner,financial,summary,metadata,nonce)",summary);
+        Assert.Contains("identity.ObjectId!=company.ObjectId || identity.CompanyId!=company.CompanyId || original.FixtureNonce!=nonce",summary);
+        Assert.Contains("HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false,HasOtherContract:false",summary);
         Assert.Contains("locked, cursor.ProtocolEpoch, token, plainProbe ?? borrowedNegatives, document.Kind,", summary);
         Assert.Contains("if (projection.Numbers.Any(n => n.ProtocolEpoch != expectedEpoch))", summary);
         Assert.Contains("supplierTargets,supplierRaw,expectedEpoch,noFactCount,out openedSupplier)", summary);

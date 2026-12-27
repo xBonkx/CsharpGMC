@@ -27,7 +27,17 @@ public sealed class ScopedSummarySupplierTests
         var reader = Source("GmcSmeta.Core/Db/SqlServerCostSummary.Read.cs");
         Assert.Contains("pr.id, pr.supplier_id, pr.source", reader);
         Assert.Contains("supplierWitnesses is not null ? SupplierSummaryReadBatchSql", reader);
-        Assert.Contains("supplierWitnesses.Remove(parent)", reader);
+        var invalidate = reader.IndexOf("RemoveSupplierWitnessForComponent(r,supplierWitnesses,supplierAbsences);", StringComparison.Ordinal);
+        Assert.True(invalidate >= 0);
+        var skip = reader.IndexOf("if (isOutOfKp)", invalidate, StringComparison.Ordinal);
+        var skipUnpriced = reader.IndexOf("if (cost is null) continue;", invalidate, StringComparison.Ordinal);
+        Assert.True(invalidate < skip && skip < skipUnpriced);
+        var remove = reader[reader.IndexOf("internal static void RemoveSupplierWitnessForComponent(", StringComparison.Ordinal)..
+            reader.IndexOf("internal static CostSummaryRow MapSummaryPosition(", StringComparison.Ordinal)];
+        Assert.Contains("if (component.IsDBNull(0)) return;", remove);
+        Assert.Contains("var parent=SqlInteger.ReadInt64(component,0);", remove);
+        Assert.Contains("witnesses.Remove(parent);", remove);
+        Assert.Contains("supplierAbsences?.Remove(parent);", remove);
 
         var snapshot = Source("GmcSmeta.App/EstimateView.ScopedSummaryFeed.cs");
         Assert.Contains("transaction: tx, rehearsalSchema: 32, supplierWitnesses: capture", snapshot);

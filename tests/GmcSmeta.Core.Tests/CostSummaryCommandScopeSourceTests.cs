@@ -43,7 +43,8 @@ public sealed class CostSummaryCommandScopeSourceTests
         var advance = source.IndexOf("++_summaryTransportFilterVersion;", same, StringComparison.Ordinal);
         var publish = source.IndexOf("SummarySyncSystemFilter();", same, StringComparison.Ordinal);
         Assert.True(same >= 0 && advance > same && advance < publish);
-        Assert.Contains("row.IsTransport || column == \"supplier\" && _summaryMode == \"sup\" || groupIdentity ? _summaryTransportFilterVersion : null", source);
+        Assert.Contains("var groupRate = IsScopedSummaryRate(column) && SummaryGroupKey(row,_summaryMode) is not null;", source);
+        Assert.Contains("row.IsTransport || column == \"supplier\" && _summaryMode == \"sup\" || groupIdentity || groupRate ? _summaryTransportFilterVersion : null", source);
         Assert.Contains("edit.TransportFilterVersion is null || edit.TransportFilterVersion == _summaryTransportFilterVersion", source);
         Assert.Contains("ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit)", source);
         var equal = source.IndexOf("if (CostEditorUnchanged(originalEdit?.NativeLiteral,SummaryInlineText(row,column),text))", StringComparison.Ordinal);
@@ -58,8 +59,10 @@ public sealed class CostSummaryCommandScopeSourceTests
     public void DirectSummaryMaterialPricesSelectTheSameTerminalProofAsMaterialsWithoutChangingGroupRouting()
     {
         var source = Source("EstimateView.CostSummary.cs");
-        var plan = source[source.IndexOf("private SqlWritePreparedCommand PrepareScopedSummaryNumeric", StringComparison.Ordinal)..
-            source.IndexOf("private SqlWritePreparedCommand PrepareScopedSummarySupplierMarkup", StringComparison.Ordinal)];
+        var start = source.IndexOf("private static SqlWritePreparedCommand PrepareScopedSummaryRateCommand", StringComparison.Ordinal);
+        var end = source.IndexOf("private static SqlTotalsArticle? ScopedSummaryTransportArticle", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var plan = source[start..end];
         var guarded = plan.IndexOf("var directRootPrice = group is null && (plan.Mode == \"kp\"", StringComparison.Ordinal);
         var dispatch = plan.IndexOf("var command = group is null", StringComparison.Ordinal);
         var terminal = plan.IndexOf("? CreateDirectScopedRootNumber(plan.Nonce,rows[0],operation,session,input,directCostPrice:directRootPrice,", StringComparison.Ordinal);
@@ -120,11 +123,21 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("original.TransportNote is not null", eligibility);
         Assert.Contains("ScopedArticleAvailable(original, article)", eligibility);
         Assert.Contains("ScopedSummaryHasNumber(id, \"work_cost\"", eligibility);
-        Assert.Contains("private SqlWritePreparedCommand PrepareScopedSummarySupplierMarkup(ScopedSummaryInlineEdit edit, string input)", eligibility);
-        Assert.Contains("!ScopedSummaryInlineAdmissionCurrent(edit)", eligibility);
-        Assert.Contains("ScopedSummarySupplierWorkMembers(row, \"markup\", originals) is not { } supplierMembers", eligibility);
-        Assert.Contains("var pairs = edit.MemberIds.Select(id =>", eligibility);
-        Assert.Contains("pairs.Select(pair => pair.Sell).ToArray(), row.SupplierGroupKey!, supplierMembers", eligibility);
+        var markupAdmission=Source("EstimateView.CostSummary.Markup.cs");
+        var supplier=markupAdmission[markupAdmission.IndexOf("private async Task SubmitSupplierSummaryMarkupInputAsync(", StringComparison.Ordinal)..
+            markupAdmission.IndexOf("private Task SubmitPreparedSummaryMarkupAsync(", StringComparison.Ordinal)];
+        Assert.Contains("session == _scopedSession && selectionCurrent?.Invoke() != false &&",supplier);
+        Assert.Contains("ScopedSummaryInlineAdmissionCurrent(edit)",supplier);
+        Assert.Contains("!Current() || !IsScopedSummarySupplierMarkup(edit.Row, edit.Field)",supplier);
+        Assert.Contains("edit.SupplierMarkupWitnesses is not { } witnesses",supplier);
+        Assert.Contains("edit.Selector.SupplierGroup is not { Length: > 0 } supplier",supplier);
+        Assert.Contains("var plan = SummaryRatePlan(edit)",supplier);
+        Assert.Contains("var pairs = SummaryNativeMarkupPairs(plan.Originals, plan.MemberIds)",supplier);
+        Assert.Contains("pairs.Select(pair => pair.Sell).ToArray(), supplier, members",supplier);
+        Assert.Contains("CreateOwnedLogicalMarkup(plan.Nonce, pairs",supplier);
+        Assert.Contains("RunScopedPalettePreparationAsync",supplier);
+        Assert.Contains("}, Current, prepared =>",supplier);
+        Assert.Contains("input, Current, edit.Row, preparedMoney: money",supplier);
         foreach (var column in new[] { "qty", "m_ucost", "m_uprice", "w_ucost", "w_usell" })
             Assert.Contains(column, source[source.IndexOf("private static string? ScopedSummaryNumericField", StringComparison.Ordinal)..gate]);
         var commit = source.IndexOf("internal void SummaryGrid_CellEditEnding", allowed, StringComparison.Ordinal);
@@ -133,8 +146,9 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.True(owned > commit && legacy > owned);
         Assert.Contains("if (!SummaryCellAllowed(row, column))", source[commit..owned]);
         Assert.Contains("PrepareScopedSummaryNumeric(row,column,text)", source[owned..legacy]);
-        Assert.Contains("_ = SubmitFinancialSummaryMarkupInputAsync(edit, text)", source[owned..legacy]);
-        Assert.Contains("PrepareScopedSummarySupplierMarkup(edit, text)", source[owned..legacy]);
+        Assert.Contains("_ = IsScopedSummarySupplierMarkup(row, column)", source[owned..legacy]);
+        Assert.Contains("? SubmitSupplierSummaryMarkupInputAsync(edit, text)",source[owned..legacy]);
+        Assert.Contains(": SubmitFinancialSummaryMarkupInputAsync(edit, text)", source[owned..legacy]);
         Assert.Contains("PrepareScopedSummaryTransport(row, column, text)", source[owned..legacy]);
         Assert.Contains("SubmitScopedCellAsync(prepared, ids", source[owned..legacy]);
         Assert.Contains("return;", source[owned..legacy]);
@@ -150,12 +164,15 @@ public sealed class CostSummaryCommandScopeSourceTests
         // Bulk markup moved from the numeric group writer to the full native
         // financial graph. Preserve the exact selector, current visit and
         // admission proof, and verify the graph's before/after CAS itself.
-        Assert.Contains("new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds())", markup);
+        Assert.Contains("var selected=allRows ? null : capturedRows ?? GridSelectionScope.Rows(SummaryGrid);",markup);
+        Assert.Contains("new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds(selected!))", markup);
         Assert.Contains("var planIds = ids.ToArray()", markup);
         Assert.Contains("SummaryMarkupSelectionCurrent(selection, selectedIds)",markup);
         Assert.Contains("current.SequenceEqual<object>(expected, ReferenceEqualityComparer.Instance)",source);
         Assert.Contains("ids.SetEquals(SummarySelectedIds(current))",source);
-        Assert.Contains("SqlFinancialGraphCommand.CreateSummaryMarkup(financial.Original, planIds, percent,", markup);
+        Assert.Contains("SqlFinancialGraphCommand.CreateSummaryMarkup(financial!.Original, planIds, percent,", markup);
+        Assert.Contains("var pairs=SummaryNativeMarkupPairs(native,planIds);",markup);
+        Assert.Contains("CreateOwnedLogicalMarkup(nonce,pairs,Guid.NewGuid(),session,percent,Guid.NewGuid(),group)",markup);
         Assert.Contains("ReferenceEquals(financial, _scopedSummaryFinancial) && ReferenceEquals(originals, _scopedSummaryNumbers)", markup);
         Assert.Contains("ReferenceEquals(cursor, _scopedSummaryCursor)", markup);
         Assert.Contains("nonce == _scopedReadNonce && visit == _summaryFeedVisit && load == _summaryLoadVersion && mode == _summaryMode", markup);
@@ -168,8 +185,7 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("bool Ready() => !_scopedWritePending && ScopedSummaryInputReady(estimate) && OwnerCurrent()", markup);
         Assert.Contains("await SubmitPreparedSummaryMarkupAsync(prepared, planIds, caption, input, OwnerCurrent,", markup);
         Assert.Contains("await ApplyScopedSummaryMarkupAsync(ids, allRows)", markup);
-        Assert.Contains("CreateOwnedLogicalMarkup(edit.Nonce, pairs", eligibility);
-        var markupAdmission=Source("EstimateView.CostSummary.Markup.cs");
+        Assert.Contains("CreateOwnedLogicalMarkup(plan.Nonce, pairs", supplier);
         Assert.Contains("SubmitScopedCellAsync(prepared, ids, caption, \"markup\", input, ownerBeforeAdmission: current", markupAdmission);
         var graph=Source("Db/SqlFinancialGraphCommand.cs", "GmcSmeta.Core");
         Assert.Contains("WorkPriceBatchPolicy.ValidateSelection(o.Identity.ContractId,selected,0m)", graph);
@@ -193,6 +209,9 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("ReferenceEquals(data, _costSummaryData)",owner);
         Assert.Contains("ReferenceEquals(owner, _scopedSummaryOwner)",owner);
         Assert.Contains("ReferenceEquals(observed, _summaryFeedObserved)",owner);
+        Assert.Contains("currentObserved.Version == observed.Version && currentObserved.IsCompletedContinuationOf(observed)",owner);
+        Assert.Contains("!HasGridEdit(SummaryGrid) && filter == _summaryTransportFilterVersion",owner);
+        Assert.Contains("ReferenceEquals(items, SummaryGrid.ItemsSource)",owner);
         Assert.Contains("SummaryPanel.IsVisible",owner);
         Assert.Contains("!_summarySearchProjection.IsPending",owner);
         Assert.Contains("allRows ||",owner);
@@ -201,7 +220,10 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("ids.SetEquals(SummarySelectedIds(current))",source);
         var plan=modal.IndexOf("var planIds = ids.ToArray()",StringComparison.Ordinal);
         var dialog=modal.IndexOf("dialog.ShowDialog()",StringComparison.Ordinal);
-        var prepare=modal.IndexOf("CreateSummaryMarkup(financial.Original, planIds",StringComparison.Ordinal);
+        var prepareNative=modal.IndexOf("CreateOwnedLogicalMarkup(nonce,pairs,Guid.NewGuid(),session,percent,Guid.NewGuid(),group)",StringComparison.Ordinal);
+        var prepare=modal.IndexOf("CreateSummaryMarkup(financial!.Original, planIds",StringComparison.Ordinal);
+        Assert.Contains("prepared = await Task.Run",modal);
+        Assert.True(prepareNative>dialog && prepare>prepareNative);
         var recheck=modal.LastIndexOf("if (!Ready())",StringComparison.Ordinal);
         var dispatch=modal.IndexOf("SubmitPreparedSummaryMarkupAsync(prepared, planIds",StringComparison.Ordinal);
         Assert.True(plan>=0 && dialog>plan && prepare>dialog && recheck>prepare && dispatch>recheck);
@@ -225,7 +247,13 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.True(physical>=0 && check>physical && journal>check && terminal>journal);
         Assert.Contains("PlainOwnedRootReceiptEligibility",sql);
         Assert.Contains("terminalGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System }",sql);
-        var guardStart=sql.IndexOf("if (summarySaleGroup && (!recordTerminalGroup || !logicalKey || markup || intent.AtomicGroupId is null ||",StringComparison.Ordinal);
+        var markupStart=sql.IndexOf("var independentSummaryMarkup = markup && recordTerminalGroup && logicalKey &&",StringComparison.Ordinal);
+        var guardStart=sql.IndexOf("if (summarySaleGroup && (!recordTerminalGroup || !logicalKey || markup && !independentSummaryMarkup || intent.AtomicGroupId is null ||",StringComparison.Ordinal);
+        Assert.True(markupStart>=0 && guardStart>markupStart);
+        var markupGuard=sql[markupStart..guardStart];
+        Assert.Contains("intent.Kind==SqlPurchasePriceKeyCommand.FixtureKind && intent.AtomicGroupId is not null",markupGuard);
+        Assert.Contains("edits.All(e=>e.Original.Identity is {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false})",markupGuard);
+        Assert.Contains("terminalGroup is null || terminalGroup.PositionIds.SequenceEqual(edits.Select(e=>e.Original.PositionId))",markupGuard);
         var guardEnd=sql.IndexOf("if (materialsSaleGroup",StringComparison.Ordinal);
         Assert.True(guardStart>=0 && guardEnd>guardStart);
         var guard=sql[guardStart..guardEnd];
@@ -238,11 +266,11 @@ public sealed class CostSummaryCommandScopeSourceTests
         var inputStart=sql.IndexOf("var terminalInput = recordTerminalGroup &&",StringComparison.Ordinal);
         var inputEnd=sql.IndexOf("if (changedCount > 0)",inputStart,StringComparison.Ordinal);
         Assert.True(inputStart>=0 && inputEnd>inputStart);
-        Assert.Contains("|| materialsSaleGroup || summarySaleGroup || summaryWorkDirect || clipboardPrice || materialPlan is not null ||",sql[inputStart..inputEnd]);
+        Assert.Contains("|| materialsSaleGroup || summarySaleGroup || summaryWorkDirect || independentSummaryMarkup || clipboardPrice || materialPlan is not null ||",sql[inputStart..inputEnd]);
         var membershipStart=sql.IndexOf("var verifyTerminalGroup =",StringComparison.Ordinal);
         var membershipEnd=sql.IndexOf("var finalRead =",StringComparison.Ordinal);
         Assert.True(membershipStart>=0 && membershipEnd>membershipStart);
-        Assert.Contains("verifyUnchangedMaterialsPurchase || materialsSaleGroup || summarySaleGroup || summaryWorkDirect;",sql[membershipStart..membershipEnd]);
+        Assert.Contains("verifyUnchangedMaterialsPurchase || materialsSaleGroup || summarySaleGroup || summaryWorkDirect || independentSummaryMarkup;",sql[membershipStart..membershipEnd]);
         var terminalDecode=sql.IndexOf("Actual(reader, verifyGroup: true)",terminal,StringComparison.Ordinal);
         var actualScope=sql.IndexOf("if (verifyGroup)",terminalDecode,StringComparison.Ordinal);
         var members=sql.IndexOf("terminalGroup!.ReadCurrentResult(reader);",actualScope,StringComparison.Ordinal);
@@ -272,15 +300,31 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("supplierMembers is null)", ui);
         Assert.Contains("string.Equals(edit.SingleWorkSupplier, SingleSummaryWorkSupplier(edit.Row, edit.Field)", ui);
         var proof = Source("Db/SqlCostGroupOriginal.cs", "GmcSmeta.Core");
-        Assert.Contains("summary_supplier_work_cost_v1:", proof);
-        Assert.Contains("summary_supplier_work_sell_fact_v2:", proof);
+        // Independent planning SMR does not own material invoice values.
+        // The supplier selector still fences every exact physical member.
+        var evidence=proof[proof.IndexOf("summary_supplier_work_members_v3:",StringComparison.Ordinal)..
+            proof.IndexOf(": colorKeys is not null",StringComparison.Ordinal)];
+        Assert.Contains("foreach (var id in ids) writer.Write(id);",evidence);
+        Assert.Contains("supplierMembers.OrderBy(pair => pair.Key)",evidence);
+        Assert.Contains("writer.Write(position);",evidence);
+        Assert.Contains("writer.Write(member.ProcurementId);",evidence);
+        Assert.Contains("writer.Write(member.SupplierId);",evidence);
+        Assert.DoesNotContain("member.Source",evidence);
+        Assert.DoesNotContain("member.InvoiceFact",evidence);
         Assert.Contains("reader.IsDBNull(6) || SqlInteger.ReadInt64(reader, 6) != member.ProcurementId", proof);
         Assert.Contains("reader.IsDBNull(7) || SqlInteger.ReadInt64(reader, 7) != member.SupplierId", proof);
-        Assert.Contains("string.Equals(Text(8), member.Source, StringComparison.Ordinal)", proof);
-        Assert.Contains("member.MatchesInvoiceFact(reader.IsDBNull(9) ? null : reader.GetDouble(9))", proof);
+        var terminal=proof[proof.IndexOf("internal Guid ReadCurrentResult(",StringComparison.Ordinal)..];
+        Assert.Contains("!summarySupplierMembers.TryGetValue(id, out var member)",terminal);
+        Assert.Contains("expectedIds[index++] != id",terminal);
+        Assert.Contains("index != expectedIds.Count || epoch is null || reader.NextResult()",terminal);
+        Assert.DoesNotContain("member.Source",terminal);
+        Assert.DoesNotContain("member.InvoiceFact",terminal);
         var writer = Source("Db/SqlPurchasePriceKeyCommand.cs", "GmcSmeta.Core");
         Assert.Contains("displayGroup?.SummarySupplierScopes()", writer);
-        Assert.Contains("IsOwnedSummarySupplierWorkCost ? ReadCurrentSummarySupplierWork", writer);
+        Assert.Contains("IsOwnedSummarySupplierWorkCost || IsIndependentSummaryWork ? ReadCurrentSummaryWork", writer);
+        Assert.Contains("displayGroup?.RequireCurrent(conn, tx);",writer);
+        Assert.Contains("ReadCurrentSummaryWork(conn, tx, token, readback: true)",writer);
+        Assert.Contains("if(!MatchesOwnedReadback(receipt,cells))return false;",writer);
         Assert.Contains("|| IsOwnedSummarySupplierWorkCost ? displayGroup", writer);
         Assert.Contains("ApplyAndRecordOwnedSummarySupplier(conn, tx, intent)", Source("Db/SqlWriteExecutor.cs", "GmcSmeta.Core"));
         var sql = Source("Db/SqlPurchasePriceWriteSql.cs", "GmcSmeta.Core");
@@ -329,7 +373,8 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("item is SummaryRow { IsTransport: false } row", source);
         Assert.Contains("ids.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions", source);
         Assert.Contains("ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count", source);
-        Assert.Contains("SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds())", source);
+        Assert.Contains("var selected=allRows ? null : capturedRows ?? GridSelectionScope.Rows(SummaryGrid);",source);
+        Assert.Contains("SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds(selected!))", source);
         Assert.Contains("SummaryMarkupAsync(ids, allRows: false)", source);
     }
 
@@ -528,7 +573,8 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.DoesNotContain("EnqueueScoped",proof);
         var parent=Source("EstimateView.ScopedDiscount.cs");
         Assert.Contains("CaptureConfirmedSummaryPlanningRead(displayedFinancial,requiredDisplayed,pendingReadback)",parent);
-        Assert.Contains("workWriter.IsOwnedSummarySupplierWorkCost?supplierWorkNative:cells?.Numbers",parent);
+        Assert.Contains("workWriter.IsOwnedSummarySupplierWorkCost?supplierWorkNative:independentWorkReceipt is not null?independentWorkNative:cells?.Numbers",parent);
+        Assert.Contains("verifiedGroup:summaryGroupProof,verifiedIndependentWork:independentWorkReceipt",parent);
     }
 
     [Fact]

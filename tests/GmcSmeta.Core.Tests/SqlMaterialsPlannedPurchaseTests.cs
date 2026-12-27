@@ -340,7 +340,17 @@ public sealed class SqlMaterialsPlannedPurchaseTests
         Assert.DoesNotContain("catch (OperationCanceledException", body);
 
         var parent = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs"));
-        Assert.Contains("var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? retainedMixedSupplierFinancial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce", parent);
+        // A1965 only skips initial remainder probes; any document owner,
+        // accepted receipt, pending readback or sparse history must use the
+        // same exact financial/plan witness route as before.
+        var passive=parent[parent.IndexOf("var passiveRestOpening =",StringComparison.Ordinal)..
+            parent.IndexOf("var financialBasis =",StringComparison.Ordinal)];
+        Assert.Contains("metadata.StageRest && requiredDisplayed is null && string.IsNullOrEmpty(publishedRevision)",passive);
+        Assert.Contains("pending is null && !hasCellReadbacks && stageReadbacks.Length==0 && sparse is null",passive);
+        Assert.Contains("var financialBasis = passiveRestOpening || historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? retainedMixedSupplierFinancial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce", parent);
+        Assert.Contains("if(!passiveRestOpening && historicalSale is null && financialBasis is null && document is {Locked:false} && !cursor.IsPartial",parent);
+        var history=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.Core/Db/SqlFinancialGraphCommand.HistoricalKpSale.cs"));
+        Assert.Contains("c.stage_of IS NULL AND c.stage_rest=0 AND c.base_contract_id IS NULL",history);
         Assert.Contains("Financial: financialBasis", parent);
         Assert.Contains("(loaded.Financial ?? loaded.HistoricalKpSale) is { } currentFinancial && financial.MatchesReadback(currentFinancial.Original)", parent);
         Assert.Contains("sale.OwnLiteralCompanyPlan(companyReceipt,literalSession) is not null",parent);

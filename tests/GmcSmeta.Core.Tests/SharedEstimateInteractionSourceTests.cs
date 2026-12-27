@@ -23,7 +23,22 @@ public sealed class SharedEstimateInteractionSourceTests
         Assert.True(start >= 0);
         var route = source[start..source.IndexOf("internal static bool FinishIdleRowEdit", start, StringComparison.Ordinal)];
         Assert.Contains("ReferenceEquals(grid.ItemsSource, source)", route);
-        Assert.Contains("ReferenceEquals(view.CurrentEditItem, row)", route);
+        Assert.Contains("var ending=EndingNativeEditor(grid,e);", route);
+        Assert.Contains("!retired && grid.IsLoaded && grid.IsVisible && ownerCurrent()", route);
+        Assert.Contains("ReferenceEquals(grid.Items, items)", route);
+        Assert.Contains("current is null || ending is not null && ReferenceEquals(ending,AcceptedCurrentEditor(grid))", route);
+        Assert.Contains("ReferenceEquals(view.CurrentEditItem,row) ||", route);
+        Assert.Contains("!HasPendingEdit(grid)))FinishIdleRowEdit(grid,Current)", route);
+        // Accepted native editor identity is checked before row commit, not
+        // merely its value, row key or whichever cell is active later.
+        Assert.Contains("!ReferenceEquals(ticket.Row,e.Row) || !ReferenceEquals(ticket.Column,e.Column)", source);
+        Assert.Contains("!ReferenceEquals(ticket.Element,e.EditingElement)", source);
+        Assert.Contains("!ReferenceEquals(ticket.Element,element) || !ticket.Mounted(grid)", source);
+        var idle = source[source.IndexOf("internal static bool FinishIdleRowEdit", start, StringComparison.Ordinal)..
+            source.IndexOf("internal static bool IsEditorInput", start, StringComparison.Ordinal)];
+        Assert.Contains("!SameContext() || !editView.IsEditingItem || editView.IsAddingNew", idle);
+        Assert.Contains("!ReferenceEquals(editView.CurrentEditItem, owner)", idle);
+        Assert.Contains("!grid.CommitEdit(DataGridEditingUnit.Row,true) || !SameContext() || HasPendingEdit(grid)", idle);
         Assert.Contains("!e.Cancel", route);
         Assert.Contains("if (Current()) after?.Invoke();", route);
         Assert.Contains("grid.IsVisibleChanged += Retire;", route);

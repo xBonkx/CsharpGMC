@@ -55,8 +55,16 @@ public sealed class ProcurementShipmentFinalTargetSourceTests
         Assert.Contains("selected.All(CurrentShipmentSourceRow)", ui);
 
         var selection = Source("GridSelectionScope.cs");
-        Assert.Contains("int index = grid.Items.IndexOf(item);", selection);
-        Assert.Contains("index >= 0 && ReferenceEquals(grid.Items[index], item)", selection);
+        var currentRow = selection[selection.IndexOf("internal static bool IsCurrentRow", StringComparison.Ordinal)..
+            selection.IndexOf("internal static bool IsSelectedRow", StringComparison.Ordinal)];
+        Assert.Contains("var items = grid.Items;", currentRow);
+        Assert.Contains("int index = items.CurrentPosition;", currentRow);
+        Assert.Contains("(uint)index < (uint)items.Count && ReferenceEquals(items[index], item)", currentRow);
+        Assert.Contains("index = items.IndexOf(item);", currentRow);
+        Assert.Contains("index >= 0 && ReferenceEquals(items[index], item)", currentRow);
+        Assert.Contains("if (expected.Count == 0) return !HasSelection(grid);", selection);
+        Assert.Contains("if (selected.Count != expected.Count) return false;", selection);
+        Assert.Contains("!ReferenceEquals(selected[i], row) || !IsCurrentRow(grid, row)", selection);
         Assert.Contains("return AllCurrentRows(grid, selected) ? selected : [];", selection);
         Assert.Contains("return AllCurrentRows(grid, rows) ? rows.ToArray() : [];", selection);
         Assert.Contains("rows.All(row => IsCurrentRow(grid, row))", selection);

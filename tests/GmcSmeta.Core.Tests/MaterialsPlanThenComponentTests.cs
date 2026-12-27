@@ -121,12 +121,29 @@ public sealed class MaterialsPlanThenComponentTests
             "Locked:false","AgreementId:null,BaseContractId:null,StageOf:null","identity.Owner==_scopedStructureIdentity",
             "cursor.IsSameCompletedCheckpoint(owner)","ReferenceEquals(cursor,_materialsFeedBasis)",
             "_materialsFeedObserved?.IsSameCompletedCheckpoint(cursor)==true","kinds.SetEquals(kpKinds)",
-            "ReferenceEquals(data,_materialsKpPublished)","Parent:null,StageSource:null,SourceOwner:null",
+            "MaterialsWarmNumericPublication(data) is not null","Parent:null,StageSource:null,SourceOwner:null",
             "HasPublishedIndependentLeaf(root.PositionId,owner,nonce)","NativeProcurementId:null,Fact:null",
             "!root.HasChildren","!root.HasFact","Supplier.Length:0","ReferenceEquals(retained,cost)",
             "index.MountedPosition","CanProjectIndependentLeaf(target.Source,\"price\",kp)",
             "SameWarmMaterialPlanNative(owner.ProtocolEpoch,target.Source,cost)"})
             Assert.Contains(proof,guard);
+        // Warm KP price/plan now supports both the original grouped
+        // sort and an exactly published flat sort, not a supplier/same view.
+        var patch=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.App/EstimateView.Materials.KpPatch.cs"));
+        var publication=patch.Split("private object? MaterialsWarmNumericPublication(",StringSplitOptions.None)[1]
+            .Split("private void RememberMaterialsOrdered(",StringSplitOptions.None)[0];
+        Assert.Contains("""_materialsMode!="kp" || _materialsKpContract!=_contractId""",publication);
+        Assert.Contains("!ReferenceEquals(data,_materialsData)) return null",publication);
+        Assert.Contains("""if (_materialsSort=="kp")""",publication);
+        Assert.Contains("ReferenceEquals(data,_materialsKpPublished) && _materialsKpCounts is {} grouped",publication);
+        Assert.Contains("ReferenceEquals(grouped.Source,data.Positions) ? grouped : null",publication);
+        Assert.Contains("ReferenceEquals(ordered.Counts.Source,data.Positions)",publication);
+        Assert.Contains("ReferenceEquals(ordered.FlatRowsFor(data,_contractId,_materialsMode,_materialsSort,_materialsOrderVersion,ordered.Counts)",publication);
+        Assert.Contains("_materialsBuilt) ? ordered : null;",publication);
+        var flat=patch.Split("internal IReadOnlyList<MaterialsRow>? FlatRowsFor(",StringSplitOptions.None)[1]
+            .Split("private MaterialsOrderedPublication?",StringSplitOptions.None)[0];
+        Assert.Contains("""Mode == "kp" && Sort != "kp" && Mode == mode && Sort == sort && Contract == contract""",flat);
+        Assert.Contains("OrderVersion == order && ReferenceEquals(Data, data) && ReferenceEquals(Counts, totals) ? Rows : null;",flat);
         var caller=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.App/EstimateView.Materials.cs"));
         Assert.Contains("MaterialsPlanSeriesOriginReady(row) || WarmOrdinaryMaterialPlanOriginReady(row)",caller);
         Assert.Contains("command = SqlServerCostSummary.ProtectMaterialPlanOrigin(command,firstPlanOrigin)",caller);
