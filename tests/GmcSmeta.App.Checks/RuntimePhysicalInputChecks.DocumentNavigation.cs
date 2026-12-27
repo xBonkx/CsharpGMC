@@ -142,9 +142,18 @@ internal static partial class RuntimePhysicalInputChecks
             var (command,result)=history[0];
             var target=NavPrice(NavDocs[i]);
             var before=baseline.Originals[i].Graph.Cells[target];var after=Desired(sample);
-            Need(command.Intent.Changes.Count==1&&command.Intent.Changes.All(c=>c.Target==target&&c.Expected.Equals(inverse?after:before)&&c.Desired.Equals(inverse?before:after)),
-                "wrong history target or native before/after "+NavDocs[i].Id);
             var session=(Guid)Member(v,"_scopedSession")!;
+            var own=SqlWriteReceipt.RequireConfirmed(session,command.Intent,result);
+            var mapTarget=new SqlWriteTarget(SqlWriteEntity.Position,NavDocs[i].Row,"formulas");
+            var nativeMap=baseline.Originals[i].Graph.Cells[mapTarget];
+            // Addressed literal sale always includes the unchanged raw
+            // formula-map witness. It is not a second mutated field.
+            Need(command.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} graph&&
+                graph.OwnFinancialRootValue(own,session) is {} scalar&&scalar.Target==target&&
+                scalar.Before.Equals(inverse?after:before)&&scalar.After.Equals(inverse?before:after)&&
+                own.Changes.Count==2&&own.Changes.SingleOrDefault(c=>c.Target==mapTarget) is {} map&&
+                map.Before.Equals(nativeMap)&&map.After.Equals(nativeMap),
+                "wrong history target or native before/after/map witness "+NavDocs[i].Id);
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
             RuntimeInlineGroupedStageChecks.VerifyJournal(conn,null,session,command.Intent,result);
             Console.WriteLine($"TWIN_NAV_RECEIPT doc={NavDocs[i].Id} row={NavDocs[i].Row} inverse={inverse} own_exact=true");
