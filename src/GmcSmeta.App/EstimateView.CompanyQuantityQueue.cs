@@ -66,9 +66,7 @@ public partial class EstimateView
         basis=FinancialForEditor([row.Id],"price");
         series=basis?.LinkedPriceSeries;
         return series is not null && basis is not null && _estimate is { } document &&
-            !row.IsSystem && !row.IsGroup && !row.IsVirtual && !row.IsSub && !row.IsAreaSummary && !row.OutOfKp &&
-            !row.Source.ParentPositionId.HasValue && OrdinaryCellMoneyView && EstimateTablePanel.IsVisible &&
-            RowViewIndex.ByPositionId.TryGetValue(row.Id,out var displayed) && ReferenceEquals(displayed,row) &&
+            LinkedPhysicalRootEditor(row) && (series.RootOnlyPrice || SharedSaleLayout) &&
             FinancialBasisCurrent(basis,_scopedCursor) && basis.Original.FixtureNonce==_scopedReadNonce &&
             _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind)==true &&
             _scopedCells?.Numbers.ContainsKey((row.Id,"price"))!=true &&
@@ -178,7 +176,9 @@ public partial class EstimateView
                 RowViewIndex.ByPositionId.TryGetValue(qty.Id,out var shown) && ReferenceEquals(shown,qty) &&
                 linkedQty.CanReserve(identity,basis!.Original,doc,cursor,qty.Source) :
              linkedPrice is not null ? ReferenceEquals(basis,FinancialForEditor([id],"price")) && ReferenceEquals(doc,_estimate) &&
-                ReferenceEquals(linkedRow,((EditableEstimateRow)row).Source) && linkedPrice.CanReserve(basis!.Original,doc,linkedRow!) :
+                row is EditableEstimateRow linkedOwner && ReferenceEquals(linkedRow,linkedOwner.Source) &&
+                RowViewIndex.ByPositionId.TryGetValue(linkedOwner.Id,out var shownPrice) && ReferenceEquals(shownPrice,linkedOwner) &&
+                linkedPrice.CanReserve(basis!.Original,doc,linkedRow!) :
              addressedLane ? ReferenceEquals(basis,_scopedEstimateFinancial) && (mode=="estimate" || costOwner?.Invoke()==true) :
                 ReferenceEquals(basis, mode == "summary" ? _scopedSummaryFinancial : mode == "materials" ? _scopedMaterialsFinancial : null));
         var heldBurst=_scopedCellBurst;

@@ -113,35 +113,47 @@ internal sealed class SqlEstimateIdentityOriginal
         return new(this,changes.Select(c=>c.Native));
     }
 
-    // The contractual rate is outside this identity map, but its exact
-    // logical formula key (and any own quantity predecessor) is not.
+    // Contractual rates are outside this identity map, but their exact
+    // logical formula keys (and any own quantity predecessor) are not.
     // Accept only the native row after the verified financial receipt chain.
-    internal SqlEstimateIdentityOriginal? AfterOwnFinancialRootWorkPrices(string nonce,SqlSectionIdentity owner,
-        IReadOnlyList<(Row Native,SqlWriteAppliedChange? Quantity,SqlWriteValue NativeWork,
-            SqlWriteAppliedChange WorkPrice,SqlWriteAppliedChange Formulas)> changes)
+    internal SqlEstimateIdentityOriginal? AfterOwnFinancialRootRates(string nonce,SqlSectionIdentity owner,
+        IReadOnlyList<(Row Native,SqlWriteAppliedChange? Quantity,SqlMaterialMarkupOriginal Operand,
+            IReadOnlyList<SqlWriteAppliedChange> Rates,SqlWriteAppliedChange Formulas)> changes)
     {
         if(changes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
             changes.Select(c=>c.Native.Id).Distinct().Count()!=changes.Count)return null;
-        foreach(var (native,quantity,nativeWork,work,formulas) in changes)
+        foreach(var (native,quantity,operand,rates,formulas) in changes)
         {
             if(!OwnCompanyLeaf(nonce,owner,native) || native.Manual.Value is not null || Summary(native) ||
-                work.Target!=new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"work_price") ||
-                formulas.Target!=new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"formulas") ||
-                work.Before.Value is not (null or double) || work.After.Value is not double workAfter || !double.IsFinite(workAfter) ||
-                !nativeWork.Equals(work.After) || !Rows.TryGetValue(native.Id,out var prior) ||
+                operand.PositionId!=native.Id || formulas.Target!=new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"formulas") ||
+                rates.Count is <1 or >3 || rates.Select(rate=>rate.Target.Field).Distinct().Count()!=rates.Count ||
+                !Rows.TryGetValue(native.Id,out var prior) ||
                 !prior.Formulas.Equals(formulas.Before) || !native.Formulas.Equals(formulas.After) ||
                 quantity is not null && (quantity.Target!=new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"qty") ||
                     quantity.Before.Value is not (null or double) || quantity.After.Value is not double qtyAfter || !double.IsFinite(qtyAfter) ||
                     !prior.Quantity.Equals(quantity.Before) || !native.Quantity.Equals(quantity.After)) ||
                 !Equals(prior with {Quantity=quantity?.After??prior.Quantity,Formulas=formulas.After},native))return null;
+            foreach(var rate in rates)
+            {
+                var exact=rate.Target.Field switch {
+                    "price"=>operand.Sale.Price,"purchase_price"=>operand.Plan.Price,"work_price"=>operand.WorkPrice,_=>null
+                };
+                if(rate.Target.Entity!=SqlWriteEntity.Position || rate.Target.Id!=native.Id ||
+                    rate.Before.Value is not (null or double) || rate.After.Value is not double after || !double.IsFinite(after) ||
+                    exact is null || !exact.Equals(rate.After))return null;
+            }
             try
             {
                 var map=prior.Formulas;
                 if(quantity is not null)
                     map=SqlFormulaKeyEvidence.Patch(map,"qty",SqlFormulaKeyEvidence.Read(map,"qty"),
                         SqlWriteValue.From(null));
-                map=SqlFormulaKeyEvidence.Patch(map,"work_price",SqlFormulaKeyEvidence.Read(map,"work_price"),
-                    SqlFormulaKeyEvidence.Read(formulas.After,"work_price"));
+                foreach(var rate in rates)
+                {
+                    string field=rate.Target.Field;
+                    map=SqlFormulaKeyEvidence.Patch(map,field,SqlFormulaKeyEvidence.Read(map,field),
+                        SqlFormulaKeyEvidence.Read(formulas.After,field));
+                }
                 // Mixed same-row edits may reorder JSON object keys. The
                 // actual raw bytes are already pinned by the exact receipt.
                 if(!map.Equals(formulas.After) &&

@@ -1586,13 +1586,18 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         displayGroup?.SupportsOwnedSummaryNumericPrice(Field)==true;
     // Read-side discriminator only. A filtered selector never becomes a
     // complete group; its separate full membership must remain in the proof.
-    internal bool IsIndependentSummaryWorkGroup => IsIndependentSummaryWork && !HasMarkupCostDependency &&
+    internal bool IsIndependentSummaryWorkGroup => IsIndependentSummaryWork &&
         RequiresOwnedSummarySaleJournalProof && displayGroup is {IsOwnedSummary:true,Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System};
     internal bool IsIndependentSummaryMaterialPriceGroup => RequiresOwnedSummarySaleJournalProof &&
         Field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) &&
         !markup && !materialsPriceClear && originals.All(o=>o.Identity is
             {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false});
     internal bool IsIndependentSummaryNumericGroup => IsIndependentSummaryWorkGroup || IsIndependentSummaryMaterialPriceGroup;
+    // Actual physical Summary leaf, not a one-member synthetic selector. Only
+    // the ordinary literal writer can share a system group's disjoint lane.
+    internal bool IsIndependentSummaryLaneScalar => IsOrdinaryInputLiteral &&
+        originals[0].Identity.NumericOwner is null && Changes(0).Price.Desired.Value is double &&
+        (IsDirectMaterialsSalePrice || IsDirectMaterialsPurchasePrice || RequiresOwnedSummaryWorkJournalProof);
     internal SqlSectionIdentity? IndependentGroupOwner => originals[0].Identity.NumericOwner;
     internal bool MatchesOwnedSummaryNumericSelection(SqlCostGroupMode mode,long system,string name,string unit,
         IEnumerable<long> displayedIds,IEnumerable<long> fullIds,string? supplier=null) =>
@@ -1602,7 +1607,10 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // selector. Opposite planning-work rates own different scalar keys;
     // two material prices still contend on the physical formulas map.
     internal bool CanComposeIndependentSummaryGroupWith(SqlPurchasePriceKeyCommand other) =>
-        IsIndependentSummaryNumericGroup && other.IsIndependentSummaryNumericGroup && Field!=other.Field &&
+        IsIndependentSummaryNumericGroup && other.IsIndependentSummaryNumericGroup &&
+        // Markup may share the FIFO with a disjoint selector, never the same
+        // cohort: its exact unchanged work_cost is part of the native intent.
+        !HasMarkupCostDependency && !other.HasMarkupCostDependency && Field!=other.Field &&
         Intent.OperationId!=other.Intent.OperationId && Intent.ClientSessionId==other.Intent.ClientSessionId &&
         Intent.ProtocolEpoch==other.Intent.ProtocolEpoch && FixtureNonce==other.FixtureNonce &&
         displayGroup!.Evidence==other.displayGroup!.Evidence && originals.Length==other.originals.Length &&
@@ -1611,13 +1619,26 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     // Reuse the exact same native cohort proof for projection and ordered
     // readback. Different selectors may not silently overlap physical IDs.
-    internal static SqlPurchasePriceKeyCommand[][]? IndependentSummaryGroupCohorts(IEnumerable<SqlPurchasePriceKeyCommand> writers)
+    internal static SqlPurchasePriceKeyCommand[][]? IndependentSummaryGroupCohorts(IEnumerable<SqlPurchasePriceKeyCommand> writers,bool includeOrdinaryScalar=false)
     {
         var cohorts=new Dictionary<SqlWriteExpectation,List<SqlPurchasePriceKeyCommand>>();
         var ids=new HashSet<long>();
+        var scalars=new List<SqlPurchasePriceKeyCommand[]>();
+        var scalarSystems=new HashSet<long>();var groupSystems=new HashSet<long>();
         foreach(var writer in writers)
         {
+            if(includeOrdinaryScalar && writer.IsIndependentSummaryLaneScalar)
+            {
+                var identity=writer.originals[0].Identity;
+                if(!ids.Add(identity.PositionId) || groupSystems.Contains(identity.SystemId))return null;
+                scalarSystems.Add(identity.SystemId);scalars.Add([writer]);continue;
+            }
             if(!writer.IsIndependentSummaryNumericGroup)return null;
+            if(includeOrdinaryScalar && writer.displayGroup is {Mode:SqlCostGroupMode.System,SystemId:long system})
+            {
+                if(scalarSystems.Contains(system))return null;
+                groupSystems.Add(system);
+            }
             if(cohorts.TryGetValue(writer.displayGroup!.Evidence,out var group))
             {
                 if(group.Any(prior=>!writer.CanComposeIndependentSummaryGroupWith(prior)))return null;
@@ -1629,7 +1650,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 cohorts.Add(writer.displayGroup.Evidence,[writer]);
             }
         }
-        return cohorts.Values.Select(g=>g.ToArray()).ToArray();
+        if(scalars.Count!=0 && cohorts.Values.Any(g=>g[0].displayGroup is not {Mode:SqlCostGroupMode.System,IsCompleteOwnedSummarySystem:true} || g[0].IndependentGroupOwner is not null))return null;
+        return cohorts.Values.Select(g=>g.ToArray()).Concat(scalars).ToArray();
     }
 
     // Group-only material originals are not writable KP cells. Verify their

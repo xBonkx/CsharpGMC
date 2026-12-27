@@ -226,7 +226,7 @@ public static class EstimateEditPreview
             var newAmount=edit.Field=="qty"?after.Quantity:after.Sale.Price;
             if(!reservation.Change.Expected.Equals(oldAmount)||!reservation.Change.Desired.Equals(newAmount)||
                 (edit.Field=="qty"?!before.Sale.Price.Equals(after.Sale.Price):!before.Quantity!.Equals(after.Quantity)))return null;
-            return row with {Qty=qty,Price=price,Amount=Money.Amount(qty,price)};
+            return row with {Qty=qty,Price=price,Amount=Money.Amount(qty,price),Formulas=after.Plan.Formulas.Value as string??""};
         }
         // The pure literal route uses the existing checked reader normalization.
         // App financial-root projections supply the actual reservation instead.

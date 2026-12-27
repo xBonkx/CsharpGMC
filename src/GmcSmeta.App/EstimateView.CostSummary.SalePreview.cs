@@ -74,8 +74,11 @@ public partial class EstimateView
         // The worker has already summed exactly the frozen group. A missing-price
         // filter can change its membership, so only paint the rate in that view.
         var label = _summaryMissingOn ? null : preparedMoney;
-        var markup = edit.Row.IsMerged && edit.Field is ("w_ucost" or "w_usell") ? label?.MarkupText : null;
-        Action<PendingCellOutcome> Begin(SummaryRow row)=>row.BeginSalePricePreview(text,edit.Field,markup,
+        var column=edit.Field=="markup"?"w_usell":edit.Field;
+        var markup = edit.Field=="markup" && edit.Row.Kind=="pos"
+            ? SummaryMarkupText(edit.Row.MarkupUnitCost,rates.Uniform)
+            : edit.Row.IsMerged && edit.Field is ("w_ucost" or "w_usell") ? label?.MarkupText : null;
+        Action<PendingCellOutcome> Begin(SummaryRow row)=>row.BeginSalePricePreview(text,column,markup,
             money:label is null?null:new Lazy<SummaryRow?>(()=>label));
         if(burst is null)return BeginSummaryDisplay([edit.Row],Begin,()=>ScopedSummaryInlineAdmissionCurrent(edit));
         if(burst.SummaryGroupLane is not { } lane || !lane.Owner())return null;

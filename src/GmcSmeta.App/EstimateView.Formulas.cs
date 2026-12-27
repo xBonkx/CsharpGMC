@@ -108,7 +108,7 @@ public partial class EstimateView
     }
 
     private bool DirectEstimateNumericCandidate(EditableEstimateRow row,string field)=>
-        (field is ("qty" or "price") || field=="work_price" && FinancialRootEditorReady(row,field,out _)) &&
+        (field is ("qty" or "price") || field is ("work_price" or "purchase_price") && FinancialRootEditorReady(row,field,out _)) &&
         OrdinaryEstimateMoneyOwner && PhysicalRootMoneyView &&
         row is {IsPendingInsert:false,IsVirtual:false,IsGroup:false,IsSystem:false,IsSub:false,IsAreaSummary:false,OutOfKp:false,Source.ParentPositionId:null} &&
         row.Id>0 && ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) &&

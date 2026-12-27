@@ -2056,6 +2056,8 @@ public partial class EstimateView : UserControl
                 token.ThrowIfCancellationRequested();
                 var scopedDisplayed = _scopedCursor;
                 var scopedObserved = _scopedFeedCursor;
+                if(prefetchedScoped is null && !ownedMoveReadback && scopedNonce is not null)
+                    PromoteSoleKnownFirstMaterialsSupplierReadback();
                 var cellReadback = scopedNonce is null ? null : CaptureCellReadback();
                 var attachFloor = _scopedAttachFloor;
                 if(_scopedCellBurst?.ReadbackFailure is {} retainedFailure)

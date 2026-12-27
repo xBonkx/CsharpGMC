@@ -39,6 +39,26 @@ public partial class EstimateView
         ScopedCells originals,IEnumerable<long> ids) => ids.Select(id=>
             (originals.Numbers[(id,"work_sell")],originals.Numbers[(id,"work_cost")])).ToArray();
 
+    private static bool IsScopedSummaryGroupRate(string column) => IsScopedSummaryRate(column) || column=="markup";
+
+    // The automatic FIFO can display a markup only when its typed writer
+    // retained the exact native cost for every reserved member. It cannot
+    // compose with another price in the same selector (including a cost).
+    private static bool ExactSummaryMarkupReservation(CostGroupReservation reservation, SqlPurchasePriceKeyCommand number)
+    {
+        if(number.HasMarkupCostDependency!=reservation.SummaryMarkup)return false;
+        if(!reservation.SummaryMarkup)return true;
+        var costs=number.Intent.Expectations.Where(e=>e.Target.Entity==SqlWriteEntity.Position &&
+            e.Target.Field=="work_cost").ToDictionary(e=>e.Target.Id,e=>e.Expected);
+        return costs.Count==reservation.MemberIds.Length && reservation.MemberIds.All(id=>
+            reservation.Originals.Numbers.TryGetValue((id,"work_cost"),out var original) &&
+            costs.TryGetValue(id,out var expected) && expected.Equals(original.Value));
+    }
+
+    private static Action<PendingCellOutcome>? BeginEnteredSummaryGroupMarkup(ScopedSummaryInlineEdit edit,string input) =>
+        SummaryMarkupInput.Parse(input) is decimal percent
+            ? edit.Row.BeginSalePricePreview(edit.Row.WorkSellText,"w_usell",markup:NumberText.QtyText(percent)) : null;
+
     private static bool ExplicitSummaryMarkupRows(IEnumerable<SummaryRow> rows)=>rows.All(row=>
         row.Kind=="pos" && row.MemberIds is [var id] && id==row.PositionId);
 

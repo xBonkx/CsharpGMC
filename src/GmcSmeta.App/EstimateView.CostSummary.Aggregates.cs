@@ -26,6 +26,7 @@ public partial class EstimateView
     {
         internal bool AwaitStandaloneGroup { get; init; }
         internal SqlWritePreparedCommand? DisplayWriter { get; init; }
+        internal int MountedSlot { get; init; } = -1;
         internal Func<bool>? FilteredSystemDisplayCurrent { get; init; }
         internal (SqlPurchasePriceKeyCommand[] Writers,IReadOnlyDictionary<long,CostSummaryRow> Rows)? GroupCombined { get; init; }
         internal Task<SharedSaleFrame?>? EstimateSale { get; set; }
@@ -320,10 +321,10 @@ public partial class EstimateView
 
     private Action<PendingCellOutcome>? WithSummaryAggregate(Action<PendingCellOutcome>? cell,
         SqlWritePreparedCommand prepared, IReadOnlyDictionary<long, CostSummaryRow>? rows, SummaryRow? priceOwner = null,
-        Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null,bool deferRefresh=false,SummarySingleWorkDisplay? sharedDisplay=null)
+        Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null,bool deferRefresh=false,SummarySingleWorkDisplay? sharedDisplay=null,int mountedSlot=-1)
     {
         rows ??= new Dictionary<long, CostSummaryRow>();
-        var draft=PrepareSummaryMoneyDraft(prepared,rows,priceOwner);
+        var draft=PrepareSummaryMoneyDraft(prepared,rows,priceOwner) with {MountedSlot=mountedSlot};
         if(draft.Complete && rows.Count==1 && _costSummaryData is {} data &&
             _scopedCellBurst is {SupersededOwnRead:{Mode:"summary",Count:1},Accepted:[var text,var number]} mixed &&
             text.Id==number.Id && ReferenceEquals(number.Command,prepared) && OwnCellReceipt(mixed,text) &&
@@ -420,7 +421,9 @@ public partial class EstimateView
                 ReferenceEquals(rows,SummaryGrid.ItemsSource) && ScopedSummaryInlineAdmissionCurrent(edit) &&
                 SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(),options);
         }
-        if (!_summaryMoneyDrafts.TryAdd(id, draft with { FinishIdleRow = CaptureSummaryDisplayIdleRow(prepared, baseline),AwaitStandaloneGroup=awaitingStandalone,DisplayWriter=prepared,FilteredSystemDisplayCurrent=filteredCurrent })) return cell;
+        var slot=draft.PriceOwner is {} leaf ? SummaryMountedAt(leaf,draft.MountedSlot)?draft.MountedSlot :
+            SummaryMountedAt(leaf,_summaryLastMountedSlot)?_summaryLastMountedSlot:-1 : -1;
+        if (!_summaryMoneyDrafts.TryAdd(id, draft with { FinishIdleRow = CaptureSummaryDisplayIdleRow(prepared, baseline),AwaitStandaloneGroup=awaitingStandalone,DisplayWriter=prepared,FilteredSystemDisplayCurrent=filteredCurrent,MountedSlot=slot })) return cell;
         if (draft.PriceOwner is { } priceOwner) UpdateSummaryCombinedPrice(priceOwner, baseline.AmountSnapshot.Data, preparedPaint,sharedDisplay);
         if(!deferRefresh && !awaitingStandalone) RefreshSummaryMoneyDrafts(baseline);
         return outcome =>
@@ -556,7 +559,7 @@ public partial class EstimateView
         foreach(var reservation in lane.Reservations.Take(burst.Accepted.Count))
         {
             var slot=reservation.SummarySlot;
-            if(reservation.Key.Mode!=SqlCostGroupMode.Same || reservation.Row is not SummaryRow row ||
+            if(reservation.Key?.Mode!=SqlCostGroupMode.Same || reservation.Row is not SummaryRow row ||
                 slot<0 || slot>=grid.Items.Count || !ReferenceEquals(grid.Items[slot],row) ||
                 !reservation.MemberIds.AsSpan().SequenceEqual(row.MemberIds) ||
                 SummaryGroupKey(row,"same")!=reservation.Key)return null;
@@ -898,7 +901,8 @@ public partial class EstimateView
             var groupWorkContract=_contractId;
             bool ExactGroupDraft(SummaryMoneyDraft candidate) =>
                 candidate is {Complete:true,Text:false,
-                    DisplayWriter:{Adapter:SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} command} groupWriter} &&
+                    DisplayWriter:{Adapter:SqlPurchasePriceKeyCommand command} groupWriter} &&
+                (command.IsIndependentSummaryNumericGroup || command.IsIndependentSummaryLaneScalar) &&
                 ReferenceEquals(command.Intent,groupWriter.Intent) &&
                 ReferenceEquals(candidate.Inputs,groupWriter.Intent.Changes);
             var groupWorkDrafts=OrdinaryEstimateMoneyOwner && SameContractBasis() &&
@@ -933,7 +937,7 @@ public partial class EstimateView
                 {
                     var byWriter=groupWorkDrafts.ToDictionary(d=>(SqlPurchasePriceKeyCommand)d.DisplayWriter!.Adapter);
                     if(SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(groupWorkDrafts.Select(d=>
-                        (SqlPurchasePriceKeyCommand)d.DisplayWriter!.Adapter)) is not {} cohorts)return default;
+                        (SqlPurchasePriceKeyCommand)d.DisplayWriter!.Adapter),includeOrdinaryScalar:true) is not {} cohorts)return default;
                     foreach(var cohort in cohorts)
                     {
                         token.ThrowIfCancellationRequested();

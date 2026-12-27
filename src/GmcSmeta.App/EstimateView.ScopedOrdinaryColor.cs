@@ -13,7 +13,7 @@ public partial class EstimateView
         burst.FinancialRootBasis is not null && burst.FinancialTextReservations?.Keys.Any(k=>k.Field=="cost_color")==true;
 
     private bool CanEditAfterCompanyColor(ScopedCellBurst burst, EditableEstimateRow row,string? field) =>
-        PhysicalRootMoneyView && _visibleEstimateMode=="estimate" && field is ("qty" or "price" or "purchase_price") &&
+        PhysicalRootMoneyView && _visibleEstimateMode=="estimate" && field is ("qty" or "price" or "purchase_price" or "work_price") &&
         row is { IsVirtual:false, IsSystem:false, IsGroup:false, IsSub:false,
             IsAreaSummary:false, OutOfKp:false, Source.ParentPositionId:null } &&
         ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) &&
@@ -34,10 +34,25 @@ public partial class EstimateView
 
     private bool CanEditAfterDirectColor(ScopedCellBurst burst, EditableEstimateRow row, string? field) =>
         PhysicalRootMoneyView && _visibleEstimateMode=="estimate" &&
-        SqlEstimateIdentityCommand.IsPlainTextNumberField(field) && row is { IsVirtual:false, IsSystem:false, IsGroup:false, IsSub:false,
+        (field is ("note" or "name" or "unit") || SqlEstimateIdentityCommand.IsPlainTextNumberField(field)) &&
+        row is { IsVirtual:false, IsSystem:false, IsGroup:false, IsSub:false,
             IsAreaSummary:false, OutOfKp:false, Source.ParentPositionId:null } &&
         ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) &&
         IndependentRootCandidate(burst,row.Id,field,"estimate");
+
+    // The actual next FIFO slot must still own its disjoint original. Name/unit
+    // enqueue directly, whereas the numbers and note use AcceptScopedCellBurst.
+    private bool CanAppendAfterDirectColor(ScopedCellBurst burst,SqlWritePreparedCommand prepared,string field) =>
+        prepared.Intent.Changes.LastOrDefault()?.Target.Field==field &&
+        (prepared.Adapter switch
+        {
+            SqlPurchasePriceKeyCommand colorNext => colorNext.IsOrdinaryInputLiteral ||
+                field=="purchase_price" && colorNext.IsOrdinaryProtectedNumber &&
+                prepared.Intent.Changes is [{Target.Field:"formula_purchase_price",Expected.Value:null,Desired.Value:null},_],
+            SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true} => field=="note",
+            SqlEstimateIdentityCommand => field is "name" or "unit",
+            _ => false
+        }) && CanAppendIndependentRootInput(burst,prepared,"estimate");
 
     // A one-row palette click reserves its actual independent owner.
     // Company roots share the financial text lane; larger selections,

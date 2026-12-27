@@ -1782,7 +1782,7 @@ public partial class EstimateView
                 ()=>ScopedSummaryInlineAdmissionCurrent(edit)) is null || _summarySalePreviewOwner is not { Cells.Count: 1 } first)
                 return null;
             burst.SummaryPrices = first;
-            return WithSummaryAggregate(first.Cells[0], prepared, money, edit.Row, composed,deferRefresh:alreadyPrepared is not null,sharedDisplay:sharedDisplay);
+            return WithSummaryAggregate(first.Cells[0], prepared, money, edit.Row, composed,deferRefresh:alreadyPrepared is not null,sharedDisplay:sharedDisplay,mountedSlot:edit.MountedSlot);
         }
         if (!ReferenceEquals(token, _summarySalePreviewOwner)) return null;
         var complete = edit.Row.BeginSalePricePreview(text, edit.Field, money: ScalarMoney());
@@ -1792,13 +1792,13 @@ public partial class EstimateView
             return null;
         }
         token.Cells.Add(complete);
-        return WithSummaryAggregate(complete, prepared, money, edit.Row, composed,deferRefresh:alreadyPrepared is not null,sharedDisplay:sharedDisplay);
+        return WithSummaryAggregate(complete, prepared, money, edit.Row, composed,deferRefresh:alreadyPrepared is not null,sharedDisplay:sharedDisplay,mountedSlot:edit.MountedSlot);
     }
 
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)
     {
         if (_scopedCellBurst?.SummaryGroupLane is not null) return SummaryGroupWorkAvailable(row,column);
-        if (_scopedCellBurst is not null) return SummaryBurstScalarReady(row, column);
+        if (_scopedCellBurst is not null) return SummaryBurstScalarReady(row,column) || SummaryGroupWorkAvailable(row,column);
         if (SummaryFinancialRoot(row,column,estimate) is not null) return true;
         if (ScopedSummarySingleWorkBasis(row, column, estimate) is not null) return true;
         if (ScopedSummaryCompanyQuantityBasis(row, column, estimate) is not null) return true;
@@ -2002,6 +2002,8 @@ public partial class EstimateView
     // SummaryRow is a record. A value-equal replacement can already own the
     // collection while WPF is still ending the old container's edit.
     private int _summaryLastMountedSlot = -1;
+    private bool SummaryMountedAt(SummaryRow row,int slot) => SummaryGrid.ItemsSource is ObservableCollection<SummaryRow> current &&
+        (uint)slot<(uint)current.Count && ReferenceEquals(current[slot],row);
     private bool SummaryRowMounted(SummaryRow row)
     {
         if (SummaryGrid.ItemsSource is not ObservableCollection<SummaryRow> current) return false;
@@ -2057,6 +2059,8 @@ public partial class EstimateView
         ScopedFinancialBasis? SingleSaleBasis, SqlMaterialMarkupOriginal? SinglePlanOriginal, SqlEstimateIdentityOriginal? CostTabIdentity = null)
     {
         internal string? NativeLiteral { get; set; }
+        internal int MountedSlot { get; init; } = -1;
+        internal bool GroupLanePhysical { get; init; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
         internal CostCurrentSummaryQuantityRole? CostCurrentQuantity { get; init; }
         internal SummaryFinancialRootOffer? FinancialRoot { get; init; }
@@ -2155,7 +2159,7 @@ public partial class EstimateView
         !_summarySearchDirty && !_summaryProjection.IsPending && !_summarySearchProjection.IsPending &&
         _summaryDeferredRows is null &&
         ScopedSummaryInlinePublicationCurrent(edit, edit.Row, edit.Column) &&
-        !SummaryKnownDerivedArea(edit.Row,edit.Field) && SummaryRowMounted(edit.Row) && edit.Unfiltered == ScopedSummaryUnfiltered &&
+        !SummaryKnownDerivedArea(edit.Row,edit.Field) && (SummaryMountedAt(edit.Row,edit.MountedSlot) || SummaryRowMounted(edit.Row)) && edit.Unfiltered == ScopedSummaryUnfiltered &&
         ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers) &&
         (edit.ScalarSupplier is null || ReferenceEquals(edit.ScalarSupplier, SummarySupplierScalarLeaf(edit.Row, edit.Field))) &&
         (edit.SingleSaleBasis is null || ReferenceEquals(edit.SingleSaleBasis, _scopedSummaryFinancial)) &&
@@ -2474,7 +2478,7 @@ public partial class EstimateView
                 ShowSummaryFamilyQuantityRefusal(e,familyReason);
             return;
         }
-        if (_inputReadback is not null && _scopedCellBurst?.GroupLane is not null &&
+        if (_inputReadback is not null && _scopedCellBurst is not null &&
             ReferenceEquals(sender, SummaryGrid) && e.Row.Item is SummaryRow candidateGroup &&
             ReferenceEquals(SummaryGrid.ItemContainerGenerator.ItemFromContainer(e.Row),candidateGroup) &&
             SummaryCommandPolicy.CanEdit(candidateGroup.Kind,column,candidateGroup.IsTransport,candidateGroup.IsWork,
@@ -2540,7 +2544,7 @@ public partial class EstimateView
         // A nonempty search can change to another nonempty search while the
         // old editor still owns its row; Unfiltered alone cannot detect that
         // retired selector. Capture the existing filter generation for rates.
-        var groupRate = IsScopedSummaryRate(column) && SummaryGroupKey(row,_summaryMode) is not null;
+        var groupRate = IsScopedSummaryGroupRate(column) && (SummaryGroupKey(row,_summaryMode) is not null || _scopedCellBurst?.SummaryGroupLane is not null);
         var filteredCompanyWork = !ScopedSummaryUnfiltered && column is ("w_ucost" or "w_usell") &&
             CurrentCompanyWorkRoot(row,ScopedSummaryNumericField(column)!) is not null;
         var root = _estimate is { } rootEstimate ? SummaryFinancialRoot(row,column,rootEstimate) : null;
@@ -2560,6 +2564,8 @@ public partial class EstimateView
                     ScopedSummarySingleWorkBasis(row, column, estimate) : null, singlePlan, costTabIdentity)
         {
             FinancialRoot = root, Session = _scopedSession, CostCurrentQuantity=currentQuantity,
+            MountedSlot=SummaryMountedAt(row,_summaryLastMountedSlot)?_summaryLastMountedSlot:-1,
+            GroupLanePhysical=_scopedCellBurst?.SummaryGroupLane is not null && _summaryMode=="kp" && row.Kind=="pos" && IsScopedSummaryRate(column),
             // Markup shares the sale target, but its editor shows a percent.
             NativeLiteral = column=="markup" && root?.Previous is not null ? row.PreviewMarkupText :
                 column!="markup" && ScopedSummaryNumericField(column) is {} rootField
@@ -2567,7 +2573,7 @@ public partial class EstimateView
             CompanyQuantityBasis = _estimate is { } current ? ScopedSummaryCompanyQuantityBasis(row, column, current) : null,
             SingleWorkSupplier = SingleSummaryWorkSupplier(row, column),
             ScalarSupplier = SummarySupplierScalarLeaf(row, column),
-            IsComplexGroup = row.IsMerged || row.IsSystemHeader || _summaryMode=="same" && IsScopedSummaryRate(column),
+            IsComplexGroup = row.IsMerged || row.IsSystemHeader || _summaryMode=="same" && IsScopedSummaryGroupRate(column),
             GroupIdentitySort = groupIdentity ? _summarySort : null,
             Selector = SummaryEditSelector.Capture(row),
             RecoveryLabel = row.Name
@@ -2720,7 +2726,7 @@ public partial class EstimateView
             // etc.). Its cancelled CellEditEnding otherwise blocks the very
             // readback it needs. Preserve only this actual unsubmitted editor,
             // never enqueue its raw value against a replacement snapshot.
-            if(!ReferenceEquals(draft,exactOrigin) || !draft.IsComplexGroup || !IsScopedSummaryRate(column) ||
+            if(!ReferenceEquals(draft,exactOrigin) || !draft.IsComplexGroup && !draft.GroupLanePhysical || !IsScopedSummaryGroupRate(column) ||
                 ScopedSummaryNumericField(column) is not {} field ||
                 _scopedCellBurst is not {Running:false,SummaryGroupLane:not null} terminal ||
                 !ReferenceEquals(terminal.Document,_estimate) || !ReferenceEquals(terminal.Cursor,draft.Owner) ||
@@ -2728,8 +2734,9 @@ public partial class EstimateView
                 draft.Contract!=_contractId || draft.Nonce!=_scopedReadNonce || draft.Connection!=_sqlConnectionString ||
                 !CompleteIdleCostGroupLane(terminal,"summary"))return false;
             var unchanged=CostEditorUnchanged(draft.NativeLiteral,draft.OriginalText,raw);
-            if(!unchanged && (raw.Trim().Length!=0 && NumberText.Parse(raw) is null ||
-                !PreserveComplexCostDraft(draft.MemberIds,field,raw,draft.RecoveryLabel,draft.RecoveredDraft,
+            if(!unchanged && ((column=="markup"?SummaryMarkupInput.Parse(raw) is null:
+                    raw.Trim().Length!=0 && NumberText.Parse(raw) is null) ||
+                !PreserveComplexCostDraft(draft.MemberIds,column=="markup"?"markup":field,raw,draft.RecoveryLabel,draft.RecoveredDraft,
                     value=>draft.RecoveredDraft=value,"Правка не отправлена: ожидается сверка предыдущей группы Сводной.")))return false;
             ClearEdit(draft);ResolvedNativeEditor(raw);
             if(!unchanged)SetStatus("Ввод не отправлен; значение сохранено в «Несохранённых правках». Повторите после сверки.",true);
@@ -2917,7 +2924,7 @@ public partial class EstimateView
                 }
                 if (IsScopedSummaryRate(column))
                 {
-                    if(edit.IsComplexGroup && TryQueueSummaryGroupWork(edit,text,()=>HandedOff(edit,text)) is bool grouped)
+                    if(TryQueueSummaryGroupWork(edit,text,()=>HandedOff(edit,text)) is bool grouped)
                     {
                         if(!grouped)RefuseUnsubmittedSummaryInput();
                         else e.Cancel=false;
@@ -2951,6 +2958,13 @@ public partial class EstimateView
                 }
                 if (column == "markup")
                 {
+                    if(edit.IsComplexGroup && TryQueueSummaryGroupWork(edit,text,()=>HandedOff(edit,text)) is bool grouped)
+                    {
+                        if(!grouped)RefuseUnsubmittedSummaryInput();
+                        else e.Cancel=false;
+                        return;
+                    }
+                    if(_scopedCellBurst is not null){RefuseUnsubmittedSummaryInput();return;}
                     HandedOff(edit,text);
                     _ = IsScopedSummarySupplierMarkup(row, column)
                         ? SubmitSupplierSummaryMarkupInputAsync(edit, text)

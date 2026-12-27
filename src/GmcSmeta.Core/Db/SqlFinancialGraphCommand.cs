@@ -584,7 +584,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         if (o.IsNumberedMain && !o.EstimateCells && (inputs.Count != 1 || !nullActPriceIsZero || !SupportsCell(o,inputs.Keys.Single(),field)))
             throw new SqlWriteDependencyException("Для приложения с номером доступна только цена одной строки.");
         var (direct,witnesses)=PrepareFinancialCellBatch(o,field,inputs,preserveFormulaMap:companySaleRows is not null || preserveLiteralFormulaMap,
-            exactWorkPriceKey:addressedFinancialRoot?.Field=="work_price");
+            exactRateKey:addressedFinancialRoot?.ExactRateKey==true);
         var linkedIds=direct.Where(c=>c.Target.Field=="price" &&
             (c.Expected.Value is null?(decimal?)null:Convert.ToDecimal(c.Expected.Value,CultureInfo.InvariantCulture)) !=
             (c.Desired.Value is null?(decimal?)null:Convert.ToDecimal(c.Desired.Value,CultureInfo.InvariantCulture))).Select(c=>c.Target.Id).ToHashSet();
@@ -595,7 +595,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         var expected=historical is not null ? o.Graph.ProjectCell(direct.Single(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Id==historical.Id && c.Target.Field=="price")) : addressedPurchase is not null
             ? o.Graph.ProjectCell(direct.Single(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Id==addressedPurchase.Position && c.Target.Field=="purchase_price"))
             : addressedFinancialRoot is not null
-                ? addressedFinancialRoot.Field=="work_price"?o.Graph.ProjectCells(direct):
+                ? addressedFinancialRoot.ExactRateKey?o.Graph.ProjectCells(direct):
                     o.Graph.ProjectCell(direct.Single(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Id==addressedFinancialRoot.Position && c.Target.Field==addressedFinancialRoot.Field))
                 : addressedLinkedSale is not null ? addressedLinkedSale.ProjectExpected(direct)
                 : SqlLinkedFinancialGraph.ProjectPlanned(o.Graph,direct,nullActPriceIsZero,refresh,linkedIds);
@@ -699,7 +699,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     // transaction-specific. A reviewed mixed workbook can combine its
     // complete batches in one graph and journal without a second writer.
     private static (List<SqlWriteChange> Direct,List<SqlWriteChange> Witnesses) PrepareFinancialCellBatch(
-        SqlFinancialGraphOriginal o,string field,IReadOnlyDictionary<long,string> inputs,bool preserveFormulaMap=false,bool exactWorkPriceKey=false)
+        SqlFinancialGraphOriginal o,string field,IReadOnlyDictionary<long,string> inputs,bool preserveFormulaMap=false,bool exactRateKey=false)
     {
         var witnesses=new List<SqlWriteChange>();var direct=new List<SqlWriteChange>();
         foreach(var pair in inputs)
@@ -707,7 +707,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             Own(o,pair.Key);
             var target=new SqlWriteTarget(SqlWriteEntity.Position,pair.Key,field);var ft=new SqlWriteTarget(SqlWriteEntity.Position,pair.Key,"formulas");
             var old=o.Graph.Cells[target];var raw=o.Graph.Cells[ft];
-            var next=exactWorkPriceKey?AddressedFinancialRoot.PrepareWorkPrice(old,raw,pair.Value):
+            var next=exactRateKey?AddressedFinancialRoot.PrepareEstimateRate(field,old,raw,pair.Value):
                 SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,pair.Value,field,
                 preserveLiteralFormulaMap:preserveFormulaMap);
             witnesses.Add(new(target,old,next.Price));witnesses.Add(new(ft,raw,next.Formulas));

@@ -914,6 +914,90 @@ public partial class EstimateView
         }
     }
 
+    // One existing directory supplier on an ordinary vacant root can lead
+    // the same FIFO as unrelated prices. Do not start a new-name/company/
+    // group assignment here; and require the isolated addressed read owner.
+    private bool TryStartKnownFirstMaterialsSupplier(SqlWritePreparedCommand prepared,MaterialsRow row,
+        ScopedMaterialsSupplierBasis basis,SqlMaterialSupplierAbsence absence,SqlSupplierChoice choice,Func<bool> selectionCurrent)
+    {
+        if(_scopedCellBurst is not null || _materialsMode!="kp" || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null ||
+            _estimate is not {Locked:false} document || !ScopedEstimateReady(document) || _scopedCursor is not {IsPartial:false} floor ||
+            _scopedReadNonce is not {} nonce || _scopedEstimateIdentity is not {} identity ||
+            !ReferenceEquals(_scopedIdentityCursor,floor) || _scopedCells is null ||
+            _scopedEstimateFinancial is not {} parent || !FinancialBasisCurrent(parent,floor) ||
+            _scopedMaterialsFinancial is not {} financial || !FinancialBasisCurrent(financial,_scopedMaterialsCursor) ||
+            parent.Original.Identity!=identity.Owner || financial.Original.Identity!=identity.Owner ||
+            _materialsData is not {Locked:false} data || MaterialsGrid is not {} grid ||
+            !selectionCurrent() || HasGridEdit(grid) || row is not {IsGroup:false,IsSub:false,HasChildren:false,
+                Source:{ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false,Supplier.Length:0} native} ||
+            row.PositionId!=absence.PositionId || !_materialsById.TryGetValue(row.PositionId,out var displayed) || !ReferenceEquals(native,displayed) ||
+            prepared.Adapter is not SqlMaterialSupplierCreateCommand {IsKnownFirstMaterialRoot:true,IsOwnedMaterialCreation:true} creation ||
+            !creation.MatchesFrozenIndependentFirstMaterial(identity,absence) ||
+            !ScopedQueueIntentCurrent(prepared,_sqlConnectionString,nonce,floor.ProtocolEpoch))return false;
+        var source=grid.ItemsSource;var order=_materialsOrderVersion;var load=_materialsLoadVersion;
+        var paint=new MaterialPaintOwner(_materialsFeedVisit,_contractId,nonce,data);
+        var session=_scopedSession;var connection=_sqlConnectionString;var id=row.PositionId;
+        bool Owner()=>paint.Current(this) && OrdinaryEstimateMoneyOwner && _materialsMode=="kp" &&
+            session==_scopedSession && connection==_sqlConnectionString && ReferenceEquals(floor,_scopedCursor) &&
+            ReferenceEquals(parent,_scopedEstimateFinancial) && ReferenceEquals(financial,_scopedMaterialsFinancial) &&
+            ReferenceEquals(basis,_scopedMaterialsSupplier) && ReferenceEquals(basis.Cursor,_scopedMaterialsCursor) &&
+            ReferenceEquals(basis.Cursor,_materialsFeedBasis) && basis.Cursor.IsSameCompletedCheckpoint(floor) &&
+            _materialsFeedObserved?.IsSameCompletedCheckpoint(basis.Cursor)==true &&
+            basis.Absent.TryGetValue(id,out var held) && held==absence && ReferenceEquals(identity,_scopedEstimateIdentity) &&
+            _materialsRevision==_serverRevision && !_materialsLoading && !_materialsBusy && !_materialsSearchDirty && !_materialsFilterDeferred &&
+            !_materialsProjection.IsPending && !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending &&
+            _scopedFeedKinds is {} kinds && _materialsFeedKinds?.SetEquals(kinds)==true &&
+            kinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) && kinds.Contains(SqlProcurementFieldCommand.FixtureKind) &&
+            order==_materialsOrderVersion && load==_materialsLoadVersion && ReferenceEquals(grid,MaterialsGrid) &&
+            ReferenceEquals(source,grid.ItemsSource) && ReferenceEquals(native,row.Source) && GridSelectionScope.IsCurrentRow(grid,row);
+        if(!Owner())return false;
+        var burst=new ScopedCellBurst(document,floor,nonce,connection,null){CostTabOwner=Owner,CanProjectEstimateMoney=false};
+        var recovery=_cellRecovery.Begin([id],"supplier",choice.Name,row.Name);
+        if(!EnqueueScopedBurstInput(burst,id,"supplier",choice.Name,row.Name,prepared,()=>
+        {
+            if(!Owner())return null;
+            var settle=PaintMaterialsCell(row,choice.Name,MaterialDisplayCell.Supplier,paint);
+            return settle is null?null:outcome=>settle(outcome==PendingCellOutcome.Uncertain?PendingCellOutcome.Rejected:outcome);
+        },CaptureCostGridIdleRow(grid,row,Owner),preparedRecovery:recovery))
+        {
+            const string reason="Поставщик не отправлен; исходные данные изменились.";
+            _cellRecovery.RecordFailure(recovery,false,reason);
+            SetStatus(reason,true);ScheduleCellRecoveryReport();
+        }
+        return true; // once attempted, never send a second command via the standalone route
+    }
+
+    // At the guarded readback entry (after any actual next editor/slot),
+    // a sole confirmed supplier ticket can use the original addressed ACK.
+    // History has already been recorded once by the FIFO collector.
+    private void PromoteSoleKnownFirstMaterialsSupplierReadback()
+    {
+        if(!_saveAwaitingReadback || _scopedWritePending || System.Threading.Volatile.Read(ref _pendingWrites)!=0 || ScopedQueuePending!=0 ||
+            _inputReadback is not null || _scopedConfirmedReadback is not null || _scopedStageReadbacks.Count!=0 ||
+            _materialsSupplierPublication is not null || HasGridEdit(MaterialsGrid) ||
+            _scopedCellBurst is not {Running:false,Accepted:[var first],Next:1,Arrival:null,GroupLane:null,
+                SupersededOwnRead:null,ReadbackFailure:null} burst || burst.Pending.Count!=0 ||
+            !burst.Preparation.IsCompletedSuccessfully || _scopedEstimateIdentity is not {} identity ||
+            !OrdinaryMixedRootLane(burst,identity,"materials") || !ScopedCellBurstCurrent(burst,"materials",readingOwn:true) ||
+            first.Field!="supplier" || first.Command.Adapter is not SqlMaterialSupplierCreateCommand
+                {IsKnownFirstMaterialRoot:true,IsOwnedMaterialCreation:true} creation || !ReferenceEquals(creation.Intent,first.Command.Intent) ||
+            _scopedMaterialsSupplier?.Absent.TryGetValue(first.Id,out var absence)!=true ||
+            !creation.MatchesFrozenIndependentFirstMaterial(identity,absence) ||
+            _scopedCellReadbacks.Count!=1 || _scopedCellReadbackEpoch!=burst.Cursor.ProtocolEpoch ||
+            !OwnCellReceipt(burst,first) || first.ConfirmedReceipt is not {GeneratedIdentity:{},Changes:[var delta]} receipt ||
+            delta.Target.Id!=first.Id || delta.Target.Field!="material_supplier_creation" ||
+            _acceptedCellTab is not {Navigated:false} tab || !ReferenceEquals(tab.Burst,burst))return;
+
+        // Move the existing exact receipt, not the command/history. From here
+        // the normal standalone verification and addressed Materials reader
+        // own it. Failed/unknown or a longer burst never enters this branch.
+        _scopedConfirmedReadback=(first.Command,receipt,true,null);
+        _scopedCellReadbacks.Remove(delta.Target);
+        _scopedCellReadbackEpoch=null;
+        _scopedCellBurst=null;
+        RetireAcceptedCellTab();
+    }
+
     private async Task AssignScopedMaterialsSupplierAsync()
     {
         var ids = ScopedMaterialsSupplierSelectedIds();
@@ -1102,10 +1186,11 @@ public partial class EstimateView
                     : SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) && choice is not null
                         ? SqlMaterialSupplierCreateCommand.Create(nonce, first, choice, operation, _scopedSession)
                         : SqlMaterialSupplierCreateCommand.CreateByName(nonce, first, dialog.Value, operation, _scopedSession);
-                await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
-                    "Поставщик материалов", "supplier", dialog.Value,
-                    ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
-                        MenuSelectionCurrent());
+                var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                bool OwnerBeforeAdmission()=>contextCurrent() && _visibleEstimateMode=="materials" && MenuSelectionCurrent();
+                if(selection is [var firstRow] && SqlSupplierChoice.TryResolveDirectoryName(basis.Directory,dialog.Value,out var knownChoice) &&
+                    knownChoice is not null && TryStartKnownFirstMaterialsSupplier(prepared,firstRow,basis,first,knownChoice,OwnerBeforeAdmission))return;
+                await SubmitMaterialsMenuEditAsync(prepared, ids,"Поставщик материалов","supplier",dialog.Value,OwnerBeforeAdmission);
             }
             else if (firstBatch is not null && dialog.Value.Trim().Length != 0)
             {

@@ -435,9 +435,10 @@ public static partial class SqlServerCostSummary
         // Its native keyed rates use the same parent calculator, not a second
         // grouped sale formula. Plan and planning work are not billable inputs.
         var groupSeries=summary is not null && fifo is {Count:>=1 and <=SqlWriteQueueMode.MaxPendingCommands} && fifo.All(w=>
-            w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} n && ReferenceEquals(w.Intent,n.Intent)) &&
+            w.Adapter is SqlPurchasePriceKeyCommand n && (n.IsIndependentSummaryNumericGroup || n.IsIndependentSummaryLaneScalar) && ReferenceEquals(w.Intent,n.Intent)) &&
+            fifo.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true}) &&
             DisjointMaterialScopes(fifo,new(new(SqlWriteEntity.Contract,estimate.ContractId,"kind"),SqlWriteValue.From("kp"))) &&
-            SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(fifo.Select(w=>(SqlPurchasePriceKeyCommand)w.Adapter)) is not null
+            SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(fifo.Select(w=>(SqlPurchasePriceKeyCommand)w.Adapter),includeOrdinaryScalar:true) is not null
             ? fifo.ToDictionary<SqlWritePreparedCommand,IReadOnlyList<SqlWriteChange>,SqlWritePreparedCommand>(
                 w=>w.Intent.Changes,w=>w,ReferenceEqualityComparer.Instance):null;
         var formulas = new Dictionary<long,(SqlWritePreparedCommand Writer, SqlWriteChange Key, string Field)>();

@@ -572,7 +572,7 @@ public partial class EstimateView
     {
         if(burst.FinancialRootBasis is not {} parent || parent.FinancialRoots is not {} parentSeries ||
             burst.CompanyRows is not {} ids || mode is not ("materials" or "summary") ||
-            burst.FinancialReservations?.Any(r=>r.Field=="work_price")==true)return null;
+            burst.FinancialReservations?.Any(r=>r.Field=="work_price" || r.PriceFormulaKey)==true)return null;
         var basis=mode=="materials" ? _scopedMaterialsFinancial : _scopedSummaryFinancial;
         if(basis is null || basis.FinancialRoots is not {} costSeries || !FinancialRootBasisCurrent(basis,mode))return null;
         // A warm sibling is not a writable arrival: require its exact native
@@ -922,12 +922,14 @@ public partial class EstimateView
             return source.FinancialRoots!.TryProjectAfterConfirmedLabel(source.Original,identity,id,field,input,
                 first.Command,first.Completion.Result.ScopedResult,_scopedSession,out reservation);
         return source.FinancialRoots!.TryProject(source.Original,id,field,input,prior,out reservation) &&
-            reservation is not null && ReturnedFinancialRootScopeCurrent(source,reservation);
+            reservation is not null && (!reservation.PriceFormulaKey || _visibleEstimateMode=="estimate" && _financialRootPassive is null) &&
+            ReturnedFinancialRootScopeCurrent(source,reservation);
     }
 
     private bool FinancialRootReservationCurrent(ScopedFinancialBasis basis,long id,string field,string input,
         FinancialReservation reservation) =>
         reservation.Position==id && reservation.Field==field && reservation.Input==input &&
+        (!reservation.PriceFormulaKey || _visibleEstimateMode=="estimate" && _financialRootPassive is null) &&
         TryFinancialRootLatest(basis,id,out var prior) &&
         FinancialRootCommandBasis(basis) is {} source &&
         source.FinancialRoots?.OwnsReservation(source.Original,reservation,prior)==true &&
@@ -1130,7 +1132,7 @@ public partial class EstimateView
     private bool CanAppendFinancialRootInputs(ScopedCellBurst burst,SqlWritePreparedCommand next)
     {
         var roots=next.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position &&
-            c.Target.Field is "price" or "purchase_price" or "qty" or "work_cost" or "work_sell" or "note" or "cost_note" or "name" or "unit").ToArray();
+            c.Target.Field is "price" or "purchase_price" or "qty" or "work_price" or "work_cost" or "work_sell" or "note" or "cost_note" or "name" or "unit").ToArray();
         return roots is [var root] && CanAppendFinancialRootInputs(burst,next,root.Target.Id,root.Target.Field);
     }
 }

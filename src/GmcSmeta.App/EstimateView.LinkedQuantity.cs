@@ -34,6 +34,13 @@ public partial class EstimateView
         return proof is null ? basis : basis with {LinkedQuantities=proof};
     }
 
+    // A settled sorted/filtered/flat view still binds the same physical root.
+    // The particular linked series must also prove this exact native Source.
+    private bool LinkedPhysicalRootEditor(EditableEstimateRow row) =>
+        PhysicalRootMoneyView && EstimateTablePanel.IsVisible &&
+        row is {IsSystem:false,IsGroup:false,IsSub:false,IsVirtual:false,OutOfKp:false,IsAreaSummary:false,Source.ParentPositionId:null} &&
+        RowViewIndex.ByPositionId.TryGetValue(row.Id,out var shown) && ReferenceEquals(row,shown);
+
     private bool LinkedQuantityReady(EditableEstimateRow row,out ScopedFinancialBasis? basis,out SqlEstimateIdentityCommand.LinkedQuantitySeries? series)
     {
         using var timing=GridEditInteraction.MeasureInputPhase(EstimateGrid,"linked_qty_editor_ready");
@@ -41,9 +48,7 @@ public partial class EstimateView
         return basis is not null && series is not null && _estimate is {} document && _scopedCursor is {} floor &&
             _scopedEstimateIdentity is {} identity && FinancialBasisCurrent(basis,floor) && ReferenceEquals(_scopedIdentityCursor,floor) &&
             identity.Nonce==_scopedReadNonce && _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind)==true &&
-            EstimateTablePanel.IsVisible && OrdinaryCellMoneyView && ScopedInlineNoteReady &&
-            !row.IsSystem && !row.IsGroup && !row.IsSub && !row.IsVirtual && !row.OutOfKp && !row.IsAreaSummary &&
-            RowViewIndex.ByPositionId.TryGetValue(row.Id,out var shown) && ReferenceEquals(row,shown) &&
+            LinkedPhysicalRootEditor(row) && ScopedInlineNoteReady &&
             NeedsIdentityQuantity(row.Id) && series.CanReserve(identity,basis.Original,document,floor,row.Source) &&
             CompanyRowAvailable(row.Id,"estimate",false,linkedQty:series) &&
             EstimateEditorPolicy.CellAllowed("qty",false,false,false,false,false,document.Locked,document.SmrMode=="pos",

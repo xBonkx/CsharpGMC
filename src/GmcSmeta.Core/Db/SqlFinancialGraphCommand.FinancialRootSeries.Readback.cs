@@ -6,6 +6,8 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlFinancialGraphCommand
 {
+    internal bool OwnsFinancialRateKey=>addressedFinancialRoot?.ExactRateKey==true;
+
     internal SqlWriteAppliedChange? OwnFinancialRootValue(SqlWriteReceipt receipt,Guid session)
     {
         if(addressedFinancialRoot is not { } proof || session==Guid.Empty ||
@@ -24,7 +26,7 @@ internal sealed partial class SqlFinancialGraphCommand
         if(AddressedFinancialRoot.IsWorkField(proof.Field))return amount is not null && !amount.Before.Equals(amount.After)?amount:null;
         var formula=receipt.Changes.SingleOrDefault(c=>c.Target==map);
         return amount is not null && formula is not null &&
-            (proof.Field is "qty" or "work_price" ? !amount.Before.Equals(amount.After) || !formula.Before.Equals(formula.After) :
+            (proof.Field=="qty" || proof.ExactRateKey ? !amount.Before.Equals(amount.After) || !formula.Before.Equals(formula.After) :
                 !amount.Before.Equals(amount.After) && formula.Before.Equals(formula.After)) ? amount:null;
     }
 
@@ -191,8 +193,7 @@ internal sealed partial class SqlFinancialGraphCommand
         page.ProvesCellWrites(floor,window??writes.Select(w=>w.Receipt).ToArray(),exactFifo:true,
             ownedQtyMaps:writes.Where(w=>w.Command.addressedFinancialRoot?.Field=="qty")
                 .Select(w=>new SqlWriteTarget(SqlWriteEntity.Position,w.Command.addressedFinancialRoot!.Position,"formulas")).ToHashSet(),
-            ownedWorkPriceMaps:writes.Where(w=>w.Command.addressedFinancialRoot?.Field=="work_price")
-                .Select(w=>new SqlWriteTarget(SqlWriteEntity.Position,w.Command.addressedFinancialRoot!.Position,"formulas")).ToHashSet(),
+            ownedRateFormulaReceipts:writes.Where(w=>w.Command.OwnsFinancialRateKey).Select(w=>(w.Command.Intent,w.Receipt)).ToArray(),
             ownedMaterialNoteReceipts:materialNotes,ownedIdentityTextReceipts:identityTexts,sameRootIdentityPair:sameRootIdentityPair);
 
     internal static SqlFinancialGraphOriginal? AfterOwnFinancialRootSeries(SqlFinancialGraphOriginal displayed,

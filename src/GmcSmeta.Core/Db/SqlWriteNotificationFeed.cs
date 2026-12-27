@@ -87,7 +87,8 @@ public sealed record SqlWriteFeedPage
         bool exactFifo = false,IReadOnlySet<SqlWriteTarget>? ownedQtyMaps=null,IReadOnlySet<SqlWriteTarget>? ownedPriceMaps=null,
         IReadOnlyList<SqlWriteReceipt>? ownedMaterialNoteReceipts=null,IReadOnlyList<SqlWriteReceipt>? ownedIdentityTextReceipts=null,
         bool sameRootIdentityPair=false,IReadOnlyList<SqlWriteReceipt>? ownedEstimateColorReceipts=null,
-        IReadOnlySet<SqlWriteTarget>? ownedWorkPriceMaps=null)
+        IReadOnlySet<SqlWriteTarget>? ownedWorkPriceMaps=null,
+        IReadOnlyList<(SqlWriteIntent Intent,SqlWriteReceipt Receipt)>? ownedRateFormulaReceipts=null)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count ||
@@ -104,6 +105,24 @@ public sealed record SqlWriteFeedPage
         if(ownedPriceMaps is not null && (ownedQtyMaps is not null || ownedWorkPriceMaps is not null) ||
             !PairedMaps(ownedQtyMaps,"qty") || !PairedMaps(ownedPriceMaps,"price") ||
             !PairedMaps(ownedWorkPriceMaps,"work_price"))return false;
+        // The parent financial-root verifier supplies the actual own paired
+        // receipts, not an address-wide permission for another formula write.
+        HashSet<SqlWriteReceipt>? rateMaps=null;
+        if(ownedRateFormulaReceipts is {Count:>0})
+        {
+            if(!exactFifo || articles is not null || singleMaterialNote || ownedPriceMaps is not null)return false;
+            rateMaps=new();
+            foreach(var (intent,receipt) in ownedRateFormulaReceipts)
+            {
+                if(receipt.GeneratedIdentity is not null || intent.AtomicGroupId is not null ||
+                    receipt.OperationId!=intent.OperationId || receipt.ClientSessionId!=intent.ClientSessionId ||
+                    receipt.RequestFingerprint!=intent.RequestFingerprint || intent.Changes.Count!=2 ||
+                    !rateMaps.Add(receipt) || !receipts.Contains(receipt) || receipt.Changes.Count!=2 ||
+                    receipt.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Field=="formulas").ToArray() is not [var map] ||
+                    !receipt.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Id==map.Target.Id &&
+                        c.Target.Field is "price" or "purchase_price" or "work_price"))return false;
+            }
+        }
         var costNote = singleMaterialNote && receipts is [{ Changes: [{ Target: { Entity: SqlWriteEntity.Position, Field: "cost_note" } }] }];
         // A mixed material-note slot requires a typed singleton receipt from
         // the exact FIFO, not just a recognized field name in the journal.
@@ -175,6 +194,7 @@ public sealed record SqlWriteFeedPage
             ? t.Entity == SqlWriteEntity.Contract // one exact distinct field per direct FIFO receipt
             : t.Entity == SqlWriteEntity.Position && (t.Field is "price" or "qty" or "purchase_price" or
               "work_price" or "work_cost" or "work_sell" or "note" || costNote && t.Field == "cost_note" || typedText?.Contains(receipt)==true ||
+                t.Field=="formulas" && rateMaps?.Contains(receipt)==true ||
                 ownedQtyMaps?.Contains(t)==true || ownedPriceMaps?.Contains(t)==true ||
                 ownedWorkPriceMaps?.Contains(t)==true && receipt.Changes.Count==2 &&
                     receipt.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,t.Id,"work_price")));

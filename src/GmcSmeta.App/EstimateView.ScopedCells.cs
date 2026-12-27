@@ -537,10 +537,11 @@ public partial class EstimateView
                 _ => ""
             };
             var groupWork=basis.SummaryGroupWork && adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true};
-            if(basis.SummaryGroupWork && !groupWork)return null;
+            if(basis.SummaryGroupWork && !groupWork && adapter is not SqlPurchasePriceKeyCommand {IsIndependentSummaryLaneScalar:true,RequiresOwnedSummaryWorkJournalProof:true})return null;
             var directWork = adapter is SqlPurchasePriceKeyCommand { RequiresOwnedSummaryWorkJournalProof: true } || groupWork;
             if (!directWork && field is not ("price" or "qty" or "purchase_price" or "work_price" or "note")) return null;
             fields |= SqlPositionFeedProjection.GroupFor(field);
+            if(groupWork && adapter is SqlPurchasePriceKeyCommand {HasMarkupCostDependency:true})fields |= SqlPositionFeedFields.WorkCost;
             foreach (var change in receipt.Changes)
             {
                 var target = change.Target;
@@ -549,6 +550,7 @@ public partial class EstimateView
                     !(field == "note" ? basis.Cells.Notes.ContainsKey(target.Id) :
                         basis.Cells.Numbers.ContainsKey((target.Id, directWork ? "purchase_price" : field)))) return null;
                 if (directWork) confirmedWorkKeys.Add((target.Id, field));
+                if(groupWork && adapter is SqlPurchasePriceKeyCommand {HasMarkupCostDependency:true})confirmedWorkKeys.Add((target.Id,"work_cost"));
                 ids.Add(target.Id);
             }
         }
@@ -1102,7 +1104,7 @@ public partial class EstimateView
          burst.Arrival is null ? (burst.FinancialRootBasis is not null ? ExactFinancialRootPrefix(burst) :
              burst.AddressedPurchaseLane ? ExactAddressedInputPrefix(burst) :
              burst.LinkedPriceSeries is not null ? ExactLinkedPriceReadbackPrefix(burst) :
-            ExactPreparedGroupPricePrefix(burst) || ExactEstimateGroupPromotionPrefix(burst) ||
+            ExactPreparedGroupPricePrefix(burst) || ExactEstimateGroupPromotionPrefix(burst) || ExactSummaryGroupPromotionPrefix(burst) ||
             burst.Accepted.All(a=>ExactInputReceipt(burst,a)) || ExactDirectCostQuantityReceipts(burst) ||
             ExactOwnCompanyTotalsArticlePrefix(burst) ||
             IndependentRootPrefix(burst,_visibleEstimateMode,confirmed:true) is not null ||
@@ -1166,8 +1168,10 @@ public partial class EstimateView
             !CanContinueInputReadback(lease.Request,lease.Read,lease.Burst))return false;
         var estimateGroupPromotion=costGroupReadback && mode=="estimate" && lease.Burst.GroupLane is null &&
             lease.Count==lease.Burst.Accepted.Count && ExactEstimateGroupPromotionPrefix(lease.Burst);
-        if (!estimateGroupPromotion && costGroupReadback!=(lease.Burst.GroupLane is not null) ||
-            costGroupReadback && (allowQuantityReadToFinish || !estimateGroupPromotion && !CostGroupReadOwnerCurrent(lease,mode)) ||
+        var summaryGroupPromotion=costGroupReadback && mode=="summary" && lease.Burst.GroupLane is null &&
+            lease.Count==lease.Burst.Accepted.Count && ExactSummaryGroupPromotionPrefix(lease.Burst);
+        if (!estimateGroupPromotion && !summaryGroupPromotion && costGroupReadback!=(lease.Burst.GroupLane is not null) ||
+            costGroupReadback && (allowQuantityReadToFinish || !estimateGroupPromotion && !summaryGroupPromotion && !CostGroupReadOwnerCurrent(lease,mode)) ||
             lease.Burst.PurchasePair is not null && !estimateGroupPromotion && (addressedNext is not long groupId || groupId is <=0 or >int.MaxValue ||
                 RowViewIndex.MountedPosition((int)groupId) is not {} groupMember || !SameGroupQuantityEditorReady(lease.Burst,groupMember,"qty",readingOwn:true)) ||
             lease.Burst.AddressedPurchaseLane && (addressedNext is not long id || !CanBeginAddressedPurchaseReadback(lease.Burst,id,mode)) ||
@@ -1382,11 +1386,6 @@ public partial class EstimateView
             return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString,
             _inlineStagesOn ? _inlineStagesData : null);
-        if (HasDirectColorPrefix(burst) &&
-            (prepared.Adapter is not SqlPurchasePriceKeyCommand colorNext ||
-                !(colorNext.IsOrdinaryInputLiteral || field=="purchase_price" && colorNext.IsOrdinaryProtectedNumber &&
-                    prepared.Intent.Changes is [{Target.Field:"formula_purchase_price",Expected.Value:null,Desired.Value:null},_]) ||
-                !CanAppendIndependentRootInput(burst,prepared,"estimate"))) return false;
         if (CrossTabNoteEditor(burst,row,row.Id,field,"estimate") is {} noteArrival)
             return EnqueueScopedBurstInput(burst,row.Id,field,input,row.Source.Name,prepared,
                 ()=>field=="note"?BeginCrossTabEstimateNote(burst,row,noteArrival,prepared):BeginScopedPricePreview(row,field,input),estimateRow:row,noteHandoff:noteArrival);
@@ -1624,6 +1623,7 @@ public partial class EstimateView
         if (burst.CrossNotesJoined || burst.PurchasePair?.Projection?.MemberQuantity is not null ||
             groupWork && (!GroupWorkEnqueue(burst,id,field,prepared,preparedRecovery) ||
                 burst.SupersededOwnRead is {} groupRead && !ExactGroupWorkReceiptPrefix(burst,groupRead.Count))) return false;
+        if (HasDirectColorPrefix(burst) && !CanAppendAfterDirectColor(burst,prepared,field))return false;
         var crossNoteNative=noteHandoff is null?null:CanAppendCrossTabNote(noteHandoff,burst,prepared);
         if (noteHandoff is not null && (crossNoteNative is null ||
             (_visibleEstimateMode!="estimate")!=(noteTargetOwner is not null) || noteTargetOwner?.Invoke()==false))return false;
@@ -1633,7 +1633,7 @@ public partial class EstimateView
             ? CaptureForwardPlanReturn(planTab,planRow,plan) : null;
         var sameQuantity=burst.PurchasePair is not null && estimateRow is not null && estimateRow.Id==id && field=="qty" && prepared.Adapter is SqlPurchasePriceKeyCommand groupQuantityNumber
             ? ComposeSameGroupQuantity(burst,groupQuantityNumber) : null;
-        if (sameQuantity is null && noteHandoff is null && burst.Accepted.Count!=0 && required is null && predecessor is null &&
+        if (!groupWork && sameQuantity is null && noteHandoff is null && burst.Accepted.Count!=0 && required is null && predecessor is null &&
             IndependentRootCandidate(burst,id,field,_visibleEstimateMode) && !CanAppendIndependentRootInput(burst,prepared,_visibleEstimateMode))return false;
         // A reserved group has already proved its complete selector and
         // disjoint prepared scope above. Its retained ACK prefix is not a

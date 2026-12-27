@@ -74,7 +74,7 @@ public partial class EstimateView
             _draftDeleteHiddenIds.Count!=0||_cellMoneyUnknown)return false;
         if(_ordinaryRootSaleBasis is {} plain) return OrdinaryRootSaleCurrent(snapshot,burst,plain);
         if(burst.LinkedQuantities is {} qty)
-            return OrdinaryCellMoneyView && snapshot.MoneyFromStages && _scopedEstimateFinancial is {} qtyBasis && ReferenceEquals(qtyBasis.LinkedQuantities,qty) &&
+            return snapshot.MoneyFromStages && _scopedEstimateFinancial is {} qtyBasis && ReferenceEquals(qtyBasis.LinkedQuantities,qty) &&
                 ReferenceEquals(_scopedIdentityCursor,burst.Cursor) && FinancialBasisCurrent(qtyBasis,burst.Cursor) &&
                 _scopedEstimateIdentity is {} identity && identity.Nonce==burst.Nonce && qtyBasis.Original.Identity==identity.Owner &&
                 _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null} && !snapshot.Locked;
@@ -84,8 +84,7 @@ public partial class EstimateView
         // Only addressed-only linked sales, whose native proof excludes
         // any stage/copy/act DML. Keep the existing linked FIFO and the exact
         // same parent document, financial owner and complete cursor.
-        return OrdinaryCellMoneyView &&
-            _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null} && !snapshot.Locked &&
+        return _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null} && !snapshot.Locked &&
             burst is {FinancialRootBasis:null,LinkedPriceSeries:{RootOnlyPrice:true} series} &&
             (series.IsHistorical?_historicalKpSale:_scopedEstimateFinancial) is {} basis && ReferenceEquals(basis.LinkedPriceSeries,series) &&
             FinancialBasisCurrent(basis,_scopedCursor) && basis.Original.FixtureNonce==_scopedReadNonce;
@@ -154,7 +153,8 @@ public partial class EstimateView
         // ordinary typed lane retains the existing accepted-tab handoff only
         // after the actual row preview token is installed on this UI turn.
         using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"root_sale_footer_paint"))
-            PublishCellMoneyTotals(projection.Document,preserveEditor:true,preserveLayout:_ordinaryRootSaleBasis is not null);
+            PublishCellMoneyTotals(projection.Document,preserveEditor:true,preserveLayout:_ordinaryRootSaleBasis is not null ||
+                _rootSaleBurst?.LinkedQuantities is not null || _rootSaleBurst?.LinkedPriceSeries?.RootOnlyPrice==true);
         if(generation==_cellMoneyGeneration&&RootSaleOwner(projection.Source))
             _rootSalePublished=projection.Applied;
         else if(_cellMoneyPreviewActive)
@@ -755,7 +755,8 @@ public partial class EstimateView
     // In a settled ungrouped view the physical row/section index belongs
     // to the document, not ItemsSource's order, filter or visible subset.
     // Never use this for synthetic groups, an interrupted projection or
-    // a structural preview; the linked paths keep their old strict layout.
+    // a structural preview. Direct linked roots prove the same physical
+    // source; borrowed cross-tab and graph paths still use SharedSaleLayout.
     private bool PhysicalRootMoneyView => UngroupedEstimateLayout && _preparedGroups is null &&
         !_searchPending && !_estimateProjectionPublishing && _initialEstimateOpening is null &&
         _deletePreview is null && _movePreview is null && !_inlineStagesOn;

@@ -47,6 +47,12 @@ public partial class EstimateView
                 if(target.Entity!=SqlWriteEntity.Position || target.Field!=SqlPositionNumericPolicy.Column(writer.Field) ||
                     !native.TryGetValue((target.Id,target.Field),out var cell) || cell.ContractId!=basis.Document.ContractId ||
                     cell.Identity.ProtocolEpoch!=epoch || !updates.TryAdd((target.Id,target.Field),cell))return null;
+                // The typed terminal reader has also proved the unchanged
+                // exact native cost for a markup. Retain that operand, not a
+                // stale opening cell or the formatted planning amount.
+                if(writer.HasMarkupCostDependency &&
+                    (!native.TryGetValue((target.Id,"work_cost"),out var cost) ||
+                     !updates.TryAdd((target.Id,"work_cost"),cost)))return null;
                 ids.Add(target.Id);
             }
         }
@@ -70,6 +76,8 @@ public partial class EstimateView
             floor.IsPartial || cursor.IsPartial || !page.Cursor.IsSameCompletedCheckpoint(cursor) || page.MoreInWindow ||
             !page.HasValidContinuationFrom(floor))return null;
         var estimateGroups=writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentEstimateNumericGroup:true});
+        var mixedSummary=writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryLaneScalar:true});
+        if(mixedSummary && (oldOwner.CompanyId is not null || !writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true})))return null;
         if(estimateGroups && (oldOwner.CompanyId is not null || currentIdentity is not {} nativeIdentity ||
             nativeIdentity.Owner!=currentOwner || nativeIdentity.Nonce!=nonce))return null;
         var ids=new HashSet<long>();var allTargets=new HashSet<SqlWriteTarget>();
@@ -79,13 +87,14 @@ public partial class EstimateView
         {
             token.ThrowIfCancellationRequested();
             if(adapter is not SqlPurchasePriceKeyCommand number ||
-                !(estimateGroups?number.IsIndependentEstimateNumericGroup:number.IsIndependentSummaryNumericGroup) ||
+                !(estimateGroups?number.IsIndependentEstimateNumericGroup:number.IsIndependentSummaryNumericGroup || mixedSummary && number.IsIndependentSummaryLaneScalar) ||
                 number.IndependentGroupOwner!=(oldOwner.CompanyId is null?null:oldOwner) ||
                 number.FixtureNonce!=nonce || number.Intent.ProtocolEpoch!=cursor.ProtocolEpoch || number.Intent.ClientSessionId!=session ||
                 receipt.ClientSessionId!=session || receipt.OperationId!=number.Intent.OperationId || receipt.RequestFingerprint!=number.Intent.RequestFingerprint ||
                 receipt.GeneratedIdentity is not null || !kinds.Contains(number.Kind) ||
                 !receipt.Changes.SequenceEqual(number.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) ||
-                !number.MatchesOwnedGroupComposition(number.PositionIds))return null;
+                !(number.IsIndependentSummaryLaneScalar && mixedSummary ? number.PositionIds.Count()==1 && number.Intent.AtomicGroupId is null :
+                    number.MatchesOwnedGroupComposition(number.PositionIds)))return null;
             var positions=number.PositionIds.ToHashSet();var column=SqlPositionNumericPolicy.Column(number.Field);
             var formula=SqlPositionNumericPolicy.HasFormula(number.Field);var targetsSeen=new HashSet<SqlWriteTarget>();
             if(positions.Count==0 || receipt.Changes.Count!=positions.Count*(formula?2:1) ||
@@ -104,7 +113,7 @@ public partial class EstimateView
         }
         if(next!=ownEvents.Length || ids.Count is <1 or >SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
             (estimateGroups?!SqlPurchasePriceKeyCommand.IndependentEstimateGroupSeries(commands):
-                SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(commands) is null))return null;
+                SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(commands,includeOrdinaryScalar:mixedSummary) is null))return null;
         // The entire fresh parent has already been read, including any peer
         // changes. Reuse its native selected-cell transport once, then verify
         // every full native selector in this same Snapshot. Never claim an
@@ -115,7 +124,8 @@ public partial class EstimateView
                 return writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand number &&
                     number.MatchesIndependentEstimateGroupReadback(currentIdentity,w.Receipt,cells.Numbers))
                     ? (cells,new(cursor,oldOwner,session,nonce,writes,cells.Numbers)):null;
-            var work=writes.Where(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true}).ToArray();
+            var work=writes.Where(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true} ||
+                mixedSummary && w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryLaneScalar:true,RequiresOwnedSummaryWorkJournalProof:true}).ToArray();
             var updated=cells;
             if(work.Length!=0)
             {
@@ -129,6 +139,8 @@ public partial class EstimateView
             // promoted into the writable KP cell map on receipt publication.
             if(writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryMaterialPriceGroup:true} number &&
                 !number.MatchesSummaryMaterialPriceReadback(conn,tx,w.Receipt,cells.Numbers,token)))return null;
+            if(mixedSummary && writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryLaneScalar:true} scalar &&
+                !scalar.MatchesOwnedReadback(w.Receipt,updated.Numbers)))return null;
             return (updated,new(cursor,oldOwner,session,nonce,writes,updated.Numbers));
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException)
