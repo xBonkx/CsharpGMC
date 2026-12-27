@@ -262,7 +262,18 @@ public partial class EstimateView
                 displayed: mayReuse || checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWork ? null : recoveryBasis,
                 probeCursor: checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWork ? requiredDisplayed : mayReuse ? probeCursor : null,
                 probeKinds: checkOrdinaryWork ? capturedOrdinaryWork!.Kinds : checkWorkHistory ? capturedWorkHistory!.Kinds : checkMarkup ? markupReadbackKinds : mayReuse || checkCells ? probeKinds : null,
-                retainedDisplayed: requiredDisplayed,sealLinkedRead:possibleRestCopyRead);
+                retainedDisplayed: requiredDisplayed,
+                canReuseWindow: mayReuse && displayedFinancial is {} foreignPriceBasis &&
+                    ReferenceEquals(foreignPriceBasis.Cursor,requiredDisplayed) && foreignPriceBasis.Original.FixtureNonce==nonce &&
+                    foreignPriceBasis.Original.Identity.ContractId==_contractId
+                    ? page =>
+                    {
+                        var reuse=SqlEstimateForeignPriceFeed.CanReuse(conn,tx,foreignPriceBasis.Original,probeCursor!,page,ct);
+                        if(reuse)StartupTrace.Mark("estimate_foreign_price_cache_reused");
+                        return reuse;
+                    }
+                    : null,
+                sealLinkedRead:possibleRestCopyRead);
             var cursor = checkpoint.Cursor;
             if(traceRequiredNative)StartupTrace.Mark("p0_native_checkpoint_ready");
             // A full read (including a fallback after lost feed history) must
