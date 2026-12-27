@@ -354,6 +354,12 @@ internal static class SqlPlainPositionRead
         Guid? epoch,IReadOnlyList<(long ContractId,long PositionId)> targets,CompanyRootExclusion? company) =>
         ExactPaletteTargets(targets) && company?.ExcludesMaterials(conn,tx,epoch,targets)==true;
 
+    // The full exact company proof has already selected the large packet
+    // mode. Keep its tail in the same transport; a small opening or another
+    // role continues to use its original VALUES policy.
+    internal static bool CompanyMaterialNoteUsesJson(int packetSize,int packetCount) =>
+        packetSize==EstimatePaletteLargePacket && packetCount is >0 and <=EstimatePaletteLargePacket;
+
     internal static IEnumerable<SqlNoteWriteBaseline> ReadSchema32CompanyMaterialNotes(
         SqlConnection conn,SqlTransaction tx,IReadOnlyList<(long ContractId,long PositionId)> fullTargets,
         SqlFeedProjectionBudget budget,CancellationToken token,CompanyRootExclusion company,Guid? expectedEpoch)
@@ -366,7 +372,7 @@ internal static class SqlPlainPositionRead
         foreach(var chunk in fullTargets.Chunk(packetSize))
         {
             token.ThrowIfCancellationRequested();
-            if(!EstimatePaletteUsesJson(packetSize,chunk.Length))
+            if(!CompanyMaterialNoteUsesJson(packetSize,chunk.Length))
             {
                 foreach(var note in ReadSchema32Notes(conn,tx,chunk,token,budget,field:"cost_note",
                     estimateScalarOnly:true,allowIneligible:true))yield return note;
