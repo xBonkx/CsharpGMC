@@ -14,7 +14,7 @@ public sealed class ScopedDerivedCostRefusalSourceTests
             wrapper.IndexOf("if (e.Cancel) ExplainDerivedCostRefusal(sender, e);", StringComparison.Ordinal));
         var notice = AppResourceSource.ReadSource("EstimateView.DerivedCostRefusal.cs");
         Assert.Contains("!e.Cancel || sender is not DataGrid grid || !ReferenceEquals(grid, MaterialsGrid)", notice);
-        Assert.Contains("ScopedMaterialsField(e.Column.Header?.ToString() ?? \"\") != \"name\"", notice);
+        Assert.Contains("ScopedMaterialsField(e.Column.Header?.ToString() ?? \"\") is not (\"name\" or \"purchase_price\")", notice);
         Assert.DoesNotContain("\"price\"", notice);
         Assert.Contains("!native.Supports(row.PositionId, \"name\")", notice);
         Assert.Contains("Source: { ParentId: null, IsAreaSummary: true, Work: false } source", notice);
@@ -44,5 +44,13 @@ public sealed class ScopedDerivedCostRefusalSourceTests
         Assert.DoesNotContain("e.Cancel =", notice);
         Assert.DoesNotContain("SqlCommand", notice);
         Assert.DoesNotContain("SummaryGrid", notice);
+        Assert.Contains("field == \"name\" ? !native.Supports(row.PositionId, \"name\")",notice);
+        Assert.Contains("row.HasFact || source is not { Fact: null, NativeProcurementId: > 0 }",notice);
+        Assert.Contains("!DerivedPurchaseRoute(native, root, row.PositionId, source.SystemId, row.Name, row.Unit)",notice);
+        Assert.Contains("native.EstimateCells",notice);
+        Assert.Contains("CompanyId: > 0, Locked: false",notice);
+        Assert.Contains("native.HasChildren(position) && root is { Parent: null, StageSource: null, SourceOwner: null, Outside: false }",notice);
+        Assert.Contains("field == \"purchase_price\" ? DerivedPurchaseRefusalMessage",notice);
+        Assert.Contains("Плановую цену закупки составной позиции м² меняйте в «Смете» после завершения сохранения.",notice);
     }
 }

@@ -12,10 +12,24 @@ public partial class EstimateView
     private sealed record DerivedCostRefusal(DataGrid Grid, object Row, EstimateOperationStatus Stamp, Func<bool> Current);
     private DerivedCostRefusal? _derivedCostRefusal;
 
+    private const string DerivedPurchaseRefusalMessage = "Плановую цену закупки составной позиции м² меняйте в «Смете» после завершения сохранения.";
+
+    // This is a direction to an existing Estimate editor, not permission to
+    // write. Keep it specific to the proved ordinary company area family.
+    private bool DerivedPurchaseRoute(SqlEstimateIdentityOriginal native, SqlEstimateIdentityOriginal.Row root, long position,
+        long system, string name, string unit) =>
+        !_serverConflict && _doc is { Kind: "kp", CompanyId: > 0, Locked: false, IsStage: false, StageRest: false,
+            IsKpArchived: false, BaseContractId: null, LegalIdentity.AgreementId: null } &&
+        native.EstimateCells && native.Owner is { Kind: "kp", Locked: false, StageOf: null, BaseContractId: null, AgreementId: null } &&
+        native.Owner.ContractId == _contractId && native.Owner.ObjectId == _objectId && native.Owner.CompanyId == _doc.CompanyId &&
+        native.HasChildren(position) && root is { Parent: null, StageSource: null, SourceOwner: null, Outside: false } &&
+        SqlEstimateIdentityOriginal.Summary(root) && root.Id == position && root.System == system &&
+        root.Name.MatchesNative(name) && root.Unit.MatchesNative(unit);
+
     private void ExplainDerivedCostRefusal(object sender, DataGridBeginningEditEventArgs e)
     {
         if (!e.Cancel || sender is not DataGrid grid || !ReferenceEquals(grid, MaterialsGrid) ||
-            ScopedMaterialsField(e.Column.Header?.ToString() ?? "") != "name" ||
+            ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not ("name" or "purchase_price") ||
             e.Row.Item is not MaterialsRow { IsGroup: false, IsSub: false, IsSystemHeader: false, IsWork: false,
                 Source: { ParentId: null, IsAreaSummary: true, Work: false } source } row ||
             row.PositionId <= 0 || source.Id != row.PositionId ||
@@ -29,12 +43,17 @@ public partial class EstimateView
             native.Owner.CompanyId != _doc.CompanyId || native.Owner.ProtocolEpoch != parent.ProtocolEpoch ||
             !native.Rows.TryGetValue(row.PositionId, out var root) || !SqlEstimateIdentityOriginal.Summary(root) ||
             root.Parent is not null || root.StageSource is not null || root.SourceOwner is not null || root.Outside == true ||
-            root.System != source.SystemId || !native.Supports(row.PositionId, "name") ||
+            root.System != source.SystemId ||
             _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
             (root.Name.Value as string ?? "") != row.Name || (root.Unit.Value as string ?? "") != row.Unit ||
             _scopedMaterialsCursor is not { IsPartial: false } cursor || !cursor.IsCompletedContinuationOf(parent) ||
             !ReferenceEquals(_materialsFeedBasis, cursor) || _materialsFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
             _materialsData is not { } data || grid.ItemsSource is not { } collection) return;
+
+        var field = ScopedMaterialsField(e.Column.Header?.ToString() ?? "");
+        if (field == "name" ? !native.Supports(row.PositionId, "name") :
+            row.HasFact || source is not { Fact: null, NativeProcurementId: > 0 } ||
+            !DerivedPurchaseRoute(native, root, row.PositionId, source.SystemId, row.Name, row.Unit)) return;
 
         var column = e.Column;
         var visit = _materialsFeedVisit;
@@ -51,9 +70,9 @@ public partial class EstimateView
             revision == _serverRevision && revision == _materialsRevision;
         if (!Current()) return;
 
-        // Name remains protected in the cost tab and the same native identity
+        // These fields remain protected in the cost tab and the same native identity
         // has the estimate-side editor. This notice never changes edit admission.
-        const string message = "Название м² — в смете";
+        var message = field == "purchase_price" ? DerivedPurchaseRefusalMessage : "Название м² — в смете";
         ClearDerivedCostRefusal();
         if (!Current() || EstimateOperationNotice.Tag is not null || EstimateOperationNotice.Text.Length != 0) return;
         var stamp = new EstimateOperationStatus(EstimateOperationNotice, Current);

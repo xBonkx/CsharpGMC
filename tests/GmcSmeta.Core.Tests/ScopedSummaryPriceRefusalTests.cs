@@ -31,7 +31,7 @@ public sealed class ScopedSummaryPriceRefusalTests
         var source = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "EstimateView.CostSummary.cs"));
         var start=source.IndexOf("private string? SummaryFamilyQuantityRefusalReason",StringComparison.Ordinal);
         var reason=source[start..source.IndexOf("private string SummaryUnavailableEditReason",start,StringComparison.Ordinal)];
-        Assert.Contains("_scopedReadNonce is null || column!=\"qty\"",reason);
+        Assert.Contains("_scopedReadNonce is null || (column!=\"qty\" && column!=\"m_ucost\")",reason);
         Assert.Contains("_summaryMode!=\"kp\"",reason);
         Assert.Contains("!_isKp || _doc.IsStage || _estimate is not {Locked:false}",reason);
         Assert.Contains("Kind:\"pos\",IsTransport:false,SupplierGroupKey:null,MemberIds:[var member]",reason);
@@ -42,6 +42,11 @@ public sealed class ScopedSummaryPriceRefusalTests
         Assert.True(derived>=0&&derived<reason.IndexOf("native.NativeComponents is not {Complete:true,Count:>0}",StringComparison.Ordinal));
         Assert.Contains("Площадь м² рассчитывается автоматически. В Смете раскройте строку стрелкой и измените количество или м² за ед. вложенных позиций.",reason);
         Assert.Contains("native.Kids!=row.HasKids",reason);
+        Assert.Contains("if(column==\"m_ucost\")",reason);
+        Assert.Contains("row.IsWork || row.IsFact || native is not { ProcurementIdentityKnown:true, NativeProcurementId:>0, FactPrice:null }",reason);
+        Assert.Contains("!SummaryKnownDerivedArea(row,\"qty\")",reason);
+        Assert.Contains("!DerivedPurchaseRoute(identity,root,member,row.SystemId,row.Name,row.Unit)",reason);
+        Assert.Contains("return DerivedPurchaseRefusalMessage;",reason);
         Assert.DoesNotContain("HasKids:true",reason);
         Assert.Contains("SummaryDisplayLookup(data).Rows",reason);
         Assert.Contains("Количество составной позиции в Сводной пока нельзя изменить: требуется проверка дочерних строк.",reason);

@@ -2291,7 +2291,7 @@ public partial class EstimateView
         // do not contribute a subtotal, but still participate in the native
         // writer's incoming-family guard. Require the exact complete native
         // membership from this same mounted publication, not that display flag.
-        if(_scopedReadNonce is null || column!="qty" || _summaryMode!="kp" ||
+        if(_scopedReadNonce is null || (column!="qty" && column!="m_ucost") || _summaryMode!="kp" ||
             !_isKp || _doc.IsStage || _estimate is not {Locked:false} ||
             row is not {Kind:"pos",IsTransport:false,SupplierGroupKey:null,MemberIds:[var member]} ||
             member<=0 || member!=row.PositionId || !SummaryRowMounted(row) || !SummaryDisplayOwnerCurrent ||
@@ -2301,6 +2301,15 @@ public partial class EstimateView
             !CostRowPreview.TryGetUniqueById(SummaryDisplayLookup(data).Rows,member,SqlServerCostSummary.PreviewRowId,out var native) ||
             native.SystemId!=row.SystemId || native.Name!=row.Name || native.Unit!=row.Unit || NumberText.QtyText(native.Qty)!=row.QtyRaw ||
             native.Kids!=row.HasKids || native.Work!=row.IsWork || native.Fact!=row.IsFact)return null;
+        if(column=="m_ucost")
+        {
+            // Use the same exact native area family as Materials. Invoice fact
+            // or linked/stale evidence must not be described as a plan edit.
+            if(row.IsWork || row.IsFact || native is not { ProcurementIdentityKnown:true, NativeProcurementId:>0, FactPrice:null } ||
+                !SummaryKnownDerivedArea(row,"qty") || _scopedEstimateIdentity is not {} identity ||
+                !identity.Rows.TryGetValue(member,out var root) || !DerivedPurchaseRoute(identity,root,member,row.SystemId,row.Name,row.Unit)) return null;
+            return DerivedPurchaseRefusalMessage;
+        }
         // A collapsed m² row is a calculated quantity, not an ordinary family
         // awaiting write support. Use the existing native area guard and the
         // actual child editor route; never offer a direct parent edit.
