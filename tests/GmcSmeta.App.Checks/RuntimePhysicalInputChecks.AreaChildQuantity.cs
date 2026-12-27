@@ -48,22 +48,26 @@ internal static partial class RuntimePhysicalInputChecks
     }
 
     private sealed record AreaImage(Dictionary<long,Dictionary<string,object?>> Rows,
-        Dictionary<long,Dictionary<string,object?>> Purchases,long Journal,HashSet<Guid> SessionOperations);
+        Dictionary<long,Dictionary<string,object?>> Purchases,long Journal,HashSet<Guid> SessionOperations,
+        ContractTotals? Totals=null);
     private static AreaImage ReadAreaImage(string connection,string nonce,Guid session)=>
+        ReadAreaImage(connection,nonce,session,areaChildTarget!,areaEpoch,AreaRoot,3);
+    private static AreaImage ReadAreaImage(string connection,string nonce,Guid session,
+        SqlRuntimeInstallTarget target,Guid epoch,int rootId,int children,bool totals=false)=>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
         {
-            areaChildTarget!.RequireIdentity(conn,tx);
+            target.RequireIdentity(conn,tx);
             var floor=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct);
-            AreaNeed(!floor.Cursor.IsPartial&&!floor.HistoryLost&&floor.Cursor.ProtocolEpoch==areaEpoch,"complete exact area checkpoint required");
+            AreaNeed(!floor.Cursor.IsPartial&&!floor.HistoryLost&&floor.Cursor.ProtocolEpoch==epoch,"complete exact area checkpoint required");
             var owner=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,AreaDocument,ct,renameAndOrder:true);
             AreaNeed(owner is {ContractId:AreaDocument,Kind:"kp",CompanyId:2,Locked:false,StageOf:null,
-                AgreementId:null,BaseContractId:null,AnnexNumber:""}&&owner.ProtocolEpoch==areaEpoch,"exact unsigned ordinary Twin owner required");
+                AgreementId:null,BaseContractId:null,AnnexNumber:""}&&owner.ProtocolEpoch==epoch,"exact unsigned ordinary Twin owner required");
             using var cmd=new SqlCommand("""
                 SELECT p.* FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                   WHERE sy.contract_id=@doc AND (p.id=@root OR p.parent_id=@root) ORDER BY p.id;
                 SELECT q.* FROM dbo.procurement q JOIN dbo.positions p ON p.id=q.position_id
                   JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@doc AND (p.id=@root OR p.parent_id=@root) ORDER BY q.id;
-                SELECT CASE WHEN (SELECT COUNT_BIG(*) FROM dbo.positions WHERE parent_id=@root)=3
+                SELECT CASE WHEN (SELECT COUNT_BIG(*) FROM dbo.positions WHERE parent_id=@root)=@children
                   AND NOT EXISTS(SELECT 1 FROM dbo.positions child JOIN dbo.positions parent ON parent.id=child.parent_id WHERE parent.parent_id=@root)
                   AND NOT EXISTS(SELECT 1 FROM dbo.positions x JOIN dbo.positions p ON x.stage_src=p.id WHERE p.id=@root OR p.parent_id=@root)
                   AND NOT EXISTS(SELECT 1 FROM dbo.act_lines x JOIN dbo.positions p ON p.id=x.position_id WHERE p.id=@root OR p.parent_id=@root)
@@ -75,7 +79,8 @@ internal static partial class RuntimePhysicalInputChecks
                 SELECT operation_id FROM dbo.gmc_write_operations WHERE client_session_id=@session;
                 """,conn,tx);
             cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=AreaDocument;
-            cmd.Parameters.Add("@root",SqlDbType.BigInt).Value=AreaRoot;
+            cmd.Parameters.Add("@root",SqlDbType.BigInt).Value=rootId;
+            cmd.Parameters.Add("@children",SqlDbType.Int).Value=children;
             cmd.Parameters.Add("@session",SqlDbType.UniqueIdentifier).Value=session;
             using var reader=cmd.ExecuteReader();
             Dictionary<long,Dictionary<string,object?>> Rows()
@@ -94,14 +99,16 @@ internal static partial class RuntimePhysicalInputChecks
             AreaNeed(reader.NextResult()&&reader.Read(),"journal image missing");long journal=reader.GetInt64(0);
             AreaNeed(!reader.Read()&&reader.NextResult(),"session journal image missing");
             var operations=new HashSet<Guid>();while(reader.Read())AreaNeed(operations.Add(reader.GetGuid(0)),"duplicate journal operation");
-            AreaNeed(!reader.NextResult()&&positions.Count==4&&positions.TryGetValue(AreaRoot,out var root)&&root["parent_id"] is null&&
+            AreaNeed(!reader.NextResult()&&positions.Count==children+1&&positions.TryGetValue(rootId,out var root)&&root["parent_id"] is null&&
                 Area.IsSummary(root["extra_json"] as string)&&root["area_manual"] is null,"exact native derived m2 root and three children required");
-            root=positions[AreaRoot];
+            root=positions[rootId];
             AreaNeed(positions.Values.All(p=>Equals(p["system_id"],root["system_id"])&&p["stage_src"] is null&&Equals(p["out_of_kp"],false))&&
-                positions.Where(p=>p.Key!=AreaRoot).All(p=>Convert.ToInt64(p.Value["parent_id"])==AreaRoot&&!Area.IsSummary(p.Value["extra_json"] as string))&&
-                purchases.Count==1&&Convert.ToInt64(purchases.Values.Single()["position_id"])==AreaRoot&&purchases.Values.Single()["cost_price"] is null,
+                positions.Where(p=>p.Key!=rootId).All(p=>Convert.ToInt64(p.Value["parent_id"])==rootId&&!Area.IsSummary(p.Value["extra_json"] as string))&&
+                purchases.Count==1&&Convert.ToInt64(purchases.Values.Single()["position_id"])==rootId&&purchases.Values.Single()["cost_price"] is null,
                 "exact native child/retained purchase role changed");
-            return new AreaImage(positions,purchases,journal,operations);
+            reader.Close();
+            var canonical=totals?Totals.ReadSelected(conn,[AreaDocument],ct,tx,rehearsalSchema:32).Single():null;
+            return new AreaImage(positions,purchases,journal,operations,canonical);
         },default).GetAwaiter().GetResult();
 
     private static bool AreaNativeEqual(object? a,object? b)=>a switch

@@ -51,6 +51,7 @@ internal static class RuntimeInputBurstChecks
             if(Env("GMC_INPUT_DISPOSABLE_COPY")!="YES") throw new InvalidOperationException("Explicit disposable test copy required");
             _=RuntimePhysicalInputChecks.ReadChaosSeed(); // refuse conflicting selectors before SQL
             RuntimePhysicalInputChecks.ValidateAreaChildSelector();
+            RuntimePhysicalInputChecks.ValidateAreaRootPriceSelector();
             bool strict=RuntimePhysicalInputChecks.StrictBurst;
             var linkedTrace=RuntimePhysicalInputChecks.ReadLinkedTraceRequest();
             if(strict)
