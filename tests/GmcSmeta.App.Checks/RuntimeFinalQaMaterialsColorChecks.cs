@@ -32,8 +32,8 @@ internal static class RuntimeFinalQaMaterialsColorChecks
         Guid.Parse("54e37a6c-c44a-48bd-bae4-8bb7e6e1742b"),Guid.Parse("676e2400-a05d-475d-894c-1f07bf6c184f"),"finalQAMaterialsColorC-attempt.json");
     private static readonly Fixture FixedFixture=new("GmcSmetaPilot_Test_Dot_FinalQA_MaterialsColor_20261227D","a313ddaa9fcd44ecbb8736f5a7e00935",
         Guid.Parse("ee5075c5-0438-47ad-b317-ae5df81a2f11"),Guid.Parse("aeea6abe-f2f6-4f0b-a0cb-a951b4a04aa0"),"finalQAMaterialsColorD-attempt.json");
-    private static readonly Fixture PaletteFixture=new("GmcSmetaPilot_TxMeasure_20261228PaletteColor1","56e3011dff324be5b73f69a83976d6c5",
-        Guid.Parse("37fcd5d2-0595-4680-a9f8-841dea3e3a58"),Guid.Parse("3cffee80-9db8-43aa-9006-7aa0815d11e3"),"paletteColor1-attempt.json");
+    private static readonly Fixture PaletteFixture=new("GmcSmetaPilot_TxMeasure_20261228PaletteColor2","540b4d51ba194604a356aa9941d0dea9",
+        Guid.Parse("ec357514-0bee-4713-8efe-e1d8bbfcbd80"),Guid.Parse("7c959e01-8f78-45b3-9011-3046b03a73c5"),"paletteColor2-attempt.json");
     private static Fixture Reviewed=>TwinRequested?PaletteFixture:FixedRequested?FixedFixture:DiagnosticFixture;
     private static string Database=>Reviewed.Database;
     private static string Deployment=>Reviewed.Deployment;
