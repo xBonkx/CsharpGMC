@@ -29,6 +29,76 @@ internal static partial class RuntimePhysicalInputChecks
             throw new InvalidOperationException("Chaos requires a positive seed, clean physical mixed fixture and no conflicting selectors.");
         return seed;
     }
+    // Exact fresh, separate native window diagnostic: no forced scroll and no
+    // credit toward the existing broad 30-numeric/whole-tab acceptance.
+    private const int ChaosVisibleSeed=28122027;
+    private static void RequireVisibleChaosFixture(string connection,string nonce,int document,Func<string,object?> state)
+    {
+        const string db="GmcSmetaPilot_TxMeasure_20261228NightFinalTwinVisible1",deployment="646396f5f53a488ba4772c7487becdec";
+        var guid=new Guid("f6e853c8-d8d0-4980-9f21-8db4795b2530");var epoch=new Guid("3a4d08f4-1df7-438f-9b7b-9d80feeb2f31");
+        string? Env(string name)=>Environment.GetEnvironmentVariable(name);
+        var target=new SqlConnectionStringBuilder(connection);
+        if(document!=20066||target.InitialCatalog!=db||target.DataSource!="localhost"||!target.IntegratedSecurity||target.TrustServerCertificate||
+            Env("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1"||Env("GMC_COST_DEPLOYMENT")!=deployment||
+            !Guid.TryParse(Env("GMC_INPUT_DATABASE_GUID"),out var suppliedGuid)||suppliedGuid!=guid||
+            !Guid.TryParse(Env("GMC_COST_EPOCH"),out var suppliedEpoch)||suppliedEpoch!=epoch||
+            nonce!=deployment||!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)||!SqlRuntimeAdmission.Active)
+            throw new InvalidOperationException("Exact fresh isolated visible campaign manifest required");
+        var native=RuntimeKpPhaseMenuChecks.ReadStandaloneNative(connection,nonce,db,guid,epoch,document:20066,objectId:10016,positions:1248);
+        if(native.Journal!=0||state("_scopedCursor") is not SqlWriteFeedCursor floor||!floor.IsSameCompletedCheckpoint(native.Cursor))
+            throw new InvalidOperationException("Visible campaign native J0/current checkpoint required; no replay");
+    }
+
+    private static List<Slot> VisibleChaosPlan(string tab,DataGrid grid,Dictionary<string,DataGridColumn> columns,
+        (long Id,object Row)[] roots,HashSet<long> nullFactRoots,Func<string,object?> state)
+    {
+        if(state("_scopedEstimateIdentity") is not SqlEstimateIdentityOriginal identity||
+            identity.Owner is not {ContractId:20066,ObjectId:10016,Kind:"kp",CompanyId:2,StageOf:null,Locked:false,BaseContractId:null,AgreementId:null}||
+            identity.Rows.Count!=1248)throw new InvalidOperationException("Visible campaign native owner is not exact");
+        var visible=GridViewportOffsets.VisibleItems(grid).ToHashSet(ReferenceEqualityComparer.Instance);
+        var eligible=roots.Where(r=>visible.Contains(r.Row)&&nullFactRoots.Contains(r.Id)&&
+            identity.Rows.TryGetValue(r.Id,out var own)&&own is {Parent:null,StageSource:null,SourceOwner:null,Outside:false}&&
+            !identity.HasChildren(r.Id)&&!SqlEstimateIdentityOriginal.Summary(own)&&own.Manual.Value is null&&
+            !EstimateStatistics.IsWorkName(own.Name.Value as string??"")&&(r.Row switch
+            {
+                EstimateView.MaterialsRow {HasChildren:false,HasFact:false,Source:{Fact:null,IsAreaSummary:false,Work:false,NativeProcurementId:>0}}=>true,
+                EstimateView.SummaryRow {HasKids:false,IsFact:false,IsWork:false}=>true,
+                EditableEstimateRow=>true,
+                _=>false
+            })).OrderBy(r=>grid.Items.IndexOf(r.Row)).ToArray();
+        var fields=(tab=="Estimate"?new[]{"price","name","qty","unit","purchase_price","note"}:
+            tab=="Materials"?new[]{"price","name","qty","unit","purchase_price","cost_note"}:
+            new[]{"price","name","qty","unit","purchase_price"}).Where(columns.ContainsKey).ToArray();
+        var result=new List<Slot>();int next=0;
+        foreach(var item in eligible)
+        {
+            for(int offset=0;offset<fields.Length;offset++)
+            {
+                int index=(next+offset)%fields.Length;string field=fields[index];
+                if(ScopedEnterHarness.VisibleCell(grid,item.Row,columns[field]) is not {IsReadOnly:false,IsEnabled:true})continue;
+                result.Add(new(result.Count+1,field,item.Id,false));next=(index+1)%fields.Length;break;
+            }
+        }
+        Console.WriteLine($"VISIBLE_ONLY_PLAN {tab} viewport_rows={visible.Count} eligible_independent_null_fact={eligible.Length} planned={result.Count} fields={string.Join("|",result.Select(s=>s.Field).Distinct())} targets={string.Join("|",result.Select(s=>$"{s.Id}:{s.Field}"))} no_forced_scroll=True");
+        return result;
+    }
+
+    private static bool VisibleChaosResult(string tab,List<Slot> slots,List<Sample> samples,bool settled,bool exactNative)
+    {
+        var complete=samples.Where(s=>s.Attempted&&s.Ready&&s.Committed&&s.Immediate&&s.Verified&&s.FinancialReceipt).ToArray();
+        var input=samples.Where(s=>s.Ready&&s.InitiallyVisible&&double.IsFinite(s.InputMs)).Select(s=>s.InputMs).Order().ToArray();
+        var first=samples.Where(s=>s.Ready&&s.InitiallyVisible&&double.IsFinite(s.FirstSymbolMs)).Select(s=>s.FirstSymbolMs).Order().ToArray();
+        var enter=samples.Where(s=>s.CommitAttempted&&double.IsFinite(s.EnterMs)).Select(s=>s.EnterMs).Order().ToArray();
+        var next=samples.Where(s=>s.Ready&&s.InitiallyVisible&&s.Slot.Index>1&&s.PreviousEnterIndex==s.Slot.Index-1&&double.IsFinite(s.NextMs)).Select(s=>s.NextMs).Order().ToArray();
+        double P95(double[] a)=>a.Length==0?double.NaN:a[(int)Math.Ceiling(a.Length*.95)-1];
+        double Max(double[] a)=>a.Length==0?double.NaN:a[^1];
+        bool noScroll=samples.All(s=>s.ScrollMs==0);
+        bool pass=settled&&exactNative&&slots.Count>=2&&samples.Count==slots.Count&&complete.Length==slots.Count&&
+            noScroll&&samples.All(s=>s.InitiallyVisible&&s.VisibleAtInput)&&enter.Length==slots.Count&&next.Length==slots.Count-1&&Max(enter)<=Budget&&Max(next)<=Budget;
+        Console.WriteLine(FormattableString.Invariant($"VISIBLE_ONLY_RESULT {tab} pass={pass} settled={settled} exact_native={exactNative} planned={slots.Count} committed={complete.Length} refused_or_missing={slots.Count-complete.Length} initially_visible={samples.Count(s=>s.InitiallyVisible)} no_forced_scroll={noScroll} no_scroll_attempts={samples.Count(s=>s.InitiallyVisible&&s.Attempted&&s.ScrollMs==0)} click_first_n={input.Length} click_first_p95_ms={P95(input):F1} first_symbol_p95_ms={P95(first):F1} enter_n={enter.Length} enter_p95_ms={P95(enter):F1} enter_max_ms={Max(enter):F1} next_n={next.Length}/{Math.Max(0,slots.Count-1)} next_p95_ms={P95(next):F1} next_max_ms={Max(next):F1} budget_ms={Budget:F0} broad_acceptance_credit=False"));
+        return pass;
+    }
+
     // One deterministic stratification of the existing mixed chaos campaign.
     // These are actual independent native leaf coordinates from the pristine TVINS copy.
     private const int ChaosAnchorSeed=29122026;
