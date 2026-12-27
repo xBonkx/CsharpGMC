@@ -160,7 +160,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var opening=feed.IndexOf("var common = SqlMaterialsSnapshotRead.Read(",StringComparison.Ordinal);
         var roots=feed.IndexOf("var cells = ReadScopedMaterialsCells(",StringComparison.Ordinal);
         Assert.True(opening>=0 && roots>opening);
-        Assert.Contains("ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token, companyFirstHint), checkpoint.HistoryLost",feed);
+        Assert.Contains("ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token, companyFirstHint,companyRootExclusion), checkpoint.HistoryLost",feed);
         Assert.Contains("Markup = ReadScopedMaterialsMarkup(common, data, cursor)",feed);
         Assert.Contains("shared: common)",feed);
         var common=Read("Db/SqlMaterialsSnapshotRead.cs");

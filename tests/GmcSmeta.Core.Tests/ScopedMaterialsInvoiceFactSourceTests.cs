@@ -21,7 +21,7 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         Assert.Contains("original.NativeParentId == source.ParentId", fact);
         Assert.Contains("IsMaterialComponentInvoiceFactOriginal(original)", Source("App/EstimateView.Materials.Supplier.cs"));
         var supplier = Source("App/EstimateView.Materials.Supplier.cs");
-        Assert.Contains("ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token, companyFirstHint)", feed);
+        Assert.Contains("ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token, companyFirstHint,companyRootExclusion)", feed);
         Assert.Contains("_scopedMaterialsInvoiceFact = scoped.Suppliers?.InvoiceFact", feed);
         Assert.Single(supplier.Split("IsSchema32ProjectionAdmitted(", StringSplitOptions.None).Skip(1));
         var projections = supplier.Split("CaptureEligibleOwned(", StringSplitOptions.None).Skip(1).ToArray();
