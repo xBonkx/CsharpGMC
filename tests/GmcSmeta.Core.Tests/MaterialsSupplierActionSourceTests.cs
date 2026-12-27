@@ -783,7 +783,7 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("rows.All(r => r.IsGroup && !r.IsSub && !r.IsSystemHeader)", owned);
         Assert.Contains("rows.Sum(r => r.MemberIds.Length) == ids.Length", owned);
         Assert.Contains("selection.All(row => ScopedMaterialsSupplierTargets(row, basis.Cursor, firstGroup: true) is not null)", owned);
-        Assert.Contains("CreateBatch(nonce, firstBatch, choice, operation, _scopedSession, groupKey, groupKeys)", owned);
+        Assert.Contains("CreateBatch(nonce, firstBatch, choice!, operation, _scopedSession, groupKey, groupKeys)", owned);
         Assert.Contains("CreateBatchByName(nonce, firstBatch, dialog.Value, operation, _scopedSession, groupKey, groupKeys)", owned);
         Assert.Contains("var firstBatch = basis.CanCreateSupplierRow && !basis.Locked && basis.Directory is not null &&", owned);
         Assert.Contains("ids.Length > 1 && SqlMaterialSupplierCreateCommand.FitsCreationScope(0, ids.Length) &&", owned);

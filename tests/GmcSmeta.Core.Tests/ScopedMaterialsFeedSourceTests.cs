@@ -55,7 +55,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("RequestExpiredParentReadback(parent,scoped.Cursor,scoped.MinimumValidVersion)",route);
         Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,ordinaryHint:ordinaryHint,companyFirstHint:companyFirstHint)", route);
         Assert.Contains("SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint", route);
-        Assert.Contains("token), checkpoint.HistoryLost)", route);
+        Assert.Contains("token, companyFirstHint), checkpoint.HistoryLost)", route);
         // Таблица, операнды наценки и граф читают позиции одним пакетом; без допуска графа
         // наценка тоже недоступна, поэтому отдельного legacy-чтения не появляется.
         Assert.Contains("SqlMaterialsSnapshotRead.Read(conn, tx, contract, token,", route);
