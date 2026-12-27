@@ -186,10 +186,10 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
     {
         const int twin=20066,positionCount=1248;
         bool inputMode=mode=="input",fixedMode=mode is "fixed" or "input";
-        string database=inputMode?"GmcSmetaPilot_TxMeasure_20261228CompanyCleanInput1":"GmcSmetaPilot_TxMeasure_20261228PaletteProbe1";
-        string deployment=inputMode?"0fe63b711a66470f94d13604276db312":"c1dfcbed4d6a46c5adcb736c44e8c6bf";
-        var guid=Guid.Parse(inputMode?"6c63bb79-d7ca-4fae-81f0-35e887b39b6b":"e3a3c2ca-e8e4-4dba-b311-98ec5ebfe6f3");
-        var epoch=Guid.Parse(inputMode?"be40dc8a-b66e-4972-9d55-4348655dffb4":"8cdf5b5e-3b73-456e-a31c-2a12541b3f71");
+        string database=inputMode?"GmcSmetaPilot_TxMeasure_20261228CompanyCleanInput2":"GmcSmetaPilot_TxMeasure_20261228PaletteProbe1";
+        string deployment=inputMode?"1a06d088a60843febed9e6302363bce5":"c1dfcbed4d6a46c5adcb736c44e8c6bf";
+        var guid=Guid.Parse(inputMode?"a0fa618d-a67a-4ce9-9b6c-c1a334623324":"e3a3c2ca-e8e4-4dba-b311-98ec5ebfe6f3");
+        var epoch=Guid.Parse(inputMode?"ee4d8abb-5753-4226-8462-dc847f780403":"8cdf5b5e-3b73-456e-a31c-2a12541b3f71");
         string AttemptPath()=>System.IO.Path.Combine(System.IO.Path.GetTempPath(),"GmcSmeta-CompanyCleanInput-"+guid.ToString("N")+".once");
         var selectors=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"GMC_INPUT_DISPOSABLE_COPY",
             "GMC_INPUT_DATABASE_GUID","GMC_INPUT_MATERIALS_ACCEPTED_PREWARM","GMC_INPUT_MATERIALS_CLEAN_PREWARM",
@@ -428,8 +428,19 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
             TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,input[1..]));
             Need(NumberText.Parse(editor!.Text)==Money.FromDouble(newPrice),"actual retained price editor changed input; no retry");
             clock.Restart();ScopedEnterHarness.Enter(grid);double enterMs=clock.Elapsed.TotalMilliseconds;
-            var immediate=Row().PriceText==Money.Format(Money.FromDouble(newPrice))&&
-                Row().PendingAmountText==Money.Format(Money.Amount(2m,Money.FromDouble(newPrice)));
+            // The real CellTemplate displays PendingSaleText; PriceText is
+            // the clipboard/fit backing value and can remain the old native
+            // value until own receipt publication. Observe the actual bound
+            // sale and dependent sum in this same dispatcher turn.
+            var painted=Row();
+            var expectedSale=Money.Format(Money.FromDouble(newPrice));
+            var expectedAmount=Money.Format(MaterialsProjection.Position(item with {Price=Money.FromDouble(newPrice)}).Amount);
+            bool immediate=painted.PendingSaleText==expectedSale&&painted.PendingAmountText==expectedAmount;
+            var accepted=(Member(State("_scopedCellBurst"),"Accepted") as IEnumerable)?.Cast<object>()
+                .SingleOrDefault(e=>Equals(Member(e,"Id"),root)&&Equals(Member(e,"Field"),"price"));
+            bool beforeAck=accepted is not null&&Member(accepted,"Completion") is Task {IsCompleted:false}&&
+                Member(accepted,"ConfirmedReceipt") is null;
+            Console.WriteLine($"COMPANY_CLEAN_INPUT_PAINT backing_sale='{painted.PriceText}' visible_sale='{painted.PendingSaleText}' expected_sale='{expectedSale}' visible_amount='{painted.PendingAmountText}' expected_amount='{expectedAmount}' pending_write={page.HasUnsettledCacheWrites} own_history={History("_scopedUndo").Length} accepted_before_ack={beforeAck} immediate={immediate}");
             Program.PumpUntil(()=>Failed()||Ready()&&History("_scopedUndo").Length==1,"retained company own sale terminal");
             Need(Ready()&&History("_scopedUndo").Length==1&&History("_scopedRedo").Length==0,"retained sale unresolved; no retry");
             var own=new HashSet<Guid>();
