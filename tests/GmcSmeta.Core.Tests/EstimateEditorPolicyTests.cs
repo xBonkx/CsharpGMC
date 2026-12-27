@@ -73,6 +73,9 @@ public sealed class EstimateEditorPolicyTests
 
     [Theory]
     [InlineData("price","12,,3",false,null)]
+    [InlineData("price","-1",false,null)]
+    [InlineData("price","0",true,"0")]
+    [InlineData("purchase_price","=5-5",true,"0")]
     [InlineData("qty","12x3",false,null)]
     [InlineData("purchase_price","-1",false,null)]
     [InlineData("work_price","=1/0",false,null)]
@@ -111,6 +114,59 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("return false;",route[validation..next]);
         Assert.Contains("EstimateEditorPolicy.IsMixedPricePlaceholder",route);
         Assert.Contains("e.Cancel = !TrySubmitScopedCell(row, field, input,",Source("EstimateView.Cells.cs"));
+    }
+    [Theory]
+    [InlineData("-1","-1")]
+    [InlineData("=1-3","-2")]
+    [InlineData("0","0")]
+    [InlineData("",null)]
+    public void WorkPlanningKeepsNegativeZeroAndNullNativeValues(string input,string? expected)
+    {
+        Assert.Null(SqlServerCostSummary.ValidatePlanningInput(input,out _,out var value));
+        decimal? wanted=expected is null?null:decimal.Parse(expected,System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(wanted,value);
+        foreach(var field in new[]{SqlPositionNumericField.WorkCost,SqlPositionNumericField.WorkSell})
+        {
+            var prepared=SqlPositionNumericPolicy.Prepare(field,SqlWriteValue.From(null),SqlWriteValue.From(null),input);
+            Assert.True(prepared.Value.MatchesNative(wanted is decimal amount?(object)(double)amount:null));
+            Assert.Null(prepared.Formula.Value);
+        }
+    }
+
+    [Fact]
+    public void OrdinaryCostRateValidationPrecedesBothAsyncFallbacksAndExcludesPlanningRows()
+    {
+        var materials=Source("EstimateView.Materials.cs");
+        int begin=materials.IndexOf("private bool TrySubmitScopedMaterialsCell(",StringComparison.Ordinal);
+        int canonical=materials.IndexOf("SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out _) is {} invalid",begin,StringComparison.Ordinal);
+        int originalPolicy=materials.IndexOf("MaterialsEditPolicy.Validate(",canonical,StringComparison.Ordinal);
+        int queue=materials.IndexOf("TryQueueMaterialsFinancialRoot(",originalPolicy,StringComparison.Ordinal);
+        int fallback=materials.IndexOf("SubmitScopedMaterialsFinancialPriceAsync(",queue,StringComparison.Ordinal);
+        Assert.True(begin>=0&&canonical>begin&&originalPolicy>canonical&&queue>originalPolicy&&fallback>queue);
+        var guard=materials[begin..canonical];
+        Assert.Contains("CostEditorUnchanged",guard);
+        Assert.Contains("OrdinaryEstimateMoneyOwner && field is (\"price\" or \"purchase_price\")",guard);
+        Assert.Contains("IsGroup:false, IsSub:false, IsWork:false, Source:{ParentId:null,Work:false,IsAreaSummary:false}",guard);
+        Assert.Contains("SetStatus(invalid,true);",materials[canonical..originalPolicy]);
+        Assert.Contains("return false;",materials[canonical..originalPolicy]);
+        Assert.Contains("else",materials[canonical..originalPolicy]);
+
+        var summary=Source("EstimateView.CostSummary.cs");
+        begin=summary.IndexOf("internal void SummaryGrid_CellEditEnding(",StringComparison.Ordinal);
+        int qty=summary.IndexOf("case \"qty\":",begin,StringComparison.Ordinal);
+        int rates=summary.IndexOf("case \"m_ucost\":",qty,StringComparison.Ordinal);
+        canonical=summary.IndexOf("SqlServerDatabase.ValidateCellInput(ordinaryField,text,out _,out _,out _) is {} invalid",rates,StringComparison.Ordinal);
+        int work=summary.IndexOf("case \"w_ucost\":",canonical,StringComparison.Ordinal);
+        fallback=summary.IndexOf("SubmitScopedSummarySinglePriceAsync(",work,StringComparison.Ordinal);
+        Assert.True(begin>=0&&qty>begin&&rates>qty&&canonical>rates&&work>canonical&&fallback>work);
+        Assert.Contains("text.Trim().Length == 0 || NumberText.Parse(text) is null",summary[qty..rates]);
+        Assert.Contains("_scopedReadNonce is not null && OrdinaryEstimateMoneyOwner",summary[rates..canonical]);
+        Assert.Contains("Kind:\"pos\", IsWork:false, IsTransport:false, HasKids:false, MemberIds:[var physical]",summary[rates..canonical]);
+        Assert.Contains("SetStatus(invalid,true);",summary[canonical..work]);
+        Assert.Contains("e.Cancel=true;",summary[canonical..work]);
+        Assert.Contains("return;",summary[canonical..work]);
+        Assert.Contains("goto case \"w_ucost\";",summary[canonical..work]);
+        Assert.Contains("NumberText.Parse(text) is null",summary[work..fallback]);
     }
     [Fact]
     public void DirectEstimateTextUsesTheExactOwnerForBurstAndHistoryReadback()

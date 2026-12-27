@@ -1046,11 +1046,26 @@ public partial class EstimateView
         // grid, including a formatted zero or empty plan and retained formula.
         if (CostEditorUnchanged(editor.NativeLiteral,editor.Input,input) || field == "cost_price" && input.Trim() == editor.Input ||
             field == "supplier" && input.Trim().Length == 0 && editor.Input.Trim().Length == 0) return true;
-        var validation = MaterialsEditPolicy.Validate(column.Header?.ToString() ?? "", input);
-        if (!validation.Handled || !validation.Allowed)
+        // Ordinary native sale/plan inputs use the same canonical rule as
+        // their writer before admission. Do not send a negative draft to an
+        // exclusive graph worker; planning/other columns retain their policy.
+        if (OrdinaryEstimateMoneyOwner && field is ("price" or "purchase_price") &&
+            row is { IsGroup:false, IsSub:false, IsWork:false, Source:{ParentId:null,Work:false,IsAreaSummary:false} })
         {
-            if (validation.Error is { } error) SetStatus(error, true);
-            return false;
+            if (SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out _) is {} invalid)
+            {
+                SetStatus(invalid,true);
+                return false;
+            }
+        }
+        else
+        {
+            var validation = MaterialsEditPolicy.Validate(column.Header?.ToString() ?? "", input);
+            if (!validation.Handled || !validation.Allowed)
+            {
+                if (validation.Error is { } error) SetStatus(error, true);
+                return false;
+            }
         }
         if (editor.FinancialRoot is not null)
         {
