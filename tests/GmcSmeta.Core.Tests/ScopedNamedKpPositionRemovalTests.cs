@@ -148,6 +148,36 @@ public sealed class ScopedNamedKpPositionRemovalTests
     }
 
     [Fact]
+    public void StandaloneNamedRootOwnsOnlyItselfAndRequiresOneProvedNativePeerInItsSection()
+    {
+        SqlEstimateIdentityOriginal Make(params Row[] rows)=>new(Nonce,Owner,rows){EstimateCells=true};
+        var a=Native(3);var b=Native(4);
+        var identity=Make(Native(1),Native(2,1),a,b);
+        Assert.True(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(identity,[3]));
+        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(identity,[1]));
+        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(identity,[3,4]));
+        var cells=Cells(identity);
+        var plan=Assert.IsType<SqlEstimateIdentityCommand.PositionRemovalSelection>(
+            SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,[3]));
+        Assert.Equal(new long[]{3},plan.Physical.Order().ToArray());
+        Assert.Equal(new long[]{4},plan.Retained);
+        foreach(var bad in new[]{Make(a),Make(a,b with {System=18}),Make(a,b,Native(5)),Make(a,b,Native(5,4)),
+            Make(a,b with {Extra=SqlWriteValue.From("""{"m2_sys":17,"m2_order":1}""")}),
+            Make(a,b with {StageSource=88}),Make(a with {Outside=true},b)})
+            Assert.Null(SqlEstimateIdentityCommand.PlanPositionRemovalFamily(bad,Cells(bad),[3]));
+        foreach(var id in new long[]{3,4})
+        {
+            var key=new SqlWriteTarget(SqlWriteEntity.Position,id,"qty");
+            cells[key]=SqlWriteValue.From(double.BitIncrement(6d));
+            Assert.Null(SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,[3]));
+            cells[key]=SqlWriteValue.From(6d);
+        }
+        var synthetic=new SqlFinancialGraphOriginal(Nonce,Owner,new SqlLinkedFinancialGraph.Snapshot(Owner.ContractId,cells))
+            {EstimateCells=true};
+        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemoval(identity,synthetic,[3]));
+    }
+
+    [Fact]
     public void NamedChildStillRequiresCompleteNativeGraphAndCannotUseSyntheticFormulaMap()
     {
         var identity=Original(Owner);

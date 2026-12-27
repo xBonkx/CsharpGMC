@@ -95,7 +95,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         shown.Formulas.MatchesNative(native["formulas"]);
 
     private static ResizeState ReadResize(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal owner,
-        long[] systems,long[] ids,long[] absent,CancellationToken ct,bool sectionDelete=false,long[]? retainedIds=null)
+        long[] systems,long[] ids,long[] absent,CancellationToken ct,bool sectionDelete=false,long[]? retainedIds=null,int? rootSectionOrder=null)
     {
         if((owner.EstimateCells?SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,owner.Owner.ContractId,ct):
             SqlFinancialGraphOriginal.ReadIdentity(conn,tx,owner.Owner.ContractId))!=owner.Owner) throw ResizeConflict();
@@ -138,8 +138,9 @@ internal sealed partial class SqlEstimateIdentityCommand
         {
             // Single-section replacement must prove its owner/header just as
             // the already reviewed cross-section route proves each section.
-            if(Load($"SELECT s.id,s.parent_id,s.[order] FROM dbo.systems s{hold} LEFT JOIN dbo.systems p{hold} ON p.id=s.parent_id AND p.contract_id=@contract AND p.stage_sys_src IS NULL WHERE s.contract_id=@contract AND s.id IN ({Keys(group)}) AND s.stage_sys_src IS NULL AND (s.parent_id IS NULL OR p.id IS NOT NULL) ORDER BY s.id").Count!=group.Length)
-                throw ResizeConflict();
+            var headers=Load($"SELECT s.id,s.parent_id,s.[order] FROM dbo.systems s{hold} LEFT JOIN dbo.systems p{hold} ON p.id=s.parent_id AND p.contract_id=@contract AND p.stage_sys_src IS NULL WHERE s.contract_id=@contract AND s.id IN ({Keys(group)}) AND s.stage_sys_src IS NULL AND (s.parent_id IS NULL OR p.id IS NOT NULL) ORDER BY s.id");
+            if(headers.Count!=group.Length || rootSectionOrder is int order && (systems.Length!=1 ||
+                headers[0]["parent_id"] is not null || SqlInteger.RequireInt32(headers[0]["order"])!=order))throw ResizeConflict();
             foreach(var row in Load($"SELECT p.id,p.system_id,p.[order],p.parent_id FROM dbo.positions p{hold} JOIN dbo.systems s{hold} ON s.id=p.system_id WHERE s.contract_id=@contract AND s.id IN ({Keys(group)}) ORDER BY p.id"))
             {
                 orders.Add(Number(row),SqlInteger.RequireInt32(row["order"]));
@@ -308,7 +309,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         RequireExcelReplacementTerms(conn,tx,default,physicalIds:source.Ids);
         if(previous is {} history)
             RequireResizeReceipt(conn,tx,history,source,default,plan.Restore!.Ids);
-        else if(ReadResize(conn,tx,original,plan.Systems,source.Ids,[],default,retainedIds:plan.Removal?.RetainedIds).Digest!=source.Digest)
+        else if(ReadResize(conn,tx,original,plan.Systems,source.Ids,[],default,retainedIds:plan.Removal?.RetainedIds,
+            rootSectionOrder:plan.Removal?.RootSectionOrder).Digest!=source.Digest)
             throw ResizeConflict();
         using(var slot=new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql,conn,tx)) slot.ExecuteNonQuery();
         if(previous is null && plan.Removal is {} removal)
@@ -367,7 +369,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             SqlRootPositionInsertCommand.VerifyCreatedExcelCatalog(conn,tx,
                 assigned.Where((_,i)=>plan.Catalog[i]==0).Distinct().Order().ToArray());
         }
-        var result=ReadResize(conn,tx,original,plan.Systems,made,source.Ids,default,retainedIds:plan.Removal?.RetainedIds);
+        var result=ReadResize(conn,tx,original,plan.Systems,made,source.Ids,default,retainedIds:plan.Removal?.RetainedIds,
+            rootSectionOrder:plan.Removal?.RootSectionOrder);
         if(result.RetainedDigest!=source.RetainedDigest)throw ResizeConflict();
         if(plan.Restore is {} expected)
         {
@@ -425,7 +428,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         RequireExcelReplacementSections(conn,tx,ct);
         RequireExcelReplacementTerms(conn,tx,ct,terminal:true,physicalIds:state.Ids);
         if(ReadResize(conn,tx,original,resize!.Systems,state.Ids,absent??resize.Source.Ids,ct,
-            retainedIds:resize.Removal?.RetainedIds).Digest!=state.Digest)
+            retainedIds:resize.Removal?.RetainedIds,rootSectionOrder:resize.Removal?.RootSectionOrder).Digest!=state.Digest)
             throw ResizeConflict();
     }
 }

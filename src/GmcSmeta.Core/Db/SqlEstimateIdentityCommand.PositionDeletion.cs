@@ -9,7 +9,7 @@ internal sealed partial class SqlEstimateIdentityCommand
 {
     // Stable top-to-bottom order for the receipt; the native preimage owns each
     // procurement's actual parent and its original PK (a separate ID namespace).
-    private sealed record PositionRemoval(long[] Ids,long[] ProcurementIds,long[] RetainedIds);
+    private sealed record PositionRemoval(long[] Ids,long[] ProcurementIds,long[] RetainedIds,int? RootSectionOrder);
     internal sealed record PositionRemovalSelection(HashSet<long> Physical,long[] Retained);
     internal bool IsPositionRemoval => resize?.Removal is not null;
 
@@ -17,13 +17,28 @@ internal sealed partial class SqlEstimateIdentityCommand
         IReadOnlyList<long> ids,EstimateDocument? displayed=null)
     {
         if(PositionRemovalMembers(identity,financial,ids) is null)return false;
-        if(identity.Owner.Form!="kp" || ids.Count!=2 || identity.Rows[ids[0]].System==identity.Rows[ids[1]].System)return true;
+        if(identity.Owner.Form!="kp")return true;
         try
         {
-            _=IndependentRemovalSections(identity,displayed,[identity.Rows[ids[0]].System,identity.Rows[ids[1]].System]);
+            var first=identity.Rows[ids[0]];
+            if(ids.Count==1 && first.Parent is null)_=RootRemovalSectionOrder(identity,displayed,first.System);
+            else if(ids.Count==2 && first.System!=identity.Rows[ids[1]].System)
+                _=IndependentRemovalSections(identity,displayed,[first.System,identity.Rows[ids[1]].System]);
             return true;
         }
         catch(SqlWriteDependencyException){return false;}
+    }
+
+    // Only the touched section is needed, including a one-section document.
+    // ReadResize already reads and fingerprints this exact header in every phase.
+    private static int RootRemovalSectionOrder(SqlEstimateIdentityOriginal owner,EstimateDocument? document,long section)
+    {
+        if(section is <1 or >int.MaxValue || document is null || document.ContractId!=owner.Owner.ContractId || document.Locked ||
+            document.NativeSectionOrders is not {} orders || !orders.TryGetValue((int)section,out var value) || value is not int order ||
+            document.NativeSectionSources is not {} sources || !sources.TryGetValue((int)section,out var source) || source.HasValue ||
+            document.Rows.Where(r=>r.IsSystem && r.SystemId==section).Take(2).ToArray() is not [{ParentSystemId:null}])
+            throw RemovalChanged();
+        return order;
     }
 
     private static SqlSectionOrderOriginal IndependentRemovalSections(SqlEstimateIdentityOriginal owner,
@@ -39,17 +54,18 @@ internal sealed partial class SqlEstimateIdentityCommand
     // Named ordinary КП admits explicit direct components under at most two
     // surviving roots in one section, or one child each in two independent
     // root sections. The section witness is required for the latter.
-    // The common family planner still proves topology, formulas and peers.
+    // A standalone root binds one surviving standalone peer and the native
+    // section order. The common planner still proves topology, formulas and peers.
     internal static bool SupportsPositionRemovalOwner(SqlEstimateIdentityOriginal identity,IReadOnlyList<long> ids) =>
         identity.Owner is { Schema32Fixture:true,Kind:"kp",Form:"" or "kp",Locked:false,StageOf:null,AgreementId:null,
             BaseContractId:null,AnnexNumber:"" } && identity.EstimateCells &&
         (identity.Owner.Form=="" || identity.Owner.CompanyId is null && SupportsExcelReplacementOwner(identity) &&
-            NamedRemovalComponents(identity,ids));
+            NamedRemovalSelection(identity,ids));
 
-    private static bool NamedRemovalComponents(SqlEstimateIdentityOriginal identity,IReadOnlyList<long> ids)
+    private static bool NamedRemovalSelection(SqlEstimateIdentityOriginal identity,IReadOnlyList<long> ids)
     {
-        if(ids.Count is <1 or >EstimateDragPlan.MaxPositions || !identity.Rows.TryGetValue(ids[0],out var first) ||
-            first.Parent is not long firstParent)return false;
+        if(ids.Count is <1 or >EstimateDragPlan.MaxPositions || !identity.Rows.TryGetValue(ids[0],out var first))return false;
+        if(first.Parent is not long firstParent)return ids.Count==1 && !identity.HasChildren(first.Id);
         long? second=null;
         foreach(var id in ids)
         {
@@ -96,9 +112,6 @@ internal sealed partial class SqlEstimateIdentityCommand
                 root.Parent.HasValue || root.System!=row.System || identity.HasChildren(id))return null;
             if(!chosen.Contains(parent))retainedRoots.Add(parent);
         }
-        if(retainedRoots.Count==0 && !ids.Any(identity.HasChildren))return new(chosen,[]);
-        var physical=new HashSet<long>(chosen);
-        var retained=new HashSet<long>(retainedRoots);
         // On an ordinary physical row, manual area is a per-unit display
         // operand, not the quantity of its parent. Ordinary excludes both
         // the summary and its collapsed originals (m2_sys/m2_order).
@@ -122,6 +135,20 @@ internal sealed partial class SqlEstimateIdentityCommand
                 Float("price",out var sale) && Float("purchase_price",out var plan) && Float("work_price",out var work) &&
                 new SqlPositionOrderOriginal.ColorFormulaNative(row.Id,row.Parent.HasValue,map,qty,sale,plan,work).IsLocal;
         }
+        if(retainedRoots.Count==0 && !ids.Any(identity.HasChildren))
+        {
+            if(identity.Owner.Form!="kp")return new(chosen,[]);
+            if(ids.Count!=1)return null;
+            var selected=identity.Rows[ids[0]];
+            if(!LocalFamily(selected))return null;
+            // Bind one unambiguous surviving standalone root of the SAME section.
+            // Neither its native row nor its procurement is a Del/Undo target.
+            var peers=identity.Rows.Values.Where(row=>row.System==selected.System &&
+                row.Parent is null && row.Id!=selected.Id && !identity.HasChildren(row.Id)).Take(2).ToArray();
+            return peers is [var peer] && LocalFamily(peer)?new(chosen,[peer.Id]):null;
+        }
+        var physical=new HashSet<long>(chosen);
+        var retained=new HashSet<long>(retainedRoots);
         if(retainedRoots.Any(id=>!LocalFamily(identity.Rows[id])))return null;
         foreach(var row in identity.Rows.Values)
             if(row.Parent is long parent && (chosen.Contains(parent) || retainedRoots.Contains(parent)))
@@ -180,7 +207,9 @@ internal sealed partial class SqlEstimateIdentityCommand
             var systems=ids.Select(id=>owner.Rows[id].System).Distinct().ToArray();
             var sections=owner.Owner.Form=="kp" && systems.Length>1?IndependentRemovalSections(owner,document,systems):null;
             var touched=systems.ToHashSet();
-            var source=ReadResize(conn,tx,owner,systems,ids,[],ct,retainedIds:selection.Retained);
+            int? rootOrder=owner.Owner.Form=="kp" && physical is [{IsSub:false}]?
+                RootRemovalSectionOrder(owner,document,systems[0]):null;
+            var source=ReadResize(conn,tx,owner,systems,ids,[],ct,retainedIds:selection.Retained,rootSectionOrder:rootOrder);
             var peers=orders.Where(e=>touched.Contains(e.Value.SystemId)).ToArray();
             if(peers.Length!=source.Orders.Count || peers.Any(e=>!source.Orders.TryGetValue(e.Key,out var order) ||
                 e.Value.SystemId!=source.Sections[e.Key] || e.Value.Order!=order || e.Value.ParentId!=source.Parents[e.Key] ||
@@ -188,19 +217,19 @@ internal sealed partial class SqlEstimateIdentityCommand
                     source.Sections[parent]!=e.Value.SystemId)) ||
                 source.Tables[1].Select(q=>Number(q,"position_id")).Distinct().Count()!=source.Tables[1].Count ||
                 source.Tables[2].Count!=0 || source.Tables[3].Count!=0) throw RemovalChanged();
-            var hasComponents=physical.Any(row=>row.IsSub);
+            var requireWorkPrices=rootOrder.HasValue || physical.Any(row=>row.IsSub);
             foreach(var native in source.Tables[0].Concat(source.RetainedRows))
             {
                 var id=Number(native);
                 bool ShownPrice(string field)=>native.TryGetValue(field,out var scalar) &&
                     financial.Graph.Cells.TryGetValue(Target(id,field),out var shownPrice) && shownPrice.MatchesNative(scalar);
                 if(!MatchesResizeDisplayed(owner.Rows[id],native) || !ShownPrice("price") || !ShownPrice("purchase_price") ||
-                    hasComponents && (!ShownPrice("work_price") || !ShownPrice("work_sell") || !ShownPrice("work_cost")))
+                    requireWorkPrices && (!ShownPrice("work_price") || !ShownPrice("work_sell") || !ShownPrice("work_cost")))
                     throw RemovalChanged();
             }
             var procurementIds=source.Tables[1].Select(q=>Number(q)).ToArray();
             if(procurementIds.Any(id=>id<=0) || procurementIds.Distinct().Count()!=procurementIds.Length)throw RemovalChanged();
-            var removal=new PositionRemoval(ids,procurementIds,selection.Retained);
+            var removal=new PositionRemoval(ids,procurementIds,selection.Retained,rootOrder);
             RequirePositionRemovalBoundary(conn,tx,owner.Owner,removal,false,ct);
             // The common replacement proof compares all retained graph peers
             // and raw monetary terms. For this independent KP the only graph
@@ -280,7 +309,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     private void RequirePositionRemovalArtifact(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity request,
         ResizeState state,PositionRemoval removal,CancellationToken ct)
     {
-        var bytes=SqlWriteGeneratedIds.ReadPayload(conn,tx,request,SqlWriteGeneratedIds.PayloadBytes(removal.Ids.Length)+33,ct);
+        var bytes=SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,request,SqlWriteGeneratedIds.PayloadBytes(removal.Ids.Length)+33,ct);
         if(bytes is null || bytes[^1]!=PositionRemovalState(state,removal))throw RemovalChanged();
         VerifyResizeProof(bytes[..^1],request,Nonce,removal.Ids,state.Digest);
     }
