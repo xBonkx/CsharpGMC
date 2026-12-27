@@ -15,19 +15,21 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TwinHistoryPeerFlag="GMC_INPUT_TWIN_HISTORY_PEER";
-    private const string HistoryPeerDb="GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryPeer5";
-    private const string HistoryPeerDeployment="9629709564004030ab0542057b246ce4";
-    private static readonly Guid HistoryPeerGuid=new("dfa52440-2092-44a5-9779-6e8c43580fca"),HistoryPeerEpoch=new("aa0501da-5061-4582-bfc4-03a8950e8e22");
+    private static bool HistoryPeerSummary=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag)=="summary";
+    private static string HistoryPeerDb=>HistoryPeerSummary?"GmcSmetaPilot_TxMeasure_20261228SummarySalePeerBaseline1":"GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryPeer5";
+    private static string HistoryPeerDeployment=>HistoryPeerSummary?"13b23166f7fc472aaffef5ad2705e0ce":"9629709564004030ab0542057b246ce4";
+    private static Guid HistoryPeerGuid=>HistoryPeerSummary?new("b83c3431-4471-4e0e-b3db-14f45cd72974"):new("dfa52440-2092-44a5-9779-6e8c43580fca");
+    private static Guid HistoryPeerEpoch=>HistoryPeerSummary?new("b4399c2f-3d99-40cb-b091-6c1dc121962a"):new("aa0501da-5061-4582-bfc4-03a8950e8e22");
     private const long HistoryPeerA=57339,HistoryPeerB=57973;
     private static string HistoryPeerDir=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225","twinSaleHistoryPeer-barriers-"+HistoryPeerGuid.ToString("N"));
-    internal static bool TwinHistoryPeerRequested=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag)=="1";
+    internal static bool TwinHistoryPeerRequested=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag) is "1" or "summary";
 
     internal static void RequireTwinHistoryPeerTarget(SqlConnectionStringBuilder target,Guid guid,string deployment,Guid epoch,int document)
     {
         string? Env(string k)=>Environment.GetEnvironmentVariable(k);
         var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID",TwinHistoryPeerFlag};
         var role=Env("GMC_ORDINARY_WPF_ROLE");
-        if(!TwinHistoryPeerRequested||role is not ("a" or "b")||Env("GMC_INPUT_DISPOSABLE_COPY")!="YES"||Env("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1"||
+        if(!TwinHistoryPeerRequested||HistoryPeerGuid==Guid.Empty||HistoryPeerEpoch==Guid.Empty||role is not ("a" or "b")||Env("GMC_INPUT_DISPOSABLE_COPY")!="YES"||Env("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1"||
             target.InitialCatalog!=HistoryPeerDb||target.DataSource!="localhost"||!target.IntegratedSecurity||target.TrustServerCertificate||
             guid!=HistoryPeerGuid||deployment!=HistoryPeerDeployment||epoch!=HistoryPeerEpoch||document!=20066||!StartupTrace.Enabled||
             (Directory.Exists(HistoryPeerDir)&&Directory.EnumerateFiles(HistoryPeerDir,role+"-*").Any())||
@@ -40,6 +42,8 @@ internal static partial class RuntimePhysicalInputChecks
         string Env(string k)=>Environment.GetEnvironmentVariable(k)??"";
         RequireTwinHistoryPeerTarget(new(cs),Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),document);
         var role=Env("GMC_ORDINARY_WPF_ROLE");bool first=role=="a";var other=first?"b":"a";
+        bool summary=HistoryPeerSummary;string tab=summary?"Summary":"Materials",mode=summary?"summary":"materials";
+        string cursorField=summary?"_scopedSummaryCursor":"_scopedMaterialsCursor",basisField=summary?"_summaryFeedBasis":"_materialsFeedBasis",seenField=summary?"_summaryFeedObserved":"_materialsFeedObserved";
         long own=first?HistoryPeerA:HistoryPeerB;double before=first?152:1716,after=first?153.25:1720;
         void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("TWIN_HISTORY_PEER "+role+" "+why+" no_replay=true");}
         Need(SqlRuntimeAdmission.Active&&SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"owned admission missing");
@@ -91,7 +95,7 @@ internal static partial class RuntimePhysicalInputChecks
             }
             var recovery=(S("_cellRecovery") as CellEditRecoveryLedger)?.Snapshot()??[];
             var status=(Window.GetWindow(page)?.FindName("StatusText") as TextBlock)?.Text;
-            Console.WriteLine($"TWIN_HISTORY_PEER_DIAGNOSTIC role={role} phase={phase} server_conflict={S("_serverConflict")} save_error={Category(S("_saveError") as string)} status={Category(status)} pending={Pending()} queue_pending={queue?.PendingCount} queue_blocked={queue?.Blocked} queue_error={Category(queue?.LastError)} queue_saved={failure?.Saved} queue_unknown={failure?.UnknownCommit} queue_isolated={failure?.IsolatedConflict} result_state={result?.State} result_error_type={result?.ErrorType} result_sql_number={result?.SqlErrorNumber} result_has_conflict={result?.Conflict is not null} unresolved_type={unresolved?.GetType().Name} unresolved_command={Describe(pendingCommand)} accepted={string.Join("|",commands.Select(Describe))} recovery={string.Join("|",recovery.Select(x=>$"{x.Edit.Field}:{x.UnknownCommit}:{Category(x.Error)}"))} parent={(S("_scopedCursor") as SqlWriteFeedCursor)?.Version} cost={(S("_scopedMaterialsCursor") as SqlWriteFeedCursor)?.Version}");
+            Console.WriteLine($"TWIN_HISTORY_PEER_DIAGNOSTIC role={role} phase={phase} server_conflict={S("_serverConflict")} save_error={Category(S("_saveError") as string)} status={Category(status)} pending={Pending()} queue_pending={queue?.PendingCount} queue_blocked={queue?.Blocked} queue_error={Category(queue?.LastError)} queue_saved={failure?.Saved} queue_unknown={failure?.UnknownCommit} queue_isolated={failure?.IsolatedConflict} result_state={result?.State} result_error_type={result?.ErrorType} result_sql_number={result?.SqlErrorNumber} result_has_conflict={result?.Conflict is not null} unresolved_type={unresolved?.GetType().Name} unresolved_command={Describe(pendingCommand)} accepted={string.Join("|",commands.Select(Describe))} recovery={string.Join("|",recovery.Select(x=>$"{x.Edit.Field}:{x.UnknownCommit}:{Category(x.Error)}"))} parent={(S("_scopedCursor") as SqlWriteFeedCursor)?.Version} cost={(S(cursorField) as SqlWriteFeedCursor)?.Version}");
         }
         void Wait(string phase,Func<bool> until,int seconds=25)
         {
@@ -148,24 +152,75 @@ internal static partial class RuntimePhysicalInputChecks
                 AND NOT EXISTS(SELECT 1 FROM dbo.movements ch WHERE ch.position_id=p.id);
                 """,conn))
                 Need(Convert.ToInt32(check.ExecuteScalar(),CultureInfo.InvariantCulture)==2,"exact independent retained procurement missing");
-            Need(page.FindName("MaterialsModeTab") is RadioButton {IsVisible:true,IsEnabled:true},"actual Materials unavailable");
-            ((RadioButton)page.FindName("MaterialsModeTab")).IsChecked=true;
-            Wait("actual Materials mounted at pristine checkpoint",()=>Idle()&&Equals(S("_visibleEstimateMode"),"materials")&&
-                Equals(S("_materialsMode"),"kp")&&S("_materialsData") is CostMaterialsData&&S("_scopedCursor") is SqlWriteFeedCursor parent&&parent.IsSameCompletedCheckpoint(opening.Cursor)&&
-                S("_scopedMaterialsCursor") is SqlWriteFeedCursor material&&material.IsCompletedContinuationOf(parent));
-            var grid=(DataGrid)((FrameworkElement)((Border)page.FindName("MaterialsPanel")).Child).FindName("MaterialsGrid");
-            Console.WriteLine($"TWIN_HISTORY_PEER_GRID role={role} mode={S("_visibleEstimateMode")} material_mode={S("_materialsMode")} ready={Idle()} grid_visible={grid.IsVisible} grid_enabled={grid.IsEnabled} rows={grid.Items.Count} columns={string.Join("|",grid.Columns.Select(c=>$"{c.Header}:{c.SortMemberPath}:{c.Visibility}:ro={c.IsReadOnly}:sort_native={RuntimeInputBurstChecks.NativeField("Materials",c.SortMemberPath)}:header_native={RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")}"))}");
+            Need(page.FindName(tab+"ModeTab") is RadioButton {IsVisible:true,IsEnabled:true},"actual target cost tab unavailable");
+            ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
+            bool Mounted()=>Equals(S("_visibleEstimateMode"),mode)&&(summary?
+                Equals(S("_summaryMode"),"kp")&&Equals(S("_summarySort"),"kp")&&S("ScopedSummaryUnfiltered") is true&&
+                S("SummaryDisplayOwnerCurrent") is true&&S("_costSummaryData") is CostSummaryData:
+                Equals(S("_materialsMode"),"kp")&&S("_materialsData") is CostMaterialsData);
+            Wait("actual "+tab+" mounted at pristine checkpoint",()=>Idle()&&Mounted()&&
+                S("_scopedCursor") is SqlWriteFeedCursor parent&&parent.IsSameCompletedCheckpoint(opening.Cursor)&&
+                S(cursorField) is SqlWriteFeedCursor cost&&cost.IsCompletedContinuationOf(parent));
+            var grid=(DataGrid)((FrameworkElement)((Border)page.FindName(tab+"Panel")).Child).FindName(tab+"Grid");
+            Console.WriteLine($"TWIN_HISTORY_PEER_GRID role={role} tab={tab} mode={S("_visibleEstimateMode")} ready={Idle()} grid_visible={grid.IsVisible} grid_enabled={grid.IsEnabled} rows={grid.Items.Count} columns={string.Join("|",grid.Columns.Select(c=>$"{c.Header}:{c.SortMemberPath}:{c.Visibility}:ro={c.IsReadOnly}:sort_native={RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)}:header_native={RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")}"))}");
             var candidates=grid.Columns.Where(c=>c.Visibility==Visibility.Visible&&!c.IsReadOnly&&
-                (RuntimeInputBurstChecks.NativeField("Materials",c.SortMemberPath)=="price"||
-                 RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")=="price")).ToArray();
+                (RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)=="price"||
+                 RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")=="price")).ToArray();
             Need(grid.IsLoaded&&grid.IsVisible&&grid.IsEnabled&&candidates.Length==1,"one actual visible editable sale column required");
             var column=candidates.Single();
-            EstimateView.MaterialsRow Row(long id)=>(EstimateView.MaterialsRow)grid.Items.Cast<object>().Single(r=>PhysicalId(r)==id);
-            var data=(CostMaterialsData)S("_materialsData")!;
-            var basis=ids.ToDictionary(id=>id,id=>data.Positions.Single(p=>p.Id==id));
-            Need(ids.All(id=>basis[id] is {ParentId:null,Work:false,IsAreaSummary:false,Fact:null,NativeProcurementId:>0}&&Row(id).Source==basis[id]),"actual Materials source missing");
-            string[] Frame(EstimateView.MaterialsRow row)=>MaterialPaint(row).Append(row.PendingAmountText).ToArray();
-            bool Paint(double a,double b)=>ids.All(id=>Frame(Row(id)).SequenceEqual(Frame(MaterialOracle(basis[id] with{Price=Money.FromDouble(id==HistoryPeerA?a:b)}))));
+            object Row(long id)=>grid.Items.Cast<object>().Single(r=>PhysicalId(r)==id);
+            string[] Frame(object row)=>row switch
+            {
+                EstimateView.MaterialsRow material=>MaterialPaint(material).Append(material.PendingAmountText).ToArray(),
+                EstimateView.SummaryRow sum=>SummaryPaint(sum).Append(sum.PreviewSalePriceText).ToArray(),
+                _=>[]
+            };
+            string[] SummaryFrame(CostSummaryRow row)=>[SumText(row.MCost),SumText(row.MSell),
+                SumText(row.MCost+row.WCost),SumText(row.MSell+row.WSell),SummaryMoneyDisplay.Margin(row.MCost,row.MSell).Text,SummaryMoneyDisplay.Unit(row.UPrice,false,isPrice:true).Text];
+            var beforeFrames=new Dictionary<long,string[]>();var afterFrames=new Dictionary<long,string[]>();
+            foreach(long id in ids)
+            {
+                double old=id==HistoryPeerA?152:1716,next=id==HistoryPeerA?153.25:1720;
+                if(summary)
+                {
+                    var data=(CostSummaryData)S("_costSummaryData")!;
+                    var native=data.Rows.Single(p=>p.Id==id);
+                    Need(native is {Kids:false,Work:false,Fact:false,FactPrice:null,NativeProcurementId:>0}&&
+                        native.Qty==Money.FromDouble((double)raw[(id,"qty")]!)&&native.UPrice==Money.FromDouble(old)&&
+                        Row(id) is EstimateView.SummaryRow {Kind:"pos",IsWork:false,IsTransport:false,HasKids:false,MemberIds:[var physical]}&&physical==id,
+                        "actual independent Summary root missing");
+                    var change=new SqlWriteChange(Target(id),SqlWriteValue.From(old),SqlWriteValue.From(next));
+                    var post=SqlServerCostSummary.PreparedMoneyRows(data with{Rows=[native]},[id],[change]).GetValueOrDefault(id);
+                    Need(post is not null,"canonical Summary sale projection refused");
+                    beforeFrames[id]=SummaryFrame(native);afterFrames[id]=SummaryFrame(post!);
+                }
+                else
+                {
+                    var data=(CostMaterialsData)S("_materialsData")!;
+                    var native=data.Positions.Single(p=>p.Id==id);
+                    Need(native is {ParentId:null,Work:false,IsAreaSummary:false,Fact:null,NativeProcurementId:>0}&&
+                        Row(id) is EstimateView.MaterialsRow material&&ReferenceEquals(material.Source,native),"actual Materials source missing");
+                    beforeFrames[id]=Frame(MaterialOracle(native));
+                    afterFrames[id]=Frame(MaterialOracle(native with{Price=Money.FromDouble(next)}));
+                }
+            }
+            bool Paint(double a,double b)=>ids.All(id=>Frame(Row(id)).SequenceEqual((id==HistoryPeerA?a==153.25:b==1720)?afterFrames[id]:beforeFrames[id]));
+            bool RowsCurrent(double a,double b)
+            {
+                decimal Desired(long id)=>Money.FromDouble(id==HistoryPeerA?a:b);
+                if(summary)
+                {
+                    return S("_costSummaryData") is CostSummaryData {Origin:{ContractId:20066,IntegratedSecurity:true} origin} data&&origin.Database==HistoryPeerDb&&ids.All(id=>
+                        data.Rows.SingleOrDefault(p=>p.Id==id) is {Kids:false,Work:false,Fact:false,NativeProcurementId:>0} source&&
+                        source.UPrice==Desired(id)&&Row(id) is EstimateView.SummaryRow {Kind:"pos",IsWork:false,IsTransport:false,HasKids:false,MemberIds:[var physical]} row&&
+                        physical==id&&row.SystemId==source.SystemId&&row.Name==source.Name&&row.Unit==source.Unit&&
+                        MatchesText("qty",row.QtyText,source.Qty.ToString(CultureInfo.InvariantCulture))&&
+                        MatchesText("price",row.PriceUnitText,source.UPrice.ToString(CultureInfo.InvariantCulture))&&
+                        grid.ItemsSource is System.Collections.IEnumerable mounted&&mounted.Cast<object>().Any(item=>ReferenceEquals(item,row)));
+                }
+                return S("_materialsData") is CostMaterialsData {Locked:false} materialData&&ids.All(id=>
+                    materialData.Positions.SingleOrDefault(p=>p.Id==id) is {} source&&Row(id) is EstimateView.MaterialsRow row&&ReferenceEquals(source,row.Source));
+            }
             void Image(long journal,int clients,double a,double b,bool observed)
             {
                 var now=Read(); // J2 is deliberately read under the held native root: snapshot only.
@@ -178,15 +233,13 @@ internal static partial class RuntimePhysicalInputChecks
                     Expected(new(SqlWriteEntity.Position,p.Key.Id,p.Key.Field),SqlWriteValue.From(p.Value)).MatchesNative(value));
                 bool procOk=journal==2||SameClickProcurement(procurement,ClickCommitProcurement(cs,nonce,document,ids));
                 var parent=S("_scopedCursor") as SqlWriteFeedCursor;
-                var cost=S("_scopedMaterialsCursor") as SqlWriteFeedCursor;
-                var seen=S("_materialsFeedObserved") as SqlWriteFeedCursor;
+                var cost=S(cursorField) as SqlWriteFeedCursor;
+                var seen=S(seenField) as SqlWriteFeedCursor;
                 bool parentOk=parent is {IsPartial:false}&&parent.ProtocolEpoch==HistoryPeerEpoch&&cost?.IsCompletedContinuationOf(parent)==true;
-                bool costOk=cost?.IsSameCompletedCheckpoint(now.Cursor)==true&&ReferenceEquals(cost,S("_materialsFeedBasis"))&&seen?.IsCompletedContinuationOf(cost)==true;
-                var currentData=S("_materialsData") as CostMaterialsData;
-                bool ownerOk=Equals(S("_visibleEstimateMode"),"materials")&&Equals(S("_materialsMode"),"kp")&&
+                bool costOk=cost?.IsSameCompletedCheckpoint(now.Cursor)==true&&ReferenceEquals(cost,S(basisField))&&seen?.IsCompletedContinuationOf(cost)==true;
+                bool ownerOk=Mounted()&&(!summary||ReferenceEquals(parent,S("_scopedSummaryOwner")))&&
                     Equals(S("_contractId"),document)&&Equals(S("_objectId"),10016)&&Equals(S("_scopedReadNonce"),nonce)&&Equals(S("_scopedSession"),session)&&
-                    grid.IsLoaded&&grid.IsVisible&&grid.IsEnabled&&currentData is {Locked:false}&&ids.All(id=>
-                        currentData.Positions.SingleOrDefault(p=>p.Id==id) is {} source&&ReferenceEquals(source,Row(id).Source));
+                    grid.IsLoaded&&grid.IsVisible&&grid.IsEnabled&&RowsCurrent(a,b);
                 bool paintOk=Paint(a,b);
                 Console.WriteLine($"TWIN_HISTORY_PEER_IMAGE role={role} expected_j={journal} actual_j={now.Journal} expected_clients={clients} actual_clients={now.Clients} journal_ok={journalOk} graph_ok={graphOk} raw_ok={rawOk} procurement_ok={procOk} held_snapshot={journal==2} native_cursor={now.Cursor.Version} parent_cursor={parent?.Version} cost_cursor={cost?.Version} seen={seen?.Version} parent_ok={parentOk} cost_ok={costOk} owner_ok={ownerOk} paint_ok={paintOk} observed={observed}");
                 Need(journalOk&&graphOk&&rawOk&&procOk&&(!observed||parentOk&&costOk&&ownerOk&&paintOk),
@@ -194,7 +247,7 @@ internal static partial class RuntimePhysicalInputChecks
                 Console.WriteLine($"TWIN_HISTORY_PEER_NATIVE role={role} journal={journal} clients={clients} A={a} B={b} graph_exact={graph.Cells.Count} observed={observed}");
             }
             Console.WriteLine($"TWIN_HISTORY_PEER_INITIAL_PAINT role={role} A={string.Join("|",Frame(Row(HistoryPeerA)))} B={string.Join("|",Frame(Row(HistoryPeerB)))}");
-            Need(Paint(152,1716),"initial canonical mounted Materials price and dependent money frame differs");
+            Need(Paint(152,1716),"initial canonical mounted cost-tab price and dependent money frame differs");
             var window=Window.GetWindow(page)!;
             void Observe(double a,double b,string phase)
             {window.Activate();Wait(phase,()=>Idle()&&Paint(a,b));}
@@ -242,9 +295,9 @@ internal static partial class RuntimePhysicalInputChecks
                 window.Activate();var sample=new Sample(new(1,"price",own,true)){Input=after.ToString(CultureInfo.InvariantCulture)};
                 bool moved=Gesture(grid,Row(own),column,sample,()=>
                 {
-                    var editor=S("_scopedMaterialsEditor");
+                    var editor=S(summary?"_scopedSummaryInlineEdit":"_scopedMaterialsEditor");
                     object? E(string name)=>editor is null?null:Member(editor,name);
-                    Console.WriteLine($"TWIN_HISTORY_PEER_EDITOR role={role} exact_editor={editor?.GetType().Name} root={E("FinancialRoot")?.GetType().Name} financial_sale={E("FinancialSale")?.GetType().Name} financial_plan={E("FinancialPlan")?.GetType().Name} company_qty={E("CompanyQuantityBasis")?.GetType().Name} owner_cursor={(S("_scopedCursor") as SqlWriteFeedCursor)?.Version} cost_cursor={(S("_scopedMaterialsCursor") as SqlWriteFeedCursor)?.Version}");
+                    Console.WriteLine($"TWIN_HISTORY_PEER_EDITOR role={role} exact_editor={editor?.GetType().Name} root={E("FinancialRoot")?.GetType().Name} financial_sale={E(summary?"SingleSaleBasis":"FinancialSale")?.GetType().Name} financial_plan={E(summary?"SinglePlanOriginal":"FinancialPlan")?.GetType().Name} company_qty={E("CompanyQuantityBasis")?.GetType().Name} owner_cursor={(S("_scopedCursor") as SqlWriteFeedCursor)?.Version} cost_cursor={(S(cursorField) as SqlWriteFeedCursor)?.Version}");
                 },enterStarting:()=>{});
                 Console.WriteLine($"TWIN_HISTORY_PEER_GESTURE role={role} admitted={moved} commits={sample.CommitEvents} enter_ms={sample.EnterMs:F2} immediate={MatchesText("price",Displayed(Row(own),"price"),sample.Input)}");
                 Diagnostic("after_actual_gesture");
