@@ -712,15 +712,19 @@ public partial class EstimateView
     // incoming price. Both cost tabs use the same exact independent-prefix
     // proof, whether the supplier was the first or an intervening operation.
     private bool KnownFirstSupplierPriceLane(ScopedCellBurst burst,long id,string? field,string mode,
-        SqlWritePreparedCommand? prepared=null,bool accepted=false)
+        SqlWritePreparedCommand? prepared=null,bool accepted=false,bool readingOwn=false)
     {
         var count=burst.Accepted.Count-(accepted?1:0);
+        var ownReader=readingOwn && mode=="materials" && _inputReadback is {Mode:"materials",Count:1} lease &&
+            ReferenceEquals(lease.Burst,burst) && InputVisitCurrent(lease) &&
+            ExactSoleKnownFirstMaterialsSupplier(burst) is not null && CanContinueInputReadback(lease.Request,lease.Read,burst);
+        var continued=mode=="materials" && OwnFirstMaterialSupplierReadPrefix(burst);
         if(field is not ("price" or "purchase_price") || mode is not ("materials" or "summary") ||
-            _scopedEstimateIdentity is not {} identity ||
-            !OrdinaryMixedRootLane(burst,identity,mode) || !ScopedCellBurstCurrent(burst,mode) ||
-            burst is {SupersededOwnRead:not null} || burst.CrossNoteSeries is not null ||
+            readingOwn && !ownReader || _scopedEstimateIdentity is not {} identity ||
+            !OrdinaryMixedRootLane(burst,identity,mode) || !ScopedCellBurstCurrent(burst,mode,readingOwn:readingOwn) ||
+            burst.SupersededOwnRead is not null && !continued || burst.CrossNoteSeries is not null ||
             count<1 || count>=SqlWriteQueueMode.MaxPendingCommands ||
-            !accepted && (_inputReadback is not null ||
+            !accepted && (_inputReadback is not null && !ownReader ||
                 (burst.Running ? _saveAwaitingReadback :
                     !_saveAwaitingReadback || burst.Next!=burst.Accepted.Count || burst.Pending.Count!=0 ||
                     !burst.Accepted.All(a=>OwnCellReceipt(burst,a)))))return false;
@@ -784,13 +788,17 @@ public partial class EstimateView
     // FIFO. The ordinary target planner still proves the displayed value and ID.
     private bool MaterialsBurstScalarReady(MaterialsRow row, string field, bool probeReadback = false)
     {
-        if (_scopedCellBurst?.CrossNotesJoined==true) return false;
+        if (_scopedCellBurst is {CrossNotesJoined:true} joined &&
+            (field is not ("cost_note" or "qty" or "price" or "purchase_price") || row.IsGroup || row.IsSub ||
+             !CrossNoteMaterialsPrefix(joined,readingOwn:probeReadback) ||
+             !IndependentRootCandidate(joined,row.PositionId,field,"materials",confirmed:probeReadback) ||
+             field!="cost_note" && MixedRootNumber("materials",row.PositionId,field) is not {FormulaEvidence.Value:null})) return false;
         if (!probeReadback && _scopedCellBurst is {} noteBurst && CrossTabNoteEditor(noteBurst,row,row.PositionId,field,"materials") is not null)return true;
         // A new price can use only a DIFFERENT proved root; never the
         // now-obsolete vacant procurement witness or an unpublished readback.
         if (_scopedCellBurst is {} supplierBurst &&
             supplierBurst.Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand) &&
-            (probeReadback || !KnownFirstSupplierPriceLane(supplierBurst,row.PositionId,field,"materials"))) return false;
+            !KnownFirstSupplierPriceLane(supplierBurst,row.PositionId,field,"materials",readingOwn:probeReadback)) return false;
         var noteProbe=field=="cost_note";
         bool MixedNote(ScopedCellBurst burst)=>ConfirmedMixedNoteEditor(burst,row.PositionId,noteProbe?"cost_note":field,"materials") ||
             IndependentRootCandidate(burst,row.PositionId,noteProbe?"cost_note":field,"materials",confirmed:probeReadback);
@@ -2947,7 +2955,7 @@ public partial class EstimateView
                 (groupPrice?.Available==true || scopedRow.IsGroup && MaterialsGroupPriceAvailable(scopedRow,field));
             var priorGroup=groupHandoff && groupPrice?.Key is {} groupKey && _scopedCellBurst?.GroupLane is {Mode:"materials"} groupLane
                 ? groupLane.Reservations.LastOrDefault(r=>r.Key==groupKey && ReferenceEquals(r.Row,scopedRow) &&
-                    r.Field==field && r.MemberIds.SequenceEqual(ids) && CostGroupMaterialLiteral(r.Input)) : null;
+                    r.Field==field && r.MemberIds.SequenceEqual(ids) && r.LiteralMaterialRate) : null;
             _scopedMaterialsEditor = new(scopedRow, e.Column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
                 ids.ToArray(), ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact,
                 _materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),
@@ -2961,7 +2969,7 @@ public partial class EstimateView
                 CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
                 CostCurrentQuantity = CostCurrentMaterialsQuantity(scopedRow,field,cursor),
                 FinancialRoot = financialRootOffer, RepeatQuantity=repeatQuantity,
-                NativeLiteral = priorGroup is not null ? NumberText.Normalize(priorGroup.Input) :
+                NativeLiteral = priorGroup is not null ? CostGroupMaterialEditorLiteral(field,priorGroup.Input) :
                     repeatQuantity?.ProjectedNumber?.InputText ?? PreviousFinancialRootField(financialRootOffer?.Previous,field)?.Input,
                 DiscountNote = MaterialNoteAfterDiscount(scopedRow,field), OpenedSale = field=="cost_note" ? scopedRow.LinkedSaleSource : null };
             if (scopedRow.IsGroup)

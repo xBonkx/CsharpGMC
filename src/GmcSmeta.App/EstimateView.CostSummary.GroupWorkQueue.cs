@@ -11,6 +11,7 @@ public partial class EstimateView
     private sealed record CostGroupKey(SqlCostGroupMode Mode,long System,string Name,string Unit,string? Supplier=null)
     {
         internal bool Matches(long system,string? name,string? unit,string? supplier=null)=>Mode==SqlCostGroupMode.System ? system==System :
+            Mode==SqlCostGroupMode.Supplier ? string.Equals(Supplier,supplier,StringComparison.Ordinal) :
             (Mode!=SqlCostGroupMode.SupplierSame || string.Equals(Supplier,supplier,StringComparison.Ordinal)) &&
             MaterialsMerge.IdentityKey(name,unit)==(Name,Unit);
     }
@@ -19,6 +20,8 @@ public partial class EstimateView
     {
         if(mode=="kp" && row.Kind=="system" && row.SystemId>0 && row.SupplierGroupKey is null)
             return new(SqlCostGroupMode.System,row.SystemId,"","");
+        if(mode=="sup" && row.Kind=="system" && row.SupplierGroupKey is {} supplier)
+            return new(SqlCostGroupMode.Supplier,0,"","",supplier);
         if(mode!="same" || row.Kind!="pos")return null;
         var (name,unit)=MaterialsMerge.IdentityKey(row.Name,row.Unit);
         return new(SqlCostGroupMode.Same,0,name,unit);
@@ -72,19 +75,38 @@ public partial class EstimateView
 
     // Text and system selectors are stable under a rate edit. The command
     // retains their displayed subset and independently verifies the full native
-    // group. Only the missing-price filter can change membership on edit.
-    private bool SummaryGroupSearchScope => !_summaryMissingOn;
+    // group. A missing-price selector is also stable when none of its
+    // selected flags reads this edited field (NoCost also reads retail).
+    private bool SummaryGroupSearchScope(string column)
+    {
+        if(!_summaryMissingOn)return true;
+        var affected=column switch
+        {
+            "m_uprice"=>CostMissingPrice.MaterialPrice|CostMissingPrice.MaterialCost,
+            "m_ucost"=>CostMissingPrice.MaterialCost,
+            "w_ucost"=>CostMissingPrice.WorkCost,
+            "w_usell" or "markup"=>CostMissingPrice.WorkSell,
+            _=>CostMissingPrice.None
+        };
+        return affected!=CostMissingPrice.None && SummaryMissingSelected().All(kind=>(SummaryFlag(kind)&affected)==0);
+    }
 
-    private bool SummaryGroupOrderScope => _summaryMode is "kp" or "same";
+    private bool SummaryGroupOrderScope => _summaryMode is "kp" or "same" or "sup";
 
     // WPF queries availability several times per keypress. Reuse only the
     // immutable native part, never the current editor, view or FIFO admission.
     private sealed record SummaryGroupNativeProof(CostGroupKey Key,string Field,long Contract,long Object,
-        Guid Epoch,SqlSectionIdentity? Owner,long[] Members,bool MarkupCost,bool LiteralKeys);
+        Guid Epoch,SqlSectionIdentity? Owner,long[] Members,bool MarkupCost,bool LiteralKeys,CostSummaryData Data);
 
     private static bool CostGroupMaterialField(string field)=>field is "price" or "purchase_price";
-    private static bool CostGroupMaterialLiteral(string input)=>!string.IsNullOrWhiteSpace(input) &&
-        NumberText.FormulaText(input) is null && NumberText.Parse(input) is not null;
+    // Use the ordinary price writer's input policy for clear as well as a
+    // literal. Blank purchase is native NULL; blank selling price is zero.
+    // Neither admits a stored/evaluated formula into the serial group lane.
+    private static bool CostGroupMaterialLiteral(string field,string input)=>CostGroupMaterialField(field) &&
+        NumberText.FormulaText(input) is null && SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out _) is null;
+
+    private static string CostGroupMaterialEditorLiteral(string field,string input)=>string.IsNullOrWhiteSpace(input)
+        ? (field=="price"?"0":"") : NumberText.Normalize(input.Trim());
 
     // Repeated or opposite material keys have a real serial predecessor, not
     // independent conflicting scopes. The worker verifies its native chain.
@@ -181,10 +203,11 @@ public partial class EstimateView
     private bool SummaryGroupWorkAvailable(SummaryRow row,string column,bool readingOwn=false)
     {
         var key=SummaryGroupKey(row,_summaryMode);var markup=column=="markup";
-        if(!IsScopedSummaryGroupRate(column) || key is null && (markup || _scopedCellBurst?.SummaryGroupLane is null || _summaryMode!="kp") ||
+        if(!IsScopedSummaryGroupRate(column) || key?.Mode==SqlCostGroupMode.Supplier && !IsScopedSummarySupplierRateHeader(row,column) ||
+            key is null && (markup || _scopedCellBurst?.SummaryGroupLane is null || _summaryMode!="kp") ||
             row is not {IsTransport:false,HasKids:false} || !OrdinaryEstimateMoneyOwner ||
             _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible || !(readingOwn?SummaryDisplayOwnerCurrent:SummaryDisplayCurrent) ||
-            !SummaryGroupOrderScope || !SummaryGroupSearchScope || _summaryReadOnlyShape ||
+            !SummaryGroupOrderScope || !SummaryGroupSearchScope(column) || _summaryReadOnlyShape ||
             _summaryConfirmedOrder is not null || _summarySupplierDialogOpen || _summaryProjection.IsPending ||
             _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
             _estimate is not { } doc || _scopedCursor is not {IsPartial:false} floor ||
@@ -244,10 +267,14 @@ public partial class EstimateView
         if(key is null)return true;
         var members=row.MemberIds;
         var owner=_doc.CompanyId is null?null:nativeOwner;
-        if(members.Length>1 && _summaryGroupNative.TryGetValue(numbers,out var cached) &&
-            cached.Key==key && cached.Field==field && cached.Contract==_contractId && cached.Object==_objectId &&
+        var supplierGroup=key.Mode==SqlCostGroupMode.Supplier;
+        bool cacheable=members.Length>1 || supplierGroup;
+        if(cacheable && _summaryGroupNative.TryGetValue(numbers,out var cached) &&
+            ReferenceEquals(cached.Data,data) && cached.Key==key && cached.Field==field && cached.Contract==_contractId && cached.Object==_objectId &&
             cached.Epoch==cursor.ProtocolEpoch && cached.Owner==owner && (!markup || cached.MarkupCost) &&
             (!serialMaterial || cached.LiteralKeys) && members.AsSpan().SequenceEqual(cached.Members))return true;
+        if(supplierGroup && (key.Supplier is null || BuildSummarySupplierWorkMembers(data.Rows,members,column,numbers,key.Supplier) is null))
+            return false;
         var seen=members.Length>1?new HashSet<long>(members.Length):null;
         bool literalKeys=true;
         foreach(var id in members)
@@ -256,7 +283,7 @@ public partial class EstimateView
                 cell.Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
                 cell.Identity.ContractId!=_contractId || cell.Identity.ObjectId!=_objectId ||
                 cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch || cell.Identity.NumericOwner!=owner ||
-                !key.Matches(cell.Identity.SystemId,cell.Identity.Name.Value as string,cell.Identity.Unit.Value as string))return false;
+                !supplierGroup && !key.Matches(cell.Identity.SystemId,cell.Identity.Name.Value as string,cell.Identity.Unit.Value as string))return false;
             literalKeys&=cell.FormulaEvidence.Value is null;
             if(serialMaterial && !literalKeys)return false;
             if(markup && (cell.Field!=SqlPositionNumericField.WorkSell || cell.FormulaEvidence.Value is not null ||
@@ -265,8 +292,8 @@ public partial class EstimateView
         }
         // The live row exposes a mutable array. Retain one private copy per
         // publication, so an in-place replacement/reorder cannot pass by reference.
-        if(seen is not null)_summaryGroupNative.AddOrUpdate(numbers,new(key,field,_contractId,_objectId,
-            cursor.ProtocolEpoch,owner,members.ToArray(),markup,literalKeys));
+        if(cacheable)_summaryGroupNative.AddOrUpdate(numbers,new(key,field,_contractId,_objectId,
+            cursor.ProtocolEpoch,owner,members.ToArray(),markup,literalKeys,data));
         return true;
     }
 
@@ -513,13 +540,13 @@ public partial class EstimateView
             edit.NumericOriginals is not {} originals || key is null && (string.IsNullOrWhiteSpace(input) || NumberText.Parse(input) is null ||
                 NumberText.FormulaText(input) is not null))return false;
         if(_scopedCellBurst?.SummaryGroupLane is {} active && key is not null && CostGroupMaterialField(field) &&
-            active.Reservations.Any(r=>r.Key==key && CostGroupMaterialField(r.Field)) && !CostGroupMaterialLiteral(input))return false;
+            active.Reservations.Any(r=>r.Key==key && CostGroupMaterialField(r.Field)) && !CostGroupMaterialLiteral(field,input))return false;
         var plan=SummaryRatePlan(edit);var session=_scopedSession;var source=SummaryGrid.ItemsSource;
         var filter=_summaryTransportFilterVersion;var baseline=_summaryAggregateBaseline;
         var options=CaptureSummaryProjectionOptions();
         bool Owner()=>session==_scopedSession && OrdinaryEstimateMoneyOwner &&
             _visibleEstimateMode=="summary" && SummaryPanel.IsVisible && SummaryDisplayOwnerCurrent &&
-            _summaryMode==edit.Mode && SummaryGroupOrderScope && SummaryGroupSearchScope && edit.Unfiltered==ScopedSummaryUnfiltered &&
+            _summaryMode==edit.Mode && SummaryGroupOrderScope && SummaryGroupSearchScope(edit.Field) && edit.Unfiltered==ScopedSummaryUnfiltered &&
             SummaryOptionsStillCurrent(options) && !_summaryReadOnlyShape &&
             !_summarySupplierDialogOpen && !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
             filter==_summaryTransportFilterVersion && ReferenceEquals(source,SummaryGrid.ItemsSource) &&
@@ -553,7 +580,7 @@ public partial class EstimateView
         try
         {
         var lookup=SummaryDisplayLookup(data);var markup=edit.Field=="markup";
-        var literalMaterial=key is not null && CostGroupMaterialField(field) && CostGroupMaterialLiteral(input) &&
+        var literalMaterial=key is not null && CostGroupMaterialField(field) && CostGroupMaterialLiteral(field,input) &&
             (edit.MemberIds.Length==1 ? originals.Numbers.TryGetValue((edit.MemberIds[0],field),out var only) && only.FormulaEvidence.Value is null :
                 _summaryGroupNative.TryGetValue(originals,out var native) && native.Key==key && native.Field==field && native.LiteralKeys &&
                 edit.MemberIds.AsSpan().SequenceEqual(native.Members));
@@ -566,9 +593,9 @@ public partial class EstimateView
             (priorWriters,effective)=>
             {
                 var cmd=PrepareScopedSummaryRateCommand(plan with {Originals=effective},input,session,independentGroupRates:true);
-                var full=key is null?plan.MemberIds:data.Rows.Where(r=>key.Matches(r.SystemId,r.Name,r.Unit)).Select(r=>r.Id).ToArray();
+                var full=key is null?plan.MemberIds:data.Rows.Where(r=>key.Matches(r.SystemId,r.Name,r.Unit,r.Supplier)).Select(r=>r.Id).ToArray();
                 if(cmd.Adapter is not SqlPurchasePriceKeyCommand number || key is null && !number.IsIndependentSummaryLaneScalar ||
-                    key is not null && !number.MatchesOwnedSummaryNumericSelection(key.Mode,key.System,key.Name,key.Unit,plan.MemberIds,full))
+                    key is not null && !number.MatchesOwnedSummaryNumericSelection(key.Mode,key.System,key.Name,key.Unit,plan.MemberIds,full,key.Supplier))
                     throw new SqlWriteDependencyException("Complete Summary group membership differs.");
                 var jointWriters=priorWriters.Append(number).ToArray();
                 var serial=CostGroupMaterialField(field) && priorWriters.Any(w=>CostGroupMaterialField(SqlPositionNumericPolicy.Column(w.Field)));
@@ -582,6 +609,12 @@ public partial class EstimateView
                 var money=PrepareSummaryMoneyDraft(cmd,rows);
                 var joint=priorWriters.Length==0||serial?rows:SqlServerCostSummary.ComposeSummaryPriceInputs(lookup,jointWriters);
                 if(joint is null)throw new SqlWriteDependencyException("Independent Summary group fields changed.");
+                // The selected missing flags do not read this rate. Verify the
+                // actual native postimage with the existing membership fold
+                // before reserving SQL; hidden, untouched rows remain unchanged.
+                if(options.MissingOnly && (SqlServerCostSummary.OverlaySummaryMoney(lookup,[joint],options.MissingMask,
+                    out var stableMembership,default) is null || !stableMembership))
+                    throw new SqlWriteDependencyException("Summary missing-price selection changed.");
                 if(priorWriters.Length!=0)money=money with {GroupCombined=(jointWriters,joint)};
                 var shown=money is {Complete:true} && frame is not null
                     ? PreparedSummaryMoneyLabel(edit.Selector.Kind,edit.Selector.PositionId,edit.Selector.IsTransport,edit.MemberIds,joint):null;
@@ -589,7 +622,7 @@ public partial class EstimateView
                     {Id:>0,Kids:false,ProcurementIdentityKnown:true,ComponentCost:0m} ||
                     field=="purchase_price" && (r.Fact || r.FactPrice is not null) ||
                     (key is null?r.Id!=edit.Selector.PositionId || r.SystemId!=edit.Selector.SystemId || r.NativeProcurementId is not null:
-                        !key.Matches(r.SystemId,r.Name,r.Unit))))
+                        !key.Matches(r.SystemId,r.Name,r.Unit,r.Supplier))))
                     throw new SqlWriteDependencyException("Exact ordinary group money scope changed.");
                 return new(cmd,full,current=>
                 {
@@ -649,7 +682,7 @@ public partial class EstimateView
                     throw new SqlWriteDependencyException("Exact preceding cost group is missing.");
                 var priorWriters=priorCohort.Select(r=>(SqlPurchasePriceKeyCommand)r.Prepared!.Adapter).ToArray();
                 var serial=SerialMaterialCohort(priorCohort,key,ids,reservation.Row,field);
-                if(serial && !CostGroupMaterialLiteral(input))throw new SqlWriteDependencyException("Exact literal group rate required.");
+                if(serial && !CostGroupMaterialLiteral(field,input))throw new SqlWriteDependencyException("Exact literal or cleared group rate required.");
                 var lastByField=serial?priorCohort.GroupBy(r=>r.Field).Select(g=>g.Last()).ToHashSet():null;
                 var dependencies=serial?burst.Accepted.Where(a=>lastByField!.Any(r=>GroupWorkMatches(r,a))).ToArray():Array.Empty<ScopedCellInput>();
                 if(serial && dependencies.Length!=lastByField!.Count)

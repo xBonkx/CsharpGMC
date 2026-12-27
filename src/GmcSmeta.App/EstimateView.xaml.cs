@@ -2056,9 +2056,9 @@ public partial class EstimateView : UserControl
                 token.ThrowIfCancellationRequested();
                 var scopedDisplayed = _scopedCursor;
                 var scopedObserved = _scopedFeedCursor;
-                if(prefetchedScoped is null && !ownedMoveReadback && scopedNonce is not null)
-                    PromoteSoleKnownFirstMaterialsSupplierReadback();
-                var cellReadback = scopedNonce is null ? null : CaptureCellReadback();
+                var firstMaterialSupplier=prefetchedScoped is null && !ownedMoveReadback && scopedNonce is not null
+                    ? CaptureSoleKnownFirstMaterialsSupplierReadback():null;
+                var cellReadback = scopedNonce is null || firstMaterialSupplier is not null ? null : CaptureCellReadback();
                 var attachFloor = _scopedAttachFloor;
                 if(_scopedCellBurst?.ReadbackFailure is {} retainedFailure)
                 {
@@ -2096,7 +2096,7 @@ public partial class EstimateView : UserControl
                     scopedNonce is not null ? ReadOwnedEstimateSnapshotAsync(scopedNonce, token, scopedProbeCursor,
                         scopedProbeKinds, reusableRevision, requiredDisplayed: scopedDisplayed,
                         requiredObserved: scopedObserved, attachFloor: attachFloor,
-                        sparse: cellReadback, openingReady: opening is null ? null :
+                        sparse: cellReadback, isolatedFirstSupplier:firstMaterialSupplier, openingReady: opening is null ? null :
                             (doc, owner, cursor) => opening.TrySetResult((doc, owner, cursor)), beforeSnapshot: holdOwnedInputRead) : Task.Run(async () =>
                 {
                     StartupTrace.Mark("estimate_sql_slot_wait_begin");

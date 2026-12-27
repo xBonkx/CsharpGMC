@@ -967,16 +967,15 @@ public partial class EstimateView
         return true; // once attempted, never send a second command via the standalone route
     }
 
-    // At the guarded readback entry (after any actual next editor/slot),
-    // a sole confirmed supplier ticket can use the original addressed ACK.
-    // History has already been recorded once by the FIFO collector.
-    private void PromoteSoleKnownFirstMaterialsSupplierReadback()
+    // Keep the accepted supplier's actual FIFO and receipt while its lone
+    // addressed read is running. The read uses the existing single-command
+    // native adapter without retiring that exact owner before another editor.
+    private ScopedCellInput? ExactSoleKnownFirstMaterialsSupplier(ScopedCellBurst burst)
     {
         if(!_saveAwaitingReadback || _scopedWritePending || System.Threading.Volatile.Read(ref _pendingWrites)!=0 || ScopedQueuePending!=0 ||
-            _inputReadback is not null || _scopedConfirmedReadback is not null || _scopedStageReadbacks.Count!=0 ||
-            _materialsSupplierPublication is not null || HasGridEdit(MaterialsGrid) ||
-            _scopedCellBurst is not {Running:false,Accepted:[var first],Next:1,Arrival:null,GroupLane:null,
-                SupersededOwnRead:null,ReadbackFailure:null} burst || burst.Pending.Count!=0 ||
+            _scopedConfirmedReadback is not null || _scopedStageReadbacks.Count!=0 || _materialsSupplierPublication is not null ||
+            burst is not {Running:false,Accepted:[var first],Next:1,Arrival:null,GroupLane:null,ReadbackFailure:null} || burst.Pending.Count!=0 ||
+            burst.SupersededOwnRead is not null && !OwnFirstMaterialSupplierReadPrefix(burst) ||
             !burst.Preparation.IsCompletedSuccessfully || _scopedEstimateIdentity is not {} identity ||
             !OrdinaryMixedRootLane(burst,identity,"materials") || !ScopedCellBurstCurrent(burst,"materials",readingOwn:true) ||
             first.Field!="supplier" || first.Command.Adapter is not SqlMaterialSupplierCreateCommand
@@ -984,19 +983,24 @@ public partial class EstimateView
             _scopedMaterialsSupplier?.Absent.TryGetValue(first.Id,out var absence)!=true ||
             !creation.MatchesFrozenIndependentFirstMaterial(identity,absence) ||
             _scopedCellReadbacks.Count!=1 || _scopedCellReadbackEpoch!=burst.Cursor.ProtocolEpoch ||
-            !OwnCellReceipt(burst,first) || first.ConfirmedReceipt is not {GeneratedIdentity:{},Changes:[var delta]} receipt ||
+            !OwnCellReceipt(burst,first) || first.ConfirmedReceipt is not {GeneratedIdentity:{},Changes:[var delta]} ||
             delta.Target.Id!=first.Id || delta.Target.Field!="material_supplier_creation" ||
-            _acceptedCellTab is not {Navigated:false} tab || !ReferenceEquals(tab.Burst,burst))return;
-
-        // Move the existing exact receipt, not the command/history. From here
-        // the normal standalone verification and addressed Materials reader
-        // own it. Failed/unknown or a longer burst never enters this branch.
-        _scopedConfirmedReadback=(first.Command,receipt,true,null);
-        _scopedCellReadbacks.Remove(delta.Target);
-        _scopedCellReadbackEpoch=null;
-        _scopedCellBurst=null;
-        RetireAcceptedCellTab();
+            _acceptedCellTab is not {Navigated:false} tab || !ReferenceEquals(tab.Burst,burst))return null;
+        return first;
     }
+
+    private (SqlWritePreparedCommand Command,SqlWriteReceipt Receipt,bool HistoryOwnerCurrent)? CaptureSoleKnownFirstMaterialsSupplierReadback() =>
+        _inputReadback is null && !HasGridEdit(MaterialsGrid) && _scopedCellBurst is {} burst &&
+        ExactSoleKnownFirstMaterialsSupplier(burst) is {} first ? (first.Command,first.ConfirmedReceipt!,true):null;
+
+    // Only the canceled actual own lease and its unchanged generated receipt
+    // may precede unrelated ordinary prices on this same FIFO. The target
+    // proof remains KnownFirstSupplierPriceLane. An escaped editor can re-read A.
+    private bool OwnFirstMaterialSupplierReadPrefix(ScopedCellBurst burst) =>
+        burst.SupersededOwnRead is {Mode:"materials",Count:1} lease && InputVisitCurrent(lease) &&
+        ReferenceEquals(lease.Burst,burst) && lease.Read.IsCancellationRequested &&
+        burst.Accepted.FirstOrDefault() is {Field:"supplier",Command.Adapter:SqlMaterialSupplierCreateCommand {IsKnownFirstMaterialRoot:true}} first &&
+        first.ConfirmedReceipt?.GeneratedIdentity is not null && OwnCellReceipt(burst,first);
 
     private async Task AssignScopedMaterialsSupplierAsync()
     {

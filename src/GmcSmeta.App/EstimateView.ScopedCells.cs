@@ -1023,7 +1023,11 @@ public partial class EstimateView
                 CanAppendAddressedInputs(burst,next)
              : burst.LinkedPriceSeries is not null
              ? requiredPrefix is null && predecessor is null && CanAppendLinkedPriceInput(burst,next)
-            : requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
+            : requiredPrefix is null && predecessor is null && otherFieldOriginal is null && _visibleEstimateMode=="materials" &&
+            OwnFirstMaterialSupplierReadPrefix(burst) && next.Adapter is SqlPurchasePriceKeyCommand &&
+            next.Intent.Changes is [_,{Target:{Entity:SqlWriteEntity.Position,Id:var independentSupplierPriceId,Field:"price" or "purchase_price"} independentSupplierPrice}] &&
+            KnownFirstSupplierPriceLane(burst,independentSupplierPriceId,independentSupplierPrice.Field,"materials",next) ||
+            requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
             next.Adapter is SqlPurchasePriceKeyCommand groupQuantity && ComposeSameGroupQuantity(burst,groupQuantity) is not null ||
             requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
             _scopedEstimateIdentity is {} mixedIdentity && next.Intent.Changes is [{Target:{Entity:SqlWriteEntity.Position,Field:"name" or "unit"} textTarget}] &&
@@ -1105,6 +1109,7 @@ public partial class EstimateView
              burst.AddressedPurchaseLane ? ExactAddressedInputPrefix(burst) :
              burst.LinkedPriceSeries is not null ? ExactLinkedPriceReadbackPrefix(burst) :
             ExactPreparedGroupPricePrefix(burst) || ExactEstimateGroupPromotionPrefix(burst) || ExactSummaryGroupPromotionPrefix(burst) ||
+            _visibleEstimateMode=="materials" && ExactSoleKnownFirstMaterialsSupplier(burst) is not null ||
             burst.Accepted.All(a=>ExactInputReceipt(burst,a)) || ExactDirectCostQuantityReceipts(burst) ||
             ExactOwnCompanyTotalsArticlePrefix(burst) ||
             IndependentRootPrefix(burst,_visibleEstimateMode,confirmed:true) is not null ||
@@ -1622,7 +1627,13 @@ public partial class EstimateView
     {
         using var laneChecks=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_enqueue_lane_checks");
         var groupWork=burst.GroupLane is not null;
-        if (burst.CrossNotesJoined || burst.PurchasePair?.Projection?.MemberQuantity is not null ||
+        if (burst.CrossNotesJoined && (field is not ("cost_note" or "qty" or "price" or "purchase_price") ||
+            groupWork || noteHandoff is not null || handoff is not null || reverse is not null || totalsHandoff is not null ||
+            footerHandoff is not null || predecessor is not null || otherFieldOriginal is not null || afterMaterialPurchase ||
+            !CrossNoteMaterialsPrefix(burst) || !DirectInput(prepared) ||
+            prepared.Intent.Changes.LastOrDefault()?.Target is not {Entity:SqlWriteEntity.Position} crossNoteTarget ||
+            crossNoteTarget.Id!=id || crossNoteTarget.Field!=field || !CanAppendIndependentRootInput(burst,prepared,"materials"))) return false;
+        if (burst.PurchasePair?.Projection?.MemberQuantity is not null ||
             groupWork && (!GroupWorkEnqueue(burst,id,field,prepared,preparedRecovery) ||
                 burst.SupersededOwnRead is {} groupRead && !ExactGroupWorkReceiptPrefix(burst,groupRead.Count))) return false;
         if (HasDirectColorPrefix(burst) && !CanAppendAfterDirectColor(burst,prepared,field))return false;

@@ -51,7 +51,7 @@ public partial class EstimateView
     }
 
     private static bool CostEditorUnchanged(string? literal,string? displayed,string input) =>
-        literal is null ? input==displayed : NumberText.SamePlainLiteral(literal,input);
+        literal is null ? input==displayed : literal.Length==0 ? string.IsNullOrWhiteSpace(input) : NumberText.SamePlainLiteral(literal,input);
 
     private static bool IsScopedGroupPreviewPrice(string field) => field is "price" or "purchase_price" or "work_price";
 

@@ -248,7 +248,7 @@ public partial class EstimateView
         var burst=_scopedCellBurst??new ScopedCellBurst(document,parent,edit.Nonce,edit.Connection,null)
             {GroupLane=new("materials",Owner),CostTabOwner=Owner,CanProjectEstimateMoney=false};
         var cellType=field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Cost;
-        var literal=CostGroupMaterialLiteral(input);
+        var literal=CostGroupMaterialLiteral(field,input);
         if(burst.GroupLane?.Reservations.Any(r=>r.Key==key)==true && !literal)return false;
         var reservation=new CostGroupReservation(key,ids,originals,field,input,row,_cellRecovery.Begin(ids,field,input,row.Name))
             {LiteralMaterialRate=literal,MaterialDisplayMembers=row.IsGroup?edit.GroupDisplayOrder:ids};

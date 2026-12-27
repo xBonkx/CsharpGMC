@@ -428,7 +428,7 @@ public partial class EstimateView
             var supplier = selection.Length > 1 && column is not null ? SingleSummaryWorkSupplier(hit, column) : null;
             var supplierMembers = supplier is not null && procurement is not null
                 ? BuildSummarySupplierWorkMembers(data.Rows, selection.Select(row => row.PositionId).ToArray(),
-                    column!, originals, procurement, supplier)
+                    column!, originals, supplier)
                 : null;
             if (supplier is not null && supplierMembers is null) return false;
 

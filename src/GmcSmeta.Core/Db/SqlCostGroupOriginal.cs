@@ -44,6 +44,9 @@ public sealed class SqlCostGroupOriginal
     internal bool MatchesOwnedSummaryNumericSelection(SqlCostGroupMode mode,long system,string name,string unit,
         IEnumerable<long> displayedIds,IEnumerable<long> fullIds,string? supplier=null)=>
         mode==SqlCostGroupMode.System ? MatchesOwnedSummarySystemSelection(system,displayedIds,fullIds) :
+        mode==SqlCostGroupMode.Supplier ? IsOwnedSummary && IsOwnedSummarySupplierWorkCost &&
+            string.Equals(supplier,Supplier,StringComparison.Ordinal) && displayedIds.Order().SequenceEqual(PositionIds) &&
+            fullIds.Order().SequenceEqual(summaryFullGroupIds??PositionIds) :
         (mode==SqlCostGroupMode.Same || mode==SqlCostGroupMode.SupplierSame && IsOwnedMaterialSupplierSame &&
             string.Equals(supplier,Supplier,StringComparison.Ordinal)) && IsOwnedSummary && Mode==mode && materialKeys is null &&
         !IsOwnedSummarySupplierWorkCost && MaterialsMerge.IdentityKey(name,unit)==(Name,Unit) &&
@@ -144,8 +147,10 @@ public sealed class SqlCostGroupOriginal
             estimateColorGroupIds = Array.AsReadOnly(colorGroupIds!);
         }
         summarySupplierMembers = supplierMembers;
+        var emptySupplierWork=IsOwnedSummarySupplierWorkCost && Supplier.Length==0;
         var evidence = supplierMembers is not null
-            ? (IsOwnedMaterialSupplierSame ? "material_supplier_same_members_v1:" : "summary_supplier_work_members_v3:") + SqlWriteFingerprint.ComputeEvidence(writer =>
+            ? (IsOwnedMaterialSupplierSame ? "material_supplier_same_members_v1:" : emptySupplierWork
+                ? "summary_supplier_work_empty_members_v1:" : "summary_supplier_work_members_v3:") + SqlWriteFingerprint.ComputeEvidence(writer =>
             {
                 if(IsOwnedMaterialSupplierSame)
                 {
@@ -160,7 +165,7 @@ public sealed class SqlCostGroupOriginal
                 foreach (var (position, member) in supplierMembers.OrderBy(pair => pair.Key))
                 {
                     writer.Write(position);
-                    if(IsOwnedMaterialSupplierSame)
+                    if(IsOwnedMaterialSupplierSame || emptySupplierWork)
                     {
                         writer.Write(member.ProcurementId.HasValue);
                         if(member.ProcurementId is long procurement)writer.Write(procurement);
@@ -738,9 +743,9 @@ public sealed class SqlCostGroupOriginal
     {
         const int max = SqlPurchasePriceKeyCommand.MaxOwnedPositions;
         if (rows.Count is < 1 or > max || fullMembers.Count is < 1 or > max ||
-            string.IsNullOrEmpty(supplier) || fullMembers.Any(p => p.Key <= 0 ||
-                p.Value.ProcurementId is not > 0 || p.Value.SupplierId is not > 0) ||
-            fullMembers.Values.Select(v => v.ProcurementId).Distinct().Count() != fullMembers.Count ||
+            supplier is null || fullMembers.Any(p => p.Key <= 0 || p.Value.ProcurementId is <=0 ||
+                (supplier.Length==0 ? p.Value.SupplierId is not null : p.Value.ProcurementId is not >0 || p.Value.SupplierId is not >0)) ||
+            fullMembers.Values.Where(v=>v.ProcurementId.HasValue).GroupBy(v=>v.ProcurementId).Any(g=>g.Count()!=1) ||
             fullMembers.Values.Select(v => v.SupplierId).Distinct().Count() != 1)
             throw new SqlWriteDependencyException("Exact bounded supplier group required.");
         var first = rows[0].Identity;
@@ -1006,7 +1011,7 @@ public sealed class SqlCostGroupOriginal
         cmd.Parameters.Add("@groupScanLimit", SqlDbType.Int).Value = allSummary ? PositionIds.Count + 1 : MaxScannedRows + 1;
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = ContractId;
         cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = (object?)scanSystem ?? DBNull.Value;
-        cmd.Parameters.Add("@readNames", SqlDbType.Bit).Value = !colorSystemsOnly && !allSummary;
+        cmd.Parameters.Add("@readNames", SqlDbType.Bit).Value = !colorSystemsOnly && !allSummary && !IsOwnedSummarySupplierWorkCost;
         cmd.Parameters.Add("@unsigned", SqlDbType.Bit).Value = RequiresUnsigned;
         cmd.Parameters.Add("@supplierDependent", SqlDbType.Bit).Value =
             Mode is SqlCostGroupMode.Supplier or SqlCostGroupMode.SupplierSame;
@@ -1078,8 +1083,8 @@ public sealed class SqlCostGroupOriginal
                 if(reader.IsDBNull(3) || reader.GetBoolean(3))
                     throw new SqlWriteDependencyException("Group identity text budget exceeded.");
             }
-            else if (!(colorSystemsOnly ? estimateColorSystems!.Contains(system) :
-                Matches(system, Text(2), Text(3), Text(4)))) continue;
+            else if (!(colorSystemsOnly ? estimateColorSystems!.Contains(system) : IsOwnedSummarySupplierWorkCost
+                ? Matches(system,null,null,Text(4)) : Matches(system, Text(2), Text(3), Text(4)))) continue;
             long? NativeId(int ordinal)=>reader.IsDBNull(ordinal)?null:SqlInteger.ReadInt64(reader,ordinal);
             if (summarySupplierMembers is not null &&
                 (!summarySupplierMembers.TryGetValue(id, out var member) ||

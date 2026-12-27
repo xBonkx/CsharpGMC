@@ -123,8 +123,7 @@ public partial class EstimateView
         try
         {
             if (!Current() || !IsScopedSummarySupplierMarkup(edit.Row, edit.Field) ||
-                edit.Data is not { } data || edit.SupplierMarkupWitnesses is not { } witnesses ||
-                edit.Selector.SupplierGroup is not { Length: > 0 } supplier)
+                edit.Data is not { } data || edit.Selector.SupplierGroup is not { Length: > 0 })
                 throw new SqlWriteDependencyException("Недоступен точный состав группы поставщика для наценки.");
             var plan = SummaryRatePlan(edit);
             var lookup = SummaryDisplayLookup(data);
@@ -133,15 +132,7 @@ public partial class EstimateView
             // point. Neither command preparation nor monetary projection reads WPF.
             await RunScopedPalettePreparationAsync(() =>
             {
-                var members = BuildSummarySupplierWorkMembers(plan.SummaryRows, plan.MemberIds,
-                    plan.Column, plan.Originals, witnesses, supplier)
-                    ?? throw new SqlWriteDependencyException("Недоступен точный состав группы поставщика для наценки.");
-                var pairs = SummaryNativeMarkupPairs(plan.Originals, plan.MemberIds);
-                var group = SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(
-                    pairs.Select(pair => pair.Sell).ToArray(), supplier, members);
-                var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(plan.Nonce, pairs,
-                    Guid.NewGuid(), session, percent, Guid.NewGuid(), group);
-                var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+                var prepared=PrepareScopedSummaryRateCommand(plan,input,session);
                 try { money = SqlServerCostSummary.PreparedMoneyRows(lookup, plan.MemberIds, prepared.Intent.Changes); }
                 catch (Exception ex)
                 {

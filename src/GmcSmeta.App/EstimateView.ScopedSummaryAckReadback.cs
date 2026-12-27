@@ -36,7 +36,8 @@ public partial class EstimateView
         foreach(var (adapter,receipt) in basis.Writes)
         {
             token.ThrowIfCancellationRequested();
-            if(adapter is not SqlPurchasePriceKeyCommand {IsIndependentSummaryWork:true} writer ||
+            if(adapter is not SqlPurchasePriceKeyCommand writer ||
+                !(writer.IsIndependentSummaryWork || writer.IsOwnedSummarySupplierWorkCost) ||
                 writer.FixtureNonce!=nonce || writer.Intent.ProtocolEpoch!=epoch || writer.Intent.ClientSessionId!=session ||
                 receipt.GeneratedIdentity is not null || !receipt.Changes.SequenceEqual(writer.Intent.Changes.Select(c=>
                     new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) ||

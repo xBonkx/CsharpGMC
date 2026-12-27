@@ -506,8 +506,41 @@ public partial class EstimateView
         pair.Target.Command.Adapter is SqlSchema32NoteCommand && ReferenceEquals(row.Source,source) &&
         ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row);
 
+    // The historical cross-tab pair remains a visit marker, not a two-slot
+    // queue. Only the actual KP note -> Materials note pair is widened here.
+    private static CrossNoteSeries? KpMaterialNoteSeries(ScopedCellBurst burst) =>
+        burst.CrossNotesJoined && burst.CrossNoteSeries is {Origin.Tab.Mode:"estimate"} pair &&
+        burst.Accepted.Count>=2 && ReferenceEquals(pair.Origin.First,burst.Accepted[0]) &&
+        burst.Accepted[0] is {Field:"note",Command.Adapter:SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true}} &&
+        burst.Accepted[1] is {Field:"cost_note",Command.Adapter:SqlSchema32NoteCommand {IsSingleMaterialNote:true}} &&
+        ReferenceEquals(pair.Origin.Native.Command,burst.Accepted[0].Command) &&
+        ReferenceEquals(pair.Target.Command,burst.Accepted[1].Command) ? pair:null;
+
+    private bool CrossNoteMaterialsPrefix(ScopedCellBurst burst,bool readingOwn=false) =>
+        KpMaterialNoteSeries(burst) is {} pair && burst.GroupLane is null &&
+        OrdinaryMixedRootLane(burst,pair.Origin.Identity,"materials") &&
+        ScopedCellBurstCurrent(burst,"materials",readingOwn:readingOwn) &&
+        (burst.SupersededOwnRead is not {} lease || InputVisitCurrent(lease) && lease.Count>=2 && lease.Count<=burst.Accepted.Count) &&
+        CurrentAcceptedRootProof(burst,pair.Origin.Identity,confirmed:readingOwn) is {} prefix &&
+        ReferenceEquals(prefix.Inputs[0].Command,pair.Origin.Native.Command) &&
+        ReferenceEquals(prefix.Inputs[1],pair.Target);
+
     private void WithdrawSkippedCrossNote(ScopedCellBurst burst,ScopedCellInput failed)
     {
+        if(KpMaterialNoteSeries(burst) is not null)
+        {
+            // A confirmed isolated rollback may still let a disjoint queued
+            // edit drain. Withdraw only an exact already rejected suffix,
+            // not a pending/positive/unknown receipt. The collector settles
+            // all other actual tickets and retains their recovery input.
+            var from=burst.Accepted.IndexOf(failed);
+            if(from>=0)
+                foreach(var skipped in burst.Accepted.Skip(from+1))
+                    if(skipped.Completion.IsCompletedSuccessfully && !skipped.Completion.Result.Saved &&
+                        !skipped.Completion.Result.RequiresScopedReconciliation(_scopedSession,skipped.Command.Intent))
+                        NotifyPendingCellOutcome(skipped.PricePreview,PendingCellOutcome.Rejected);
+            return;
+        }
         if(burst.CrossNoteSeries is {Origin.First:var first} pair && ReferenceEquals(first,failed) &&
             burst.Accepted is [_,var tail] && (tail.Command.Adapter is SqlSchema32NoteCommand ||
                 pair.Origin.UnitOrigin is not null && tail.Command.Adapter is SqlPurchasePriceKeyCommand && tail.Id!=first.Id) &&

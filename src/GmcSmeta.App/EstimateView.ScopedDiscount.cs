@@ -118,7 +118,8 @@ public partial class EstimateView
         SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null, string publishedRevision = "",
         SqlWriteFeedCursor? requiredDisplayed = null, SqlWriteFeedCursor? requiredObserved = null,
         SqlWriteFeedCursor? attachFloor = null, CellReadback? sparse = null,
-        Action<EstimateDocument, DocRow, SqlWriteFeedCursor>? openingReady = null, Func<CancellationToken,Task>? beforeSnapshot = null)
+        Action<EstimateDocument, DocRow, SqlWriteFeedCursor>? openingReady = null, Func<CancellationToken,Task>? beforeSnapshot = null,
+        (SqlWritePreparedCommand Command,SqlWriteReceipt Receipt,bool HistoryOwnerCurrent)? isolatedFirstSupplier=null)
     {
         var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,_contractId,_estimate?.MoneyFromStages==true);
         var displayedFinancial = _scopedEstimateFinancial; // capture before entering the Snapshot worker
@@ -147,7 +148,7 @@ public partial class EstimateView
         var literalSession = _scopedSession;
         var confirmedReadback = _scopedConfirmedReadback;
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pendingReadback =
-            confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) : null;
+            confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) : isolatedFirstSupplier;
         var pending = pendingReadback?.Command;
         var capturedWorkHistory=CaptureConfirmedSelectedHistoryRead(displayedFinancial,requiredDisplayed,pendingReadback);
         var mixedSupplierKinds=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlMaterialSupplierCreateCommand {IsSummaryMixed:true}} &&
@@ -180,7 +181,9 @@ public partial class EstimateView
         var areaRedo = CaptureScopedAreaHistoryProbe(undo: false);
         var areaExpand = CaptureScopedAreaExpansionProbe();
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
-        var hasCellReadbacks = _scopedCellReadbacks.Count != 0;
+        // The isolated supplier retains a real FIFO receipt and the same
+        // single addressed-read policy. No map or history transfer.
+        var hasCellReadbacks = _scopedCellReadbacks.Count != 0 && isolatedFirstSupplier is null;
         var sameRowMixed = _scopedCellBurst is {Running:false,SupersededOwnRead:{Count:1} lease,
             Accepted:[var mixHead,var mixTail]} fifo && mixHead.Id==mixTail.Id &&
             (SqlEstimateIdentityCommand.IsPlainTextNumberField(mixHead.Field) && mixTail.Field is ("name" or "unit") ||
@@ -223,7 +226,7 @@ public partial class EstimateView
             .Where(w=>w.Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedSummaryWorkJournalProof: true }).ToArray();
         var componentReadbacks = MaterialsComponentReadbackIds(_scopedCellReadbacks.Values);
         var firstSupplierReceipts = _scopedCellReadbacks.Values.Where(w => w.Adapter is SqlMaterialSupplierCreateCommand)
-            .Select(w => ((SqlMaterialSupplierCreateCommand)w.Adapter, w.Receipt)).ToArray();
+            .Select(w => (Command:(SqlMaterialSupplierCreateCommand)w.Adapter, w.Receipt)).ToArray();
         var supplierSession = _scopedSession;
         // The WPF check can pause only the real reader after its immutable
         // inputs are captured. It cannot supply any data or confirm a write.
@@ -1440,8 +1443,19 @@ public partial class EstimateView
                 Financial: financialBasis, HistoricalKpSale:historicalSale, VerifiedNumberBeforeText:numberBeforeText, VerifiedNoteBeforeText:verifiedNoteBeforeText,
                 IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback,
                 SystemCopyReadbackOperation: systemCopyReadback, IdentityBurstProof: identityBurstProof,
-                FirstSupplierBurstProof: firstSupplierReceipts.Length == 0 || !enabled.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) || !enabled.Contains(SqlProcurementFieldCommand.FixtureKind) ? null : SqlMaterialSupplierCreateCommand.VerifyKnownFirstSummaryReceipts(
-                    conn, tx, _contractId, nonce, cursor.ProtocolEpoch, supplierSession, firstSupplierReceipts, ct),
+                FirstSupplierBurstProof: firstSupplierReceipts.Length == 0 || !enabled.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) || !enabled.Contains(SqlProcurementFieldCommand.FixtureKind) ? null :
+                    isolatedFirstSupplier is {} singleSupplier ?
+                        // ReadReceiptValues already verified the same native generated
+                        // payload and current procurement on this Snapshot. Do not query it twice.
+                        firstSupplierReceipts is [var isolatedSupplierWrite] && ReferenceEquals(isolatedSupplierWrite.Command,singleSupplier.Command.Adapter) &&
+                        isolatedSupplierWrite.Command.FixtureNonce==nonce && isolatedSupplierWrite.Command.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
+                        isolatedSupplierWrite.Command.Intent.ClientSessionId==supplierSession && ReferenceEquals(isolatedSupplierWrite.Receipt,singleSupplier.Receipt) &&
+                        supplierCreationNative is {Delete:false,Created.Count:1,Existing.Count:0} isolatedCreation &&
+                        isolatedCreation.Created[0].Absence.ContractId==_contractId && ReferenceEquals(isolatedCreation.VerifiedReceipt,isolatedSupplierWrite.Receipt) && structural is not null &&
+                        isolatedSupplierWrite.Receipt.Changes.All(d=>structural.TryGetValue(d.Target,out var isolatedValue) && isolatedValue.Equals(d.After))
+                            ? new HashSet<Guid>{isolatedSupplierWrite.Receipt.OperationId}:null :
+                        SqlMaterialSupplierCreateCommand.VerifyKnownFirstSummaryReceipts(conn, tx, _contractId, nonce,
+                            cursor.ProtocolEpoch, supplierSession, firstSupplierReceipts, ct),
                 // The mode original still authorizes only its original writer. Keep the
                 // exact plain-article postimage attached solely to this operation's readback.
                 DirectArticleInverseOperation: directArticleInverseOperation, VerifiedMixedRootRead: mixedFinancial, MixedRootSource: mixedFinancial is null ? null : sparse!.MixedTotals,

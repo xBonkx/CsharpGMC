@@ -808,11 +808,15 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         RequiresOwnedAreaClearJournalProof = (directOwnedRoot || directOwnedComponent) && field == SqlPositionNumericField.ManualArea &&
             RequiresInEstimate && (areaClearJournalHistory ??
                 (Changes(0).Price is { Expected.Value: double, Desired.Value: null }));
+        // The ordinary native editor already maps blank purchase_price to SQL
+        // NULL and blank retail price to double zero. Keep these different
+        // typed postimages; a NULL retail history operand is not a new edit.
         orderedSummaryMaterialPrice=IsIndependentSummaryMaterialPriceGroup && displayGroup is {IsOwnedSummary:true} &&
-            Intent.Expectations.Contains(displayGroup.Evidence) && originals.Select((_,i)=>Changes(i)).All(c=>c is
-                {Formula:{Expected.Value:null,Desired.Value:null},Price:{Desired.Value:double next}} &&
-                double.IsFinite(next) && (c.Price.Expected.Value is null ||
-                c.Price.Expected.Value is double before && double.IsFinite(before)));
+            Intent.Expectations.Contains(displayGroup.Evidence) && originals.Select((_,i)=>Changes(i)).All(c=>
+                c.Formula is {Expected.Value:null,Desired.Value:null} &&
+                (c.Price.Desired.Value is double next && double.IsFinite(next) ||
+                    Field==SqlPositionNumericField.PurchasePrice && c.Price.Desired.Value is null) &&
+                (c.Price.Expected.Value is null || c.Price.Expected.Value is double before && double.IsFinite(before)));
         }
         // The entire physical JSON column still serializes its short read/patch/write.
         // This is a physical lock, NOT an expected whole-map value in the intent.
@@ -1121,7 +1125,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> numbers,CancellationToken token)
     {
         if(Field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) ||
-            !RequiresOwnedSummaryWorkJournalProof && !RequiresOwnedSummarySaleJournalProof && !IsIndependentSummaryWork)return false;
+            !RequiresOwnedSummaryWorkJournalProof && !RequiresOwnedSummarySaleJournalProof && !IsIndependentSummaryWork && !IsOwnedSummarySupplierWorkCost)return false;
         token.ThrowIfCancellationRequested();
         try { displayGroup?.RequireCurrent(conn,tx);return MatchesOwnedReadback(receipt,numbers); }
         catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException){return false;}
@@ -1593,7 +1597,11 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // Read-side discriminator only. A filtered selector never becomes a
     // complete group; its separate full membership must remain in the proof.
     internal bool IsIndependentSummaryWorkGroup => IsIndependentSummaryWork &&
-        RequiresOwnedSummarySaleJournalProof && displayGroup is {IsOwnedSummary:true,Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System};
+        RequiresOwnedSummarySaleJournalProof && displayGroup is {IsOwnedSummary:true,Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System} ||
+        IsOwnedSummarySupplierWorkCost && FixtureNonce is not null && RequiresInEstimate && Intent.AtomicGroupId is not null &&
+        Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && !materialsPriceClear &&
+        Intent.Expectations.Contains(displayGroup!.Evidence) && originals.All(o=>o.Identity is
+            {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false});
     internal bool IsIndependentSummaryMaterialPriceGroup => RequiresOwnedSummarySaleJournalProof &&
         Field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) &&
         !markup && !materialsPriceClear && originals.All(o=>o.Identity is
@@ -1623,8 +1631,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         !scope.ConflictsWith(other.scope) && originals.Select((o,i)=>
             SqlPlainPositionRead.SameIdentity(o.Identity,other.originals[i].Identity)).All(x=>x);
 
-    // A provisional literal postimage owns only its native scalar and logical
-    // key. Keep the stronger group-only admission bit on every projected cell;
+    // A provisional literal/clear postimage owns only its native scalar and
+    // logical key. Keep the stronger group-only admission bit on every projected cell;
     // this is not an ACK, a new full selector, or an ordinary writable KP cell.
     private bool IsOrderedSummaryMaterialPrice => orderedSummaryMaterialPrice;
 

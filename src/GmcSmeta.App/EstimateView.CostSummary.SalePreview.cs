@@ -20,7 +20,7 @@ public partial class EstimateView
             lane.Reservations.LastOrDefault(r=>r.Key==key && r.Field==field) is not {LiteralMaterialRate:true} prior ||
             prior.SummaryMarkup || !ReferenceEquals(prior.Row,row) ||
             !ReferenceEquals(prior.Originals,_scopedSummaryNumbers) || !prior.MemberIds.SequenceEqual(row.MemberIds))return null;
-        return NumberText.Normalize(prior.Input);
+        return CostGroupMaterialEditorLiteral(field,prior.Input);
     }
 
     private Action<PendingCellOutcome>? BeginScopedSummarySalePreview(ScopedSummaryInlineEdit edit, string input)
