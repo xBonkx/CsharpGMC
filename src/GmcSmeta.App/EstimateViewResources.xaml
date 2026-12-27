@@ -175,70 +175,17 @@
 
         <Style x:Key="EstimateCell" TargetType="DataGridCell" BasedOn="{StaticResource PythonGridCell}">
             <Setter Property="Padding" Value="4,4"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="BorderBrush" Value="Transparent"/>
-            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-            <!-- Paint the frame above the cell, not as a layout border. Focus/hover
-                 must never change the available width or the text baseline. -->
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="DataGridCell">
-                        <Grid SnapsToDevicePixels="True">
-                            <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
-                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
-                            </Border>
-                            <!-- The DataGrid draws the shared gridlines once, just as in the summary.
-                                 Only the hover and current-cell frames are drawn here. -->
-                            <Rectangle Stroke="{TemplateBinding BorderBrush}" StrokeThickness="1" IsHitTestVisible="False"/>
-                            <Rectangle x:Name="EstimateFocusFrame" Stroke="Transparent" StrokeThickness="2" Margin="1" IsHitTestVisible="False"/>
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                                <Setter TargetName="EstimateFocusFrame" Property="Stroke" Value="{StaticResource GridFocusBrush}"/>
-                            </Trigger>
-                            <Trigger Property="IsEditing" Value="True">
-                                <Setter TargetName="EstimateFocusFrame" Property="Stroke" Value="{StaticResource GridFocusBrush}"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
+            <!-- PythonGridCell owns focus, selection and editing for both grids.
+                 Full-row selection keeps a manual fill outside the editor. -->
             <Style.Triggers>
-                <Trigger Property="IsSelected" Value="True">
-                    <Setter Property="Background" Value="{StaticResource GridSelectionBrush}"/>
-                    <Setter Property="Foreground" Value="#0F172A"/>
-                    <Setter Property="BorderBrush" Value="Transparent"/>
-                </Trigger>
-                <!-- Keep the mark visible under the full-row selection. The
-                     existing overlay draws the selection without resizing cells. -->
                 <MultiDataTrigger>
                     <MultiDataTrigger.Conditions>
                         <Condition Binding="{Binding HasRowColor}" Value="True"/>
                         <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource Self}}" Value="True"/>
+                        <Condition Binding="{Binding IsEditing, RelativeSource={RelativeSource Self}}" Value="False"/>
                     </MultiDataTrigger.Conditions>
                     <Setter Property="Background" Value="{Binding RowColor}"/>
-                    <Setter Property="BorderBrush" Value="{StaticResource GridFocusBrush}"/>
                 </MultiDataTrigger>
-                <!-- Python GridDelegate.paint: the cell under the mouse gets a light blue frame
-                     (QPen(QColor(37, 99, 235, 140), 1)); the whole row is lit by the stylesheet. -->
-                <MultiTrigger>
-                    <MultiTrigger.Conditions>
-                        <Condition Property="IsMouseOver" Value="True"/>
-                        <Condition Property="IsSelected" Value="False"/>
-                    </MultiTrigger.Conditions>
-                    <Setter Property="BorderBrush" Value="#87A9F4"/>
-                </MultiTrigger>
-                <!-- Python: the current cell — a firm blue frame, like Excel's cell cursor
-                     (QPen(QColor(C["accent"]), 2), r.adjusted(1, 1, -1, -1)). No fill. -->
-                <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                    <Setter Property="BorderBrush" Value="Transparent"/>
-                </Trigger>
-                <Trigger Property="IsEditing" Value="True">
-                    <Setter Property="Background" Value="#FFFFFF"/>
-                    <Setter Property="BorderBrush" Value="Transparent"/>
-                </Trigger>
             </Style.Triggers>
         </Style>
 
@@ -248,6 +195,12 @@
         <Style x:Key="EstimateFrozenNumberCell" TargetType="DataGridCell" BasedOn="{StaticResource EstimateCell}">
             <Setter Property="Background" Value="{Binding Background, RelativeSource={RelativeSource AncestorType=DataGridRow}}"/>
             <Setter Property="ClipToBounds" Value="True"/>
+            <!-- Keep multi-selection visible even when the row has a manual fill. -->
+            <Style.Triggers>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Background" Value="{StaticResource GridSelectionBrush}"/>
+                </Trigger>
+            </Style.Triggers>
         </Style>
 
         <Style TargetType="DataGridCell" BasedOn="{StaticResource PythonGridCell}">

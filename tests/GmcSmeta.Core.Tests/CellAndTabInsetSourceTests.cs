@@ -33,7 +33,7 @@ public sealed class CellAndTabInsetSourceTests
         var doc = Load("EstimateView.xaml");
         var cell = RequiredStyle(doc, "EstimateCell");
         Assert.Equal("4,4", Setter(cell, "Padding"));
-        Assert.Contains(cell.Descendants(W + "Border"), border =>
+        Assert.Contains(RequiredStyle(Load("Theme/GridAndTabStyles.xaml"), "PythonGridCell").Descendants(W + "Border"), border =>
             (string?)border.Attribute("Padding") == "{TemplateBinding Padding}");
 
         foreach (var key in new[] { "Money", "CenterCell", "EstimateTextCell" })

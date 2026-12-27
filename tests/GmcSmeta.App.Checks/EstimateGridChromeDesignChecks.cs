@@ -77,7 +77,7 @@ internal static class EstimateGridChromeDesignChecks
         try
         {
             grid.UpdateLayout();
-            var rectangle = (Rectangle)cell.Template.FindName("EstimateFocusFrame", cell);
+            var rectangle = (Rectangle)cell.Template.FindName("CurrentCellFrame", cell);
             var editor = Walk<TextBox>(cell).Single();
             var host = (FrameworkElement)editor.Template.FindName("PART_ContentHost", editor);
             var actual = host.TranslatePoint(new Point(), cell);

@@ -281,7 +281,8 @@ public sealed class EstimateGridGeometrySourceTests
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var view = AppResourceSource.Load(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.xaml"));
         XElement Style(string key) => view.Descendants(p + "Style").Single(e => (string?)e.Attribute(x + "Key") == key);
-        var cell = Style("EstimateCell");
+        var cell = XDocument.Load(Path.Combine(root.FullName, "src", "GmcSmeta.App", "Theme", "GridAndTabStyles.xaml"))
+            .Descendants(p + "Style").Single(e => (string?)e.Attribute(x + "Key") == "PythonGridCell");
         Assert.Contains(cell.Descendants(p + "Border"), e => (string?)e.Attribute("Background") == "{TemplateBinding Background}" &&
             (string?)e.Attribute("Padding") == "{TemplateBinding Padding}");
         foreach (var (key, colors) in new[] { ("EstimatePriceCell", new[] { "#FDF0F0", "#FEE2E2" }),

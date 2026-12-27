@@ -81,6 +81,10 @@ internal static class EstimateColorChecks
         if (!container.IsSelected || !cell.IsSelected || ((SolidColorBrush)container.Background).Color!=brush.Color ||
             ((SolidColorBrush)cell.Background).Color!=brush.Color)
             throw new Exception("Selection hid the row color");
+        var number = EstimateGridDesignChecks.Cell(grid, selected[0], grid.Columns.Single(c => c.SortMemberPath == "number"));
+        if (cell.Template.FindName("CurrentCellFrame", cell) is not System.Windows.Shapes.Rectangle || cell.BorderThickness != new Thickness(0) ||
+            ((SolidColorBrush)number.Background).Color != ((SolidColorBrush)grid.FindResource("GridSelectionBrush")).Color)
+            throw new Exception("Colored selection must keep the shared cell frame and selected number");
         if (replaceView)
         {
             grid.ItemsSource=rows.Select(r=>new EditableEstimateRow(r)).ToList();

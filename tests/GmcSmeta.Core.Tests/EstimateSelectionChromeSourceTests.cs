@@ -33,25 +33,25 @@ public sealed class EstimateSelectionChromeSourceTests
                 .Single(e => (string?)e.Attribute("Property") == brush).Attribute("Value"));
         var style = doc.Descendants(p + "Style")
             .Single(e => (string?)e.Attribute(x + "Key") == "EstimateCell");
-        Assert.DoesNotContain(style.Descendants(p + "Border"), e => e.Attribute("BorderThickness") is not null);
-        Assert.DoesNotContain(style.Descendants(p + "Setter"), e => (string?)e.Attribute("TargetName") == "EstimateCellGridLines");
+        Assert.Equal("{StaticResource PythonGridCell}", (string?)style.Attribute("BasedOn"));
+        Assert.Empty(style.Descendants(p + "ControlTemplate"));
+        Assert.DoesNotContain(style.Descendants(p + "Setter"), s => (string?)s.Attribute("Property") == "BorderBrush");
+        var common = XDocument.Load(Path.Combine(app, "Theme", "GridAndTabStyles.xaml"))
+            .Descendants(p + "Style").Single(e => (string?)e.Attribute(x + "Key") == "PythonGridCell");
+        var cost = XDocument.Load(Path.Combine(app, "Theme", "ReportTableStyles.xaml"))
+            .Descendants(p + "Style").Single(e => (string?)e.Attribute(x + "Key") == "CompactCostCell");
+        Assert.Equal(style.Attribute("BasedOn")!.Value, cost.Attribute("BasedOn")!.Value);
         foreach (var state in new[] { "IsKeyboardFocusWithin", "IsEditing" })
-            Assert.Contains(style.Descendants(p + "Trigger"), trigger =>
+            Assert.Contains(common.Descendants(p + "Trigger"), trigger =>
                 (string?)trigger.Attribute("Property") == state &&
                 trigger.Elements(p + "Setter").Any(s =>
-                    (string?)s.Attribute("TargetName") == "EstimateFocusFrame" &&
+                    (string?)s.Attribute("TargetName") == "CurrentCellFrame" &&
                     (string?)s.Attribute("Value") == "{StaticResource GridFocusBrush}"));
-        var focus = style.Descendants(p + "Rectangle")
-            .Single(e => (string?)e.Attribute(x + "Name") == "EstimateFocusFrame");
+        var focus = common.Descendants(p + "Rectangle")
+            .Single(e => (string?)e.Attribute(x + "Name") == "CurrentCellFrame");
         Assert.Equal("2", (string?)focus.Attribute("StrokeThickness"));
         Assert.Equal("1", (string?)focus.Attribute("Margin"));
         Assert.Equal("False", (string?)focus.Attribute("IsHitTestVisible"));
-        foreach (var state in new[] { "IsKeyboardFocusWithin", "IsEditing" })
-            Assert.Contains(style.Element(p + "Style.Triggers")!.Elements(p + "Trigger"), trigger =>
-                (string?)trigger.Attribute("Property") == state &&
-                trigger.Elements(p + "Setter").Any(setter =>
-                    (string?)setter.Attribute("Property") == "BorderBrush" &&
-                    (string?)setter.Attribute("Value") == "Transparent"));
         foreach (var key in new[] { "EstimatePriceCell", "EstimateWorkPriceCell" })
             Assert.Contains(doc.Descendants(p + "Style"), e =>
                 (string?)e.Attribute(x + "Key") == key &&
