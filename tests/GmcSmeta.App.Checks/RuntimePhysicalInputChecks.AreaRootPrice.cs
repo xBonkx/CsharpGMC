@@ -68,10 +68,16 @@ internal static partial class RuntimePhysicalInputChecks
             AreaImage ReadNative()=>ReadAreaImage(connection,nonce,session,areaPriceTarget!,f.Epoch,f.Root,f.Children,totals:true);
             AreaNeed(session!=Guid.Empty&&!Unsafe()&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0,"fresh local history required");
             var before=ReadNative();var root=before.Rows[f.Root];
-            AreaNeed(before.Journal==0&&before.SessionOperations.Count==0&&AreaNativeEqual(root["price"],f.Price)&&
-                AreaNativeEqual(root["qty"],f.Qty)&&Convert.ToInt64(root["system_id"])==32647&&
-                Money.FromDouble(f.Qty)==AreaCellPresentation.SummaryQuantity(before.Rows.Where(p=>p.Key!=f.Root).OrderBy(p=>p.Key)
-                    .Select(p=>(p.Value["name"] as string??"",p.Value["unit"] as string??"",p.Value["qty"] as double? ??0d,p.Value["area_manual"] as double?))),
+            bool pristine=before.Journal==0&&before.SessionOperations.Count==0;
+            bool priceBits=AreaNativeEqual(root["price"],f.Price),qtyBits=AreaNativeEqual(root["qty"],f.Qty);
+            bool system=Convert.ToInt64(root["system_id"])==32647;
+            decimal derived=AreaCellPresentation.SummaryQuantity(before.Rows.Where(p=>p.Key!=f.Root).OrderBy(p=>p.Key)
+                .Select(p=>(p.Value["name"] as string??"",p.Value["unit"] as string??"",p.Value["qty"] as double? ??0d,p.Value["area_manual"] as double?)));
+            bool derivedMatches=root["qty"] is double rawQuantity&&Money.FromDouble(rawQuantity)==derived;
+            string Bits(object? value)=>value is double x?$"{BitConverter.DoubleToInt64Bits(x):X16}":"non_double";
+            string Number(object? value)=>value is double x?x.ToString("R",CultureInfo.InvariantCulture):"non_double";
+            Console.WriteLine($"AREA_ROOT_PRICE_PREFLIGHT mode={f.Mode} root={f.Root} pristine={pristine} price_bits={priceBits} qty_bits={qtyBits} system={system} derived_matches_native={derivedMatches} expected_price_bits={Bits(f.Price)} actual_price_bits={Bits(root["price"])} expected_qty_bits={Bits(f.Qty)} actual_qty_bits={Bits(root["qty"])} stored_qty={Number(root["qty"])} derived_qty={derived.ToString(CultureInfo.InvariantCulture)}");
+            AreaNeed(pristine&&priceBits&&qtyBits&&system&&derivedMatches&&Money.FromDouble(f.Qty)==derived,
                 "exact native root price, quantity and derived child sum required");
             var map=SqlWriteValue.From(root["formulas"]);var formula=SqlFormulaKeyEvidence.Read(map,"price");
             AreaNeed(formula.Value is null,"root price formula must be absent");
