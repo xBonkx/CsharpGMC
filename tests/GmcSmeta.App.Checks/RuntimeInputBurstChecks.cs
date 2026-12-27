@@ -275,6 +275,20 @@ internal static class RuntimeInputBurstChecks
                 RuntimeFinalQaEmptyTrashChecks.RequireTarget(builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),
                     Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),int.Parse(Env("GMC_COST_DOCUMENT")));
             }
+            bool financialActDifferential=RuntimeFinancialGraphActMembershipChecks.RunRequested;
+            if(!financialActDifferential && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimeFinancialGraphActMembershipChecks.Flag)))
+                throw new InvalidOperationException("Financial act differential requires its explicit run selector");
+            if(financialActDifferential)
+            {
+                var selectors=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID",RuntimeFinancialGraphActMembershipChecks.Flag};
+                if(Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name=>
+                    name.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!selectors.Contains(name)&&
+                    !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))))
+                    throw new InvalidOperationException("Financial act differential requires a clean set of GMC_INPUT selectors");
+                RuntimeFinancialGraphActMembershipChecks.RequireTarget(builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),
+                    Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),int.Parse(Env("GMC_COST_DOCUMENT")));
+            }
             bool paletteDifferential=RuntimeEstimatePaletteProjectionChecks.RunRequested;
             if(!paletteDifferential && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimeEstimatePaletteProjectionChecks.Flag)))
                 throw new InvalidOperationException("Palette differential requires its explicit run selector");
@@ -299,6 +313,7 @@ internal static class RuntimeInputBurstChecks
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,deployment,epoch,default).GetAwaiter().GetResult();
             if(!lease.Documents.Any(d=>d.Id==document && d.Kind=="kp" && !d.StageRest &&
                 (childStageRename?d.Id==40&&d.StageOf==13&&!d.Locked:leafStage?d.StageOf==RuntimeLeafStageReadbackChecks.Parent && !d.Locked:!d.IsStage))) throw new InvalidOperationException("Exact ordinary KP required");
+            if(financialActDifferential)return RuntimeFinancialGraphActMembershipChecks.Run(cs,lease.Nonce,document);
             if(paletteDifferential)return RuntimeEstimatePaletteProjectionChecks.Run(cs,lease.Nonce,document);
             if(leafSetup)return RuntimeLeafStageFixtureChecks.Run(cs,lease.Nonce,document);
             if(RuntimeInlineGroupedStageChecks.SetupRequested)return RuntimeInlineGroupedStageChecks.Setup(cs,lease.Nonce,document);
