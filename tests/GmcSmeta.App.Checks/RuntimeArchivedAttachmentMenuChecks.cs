@@ -149,7 +149,8 @@ internal static class RuntimeArchivedAttachmentMenuChecks
         Need(buttons.Single(b=>Equals(b.Content,"Открыть")).IsEnabled,"read action disabled");
     }
 
-    private static MenuItem OpenMenu(MainWindow shell,TreeView tree,TreeViewItem node)
+    private static MenuItem OpenMenu(MainWindow shell,TreeView tree,TreeViewItem node,
+        string caption="Файлы документа…")
     {
         var expected=node.Tag as DocRow ?? throw new InvalidOperationException("Archive navigation document missing.");
         node.IsSelected=true; node.BringIntoView(); tree.UpdateLayout();
@@ -179,8 +180,8 @@ internal static class RuntimeArchivedAttachmentMenuChecks
         Console.WriteLine($"ARCHIVE_MENU_OPENED count={_openedCount} exact_placement={ReferenceEquals(_opened!.PlacementTarget,node)} open={_opened.IsOpen}");
         Need(_openedCount==1 && ReferenceEquals(_opened.PlacementTarget,node),
             "wrong actual archived keyboard popup placement");
-        var item=_opened.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,"Файлы документа…"));
-        Need(item.IsEnabled,"archived attachment menu unavailable");
+        var item=_opened.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,caption));
+        Need(item.IsEnabled,"document attachment menu unavailable");
         _opened.IsOpen=false;
         _watch=null;
         return item;
@@ -302,6 +303,189 @@ internal static class RuntimeArchivedAttachmentMenuChecks
             Console.WriteLine("ARCHIVE_MENU_OFFLINE_PROBE actual_focused_tree_menu=true SQL=0 command_not_clicked=true");
         }
         finally { CloseShell(shell); }
+    }
+
+    // Independent final-QA read of the actual supplied restored backup, not the
+    // old generated archive fixture. There are no archived KP/letters in A.
+    // Pin the reviewed target/installation and exact existing active file,
+    // never synthesize membership or open the stored file/path.
+    internal static int RunSuppliedActive(string manifestPath)
+    {
+        const string database="GmcSmetaPilot_Test_Dot_FinalQA_20261227A",
+            server="WIN-PJILKU9M5U1",deployment="f760f0006bf9444e812ea1c1b722ccd9";
+        var databaseGuid=Guid.Parse("63ace9f4-fbc5-4a15-8ade-62d47c3def41");
+        var epoch=Guid.Parse("a5185f36-9019-4b9d-abf4-1fe79c43e06f");
+        const int document=4,objectId=4;
+        const long attachment=1;
+        var evidenceRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "GMC_S01_Dot_20261225");
+        var exactManifest=Path.Combine(evidenceRoot,"finalQAA-target.json");
+        var exactInstall=Path.Combine(evidenceRoot,"finalQAA-install");
+        var previousProfile=EstimateUiSettings.CheckProfileDirectory;
+        Application? app=null;
+        MainWindow? shell=null;
+        try
+        {
+            Need(Env("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1" && Env("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
+                Path.GetFullPath(manifestPath)==exactManifest && Environment.MachineName==server,
+                "exact supplied A test copy/isolated desktop required");
+            using var manifest=JsonDocument.Parse(File.ReadAllText(exactManifest));
+            var targetInfo=manifest.RootElement;
+            string Read(JsonElement json,string name)=>json.GetProperty(name).GetString()??"";
+            Need(Read(targetInfo,"Database")==database && Read(targetInfo,"Server")==server &&
+                Guid.Parse(Read(targetInfo,"DatabaseGuid"))==databaseGuid &&
+                Read(targetInfo,"EvidenceDirectory")==exactInstall,"wrong restored test manifest");
+            using var installed=JsonDocument.Parse(File.ReadAllText(Path.Combine(exactInstall,"installation-status.json")));
+            var status=installed.RootElement;
+            Need(Read(status,"Status")=="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED" &&
+                Read(status,"Database")==database && Read(status,"Server")==server &&
+                Guid.Parse(Read(status,"DatabaseGuid"))==databaseGuid &&
+                Read(status,"Deployment")==deployment && Guid.Parse(Read(status,"Epoch"))==epoch &&
+                status.GetProperty("ContractVersion").GetInt32()==1 &&
+                status.GetProperty("OriginalValuesVerifiedBeforeCommit").GetBoolean(),
+                "wrong supplied-copy runtime installation evidence");
+            var connection=Read(targetInfo,"ConnectionString");
+            var target=new SqlRuntimeInstallTarget(connection,server,database,databaseGuid);
+            using(var verify=new SqlConnection(target.ConnectionString)){verify.Open();target.RequireIdentity(verify);}
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var lease=Await(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(
+                connection,deployment,epoch,timeout.Token));
+            Need(lease.Nonce==deployment && lease.Cursor.ProtocolEpoch==epoch && !lease.Cursor.IsPartial &&
+                lease.Objects.Single(o=>o.Id==objectId).Archived==false &&
+                lease.Documents.Single(d=>d.Id==document) is {ObjectId:objectId,Kind:"main",Locked:true,
+                    CompanyId:2,BaseContractId:null,IsStage:false,StageRest:false,IsKpArchived:false,LegalIdentity.AgreementId:2},
+                "native active signed legal owner differs");
+            using var guard=SqlStrictMetaRevGuard.BeginOwned(connection,lease.Nonce);
+            var baseline=Await(SqlServerAttachments.CaptureOwnedSchema32Async(connection,lease.Nonce,document,displayed:lease.Cursor));
+            Need(baseline.ContractId==document && baseline.ObjectId==objectId && !baseline.Archived &&
+                baseline.Cursor.IsCompletedContinuationOf(lease.Cursor) &&
+                baseline.Entries is [var entry] && entry.Id==attachment && entry.Role=="" && !entry.IsPrimary &&
+                Journal(connection,lease.Nonce)==0,"exact existing attachment not admitted or journal not pristine");
+            var original=baseline.Entries.Single();
+            var meta=Await(Workspace.ReadOwnedDocumentLinkMetadataAsync(connection,lease.Nonce,objectId,document,baseline.Cursor));
+            Need(meta.Object is {Archived:false,Id:objectId} && meta.Document is {Id:document,ObjectId:objectId,Locked:true} &&
+                meta.Cursor.IsCompletedContinuationOf(baseline.Cursor),"wrong admitted tree metadata");
+            Console.WriteLine("FINAL_QA_ATTACHMENT_BASELINE owner=4 document=4 company=2 agreement=2 locked=true existing_file=1 role=empty primary=false journal=0");
+
+            // Real shell, real owned startup and navigation. Only the test's
+            // settings destinations are private; no forced ready state/owner.
+            var profile=Path.Combine(Path.GetTempPath(),"gmc-finalqa-attachment-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(profile);
+            EstimateUiSettings.CheckProfileDirectory=profile;
+            Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");
+            Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
+            app=Program.CreateApplication();
+            GridEditInteraction.Install();
+            shell=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=true,
+                ShowInTaskbar=false,Width=1050,Height=850};
+            Set(shell,"_navigationSettings",new GmcSmeta.Core.WpfSettingsStore(Path.Combine(profile,"settings.json")));
+            shell.InitializeWorkspaceNavigation();
+            shell.Show();
+            var init=shell.InitializeWorkspaceAsync(offerRetry:false);
+            Program.PumpUntil(()=>init.IsCompleted,"supplied active attachment workspace");
+            Need(init.GetAwaiter().GetResult(),"supplied copy workspace failed");
+            var contracts=(RadioButton)shell.FindName("ContractsMode");
+            contracts.IsChecked=true;
+            var tree=(TreeView)shell.FindName("NavigationTree");
+            var host=(ContentControl)shell.FindName("PageHost");
+            TreeViewItem CurrentNode()=>Expand(tree.Items).Single(n=>n.Tag is DocRow {Id:document,ObjectId:objectId,Locked:true});
+            var node=CurrentNode();
+            node.IsSelected=true;
+            Program.PumpUntil(()=>host.Content is EstimateView page &&
+                shell.IsCurrentEstimatePage(document,objectId,page) && page.CanOpenOwnedFiles(connection,lease.Nonce),
+                "actual locked contract ready for file menu");
+            Console.WriteLine("FINAL_QA_ATTACHMENT_NAVIGATION actual_owner_ready=true exact_contract=4");
+
+            void CheckModal(MenuItem menu,bool signed)
+            {
+                Exception? failure=null;
+                bool seen=false;
+                var clock=Stopwatch.StartNew();
+                var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+                timer.Tick+=(_,_) =>
+                {
+                    var dialog=Application.Current.Windows.OfType<AttachmentWindow>().SingleOrDefault(w=>w.Owner==shell);
+                    if(dialog is null || !dialog.IsLoaded) return;
+                    try
+                    {
+                        var snapshot=Field<SqlServerAttachments.ScopedSnapshot?>(dialog,"_scopedBasis");
+                        if(Field<bool>(dialog,"_loading") || snapshot is null)
+                        {
+                            if(clock.Elapsed>TimeSpan.FromSeconds(15))throw new TimeoutException("native active attachment list");
+                            return;
+                        }
+                        timer.Stop();
+                        var rows=Field<IReadOnlyList<AttachmentRow>>(dialog,"_rows");
+                        var grid=Field<DataGrid>(dialog,"_grid");
+                        Need(snapshot.ContractId==document && snapshot.ObjectId==objectId && !snapshot.Archived &&
+                            snapshot.Cursor.IsCompletedContinuationOf(meta.Cursor) &&
+                            snapshot.Entries.SequenceEqual(baseline.Entries) &&
+                            !Field<bool>(dialog,"_pinnedReadOnly") && Field<bool>(dialog,"_signedOnly")==signed &&
+                            grid.IsReadOnly && grid.Items.Count==rows.Count,
+                            "modal native owner/floor/entries/role differs");
+                        var buttons=Descendants<Button>(dialog).ToArray();
+                        var open=buttons.Single(b=>Equals(b.Content,"Открыть"));
+                        if(signed)
+                        {
+                            Need(rows.Count==0 && !open.IsEnabled,"ordinary file appeared as signed PDF");
+                        }
+                        else
+                        {
+                            Need(rows is [var row] && row.Id==original.Id && row.Name==original.Name &&
+                                row.Path==original.Path && row.Size==original.Size && row.AddedBy==original.AddedBy &&
+                                row.AddedAt==original.AddedAt && row.Note==original.Note && row.Role==original.Role &&
+                                row.IsPrimary==original.IsPrimary,"actual ordinary file row differs");
+                            grid.SelectedItem=rows[0];
+                            Need(open.IsEnabled,"current active attachment metadata not selectable");
+                        }
+                        seen=true;
+                        buttons.Single(b=>Equals(b.Content,"Закрыть")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    catch(Exception ex){failure=ex;timer.Stop();dialog.Close();}
+                };
+                timer.Start();
+                try{menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));}
+                finally{timer.Stop();}
+                if(failure is not null)throw failure;
+                Need(seen,"actual active attachment menu did not open expected native modal");
+                Console.WriteLine("FINAL_QA_ATTACHMENT_MODAL "+(signed?"signed_filter_empty=true open_disabled=true":"ordinary_list_exact=true current_open_available=true")+
+                    " native_owner=4/4 file_not_opened=true");
+            }
+            CheckModal(OpenMenu(shell,tree,CurrentNode()),false);
+            CheckModal(OpenMenu(shell,tree,CurrentNode(),"Добавить / выбрать PDF документа…"),true);
+            var stale=OpenMenu(shell,tree,CurrentNode());
+            var kp=(RadioButton)shell.FindName("KpMode");
+            kp.IsChecked=true;
+            Need(kp.IsChecked==true && contracts.IsChecked!=true,"actual navigation mode change refused");
+            bool staleOpened=false;
+            var staleTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+            staleTimer.Tick+=(_,_) =>
+            {
+                var dialog=Application.Current.Windows.OfType<AttachmentWindow>().SingleOrDefault(w=>w.Owner==shell);
+                if(dialog is null)return;
+                staleOpened=true;staleTimer.Stop();dialog.Close();
+            };
+            staleTimer.Start();
+            try{stale.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));}
+            finally{staleTimer.Stop();}
+            Need(!staleOpened && !Application.Current.Windows.OfType<AttachmentWindow>().Any(w=>w.Owner==shell),
+                "stale file menu opened another modal");
+            var after=Await(SqlServerAttachments.CaptureOwnedSchema32Async(connection,lease.Nonce,document,displayed:baseline.Cursor));
+            var afterMeta=Await(Workspace.ReadOwnedDocumentLinkMetadataAsync(connection,lease.Nonce,objectId,document,after.Cursor));
+            Need(after.Entries.SequenceEqual(baseline.Entries) && after.ObjectId==objectId && !after.Archived &&
+                Equals(meta.Object,afterMeta.Object) && Equals(meta.Document,afterMeta.Document) &&
+                Journal(connection,lease.Nonce)==0 && !File.Exists(guard.ReportPath),
+                "native read-only QA changed entries, owner, journal or used forbidden meta.rev");
+            Console.WriteLine("FINAL_QA_ACTIVE_ATTACHMENT_RESULT actual_owned_tree_menu=true ordinary_existing_file=1 signed_filter_empty=true stale_refused=true journal=0->0 exact_native_unchanged=true meta_rev=0 external_shell_or_file_open=false");
+            return 0;
+        }
+        catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+        finally
+        {
+            if(shell is not null)CloseShell(shell);
+            app?.Shutdown();
+            EstimateUiSettings.CheckProfileDirectory=previousProfile;
+        }
     }
 
     internal static void Run()
