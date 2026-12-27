@@ -2873,14 +2873,17 @@ public partial class EstimateView
             original.EstimateScalarOnly == first.EstimateScalarOnly);
 
     private async Task SaveScopedColorAsync(EstimateDocument snapshot, IReadOnlyList<long> ids, string color,
-        IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds, Func<bool> current)
+        IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds, Func<bool> current, Func<bool> targetsCurrent)
     {
+        Action<PendingCellOutcome>? settle = null;
         try
         {
             if (!current() || !ScopedColorReady(snapshot, ids) ||
                 _scopedReadNonce is not { } nonce || _scopedCells is not { } originals)
                 throw new SqlWriteDependencyException("Недоступен точный пакет цвета S-01.");
             var rows = ids.Select(id => originals.AdditionalText[(id, "cost_color")]).ToArray();
+            var targets = ids.ToHashSet();
+            var mark = RowColorPalette.Normalize(color);
             var operation = Guid.NewGuid();
             var group = Guid.NewGuid();
             var session = _scopedSession;
@@ -2888,13 +2891,21 @@ public partial class EstimateView
             {
                 var command = SqlSchema32NoteCommand.CreateEstimateColor(nonce, rows, operation, session,
                     color, group, groupKeys, systemIds);
+                var changes = command.Intent.Changes;
+                if (changes.Count != targets.Count || !targets.SetEquals(changes.Select(c => c.Target.Id)) ||
+                    changes.Any(c => c.Target.Entity != SqlWriteEntity.Position || c.Target.Field != "cost_color" ||
+                        c.Desired.Value is not (null or string) || RowColorPalette.Normalize(c.Desired.Value as string) != mark))
+                    throw new SqlWriteDependencyException("Изменился состав или цвет строк.");
                 return SqlWriteExecutor.Prepare(command.Intent, command);
-            }, current, prepared => SubmitScopedColorPreviewAsync(prepared, snapshot, ids, color));
+            }, current, prepared => SubmitScopedCellAsync(prepared, ids, "Цвет строк", "cost_color", color,
+                ownerBeforeAdmission: targetsCurrent, cellOutcome: settle),
+                beforePreparation: () => settle = BeginScopedColorPreview(targets, mark));
         }
         catch (Exception ex)
         {
             // Preparation failure is not an unknown SQL COMMIT. Preserve
             // the exact selected input, without dispatch or a journal fence.
+            NotifyPendingCellOutcome(settle, PendingCellOutcome.Rejected);
             if (ids.Count != 0)
             {
                 _cellRecovery.RecordFailure(_cellRecovery.Begin(ids, "cost_color", color, "Цвет строк"), false, ex.Message);
@@ -2909,7 +2920,8 @@ public partial class EstimateView
     // existing pending/close/cache guard; no worker queue or SQL reservation
     // is started until the complete proof returns to its original owner.
     private async Task RunScopedPalettePreparationAsync(Func<SqlWritePreparedCommand> prepare,
-        Func<bool> current, Func<SqlWritePreparedCommand, Task> submit, string? progress = "Подготовка пакета цвета…")
+        Func<bool> current, Func<SqlWritePreparedCommand, Task> submit, string? progress = "Подготовка пакета цвета…",
+        Action? beforePreparation = null)
     {
         if (!current()) throw new SqlWriteDependencyException("Исходные данные изменились.");
         var resumeReload = _reloadTimer.IsEnabled;
@@ -2921,6 +2933,7 @@ public partial class EstimateView
         try
         {
             if (progress is not null) SetStatus(progress, false);
+            beforePreparation?.Invoke();
             prepared = await Task.Run(prepare);
         }
         finally

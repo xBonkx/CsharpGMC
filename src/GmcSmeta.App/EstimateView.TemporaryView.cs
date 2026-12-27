@@ -623,13 +623,16 @@ public partial class EstimateView
             .Select(row => (long)row.Source.SystemId).Distinct().Order().ToArray();
         var groupKeys = GroupKeys();
         var systemIds = SystemIds();
-        bool ViewCurrent() => !_detached && !_doc.IsStage && ReferenceEquals(snapshot, _estimate) &&
+        var visit = _scopedEstimateVisit;
+        var source = EstimateGrid.ItemsSource;
+        bool OwnerCurrent() => !_detached && !_doc.IsStage && ReferenceEquals(snapshot, _estimate) &&
+            visit == _scopedEstimateVisit && ReferenceEquals(source, EstimateGrid.ItemsSource) &&
             contract == _contractId && connection == _sqlConnectionString && revision == _serverRevision &&
             nonce == _scopedReadNonce && inlineStages == _inlineStagesOn &&
             ReferenceEquals(stageSnapshot, _inlineStagesOn ? _inlineStagesData : null) &&
             (nonce is null || ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(originals, _scopedCells)) &&
-            selectionCurrent() &&
             GroupKeys().SequenceEqual(groupKeys) && SystemIds().SequenceEqual(systemIds);
+        bool ViewCurrent() => selectionCurrent() && OwnerCurrent();
         bool Current() => ViewCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids);
         bool CanWriteColor() => ids.Length > 0 &&
             (nonce is not null
@@ -647,7 +650,13 @@ public partial class EstimateView
             }
             if (nonce is not null)
             {
-                await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds, CanApply);
+                // Once clicked, the original mounted rows own the command.
+                // Moving the selection during preparation is not a cancellation.
+                bool TargetsCurrent() => OwnerCurrent() && IsLoaded && IsEnabled && EstimateTablePanel.IsVisible &&
+                    EstimateGrid.Items.OfType<EditableEstimateRow>().ToHashSet(ReferenceEqualityComparer.Instance)
+                        .IsSupersetOf(selection) && EstimateColorIds(snapshot, selection).SequenceEqual(ids);
+                await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds,
+                    () => TargetsCurrent() && CanWriteColor(), TargetsCurrent);
                 return;
             }
             var baseline = _cellWriteBaselineRevision == revision &&
@@ -667,7 +676,7 @@ public partial class EstimateView
             }, color.Length == 0 ? "Цвет снят" : "Цвет строк сохранён", Current);
         }, CanApply);
         // The caller resolved these targets on this same synchronous opening.
-        // Every click and asynchronous handoff still rechecks the full selection.
+        // The click rechecks the selection before freezing its targets.
         return ViewCurrent() && CanWriteColor();
     }
 

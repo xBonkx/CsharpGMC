@@ -196,7 +196,7 @@ public sealed class PendingEstimatePriceTests
         var graph = File.ReadAllText(Path.Combine(app, "EstimateView.FinancialGraph.cs"));
         Assert.Contains("SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney,linkedMoney)", graph);
         var groupDisplay = preview.Split("private Task SubmitScopedGroupedPriceAsync(")[1]
-            .Split("private Task SubmitScopedColorPreviewAsync(")[0];
+            .Split("private Action<PendingCellOutcome> BeginScopedColorPreview(")[0];
         Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(metadata, _doc)",groupDisplay);
         Assert.Contains("SourceCurrent() && EstimateGrid.Items.Contains(row) && row.GroupKey == key && row.GroupMemberIds.SequenceEqual(ids)",groupDisplay);
         Assert.Contains("ownerBeforeAdmission: () => (ownerBeforeAdmission?.Invoke() ?? true) && OwnerCurrent() && ScopedIdentityHandoffReady()",groupDisplay);

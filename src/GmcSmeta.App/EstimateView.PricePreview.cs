@@ -599,49 +599,33 @@ public partial class EstimateView
             });
     }
 
-    private Task SubmitScopedColorPreviewAsync(SqlWritePreparedCommand prepared, EstimateDocument snapshot,
-        IReadOnlyList<long> ids, string color)
+    // The click owns these physical IDs. A later selection never retargets
+    // either the local paint or the prepared command.
+    private Action<PendingCellOutcome> BeginScopedColorPreview(IReadOnlySet<long> targets, string color)
     {
-        var visit = _scopedEstimateVisit;
-        var source = EstimateGrid.ItemsSource;
+        ClearScopedColorPreviews();
         var settle = new List<Action<PendingCellOutcome>>();
-        bool OwnerCurrent() => !_detached && EstimateTablePanel.IsVisible &&
-            visit == _scopedEstimateVisit && ReferenceEquals(snapshot, _estimate) &&
-            ReferenceEquals(source, EstimateGrid.ItemsSource);
-        void Paint()
+        void Complete(PendingCellOutcome outcome)
         {
-            if (!OwnerCurrent()) return;
-            var targets = ids.ToHashSet();
-            // The prepared command, rather than a live selection, supplies every exact target.
-            var changes = prepared.Intent.Changes.Where(c => c.Target.Entity == SqlWriteEntity.Position &&
-                c.Target.Field == "cost_color" && c.Desired.Value is null or string).ToDictionary(c => c.Target.Id,
-                    c => RowColorPalette.Normalize(c.Desired.Value as string));
-            if (!targets.SetEquals(changes.Keys)) return;
-            ClearScopedColorPreviews();
-            if (!OwnerCurrent()) return;
-            var rows = EstimateGrid.Items.OfType<EditableEstimateRow>().ToArray();
-            foreach (var row in rows)
-            {
-                if (!OwnerCurrent()) return;
-                if (row.IsSystem || row.IsTypeHeader || row.IsPendingInsert) continue;
-                string? value = null;
-                if (row.IsGroup)
-                {
-                    if (row.GroupMemberIds.All(changes.ContainsKey))
-                        value = RowColorPalette.Common(row.GroupMemberIds.Select(id => changes[id]));
-                }
-                else if (changes.TryGetValue(row.Id, out var own)) value = own;
-                if (value is null) continue;
-                _scopedColorPreviewRows.Add(row);
-                settle.Add(row.BeginColorPreview(value));
-            }
+            foreach (var finish in settle) NotifyPendingCellOutcome(finish, outcome);
         }
-        return SubmitScopedCellAsync(prepared, ids, "Цвет строк", "cost_color", color,
-            cellOutcome: outcome =>
+        try
+        {
+            foreach (var row in EstimateGrid.Items.OfType<EditableEstimateRow>())
             {
-                if (!OwnerCurrent()) return;
-                foreach (var complete in settle) NotifyPendingCellOutcome(complete, outcome);
-            }, displayAccepted: Paint);
+                if (row.IsTypeHeader || row.IsPendingInsert) continue;
+                if (row.IsGroup ? !row.GroupMemberIds.All(targets.Contains)
+                    : row.IsSystem || !targets.Contains(row.Id)) continue;
+                _scopedColorPreviewRows.Add(row);
+                settle.Add(row.BeginColorPreview(color));
+            }
+            return Complete;
+        }
+        catch
+        {
+            Complete(PendingCellOutcome.Rejected);
+            throw;
+        }
     }
 
     private void ClearScopedEstimatePricePreviews()

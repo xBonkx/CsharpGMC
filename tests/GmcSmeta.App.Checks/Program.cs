@@ -341,6 +341,13 @@ internal static class Program
                 journalApp.Shutdown();
                 return 0;
             }
+            if (args is ["--estimate-color-check"])
+            {
+                var colorApp = CreateApplication();
+                try { EstimateColorChecks.Run(); }
+                finally { colorApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--summary-markup-cell-check")
             {
                 var markupApp = CreateApplication();

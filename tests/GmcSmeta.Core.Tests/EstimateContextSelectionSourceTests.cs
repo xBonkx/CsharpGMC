@@ -33,7 +33,8 @@ public sealed class EstimateContextSelectionSourceTests
         Assert.Contains("ScopedColorReady(snapshot, ids)", guard);
         Assert.Contains("selection.Where(row => row.IsGroup).Select(row => row.GroupKey)", guard);
         Assert.Contains("selection.Where(row => row.IsSystem && !row.IsGroup && !row.IsTypeHeader)", guard);
-        Assert.Contains("SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds, CanApply)", guard);
+        Assert.Contains("() => TargetsCurrent() && CanWriteColor(), TargetsCurrent", guard);
+        Assert.Contains(".IsSupersetOf(selection) && EstimateColorIds(snapshot, selection).SequenceEqual(ids)", guard);
         var owner = Source("EstimateView.ScopedCells.cs");
         Assert.Contains("SqlNoteWriteBatchAdapter.MaxEstimateColorPositions", owner);
         Assert.Contains("SqlSchema32NoteCommand.CreateEstimateColor(nonce, rows, operation, session,", owner);
@@ -50,7 +51,8 @@ public sealed class EstimateContextSelectionSourceTests
         Assert.Contains("nonce == _scopedReadNonce", guard);
         Assert.Contains("ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(originals, _scopedCells)", guard);
         Assert.Contains("GroupKeys().SequenceEqual(groupKeys) && SystemIds().SequenceEqual(systemIds)", guard);
-        Assert.Contains("await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds, CanApply)", guard);
+        Assert.Contains("await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds,", guard);
+        Assert.Contains("ownerBeforeAdmission: targetsCurrent, cellOutcome: settle", owner);
         Assert.Contains("}, CanApply);", guard);
         Assert.Contains("return ViewCurrent() && CanWriteColor();", guard);
     }
