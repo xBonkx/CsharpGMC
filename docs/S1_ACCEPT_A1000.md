@@ -3282,4 +3282,20 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 <a id="s01-accept-a1896"></a>
 
-- [ ] **A1896 Named ordinary KP direct child Del - CODE READY.** Exact local arithmetic/manual area and native terms, existing Resize/receipt/own inverse. Three planner tests PASS. Live SQL/WPF separate.
+- [ ] **A1896 Named ordinary KP direct child Del - CODE READY.** Exact local arithmetic/manual area and native terms, existing Resize/receipt/own inverse. Three planner tests PASS. Actual native schema32 LocalDB GmcSqlConcur_61fcc41b and separate final opt-in GmcSqlConcur_a9f543b0: s1_named_kp_direct_child_native_del_own_undo_exact_receipts PASS; exact formulas/area/JSON, all retained peers, own receipts and inverse, foreign Undo refused. Physical WPF gesture/two-client separate.
+
+<a id="s01-accept-a1897"></a>
+
+- [ ] **A1897 Материалы: переназначить поставщика выделенным строкам через декоративную шапку - CODE READY.** Обычный КП и КП компании, без группировки, ровно два физических корня, третий не меняется. Не расширять заголовок, проверять exact native originals и исходный raw selection после диалога. Новый strict WPF + SQL LocalDB GmcSqlConcur_52bf5d14 и финальный GmcSqlConcur_82bd895a: company 9→11, ordinary 11→13, собственный Save/Undo и неизменный peer PASS; header-only не предлагает назначение. Первое назначение компании 5→7 и прямое переназначение 7→9 также PASS. Mixed/component/linked/new-name и более крупные выборки отдельно.
+
+<a id="s01-accept-a1898"></a>
+
+- [ ] **A1898 КС-2: первое открытие при сохранённой сортировке и фильтре - CODE READY.** Общий BuildActRowFilter сразу сохраняет exact candidate references и canonical ordinals; не обходит весь список снова при сортировке. Controlled WPF 2601 строка: Name 14989→10090, Qty 14751→10405, Price 14932→10090 canonical visits. Exact page, anchor, cancellation, native WPF collection; SQL/физическое время отдельно.
+
+<a id="s01-accept-a1899"></a>
+
+- [ ] **A1899 Итоги: повторная проверка нативной статьи в одном Enter - CODE READY.** Переиспользован один exact native opening article proof по owner/cursor/visit/data, при смене публикации прежний canonical fallback. 3→1 check; confirm/reject/unknown и displaced witness controlled WPF 3/3 PASS. Отдельные pending/root proofs, FIFO/receipt/Undo сохранены.
+
+<a id="s01-accept-a1900"></a>
+
+- [ ] **A1900 Linked КП, независимые name/unit до ACK - controlled WPF PASS.** Тест только существующего no-copy A1809 общего FIFO: 2 независимых Enter до первой квитанции, 2 exact typed receipts/2 own inverses; rejected/unknown хвост не отправлен, ввод сохранён, конфликт/подпись отказаны. SQL delegate controlled, не реальный SQL; wider linked/copy/group shape и физическая скорость отдельно.
