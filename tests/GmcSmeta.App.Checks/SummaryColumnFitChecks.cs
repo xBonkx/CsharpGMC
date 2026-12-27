@@ -369,59 +369,117 @@ internal static class SummaryColumnFitChecks
                 return json.RootElement.GetProperty("Widths").EnumerateObject()
                     .ToDictionary(p => p.Name, p => p.Value.GetDouble());
             }
-            void Drag(string key, double delta)
+            // dc9b052e9 intentionally persists only the named gripper target
+            // (and priority), not the automatic widths redistributed by WPF.
+            string Id(DataGridColumn c) => TableColumnMenu.GetStableId(c) is { Length: >0 } id ? id : c.SortMemberPath;
+            string? SavedPriority()
             {
-                var column = Column(grid, key);
-                var header = Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(grid)
-                    .Single(h => ReferenceEquals(h.Column, column));
+                if (!System.IO.File.Exists(path)) return null;
+                using var json = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(path));
+                return json.RootElement.TryGetProperty("SummaryWidthPriority",out var priority) &&
+                    priority.ValueKind==System.Text.Json.JsonValueKind.String ? priority.GetString() : null;
+            }
+            var manual=new Dictionary<string,double>();
+            string? manualPriority=null;
+            void AssertProfile()
+            {
+                var saved=Saved();
+                Require(saved.Count==manual.Count && manual.All(p=>saved.TryGetValue(p.Key,out var value)&&value==p.Value) &&
+                    SavedPriority()==manualPriority,"Summary persisted a neighbour, lost a named preference or changed its last-resized priority.");
+            }
+            Dictionary<string,double> Frame(DataGrid target)=>target.Columns.Where(c=>c.Visibility==Visibility.Visible)
+                .ToDictionary(c=>c.SortMemberPath,c=>c.Width.Value);
+            double Viewport(DataGrid target)=>GridViewportOffsets.FindScrollViewer(target)?.ViewportWidth??0;
+            void AssertResponsiveFit(DataGrid target)
+            {
+                AssertProfile();
+                var visible=target.Columns.Where(c=>c.Visibility==Visibility.Visible).ToArray();
+                var viewport=Viewport(target);
+                var dpi=System.Windows.Media.VisualTreeHelper.GetDpi(target).DpiScaleX;
+                Require(viewport>0&&visible.Length>manual.Count,"Summary real viewport unavailable.");
+                var inputs=visible.Select(c=>new EstimateColumnLayout.Column(c.SortMemberPath,
+                    manual.GetValueOrDefault(Id(c),SummaryColumnFit.DefaultPreferred(c.SortMemberPath)),c.MinWidth,
+                    c.SortMemberPath=="name"?EstimateColumnLayout.Role.Name:EstimateColumnLayout.Role.Fixed,
+                    UserPreferred:manual.ContainsKey(Id(c)))).ToArray();
+                var priorityKey=visible.FirstOrDefault(c=>Id(c)==manualPriority)?.SortMemberPath;
+                var expected=SummaryColumnFit.Calculate(inputs,viewport,dpi,priorityKey);
+                Require(visible.All(c=>c.Width.IsAbsolute&&Math.Abs(c.Width.Value-expected[c.SortMemberPath])<.02&&
+                    c.ActualWidth>=c.MinWidth-.1&&Math.Abs(c.ActualWidth-c.Width.Value)<1.1),
+                    "Summary actual fitted frame did not use the named preferences, priority and readable minima.");
+                if(inputs.Sum(c=>Math.Ceiling(c.Minimum*dpi))<=Math.Floor(viewport*dpi)-1)
+                    Require(visible.Sum(c=>c.Width.Value)<=viewport+.1,"Summary fitted columns overflow despite available readable space.");
+                else
+                    Require(GridViewportOffsets.FindScrollViewer(target) is { } scroll&&scroll.ExtentWidth>scroll.ViewportWidth,
+                        "Summary must expose horizontal scrolling when readable minima exceed the viewport.");
+            }
+            void Drag(string key,double delta)
+            {
+                var column=Column(grid,key);
+                var header=Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(grid)
+                    .Single(h=>ReferenceEquals(h.Column,column));
                 header.ApplyTemplate();
-                var thumb = Descendants<System.Windows.Controls.Primitives.Thumb>(header)
-                    .Single(t => t.Name == "PART_RightHeaderGripper");
-                var before = column.ActualWidth;
-                thumb.RaiseEvent(new System.Windows.Controls.Primitives.DragStartedEventArgs(0, 0)
-                    { RoutedEvent = System.Windows.Controls.Primitives.Thumb.DragStartedEvent });
-                thumb.RaiseEvent(new System.Windows.Controls.Primitives.DragDeltaEventArgs(delta, 0)
-                    { RoutedEvent = System.Windows.Controls.Primitives.Thumb.DragDeltaEvent });
+                var thumb=Descendants<System.Windows.Controls.Primitives.Thumb>(header)
+                    .Single(t=>t.Name=="PART_RightHeaderGripper");
+                var before=column.ActualWidth;
+                thumb.RaiseEvent(new System.Windows.Controls.Primitives.DragStartedEventArgs(0,0)
+                    { RoutedEvent=System.Windows.Controls.Primitives.Thumb.DragStartedEvent });
+                thumb.RaiseEvent(new System.Windows.Controls.Primitives.DragDeltaEventArgs(delta,0)
+                    { RoutedEvent=System.Windows.Controls.Primitives.Thumb.DragDeltaEvent });
                 window.UpdateLayout();
-                thumb.RaiseEvent(new System.Windows.Controls.Primitives.DragCompletedEventArgs(delta, 0, false)
-                    { RoutedEvent = System.Windows.Controls.Primitives.Thumb.DragCompletedEvent });
+                var gripped=column.ActualWidth;
+                thumb.RaiseEvent(new System.Windows.Controls.Primitives.DragCompletedEventArgs(delta,0,false)
+                    { RoutedEvent=System.Windows.Controls.Primitives.Thumb.DragCompletedEvent });
                 Layout();
-                Require(delta > 0 ? column.ActualWidth > before + 2 : column.ActualWidth < before - 2,
-                    "Native Summary header drag did not change " + key + " in the requested direction.");
-                Require(column.Width.IsAbsolute && Saved().Count > 1,
-                    "Summary header drag did not persist its complete visible manual frame.");
+                Require(delta>0 ? column.ActualWidth>before+2 : column.ActualWidth<before-2,
+                    "Native Summary header drag did not change "+key+" in the requested direction.");
+                var id=Id(column);var saved=Saved();
+                Require(saved.Count==manual.Count+(manual.ContainsKey(id)?0:1)&&saved.ContainsKey(id)&&
+                    Math.Abs(saved[id]-gripped)<=1&&manual.Where(p=>p.Key!=id).All(p=>saved.TryGetValue(p.Key,out var value)&&value==p.Value),
+                    "Summary must save exactly the moved header width, not the redistributed neighbours.");
+                manual[id]=saved[id];manualPriority=id;
+                AssertResponsiveFit(grid);
             }
-            Drag("name", 55);
-            Drag("name", -25);
-            Drag("qty", 45);
-            Drag("qty", -15);
-            var expected = grid.Columns.Where(c => c.Visibility == Visibility.Visible)
-                .ToDictionary(c => c.SortMemberPath, c => c.Width.Value);
-            void AssertWidths(DataGrid target)
-            {
-                Require(expected.All(pair =>
-                {
-                    var c = Column(target, pair.Key);
-                    return c.Width.IsAbsolute && Math.Abs(c.Width.Value - pair.Value) < .02;
-                }), "Automatic fit redistributed a persisted Summary manual frame.");
-            }
-            AssertWidths(grid);
-            window.Width -= 180;
-            grid.ItemsSource = Enumerable.Range(1, 200).Select(i => new EstimateView.SummaryRow
-                { PositionId = i, Name = new string('W', 150), QtyText = "1000000000" }).ToArray();
+            Drag("name",55);
+            Drag("name",-25);
+            Drag("qty",45);
+            Drag("qty",-15);
+            Require(manual.Count==2,"Only the two real resized headers may be saved.");
+            var beforeViewport=Viewport(grid);
+            var beforeResize=Frame(grid);
+            window.Width-=180;
+            Layout();
+            Require(Viewport(grid)<beforeViewport-100,"Real Summary viewport did not resize.");
+            AssertResponsiveFit(grid);
+            Require(Frame(grid).Any(p=>Math.Abs(p.Value-beforeResize[p.Key])>1)||
+                GridViewportOffsets.FindScrollViewer(grid) is {ScrollableWidth:>0},
+                "Summary must redistribute automatic space or expose overflow after viewport resize.");
+            grid.ItemsSource=Enumerable.Range(1,200).Select(i=>new EstimateView.SummaryRow
+                { PositionId=i,Name=new string('W',150),QtyText="1000000000" }).ToArray();
             TableColumnMenu.InvalidateSummaryFit(grid);
             Layout();
-            AssertWidths(grid);
-            first.Visibility = Visibility.Collapsed; other.Visibility = Visibility.Visible; Layout();
-            other.Visibility = Visibility.Collapsed; first.Visibility = Visibility.Visible; Layout();
-            AssertWidths(grid);
+            AssertResponsiveFit(grid);
+            var stable=Frame(grid);
+            var rows=grid.Items.Cast<object>().ToArray();
+            foreach(var row in new[]{rows[49],rows[129],rows[^1]})
+            {
+                grid.ScrollIntoView(row);Layout();
+                Require(GridViewportOffsets.VisibleItems(grid).Contains(row)&&Frame(grid).All(p=>Math.Abs(p.Value-stable[p.Key])<.02),
+                    "Summary named preferences must not cause columns to drift during real row scrolling.");
+                AssertProfile();
+            }
+            first.Visibility=Visibility.Collapsed;other.Visibility=Visibility.Visible;Layout();
+            other.Visibility=Visibility.Collapsed;first.Visibility=Visibility.Visible;Layout();
+            AssertResponsiveFit(grid);
+            var beforeReopen=Frame(grid);
 
             // Recreate the genuine Summary panel and read the actual saved profile.
-            var reopened = new EstimateSummaryPanel();
-            reopened.SummaryGrid.ItemsSource = grid.ItemsSource;
-            tabHost.Children.Remove(first); tabHost.Children.Remove(other); tabHost.Children.Add(reopened);
+            var reopened=new EstimateSummaryPanel();
+            reopened.SummaryGrid.ItemsSource=grid.ItemsSource;
+            tabHost.Children.Remove(first);tabHost.Children.Remove(other);tabHost.Children.Add(reopened);
             Layout();
-            AssertWidths(reopened.SummaryGrid);
+            AssertResponsiveFit(reopened.SummaryGrid);
+            Require(Frame(reopened.SummaryGrid).All(p=>Math.Abs(p.Value-beforeReopen[p.Key])<.02),
+                "Summary reopened at the same viewport and source failed to reproduce the fitted preferences.");
             var menu = new ContextMenu();
             TableColumnMenu.AppendDynamicMenu(reopened.SummaryGrid, menu);
             var columns = menu.Items.OfType<MenuItem>().Single();
@@ -429,10 +487,11 @@ internal static class SummaryColumnFitChecks
             Require(reset.IsEnabled, "Summary reset menu is disabled.");
             reset.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             Layout();
-            Require(Saved().Count == 0, "Summary reset left a manual profile on disk.");
-            Require(expected.Any(pair => Math.Abs(Column(reopened.SummaryGrid, pair.Key).Width.Value - pair.Value) > 1),
+            manual.Clear();manualPriority=null;
+            AssertResponsiveFit(reopened.SummaryGrid);
+            Require(Frame(reopened.SummaryGrid).Any(pair=>Math.Abs(pair.Value-beforeReopen[pair.Key])>1),
                 "Summary reset did not resume automatic fitting.");
-            Console.WriteLine("PASS actual Summary manual profile: native routed name/quantity resize both ways, resize and source refresh, tab roundtrip, reopened persisted frame and reset (no SQL).");
+            Console.WriteLine("PASS actual Summary manual profile: native routed name/quantity resize both ways, resize and source refresh, tab roundtrip, reopened named preferences/priority, responsive geometry, deep stable scroll and reset (no SQL).");
         }
         finally
         {
