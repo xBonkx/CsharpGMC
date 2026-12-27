@@ -908,6 +908,26 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.False(series.TryProject(parent,4,"price","23",null,out _));
         Assert.False(series.TryProject(cost with {FixtureNonce=Guid.NewGuid().ToString("N")},4,"price","23",null,out _));
         Assert.False(series.TryProject(cost,4,"price","=23",null,out _));
+        Assert.Null(SqlFinancialGraphCommand.FinancialRootSeries.Capture(cost with
+            {Identity=cost.Identity with {BaseContractId=99}},costOperands));
+        Assert.Null(SqlFinancialGraphCommand.FinancialRootSeries.Capture(cost with
+            {Identity=cost.Identity with {Locked=true}},costOperands));
+        var familyCells=cost.Graph.Cells.ToDictionary(p=>p.Key,p=>p.Value);
+        familyCells[P(5,"parent_id")]=V(4L);
+        var family=cost with {Graph=new(10,familyCells)};
+        var familySeries=SqlFinancialGraphCommand.FinancialRootSeries.Capture(family,costOperands)!;
+        Assert.False(familySeries.TryProject(family,4,"price","23",null,out _));
+        const string saleFormula="{\"price\":\"=3*4\"}";
+        var formulaCells=cost.Graph.Cells.ToDictionary(p=>p.Key,p=>p.Value);formulaCells[P(4,"formulas")]=V(saleFormula);
+        var formulaCost=cost with {Graph=new(10,formulaCells)};
+        var formulaOperands=new Dictionary<long,SqlMaterialMarkupOriginal>(costOperands)
+            {[4]=Operand(epoch,4,formulas:saleFormula) with {Quantity=V(8d)}};
+        Assert.False(SqlFinancialGraphCommand.FinancialRootSeries.Capture(formulaCost,formulaOperands)!
+            .TryProject(formulaCost,4,"price","23",null,out _));
+        var factOperands=new Dictionary<long,SqlMaterialMarkupOriginal>(costOperands)
+            {[4]=costOperands[4] with {Fact=V(0d)}};
+        Assert.False(SqlFinancialGraphCommand.FinancialRootSeries.Capture(cost,factOperands)!
+            .TryProject(cost,4,"price","23",null,out _));
         Assert.True(series.TryProject(cost,4,"price","23",null,out var ticket));
         var b=series.Prepare(cost,ticket!,Guid.NewGuid(),bSession);
         Assert.True(b.IsAddressedFinancialRoot);

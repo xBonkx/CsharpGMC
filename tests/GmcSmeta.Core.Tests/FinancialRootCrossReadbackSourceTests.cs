@@ -56,30 +56,62 @@ public sealed class FinancialRootCrossReadbackSourceTests
     }
 
     [Fact]
-    public void NewerMountedMaterialsCutUsesOnlyExistingExclusiveSelectedSaleWriter()
+    public void NewerMountedCostCutsShareOnlyExistingExclusiveSelectedSaleWriter()
     {
+        var roots=AppResourceSource.ReadSource("EstimateView.FinancialRoots.cs");
+        var common=roots.Split("private bool CostCurrentSaleOwner(")[1].Split("private bool FinancialRootBasisCurrent(")[0];
+        foreach(var guard in new[]{"!ScopedEstimateReady(document)","_scopedWritePending","_scopedConfirmedReadback is not null",
+            "_scopedUnresolved is null","_scopedCellBurst is null","_inputReadback is not null","_financialRootPassive is not null",
+            "session==_scopedSession","connection==_sqlConnectionString","nonce==_scopedReadNonce",
+            "cursor.Version>owner.Version","cursor.IsCompletedContinuationOf(owner)","ReferenceEquals(parent,owner)",
+            "ReferenceEquals(cursor,displayedBasis)","ReferenceEquals(openedObserved,observed)","observed?.IsSameCompletedCheckpoint(cursor)==true",
+            "costKinds?.SetEquals(kinds)==true","ReferenceEquals(_scopedIdentityCursor,owner)","cost.Original.Identity==identity.Owner",
+            "cost.Original.SummaryLink is null","ReferenceEquals(operand,native)","procurement is not >0","operand.Fact.Value is not null",
+            "Money.FromDouble(quantity)!=shownQty","series.TryProject(cost.Original,id,\"price\",input,null,out var ticket)"})
+            Assert.Contains(guard,common);
+        var fifo=roots.Split("private bool FinancialRootBasisCurrent(")[1].Split("private bool FinancialRootAvailable(")[0];
+        Assert.Contains("basis.Cursor.Version!=floor.Version",fifo);
+        Assert.Contains("!basis.Cursor.IsCompletedContinuationOf(floor)",fifo);
         var materials=AppResourceSource.ReadSource("EstimateView.Materials.cs");
         var gate=materials.Split("CaptureCostCurrentLiteralSale(ScopedMaterialsEditor editor,string input)")[1]
             .Split("private async Task SubmitScopedMaterialsFinancialPriceAsync(")[0];
-        foreach(var guard in new[]{"editor.Field!=\"price\"","editor.FinancialRoot is not null","!ScopedEstimateReady(document)",
-            "_scopedWritePending","_scopedConfirmedReadback is not null","_scopedUnresolved is not null","_scopedCellBurst is not null",
-            "_inputReadback is not null","_materialsSalePreviews.Count!=0","editor.Session!=_scopedSession",
-            "editor.Cursor.Version<=owner.Version","!editor.Cursor.IsCompletedContinuationOf(owner)",
-            "ReferenceEquals(editor.ParentCursor,owner)","ReferenceEquals(editor.Cursor,_materialsFeedBasis)",
-            "_materialsFeedObserved?.IsSameCompletedCheckpoint(editor.Cursor)!=true","_materialsFeedKinds?.SetEquals(kinds)!=true",
-            "ReferenceEquals(_scopedIdentityCursor,owner)","cost.Original.Identity!=identity.Owner","cost.Original.SummaryLink is not null",
+        foreach(var guard in new[]{"editor.Field!=\"price\"","editor.FinancialRoot is not null","_materialsSalePreviews.Count!=0",
             "HasChildren:false,HasFact:false","IsAreaSummary:false,Fact:null,NativeProcurementId:>0",
-            "ReferenceEquals(shown,source)","ReferenceEquals(markup.Cursor,editor.Cursor)","ReferenceEquals(operand,native)",
-            "operand.Fact.Value is not null","!MatchesScopedMaterialsMarkup(id,markup)",
-            "series.TryProject(cost.Original,id,\"price\",input,null,out var ticket)"}) Assert.Contains(guard,gate);
+            "ReferenceEquals(shown,source)","ReferenceEquals(markup.Cursor,editor.Cursor)","!MatchesScopedMaterialsMarkup(id,markup)",
+            "CaptureCostCurrentSaleTicket(cost,editor.Cursor,editor.ParentCursor,editor.Observed,_materialsFeedBasis,_materialsFeedObserved",
+            "_materialsFeedKinds,editor.Nonce,editor.Connection,editor.Session,id,operand,source.NativeProcurementId,source.Qty,input)"})
+            Assert.Contains(guard,gate);
         var submit=materials.Split("private async Task SubmitScopedMaterialsFinancialPriceAsync(")[1]
             .Split("// One admission/target planner")[0];
         Assert.Contains("selected=CaptureCostCurrentLiteralSale(editor,input)",submit);
         Assert.Contains("ReferenceEquals(exact.Markup,_scopedMaterialsMarkup)",submit);
+        Assert.Contains("CostCurrentSaleOwner(exactSale,editor.Cursor,editor.ParentCursor,editor.Observed",submit);
         Assert.Contains("OwnsReservation(exactSale.Original,exact.Ticket,null)",submit);
         Assert.Contains("FinancialRoots!.Prepare(editor.FinancialSale.Original,exact.Ticket,Guid.NewGuid(),session)",submit);
         Assert.Contains("await SubmitScopedCellAsync(prepared",submit);
         Assert.DoesNotContain("QueueFinancialRoot(",submit);
+        var summary=AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
+        var sumGate=summary.Split("CaptureCostCurrentLiteralSale(ScopedSummaryInlineEdit edit,string input)")[1]
+            .Split("private async Task SubmitScopedSummarySinglePriceAsync(")[0];
+        foreach(var guard in new[]{"edit.Field!=\"m_uprice\"","edit.FinancialRoot is not null","edit.IsComplexGroup",
+            "!ScopedSummaryInlineAdmissionCurrent(edit)","!ScopedSummaryUnfiltered","_summarySalePreviewOwner is not null",
+            "_summaryMoneyDrafts.Count!=0","_summaryPaintedGroups.Count!=0","!ReferenceEquals(cost,_scopedSummaryFinancial)",
+            "ScopedSummarySingleSaleBasis(edit.Row,edit.Field,document)","SupplierGroupKey:null,SupplierMixed:false",
+            "SqlEstimateIdentityOriginal.Summary(parentRow)","identity.HasChildren(id)",
+            "CostRowPreview.TryGetUniqueById(SummaryDisplayLookup(data).Rows,id","NativeProcurementId:>0,Fact:false,FactPrice:null,Kids:false,Work:false",
+            "NativeComponents:{Complete:true,Count:0}","row.NativeReadValues?.SalePair is not {} raw",
+            "operand.Quantity?.MatchesNative(raw.Qty)!=true","CaptureCostCurrentSaleTicket(cost,edit.Cursor,edit.Owner,edit.Observed,_summaryFeedBasis,_summaryFeedObserved",
+            "_summaryFeedKinds,edit.Nonce,edit.Connection,edit.Session,id,operand,row.NativeProcurementId,row.Qty,input)"})
+            Assert.Contains(guard,sumGate);
+        var sumSubmit=summary.Split("private async Task SubmitScopedSummarySinglePriceAsync(")[1]
+            .Split("private static string? SummaryInlineText(")[0];
+        Assert.Contains("if(native is null)selected=CaptureCostCurrentLiteralSale(edit,input)",sumSubmit);
+        Assert.Contains("ReferenceEquals(exact.Plans,_scopedSummaryPlans)",sumSubmit);
+        Assert.Contains("CostCurrentSaleOwner(cost,edit.Cursor,edit.Owner,edit.Observed",sumSubmit);
+        Assert.Contains("OwnsReservation(cost.Original,exact.Ticket,null)",sumSubmit);
+        Assert.Contains("FinancialRoots!.Prepare(basis.Original,exact.Ticket,Guid.NewGuid(),session)",sumSubmit);
+        Assert.Contains("await SubmitScopedCellAsync(prepared",sumSubmit);
+        Assert.Contains("FinancialRoot = root, Session = _scopedSession",summary);
         var reader=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
         Assert.Contains("InvalidateSparseReadback(); // structural financial edit: full reload",reader);
         Assert.Contains("ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,historyWindow",reader);
