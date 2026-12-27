@@ -239,7 +239,10 @@ public static class KsCustomerForms
     private static string FormulaSum(IEnumerable<string> refs) =>
         "SUM(" + (string.Join(",", refs) is { Length: > 0 } items ? items : "0") + ")";
     private static string Num(decimal amount) => amount.ToString("0.00", Invariant);
-    private static string Add(decimal delta) => delta == 0m ? "" : (delta > 0m ? "+" : "") + Num(delta);
+    // Raw row sums may leave a fractional-cent reconciliation. Retain the
+    // exact signed literal; two-digit formatting could erase it (even the sign).
+    private static string Add(decimal delta) => delta == 0m ? "" : (delta > 0m ? "+" : "") +
+        delta.ToString("0.00##########################", Invariant);
     private static void DateCell(IXLWorksheet ws, string address, DateTime? value)
     {
         if (value is null) { ws.Cell(address).Clear(XLClearOptions.Contents); return; }
