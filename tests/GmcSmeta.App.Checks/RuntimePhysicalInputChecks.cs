@@ -334,6 +334,7 @@ internal static partial class RuntimePhysicalInputChecks
         if(Environment.GetEnvironmentVariable(AreaChildManifestFlag) is not null)return RunAreaChildQuantity(page,connection,nonce,document,State,Idle);
         if(Environment.GetEnvironmentVariable(AreaRootPriceManifestFlag) is not null)return RunAreaRootPrice(page,connection,nonce,document,State,Idle);
         if(Environment.GetEnvironmentVariable(Large27DerivedFlag) is not null)return RunLarge27DerivedIdle(page,connection,nonce,document,State,Idle);
+        if(Environment.GetEnvironmentVariable(LinkedNoteQaFlag) is not null)return RunLinkedNoteQa(page,connection,nonce,document,State,Idle);
         if(Environment.GetEnvironmentVariable(FinalQaLinkedFlag) is {Length:>0})
             return RunFinalQaLinkedMixed(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(FinalQaLinkedSequentialFlag) is {Length:>0})

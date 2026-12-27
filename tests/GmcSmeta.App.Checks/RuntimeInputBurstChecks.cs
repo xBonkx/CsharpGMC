@@ -53,6 +53,7 @@ internal static class RuntimeInputBurstChecks
             RuntimePhysicalInputChecks.ValidateAreaChildSelector();
             RuntimePhysicalInputChecks.ValidateAreaRootPriceSelector();
             RuntimePhysicalInputChecks.ValidateLarge27DerivedSelector();
+            RuntimePhysicalInputChecks.ValidateLinkedNoteQaSelector();
             bool strict=RuntimePhysicalInputChecks.StrictBurst;
             var linkedTrace=RuntimePhysicalInputChecks.ReadLinkedTraceRequest();
             if(strict)
