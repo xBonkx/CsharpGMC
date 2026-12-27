@@ -446,7 +446,7 @@ public partial class EstimateView : UserControl
             else RetainFinancialRootPassiveTerminal(scopedInsert,"summary");
         }
         if (_visibleEstimateMode == "totals" && !TryPublishMixedArticleTerminal(FocusOwnerCurrent) &&
-            !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent)) _ = LoadCostTotalsAsync();
+            !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent) && !PassiveFinancialCovered("totals")) _ = LoadCostTotalsAsync();
         if (_visibleEstimateMode == "materials")
         {
             if(!TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent))
@@ -841,8 +841,8 @@ public partial class EstimateView : UserControl
         var returning=opposing is not null && previous is not null ? CaptureReverseCost(previous,opposing) : null;
         _acceptedCellTab?.RetireSharedPrice();
         _acceptedCellTab = new(burst, _visibleEstimateMode, grid, grid.ItemsSource,
-            burst.SummaryGroupLane is { } lane && burst.Accepted.Count<=lane.Reservations.Count ?
-                lane.Reservations[burst.Accepted.Count-1].Edit.Row : grid.CurrentCell.Item)
+            burst.GroupLane is { } lane && burst.Accepted.Count<=lane.Reservations.Count ?
+                lane.Reservations[burst.Accepted.Count-1].Row : grid.CurrentCell.Item)
             { Navigated = previous is not null, PreviousMode = previous?.Mode == _visibleEstimateMode ? previous.PreviousMode : previous?.Mode,
                 DisplayKinds=previous?.DisplayKinds ?? _scopedFeedKinds, DisplaySession=previous?.DisplaySession ?? _scopedSession,
                 ReverseCost=returning };
@@ -862,7 +862,8 @@ public partial class EstimateView : UserControl
     // Keep writer/admission callers on the original ordinary lane. A company
     // graph can lend only its completed Summary money display to warm Totals.
     private AcceptedCellTab? NavigableCellTab => CurrentAcceptedCellTab is {Burst:{LinkedPriceSeries:null,FinancialRootBasis:null}} tab &&
-        (tab.Burst.SummaryGroupLane is not { } groups || groups.Reservations.Count==tab.Burst.Accepted.Count) ? tab : null;
+        (tab.Burst.GroupLane is null || tab.Burst.SummaryGroupLane is { } groups &&
+            groups.Reservations.Count==tab.Burst.Accepted.Count) ? tab : null;
     private AcceptedCellTab? CompanySummaryDisplayFor(string? mode) => mode is ("summary" or "totals") &&
         _visibleEstimateMode is ("summary" or "totals") && CurrentAcceptedCellTab is {CompanySummaryTotals:{} proof} tab && proof.Current() ? tab : null;
     private string? CompanySummaryMode(RadioButton target)=>!_isKp?null:target==SummaryModeTab?"summary":target==TotalsModeTab?"totals":null;
@@ -975,7 +976,8 @@ public partial class EstimateView : UserControl
     }
 
     private string? PassiveFinancialMode(RadioButton target) => !_isKp ? null :
-        target==EstimateModeTab ? "estimate" : target==MaterialsModeTab ? "materials" : target==SummaryModeTab ? "summary" : null;
+        target==EstimateModeTab ? "estimate" : target==MaterialsModeTab ? "materials" : target==SummaryModeTab ? "summary" :
+            target==TotalsModeTab ? "totals" : null;
 
     private bool HasPendingTabWrite(RadioButton target) =>
         HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null &&
@@ -1112,8 +1114,8 @@ public partial class EstimateView : UserControl
         // preview. A cost suffix may change that image (or another warm
         // sibling); keep it covered until the normal authoritative reader,
         // never publish cached numbers as a confirmed combined prefix.
-        bool coverFinancial=passive && (mode!="estimate" ||
-            _financialRootPassive!.Sealed && _financialRootPassive.Burst.FinancialReservations is {Count:>1});
+        bool coverFinancial=passive && (mode!="estimate" || _financialRootPassive!.ColorNavigation is not null ||
+            _financialRootPassive.Sealed && _financialRootPassive.Burst.FinancialReservations is {Count:>1});
         if(coverFinancial && (FinancialRootPanel(mode) is not {} financialPanel ||
             !ShowFinancialRootPassiveCover(financialPanel)))
         {
@@ -1206,6 +1208,7 @@ public partial class EstimateView : UserControl
         "estimate"=>EstimateTablePanel,
         "materials"=>MaterialsPanel,
         "summary"=>SummaryPanel,
+        "totals"=>TotalsPanel,
         _=>null
     };
 
@@ -1309,13 +1312,20 @@ public partial class EstimateView : UserControl
             _scopedUnresolved is null && _scopedCellBurst is null && passive.Session==_scopedSession &&
             ReferenceEquals(document,_estimate) && ReferenceEquals(cursor,_scopedCursor) &&
             _visibleEstimateMode==mode && _publishedEstimateRevision==_serverRevision;
-        bool TargetCurrent()=>mode=="materials"
-            ? MaterialsPreparedCurrent && Same(_scopedMaterialsCursor) && ReferenceEquals(_scopedMaterialsCursor,_materialsFeedBasis) &&
-                Same(_materialsFeedObserved)
-            : SummaryDisplayOwnerCurrent && Same(_scopedSummaryCursor) && ReferenceEquals(_scopedSummaryOwner,cursor) &&
+        bool TargetCurrent()=>mode switch
+        {
+            "materials"=>MaterialsPreparedCurrent && Same(_scopedMaterialsCursor) && ReferenceEquals(_scopedMaterialsCursor,_materialsFeedBasis) &&
+                Same(_materialsFeedObserved),
+            "summary"=>SummaryDisplayOwnerCurrent && Same(_scopedSummaryCursor) && ReferenceEquals(_scopedSummaryOwner,cursor) &&
                 ReferenceEquals(_scopedSummaryCursor,_summaryFeedBasis) && Same(_summaryFeedObserved) &&
                 _summaryPublishedAmounts is {} amounts && ReferenceEquals(amounts.Data,_costSummaryData) &&
-                ReferenceEquals(amounts,_summaryAggregateBaseline?.AmountSnapshot);
+                ReferenceEquals(amounts,_summaryAggregateBaseline?.AmountSnapshot),
+            "totals"=>ReferenceEquals(_totalsFeedOwner,cursor) && Same(_totalsPublishedCursor) && Same(_totalsFeedObserved) &&
+                _totalsPublishedRead is {} read && ReferenceEquals(read.Cursor,_totalsPublishedCursor) &&
+                ReferenceEquals(read.Totals,_costTotalsData) && _totalsRevision==_serverRevision &&
+                !_totalsBindingIncomplete && !_totalsProjection.IsPending && TotalsGrid?.ItemsSource is not null,
+            _=>false
+        };
         bool PublishedTerminalCurrent()=>mode==passive.Target.Mode && passive.TerminalCost is {} terminal && ReferenceEquals(terminal.Cursor,cursor) &&
             ReferenceEquals(terminal.Basis.Cursor,cursor) &&
             ReferenceEquals(terminal.Basis.Original.Graph,_scopedEstimateFinancial?.Original.Graph) &&
@@ -1342,6 +1352,7 @@ public partial class EstimateView : UserControl
                 // Missing/retired cost publication retains the original
                 // authoritative one-load fallback behind the cover.
                 if(mode=="materials")await LoadMaterialsAsync(force:true);
+                else if(mode=="totals")await LoadCostTotalsAsync();
                 else await LoadCostSummaryAsync(force:true);
                 if(!ReferenceEquals(passive,_financialRootPassive))return;
                 bool parent=ParentCurrent(),target=TargetCurrent();

@@ -173,6 +173,7 @@ public partial class EstimateView
         (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original)? FinancialPlan, SqlEstimateIdentityOriginal? CostTabIdentity = null)
     {
         internal string? NativeLiteral { get; set; }
+        internal ScopedCellInput? RepeatQuantity { get; init; }
         internal bool IsComplexGroup { get; init; }
         internal SqlWriteFeedCursor? ParentCursor { get; init; }
         internal SqlWriteFeedCursor? Observed { get; init; }
@@ -184,6 +185,8 @@ public partial class EstimateView
         internal SupplierNoteInput? SupplierNote { get; init; }
         internal CostMaterialsPosition? OpenedSale { get; init; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
+        internal ScopedFinancialBasis? GroupFinancialBasis { get; init; }
+        internal ScopedCells? GroupOriginals { get; init; }
         internal (ScopedFinancialBasis Financial,ScopedMaterialsMarkupBasis Snapshot,SqlMaterialMarkupOriginal Original,
             SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous)? FinancialRoot { get; init; }
     }
@@ -361,8 +364,10 @@ public partial class EstimateView
             !(inline && field=="qty" && adopted.Accepted.Count is 2 or 3 &&
                 ExactWarmSaleQuantityTail(adopted) && !adopted.Accepted.Any(a=>a.Id==row.PositionId) &&
                 adopted.Accepted.All(a=>!a.Completion.IsCompleted && a.ConfirmedReceipt is null)))) return null;
+        var groupLane = _scopedCellBurst?.GroupLane;
+        if (groupLane is not null && (!inline || !MaterialsGroupPriceAvailable(row,field))) return null;
         if (_estimate is not { } estimate ||
-            !(ScopedEstimateReady(estimate) || field=="supplier" && pendingKnownFirstSupplier &&
+            !(groupLane is not null || ScopedEstimateReady(estimate) || field=="supplier" && pendingKnownFirstSupplier &&
                 PendingFirstMaterialSupplier(row) is not null || inline && (MaterialNoteAfterDiscount(row,field,
                 ReferenceEquals(row,_scopedMaterialsEditor?.Row) ? _scopedMaterialsEditor.DiscountNote : null) is not null ||
                 _scopedCellBurst is {} active && (active.CostTabOwner is not null || field=="price" ||
@@ -387,6 +392,16 @@ public partial class EstimateView
             row.IsSub && field is not ("unit" or "qty" or "purchase_price" or "cost_price" or "cost_note" or "cost_color" or "supplier") ||
             (visibleRows is null ? MaterialsGrid?.Items.Contains(row) != true : !visibleRows.Contains(row)))
             return null;
+        // The company's ordinary group owns its own exact group-only numeric
+        // operands; never add them to the published scalar Materials map.
+        if(inline && _doc.CompanyId is >0 && row.IsGroup && field is ("price" or "purchase_price"))
+        {
+            if(!MaterialsGroupPriceAvailable(row,field))return null;
+            var groupKey=MaterialsMerge.IdentityKey(row.Name,row.Unit);
+            var groupIds=row.MemberIds.Order().ToArray();
+            return _materialsTop.Where(p=>MaterialsMerge.IdentityKey(p.Name,p.Unit)==groupKey)
+                .Select(p=>p.Id).Order().SequenceEqual(groupIds)?groupIds:null;
+        }
         // A single visible plan with an existing procurement row uses the same
         // exact NULL-invoice witness as typing an empty value. No group fallback.
         if (clearExistingPlan)
@@ -656,10 +671,12 @@ public partial class EstimateView
             (cell.FormulaEvidence.Value is null || ConfirmedRootTextsBeforeNumber(held,source.Id,field,"materials") || MixedNote(held)) &&
             (held.Arrival is not null ? WarmSiblingInput(held,"materials",probeReadback:true) is WarmInputPrefix adopted && WarmMaterialNumber(held,adopted) &&
                 ScopedMaterialsFinancialSale(row,field,cursor) is null : !held.Accepted.Any(a=>a.Id==source.Id) ||
-                    ConfirmedRootTextsBeforeNumber(held,source.Id,field,"materials") || MixedNote(held));
+                    ConfirmedRootTextsBeforeNumber(held,source.Id,field,"materials") || MixedNote(held) ||
+                    RepeatMaterialQuantity(held,row,field,readingOwn:true) is not null);
         return _scopedCellBurst is { } burst
             ? burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
                 (ScopedCellBurstCurrent(burst, "materials") && (CostRowPriceInputReady(burst,cell) ||
+                    RepeatMaterialQuantity(burst,row,field) is not null ||
                     burst.SupersededOwnRead is not null && (ConfirmedRootTextsBeforeNumber(burst,source.Id,field,"materials") || MixedNote(burst))) ||
                  WarmSiblingInput(burst,"materials") is WarmInputPrefix prefix && WarmMaterialNumber(burst,prefix))
             : ScopedEstimateReady(document);
@@ -780,6 +797,12 @@ public partial class EstimateView
         if (!afterFirstSupplier && burst.Accepted.Count != 0 && (editor.Field=="cost_note" ||
             burst.Accepted.Any(a=>a.Command.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true})) &&
             !ScopedInputLaneAllows(burst,prepared)) return false;
+        if(editor.RepeatQuantity is {} repeat)
+        {
+            var paint=PrepareMaterialQuantityRepeat(editor,burst,prepared,Owns);
+            return paint is not null && EnqueueScopedBurstInput(burst,id,editor.Field,input,"Материалы: "+row.Name,prepared,
+                paint,CaptureCostGridIdleRow(grid,row,Owns),predecessor:repeat);
+        }
         Func<Action<PendingCellOutcome>?>? pairPaint = null;
         if (!(burst.SupersededOwnRead is not null && (editor.CostTabIdentity is not null ||
                 (ConfirmedRootTextsBeforeNumber(burst,id,editor.Field,"materials") || ConfirmedMixedNoteEditor(burst,id,editor.Field,"materials"))) && ScopedInputLaneAllows(burst,prepared)) &&
@@ -965,6 +988,8 @@ public partial class EstimateView
         if(editor.FinancialRoot is {} root &&
             (MaterialsFinancialRootOperand(row,field,editor.Cursor) is not {} rootCurrent ||
              !ReferenceEquals(root.Previous,rootCurrent.Previous)))return false;
+        if(editor.RepeatQuantity is {} previous && (_scopedCellBurst is not {} repeatBurst ||
+            !ReferenceEquals(previous,RepeatMaterialQuantity(repeatBurst,row,field))))return false;
         // The visible numeric editor has the same no-op rule as the legacy
         // grid, including a formatted zero or empty plan and retained formula.
         if (CostEditorUnchanged(editor.NativeLiteral,editor.Input,input) || field == "cost_price" && input.Trim() == editor.Input ||
@@ -1002,6 +1027,15 @@ public partial class EstimateView
         }
         try
         {
+            if (row.IsGroup && field is ("price" or "purchase_price") &&
+                TryQueueMaterialsGroupPrice(editor,input) is bool grouped) return grouped;
+            if (_scopedCellBurst?.GroupLane is not null) return false;
+            if(editor.RepeatQuantity is {ProjectedNumber:{} projected})
+            {
+                var command=CreateDirectScopedRootNumber(nonce,projected,Guid.NewGuid(),_scopedSession,input,
+                    estimateFormula:true,protectCostQuantity:true);
+                return AcceptMaterialsScalar(editor,SqlWriteExecutor.Prepare(command.Intent,command),input);
+            }
             if (editor.CostTabIdentity is { } identity)
             {
                 if (!ReferenceEquals(identity, MaterialsCostTabIdentity(row, field, editor.Cursor))) return false;
@@ -1460,6 +1494,7 @@ public partial class EstimateView
                     ReferenceEquals(probeDocument, _estimate) && _materialsSalePreviews.Count == 0 &&
                     _materialsPendingOrder is not { IsDisplayed: true } && CanPollScopedMaterials(foreground: true),
                 () => PollScopedMaterialsAsync(foreground: true));
+            TryResumeDeferredMaterialsView();
             return;
         }
         var cleanPrewarm=!force && supplierRetry is null && !prewarm ? TakeCompletedCleanMaterialsPrewarm() : null;
@@ -2631,6 +2666,7 @@ public partial class EstimateView
                 ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not { } field ||
                 ScopedMaterialsTargets(scopedRow, field, inline: true) is not { } ids ||
                 (field is not ("supplier" or "cost_price" or "material_fact_markup") && _scopedMaterialsCells is null &&
+                 !(_doc.CompanyId is >0 && scopedRow.IsGroup && field is ("price" or "purchase_price")) &&
                  !(field is ("price" or "purchase_price") && scopedRow.Source?.NativeProcurementId is > 0) &&
                  !(_scopedMaterialsCursor is { } financialCursor &&
                    (MaterialsCostTabIdentity(scopedRow, field, financialCursor) is not null ||
@@ -2644,14 +2680,21 @@ public partial class EstimateView
                 return;
             }
             var financialRootOffer=MaterialsFinancialRootOperand(scopedRow,field,cursor);
+            var repeatQuantity=_scopedCellBurst is {} pending ? RepeatMaterialQuantity(pending,scopedRow,field) : null;
+            var companyGroup=_doc.CompanyId is >0 && scopedRow.IsGroup && field is ("price" or "purchase_price");
+            var groupFinancial=companyGroup?MaterialsGroupCompanyBasis():null;
+            var groupOriginals=companyGroup?CaptureCompanyMaterialsGroupCells(scopedRow,field,groupFinancial):null;
+            if(companyGroup && groupOriginals is null){e.Cancel=true;return;}
             _scopedMaterialsEditor = new(scopedRow, e.Column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
                 ids.ToArray(), ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact,
                 _materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),
                 ScopedMaterialsFinancialPlan(scopedRow, field, cursor), MaterialsCostTabIdentity(scopedRow, field, cursor))
             { IsComplexGroup = scopedRow.IsGroup, RecoveryLabel = scopedRow.Name, ParentCursor = _scopedCursor,
                 Observed = _materialsFeedObserved, Connection = _sqlConnectionString, Session = _scopedSession,
+                GroupFinancialBasis=groupFinancial,GroupOriginals=groupOriginals,
                 CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
-                FinancialRoot = financialRootOffer, NativeLiteral = PreviousFinancialRootField(financialRootOffer?.Previous,field)?.Input,
+                FinancialRoot = financialRootOffer, RepeatQuantity=repeatQuantity,
+                NativeLiteral = repeatQuantity?.ProjectedNumber?.InputText ?? PreviousFinancialRootField(financialRootOffer?.Previous,field)?.Input,
                 DiscountNote = MaterialNoteAfterDiscount(scopedRow,field), OpenedSale = field=="cost_note" ? scopedRow.LinkedSaleSource : null };
             if (scopedRow.IsGroup)
                 SetStatus($"Изменение группы: все {scopedRow.MemberIds.Length} позиций, включая скрытые фильтром.", false);
@@ -2727,7 +2770,8 @@ public partial class EstimateView
             }
         }
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
-        if(_scopedMaterialsEditor is {FinancialRoot:not null,NativeLiteral:{} repeatText} repeat &&
+        if(_scopedMaterialsEditor is {NativeLiteral:{} repeatText} repeat &&
+            (repeat.FinancialRoot is not null || repeat.RepeatQuantity is not null) &&
             ReferenceEquals(repeat.Row,e.Row.Item) && ReferenceEquals(repeat.Column,e.Column))
         {
             OpenFinancialRootRepeatLiteral(e,repeatText);
@@ -2905,12 +2949,25 @@ public partial class EstimateView
 
     private void MaterialsSetView(string mode, string sort)
     {
-        if (_detached || _materialsBusy) return;
-        if (_materialsLoading) { ChooseColdMaterialsView(mode, sort); return; }
+        if (_detached) return;
+        if (_materialsBusy)
+        {
+            if(!HasGridEdit(MaterialsGrid))DeferPendingMaterialsView(mode,sort);
+            return;
+        }
+        if (_materialsLoading)
+        {
+            var priorChoice=_checkedMaterialsOpening?.Choice;
+            ChooseColdMaterialsView(mode,sort);
+            if(!ReferenceEquals(priorChoice,_checkedMaterialsOpening?.Choice))_deferredMaterialsView=null;
+            else if(!HasGridEdit(MaterialsGrid))DeferPendingMaterialsView(mode,sort);
+            return;
+        }
         if (_materialsData is null)
         {
             if (CanChangeAcceptedColdView("materials"))
             {
+                _deferredMaterialsView=null;
                 _materialsOrder.Reset();
                 ++_materialsOrderVersion;
                 _materialsMode=mode; _materialsSort=sort;
@@ -2923,7 +2980,9 @@ public partial class EstimateView
             SetStatus("Завершите редактирование ячейки перед изменением вида.", true);
             return;
         }
-        // A view change is allowed during a FIFO save (existing behavior).
+        if(DeferPendingMaterialsView(mode,sort))return;
+        _deferredMaterialsView=null; // a newer explicit view supersedes any deferred choice
+        // A view change is allowed during a legacy FIFO save (existing behavior).
         // Keep that path synchronous until it can safely follow newer previews.
         if (_costTabSavingMode == "materials" || _materialsProjection.IsPending)
         {

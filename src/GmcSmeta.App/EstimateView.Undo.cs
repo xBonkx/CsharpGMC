@@ -24,6 +24,7 @@ public partial class EstimateView
 
     private void UpdateUndoButtons()
     {
+        TryResumeDeferredMaterialsView();
         var procurementHistory = OwnsProcurementHistoryToolbar;
         UndoButton.ToolTip = procurementHistory ? "Отменить своё действие в закупках" : "Отменить последнее действие (Ctrl+Z)";
         RedoButton.ToolTip = procurementHistory ? "Вернуть отменённое действие в закупках" : "Вернуть отменённое (Ctrl+Y)";

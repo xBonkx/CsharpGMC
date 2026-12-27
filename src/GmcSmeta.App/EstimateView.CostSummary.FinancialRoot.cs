@@ -153,10 +153,17 @@ public partial class EstimateView
         return new(projection,labels,missing,deltas);
     }
 
-    // A row lookup and the first sparse overlay must use the SAME row buffer.
+    // Search matches name/system/supplier, not a numeric operand; name
+    // order and a system selection are also stable for this physical input.
+    // Missing-price membership and money order have their own view semantics.
+    private static bool StableSummaryNumberView(string mode,string sort,bool missingOnly) =>
+        mode=="kp" && sort is ("kp" or "name") && !missingOnly;
+
+    // The AmountSnapshot is the full native data even in a filtered view.
+    // Borrow only its completed index, not the filtered displayed aggregates.
     // Never use an equal-looking index from another visit or create one on Enter.
     internal static CostSummaryAmounts.Snapshot? SummaryFinancialIndex(SummaryProjection? projection,CostSummaryData data) =>
-        projection is {Filtered:false,IndexedAmounts:{} seed} && ReferenceEquals(projection.AmountSnapshot.Data,data) &&
+        projection is {IndexedAmounts:{} seed} && ReferenceEquals(projection.AmountSnapshot.Data,data) &&
         ReferenceEquals(CostSummaryAmounts.PreparedIndex(projection.AmountSnapshot),seed) ? seed : null;
 
     // Display-only lookup: the immutable index contains the original row objects.
@@ -329,10 +336,11 @@ public partial class EstimateView
     {
         bool label=column is "name" or "unit";
         bool workRate=column is "w_ucost" or "w_usell" or "markup";
+        var documentOrder=_summarySort=="kp" && ScopedSummaryUnfiltered;
         var field=label?column:ScopedSummaryNumericField(column);
         if(!workRate && !label && column is not ("m_ucost" or "m_uprice" or "qty") || estimate.Locked ||
             !_isKp || _doc.IsStage || _inlineStagesOn || _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible ||
-            _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered ||
+            !StableSummaryNumberView(_summaryMode,_summarySort,_summaryMissingOn) || label && !documentOrder ||
             _summaryReadOnlyShape || !SummaryDisplayOwnerCurrent || _summarySupplierDialogOpen ||
             _summaryProjection.IsPending || _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
             row is not {Kind:"pos",IsTransport:false,IsWork:false,HasKids:false,IsFact:false,
@@ -348,7 +356,8 @@ public partial class EstimateView
                 !FinancialRootAvailable(id,"summary",basis,field)) ||
             _scopedSummaryPlans is not {} plans || !plans.TryGetValue(id,out var operand) ||
             basis.FinancialRoots?.Operands.TryGetValue(id,out var proved)!=true || !ReferenceEquals(operand,proved) ||
-            _costSummaryData is not {} data || !CostRowPreview.TryGetUniqueById(
+            _costSummaryData is not {} data || !documentOrder && SummaryFinancialIndex(_summaryAggregateBaseline,data) is null ||
+            !CostRowPreview.TryGetUniqueById(
                 SummaryDisplayLookup(data).Rows,
                 id,SqlServerCostSummary.PreviewRowId,out var native) ||
             native is not {ProcurementIdentityKnown:true,FactPrice:null,Fact:false,Kids:false,Work:false} ||
@@ -379,8 +388,12 @@ public partial class EstimateView
             !CrossFinancialAmountMatches(workCost,native.UWcost,false) || !CrossFinancialAmountMatches(workSell,native.UWsell,false) ||
             row.WorkCostRaw!=SummaryMoneyDisplay.Unit(native.UWcost,false,false).Raw ||
             row.WorkSellRaw!=SummaryMoneyDisplay.Unit(native.UWsell,false,false).Raw ||
-            _summaryAggregateBaseline is not {IndexedAmounts:not null} ||
-            CaptureCrossSummaryHeader(row,CaptureSummaryProjectionOptions())?.Delta?.Contains(native)!=true))return null;
+            SummaryFinancialIndex(_summaryAggregateBaseline,data) is null ||
+            documentOrder && CaptureCrossSummaryHeader(row,CaptureSummaryProjectionOptions())?.Delta?.Contains(native)!=true))return null;
+        // The mounted native scalar is independent of name order/search.
+        // Preserve the existing strict sparse aggregate proof for document
+        // order. Other exact views reuse the ordinary background projection
+        // (its filtered totals cannot be substituted for contract amounts).
         if(label)return new(basis,plans,operand,data,native,null);
         if(CrossFinancialRootOffer("summary",basis) is {} cross &&
             (_crossSummaryFinancialFrame is not {} borrowed || !ReferenceEquals(borrowed.Source.Burst,cross) ||

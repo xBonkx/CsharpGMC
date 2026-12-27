@@ -2171,7 +2171,16 @@ public partial class EstimateView
     {
         if (_mixedSummaryDraft is { Suspended: true, Reopening: false } parked) parked.Interrupted=true;
         _scopedSummaryInlineEdit = null;
-        _addressedSummaryPurchase = _scopedReadNonce is null ? null : CaptureSummaryPurchase(e);
+        var column = SummaryColumnKey(e.Column);
+        // Prefer the same independent root queue over an isolated addressed
+        // plan write when a stable alternate view already has its exact
+        // native proof. The linked/addressed-only case retains its route.
+        bool stableRootPlan=_scopedReadNonce is not null && column=="m_ucost" &&
+            (_summarySort!="kp" || !ScopedSummaryUnfiltered) &&
+            StableSummaryNumberView(_summaryMode,_summarySort,_summaryMissingOn) &&
+            _estimate is {} document && e.Row.Item is SummaryRow candidatePlan &&
+            SummaryFinancialRoot(candidatePlan,column,document) is not null;
+        _addressedSummaryPurchase = _scopedReadNonce is null || stableRootPlan ? null : CaptureSummaryPurchase(e);
         if (_addressedSummaryPurchase is {} purchase && _scopedCellBurst is not null)
         {
             if (!ContinueAddressedCostEdit(purchase,sender,e,"summary"))
@@ -2184,7 +2193,6 @@ public partial class EstimateView
         // Unproved fields or rows cannot consume the native purchase read lease.
         if (_inputReadback is not null && _scopedCellBurst is {AddressedPurchaseLane:true})
         { e.Cancel=true; return; }
-        var column = SummaryColumnKey(e.Column);
         if (_scopedReadNonce is not null && _saveAwaitingReadback && _reloadCancellation is not null &&
             ReferenceEquals(sender, SummaryGrid) && e.Row.Item is SummaryRow candidate && _estimate is { Locked: false } &&
             ReferenceEquals(SummaryGrid.ItemContainerGenerator.ItemFromContainer(e.Row), candidate) &&

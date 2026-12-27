@@ -72,6 +72,9 @@ public partial class EstimateView
         // Document and retail order can open from exact native system ranges before indexing.
         // Text and missing-price filters still require the index.
         internal bool PrepareHeaderRefs { get; init; }
+        // Only the detached view worker may prepare a new alternate-view
+        // index. A Dispatcher rebuild can reuse the already completed one.
+        internal bool PrepareScalarIndex { get; init; }
         internal bool CaptureSupplierGroups { get; init; }
         internal IReadOnlyDictionary<string,SummaryKpGroupProjection>? PreviousSupplierGroups { get; init; }
         internal CostSummarySearchIndex Index => SearchIndex ?? throw new InvalidOperationException("Не подготовлен индекс поиска.");
@@ -268,6 +271,7 @@ public partial class EstimateView
                 CheckedOpeningPicker = checkedPicker,
                 RawSales=rawSales,
                 PrepareHeaderRefs=prepareHeaderRefs || openingPicker,
+                PrepareScalarIndex=true,
                 CaptureSupplierGroups=cache?.CaptureSupplierGroups==true && aggregateReady is null,
                 PreviousSupplierGroups=cache?.SupplierBranches is {} previous && previous.Sort==options.Sort &&
                     ReferenceEquals(previous.Data,confirmedSupplierSource) ? previous.Groups : null,
@@ -746,8 +750,10 @@ public partial class EstimateView
         {
             SupplierBranches=supplierGroups is null?null:new(data,input.Sort,supplierGroups),
             HeaderRefs = !filtered && groupsResult is not null ? headerBuilder?.Finish(groupsResult,built.Count):null,
-            IndexedAmounts = !filtered && input.Mode=="kp" && input.Sort=="kp" ?
-                CostSummaryAmounts.TryPrepareIndexedSnapshot(amountSnapshot,token):null,
+            IndexedAmounts = StableSummaryNumberView(input.Mode,input.Sort,input.MissingOnly) ?
+                CostSummaryAmounts.PreparedIndex(amountSnapshot) ??
+                (input.PrepareScalarIndex || !filtered && input.Sort=="kp" ?
+                    CostSummaryAmounts.TryPrepareIndexedSnapshot(amountSnapshot,token):null):null,
             FoldedVisible = input.Mode == "kp" && filtered && input.CollapsedSystems.Count != 0 ? stripe : null,
             KpMembership = groupsResult is null ? null : ReferenceEquals(groupsResult, retained?.Groups)
                 ? retained : new(input, shown, groupsResult),

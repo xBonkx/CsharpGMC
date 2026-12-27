@@ -347,14 +347,10 @@ public partial class EstimateView
                 // the complete ordinary no-procurement root, not merely
                 // equality of the projected cost or the graph's local edge set.
                 if(numericOwner is not null && row.NativeProcurementId is null && row.ProcurementIdentityKnown &&
-                    basis.IndependentCompanyQuantities?.Contains(row.Id)==true &&
-                    financial.FinancialRoots is {} roots && roots.CanReserve(basis,row.Id,"price") &&
-                    roots.CanReserve(basis,row.Id,"purchase_price") && roots.Operands.TryGetValue(row.Id,out var operand) &&
-                    operand.ProcurementId is null && operand.Fact.Value is null)
+                    VacantCompanyGroupPrices(financial,row.Id) is {} owned)
                 {
-                    var identity=operand.Sale.Identity.WithNumericOwner(owner);
-                    Add(row,new SqlPurchasePriceOriginal(identity,operand.Sale.Price,operand.Sale.Formulas,SqlPositionNumericField.SalePrice));
-                    Add(row,new SqlPurchasePriceOriginal(identity,operand.Plan.Price,operand.Plan.Formulas,SqlPositionNumericField.PurchasePrice));
+                    Add(row,owned.Sale);
+                    Add(row,owned.Plan);
                 }
                 else missing.Add((owner.ContractId,row.Id));
             }

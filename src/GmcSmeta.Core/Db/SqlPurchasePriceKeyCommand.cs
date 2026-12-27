@@ -575,6 +575,15 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         originals[0].Price.Equals(other.Value) && originals[0].Formula.Equals(other.FormulaEvidence) &&
         !WritesDependency(prior.Intent,Intent) && !WritesDependency(Intent,prior.Intent);
 
+    // A repeat may reserve its own immutable forecast before ACK. The FIFO
+    // still requires FollowsConfirmedEstimateNumber against the real receipt.
+    internal bool FollowsProjectedEstimateNumber(SqlPurchasePriceKeyCommand prior) =>
+        prior.ProjectLiteralEstimateNumber() is {} before && ProjectLiteralEstimateNumber() is {} after &&
+        Field==prior.Field && FixtureNonce==prior.FixtureNonce && Intent.ProtocolEpoch==prior.Intent.ProtocolEpoch &&
+        Intent.ClientSessionId==prior.Intent.ClientSessionId && Intent.OperationId!=prior.Intent.OperationId &&
+        SqlPlainPositionRead.SameIdentity(before.Identity,after.Identity) &&
+        originals[0].Price.Equals(before.Value) && originals[0].Formula.Equals(before.FormulaEvidence);
+
     internal bool FollowsConfirmedEstimateNumber(SqlPurchasePriceKeyCommand prior, ContractCellSaveQueue.Receipt acknowledgement,
         SqlScopedNumericCell? otherFieldOriginal = null)
     {

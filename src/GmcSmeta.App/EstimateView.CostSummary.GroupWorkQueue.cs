@@ -6,13 +6,13 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private sealed record SummaryGroupWorkKey(SqlCostGroupMode Mode,long System,string Name,string Unit)
+    private sealed record CostGroupKey(SqlCostGroupMode Mode,long System,string Name,string Unit)
     {
         internal bool Matches(long system,string? name,string? unit)=>Mode==SqlCostGroupMode.System ? system==System :
             MaterialsMerge.IdentityKey(name,unit)==(Name,Unit);
     }
 
-    private static SummaryGroupWorkKey? SummaryGroupKey(SummaryRow row,string mode)
+    private static CostGroupKey? SummaryGroupKey(SummaryRow row,string mode)
     {
         if(mode=="kp" && row.Kind=="system" && row.SystemId>0 && row.SupplierGroupKey is null)
             return new(SqlCostGroupMode.System,row.SystemId,"","");
@@ -23,18 +23,40 @@ public partial class EstimateView
 
     // Immutable complete selected members occupy the existing FIFO lane before
     // CPU preparation. The native selector checks that exact membership again.
-    private sealed record SummaryGroupWorkReservation(ScopedSummaryInlineEdit Edit,SummaryGroupWorkKey Key,string Field,string Input,
+    private sealed record CostGroupReservation(CostGroupKey Key,long[] MemberIds,ScopedCells Originals,string Field,string Input,
+        object Row,
         CellEditRecoveryLedger.Attempt Recovery)
     {
         internal SqlWritePreparedCommand? Prepared { get; set; }
         internal long[]? FullMembership { get; set; }
     }
-    private sealed class SummaryGroupWorkLane(Func<bool> owner)
+    private sealed class CostGroupLane(string mode,Func<bool> owner)
     {
+        internal string Mode { get; } = mode;
         internal Func<bool> Owner { get; } = owner;
-        internal List<SummaryGroupWorkReservation> Reservations { get; } = new();
+        internal List<CostGroupReservation> Reservations { get; } = new();
         internal HashSet<long> Members { get; } = new();
         internal HashSet<long> FullMembers { get; } = new();
+    }
+
+    private sealed record PreparedCostGroupWork(SqlWritePreparedCommand Command,long[] FullMembers,
+        Func<Func<bool>,Action<PendingCellOutcome>?> Paint);
+
+    // Both cost tabs can consume the exact admitted company root operands
+    // already held by their owned Snapshot, without a new SQL lookup.
+    private static (SqlPurchasePriceOriginal Sale,SqlPurchasePriceOriginal Plan)? VacantCompanyGroupPrices(
+        ScopedFinancialBasis financial,long id)
+    {
+        var basis=financial.Original;
+        var owner=basis.Identity;
+        if(!SqlNoteWriteBaseline.IsIndependentNumericOwner(owner) ||
+            basis.IndependentCompanyQuantities?.Contains(id)!=true ||
+            financial.FinancialRoots is not {} roots || !roots.CanReserve(basis,id,"price") ||
+            !roots.CanReserve(basis,id,"purchase_price") || !roots.Operands.TryGetValue(id,out var operand) ||
+            operand.ProcurementId is not null || operand.Fact.Value is not null)return null;
+        var identity=operand.Sale.Identity.WithNumericOwner(owner);
+        return (new(identity,operand.Sale.Price,operand.Sale.Formulas,SqlPositionNumericField.SalePrice),
+            new(identity,operand.Plan.Price,operand.Plan.Formulas,SqlPositionNumericField.PurchasePrice));
     }
 
     // Search-only selectors may continue on this same group lane. A missing
@@ -74,8 +96,8 @@ public partial class EstimateView
                 if(row.MemberIds.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions-lane.Members.Count ||
                     row.MemberIds.Any(lane.Members.Contains))return false;
             }
-            else if(cohort.Any(r=>!ReferenceEquals(r.Edit.NumericOriginals,numbers) ||
-                !r.Edit.MemberIds.SequenceEqual(row.MemberIds) || r.Field==field ||
+            else if(cohort.Any(r=>!ReferenceEquals(r.Originals,numbers) ||
+                !r.MemberIds.SequenceEqual(row.MemberIds) || r.Field==field ||
                 r.Field is ("price" or "purchase_price") && field is ("price" or "purchase_price")))return false;
         }
         else if(!ScopedSummaryInputReady(doc))return false;
@@ -91,10 +113,14 @@ public partial class EstimateView
         return true;
     }
 
-    private static bool ExactGroupWorkCommand(SummaryGroupWorkReservation reservation,SqlWritePreparedCommand prepared)
+    private static bool ExactGroupWorkCommand(CostGroupLane lane,CostGroupReservation reservation,SqlWritePreparedCommand prepared)
     {
-        var ids=reservation.Edit.MemberIds;
-        if(reservation.FullMembership is null || prepared.Adapter is not SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} number ||
+        var ids=reservation.MemberIds;
+        if(reservation.FullMembership is null || prepared.Adapter is not SqlPurchasePriceKeyCommand number ||
+            !(lane.Mode=="summary" ? number.IsIndependentSummaryNumericGroup :
+                lane.Mode=="materials" && number.IsIndependentSummaryMaterialPriceGroup &&
+                number.MatchesOwnedSummaryNumericSelection(reservation.Key.Mode,reservation.Key.System,
+                    reservation.Key.Name,reservation.Key.Unit,ids,reservation.FullMembership)) ||
             !ReferenceEquals(number.Intent,prepared.Intent) || SqlPositionNumericPolicy.Column(number.Field)!=reservation.Field ||
             !number.MatchesOwnedGroupComposition(ids) || prepared.Intent.AtomicGroupId is null ||
             !reservation.Recovery.PositionIds.SequenceEqual(ids))return false;
@@ -102,24 +128,24 @@ public partial class EstimateView
         var targets=new HashSet<SqlWriteTarget>();
         return prepared.Intent.Changes.Count==ids.Length*(formula?2:1) && prepared.Intent.Changes.All(c=>
             c.Target.Entity==SqlWriteEntity.Position && targets.Add(c.Target) &&
-            reservation.Edit.NumericOriginals?.Numbers.TryGetValue((c.Target.Id,reservation.Field),out var original)==true &&
+            reservation.Originals.Numbers.TryGetValue((c.Target.Id,reservation.Field),out var original) &&
             (c.Target.Field==reservation.Field && c.Expected.Equals(original.Value) ||
                 formula && c.Target.Field==SqlPositionNumericPolicy.FormulaTarget(number.Field) && c.Expected.Equals(original.FormulaEvidence))) &&
             targets.Select(t=>t.Id).ToHashSet().SetEquals(ids);
     }
 
     private static bool GroupWorkEnqueue(ScopedCellBurst burst,long id,string field,SqlWritePreparedCommand prepared,
-        CellEditRecoveryLedger.Attempt? recovery) => burst.SummaryGroupLane is { } lane &&
+        CellEditRecoveryLedger.Attempt? recovery) => burst.GroupLane is { } lane &&
         burst.Accepted.Count<lane.Reservations.Count && lane.Reservations[burst.Accepted.Count] is { } own &&
         ReferenceEquals(own.Prepared,prepared) && ReferenceEquals(own.Recovery,recovery) && own.Field==field &&
-        own.Edit.MemberIds[0]==id && ExactGroupWorkCommand(own,prepared) &&
+        own.MemberIds[0]==id && ExactGroupWorkCommand(lane,own,prepared) &&
         burst.Accepted.All(a=>!a.Command.DomainScope.ConflictsWith(prepared.DomainScope));
 
     private static bool GroupWorkAccepted(ScopedCellBurst burst,ScopedCellInput item) =>
-        burst.SummaryGroupLane is { } lane && lane.Reservations.Any(r=>ReferenceEquals(r.Prepared,item.Command) &&
-            ReferenceEquals(r.Recovery,item.Recovery) && r.Edit.MemberIds[0]==item.Id && r.Field==item.Field && ExactGroupWorkCommand(r,item.Command));
+        burst.GroupLane is { } lane && lane.Reservations.Any(r=>ReferenceEquals(r.Prepared,item.Command) &&
+            ReferenceEquals(r.Recovery,item.Recovery) && r.MemberIds[0]==item.Id && r.Field==item.Field && ExactGroupWorkCommand(lane,r,item.Command));
 
-    private bool CompleteGroupWorkReceipts(ScopedCellBurst burst) => burst is {Running:false,SummaryGroupLane:{ } lane,Arrival:null} &&
+    private bool CompleteGroupWorkReceipts(ScopedCellBurst burst) => burst is {Running:false,GroupLane:{ } lane,Arrival:null} &&
         lane.Reservations.Count==burst.Accepted.Count && burst.Accepted.Count>0 && burst.Next==burst.Accepted.Count &&
         burst.Pending.Count==0 && burst.Preparation.IsCompletedSuccessfully && _scopedCellReadbacks.Count==burst.Accepted.Count &&
         burst.Accepted.Select((a,i)=>ReferenceEquals(lane.Reservations[i].Prepared,a.Command) && GroupWorkAccepted(burst,a) &&
@@ -150,7 +176,7 @@ public partial class EstimateView
         if(burst is null)
         {
             var origin=new ScopedCellBurst(doc,edit.Owner,edit.Nonce,edit.Connection,null)
-                {SummaryGroupLane=new(Owner),CostTabOwner=Owner,CanProjectEstimateMoney=false};
+                {GroupLane=new("summary",Owner),CostTabOwner=Owner,CanProjectEstimateMoney=false};
             origin.CostTabReadOwner=()=>!origin.Running && _saveAwaitingReadback && !_scopedWritePending &&
                 (Owner() || ReferenceEquals(origin,_scopedCellBurst) && CompleteGroupWorkReceipts(origin) &&
                     OrdinaryEstimateMoneyOwner && session==_scopedSession &&
@@ -161,83 +187,93 @@ public partial class EstimateView
                     ReferenceEquals(tab.Burst,origin) && ReferenceEquals(tab.Grid,SummaryGrid) && ReferenceEquals(tab.Rows,source) && returned());
             burst=origin;
         }
-        if(burst.SummaryGroupLane is not { } lane || !lane.Owner() || !Owner())return false;
+        if(burst.SummaryGroupLane is not { } lane || !lane.Owner() || !Owner() ||
+            edit.NumericOriginals is not { } originals)return false;
+        var lookup=SummaryDisplayLookup(data);
+        return QueueCostGroup(burst,new(key,edit.MemberIds,originals,field,input,edit.Row,
+            _cellRecovery.Begin(edit.MemberIds,field,input,edit.Row.Name)),edit.Row.Name,Owner,
+            ()=>ScopedSummaryInlineAdmissionCurrent(edit),()=>BeginScopedSummarySalePreview(edit,input),
+            priorWriters=>
+            {
+                var cmd=PrepareScopedSummaryRateCommand(plan,input,session,independentGroupRates:true);
+                var full=data.Rows.Where(r=>key.Matches(r.SystemId,r.Name,r.Unit)).Select(r=>r.Id).ToArray();
+                if(cmd.Adapter is not SqlPurchasePriceKeyCommand number ||
+                    !number.MatchesOwnedSummaryNumericSelection(key.Mode,key.System,key.Name,key.Unit,plan.MemberIds,full))
+                    throw new SqlWriteDependencyException("Complete Summary group membership differs.");
+                var rows=SqlServerCostSummary.PreparedMoneyRows(lookup,edit.MemberIds,cmd.Intent.Changes);
+                var frame=EstimateGroups.PreparedRates(edit.MemberIds,field,cmd.Intent.Changes,financialGraph:false);
+                var money=PrepareSummaryMoneyDraft(cmd,rows);
+                var jointWriters=priorWriters.Append(number).ToArray();
+                var joint=priorWriters.Length==0?rows:SqlServerCostSummary.ComposeSummaryPriceInputs(lookup,jointWriters);
+                if(joint is null)throw new SqlWriteDependencyException("Independent Summary group fields changed.");
+                if(priorWriters.Length!=0)money=money with {GroupCombined=(jointWriters,joint)};
+                var shown=money is {Complete:true} && frame is not null
+                    ? PreparedSummaryMoneyLabel(edit.Selector.Kind,edit.Selector.PositionId,edit.Selector.IsTransport,edit.MemberIds,joint):null;
+                if(shown is null || rows.Count!=edit.MemberIds.Length || rows.Values.Any(r=>r is not
+                    {Id:>0,Kids:false,ProcurementIdentityKnown:true,ComponentCost:0m} ||
+                    field=="purchase_price" && (r.Fact || r.FactPrice is not null) || !key.Matches(r.SystemId,r.Name,r.Unit)))
+                    throw new SqlWriteDependencyException("Exact ordinary group money scope changed.");
+                return new(cmd,full,current=>
+                {
+                    if(!current())return null;
+                    var cell=BeginAdmittedSummaryGroupRate(edit,frame,shown,burst);
+                    if(cell is not null && money.GroupCombined is not null && current())
+                        ReplaceSummaryAggregateLabel(SummaryAggregateLabels,_summaryPaintedGroups,edit.Row,shown);
+                    return WithSummaryDraft(cell,cmd,money,groupEdit:edit);
+                });
+            },()=>CaptureScopedSummaryAckIdleRow(doc,edit.Owner,edit.MemberIds));
+    }
+
+    // Both cost tabs reserve the same kind of grouped edit before CPU work.
+    // Only the native selector, renderer and terminal read route are tab-specific.
+    private bool QueueCostGroup(ScopedCellBurst burst,CostGroupReservation reservation,string caption,Func<bool> owner,
+        Func<bool> editCurrent,Func<Action<PendingCellOutcome>?> beginEntered,
+        Func<SqlPurchasePriceKeyCommand[],PreparedCostGroupWork> prepare,Func<Action?>? finishRow=null)
+    {
+        if(burst.GroupLane is not { } lane || !lane.Owner() || !owner())return false;
+        var (key,ids,_,field,input,_,recovery)=reservation;
         var queue=GetOrCreateScopedQueue(burst.Connection,burst.Cursor.ProtocolEpoch);
-        var recovery=_cellRecovery.Begin(edit.MemberIds,field,input,edit.Row.Name);
-        var reservation=new SummaryGroupWorkReservation(edit,key,field,input,recovery);
         _scopedCellBurst=burst;
         lane.Reservations.Add(reservation);
-        foreach(var id in edit.MemberIds)lane.Members.Add(id);
-        burst.Pending.Add((edit.MemberIds[0],field));
-        var lookup=SummaryDisplayLookup(data);
+        lane.Members.UnionWith(ids);
+        burst.Pending.Add((ids[0],field));
         Action<PendingCellOutcome>? entered=null;
-        burst.Preparation=Prepare(burst.Preparation);
+        burst.Preparation=PrepareReserved(burst.Preparation);
         if(!burst.Running)StartCellBurst(burst,queue);
-        if(Owner() && lane.Owner())entered=BeginScopedSummarySalePreview(edit,input);
+        if(owner() && lane.Owner())entered=beginEntered();
         return true;
 
-        async Task Prepare(Task prior)
+        async Task PrepareReserved(Task prior)
         {
             await Task.Yield();
             try
             {
                 await prior;
-                bool Current()=>Owner() && lane.Owner() && ScopedCellBurstCurrent(burst,"summary",reserved:true) &&
-                    ScopedSummaryInlineAdmissionCurrent(edit);
-                if(!Current())throw new SqlWriteDependencyException("Summary group input owner changed.");
+                bool Current()=>owner() && lane.Owner() && ScopedCellBurstCurrent(burst,lane.Mode,reserved:true) && editCurrent();
+                if(!Current())throw new SqlWriteDependencyException("Cost group input owner changed.");
                 var priorCohort=lane.Reservations.TakeWhile(r=>!ReferenceEquals(r,reservation)).Where(r=>r.Key==key).ToArray();
                 if(priorCohort.Any(r=>r.Prepared?.Adapter is not SqlPurchasePriceKeyCommand || r.FullMembership is null))
-                    throw new SqlWriteDependencyException("Exact preceding Summary group is missing.");
+                    throw new SqlWriteDependencyException("Exact preceding cost group is missing.");
                 var priorWriters=priorCohort.Select(r=>(SqlPurchasePriceKeyCommand)r.Prepared!.Adapter).ToArray();
-                var (prepared,draft,rates,label,fullMembers)=await Task.Run(()=>
-                {
-                    var cmd=PrepareScopedSummaryRateCommand(plan,input,session,independentGroupRates:true);
-                    // The worker verifies both the selected physical rows and
-                    // the original full group from the same authoritative
-                    // snapshot. The SQL writer independently rechecks it.
-                    var full=data.Rows.Where(r=>key.Matches(r.SystemId,r.Name,r.Unit)).Select(r=>r.Id).ToArray();
-                    if(cmd.Adapter is not SqlPurchasePriceKeyCommand number ||
-                        !number.MatchesOwnedSummaryNumericSelection(key.Mode,key.System,key.Name,key.Unit,plan.MemberIds,full))
-                        throw new SqlWriteDependencyException("Complete Summary group membership differs.");
-                    var rows=SqlServerCostSummary.PreparedMoneyRows(lookup,edit.MemberIds,cmd.Intent.Changes);
-                    var frame=EstimateGroups.PreparedRates(edit.MemberIds,field,cmd.Intent.Changes,financialGraph:false);
-                    var money=PrepareSummaryMoneyDraft(cmd,rows);
-                    var jointWriters=priorWriters.Append(number).ToArray();
-                    var joint=priorWriters.Length==0?rows:SqlServerCostSummary.ComposeSummaryPriceInputs(lookup,jointWriters);
-                    if(joint is null)throw new SqlWriteDependencyException("Independent Summary group fields changed.");
-                    if(priorWriters.Length!=0)money=money with {GroupCombined=(jointWriters,joint)};
-                    var shown=money is {Complete:true} && frame is not null
-                        ? PreparedSummaryMoneyLabel(edit.Selector.Kind,edit.Selector.PositionId,edit.Selector.IsTransport,edit.MemberIds,joint):null;
-                    if(shown is null || rows.Count!=edit.MemberIds.Length || rows.Values.Any(r=>r is not
-                        {Id:>0,Kids:false,ProcurementIdentityKnown:true,ComponentCost:0m} ||
-                        field=="purchase_price" && (r.Fact || r.FactPrice is not null) || !key.Matches(r.SystemId,r.Name,r.Unit)))
-                        throw new SqlWriteDependencyException("Exact ordinary group money scope changed.");
-                    return (cmd,money,frame,shown,full);
-                });
+                var (prepared,fullMembers,paint)=await Task.Run(()=>prepare(priorWriters));
                 // Hidden members may be shared only by the same independently
                 // proved selector; another group must remain physically disjoint.
                 if(!Current() || (priorCohort.Length==0 ? fullMembers.Any(lane.FullMembers.Contains) :
                     priorCohort.Any(r=>!r.FullMembership!.SequenceEqual(fullMembers))))
-                    throw new SqlWriteDependencyException("Complete Summary group membership overlaps or changed.");
+                    throw new SqlWriteDependencyException("Complete cost group membership overlaps or changed.");
                 lane.FullMembers.UnionWith(fullMembers);
                 reservation.FullMembership=fullMembers;
                 reservation.Prepared=prepared;
-                if(!Current() || !ScopedQueueIntentCurrent(prepared,edit.Connection,edit.Nonce,edit.Owner.ProtocolEpoch) ||
-                    !EnqueueScopedBurstInput(burst,edit.MemberIds[0],field,input,edit.Row.Name,prepared,()=>
-                    {
-                        if(!Current())return null;
-                        var cell=BeginAdmittedSummaryGroupRate(edit,rates,label,burst);
-                        if(cell is not null && draft.GroupCombined is not null && Current())
-                            ReplaceSummaryAggregateLabel(SummaryAggregateLabels,_summaryPaintedGroups,edit.Row,label);
-                        return WithSummaryDraft(cell,prepared,draft,groupEdit:edit);
-                    },CaptureScopedSummaryAckIdleRow(doc,edit.Owner,edit.MemberIds),preparedRecovery:recovery))
-                    throw new SqlWriteDependencyException("Exact Summary group FIFO admission refused.");
+                if(!Current() || !ScopedQueueIntentCurrent(prepared,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
+                    !EnqueueScopedBurstInput(burst,ids[0],field,input,caption,prepared,()=>paint(Current),
+                        finishRow?.Invoke(),preparedRecovery:recovery))
+                    throw new SqlWriteDependencyException("Exact cost group FIFO admission refused.");
             }
             catch(Exception ex)
             {
                 // No later reserved group can acquire a ticket after this refusal.
                 _serverConflict=true;_saveError??=ex.Message;
-                burst.Pending.Remove((edit.MemberIds[0],field));
+                burst.Pending.Remove((ids[0],field));
                 _cellRecovery.RecordFailure(recovery,false,ex.Message);
                 InvalidateScopedBurstMoney(burst);
                 ScheduleCellRecoveryReport();

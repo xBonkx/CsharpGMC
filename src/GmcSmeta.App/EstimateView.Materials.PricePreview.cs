@@ -97,6 +97,9 @@ public partial class EstimateView
             NotifySalePreview();
         }
 
+        internal bool OwnsQuantityMoneyToken(PendingCellDisplay.Edit edit,bool confirmed) =>
+            _displayCell==MaterialDisplayCell.Markup && _salePreview?.OwnsPaint(edit,confirmed)==true;
+
         internal bool OwnsLiteralNoteToken(PendingCellDisplay.Edit edit,bool confirmed) =>
             _displayCell==MaterialDisplayCell.Note && _salePreview?.OwnsPaint(edit,confirmed)==true;
 
@@ -385,7 +388,8 @@ public partial class EstimateView
     }
 
     private Action<PendingCellOutcome>? PaintMaterialsCell(MaterialsRow row, string text, MaterialDisplayCell cell,
-        MaterialPaintOwner owner, MaterialsRow? markup = null, MaterialsRow? combined = null,bool queueAggregate=true)
+        MaterialPaintOwner owner, MaterialsRow? markup = null, MaterialsRow? combined = null,bool queueAggregate=true,
+        MaterialsSalePreview? exactRepeat=null)
     {
         if (!owner.Current(this)) return null;
         var scalar = markup?.PreparedMoneyBatch?.Scalar;
@@ -396,6 +400,12 @@ public partial class EstimateView
             markup?.PreparedMoneyBatch?.RootReservation is {} incoming && previous.Visit==owner.Visit &&
             ReferenceEquals(previous.Snapshot,owner.Snapshot) &&
             ReferenceEquals(PreviousFinancialRootField(incoming.Previous,incoming.Field),prior);
+        ownReplacement |= wasFinancial && cell==MaterialDisplayCell.Markup && exactRepeat is not null &&
+            ReferenceEquals(previous,exactRepeat) && !exactRepeat.Uncertain && !exactRepeat.SupersededFinancial &&
+            exactRepeat.Visit==owner.Visit && ReferenceEquals(exactRepeat.Snapshot,owner.Snapshot) &&
+            exactRepeat.Batch?.NativeWriter?.Adapter is SqlPurchasePriceKeyCommand repeatPrior &&
+            markup?.PreparedMoneyBatch?.NativeWriter?.Adapter is SqlPurchasePriceKeyCommand repeatNext &&
+            repeatNext.FollowsProjectedEstimateNumber(repeatPrior);
         var preview = new MaterialsSalePreview(token, owner.Visit) { Snapshot = owner.Snapshot, Batch = markup?.PreparedMoneyBatch,
             SupersededFinancial = wasFinancial && !ownReplacement, Financial = wasFinancial || cell is MaterialDisplayCell.Sale or MaterialDisplayCell.Cost or
                 MaterialDisplayCell.Fact or MaterialDisplayCell.Markup or MaterialDisplayCell.Quantity };
@@ -636,6 +646,80 @@ public partial class EstimateView
         SqlServerCostSummary.MaterialComponentReceiptIds(receipts,
             _scopedCellBurst is { Accepted.Count: >= 2 and <= SqlWriteQueueMode.MaxPendingCommands } burst &&
             ContainsMaterialComponent(burst) ? burst.Accepted.Select(a => a.Command).ToArray() : null);
+
+    // Only the same ordinary physical quantity may reopen its live literal
+    // token. All earlier entries must be this exact own predecessor chain.
+    private ScopedCellInput? RepeatMaterialQuantity(ScopedCellBurst burst,MaterialsRow row,string field,bool readingOwn=false,bool fullPrefix=false)
+    {
+        if(field!="qty" || burst.GroupLane is not null || _scopedEstimateIdentity is not {} identity ||
+            !OrdinaryMixedRootLane(burst,identity,"materials") || !ScopedCellBurstCurrent(burst,"materials",readingOwn:readingOwn) ||
+            burst.Accepted.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+            !fullPrefix && burst.Accepted.Count==SqlWriteQueueMode.MaxPendingCommands ||
+            row is not {IsGroup:false,IsSub:false,HasChildren:false,Source:{ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false} source} ||
+            row.PositionId!=source.Id || _scopedMaterialsCells?.Numbers.TryGetValue((source.Id,field),out var original)!=true ||
+            !ProtectedOrdinaryCostQuantity(original,"materials") || original.FormulaEvidence.Value is not null ||
+            readingOwn && !ExactDirectCostQuantityReceipts(burst))return null;
+        SqlPurchasePriceKeyCommand? prior=null;
+        ScopedCellInput? priorEntry=null;
+        foreach(var entry in burst.Accepted)
+        {
+            if(entry.Id!=source.Id || entry.Field!=field || entry.PricePreview is null || !PendingOrConfirmedPrice(entry) ||
+                !ScopedQueueIntentCurrent(entry.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
+                entry.Command.Adapter is not SqlPurchasePriceKeyCommand number || number.ProjectLiteralEstimateNumber() is not {} projected ||
+                !SqlPlainPositionRead.SameIdentity(original.Identity,projected.Identity) ||
+                (prior is null ? !number.Intent.Changes[1].Expected.Equals(original.Value) :
+                    !ReferenceEquals(priorEntry?.NumericSuccessor,entry) || !number.FollowsProjectedEstimateNumber(prior)))return null;
+            prior=number;priorEntry=entry;
+        }
+        var tail=burst.Accepted[^1];
+        if(prior?.ProjectLiteralEstimateNumber() is not {} latest ||
+            _materialsSalePreviews.GetValueOrDefault((row,null)) is not {} paint ||
+            paint.Uncertain || paint.SupersededFinancial || paint.Visit!=_materialsFeedVisit ||
+            !ReferenceEquals(paint.Snapshot,_materialsData) || paint.Batch is not {NativeWriter:{} writer} batch || !ReferenceEquals(writer,tail.Command) ||
+            batch.Before.Count!=1 || batch.After.Count!=1 || !ReferenceEquals(batch.Before.GetValueOrDefault(source.Id),source) ||
+            batch.After.GetValueOrDefault(source.Id) is not {} after || latest.Value.Value is not double qty || after.Qty!=Money.FromDouble(qty) ||
+            !row.OwnsQuantityMoneyToken(paint.Token,paint.SettledAfter!=long.MaxValue) ||
+            !QuantityPreviews.TryGetValue(row,out var slot) || !_costTabPreviews.TryGetValue(slot,out var quantity) ||
+            !slot.OwnsPaint(quantity.Edit,quantity.Settled))return null;
+        tail.ProjectedNumber??=latest;
+        return tail;
+    }
+
+    private Func<Action<PendingCellOutcome>?>? PrepareMaterialQuantityRepeat(ScopedMaterialsEditor editor,ScopedCellBurst burst,
+        SqlWritePreparedCommand next,Func<bool> owns)
+    {
+        var row=editor.Row;
+        if(editor.RepeatQuantity is not {} prior || !ReferenceEquals(prior,RepeatMaterialQuantity(burst,row,"qty")) ||
+            row.Source is not {} source || !owns() || prior.Command.Adapter is not SqlPurchasePriceKeyCommand previous ||
+            next.Adapter is not SqlPurchasePriceKeyCommand number || !number.FollowsProjectedEstimateNumber(previous) ||
+            _materialsSalePreviews.GetValueOrDefault((row,null)) is not {} previousPaint)return null;
+        var first=burst.Accepted[0].Command.Intent.Changes;
+        var scalar=next.Intent.Changes[1];
+        // The display is a folded preimage/postimage, never a new write. The
+        // actual immutable commands stay in their FIFO and keep their CAS.
+        SqlWriteChange[] changes=[first[0],new(scalar.Target,first[1].Expected,scalar.Desired)];
+        var writers=burst.Accepted.Select(a=>a.Command).Append(next).ToArray();
+        OrdinarySaleForecast? forecast=null;
+        if(_materialsData is {} data && _scopedMaterialsCursor is {IsPartial:false} floor &&
+            OrdinarySalePublication<CostMaterialsPosition>.OpeningPublicationFor(data,floor) is {} publication &&
+            ReferenceEquals(publication.For(data,floor,source),row.OrdinarySaleDisplay))
+            forecast=publication.Forecast(data,floor,source,writers);
+        var display=ProjectMaterialsMoney(changes,"qty",new Dictionary<long,CostMaterialsPosition>{{source.Id,source}},[row],ordinaryForecast:forecast)
+            .GetValueOrDefault(row) ?? ProjectFinancialRootMaterialMoney(changes,"qty",source,row);
+        var text=MaterialsMerge.PreparedCellText(next.Intent.Changes,[source.Id],"qty");
+        if(display?.PreparedMoneyBatch is not {} batch || text is null)return null;
+        batch.NativeWriter=next;
+        var owner=new MaterialPaintOwner(_materialsFeedVisit,_contractId,_scopedReadNonce,_materialsData);
+        return ()=>
+        {
+            if(!owns() || !CostPricePaintCurrent(burst,"materials",source.Id,writers) ||
+                !ReferenceEquals(previousPaint,_materialsSalePreviews.GetValueOrDefault((row,null))))return null;
+            var money=PaintMaterialsCell(row,display.MarkupText,MaterialDisplayCell.Markup,owner,display,exactRepeat:previousPaint);
+            if(money is null)return null;
+            var quantity=BeginCostTabIdentityPreview(row,"qty",text);
+            return outcome=>{quantity(outcome);money(outcome);};
+        };
+    }
 
     private Action<PendingCellOutcome>? BeginMaterialQuantityMoney(MaterialsRow row, IReadOnlyList<long> ids, SqlWritePreparedCommand prepared)
     {

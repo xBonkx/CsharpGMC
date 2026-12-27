@@ -249,11 +249,75 @@ public partial class EstimateView
         if (!_detached) UpdateUndoButtons();
     }
 
-    private async Task RequestMaterialsViewProjectionAsync(string mode, string sort)
+    // A native writer owns its mounted preview rows until its own terminal
+    // readback. Remember the user's latest view choice without replacing
+    // those rows or making an older preview an editable baseline.
+    private sealed record DeferredMaterialsView(string Mode,string Sort,int Contract,int ObjectId,
+        string Connection,string Nonce,Guid Session,Guid Epoch);
+    private DeferredMaterialsView? _deferredMaterialsView;
+    private bool _materialsDeferredViewPosted;
+
+    private bool DeferPendingMaterialsView(string mode,string sort)
+    {
+        if(_scopedReadNonce is not {} nonce || ActiveSupplierMaterialDisplay is not null ||
+            _visibleEstimateMode!="materials" || _materialsData is null && _deferredMaterialsView is null ||
+            !(_scopedCellBurst is not null || _scopedWritePending || _saveAwaitingReadback ||
+                _scopedConfirmedReadback is not null || _materialsSalePreviews.Count!=0 ||
+                _materialsLoading && _deferredMaterialsView is not null))return false;
+        var epoch=_scopedCursor?.ProtocolEpoch ??
+            (_deferredMaterialsView is {} held && DeferredMaterialsViewCurrent(held)?held.Epoch:Guid.Empty);
+        if(epoch==Guid.Empty)return false;
+        CancelMaterialsViewProjection();
+        _deferredMaterialsView=new(mode,sort,_contractId,_objectId,_sqlConnectionString,nonce,_scopedSession,epoch);
+        if(!_serverConflict && _scopedUnresolved is null && _saveError is null)
+            SetStatus("Материалы: выбранный вид будет показан после сверки правок.",false);
+        return true;
+    }
+
+    private bool DeferredMaterialsViewCurrent(DeferredMaterialsView choice) =>
+        ReferenceEquals(choice,_deferredMaterialsView) && !_detached && choice.Contract==_contractId &&
+        choice.ObjectId==_objectId && choice.Connection==_sqlConnectionString &&
+        choice.Nonce==_scopedReadNonce && choice.Session==_scopedSession &&
+        (_scopedCursor is null || _scopedCursor.ProtocolEpoch==choice.Epoch);
+
+    private bool DeferredMaterialsViewReady(DeferredMaterialsView choice) =>
+        DeferredMaterialsViewCurrent(choice) && CanPrepareCostViewInBackground("materials",_materialsLoading,_materialsBusy,HasGridEdit(MaterialsGrid)) &&
+        _scopedCellBurst is null && !_scopedWritePending && _scopedConfirmedReadback is null && !_saveAwaitingReadback &&
+        _scopedUnresolved is null && _saveError is null && _materialsSalePreviews.Count==0 &&
+        _materialsSupplierPublication is null && ActiveSupplierMaterialDisplay is null && _materialsPendingOrder is null &&
+        !_materialsProjection.IsPending && _materialsData is {} data && MaterialsRowsPublished(data) &&
+        _materialsRevision.Length!=0 && _materialsRevision==_serverRevision &&
+        _scopedMaterialsCursor is {IsPartial:false} cursor && _scopedCursor is {IsPartial:false} owner &&
+        cursor.IsCompletedContinuationOf(owner) && ReferenceEquals(cursor,_materialsFeedBasis) &&
+        _materialsFeedObserved?.IsCompletedContinuationOf(cursor)==true;
+
+    // State is rechecked on the owning Dispatcher after the existing
+    // publication/ACK callback returns. No polling, second read or writer.
+    private void TryResumeDeferredMaterialsView()
+    {
+        if(_deferredMaterialsView is not {} choice)return;
+        if(!DeferredMaterialsViewCurrent(choice))
+        { _deferredMaterialsView=null;return; }
+        // The existing status callback may precede the final preview
+        // retirement by a few synchronous instructions. Schedule once now;
+        // the posted callback must prove the fully settled publication.
+        if(_materialsDeferredViewPosted || _materialsViewProjection.IsPending || _visibleEstimateMode!="materials" ||
+            Volatile.Read(ref _pendingWrites)!=0)return;
+        _materialsDeferredViewPosted=true;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,new Action(()=>
+        {
+            _materialsDeferredViewPosted=false;
+            if(_deferredMaterialsView is {} latest && !_materialsViewProjection.IsPending && DeferredMaterialsViewReady(latest))
+                _=RequestMaterialsViewProjectionAsync(latest.Mode,latest.Sort,latest);
+        }));
+    }
+
+    private async Task RequestMaterialsViewProjectionAsync(string mode, string sort,DeferredMaterialsView? deferred=null)
     {
         var supplier=ActiveSupplierMaterialDisplay;
         var image=supplier?.Active?.Image;
-        bool MayPrepare()=>supplier is not null ? ReferenceEquals(supplier,ActiveSupplierMaterialDisplay) && !HasGridEdit(MaterialsGrid) :
+        bool MayPrepare()=>deferred is not null ? DeferredMaterialsViewReady(deferred) :
+            supplier is not null ? ReferenceEquals(supplier,ActiveSupplierMaterialDisplay) && !HasGridEdit(MaterialsGrid) :
             CanPrepareCostViewInBackground("materials", _materialsLoading, _materialsBusy, HasGridEdit(MaterialsGrid));
         if (_materialsData is not { } data || !MayPrepare()) return;
 
@@ -313,6 +377,10 @@ public partial class EstimateView
             _materialsPreparedProjection = prepared;
             MaterialsPrepareCache();
             MaterialsRebuild(preserveRows: true);
+            // Do not consume a superseded request or retire a newer view.
+            if(deferred is not null && DeferredMaterialsViewCurrent(deferred) &&
+                ReferenceEquals(data,_materialsData) && MaterialsRowsPublished(data) &&
+                _materialsMode==mode && _materialsSort==sort)_deferredMaterialsView=null;
             SetStatus("Материалы: вид обновлён.", false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -324,6 +392,9 @@ public partial class EstimateView
                 orderVersion == _materialsOrderVersion && ReferenceEquals(data, _materialsData))
             {
                 _materialsPreparedProjection = null;
+                // A definite formatter failure must not schedule an endless
+                // retry. A superseded cut above retains the user's choice.
+                if(deferred is not null && DeferredMaterialsViewCurrent(deferred))_deferredMaterialsView=null;
                 SetStatus("Материалы: ошибка подготовки вида — " + ex.Message, true);
             }
         }

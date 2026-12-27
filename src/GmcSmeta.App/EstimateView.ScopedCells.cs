@@ -114,7 +114,8 @@ public partial class EstimateView
         internal EstimatePurchasePair? PurchasePair { get; set; }
         internal Action? FinishCostRow { get; set; }
         internal SummarySalePreviewOwner? SummaryPrices { get; set; }
-        internal SummaryGroupWorkLane? SummaryGroupLane { get; init; }
+        internal CostGroupLane? GroupLane { get; init; }
+        internal CostGroupLane? SummaryGroupLane => GroupLane is { Mode:"summary" } lane ? lane : null;
         internal EstimateDocument Document { get; } = document;
         internal SqlWriteFeedCursor Cursor { get; } = cursor;
         internal string Nonce { get; } = nonce;
@@ -246,7 +247,9 @@ public partial class EstimateView
             !ReferenceEquals(burst.Cursor, cursor) || burst.Nonce != _scopedReadNonce ||
             burst.Connection != _sqlConnectionString) return null;
         var latest = _scopedCellReadbacks.Values.ToArray();
-        if(burst.SummaryGroupLane is not null)
+        // Both cost tabs use the same complete native group/receipt proof;
+        // Summary UI-specific publication still requires SummaryGroupLane.
+        if(burst.GroupLane is not null)
             return CompleteGroupWorkReceipts(burst)
                 ? new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray(),SummaryGroupWork:true) : null;
         if (burst.MixedArticleRead is {} mixed && burst.TotalsBasis is { MixedFinancial:{HasExactClientBasis:true} } read &&
@@ -358,12 +361,33 @@ public partial class EstimateView
         // and exact owner ACK are still required; no unordered readback.
         var crossField=burst.HasCrossTabSale && ExactOpposingPrefix(burst) && ExactIndependentRootTail(burst) &&
             burst.Accepted.All(a=>OwnCellReceipt(burst,a));
-        if (burst.CostTabOwner is not null && !crossField || !OrdinaryEstimateMoneyOwner ||
+        if (burst.CostTabOwner is not null && !crossField && !ExactDirectCostQuantityReceipts(burst) || !OrdinaryEstimateMoneyOwner ||
             burst.Accepted.Any(a => a.Command.Adapter is not SqlPurchasePriceKeyCommand ||
                 a.ConfirmedReceipt is null || a.Command.Intent.AtomicGroupId is not null)) return null;
         var journal = burst.Accepted.Select(a => a.ConfirmedReceipt!).ToArray();
         return SqlWriteReceiptSeries.MatchesDirectEstimateNumbers(_scopedSession, journal, latest.Select(w => w.Receipt))
             ? new(document, cells, latest, journal) : null;
+    }
+
+    // Retain every real predecessor receipt even when the terminal map has
+    // just one physical key. Do not treat superseded own receipts as peer ACKs.
+    private bool ExactDirectCostQuantityReceipts(ScopedCellBurst burst)
+    {
+        if(burst is not {CostTabOwner:not null,CompanyRows:null,Arrival:null,PurchasePair:null,GroupLane:null} ||
+            burst.Accepted.Count==0 || _scopedCellReadbacks.Count!=1 || !OrdinaryEstimateMoneyOwner ||
+            _doc.CompanyId is not null || !OwnCellReceipt(burst,burst.Accepted[^1]))return false;
+        var root=burst.Accepted[0].Id;
+        for(int i=0;i<burst.Accepted.Count;i++)
+        {
+            var item=burst.Accepted[i];
+            if(item.Id!=root || item.Field!="qty" || item.Command.Adapter is not SqlPurchasePriceKeyCommand command ||
+                command.ProjectLiteralEstimateNumber() is not {Field:SqlPositionNumericField.Quantity} projected || projected.PositionId!=root ||
+                !OwnFinancialRootReceipt(burst,item,recorded:true,out _) || i>0 &&
+                (!ReferenceEquals(burst.Accepted[i-1].NumericSuccessor,item) ||
+                    burst.Accepted[i-1].Command.Adapter is not SqlPurchasePriceKeyCommand prior || !command.FollowsProjectedEstimateNumber(prior)))return false;
+        }
+        return burst.Accepted.Count==1 || SqlWriteReceiptSeries.MatchesDirectEstimateNumbers(_scopedSession,
+            burst.Accepted.Select(a=>a.ConfirmedReceipt!).ToArray(),_scopedCellReadbacks.Values.Select(w=>w.Receipt));
     }
 
     private bool CompleteLinkedPriceReceipts(ScopedCellBurst burst)=>
@@ -597,7 +621,7 @@ public partial class EstimateView
     private bool ScopedInputLaneReady(EstimateDocument document,string mode,IWarmInput? requiredPrefix=null) =>
         mode == _visibleEstimateMode && ReferenceEquals(document,_estimate) && !document.Locked &&
         (_scopedCellBurst is { } burst
-            ? burst.SummaryGroupLane is null && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
+            ? burst.GroupLane is null && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
                 (requiredPrefix is null && ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode) ||
                  WarmLane(burst,mode) is {} owner && (requiredPrefix is null || ReferenceEquals(owner,requiredPrefix)))
             : requiredPrefix is null && ScopedEstimateReady(document));
@@ -634,7 +658,7 @@ public partial class EstimateView
             OwnsMixedArticlePublication(burst,input.Read)) &&
         input.Basis() && input.Owner() ? input : null;
 
-    private IWarmInput? WarmLane(ScopedCellBurst burst,string mode) => burst.SummaryGroupLane is not null ? null : mode switch
+    private IWarmInput? WarmLane(ScopedCellBurst burst,string mode) => burst.GroupLane is not null ? null : mode switch
     {
         "estimate"=>WarmEstimateInput(burst), "totals"=>WarmTotalsInput(burst), _=>WarmSiblingInput(burst,mode)
     };
@@ -1008,6 +1032,10 @@ public partial class EstimateView
                 SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(a.Command,next)) ||
         requiredPrefix is null && predecessor is null && (CanAppendConfirmedMixedNote(burst,next,_visibleEstimateMode) ||
             CanAppendIndependentRootInput(burst,next,_visibleEstimateMode)) ||
+        requiredPrefix is null && predecessor is not null && otherFieldOriginal is null &&
+            _visibleEstimateMode=="materials" && ReferenceEquals(predecessor,burst.Accepted.LastOrDefault()) &&
+            ExactDirectCostQuantityReceipts(burst) && next.Adapter is SqlPurchasePriceKeyCommand repeat &&
+            predecessor.Command.Adapter is SqlPurchasePriceKeyCommand priorRepeat && repeat.FollowsProjectedEstimateNumber(priorRepeat) ||
         DirectInput(next) && burst.Accepted.All(a => a.Command.FixtureNonce==burst.Nonce &&
             ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
             PendingOrConfirmedPrice(a) && DirectInput(a.Command) && a.Command.Intent.OperationId!=next.Intent.OperationId &&
@@ -1045,7 +1073,7 @@ public partial class EstimateView
         });
 
     private bool CanContinueInputReadback(long request,CancellationTokenSource read,ScopedCellBurst burst) =>
-        burst.SummaryGroupLane is null && (_financialRootPassive is null || !ReferenceEquals(_financialRootPassive.Burst,burst) ||
+        burst.GroupLane is null && (_financialRootPassive is null || !ReferenceEquals(_financialRootPassive.Burst,burst) ||
             _financialRootPassive is {Active:true} cross &&
             (burst.FinancialReservations is {Count:1} && CrossFinancialRootModeCurrent(burst,cross.Target.Mode) ||
                 ReturnedFinancialRootCurrent(cross))) &&
@@ -1056,14 +1084,15 @@ public partial class EstimateView
         _scopedCells is not null && _estimate is { Locked:false } && burst is { Running:false } && (burst.PurchasePair is null || ExactPreparedGroupPricePrefix(burst)) &&
         burst.Next==burst.Accepted.Count && burst.Pending.Count==0 && burst.Accepted.Count is >0 and <SqlWriteQueueMode.MaxPendingCommands &&
         _scopedCellReadbackEpoch==burst.Cursor.ProtocolEpoch &&
-        (burst.FinancialRootBasis is not null || _scopedCellReadbacks.Count==burst.Accepted.Count) &&
+        (burst.FinancialRootBasis is not null || _scopedCellReadbacks.Count==burst.Accepted.Count || ExactDirectCostQuantityReceipts(burst)) &&
         (_scopedAttachFloor is null || burst.Cursor.IsCompletedContinuationOf(_scopedAttachFloor)) &&
         (_scopedFeedCursor is null || _scopedFeedCursor.IsCompletedContinuationOf(burst.Cursor) && _scopedFeedCursor.Version==burst.Cursor.Version) &&
         ScopedCellBurstCurrent(burst,_visibleEstimateMode=="estimate" ? null : _visibleEstimateMode,readingOwn:true) &&
         (burst.Arrival is null ? (burst.FinancialRootBasis is not null ? ExactFinancialRootPrefix(burst) :
              burst.AddressedPurchaseLane ? ExactAddressedInputPrefix(burst) :
              burst.LinkedPriceSeries is not null ? ExactLinkedPriceReadbackPrefix(burst) :
-            ExactPreparedGroupPricePrefix(burst) || burst.Accepted.All(a=>ExactInputReceipt(burst,a)) || IndependentRootPrefix(burst,_visibleEstimateMode,confirmed:true) is not null ||
+            ExactPreparedGroupPricePrefix(burst) || burst.Accepted.All(a=>ExactInputReceipt(burst,a)) || ExactDirectCostQuantityReceipts(burst) ||
+            IndependentRootPrefix(burst,_visibleEstimateMode,confirmed:true) is not null ||
             OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>OwnCellReceipt(burst,a))) :
             NavigableCellTab is {} tab && ReferenceEquals(tab.Burst,burst) && CurrentWarmReadImage(tab) &&
             WarmPaintPrefix(tab,_visibleEstimateMode,burst.Accepted.Count) is not null);
@@ -1560,7 +1589,7 @@ public partial class EstimateView
     {
         using var laneChecks=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_enqueue_lane_checks");
         if (burst.CrossNotesJoined || burst.PurchasePair?.Projection?.MemberQuantity is not null ||
-            burst.SummaryGroupLane is not null && !GroupWorkEnqueue(burst,id,field,prepared,preparedRecovery)) return false;
+            burst.GroupLane is not null && !GroupWorkEnqueue(burst,id,field,prepared,preparedRecovery)) return false;
         var crossNoteNative=noteHandoff is null?null:CanAppendCrossTabNote(noteHandoff,burst,prepared);
         if (noteHandoff is not null && (crossNoteNative is null ||
             (_visibleEstimateMode!="estimate")!=(noteTargetOwner is not null) || noteTargetOwner?.Invoke()==false))return false;
@@ -1585,8 +1614,8 @@ public partial class EstimateView
         // Match the exact same pair that the FIFO rechecks against the owner's
         // real receipt before dispatch, including Summary's direct sale writer.
         if (predecessor is not null && (prepared.Adapter is not SqlPurchasePriceKeyCommand replacement ||
-            (otherFieldOriginal is null ? replacement.ProjectLiteralEstimateNumber() is null :
-                predecessor.Command.Adapter is not SqlPurchasePriceKeyCommand previous ||
+            predecessor.Command.Adapter is not SqlPurchasePriceKeyCommand previous ||
+            (otherFieldOriginal is null ? !replacement.FollowsProjectedEstimateNumber(previous) :
                 !replacement.FollowsLiteralEstimateField(previous,otherFieldOriginal)))) return false;
         var pair = burst.PurchasePair;
         var groupPrice = pair?.Operation == prepared.Intent.OperationId;
@@ -1949,7 +1978,7 @@ public partial class EstimateView
                         // original. A later same-cell input never rebases from SQL.
                         try
                         {
-                            if (burst.SummaryGroupLane is not null)
+                            if (burst.GroupLane is not null)
                             {
                                 // The genuine complete group receipt is not a scalar baseline.
                                 // Physical members stay reserved until authoritative readback.

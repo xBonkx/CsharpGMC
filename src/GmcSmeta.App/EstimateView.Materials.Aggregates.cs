@@ -388,6 +388,35 @@ public partial class EstimateView
             var series = PendingRootMoneySeries("materials",batches.Select(b=>b.Inputs!).ToArray(),out var seriesCurrent,out var exactMixedMoney);
             var mixedRoot=_scopedCellBurst;
             var mixedSlots=mixedRoot?.Accepted.ToArray();
+            // A same-key literal repeat has ONE folded display batch, not one
+            // batch per actual ticket. Keep it only for the exact accepted
+            // chain and live mounted token; never use the fold as a receipt.
+            bool OwnRepeatFold()
+            {
+                if(mixedRoot is not {} held || !ReferenceEquals(held,_scopedCellBurst) ||
+                    mixedSlots is not {Length:>=2} slots || !slots.SequenceEqual(held.Accepted,ReferenceEqualityComparer.Instance) ||
+                    retained is not [var paint] || batches is not [var batch] ||
+                    !ReferenceEquals(paint.Value,_materialsSalePreviews.GetValueOrDefault(paint.Key)) ||
+                    !ReferenceEquals(batch,paint.Value.Batch) || !SameContractBasis() || !Current() ||
+                    !ReferenceEquals(batch.NativeWriter,slots[^1].Command) || batch.Inputs is not [var key,var folded] ||
+                    slots[0].Command.Intent.Changes is not [var firstKey,var first] ||
+                    slots[^1].Command.Intent.Changes is not [_,var last] ||
+                    key!=firstKey || folded.Target!=first.Target || folded.Target!=last.Target ||
+                    !folded.Expected.Equals(first.Expected) || !folded.Desired.Equals(last.Desired))return false;
+                bool confirmed=slots.All(a=>a.ConfirmedReceipt is not null);
+                return (!confirmed || ExactDirectCostQuantityReceipts(held)) &&
+                    ReferenceEquals(RepeatMaterialQuantity(held,paint.Key.Row,"qty",readingOwn:confirmed,fullPrefix:true),slots[^1]);
+            }
+            var foldedQuantity=batches is [var foldedBatch] && foldedBatch.NativeWriter is {} foldedWriter &&
+                foldedWriter.Adapter is SqlPurchasePriceKeyCommand {Field:SqlPositionNumericField.Quantity} &&
+                foldedBatch.Inputs is not null && !ReferenceEquals(foldedBatch.Inputs,foldedWriter.Intent.Changes);
+            if(foldedQuantity && !OwnRepeatFold())
+            {
+                if(_materialsAggregatePainted)Paint(null);
+                return;
+            }
+            var repeatFold=foldedQuantity?batches[0].Inputs:null;
+            bool OwnRepeatMoney()=>repeatFold is not null && OwnRepeatFold();
             var supplierPriceTail=mixedSlots is [_,{Command.Adapter:SqlMaterialSupplierCreateCommand},_];
             // The supplier itself changes no amount. Every numeric command
             // still needs its complete immutable postimage; a missing head
@@ -400,7 +429,15 @@ public partial class EstimateView
             // Preparing a financial writer consumes its predecessor's own receipt.
             // A numeric-only series therefore has exactly the same settled head
             // as a series containing a note; a note is not a monetary witness.
-            bool OwnMixedMoney()=>exactMixedMoney && seriesCurrent() ||
+            bool OwnGroupedMoney()=>mixedRoot is {GroupLane:{Mode:"materials"} groups} held &&
+                ReferenceEquals(held,_scopedCellBurst) && groups.Owner() && ScopedCellBurstCurrent(held,"materials") &&
+                mixedSlots is not null && mixedSlots.Length==batches.Length &&
+                mixedSlots.SequenceEqual(held.Accepted,ReferenceEqualityComparer.Instance) &&
+                mixedSlots.All(a=>GroupWorkAccepted(held,a) && PendingOrConfirmedPrice(a) &&
+                    (a.ConfirmedReceipt is null || OwnCellReceipt(held,a)) &&
+                    batches.Count(b=>ReferenceEquals(b.NativeWriter,a.Command) &&
+                        ReferenceEquals(b.Inputs,a.Command.Intent.Changes))==1);
+            bool OwnMixedMoney()=>exactMixedMoney && seriesCurrent() || OwnGroupedMoney() ||
                 mixedRoot is {FinancialRootBasis:not null,FinancialReservations:{Count:>0} tickets} held &&
                 ReferenceEquals(held,_scopedCellBurst) && held.CostTabOwner?.Invoke()==true && ScopedCellBurstCurrent(held,"materials") &&
                 mixedSlots is not null && mixedSlots.Length==FinancialRootSlotCount(held) && mixedSlots.Length==held.Accepted.Count &&
@@ -411,15 +448,15 @@ public partial class EstimateView
                 batches.All(b=>b.RootReservation is {} r && b.NativeWriter is {} writer &&
                     tickets.Contains(r) && mixedSlots.Any(a=>ReferenceEquals(a.Command,writer))) &&
                 retained.All(p=>!p.Value.Uncertain && !p.Value.SupersededFinancial && ReferenceEquals(p.Value,_materialsSalePreviews.GetValueOrDefault(p.Key)));
-            bool Publishable() => (warm ? OwnWarm() || Carried() : AllPending() || OwnMixedMoney() || tab?.MaterialsOriginReturn?.Invoke()==true) &&
+            bool Publishable() => (warm ? OwnWarm() || Carried() : AllPending() || OwnMixedMoney() || OwnRepeatMoney() || tab?.MaterialsOriginReturn?.Invoke()==true) &&
                 (suffix is null || prepared is {} basis && (basis.Owns() || Carried()));
             var componentFamily = batches.All(b => b.DirectComponent.HasValue);
             var componentPlan = batches.Length == 2 && batches.Any(b => b.DirectComponent.HasValue) &&
                 batches.Any(b => b.Scalar == MaterialDisplayCell.Cost);
             var rootDocument=batches.Any(b=>b.RootReservation is {Field:"qty" or "price"});
             var exactRootOrder=!rootDocument;
-            var repeatedRoot=false;
-            IReadOnlyList<SqlWriteChange>[]? rootContract=null;
+            var repeatedRoot=repeatFold is not null;
+            IReadOnlyList<SqlWriteChange>[]? rootContract=repeatFold is not null?[repeatFold]:null;
             if(rootDocument && _scopedCellBurst is {FinancialRootBasis:not null,FinancialReservations:{} tickets} root &&
                 root.Accepted.Count(a=>a.Command.Adapter is SqlFinancialGraphCommand)==tickets.Count)
             {
@@ -435,7 +472,7 @@ public partial class EstimateView
                 repeatedRoot=tickets.Count!=batches.Length || tickets.Any(t=>!t.Before.Plan.Formulas.Equals(t.After.Plan.Formulas));
                 if(exactRootOrder && repeatedRoot)rootContract=FinancialRootLiteralContractInputs(root);
             }
-            var projectContract = (warm || AllPending() || OwnMixedMoney() || tab?.MaterialsOriginReturn?.Invoke()==true) && SameContractBasis() && batches.All(b => b.Inputs is not null) &&
+            var projectContract = (warm || AllPending() || OwnMixedMoney() || OwnRepeatMoney() || tab?.MaterialsOriginReturn?.Invoke()==true) && SameContractBasis() && batches.All(b => b.Inputs is not null) &&
                 exactRootOrder && (!repeatedRoot || rootContract is not null);
             var contractWriter=CurrentMoneyWriter(batches is [var contractBatch]?contractBatch.NativeWriter:null,cursor);
             var detachedTextOwner=CaptureMixedTextNumberProjection("materials",contractWriter);
@@ -517,10 +554,11 @@ public partial class EstimateView
                         _materialsSalePreviews.TryGetValue(p.Key,out var now) && ReferenceEquals(p.Value,now)));
                 }
             }
-            if (!Current() || warm && !Publishable() || supplierPriceTail && !seriesCurrent() ||
+            if (!Current() || warm && !Publishable() || repeatFold is not null && !OwnRepeatMoney() || supplierPriceTail && !seriesCurrent() ||
                 prefix is {} held && (!held.Current() || !SameContractBasis() || !AllPending())) return;
             Paint(projected);
             bool FooterCurrent()=>Current() && SameContractBasis() && Publishable() && seriesCurrent() &&
+                (repeatFold is null || OwnRepeatMoney()) &&
                 (prefix is not {} discount || discount.Current() && AllPending());
             if (contract is not null)
                 PaintMaterialsContractPreview(contract,estimate!,componentFamily || componentPlan && contract==estimate!.Totals,

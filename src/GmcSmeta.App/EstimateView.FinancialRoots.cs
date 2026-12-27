@@ -400,8 +400,12 @@ public partial class EstimateView
     private sealed record PassiveFinancialOffer(PassiveFinancialTarget Target,ScopedFinancialBasis Parent,
         FinancialReservation Ticket);
 
-    private sealed record PassiveFinancialTarget(string Mode,ScopedFinancialBasis Basis,Border Panel,
-        DataGrid Grid,object Rows,object Data);
+    // A covered destination intentionally has no native target basis or mounted
+    // data claim. Only the authoritative read after the FIFO may open it.
+    private sealed record PassiveFinancialTarget(string Mode,ScopedFinancialBasis? Basis,Border Panel,
+        DataGrid? Grid,object? Rows,object? Data);
+    private sealed record PassiveCompanyColor(SqlWritePreparedCommand Command,SqlNoteWriteBaseline Original,
+        EditableEstimateRow Row,EstimateRow Source,FinancialReservation[] Numbers);
     private sealed record CrossFinancialRootPaint(Func<bool> Current,Action<PendingCellOutcome> Complete,Func<bool> Owner);
     // Only a successful authoritative SetDocument cost publication may
     // attach this witness. Equal version alone is not evidence of publication.
@@ -416,6 +420,7 @@ public partial class EstimateView
         internal bool PaintAttempted;
         internal CrossFinancialRootPaint? Paint;
         internal bool Active;
+        internal PassiveCompanyColor? ColorNavigation;
         // An observed move retires editor/paint admission, NOT the already
         // accepted native reservations. Source grid/basis remains pinned.
         internal bool Sealed;
@@ -436,12 +441,57 @@ public partial class EstimateView
             ? passive.Current && FinancialRootBasisCurrent(basis,"estimate")
             : FinancialRootBasisCurrent(basis,_visibleEstimateMode));
 
+    // The color is a separate native physical slot, not a financial operand.
+    // Permit a covered move only for its actual prepared command and the
+    // distinct frozen numeric reservations. No generic text/linked/group grant.
+    private PassiveCompanyColor? CapturePassiveCompanyColor(ScopedCellBurst burst)
+    {
+        if(burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
+            basis.Original.Identity.CompanyId is not >0 || burst.FinancialTextReservations is not {Count:1} text ||
+            burst.FinancialReservations is not {} numbers || burst.LastFinancialReservation is not {} latest ||
+            burst.CompanyRows is not {} members || _scopedCells is not {} cells)return null;
+        var slot=text.Single();var id=slot.Key.Id;
+        if(slot.Key.Field!="cost_color" || slot.Value.Original is not {IsIndependentCompanyRootColor:true} original ||
+            slot.Value.Command is not {Adapter:SqlSchema32NoteCommand {IsDirectEstimateColor:true} color} prepared ||
+            !ReferenceEquals(color.Intent,prepared.Intent) || !ReferenceEquals(cells.AdditionalText.GetValueOrDefault((id,"cost_color")),original) ||
+            id is <=0 or >int.MaxValue || RowViewIndex.MountedPosition((int)id) is not {} row ||
+            row.IsGroup || row.IsVirtual || row.IsSub || row.IsSystem || row.IsAreaSummary || row.OutOfKp ||
+            row.Source.ParentPositionId is not null ||
+            RowColorPalette.Normalize(original.OriginalNote.Value as string)!=RowColorPalette.Normalize(row.Source.CostColor) ||
+            !ScopedQueueIntentCurrent(prepared,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
+            series.NoteTarget(basis.Original,color,new Dictionary<long,SqlNoteWriteBaseline>{{id,original}})!=id ||
+            !series.CanReserveIndependentNote(basis.Original,original,numbers,prepared.DomainScope) ||
+            numbers.Any(n=>n.Field is not ("qty" or "price") || !ReferenceEquals(n,latest.GetValueOrDefault(n.Position))) ||
+            latest.Count!=numbers.Count || !members.SetEquals(numbers.Select(n=>n.Position).Append(id)) ||
+            burst.Accepted.Count>numbers.Count+1)return null;
+        for(int i=0;i<burst.Accepted.Count;i++)
+        {
+            var accepted=burst.Accepted[i];
+            if(!PendingOrConfirmedPrice(accepted) || (i==0 ?
+                accepted.Id!=id || accepted.Field!="cost_color" || !ReferenceEquals(accepted.Command,prepared) :
+                accepted.Command.Adapter is not SqlFinancialGraphCommand number ||
+                accepted.Id!=numbers[i-1].Position || accepted.Field!=numbers[i-1].Field ||
+                !series.OwnsCommand(number,basis.Original,accepted.Id,accepted.Field,numbers[i-1])))return null;
+            if(accepted.Completion.IsCompleted && (!OwnFinancialRootReceipt(burst,accepted,recorded:false,out var receipt) ||
+                (i==0 ? !OwnFinancialRootText(burst,accepted,receipt!) :
+                    !series.OwnsReceipt((SqlFinancialGraphCommand)accepted.Command.Adapter,receipt!,_scopedSession))))return null;
+        }
+        return new(prepared,original,row,row.Source,numbers.ToArray());
+    }
+
+    private bool PassiveCompanyColorCurrent(ScopedCellBurst burst,PassiveCompanyColor? captured=null) =>
+        CapturePassiveCompanyColor(burst) is {} live && (captured is null ||
+            ReferenceEquals(captured.Command,live.Command) && ReferenceEquals(captured.Original,live.Original) &&
+            ReferenceEquals(captured.Row,live.Row) && ReferenceEquals(captured.Source,live.Source) &&
+            captured.Numbers.SequenceEqual(live.Numbers,ReferenceEqualityComparer.Instance));
+
     // Only the ordinary parent KP owns this first narrow passive handoff.
     // No held-read lease may have been consumed for another editor already.
     private bool PassiveFinancialWriterCurrent(ScopedCellBurst burst) =>
         _isKp && burst is {FinancialRootBasis:{ } parent,CostTabOwner:null,AddressedPurchaseLane:false,
             LinkedPriceSeries:null,Arrival:null,PurchasePair:null,
-            FinancialReservations:{Count:>0},CompanyRows:{Count:>0}} && !HasFinancialRootNotes(burst) &&
+            FinancialReservations:{ } slots,CompanyRows:{Count:>0}} &&
+        (HasFinancialRootNotes(burst)?PassiveCompanyColorCurrent(burst,_financialRootPassive?.ColorNavigation):slots.Count>0) &&
         (burst.SupersededOwnRead is null || _financialRootPassive is {Active:true} cross &&
             ReferenceEquals(cross.Burst,burst) && InputVisitCurrent(burst.SupersededOwnRead)) &&
         FinancialRootBasisCurrent(parent,"estimate") && burst.FinancialRootOriginRows is not null &&
@@ -525,6 +575,8 @@ public partial class EstimateView
         if(_financialRootPassive is {} existing)
         {
             if(!ReferenceEquals(existing.Burst,burst) || !existing.Current)return false;
+            if(existing.ColorNavigation is not null)
+                return burst.SupersededOwnRead is null && FinancialRootPanel(mode) is not null && Content is Grid;
             if(!existing.PaintAttempted)
                 return mode=="estimate" && _visibleEstimateMode==existing.Target.Mode ||
                     mode==existing.Target.Mode && _visibleEstimateMode=="estimate";
@@ -539,15 +591,27 @@ public partial class EstimateView
                     CapturePassiveFinancialTarget(burst,mode) is not null);
         }
         return _visibleEstimateMode=="estimate" && burst.FinancialRootOriginVisit==_scopedEstimateVisit &&
-            ExactPassiveFinancialTarget(burst,mode) is not null &&
-            Content is Grid;
+            (HasFinancialRootNotes(burst)?FinancialRootPanel(mode) is not null && mode!="estimate":
+                ExactPassiveFinancialTarget(burst,mode) is not null) && Content is Grid;
     }
 
     private Action? BeginFinancialRootPassiveMove(string mode)
     {
         if(!CanNavigateFinancialRootPassive(mode) || _scopedCellBurst is not {} burst)return null;
         var state=_financialRootPassive;
-        if(state is null)
+        if(state is null && HasFinancialRootNotes(burst))
+        {
+            if(CapturePassiveCompanyColor(burst) is not {} color || FinancialRootPanel(mode) is not {} panel ||
+                EstimateGrid.ItemsSource is not {} rows || _scopedEstimateIdentity is not {} identity || _scopedCells is not {} cells)return null;
+            var metadata=_doc;var session=_scopedSession;
+            bool Owner()=>PassiveFinancialWriterCurrent(burst) && ReferenceEquals(metadata,_doc) && session==_scopedSession &&
+                ReferenceEquals(identity,_scopedEstimateIdentity) && ReferenceEquals(cells,_scopedCells) &&
+                ReferenceEquals(rows,EstimateGrid.ItemsSource) && PassiveCompanyColorCurrent(burst,color);
+            var visits=new AcceptedCostVisits(()=>(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit),
+                page=>FinancialRootPanel(page)?.IsVisible==true,()=>_totalsFeedVisit);
+            state=new(burst,new(mode,null,panel,null,null,null),session,visits,Owner){ColorNavigation=color,Sealed=true};
+        }
+        else if(state is null)
         {
             if(ExactPassiveFinancialTarget(burst,mode) is not {} target || EstimateGrid.ItemsSource is not {} rows ||
                 _scopedEstimateIdentity is not {} identity)return null;
@@ -614,8 +678,8 @@ public partial class EstimateView
         (field!="qty" || SqlFormulaKeyEvidence.Read(a.Sale.Formulas,"qty").Value is null);
 
     private bool CrossFinancialRootModeCurrent(ScopedCellBurst burst,string mode) =>
-        _financialRootPassive is {Active:true} cross && ReferenceEquals(cross.Burst,burst) &&
-        ReferenceEquals(CrossFinancialRootOffer(mode,cross.Target.Basis),burst);
+        _financialRootPassive is {Active:true,Target.Basis:{} target} cross && ReferenceEquals(cross.Burst,burst) &&
+        ReferenceEquals(CrossFinancialRootOffer(mode,target),burst);
 
     private CrossFinancialParentImage? CaptureReturnedFinancialParent(PassiveFinancialRoot cross)
     {
@@ -682,7 +746,7 @@ public partial class EstimateView
 
     private bool TryStartFinancialRootCrossPaint()
     {
-        if(_financialRootPassive is not {PaintAttempted:false} cross || !cross.Current ||
+        if(_financialRootPassive is not {PaintAttempted:false,ColorNavigation:null,Target.Basis:{} targetBasis} cross || !cross.Current ||
             _visibleEstimateMode!=cross.Target.Mode || _refreshing || _reloadCancellation is not null ||
             cross.Burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
             cross.Burst.FinancialReservations is not [var prior] || prior.Field is not ("qty" or "price") ||
@@ -696,7 +760,7 @@ public partial class EstimateView
         try
         {
             using var timing=StartupTrace.Measure("financial_root_cross_warm_prepare");
-            cross.Paint=PrepareCrossFinancialRootPaint(cross.Burst,cross.Target.Basis,cross.Target.Mode);
+            cross.Paint=PrepareCrossFinancialRootPaint(cross.Burst,targetBasis,cross.Target.Mode);
             if(cross.Paint is {} paint)CrossFinancialRootPaintReady(cross.Burst,paint);
             else cross.PaintAttempted=false; // unsupported adapter left the warm baseline intact
             return cross.Paint is not null;
@@ -893,13 +957,13 @@ public partial class EstimateView
     private bool CanBeginFinancialRootReadback(ScopedCellBurst burst,long id,string mode) =>
         burst.FinancialRootBasis is {} basis &&
         (FinancialRootBasisCurrent(basis,mode) ||
-            _financialRootPassive is {Active:true} cross && ReferenceEquals(cross.Burst,burst) &&
+            _financialRootPassive is {Active:true,Target.Basis:{} target} cross && ReferenceEquals(cross.Burst,burst) &&
             cross.Target.Mode==mode &&
-            (CrossFinancialRootTargetAvailable(cross.Target.Basis,id,"price") ||
-                CrossFinancialRootTargetAvailable(cross.Target.Basis,id,"purchase_price") ||
-                CrossFinancialRootTargetAvailable(cross.Target.Basis,id,"qty") ||
-                CrossFinancialRootTargetAvailable(cross.Target.Basis,id,"work_cost") ||
-                CrossFinancialRootTargetAvailable(cross.Target.Basis,id,"work_sell"))) &&
+            (CrossFinancialRootTargetAvailable(target,id,"price") ||
+                CrossFinancialRootTargetAvailable(target,id,"purchase_price") ||
+                CrossFinancialRootTargetAvailable(target,id,"qty") ||
+                CrossFinancialRootTargetAvailable(target,id,"work_cost") ||
+                CrossFinancialRootTargetAvailable(target,id,"work_sell"))) &&
         FinancialRootReservationSlot(burst,id) &&
         (basis.FinancialRoots!.CanReserve(basis.Original,id,"price") ||
             basis.FinancialRoots.CanReserve(basis.Original,id,"purchase_price") || basis.FinancialRoots.CanReserve(basis.Original,id,"qty") ||
