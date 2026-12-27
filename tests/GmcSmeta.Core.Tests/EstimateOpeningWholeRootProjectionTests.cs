@@ -132,7 +132,14 @@ public sealed class EstimateOpeningWholeRootProjectionTests
         Assert.Equal(2,emptyBranch.Length);
         var empty=emptyBranch[0].Split("IF @openingRootCount=0 BEGIN",StringSplitOptions.None);
         Assert.Equal(2,empty.Length);
-        Assert.Contains("SET @openingRootCount=@@ROWCOUNT;",empty[0]);
+        Assert.Contains("DECLARE @openingRootCount int=0;",empty[0]);
+        Assert.Contains("IF EXISTS(SELECT 1 FROM @openingOwner) BEGIN",empty[0]);
+        var ownerBranch=empty[0].Split("IF EXISTS(SELECT 1 FROM @openingOwner) BEGIN",StringSplitOptions.None);
+        Assert.Equal(2,ownerBranch.Length);
+        Assert.DoesNotContain("INSERT INTO @openingRootKeys",ownerBranch[0]);
+        Assert.Contains("INSERT INTO @openingRootKeys",ownerBranch[1]);
+        Assert.Contains("SET @openingRootCount=@@ROWCOUNT;",ownerBranch[1]);
+        Assert.EndsWith("END;",ownerBranch[1].Trim());
         Assert.Contains("SELECT TOP (@rootLimit) pm.epoch",empty[1]);
         Assert.Contains("WHERE 1=0 ORDER BY p.id;",empty[1]);
         Assert.DoesNotContain("HASH JOIN",empty[1]);

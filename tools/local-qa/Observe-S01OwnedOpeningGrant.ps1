@@ -98,13 +98,13 @@ $openingWhere=$openingOriginal.Substring($openingOriginal.IndexOf('WHERE c.id=@c
 $rootIndex=$openingWhere.IndexOf(' AND p.parent_id IS NULL')
 $openingInsert+=$openingWhere.Substring(0,$rootIndex).Replace(' '+$rootVisible,'')+' '+$openingEdges
 $openingRows=$openingFields+' FROM @openingOwner pm JOIN dbo.contracts c ON c.id=pm.id JOIN dbo.systems sy ON sy.contract_id=c.id JOIN dbo.positions p ON p.system_id=sy.id WHERE ISNULL(p.out_of_kp,0)=0'+$openingWhere.Substring($rootIndex).Replace(' '+$openingEdges,'')
-$openingRootDeclare='DECLARE @openingRootKeys TABLE (id bigint NOT NULL PRIMARY KEY);DECLARE @openingIncoming TABLE (id bigint NOT NULL PRIMARY KEY);DECLARE @openingRootCount int;'
+$openingRootDeclare='DECLARE @openingRootKeys TABLE (id bigint NOT NULL PRIMARY KEY);DECLARE @openingIncoming TABLE (id bigint NOT NULL PRIMARY KEY);DECLARE @openingRootCount int=0;'
 $openingEmpty=$openingRows.Substring(0,$openingRows.IndexOf(' WHERE ISNULL(p.out_of_kp,0)=0'))+' WHERE 1=0 ORDER BY p.id'
 $openingRootKeys='INSERT INTO @openingRootKeys (id) SELECT TOP (@rootLimit) p.id FROM @openingOwner pm JOIN dbo.systems sy ON sy.contract_id=pm.id JOIN dbo.positions p ON p.system_id=sy.id WHERE ISNULL(p.out_of_kp,0)=0 AND p.parent_id IS NULL AND p.stage_src IS NULL'
 $openingIncoming='INSERT INTO @openingIncoming (id) SELECT k.id FROM @openingRootKeys k INNER HASH JOIN dbo.positions ch ON ch.parent_id=k.id UNION SELECT k.id FROM @openingRootKeys k INNER HASH JOIN dbo.positions ch ON ch.stage_src=k.id'
 $openingPositionEdges='AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id)'
 $openingKeyed=$openingFields+' FROM @openingRootKeys k JOIN dbo.positions p ON p.id=k.id JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id JOIN @openingOwner pm ON pm.id=c.id WHERE NOT EXISTS(SELECT 1 FROM @openingIncoming child WHERE child.id=p.id)'+$openingWhere.Substring($rootIndex).Replace(' '+$openingEdges,'').Replace(' AND p.parent_id IS NULL AND p.stage_src IS NULL','').Replace(' '+$openingPositionEdges,'')
-$openingNew=$openingDeclare+';'+$openingInsert+';'+$openingRootDeclare+$openingRootKeys+';SET @openingRootCount=@@ROWCOUNT;IF @openingRootCount=0 BEGIN '+$openingEmpty+';END ELSE IF @openingRootCount<@rootLimit BEGIN '+$openingIncoming+';'+$openingKeyed+';END ELSE BEGIN '+$openingRows+';END;'
+$openingNew=$openingDeclare+';'+$openingInsert+';'+$openingRootDeclare+'IF EXISTS(SELECT 1 FROM @openingOwner) BEGIN '+$openingRootKeys+';SET @openingRootCount=@@ROWCOUNT;END;IF @openingRootCount=0 BEGIN '+$openingEmpty+';END ELSE IF @openingRootCount<@rootLimit BEGIN '+$openingIncoming+';'+$openingKeyed+';END ELSE BEGIN '+$openingRows+';END;'
 Register-Template 'opening.original' $openingOriginal
 Register-Template 'opening.owner' $openingInsert
 Register-Template 'opening.rows' $openingRows

@@ -1328,7 +1328,8 @@ internal static class SqlPlainPositionRead
     private static readonly string EstimateOpeningKeys = """
         DECLARE @openingRootKeys TABLE (id bigint NOT NULL PRIMARY KEY);
         DECLARE @openingIncoming TABLE (id bigint NOT NULL PRIMARY KEY);
-        DECLARE @openingRootCount int;
+        DECLARE @openingRootCount int=0;
+        IF EXISTS(SELECT 1 FROM @openingOwner) BEGIN
         INSERT INTO @openingRootKeys (id)
         SELECT TOP (@rootLimit) p.id FROM @openingOwner pm JOIN dbo.systems sy ON sy.contract_id=pm.id
         JOIN dbo.positions p ON p.system_id=sy.id WHERE ISNULL(p.out_of_kp,0)=0 AND
@@ -1356,7 +1357,9 @@ internal static class SqlPlainPositionRead
             .Replace("AND "+NoIncomingPosition,"",StringComparison.Ordinal) + " ORDER BY p.id;";
 
     internal static readonly string EstimateOpeningProjectionSql = EstimateOpeningOwnerSql + "\n" +
-        EstimateOpeningKeys + "\nSET @openingRootCount=@@ROWCOUNT;\nIF @openingRootCount=0 BEGIN\n" +
+        // An absent owner cannot produce a root: skip even the bounded probe
+        // rather than rely on the optimizer to start the join from an empty map.
+        EstimateOpeningKeys + "\nSET @openingRootCount=@@ROWCOUNT;\nEND;\nIF @openingRootCount=0 BEGIN\n" +
         EstimateOpeningEmptyRows + "\nEND ELSE IF @openingRootCount<@rootLimit BEGIN\n" +
         EstimateOpeningIncoming + "\n" + EstimateOpeningKeyedRows +
         "\nEND ELSE BEGIN\n"+ EstimateOpeningFallbackRows + "\nEND;";
