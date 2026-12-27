@@ -1,3 +1,11 @@
+## S-01 — 27.12 — двенадцатая пачка: cold FIFO, 30/30 native, fixed stage complete
+
+- Common company FIFO kickoff via existing Dispatcher.Background only after immediate native reservation/visible overlay/close fences; actual fresh mixed 2 forward/4 own Undo/2 own Redo, full graph32566, journal8 PASS. Direct cold Enter33.23/warm6.71ms, next editor8.98, projection18.26 before ACK; bounded A1942 accepted. Prior separate cold trace 109.80ms, not a global timing claim.
+- Ordinary 2500 fresh indexed strict fixture (existing reviewed installer + CanSeek preflight) 30/30 six columns actual WPF UI/durable own receipts, own Undo30, journal60 and native/control restored, A1941 accepted. Latency RED A1938: Enter p95/max96.09/225.98, next223.90/240.21ms, cold qty/price and row21 dispatcher wait200.6ms; no replay.
+- A1937 fixed stage complete fresh real first594.2ms, ready2011.2ms, viewport12+4 readonly, tail2486≤64, exact owner/checkpoint/J0. A1943 bulk native WPF Del refused pre-gesture at real CanRemove/keyboard, post-read CT0/journal0; native PASS A1935 retained, UI remains open.
+- Opening SQL prebuild candidate timed out at guarded text-bearing eligible-key INSERT, RESOURCE_SEMAPHORE request28680KB after >92s; SQL -2, small shape exact, large not proved. Reverted before common build. Next numeric keys then separately bounded display metadata.
+- Final Release 0 errors/599 warnings, Core128/128, strict Pilot0/1; product +21/−5. Three narrow acceptance records moved, six parent, 28 numbered+7 phase audit remain. No release/version.
+
 ## S-01 — 27.12 — одиннадцатая пачка: cold trace, absent owner, native bulk Del
 
 - A1940: skip absent owner root scan, final fresh small old507→103 reads (prior candidate10266); large real first762.9/ready1379.8ms, old586246 reads/4804ms CPU→796/107ms, exact 167668 native cells four differential modes, journal/CT0→0, poll errors0. Wide split candidate (130168KB grant/26204 reads) reverted before main; final keyed86416KB used3592, memory still open A1930.
