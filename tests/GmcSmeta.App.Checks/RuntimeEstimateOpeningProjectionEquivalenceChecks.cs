@@ -63,6 +63,13 @@ internal static class RuntimeEstimateOpeningProjectionEquivalenceChecks
             Need(before.Count==CandidateCount && ninth.Count==CandidateCount && after.Count==CandidateCount,"Whole-owner eligibility differs from exact full candidate set.");
             for(int i=0;i<before.Count;i++) Need(before[i].SequenceEqual(ninth[i]) && ninth[i].SequenceEqual(after[i]),"Raw old/ninth/new native ordinal differs.");
 
+            // The one-key probe forces the key-table sentinel branch. Neither
+            // that branch nor the full key-set path can hide extra/absent rows.
+            var overflowBefore=ReadRaw(ninthSql,1);
+            var overflowAfter=ReadRaw(newSql,1);
+            Need(overflowBefore.Count==1 && overflowAfter.Count==1 &&
+                overflowBefore[0].SequenceEqual(overflowAfter[0]),"Overflow fallback differs from original projection.");
+
             var whole=new ProjectionCapture();var wholeBudget=new SqlFeedProjectionBudget();
             watch.Restart();Need(SqlPositionFeedProjection.TryReadEstimateOpening(conn,tx,document,ids,epoch,wholeBudget,token,whole.Add),"Production whole-owner proof refused.");
             double wholeMs=watch.Elapsed.TotalMilliseconds;
@@ -73,15 +80,15 @@ internal static class RuntimeEstimateOpeningProjectionEquivalenceChecks
                     token,keyedBudget,schema32Fixture:true,includeEstimateFields:true,ownedRoots:OwnedRootProjection.Estimate));
             double keyedMs=watch.Elapsed.TotalMilliseconds;
             Need(whole.Notes.Count==CandidateCount && wholeBudget.Bytes==keyedBudget.Bytes && whole.Same(keyed),"Whole and keyed decoded identity, text or numeric proof differs.");
-            Console.WriteLine($"ESTIMATE_OPEN_WHOLE_EQUIVALENCE rows={CandidateCount} raw_columns=25 raw_cells={CandidateCount*25} numeric={whole.Numbers.Count} text={whole.Text.Count} same_snapshot=true same_raw=true same_keyed=true old_ms={oldMs:F1} ninth_ms={ninthMs:F1} new_ms={newMs:F1} whole_ms={wholeMs:F1} keyed_ms={keyedMs:F1}");
+            Console.WriteLine($"ESTIMATE_OPEN_WHOLE_EQUIVALENCE rows={CandidateCount} raw_columns=25 raw_cells={CandidateCount*25} numeric={whole.Numbers.Count} text={whole.Text.Count} same_snapshot=true same_raw=true same_keyed=true overflow_fallback=true old_ms={oldMs:F1} ninth_ms={ninthMs:F1} new_ms={newMs:F1} whole_ms={wholeMs:F1} keyed_ms={keyedMs:F1}");
             return 0;
 
-            List<SqlWriteValue[]> ReadRaw(string sql)
+            List<SqlWriteValue[]> ReadRaw(string sql,int? limit=null)
             {
                 using var command=new SqlCommand(sql,conn,tx);
                 command.Parameters.Add("@contract",SqlDbType.BigInt).Value=(long)document;
                 command.Parameters.Add("@mask",SqlDbType.Int).Value=(int)SqlPositionFeedProjection.EstimateDraftFields;
-                command.Parameters.Add("@rootLimit",SqlDbType.Int).Value=CandidateCount+1;
+                command.Parameters.Add("@rootLimit",SqlDbType.Int).Value=limit??CandidateCount+1;
                 using var cancel=SqlReadCancellation.Register(command,token);
                 using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(command,token);
                 Need(reader.FieldCount==25,"Wrong raw opening projection shape.");

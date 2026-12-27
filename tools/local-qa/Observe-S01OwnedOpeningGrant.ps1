@@ -98,9 +98,18 @@ $openingWhere=$openingOriginal.Substring($openingOriginal.IndexOf('WHERE c.id=@c
 $rootIndex=$openingWhere.IndexOf(' AND p.parent_id IS NULL')
 $openingInsert+=$openingWhere.Substring(0,$rootIndex).Replace(' '+$rootVisible,'')+' '+$openingEdges
 $openingRows=$openingFields+' FROM @openingOwner pm JOIN dbo.contracts c ON c.id=pm.id JOIN dbo.systems sy ON sy.contract_id=c.id JOIN dbo.positions p ON p.system_id=sy.id WHERE ISNULL(p.out_of_kp,0)=0'+$openingWhere.Substring($rootIndex).Replace(' '+$openingEdges,'')
+$openingRootDeclare='DECLARE @openingRootKeys TABLE (id bigint NOT NULL PRIMARY KEY);DECLARE @openingIncoming TABLE (id bigint NOT NULL PRIMARY KEY);'
+$openingRootKeys='INSERT INTO @openingRootKeys (id) SELECT TOP (@rootLimit) p.id FROM @openingOwner pm JOIN dbo.systems sy ON sy.contract_id=pm.id JOIN dbo.positions p ON p.system_id=sy.id WHERE ISNULL(p.out_of_kp,0)=0 AND p.parent_id IS NULL AND p.stage_src IS NULL'
+$openingIncoming='INSERT INTO @openingIncoming (id) SELECT k.id FROM @openingRootKeys k INNER HASH JOIN dbo.positions ch ON ch.parent_id=k.id UNION SELECT k.id FROM @openingRootKeys k INNER HASH JOIN dbo.positions ch ON ch.stage_src=k.id'
+$openingPositionEdges='AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id)'
+$openingKeyed=$openingFields+' FROM @openingRootKeys k JOIN dbo.positions p ON p.id=k.id JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id JOIN @openingOwner pm ON pm.id=c.id WHERE NOT EXISTS(SELECT 1 FROM @openingIncoming child WHERE child.id=p.id)'+$openingWhere.Substring($rootIndex).Replace(' '+$openingEdges,'').Replace(' AND p.parent_id IS NULL AND p.stage_src IS NULL','').Replace(' '+$openingPositionEdges,'')
+$openingNew=$openingDeclare+';'+$openingInsert+';'+$openingRootDeclare+$openingRootKeys+';IF @@ROWCOUNT<@rootLimit BEGIN '+$openingIncoming+';'+$openingKeyed+';END ELSE BEGIN '+$openingRows+';END;'
 Register-Template 'opening.original' $openingOriginal
 Register-Template 'opening.owner' $openingInsert
 Register-Template 'opening.rows' $openingRows
+Register-Template 'opening.root.keys' $openingRootKeys
+Register-Template 'opening.incoming' $openingIncoming
+Register-Template 'opening.keyed' $openingKeyed
 $meta='SELECT c.id,c.object_id,c.kind,c.number,c.[date],c.name,c.locked,c.stage_of,c.stage_no,c.stage_rest,c.kp_phase,c.base_contract_id,c.[order],c.company_id'
 $archive=',(SELECT CONVERT(nvarchar(32),m.[value]) FROM dbo.meta m WHERE m.[key]=N''gmc_kp_archived:'' + CONVERT(nvarchar(32),c.id))'
 $suffix=' WHERE c.id=@contract ORDER BY c.object_id,c.[order],c.id'
@@ -204,7 +213,10 @@ if($SelfCheck){
     $matched=Resolve-Statement ($openingPrefix+$windowsRaw) 86 4972
     if($openingPrefix.Length -ne 43 -or $windowsRaw.TrimEnd(';').Length -ne 2444 -or $matched.chars -ne 2407 -or $matched.name -ne 'opening.original'){throw 'Whole owner opening offset recognition failed'}
     if((Resolve-Statement ($openingRows.Replace('ch.stage_src=p.id','ch.stage_src=0')) 0 -1).name -ne 'unclassified'){throw 'Changed incoming guard was classified'}
-    foreach($part in $openingInsert,$openingRows){if((Resolve-Statement $part 0 -1).name -notin 'opening.owner','opening.rows'){throw 'New owner/root SQL not classified'}}
+    if((Resolve-Statement ($openingIncoming.Replace('ON ch.stage_src=k.id','ON ch.stage_src IS NULL')) 0 -1).name -ne 'unclassified'){throw 'Changed incoming set was classified'}
+    foreach($part in $openingInsert,$openingRows,$openingRootKeys,$openingIncoming,$openingKeyed){
+        if((Resolve-Statement $part 0 -1).name -notin 'opening.owner','opening.rows','opening.root.keys','opening.incoming','opening.keyed'){throw 'New owner/root SQL not classified'}
+    }
     $private=Resolve-Statement $batch 0 (($prefix.Length-1)*2)
     if($private.name -ne 'unclassified' -or $null -ne $private.statement){throw 'Unclassified statement was exposed'}
     $xml=@'
@@ -392,6 +404,9 @@ FROM sys.dm_exec_query_stats qs CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) 
    WHEN normal.s IN (@openingOld,@openingOld+';') THEN 'opening.original'
    WHEN normal.s IN (@openingOwner,@openingOwner+';') THEN 'opening.owner'
    WHEN normal.s IN (@openingFetch,@openingFetch+';') THEN 'opening.rows'
+   WHEN normal.s IN (@openingRootKeys,@openingRootKeys+';') THEN 'opening.root.keys'
+   WHEN normal.s IN (@openingIncoming,@openingIncoming+';') THEN 'opening.incoming'
+   WHEN normal.s IN (@openingKeyed,@openingKeyed+';') THEN 'opening.keyed'
    WHEN normal.s IN (@oldNative,@oldNative+';',@oldIdentity,@oldIdentity+';') THEN 'estimate.positions'
    WHEN normal.s IN (@keyed,@keyed+';') THEN 'estimate.positions.keys'
    WHEN normal.s IN (@newNative,@newNative+';',@newIdentity,@newIdentity+';') THEN 'estimate.positions.ordered' END)) chosen(route)
@@ -419,6 +434,9 @@ ORDER BY qs.last_execution_time DESC;
         Add-Parameter $cmd '@openingOld' NVarChar $openingOriginal 4096
         Add-Parameter $cmd '@openingOwner' NVarChar $openingInsert 4096
         Add-Parameter $cmd '@openingFetch' NVarChar $openingRows 4096
+        Add-Parameter $cmd '@openingRootKeys' NVarChar $openingRootKeys 4096
+        Add-Parameter $cmd '@openingIncoming' NVarChar $openingIncoming 4096
+        Add-Parameter $cmd '@openingKeyed' NVarChar $openingKeyed 4096
         Add-Parameter $cmd '@openingPrefix' NVarChar $openingPrefix 80
         Add-Parameter $cmd '@openingDeclare' NVarChar $openingDeclare 200
         Add-Parameter $cmd '@oldNative' NVarChar ($estimateFields+$estimateNative+$estimateOld) 512
@@ -479,7 +497,7 @@ function Compare-NativeRows([ValidateSet('estimate','smr','graph','opening')][st
             $before='DECLARE @r0 bigint,@c0 bigint,@r1 bigint,@c1 bigint;SELECT @r0=logical_reads,@c0=cpu_time'+$counter
             $middle='SELECT @r1=logical_reads,@c1=cpu_time'+$counter
             $after='SELECT @r1-@r0,@c1-@c0,logical_reads-@r1,cpu_time-@c1'+$counter
-            $cmd.CommandText=$before+$openingOriginal+';'+$middle+$openingDeclare+';'+$openingInsert+';'+$openingRows+';'+$after
+            $cmd.CommandText=$before+$openingOriginal+';'+$middle+$openingNew+$after
         }else{
             $kind='financial_graph_position_parity';Add-Parameter $cmd '@id' BigInt $Document
             # Same @owners as SqlLinkedFinancialGraph.BatchSql, including all physical stages.
@@ -509,7 +527,10 @@ function Compare-NativeRows([ValidateSet('estimate','smr','graph','opening')][st
             if($bytes -gt 64MB){throw 'Parity fixture text budget exceeded'}
             $original.Add($row)
         }
-        if($original.Count -ne $ExpectedRows -or !$r.NextResult() -or $r.FieldCount -ne $shape.Count){throw 'Invalid result sets'}
+        # Opening eligibility may intentionally refuse every root (linked owner,
+        # signed/archived document) or only some roots. Compare the exact returned
+        # set, not a coerced visible-root count. The visible count still bounds it.
+        if(($Mode -ne 'opening' -and $original.Count -ne $ExpectedRows) -or !$r.NextResult() -or $r.FieldCount -ne $shape.Count){throw 'Invalid result sets'}
         for($i=0;$i -lt $shape.Count;$i++){
             if(![string]::Equals($shape[$i],($r.GetName($i)+'|'+$r.GetDataTypeName($i)),[StringComparison]::Ordinal)){throw 'Native shape differs'}
         }

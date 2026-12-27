@@ -36,13 +36,15 @@ internal static class SqlPlainPositionRead
           {{lockPredicate}} AND ISNULL(c.stage_rest,0)=0 AND o.archived=0
         """ + " " + ActiveKpArchive;
     private const string NoIncomingContract = "NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)";
+    private const string NoIncomingPosition = "NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)";
+    private const string PlainRootShape = "p.parent_id IS NULL AND p.stage_src IS NULL";
     private const string NoProcurement = "AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)";
     private const string NoShipmentHistory = "NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)";
     private const string NoMovementHistory = "NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)";
     private const string PlainPositionEligibility = $"""
-          AND p.parent_id IS NULL AND p.stage_src IS NULL
+          AND {PlainRootShape}
           AND {NoIncomingContract}
-          AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)
+          AND {NoIncomingPosition}
           AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
           AND {NoShipmentHistory}
           AND {NoMovementHistory}
@@ -56,7 +58,7 @@ internal static class SqlPlainPositionRead
     private static string SplitIndependentIncomingEdges(string predicate) => predicate
         .Replace(NoIncomingContract,
             "NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id) AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)",StringComparison.Ordinal)
-        .Replace("NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)",
+        .Replace(NoIncomingPosition,
             "NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id)",StringComparison.Ordinal);
 
     // The legal plan workbook has its own exact owner and proves the
@@ -1299,17 +1301,57 @@ internal static class SqlPlainPositionRead
         PlainOwnerEligibility.Replace("{{lockPredicate}}","AND ((@mask & 93)=0 OR c.locked=0)",StringComparison.Ordinal) +
         " AND " + SplitIndependentIncomingEdges(NoIncomingContract) + ";";
 
-    internal static readonly string EstimateOpeningProjectionSql = EstimateOpeningOwnerSql + "\n" +
-        WithProjectionColumns(CandidateColumns,includeEstimateFields:true,includeCostNote:false,includeManualArea:false,
+    private static readonly string EstimateOpeningFields = WithProjectionColumns(CandidateColumns,
+            includeEstimateFields:true,includeCostNote:false,includeManualArea:false,
             allowIneligible:true,literalDisplay:false,literalFinancial:false)
         .Replace("requested.mask","@mask",StringComparison.Ordinal)
         .Replace("requested.ordinal","p.id",StringComparison.Ordinal)
-        .Replace("SELECT pm.epoch,","SELECT TOP (@rootLimit) pm.epoch,",StringComparison.Ordinal) + """
+        .Replace("SELECT pm.epoch,","SELECT TOP (@rootLimit) pm.epoch,",StringComparison.Ordinal);
+
+    private static readonly string EstimateOpeningRootEligibility =
+        PlainPositionEligibility.Replace("AND "+NoIncomingContract,"",StringComparison.Ordinal);
+
+    // Keep the previous exact whole-owner SELECT as the sentinel fallback.
+    // Candidate counts are normally known from the complete same-Snapshot DTO.
+    private static readonly string EstimateOpeningFallbackRows = EstimateOpeningFields + """
          FROM @openingOwner pm JOIN dbo.contracts c ON c.id=pm.id
         JOIN dbo.systems sy ON sy.contract_id=c.id JOIN dbo.positions p ON p.system_id=sy.id
         WHERE ISNULL(p.out_of_kp,0)=0
-        """ + " " + SplitIndependentIncomingEdges(PlainPositionEligibility.Replace("AND "+NoIncomingContract,"",StringComparison.Ordinal)) +
-        " ORDER BY p.id;";
+        """ + " " + SplitIndependentIncomingEdges(EstimateOpeningRootEligibility) + " ORDER BY p.id;";
+
+    private static readonly string EstimateOpeningKeys = """
+        DECLARE @openingRootKeys TABLE (id bigint NOT NULL PRIMARY KEY);
+        DECLARE @openingIncoming TABLE (id bigint NOT NULL PRIMARY KEY);
+        INSERT INTO @openingRootKeys (id)
+        SELECT TOP (@rootLimit) p.id FROM @openingOwner pm JOIN dbo.systems sy ON sy.contract_id=pm.id
+        JOIN dbo.positions p ON p.system_id=sy.id WHERE ISNULL(p.out_of_kp,0)=0 AND
+        """ + " " + PlainRootShape + ";";
+
+    // Incoming edges are GLOBAL, including other contracts. Each equality join
+    // scans its narrow edge once instead of a clustered scan per candidate when
+    // a leading edge index is absent. Local hash hints apply only to these two
+    // joins; the optimizer is still free to plan all other joins. UNION removes
+    // duplicates and SQL equality excludes NULL exactly as both NOT EXISTS did.
+    private const string EstimateOpeningIncoming = """
+        INSERT INTO @openingIncoming (id)
+        SELECT k.id FROM @openingRootKeys k INNER HASH JOIN dbo.positions ch ON ch.parent_id=k.id
+        UNION
+        SELECT k.id FROM @openingRootKeys k INNER HASH JOIN dbo.positions ch ON ch.stage_src=k.id;
+        """;
+
+    private static readonly string EstimateOpeningKeyedRows = EstimateOpeningFields + """
+         FROM @openingRootKeys k JOIN dbo.positions p ON p.id=k.id
+        JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id
+        JOIN @openingOwner pm ON pm.id=c.id
+        WHERE NOT EXISTS(SELECT 1 FROM @openingIncoming child WHERE child.id=p.id)
+        """ + " " + EstimateOpeningRootEligibility
+            .Replace("AND "+PlainRootShape,"",StringComparison.Ordinal)
+            .Replace("AND "+NoIncomingPosition,"",StringComparison.Ordinal) + " ORDER BY p.id;";
+
+    internal static readonly string EstimateOpeningProjectionSql = EstimateOpeningOwnerSql + "\n" +
+        EstimateOpeningKeys + "\nIF @@ROWCOUNT<@rootLimit BEGIN\n" +
+        EstimateOpeningIncoming + "\n" + EstimateOpeningKeyedRows +
+        "\nEND ELSE BEGIN\n"+ EstimateOpeningFallbackRows + "\nEND;";
 
     internal static IReadOnlyList<T> ReadProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,

@@ -125,25 +125,44 @@ public sealed class EstimateOpeningWholeRootProjectionTests
         Assert.Contains("gmc_kp_archived:",sql);Assert.Contains("agreement_migration_links",sql);
         Assert.Contains("p.parent_id IS NULL AND p.stage_src IS NULL",sql);
         AssertExactSplit(sql);
-        var parts=sql.Split("SELECT TOP (@rootLimit)",StringSplitOptions.None);
+        var parts=sql.Split("DECLARE @openingRootKeys",StringSplitOptions.None);
         Assert.Equal(2,parts.Length);
-        string owner=parts[0],rows=parts[1];
+        string owner=parts[0],rootBatch=parts[1];
+        var branches=rootBatch.Split("END ELSE BEGIN",StringSplitOptions.None);
+        Assert.Equal(2,branches.Length);
+        var keyed=branches[0].Split("SELECT TOP (@rootLimit) pm.epoch",StringSplitOptions.None);
+        Assert.Equal(2,keyed.Length);
+        string keysAndEdges=keyed[0],rows=keyed[1],fallback=branches[1];
         Assert.Contains("INSERT INTO @openingOwner (id,epoch)",owner);
         Assert.Contains("SELECT c.id,pm.epoch FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id",owner);
-        Assert.Contains("FROM @openingOwner pm JOIN dbo.contracts c ON c.id=pm.id",rows);
-        Assert.Contains("JOIN dbo.systems sy ON sy.contract_id=c.id JOIN dbo.positions p ON p.system_id=sy.id",rows);
+        Assert.Contains("FROM @openingOwner pm JOIN dbo.contracts c ON c.id=pm.id",fallback);
+        Assert.Contains("JOIN dbo.systems sy ON sy.contract_id=c.id JOIN dbo.positions p ON p.system_id=sy.id",fallback);
+        Assert.Contains("SELECT TOP (@rootLimit) p.id FROM @openingOwner pm JOIN dbo.systems sy ON sy.contract_id=pm.id",keysAndEdges);
+        Assert.Contains("JOIN dbo.positions p ON p.system_id=sy.id WHERE ISNULL(p.out_of_kp,0)=0 AND",keysAndEdges);
+        Assert.Contains("p.parent_id IS NULL AND p.stage_src IS NULL",keysAndEdges);
+        Assert.Contains("IF @@ROWCOUNT<@rootLimit BEGIN",keysAndEdges);
+        Assert.Contains("INSERT INTO @openingIncoming (id)",keysAndEdges);
+        Assert.Contains("SELECT k.id FROM @openingRootKeys k INNER HASH JOIN dbo.positions ch ON ch.parent_id=k.id",keysAndEdges);
+        Assert.Contains("SELECT k.id FROM @openingRootKeys k INNER HASH JOIN dbo.positions ch ON ch.stage_src=k.id",keysAndEdges);
+        Assert.Contains("UNION",keysAndEdges);Assert.DoesNotContain("UNION ALL",keysAndEdges);
+        Assert.Contains("FROM @openingRootKeys k JOIN dbo.positions p ON p.id=k.id",rows);
+        Assert.Contains("JOIN @openingOwner pm ON pm.id=c.id",rows);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM @openingIncoming child WHERE child.id=p.id)",rows);
         foreach(var invariant in new[]{SqlWriteProtocolAdmission.Fixture32SchemaPredicate,"agreement_migration_links","c.kind=N'kp'",
             "c.company_id IS NULL","c.form IN (N'',N'kp')","c.locked=0","gmc_kp_archived:","o.archived=0",SplitContractEdges})
         {
             Assert.Contains(invariant,owner);
-            Assert.DoesNotContain(invariant,rows);
+            Assert.DoesNotContain(invariant,rootBatch);
         }
-        foreach(var dependency in new[]{"ISNULL(p.out_of_kp,0)=0","p.parent_id IS NULL AND p.stage_src IS NULL",SplitPositionEdges,
-            "dbo.act_lines al","dbo.shipment_lines sl","dbo.movements m","dbo.procurement pr"})
+        foreach(var dependency in new[]{"dbo.act_lines al","dbo.shipment_lines sl","dbo.movements m","dbo.procurement pr"})
         {
             Assert.Contains(dependency,rows);
+            Assert.Contains(dependency,fallback);
             Assert.DoesNotContain(dependency,owner);
         }
+        Assert.Contains(SplitPositionEdges,fallback);
+        Assert.DoesNotContain(SplitPositionEdges,rows);
+        Assert.DoesNotContain("OPTION (",sql);
         AssertExactSplit(SqlPlainPositionRead.SummaryRootProofSql);
         AssertExactSplit(SqlPlainPositionRead.MaterialsRootProofSql);
         foreach(var table in new[]{"dbo.procurement pr","dbo.act_lines al","dbo.shipment_lines sl","dbo.movements m"})
