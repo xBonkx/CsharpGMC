@@ -65,7 +65,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         proposedName = RequireName(proposedName);
         if (current.Length < 1 || groupKey.HasValue && (!wideMaterials || sameGroups is not null) || !FitsCreationScope(current.Length, absent.Length,exactFacts is not null) ||
             !CanReassign(current, wideMaterials) || current.Any(row => row.Identity.ParentId is not null ||
-                row.LegalBase is not null || row.LegalOutOfKp == true || row.Companion?.Value is not string) ||
+                row.MaterialCompanyId is not null || row.LegalBase is not null || row.LegalOutOfKp == true || row.Companion?.Value is not string) ||
             current.Select(row => row.PositionId).Concat(absent.Select(row => row.Original.PositionId)).Distinct().Count()
                 != current.Length + absent.Length)
             throw new SqlWriteDependencyException("Недоступен полный состав закупок выделенных строк.");

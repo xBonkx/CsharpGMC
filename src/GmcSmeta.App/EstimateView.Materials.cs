@@ -1202,7 +1202,12 @@ public partial class EstimateView
              ids.All(id => headerBasis.Originals.TryGetValue(id, out var existing) &&
                  existing is { NativeParentId: null, LegalOwner: null, LegalBase: null, DocumentLocked: false,
                      LegalOutOfKp: not true, Identity.StageSourceId: null, Identity.Form.Value: "" or "kp" } &&
-                 existing.MaterialCompanyId == _doc.CompanyId)))
+                 existing.MaterialCompanyId == _doc.CompanyId) ||
+             // Mixed ordinary roots still pass the full existing mixed proof
+             // in ScopedMaterialsSupplierActionSelection after exact targets.
+             _doc.CompanyId is null && headerBasis.CanCreateSupplierRow &&
+                ids.Any(headerBasis.Originals.ContainsKey) && ids.Any(headerBasis.Absent.ContainsKey) &&
+                ids.All(id => headerBasis.Originals.ContainsKey(id) || headerBasis.Absent.ContainsKey(id))))
             rows = physicalRows;
         // A merged row keeps its whole-group proof. An explicit multi-clear never expands groups or headers.
         if (rows.Length == 0 || field == "cost_price" && rows.Length != 1 &&

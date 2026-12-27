@@ -431,7 +431,7 @@ public partial class EstimateView
         {
             var missing = ids.Count(groupBasis.Absent.ContainsKey);
             if (!SqlMaterialSupplierCreateCommand.FitsCreationScope(ids.Length - missing, missing)) return null;
-            if (missing != ids.Length && (rows.Any(r => r.IsGroup) || _materialsMode == "sup") &&
+            if (missing != ids.Length && (!groupBasis.Locked || rows.Any(r => r.IsGroup) || _materialsMode == "sup") &&
                 CaptureMixedMaterialsSupplier(groupBasis, ids, rows,
                     ScopedMaterialsReassignmentGroup(groupBasis, rows, ids, firstGroup: true)) is null) return null;
         }
@@ -542,7 +542,7 @@ public partial class EstimateView
         var grouped = groupKey.HasValue || MultipleMaterialsSupplierGroups(selection, ids);
         if ((!grouped && (_materialsMode is not ("kp" or "sup" or "same") || selection.Length != ids.Length)) ||
             basis is not { Locked: false, CanCreateSupplierRow: true, Directory: not null } ||
-            _doc is not { Kind: "kp", IsStage: false, StageRest: false } ||
+            _doc is not { Kind: "kp", CompanyId: null, IsStage: false, StageRest: false } ||
             _estimate is not { Locked: false, MoneyFromStages: false } ||
             ids.Length < 2 || !SqlMaterialSupplierCreateCommand.FitsCreationScope(0, ids.Length) ||
             !ids.Any(basis.Originals.ContainsKey) || !ids.Any(basis.Absent.ContainsKey) ||
@@ -560,10 +560,10 @@ public partial class EstimateView
         foreach (var source in sources)
         {
             if (source is not { ParentId: null, IsAreaSummary: false, Work: false } || !remaining.Remove(source.Id)) return null;
-            if (basis.Originals.TryGetValue(source.Id, out var original))
+            if (basis.Originals.TryGetValue(source.Id, out var original) && original.MaterialCompanyId is null)
                 existing.Add(original);
             else if (basis.Absent.TryGetValue(source.Id, out var absent) &&
-                absent is { Locked: false, ParentId: null, OrdinaryRootForm: not null } &&
+                absent is { Locked: false, ParentId: null, OrdinaryRootForm: not null, MaterialCompanyId: null } &&
                 markup.Originals.TryGetValue(source.Id, out var native) && MatchesScopedMaterialsMarkup(source.Id, markup))
                 missing.Add((absent, (long?)native.Sale.Identity.CatalogId.Value));
             else return null;

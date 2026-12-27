@@ -10,6 +10,12 @@ public sealed class MaterialsMixedSupplierSourceTests
             route.IndexOf("private async Task AssignScopedMaterialsSupplierAsync()", StringComparison.Ordinal)];
         Assert.Contains("_materialsMode is not (\"kp\" or \"sup\" or \"same\")", snapshot);
         Assert.Contains("HasChildren: false", snapshot);
+        Assert.Contains("CompanyId: null", snapshot);
+        Assert.Contains("original.MaterialCompanyId is null", snapshot);
+        Assert.Contains("MaterialCompanyId: null", snapshot);
+        Assert.Contains("!groupBasis.Locked || rows.Any(r => r.IsGroup)", route);
+        var selection = AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        Assert.Contains("ids.Any(headerBasis.Originals.ContainsKey) && ids.Any(headerBasis.Absent.ContainsKey)", selection);
         Assert.Contains("!remaining.Remove(source.Id)", snapshot);
         Assert.Contains("!ids.Any(basis.Originals.ContainsKey) || !ids.Any(basis.Absent.ContainsKey)", snapshot);
         Assert.Contains("MatchesScopedMaterialsMarkup(source.Id, markup)", snapshot);
