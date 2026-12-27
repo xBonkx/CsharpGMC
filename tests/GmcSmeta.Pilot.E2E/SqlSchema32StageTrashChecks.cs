@@ -236,8 +236,13 @@ internal static class SqlSchema32StageTrashChecks
         SqlWriteExecutionResult Applied(ISqlWriteAdapter adapter,SqlWriteIntent intent)
         {
             var result=Execute(adapter,intent);
-            Check(SqlWriteReceipt.IsConfirmed(intent.ClientSessionId,intent,result),
-                $"operation {intent.Kind} rejected: {result.ErrorType}/{result.SqlErrorNumber}");
+            var confirmed=SqlWriteReceipt.IsConfirmed(intent.ClientSessionId,intent,result);
+            // The outer Pilot deliberately reports exception types only.
+            // Retain safe executor classification, never conflict values,
+            // SQL text, connection data or any second submission.
+            if(!confirmed)
+                Console.WriteLine($"FAIL STAGE_TRASH kind={intent.Kind} state={result.State} error_type={result.ErrorType} sql_number={result.SqlErrorNumber} recorded={result.AlreadyRecorded} conflict={result.Conflict is not null}");
+            Check(confirmed,$"operation {intent.Kind} rejected: {result.ErrorType}/{result.SqlErrorNumber}");
             return result;
         }
         void Drift(long full,string kind,Action<SqlConnection,SqlTransaction> action)
@@ -320,11 +325,28 @@ internal static class SqlSchema32StageTrashChecks
         }
         void RunFamily(Family family,bool reverse,bool faults)
         {
+            var createOrdinal=0;
             long Create(bool rest)
             {
-                var command=SqlStageCreationCommand.CreateOwnedSchema32(nonce,
-                    Await(SqlStageCreationCommand.CaptureOwnedSchema32Async(cs,nonce,family.Full,rest)),Guid.NewGuid(),session);
-                return Await(command.ReadConfirmedCreatedIdAsync(cs,session,Applied(command,command.Intent)));
+                var ordinal=++createOrdinal;
+                var phase="capture";
+                try
+                {
+                    var command=SqlStageCreationCommand.CreateOwnedSchema32(nonce,
+                        Await(SqlStageCreationCommand.CaptureOwnedSchema32Async(cs,nonce,family.Full,rest)),Guid.NewGuid(),session);
+                    phase="execute";
+                    var result=Applied(command,command.Intent);
+                    phase="confirmed_readback";
+                    return Await(command.ReadConfirmedCreatedIdAsync(cs,session,result));
+                }
+                catch(Exception error)
+                {
+                    // Ordinal and direction describe only this synthetic
+                    // scenario. No IDs, business values or exception text.
+                    var number=error is SqlException sql?sql.Number:(int?)null;
+                    Console.WriteLine($"FAIL STAGE_TRASH create_ordinal={ordinal} rest={rest} reverse={reverse} phase={phase} error_type={error.GetType().Name} sql_number={number}");
+                    throw;
+                }
             }
             void Allocate(long stage,decimal qty)
             {
