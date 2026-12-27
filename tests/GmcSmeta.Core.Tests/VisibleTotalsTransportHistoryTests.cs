@@ -93,7 +93,7 @@ public sealed class VisibleTotalsTransportHistoryTests
         Assert.Contains("IsVisibleHeaderTotalsHistory(steps[^1].Command) && !HeaderTotalsHistoryPublished(steps[^1])", route);
         Assert.Contains("var visibleHeaderHistory = IsVisibleHeaderTotalsHistory(previous.Command);", route);
         Assert.Contains("CaptureHeaderTotalsHistoryOwner(undo, previous, prepared)", route);
-        Assert.Contains("if (visibleHeaderHistory && headerHistory is null)", route);
+        Assert.Contains("if ((visibleHeaderHistory || visibleModeHistory) && headerHistory is null)", route);
         Assert.Contains("headerHistory: headerHistory", route);
         Assert.Contains("!ReferenceEquals(header.Source,historySource) || !ReferenceEquals(header.Inverse,prepared)", route);
         Assert.Contains("ownerBeforeAdmission is not null || !header.Idle()", route);
