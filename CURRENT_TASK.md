@@ -2,6 +2,8 @@
 
 **Актуальная цель (указание владельца 27.12 18:37):** P0 №01 — все штатные цены/ячейки и группы КП, Материалов, Сводной мгновенно, без ложных блокировок и ожидания SQL. [S1_START](docs/S1_START.md): единая FIFO, допуск по реальным зависимостям, не отдельные pair-маршруты; Текущий проход — КС №01.4.11–13, затем открытые TODO по указанию владельца. Оперативная очередь 01.4.01–01.4.13 в S1_START. Совместные правки, signed docs, own Undo и неизвестный COMMIT не ослаблять; рабочую БД, release и версию не трогать. Владелец при обкатке СМР не ловит зависаний; после текущего исправления перейти к КС №01.4.11–13 и затем к любым открытым TODO. Рабочие обычные ячейки не переделывать ради унификации.
 
+- 27.12 19:58 — [A1964](docs/S1_ACCEPT_A1000.md#s01-accept-a1964) · №01.5. Исправлена отмена Enter для названия и единицы в Сводной. Общая приёмка ввода остаётся открытой.
+
 - 27.12 19:34 — [A1963](docs/S1_ACCEPT_A1000.md#s01-accept-a1963): live Totals stale editor/navigation, Summary early complete tiles, context menu and Actions admission; exact guards retained. Build and live acceptance separately.
 
 - 27.12 19:21 — [A1962](docs/S1_ACCEPT_A1000.md#s01-accept-a1962): supplier selection live root cause Work by name, owner explicitly requires supplier for монтаж too. Supplier-only exact native Work/ordinary roots and color company route; DEMO active picker helper, unlock stale status. Build/acceptance отдельно.

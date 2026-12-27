@@ -2516,7 +2516,9 @@ public partial class EstimateView
         if (!SummarySnapshotReady && !SummaryBurstScalarReady(row,column) && !SummaryGroupWorkAvailable(row,column)) { RefuseUnsubmittedSummaryInput(); return; }
         if (!SummaryCellAllowed(row, column)) { RefuseUnsubmittedSummaryInput(); return; }
         var text = editor.Text;
-        if(originalEdit?.FinancialRoot is {} root &&
+        // Name and unit carry an identity witness, never a projected number.
+        // Their exact owner is checked above and again at FIFO admission.
+        if(originalEdit is { FinancialRoot: {} root, IdentityTextField: null } &&
             (ScopedSummaryNumericField(column) is not {} rootField ||
              !TryFinancialRootProjection(root.Basis,row.PositionId,rootField,out _,out _,out var latest) ||
              !ReferenceEquals(root.Previous,latest)))

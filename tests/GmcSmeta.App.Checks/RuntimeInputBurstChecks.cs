@@ -376,7 +376,8 @@ internal static class RuntimeInputBurstChecks
             bool mixedNote=addressedOnly && Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_NOTE_MIX")=="1";
             if(mixedNote && verifyOwnUndo)throw new InvalidOperationException("Run mixed note and clear history independently");
             var ownedEvidence=owned?new OwnedAddressedPurchaseEvidence(page,cs,nonce,mixedNote):null;
-            foreach(var tab in addressedOnly?new[]{"Estimate"}:new[]{"Estimate","Materials","Summary"})
+            var summaryOnly=!owned && !addressedOnly && Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_IDENTITY_ONLY")=="1";
+            foreach(var tab in addressedOnly?new[]{"Estimate"}:summaryOnly?new[]{"Summary"}:new[]{"Estimate","Materials","Summary"})
             {
                 var t0=DateTime.UtcNow; var timer=Stopwatch.StartNew(); ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
                 Program.PumpUntil(()=>tab=="Estimate" || (tab=="Materials"?Field("_materialsLoading") is false && Field("_materialsData") is not null:Field("_summaryLoading") is false && Field("_costSummaryData") is not null),tab);
@@ -436,14 +437,18 @@ internal static class RuntimeInputBurstChecks
                             throw new InvalidOperationException("Actual first addressed purchase editor not eligible; no legacy fallback in this scenario: "+State(tab));
                     }
                 }
-                var edits=new List<Edit>(); var allowed=columns;
-                if(allowed.Length==0 || ids.Length<(addressedOnly?30:40)){failed=true;continue;}
+                var edits=new List<Edit>();
+                // Reproduce a stranded first WPF row after text followed by numeric edits.
+                var allowed=summaryOnly ? new[]{"name","unit","qty","m_ucost","m_uprice"}
+                    .Select(key=>columns.Single(c=>Key(c)==key)).ToArray() : columns;
+                int attemptsRequired=summaryOnly ? allowed.Length : 30;
+                if(allowed.Length==0 || ids.Length<attemptsRequired+(addressedOnly?0:10)){failed=true;continue;}
                 var buffered=new List<string>();var phases=new List<(string Name,double Ms)>();
                 void Emit(string line){if(addressedOnly&&!traceEnabled)buffered.Add(line);else Console.WriteLine(line);}
                 var targetLatency=new List<(string Target,double Next,double Enter)>();
                 Stopwatch? previousEnter=null;
                 object? heldLease=null;
-                for(int i=0;i<30;i++)
+                for(int i=0;i<attemptsRequired;i++)
                 {
                     if(ownedEvidence?.Unsafe()==true)break;
                     var col=mixedNote?allowed.Single(c=>c.SortMemberPath==(i%2==0?"note":"purchase")):allowed[i%allowed.Length]; var id=ids[addressedOnly?i:i+10]; var key=Key(col);
@@ -520,7 +525,17 @@ internal static class RuntimeInputBurstChecks
                     Console.WriteLine($"TARGET {tab} {group.Key} n={next.Length} next_p95_ms={next[(int)Math.Ceiling(next.Length*.95)-1]:F1} next_max_ms={next[^1]:F1} enter_max_ms={group.Max(x=>x.Enter):F1}");
                 }
                 if(Environment.GetEnvironmentVariable("GMC_INPUT_GRID_CACHE_TEST")=="1")RuntimeViewportCacheOption.Report(grid,"after_series");
-                var settle=Stopwatch.StartNew(); Program.PumpUntil(()=>{Trace(tab,"settle",0,"settle");return Idle()||ownedEvidence?.Unsafe()==true;},tab+" SQL/readback settle");
+                var settle=Stopwatch.StartNew();
+                try
+                {
+                    Program.PumpUntil(()=>{Trace(tab,"settle",0,"settle");return Idle()||ownedEvidence?.Unsafe()==true;},tab+" SQL/readback settle");
+                }
+                catch(TimeoutException)
+                {
+                    var view=grid.Items as System.ComponentModel.IEditableCollectionView;
+                    Console.WriteLine($"TIMEOUT {tab} {State(tab)} row_edit={view?.IsEditingItem} cell_edit={GridEditInteraction.EditingCellContent(grid) is not null} nested={page.NestedCacheAsyncInProgress} unsettled={page.HasUnsettledCacheWrites}");
+                    throw;
+                }
                 if(ownedEvidence?.Unsafe()==true)throw new InvalidOperationException("Owned addressed SQL/readback refused; no replay");
                 ownedEvidence?.Forward(edits.Select(e=>new OwnedAddressedPurchaseEvidence.Edit(e.Id,e.NativeField??"",e.Text)).ToArray(),mixedNote);
                 Console.WriteLine($"SETTLE {tab} utc={DateTime.UtcNow:O} ms={settle.Elapsed.TotalMilliseconds:F1} submitted={edits.Count}");
@@ -559,7 +574,7 @@ internal static class RuntimeInputBurstChecks
                     }
                 }
                 var lat=edits.Skip(1).Select(e=>e.NextMs).Order().ToArray();
-                if(lat.Length>0) Console.WriteLine($"RESULT {tab} edits={edits.Count}/30 p95_ms={lat[(int)Math.Ceiling(lat.Length*.95)-1]:F1} max_ms={lat[^1]:F1} enter_max_ms={edits.Max(e=>e.EnterMs):F1}");
+                if(lat.Length>0) Console.WriteLine($"RESULT {tab} edits={edits.Count}/{attemptsRequired} p95_ms={lat[(int)Math.Ceiling(lat.Length*.95)-1]:F1} max_ms={lat[^1]:F1} enter_max_ms={edits.Max(e=>e.EnterMs):F1}");
             }
             if(owned)Console.WriteLine($"OWNED_ADDRESSED_LATENCY budget_ms={Budget} budget_pass={ownedLatencyPassed}; readback_pass={!failed}");
             return failed?1:0;
