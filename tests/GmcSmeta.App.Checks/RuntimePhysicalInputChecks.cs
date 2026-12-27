@@ -1456,7 +1456,7 @@ internal static partial class RuntimePhysicalInputChecks
     }
 
     private static bool Gesture(DataGrid grid,object row,DataGridColumn col,Sample sample,Action? editorReady=null,bool requireVisible=false,
-        Action? enterStarting=null)
+        Action? enterStarting=null,string? normalizedExpected=null)
     {
         bool observe=editorReady is not null&&Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1";
         long locateStarted=observe?Stopwatch.GetTimestamp():0;
@@ -1521,7 +1521,8 @@ internal static partial class RuntimePhysicalInputChecks
         if(sample.Input.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,sample.Input[1..]));
         var formula=sample.Slot.Field is ("qty" or "price" or "purchase_price")?NumberText.FormulaText(sample.Input):null;
         if(!Current()||!ReferenceEquals(editor,GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)))||
-            !(formula is null?MatchesText(sample.Slot.Field,editor!.Text,sample.Input):NumberText.FormulaText(editor!.Text)==formula))
+            (normalizedExpected is not null && editor!.Text!=sample.Input)||
+            !(formula is null?MatchesText(sample.Slot.Field,editor!.Text,normalizedExpected??sample.Input):NumberText.FormulaText(editor!.Text)==formula))
         {sample.Reason="composition_or_owner_lost";Cancel();return false;}
         bool canceled=false;
         void Observe(object? _,DataGridCellEditEndingEventArgs e)
@@ -1538,7 +1539,7 @@ internal static partial class RuntimePhysicalInputChecks
         finally{grid.CellEditEnding-=Observe;if(timed)sample.EnterMs=Stopwatch.GetElapsedTime(enterStarted).TotalMilliseconds;}
         sample.Committed=sample.CommitEvents==1&&!canceled&&!cell.IsEditing&&
             GridEditInteraction.EditingCellContent(grid) is null&&MatchesText(sample.Slot.Field,Displayed(row,sample.Slot.Field),
-                formula is null?sample.Input:NumberText.Parse(sample.Input)!.Value.ToString(CultureInfo.InvariantCulture));
+                formula is null?normalizedExpected??sample.Input:NumberText.Parse(sample.Input)!.Value.ToString(CultureInfo.InvariantCulture));
         sample.Reason=sample.Committed?"committed":"commit_or_immediate_postimage_refused";
         if(!sample.Committed)Cancel();
         return sample.Committed;
