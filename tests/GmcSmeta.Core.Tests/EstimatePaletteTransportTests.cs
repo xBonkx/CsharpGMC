@@ -89,6 +89,71 @@ public sealed class EstimatePaletteTransportTests
             SqlPlainPositionRead.EstimatePalettePacketSize(conn,tx,epoch,full[..1023],exact),224));
     }
 
+    [Theory]
+    [InlineData(false,false,false)]
+    [InlineData(true,false,false)]
+    [InlineData(true,true,false)]
+    [InlineData(true,true,true)]
+    public void CompanyProcurementTransportKeepsOriginalMasksAndEligibility(bool fact,bool markup,bool plan)
+    {
+        const string values="FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal{{maskColumn}}) JOIN dbo.positions p ON p.id=requested.position_id";
+        var json="FROM "+SqlPlainPositionRead.EstimatePaletteJsonSource+" JOIN dbo.positions p ON p.id=requested.position_id";
+        var baseline=SqlPlainPositionRead.ProcurementProjectionSql(true,true,true,markup,plan,fact);
+        var candidate=SqlPlainPositionRead.ProcurementProjectionSql(true,true,true,markup,plan,fact,jsonPacket:true);
+        Assert.Equal(2,baseline.Split(values,StringSplitOptions.None).Length);
+        Assert.Equal(baseline.Replace(values,json,StringComparison.Ordinal),candidate);
+        Assert.DoesNotContain("{{targets}}",candidate);
+        Assert.Contains("requested.mask & 8192",candidate);
+        Assert.Contains("pr.supplier_id",candidate);
+        if(fact)
+        {
+            Assert.Contains("admitted.mask & 128",candidate);
+            Assert.Contains("requested.mask & ~128",candidate);
+            Assert.Contains("fact_child",candidate);
+        }
+        if(markup)Assert.Contains("p.formulas",candidate);
+        if(plan)Assert.Contains("p.purchase_price",candidate);
+    }
+
+    [Fact]
+    public void CompanyProcurementOpeningRequiresSameOwnerAndExactNativeMasks()
+    {
+        using var conn=new SqlConnection();
+        using var tx=new Transaction(conn);
+        using var next=new Transaction(conn);
+        var epoch=Guid.NewGuid();var cursor=new SqlWriteFeedCursor(epoch,19,4,43);
+        var owner=new SqlSectionIdentity(27,2,epoch,"","kp",2,null,null,"",null,null,null,false,true);
+        var exact=new SqlPlainPositionRead.CompanyRootExclusion(tx,owner,cursor);
+        var full=Enumerable.Range(1,421).Select(id=>(ContractId:27L,PositionId:(long)id)).ToArray();
+        const SqlPositionFeedFields supplier=SqlPositionFeedFields.Supplier,fact=SqlPositionFeedFields.Supplier|SqlPositionFeedFields.FactCost;
+        bool Use(SqlPlainPositionRead.CompanyRootExclusion? proof,SqlPositionFeedFields mask=fact,IReadOnlyList<(long,long)>? ids=null) =>
+            SqlPlainPositionRead.CanReadCompanyMaterialsProcurement(conn,tx,epoch,ids??full,mask,proof);
+        Assert.True(Use(exact));Assert.True(Use(exact,supplier));
+        Assert.False(Use(exact,SqlPositionFeedFields.FactCost));
+        Assert.False(Use(exact,fact|SqlPositionFeedFields.ProcurementNote));
+        Assert.False(Use(exact,ids:[]));Assert.False(Use(exact,ids:[(27,1),(27,1)]));
+        Assert.False(Use(exact,ids:[(27,1),(28,2)]));Assert.False(Use(exact,ids:[(27,0)]));
+        Assert.False(Use(null));Assert.False(Use(new(next,owner,cursor)));
+        Assert.False(Use(new(tx,owner with {CompanyId=null},cursor)));
+        Assert.False(Use(new(tx,owner with {Locked=true},cursor)));
+        Assert.False(Use(new(tx,owner with {AgreementId=3},cursor)));
+        Assert.False(Use(new(tx,owner with {BaseContractId=3},cursor)));
+        Assert.False(SqlPlainPositionRead.CanReadCompanyMaterialsProcurement(conn,tx,Guid.NewGuid(),full,fact,exact));
+        using var command=new SqlCommand();
+        SqlPlainPositionRead.BindCompanyMaterialsProcurementJson(command,[(27,3),(27,1)],fact);
+        Assert.Equal(2,command.Parameters.Count);
+        using var request=JsonDocument.Parse((string)command.Parameters["@palette"].Value);
+        var rows=request.RootElement.EnumerateArray().ToArray();
+        Assert.Equal(new[]{0,1},rows.Select(row=>row.GetProperty("ordinal").GetInt32()));
+        Assert.Equal(new long[]{3,1},rows.Select(row=>row.GetProperty("position_id").GetInt64()));
+        Assert.Equal(new[]{8320,8320},rows.Select(row=>row.GetProperty("mask").GetInt32()));
+        using var rejected=new SqlCommand();
+        Assert.Throws<ArgumentException>(()=>SqlPlainPositionRead.BindCompanyMaterialsProcurementJson(rejected,[(27,1)],SqlPositionFeedFields.FactCost));
+        Assert.Throws<ArgumentException>(()=>SqlPlainPositionRead.BindCompanyMaterialsProcurementJson(rejected,[(27,1),(28,2)],fact));
+        Assert.Throws<ArgumentException>(()=>SqlPlainPositionRead.BindCompanyMaterialsProcurementJson(rejected,[(27,1),(27,1)],fact));
+        Assert.Equal(0,rejected.Parameters.Count);
+    }
+
     private sealed class Transaction(DbConnection connection,IsolationLevel isolation=IsolationLevel.Snapshot) : DbTransaction
     {
         protected override DbConnection DbConnection=>connection;
