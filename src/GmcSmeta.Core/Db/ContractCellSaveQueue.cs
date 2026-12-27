@@ -177,6 +177,24 @@ public sealed class ContractCellSaveQueue
             next.FollowsConfirmedEstimateNumber(prior, predecessor.Result, otherFieldOriginal));
     }
 
+    internal Task<Receipt> EnqueueAfterOwnCostGroup(SqlWritePreparedCommand command,OrderedWriteGate.Ticket reservation,
+        (SqlPurchasePriceKeyCommand Prior,Task<Receipt> Completion)[] dependencies)
+    {
+        if(_scoped is null || command.Adapter is not SqlPurchasePriceKeyCommand next ||
+            !ReferenceEquals(command.Intent,next.Intent) || !_scoped.Owns(next.Intent) || dependencies.Length is <1 or >2 ||
+            dependencies.Select(d=>d.Prior.Field).Distinct().Count()!=dependencies.Length ||
+            dependencies.Any(d=>!_scoped.Owns(d.Prior.Intent)))
+        {
+            DiscardUnusedReservation(reservation);
+            throw new InvalidOperationException("Exact owned material group predecessors required.");
+        }
+        // Existing FIFO consumer tests actual earlier completions; it never
+        // blocks waiting on another ticket or replays an unknown COMMIT.
+        var predecessors=dependencies.ToArray();
+        return EnqueueCore(null,reservation,command,()=>predecessors.All(d=>d.Completion.IsCompletedSuccessfully &&
+            next.FollowsConfirmedOwnedSummaryGroup(d.Prior,d.Completion.Result)));
+    }
+
     // A wrong-protocol caller may discard only an unused ticket it successfully
     // transfers to itself. In particular it must not release another queue's
     // accepted prefix or a direct writer's already claimed reservation.

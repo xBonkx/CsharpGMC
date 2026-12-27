@@ -35,6 +35,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private readonly bool directMaterialsPrice;
     private readonly bool preparedGroupMoney;
     private readonly bool independentMaterialPriceGroup;
+    private readonly bool orderedSummaryMaterialPrice;
     internal bool IsPreparedBulkEstimate => preparedGroupMoney && IsOwnedFinancialSelection;
     internal bool? PreparedBulkChanged { get; }
     private readonly SqlClipboardPriceTargets? clipboardTargets;
@@ -807,6 +808,11 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         RequiresOwnedAreaClearJournalProof = (directOwnedRoot || directOwnedComponent) && field == SqlPositionNumericField.ManualArea &&
             RequiresInEstimate && (areaClearJournalHistory ??
                 (Changes(0).Price is { Expected.Value: double, Desired.Value: null }));
+        orderedSummaryMaterialPrice=IsIndependentSummaryMaterialPriceGroup && displayGroup is {IsOwnedSummary:true} &&
+            Intent.Expectations.Contains(displayGroup.Evidence) && originals.Select((_,i)=>Changes(i)).All(c=>c is
+                {Formula:{Expected.Value:null,Desired.Value:null},Price:{Desired.Value:double next}} &&
+                double.IsFinite(next) && (c.Price.Expected.Value is null ||
+                c.Price.Expected.Value is double before && double.IsFinite(before)));
         }
         // The entire physical JSON column still serializes its short read/patch/write.
         // This is a physical lock, NOT an expected whole-map value in the intent.
@@ -1617,16 +1623,86 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         !scope.ConflictsWith(other.scope) && originals.Select((o,i)=>
             SqlPlainPositionRead.SameIdentity(o.Identity,other.originals[i].Identity)).All(x=>x);
 
+    // A provisional literal postimage owns only its native scalar and logical
+    // key. Keep the stronger group-only admission bit on every projected cell;
+    // this is not an ACK, a new full selector, or an ordinary writable KP cell.
+    private bool IsOrderedSummaryMaterialPrice => orderedSummaryMaterialPrice;
+
+    // Raw cent display only: the row's publication independently matches its
+    // exact raw before-price. Do not extend scalar publication/readback admission.
+    internal EstimateEditPreview.PreparedNumberMoney? OrderedSummarySaleLiteral(long id)
+    {
+        if(!IsOrderedSummaryMaterialPrice || Field!=SqlPositionNumericField.SalePrice)return null;
+        var i=MemberIndex(id);
+        return i>=0 && Changes(i) is {Formula:{} formula,Price:{Expected.Value:double}} changes
+            ? new(originals[i].Identity,changes.Price,formula):null;
+    }
+
+    internal SqlScopedNumericCell[]? ProjectOwnedSummaryGroupNumbers() => IsOrderedSummaryMaterialPrice
+        ? originals.Select((o,i)=>new SqlScopedNumericCell(o.Identity,Field,Changes(i).Price.Desired,Changes(i).Formula!.Desired)
+            {GroupMaterialPriceOnly=independentMaterialPriceGroup}).ToArray() : null;
+
+    // The full membership evidence includes the displayed subset and, where
+    // applicable, the native supplier membership. A serial opposite field
+    // may share the physical JSON lock, not the same logical formula key.
+    internal bool FollowsOwnedSummaryGroup(SqlPurchasePriceKeyCommand prior)
+    {
+        if(!IsOrderedSummaryMaterialPrice || !prior.IsOrderedSummaryMaterialPrice ||
+            independentMaterialPriceGroup!=prior.independentMaterialPriceGroup ||
+            FixtureNonce!=prior.FixtureNonce || Intent.ProtocolEpoch!=prior.Intent.ProtocolEpoch ||
+            Intent.ClientSessionId!=prior.Intent.ClientSessionId || Intent.OperationId==prior.Intent.OperationId ||
+            Intent.AtomicGroupId==prior.Intent.AtomicGroupId || displayGroup!.Evidence!=prior.displayGroup!.Evidence ||
+            originals.Length!=prior.originals.Length)return false;
+        for(var i=0;i<originals.Length;i++)
+        {
+            var next=originals[i];var old=prior.originals[i];
+            if(!SqlPlainPositionRead.SameIdentity(old.Identity,next.Identity))return false;
+            if(Field==prior.Field && (!next.Price.Equals(prior.Changes(i).Price.Desired) ||
+                !next.Formula.Equals(prior.Changes(i).Formula!.Desired)))return false;
+        }
+        if(Field!=prior.Field)
+        {
+            var written=new HashSet<SqlWriteTarget>();var reads=new HashSet<SqlWriteTarget>();
+            return IndexIndependentTargets(prior.Intent,written,reads) && IndexIndependentTargets(Intent,written,reads);
+        }
+        // SqlWriteIntent canonically includes its own write preimages in
+        // Expectations. Those are exactly the keys chained above; every
+        // other dependency must remain identical, not be rebased.
+        var targets=Intent.Changes.Select(c=>c.Target).ToHashSet();
+        return Intent.Expectations.Where(e=>!targets.Contains(e.Target))
+            .SequenceEqual(prior.Intent.Expectations.Where(e=>!targets.Contains(e.Target)));
+    }
+
+    internal bool FollowsConfirmedOwnedSummaryGroup(SqlPurchasePriceKeyCommand prior,ContractCellSaveQueue.Receipt acknowledgement)
+    {
+        if(!FollowsOwnedSummaryGroup(prior) || !acknowledgement.Saved ||
+            acknowledgement.RequiresScopedReconciliation(Intent.ClientSessionId,prior.Intent) ||
+            acknowledgement.ScopedResult is not {} result)return false;
+        try
+        {
+            var receipt=SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId,prior.Intent,result);
+            if(receipt.GeneratedIdentity is not null)return false;
+            var confirmed=prior.AdvanceBasis(receipt);
+            return Field!=prior.Field || originals.Select((o,i)=>o.Price.Equals(confirmed[i].Price) &&
+                o.Formula.Equals(confirmed[i].Formula)).All(x=>x);
+        }
+        catch(InvalidOperationException){return false;}
+    }
+
     // Reuse the exact same native cohort proof for projection and ordered
     // readback. Different selectors may not silently overlap physical IDs.
-    internal static SqlPurchasePriceKeyCommand[][]? IndependentSummaryGroupCohorts(IEnumerable<SqlPurchasePriceKeyCommand> writers,bool includeOrdinaryScalar=false)
+    internal static SqlPurchasePriceKeyCommand[][]? IndependentSummaryGroupCohorts(IEnumerable<SqlPurchasePriceKeyCommand> writers,bool includeOrdinaryScalar=false,
+        bool includeOrderedMaterialPrices=false)
     {
         var cohorts=new Dictionary<SqlWriteExpectation,List<SqlPurchasePriceKeyCommand>>();
         var ids=new HashSet<long>();
         var scalars=new List<SqlPurchasePriceKeyCommand[]>();
         var scalarSystems=new HashSet<long>();var groupSystems=new HashSet<long>();
+        var orderedOperations=includeOrderedMaterialPrices?new HashSet<Guid>():null;
         foreach(var writer in writers)
         {
+            if(orderedOperations is not null && (!orderedOperations.Add(writer.Intent.OperationId) ||
+                orderedOperations.Count>SqlWriteQueueMode.MaxPendingCommands))return null;
             if(includeOrdinaryScalar && writer.IsIndependentSummaryLaneScalar)
             {
                 var identity=writer.originals[0].Identity;
@@ -1641,7 +1717,14 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             }
             if(cohorts.TryGetValue(writer.displayGroup!.Evidence,out var group))
             {
-                if(group.Any(prior=>!writer.CanComposeIndependentSummaryGroupWith(prior)))return null;
+                if(includeOrderedMaterialPrices && writer.IsOrderedSummaryMaterialPrice && group.All(prior=>prior.IsOrderedSummaryMaterialPrice))
+                {
+                    // Each field follows its latest native preimage, not all
+                    // historical values of that field in this exact selector.
+                    if(group.GroupBy(prior=>prior.Field).Any(field=>!writer.FollowsOwnedSummaryGroup(field.Last())) ||
+                        group.Any(prior=>prior.Intent.OperationId==writer.Intent.OperationId || prior.Intent.AtomicGroupId==writer.Intent.AtomicGroupId))return null;
+                }
+                else if(group.Any(prior=>!writer.CanComposeIndependentSummaryGroupWith(prior)))return null;
                 group.Add(writer);
             }
             else
@@ -1652,6 +1735,57 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         }
         if(scalars.Count!=0 && cohorts.Values.Any(g=>g[0].displayGroup is not {Mode:SqlCostGroupMode.System,IsCompleteOwnedSummarySystem:true} || g[0].IndependentGroupOwner is not null))return null;
         return cohorts.Values.Select(g=>g.ToArray()).Concat(scalars).ToArray();
+    }
+
+    // Display only: fold a proved cohort into opening Before and terminal
+    // After for each logical key. No synthetic receipt or history step.
+    internal static SqlWriteChange[]? TryComposeOrderedSummaryPriceChanges(IReadOnlyList<SqlPurchasePriceKeyCommand> writers)
+    {
+        if(writers.Count<2 || writers.Count>SqlWriteQueueMode.MaxPendingCommands ||
+            IndependentSummaryGroupCohorts(writers,includeOrderedMaterialPrices:true) is not [var cohort])return null;
+        var changes=new Dictionary<SqlWriteTarget,SqlWriteChange>();
+        foreach(var writer in cohort)
+        foreach(var change in writer.Intent.Changes)
+        {
+            if(changes.TryGetValue(change.Target,out var before))
+            {
+                if(!before.Desired.Equals(change.Expected))return null;
+                changes[change.Target]=new(change.Target,before.Expected,change.Desired);
+            }
+            else changes.Add(change.Target,change);
+        }
+        return changes.Values.ToArray();
+    }
+
+    // The owner supplies actual confirmed receipts in FIFO order. Every
+    // historical value is checked against its own native intent and next
+    // same-field preimage; only the last receipt per field must match SQL now.
+    internal static bool MatchesOrderedSummaryMaterialPriceReadback(SqlConnection conn,SqlTransaction tx,
+        IReadOnlyList<(SqlPurchasePriceKeyCommand Command,SqlWriteReceipt Receipt)> writes,
+        IReadOnlyDictionary<(long,string),SqlScopedNumericCell> numbers,CancellationToken token)
+    {
+        if(writes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+            IndependentSummaryGroupCohorts(writes.Select(w=>w.Command),includeOrderedMaterialPrices:true) is not {} cohorts ||
+            writes.Select(w=>w.Command.Intent.OperationId).Distinct().Count()!=writes.Count)return false;
+        try
+        {
+            var receipts=new Dictionary<Guid,SqlWriteReceipt>();
+            foreach(var (command,receipt) in writes)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!command.IsIndependentSummaryMaterialPriceGroup || receipt.GeneratedIdentity is not null ||
+                    receipt.OperationId!=command.Intent.OperationId || receipt.ClientSessionId!=command.Intent.ClientSessionId ||
+                    receipt.RequestFingerprint!=command.Intent.RequestFingerprint || receipt.Changes.Count!=command.Intent.Changes.Count)return false;
+                _=command.AdvanceBasis(receipt);
+                receipts.Add(receipt.OperationId,receipt);
+            }
+            return cohorts.All(cohort=>cohort.GroupBy(command=>command.Field).All(field=>
+            {
+                var last=field.Last();
+                return last.MatchesSummaryMaterialPriceReadback(conn,tx,receipts[last.Intent.OperationId],numbers,token);
+            }));
+        }
+        catch(InvalidOperationException){return false;}
     }
 
     // Group-only material originals are not writable KP cells. Verify their

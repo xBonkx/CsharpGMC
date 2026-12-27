@@ -2945,6 +2945,9 @@ public partial class EstimateView
             // ordinary group must prove the same typed route explicitly.
             var groupHandoff=field is ("price" or "purchase_price") &&
                 (groupPrice?.Available==true || scopedRow.IsGroup && MaterialsGroupPriceAvailable(scopedRow,field));
+            var priorGroup=groupHandoff && groupPrice?.Key is {} groupKey && _scopedCellBurst?.GroupLane is {Mode:"materials"} groupLane
+                ? groupLane.Reservations.LastOrDefault(r=>r.Key==groupKey && ReferenceEquals(r.Row,scopedRow) &&
+                    r.Field==field && r.MemberIds.SequenceEqual(ids) && CostGroupMaterialLiteral(r.Input)) : null;
             _scopedMaterialsEditor = new(scopedRow, e.Column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
                 ids.ToArray(), ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact,
                 _materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),
@@ -2958,7 +2961,8 @@ public partial class EstimateView
                 CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
                 CostCurrentQuantity = CostCurrentMaterialsQuantity(scopedRow,field,cursor),
                 FinancialRoot = financialRootOffer, RepeatQuantity=repeatQuantity,
-                NativeLiteral = repeatQuantity?.ProjectedNumber?.InputText ?? PreviousFinancialRootField(financialRootOffer?.Previous,field)?.Input,
+                NativeLiteral = priorGroup is not null ? NumberText.Normalize(priorGroup.Input) :
+                    repeatQuantity?.ProjectedNumber?.InputText ?? PreviousFinancialRootField(financialRootOffer?.Previous,field)?.Input,
                 DiscountNote = MaterialNoteAfterDiscount(scopedRow,field), OpenedSale = field=="cost_note" ? scopedRow.LinkedSaleSource : null };
             if (scopedRow.IsGroup)
                 SetStatus($"Изменение группы: все {scopedRow.MemberIds.Length} позиций, включая скрытые фильтром.", false);
@@ -3040,7 +3044,7 @@ public partial class EstimateView
         // common FIFO reservation, not merely because BeginningEdit passed.
         _materialsEditorOrigins.Remember(captured is {GroupPriceHandoff:true}?captured:null,captured?.Row,captured?.Column,e);
         if(_scopedMaterialsEditor is {NativeLiteral:{} repeatText} repeat &&
-            (repeat.FinancialRoot is not null || repeat.RepeatQuantity is not null) &&
+            (repeat.FinancialRoot is not null || repeat.RepeatQuantity is not null || repeat.GroupPriceHandoff) &&
             ReferenceEquals(repeat.Row,e.Row.Item) && ReferenceEquals(repeat.Column,e.Column))
         {
             OpenFinancialRootRepeatLiteral(e,repeatText);

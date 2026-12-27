@@ -2490,10 +2490,11 @@ public partial class EstimateView
             ReferenceEquals(proof.Numbers,loaded.Cells?.Numbers);
         if (_scopedCellReadbacks.Count != 0)
         {
-            var exactSummaryGroups=loaded.SummaryGroupProof is {} group && CurrentGroupProof(group) &&
-                group.Writes.Length==_scopedCellReadbacks.Count && group.Writes.All(w=>
-                    _scopedCellReadbacks.TryGetValue(w.Receipt.Changes[0].Target,out var held) &&
-                    ReferenceEquals(w.Adapter,held.Adapter) && ReferenceEquals(w.Receipt,held.Receipt));
+            var groupTerminal=loaded.SummaryGroupProof is {} group && CurrentGroupProof(group) ? group.Writes
+                .GroupBy(w=>w.Receipt.Changes[0].Target).Select(w=>w.Last()).ToArray():null;
+            var exactSummaryGroups=groupTerminal is not null && groupTerminal.Length==_scopedCellReadbacks.Count && groupTerminal.All(w=>
+                _scopedCellReadbacks.TryGetValue(w.Receipt.Changes[0].Target,out var held) &&
+                ReferenceEquals(w.Adapter,held.Adapter) && ReferenceEquals(w.Receipt,held.Receipt));
             var matches = scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == _scopedCellReadbackEpoch &&
                 (loaded.ParentExpenseReadback is not { } parent || parent.Writes.Length == _scopedCellReadbacks.Count &&
                     parent.Writes.All(w => w.Receipt.Changes is [var delta] &&

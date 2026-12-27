@@ -186,10 +186,11 @@ internal sealed class OrdinarySalePublication<TRow> where TRow:class
         cursor is SqlWriteFeedCursor prior && next.IsSameCompletedCheckpoint(prior)
             ? ReferenceEquals(prior,next)?this:new(this,next):null;
 
-    private EstimateEditPreview.PreparedNumberMoney? Literal(SqlPurchasePriceKeyCommand writer,SqlWriteFeedCursor floor)
+    private EstimateEditPreview.PreparedNumberMoney? Literal(SqlPurchasePriceKeyCommand writer,SqlWriteFeedCursor floor,long? forecastGroupRow=null)
     {
         if(openingOwner is not {Valid:true} owner || writer.FixtureNonce!=owner.Nonce ||
-            writer.Intent.ProtocolEpoch!=floor.ProtocolEpoch || writer.OrdinarySaleLiteral() is not {} input ||
+            writer.Intent.ProtocolEpoch!=floor.ProtocolEpoch ||
+            (writer.OrdinarySaleLiteral() ?? (forecastGroupRow is long id?writer.OrderedSummarySaleLiteral(id):null)) is not {} input ||
             input.Identity is not {} identity || identity.ContractId!=owner.ContractId || identity.ObjectId!=owner.ObjectId ||
             identity.ProtocolEpoch!=floor.ProtocolEpoch || !identity.Form.MatchesNative(owner.Form))return null;
         return input;
@@ -220,7 +221,7 @@ internal sealed class OrdinarySalePublication<TRow> where TRow:class
         {
             if(command.Adapter is not SqlPurchasePriceKeyCommand writer || !ReferenceEquals(command.Intent,writer.Intent) ||
                 command.FixtureNonce!=writer.FixtureNonce || session==Guid.Empty || command.Intent.ClientSessionId!=session ||
-                !operations.Add(command.Intent.OperationId) || Literal(writer,floor) is not {} input ||
+                !operations.Add(command.Intent.OperationId) || Literal(writer,floor,source.PositionId) is not {} input ||
                 !Apply(source,input,ref qty,ref price))return null;
         }
         return OrdinarySaleForecast.Create(source,qty,price,prepared[^1]);

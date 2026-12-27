@@ -103,13 +103,14 @@ public partial class EstimateView
         if(_scopedCellBurst is { } burst)
         {
             if(burst.GroupLane is not {Mode:"materials"} lane || !CostGroupLaneAvailable(burst,"materials",readingOwn) ||
-                lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands ||
-                ids.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions-lane.Members.Count ||
-                lane.Reservations.Any(r=>r.Key==key) || ids.Any(lane.Members.Contains))return false;
+                lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands)return false;
+            var cohort=lane.Reservations.Where(r=>r.Key==key).ToArray();
+            if(cohort.Length==0 ? ids.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions-lane.Members.Count || ids.Any(lane.Members.Contains) :
+                !SerialMaterialCohort(cohort,key,ids,row,field,displayOrder:true))return false;
         }
         else if(!ScopedEstimateReady(document))return false;
-        // Different fields of the same Materials root still share the formula
-        // map; admit only completely distinct, ordinary roots.
+        // A reserved same-cohort price/plan is serialized against its own
+        // exact predecessor; native formulas and supplier/fact guards still apply.
         var numbers=company is not null && probe?.CaptureOperands==true
             ? new Dictionary<(long,string),SqlScopedNumericCell>(ids.Length) : null;
         var supplierMembers=key.Mode==SqlCostGroupMode.SupplierSame && probe?.CaptureOperands==true
@@ -247,22 +248,25 @@ public partial class EstimateView
         var burst=_scopedCellBurst??new ScopedCellBurst(document,parent,edit.Nonce,edit.Connection,null)
             {GroupLane=new("materials",Owner),CostTabOwner=Owner,CanProjectEstimateMoney=false};
         var cellType=field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Cost;
+        var literal=CostGroupMaterialLiteral(input);
+        if(burst.GroupLane?.Reservations.Any(r=>r.Key==key)==true && !literal)return false;
+        var reservation=new CostGroupReservation(key,ids,originals,field,input,row,_cellRecovery.Begin(ids,field,input,row.Name))
+            {LiteralMaterialRate=literal,MaterialDisplayMembers=row.IsGroup?edit.GroupDisplayOrder:ids};
+        MaterialsGroupDraft? paint=null;
         Action<PendingCellOutcome>? Entered()
         {
-            var token=row.BeginSalePreview(value is decimal number?MatMoney(number):"",cellType);
-            row.NotifySalePreview();
-            return outcome=>row.CompleteSalePreview(token,outcome);
+            paint=BeginMaterialsGroupDraft(edit,cellType,value,reservation,burst);
+            return paint is null?null:paint.RejectAdmission;
         }
-        return QueueCostGroup(burst,new(key,ids,originals,field,input,row,
-            _cellRecovery.Begin(ids,field,input,row.Name)),"Материалы: "+row.Name,Owner,
-            ()=>MaterialsGroupEditorCurrent(edit),Entered,prior=>
+        return QueueCostGroup(burst,reservation,"Материалы: "+row.Name,Owner,
+            ()=>MaterialsGroupEditorCurrent(edit),Entered,(prior,effective)=>
             {
                 var sources=data.Positions.Where(p=>p.ParentId is null && key.Matches(p.SystemId,p.Name,p.Unit,p.Supplier))
                     .ToDictionary(p=>p.Id);
                 var full=sources.Keys.Order().ToArray();
-                if(prior.Length!=0 || !full.SequenceEqual(ids))
+                if(!full.SequenceEqual(ids))
                     throw new SqlWriteDependencyException("Изменился полный состав группы Материалов.");
-                var native=ids.Select(id=>originals.Numbers[(id,field)]).ToArray();
+                var native=ids.Select(id=>effective.Numbers[(id,field)]).ToArray();
                 var selector=key.Mode==SqlCostGroupMode.SupplierSame
                     ? SqlCostGroupOriginal.FromOwnedMaterialSupplierSame(native,key.Name,key.Unit,key.Supplier!,edit.GroupSupplierMembers!)
                     : SqlCostGroupOriginal.FromOwnedSummary(native,SqlCostGroupMode.Same,name:key.Name,unit:key.Unit);
@@ -271,12 +275,14 @@ public partial class EstimateView
                 var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
                 if(!command.MatchesOwnedSummaryNumericSelection(key.Mode,key.System,key.Name,key.Unit,ids,full,key.Supplier))
                     throw new SqlWriteDependencyException("Не подтверждён исходный состав группы Материалов.");
-                var display=ProjectMaterialsMoney(prepared.Intent.Changes,field,sources,[labels],prepared).GetValueOrDefault(labels);
+                var cohort=prior.Append(command).ToArray();
+                IReadOnlyList<SqlWriteChange>? net=prior.Length==0?prepared.Intent.Changes:SqlPurchasePriceKeyCommand.TryComposeOrderedSummaryPriceChanges(cohort);
+                if(net is null)throw new SqlWriteDependencyException("Exact ordered Materials price projection changed.");
+                var display=ProjectMaterialsMoney(net,field,sources,[labels],prepared,wholePriceGroup:prior.Length!=0).GetValueOrDefault(labels);
                 if(display?.PreparedMoneyBatch is {} batch)batch.NativeWriter=prepared;
                 var text=MaterialsMerge.PreparedCellText(prepared.Intent.Changes,ids,field);
                 return new(prepared,full,current=>!current() || text is null?null:
-                    BeginMaterialsCellDisplay(edit,display is null?text:cellType==MaterialDisplayCell.Sale?display.PriceText:display.CostText,
-                        cellType,display));
+                    CompleteMaterialsGroupDraft(paint,display,text,prepared,cohort));
             },()=>CaptureCostGridIdleRow(grid,row,Owner),onReserved);
     }
 }

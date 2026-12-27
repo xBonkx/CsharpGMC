@@ -218,10 +218,10 @@ public static partial class SqlServerCostSummary
     internal static IReadOnlyDictionary<long,CostSummaryRow>? ComposeSummaryPriceInputs(CostSummaryData data,
         IReadOnlyList<SqlPurchasePriceKeyCommand> writers)
     {
-        if(writers.Count<2 || SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(writers) is not [var cohort])return null;
-        var ids=cohort[0].PositionIds.ToHashSet();
-        var plan=cohort.Any(w=>w.Field==SqlPositionNumericField.PurchasePrice);
-        var rows=PreparedMoneyRows(data,ids,cohort.SelectMany(w=>w.Intent.Changes).ToArray(),matchesSource:r=>
+        if(SqlPurchasePriceKeyCommand.TryComposeOrderedSummaryPriceChanges(writers) is not {} changes)return null;
+        var ids=writers[0].PositionIds.ToHashSet();
+        var plan=writers.Any(w=>w.Field==SqlPositionNumericField.PurchasePrice);
+        var rows=PreparedMoneyRows(data,ids,changes,matchesSource:r=>
             r is {Kids:false,ProcurementIdentityKnown:true,ComponentCost:0m} && (!plan || !r.Fact && r.FactPrice is null));
         return rows.Count==ids.Count?rows:null;
     }

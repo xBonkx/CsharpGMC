@@ -834,7 +834,15 @@ public partial class EstimateView
             bool ExactArrival() => arrival is null || tab is not null && ReferenceEquals(tab,NavigableCellTab) &&
                 (ReferenceEquals(WarmPaintPrefix(tab,"summary",_scopedCellReadbacks.Count),arrival) ||
                     ReferenceEquals(tab.WarmPairReturn?.First,arrival.Image) && CarriedWarmPair(tab,arrival));
-            var cannotProject = drafts.Length == 0 || drafts.Any(d => !d.Complete) || !ExactArrival() ||
+            // A rejected earlier group can leave a later joint draft until
+            // the FIFO drains. Never publish that surviving draft by itself:
+            // its before-image includes the removed operation.
+            var incompleteGroup = _scopedCellBurst is {SummaryGroupLane:{}} group &&
+                (_serverConflict || _scopedUnresolved is not null || _saveError is not null ||
+                group.Accepted.Count!=drafts.Length || group.Accepted.Any(a=>
+                    !_summaryMoneyDrafts.TryGetValue(a.Command.Intent.OperationId,out var own) ||
+                    !ReferenceEquals(own.DisplayWriter,a.Command) || !ReferenceEquals(own.Inputs,a.Command.Intent.Changes)));
+            var cannotProject = drafts.Length == 0 || drafts.Any(d => !d.Complete) || !ExactArrival() || incompleteGroup ||
                 financialRootDrafts && drafts.Any(d=>!d.FixedDocument) && !exactFinancialOrder;
             if (discardPrevious || cannotProject)
             {
@@ -937,12 +945,12 @@ public partial class EstimateView
                 {
                     var byWriter=groupWorkDrafts.ToDictionary(d=>(SqlPurchasePriceKeyCommand)d.DisplayWriter!.Adapter);
                     if(SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(groupWorkDrafts.Select(d=>
-                        (SqlPurchasePriceKeyCommand)d.DisplayWriter!.Adapter),includeOrdinaryScalar:true) is not {} cohorts)return default;
+                        (SqlPurchasePriceKeyCommand)d.DisplayWriter!.Adapter),includeOrdinaryScalar:true,includeOrderedMaterialPrices:true) is not {} cohorts)return default;
                     foreach(var cohort in cohorts)
                     {
                         token.ThrowIfCancellationRequested();
                         var last=byWriter[cohort[^1]];
-                        if(cohort.Length==1)rowImages.Add(last.Rows);
+                        if(cohort.Length==1 && last.GroupCombined is null)rowImages.Add(last.Rows);
                         else if(last.GroupCombined is {} joint && joint.Writers.SequenceEqual(cohort))rowImages.Add(joint.Rows);
                         else return default; // a rejected/retired predecessor cannot survive in another draft's amounts
                     }

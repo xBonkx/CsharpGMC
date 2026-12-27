@@ -14,7 +14,8 @@ public partial class EstimateView
         private MaterialDisplayCell _displayCell;
         private MaterialDisplayCell? _displacedCell;
         private string Display(MaterialDisplayCell cell, string original) =>
-            _displayCell == cell ? _salePreview?.ForecastText ?? original : original;
+            _scalarSlots?.GetValueOrDefault(cell).State is {} scalar ? scalar.ForecastText ?? original :
+                _displayCell == cell ? _salePreview?.ForecastText ?? original : original;
         private MaterialsRow? _markupDisplay;
         private bool _moneyChanged;
         private MaterialsRow? _linkedMoney;
@@ -30,7 +31,7 @@ public partial class EstimateView
         private MaterialsRow? VisibleMoney => _linkedMoney ??
             (_scalarSlots?.Values.Any(slot => !slot.State.HasForecast) == true ? null : _scalarMoney) ??
             (_salePreview?.HasForecast == true ? _markupDisplay : null);
-        private readonly record struct ScalarSlot(PendingCellDisplay State, MaterialsRow Money);
+        private readonly record struct ScalarSlot(PendingCellDisplay State, MaterialsRow? Money, bool Group = false);
         private Dictionary<MaterialDisplayCell, ScalarSlot>? _scalarSlots;
         private MaterialsRow? _scalarMoney;
 
@@ -41,15 +42,34 @@ public partial class EstimateView
             catch (OverflowException) { return null; }
         }
 
-        internal PendingCellDisplay.Edit BeginScalarPrice(string text, MaterialDisplayCell cell, MaterialsRow money,
-            MaterialsRow? combined = null)
+        internal PendingCellDisplay.Edit BeginScalarPrice(string text, MaterialDisplayCell cell, MaterialsRow? money,
+            MaterialsRow? combined = null, bool group = false)
         {
             var state = new PendingCellDisplay();
-            var token = state.Begin(text, ordinarySale:money.OrdinarySaleForecast);
-            (_scalarSlots ??= [])[cell] = new(state, money);
+            var token = state.Begin(text, ordinarySale:money?.OrdinarySaleForecast);
+            (_scalarSlots ??= [])[cell] = new(state, money, group);
             _moneyChanged = true;
             _scalarMoney = _scalarSlots.Count == 1 ? money : combined;
             return token;
+        }
+        // A group has one pending token per edited field. Its joint money is a
+        // display projection; an older preparation can never replace a newer token.
+        internal bool PaintGroupScalarPrice(MaterialDisplayCell cell, PendingCellDisplay.Edit token, MaterialsRow money)
+        {
+            if (_scalarSlots?.GetValueOrDefault(cell) is not { Group:true } slot ||
+                !ReferenceEquals(slot.State.Current,token) || !slot.State.HasForecast) return false;
+            _scalarSlots[cell] = slot with { Money = money };
+            _scalarMoney = _scalarSlots.Values.All(s=>s.Group && s.State.HasForecast && ReferenceEquals(s.Money,money)) ? money : null;
+            _moneyChanged = true;
+            return true;
+        }
+        internal void InvalidateGroupScalarMoney()
+        {
+            if (_scalarSlots is null) return;
+            foreach(var cell in _scalarSlots.Keys.ToArray())
+                if(_scalarSlots[cell] is {Group:true} slot)_scalarSlots[cell]=slot with {Money=null};
+            _scalarMoney=null;
+            _moneyChanged=true;
         }
         private string ConfirmedAmountText => OrdinarySaleDisplay is {} ordinary && !IsGroup && !IsSystemHeader && !IsSub
             ? MatMoney(ordinary.Amount) : AmountText;
@@ -70,8 +90,10 @@ public partial class EstimateView
         public string PendingSupplier => _displayCell == MaterialDisplayCell.SupplierRequest && _salePreview?.ForecastText is { } request
             ? request + (PendingSaleStatus == "Исход неизвестен" ? " ?" : " …") : Display(MaterialDisplayCell.Supplier, Supplier);
         public string PendingNoteText => Display(MaterialDisplayCell.Note, NoteText);
-        public bool PendingCostMissing => VisibleMoney?.CostMissing ?? (_displayCell == MaterialDisplayCell.Cost && _salePreview?.ForecastText is { } pending
-            ? pending == "—" || IsGroup && pending.Length == 0 : CostMissing);
+        public bool PendingCostMissing => VisibleMoney?.CostMissing ??
+            ((_scalarSlots?.GetValueOrDefault(MaterialDisplayCell.Cost).State?.ForecastText ??
+                (_displayCell == MaterialDisplayCell.Cost ? _salePreview?.ForecastText : null)) is {} pending
+            ? pending == "—" || (IsGroup || _scalarSlots?.GetValueOrDefault(MaterialDisplayCell.Cost).Group==true) && pending.Length == 0 : CostMissing);
         public string PendingCostTooltip => VisibleMoney?.CostTooltip ?? (_displayCell == MaterialDisplayCell.Cost && _salePreview?.HasForecast == true ? "" : CostTooltip);
         public string PendingSaleStatus => _scalarSlots is { Count: > 0 } slots
             ? (slots.Values.Any(s => s.State.Status == "Исход неизвестен") ? "Исход неизвестен"
@@ -128,10 +150,14 @@ public partial class EstimateView
                         if (outcome == PendingCellOutcome.Rejected)
                         {
                             slots.Remove(cell);
-                            _scalarMoney = slots.Count == 1 ? slots.Values.First().Money : null;
+                            if(slot.Group)InvalidateGroupScalarMoney();
+                            else _scalarMoney = slots.Count == 1 ? slots.Values.First().Money : null;
                         }
-                        else if (outcome == PendingCellOutcome.Uncertain && slots.Count > 1)
-                            _scalarMoney = null; // No joint money can be established until native readback.
+                        else if (outcome == PendingCellOutcome.Uncertain)
+                        {
+                            if(slot.Group)InvalidateGroupScalarMoney();
+                            else if(slots.Count > 1)_scalarMoney = null; // No joint money until native readback.
+                        }
                         _moneyChanged = true;
                         NotifySalePreview(); return;
                     }
@@ -189,7 +215,163 @@ public partial class EstimateView
         internal Task<SharedSaleFrame?>? EstimateSale { get; set; }
         internal bool Uncertain { get; set; }
         internal MaterialMoneyBatch? Batch { get; set; }
+        internal MaterialsGroupDraft? GroupDraft { get; set; }
         internal long SettledAfter { get; set; } = long.MaxValue;
+    }
+
+    // A view lease over an existing common group reservation, not another queue.
+    private sealed class MaterialsGroupDraft(EstimateView view, ScopedCellBurst burst, CostGroupReservation reservation,
+        MaterialsRow row, MaterialDisplayCell cell, MaterialPaintOwner owner, MaterialsSalePreview preview)
+    {
+        internal ScopedCellBurst Burst { get; }=burst;
+        internal CostGroupReservation Reservation { get; }=reservation;
+        internal MaterialsRow Row { get; }=row;
+        internal MaterialDisplayCell Cell { get; }=cell;
+        internal MaterialPaintOwner Owner { get; }=owner;
+        internal MaterialsSalePreview Preview { get; }=preview;
+        internal bool Admitted { get; set; }
+        internal bool Owns()=>ReferenceEquals(view._materialsSalePreviews.GetValueOrDefault((Row,Cell)),Preview);
+        internal void RejectAdmission(PendingCellOutcome outcome)
+        {
+            if(!Admitted)view.SettleMaterialsGroupDraft(this,outcome);
+        }
+    }
+
+    private CostGroupReservation[] MaterialsGroupPaintCohort(MaterialsGroupDraft draft) =>
+        draft.Burst.GroupLane is {Mode:"materials"} lane
+            ? lane.Reservations.Where(r=>r.Key==draft.Reservation.Key && ReferenceEquals(r.Row,draft.Row)).ToArray() : [];
+
+    private bool MaterialsGroupPaintCurrent(MaterialsGroupDraft draft, IReadOnlyList<CostGroupReservation> cohort) =>
+        draft.Owner.Current(this) && !_serverConflict && _scopedUnresolved is null && _saveError is null &&
+        ReferenceEquals(_scopedCellBurst,draft.Burst) && draft.Burst.GroupLane is {Mode:"materials"} lane && lane.Owner() &&
+        cohort.Count>0 && cohort.SequenceEqual(MaterialsGroupPaintCohort(draft),ReferenceEqualityComparer.Instance);
+
+    private MaterialsGroupDraft? BeginMaterialsGroupDraft(ScopedMaterialsEditor edit, MaterialDisplayCell cell, decimal? value,
+        CostGroupReservation reservation, ScopedCellBurst burst)
+    {
+        var owner=new MaterialPaintOwner(edit.Visit,edit.Contract,edit.Nonce,edit.Snapshot);
+        var row=edit.Row;
+        if(!owner.Current(this) || !MaterialsGroupEditorCurrent(edit) || reservation.Key is null ||
+            !ReferenceEquals(reservation.Row,row) || cell is not (MaterialDisplayCell.Sale or MaterialDisplayCell.Cost) ||
+            !ReferenceEquals(_scopedCellBurst,burst) || burst.GroupLane is not {Mode:"materials"} lane ||
+            !lane.Reservations.Contains(reservation))return null;
+        var text=value is decimal number?MatMoney(number):"";
+        var token=row.BeginScalarPrice(text,cell,null,group:true);
+        var preview=new MaterialsSalePreview(token,owner.Visit){Snapshot=owner.Snapshot,Financial=true};
+        var draft=new MaterialsGroupDraft(this,burst,reservation,row,cell,owner,preview);
+        preview.GroupDraft=draft;
+        _materialsSalePreviews[(row,cell)]=preview;
+        // Only this header's older aggregate could override its newest raw
+        // forecast. Other independent groups keep their existing paint.
+        if(_materialsAggregateHeaders.Remove(row))row.ShowAggregateMoney(null);
+        row.NotifySalePreview();
+        QueueMaterialsAggregate();
+        var cohort=MaterialsGroupPaintCohort(draft);
+        // The first group keeps its existing single preparation. A successor
+        // awaiting its predecessor's ACK can already calculate display-only
+        // money from the frozen reservation, never as a writer or receipt.
+        if(cohort.Length>1 && draft.Owns() && MaterialsGroupPaintCurrent(draft,cohort))
+            PreviewReservedMaterialsGroup(draft,cohort,_materialsById);
+        return draft;
+    }
+
+    private async void PreviewReservedMaterialsGroup(MaterialsGroupDraft draft, CostGroupReservation[] cohort,
+        IReadOnlyDictionary<long,CostMaterialsPosition> snapshot)
+    {
+        var row=draft.Row;
+        var labels=row.IsGroup?new MaterialsRow{IsGroup=true,MemberIds=draft.Reservation.MemberIds}
+            :new MaterialsRow{PositionId=row.PositionId};
+        try
+        {
+            var display=await Task.Run(()=>
+            {
+                var sources=new Dictionary<long,CostMaterialsPosition>();
+                var changes=new Dictionary<SqlWriteTarget,SqlWriteChange>();
+                foreach(var id in draft.Reservation.MemberIds)
+                    if(!snapshot.TryGetValue(id,out var source) || !sources.TryAdd(id,source))return null;
+                foreach(var slot in cohort)
+                {
+                    if(slot.Key!=draft.Reservation.Key || !slot.MemberIds.SequenceEqual(draft.Reservation.MemberIds) ||
+                        slot.Field is not ("price" or "purchase_price"))return null;
+                    foreach(var id in slot.MemberIds)
+                    {
+                        if(!slot.Originals.Numbers.TryGetValue((id,slot.Field),out var native) ||
+                            native.FormulaEvidence.Value is not null)return null;
+                        var target=new SqlWriteTarget(SqlWriteEntity.Position,id,slot.Field);
+                        var first=changes.GetValueOrDefault(target);
+                        if(first is not null && !first.Expected.Equals(native.Value))return null;
+                        var (next,formula)=SqlPositionNumericPolicy.Prepare(native.Field,first?.Desired??native.Value,native.FormulaEvidence,slot.Input);
+                        if(formula.Value is not null)return null;
+                        changes[target]=new(target,native.Value,next);
+                    }
+                }
+                return ProjectMaterialsMoney(changes.Values.ToArray(),draft.Reservation.Field,sources,[labels],wholePriceGroup:true)
+                    .GetValueOrDefault(labels);
+            });
+            // Never replace an actual prepared image with a provisional calculation.
+            if(display is not null && !draft.Admitted && MaterialsGroupPaintCurrent(draft,cohort))
+                PaintMaterialsGroupCohort(draft,cohort,display);
+        }
+        catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
+    }
+
+    private void PaintMaterialsGroupCohort(MaterialsGroupDraft draft,IReadOnlyList<CostGroupReservation> cohort,MaterialsRow display)
+    {
+        if(!MaterialsGroupPaintCurrent(draft,cohort) || display.PreparedMoneyBatch is not {} batch)return;
+        var latest=cohort.GroupBy(r=>r.Field).Select(g=>g.Last()).ToArray();
+        var paints=latest.Select(r=>_materialsSalePreviews.GetValueOrDefault((draft.Row,r.Field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Cost)))
+            .ToArray();
+        if(paints.Any(p=>p?.GroupDraft is null || p.Uncertain) || latest.Where((r,i)=>!ReferenceEquals(r,paints[i]!.GroupDraft!.Reservation)).Any())return;
+        foreach(var paint in paints)
+        {
+            var owned=paint!.GroupDraft!;
+            if(!owned.Row.PaintGroupScalarPrice(owned.Cell,paint.Token,display))return;
+            paint.Batch=batch;
+        }
+        draft.Row.NotifySalePreview();
+        QueueMaterialsAggregate();
+    }
+
+    private Action<PendingCellOutcome>? CompleteMaterialsGroupDraft(MaterialsGroupDraft? draft,MaterialsRow? display,string text,
+        SqlWritePreparedCommand prepared,SqlPurchasePriceKeyCommand[] cohort)
+    {
+        if(draft is null)return null;
+        draft.Admitted=true; // The common preparation finally must not reject an accepted token.
+        var slots=MaterialsGroupPaintCohort(draft);
+        if(display?.PreparedMoneyBatch is {} batch && slots.Length==cohort.Length &&
+            slots.Select((r,i)=>ReferenceEquals(r.Prepared?.Adapter,cohort[i])).All(own=>own) &&
+            ReferenceEquals(draft.Reservation.Prepared,prepared) && MaterialsGroupPaintCurrent(draft,slots))
+        {
+            batch.NativeWriter=prepared;
+            PaintMaterialsGroupCohort(draft,slots,display);
+        }
+        return outcome=>SettleMaterialsGroupDraft(draft,outcome);
+    }
+
+    private void SettleMaterialsGroupDraft(MaterialsGroupDraft draft,PendingCellOutcome outcome)
+    {
+        if(draft.Owner.Contract!=_contractId || draft.Owner.Nonce!=_scopedReadNonce ||
+            !ReferenceEquals(draft.Owner.Snapshot,_materialsData))return;
+        // A failed predecessor invalidates every joint amount even if its own
+        // field token was replaced. Do not clear the successor's raw input;
+        // its own reservation/ticket will receive the definitive outcome.
+        if(outcome!=PendingCellOutcome.Confirmed)
+        {
+            var held=_materialsSalePreviews.Where(p=>ReferenceEquals(p.Key.Row,draft.Row) &&
+                ReferenceEquals(p.Value.GroupDraft?.Burst,draft.Burst)).ToArray();
+            if(held.Length==0)return; // A late outcome must not touch a different burst's view.
+            foreach(var p in held)p.Value.Batch=null;
+            draft.Row.InvalidateGroupScalarMoney();
+            ResetMaterialsAggregate(restoreTiles:true);
+        }
+        if(draft.Owns())
+        {
+            if(outcome==PendingCellOutcome.Rejected)_materialsSalePreviews.Remove((draft.Row,draft.Cell));
+            else {draft.Preview.Uncertain=outcome==PendingCellOutcome.Uncertain;draft.Preview.SettledAfter=++_materialsSalePreviewClock;}
+            draft.Row.CompleteSalePreview(draft.Preview.Token,outcome);
+        }
+        else if(outcome!=PendingCellOutcome.Confirmed)draft.Row.NotifySalePreview();
+        if(outcome!=PendingCellOutcome.Confirmed)QueueMaterialsAggregate();
     }
 
     private readonly Dictionary<(MaterialsRow Row, MaterialDisplayCell? Scalar), MaterialsSalePreview> _materialsSalePreviews = new();
@@ -743,7 +925,8 @@ public partial class EstimateView
     // inputs remain original; group rounding, actual-vs-plan and effective markup use the normal renderer.
     internal static IReadOnlyDictionary<MaterialsRow, MaterialsRow> ProjectMaterialsMoney(
         IReadOnlyList<SqlWriteChange> changes, string column, IReadOnlyDictionary<long, CostMaterialsPosition> sources,
-        IReadOnlyList<MaterialsRow> displayed, SqlWritePreparedCommand? writer = null, OrdinarySaleForecast? ordinaryForecast=null)
+        IReadOnlyList<MaterialsRow> displayed, SqlWritePreparedCommand? writer = null, OrdinarySaleForecast? ordinaryForecast=null,
+        bool wholePriceGroup=false)
     {
         var result = new Dictionary<MaterialsRow, MaterialsRow>();
         if (column is not ("qty" or "price" or "purchase_price" or "cost_price")) return result;
@@ -753,6 +936,8 @@ public partial class EstimateView
         var projected = new Dictionary<long, CostMaterialsPosition>();
         var modified = new HashSet<long>();
         var matched = new HashSet<long>();
+        var groupMatched = wholePriceGroup ? new HashSet<(long,string)>() : null;
+        var groupFields = wholePriceGroup ? new HashSet<string>() : null;
         var complete = true;
         Dictionary<long, CostMaterialsPosition>? invoices = null;
         static bool Decode(object? raw, out decimal? value)
@@ -790,11 +975,16 @@ public partial class EstimateView
                         linked is not null && linked.Any(v=>v.Target.Id==c.Target.Id && v.Target.Field==column)));
                 continue;
             }
-            if (source.NativeReadValues is {} raw && !raw.MatchesSaleBefore(key,c.Expected) ||
+            if (wholePriceGroup && (key is not ("price" or "purchase_price") ||
+                key=="purchase_price" && source.Fact is not null ||
+                source.NativeCostValues is {} costs && !costs.MatchesBefore(key,c.Expected)) ||
+                source.NativeReadValues is {} raw && !raw.MatchesSaleBefore(key,c.Expected) ||
                 !Decode(c.Expected.Value, out var before) || !Decode(c.Desired.Value, out var value)) return result;
             var oldMatches = key switch { "qty" => source.Qty == (before ?? 0m), "price" => source.Price == (before ?? 0m),
                 "purchase_price" => source.Plan == before, _ => source.Fact == before };
-            if (!oldMatches || key == column && !matched.Add(source.Id)) return result;
+            if (!oldMatches || key == column && !matched.Add(source.Id) ||
+                groupMatched is not null && !groupMatched.Add((source.Id,key))) return result;
+            groupFields?.Add(key);
             var p = projected.GetValueOrDefault(source.Id) ?? source;
             var next = key switch { "qty" => p with { Qty = value ?? 0m }, "price" => p with { Price = value ?? 0m },
                 "purchase_price" => p with { Plan = value }, _ => p with { Fact = value } };
@@ -803,7 +993,8 @@ public partial class EstimateView
             if (source != next || key==column && ordinaryForecast is {} rawSale &&
                 rawSale.Source.PositionId==source.Id && !c.Expected.Equals(c.Desired)) modified.Add(source.Id);
         }
-        if (modified.Count == 0 || sources.Count != matched.Count) return result;
+        if ((!wholePriceGroup && modified.Count == 0) || sources.Count != matched.Count ||
+            groupMatched is not null && groupMatched.Count != sources.Count * groupFields!.Count) return result;
         // A preview cannot cancel an otherwise valid SQL operation on a rendering overflow.
         try
         {
@@ -813,10 +1004,10 @@ public partial class EstimateView
                 if (row.IsSystemHeader) continue;
                 if (row.IsGroup)
                 {
-                    if (row.MemberIds.Any(modified.Contains) && row.MemberIds.All(projected.ContainsKey))
+                    if ((wholePriceGroup || row.MemberIds.Any(modified.Contains)) && row.MemberIds.All(projected.ContainsKey))
                         result[row] = MaterialsMergedHeader(row.MemberIds.Select(id => projected[id]).ToArray(), labels, parent: null);
                 }
-                else if (modified.Contains(row.PositionId))
+                else if (wholePriceGroup && projected.ContainsKey(row.PositionId) || modified.Contains(row.PositionId))
                     result[row] = MaterialsPositionRow(projected[row.PositionId], "", ordinaryForecast:
                         ordinaryForecast is {} rawSale && rawSale.Source.PositionId==row.PositionId ? rawSale : null);
             }

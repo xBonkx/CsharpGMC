@@ -159,7 +159,8 @@ public static partial class SqlServerCostSummary
         return DisjointMaterialScopes(commands);
     }
 
-    private static bool DisjointMaterialScopes(IReadOnlyList<SqlWritePreparedCommand> commands, SqlWriteExpectation? commonOwner = null)
+    private static bool DisjointMaterialScopes(IReadOnlyList<SqlWritePreparedCommand> commands, SqlWriteExpectation? commonOwner = null,
+        SqlPurchasePriceKeyCommand[][]? provenCohorts=null)
     {
         var first = commands[0];
         var contract = commonOwner ?? first.Intent.Expectations.FirstOrDefault(e => e.Target.Entity == SqlWriteEntity.Contract &&
@@ -167,16 +168,33 @@ public static partial class SqlServerCostSummary
         if (contract is null) return false;
         var operations = new HashSet<Guid>();
         var footprint = new Dictionary<string, SqlWriteLockMode>(StringComparer.Ordinal);
+        var cohorts=provenCohorts?.SelectMany((cohort,i)=>cohort.Select(w=>(w.Intent.OperationId,i))).ToDictionary(p=>p.OperationId,p=>p.i);
+        var combined=new Dictionary<int,Dictionary<string,SqlWriteLockMode>>();
         foreach (var cmd in commands)
         {
             if (!operations.Add(cmd.Intent.OperationId) || cmd.FixtureNonce != first.FixtureNonce ||
                 cmd.Intent.ClientSessionId != first.Intent.ClientSessionId || cmd.Intent.ProtocolEpoch != first.Intent.ProtocolEpoch ||
                 !cmd.Intent.Expectations.Contains(contract)) return false;
-            foreach (var request in cmd.DomainScope.Requests)
-                if (!footprint.TryAdd(request.Key.Resource, request.Mode) &&
-                    (request.Mode == SqlWriteLockMode.Exclusive || footprint[request.Key.Resource] == SqlWriteLockMode.Exclusive)) return false;
+            if(cohorts is not null)
+            {
+                // The caller has proved an exact serial cohort. Union its real
+                // scopes before checking them against every distinct cohort.
+                if(!cohorts.TryGetValue(cmd.Intent.OperationId,out var owner))return false;
+                if(!combined.TryGetValue(owner,out var scopes))combined.Add(owner,scopes=new(StringComparer.Ordinal));
+                foreach(var request in cmd.DomainScope.Requests)
+                    if(!scopes.TryAdd(request.Key.Resource,request.Mode) && request.Mode==SqlWriteLockMode.Exclusive)
+                        scopes[request.Key.Resource]=request.Mode;
+            }
+            else if(!Independent(cmd.DomainScope.Requests.Select(r=>(r.Key.Resource,r.Mode))))return false;
         }
-        return true;
+        return combined.Values.All(scopes=>Independent(scopes.Select(p=>(p.Key,p.Value))));
+        bool Independent(IEnumerable<(string Resource,SqlWriteLockMode Mode)> requests)
+        {
+            foreach(var (resource,mode) in requests)
+                if(!footprint.TryAdd(resource,mode) &&
+                    (mode==SqlWriteLockMode.Exclusive || footprint[resource]==SqlWriteLockMode.Exclusive))return false;
+            return true;
+        }
     }
 
     internal static bool MatchesComponentSnapshot(SqlWritePreparedCommand cmd, CostMaterialsPosition source,
@@ -434,13 +452,38 @@ public static partial class SqlServerCostSummary
         // The Summary group lane already owns disjoint complete selectors.
         // Its native keyed rates use the same parent calculator, not a second
         // grouped sale formula. Plan and planning work are not billable inputs.
-        var groupSeries=summary is not null && fifo is {Count:>=1 and <=SqlWriteQueueMode.MaxPendingCommands} && fifo.All(w=>
-            w.Adapter is SqlPurchasePriceKeyCommand n && (n.IsIndependentSummaryNumericGroup || n.IsIndependentSummaryLaneScalar) && ReferenceEquals(w.Intent,n.Intent)) &&
+        Dictionary<IReadOnlyList<SqlWriteChange>,SqlWritePreparedCommand>? groupSeries=null;
+        if((summary is not null || materials is not null) && fifo is {Count:>=1 and <=SqlWriteQueueMode.MaxPendingCommands} && fifo.All(w=>
+                w.Adapter is SqlPurchasePriceKeyCommand n && (n.IsIndependentSummaryNumericGroup || n.IsIndependentSummaryLaneScalar) && ReferenceEquals(w.Intent,n.Intent)) &&
             fifo.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true}) &&
-            DisjointMaterialScopes(fifo,new(new(SqlWriteEntity.Contract,estimate.ContractId,"kind"),SqlWriteValue.From("kp"))) &&
-            SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(fifo.Select(w=>(SqlPurchasePriceKeyCommand)w.Adapter),includeOrdinaryScalar:true) is not null
-            ? fifo.ToDictionary<SqlWritePreparedCommand,IReadOnlyList<SqlWriteChange>,SqlWritePreparedCommand>(
-                w=>w.Intent.Changes,w=>w,ReferenceEqualityComparer.Instance):null;
+            SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(fifo.Select(w=>(SqlPurchasePriceKeyCommand)w.Adapter),
+                includeOrdinaryScalar:true,includeOrderedMaterialPrices:true) is {} cohorts &&
+            DisjointMaterialScopes(fifo,new(new(SqlWriteEntity.Contract,estimate.ContractId,"kind"),SqlWriteValue.From("kp")),cohorts))
+        {
+            // Require exactly the actual FIFO inputs before constructing a
+            // display-only net operation for each repeated native field.
+            if(!operations.SequenceEqual(fifo.Select(w=>w.Intent.Changes),ReferenceEqualityComparer.Instance))return null;
+            groupSeries=new(ReferenceEqualityComparer.Instance);
+            var owners=fifo.ToDictionary(w=>w.Intent.OperationId);
+            foreach(var cohort in cohorts)
+            {
+                var net=cohort.Length>1?SqlPurchasePriceKeyCommand.TryComposeOrderedSummaryPriceChanges(cohort):null;
+                if(cohort.Length>1 && net is null)return null;
+                foreach(var field in cohort.GroupBy(w=>w.Field))
+                {
+                    var first=field.First();var owner=owners[first.Intent.OperationId];
+                    var changes=first.Intent.Changes;
+                    if(field.Skip(1).Any())
+                    {
+                        var column=SqlPositionNumericPolicy.Column(first.Field);
+                        var formula=SqlPositionNumericPolicy.FormulaTarget(first.Field);
+                        groupSeries.Add(net!.Where(c=>c.Target.Field==column || c.Target.Field==formula).ToArray(),owner);
+                    }
+                    else groupSeries.Add(changes,owner);
+                }
+            }
+            operations=groupSeries.Keys;
+        }
         var formulas = new Dictionary<long,(SqlWritePreparedCommand Writer, SqlWriteChange Key, string Field)>();
         SqlFinancialGraphCommand? graphMoney = null;
         int operationCount = 0;
@@ -457,7 +500,10 @@ public static partial class SqlServerCostSummary
                 token.ThrowIfCancellationRequested();
                 // Every exact series member must prove its native scalar and key, even
                 // when a changed formula evaluates to the old numeric value.
-                if (c.Expected.Equals(c.Desired) && series is null) continue;
+                if (c.Expected.Equals(c.Desired) && series is null &&
+                    !(groupSeries is not null && writer?.Adapter is SqlPurchasePriceKeyCommand
+                        {IsIndependentSummaryMaterialPriceGroup:true,Field:SqlPositionNumericField.SalePrice} &&
+                        c.Target.Field is "price" or "formula_price")) continue;
                 if (c.Target.Entity != SqlWriteEntity.Position || c.Target.Id is <= 0 or > int.MaxValue) return null;
                 if (c.Target.Field == "formulas")
                 {

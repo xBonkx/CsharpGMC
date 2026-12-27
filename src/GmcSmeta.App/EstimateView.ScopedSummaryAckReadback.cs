@@ -80,8 +80,8 @@ public partial class EstimateView
         if(mixedSummary && (oldOwner.CompanyId is not null || !writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true})))return null;
         if(estimateGroups && (oldOwner.CompanyId is not null || currentIdentity is not {} nativeIdentity ||
             nativeIdentity.Owner!=currentOwner || nativeIdentity.Nonce!=nonce))return null;
-        var ids=new HashSet<long>();var allTargets=new HashSet<SqlWriteTarget>();
-        var commands=new List<SqlPurchasePriceKeyCommand>(writes.Length);
+        var ids=new HashSet<long>();var allTargets=new Dictionary<SqlWriteTarget,(SqlPurchasePriceKeyCommand Command,SqlWriteAppliedChange Change)>();
+        var commands=new List<SqlPurchasePriceKeyCommand>(writes.Length);var operations=new HashSet<Guid>();
         var ownEvents=page.Notifications.Where(n=>n.ClientSessionId==session).ToArray();int next=0;long last=0;
         foreach(var (adapter,receipt) in writes)
         {
@@ -90,17 +90,27 @@ public partial class EstimateView
                 !(estimateGroups?number.IsIndependentEstimateNumericGroup:number.IsIndependentSummaryNumericGroup || mixedSummary && number.IsIndependentSummaryLaneScalar) ||
                 number.IndependentGroupOwner!=(oldOwner.CompanyId is null?null:oldOwner) ||
                 number.FixtureNonce!=nonce || number.Intent.ProtocolEpoch!=cursor.ProtocolEpoch || number.Intent.ClientSessionId!=session ||
-                receipt.ClientSessionId!=session || receipt.OperationId!=number.Intent.OperationId || receipt.RequestFingerprint!=number.Intent.RequestFingerprint ||
+                receipt.ClientSessionId!=session || receipt.OperationId!=number.Intent.OperationId || !operations.Add(receipt.OperationId) || receipt.RequestFingerprint!=number.Intent.RequestFingerprint ||
                 receipt.GeneratedIdentity is not null || !kinds.Contains(number.Kind) ||
                 !receipt.Changes.SequenceEqual(number.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) ||
                 !(number.IsIndependentSummaryLaneScalar && mixedSummary ? number.PositionIds.Count()==1 && number.Intent.AtomicGroupId is null :
                     number.MatchesOwnedGroupComposition(number.PositionIds)))return null;
             var positions=number.PositionIds.ToHashSet();var column=SqlPositionNumericPolicy.Column(number.Field);
             var formula=SqlPositionNumericPolicy.HasFormula(number.Field);var targetsSeen=new HashSet<SqlWriteTarget>();
-            if(positions.Count==0 || receipt.Changes.Count!=positions.Count*(formula?2:1) ||
-                receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position || !positions.Contains(c.Target.Id) ||
-                    !targetsSeen.Add(c.Target) || !allTargets.Add(c.Target) ||
-                    c.Target.Field!=column && (!formula || c.Target.Field!=SqlPositionNumericPolicy.FormulaTarget(number.Field))))return null;
+            if(positions.Count==0 || receipt.Changes.Count!=positions.Count*(formula?2:1))return null;
+            foreach(var change in receipt.Changes)
+            {
+                var target=change.Target;
+                if(target.Entity!=SqlWriteEntity.Position || !positions.Contains(target.Id) || !targetsSeen.Add(target) ||
+                    target.Field!=column && (!formula || target.Field!=SqlPositionNumericPolicy.FormulaTarget(number.Field)))return null;
+                // Only an exact serial material cohort can supersede an
+                // earlier value/key. The cohort proof below checks the full
+                // common selector, owner and every command's native chain.
+                if(allTargets.TryGetValue(target,out var prior) && (estimateGroups ||
+                    !number.IsIndependentSummaryMaterialPriceGroup || !prior.Command.IsIndependentSummaryMaterialPriceGroup ||
+                    !prior.Change.After.Equals(change.Before)))return null;
+                allTargets[target]=(number,change);
+            }
             ids.UnionWith(positions);commands.Add(number);
             var targets=receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray();
             // A confirmed no-op has no notification; still require the real
@@ -111,9 +121,10 @@ public partial class EstimateView
                 !targets.SequenceEqual(notice.Targets))return null;
             last=notice.CommitVersion;
         }
+        var cohorts=estimateGroups?null:SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(commands,
+            includeOrdinaryScalar:mixedSummary,includeOrderedMaterialPrices:true);
         if(next!=ownEvents.Length || ids.Count is <1 or >SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
-            (estimateGroups?!SqlPurchasePriceKeyCommand.IndependentEstimateGroupSeries(commands):
-                SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(commands,includeOrdinaryScalar:mixedSummary) is null))return null;
+            (estimateGroups?!SqlPurchasePriceKeyCommand.IndependentEstimateGroupSeries(commands):cohorts is null))return null;
         // The entire fresh parent has already been read, including any peer
         // changes. Reuse its native selected-cell transport once, then verify
         // every full native selector in this same Snapshot. Never claim an
@@ -135,10 +146,19 @@ public partial class EstimateView
                     !independentlyVerified && !work.All(w=>w.Adapter is SqlPurchasePriceKeyCommand number &&
                         number.MatchesOrdinarySummaryWorkReadback(conn,tx,w.Receipt,updated.Numbers,token)))return null;
             }
-            // Material group-only keys are independently verified, never
-            // promoted into the writable KP cell map on receipt publication.
-            if(writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryMaterialPriceGroup:true} number &&
-                !number.MatchesSummaryMaterialPriceReadback(conn,tx,w.Receipt,cells.Numbers,token)))return null;
+            // All historical journal entries were matched in FIFO order.
+            // Check terminal native values only for the latest write of each
+            // logical material key, retaining the actual receipt chain and
+            // the complete current selector. Standalone legacy group formulas
+            // and clears keep their unchanged independent readback.
+            var byOperation=writes.ToDictionary(w=>w.Receipt.OperationId,w=>w.Receipt);
+            foreach(var cohort in cohorts!)
+            {
+                var price=cohort.Where(w=>w.IsIndependentSummaryMaterialPriceGroup).ToArray();
+                if(price.Length==1 && !price[0].MatchesSummaryMaterialPriceReadback(conn,tx,byOperation[price[0].Intent.OperationId],cells.Numbers,token))return null;
+                if(price.Length>1 && !SqlPurchasePriceKeyCommand.MatchesOrderedSummaryMaterialPriceReadback(conn,tx,
+                    price.Select(w=>(w,byOperation[w.Intent.OperationId])).ToArray(),cells.Numbers,token))return null;
+            }
             if(mixedSummary && writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryLaneScalar:true} scalar &&
                 !scalar.MatchesOwnedReadback(w.Receipt,updated.Numbers)))return null;
             return (updated,new(cursor,oldOwner,session,nonce,writes,updated.Numbers));

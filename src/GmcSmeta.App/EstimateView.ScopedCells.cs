@@ -1096,7 +1096,7 @@ public partial class EstimateView
         (burst.PurchasePair is null || ExactPreparedGroupPricePrefix(burst) || ExactEstimateGroupPromotionPrefix(burst)) &&
         burst.Next==burst.Accepted.Count && burst.Pending.Count==0 && burst.Accepted.Count is >0 and <SqlWriteQueueMode.MaxPendingCommands &&
         _scopedCellReadbackEpoch==burst.Cursor.ProtocolEpoch &&
-        (burst.FinancialRootBasis is not null || _scopedCellReadbacks.Count==burst.Accepted.Count || ExactDirectCostQuantityReceipts(burst)) &&
+        (burst.FinancialRootBasis is not null || burst.GroupLane is not null || _scopedCellReadbacks.Count==burst.Accepted.Count || ExactDirectCostQuantityReceipts(burst)) &&
         (_scopedAttachFloor is null || burst.Cursor.IsCompletedContinuationOf(_scopedAttachFloor)) &&
         (_scopedFeedCursor is null || _scopedFeedCursor.IsCompletedContinuationOf(burst.Cursor) && _scopedFeedCursor.Version==burst.Cursor.Version) &&
         ScopedCellBurstCurrent(burst,_visibleEstimateMode=="estimate" ? null : _visibleEstimateMode,readingOwn:true) &&
@@ -1140,13 +1140,15 @@ public partial class EstimateView
     private bool ExactInputReceipt(ScopedCellBurst burst,ScopedCellInput a) =>
             DirectInput(a.Command) && OwnCellReceipt(burst,a);
 
-    private bool OwnCellReceipt(ScopedCellBurst burst,ScopedCellInput a) =>
+    private bool OwnCellCompletion(ScopedCellBurst burst,ScopedCellInput a) =>
             a.Command.FixtureNonce==burst.Nonce &&
             ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
-            a.Completion.IsCompletedSuccessfully && PendingOrConfirmedPrice(a) && a.ConfirmedReceipt is { } own &&
-            ReferenceEquals(own,a.Completion.Result.ScopedResult?.Receipt) &&
-            _scopedCellReadbacks.TryGetValue(own.Changes[0].Target,out var held) &&
-            ReferenceEquals(held.Receipt,own) && ReferenceEquals(held.Adapter,a.Command.Adapter);
+            a.Completion.IsCompletedSuccessfully && PendingOrConfirmedPrice(a) && a.ConfirmedReceipt is {Changes.Count:>0} own &&
+            ReferenceEquals(own,a.Completion.Result.ScopedResult?.Receipt);
+
+    private bool OwnCellReceipt(ScopedCellBurst burst,ScopedCellInput a) => OwnCellCompletion(burst,a) &&
+            _scopedCellReadbacks.TryGetValue(a.ConfirmedReceipt!.Changes[0].Target,out var held) &&
+            ReferenceEquals(held.Receipt,a.ConfirmedReceipt) && ReferenceEquals(held.Adapter,a.Command.Adapter);
 
     private void ArmScopedInputReadback(long request,CancellationTokenSource read)
     {
@@ -1710,7 +1712,10 @@ public partial class EstimateView
         try
         {
             reservation = _scopedOrder.Reserve();
-            completion = predecessor?.Command.Adapter is SqlPurchasePriceKeyCommand prior
+            var groupPredecessors=groupWork?burst.GroupLane!.Reservations[burst.Accepted.Count].SerialPredecessors:Array.Empty<ScopedCellInput>();
+            completion = groupPredecessors.Length!=0 ? queue.EnqueueAfterOwnCostGroup(prepared,reservation,
+                groupPredecessors.Select(p=>((SqlPurchasePriceKeyCommand)p.Command.Adapter,p.Completion)).ToArray()) :
+                predecessor?.Command.Adapter is SqlPurchasePriceKeyCommand prior
                 ? otherFieldOriginal is null
                     ? queue.EnqueueAfterOwnEstimateNumber(prepared, reservation, prior, predecessor.Completion)
                     : queue.EnqueueAfterOwnEstimateNumber(prepared, reservation, prior, predecessor.Completion,otherFieldOriginal)
@@ -2056,6 +2061,11 @@ public partial class EstimateView
                         // A successor may already own the same key before its
                         // command is prepared. Only the last reserved key settles it.
                         if(!reservations.Skip(burst.Accepted.Take(burst.Next).Count(a=>a.Command.Adapter is SqlFinancialGraphCommand)).Any(a=>a.Position==item.Id && a.Field==item.Field))
+                            burst.Pending.Remove((item.Id,item.Field));
+                    }
+                    else if(burst.GroupLane is {} groupLane)
+                    {
+                        if(!groupLane.Reservations.Skip(burst.Next).Any(r=>r.MemberIds[0]==item.Id && r.Field==item.Field))
                             burst.Pending.Remove((item.Id,item.Field));
                     }
                     else if (item.NumericSuccessor?.Field != item.Field && !burst.Accepted.Skip(burst.Next).Any(a => a.Id == item.Id && a.Field == item.Field))

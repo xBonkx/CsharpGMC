@@ -10,6 +10,19 @@ public partial class EstimateView
     private sealed record SummarySalePreviewOwner(List<Action<PendingCellOutcome>> Cells);
     private SummarySalePreviewOwner? _summarySalePreviewOwner;
 
+    // The WPF template binds the confirmed raw value. A literal repeat must
+    // open its own latest reserved input, not that unchanged opening snapshot.
+    private string? SummaryGroupRepeatLiteral(SummaryRow row,string column)
+    {
+        if(column is not ("m_uprice" or "m_ucost") || ScopedSummaryNumericField(column) is not {} field ||
+            SummaryGroupKey(row,_summaryMode) is not {} key ||
+            _scopedCellBurst?.SummaryGroupLane is not {} lane || !lane.Owner() ||
+            lane.Reservations.LastOrDefault(r=>r.Key==key && r.Field==field) is not {LiteralMaterialRate:true} prior ||
+            prior.SummaryMarkup || !ReferenceEquals(prior.Row,row) ||
+            !ReferenceEquals(prior.Originals,_scopedSummaryNumbers) || !prior.MemberIds.SequenceEqual(row.MemberIds))return null;
+        return NumberText.Normalize(prior.Input);
+    }
+
     private Action<PendingCellOutcome>? BeginScopedSummarySalePreview(ScopedSummaryInlineEdit edit, string input)
     {
         var row = edit.Row;
@@ -65,7 +78,7 @@ public partial class EstimateView
     }
 
     private Action<PendingCellOutcome>? BeginAdmittedSummaryGroupRate(ScopedSummaryInlineEdit edit,
-        EstimateGroups.PreparedRateFrame? rates, SummaryRow? preparedMoney,ScopedCellBurst? burst=null)
+        EstimateGroups.PreparedRateFrame? rates, SummaryRow? preparedMoney,ScopedCellBurst? burst=null,SqlWritePreparedCommand? prepared=null)
     {
         if (!edit.IsComplexGroup || rates is null || rates.Rates.Count != edit.MemberIds.Length ||
             !ScopedSummaryInlineAdmissionCurrent(edit)) return null;
@@ -78,8 +91,28 @@ public partial class EstimateView
         var markup = edit.Field=="markup" && edit.Row.Kind=="pos"
             ? SummaryMarkupText(edit.Row.MarkupUnitCost,rates.Uniform)
             : edit.Row.IsMerged && edit.Field is ("w_ucost" or "w_usell") ? label?.MarkupText : null;
-        Action<PendingCellOutcome> Begin(SummaryRow row)=>row.BeginSalePricePreview(text,column,markup,
-            money:label is null?null:new Lazy<SummaryRow?>(()=>label));
+        // A later input can already own this slot while A's preparation still
+        // runs. A remains a real FIFO draft, but must not overwrite B's text
+        // (or acquire a completion token that could remove B's forecast).
+        Func<bool> Superseded=static ()=>false;
+        if(burst is not null)
+        {
+            if(prepared is null || burst.SummaryGroupLane is not {} active || burst.Accepted.Count<1 ||
+                burst.Accepted.Count>active.Reservations.Count ||
+                !ReferenceEquals(burst.Accepted[^1].Command,prepared) ||
+                active.Reservations[burst.Accepted.Count-1] is not {} own ||
+                !ReferenceEquals(own.Prepared,prepared) || !ReferenceEquals(own.Row,edit.Row) ||
+                own.Field!=ScopedSummaryNumericField(edit.Field))return null;
+            var count=burst.Accepted.Count;
+            Superseded=()=>active.Reservations.Skip(count).Any(next=>
+                ReferenceEquals(next.Row,edit.Row) && next.Field==own.Field);
+        }
+        // The burst uses its existing aggregate label for the whole group.
+        // Do not retain a second joint-money image on B's per-field slot:
+        // A's unknown/refused receipt must withdraw it even after B replaced A.
+        Action<PendingCellOutcome> Begin(SummaryRow row)=>Superseded() ? static _=>{} :
+            row.BeginSalePricePreview(text,column,markup,
+                money:burst is not null || label is null?null:new Lazy<SummaryRow?>(()=>label));
         if(burst is null)return BeginSummaryDisplay([edit.Row],Begin,()=>ScopedSummaryInlineAdmissionCurrent(edit));
         if(burst.SummaryGroupLane is not { } lane || !lane.Owner())return null;
         if(burst.SummaryPrices is not { } token)

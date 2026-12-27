@@ -460,6 +460,30 @@ public partial class EstimateView
         }
     }
 
+    // A display-only cold Totals projection can borrow the complete Summary
+    // opening and its exact article metadata at the already owned checkpoint.
+    // Never set the destination's native article writer or cursor from this.
+    private (CostSummaryAmounts.Snapshot Amounts,TagRules Rules,SqlServerCostTotals.DisplayMetadata Metadata,Func<bool> Current)?
+        CaptureAcceptedColdTotalsBasis(ScopedCellBurst burst,Func<bool> summaryCurrent)
+    {
+        var document=burst.Document;
+        if(!summaryCurrent() || _summaryTotalsDisplay is not {} metadata || _summaryPublishedAmounts is not {Exact:true} amounts ||
+            _scopedSummaryTotalsRules is not {} rules || metadata.Nonce!=burst.Nonce ||
+            !ReferenceEquals(metadata.Cursor,_scopedSummaryCursor) || !ReferenceEquals(metadata.Data,amounts.Data) ||
+            metadata.Metadata is not {Locked:false,StageOf:null,FromStages:false,Form:"" or "kp"} ||
+            metadata.Metadata.Form!=document.Form || metadata.Metadata.SmrMode!=document.SmrMode ||
+            rules.Has(metadata.Metadata.Form,"vat_top")!=document.VatTop ||
+            document.RoundRows is not bool roundRows || amounts.Data is not {} data || data.RoundClientRows!=roundRows ||
+            data.RowRounding!=document.RowRounding || data.DocumentTotals!=document.Totals || data.SmrContract!=document.Totals.Smr ||
+            data.Origin?.ContractId!=document.ContractId || data.Rows is not SqlServerCostSummary.OpeningRows rows || !rows.IsOwner(data))return null;
+        bool Current()=>summaryCurrent() && ReferenceEquals(metadata,_summaryTotalsDisplay) &&
+            ReferenceEquals(amounts,_summaryPublishedAmounts) && ReferenceEquals(rules,_scopedSummaryTotalsRules) &&
+            ReferenceEquals(data,_costSummaryData) && ReferenceEquals(metadata.Cursor,_scopedSummaryCursor) &&
+            ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
+            burst.Nonce==_scopedReadNonce && burst.Connection==_sqlConnectionString;
+        return Current()?(amounts,rules,metadata.Metadata,Current):null;
+    }
+
     // Tabs share only a completed publication of this very editor and document.
     // The consumer checks the actual SQL checkpoint before projecting even the first screen.
     private SqlServerCostTotals.OwnedTotals? CaptureTotalsForFirstSummary(EstimateDocument? document, SqlWriteFeedCursor? owner) =>

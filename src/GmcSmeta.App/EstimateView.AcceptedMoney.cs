@@ -976,6 +976,35 @@ public partial class EstimateView
         (input.Field=="qty" ? row.PreviewPriceText==row.DisplayPriceText :
             input.Field=="price" && row.PreviewPriceText==(next.Price==0m ? "—" : EstimateVisualPolicy.Money(next.Price)));
 
+    // A read-only Totals loan may display the whole disjoint ordinary root
+    // prefix, including positive ACKs. It never grants the two-root article
+    // editor's separate admission (RootSources / WithVerifiedMixedRoot).
+    private bool OwnsAcceptedOrdinaryTotalsRoots(AcceptedCellTab tab,AcceptedMoneyImage delta)
+    {
+        var burst=tab.Burst;
+        if(tab.Mode!="estimate" || tab.StandaloneCurrent is not null || !ReferenceEquals(tab,NavigableCellTab) ||
+            _doc.CompanyId is not null || !OrdinaryEstimateMoneyOwner || !burst.CanProjectEstimateMoney ||
+            burst is not {CostTabOwner:null,Arrival:null,PurchasePair:null,GroupLane:null,CompanyRows:null,StageSnapshot:null} ||
+            !ReferenceEquals(delta.Basis,burst.Document) || !ReferenceEquals(delta.Document,tab.Image) ||
+            burst.Accepted.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || delta.Positions.Count!=burst.Accepted.Count ||
+            delta.Changes.Length!=burst.Accepted.Count || _scopedCells is not {} cells || _scopedEstimateIdentity is not {} identity ||
+            identity.Owner!=_scopedStructureIdentity || identity.Nonce!=burst.Nonce ||
+            CurrentAcceptedRootProof(burst,identity,confirmed:false) is null)return false;
+        var changes=delta.Changes.ToDictionary(c=>c.Target);
+        foreach(var input in burst.Accepted)
+        {
+            if(input.Field is not ("qty" or "price") || input.Id is <=0 or >int.MaxValue || input.PricePreview is null ||
+                input.Command.Adapter is not SqlPurchasePriceKeyCommand number || number.ProjectLiteralEstimateNumber() is not {} native ||
+                native.PositionId!=input.Id || SqlPositionNumericPolicy.Column(native.Field)!=input.Field ||
+                input.Command.Intent.Changes is not [_,var scalar] ||
+                !changes.TryGetValue(scalar.Target,out var applied) || applied!=scalar ||
+                !delta.Positions.TryGetValue(input.Id,out var pair) || RowViewIndex.MountedPosition((int)input.Id) is not {} row ||
+                !ReferenceEquals(row.Source,pair.Before) || !HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) ||
+                !CanProjectIndependentLeaf(row.Source,input.Field,cells) || !RootPaint(input,row,pair.After))return false;
+        }
+        return true;
+    }
+
     // A cold accepted-money table is only a display loan. Its originating FIFO
     // is not the destination's read owner: capture both before any worker await.
     private static bool ReuseAcceptedColdRead((SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint,long Visit)? saved,
@@ -1841,8 +1870,36 @@ public partial class EstimateView
                         return;
                     }
                 }
-                var ownFinancial = mode=="totals" && TotalsCurrent() && RootSources(true,2) is not null
-                    ? _totalsPublishedRead?.MixedFinancial : null;
+                bool OrdinaryTotalsRootsCurrent()=>Current() && mode=="totals" && OwnsAcceptedOrdinaryTotalsRoots(tab,delta);
+                var ordinaryTotalsRoots=OrdinaryTotalsRootsCurrent();
+                var oldTotalsRoots=mode=="totals" && TotalsCurrent() && RootSources(true,2) is not null;
+                var ownFinancial = mode=="totals" && TotalsCurrent() && _totalsPublishedRead is {} readTotals &&
+                    readTotals.MixedFinancial is {} nativeFinancial && (oldTotalsRoots || ordinaryTotalsRoots &&
+                        nativeFinancial.HasExactClientBasis && ReferenceEquals(nativeFinancial.Cursor,readTotals.Cursor) &&
+                        delta.Positions.Values.All(p=>nativeFinancial.MatchesMixedRoot(p.Before))) ? nativeFinancial : null;
+                bool OwnedTotalsRootsCurrent()=>oldTotalsRoots || ownFinancial is null || OrdinaryTotalsRootsCurrent();
+                // A previously visited, exact Summary also owns the article
+                // metadata of a cold Totals page. No SQL or writer loan is
+                // needed while that same complete native publication is held.
+                if(ordinaryTotalsRoots && cold is {Empty:true} && CaptureAcceptedColdTotalsBasis(burst,SummaryCurrent) is {} coldBasis)
+                {
+                    bool ColdTotalsOwner()=>ColdCurrent() && OrdinaryTotalsRootsCurrent() && coldBasis.Current();
+                    var coldFrame=await Task.Run(()=>
+                    {
+                        var before=SqlServerCostTotals.BuildTotalsFromMetadata(coldBasis.Amounts.Data,burst.Document.Totals,
+                            coldBasis.Rules,coldBasis.Metadata,token,coldBasis.Amounts);
+                        var after=delta.ProjectSummary(coldBasis.Amounts.Data,coldBasis.Amounts,token);
+                        return after is not null && after.Data.DocumentTotals==image.Totals
+                            ? (Before:before,After:delta.TotalsView(before,after)) : ((CostTotalsData Before,CostTotalsData After)?)null;
+                    },token);
+                    if(!ColdTotalsOwner() || !cold.Empty)return;
+                    if(coldFrame is {} frame)
+                    {
+                        painted=await PaintAcceptedColdTotals(cold,frame.Before,frame.After,ColdTotalsOwner,RestoreColdTiles,undo,MountCold,ColdInput);
+                        if(painted)RestoreColdView();
+                        return;
+                    }
+                }
                 // A native retained company header is already the complete
                 // Summary source. It is not a projected/foreign cold cache.
                 if (delta.HasCompanyArticles && mode=="summary" && cold is {Empty:true})
@@ -1971,7 +2028,7 @@ public partial class EstimateView
                 if (mode == "totals" && TotalsCurrent() && _costTotalsData is { } original)
                 {
                     var projection=delta.TotalsView(original,totals);
-                    painted=PaintWarmTotals(original,projection,static () => true);
+                    painted=PaintWarmTotals(original,projection,OwnedTotalsRootsCurrent);
                     if (painted && RootSources(true,2) is {} warm && burst.Document.RoundRows==true && _doc.CompanyId is null &&
                         _totalsPublishedRead is {MixedFinancial:{HasExactClientBasis:true} financial,Original:{Locked.Value:false,StageGroup:false,LegalOwner:null} native} read &&
                         ReferenceEquals(financial.Cursor,read.Cursor) && native.ObjectId==_objectId &&

@@ -152,6 +152,11 @@ public partial class EstimateView
         // The canonical display result is not a new editable baseline. The
         // ordinary typed lane retains the existing accepted-tab handoff only
         // after the actual row preview token is installed on this UI turn.
+        // Retain the completed sparse frame before a tab click can outrun the
+        // coalesced continuation; the latter still offers only its old writers.
+        if(_ordinaryRootSaleBasis is not null && _rootSaleBurst is {Arrival:null,ArticlePrefix:null,CostTabOwner:null} &&
+            generation==_cellMoneyGeneration && RootSaleOwner(projection.Source))
+            RetainAcceptedCellMoney(projection.Document);
         using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"root_sale_footer_paint"))
             PublishCellMoneyTotals(projection.Document,preserveEditor:true,preserveLayout:_ordinaryRootSaleBasis is not null ||
                 _rootSaleBurst?.LinkedQuantities is not null || _rootSaleBurst?.LinkedPriceSeries?.RootOnlyPrice==true);

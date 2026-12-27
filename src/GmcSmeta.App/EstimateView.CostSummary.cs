@@ -2061,6 +2061,7 @@ public partial class EstimateView
         internal string? NativeLiteral { get; set; }
         internal int MountedSlot { get; init; } = -1;
         internal bool GroupLanePhysical { get; init; }
+        internal bool GroupRateRepeat { get; init; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
         internal CostCurrentSummaryQuantityRole? CostCurrentQuantity { get; init; }
         internal SummaryFinancialRootOffer? FinancialRoot { get; init; }
@@ -2548,6 +2549,7 @@ public partial class EstimateView
         var filteredCompanyWork = !ScopedSummaryUnfiltered && column is ("w_ucost" or "w_usell") &&
             CurrentCompanyWorkRoot(row,ScopedSummaryNumericField(column)!) is not null;
         var root = _estimate is { } rootEstimate ? SummaryFinancialRoot(row,column,rootEstimate) : null;
+        var groupRepeat=SummaryGroupRepeatLiteral(row,column);
         var currentQuantity=_estimate is {} quantityEstimate ? CostCurrentSummaryQuantity(row,column,quantityEstimate):null;
         var singlePlan = column=="m_ucost" && root is not null ? root.Operand :
             _estimate is { } planEstimate ? ScopedSummarySinglePlanOriginal(row, column, planEstimate) : null;
@@ -2566,10 +2568,11 @@ public partial class EstimateView
             FinancialRoot = root, Session = _scopedSession, CostCurrentQuantity=currentQuantity,
             MountedSlot=SummaryMountedAt(row,_summaryLastMountedSlot)?_summaryLastMountedSlot:-1,
             GroupLanePhysical=_scopedCellBurst?.SummaryGroupLane is not null && _summaryMode=="kp" && row.Kind=="pos" && IsScopedSummaryRate(column),
+            GroupRateRepeat=groupRepeat is not null,
             // Markup shares the sale target, but its editor shows a percent.
-            NativeLiteral = column=="markup" && root?.Previous is not null ? row.PreviewMarkupText :
+            NativeLiteral = groupRepeat ?? (column=="markup" && root?.Previous is not null ? row.PreviewMarkupText :
                 column!="markup" && ScopedSummaryNumericField(column) is {} rootField
-                    ? PreviousFinancialRootField(root?.Previous,rootField)?.Input : null,
+                    ? PreviousFinancialRootField(root?.Previous,rootField)?.Input : null),
             CompanyQuantityBasis = _estimate is { } current ? ScopedSummaryCompanyQuantityBasis(row, column, current) : null,
             SingleWorkSupplier = SingleSummaryWorkSupplier(row, column),
             ScalarSupplier = SummarySupplierScalarLeaf(row, column),
@@ -2594,7 +2597,8 @@ public partial class EstimateView
             ReferenceEquals(draft.Edit.Column,e.Column)) {RememberSummaryEditor(captured,e);return;}
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e, trackAcceptedEditor: _scopedReadNonce is not null && captured is not null && SummaryColumnKey(e.Column)!="supplier");
         RememberSummaryEditor(captured,e);
-        if(_scopedSummaryInlineEdit is {FinancialRoot:not null,NativeLiteral:{} repeatText} repeat &&
+        if(_scopedSummaryInlineEdit is {NativeLiteral:{} repeatText} repeat &&
+            (repeat.FinancialRoot is not null || repeat.GroupRateRepeat) &&
             ReferenceEquals(repeat.Row,e.Row.Item) && ReferenceEquals(repeat.Column,e.Column))
         {
             OpenFinancialRootRepeatLiteral(e,repeatText);
