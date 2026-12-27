@@ -522,6 +522,18 @@ public static class SqlServerCostTotals
             return (Checkpoint: checkpoint, Data: data);
         }, token);
 
+    internal static (CostSummaryAmounts.Snapshot? Opening,CostSummaryAmounts.Snapshot? Indexed) PrepareOwnedTotalsAmounts(
+        CostSummaryData summary,bool canRetainOpening,bool prepareFinancial,CancellationToken token)
+    {
+        if (!canRetainOpening || summary.Rows is not SqlServerCostSummary.OpeningRows rows || !rows.IsOwner(summary))
+            return default;
+        var opening=CostSummaryAmounts.PrepareSnapshot(summary,token);
+        // TryPrepareIndexedSnapshot records the actual indexed copy against
+        // this exact fold. Never create an unrelated duplicate, or index an
+        // inexact sum as if it were eligible for sparse native reconciliation.
+        return (opening,prepareFinancial ? CostSummaryAmounts.TryPrepareIndexedSnapshot(opening,token) : null);
+    }
+
     private static OwnedTotals ReadOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,
         SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct, string nonce,
         Action<CostTotalsData, SqlWriteFeedCursor>? displayReady = null,bool ordinaryHint=false)
@@ -545,23 +557,15 @@ public static class SqlServerCostTotals
             openingSales:openingSales);
         if (document is null || document.Id != contractId || capture.Value is not { } metadata)
             throw new SqlWriteDependencyException("Документ итогов недоступен.");
-        // A single planning-amount pass serves both the opening tiles and the retained
-        // financial projection. Its private row index permits sparse post-ACK updates.
-        var prepared = capture.Client?.Basis is not null && !metadata.Locked && metadata.StageOf is null &&
-            !metadata.FromStages && summary.Rows is SqlServerCostSummary.OpeningRows rows && rows.IsOwner(summary)
-            ? CostSummaryAmounts.PrepareSnapshot(summary with
-                { Rows = SqlServerCostSummary.OwnFinancialRows(summary.Rows, ct) }, ct) : null;
-        // The native opening and its private indexed copy contain precisely
-        // the same ordered row objects and scalar amounts from this read.
-        // Leave the mixed writer's indexed proof untouched. A later Summary
-        // lends only the aggregate bound to the exact original native image.
-        var openingAmounts = prepared is not null
-            ? new CostSummaryAmounts.Snapshot(summary, prepared.Amounts, prepared.Exact, prepared.NoCost)
-            : !checkpoint.HistoryLost && !checkpoint.Cursor.IsPartial && !metadata.Locked &&
-                summary.Rows is SqlServerCostSummary.OpeningRows native && native.IsOwner(summary)
-                ? CostSummaryAmounts.PrepareSnapshot(summary, ct) : null;
+        // One arithmetic fold owns the native opening. If the mixed/header
+        // lane needs a private index, Summary may later borrow that very index
+        // through its existing exact openingAmounts proof.
+        var mayPrepareFinancial=capture.Client?.Basis is not null && metadata.StageOf is null && !metadata.FromStages;
+        var (openingAmounts,prepared)=PrepareOwnedTotalsAmounts(summary,
+            !checkpoint.HistoryLost && !checkpoint.Cursor.IsPartial && !metadata.Locked,mayPrepareFinancial,ct);
         var totals = BuildTotalsFromMetadata(summary, document, rules, metadata, ct, prepared ?? openingAmounts);
-        if (prepared is not null && totals.Lines is List<CostTotalsLine> lines) totals = totals with { Lines = lines.AsReadOnly() };
+        if (mayPrepareFinancial && openingAmounts is not null && totals.Lines is List<CostTotalsLine> lines)
+            totals = totals with { Lines = lines.AsReadOnly() };
         // Keep the existing guard fast path for stages; neither route reuses
         // a writer original from a different tab or older SQL Snapshot.
         var result = CompleteOwnedTotals(conn, tx, contractId, document, totals, checkpoint, ct,

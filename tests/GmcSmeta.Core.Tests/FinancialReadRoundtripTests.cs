@@ -52,7 +52,13 @@ public sealed class FinancialReadRoundtripTests
             totals.IndexOf("// Caller supplies the summary", StringComparison.Ordinal)];
         Assert.Contains("totalsMetadata: capture", owned);
         Assert.Contains("BuildTotalsFromMetadata(summary, document, rules, metadata, ct, prepared ?? openingAmounts)", owned);
-        Assert.Contains("new CostSummaryAmounts.Snapshot(summary, prepared.Amounts, prepared.Exact, prepared.NoCost)", owned);
+        Assert.Contains("PrepareOwnedTotalsAmounts(summary", owned);
+        var prepare = totals[totals.IndexOf(" PrepareOwnedTotalsAmounts(", StringComparison.Ordinal)..
+            totals.IndexOf("private static OwnedTotals ReadOwnedTotals", StringComparison.Ordinal)];
+        Assert.Contains("rows.IsOwner(summary)",prepare);
+        Assert.Equal(1,prepare.Split("CostSummaryAmounts.PrepareSnapshot(").Length-1);
+        Assert.Contains("CostSummaryAmounts.TryPrepareIndexedSnapshot(opening,token)",prepare);
+        Assert.DoesNotContain("OwnFinancialRows",owned);
         Assert.Contains("new(nonce, summary, rules, suppliers) { Amounts = openingAmounts,", owned);
         Assert.Contains("OrdinarySales=OrdinarySalePublication<CostSummaryRow>.OpeningPublicationFor(summary,checkpoint.Cursor)", owned);
         Assert.Contains("OpeningCapture(clientCapture, totalsMetadata?.Client)", summary);
@@ -230,6 +236,75 @@ public sealed class FinancialReadRoundtripTests
         Assert.Contains("return ReadOwnedTotals(conn, tx, contractId, checkpoint, ct, nonce, displayReady,OpeningHint(checkpoint))", capture);
         Assert.Contains("ReferenceEquals(ordinaryOpeningSource?.Cursor,displayed)",capture);
         Assert.Contains("CanOmitOrdinarySaleOpening(ordinaryOpeningSource,nonce,contractId,current)",capture);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TotalsAndSummaryShareOneNativeOpeningFoldAndIndexedCopy(bool exact)
+    {
+        const int n=10000,id=7;
+        using var conn=new Microsoft.Data.SqlClient.SqlConnection("Server=A;Database=B;Integrated Security=true");
+        var raw=Enumerable.Range(1,n).Select(i=>SqlServerCostSummary.MapNativeSummaryPosition(i,2,"QA","m",2d,11.125d,
+            i%3==0?null:5d,null,null,null,"","","",true,null)).ToList();
+        var rows=SqlServerCostSummary.FinalizePrivateSummaryRows(raw,default,
+            new SqlServerCostSummary.SummaryComponentCosts(captureNative:true),openingBounds:true)!;
+        var sale=raw.Sum(row=>row.MSell);
+        var header=new ContractTotals(id,"kp","kp",0m,sale,10m,sale+17m,sale+17m,0m,n,4m,3m);
+        IReadOnlyList<(string Label,decimal Cost,decimal Sell,string Kind)> extra=exact?[]:[("tiny",0.000000001m,0m,"works")];
+        var data=rows.Attach(new CostSummaryData([(2L,"system",false)],raw,extra,[],10m)
+            {Origin=CostSummaryOrigin.From(conn,id),DocumentTotals=header});
+        var (opening,indexed)=SqlServerCostTotals.PrepareOwnedTotalsAmounts(data,true,true,default);
+        var native=Assert.IsType<CostSummaryAmounts.Snapshot>(opening);
+        Assert.Same(data,native.Data);
+        Assert.Equal(exact,native.Exact);
+        Assert.Equal(CostSummaryAmounts.CalculateForTotals(data,default,out var missing),native.Amounts);
+        Assert.Equal(missing,native.NoCost);
+        var rules=new TagRules();
+        var meta=new SqlServerCostTotals.DisplayMetadata(false,null,"sum","kp",2m,3m,null,4m,null,null,null,false);
+        var totals=SqlServerCostTotals.BuildTotalsFromMetadata(data,header,rules,meta,default,indexed??opening);
+        Assert.True(totals.SameTotals(SqlServerCostTotals.BuildTotalsFromMetadata(data,header,rules,meta,default)));
+
+        var cursor=new SqlWriteFeedCursor(Guid.NewGuid(),100,1,2);
+        var kinds=new HashSet<string>{SqlPurchasePriceKeyCommand.FixtureKind,SqlTotalsArticleCommand.FixtureKind};
+        var openingView=new SqlServerCostTotals.SummaryOpening("owner",data,rules,null){Amounts=opening};
+        var published=new SqlServerCostTotals.OwnedTotals(totals,null,cursor,kinds,false){Document=header,Opening=openingView};
+        var checkpoint=new SqlFeedSnapshot.OwnedProjectionCheckpoint(cursor,kinds,true,false){Window=new(cursor,[])};
+        var loan=Assert.IsType<SqlServerCostTotals.SummaryOpening>(published.BorrowSummary(conn,"owner",id,false,checkpoint));
+        Assert.Same(native,loan.SameOpeningAmounts);
+        if(exact)
+        {
+            var prepared=Assert.IsType<CostSummaryAmounts.Snapshot>(indexed);
+            Assert.Same(native.Amounts,prepared.Amounts);
+            Assert.Same(prepared,CostSummaryAmounts.PreparedIndex(native));
+            // The later Summary caller gets the previously created object and
+            // indexed buffer. It neither copies 10k rows nor folds their money.
+            Assert.Same(prepared,CostSummaryAmounts.TryPrepareIndexedSnapshot(loan.SameOpeningAmounts!));
+            Assert.True(CostRowPreview.HasMatchingIndex(prepared.Data.Rows,SqlServerCostSummary.PreviewRowId));
+            Assert.All(data.Rows.Zip(prepared.Data.Rows),pair=>
+            {
+                Assert.Same(pair.First,pair.Second);
+                Assert.True(pair.First.SameNativeInputs(pair.Second));
+            });
+        }
+        else
+        {
+            Assert.Null(indexed);
+            Assert.Null(CostSummaryAmounts.PreparedIndex(native));
+            Assert.Null(CostSummaryAmounts.TryPrepareIndexedSnapshot(loan.SameOpeningAmounts!));
+        }
+
+        Assert.Null(published.BorrowSummary(conn,"other",id,false,checkpoint));
+        Assert.Null(published.BorrowSummary(conn,"owner",id,false,checkpoint with {Cursor=new(cursor.ProtocolEpoch,101,1,2)}));
+        Assert.Null(published.BorrowSummary(conn,"owner",id,false,checkpoint with {HistoryLost=true}));
+        Assert.Null(published.BorrowSummary(conn,"owner",id,false,checkpoint with {EnabledKinds=new HashSet<string>()}));
+        Assert.Null(published.BorrowSummary(conn,"owner",id,false,checkpoint with {Cursor=new(Guid.NewGuid(),100,1,2)}));
+        Assert.Null((published with {Opening=openingView with {Data=data with {}}}).BorrowSummary(conn,"owner",id,false,checkpoint));
+        var displaced=SqlServerCostTotals.PrepareOwnedTotalsAmounts(data with {},true,true,default);
+        Assert.Null(displaced.Opening);Assert.Null(displaced.Indexed);
+        var unavailable=SqlServerCostTotals.PrepareOwnedTotalsAmounts(data,false,true,default);
+        Assert.Null(unavailable.Opening);Assert.Null(unavailable.Indexed);
+        Assert.Throws<OperationCanceledException>(()=>SqlServerCostTotals.PrepareOwnedTotalsAmounts(data,true,true,new(true)));
     }
 
     [Fact]
