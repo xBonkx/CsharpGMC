@@ -43,7 +43,7 @@ public static partial class SqlServerRateTransfer
         "(N'suppliers',N'id',127,1),(N'positions',N'parent_id',127,0),(N'movements',N'position_id',127,0),(N'shipment_lines',N'position_id',127,0)",
         StringComparison.Ordinal);
 
-    private static void RequireOwnedRateIndexedRanges(SqlConnection conn, SqlTransaction tx, CancellationToken token, bool purchase = false)
+    internal static void RequireOwnedRateIndexedRanges(SqlConnection conn, SqlTransaction tx, CancellationToken token, bool purchase = false)
     {
         using var cmd = new SqlCommand(purchase ? PurchaseRateIndexedRangesSql : OwnedRateIndexedRangesSql, conn, tx) { CommandTimeout = 5 };
         using var cancel = SqlReadCancellation.Register(cmd, token);

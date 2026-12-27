@@ -1630,6 +1630,7 @@ public partial class EstimateView
              bulk.Field == SqlPositionNumericField.WorkPrice && estimate.SmrMode != "pos")) return false;
         if (adapter is SqlSystemCopyCommand { OtherContract: not null } other && !ScopedCopyHistoryTargetCurrent(other)) return false;
         if (adapter is SqlAreaBySystemCommand && !OwnAreaHistoryStepCurrent(undo, steps[^1], areaMenuNavigation)) return false;
+        if (adapter is SqlServerRateTransfer.OwnedCommand rates && !ScopedRateTransferHistorySurfaceCurrent(rates)) return false;
         if (adapter is SqlContractDiscountCommand discount &&
             (!ScopedDiscountReady(estimate) || _scopedDiscountOriginal is not { } basis ||
                 !discount.CanReverseStandalone(_scopedSession, steps[^1].Result, basis))) return false;
@@ -1969,7 +1970,7 @@ public partial class EstimateView
                 ContractHeaderCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlPositionToSectionCommand or SqlRootPositionInsertCommand or SqlAreaBySystemCommand or SqlSystemCopyCommand or SqlStageRenameCommand ||
                 prepared.Adapter is SqlContractDiscountCommand { IsStandaloneKp: true } ||
                 prepared.Adapter is SqlExcelAppendCommand { SupportsOwnHistory: true } ||
-                CanReverseScopedStage(prepared, confirmed)))
+                CanReverseScopedConditionalHistory(prepared, confirmed)))
         {
             ClearScopedEstimateHistory();
             return;

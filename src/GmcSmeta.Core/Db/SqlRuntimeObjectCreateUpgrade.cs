@@ -22,6 +22,20 @@ internal static class SqlRuntimeObjectCreateUpgrade
         string deployment, Guid epoch) =>
         EnableKind(conn, tx, target, deployment, epoch, SqlSystemCopyCommand.FixtureKind, ReviewedSystemShape);
 
+    internal static bool EnableRateTransfer(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch) =>
+        EnableKind(conn, tx, target, deployment, epoch, SqlServerRateTransfer.OwnedCommand.FixtureKind,
+            (c, t) =>
+            {
+                // One opt-in covers work, sale and purchase; prove the full purchase
+                // range superset and the receipt slot used by supplier changes.
+                // Never install/repair an index or enable a disabled adapter here.
+                SqlServerRateTransfer.RequireOwnedRateIndexedRanges(c, t, default, purchase: true);
+                if (!HasExactGeneratedIdentitySlot(c, t))
+                    throw new InvalidOperationException("Не подтверждён защищённый слот квитанций закупок; манифест не изменён.");
+                return true;
+            });
+
     internal static bool EnablePositionToSection(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch) =>
         EnableKind(conn, tx, target, deployment, epoch, SqlPositionToSectionCommand.FixtureKind, ReviewedSystemShape);

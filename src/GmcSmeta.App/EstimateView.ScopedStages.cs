@@ -236,10 +236,11 @@ public partial class EstimateView
         catch (Exception ex) { if (owner?.Invoke() != false) SetStatus("Корзина этапов: " + ex.Message, true); }
     }
 
-    private bool CanReverseScopedStage(SqlWritePreparedCommand prepared, SqlWriteExecutionResult result)
+    private bool CanReverseScopedConditionalHistory(SqlWritePreparedCommand prepared, SqlWriteExecutionResult result)
     {
         // Stage allocation and money have intentionally irreversible shapes.
-        // Do not put an unusable entry above earlier history.
+        // Rate transfers also require their exact inverse factory. Do not put
+        // an unusable entry above earlier history, in either history direction.
         try
         {
             if (prepared.Adapter is SqlStageAllocationCommand allocation)
@@ -248,6 +249,8 @@ public partial class EstimateView
                 _ = money.CreateInverse(_scopedSession, result, Guid.NewGuid());
             else if (prepared.Adapter is SqlStageDeleteCommand { IsEmptyRest: true })
                 return SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, result);
+            else if (prepared.Adapter is SqlServerRateTransfer.OwnedCommand rates)
+                _ = rates.CreateInverse(Guid.NewGuid(), _scopedSession, result);
             else return false;
             return true;
         }

@@ -78,6 +78,19 @@ public partial class EstimateView
         finally { _scopedRateTransferOpen = false; CommandManager.InvalidateRequerySuggested(); }
     }
 
+    // Both availability and the post-reservation owner check use the same
+    // exact recipient, protocol and surface. Only the initial history check
+    // requires an idle FIFO; its own reservation cannot invalidate this proof.
+    private bool ScopedRateTransferHistorySurfaceCurrent(SqlServerRateTransfer.OwnedCommand command) =>
+        _estimate is { Locked: false, MoneyFromStages: false } && !_inlineStagesOn &&
+        DocumentHeaderLayout.IsVisible && SqlServerRateTransfer.IsOwnedOrdinaryRateKp(_doc) &&
+        command.FixtureNonce == _scopedReadNonce && command.Intent.ClientSessionId == _scopedSession &&
+        _scopedCursor is { IsPartial:false } cursor && command.Intent.ProtocolEpoch == cursor.ProtocolEpoch &&
+        _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true && ScopedRateTransferAdmitted() &&
+        command.Intent.Expectations.Any(e => e.Target is { Entity:SqlWriteEntity.Contract, Field:"rate_transfer_original" } target && target.Id == _contractId) &&
+        !_detached && IsLoaded && IsVisible && IsEnabled && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
+        Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId, _objectId, this);
+
     private async Task<bool> TryRunScopedRateTransferHistoryAsync(bool undo,
         (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) previous)
     {
@@ -87,19 +100,19 @@ public partial class EstimateView
         var visit = _scopedEstimateVisit;
         var cursor = _scopedCursor;
         var visitStages = _inlineStagesVersion;
+        var nonce = _scopedReadNonce;
+        var connection = _sqlConnectionString;
+        var session = _scopedSession;
         var main = Window.GetWindow(this) as MainWindow;
         var steps = undo ? _scopedUndo : _scopedRedo;
         bool Owner() => steps.Count != 0 && ReferenceEquals(steps[^1].Command, previous.Command) &&
             ReferenceEquals(steps[^1].Result, previous.Result) && visit == _scopedEstimateVisit &&
-            !_inlineStagesOn && _inlineStagesVersion == visitStages && DocumentHeaderLayout.IsVisible &&
-            ReferenceEquals(snapshot, _estimate) && snapshot is { Locked: false, MoneyFromStages: false } &&
-            ReferenceEquals(doc, _doc) && SqlServerRateTransfer.IsOwnedOrdinaryRateKp(doc) &&
-            ReferenceEquals(cursor, _scopedCursor) && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
-            ScopedRateTransferAdmitted() && !_detached && IsLoaded && IsVisible && IsEnabled &&
-            main is not null && ReferenceEquals(main, Window.GetWindow(this)) &&
-            main.IsCurrentEstimatePage(doc.Id, doc.ObjectId, this) && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+            _inlineStagesVersion == visitStages && ReferenceEquals(snapshot, _estimate) && ReferenceEquals(doc, _doc) &&
+            ReferenceEquals(cursor, _scopedCursor) && nonce == _scopedReadNonce && connection == _sqlConnectionString &&
+            session == _scopedSession && main is not null && ReferenceEquals(main, Window.GetWindow(this)) &&
+            SqlWriteReceipt.IsConfirmed(session, previous.Command.Intent, previous.Result) && ScopedRateTransferHistorySurfaceCurrent(command);
         if (!Owner()) return true;
-        var inverse = command.CreateInverse(Guid.NewGuid(), _scopedSession, previous.Result);
+        var inverse = command.CreateInverse(Guid.NewGuid(), session, previous.Result);
         await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(inverse.Intent, inverse), undo ? "Отмена переноса расценок" : "Повтор переноса расценок",
             "rate_transfer", "Точная операция истории (не повторять автоматически).", undo ? -1 : 1, ownerBeforeAdmission: Owner);
         return true;
