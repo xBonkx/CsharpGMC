@@ -35,15 +35,15 @@ internal static partial class RuntimePhysicalInputChecks
         long Journal,long Applied,int Unique,long? CopyA,long? CopyB,bool Durable);
 
     private static FinalQaLinkedNative ReadFinalQaLinkedNative(string connection,string nonce,
-        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)? own=null,bool witness=false)
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)? own=null,bool witness=false,Guid? expectedEpoch=null)
     {
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
         var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,default,sealLinkedRead:true);
         var original=SqlFinancialGraphOriginal.Capture(conn,tx,13,nonce,estimateCells:true,sealLinkedRead:true);
-        FinalQaLinkedNeed(checkpoint.Cursor.ProtocolEpoch==FinalQaLinkedEpoch&&!checkpoint.Cursor.IsPartial&&
+        FinalQaLinkedNeed(checkpoint.Cursor.ProtocolEpoch==(expectedEpoch??FinalQaLinkedEpoch)&&!checkpoint.Cursor.IsPartial&&
             original.Identity is {ContractId:13,Kind:"kp",CompanyId:2,StageOf:null,Locked:false,BaseContractId:null,AgreementId:null}&&
-            original.Identity.ProtocolEpoch==FinalQaLinkedEpoch&&original.Graph.HasOtherContract,"native_owner");
+            original.Identity.ProtocolEpoch==(expectedEpoch??FinalQaLinkedEpoch)&&original.Graph.HasOtherContract,"native_owner");
         long? Copy(long id)
         {
             var links=original.Graph.Cells.Where(x=>x.Key.Entity==SqlWriteEntity.Position&&x.Key.Field=="stage_src"&&x.Value.MatchesNative(id)).Select(x=>x.Key.Id).ToArray();

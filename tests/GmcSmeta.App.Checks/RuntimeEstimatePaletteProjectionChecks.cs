@@ -1,7 +1,6 @@
 using System.Data;
 using System.Diagnostics;
 using System.IO;
-using System.Text.Json;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -18,9 +17,7 @@ internal static class RuntimeEstimatePaletteProjectionChecks
     internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1";
     private const string Database="GmcSmetaPilot_Test_Dot_FinalQA_20261227A",Deployment="f760f0006bf9444e812ea1c1b722ccd9";
     private static readonly Guid DatabaseGuid=Guid.Parse("63ace9f4-fbc5-4a15-8ade-62d47c3def41"),Epoch=Guid.Parse("a5185f36-9019-4b9d-abf4-1fe79c43e06f");
-    private const int CandidateLimit=1024,PaletteFields=29,OrdinalColumn=10,NoteColumn=28;
-    private const string OldSource="(VALUES {{targets}}) requested(contract_id,position_id,ordinal,mask)";
-    private const string CandidateSource="(SELECT @contract AS contract_id,palette.position_id,palette.ordinal,palette.mask FROM OPENJSON(@palette) WITH (position_id bigint 'strict $.position_id',ordinal int 'strict $.ordinal',mask int 'strict $.mask') AS palette) requested";
+    private const int CandidateLimit=SqlPlainPositionRead.EstimatePaletteLargePacket,PaletteFields=29,OrdinalColumn=10,NoteColumn=28;
     private static string AttemptPath(int document)=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "GMC_S01_Dot_20261225","finalqa-palette-differential-a",$"doc{document}.consumed");
     private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("PALETTE_NATIVE_DIFFERENTIAL: "+why);}
@@ -126,11 +123,10 @@ internal static class RuntimeEstimatePaletteProjectionChecks
                     using var command=new SqlCommand{Connection=conn,Transaction=tx,CommandTimeout=30};
                     if(candidate)
                     {
-                        command.CommandText=SqlPlainPositionRead.EstimatePaletteSql(CandidateSource);
-                        command.Parameters.Add("@contract",SqlDbType.BigInt).Value=document;
-                        command.Parameters.Add("@palette",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(chunk.Select((id,i)=>new{position_id=id,ordinal=i,mask=masks[i]}));
+                        command.CommandText=SqlPlainPositionRead.EstimatePaletteSql(SqlPlainPositionRead.EstimatePaletteJsonSource);
+                        SqlPlainPositionRead.BindEstimatePaletteJson(command,targets,masks);
                     }
-                    else command.CommandText=SqlPlainPositionRead.EstimatePaletteSql(OldSource)
+                    else command.CommandText=SqlPlainPositionRead.EstimatePaletteSql(SqlPlainPositionRead.EstimatePaletteValuesSource)
                         .Replace("{{targets}}",SqlPlainPositionRead.BindTargets(command,targets,masks),StringComparison.Ordinal);
                     // Timestamps delimit actual RPC/grant observation; no raw
                     // parameter values, notes or colors leave the process.

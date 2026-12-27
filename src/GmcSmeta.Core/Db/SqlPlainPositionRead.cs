@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -264,13 +265,85 @@ internal static class SqlPlainPositionRead
             throw new ArgumentException("Exact displayed full-document color Snapshot required.");
         var masks = targets.Select(t => missingNotes.Contains(t.PositionId) ? 1 : 0).ToArray();
         return ReadCore<(SqlNoteWriteBaseline Color, SqlNoteWriteBaseline? Note)>(conn, tx, targets,
-            EstimatePaletteSql("(VALUES {{targets}}) requested(contract_id,position_id,ordinal,mask)"),
+            EstimatePaletteSql(EstimatePaletteValuesSource),
             (reader, contractId, positionId) => DecodeEstimatePaletteRow(reader, contractId, positionId,
                 budget, missingNotes.Contains(positionId)), masks, token, allowIneligible: true);
     }
 
-    // Keep the paired field layout and decoder shared. The live reader still
-    // uses its original bounded VALUES transport and every native owner guard.
+    internal const int EstimatePaletteLargePacket = 1024;
+    internal const string EstimatePaletteValuesSource = "(VALUES {{targets}}) requested(contract_id,position_id,ordinal,mask)";
+    internal const string EstimatePaletteJsonSource = "(SELECT @contract AS contract_id,palette.position_id,palette.ordinal,palette.mask FROM OPENJSON(@palette) WITH (position_id bigint 'strict $.position_id',ordinal int 'strict $.ordinal',mask int 'strict $.mask') AS palette) requested";
+
+    private static bool ExactPaletteTargets(IReadOnlyList<(long ContractId,long PositionId)> targets) =>
+        targets.Count is >0 and <= GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions &&
+        targets.All(t=>t.ContractId==targets[0].ContractId && t.ContractId>0 && t.PositionId>0) &&
+        targets.Select(t=>t.PositionId).Distinct().Count()==targets.Count;
+
+    internal static int EstimatePalettePacketSize(System.Data.Common.DbConnection conn,System.Data.Common.DbTransaction tx,
+        Guid? epoch,IReadOnlyList<(long ContractId,long PositionId)> fullTargets,CompanyRootExclusion? company) =>
+        fullTargets.Count>=EstimatePaletteLargePacket && ExactPaletteTargets(fullTargets) &&
+        company?.Excludes(conn,tx,epoch,fullTargets)==true
+            ? EstimatePaletteLargePacket : SqlNoteWriteBaseline.MaxRefreshPositions;
+
+    internal static bool EstimatePaletteUsesJson(int packetSize,int packetCount) =>
+        packetSize==EstimatePaletteLargePacket && packetCount>SqlNoteWriteBaseline.MaxRefreshPositions &&
+        packetCount<=EstimatePaletteLargePacket;
+
+    // Full-document caller only. The existing per-packet VALUES API above
+    // keeps its original cap and eager ownership (including test/direct calls).
+    // The same native Snapshot company owner is transport evidence, never
+    // permission to edit an additional row or skip a scalar SQL predicate.
+    internal static IEnumerable<(SqlNoteWriteBaseline Color, SqlNoteWriteBaseline? Note)> ReadSchema32EstimateColors(
+        SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId,long PositionId)> fullTargets,
+        IReadOnlySet<long> missingNotes, SqlFeedProjectionBudget budget, CancellationToken token,
+        CompanyRootExclusion? fullCompany, Guid? expectedEpoch)
+    {
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        if(!ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.Snapshot || !ExactPaletteTargets(fullTargets))
+            throw new ArgumentException("Exact displayed full-document color Snapshot required.");
+        token.ThrowIfCancellationRequested();
+        int packetSize=EstimatePalettePacketSize(conn,tx,expectedEpoch,fullTargets,fullCompany);
+        if(packetSize==EstimatePaletteLargePacket)
+            GmcSmeta.Core.StartupTrace.Sample("estimate_paired_company_palette_bound",fullTargets.Count,packetSize);
+        foreach(var chunk in fullTargets.Chunk(packetSize))
+        {
+            token.ThrowIfCancellationRequested();
+            var pairs=EstimatePaletteUsesJson(packetSize,chunk.Length)
+                ? ReadEstimatePaletteJsonPacket(conn,tx,chunk,missingNotes,budget,token,fullCompany!,expectedEpoch)
+                : ReadSchema32EstimateColors(conn,tx,chunk,missingNotes,budget,token);
+            foreach(var pair in pairs)yield return pair;
+        }
+    }
+
+    // Only the transport changes. Preserve exact target ordinals and the
+    // distinction between a masked note and the native value SQL NULL.
+    internal static void BindEstimatePaletteJson(SqlCommand command,IReadOnlyList<(long ContractId,long PositionId)> targets,int[] masks)
+    {
+        if(targets.Count>EstimatePaletteLargePacket || !ExactPaletteTargets(targets) || masks.Length!=targets.Count || masks.Any(m=>m is not (0 or 1)))
+            throw new ArgumentException("Exact bounded paired color targets and masks required.");
+        command.Parameters.Add("@contract",SqlDbType.BigInt).Value=targets[0].ContractId;
+        command.Parameters.Add("@palette",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(targets.Select((t,i)=>new
+            {position_id=t.PositionId,ordinal=i,mask=masks[i]}));
+    }
+
+    private static IReadOnlyList<(SqlNoteWriteBaseline Color, SqlNoteWriteBaseline? Note)> ReadEstimatePaletteJsonPacket(
+        SqlConnection conn,SqlTransaction tx,IReadOnlyList<(long ContractId,long PositionId)> targets,IReadOnlySet<long> missingNotes,
+        SqlFeedProjectionBudget budget,CancellationToken token,CompanyRootExclusion company,Guid? expectedEpoch)
+    {
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        if(!EstimatePaletteUsesJson(EstimatePaletteLargePacket,targets.Count) || !company.Excludes(conn,tx,expectedEpoch,targets))
+            throw new SqlWriteDependencyException("Exact native company palette Snapshot changed.");
+        token.ThrowIfCancellationRequested();
+        using var command=new SqlCommand(EstimatePaletteSql(EstimatePaletteJsonSource),conn,tx);
+        BindEstimatePaletteJson(command,targets,targets.Select(t=>missingNotes.Contains(t.PositionId)?1:0).ToArray());
+        using var timing=GmcSmeta.Core.StartupTrace.MeasureElapsed("estimate_paired_company_palette_json_sql");
+        using var cancellation=SqlReadCancellation.Register(command,token);
+        using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(command,token);
+        if(reader.FieldCount!=EstimateScalarOwnerOrdinal+16)throw new InvalidDataException("Unexpected paired palette field count.");
+        return DecodeEligibleRows(reader,targets,(r,contract,id)=>DecodeEstimatePaletteRow(r,contract,id,budget,missingNotes.Contains(id)),token);
+    }
+
+    // Both transports keep exactly the same owner SQL, field layout and decoder.
     internal static string EstimatePaletteSql(string targets) => EstimateScalarSql(targets, "cost_color",
         ",CASE WHEN requested.mask=1 THEN p.note ELSE NULL END");
 

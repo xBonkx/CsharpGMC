@@ -1,3 +1,7 @@
+using System.Data;
+using System.Data.Common;
+using System.Text.Json;
+using Microsoft.Data.SqlClient;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
@@ -7,8 +11,8 @@ public sealed class EstimatePaletteTransportTests
     [Fact]
     public void TestTransportChangesOnlyTheExactTypedRequestedRows()
     {
-        const string values="(VALUES {{targets}}) requested(contract_id,position_id,ordinal,mask)";
-        const string json="(SELECT @contract AS contract_id,palette.position_id,palette.ordinal,palette.mask FROM OPENJSON(@palette) WITH (position_id bigint 'strict $.position_id',ordinal int 'strict $.ordinal',mask int 'strict $.mask') AS palette) requested";
+        const string values=SqlPlainPositionRead.EstimatePaletteValuesSource;
+        const string json=SqlPlainPositionRead.EstimatePaletteJsonSource;
         var baseline=SqlPlainPositionRead.EstimatePaletteSql(values);
         var candidate=SqlPlainPositionRead.EstimatePaletteSql(json);
         Assert.Equal(2,baseline.Split(values,StringSplitOptions.None).Length);
@@ -19,5 +23,72 @@ public sealed class EstimatePaletteTransportTests
         Assert.Contains("AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0",candidate);
         Assert.Contains("AND c.stage_of IS NULL AND p.stage_src IS NULL",candidate);
         Assert.Contains("WHERE al.position_id=p.id AND a.contract_id<>c.id",candidate);
+    }
+    private sealed class Transaction(DbConnection connection,IsolationLevel isolation=IsolationLevel.Snapshot) : DbTransaction
+    {
+        protected override DbConnection DbConnection=>connection;
+        public override IsolationLevel IsolationLevel=>isolation;
+        public override void Commit()=>throw new NotSupportedException();
+        public override void Rollback()=>throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void FullCompanySnapshotRequiredForLargePaletteAndSmallTailKeepsValues()
+    {
+        using var conn=new SqlConnection();
+        using var tx=new Transaction(conn);
+        using var next=new Transaction(conn);
+        using var weaker=new Transaction(conn,IsolationLevel.ReadCommitted);
+        using var otherConn=new SqlConnection();
+        var epoch=Guid.NewGuid();var cursor=new SqlWriteFeedCursor(epoch,19,4,43);
+        var partial=new SqlWriteFeedCursor(epoch,19,4,43,21,20,Guid.NewGuid());
+        var owner=new SqlSectionIdentity(27,2,epoch,"","kp",2,null,null,"",null,null,null,false,true);
+        var full=Enumerable.Range(1,2323).Select(id=>(ContractId:27L,PositionId:(long)id)).ToArray();
+        var exact=new SqlPlainPositionRead.CompanyRootExclusion(tx,owner,cursor);
+        int Packet(SqlPlainPositionRead.CompanyRootExclusion? proof,IReadOnlyList<(long ContractId,long PositionId)>? selection=null) =>
+            SqlPlainPositionRead.EstimatePalettePacketSize(conn,tx,epoch,selection??full,proof);
+        Assert.Equal(1024,Packet(exact));
+        Assert.Equal(1024,Packet(exact,full[..1024]));
+        Assert.Equal(256,Packet(exact,full[..1023]));
+        Assert.Equal(256,Packet(null));
+        Assert.Equal(256,Packet(new(tx,owner with {CompanyId=null},cursor)));
+        Assert.Equal(256,Packet(new(tx,owner with {Locked=true},cursor)));
+        Assert.Equal(256,Packet(new(tx,owner,partial)));
+        Assert.Equal(256,Packet(new(next,owner,cursor)));
+        Assert.Equal(256,SqlPlainPositionRead.EstimatePalettePacketSize(conn,weaker,epoch,full,new(weaker,owner,cursor)));
+        Assert.Equal(256,SqlPlainPositionRead.EstimatePalettePacketSize(otherConn,tx,epoch,full,exact));
+        Assert.Equal(256,SqlPlainPositionRead.EstimatePalettePacketSize(conn,tx,Guid.NewGuid(),full,exact));
+        var changed=full.ToArray();changed[^1]=(28,full[^1].PositionId);
+        Assert.Equal(256,Packet(exact,changed));changed[^1]=full[0];Assert.Equal(256,Packet(exact,changed));
+        foreach(int count in new[]{1,256,257,1024,1025})
+        {
+            Assert.False(SqlPlainPositionRead.EstimatePaletteUsesJson(256,count));
+            Assert.Equal(count is >256 and <=1024,SqlPlainPositionRead.EstimatePaletteUsesJson(1024,count));
+        }
+        Assert.Equal(new[]{1024,1024,275},full.Chunk(Packet(exact)).Select(chunk=>chunk.Length));
+        Assert.Equal(new[]{1024,1},full[..1025].Chunk(Packet(exact,full[..1025])).Select(chunk=>chunk.Length));
+    }
+
+    [Fact]
+    public void SharedJsonBinderKeepsTypedOwnerAndExactOrderAndRejectsAmbiguousTargets()
+    {
+        using var command=new SqlCommand();
+        SqlPlainPositionRead.BindEstimatePaletteJson(command,[(27,3),(27,1),(27,7)],[0,1,0]);
+        Assert.Equal(2,command.Parameters.Count);
+        Assert.Equal(SqlDbType.BigInt,command.Parameters["@contract"].SqlDbType);
+        Assert.Equal(27L,(long)command.Parameters["@contract"].Value);
+        Assert.Equal(SqlDbType.NVarChar,command.Parameters["@palette"].SqlDbType);Assert.Equal(-1,command.Parameters["@palette"].Size);
+        using var request=JsonDocument.Parse((string)command.Parameters["@palette"].Value);
+        var rows=request.RootElement.EnumerateArray().ToArray();
+        Assert.Equal(new long[]{3,1,7},rows.Select(row=>row.GetProperty("position_id").GetInt64()));
+        Assert.Equal(new[]{0,1,2},rows.Select(row=>row.GetProperty("ordinal").GetInt32()));
+        Assert.Equal(new[]{0,1,0},rows.Select(row=>row.GetProperty("mask").GetInt32()));
+        using var rejected=new SqlCommand();
+        Assert.Throws<ArgumentException>(()=>SqlPlainPositionRead.BindEstimatePaletteJson(rejected,[(27,3),(28,1)],[1,1]));
+        Assert.Throws<ArgumentException>(()=>SqlPlainPositionRead.BindEstimatePaletteJson(rejected,[(27,3),(27,3)],[1,1]));
+        Assert.Throws<ArgumentException>(()=>SqlPlainPositionRead.BindEstimatePaletteJson(rejected,[(27,0)],[1]));
+        Assert.Throws<ArgumentException>(()=>SqlPlainPositionRead.BindEstimatePaletteJson(rejected,[(27,3)],[2]));
+        Assert.Throws<ArgumentException>(()=>SqlPlainPositionRead.BindEstimatePaletteJson(rejected,[(27,3)],[]));
+        Assert.Equal(0,rejected.Parameters.Count);
     }
 }

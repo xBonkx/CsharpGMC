@@ -2352,7 +2352,8 @@ public partial class EstimateView
             materialNoteIds: includeCostNote ? materialNoteReadbackIds : null,
             combineEstimateRoots: completeCursor && !noteOnly && !document.Locked && !document.MoneyFromStages &&
                 document.ContractId == contractId && (document.Form is "" or "kp") && expectedEpoch is Guid epoch && epoch != Guid.Empty,
-            companyRootExclusion: companyRootExclusion);
+            companyRootExclusion: companyRootExclusion,
+            fullEstimatePalette: completeCursor && !noteOnly && includeEstimateColor && !document.Locked && document.ContractId == contractId);
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
@@ -2366,7 +2367,8 @@ public partial class EstimateView
         List<SqlPurchasePriceOriginal>? pairNative = null, SqlPlainPositionRead.MaterialRootReview? materialRootReview = null,
         bool combineEstimateRoots = false, SqlMaterialsSnapshotRead.PlainRoots? materialOpening = null,
         IReadOnlyDictionary<long,SqlPositionFeedFields>? literalMasks = null,bool literalFinancial=false,
-        Action? materialRootBudgetExceeded=null,SqlPlainPositionRead.CompanyRootExclusion? companyRootExclusion=null)
+        Action? materialRootBudgetExceeded=null,SqlPlainPositionRead.CompanyRootExclusion? companyRootExclusion=null,
+        bool fullEstimatePalette=false)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
@@ -2570,18 +2572,15 @@ public partial class EstimateView
                 var pairedBudget = budget.Fork();
                 try
                 {
-                    foreach (var chunk in colorIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                    foreach (var pair in SqlPlainPositionRead.ReadSchema32EstimateColors(conn, tx,
+                        colorIds.Select(id => ((long)contractId, id)).ToArray(), missingNotes, pairedBudget, token,
+                        fullEstimatePalette ? companyRootExclusion : null, expectedEpoch))
                     {
-                        token.ThrowIfCancellationRequested();
-                        foreach (var pair in SqlPlainPositionRead.ReadSchema32EstimateColors(conn, tx,
-                            chunk.Select(id => ((long)contractId, id)).ToArray(), missingNotes, pairedBudget, token))
-                        {
-                            if (pair.Color.ProtocolEpoch != expectedEpoch ||
-                                pair.Note is { } paired && paired.ProtocolEpoch != expectedEpoch)
-                                throw new SqlWriteDependencyException("Изменилось поколение исходных цветов S-01.");
-                            colors.Add(pair.Color.PositionId, pair.Color);
-                            if (pair.Note is { } note) pairedNotes.Add(note.PositionId, note);
-                        }
+                        if (pair.Color.ProtocolEpoch != expectedEpoch ||
+                            pair.Note is { } paired && paired.ProtocolEpoch != expectedEpoch)
+                            throw new SqlWriteDependencyException("Изменилось поколение исходных цветов S-01.");
+                        colors.Add(pair.Color.PositionId, pair.Color);
+                        if (pair.Note is { } note) pairedNotes.Add(note.PositionId, note);
                     }
                     foreach (var id in colorIds) additionalText.Remove((id, "cost_color"));
                     foreach (var color in colors.Values) additionalText.Add((color.PositionId, color.Field), color);
