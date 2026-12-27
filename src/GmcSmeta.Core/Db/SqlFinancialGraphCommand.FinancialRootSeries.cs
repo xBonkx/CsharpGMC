@@ -260,7 +260,11 @@ internal sealed partial class SqlFinancialGraphCommand
             SqlEstimateIdentityCommand.SupportsCostTabRootText(source,id,field) && !source.HasChildren(id) &&
             source.Rows.TryGetValue(id,out var row) && row is {Parent:null,StageSource:null,SourceOwner:null,Outside:false} &&
             row.Manual.Value is null && !EstimateStatistics.IsWorkName(row.Name.Value as string??"") &&
-            roots.TryGetValue(id,out var root) && root.Row.ProcurementId is >0 && root.Row.Sale.Identity is {} native &&
+            roots.TryGetValue(id,out var root) && (root.Row.ProcurementId is >0 ||
+                // A captured absent procurement is proved by the same native
+                // independent range and raw NULL-fact graph as numeric roots.
+                root.Row.ProcurementId is null && AddressedFinancialRoot.MatchesGraph(original,root.Row)) &&
+            root.Row.Sale.Identity is {} native &&
             row.System==native.SystemId && row.Name.Equals(native.Name) && row.Unit.Equals(native.Unit) &&
             row.Catalog.Equals(native.CatalogId) && row.Formulas.Equals(root.Row.Plan.Formulas) &&
             (root.Row.Quantity?.Equals(row.Quantity) ?? original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"qty"),out var qty) && qty.Equals(row.Quantity));
