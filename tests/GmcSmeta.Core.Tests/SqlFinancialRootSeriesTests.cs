@@ -774,6 +774,60 @@ public sealed class SqlFinancialRootSeriesTests
     }
 
     [Fact]
+    public void DerivedMaterialPlanUsesOnlyTheExistingFullGraphAndFactGuard()
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;
+        var cells=basis.Graph.Cells.ToDictionary();
+        cells[new(SqlWriteEntity.Contract,10,"object_id")]=V(19L);
+        cells[new(SqlWriteEntity.Contract,10,"locked")]=V(false);
+        cells[P(3,"formulas")]=V("");
+        foreach(var pair in cells.Where(p=>p.Key.Entity==SqlWriteEntity.Position&&p.Key.Id==3).ToArray())
+            cells[P(8,pair.Key.Field)]=pair.Value;
+        cells[P(8,"parent_id")]=V(3L);cells[P(8,"purchase_price")]=V(null);cells[P(8,"name")]=V("child");
+        var composed=basis with {Graph=new(10,cells)};
+        var root=new SqlEstimateIdentityOriginal.Row(3,22,null,null,false,V("root3"),V("m"),V(null),
+            V(8d),V(null),V("""{"m2":"duct"}"""),V(""));
+        var child=root with {Id=8,Parent=3,Name=V("child"),Extra=V("{}")};
+        SqlEstimateIdentityOriginal Identity(params SqlEstimateIdentityOriginal.Row[] rows)=>
+            new(composed.FixtureNonce,composed.Identity,rows){EstimateCells=true};
+        CostMaterialsPosition Source(long id,long? parent,string name,bool area,decimal? plan,decimal? fact,long? procurement)=>
+            new CostMaterialsPosition(id,22,parent,name,"m",8m,12m,plan,fact,"","","",false)
+                {IsAreaSummary=area,NativeProcurementId=procurement}.CaptureNativeSaleInputs(8d,12d)
+                .CaptureNativeCostInputs((double?)plan,(double?)fact,true,null);
+        var source=Source(3,null,"root3",true,4m,null,503);
+        var component=Source(8,3,"child",false,null,null,null);
+        var native=Identity(root,child);
+        var operand=Operand(epoch,3,formulas:"") with{Quantity=V(8d)};
+        var proof=new SqlFinancialGraphCommand.DerivedMaterialsPlan(native,source,[component]);
+        Assert.False(SqlFinancialGraphCommand.SupportsMaterialsPlannedPurchase(composed,operand));
+        Assert.True(SqlFinancialGraphCommand.SupportsDerivedMaterialsPlannedPurchase(composed,operand,proof));
+        Assert.False(SqlFinancialGraphCommand.SupportsDerivedMaterialsPlannedPurchase(composed,operand with{Fact=V(0d)},proof));
+        Assert.False(SqlFinancialGraphCommand.SupportsDerivedMaterialsPlannedPurchase(composed,operand with{ProcurementId=999},proof));
+        Assert.False(SqlFinancialGraphCommand.SupportsDerivedMaterialsPlannedPurchase(composed,operand,proof with{Children=[]}));
+        Assert.False(SqlFinancialGraphCommand.SupportsDerivedMaterialsPlannedPurchase(composed,operand,proof with{Children=[component,component]}));
+        Assert.False(SqlFinancialGraphCommand.SupportsDerivedMaterialsPlannedPurchase(composed,operand,proof with{Children=[Source(8,3,"child",false,0m,null,null)]}));
+        Assert.False(SqlFinancialGraphCommand.SupportsDerivedMaterialsPlannedPurchase(composed,operand,proof with{Children=[Source(8,3,"child",false,null,0m,99)]}));
+        Assert.False(SqlFinancialGraphCommand.SupportsDerivedMaterialsPlannedPurchase(composed,operand,proof with{Identity=Identity(root with{Extra=V("{}")},child)}));
+        Assert.False(SqlFinancialGraphCommand.SupportsDerivedMaterialsPlannedPurchase(composed with{FixtureNonce=Guid.NewGuid().ToString("N")},operand,proof));
+        var linked=cells.ToDictionary();linked[P(4,"stage_src")]=V(3L);
+        Assert.False(SqlFinancialGraphCommand.SupportsDerivedMaterialsPlannedPurchase(composed with{Graph=new(10,linked)},operand,proof));
+        Assert.False(SqlFinancialGraphCommand.FinancialRootSeries.Capture(composed,new Dictionary<long,SqlMaterialMarkupOriginal>{{3,operand}})?.CanReserve(composed,3,"purchase_price")==true);
+        var session=Guid.NewGuid();var command=SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase(composed,operand,"13",Guid.NewGuid(),session,proof);
+        Assert.True(command.IsDerivedMaterialsPlan);Assert.False(command.IsAddressedFinancialRoot);
+        Assert.Null(command.OwnLiteralCompanyPlan(Receipt(command),session));
+        Assert.Contains(command.Intent.Expectations,w=>w.Target==P(3,"material_plan_procurement_id")&&w.Expected.Equals(V(503L)));
+        Assert.Contains(command.Intent.Expectations,w=>w.Target==new SqlWriteTarget(SqlWriteEntity.Procurement,503,"cost_price")&&w.Expected.Equals(V(null)));
+        Assert.All(command.Intent.Changes,c=>Assert.True(c.Target==P(3,"purchase_price")||c.Target==P(3,"formulas")));
+        Assert.Equal(V(13d),command.ExpectedGraph.Cells[P(3,"purchase_price")]);
+        Assert.Equal(V(null),command.ExpectedGraph.Cells[P(8,"purchase_price")]);
+        var inverse=command.CreateInverse(session,Confirm(command),Guid.NewGuid());
+        Assert.True(inverse.IsDerivedMaterialsPlan);Assert.Null(inverse.OwnLiteralCompanyPlan(Receipt(inverse),session));
+        Assert.True(SqlLinkedFinancialGraph.Same(composed.Graph,inverse.ExpectedGraph));
+        Assert.Equal(V(""),inverse.ExpectedGraph.Cells[P(3,"formulas")]);
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),Confirm(command),Guid.NewGuid()));
+    }
+
+    [Fact]
     public void LiteralPlanHistoryAdvancesOnlyCurrentSelectedRootAndRefusesUnprovedCuts()
     {
         var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();

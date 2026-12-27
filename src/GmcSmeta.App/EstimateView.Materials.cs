@@ -170,7 +170,7 @@ public partial class EstimateView
         ScopedCells? Originals, SqlWriteFeedCursor Cursor, string Nonce, int Contract, long[] Ids, string Input,
         ScopedMaterialsSupplierBasis? SupplierBasis, ScopedMaterialsInvoiceFactBasis? InvoiceFactBasis,
         int Visit, CostMaterialsData Snapshot, ScopedFinancialBasis? FinancialSale,
-        (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original)? FinancialPlan, SqlEstimateIdentityOriginal? CostTabIdentity = null)
+        (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original, SqlFinancialGraphCommand.DerivedMaterialsPlan? Derived)? FinancialPlan, SqlEstimateIdentityOriginal? CostTabIdentity = null)
     {
         internal string? NativeLiteral { get; set; }
         internal ScopedCellInput? RepeatQuantity { get; init; }
@@ -294,11 +294,11 @@ public partial class EstimateView
             }) && row.Price == source.Price && row.PriceRaw == MaterialsSaleInput(source) ? basis : null;
     }
 
-    private (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original)?
+    private (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original, SqlFinancialGraphCommand.DerivedMaterialsPlan? Derived)?
         ScopedMaterialsFinancialPlan(MaterialsRow row, string field, SqlWriteFeedCursor cursor)
     {
         if (field != "purchase_price" || row.IsGroup || row.IsSub || row.HasFact ||
-            row.Source is not { ParentId: null, IsAreaSummary: false, Work: false, Fact: null } source ||
+            row.Source is not { ParentId: null, Work: false, Fact: null } source ||
             row.PositionId != source.Id ||
             (source.NativeProcurementId is > 0
                 ? ScopedExistingMaterialsPrice(row, field, cursor) is not null
@@ -308,10 +308,23 @@ public partial class EstimateView
             !snapshot.Originals.TryGetValue(row.PositionId, out var original) ||
             !_materialsById.TryGetValue(row.PositionId, out var shown) || !ReferenceEquals(shown, source) ||
             !MatchesScopedMaterialsMarkup(row.PositionId, snapshot) ||
-            row.Plan != source.Plan || row.UnitCost != source.Plan || row.CostRaw != MaterialsPlanInput(source) ||
-            !SqlFinancialGraphCommand.SupportsMaterialsPlannedPurchase(financial.Original, original))
+            row.Plan != source.Plan || row.UnitCost != source.Plan || row.CostRaw != MaterialsPlanInput(source))
             return null;
-        return (financial, snapshot, original);
+        if(!source.IsAreaSummary)
+            return SqlFinancialGraphCommand.SupportsMaterialsPlannedPurchase(financial.Original,original)
+                ? (financial,snapshot,original,null):null;
+        if(_scopedCellBurst is not null || _inputReadback is not null || _scopedWritePending || _scopedConfirmedReadback is not null ||
+            _materialsMode!="kp" || !row.HasChildren || _estimate is not {Locked:false,MoneyFromStages:false} document ||
+            !ScopedEstimateReady(document) || !OrdinaryEstimateMoneyOwner ||
+            _scopedCursor is not {IsPartial:false} owner || !cursor.IsSameCompletedCheckpoint(owner) ||
+            !ReferenceEquals(cursor,_materialsFeedBasis) || _materialsFeedObserved?.IsSameCompletedCheckpoint(cursor)!=true ||
+            !ReferenceEquals(_scopedIdentityCursor,owner) || _scopedEstimateIdentity is not {} identity ||
+            _materialsData is not {} data || !ReferenceEquals(data,_materialsKpPublished) ||
+            !financial.Original.Graph.HasCompleteNativeSnapshot)return null;
+        var children=data.Positions.Where(p=>p.ParentId==source.Id).ToArray();
+        var derived=new SqlFinancialGraphCommand.DerivedMaterialsPlan(identity,source,children);
+        return SqlFinancialGraphCommand.SupportsDerivedMaterialsPlannedPurchase(financial.Original,original,derived)
+            ? (financial,snapshot,original,derived):null;
     }
 
     // Per-operation terminal proof for the complete, distinct note series; raw SQL
@@ -354,7 +367,10 @@ public partial class EstimateView
             editor.Visit == _materialsFeedVisit && load == _materialsLoadVersion && order == _materialsOrderVersion &&
             (plan is { } purchase
                 ? ReferenceEquals(purchase.Financial, _scopedMaterialsFinancial) &&
-                  ReferenceEquals(purchase.Snapshot, _scopedMaterialsMarkup)
+                  ReferenceEquals(purchase.Snapshot, _scopedMaterialsMarkup) &&
+                  (purchase.Derived is null || _scopedCellBurst is null && _inputReadback is null &&
+                    ReferenceEquals(purchase.Derived.Identity,_scopedEstimateIdentity) && ReferenceEquals(_scopedIdentityCursor,owner) &&
+                    ReferenceEquals(purchase.Derived.Source,source) && editor.Cursor.IsSameCompletedCheckpoint(owner))
                 : ReferenceEquals(editor.FinancialSale, _scopedMaterialsFinancial)) &&
             ReferenceEquals(source, row.Source) && ReferenceEquals(editor.Snapshot, _materialsData) &&
             ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
@@ -376,7 +392,7 @@ public partial class EstimateView
             {
                 var command = plan is { } purchase
                     ? SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase(purchase.Financial.Original,
-                        purchase.Original, input, Guid.NewGuid(), session)
+                        purchase.Original, input, Guid.NewGuid(), session, purchase.Derived)
                     : SqlFinancialGraphCommand.CreateCells(editor.FinancialSale!.Original, "price",
                         new Dictionary<long, string> { [position] = input }, Guid.NewGuid(), session);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
@@ -1088,7 +1104,11 @@ public partial class EstimateView
         {
             if (ScopedMaterialsFinancialPlan(row, field, editor.Cursor) is not { } current ||
                 !ReferenceEquals(plan.Financial, current.Financial) || !ReferenceEquals(plan.Snapshot, current.Snapshot) ||
-                !ReferenceEquals(plan.Original, current.Original)) return false;
+                !ReferenceEquals(plan.Original, current.Original) ||
+                (plan.Derived is null)!=(current.Derived is null) ||
+                plan.Derived is {} held && current.Derived is {} now &&
+                    (!ReferenceEquals(held.Identity,now.Identity) || !ReferenceEquals(held.Source,now.Source) ||
+                     !held.Children.SequenceEqual(now.Children,ReferenceEqualityComparer.Instance))) return false;
             _ = SubmitScopedMaterialsFinancialPriceAsync(editor, input);
             return true;
         }

@@ -874,7 +874,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             materialsPlannedPurchase:materialsPlannedPurchase,directCompanyQuantity:directCompanyQuantity,
             summaryPlanClear:summaryPlanClear,summaryWorkClear:IsSummaryWorkClear,summaryMainSaleClear:IsSummaryMainSaleClear,catalogPurchase:catalogPurchase,
             independentWorkbookGuard:independentWorkbookGuard,addressedPurchase:addressedPurchase?.Advance(expected),addressedLinkedSale:addressedLinkedSale?.Advance(expected),addressedFinancialRoot:addressedFinancialRoot?.Advance(expected),historical:historical?.Advance(expected),linkedSale:linkedSale?.Reverse(),legalMixedExchange:legalMixedExchange,mixedTransport:mixedTransport?.Reverse(ownerSession,result,operation))
-            {PriceDiscountSmrMode=PriceDiscountSmrMode,directCompanySale=directCompanySale,fullCellSelection=fullCellSelection};
+            {PriceDiscountSmrMode=PriceDiscountSmrMode,directCompanySale=directCompanySale,fullCellSelection=fullCellSelection,derivedMaterialsPlan=derivedMaterialsPlan};
     }
     internal SqlFinancialGraphOriginal Advance(Guid ownerSession,SqlWriteExecutionResult result)
     {

@@ -42,7 +42,11 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     private static bool SupportsMaterialsPlannedPurchase(SqlFinancialGraphOriginal graph, SqlMaterialMarkupOriginal row,
-        Func<long,bool>? linked)
+        Func<long,bool>? linked) => SupportsMaterialsPlannedPurchaseCore(graph,row) &&
+        !(linked?.Invoke(row.PositionId) ?? graph.Graph.Cells.Any(cell => cell.Key.Entity == SqlWriteEntity.Position &&
+            cell.Key.Field is "parent_id" or "stage_src" && cell.Value.MatchesNative(row.PositionId)));
+
+    private static bool SupportsMaterialsPlannedPurchaseCore(SqlFinancialGraphOriginal graph,SqlMaterialMarkupOriginal row)
     {
         var owner = graph.Identity;
         var plan = row.Plan;
@@ -60,18 +64,65 @@ internal sealed partial class SqlFinancialGraphCommand
             graph.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,field),out var cell) && cell.MatchesNative(value);
         return Match("parent_id",null) && Match("stage_src",null) && Match("out_of_kp",false) &&
             Match("system_id",plan.Identity.SystemId) && Match("name",plan.Identity.Name.Value) &&
-            Match("unit",plan.Identity.Unit.Value) && Match("formulas",plan.Formulas.Value) &&
-            !(linked?.Invoke(id) ?? graph.Graph.Cells.Any(cell => cell.Key.Entity == SqlWriteEntity.Position &&
-                cell.Key.Field is "parent_id" or "stage_src" && cell.Value.MatchesNative(id)));
+            Match("unit",plan.Identity.Unit.Value) && Match("formulas",plan.Formulas.Value);
     }
 
-    internal static SqlFinancialGraphCommand CreateMaterialsPlannedPurchase(SqlFinancialGraphOriginal graph,
-        SqlMaterialMarkupOriginal row, string input, Guid operation, Guid session)
+    // This witness is only for the existing idle, full graph price writer.
+    // It is not a plain scalar/series operand or a new route for child edits.
+    internal sealed record DerivedMaterialsPlan(SqlEstimateIdentityOriginal Identity,CostMaterialsPosition Source,
+        IReadOnlyList<CostMaterialsPosition> Children);
+
+    internal static bool SupportsDerivedMaterialsPlannedPurchase(SqlFinancialGraphOriginal graph,SqlMaterialMarkupOriginal row,
+        DerivedMaterialsPlan derived)
     {
-        if (!SupportsMaterialsPlannedPurchase(graph,row))
+        var source=derived.Source;var identity=derived.Identity;long id=row.PositionId;
+        if(!SupportsMaterialsPlannedPurchaseCore(graph,row) || !SupportsMaterialsDerivedRootSale(graph,identity,source) ||
+            graph.Graph.HasLinkedWarmTerms || source.Id!=id || row.ProcurementId is not >0 || row.ProcurementId!=source.NativeProcurementId ||
+            row.Quantity is not {} qty || source.NativeReadValues is not {} raw || !raw.MatchesSaleBefore("qty",qty) ||
+            !raw.MatchesSaleBefore("price",row.Sale.Price) || source.NativeCostValues is not {SupplierKnown:true} costs ||
+            !costs.MatchesBefore("purchase_price",row.Plan.Price) || !costs.MatchesBefore("cost_price",row.Fact) ||
+            SqlMaterialMarkupOriginal.SummaryPlanDisplay(row.Plan.Price)!=source.Plan || !identity.Rows.TryGetValue(id,out var root) ||
+            root.Manual.Value is not null || !qty.Equals(root.Quantity) || !root.Catalog.Equals(row.Plan.Identity.CatalogId) ||
+            derived.Children.Count==0)return false;
+        bool Exact(long position,string field,SqlWriteValue native)=>
+            graph.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,position,field),out var actual)&&actual.Equals(native);
+        var direct=identity.Rows.Values.Where(p=>p.Parent==id).ToDictionary(p=>p.Id);
+        if(direct.Count!=derived.Children.Count)return false;
+        var children=new HashSet<long>();
+        foreach(var child in derived.Children)
+        {
+            if(!children.Add(child.Id) || !direct.TryGetValue(child.Id,out var own) || own is not {StageSource:null,SourceOwner:null,Outside:false} ||
+                own.System!=source.SystemId || identity.HasChildren(child.Id) || child.ParentId!=id || child.SystemId!=source.SystemId ||
+                child.IsAreaSummary || child.Work || child.Plan is not null || child.Fact is not null ||
+                !own.Name.MatchesNative(child.Name) || !own.Unit.MatchesNative(child.Unit) ||
+                child.NativeReadValues is not {} childRaw || !childRaw.MatchesSaleDisplay(child.Qty,child.Price) ||
+                !childRaw.MatchesSaleBefore("qty",own.Quantity) ||
+                !Exact(child.Id,"qty",own.Quantity) || !Exact(child.Id,"name",own.Name) || !Exact(child.Id,"unit",own.Unit) ||
+                !Exact(child.Id,"formulas",own.Formulas) ||
+                child.NativeCostValues is not {SupplierKnown:true} native ||
+                !native.MatchesBefore("purchase_price",SqlWriteValue.From(null)) || !native.MatchesBefore("cost_price",SqlWriteValue.From(null)) ||
+                !Exact(child.Id,"parent_id",SqlWriteValue.From(id)) || !Exact(child.Id,"stage_src",SqlWriteValue.From(null)) ||
+                !Exact(child.Id,"out_of_kp",SqlWriteValue.From(false)) || !Exact(child.Id,"system_id",SqlWriteValue.From(own.System)) ||
+                !Exact(child.Id,"purchase_price",SqlWriteValue.From(null)))return false;
+        }
+        // Every incoming parent must be one of the reviewed direct children;
+        // stage links and grandchildren are not admitted by this route.
+        return graph.Graph.Cells.All(cell=>cell.Key.Entity!=SqlWriteEntity.Position || cell.Value.Value is not long target ||
+            target!=id && !children.Contains(target) || (cell.Key.Field switch
+            {"stage_src"=>false,"parent_id"=>target==id && children.Contains(cell.Key.Id),_=>true}));
+    }
+
+    private bool derivedMaterialsPlan;
+    internal bool IsDerivedMaterialsPlan=>derivedMaterialsPlan;
+    internal static SqlFinancialGraphCommand CreateMaterialsPlannedPurchase(SqlFinancialGraphOriginal graph,
+        SqlMaterialMarkupOriginal row, string input, Guid operation, Guid session,DerivedMaterialsPlan? derived=null)
+    {
+        if (derived is null ? !SupportsMaterialsPlannedPurchase(graph,row) : !SupportsDerivedMaterialsPlannedPurchase(graph,row,derived))
             throw new SqlWriteDependencyException("План закупа недоступен: изменились исходные данные или есть факт по счёту.");
-        return CreateCellsCore(graph,"purchase_price",new Dictionary<long,string> { [row.PositionId] = input },
+        var command=CreateCellsCore(graph,"purchase_price",new Dictionary<long,string> { [row.PositionId] = input },
             operation,session,nullActPriceIsZero:true,materialsPlan:row);
+        command.derivedMaterialsPlan=derived is not null;
+        return command;
     }
 
     internal bool MatchesMaterialsPlannedPurchaseFact(SqlMaterialMarkupOriginal? row) =>
@@ -80,7 +131,7 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlPlainPositionRead.SameIdentity(basis.Plan.Identity,row.Plan.Identity);
 
     internal SqlWriteAppliedChange? OwnLiteralCompanyPlan(SqlWriteReceipt receipt,Guid session) =>
-        materialsPlannedPurchase is {ProcurementId:>0} basis && basis.Fact.Value is null &&
+        !derivedMaterialsPlan && materialsPlannedPurchase is {ProcurementId:>0} basis && basis.Fact.Value is null &&
         IsIndependentCompanyQuantityOwner(original.Identity)
             ? OwnLiteralCompanyScalar(receipt,session,basis.PositionId,"purchase_price") : null;
 

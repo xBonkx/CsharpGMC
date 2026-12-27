@@ -201,7 +201,8 @@ public partial class EstimateView
         var plannedPurchase = editor.Field == "purchase_price";
         if ((!plannedPurchase && editor.Field is not ("price" or "work_cost" or "work_sell")) ||
             (plannedPurchase && (row.IsWork || row.HasFact ||
-                row.Source is not { ParentId: null, Fact: null, IsAreaSummary: false, Work: false })) ||
+                row.Source is not { ParentId: null, Fact: null, Work: false } ||
+                row.Source.IsAreaSummary && editor.FinancialPlan?.Derived is null)) ||
             SqlServerDatabase.ValidateCellInput(row.IsWork && editor.Field == "price" ? "work_sell" : editor.Field,
                 input, out _, out _, out var value) is not null)
             return null;
