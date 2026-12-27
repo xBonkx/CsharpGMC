@@ -39,6 +39,8 @@ public partial class EstimateView
     {
         private readonly Dictionary<TotalsRow,TotalsRow> _painted = new();
         internal bool StillInstalled => _painted.Count != 0 && _painted.All(pair => pair.Key.ShowsFigures(pair.Value));
+        internal bool Covers(IReadOnlyCollection<TotalsRow> mounted) => _painted.Count == mounted.Count &&
+            mounted.All(row => _painted.TryGetValue(row,out var figures) && row.ShowsFigures(figures));
 
         internal void Paint(TotalsRow row, TotalsRow next)
         {
@@ -323,7 +325,8 @@ public partial class EstimateView
         var display = item.InputDisplay;
         transport.Row.SetPendingDisplay(column, display);
         if (Owned() && transport.OwnerCurrent()) PreviewDirectTotalsTiles(transport, column, amount, pending, Owned,
-            priorFigures?.Paint ?? root?.Paint,priorFigures?.Count ?? root?.Image.MixedArticleCount ?? 0,root is not null);
+            priorFigures?.Paint ?? root?.Paint,priorFigures?.Count ?? root?.Image.MixedArticleCount ?? 0,
+            root is not null,priorFigures is not null);
         if (root is not null && combined is not null && _acceptedCellTab is { } tab && ReferenceEquals(tab.Burst,burst) &&
             Owned() && root.Basis() && OwnsMixedArticlePublication(burst,root.Read))
         {
@@ -352,7 +355,8 @@ public partial class EstimateView
     // scalar as entered; shares and parent reconciliation belong to OTHER document IDs.
     // Never project those from this table, or change which writer/Undo is used.
     private void PreviewDirectTotalsTiles(TotalsTransportInput transport, string column, decimal? amount,
-        TotalsPendingDisplay pending, Func<bool> isOwned,CostTotalsData? prefix=null,int alreadyPainted=0,bool includesRoot=false)
+        TotalsPendingDisplay pending, Func<bool> isOwned,CostTotalsData? prefix=null,int alreadyPainted=0,
+        bool includesRoot=false,bool priorExactFrame=false)
     {
         pending.ExactFiguresCurrent = pending.HiddenArticleFrameCurrent = null;
         pending.PreparedFigures=null;
@@ -387,12 +391,15 @@ public partial class EstimateView
             var rowsReady = false;
             if (source is ObservableCollection<TotalsRow> rows && rows.Contains(transport.Row))
             {
-                // An exact ordinary prefix already owns its earlier row overlays.
-                // Rebuild only this article (both columns) and subtotal/VAT/grand.
-                // On an unproved prefix replay every affected row as before.
-                HashSet<TotalsRow>? touched = includesRoot ? null : [transport.Row];
-                if (touched is not null && pending.Batch is { } cells &&
-                    !(alreadyPainted > 0 && alreadyPainted == cells.Count - 1 && pending.Figures.StillInstalled))
+                // Reuse a completed ordinary prefix. For a mixed root, every
+                // mounted row must still own the exact installed full frame:
+                // the root can change even an article outside the pending list.
+                // A missing/displaced overlay or first handoff keeps the full build.
+                bool exactPrefix = pending.Batch is { } prefixCells && alreadyPainted > 0 &&
+                    alreadyPainted == prefixCells.Count - 1 &&
+                    (includesRoot ? priorExactFrame && pending.Figures.Covers(rows) : pending.Figures.StillInstalled);
+                HashSet<TotalsRow>? touched = includesRoot && !exactPrefix ? null : [transport.Row];
+                if (touched is not null && pending.Batch is { } cells && !exactPrefix)
                     foreach (var cell in cells) touched.Add(cell.Row);
                 var projected = BuildTotalsRows(preview, cost, sell, rows, touched);
                 if (rows.Select(r => r.Key).SequenceEqual(projected.Select(r => r.Key)))

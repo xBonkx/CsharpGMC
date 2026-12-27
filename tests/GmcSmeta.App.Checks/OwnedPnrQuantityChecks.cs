@@ -287,7 +287,12 @@ internal static class OwnedPnrQuantityChecks
                     if(triple)
                     {
                         Wait(()=>tg.Tag is true,"second distinct article unavailable while first writer parked");
+                        var installed=typeof(EstimateView.TotalsRow).GetField("_pendingFigures",priv)!;
+                        var unchanged=tg.Items.OfType<EstimateView.TotalsRow>().Where(r=>r.Kind=="line" && r.Key!="trans")
+                            .Select(row=>(Row:row,Figure:installed.GetValue(row))).ToArray();
                         Edit(tg,Transport(),"sell","7"); Wait(()=>MixedTile(secondArticle),"all three inputs must paint before first ACK");
+                        Check(unchanged.Length==6 && unchanged.All(p=>p.Figure is not null &&
+                            ReferenceEquals(p.Figure,installed.GetValue(p.Row))),"reformatted the other six mixed Totals articles");
                     }
                     Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
                     if(twoRoots && twoRootArticleIndex==1)

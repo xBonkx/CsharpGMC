@@ -15,6 +15,11 @@ internal static class TotalsEnterChecks
 {
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_TOTALS_MIXED_FRAME_CHECK") == "1")
+        {
+            foreach (var frame in new[] { "intact", "displaced", "unproved" }) Scenario(mixedFrame:frame);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_TOTALS_ARTICLE_PREFIX_CHECK") == "1")
         {
             foreach (var end in new[] { "confirm", "reject", "unknown" }) Scenario(articleFrame:end);
@@ -28,7 +33,7 @@ internal static class TotalsEnterChecks
         Scenario(discardDraft:true); Scenario(failedDraft:true,reject:true);Scenario(failedDraft:true,unknown:true);Scenario(); Scenario(reject:true); Scenario(unknown:true); Scenario(locked:true); Scenario(linked:true); Scenario(headerSource:true);
     }
 
-    private static void Scenario(bool reject=false,bool unknown=false,bool locked=false,bool linked=false,bool headerSource=false,bool discardDraft=false,bool failedDraft=false,string? articleFrame=null)
+    private static void Scenario(bool reject=false,bool unknown=false,bool locked=false,bool linked=false,bool headerSource=false,bool discardDraft=false,bool failedDraft=false,string? articleFrame=null,string? mixedFrame=null)
     {
         const int id=27, obj=14;
         var header=new ContractTotals(id,"kp","kp",0,100,10,117,117,0,1,4,3);
@@ -39,7 +44,7 @@ internal static class TotalsEnterChecks
         using var h=new ScopedEnterHarness(doc);
         var page=h.Page;
         h.Window.Activate();
-        if (discardDraft || articleFrame is not null)
+        if (discardDraft || articleFrame is not null || mixedFrame is not null)
         {
             // No published document during initial selection: do not start a DB read.
             h.Set("_estimate",null);
@@ -73,6 +78,58 @@ internal static class TotalsEnterChecks
         var grid=view.TotalsGrid; var source=grid.ItemsSource;
         h.Window.UpdateLayout();
         var rows=grid.Items.OfType<EstimateView.TotalsRow>().ToDictionary(r=>r.Key.Length>0?r.Key:r.Kind);
+
+        if (mixedFrame is not null)
+        {
+            // Frame-only controlled check: use the real mounted Totals
+            // projection and its canonical preview, no fabricated SQL receipt.
+            // OwnedPnrQuantityChecks separately drives the live mixed FIFO.
+            var type=typeof(EstimateView);
+            var pendingType=type.GetNestedType("TotalsPendingDisplay",BindingFlags.NonPublic)!;
+            var inputType=type.GetNestedType("TotalsTransportInput",BindingFlags.NonPublic)!;
+            var cellType=type.GetNestedType("TotalsBatchCell",BindingFlags.NonPublic)!;
+            object New(Type t,params object?[] parameters)=>t.GetConstructors(priv|BindingFlags.Public)
+                .Single(c=>c.GetParameters().Length==parameters.Length && c.GetParameters()[0].ParameterType!=t).Invoke(parameters);
+            var pending=New(pendingType,rows["pnr"]);
+            var batchProperty=pendingType.GetProperty("Batch",priv)!;
+            var batch=(System.Collections.IList)Activator.CreateInstance(batchProperty.PropertyType)!;
+            batchProperty.SetValue(pending,batch);
+            h.Set("_totalsPendingDisplay",pending);
+            var sellColumn=grid.Columns.Single(c=>c.SortMemberPath=="sell");
+            var installed=typeof(EstimateView.TotalsRow).GetField("_pendingFigures",priv)!;
+            var project=type.GetMethod("PreviewDirectTotalsTiles",priv)!;
+            var owns=(Func<bool>)(()=>ReferenceEquals(h.Get("_totalsPendingDisplay"),pending));
+            var root=data.PreviewLine("mat","sell",135m);
+            void Paint(string key,SqlTotalsArticle kind,decimal value,CostTotalsData basis,int count,bool exact)
+            {
+                batch.Add(New(cellType,rows[key],"sell",value));
+                var transport=New(inputType,rows[key],sellColumn,original,kind,true,owns,owns,owns);
+                project.Invoke(page,[transport,"sell",value,pending,owns,basis,count,true,exact]);
+            }
+            Paint("pnr",SqlTotalsArticle.PnrAmount,13m,root,0,false);
+            var prefix=root.PreviewLine("pnr","sell",13m);
+            var unchanged=rows.Values.Where(r=>r.Kind=="line" && r.Key!="trans")
+                .Select(r=>(Row:r,Figure:installed.GetValue(r))).ToArray();
+            Check(unchanged.Length==6 && unchanged.All(p=>p.Figure is not null) &&
+                rows["mat"].SellDisplay==Money.Format(135m) && rows["pnr"].SellDisplay==Money.Format(13m),
+                "first mixed root frame incomplete");
+            if(mixedFrame=="displaced") rows["mat"].SetPendingFigures(null);
+            Paint("trans",SqlTotalsArticle.TransportAmount,24m,prefix,1,mixedFrame!="unproved");
+            var expected=prefix.PreviewLine("trans","sell",24m);
+            var retained=unchanged.Count(p=>ReferenceEquals(p.Figure,installed.GetValue(p.Row)));
+            Check(retained==(mixedFrame=="intact" ? 6 : 0),"mixed frame reuse/fallback count: "+retained);
+            Check(rows["mat"].SellDisplay==Money.Format(135m) && rows["pnr"].SellDisplay==Money.Format(13m) &&
+                rows["trans"].SellDisplay==Money.Format(24m) && rows["total"].SellDisplay==Money.Format(expected.ArticleSubtotals().Sell) &&
+                view.TotalsTileSellValue.Text==Money.Format(expected.Total) &&
+                ReferenceEquals(grid.ItemsSource,source) && h.Submitted.Length==0,"wrong mixed frame canonical figures");
+            type.GetMethod("ClearTotalsPendingDisplay",priv)!.Invoke(page,[pending]);
+            Check(rows.Values.All(r=>installed.GetValue(r) is null) &&
+                view.TotalsTileSellValue.Text==Money.Format(data.Total) && rows["mat"].SellDisplay==Money.Format(100m) &&
+                rows["pnr"].SellDisplay==Money.Format(3m) && rows["trans"].SellDisplay==Money.Format(4m) &&
+                ((System.Collections.IList)h.Get("_scopedUndo")!).Count==0,"mixed frame retained rejected figures or invented history");
+            Console.WriteLine("PASS mixed Totals frame "+mixedFrame+": retained article figures "+retained+"/6, canonical rollback");
+            return;
+        }
 
         if(headerSource)
         {
