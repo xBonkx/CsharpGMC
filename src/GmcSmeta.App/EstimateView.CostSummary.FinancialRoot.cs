@@ -19,10 +19,18 @@ public partial class EstimateView
         CostMissingPriceIndex Missing,IReadOnlyDictionary<long,CostSummaryGroupDelta> Deltas);
     private sealed record CrossSummaryFinancialFrame(CrossFinancialCostSource Source,CostSummaryData Data,SummaryProjection Baseline,
         SummaryRow Row,SummaryRow Paint,CrossSummaryPainted Projection,
-        IReadOnlyDictionary<SummaryRow,SummaryRow> Labels,EstimateDeletePreview.RootSaleProjection Parent,Func<bool> Owner);
-    private sealed record CrossSummaryJoint(CrossSummaryFinancialFrame Frame,SummaryProjection Projection,
-        IReadOnlyDictionary<SummaryRow,SummaryRow> Labels,EstimateDeletePreview.RootSaleProjection Parent,CostMissingPriceIndex Missing,
-        CrossSummaryHeader Scope);
+        IReadOnlyDictionary<SummaryRow,SummaryRow> Labels,EstimateDeletePreview.RootSaleProjection Parent,Func<bool> Owner)
+    {
+        internal CrossFinancialProjectionPrefix<CrossSummarySparse> Prefix=new(
+            new(Projection.Result,Labels,Projection.Missing,Projection.Deltas),Parent,1,Source.Ticket);
+        internal SummaryProjectionOptions Options=>Projection.Options;
+    }
+    private sealed record CrossSummaryJoint(CrossSummaryFinancialFrame Frame,
+        CrossFinancialProjectionPrefix<CrossSummarySparse> Before,CrossFinancialProjectionPrefix<CrossSummarySparse> After,
+        CrossSummaryHeader Scope)
+    {
+        internal void Commit()=>CrossFinancialProjectionPrefix<CrossSummarySparse>.Commit(Frame.Source,ref Frame.Prefix,Before,After);
+    }
     private CrossSummaryFinancialFrame? _crossSummaryFinancialFrame;
 
     private bool PublishCrossSummaryMoney(SummaryProjection projection,CostMissingPriceIndex missing,
@@ -202,8 +210,8 @@ public partial class EstimateView
             GridSelectionScope.IsCurrentRow(grid,row) && (scope is null || CrossSummaryHeaderCurrent(scope,grid)) &&
             (!linked || row.OwnsCrossFinancialMoney(paint!));
         bool Current()=>frame is not null && ReferenceEquals(frame,_crossSummaryFinancialFrame) && Owner() &&
-            ReferenceEquals(_summaryDisplayMissing,frame.Projection.Missing) &&
-            frame.Labels.All(p=>SummaryAggregateLabels.TryGetValue(p.Key,out var value) && ReferenceEquals(value,p.Value));
+            ReferenceEquals(_summaryDisplayMissing,frame.Prefix.View.Missing) &&
+            frame.Prefix.View.Labels.All(p=>SummaryAggregateLabels.TryGetValue(p.Key,out var value) && ReferenceEquals(value,p.Value));
         void Complete(PendingCellOutcome outcome)
         {
             retired=true;
@@ -286,26 +294,28 @@ public partial class EstimateView
         }
     }
 
-    // A second independent edit uses the accepted source's exact advanced
-    // system witness. The same mounted membership/owner is required even if
-    // the source and next editor share a large system or change missing flags.
+    // A distinct next edit advances the existing exact system/total witness,
+    // retaining every preceding system label and missing-price delta.
     private CrossSummaryJoint? PrepareCrossSummaryJoint(CrossSummaryFinancialFrame frame,SummaryRow row,CostSummaryRow native,
         IReadOnlyDictionary<long,CostSummaryRow> images,SqlFinancialGraphCommand.FinancialRootSeries.Reservation ticket)
     {
         if(!ReferenceEquals(frame,_crossSummaryFinancialFrame) || !frame.Owner() || native.Id!=ticket.Position ||
             row.PositionId!=native.Id || !GridSelectionScope.IsCurrentRow(SummaryGrid,row) ||
-            !images.TryGetValue(native.Id,out var post) ||
-            ExtendCrossFinancialParent(frame.Source,frame.Parent,ticket) is not {} parent ||
-            SqlServerCostSummary.OverlaySummaryMoney(frame.Projection.Result.AmountSnapshot.Data,[images],CostMissingPrice.None,out var same,default) is not {} next ||
-            !same || CaptureCrossSummaryHeader(row,frame.Projection.Options) is not {} scope)return null;
-        // If the source used a full fallback, never accidentally borrow its
-        // original group amounts for a second, different member of that system.
-        if(scope.SystemId==frame.Row.SystemId && !frame.Projection.Deltas.ContainsKey(scope.SystemId))
+            !images.ContainsKey(native.Id) || CaptureCrossSummaryHeader(row,frame.Options) is not {} scope)return null;
+        var prior=frame.Prefix;
+        // A projected label with no exact removable delta may have used the
+        // bounded full fallback. Never take that system's older native delta
+        // for its next distinct member, regardless of which input touched it.
+        if(prior.View.Labels.ContainsKey(scope.Header) && !prior.View.Deltas.ContainsKey(scope.SystemId))
             scope=scope with {Delta=null};
-        next=next with {DocumentTotals=parent.Document.Totals,SmrContract=parent.Document.Totals.Smr,Origin=null};
-        return PrepareCrossSummarySparse(frame.Projection.Result,next,scope,frame.Labels,
-            frame.Projection.Missing,frame.Projection.Deltas,default) is {} sparse
-            ? new(frame,sparse.Projection,sparse.Labels,parent,sparse.Missing,scope):null;
+        var advanced=prior.Prepare(frame.Source,ticket,(view,parent)=>
+        {
+            if(SqlServerCostSummary.OverlaySummaryMoney(view.Projection.AmountSnapshot.Data,[images],CostMissingPrice.None,
+                out var same,default) is not {} next || !same)return null;
+            next=next with {DocumentTotals=parent.Document.Totals,SmrContract=parent.Document.Totals.Smr,Origin=null};
+            return PrepareCrossSummarySparse(view.Projection,next,scope,view.Labels,view.Missing,view.Deltas,default);
+        });
+        return advanced is not null ? new(frame,prior,advanced,scope):null;
     }
 
     private sealed record SummaryFinancialRootOffer(ScopedFinancialBasis Basis,
@@ -333,7 +343,8 @@ public partial class EstimateView
             _scopedSummaryFinancial is not {} basis || !FinancialBasisCurrent(basis,cursor) ||
             field is null || (label?SummaryCostTabIdentity(row,field) is not {} identity ||
                 !FinancialRootIdentityAvailable(id,"summary",basis,identity,field):
-                _scopedSummaryNumbers?.Numbers.GetValueOrDefault((id,field)) is {} held && (!workRate || held.Identity.NumericOwner is null) ||
+                _scopedSummaryNumbers?.Numbers.GetValueOrDefault((id,field)) is {} held && !held.GroupMaterialPriceOnly &&
+                    (!workRate || held.Identity.NumericOwner is null) ||
                 !FinancialRootAvailable(id,"summary",basis,field)) ||
             _scopedSummaryPlans is not {} plans || !plans.TryGetValue(id,out var operand) ||
             basis.FinancialRoots?.Operands.TryGetValue(id,out var proved)!=true || !ReferenceEquals(operand,proved) ||
@@ -369,12 +380,11 @@ public partial class EstimateView
             row.WorkCostRaw!=SummaryMoneyDisplay.Unit(native.UWcost,false,false).Raw ||
             row.WorkSellRaw!=SummaryMoneyDisplay.Unit(native.UWsell,false,false).Raw ||
             _summaryAggregateBaseline is not {IndexedAmounts:not null} ||
-            CaptureCrossSummaryHeader(row,CaptureSummaryProjectionOptions())?.Delta?.Contains(native)!=true ||
-            CrossFinancialRootOffer("summary",basis) is not null))return null;
+            CaptureCrossSummaryHeader(row,CaptureSummaryProjectionOptions())?.Delta?.Contains(native)!=true))return null;
         if(label)return new(basis,plans,operand,data,native,null);
         if(CrossFinancialRootOffer("summary",basis) is {} cross &&
             (_crossSummaryFinancialFrame is not {} borrowed || !ReferenceEquals(borrowed.Source.Burst,cross) ||
-             !borrowed.Owner() || CaptureCrossSummaryHeader(row,borrowed.Projection.Options) is null))return null;
+             !borrowed.Owner() || CaptureCrossSummaryHeader(row,borrowed.Options) is null))return null;
         if(!TryFinancialRootProjection(basis,id,field,out _,out _,out var latest) ||
             FinancialRootDisplayChain(latest) is null ||
             !SummaryFinancialRootPaintCurrent(row,latest))return null;
@@ -466,6 +476,8 @@ public partial class EstimateView
         bool PaintOwner()=>Owns() && (borrowed is null || ReferenceEquals(borrowed,_crossSummaryFinancialFrame) && borrowed.Owner());
         if(!PaintOwner() || ProjectSummaryRootMoney(row,native,data,change,PaintOwner,
                 graph=>writerBasis.FinancialRoots!.OwnsCommand(graph,writerBasis.Original,id,field,reservation),reservation,borrowed) is not {} paint)return false;
-        return QueueFinancialRoot(row,id,"summary",field,input,row.Name,basis,PaintOwner,paint.Begin,paint.Prepared,reservation:reservation);
+        var accepted=QueueFinancialRoot(row,id,"summary",field,input,row.Name,basis,PaintOwner,paint.Begin,paint.Prepared,reservation:reservation);
+        if(accepted && (borrowed is null || ReferenceEquals(borrowed,_crossSummaryFinancialFrame)))paint.Accepted?.Invoke();
+        return accepted;
     }
 }

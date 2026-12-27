@@ -36,7 +36,7 @@ internal static class SqlPurchasePriceWriteSql
         SqlWriteIntent intent, IReadOnlyList<SqlPurchasePricePhysicalEdit> edits, bool logicalKey,
         SqlCostGroupOriginal? terminalGroup = null, bool recordTerminalGroup = false, bool materialsPriceClear = false,
         bool directFormulaJournalProof = false, bool directAreaClearJournalProof = false, bool directMaterialsPrice = false,
-        SqlClipboardPriceTargets? clipboardTargets = null, bool preparedGroupMoney = false)
+        SqlClipboardPriceTargets? clipboardTargets = null, bool preparedGroupMoney = false,bool independentMaterialPriceGroup=false)
     {
         if (edits.Count < 1 || edits.Count > (edits[0].Original.Identity.Schema32Fixture
                 ? SqlPurchasePriceKeyCommand.MaxOwnedPositions : SqlPurchasePriceWriteCommand.MaxPositions))
@@ -45,7 +45,7 @@ internal static class SqlPurchasePriceWriteSql
         var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
         var numericOwner=edits[0].Original.Identity.NumericOwner;
         if(edits.Any(e=>e.Original.Identity.NumericOwner!=numericOwner) || numericOwner is not null &&
-            (!logicalKey || !recordTerminalGroup || field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) ||
+            (!logicalKey || !recordTerminalGroup || !independentMaterialPriceGroup && field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) ||
              !SqlNoteWriteBaseline.IsIndependentNumericOwner(numericOwner)))
             throw new SqlWriteDependencyException("Exact company work receipt required.");
         var componentNumeric = edits.Any(e => e.Original.Identity.ComponentNumeric);
@@ -72,6 +72,10 @@ internal static class SqlPurchasePriceWriteSql
             (terminalGroup is null or {IsOwnedSummary:true,Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System or SqlCostGroupMode.SummaryAll}) &&
             edits.All(e=>e.Original.Identity is {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false}) &&
             (terminalGroup is null || terminalGroup.PositionIds.SequenceEqual(edits.Select(e=>e.Original.PositionId)));
+        if(independentMaterialPriceGroup && (!summarySaleGroup || field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
+            markup || materialsPriceClear || !logicalKey || !recordTerminalGroup ||
+            !intent.Expectations.Contains(new SqlWriteExpectation(new(SqlWriteEntity.Contract,edits[0].Original.ContractId,"locked"),SqlWriteValue.From(false)))))
+            throw new SqlWriteDependencyException("Exact independent material-price group terminal proof required.");
         if (summarySaleGroup && (!recordTerminalGroup || !logicalKey || markup && !independentSummaryMarkup || intent.AtomicGroupId is null ||
             edits.Any(e => e.Original.Identity is not { Schema32Fixture: true, ParentId: null, ComponentNumeric: false }) ||
             !terminalGroup!.PositionIds.SequenceEqual(edits.Select(e => e.Original.PositionId))))
@@ -132,7 +136,8 @@ internal static class SqlPurchasePriceWriteSql
             !intent.Expectations.Contains(clipboardTargets!.Evidence) ||
             edits.Any(e => e.Original.Identity is not { Schema32Fixture: true, ParentId: null, ComponentNumeric: false })))
             throw new ArgumentException("Exact owned estimate clipboard price package required.");
-        var verifyAreaRole = preparedGroupMoney || directEstimateRoot || clipboardPrice || componentNumeric || field == SqlPositionNumericField.ManualArea;
+        var verifyAreaRole = preparedGroupMoney || directEstimateRoot || clipboardPrice || componentNumeric || independentMaterialPriceGroup ||
+            field == SqlPositionNumericField.ManualArea;
         if (directAreaClearJournalProof && (!recordTerminalGroup || !logicalKey || field != SqlPositionNumericField.ManualArea ||
             edits.Count != 1 || terminalGroup is not null || markup || materialsPriceClear ||
             intent.AtomicGroupId is not null ||
@@ -352,6 +357,8 @@ internal static class SqlPurchasePriceWriteSql
                 SqlPlainPositionRead.MaterialNullFactPlanReceiptEligibility);
         else if (materialPlan is not null)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.MaterialPlanMarkupReceiptEligibility);
+        else if(independentMaterialPriceGroup)
+            sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.IndependentMaterialPriceReceiptEligibility(field));
         else if (terminalGroup?.IsOwnedSummarySupplierWorkCost == true)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.IndependentSummaryWorkReceiptEligibility);
         else if (independentSummaryMarkup || summaryWorkDirect || summarySaleGroup && field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell))
@@ -468,7 +475,7 @@ internal static class SqlPurchasePriceWriteSql
                 if ((materialFact is not null || materialPlan is not null) && !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 6, areaBudget!))
                     throw new InvalidDataException("Material markup no longer targets a standalone material.");
                 if (areaBudget is not null &&
-                    (preparedGroupMoney || directEstimateRoot || clipboardPrice || field == SqlPositionNumericField.ManualArea || edit.Original.Identity.ComponentNumeric) &&
+                    (preparedGroupMoney || directEstimateRoot || clipboardPrice || independentMaterialPriceGroup || field == SqlPositionNumericField.ManualArea || edit.Original.Identity.ComponentNumeric) &&
                     (!SqlPurchasePriceOriginal.IsPlainManualArea(reader, 5, areaBudget) ||
                      edit.Original.Identity.ComponentNumeric &&
                      (field is SqlPositionNumericField.Quantity or SqlPositionNumericField.ManualArea) &&

@@ -28,7 +28,8 @@ public sealed class SqlPurchasePriceOriginal
     internal SqlPurchasePriceOriginal(SqlNoteWriteBaseline identity, SqlWriteValue price, SqlWriteValue formulas,
         SqlPositionNumericField field, SqlWriteValue? markupCost = null)
     {
-        if (identity.EstimateScalarOnly || identity.NumericOwner is not null && field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) ||
+        if (identity.EstimateScalarOnly || identity.NumericOwner is not null && field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell or
+            SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
             identity.ParentId is not null && !identity.ComponentNumeric ||
             identity.ComponentNumeric && field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.ManualArea))
             throw new ArgumentException("A restricted text original cannot authorize a numeric write.");
@@ -48,20 +49,21 @@ public sealed class SqlPurchasePriceOriginal
 
     private static IReadOnlyList<SqlPurchasePriceOriginal> ReadBounded(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPositionNumericField field, bool includeMarkupCost = false,
-        bool schema32Fixture = false, bool requireInEstimate = false, bool includeComponents = false)
+        bool schema32Fixture = false, bool requireInEstimate = false, bool includeComponents = false,
+        bool independentMaterialPrice=false,SqlSectionIdentity? numericOwner=null)
     {
         long bytes = 0;
         var budget = schema32Fixture ? new SqlFeedProjectionBudget() : null;
         if (targets.Count > (schema32Fixture ? SqlPurchasePriceKeyCommand.MaxOwnedPositions : SqlPurchasePriceWriteCommand.MaxPositions))
             throw new SqlWriteDependencyException("Exact numeric original selection exceeds its reviewed budget.");
         if (targets.Count <= SqlNoteWriteBaseline.MaxRefreshPositions)
-            return SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.Numeric, Project, field, includeMarkupCost, schema32Fixture, requireInEstimate, includeComponents);
+            return SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.Numeric, Project, field, includeMarkupCost, schema32Fixture, requireInEstimate, includeComponents,independentMaterialPrice:independentMaterialPrice,numericOwner:numericOwner);
         // Bounded native reads share the same transaction and cumulative byte
         // budget. Chunking transport never splits the atomic write/COMMIT.
         var result = new List<SqlPurchasePriceOriginal>(targets.Count);
         foreach (var chunk in targets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
             result.AddRange(SqlPlainPositionRead.Read(conn, tx, chunk, SqlPlainPositionField.Numeric, Project, field,
-                includeMarkupCost, schema32Fixture, requireInEstimate, includeComponents));
+                includeMarkupCost, schema32Fixture, requireInEstimate, includeComponents,independentMaterialPrice:independentMaterialPrice,numericOwner:numericOwner));
         return result.AsReadOnly();
 
         SqlPurchasePriceOriginal Project(SqlDataReader reader, long contractId, long positionId)
@@ -86,8 +88,12 @@ public sealed class SqlPurchasePriceOriginal
                 (field is SqlPositionNumericField.Quantity or SqlPositionNumericField.ManualArea) &&
                 !IsPlainManualArea(reader, 14, budget!)))
                 throw new SqlWriteDependencyException("Дочерняя строка площади требует связанного пересчёта.");
-            return new(new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture,
-                    parentOrdinal: component ? 13 : null, componentNumeric: component),
+            if(independentMaterialPrice && !IsPlainManualArea(reader,13,budget!))
+                throw new SqlWriteDependencyException("Material price no longer targets a standalone root.");
+            var identity=new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture,
+                    parentOrdinal: component ? 13 : null, componentNumeric: component);
+            if(numericOwner is not null)identity=identity.WithNumericOwner(numericOwner);
+            return new(identity,
                 SqlWriteValue.From(reader.IsDBNull(11) ? null : reader.GetDouble(11)),
                 SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetString(12)), field,
                 includeMarkupCost ? SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetDouble(13)) : null);
@@ -200,9 +206,11 @@ public sealed class SqlPurchasePriceOriginal
 
     internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentSchema32(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPositionNumericField field,
-        bool requireInEstimate = false, bool includeMarkupCost = false, bool includeComponents = false) =>
+        bool requireInEstimate = false, bool includeMarkupCost = false, bool includeComponents = false,
+        bool independentMaterialPrice=false,SqlSectionIdentity? numericOwner=null) =>
         ReadBounded(conn, tx, targets, field, includeMarkupCost, schema32Fixture: true,
-            requireInEstimate: requireInEstimate, includeComponents: includeComponents);
+            requireInEstimate: requireInEstimate, includeComponents: includeComponents,
+            independentMaterialPrice:independentMaterialPrice,numericOwner:numericOwner);
 
     internal SqlWriteTarget Target(string field) => new(SqlWriteEntity.Position, PositionId, field);
 

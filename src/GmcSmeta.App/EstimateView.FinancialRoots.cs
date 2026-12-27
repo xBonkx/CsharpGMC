@@ -567,9 +567,9 @@ public partial class EstimateView
     private bool CrossFinancialRootTargetAvailable(ScopedFinancialBasis tab,long id,string field) =>
         CrossFinancialRootOffer(_visibleEstimateMode,tab) is {FinancialRootBasis:{} source,
             FinancialReservations:{Count:>0} tickets,CompanyRows:{} roots} burst &&
-        (_visibleEstimateMode=="materials" || tickets.Count==1) &&
+        CrossFinancialFieldSupported(_visibleEstimateMode,field) &&
         CrossFinancialReservationPrefix(burst,tickets[0],_visibleEstimateMode) && !roots.Contains(id) &&
-        SameFinancialRootNativeParent(tab,id) &&
+        SameFinancialRootNativeParent(tab,id,IsFinancialPlanningField(field)) &&
         source.FinancialRoots is {} series && series.CanReserve(source.Original,id,field) &&
         series.Operands.TryGetValue(id,out var a) && tab.FinancialRoots!.Operands.TryGetValue(id,out var b) &&
         SqlFinancialGraphCommand.SameFinancialRootOperands(a,b) &&
@@ -793,10 +793,14 @@ public partial class EstimateView
             cross.Target.Mode==mode &&
             (CrossFinancialRootTargetAvailable(cross.Target.Basis,id,"price") ||
                 CrossFinancialRootTargetAvailable(cross.Target.Basis,id,"purchase_price") ||
-                CrossFinancialRootTargetAvailable(cross.Target.Basis,id,"qty"))) &&
+                CrossFinancialRootTargetAvailable(cross.Target.Basis,id,"qty") ||
+                CrossFinancialRootTargetAvailable(cross.Target.Basis,id,"work_cost") ||
+                CrossFinancialRootTargetAvailable(cross.Target.Basis,id,"work_sell"))) &&
         FinancialRootReservationSlot(burst,id) &&
         (basis.FinancialRoots!.CanReserve(basis.Original,id,"price") ||
-            basis.FinancialRoots.CanReserve(basis.Original,id,"purchase_price") || basis.FinancialRoots.CanReserve(basis.Original,id,"qty")) &&
+            basis.FinancialRoots.CanReserve(basis.Original,id,"purchase_price") || basis.FinancialRoots.CanReserve(basis.Original,id,"qty") ||
+            mode=="summary" && (basis.FinancialRoots.CanReserve(basis.Original,id,"work_cost") ||
+                basis.FinancialRoots.CanReserve(basis.Original,id,"work_sell"))) &&
         _inputReadback is {} lease && lease.Mode==mode && ReferenceEquals(lease.Burst,burst) &&
         lease.Count==FinancialRootSlotCount(burst) && InputVisitCurrent(lease) && CanContinueInputReadback(lease.Request,lease.Read,burst);
 

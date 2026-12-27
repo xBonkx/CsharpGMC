@@ -50,7 +50,7 @@ public partial class EstimateView
                 ids.Add(target.Id);
             }
         }
-        if(ids.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions)return null;
+        if(ids.Count is <1 or >SqlPurchasePriceKeyCommand.MaxOwnedPositions)return null;
         var numbers=new Dictionary<(long,string),SqlScopedNumericCell>(basis.Cells.Numbers);
         foreach(var pair in updates)numbers[pair.Key]=pair.Value;
         independentlyVerified=true;
@@ -63,16 +63,17 @@ public partial class EstimateView
     {
         var writes=read.Writes;
         if(!read.SummaryGroupWork || writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
-            oldOwner is not {Schema32Fixture:true,Kind:"kp",Locked:false,CompanyId:null,StageOf:null,AgreementId:null,BaseContractId:null,AnnexNumber:""} ||
+            oldOwner is not {Schema32Fixture:true,Kind:"kp",Locked:false,CompanyId:null or >0,StageOf:null,AgreementId:null,BaseContractId:null,AnnexNumber:""} ||
             currentOwner!=oldOwner || oldOwner.ContractId!=document.ContractId || document.Locked || document.MoneyFromStages ||
             oldOwner.ProtocolEpoch!=cursor.ProtocolEpoch || floor.ProtocolEpoch!=cursor.ProtocolEpoch ||
             floor.IsPartial || cursor.IsPartial || !page.Cursor.IsSameCompletedCheckpoint(cursor) || page.MoreInWindow ||
             !page.HasValidContinuationFrom(floor))return null;
-        var ids=new HashSet<long>();var systems=new HashSet<long>();var ownEvents=page.Notifications.Where(n=>n.ClientSessionId==session).ToArray();int next=0;long last=0;
+        var ids=new HashSet<long>();var ownEvents=page.Notifications.Where(n=>n.ClientSessionId==session).ToArray();int next=0;long last=0;
         foreach(var (adapter,receipt) in writes)
         {
             token.ThrowIfCancellationRequested();
-            if(adapter is not SqlPurchasePriceKeyCommand {OwnedSummarySystemWorkId:long system} number || !systems.Add(system) ||
+            if(adapter is not SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true} number ||
+                number.IndependentWorkOwner!=(oldOwner.CompanyId is null?null:oldOwner) ||
                 number.FixtureNonce!=nonce || number.Intent.ProtocolEpoch!=cursor.ProtocolEpoch || number.Intent.ClientSessionId!=session ||
                 receipt.ClientSessionId!=session || receipt.OperationId!=number.Intent.OperationId || receipt.RequestFingerprint!=number.Intent.RequestFingerprint ||
                 receipt.GeneratedIdentity is not null || !kinds.Contains(number.Kind) ||
@@ -88,7 +89,7 @@ public partial class EstimateView
                 !targets.SequenceEqual(notice.Targets))return null;
             last=notice.CommitVersion;
         }
-        if(next!=ownEvents.Length || ids.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions)return null;
+        if(next!=ownEvents.Length || ids.Count is <1 or >SqlPurchasePriceKeyCommand.MaxOwnedPositions)return null;
         // The entire fresh parent has already been read, including any peer
         // changes. Reuse its native selected-cell transport once, then verify
         // every full native selector in this same Snapshot. Never claim an
@@ -325,7 +326,7 @@ public partial class EstimateView
             bool groupVerified=verifiedGroup is {} group && ReferenceEquals(group.Cursor,terminal.Cursor) && group.Owner==owner &&
                 group.Session==source.Session && group.Nonce==nonce && group.Owns(adapter,receipt,native);
             if(adapter is not SqlPurchasePriceKeyCommand writer || !IsSummaryWorkReadback(writer) ||
-                writes.Length>1 && !writer.RequiresOwnedSummaryWorkJournalProof && !(writer.OwnedSummarySystemWorkId is not null&&groupVerified) ||
+                writes.Length>1 && !writer.RequiresOwnedSummaryWorkJournalProof && !(writer.IsIndependentSummaryWorkGroup&&groupVerified) ||
                 writer.FixtureNonce!=nonce || writer.Intent.ProtocolEpoch!=terminal.Cursor.ProtocolEpoch ||
                 writer.Intent.ClientSessionId!=source.Session || receipt.ClientSessionId!=source.Session || receipt.GeneratedIdentity is not null ||
                 !kinds.Contains(writer.Kind) || receipt.OperationId!=writer.Intent.OperationId ||
@@ -780,6 +781,9 @@ public partial class EstimateView
             projected.Rows.Any(r=>!r.ProcurementIdentityKnown || !r.Work && r.NativeProcurementId.HasValue && !suppliers.ContainsKey(r.Id)))
             return null;
         var old=summary.Original;var cursor=terminal.Cursor;var contract=document.ContractId;var epoch=cursor.ProtocolEpoch;
+        // A changed procurement role can change a grouped material original.
+        // Let the exact full Summary opening rebuild that native selection.
+        if(old.Numbers?.Numbers.Values.Any(c=>c.GroupMaterialPriceOnly)==true)return null;
         var exclusions=new SqlServerCostSummary.PlainProbeExclusions();
         var candidates=projected.Rows.Where(r=>!r.Fact && !r.Kids).Select(r=>SqlServerCostSummary.PlainProbeExclusions.ObserveCandidate(r,exclusions)).ToArray();
         var numbers=kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)?ReadScopedSummaryNumbers(conn,tx,nonce,contract,candidates,false,epoch,

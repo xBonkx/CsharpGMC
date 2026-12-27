@@ -236,8 +236,8 @@ public partial class EstimateView
                 ReferenceEquals(_scopedIdentityCursor,cursor) && _scopedEstimateIdentity is { } historyIdentity &&
                 identityHistory.OwnLiteralCompanyQuantity(single.Receipt,_scopedSession,historyIdentity) is not null))
             return new(document,cells,[(single.Command.Adapter,single.Receipt)],SummaryGroupWork:single.HistoryOwnerCurrent &&
-                single.Command.Adapter is SqlPurchasePriceKeyCommand {OwnedSummarySystemWorkId:not null} &&
-                OrdinaryEstimateMoneyOwner && _doc.CompanyId is null);
+                single.Command.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true} &&
+                OrdinaryEstimateMoneyOwner);
         if (_scopedCellBurst is not { Running: false } burst || _scopedConfirmedReadback is not null ||
             _scopedCellReadbacks.Count == 0 ||
             _scopedCellReadbackEpoch != cursor.ProtocolEpoch || !ReferenceEquals(burst.Document, document) ||
@@ -503,7 +503,7 @@ public partial class EstimateView
                 SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } => "note",
                 _ => ""
             };
-            var groupWork=basis.SummaryGroupWork && adapter is SqlPurchasePriceKeyCommand {OwnedSummarySystemWorkId:not null};
+            var groupWork=basis.SummaryGroupWork && adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true};
             if(basis.SummaryGroupWork && !groupWork)return null;
             var directWork = adapter is SqlPurchasePriceKeyCommand { RequiresOwnedSummaryWorkJournalProof: true } || groupWork;
             if (!directWork && field is not ("price" or "qty" or "purchase_price" or "work_price" or "note")) return null;

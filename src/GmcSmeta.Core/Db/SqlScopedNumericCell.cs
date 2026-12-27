@@ -14,11 +14,14 @@ public sealed class SqlScopedNumericCell
     public SqlWriteValue Value { get; }
     public SqlWriteValue FormulaEvidence { get; }
     public string InputText => DisplayEvidence(Value, FormulaEvidence);
+    // Extra Summary group admission must not replace the current scalar/graph editor.
+    internal bool GroupMaterialPriceOnly { get; init; }
 
     internal SqlScopedNumericCell(SqlNoteWriteBaseline identity, SqlPositionNumericField field,
         SqlWriteValue value, SqlWriteValue formula)
     {
-        if (identity.EstimateScalarOnly || identity.NumericOwner is not null && field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) ||
+        if (identity.EstimateScalarOnly || identity.NumericOwner is not null && field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell or
+            SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
             identity.ParentId is not null && !identity.ComponentNumeric ||
             identity.ComponentNumeric && field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.ManualArea))
             throw new ArgumentException("A restricted text original cannot authorize a numeric cell.");

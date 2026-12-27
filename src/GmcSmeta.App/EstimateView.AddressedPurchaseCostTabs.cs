@@ -9,7 +9,7 @@ public partial class EstimateView
 {
     // A view lease, not an SQL original. Only the parent's captured native proof can write.
     private sealed record CostPurchasePaint(Func<Action<PendingCellOutcome>?> Begin,
-        Func<SqlWritePreparedCommand, Action<PendingCellOutcome>?>? Prepared = null);
+        Func<SqlWritePreparedCommand, Action<PendingCellOutcome>?>? Prepared = null,Action? Accepted=null);
     private sealed record CostPurchaseEdit(object Row, DataGridColumn Column, long Id, string Name, string OpenText,
         ScopedFinancialBasis Parent, SqlFinancialGraphCommand.AddressedPurchase Proof, Func<bool> Owner,
         Func<SqlWriteChange, CostPurchasePaint?> Project);
@@ -42,21 +42,26 @@ public partial class EstimateView
     }
 
     // The existing FinancialRootSeries owns every actual native reservation.
-    // A displayed warm Materials lane may extend distinct roots, not alter
-    // the same root or acquire an unproved formula/structural writer. The
-    // Summary projection retains its existing bound until its frame is ported.
+    // A warm cost lane may extend distinct roots, not alter the same root
+    // or acquire an unproved formula/structural writer. Both projections use
+    // the same native reservation prefix.
+    private static bool CrossFinancialFieldSupported(string mode,string field) =>
+        field is ("qty" or "price" or "purchase_price") || mode=="summary" && IsFinancialPlanningField(field);
+
+    private static bool CrossFinancialAffectsParent(string field)=>field is "qty" or "price";
+
     private static bool CrossFinancialReservationPrefix(ScopedCellBurst burst,
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation first,string mode)
     {
         if(burst.FinancialRootBasis is not {} parent || parent.FinancialRoots is not {} series ||
             burst.FinancialReservations is not {Count:>0} tickets ||
-            tickets.Count>(mode=="materials"?SqlWriteQueueMode.MaxPendingCommands:2) ||
+            mode is not ("materials" or "summary") || tickets.Count>SqlWriteQueueMode.MaxPendingCommands ||
             !ReferenceEquals(tickets[0],first) || burst.CompanyRows is not {} ids ||
             ids.Count!=tickets.Count || burst.LastFinancialReservation is not {} latest || latest.Count!=tickets.Count)
             return false;
         return tickets.All(t=>ids.Contains(t.Position) && ReferenceEquals(latest.GetValueOrDefault(t.Position),t) &&
             t.Previous is null && series.OwnsReservation(parent.Original,t,null) &&
-            (mode!="materials" || t.Field is ("qty" or "price" or "purchase_price")));
+            CrossFinancialFieldSupported(mode,t.Field));
     }
 
     private bool CrossFinancialSourceCurrent(CrossFinancialCostSource source)
@@ -115,7 +120,8 @@ public partial class EstimateView
             tickets.Take(applied).Any(t=>t.Position==ticket.Position) ||
             ticket.Previous is not null || ticket.Position is <=0 or >int.MaxValue ||
             !ReferenceEquals(parent.Source,source.Burst.Document) ||
-            parent.Applied!=tickets.Take(applied).Count(t=>t.Field!="purchase_price") ||
+            parent.Applied!=tickets.Take(applied).Count(t=>CrossFinancialAffectsParent(t.Field)) ||
+            !CrossFinancialFieldSupported(source.Mode,ticket.Field) ||
             source.Parent.FinancialRoots is not {} series || !series.OwnsReservation(source.Parent.Original,ticket,null))return null;
         // Preflight the actual reserved domain footprint before painting an
         // independent suffix. Its real prepared command is checked again by
@@ -123,8 +129,35 @@ public partial class EstimateView
         if(series.ReservationScope(source.Parent.Original,ticket) is not {} scope ||
             tickets.Take(applied).Any(previous=>series.ReservationScope(source.Parent.Original,previous) is not {} prior ||
                 prior.ConflictsWith(scope)))return null;
-        return ticket.Field=="purchase_price"?parent:parent.Append(new EstimateEditPreview.Edit((int)ticket.Position,ticket.Field,ticket.Input)
+        return !CrossFinancialAffectsParent(ticket.Field)?parent:parent.Append(new EstimateEditPreview.Edit((int)ticket.Position,ticket.Field,ticket.Input)
             {FinancialReservation=ticket});
+    }
+
+    // Both cost tables advance the same display-only prefix. The view payload
+    // contains their respective native projected sums, never writer originals.
+    private sealed record CrossFinancialProjectionPrefix<TView>(TView View,
+        EstimateDeletePreview.RootSaleProjection Parent,int Count,
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation Last) where TView:class
+    {
+        internal CrossFinancialProjectionPrefix<TView>? Prepare(CrossFinancialCostSource source,
+            SqlFinancialGraphCommand.FinancialRootSeries.Reservation ticket,
+            Func<TView,EstimateDeletePreview.RootSaleProjection,TView?> project)
+        {
+            if(ExtendCrossFinancialParent(source,Parent,ticket,Count,Last) is not {} parent ||
+                project(View,parent) is not {} view)return null;
+            return new(view,parent,Count+1,ticket);
+        }
+
+        internal static bool Commit(CrossFinancialCostSource source,ref CrossFinancialProjectionPrefix<TView> current,
+            CrossFinancialProjectionPrefix<TView> before,CrossFinancialProjectionPrefix<TView> after)
+        {
+            if(!ReferenceEquals(current,before) || after.Count!=before.Count+1 ||
+                !CrossFinancialReservationPrefix(source.Burst,source.Ticket,source.Mode) ||
+                source.Burst.FinancialReservations is not {} tickets || tickets.Count!=after.Count ||
+                !ReferenceEquals(tickets[before.Count-1],before.Last) || !ReferenceEquals(tickets[^1],after.Last))return false;
+            current=after;
+            return true;
+        }
     }
 
     // Use the common dispatcher reservation chain as the only source of new
@@ -642,8 +675,9 @@ public partial class EstimateView
                     if(reservation is not null)UpdateSummaryCombinedPrice(row,data);
                     if(joint is not null)
                     {
-                        if(joint.Frame.Owner())PublishCrossSummaryMoney(joint.Frame.Projection.Result,joint.Frame.Projection.Missing,
-                            joint.Frame.Labels,joint.Frame.Parent.Document.Totals,joint.Frame.Owner);
+                        if(ReferenceEquals(joint.Frame.Prefix,joint.Before) && joint.Frame.Owner())
+                            PublishCrossSummaryMoney(joint.Before.View.Projection,joint.Before.View.Missing,
+                                joint.Before.View.Labels,joint.Before.Parent.Document.Totals,joint.Frame.Owner);
                     }
                     else if(!TryPaintAddressedSummaryDrafts(aggregate))RefreshSummaryMoneyDrafts(aggregate,discardPrevious:true);
                 }
@@ -657,8 +691,9 @@ public partial class EstimateView
                     if(reservation is not null)UpdateSummaryCombinedPrice(row,data);
                     if(joint is not null)
                     {
-                        if(joint.Frame.Owner())PublishCrossSummaryMoney(joint.Frame.Projection.Result,joint.Frame.Projection.Missing,
-                            joint.Frame.Labels,joint.Frame.Parent.Document.Totals,joint.Frame.Owner);
+                        if(ReferenceEquals(joint.Frame.Prefix,joint.Before) && joint.Frame.Owner())
+                            PublishCrossSummaryMoney(joint.Before.View.Projection,joint.Before.View.Missing,
+                                joint.Before.View.Labels,joint.Before.Parent.Document.Totals,joint.Frame.Owner);
                     }
                     else RefreshSummaryMoneyDrafts(aggregate,discardPrevious:true);
                 }
@@ -698,10 +733,10 @@ public partial class EstimateView
                     }
                     if(joint is not null)
                     {
-                        bool JointOwner()=>owns() && joint.Frame.Owner() &&
+                        bool JointOwner()=>owns() && joint.Frame.Owner() && ReferenceEquals(joint.Frame.Prefix,joint.Before) &&
                             CrossSummaryHeaderCurrent(joint.Scope,SummaryGrid);
-                        if(!PublishCrossSummaryMoney(joint.Projection,joint.Missing,joint.Labels,
-                            joint.Parent.Document.Totals,JointOwner))
+                        if(!PublishCrossSummaryMoney(joint.After.View.Projection,joint.After.View.Missing,joint.After.View.Labels,
+                            joint.After.Parent.Document.Totals,JointOwner))
                         { complete(PendingCellOutcome.Rejected);Settle(PendingCellOutcome.Rejected);return null; }
                         StartupTrace.Mark("cross_financial_summary_joint_exact");
                         return outcome=>{try{complete(outcome);}finally{Settle(outcome);}};
@@ -766,7 +801,7 @@ public partial class EstimateView
             if(OwnDraft())_summaryMoneyDrafts.Remove(displayKey);
             early=null;
             return WithSummaryAggregate(null,prepared,money);
-        });
+        },joint is null?null:joint.Commit);
     }
 
     // Only the real BeginningEdit handler may retire this tab's unpublished ACK read.

@@ -34,6 +34,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         materialsPriceClear && displayGroup is null && Intent.AtomicGroupId is not null;
     private readonly bool directMaterialsPrice;
     private readonly bool preparedGroupMoney;
+    private readonly bool independentMaterialPriceGroup;
     internal bool IsPreparedBulkEstimate => preparedGroupMoney && IsOwnedFinancialSelection;
     internal bool? PreparedBulkChanged { get; }
     private readonly SqlClipboardPriceTargets? clipboardTargets;
@@ -671,7 +672,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         SqlCostGroupOriginal? displayGroup = null, string? fixtureNonce = null, bool materialsPriceClear = false,
         bool formulaCreationHistory = false, bool formulaCreationFromEstimateEditor = false, bool? areaClearJournalHistory = null,
         bool directMaterialsPrice = false, SqlClipboardPriceTargets? clipboardTargets = null, bool preparedGroupMoney = false,
-        Func<string,IDisposable?>? phase=null)
+        Func<string,IDisposable?>? phase=null,bool independentMaterialPriceGroup=false)
     {
         using(phase?.Invoke("owned_number_classification"))
         {
@@ -687,10 +688,16 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         this.originals = originals;
         Intent = intent;
         var numericOwner=originals[0].Identity.NumericOwner;
+        this.independentMaterialPriceGroup=independentMaterialPriceGroup;
+        if(independentMaterialPriceGroup &&
+            (!RequiresOwnedSummarySaleJournalProof || field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
+             markup || materialsPriceClear || originals.Any(o=>o.Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false}) ||
+             !intent.Expectations.Contains(new SqlWriteExpectation(new(SqlWriteEntity.Contract,originals[0].Identity.ContractId,"locked"),SqlWriteValue.From(false)))))
+            throw new SqlWriteDependencyException("Exact unsigned independent Summary material price group required.");
         if(originals.Any(o=>o.Identity.NumericOwner!=numericOwner) || numericOwner is not null &&
             (!SqlNoteWriteBaseline.IsIndependentNumericOwner(numericOwner) || materialsPriceClear ||
-             !(IsIndependentSummaryWork || IsOwnedSummarySupplierWorkCost)))
-            throw new SqlWriteDependencyException("Exact company owner is admitted only by the independent Summary work writer.");
+             !(IsIndependentSummaryWork || IsOwnedSummarySupplierWorkCost || independentMaterialPriceGroup)))
+            throw new SqlWriteDependencyException("Exact company owner is admitted only by the independent Summary numeric writer.");
         if (clipboardTargets is not null && (fixtureNonce is null || field != SqlPositionNumericField.SalePrice ||
             displayGroup is not null || !RequiresInEstimate || intent.AtomicGroupId is null ||
             !intent.Expectations.Contains(clipboardTargets.Evidence)))
@@ -1216,6 +1223,11 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             })))
             throw new ArgumentException("Exact owned Materials price clear required.");
         }
+        var independentMaterialGroup=rows.Any(row=>row.GroupMaterialPriceOnly);
+        if(independentMaterialGroup && (!requireInEstimate || clearMaterialsPrice || keepUnspecified || mixedPart ||
+            displayGroup is not {IsOwnedSummary:true,Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System} ||
+            rows[0].Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice)))
+            throw new SqlWriteDependencyException("Group-only material price original cannot authorize a different command.");
         Basis[] basis;
         using(phase?.Invoke("owned_logical_basis"))
             basis=single ? [new(rows[0].Identity,rows[0].Value,rows[0].FormulaEvidence,null)] :
@@ -1223,7 +1235,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         return Build(basis, rows[0].Field, operation, session, inputs, group, displayGroup, null, nonce, keepUnspecified, requireInEstimate,
             clearMaterialsPrice: clearMaterialsPrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor,
             directMaterialsPrice: directMaterialsPrice, materialFact: materialFact, clipboardTargets: clipboardTargets,
-            terminalQuantityCandidate:terminalQuantityCandidate,phase:phase);
+            terminalQuantityCandidate:terminalQuantityCandidate,phase:phase,independentMaterialPriceGroup:independentMaterialGroup);
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.Identity.PositionId);
@@ -1313,7 +1325,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         SqlCostGroupOriginal? displayGroup, decimal? markupPercent, string? fixtureNonce = null, bool keepUnspecified = false, bool requireInEstimate = false,
         SqlProcurementFieldOriginal? materialFact = null, bool clearMaterialsPrice = false,
         bool formulaCreationFromEstimateEditor = false, SqlScopedNumericCell? materialPlan = null, bool directMaterialsPrice = false,
-        SqlClipboardPriceTargets? clipboardTargets = null, bool terminalQuantityCandidate=false,Func<string,IDisposable?>? phase=null)
+        SqlClipboardPriceTargets? clipboardTargets = null, bool terminalQuantityCandidate=false,Func<string,IDisposable?>? phase=null,
+        bool independentMaterialPriceGroup=false)
     {
         using var timing=phase?.Invoke("owned_number_build");
         var hasComponent=originals.Any(o => o.Identity.ComponentNumeric);
@@ -1349,8 +1362,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             dependencies = dependencies.Concat(originals.Select(o => new SqlWriteExpectation(Target(o, "out_of_kp"), SqlWriteValue.From(false))));
         if (displayGroup is not null) dependencies = dependencies.Append(displayGroup.Evidence);
         if (clipboardTargets is not null) dependencies = dependencies.Append(clipboardTargets.Evidence);
-        if (displayGroup?.RequiresUnsigned == true && !SqlPositionNumericPolicy.RequiresUnsigned(field))
-            dependencies = dependencies.Append(new(new(SqlWriteEntity.Contract, displayGroup.ContractId, "locked"),
+        if ((displayGroup?.RequiresUnsigned == true || independentMaterialPriceGroup) && !SqlPositionNumericPolicy.RequiresUnsigned(field))
+            dependencies = dependencies.Append(new(new(SqlWriteEntity.Contract, displayGroup!.ContractId, "locked"),
                 SqlWriteValue.From(false)));
         if (markupPercent is not null)
             dependencies = dependencies.Concat(originals.Select(o => new SqlWriteExpectation(Target(o, "work_cost"), o.MarkupCost!)));
@@ -1375,7 +1388,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         using(phase?.Invoke("owned_number_command"))
             return new(originals, intent, field, displayGroup, fixtureNonce, clearMaterialsPrice,
                 formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor, directMaterialsPrice: directMaterialsPrice,
-                clipboardTargets: clipboardTargets,phase:phase);
+                clipboardTargets: clipboardTargets,phase:phase,independentMaterialPriceGroup:independentMaterialPriceGroup);
     }
 
     // ClearMaterialCells only alters an empty price when the formula key exists.
@@ -1434,7 +1447,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             return new(advanced, inverse, Field, fixtureNonce: FixtureNonce, directMaterialsPrice: true);
         if (clipboardTargets is not null)
             return new(advanced, inverse, Field, fixtureNonce: FixtureNonce, clipboardTargets: clipboardTargets);
-        return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsPriceClear);
+        return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsPriceClear,
+            independentMaterialPriceGroup:independentMaterialPriceGroup);
     }
 
     private Basis[] AdvanceBasis(SqlWriteReceipt receipt)
@@ -1504,6 +1518,12 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         displayGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System };
     // Read-side discriminator only. A filtered selector never becomes a
     // complete group; its separate full membership must remain in the proof.
+    internal bool IsIndependentSummaryWorkGroup => IsIndependentSummaryWork && !HasMarkupCostDependency &&
+        RequiresOwnedSummarySaleJournalProof && displayGroup is {IsOwnedSummary:true,Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System};
+    internal SqlSectionIdentity? IndependentWorkOwner => originals[0].Identity.NumericOwner;
+    internal bool MatchesOwnedSummaryWorkSelection(SqlCostGroupMode mode,long system,string name,string unit,
+        IEnumerable<long> displayedIds,IEnumerable<long> fullIds) =>
+        IsIndependentSummaryWorkGroup && displayGroup!.MatchesOwnedSummaryWorkSelection(mode,system,name,unit,displayedIds,fullIds);
     internal bool IsOwnedSummarySystemWorkGroup => RequiresOwnedSummarySaleJournalProof &&
         Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
         !markup && !materialsPriceClear && displayGroup?.IsCompleteOwnedSummarySystem==true;
@@ -1572,7 +1592,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             : FixtureNonce is not null
             ? SqlPurchasePriceOriginal.ReadCurrentSchema32(connection, transaction, targets, Field,
                 requireInEstimate: RequiresInEstimate, includeMarkupCost: markup,
-                includeComponents: originals.Any(o => o.Identity.ComponentNumeric))
+                includeComponents: originals.Any(o => o.Identity.ComponentNumeric),
+                independentMaterialPrice:independentMaterialPriceGroup,numericOwner:independentMaterialPriceGroup?originals[0].Identity.NumericOwner:null)
             : SqlPurchasePriceOriginal.ReadCurrentTargets(connection, transaction, targets, Field, includeMarkupCost: markup);
         clipboardTargets?.RequireCurrent(current.Select(row => SqlClipboardPriceTargets.Member.From(row.Identity)).ToArray());
         var column = SqlPositionNumericPolicy.Column(Field);
@@ -1619,6 +1640,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 RequiresOwnedMaterialsJournalProof || IsOwnedSummarySupplierWorkCost ? displayGroup : null, recordTerminalGroup: record,
             directFormulaJournalProof: RequiresOwnedFormulaCreationJournalProof,
             directAreaClearJournalProof: RequiresOwnedAreaClearJournalProof, directMaterialsPrice: directMaterialsPrice,
-            clipboardTargets: clipboardTargets, materialsPriceClear: materialsPriceClear,preparedGroupMoney:preparedGroupMoney);
+            clipboardTargets: clipboardTargets, materialsPriceClear: materialsPriceClear,preparedGroupMoney:preparedGroupMoney,
+            independentMaterialPriceGroup:independentMaterialPriceGroup);
     }
 }

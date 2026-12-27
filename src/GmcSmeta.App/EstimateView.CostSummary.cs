@@ -1310,7 +1310,7 @@ public partial class EstimateView
             !ScopedSummaryInputReady(estimate) ||
             _scopedSummaryCursor is not { IsPartial: false } cursor ||
             _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
-            _scopedSummaryNumbers?.Numbers.ContainsKey((row.PositionId, "price")) == true ||
+            _scopedSummaryNumbers?.Numbers.GetValueOrDefault((row.PositionId,"price")) is {GroupMaterialPriceOnly:false} ||
             _scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis, cursor) ||
             basis.Original.Identity is not { Kind: "kp", Locked: false, StageOf: null } ||
             !SqlFinancialGraphCommand.TryGetEditorEvidence(basis.Original, row.PositionId, "price", out _, out _))
@@ -1332,7 +1332,7 @@ public partial class EstimateView
             row.SupplierGroupKey is not null || row.PositionId <= 0 ||
             row.MemberIds.Length != 1 || row.MemberIds[0] != row.PositionId ||
             !ScopedSummaryInputReady(estimate) ||
-            _scopedSummaryNumbers?.Numbers.ContainsKey((row.PositionId, "purchase_price")) == true ||
+            _scopedSummaryNumbers?.Numbers.GetValueOrDefault((row.PositionId,"purchase_price")) is {GroupMaterialPriceOnly:false} ||
             _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
             _scopedSummaryPlans is not { } plans || !plans.TryGetValue(row.PositionId, out var operand) ||
             _scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis, _scopedSummaryCursor) ||
@@ -1369,6 +1369,7 @@ public partial class EstimateView
             _scopedSummarySuppliers?.GetValueOrDefault(row.PositionId) is not { CatalogId: null, Source.Length: 0 } witness ||
             witness.ObjectId != _objectId || !SummarySupplierLeafMode("sup", SummarySupplierSelectionDocument, row, witness) ||
             _scopedSummaryNumbers?.Numbers.GetValueOrDefault((row.PositionId, ScopedSummaryNumericField(column)!)) is not { } native ||
+            native.GroupMaterialPriceOnly ||
             native.Identity.ContractId != _contractId || native.Identity.ObjectId != witness.ObjectId ||
             native.Identity.SystemId != witness.SystemId || native.Identity.PositionId != row.PositionId ||
             native.Identity.ParentId is not null || native.Identity.ComponentNumeric ||
@@ -1470,6 +1471,7 @@ public partial class EstimateView
             _scopedSummaryCursor is not { IsPartial: false } cursor || !cursor.IsCompletedContinuationOf(owner) ||
             _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
             _scopedSummaryNumbers is not { } originals || !originals.Numbers.TryGetValue((id, field), out var source) ||
+            source.GroupMaterialPriceOnly ||
             _scopedCells is not { } estimateCells ||
             !estimateCells.Numbers.TryGetValue((id, planning ? "purchase_price" : field), out var basis) ||
             planning && (row.SupplierMixed || SingleSummaryWorkSupplier(row, column) is not null ||
@@ -1705,6 +1707,8 @@ public partial class EstimateView
             _scopedSummaryCursor is not { } summary || _scopedSummaryNumbers is not { } originals ||
             _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
             !row.MemberIds.All(id => ScopedSummaryHasNumber(id, field, summary, originals) &&
+                (!originals.Numbers[(id,field)].GroupMaterialPriceOnly ||
+                    _summaryMode=="same" && row.Kind=="pos" || _summaryMode=="kp" && row.Kind=="system" && row.SystemId>0) &&
                 (column != "markup" || ScopedSummaryHasNumber(id, "work_cost", summary, originals)))) return false;
         // A single supplier-backed row reuses the full membership proof but writes only its displayed ID.
         if (row.SupplierGroupKey is { Length: > 0 } || SingleSummaryWorkSupplier(row, column) is not null)
@@ -2270,7 +2274,7 @@ public partial class EstimateView
             CompanyQuantityBasis = _estimate is { } current ? ScopedSummaryCompanyQuantityBasis(row, column, current) : null,
             SingleWorkSupplier = SingleSummaryWorkSupplier(row, column),
             ScalarSupplier = SummarySupplierScalarLeaf(row, column),
-            IsComplexGroup = row.IsMerged || row.IsSystemHeader,
+            IsComplexGroup = row.IsMerged || row.IsSystemHeader || _summaryMode=="same" && IsScopedSummaryRate(column),
             GroupIdentitySort = groupIdentity ? _summarySort : null,
             Selector = SummaryEditSelector.Capture(row),
             RecoveryLabel = row.Name

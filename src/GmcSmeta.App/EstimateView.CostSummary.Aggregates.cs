@@ -500,8 +500,8 @@ public partial class EstimateView
     // A group-work leaf label must describe exactly the mounted ordinary
     // physical row, not a merged selector or a newly substituted editor.
     private static bool GroupWorkLeaf(SummaryRow row) =>
-        row is {Kind:"pos",PositionId:>0,SystemId:>0,MemberIds:[var id],IsWork:false,IsFact:false,
-            HasKids:false,IsTransport:false,SupplierGroupKey:null,SupplierRaw.Length:0,SupplierMixed:false} &&
+        row is {Kind:"pos",PositionId:>0,SystemId:>0,MemberIds:[var id],
+            HasKids:false,IsTransport:false,SupplierGroupKey:null} &&
         row.PositionId==id;
 
     // The projected rows are detached. Join only their affected aggregate labels,
@@ -840,22 +840,19 @@ public partial class EstimateView
             var groupWorkContract=_contractId;
             bool ExactGroupDraft(SummaryMoneyDraft candidate) =>
                 candidate is {Complete:true,FixedDocument:true,Text:false,
-                    DisplayWriter:{Adapter:SqlPurchasePriceKeyCommand {RequiresOwnedSummarySaleJournalProof:true} command} groupWriter} &&
-                command.Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
-                !command.IsOwnedSummarySupplierWorkCost && ReferenceEquals(command.Intent,groupWriter.Intent) &&
+                    DisplayWriter:{Adapter:SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true} command} groupWriter} &&
+                ReferenceEquals(command.Intent,groupWriter.Intent) &&
                 ReferenceEquals(candidate.Inputs,groupWriter.Intent.Changes);
-            var groupWorkDrafts=options.Mode=="kp" && options.Sort=="kp" &&
-                OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && SameContractBasis() &&
-                (drafts is [{AwaitStandaloneGroup:true}] && ExactGroupDraft(drafts[0]) &&
+            var groupWorkDrafts=OrdinaryEstimateMoneyOwner && SameContractBasis() &&
+                (options.Mode=="kp" && options.Sort=="kp" && _doc.CompanyId is null &&
+                    drafts is [{AwaitStandaloneGroup:true}] && ExactGroupDraft(drafts[0]) &&
                     (ScopedSummaryUnfiltered && drafts[0].DisplayWriter?.Adapter is SqlPurchasePriceKeyCommand {IsOwnedSummarySystemWorkGroup:true} ||
                         drafts[0].FilteredSystemDisplayCurrent?.Invoke()==true) ||
                     _scopedCellBurst is {SummaryGroupLane:{ } groupLane} groupBurst && groupLane.Owner() &&
                     groupBurst.Accepted.Count==drafts.Length &&
                     groupBurst.Accepted.All(a=>GroupWorkAccepted(groupBurst,a) &&
                         _summaryMoneyDrafts.TryGetValue(a.Command.Intent.OperationId,out var own) && ExactGroupDraft(own) &&
-                        ReferenceEquals(own.DisplayWriter,a.Command) &&
-                        (ScopedSummaryUnfiltered && own.DisplayWriter.Adapter is SqlPurchasePriceKeyCommand {IsOwnedSummarySystemWorkGroup:true} ||
-                            own.FilteredSystemDisplayCurrent?.Invoke()==true))) ? drafts : Array.Empty<SummaryMoneyDraft>();
+                        ReferenceEquals(own.DisplayWriter,a.Command))) ? drafts : Array.Empty<SummaryMoneyDraft>();
             var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups,
                 bool SameMembers, ContractTotals? Contract, IReadOnlySet<long>? OutsideFolded,IReadOnlySet<long>? GroupWorkLeaves)>(() =>
             {
@@ -902,10 +899,8 @@ public partial class EstimateView
                             SqlPositionNumericPolicy.RequiresUnsigned(groupWork.Field) &&
                                 !SqlServerCostSummary.UnsignedMaterialOwner(exactWriter,groupWorkContract))
                         {exactLeaves=false;break;}
-                        var system=exact.Rows.Values.First().SystemId;
-                        if(!exact.Rows.Values.All(r=>r is {Id:>0,SystemId:>0,Work:false,Kids:false,Fact:false,
-                            ProcurementIdentityKnown:true,NativeProcurementId:null,FactPrice:null,ComponentCost:0m,Supplier.Length:0} &&
-                            r.SystemId==system && proved.Add(r.Id))) {exactLeaves=false;break;}
+                        if(!exact.Rows.Values.All(r=>r is {Id:>0,SystemId:>0,Kids:false,
+                            ProcurementIdentityKnown:true,ComponentCost:0m} && proved.Add(r.Id))) {exactLeaves=false;break;}
                     }
                     if(exactLeaves && proved.SetEquals(touched))groupWorkLeaves=touched;
                 }
@@ -955,7 +950,12 @@ public partial class EstimateView
                 var knownDocument = stableDocument || computed.Contract is not null;
                 var textMoved = drafts.Any(d => d.Text);
                 bool cohortShown = computed.SameMembers && !textMoved;
-                if (computed.View is { } view && (textMoved || !computed.SameMembers || _summaryConfirmedOrder is not null ||
+                // A work-only FIFO has stable membership. Keep the mounted
+                // order until ACK even for monetary sorts so a new independent
+                // group can accept input; the complete authoritative view then
+                // reorders normally without stealing our active editor.
+                var keepGroupOrder=cohortShown && _scopedCellBurst is {SummaryGroupLane:{ } ownLane} && ownLane.Owner();
+                if (!keepGroupOrder && computed.View is { } view && (textMoved || !computed.SameMembers || _summaryConfirmedOrder is not null ||
                     options.Sort is "cost" or "sell" or "margin" or "pct"))
                 {
                     if (afterIdle && HasGridEdit(grid!))

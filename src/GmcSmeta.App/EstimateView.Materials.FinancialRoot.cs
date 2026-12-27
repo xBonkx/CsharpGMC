@@ -10,12 +10,7 @@ public partial class EstimateView
         MaterialsRow Row,MaterialsRow Header,MaterialsRow Paint,MaterialAggregate Aggregate,
         EstimateDeletePreview.RootSaleProjection Parent,Func<bool> Owner)
     {
-        // One advancing display prefix. The writer reservations remain in
-        // ScopedCellBurst; this is only their exact combined money projection.
-        internal MaterialAggregate CurrentAggregate {get;set;}=Aggregate;
-        internal EstimateDeletePreview.RootSaleProjection CurrentParent {get;set;}=Parent;
-        internal int AppliedCount {get;set;}=1;
-        internal SqlFinancialGraphCommand.FinancialRootSeries.Reservation AppliedLast {get;set;}=Source.Ticket;
+        internal CrossFinancialProjectionPrefix<MaterialAggregate> Prefix=new(Aggregate,Parent,1,Source.Ticket);
     }
     private CrossMaterialsFinancialFrame? _crossMaterialsFinancialFrame;
 
@@ -58,7 +53,7 @@ public partial class EstimateView
             GridSelectionScope.IsCurrentRow(grid,row) && GridSelectionScope.IsCurrentRow(grid,header) &&
             (!linked || row.OwnsCrossFinancialMoney(paint));
         bool Current()=>frame is not null && ReferenceEquals(frame,_crossMaterialsFinancialFrame) && Owner() &&
-            frame.CurrentAggregate.Headers.All(p=>ReferenceEquals(p.Key.AggregateMoney,p.Value)) &&
+            frame.Prefix.View.Headers.All(p=>ReferenceEquals(p.Key.AggregateMoney,p.Value)) &&
             MaterialsView?.MatContractPreview.Visibility==System.Windows.Visibility.Visible;
         void Complete(PendingCellOutcome outcome)
         {
@@ -281,25 +276,27 @@ public partial class EstimateView
         painted.PreparedMoneyBatch=batch;
         var writerBasis=FinancialRootCommandBasis(plan.Financial);
         var cross=CrossFinancialRootOffer("materials",plan.Financial);
-        MaterialAggregate? jointAggregate=null;
-        EstimateDeletePreview.RootSaleProjection? jointParent=null;
+        CrossFinancialProjectionPrefix<MaterialAggregate>? priorPrefix=null,joint=null;
         if(cross is not null)
         {
             if(_crossMaterialsFinancialFrame is not {} frame || !ReferenceEquals(frame.Source.Burst,cross) ||
                 !ReferenceEquals(frame.Source.Tab,plan.Financial) || !frame.Owner() ||
                 !ReferenceEquals(frame.Source.Parent,writerBasis) ||
                 row.Parent is not {IsSystemHeader:true} header || header.SystemId!=source.SystemId ||
-                !GridSelectionScope.IsCurrentRow(grid,header) ||
-                ExtendCrossFinancialParent(frame.Source,frame.CurrentParent,reservation,frame.AppliedCount,frame.AppliedLast) is not {} parentImage ||
-                ExtendExactMaterialsAggregate(frame.CurrentAggregate,header,batch,CancellationToken.None) is not {} exact)return false;
-            borrowed=frame;jointAggregate=exact;jointParent=parentImage;
+                !GridSelectionScope.IsCurrentRow(grid,header))return false;
+            var prior=frame.Prefix;
+            if(prior.Prepare(frame.Source,reservation,(aggregate,_)=>
+                ExtendExactMaterialsAggregate(aggregate,header,batch,CancellationToken.None)) is not {} next)return false;
+            borrowed=frame;priorPrefix=prior;joint=next;
         }
 
         if(!Admitting())return false;
         var text=field switch {"qty"=>painted.QtyText,"price"=>painted.PriceText,_=>painted.CostText};
         Action<PendingCellOutcome>? Paint()
         {
-            if(!Admitting() || !MaterialsFinancialRootPaintCurrent(row,reservation.Previous))return null;
+            bool PrefixCurrent()=>borrowed is null || priorPrefix is not null && joint is not null &&
+                ReferenceEquals(borrowed.Prefix,priorPrefix);
+            if(!Admitting() || !PrefixCurrent() || !MaterialsFinancialRootPaintCurrent(row,reservation.Previous))return null;
             var money=BeginMaterialsCellDisplay(editor,text,cell,painted,combined,queueAggregate:borrowed is null);
             if(money is null)return null;
             Action<PendingCellOutcome>? quantity=null;
@@ -308,16 +305,17 @@ public partial class EstimateView
                 if(!Owns()){money(PendingCellOutcome.Rejected);return null;}
                 quantity=BeginCostTabIdentityPreview(row,"qty",painted.QtyText);
             }
-            if(Owns() && borrowed is not null && jointAggregate is not null && jointParent is not null)
+            if(Owns() && PrefixCurrent() && borrowed is not null && priorPrefix is not null && joint is not null)
             {
                 // The entire preceding prefix and this new root have an exact
                 // sparse group/contract result BEFORE reservation, so a newer
                 // edit cannot restore a previous subtotal.
-                PublishMaterialsAggregate(jointAggregate,borrowed.CurrentAggregate.Tiles,Owns);
-                if(Owns())PaintMaterialsContractPreview(jointParent.Document.Totals,jointParent.Document,publicationCurrent:Owns);
+                PublishMaterialsAggregate(joint.View,priorPrefix.View.Tiles,Owns);
+                if(Owns() && PrefixCurrent())PaintMaterialsContractPreview(joint.Parent.Document.Totals,joint.Parent.Document,
+                    publicationCurrent:()=>Owns() && PrefixCurrent());
                 if(Owns())StartupTrace.Mark("cross_financial_materials_joint_exact");
             }
-            if(Owns())return outcome=>
+            if(Owns() && PrefixCurrent())return outcome=>
             {
                 try{quantity?.Invoke(outcome);}
                 finally
@@ -329,8 +327,8 @@ public partial class EstimateView
             quantity?.Invoke(PendingCellOutcome.Rejected);money(PendingCellOutcome.Rejected);
             if(borrowed?.Owner()==true)
             {
-                PublishMaterialsAggregate(borrowed.CurrentAggregate,borrowed.CurrentAggregate.Tiles,borrowed.Owner);
-                PaintMaterialsContractPreview(borrowed.CurrentParent.Document.Totals,borrowed.CurrentParent.Document,publicationCurrent:borrowed.Owner);
+                PublishMaterialsAggregate(borrowed.Prefix.View,borrowed.Prefix.View.Tiles,borrowed.Owner);
+                PaintMaterialsContractPreview(borrowed.Prefix.Parent.Document.Totals,borrowed.Prefix.Parent.Document,publicationCurrent:borrowed.Owner);
             }
             return null;
         }
@@ -353,16 +351,9 @@ public partial class EstimateView
         // Advance the immutable display operands only after the actual common
         // FIFO has accepted the reservation and its projected row. Until then
         // the prior exact frame remains available for a rejected preview.
-        if(accepted && borrowed is not null && jointAggregate is not null && jointParent is not null &&
-            ReferenceEquals(borrowed,_crossMaterialsFinancialFrame) && borrowed.Source.Burst.FinancialReservations is {} tickets &&
-            tickets.Count==borrowed.AppliedCount+1 && ReferenceEquals(tickets[borrowed.AppliedCount-1],borrowed.AppliedLast) &&
-            ReferenceEquals(tickets[^1],reservation))
-        {
-            borrowed.CurrentAggregate=jointAggregate;
-            borrowed.CurrentParent=jointParent;
-            borrowed.AppliedCount=tickets.Count;
-            borrowed.AppliedLast=reservation;
-        }
+        if(accepted && borrowed is not null && priorPrefix is not null && joint is not null &&
+            ReferenceEquals(borrowed,_crossMaterialsFinancialFrame))
+            CrossFinancialProjectionPrefix<MaterialAggregate>.Commit(borrowed.Source,ref borrowed.Prefix,priorPrefix,joint);
         return accepted;
     }
 }

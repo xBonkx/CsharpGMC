@@ -820,7 +820,8 @@ public partial class EstimateView
             SummaryGroupReceiptProof? summaryGroupProof=null;
             if(sparseCells is null && cells is not null && sparse is {SummaryGroupWork:true} groupRead &&
                 requiredDisplayed is {} groupFloor && !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=groupFloor.Version &&
-                metadata is {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:null,BaseContractId:null})
+                metadata is {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:null or >0,BaseContractId:null} &&
+                displayedIdentity?.Owner is {} groupOwner && groupOwner.CompanyId==metadata.CompanyId)
             {
                 var groupPage=checkpoint.Window is {} window && window.HasValidContinuationFrom(groupFloor)
                     ?window:SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,groupFloor,token:ct);
@@ -2465,7 +2466,7 @@ public partial class EstimateView
                     ? (loaded.ParentExpenseReadback?.Original ?? loaded.VerifiedMixedRootRead?.Original ?? loaded.VerifiedHeaderSeries ?? (article.RequiresParentSeriesProof ? null : loaded.ArticleOriginal)) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
                     : (cell.Adapter is not SqlPurchasePriceKeyCommand { HasDisplayedGroup: true } ||
                         loaded.EstimatePurchasePairProof == cell.Receipt.OperationId ||
-                        exactSummaryGroups && cell.Adapter is SqlPurchasePriceKeyCommand {OwnedSummarySystemWorkId:not null}) &&
+                        exactSummaryGroups && cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true}) &&
                         (cell.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true }
                             ? ReferenceEquals(loaded.VerifiedBulkGroup,cell.Receipt)
                             : cell.Adapter is SqlSchema32NoteCommand && loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId)==true ||

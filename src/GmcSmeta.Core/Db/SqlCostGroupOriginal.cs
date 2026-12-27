@@ -41,6 +41,12 @@ public sealed class SqlCostGroupOriginal
         IsOwnedSummary && Mode==SqlCostGroupMode.System && SystemId==system && !IsOwnedSummarySupplierWorkCost &&
         displayedIds.Order().SequenceEqual(PositionIds) &&
         fullIds.Order().SequenceEqual(summaryFullGroupIds??PositionIds);
+    internal bool MatchesOwnedSummaryWorkSelection(SqlCostGroupMode mode,long system,string name,string unit,
+        IEnumerable<long> displayedIds,IEnumerable<long> fullIds)=>
+        mode==SqlCostGroupMode.System ? MatchesOwnedSummarySystemSelection(system,displayedIds,fullIds) :
+        mode==SqlCostGroupMode.Same && IsOwnedSummary && Mode==mode && materialKeys is null &&
+        !IsOwnedSummarySupplierWorkCost && MaterialsMerge.IdentityKey(name,unit)==(Name,Unit) &&
+        displayedIds.Order().SequenceEqual(PositionIds) && fullIds.Order().SequenceEqual(summaryFullGroupIds??PositionIds);
     // Display-only consumer of the already captured full native selector.
     internal bool MatchesFilteredOwnedSummarySystem(long system,IEnumerable<long> displayedIds) =>
         IsOwnedSummary && Mode==SqlCostGroupMode.System && SystemId==system &&

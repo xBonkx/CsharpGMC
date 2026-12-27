@@ -96,7 +96,10 @@ public partial class EstimateView
         var cross=financialPlanSeries?CaptureConfirmedCrossCostOwner(burst,read,parent,floor):null;
         bool financialWork=financialPlanSeries && read.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand root &&
             root.OwnFinancialRootValue(w.Receipt,_scopedSession) is {Target.Field:"work_cost" or "work_sell"});
-        if(financialWork && (_visibleEstimateMode!="summary" || cross is not null))return null;
+        // Internal work rates leave the parent's contractual amounts intact.
+        // Both local and warm Summary use the same selected native row packet
+        // after their exact ordered financial receipt prefix has been proved.
+        if(financialWork && _visibleEstimateMode!="summary")return null;
         if(!CostAddressedPurchaseOwnerCurrent(burst,financialPlanSeries,cross) ||
             (financialPlanSeries ? !ReferenceEquals(read.FinancialRootOriginal,burst.FinancialRootBasis?.Original) ||
                 read.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} root ?
@@ -378,7 +381,7 @@ public partial class EstimateView
             if(financialPlanSeries && !ids.SetEquals(planOperands.Keys))return Refused("root_membership");
             bool clientMoney=values.Keys.Any(t=>t.Field is "qty" or "price");
             bool workMoney=values.Keys.Any(t=>IsFinancialPlanningField(t.Field));
-            if(workMoney && (source.Summary is null || source.CrossTab || conn is null || tx is null))return Refused("work_scope");
+            if(workMoney && (source.Summary is null || conn is null || tx is null))return Refused("work_scope");
             // The complete tab role can be retained only if it owned the same
             // preimage. Use one advanced native graph, not another SQL graph read.
             bool SameGraph(SqlFinancialGraphOriginal original)
@@ -510,12 +513,14 @@ public partial class EstimateView
                         "work_cost"=>SqlPositionNumericField.WorkCost,"work_sell"=>SqlPositionNumericField.WorkSell,
                         _=>throw new InvalidDataException("Unknown cost field")};
                     var expected=SqlWriteValue.From(null);var desired=expected;
+                    if(cell.GroupMaterialPriceOnly && (!financialPlanSeries || field is not ("price" or "purchase_price") ||
+                        cell.Identity.NumericOwner is null))throw new InvalidDataException("Unproved group material numeric owner");
                     if(financialPlanSeries)
                     {
                         var operand=planOperands[id];
                         var actual=financialRead!.Operands[id];
-                        var expectedIdentity=cell.Identity.NumericOwner is {} numericOwner && IsFinancialPlanningField(field) &&
-                            numericOwner==source.Tab.Original.Identity ? operand.Plan.Identity.WithNumericOwner(numericOwner) : operand.Plan.Identity;
+                        var expectedIdentity=cell.Identity.NumericOwner is {} numericOwner &&
+                            (IsFinancialPlanningField(field) || cell.GroupMaterialPriceOnly) && numericOwner==source.Tab.Original.Identity ? operand.Plan.Identity.WithNumericOwner(numericOwner) : operand.Plan.Identity;
                         if(!SqlPlainPositionRead.SameIdentity(cell.Identity,expectedIdentity))
                             throw new InvalidDataException("Unproved root numeric owner");
                         if(!IsFinancialPlanningField(field))
@@ -528,7 +533,8 @@ public partial class EstimateView
                         cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch || cell.Field!=numericField ||
                         !cell.FormulaEvidence.Equals(expected) || !cell.Value.Equals(delta.Before))
                         throw new InvalidDataException("Unproved cost cell");
-                    (numbers??=new(old.Numbers))[(id,field)]=new(cell.Identity,cell.Field,delta.After,desired);
+                    (numbers??=new(old.Numbers))[(id,field)]=new(cell.Identity,cell.Field,delta.After,desired)
+                    {GroupMaterialPriceOnly=cell.GroupMaterialPriceOnly};
                 }
                 Dictionary<(long,string),SqlNoteWriteBaseline>? notes=null;
                 if(noteValues is not null)

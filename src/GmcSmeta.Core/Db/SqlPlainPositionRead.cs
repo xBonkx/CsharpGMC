@@ -564,8 +564,13 @@ internal static class SqlPlainPositionRead
         SqlPositionNumericField numericField = SqlPositionNumericField.PurchasePrice, bool includeMarkupCost = false,
         bool schema32Fixture = false, bool requireInEstimate = false, bool includeComponents = false,
         CancellationToken token = default, bool allowIneligible = false, bool includeComponentQuantity = false,
-        bool includeComponentPurchase = false)
+        bool includeComponentPurchase = false,bool independentMaterialPrice=false,SqlSectionIdentity? numericOwner=null)
     {
+        if(independentMaterialPrice && (!schema32Fixture || field!=SqlPlainPositionField.Numeric || !requireInEstimate ||
+                includeComponents || includeMarkupCost || numericField is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice)) ||
+            numericOwner is not null && (!independentMaterialPrice || !SqlNoteWriteBaseline.IsIndependentNumericOwner(numericOwner) ||
+                targets.Any(t=>t.ContractId!=numericOwner.ContractId)))
+            throw new SqlWriteDependencyException("Exact independent material-price read required.");
         if (includeComponents && (!schema32Fixture || field != SqlPlainPositionField.Numeric ||
             numericField is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.ManualArea)))
             throw new ArgumentException("Only reviewed owned component numeric originals are supported.");
@@ -599,7 +604,7 @@ internal static class SqlPlainPositionRead
                 .Replace("{{extra}}", ",p.[" + SqlPositionNumericPolicy.Column(numericField) + "]," +
                     (SqlPositionNumericPolicy.HasFormula(numericField) ? "p.formulas" : "CAST(NULL AS nvarchar(max))") +
                     (includeMarkupCost ? ",p.work_cost" : "") +
-                    (numericField == SqlPositionNumericField.ManualArea && !includeComponents ? ",p.extra_json" : "") +
+                    (numericField == SqlPositionNumericField.ManualArea && !includeComponents || independentMaterialPrice ? ",p.extra_json" : "") +
                     (includeComponents ? ",p.parent_id," +
                         (numericField is SqlPositionNumericField.Quantity or SqlPositionNumericField.ManualArea
                             ? ComponentParentExtra : "CAST(NULL AS nvarchar(max))") +
@@ -613,7 +618,63 @@ internal static class SqlPlainPositionRead
             template = WithSchema32Eligibility(template);
         if (includeComponents)
             template = template.Replace(PlainPositionEligibility, CostTextPositionEligibility, StringComparison.Ordinal);
-        return ReadCore(conn, tx, targets, template, project, null, token, allowIneligible);
+        if(independentMaterialPrice)
+        {
+            template=template.Replace(PlainPositionEligibility,IndependentMaterialPriceEligibility(numericField,holdFact:true),StringComparison.Ordinal);
+            if(numericOwner is not null)template=template.Replace("c.company_id IS NULL",CompanyWorkOwnerPredicate,StringComparison.Ordinal);
+        }
+        return ReadCore(conn, tx, targets, template, project, null, token, allowIneligible,numericOwner:numericOwner);
+    }
+
+    // Absolute retail owns only the native price/key. Plan additionally
+    // owns absence of a non-NULL fact (zero is a fact). The unique
+    // procurement.position_id key bounds the missing/existing-key range;
+    // hold it through the terminal journal read and COMMIT.
+    private static string MaterialFactAbsent(bool hold) =>
+        "NOT EXISTS(SELECT 1 FROM dbo.procurement pr" +
+        (hold ? " WITH(HOLDLOCK,FORCESEEK)" : "") +
+        " WHERE pr.position_id=p.id AND pr.cost_price IS NOT NULL)";
+
+    internal static string IndependentMaterialPriceEligibility(SqlPositionNumericField field,bool holdFact) =>
+        IndependentRootWithoutProcurement(lockAbsence:false,splitIncoming:true) +
+        " AND sy.stage_sys_src IS NULL AND c.locked=0" +
+        (field==SqlPositionNumericField.PurchasePrice ? " AND "+MaterialFactAbsent(holdFact) : "");
+
+    internal static string IndependentMaterialPriceReceiptEligibility(SqlPositionNumericField field) =>
+        IndependentMaterialPriceEligibility(field,holdFact:true)+" "+ActiveKpArchive+" "+NoAgreementMapping;
+
+    // One Snapshot query for both missing material price operands (the same
+    // CandidateSql identity and logical map, no supplier join). The optional
+    // plan is emitted only where the physical fact is absent.
+    internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadIndependentMaterialPrices(
+        SqlConnection conn,SqlTransaction tx,IReadOnlyList<(long ContractId,long PositionId)> targets,
+        SqlFeedProjectionBudget budget,CancellationToken token,SqlSectionIdentity? numericOwner)
+    {
+        if(tx.IsolationLevel!=IsolationLevel.Snapshot || !ReferenceEquals(tx.Connection,conn) ||
+            numericOwner is not null && (!SqlNoteWriteBaseline.IsIndependentNumericOwner(numericOwner) ||
+                targets.Any(t=>t.ContractId!=numericOwner.ContractId)))
+            throw new SqlWriteDependencyException("Exact displayed material-price owner required.");
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        var sql=WithSchema32Eligibility(CandidateSql)
+            .Replace(PlainPositionEligibility,IndependentMaterialPriceEligibility(SqlPositionNumericField.SalePrice,false),StringComparison.Ordinal)
+            .Replace("{{lockPredicate}}","AND ISNULL(p.out_of_kp,0)=0",StringComparison.Ordinal)
+            .Replace("{{value}}","CAST(NULL AS nvarchar(max))",StringComparison.Ordinal)
+            .Replace("{{extra}}",",p.price,p.purchase_price,p.formulas,CASE WHEN "+MaterialFactAbsent(false)+
+                " THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END,p.extra_json",StringComparison.Ordinal);
+        if(numericOwner is not null)sql=sql.Replace("c.company_id IS NULL",CompanyWorkOwnerPredicate,StringComparison.Ordinal);
+        return ReadCore(conn,tx,targets,sql,(reader,contract,position)=>
+        {
+            budget.ChargeIdentity(reader);budget.Charge(reader,13);
+            if(!SqlPurchasePriceOriginal.IsPlainManualArea(reader,15,budget))return Array.Empty<SqlPurchasePriceOriginal>();
+            var identity=new SqlNoteWriteBaseline(reader,contract,position,schema32Fixture:true);
+            if(numericOwner is not null)identity=identity.WithNumericOwner(numericOwner);
+            SqlWriteValue map=SqlWriteValue.From(reader.IsDBNull(13)?null:reader.GetString(13));
+            SqlWriteValue Number(int ordinal)=>SqlWriteValue.From(reader.IsDBNull(ordinal)?null:reader.GetDouble(ordinal));
+            var sale=new SqlPurchasePriceOriginal(identity,Number(11),map,SqlPositionNumericField.SalePrice);
+            return reader.GetBoolean(14)
+                ? new[]{sale,new SqlPurchasePriceOriginal(identity,Number(12),map,SqlPositionNumericField.PurchasePrice)}
+                : new[]{sale};
+        },null,token,allowIneligible:true,numericOwner:numericOwner).SelectMany(rows=>rows).ToArray();
     }
 
     // Only the standalone actual-cost markup path changes this one admission

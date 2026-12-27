@@ -27,7 +27,12 @@ public partial class EstimateView
         // Only the entered rate while its immutable native group is prepared.
         // Leave sibling previews alone; a replacement or rejection consumes
         // this exact field token, never money or another group's input.
-        return edit.IsComplexGroup ? planning ? row.BeginSalePricePreview(text,edit.Field) : null :
+        bool materialGroup=!planning && (edit.Mode=="same" && row.Kind=="pos" ||
+            edit.Mode=="kp" && row.Kind=="system" && row.SystemId>0) &&
+            edit.NumericOriginals is {} originals && ScopedSummaryNumericField(edit.Field) is {} field &&
+            edit.MemberIds.All(id=>originals.Numbers.TryGetValue((id,field),out var native) &&
+                native.Identity.ProtocolEpoch==edit.Cursor.ProtocolEpoch && native.ContractId==edit.Contract);
+        return edit.IsComplexGroup ? planning || materialGroup ? row.BeginSalePricePreview(text,edit.Field) : null :
             BeginSummaryDisplay(edit,edit.Field,text);
     }
 

@@ -108,6 +108,7 @@ public partial class EstimateView
                 locked, cursor.ProtocolEpoch, token, plainProbe ?? borrowedNegatives, document.Kind,
                 supplierTargets, supplierRaw, keys.Length, out openedSupplier)
             : null;
+        var workProjectionAdmitted=stagedNumbers is not null;
         if(supplierTargets.Length!=0)
         {
             var native=ReadSummarySupplierWorkOpening(conn,tx,keys,factKeys,token,openedSupplier);
@@ -215,7 +216,16 @@ public partial class EstimateView
             SqlNoteWriteBaseline.IsIndependentNumericOwner(company.Original.Identity))
         {
             stagedNumbers??=new();
-            AppendCompanySummaryWorkNumbers(conn,tx,nonce,summary,company,stagedNumbers,token);
+            AppendCompanySummaryWorkNumbers(conn,tx,nonce,summary,company,stagedNumbers,workProjectionAdmitted,token);
+            numbers=new(new Dictionary<long,SqlNoteWriteBaseline>(),stagedNumbers,new Dictionary<(long,string),SqlNoteWriteBaseline>());
+        }
+        if(!locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+            financial is {} materialPrices && ReferenceEquals(materialPrices.Cursor,cursor) &&
+            materialPrices.Original.Identity is {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,
+                AgreementId:null,BaseContractId:null,Form:"" or "kp",AnnexNumber:"",CompanyId:null or >0})
+        {
+            stagedNumbers??=new();
+            AppendSummaryGroupMaterialPrices(conn,tx,nonce,summary,materialPrices,stagedNumbers,workProjectionAdmitted,token);
             numbers=new(new Dictionary<long,SqlNoteWriteBaseline>(),stagedNumbers,new Dictionary<(long,string),SqlNoteWriteBaseline>());
         }
         // Native ordinary identity (not only the UI hint) and same completed
@@ -268,14 +278,14 @@ public partial class EstimateView
     }
 
     private static void AppendCompanySummaryWorkNumbers(SqlConnection conn,SqlTransaction tx,string nonce,CostSummaryData summary,
-        ScopedFinancialBasis company,Dictionary<(long,string),SqlScopedNumericCell> numbers,CancellationToken token)
+        ScopedFinancialBasis company,Dictionary<(long,string),SqlScopedNumericCell> numbers,bool workProjectionAdmitted,CancellationToken token)
     {
         var basis=company.Original;var owner=basis.Identity;
-        if(!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn,tx,SqlPositionFeedFields.WorkCost|SqlPositionFeedFields.WorkSell,token))return;
+        if(!workProjectionAdmitted && !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn,tx,SqlPositionFeedFields.WorkCost|SqlPositionFeedFields.WorkSell,token))return;
         var candidates=summary.Rows.Where(row=>!row.Kids && !numbers.ContainsKey((row.Id,"work_cost")) &&
             !numbers.ContainsKey((row.Id,"work_sell"))).Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions+1).ToArray();
         if(candidates.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions)return;
-        SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce,token);
+        if(!workProjectionAdmitted)SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce,token);
         var missing=new List<(long ContractId,long PositionId)>();
         var additional=new Dictionary<(long,string),SqlScopedNumericCell>();
         try
@@ -308,6 +318,71 @@ public partial class EstimateView
             foreach(var pair in additional)numbers.Add(pair.Key,pair.Value);
         }
         catch(SqlWriteDependencyException) { /* Optional work evidence must not retire the existing Summary. */ }
+    }
+
+    // Keep existing plain/scalar openings unchanged. Extend only missing
+    // material price originals in this already-owned Summary Snapshot.
+    private static void AppendSummaryGroupMaterialPrices(SqlConnection conn,SqlTransaction tx,string nonce,CostSummaryData summary,
+        ScopedFinancialBasis financial,Dictionary<(long,string),SqlScopedNumericCell> numbers,bool projectionAdmitted,CancellationToken token)
+    {
+        var basis=financial.Original;var owner=basis.Identity;
+        var numericOwner=owner.CompanyId.HasValue?owner:null;
+        if(!projectionAdmitted && !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn,tx,SqlPositionFeedFields.SalePrice|SqlPositionFeedFields.PurchasePrice,token))return;
+        var candidates=summary.Rows.Where(row=>!row.Kids && !row.Work && row.NativeSaleValues is not null &&
+            row.NativeCostValues is not null && (!numbers.ContainsKey((row.Id,"price")) ||
+                !row.Fact && !row.FactPrice.HasValue && !numbers.ContainsKey((row.Id,"purchase_price"))))
+            .Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions+1).ToArray();
+        if(candidates.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions || candidates.Length==0 ||
+            candidates.Select(row=>row.Id).Distinct().Count()!=candidates.Length)return;
+        if(!projectionAdmitted)SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce,token);
+        var additional=new Dictionary<(long,string),SqlScopedNumericCell>();
+        var missing=new List<(long ContractId,long PositionId)>();
+        var byId=candidates.ToDictionary(row=>row.Id);
+        try
+        {
+            foreach(var row in candidates)
+            {
+                token.ThrowIfCancellationRequested();
+                // Only the existing strict independent quantity set proves
+                // the complete ordinary no-procurement root, not merely
+                // equality of the projected cost or the graph's local edge set.
+                if(numericOwner is not null && row.NativeProcurementId is null && row.ProcurementIdentityKnown &&
+                    basis.IndependentCompanyQuantities?.Contains(row.Id)==true &&
+                    financial.FinancialRoots is {} roots && roots.CanReserve(basis,row.Id,"price") &&
+                    roots.CanReserve(basis,row.Id,"purchase_price") && roots.Operands.TryGetValue(row.Id,out var operand) &&
+                    operand.ProcurementId is null && operand.Fact.Value is null)
+                {
+                    var identity=operand.Sale.Identity.WithNumericOwner(owner);
+                    Add(row,new SqlPurchasePriceOriginal(identity,operand.Sale.Price,operand.Sale.Formulas,SqlPositionNumericField.SalePrice));
+                    Add(row,new SqlPurchasePriceOriginal(identity,operand.Plan.Price,operand.Plan.Formulas,SqlPositionNumericField.PurchasePrice));
+                }
+                else missing.Add((owner.ContractId,row.Id));
+            }
+            var budget=new SqlFeedProjectionBudget();
+            foreach(var chunk in missing.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                foreach(var native in SqlPlainPositionRead.ReadIndependentMaterialPrices(conn,tx,chunk,budget,token,numericOwner))
+                    Add(byId[native.PositionId],native);
+            foreach(var pair in additional)numbers.Add(pair.Key,pair.Value);
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException)
+        { /* optional group evidence cannot retire the existing Summary */ }
+
+        void Add(CostSummaryRow row,SqlPurchasePriceOriginal native)
+        {
+            var field=SqlPositionNumericPolicy.Column(native.Field);
+            if(numbers.ContainsKey((row.Id,field)))return;
+            if(native.ContractId!=owner.ContractId || native.ProtocolEpoch!=owner.ProtocolEpoch ||
+                native.Identity.ObjectId!=owner.ObjectId || native.Identity.SystemId!=row.SystemId ||
+                native.Identity.PositionId!=row.Id ||
+                (native.Identity.Name.Value as string??"")!=row.Name ||
+                (native.Identity.Unit.Value as string??"")!=row.Unit ||
+                row.NativeSaleValues is not {} sale || row.NativeCostValues is not {} cost ||
+                !sale.MatchesSaleBefore(field,native.Price) || !cost.MatchesBefore(field,native.Price) ||
+                native.Field==SqlPositionNumericField.PurchasePrice && (row.Fact || row.FactPrice.HasValue ||
+                    !row.ProcurementIdentityKnown || !cost.MatchesBefore("cost_price",SqlWriteValue.From(null))))return;
+            additional.Add((row.Id,field),new(native.Identity,native.Field,native.Price,native.FormulaEvidence)
+                {GroupMaterialPriceOnly=true});
+        }
     }
 
     private static IReadOnlyList<SqlPurchasePriceOriginal> ReadSummarySupplierWorkOpening(SqlConnection conn,SqlTransaction tx,
