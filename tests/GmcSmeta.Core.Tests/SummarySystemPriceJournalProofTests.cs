@@ -21,7 +21,8 @@ public sealed class SummarySystemPriceJournalProofTests
         var formulas = formula
             ? "{\"" + column + "\":\"=10+2\",\"qty\":\"=2+2\"}"
             : "{\"qty\":\"=2+2\"}";
-        return new(b,field,SqlWriteValue.From(native),SqlFormulaKeyEvidence.Read(SqlWriteValue.From(formulas),column));
+        return new(b,field,SqlWriteValue.From(native),SqlPositionNumericPolicy.HasFormula(field)
+            ? SqlFormulaKeyEvidence.Read(SqlWriteValue.From(formulas),column) : SqlWriteValue.From(null));
     }
     static SqlCostGroupOriginal Group(SqlScopedNumericCell cell, SqlCostGroupMode mode,long hidden)=>
         mode == SqlCostGroupMode.System ? SqlCostGroupOriginal.FromOwnedSummary([cell],mode,systemId:14,fullGroupIds:[15,hidden]) :
