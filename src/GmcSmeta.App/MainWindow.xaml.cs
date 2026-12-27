@@ -494,7 +494,7 @@ public partial class MainWindow : Window
         {
             if (!ReferenceEquals(PageHost.Content, view)) return;
             var obj = _objects.FirstOrDefault(o => o.Id == id);
-            if (obj is not null) ShowObject(obj);
+            if (obj is not null) SelectObjectFromNavigation(obj);
         };
         return view;
     }

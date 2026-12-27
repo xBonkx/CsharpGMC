@@ -45,6 +45,7 @@ internal static partial class RuntimePhysicalInputChecks
         internal ChaosQuantityShape? ChaosSummaryQuantityShape;
         internal Guid OperationId;
         internal PriceSeriesObservation? RowPrice;
+        internal PriceSeriesPhases? RowPricePhases;
         internal object? NativeBefore;
         internal int CommitEvents,PreviousEnterIndex;
         internal double QueueMs,ScrollMs,ClickMs=double.NaN,FirstSymbolMs=double.NaN,InputMs=double.NaN,NextMs=double.NaN,EnterMs=double.NaN;
@@ -272,6 +273,7 @@ internal static partial class RuntimePhysicalInputChecks
         var chaos=ReadChaosSeed();
         var rowPrices=ReadPriceSeriesFixture(connection,nonce,document);
         bool verifiedCampaign=chaos.HasValue||rowPrices is not null;
+        bool rowPriceDiagnostic=rowPrices?.Diagnostic==true;
         bool anchoredChaos=chaos==ChaosAnchorSeed;
         if(anchoredChaos&&(document!=20066||
             Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID")!="853ab4fc-b107-4650-aefd-1768f34b821e"||
@@ -318,7 +320,7 @@ internal static partial class RuntimePhysicalInputChecks
             {
                 RequirePriceSeriesFresh(rowPrices,connection,nonce,owner,State,chaosSession);
                 ClaimChaos(document,0); // unique existing disposable-campaign consumption marker
-                Console.WriteLine($"ROW_PRICE_CAMPAIGN document={document} system={rowPrices.System} native_eligible={rowPrices.Roots.Length} no_retry=True routed=True");
+                Console.WriteLine($"ROW_PRICE_CAMPAIGN document={document} system={rowPrices.System} native_eligible={rowPrices.Roots.Length} diagnostic={rowPriceDiagnostic} startup_trace={StartupTrace.Enabled} no_retry=True routed=True");
             }
             else if(chaos is int runSeed)
             {
@@ -400,7 +402,7 @@ internal static partial class RuntimePhysicalInputChecks
             if(positions<2500)return 1;
         }
         bool failed=false;
-        var tabs=financialSingle?new[]{"Estimate","Materials"}:new[]{"Estimate","Materials","Summary"};
+        var tabs=rowPriceDiagnostic?new[]{"Estimate"}:financialSingle?new[]{"Estimate","Materials"}:new[]{"Estimate","Materials","Summary"};
         if(rng is not null){Shuffle(tabs,rng);Console.WriteLine("CHAOS_ORDER "+string.Join('|',tabs));}
         int totalsVisits=0,editTabs=0;
         Dictionary<(long Id,string Field),object?>? previousAnchors=null;
@@ -591,10 +593,12 @@ internal static partial class RuntimePhysicalInputChecks
                 sample.NativeBefore=prior;
                 if(!verifiedCampaign)Console.WriteLine($"PHYSICAL_REQUEST {tab} index={slot.Index} row={slot.Id} field={slot.Field} numeric={slot.Numeric} known_repro={slot.Known} utc={DateTime.UtcNow:O}");
                 dispatchPhases?.Prepare(sample);
-                sample.ViewportFitObserved=nativeDiagnostic&&chaos.HasValue;
+                sample.ViewportFitObserved=nativeDiagnostic&&(chaos.HasValue||rowPriceDiagnostic);
+                if(rowPriceDiagnostic)sample.RowPricePhases=new();
                 // The observer runs only during the already existing queued
                 // Input wait, and is disposed before the actual row gesture.
-                using var queueFitObserver=sample.ViewportFitObserved?GridEditInteraction.ObserveInputPhases(grid,sample.QueueViewportFit):null;
+                using var queueFitObserver=sample.ViewportFitObserved?GridEditInteraction.ObserveInputPhases(grid,
+                    sample.RowPricePhases is {} pricePhases?(name,ms)=>{sample.QueueViewportFit(name,ms);pricePhases.RecordQueue(name,ms);}:sample.QueueViewportFit):null;
                 long requested=Stopwatch.GetTimestamp();
                 dispatchPhases?.Begin(sample,requested);
                 // One normal dispatcher Input turn, allowing queued write/read
@@ -668,7 +672,8 @@ internal static partial class RuntimePhysicalInputChecks
                     sample.Attempted=true;sample.AttemptUtc=DateTime.UtcNow;
                     if(anchoredChaos&&slot.Id==ChaosAnchorB)
                         ObserveChaosAnchorPending(sample,anchorBurst,page,State);
-                    var observation=nativeDiagnostic?GridEditInteraction.ObserveInputPhases(grid,sample.ColdEditorPhase):null;
+                    var observation=nativeDiagnostic?GridEditInteraction.ObserveInputPhases(grid,
+                        sample.RowPricePhases is {} priceSymbolPhases?priceSymbolPhases.RecordFirst:sample.ColdEditorPhase):null;
                     var symbol=Stopwatch.StartNew();
                     TextCompositionEventArgs firstEvent;
                     try{firstEvent=GridEditingChecks.TypeAtCell(cell,first);}
@@ -756,7 +761,8 @@ internal static partial class RuntimePhysicalInputChecks
                     {
                         Action<string,double>? enterPhase=dispatcherDiagnostic?sample.EnterPhase:null;
                         using var nativeObserver=nativeDiagnostic?new NativeEnterObservation(grid,sample):null;
-                        using var enterObserver=nativeDiagnostic?GridEditInteraction.ObserveInputPhases(grid,sample.ColdEditorPhase):null;
+                        using var enterObserver=nativeDiagnostic?GridEditInteraction.ObserveInputPhases(grid,
+                            sample.RowPricePhases is {} priceEnterPhases?priceEnterPhases.RecordEnter:sample.ColdEditorPhase):null;
                         if(sample.RowPrice is {} priceBeforeEnter)
                         {
                             priceBeforeEnter.BeforeEnterV=priceViewport?.VerticalOffset??double.NaN;priceBeforeEnter.BeforeEnterH=priceViewport?.HorizontalOffset??double.NaN;
@@ -849,7 +855,7 @@ internal static partial class RuntimePhysicalInputChecks
             {
                 Console.WriteLine($"PHYSICAL_TIMEOUT {tab} phase=settle ms={settle.Elapsed.TotalMilliseconds:F1} failure={ex.Message}");
                 if(dispatcherDiagnostic)foreach(var sample in samples)DispatcherWaitPhases.Log(tab,sample);
-                if(pricePlan is not null)PriceSeriesResult(tab,samples,false,false);else Result(tab,samples,false,financialRoots,financialQueues.Count,extraText);
+                if(pricePlan is not null)PriceSeriesResult(tab,samples,false,false,rowPriceDiagnostic);else Result(tab,samples,false,financialRoots,financialQueues.Count,extraText);
                 if(strict)DiagnosticSnapshot(tab,"settle_timeout",samples.LastOrDefault()?.Slot.Index??0);
                 if(!financialRoots)StrictResult(tab,slots,samples,visibleColumns,hiddenColumns,false);
                 return 1;
@@ -857,7 +863,7 @@ internal static partial class RuntimePhysicalInputChecks
             if((strict||verifiedCampaign)&&Unsafe())
             {
                 DiagnosticSnapshot(tab,"unsafe_terminal",samples.LastOrDefault()?.Slot.Index??0);
-                if(pricePlan is not null)PriceSeriesResult(tab,samples,false,false);else Result(tab,samples,false,financialRoots,financialQueues.Count,extraText);
+                if(pricePlan is not null)PriceSeriesResult(tab,samples,false,false,rowPriceDiagnostic);else Result(tab,samples,false,financialRoots,financialQueues.Count,extraText);
                 if(!financialRoots)StrictResult(tab,slots,samples,visibleColumns,hiddenColumns,false);
                 return 1;
             }
@@ -877,7 +883,7 @@ internal static partial class RuntimePhysicalInputChecks
                 bool receipts=Equals(State("_scopedSession"),chaosSession)&&ChaosReceipts(tab,samples,connection,nonce,chaosSession,chaosBefore!,chaosBursts!,State);
                 rowPriceReceipts+=samples.Count(s=>s.Committed);
                 bool native=PriceSeriesTerminal(rowPrices,pricePlan!,connection,nonce,State,priceFrame!,before,after,samples,rowPriceReceipts);
-                bool complete=PriceSeriesResult(tab,samples,!Unsafe(),receipts&&native);
+                bool complete=PriceSeriesResult(tab,samples,!Unsafe(),receipts&&native,rowPriceDiagnostic);
                 if(!receipts||!native||Unsafe())return 1;
                 failed|=!complete;
                 if(samples.Count!=NumericQuota||samples.Any(s=>!s.Committed||!s.Immediate||!s.Verified))return 1; // do not hide a missing next edit by a new tab
@@ -929,7 +935,7 @@ internal static partial class RuntimePhysicalInputChecks
                 }
             }
         }
-        if(rowPrices is not null)Console.WriteLine($"ROW_PRICE_FINISH opened_tabs={editTabs}/3 committed_tabs={rowPriceCompleted}/3 receipts={rowPriceReceipts}/90 pass={!failed} group_filter={rowPrices.Filter} no_replay=True");
+        if(rowPrices is not null)Console.WriteLine($"ROW_PRICE_FINISH opened_tabs={editTabs}/{tabs.Length} committed_tabs={rowPriceCompleted}/{tabs.Length} receipts={rowPriceReceipts}/{tabs.Length*NumericQuota} pass={!failed} diagnostic={rowPriceDiagnostic} timing_budget_credit={!rowPriceDiagnostic} group_filter={rowPrices.Filter} no_replay=True");
         if(strict)Console.WriteLine($"PHYSICAL_STRICT_FINISH all_tabs_reported=true scoped_pass={(!failed)} full_acceptance=false");
         if(chaos.HasValue)Console.WriteLine($"CHAOS_FINISH seed={chaos.Value} edit_tabs={editTabs}/3 totals_read_only_visits={totalsVisits} pass={!failed} scope=planned_visible_root_fields totals_input_not_covered=True no_replay=True");
         return failed?1:0;
