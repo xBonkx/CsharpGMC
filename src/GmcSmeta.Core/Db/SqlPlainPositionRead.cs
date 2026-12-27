@@ -1328,7 +1328,6 @@ internal static class SqlPlainPositionRead
     private static readonly string EstimateOpeningKeys = """
         DECLARE @openingRootKeys TABLE (id bigint NOT NULL PRIMARY KEY);
         DECLARE @openingIncoming TABLE (id bigint NOT NULL PRIMARY KEY);
-        DECLARE @openingEligibleKeys TABLE (id bigint NOT NULL PRIMARY KEY CLUSTERED);
         DECLARE @openingRootCount int=0;
         IF EXISTS(SELECT 1 FROM @openingOwner) BEGIN
         INSERT INTO @openingRootKeys (id)
@@ -1348,35 +1347,21 @@ internal static class SqlPlainPositionRead
         SELECT k.id FROM @openingRootKeys k INNER HASH JOIN dbo.positions ch ON ch.stage_src=k.id;
         """;
 
-    // Evaluate the remaining exact guards against narrow native IDs before
-    // touching the wide note/formula/JSON columns. The bounded candidate
-    // keys already limit this complete eligible set to fewer than rootLimit.
-    private static readonly string EstimateOpeningEligibleKeys = """
-        INSERT INTO @openingEligibleKeys (id)
-        SELECT p.id FROM @openingRootKeys k JOIN dbo.positions p ON p.id=k.id
+    private static readonly string EstimateOpeningKeyedRows = EstimateOpeningFields + """
+         FROM @openingRootKeys k JOIN dbo.positions p ON p.id=k.id
         JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id
         JOIN @openingOwner pm ON pm.id=c.id
         WHERE NOT EXISTS(SELECT 1 FROM @openingIncoming child WHERE child.id=p.id)
         """ + " " + EstimateOpeningRootEligibility
             .Replace("AND "+PlainRootShape,"",StringComparison.Ordinal)
-            .Replace("AND "+NoIncomingPosition,"",StringComparison.Ordinal) + ";";
-
-    // The existing ordered key-fetch pattern now fetches each complete native
-    // root from its PK. Exact system/owner point joins and the original scalar
-    // tag lookup retain the same 25 result fields; k.id equals p.id.
-    private static readonly string EstimateOpeningKeyedRows = EstimateOpeningFields + """
-         FROM @openingEligibleKeys k INNER LOOP JOIN dbo.positions p ON p.id=k.id
-        INNER LOOP JOIN dbo.systems sy ON sy.id=p.system_id
-        INNER LOOP JOIN dbo.contracts c ON c.id=sy.contract_id
-        INNER LOOP JOIN @openingOwner pm ON pm.id=c.id ORDER BY k.id;
-        """;
+            .Replace("AND "+NoIncomingPosition,"",StringComparison.Ordinal) + " ORDER BY p.id;";
 
     internal static readonly string EstimateOpeningProjectionSql = EstimateOpeningOwnerSql + "\n" +
         // An absent owner cannot produce a root: skip even the bounded probe
         // rather than rely on the optimizer to start the join from an empty map.
         EstimateOpeningKeys + "\nSET @openingRootCount=@@ROWCOUNT;\nEND;\nIF @openingRootCount=0 BEGIN\n" +
         EstimateOpeningEmptyRows + "\nEND ELSE IF @openingRootCount<@rootLimit BEGIN\n" +
-        EstimateOpeningIncoming + "\n" + EstimateOpeningEligibleKeys + "\n" + EstimateOpeningKeyedRows +
+        EstimateOpeningIncoming + "\n" + EstimateOpeningKeyedRows +
         "\nEND ELSE BEGIN\n"+ EstimateOpeningFallbackRows + "\nEND;";
 
     internal static IReadOnlyList<T> ReadProjection<T>(SqlConnection conn, SqlTransaction tx,
