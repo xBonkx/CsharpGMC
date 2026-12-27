@@ -29,6 +29,7 @@ public partial class EstimateView
     {
         internal SqlWritePreparedCommand? Prepared { get; set; }
         internal long[]? FullMembership { get; set; }
+        internal int SummarySlot { get; init; } = -1;
     }
     private sealed class CostGroupLane(string mode,Func<bool> owner)
     {
@@ -113,14 +114,14 @@ public partial class EstimateView
         return true;
     }
 
-    private static bool ExactGroupWorkCommand(CostGroupLane lane,CostGroupReservation reservation,SqlWritePreparedCommand prepared)
+    private static bool ExactGroupWorkCommand(string mode,CostGroupReservation reservation,SqlWritePreparedCommand prepared,long[] fullMembership)
     {
         var ids=reservation.MemberIds;
-        if(reservation.FullMembership is null || prepared.Adapter is not SqlPurchasePriceKeyCommand number ||
-            !(lane.Mode=="summary" ? number.IsIndependentSummaryNumericGroup :
-                lane.Mode=="materials" && number.IsIndependentSummaryMaterialPriceGroup &&
+        if(prepared.Adapter is not SqlPurchasePriceKeyCommand number ||
+            !(mode=="summary" ? number.IsIndependentSummaryNumericGroup :
+                mode=="materials" && number.IsIndependentSummaryMaterialPriceGroup &&
                 number.MatchesOwnedSummaryNumericSelection(reservation.Key.Mode,reservation.Key.System,
-                    reservation.Key.Name,reservation.Key.Unit,ids,reservation.FullMembership)) ||
+                    reservation.Key.Name,reservation.Key.Unit,ids,fullMembership)) ||
             !ReferenceEquals(number.Intent,prepared.Intent) || SqlPositionNumericPolicy.Column(number.Field)!=reservation.Field ||
             !number.MatchesOwnedGroupComposition(ids) || prepared.Intent.AtomicGroupId is null ||
             !reservation.Recovery.PositionIds.SequenceEqual(ids))return false;
@@ -138,12 +139,12 @@ public partial class EstimateView
         CellEditRecoveryLedger.Attempt? recovery) => burst.GroupLane is { } lane &&
         burst.Accepted.Count<lane.Reservations.Count && lane.Reservations[burst.Accepted.Count] is { } own &&
         ReferenceEquals(own.Prepared,prepared) && ReferenceEquals(own.Recovery,recovery) && own.Field==field &&
-        own.MemberIds[0]==id && ExactGroupWorkCommand(lane,own,prepared) &&
+        own.MemberIds[0]==id && own.FullMembership is not null &&
         burst.Accepted.All(a=>!a.Command.DomainScope.ConflictsWith(prepared.DomainScope));
 
     private static bool GroupWorkAccepted(ScopedCellBurst burst,ScopedCellInput item) =>
         burst.GroupLane is { } lane && lane.Reservations.Any(r=>ReferenceEquals(r.Prepared,item.Command) &&
-            ReferenceEquals(r.Recovery,item.Recovery) && r.MemberIds[0]==item.Id && r.Field==item.Field && ExactGroupWorkCommand(lane,r,item.Command));
+            ReferenceEquals(r.Recovery,item.Recovery) && r.MemberIds[0]==item.Id && r.Field==item.Field && r.FullMembership is not null);
 
     private bool CompleteGroupWorkReceipts(ScopedCellBurst burst) => burst is {Running:false,GroupLane:{ } lane,Arrival:null} &&
         lane.Reservations.Count==burst.Accepted.Count && burst.Accepted.Count>0 && burst.Next==burst.Accepted.Count &&
@@ -151,7 +152,7 @@ public partial class EstimateView
         burst.Accepted.Select((a,i)=>ReferenceEquals(lane.Reservations[i].Prepared,a.Command) && GroupWorkAccepted(burst,a) &&
             OwnCellReceipt(burst,a)).All(x=>x);
 
-    private bool? TryQueueSummaryGroupWork(ScopedSummaryInlineEdit edit,string input)
+    private bool? TryQueueSummaryGroupWork(ScopedSummaryInlineEdit edit,string input,Action? onReserved=null)
     {
         if(!SummaryGroupWorkAvailable(edit.Row,edit.Field))return _scopedCellBurst?.SummaryGroupLane is null?null:false;
         if(!ScopedSummaryInlineAdmissionCurrent(edit) || _estimate is not { } doc || edit.Data is not { } data ||
@@ -163,7 +164,7 @@ public partial class EstimateView
         bool Owner()=>session==_scopedSession && OrdinaryEstimateMoneyOwner &&
             _visibleEstimateMode=="summary" && SummaryPanel.IsVisible && SummaryDisplayOwnerCurrent &&
             _summaryMode==edit.Mode && SummaryGroupOrderScope && SummaryGroupSearchScope && edit.Unfiltered==ScopedSummaryUnfiltered &&
-            SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(),options) && !_summaryReadOnlyShape &&
+            SummaryOptionsStillCurrent(options) && !_summaryReadOnlyShape &&
             !_summarySupplierDialogOpen && !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
             filter==_summaryTransportFilterVersion && ReferenceEquals(source,SummaryGrid.ItemsSource) &&
             edit.Visit==_summaryFeedVisit && edit.LoadVersion==_summaryLoadVersion && ReferenceEquals(data,_costSummaryData) &&
@@ -191,7 +192,7 @@ public partial class EstimateView
             edit.NumericOriginals is not { } originals)return false;
         var lookup=SummaryDisplayLookup(data);
         return QueueCostGroup(burst,new(key,edit.MemberIds,originals,field,input,edit.Row,
-            _cellRecovery.Begin(edit.MemberIds,field,input,edit.Row.Name)),edit.Row.Name,Owner,
+            _cellRecovery.Begin(edit.MemberIds,field,input,edit.Row.Name)){SummarySlot=_summaryLastMountedSlot},edit.Row.Name,Owner,
             ()=>ScopedSummaryInlineAdmissionCurrent(edit),()=>BeginScopedSummarySalePreview(edit,input),
             priorWriters=>
             {
@@ -221,14 +222,14 @@ public partial class EstimateView
                         ReplaceSummaryAggregateLabel(SummaryAggregateLabels,_summaryPaintedGroups,edit.Row,shown);
                     return WithSummaryDraft(cell,cmd,money,groupEdit:edit);
                 });
-            },()=>CaptureScopedSummaryAckIdleRow(doc,edit.Owner,edit.MemberIds));
+            },()=>CaptureScopedSummaryAckIdleRow(doc,edit.Owner,edit.MemberIds),onReserved);
     }
 
     // Both cost tabs reserve the same kind of grouped edit before CPU work.
     // Only the native selector, renderer and terminal read route are tab-specific.
     private bool QueueCostGroup(ScopedCellBurst burst,CostGroupReservation reservation,string caption,Func<bool> owner,
         Func<bool> editCurrent,Func<Action<PendingCellOutcome>?> beginEntered,
-        Func<SqlPurchasePriceKeyCommand[],PreparedCostGroupWork> prepare,Func<Action?>? finishRow=null)
+        Func<SqlPurchasePriceKeyCommand[],PreparedCostGroupWork> prepare,Func<Action?>? finishRow=null,Action? onReserved=null)
     {
         if(burst.GroupLane is not { } lane || !lane.Owner() || !owner())return false;
         var (key,ids,_,field,input,_,recovery)=reservation;
@@ -237,6 +238,9 @@ public partial class EstimateView
         lane.Reservations.Add(reservation);
         lane.Members.UnionWith(ids);
         burst.Pending.Add((ids[0],field));
+        // This is the actual immutable reservation, before any WPF preview or
+        // status callback can reenter CellEditEnding for its existing editor.
+        onReserved?.Invoke();
         Action<PendingCellOutcome>? entered=null;
         burst.Preparation=PrepareReserved(burst.Preparation);
         if(!burst.Running)StartCellBurst(burst,queue);
@@ -255,7 +259,17 @@ public partial class EstimateView
                 if(priorCohort.Any(r=>r.Prepared?.Adapter is not SqlPurchasePriceKeyCommand || r.FullMembership is null))
                     throw new SqlWriteDependencyException("Exact preceding cost group is missing.");
                 var priorWriters=priorCohort.Select(r=>(SqlPurchasePriceKeyCommand)r.Prepared!.Adapter).ToArray();
-                var (prepared,fullMembers,paint)=await Task.Run(()=>prepare(priorWriters));
+                var (prepared,fullMembers,paint)=await Task.Run(()=>
+                {
+                    var result=prepare(priorWriters);
+                    // This immutable command's complete member/operand proof
+                    // is expensive for a large group. Check it once before
+                    // publishing the reservation, not again for every ACK
+                    // or every previously accepted draft on the dispatcher.
+                    if(!ExactGroupWorkCommand(lane.Mode,reservation,result.Command,result.FullMembers))
+                        throw new SqlWriteDependencyException("Exact cost group command differs from its reservation.");
+                    return result;
+                });
                 // Hidden members may be shared only by the same independently
                 // proved selector; another group must remain physically disjoint.
                 if(!Current() || (priorCohort.Length==0 ? fullMembers.Any(lane.FullMembers.Contains) :

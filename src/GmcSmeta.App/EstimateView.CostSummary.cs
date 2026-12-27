@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -1947,9 +1948,39 @@ public partial class EstimateView
         internal SummaryEditSelector Selector { get; init; }
         internal string RecoveryLabel { get; init; } = "";
         internal string? RecoveredDraft { get; set; }
+        internal string? HandedOffInput { get; set; }
     }
 
     private ScopedSummaryInlineEdit? _scopedSummaryInlineEdit;
+    private sealed record SummaryEditorOrigin(ScopedSummaryInlineEdit Edit,FrameworkElement Element);
+    private readonly ConditionalWeakTable<TextBox,SummaryEditorOrigin> _summaryEditorOrigins=new();
+
+    private void RememberSummaryEditor(ScopedSummaryInlineEdit? edit,DataGridPreparingCellForEditEventArgs e)
+    {
+        if(GridEditInteraction.FindTextEditor(e.EditingElement) is not {} editor || !ReferenceEquals(editor.DataContext,e.Row.Item))return;
+        _summaryEditorOrigins.Remove(editor);
+        if(edit is not null && edit.Field!="supplier" && ReferenceEquals(edit.Row,e.Row.Item) && ReferenceEquals(edit.Column,e.Column))
+            _summaryEditorOrigins.Add(editor,new(edit,e.EditingElement));
+    }
+
+    private ScopedSummaryInlineEdit? SummaryEditorOriginal(DataGridCellEditEndingEventArgs e,TextBox? editor) =>
+        editor is not null && _summaryEditorOrigins.TryGetValue(editor,out var origin) &&
+        ReferenceEquals(origin.Element,e.EditingElement) && ReferenceEquals(origin.Edit.Row,e.Row.Item) &&
+        ReferenceEquals(origin.Edit.Row,editor.DataContext) && ReferenceEquals(origin.Edit.Column,e.Column)?origin.Edit:null;
+
+    // An old realized editor cannot borrow the newer cursor's members. A
+    // previous handoff already owns its raw value; an unsubmitted value is
+    // retained in recovery against its OWN immutable physical IDs instead.
+    private bool FinishRetiredSummaryEditor(ScopedSummaryInlineEdit edit,string input)
+    {
+        if(edit.HandedOffInput is {} handed && handed==input)return true;
+        if(edit.Contract!=_contractId || edit.Nonce!=_scopedReadNonce || edit.Connection!=_sqlConnectionString)return false;
+        if(edit.HandedOffInput is null && CostEditorUnchanged(edit.NativeLiteral,edit.OriginalText,input))return true;
+        if(!PreserveComplexCostDraft(edit.MemberIds,edit.Field,input,edit.RecoveryLabel,edit.RecoveredDraft,
+            value=>edit.RecoveredDraft=value,"Правка не отправлена: исходный редактор Сводной был заменён."))return false;
+        SetStatus("Ввод не отправлен; значение сохранено в «Несохранённых правках».",true);
+        return true;
+    }
 
     // A group editor is bound to the exact IDs captured at BeginningEdit.
     // If its native owner is retired, do not send its text to the NEW group,
@@ -2274,6 +2305,7 @@ public partial class EstimateView
 
     internal void SummaryGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
+        var captured=_scopedSummaryInlineEdit;
         if (SummaryColumnKey(e.Column) == "supplier" && _scopedReadNonce is null)
         {
             var supplierNames = SummaryRecs.Select(p => p.Supplier).ToArray();
@@ -2282,8 +2314,9 @@ public partial class EstimateView
         // A resumed raw draft owns focus and its exact selection. Do not schedule
         // the usual Loaded SelectAll after restoring the user's caret.
         if (_mixedSummaryDraft is { Reopening: true } draft && ReferenceEquals(draft.Edit.Row,e.Row.Item) &&
-            ReferenceEquals(draft.Edit.Column,e.Column)) return;
-        if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
+            ReferenceEquals(draft.Edit.Column,e.Column)) {RememberSummaryEditor(captured,e);return;}
+        if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e, trackAcceptedEditor: _scopedReadNonce is not null && captured is not null && SummaryColumnKey(e.Column)!="supplier");
+        RememberSummaryEditor(captured,e);
         if(_scopedSummaryInlineEdit is {FinancialRoot:not null,NativeLiteral:{} repeatText} repeat &&
             ReferenceEquals(repeat.Row,e.Row.Item) && ReferenceEquals(repeat.Column,e.Column))
         {
@@ -2306,6 +2339,29 @@ public partial class EstimateView
     internal void SummaryGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
         using var inputTiming = GridEditInteraction.MeasureCellCommit(sender, e);
+        if(sender is DataGrid acceptedGrid && GridEditInteraction.TryFinishAcceptedCellEdit(acceptedGrid,e))return;
+        var endingEditor=GridEditInteraction.FindTextEditor(e.EditingElement);
+        var exactOrigin=SummaryEditorOriginal(e,endingEditor);
+        void ClearEdit(ScopedSummaryInlineEdit? edit)
+        {
+            if(edit is not null && ReferenceEquals(_scopedSummaryInlineEdit,edit))_scopedSummaryInlineEdit=null;
+        }
+        void ResolvedNativeEditor(string input)
+        {
+            e.Cancel=false;
+            if(_scopedReadNonce is not null && sender is DataGrid ownerGrid && endingEditor?.Text==input)
+                GridEditInteraction.MarkAcceptedCellEdit(ownerGrid,e);
+        }
+        void HandedOff(ScopedSummaryInlineEdit? edit,string input)
+        {
+            e.Cancel=false;
+            // Mark this exact native editor before retiring its application
+            // context. A later WPF commit can finish it without a second write.
+            if(edit is not null)edit.HandedOffInput=input;
+            try { ResolvedNativeEditor(input); }
+            catch(Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+            finally { ClearEdit(edit); }
+        }
         if (_mixedSummaryDraft is {Reopening:true} resuming && e.EditAction==DataGridEditAction.Commit &&
             ReferenceEquals(resuming.Edit.Row,e.Row.Item) && ReferenceEquals(resuming.Edit.Column,e.Column))
         { e.Cancel=true; return; } // Reentrant focus/property notification, never an explicit subsequent Enter.
@@ -2318,35 +2374,57 @@ public partial class EstimateView
         }
         if (e.EditAction != DataGridEditAction.Commit)
         {
-            if (_scopedSummaryInlineEdit is { IsComplexGroup: true } retired && e.Row.Item is SummaryRow retiredRow &&
-                GridEditInteraction.FindTextEditor(e.EditingElement) is { } retained)
-                PreserveRetiredSummaryGroupDraft(retired, retiredRow, e.Column, retained.Text);
-            _addressedSummaryPurchase = null;
-            _scopedSummaryInlineEdit = null;
+            var retired=exactOrigin??(_scopedSummaryInlineEdit is {} active && ReferenceEquals(active.Row,e.Row.Item) &&
+                ReferenceEquals(active.Column,e.Column)?active:null);
+            if (retired is {IsComplexGroup:true,HandedOffInput:null} && endingEditor is not null)
+                PreserveRetiredSummaryGroupDraft(retired,retired.Row,e.Column,endingEditor.Text);
+            if(_addressedSummaryPurchase is {} cancelled && ReferenceEquals(cancelled.Row,e.Row.Item) &&
+                ReferenceEquals(cancelled.Column,e.Column))_addressedSummaryPurchase=null;
+            ClearEdit(retired);
             return;
         }
-        if (_addressedSummaryPurchase is {} purchase)
+        if (_addressedSummaryPurchase is {} purchase && ReferenceEquals(purchase.Row,e.Row.Item) && ReferenceEquals(purchase.Column,e.Column))
         {
             if (EndCostPurchase(purchase,e) is bool submitted)
             {
                 e.Cancel = !submitted;
-                if (submitted) { _addressedSummaryPurchase = null; _scopedSummaryInlineEdit = null; }
+                if (submitted)
+                {
+                    HandedOff(exactOrigin??(_scopedSummaryInlineEdit is {} active && ReferenceEquals(active.Row,e.Row.Item) &&
+                        ReferenceEquals(active.Column,e.Column)?active:null),endingEditor?.Text??"");
+                    if(ReferenceEquals(purchase,_addressedSummaryPurchase))_addressedSummaryPurchase=null;
+                }
                 return;
             }
             if (_scopedSummaryInlineEdit is null) { e.Cancel = true; return; }
-            _addressedSummaryPurchase = null; // the original scoped editor owns its formula/clear fallback
+            if(ReferenceEquals(purchase,_addressedSummaryPurchase))_addressedSummaryPurchase=null; // original scoped editor owns fallback
         }
         if (e.Row.Item is not SummaryRow row) { e.Cancel = true; return; }
-        var editor = GridEditInteraction.FindTextEditor(e.EditingElement);
+        var editor = endingEditor;
         if (editor is null) { e.Cancel = true; return; }
         var column = SummaryColumnKey(e.Column);
         var originalEdit = _scopedSummaryInlineEdit;
+        // WPF can finish the older realized editor after BeginningEdit for
+        // another row. Never clear or borrow that newer editor's native token.
+        if(exactOrigin is not null && (!ReferenceEquals(exactOrigin,originalEdit) || exactOrigin.HandedOffInput is not null))
+        {
+            if(FinishRetiredSummaryEditor(exactOrigin,editor.Text))
+            {
+                if(exactOrigin.HandedOffInput==editor.Text)HandedOff(exactOrigin,editor.Text);
+                else { ClearEdit(exactOrigin); ResolvedNativeEditor(editor.Text); }
+                e.Cancel=false;
+                return;
+            }
+            e.Cancel=true;return;
+        }
         // A retired owned editor must not enter the legacy writer even if the
         // new context has no nonce. A legacy editor likewise cannot become owned.
         if (originalEdit is not null || _scopedReadNonce is not null)
         {
             if (originalEdit is null || !ScopedSummaryInlineCurrent(originalEdit, row, e.Column))
             {
+                if(exactOrigin is not null && FinishRetiredSummaryEditor(exactOrigin,editor.Text))
+                {ClearEdit(exactOrigin);ResolvedNativeEditor(editor.Text);return;}
                 e.Cancel = true;
                 var preserved = originalEdit is not null &&
                     PreserveRetiredSummaryGroupDraft(originalEdit,row,e.Column,editor.Text);
@@ -2360,7 +2438,10 @@ public partial class EstimateView
         {
             e.Cancel = true;
             if (originalEdit is not null && PreserveRetiredSummaryGroupDraft(originalEdit,row,e.Column,editor.Text))
+            {
+                ClearEdit(originalEdit);ResolvedNativeEditor(editor.Text);
                 SetStatus("Исходная группа изменилась. Ввод сохранён в «Несохранённых правках».", true);
+            }
         }
         if (!SummarySnapshotReady && !SummaryBurstScalarReady(row,column) && !SummaryGroupWorkAvailable(row,column)) { RefuseUnsubmittedSummaryInput(); return; }
         if (!SummaryCellAllowed(row, column)) { RefuseUnsubmittedSummaryInput(); return; }
@@ -2372,7 +2453,7 @@ public partial class EstimateView
         { e.Cancel=true;return; }
         if (CostEditorUnchanged(originalEdit?.NativeLiteral,SummaryInlineText(row,column),text))
         {
-            _scopedSummaryInlineEdit = null;
+            HandedOff(originalEdit,text);
             return;
         }
 
@@ -2450,7 +2531,7 @@ public partial class EstimateView
         {
             if (column == "supplier" && originalEdit is { SupplierOriginal: not null })
             {
-                _scopedSummaryInlineEdit = null;
+                ClearEdit(originalEdit); // supplier directory preparation has its own admission, not a confirmed handoff
                 _ = SubmitScopedSummarySupplierAsync(originalEdit, text);
                 return;
             }
@@ -2458,9 +2539,12 @@ public partial class EstimateView
             {
                 if (originalEdit is not { } edit || !ScopedSummaryInlineAdmissionCurrent(edit))
                 {
-                    if (originalEdit is not null &&
-                        PreserveRetiredSummaryGroupDraft(originalEdit,row,e.Column,text))
-                        throw new SqlWriteDependencyException("Исходная группа изменилась. Ввод сохранён в «Несохранённых правках».");
+                    if (originalEdit is not null && PreserveRetiredSummaryGroupDraft(originalEdit,row,e.Column,text))
+                    {
+                        ClearEdit(originalEdit);e.Cancel=false;
+                        SetStatus("Исходная группа изменилась. Ввод сохранён в «Несохранённых правках».",true);
+                        return;
+                    }
                     throw new SqlWriteDependencyException("Изменился исходный снимок Сводной.");
                 }
                 if (edit.FinancialRoot is not null)
@@ -2468,15 +2552,15 @@ public partial class EstimateView
                     if (TryQueueSummaryFinancialRoot(edit,text) is bool submitted)
                     {
                         e.Cancel=!submitted;
-                        if(submitted)_scopedSummaryInlineEdit=null;
+                        if(submitted)HandedOff(edit,text);
                         return;
                     }
                 }
                 if (edit.CostTabIdentity is { } identity)
                 {
-                    _scopedSummaryInlineEdit = null;
                     if (edit.IsComplexGroup)
                     {
+                        HandedOff(edit,text);
                         _ = SubmitCostTabRootIdentityAsync(identity, 0, edit.Field, text, row.Name, row,
                             () => ScopedSummaryInlineAdmissionCurrent(edit) &&
                                 ReferenceEquals(identity, SummaryGroupIdentity(row,edit.Field)),
@@ -2490,10 +2574,12 @@ public partial class EstimateView
                         if (!AcceptSummaryScalar(edit, SqlWriteExecutor.Prepare(command.Intent, command), text))
                         {
                             e.Cancel = true;
-                            if (ScopedSummaryInlineAdmissionCurrent(edit)) _scopedSummaryInlineEdit = edit;
+                            if (_scopedSummaryInlineEdit is null && ScopedSummaryInlineAdmissionCurrent(edit)) _scopedSummaryInlineEdit = edit;
                         }
+                        else HandedOff(edit,text);
                         return;
                     }
+                    HandedOff(edit,text);
                     _ = SubmitCostTabRootIdentityAsync(identity, row.PositionId, edit.Field, text, row.Name, row,
                         () => ScopedSummaryInlineAdmissionCurrent(edit) &&
                             ReferenceEquals(identity, SummaryCostTabIdentity(row, edit.Field)));
@@ -2504,22 +2590,21 @@ public partial class EstimateView
                     if (_estimate is not { } estimate ||
                         !ReferenceEquals(edit.CompanyQuantityBasis, ScopedSummaryCompanyQuantityBasis(row, column, estimate)))
                         throw new SqlWriteDependencyException("Изменился исходный снимок количества Сводной.");
-                    _scopedSummaryInlineEdit = null;
+                    HandedOff(edit,text);
                     _ = SubmitScopedSummaryCompanyQuantityAsync(edit, text);
                     return;
                 }
                 if (edit.SingleSaleBasis is not null)
                 {
-                    _scopedSummaryInlineEdit = null;
+                    HandedOff(edit,text);
                     _ = SubmitScopedSummarySinglePriceAsync(edit, text);
                     return;
                 }
                 if (IsScopedSummaryRate(column))
                 {
-                    if(edit.IsComplexGroup && TryQueueSummaryGroupWork(edit,text) is bool grouped)
+                    if(edit.IsComplexGroup && TryQueueSummaryGroupWork(edit,text,()=>HandedOff(edit,text)) is bool grouped)
                     {
                         e.Cancel=!grouped;
-                        if(grouped)_scopedSummaryInlineEdit=null;
                         return;
                     }
                     var plan = SummaryRatePlan(edit);
@@ -2533,24 +2618,24 @@ public partial class EstimateView
                         if (IsDirectCostBurstScalarCommand(rate, row.PositionId, plan.Field))
                         {
                             using var acceptTiming=GridEditInteraction.MeasureInputPhase(SummaryGrid,"summary_rate_accept");
-                            _scopedSummaryInlineEdit = null;
                             if (!AcceptSummaryScalar(edit, rate, text))
                             {
                                 e.Cancel = true;
                                 if (_scopedSummaryInlineEdit is null && ScopedSummaryInlineAdmissionCurrent(edit))
                                     _scopedSummaryInlineEdit = edit;
                             }
+                            else HandedOff(edit,text);
                             return;
                         }
                     }
                     if (_scopedCellBurst is not null) { e.Cancel = true; return; }
-                    _scopedSummaryInlineEdit = null;
+                    HandedOff(edit,text);
                     _ = SubmitScopedSummarySinglePriceAsync(edit, text, plan);
                     return;
                 }
                 if (column == "markup")
                 {
-                    _scopedSummaryInlineEdit = null;
+                    HandedOff(edit,text);
                     _ = IsScopedSummarySupplierMarkup(row, column)
                         ? SubmitSupplierSummaryMarkupInputAsync(edit, text)
                         : SubmitFinancialSummaryMarkupInputAsync(edit, text);
@@ -2561,7 +2646,6 @@ public partial class EstimateView
                     PrepareConfirmedMixedNumber("summary",row.PositionId,ScopedSummaryNumericField(column),text) ?? PrepareScopedSummaryNumeric(row,column,text);
                 var field = row.IsTransport ? SqlTotalsArticlePolicy.Column(ScopedSummaryTransportArticle(column)!.Value) :
                     originalEdit?.IdentityTextField ?? ScopedSummaryNumericField(column)!;
-                _scopedSummaryInlineEdit = null;
                 if (column == "qty" && row.Kind == "pos" && row.MemberIds is [var position] && position == row.PositionId)
                 {
                     if (_scopedCellBurst?.CostTabOwner is not null ||
@@ -2570,14 +2654,19 @@ public partial class EstimateView
                         if (!AcceptSummaryScalar(edit, prepared, text))
                         {
                             e.Cancel = true;
-                            if (ScopedSummaryInlineAdmissionCurrent(edit)) _scopedSummaryInlineEdit = edit;
+                            if (_scopedSummaryInlineEdit is null && ScopedSummaryInlineAdmissionCurrent(edit)) _scopedSummaryInlineEdit = edit;
                             SetStatus("Количество не отправлено. Дождитесь сверки Сводной.", true);
                         }
+                        else HandedOff(edit,text);
                     }
                     else
+                    {
+                        HandedOff(edit,text);
                         _ = SubmitScalarCostTabQuantityAsync(prepared, ids, row.Name, text, row, () => ScopedSummaryInlineAdmissionCurrent(edit));
+                    }
                     return;
                 }
+                HandedOff(edit,text);
                 if (originalEdit?.IdentityTextField is not null)
                 {
                     Action<PendingCellOutcome>? label = null;

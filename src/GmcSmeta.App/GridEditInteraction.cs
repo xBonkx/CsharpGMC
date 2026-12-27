@@ -374,7 +374,7 @@ internal static class GridEditInteraction
     internal static bool IsInteractiveCellPart(DependencyObject node) =>
         node is ButtonBase or TextBoxBase or Selector or Thumb or PasswordBox or ScrollBar;
 
-    internal static void FocusTextEditor(DataGrid grid, DataGridPreparingCellForEditEventArgs e)
+    internal static void FocusTextEditor(DataGrid grid, DataGridPreparingCellForEditEventArgs e, bool trackAcceptedEditor = false)
     {
         using var focusTotal=MeasureInputPhase(grid,"prepare_focus_total");
         var row = e.Row;
@@ -382,6 +382,7 @@ internal static class GridEditInteraction
         var column = e.Column;
         var element = e.EditingElement;
         var itemsSource = grid.ItemsSource;
+        if(trackAcceptedEditor)TrackNativeEditor(grid,row,column,element);
         TextBox? pinnedEditor = null;
         var ownershipLost = false;
         bool OwnsSelection() => grid.IsEnabled && !grid.IsReadOnly &&
@@ -591,6 +592,129 @@ internal static class GridEditInteraction
         return FinishIdleRowEdit(grid, SameContext);
     }
 
+    // Native WPF can raise CellEditEnding again for the same editor after
+    // its application FIFO ticket was accepted but before it leaves the
+    // editing template. Keep that exact editor generation separate from SQL
+    // receipt state and from the next row/column's unsubmitted input.
+    private sealed class NativeEditor(DataGrid grid,DataGridRow row,DataGridCell cell,DataGridColumn column,FrameworkElement element)
+    {
+        internal readonly object Item=row.Item;
+        internal readonly object? Source=grid.ItemsSource;
+        internal readonly DataGridRow Row=row;
+        internal readonly DataGridCell Cell=cell;
+        internal readonly DataGridColumn Column=column;
+        internal readonly FrameworkElement Element=element;
+        internal TextBox? AcceptedBox;
+        internal string? AcceptedText;
+        internal bool Mounted(DataGrid owner)=>Cell.IsEditing && ReferenceEquals(Source,owner.ItemsSource) &&
+            ReferenceEquals(Row.Item,Item) && ReferenceEquals(owner.ItemContainerGenerator.ItemFromContainer(Row),Item) &&
+            ReferenceEquals(Cell.DataContext,Item) && ReferenceEquals(Cell.Column,Column) &&
+            ReferenceEquals(Ancestor<DataGrid>(Cell),owner) && ReferenceEquals(Ancestor<DataGridRow>(Cell),Row) &&
+            ReferenceEquals(Ancestor<DataGridCell>(Element),Cell);
+        internal bool Accepted=>AcceptedBox is {} box && ReferenceEquals(FindTextEditor(Element),box) &&
+            box.Text==AcceptedText;
+    }
+
+    // Only the normally realized editing cells are tracked. Prune at edit
+    // activation or a layout check; never walk the entire virtualized grid.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DataGrid,Dictionary<DataGridCell,NativeEditor>> NativeEditors=new();
+    private static Dictionary<DataGridCell,NativeEditor>? LiveNativeEditors(DataGrid grid)
+    {
+        if(!NativeEditors.TryGetValue(grid,out var editors))return null;
+        foreach(var (cell,edit) in editors)
+            if(!edit.Mounted(grid))editors.Remove(cell);
+        return editors;
+    }
+
+    private static NativeEditor? TrackNativeEditor(DataGrid grid,DataGridRow row,DataGridColumn column,FrameworkElement element)
+    {
+        if(Ancestor<DataGridCell>(element) is not {} cell)return null;
+        var ticket=new NativeEditor(grid,row,cell,column,element);
+        if(!ticket.Mounted(grid))return null;
+        var editors=LiveNativeEditors(grid)??NativeEditors.GetValue(grid,static _=>new());
+        editors[cell]=ticket; // new PreparingCellForEdit retires the old generation even on the same row
+        return ticket;
+    }
+
+    private static NativeEditor? EndingNativeEditor(DataGrid grid,DataGridCellEditEndingEventArgs e)
+    {
+        if(Ancestor<DataGridCell>(e.EditingElement) is not {} cell ||
+            LiveNativeEditors(grid)?.GetValueOrDefault(cell) is not {} ticket || !ticket.Mounted(grid) ||
+            !ReferenceEquals(ticket.Row,e.Row) || !ReferenceEquals(ticket.Column,e.Column) ||
+            !ReferenceEquals(ticket.Element,e.EditingElement) ||
+            !ReferenceEquals(e.Column.GetCellContent(e.Row),e.EditingElement))return null;
+        return ticket;
+    }
+
+    internal static void MarkAcceptedCellEdit(DataGrid grid,DataGridCellEditEndingEventArgs e)
+    {
+        if(e.EditAction!=DataGridEditAction.Commit || e.Cancel)return;
+        var ticket=EndingNativeEditor(grid,e);
+        // Preparing may have fired before the editor had a realized parent.
+        // Do not replace an already tracked different generation here.
+        if(ticket is null && Ancestor<DataGridCell>(e.EditingElement) is {} cell &&
+            LiveNativeEditors(grid)?.ContainsKey(cell)!=true && ReferenceEquals(e.Column.GetCellContent(e.Row),e.EditingElement))
+            ticket=TrackNativeEditor(grid,e.Row,e.Column,e.EditingElement);
+        if(ticket is null || FindTextEditor(ticket.Element) is not {} box)return;
+        ticket.AcceptedBox=box;
+        ticket.AcceptedText=box.Text;
+    }
+
+    internal static bool TryFinishAcceptedCellEdit(DataGrid grid,DataGridCellEditEndingEventArgs e)
+    {
+        if(e.Cancel || e.EditAction is not (DataGridEditAction.Commit or DataGridEditAction.Cancel) ||
+            EndingNativeEditor(grid,e) is not {Accepted:true})return false;
+        // Same immutable accepted editor, not another application write.
+        return true;
+    }
+
+    private static NativeEditor? AcceptedCurrentEditor(DataGrid grid)
+    {
+        if(EditingCellContent(grid) is not {} element || Ancestor<DataGridCell>(element) is not {} cell ||
+            LiveNativeEditors(grid)?.GetValueOrDefault(cell) is not {Accepted:true} ticket ||
+            !ReferenceEquals(ticket.Element,element) || !ticket.Mounted(grid))return null;
+        return ticket;
+    }
+
+    internal static bool HasAcceptedCurrentCellEdit(DataGrid grid)=>AcceptedCurrentEditor(grid) is not null;
+
+    private static bool FinishAcceptedCurrentEditor(DataGrid grid,Func<bool>? ownerCurrent)
+    {
+        if(EditingCellContent(grid) is null)return true;
+        if(AcceptedCurrentEditor(grid) is not {} ticket || ownerCurrent?.Invoke()==false)return false;
+        bool SameCell()=>ownerCurrent?.Invoke()!=false && ReferenceEquals(ticket.Source,grid.ItemsSource) &&
+            ReferenceEquals(ticket.Item,grid.CurrentCell.Item) && ReferenceEquals(ticket.Column,grid.CurrentCell.Column);
+        // Native WPF still owns this current cell; only its genuine duplicate
+        // CellEditEnding can close it. The exact accepted ticket avoids replay.
+        return SameCell() && ReferenceEquals(AcceptedCurrentEditor(grid),ticket) &&
+            grid.CommitEdit(DataGridEditingUnit.Cell,true) && SameCell() && EditingCellContent(grid) is null;
+    }
+
+    private static bool HasTrackedEditingCell(DataGrid grid)=>LiveNativeEditors(grid)?.Count>0;
+    private static bool HasUnacceptedTrackedEditor(DataGrid grid)=>LiveNativeEditors(grid)?.Values.Any(t=>!t.Accepted)==true;
+
+    // Only after WPF itself has completed the cell/row transaction, retire
+    // an exact orphaned, accepted, noncurrent editor's presentation. This is
+    // not CommitEdit(Cell), does not invoke its writer again and cannot alter
+    // a two-way or unsubmitted editor. Never touch another live row transaction.
+    private static void RetireSettledNativeEditors(DataGrid grid,Func<bool>? ownerCurrent)
+    {
+        if(ownerCurrent?.Invoke()==false || !grid.IsLoaded || !grid.IsVisible || HasPendingEdit(grid) ||
+            EditingCellContent(grid) is not null || LiveNativeEditors(grid) is not {} editors)return;
+        foreach(var edit in editors.Values.ToArray())
+        {
+            if(ownerCurrent?.Invoke()==false || HasPendingEdit(grid) || EditingCellContent(grid) is not null)return;
+            if(!edit.Mounted(grid) || !edit.Accepted || edit.AcceptedBox is not {} box || edit.Cell.IsKeyboardFocusWithin ||
+                ReferenceEquals(grid.CurrentCell.Item,edit.Item) && ReferenceEquals(grid.CurrentCell.Column,edit.Column) ||
+                box.GetBindingExpression(TextBox.TextProperty)?.ParentBinding.Mode is not (System.Windows.Data.BindingMode.OneWay or System.Windows.Data.BindingMode.OneTime) ||
+                Validation.GetHasError(edit.Cell) || Validation.GetHasError(edit.Element) || Validation.GetHasError(box) ||
+                !ReferenceEquals(edit.Column.GetCellContent(edit.Row),edit.Element) || !editors.TryGetValue(edit.Cell,out var tracked) ||
+                !ReferenceEquals(tracked,edit))continue;
+            edit.Cell.IsEditing=false; // only the detached presentation, after native owner is idle
+            if(editors.TryGetValue(edit.Cell,out tracked) && ReferenceEquals(tracked,edit))editors.Remove(edit.Cell);
+        }
+    }
+
     // The collection transaction can outlive keyboard focus. Layout and
     // column commands must not mutate the grid while either operation is open.
     internal static bool HasPendingEdit(DataGrid? grid) =>
@@ -600,7 +724,7 @@ internal static class GridEditInteraction
     // Layout actions must leave both a pending row transaction and a real
     // current editor intact, including after keyboard focus has moved.
     internal static bool HasLayoutBlockingEdit(DataGrid grid) =>
-        HasPendingEdit(grid) || EditingCellContent(grid) is not null;
+        HasPendingEdit(grid) || EditingCellContent(grid) is not null || HasTrackedEditingCell(grid);
 
     internal static bool HasActiveCellEditor(DataGrid grid) => ActiveEditorContent(grid) is not null;
 
@@ -639,6 +763,7 @@ internal static class GridEditInteraction
         var source = grid.ItemsSource;
         var items = grid.Items;
         var row = e.Row.Item;
+        var ending=EndingNativeEditor(grid,e);
         var retired = false;
         void Retire(object sender, DependencyPropertyChangedEventArgs args) => retired = true;
         bool Current() => !retired && grid.IsLoaded && grid.IsVisible && ownerCurrent() &&
@@ -648,9 +773,18 @@ internal static class GridEditInteraction
         {
             try
             {
-                if (Current() && !e.Cancel && items is System.ComponentModel.IEditableCollectionView view &&
-                    ReferenceEquals(view.CurrentEditItem, row))
-                    FinishIdleRowEdit(grid, Current);
+                if (Current() && !e.Cancel)
+                {
+                    var current=EditingCellContent(grid);
+                    // A callback for the old edit must not end a replacement
+                    // current editor, even if it happens to be the same row.
+                    if((current is null || ending is not null && ReferenceEquals(ending,AcceptedCurrentEditor(grid))) &&
+                       (items is System.ComponentModel.IEditableCollectionView view && ReferenceEquals(view.CurrentEditItem,row) ||
+                        !HasPendingEdit(grid)))FinishIdleRowEdit(grid,Current);
+                    // A later click may already have ended the original row.
+                    // Retire only tracked, accepted orphans when native idle.
+                    RetireSettledNativeEditors(grid,Current);
+                }
                 if (Current()) after?.Invoke();
             }
             finally { grid.IsVisibleChanged -= Retire; }
@@ -659,8 +793,12 @@ internal static class GridEditInteraction
 
     internal static bool FinishIdleRowEdit(DataGrid grid, Func<bool>? ownerCurrent = null)
     {
+        if(!FinishAcceptedCurrentEditor(grid,ownerCurrent))return false;
         if (grid.Items is not System.ComponentModel.IEditableCollectionView { IsEditingItem: true } editView)
-            return !HasPendingEdit(grid);
+        {
+            RetireSettledNativeEditors(grid,ownerCurrent);
+            return ownerCurrent?.Invoke()!=false && !HasLayoutBlockingEdit(grid);
+        }
         var itemsSource = grid.ItemsSource;
         var cell = grid.CurrentCell;
         var owner = editView.CurrentEditItem;
@@ -669,13 +807,14 @@ internal static class GridEditInteraction
             ReferenceEquals(grid.CurrentCell.Item, cell.Item) &&
             ReferenceEquals(grid.CurrentCell.Column, cell.Column);
 
-        if (EditingCellContent(grid) is not null) return false;
+        if (EditingCellContent(grid) is not null || HasUnacceptedTrackedEditor(grid)) return false;
         // Realization and RowEditEnding can change the projection or begin
         // another edit. Never finish that other row on behalf of this refresh.
         if (!SameContext() || !editView.IsEditingItem || editView.IsAddingNew ||
             owner is null || !ReferenceEquals(editView.CurrentEditItem, owner)) return false;
-        return grid.CommitEdit(DataGridEditingUnit.Row, true) && SameContext() &&
-            !HasLayoutBlockingEdit(grid) && SameContext() && !HasPendingEdit(grid);
+        if(!grid.CommitEdit(DataGridEditingUnit.Row,true) || !SameContext() || HasPendingEdit(grid))return false;
+        RetireSettledNativeEditors(grid,SameContext);
+        return !HasLayoutBlockingEdit(grid) && SameContext() && !HasPendingEdit(grid);
     }
 
     // Focus can be on an inner toggle, presenter or text element of an editor.

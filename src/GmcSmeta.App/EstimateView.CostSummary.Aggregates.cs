@@ -537,6 +537,45 @@ public partial class EstimateView
             row => slots[row] < grid.Items.Count && ReferenceEquals(grid.Items[slots[row]], row));
     }
 
+    // Same-name groups already own their mounted slots in the exact accepted
+    // FIFO. Avoid rebuilding every other row's member-ID key on the dispatcher.
+    // Fall back to the usual publisher unless ALL worker labels (including
+    // earlier queued groups and the footer) match this unchanged mounted shape.
+    private bool? PublishExactSameSummaryGroups(DataGrid grid,ScopedCellBurst burst,
+        IReadOnlyDictionary<string,SummaryRow>? groups,bool showTotal,Func<bool> current,IReadOnlySet<long>? groupWorkLeaves)
+    {
+        if(burst.SummaryGroupLane is not {} lane || groups is not {Count:>0} || !current())return null;
+        var labels=new Dictionary<SummaryRow,SummaryRow>(ReferenceEqualityComparer.Instance);
+        var slots=new Dictionary<SummaryRow,int>(ReferenceEqualityComparer.Instance);
+        var matched=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var reservation in lane.Reservations.Take(burst.Accepted.Count))
+        {
+            var slot=reservation.SummarySlot;
+            if(reservation.Key.Mode!=SqlCostGroupMode.Same || reservation.Row is not SummaryRow row ||
+                slot<0 || slot>=grid.Items.Count || !ReferenceEquals(grid.Items[slot],row) ||
+                !reservation.MemberIds.AsSpan().SequenceEqual(row.MemberIds) ||
+                SummaryGroupKey(row,"same")!=reservation.Key)return null;
+            var key=SummaryRowSequence.Identity(row);
+            if(!groups.TryGetValue(key,out var label))return null;
+            if(!row.IsMerged && !(groupWorkLeaves?.Contains(row.PositionId)==true && GroupWorkLeaf(row) &&
+                GroupWorkLeaf(label) && label.PositionId==row.PositionId && label.SystemId==row.SystemId &&
+                label.Name==row.Name && label.Unit==row.Unit))return null;
+            if(!matched.Add(key))
+            {
+                if(!labels.ContainsKey(row))return null;
+            }
+            labels[row]=label;
+            slots[row]=slot;
+        }
+        var totalSlot=grid.Items.Count-1;
+        if(totalSlot<0 || grid.Items[totalSlot] is not SummaryRow {IsTotalRow:true} total)return null;
+        var totalKey=SummaryRowSequence.Identity(total);
+        if(!groups.TryGetValue(totalKey,out var totalLabel) || !matched.Add(totalKey) || matched.Count!=groups.Count)return null;
+        if(showTotal) { labels[total]=totalLabel;slots[total]=totalSlot; }
+        return PublishSummaryAggregateLabels(SummaryAggregateLabels,_summaryPaintedGroups,labels,current,
+            row=>slots[row]<grid.Items.Count && ReferenceEquals(grid.Items[slots[row]],row));
+    }
+
     private void ClearSummaryAggregateLabels()
     {
         // Detach first, so a reentrant publication cannot clear a later set of labels.
@@ -1009,7 +1048,10 @@ public partial class EstimateView
                 var showTotal = computed.View is not null && cohortShown &&
                     (computed.View.Result.Filtered || knownDocument);
                 var groupLeaves=groupWorkDrafts.Any(d=>d.FilteredSystemDisplayCurrent?.Invoke()==false)?null:computed.GroupWorkLeaves;
-                if (!PublishProjectedSummaryGroups(grid!, _summaryPaintedGroups, computed.Groups, showTotal, Current,groupLeaves)) return;
+                var exactSame=keepGroupOrder && options.Mode=="same" && _scopedCellBurst is {} sameBurst &&
+                    groupWorkDrafts.Length==sameBurst.Accepted.Count && seriesCurrent()
+                    ? PublishExactSameSummaryGroups(grid!,sameBurst,computed.Groups,showTotal,Current,groupLeaves):null;
+                if (!(exactSame ?? PublishProjectedSummaryGroups(grid!, _summaryPaintedGroups, computed.Groups, showTotal, Current,groupLeaves))) return;
                 var missing = _summaryDisplayMissing = computed.View?.Missing ?? _summaryMissingIndex;
                 // Never quote totals for a different cohort or a guessed contractual sale/SMR.
                 if (showTotal && knownDocument)

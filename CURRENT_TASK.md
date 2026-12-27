@@ -2,6 +2,8 @@
 
 **Актуальная цель (указание владельца 27.12 16:41):** P0 №01 — все штатные цены/ячейки и группы КП, Материалов, Сводной мгновенно, без ложных блокировок и ожидания SQL. [S1_START](docs/S1_START.md): единая FIFO, допуск по реальным зависимостям, не отдельные pair-маршруты; КС — только после всех замечаний по трём основным вкладкам; прочие функции отложены. Оперативная очередь 01.4.01–01.4.13 в S1_START. Совместные правки, signed docs, own Undo и неизвестный COMMIT не ослаблять; рабочую БД, release и версию не трогать.
 
+- 27.12 18:13 — [A1955](docs/S1_ACCEPT_A1000.md#s01-accept-a1955): live screenshot stuck raw СМР on 2500 same groups. Принятый native editor не отправляет повторный SQL, точное завершение успешной записи и одна worker-проверка группы; changed slots вместо обхода всех. Живой повтор/замер отдельно, другие P0 остаются.
+
 - 27.12 18:02 — [A1954](docs/S1_ACCEPT_A1000.md#s01-accept-a1954): stable Summary name/search/system input; общий group FIFO Материалов/Сводной, actual company и exact group receipt; repeat Materials qty exact CAS и footer; deferred sort сохраняется, color pending не блокирует переход (cover до ACK). 10/10 isolated Core proof; live отдельно, 13 критериев открыты.
 
 - 27.12 17:32 — [A1953](docs/S1_ACCEPT_A1000.md#s01-accept-a1953): actual company physical color→B, independent work rates in same group, full parent return КП + D, control owner fix. 54/54 Core, live WPF/SQL отдельно. Упор на проверку P0 до КС; открытые критерии сохраняются.

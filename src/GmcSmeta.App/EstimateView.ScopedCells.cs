@@ -2088,15 +2088,75 @@ public partial class EstimateView
         AttachSaveCloseGuard();
     }
 
+    // A successful FIFO can leave an idle WPF row transaction after its last
+    // cell has ended. The preparation-time callback may be absent (or own a
+    // former CurrentCell); the watchdog must not wait on it forever.
+    private bool FinishConfirmedCostIdleRow(DataGrid grid)
+    {
+        if(_serverConflict || _scopedUnresolved is not null || _saveError is not null || _scopedQueue?.Blocked==true ||
+            _visibleEstimateMode is not ("materials" or "summary") || _estimate is not {} document ||
+            _scopedCursor is not {IsPartial:false} cursor || _scopedReadNonce is not {} nonce ||
+            grid.ItemsSource is not {} source || !grid.IsLoaded || !grid.IsVisible ||
+            grid.Items is not System.ComponentModel.IEditableCollectionView {IsAddingNew:false} items)return false;
+        var editor=GridEditInteraction.EditingCellContent(grid);var cell=grid.CurrentCell;
+        var row=items.IsEditingItem?items.CurrentEditItem:editor is not null?cell.Item:null;
+        if(items.IsEditingItem && row is null || row is not null && !GridSelectionScope.IsCurrentRow(grid,row) ||
+            editor is not null && (!ReferenceEquals(cell.Item,row) || !GridEditInteraction.HasAcceptedCurrentCellEdit(grid)))return false;
+        string? field=editor is not null && cell.Column is {} column ? ReferenceEquals(grid,SummaryGrid)
+            ? ScopedSummaryNumericField(SummaryColumnKey(column))??ScopedSummaryIdentityTextField(SummaryColumnKey(column))
+            : ScopedMaterialsField(column.Header?.ToString()??"") : null;
+        if(editor is not null && field is null)return false;
+        var ids = row switch
+        {
+            SummaryRow summary when ReferenceEquals(grid,SummaryGrid) => summary.MemberIds,
+            MaterialsRow material when ReferenceEquals(grid,MaterialsGrid) => material.IsGroup ? material.MemberIds : [material.PositionId],
+            _ => Array.Empty<long>()
+        };
+        if(row is not null && (ids.Length==0 || ids.Any(id=>id<=0)))return false;
+        // With no native row transaction, the shared helper may retire only
+        // its exact tracked, already accepted, noncurrent presentation.
+        bool SameMembers(IEnumerable<long> members)=>row is null || members.Order().SequenceEqual(ids.Order());
+        bool SameEditor()=>GridEditInteraction.EditingCellContent(grid) is not {} active || editor is not null &&
+            ReferenceEquals(editor,active) && grid.CurrentCell.Equals(cell) && GridEditInteraction.HasAcceptedCurrentCellEdit(grid);
+        var mode=_visibleEstimateMode;var session=_scopedSession;var connection=_sqlConnectionString;
+        var burst=_scopedCellBurst;var single=_scopedConfirmedReadback;
+        bool ConfirmedOwner()=>burst is not null
+            ? ReferenceEquals(burst,_scopedCellBurst) && !burst.Running && burst.Next==burst.Accepted.Count &&
+                burst.Preparation.IsCompletedSuccessfully && burst.Pending.Count==0 &&
+                ReferenceEquals(burst.Document,document) && ReferenceEquals(burst.Cursor,cursor) && burst.Nonce==nonce && burst.Connection==connection &&
+                (burst.CostTabOwner?.Invoke()==true || CrossFinancialRootModeCurrent(burst,mode) ||
+                    CurrentAcceptedCellTab is {} tab && ReferenceEquals(tab.Burst,burst) && tab.Mode==mode &&
+                    ReferenceEquals(tab.Grid,grid) && ReferenceEquals(tab.Rows,source)) &&
+                burst.Accepted.Any(a=>SameMembers(a.Recovery.PositionIds) && (field is null || a.Field==field) && a.ConfirmedReceipt is {} own &&
+                    ScopedQueueIntentCurrent(a.Command,connection,nonce,cursor.ProtocolEpoch) && a.Completion.IsCompletedSuccessfully &&
+                    ReferenceEquals(own,a.Completion.Result.ScopedResult?.Receipt) &&
+                    SqlWriteReceipt.IsConfirmed(session,a.Command.Intent,a.Completion.Result.ScopedResult))
+            : _scopedCellBurst is null && mode=="summary" && SummaryDisplayOwnerCurrent &&
+                single is {} ack && _scopedConfirmedReadback is {} live && ReferenceEquals(ack.Command,live.Command) &&
+                ReferenceEquals(ack.Receipt,live.Receipt) && ScopedQueueIntentCurrent(ack.Command,connection,nonce,cursor.ProtocolEpoch) &&
+                SameMembers(ack.Receipt.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position).Select(c=>c.Target.Id).Distinct()) &&
+                (field is null || ack.Receipt.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Field==field));
+        bool Current()=>!_detached && IsLoaded && _visibleEstimateMode==mode && session==_scopedSession &&
+            ReferenceEquals(document,_estimate) && ReferenceEquals(cursor,_scopedCursor) && _scopedReadNonce==nonce && _sqlConnectionString==connection &&
+            _saveAwaitingReadback && !_scopedWritePending && !_serverConflict && _scopedUnresolved is null && _saveError is null &&
+            Volatile.Read(ref _pendingWrites)==0 && ScopedQueuePending==0 && ReferenceEquals(source,grid.ItemsSource) &&
+            ReferenceEquals(items,grid.Items) && !items.IsAddingNew && (!items.IsEditingItem || ReferenceEquals(items.CurrentEditItem,row)) &&
+            SameEditor() &&
+            !new[]{MaterialsGrid,SummaryGrid,TotalsGrid}.Any(g=>!ReferenceEquals(g,grid) && HasGridEdit(g)) && ConfirmedOwner();
+        try { return Current() && GridEditInteraction.FinishIdleRowEdit(grid,Current) && !HasActiveCostGridEdit(); }
+        catch(InvalidOperationException ex){SetStatus("Не удалось завершить строку: "+ex.Message,true);return false;}
+    }
+
     private bool TryFinishScopedCostEditorForReadback()
     {
         if(!HasActiveCostGridEdit())return true;
         if(TryFinishFailedComplexCostEditorForReadback() is bool finished)return finished;
         if(_scopedReadNonce is null || !_saveAwaitingReadback || _detached || !IsLoaded || _scopedWritePending ||
-            Volatile.Read(ref _pendingWrites)!=0 || ScopedQueuePending!=0 ||
-            _scopedCellBurst is not {} burst || !FailedScopedBurstOwnsReadback(burst))return false;
+            Volatile.Read(ref _pendingWrites)!=0 || ScopedQueuePending!=0)return false;
         var grid=_visibleEstimateMode switch {"materials"=>MaterialsGrid,"summary"=>SummaryGrid,"totals"=>TotalsGrid,_=>null};
         if(grid is null || !HasGridEdit(grid) || new[]{MaterialsGrid,SummaryGrid,TotalsGrid}.Any(g=>!ReferenceEquals(g,grid) && HasGridEdit(g)))return false;
+        if(FinishConfirmedCostIdleRow(grid))return true;
+        if(_scopedCellBurst is not {} burst || !FailedScopedBurstOwnsReadback(burst))return false;
         if(GridEditInteraction.EditingCellContent(grid) is {} content)
         {
             if(grid.CurrentCell.Column is not {} column || GridEditInteraction.FindTextEditor(content) is not {} editor)return false;
