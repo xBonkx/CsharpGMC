@@ -40,6 +40,7 @@ internal static partial class RuntimePhysicalInputChecks
         internal bool FinancialLane,FinancialMoney,FinancialReceipt;
         internal bool ChaosComposedQuantity,ChaosSimpleQuantity,ChaosSimpleQuantityHasTip,ChaosDeniedNoOwnReceipt;
         internal ChaosRefusal? ChaosEditorRefusal;
+        internal ChaosQuantityShape? ChaosSummaryQuantityShape;
         internal Guid OperationId;
         internal object? NativeBefore;
         internal int CommitEvents,PreviousEnterIndex;
@@ -532,6 +533,10 @@ internal static partial class RuntimePhysicalInputChecks
                         {grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);}
                     }
 
+                    // Capture the immutable membership before timing the native
+                    // click/text gesture. No product admission helper is invoked.
+                    if(chaos.HasValue&&tab=="Summary"&&slot.Field=="qty"&&row is EstimateView.SummaryRow summaryQuantityRow)
+                        ObserveChaosQuantityShape(page,summaryQuantityRow,sample,State,document);
                     var input=Stopwatch.StartNew();
                     sample.Clicked=true;GridEditingChecks.Click(cell,1);
                     sample.ClickMs=input.Elapsed.TotalMilliseconds;
@@ -540,14 +545,6 @@ internal static partial class RuntimePhysicalInputChecks
                     if(!sample.ClickClean)
                     {
                         sample.Reason="single_click_did_not_select_or_opened_editor";CancelDraft();return;
-                    }
-                    if(chaos.HasValue && tab=="Summary" && slot.Field=="qty" &&
-                        row is EstimateView.SummaryRow {Kind:"pos",IsTransport:false,IsWork:false,IsFact:false,
-                            SupplierGroupKey:null,MemberIds:[var member]} composedSummaryRow && member==slot.Id && composedSummaryRow.PositionId==slot.Id &&
-                        Equals(State("_summaryMode"),"kp"))
-                    {
-                        sample.ChaosComposedQuantity=composedSummaryRow.HasKids;
-                        sample.ChaosSimpleQuantity=!composedSummaryRow.HasKids;
                     }
                     // Route the actual first text composition to the focused
                     // passive cell. No direct BeginEdit and no assignment to Text.

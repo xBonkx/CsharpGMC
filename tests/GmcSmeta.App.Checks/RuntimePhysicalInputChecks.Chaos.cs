@@ -53,6 +53,37 @@ internal static partial class RuntimePhysicalInputChecks
         while(read.Read())if(!ids.Add(read.GetGuid(0)))throw new InvalidOperationException("Duplicate owned journal identity");
         return ids;
     }
+    // The visual HasKids flag only describes a cost subtotal. The SQL reader's
+    // immutable complete native component count includes unpriced/outside rows.
+    private sealed record ChaosQuantityShape(bool DisplayHasKids,bool IsWork,bool IsFact,int Members,bool SupplierGroup,
+        bool NativeComplete,int NativeCount,bool ExactRow,bool SameOwner,bool ProjectionPending);
+    private static void ObserveChaosQuantityShape(EstimateView page,EstimateView.SummaryRow row,Sample sample,
+        Func<string,object?> state,int document)
+    {
+        var owner=state("_scopedCursor") as SqlWriteFeedCursor;
+        var cursor=state("_scopedSummaryCursor") as SqlWriteFeedCursor;
+        var data=state("_costSummaryData") as CostSummaryData;
+        var matches=data?.Rows.Where(r=>r.Id==sample.Slot.Id).Take(2).ToArray()??[];
+        var native=matches.Length==1?matches[0]:null;
+        var components=native?.NativeComponents;
+        bool exact=native is not null&&data?.Origin?.ContractId==document&&row.Kind=="pos"&&!row.IsTransport&&
+            row.PositionId==sample.Slot.Id&&row.MemberIds is [var member]&&member==sample.Slot.Id&&row.SupplierGroupKey is null&&
+            native.SystemId==row.SystemId&&native.Name==row.Name&&native.Unit==row.Unit&&NumberText.QtyText(native.Qty)==row.QtyRaw&&
+            native.Kids==row.HasKids&&native.Work==row.IsWork&&native.Fact==row.IsFact;
+        bool current=owner is {IsPartial:false}&&cursor is {IsPartial:false}&&ReferenceEquals(state("_scopedSummaryOwner"),owner)&&
+            cursor.IsCompletedContinuationOf(owner)&&Equals(state("_summaryRevision"),page.ServerRevision)&&
+            state("_detached") is false&&state("_summaryLoading") is false&&state("_summaryBusy") is false&&
+            state("_summarySearchDirty") is false&&state("_serverConflict") is false&&Equals(state("_visibleEstimateMode"),"summary")&&Equals(state("_summaryMode"),"kp");
+        bool pending=state("_summaryDeferredRows") is not null||
+            state("_summaryProjection") is {} projection&&Member(projection,"IsPending") is true||
+            state("_summarySearchProjection") is {} search&&Member(search,"IsPending") is true;
+        sample.ChaosSummaryQuantityShape=new(row.HasKids,row.IsWork,row.IsFact,row.MemberIds.Length,row.SupplierGroupKey is not null,
+            components?.Complete==true,components?.Count??-1,exact,current,pending);
+        if(!exact||!current||pending||components is not {Complete:true}||row.IsWork||row.IsFact)return;
+        sample.ChaosComposedQuantity=components.Value.Count>0;
+        sample.ChaosSimpleQuantity=components.Value.Count==0;
+    }
+
     // Observe the actual existing WPF surfaces immediately after the physical
     // first symbol. No BeginEdit, artificial status, extra dispatcher pass, or retry.
     private sealed class ChaosRefusal
@@ -72,11 +103,13 @@ internal static partial class RuntimePhysicalInputChecks
             PresentationSource.FromVisual(tip) is not null;
         ActualVisible();
         void Opened(object sender,RoutedEventArgs e)=>ActualVisible();
+        void Layout(object? sender,EventArgs e){ActualVisible();if(observed.HintVisible)text.LayoutUpdated-=Layout;}
         void Closed(object sender,RoutedEventArgs e)
         {
             observed.HintClosed=!tip.IsOpen;
-            tip.Opened-=Opened;tip.Closed-=Closed;
+            tip.Opened-=Opened;tip.Closed-=Closed;text.LayoutUpdated-=Layout;
         }
+        if(!observed.HintVisible)text.LayoutUpdated+=Layout;
         tip.Opened+=Opened;tip.Closed+=Closed;
         return observed;
     }
@@ -84,6 +117,11 @@ internal static partial class RuntimePhysicalInputChecks
     private static bool ChaosDenialEvidence(string tab,int document,int seed,List<Sample> samples,
         Dictionary<(long Id,string Field),object?> before,Dictionary<(long Id,string Field),object?> after)
     {
+        foreach(var sample in samples.Where(s=>s.ChaosSummaryQuantityShape is not null))
+        {
+            var shape=sample.ChaosSummaryQuantityShape!;
+            Console.WriteLine($"CHAOS_QTY_NATIVE_SHAPE {tab} index={sample.Slot.Index} row={sample.Slot.Id} display_has_kids={shape.DisplayHasKids} is_work={shape.IsWork} is_fact={shape.IsFact} members={shape.Members} supplier_group={shape.SupplierGroup} native_complete={shape.NativeComplete} native_count={shape.NativeCount} exact_row={shape.ExactRow} same_owner={shape.SameOwner} projection_pending={shape.ProjectionPending}");
+        }
         foreach(var sample in samples.Where(s=>s.ChaosEditorRefusal is not null))
         {
             var refusal=sample.ChaosEditorRefusal!;
