@@ -29,6 +29,7 @@ public partial class EstimateView
         internal int MountedSlot { get; init; } = -1;
         internal Func<bool>? FilteredSystemDisplayCurrent { get; init; }
         internal (SqlPurchasePriceKeyCommand[] Writers,IReadOnlyDictionary<long,CostSummaryRow> Rows)? GroupCombined { get; init; }
+        internal SummaryRow? GroupLabel {get;init;}
         internal Task<SharedSaleFrame?>? EstimateSale { get; set; }
     }
     private static SummaryMoneyDraft DeferredSummaryText(Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?> resolve,
@@ -524,7 +525,7 @@ public partial class EstimateView
     // sorting/filtering; never bind worker rows to editors.
     internal static bool PublishProjectedSummaryGroups(System.Windows.Controls.DataGrid grid,
         ICollection<SummaryRow> painted, IReadOnlyDictionary<string, SummaryRow>? groups, bool showTotal, Func<bool> current,
-        IReadOnlySet<long>? groupWorkLeaves=null)
+        IReadOnlySet<long>? groupWorkLeaves=null,IReadOnlyDictionary<SummaryRow,SummaryRow>? heldLabels=null)
     {
         if (!current()) return false;
         var labels = new Dictionary<SummaryRow, SummaryRow>(ReferenceEqualityComparer.Instance);
@@ -533,6 +534,10 @@ public partial class EstimateView
             for (int i = 0; i < grid.Items.Count; i++)
             {
                 if (grid.Items[i] is not SummaryRow row) continue;
+                if(heldLabels?.TryGetValue(row,out var held)==true)
+                {
+                    labels[row]=held;slots[row]=i;continue;
+                }
                 var groupLeaf=groupWorkLeaves?.Contains(row.PositionId)==true && GroupWorkLeaf(row);
                 if (!(row.IsSystemHeader || row.IsMerged || row.IsTotalRow && showTotal || groupLeaf) ||
                     !groups.TryGetValue(SummaryRowSequence.Identity(row), out var label)) continue;
@@ -736,6 +741,52 @@ public partial class EstimateView
         return SqlServerCostSummary.OverlaySummaryMoney(basis?.Data ?? data, rows, mask, out sameMembers, token);
     }
 
+    // The accepted dynamic group owns the complete original filtered subset.
+    // The old displayed fold already sums it; replace only the canonical
+    // contributions of actually changed members, preserving full document
+    // amounts from the worker. Never use the new filter's fewer/more rows as
+    // the total of the held opening shape.
+    private static SummaryProjection? HeldMissingSummaryTotals(SummaryProjection baseline,SummaryProjection canonical,
+        IReadOnlyList<IReadOnlyDictionary<long,CostSummaryRow>> images,IReadOnlySet<long> touched,CancellationToken token)
+    {
+        if(!baseline.Filtered || !canonical.Filtered || !baseline.AmountSnapshot.Exact || !canonical.AmountSnapshot.Exact ||
+            SqlServerCostSummary.SelectUniqueSummaryRows(baseline.AmountSnapshot.Data,touched,token) is not {} before)return null;
+        var (mc,ms,wc,ws)=(baseline.MCost,baseline.MSell,baseline.WCost,baseline.WSell);
+        foreach(var image in images)
+            foreach(var (id,after) in image)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!before.TryGetValue(id,out var old) || !CostSummaryAmounts.Fits(old) || !CostSummaryAmounts.Fits(after))return null;
+                mc-=old.MCost;mc+=after.MCost;ms-=old.MSell;ms+=after.MSell;
+                wc-=old.WCost;wc+=after.WCost;ws-=old.WSell;ws+=after.WSell;
+            }
+        return canonical with {Rows=[],MCost=mc,MSell=ms,WCost=wc,WSell=ws,Shown=baseline.Shown,FoldedVisible=baseline.FoldedVisible,
+            KpGroups=null,KpMembership=null,HeaderRefs=null};
+    }
+
+    private IReadOnlyDictionary<SummaryRow,SummaryRow>? HeldMissingSummaryLabels(DataGrid grid,ScopedCellBurst burst,
+        SummaryMoneyDraft[] drafts,SummaryProjection? totals)
+    {
+        if(burst.SummaryGroupLane is not {} lane || drafts.Length!=burst.Accepted.Count || drafts.Length>lane.Reservations.Count)return null;
+        var labels=new Dictionary<SummaryRow,SummaryRow>(ReferenceEqualityComparer.Instance);
+        for(int i=0;i<drafts.Length;i++)
+        {
+            var reservation=lane.Reservations[i];
+            if(!reservation.SummaryMissingMayChange)continue;
+            if(reservation.Row is not SummaryRow row || !reservation.MemberIds.AsSpan().SequenceEqual(row.MemberIds) ||
+                !SummaryMountedAt(row,reservation.SummarySlot) || !GroupWorkMatches(reservation,burst.Accepted[i]) ||
+                !ReferenceEquals(drafts[i].DisplayWriter,burst.Accepted[i].Command) || drafts[i].GroupLabel is not {} label)return null;
+            labels[row]=label;
+        }
+        if(totals is {} held)
+        {
+            int last=grid.Items.Count-1;
+            if(last<0 || grid.Items[last] is not SummaryRow {IsTotalRow:true} footer)return null;
+            labels[footer]=SetSummaryAmounts(new SummaryRow{Kind="total",Name=footer.Name},held.MCost,held.MSell,held.WCost,held.WSell);
+        }
+        return labels;
+    }
+
     private async void RefreshSummaryMoneyDrafts(SummaryProjection baseline, bool discardPrevious = false)
     {
         var version = ++_summaryDraftGeneration;
@@ -783,6 +834,9 @@ public partial class EstimateView
                 a.Command.Adapter is SqlPurchasePriceKeyCommand && PendingOrConfirmedPrice(a) &&
                 _summaryMoneyDrafts.TryGetValue(a.Command.Intent.OperationId,out var own) && own.Complete &&
                 ReferenceEquals(own.Inputs,a.Command.Intent.Changes)) ||
+                ExactJoinedNoteMoneyInputs(burst) is {} joined && _summaryMoneyDrafts.Count==joined.Length && joined.All(a=>
+                    _summaryMoneyDrafts.TryGetValue(a.Command.Intent.OperationId,out var ownJoined) && ownJoined.Complete &&
+                    ReferenceEquals(ownJoined.Inputs,a.Command.Intent.Changes)) ||
                 ExactCrossNoteMoneyTail(burst) is {} noteMoney && _summaryMoneyDrafts.Count==1 &&
                     _summaryMoneyDrafts.TryGetValue(noteMoney.Intent.OperationId,out var sole) && sole.Complete &&
                     ReferenceEquals(sole.Inputs,noteMoney.Intent.Changes));
@@ -937,8 +991,12 @@ public partial class EstimateView
                 // Exact groups already own the complete native FIFO above.
                 // Only other routes need the generic root/formula prefix check.
                 series=PendingRootMoneySeries("summary",contractDrafts.Select(d=>d.Inputs!).ToArray(),out seriesCurrent,out _);
+            bool heldMissing=options.MissingOnly && _scopedCellBurst is {SummaryGroupLane:{ } heldLane} &&
+                heldLane.Reservations.Any(r=>r.SummaryMissingMayChange) && groupWorkDrafts.Length!=0 &&
+                groupWorkDrafts.Length==singles.Length && combined.Length==0;
             var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups,
-                bool SameMembers, ContractTotals? Contract, IReadOnlySet<long>? OutsideFolded,IReadOnlySet<long>? GroupWorkLeaves)>(() =>
+                bool SameMembers, ContractTotals? Contract, IReadOnlySet<long>? OutsideFolded,IReadOnlySet<long>? GroupWorkLeaves,
+                SummaryProjection? HeldTotals)>(() =>
             {
                 var rowImages = new List<IReadOnlyDictionary<long, CostSummaryRow>>(combined);
                 if(groupWorkDrafts.Length!=0 && groupWorkDrafts.Length==singles.Length && combined.Length==0)
@@ -987,7 +1045,7 @@ public partial class EstimateView
                 if(touchedWarm is not null) touched.UnionWith(touchedWarm);
                 var groups = new Dictionary<string, SummaryRow>(StringComparer.Ordinal);
                 IReadOnlySet<long>? groupWorkLeaves=null;
-                if(sameMembers && groupWorkDrafts.Length>0)
+                if((sameMembers || heldMissing) && groupWorkDrafts.Length>0)
                 {
                     var proved=new HashSet<long>();bool exactLeaves=true;
                     foreach(var exact in groupWorkDrafts)
@@ -1012,8 +1070,9 @@ public partial class EstimateView
                 var outside = held is { Count: > 0 } && projected.Result.FoldedVisible.HasValue
                     ? SummaryRowSequence.NonmatchingFoldedOwners(projected.Result.Rows, projected.Result.Shown,
                         options.CollapsedSystems, held, token) : null;
+                var heldTotals=heldMissing && !sameMembers?HeldMissingSummaryTotals(baseline,projected.Result,rowImages,touched,token):null;
                 return (View: projected, Groups: groups, SameMembers: sameMembers, Contract: contract, OutsideFolded: outside,
-                    GroupWorkLeaves:groupWorkLeaves);
+                    GroupWorkLeaves:groupWorkLeaves,HeldTotals:heldTotals);
             }, token);
             if (!request.IsCurrent) return;
             ready?.Complete(computed.Contract is not null && SameContractBasis() && ReferenceEquals(data, _costSummaryData));
@@ -1023,6 +1082,8 @@ public partial class EstimateView
                 (arrival is not null ? ExactArrival() :
                     tab.Burst.Accepted.Count == drafts.Length && tab.Burst.Accepted.All(a =>
                         drafts.Any(d => ReferenceEquals(d.Inputs, a.Command.Intent.Changes))) ||
+                    ExactJoinedNoteMoneyInputs(tab.Burst) is {} joinedFrame && drafts.Length==joinedFrame.Length &&
+                        joinedFrame.All(a=>drafts.Count(d=>ReferenceEquals(d.Inputs,a.Command.Intent.Changes))==1) ||
                     ExactCrossNoteMoneyTail(tab.Burst) is {} noteTail && drafts is [var noteDraft] &&
                         ReferenceEquals(noteDraft.Inputs,noteTail.Intent.Changes)))
             {
@@ -1049,11 +1110,22 @@ public partial class EstimateView
                 var knownDocument = stableDocument || computed.Contract is not null;
                 var textMoved = drafts.Any(d => d.Text);
                 bool cohortShown = computed.SameMembers && !textMoved;
-                // The exact group FIFO has stable membership. Keep the mounted
-                // order until ACK even for monetary sorts so a new independent
-                // group can accept input; the complete authoritative view then
-                // reorders normally without stealing our active editor.
-                var keepGroupOrder=cohortShown && _scopedCellBurst is {SummaryGroupLane:{ } ownLane} && ownLane.Owner();
+                // Keep the opened mounted selection until actual ACK. For
+                // affected MissingOnly entries the canonical projection can
+                // differ; only the held, independently proved groups may
+                // show their old subset, and a later same-group edit is fenced.
+                ScopedCellBurst? heldBurst=null;
+                if(options.MissingOnly && _scopedCellBurst is {SummaryGroupLane:{ } currentLane} currentBurst &&
+                    currentLane.Owner() && currentLane.Reservations.Any(r=>r.SummaryMissingMayChange))
+                    heldBurst=currentBurst;
+                var holdChanged=heldBurst is not null && !cohortShown;
+                if(holdChanged && (!heldMissing || groupWorkDrafts.Length!=heldBurst!.Accepted.Count || !seriesCurrent()))
+                {
+                    RestoreFrame(retryOnIdle:true,afterIdle);
+                    return;
+                }
+                var keepGroupOrder=(cohortShown || heldBurst is not null) &&
+                    _scopedCellBurst is {SummaryGroupLane:{ } ownLane} && ownLane.Owner();
                 if (!keepGroupOrder && computed.View is { } view && (textMoved || !computed.SameMembers || _summaryConfirmedOrder is not null ||
                     options.Sort is "cost" or "sell" or "margin" or "pct"))
                 {
@@ -1073,16 +1145,30 @@ public partial class EstimateView
                         if (!afterIdle) ScheduleSummaryDeferredFrame();
                     }
                 }
-                var showTotal = computed.View is not null && cohortShown &&
+                var heldTotals=holdChanged?computed.HeldTotals:null;
+                var heldLabels=holdChanged?HeldMissingSummaryLabels(grid!,heldBurst!,groupWorkDrafts,heldTotals):null;
+                if(holdChanged && heldLabels is null)
+                {
+                    RestoreFrame(retryOnIdle:true,afterIdle);
+                    return;
+                }
+                var showTotal = heldTotals is not null || computed.View is not null && cohortShown &&
                     (computed.View.Result.Filtered || knownDocument);
                 var groupLeaves=groupWorkDrafts.Any(d=>d.FilteredSystemDisplayCurrent?.Invoke()==false)?null:computed.GroupWorkLeaves;
-                var exactSame=keepGroupOrder && options.Mode=="same" && _scopedCellBurst is {} sameBurst &&
+                var exactSame=keepGroupOrder && !holdChanged && options.Mode=="same" && _scopedCellBurst is {} sameBurst &&
                     groupWorkDrafts.Length==sameBurst.Accepted.Count && seriesCurrent()
                     ? PublishExactSameSummaryGroups(grid!,sameBurst,computed.Groups,showTotal,Current,groupLeaves):null;
-                if (!(exactSame ?? PublishProjectedSummaryGroups(grid!, _summaryPaintedGroups, computed.Groups, showTotal, Current,groupLeaves))) return;
+                if (!(exactSame ?? PublishProjectedSummaryGroups(grid!, _summaryPaintedGroups, computed.Groups, showTotal, Current,groupLeaves,heldLabels))) return;
                 var missing = _summaryDisplayMissing = computed.View?.Missing ?? _summaryMissingIndex;
-                // Never quote totals for a different cohort or a guessed contractual sale/SMR.
-                if (showTotal && knownDocument)
+                // The held footer sums the actual opening subset. The note
+                // uses the canonical new match count, while the full document
+                // fields come from its authoritative projected breakdown.
+                if(holdChanged)
+                {
+                    var heldView=heldTotals ?? (baseline with {AmountSnapshot=computed.View!.Result.AmountSnapshot});
+                    PaintSummaryTileValues(heldView,missing,computed.View!.Result.Shown,publicationCurrent:Current);
+                }
+                else if (showTotal && knownDocument)
                 {
                     PaintSummaryTileValues(computed.View!.Result, missing, computed.View.Result.Shown, publicationCurrent: Current);
                     if (Current() && !computed.View.Result.Filtered && computed.Contract is { } contract)

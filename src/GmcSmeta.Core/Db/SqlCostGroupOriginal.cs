@@ -66,6 +66,8 @@ public sealed class SqlCostGroupOriginal
     private readonly IReadOnlyDictionary<long, SummarySupplierMember>? summarySupplierMembers;
     internal bool IsOwnedSummarySupplierWorkCost => Mode==SqlCostGroupMode.Supplier && summarySupplierMembers is not null;
     internal bool IsOwnedMaterialSupplierSame => IsOwnedSummary && Mode==SqlCostGroupMode.SupplierSame && summarySupplierMembers is not null;
+    internal bool IsCompleteOwnedMaterialsSelector => IsOwnedSummary && summaryFullGroupIds is null && materialKeys is null &&
+        (Mode==SqlCostGroupMode.Same || IsOwnedMaterialSupplierSame);
     internal bool SupportsOwnedSummaryNumericPrice(SqlPositionNumericField field) => IsOwnedSummary &&
         field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
         (Mode is SqlCostGroupMode.Same or SqlCostGroupMode.System || IsOwnedMaterialSupplierSame &&

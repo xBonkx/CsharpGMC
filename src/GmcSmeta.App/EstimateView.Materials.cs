@@ -185,6 +185,8 @@ public partial class EstimateView
         internal long[]? GroupDisplayOrder { get; init; }
         internal CostMaterialsPosition? GroupSingletonSource { get; init; }
         internal CostGroupKey? GroupSelector { get; init; }
+        internal bool GroupPhysicalScalar { get; init; }
+        internal SqlProcurementFieldOriginal? GroupPhysicalFact { get; init; }
         internal IReadOnlyDictionary<long,SqlCostGroupOriginal.SummarySupplierMember>? GroupSupplierMembers { get; init; }
         internal bool GroupReservationAccepted { get; set; }
         internal string? HandedOffInput { get; set; }
@@ -522,7 +524,8 @@ public partial class EstimateView
                 ExactWarmSaleQuantityTail(adopted) && !adopted.Accepted.Any(a=>a.Id==row.PositionId) &&
                 adopted.Accepted.All(a=>!a.Completion.IsCompleted && a.ConfirmedReceipt is null)))) return null;
         var groupLane = _scopedCellBurst?.GroupLane;
-        var inlineGroupPrice=inline && (row.IsGroup || MaterialsGroupKey(row,_materialsMode) is not null) && field is ("price" or "purchase_price");
+        var inlineGroupPrice=inline && (row.IsGroup || MaterialsGroupKey(row,_materialsMode) is not null || groupLane?.Mode=="materials") &&
+            field is ("price" or "purchase_price");
         if(inlineGroupPrice)groupPrice??=new();
         var typedGroup=inlineGroupPrice && MaterialsGroupPriceAvailable(row,field,groupPrice);
         if(groupLane is not null && !typedGroup || row.IsGroup && inlineGroupPrice && (_doc.CompanyId is >0 || _materialsMode=="sup_same") && !typedGroup)return null;
@@ -2923,7 +2926,8 @@ public partial class EstimateView
                 ScopedMaterialsTargets(candidate,next,probeReadback:true) is [var target] && target==candidate.PositionId)
                 TryContinueScopedInputReadback("materials");
             var groupPrice=e.Row.Item is MaterialsRow candidateSelector &&
-                (candidateSelector.IsGroup || MaterialsGroupKey(candidateSelector,_materialsMode) is not null)
+                (candidateSelector.IsGroup || MaterialsGroupKey(candidateSelector,_materialsMode) is not null ||
+                    _scopedCellBurst?.GroupLane?.Mode=="materials")
                 ? new MaterialsGroupPriceProbe(captureOperands:true) : null;
             if (e.Row.Item is not MaterialsRow scopedRow ||
                 ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not { } field ||
@@ -2964,6 +2968,7 @@ public partial class EstimateView
                 GroupPriceHandoff=groupHandoff,GroupDisplayOrder=groupHandoff?scopedRow.MemberIds.ToArray():null,
                 GroupSingletonSource=groupHandoff && !scopedRow.IsGroup?scopedRow.Source:null,
                 GroupSelector=groupPrice?.Key,GroupSupplierMembers=groupPrice?.SupplierMembers,
+                GroupPhysicalScalar=groupPrice?.PhysicalCell is not null,GroupPhysicalFact=groupPrice?.PhysicalFact,
                 GroupFinancialBasis=groupPrice?.Financial,GroupOriginals=groupPrice?.Originals,
                 CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
                 CostCurrentQuantity = CostCurrentMaterialsQuantity(scopedRow,field,cursor),

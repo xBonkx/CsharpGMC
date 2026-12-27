@@ -2539,6 +2539,8 @@ public partial class EstimateView
                               ReferenceEquals(cell.Receipt,loaded.VerifiedNumberBeforeText) || ReferenceEquals(cell.Receipt,loaded.VerifiedNoteBeforeText) ||
                               exactSummaryGroups && (cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} or
                                   SqlPurchasePriceKeyCommand {IsIndependentEstimateNumericGroup:true}) ||
+                              exactSummaryGroups && loaded.SummaryGroupProof?.MaterialsScalars==true &&
+                                  cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentMaterialsLaneScalar:true} ||
                               loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt)));
             TraceRequiredReadback(matches?"verify_fifo_exact":"verify_fifo_refused",forced:true);
             _scopedCellReadbacks.Clear();

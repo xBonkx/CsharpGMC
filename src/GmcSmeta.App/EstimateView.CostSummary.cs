@@ -1546,9 +1546,10 @@ public partial class EstimateView
 
     private bool SummaryBurstScalarReady(SummaryRow row, string column, bool resumingRead = false)
     {
-        if(_scopedCellBurst?.CrossNotesJoined==true || _scopedCellBurst?.SummaryGroupLane is not null)return false;
+        if(_scopedCellBurst?.SummaryGroupLane is not null)return false;
         if(!resumingRead && _scopedCellBurst is {} noteBurst &&
             CrossTabNoteEditor(noteBurst,row,row.PositionId,ScopedSummaryNumericField(column),"summary") is not null)return true;
+        if(_scopedCellBurst?.CrossNotesJoined==true)return false;
         if (_scopedCellBurst?.FinancialRootBasis is not null)
             return _estimate is { } financialEstimate && SummaryFinancialRoot(row,column,financialEstimate) is not null;
         if (_scopedCellBurst?.CompanyRows is not null)

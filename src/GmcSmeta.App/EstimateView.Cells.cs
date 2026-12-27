@@ -269,7 +269,7 @@ public partial class EstimateView
             return;
         }
         var field=Field(e.Column);
-        if (_refreshing && row.IsGroup)
+        if (_refreshing && (row.IsGroup || _scopedCellBurst?.GroupLane is {Mode:"estimate"}))
             TryContinueEstimateGroupFifoReadback(row,field);
         if (_refreshing && _scopedCellBurst is {FinancialRootBasis:not null} && (FinancialRootEditorReady(row,field,out _) ||
             field=="note" && FinancialRootNoteEditorReady(row,out _,out _) ||

@@ -19,7 +19,7 @@ public partial class EstimateView
     // not whichever group happens to be mounted when WPF later ends the edit.
     private sealed record GroupFifoEditorOwner(EditableEstimateRow Row,DataGridColumn Column,string Field,long[] Ids,
         EstimateDocument Document,ScopedCells Native,SqlEstimateIdentityOriginal Identity,object? Source,string Key,long Visit,
-        SqlWriteFeedCursor Cursor,string Nonce,string Connection,Guid Session);
+        SqlWriteFeedCursor Cursor,string Nonce,string Connection,Guid Session,long ProjectionVersion);
     private GroupFifoEditorOwner? _estimateGroupFifoOpening;
     // Keep only the bounded logical originals accepted when this editor opened.
     // Never use a later Snapshot (or a peer's newly published value) to clear a formula.
@@ -124,10 +124,12 @@ public partial class EstimateView
         // report-only and must never be resubmitted against the new cursor.
         if(!origin.TrackedNumeric || origin.OtherRoute || origin.GroupFifoCancelled || origin.Contract!=_contractId ||
             origin.Nonce!=_scopedReadNonce || origin.Connection!=_sqlConnectionString || origin.Session!=_scopedSession ||
-            (origin.GroupFifo is not null
-                ? origin.Ids.Length<2 || origin.Ids.Length>(Field(origin.Column)=="price"?SqlPurchasePriceWriteCommand.MaxPositions:
-                    SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers) || origin.Ids.Any(memberId=>memberId<=0) ||
-                    Field(origin.Column) is not ("price" or "purchase_price")
+            (origin.GroupFifo is {} owner
+                ? owner.Row.IsGroup
+                    ? origin.Ids.Length<2 || origin.Ids.Length>(Field(origin.Column)=="price"?SqlPurchasePriceWriteCommand.MaxPositions:
+                        SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers) || origin.Ids.Any(memberId=>memberId<=0) ||
+                        Field(origin.Column) is not ("price" or "purchase_price")
+                    : origin.Ids.Length!=1 || origin.Ids[0]<=0 || Field(origin.Column) is not ("qty" or "price" or "purchase_price")
                 : origin.Ids is not [var singleId] || singleId<=0 || Field(origin.Column) is not ("qty" or "price" or "work_price")))return false;
         if(raw==origin.HandedOffInput || origin.HandedOffInput is null && origin.PreserveUntouched && raw==origin.InitialInput)return true;
         return PreserveComplexCostDraft(origin.Ids,Field(origin.Column)!,raw,origin.DirectLabel??"Позиция",origin.RecoveredInput,
@@ -136,11 +138,12 @@ public partial class EstimateView
 
     private bool? CaptureEstimateGroupFifoOpening(EditableEstimateRow row,DataGridColumn column,string? field)
     {
-        if(!row.IsGroup || field is not ("price" or "purchase_price") || !EstimateGroupFifoEditorReady(row,field))return null;
+        if(field is null || !EstimateGroupFifoEditorReady(row,field))return null;
         if(_estimate is not {} document || _scopedCells is not {} native || _scopedEstimateIdentity is not {} identity ||
             _scopedCursor is not {} cursor || _scopedReadNonce is not {} nonce)return false;
-        var owner=new GroupFifoEditorOwner(row,column,field,row.GroupMemberIds.ToArray(),document,native,identity,
-            EstimateGrid.ItemsSource,row.GroupKey,_scopedEstimateVisit,cursor,nonce,_sqlConnectionString,_scopedSession);
+        var owner=new GroupFifoEditorOwner(row,column,field,row.IsGroup?row.GroupMemberIds.ToArray():[(long)row.Id],document,native,identity,
+            EstimateGrid.ItemsSource,EstimateGroupFifoKey(row),_scopedEstimateVisit,cursor,nonce,_sqlConnectionString,_scopedSession,
+            EstimateGridRowUpdates.PublicationVersionFor(EstimateGrid));
         if(!EstimateGroupFifoOwnerCurrent(owner))return false;
         _estimateGroupFifoOpening=owner;
         return true;
@@ -151,8 +154,11 @@ public partial class EstimateView
         ReferenceEquals(owner.Native,_scopedCells) && ReferenceEquals(owner.Identity,_scopedEstimateIdentity) &&
         ReferenceEquals(owner.Source,EstimateGrid.ItemsSource) && owner.Visit==_scopedEstimateVisit &&
         owner.Nonce==_scopedReadNonce && owner.Session==_scopedSession && owner.Connection==_sqlConnectionString &&
-        ReferenceEquals(owner.Cursor,_scopedCursor) && owner.Row.IsGroup && owner.Key==owner.Row.GroupKey &&
-        Field(owner.Column)==owner.Field && owner.Row.GroupMemberIds.SequenceEqual(owner.Ids) &&
+        ReferenceEquals(owner.Cursor,_scopedCursor) && owner.Key==EstimateGroupFifoKey(owner.Row) &&
+        owner.ProjectionVersion==EstimateGridRowUpdates.PublicationVersionFor(EstimateGrid) &&
+        Field(owner.Column)==owner.Field && (owner.Row.IsGroup?owner.Row.GroupMemberIds.SequenceEqual(owner.Ids):
+            owner.Ids is [var physical] && owner.Row.Id==physical && owner.Row.DisplayIndentLevel==0 &&
+            ReferenceEquals(RowViewIndex.MountedPosition(owner.Row.Id),owner.Row)) &&
         GridSelectionScope.IsCurrentRow(EstimateGrid,owner.Row);
 
     private bool EstimateGroupFifoOriginalCurrent(ScopedFormulaEdit edit) =>
@@ -179,7 +185,7 @@ public partial class EstimateView
         {
             if (_scopedReadNonce is not { } nonce || _scopedCursor is not { IsPartial: false } cursor ||
                 field is null || !CanEditScopedCell(row, field)) return;
-            if((groupFifo is not null || row.IsGroup && EstimateGroupFifoEditorReady(row,field)) &&
+            if((groupFifo is not null || EstimateGroupFifoEditorReady(row,field)) &&
                 (groupFifo is null || !ReferenceEquals(groupFifo.Row,row) || !ReferenceEquals(groupFifo.Column,e.Column) ||
                     !EstimateGroupFifoOwnerCurrent(groupFifo)))return;
             var ids = groupFifo?.Ids ?? (row.IsGroup ? row.GroupMemberIds.ToArray() : new[] { (long)row.Id });

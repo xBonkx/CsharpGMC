@@ -89,6 +89,18 @@ public partial class EstimateView
         return current()?BeginScopedPricePreview(row,field,input,preparedPrice:price,groupAmount:groupAmount,groupFifo:(ids,current)):null;
     }
 
+    private Action<PendingCellOutcome>? BeginQueuedEstimateGroupScalarPreview(EditableEstimateRow row,string field,string input,
+        SqlPurchasePriceKeyCommand command,SqlWriteChange native,Func<bool> current)
+    {
+        if(!current() || row.IsGroup || _scopedCellBurst is not {GroupLane:{Mode:"estimate"}} burst ||
+            burst.Accepted.LastOrDefault() is not {} accepted || accepted.Id!=row.Id ||
+            accepted.Field!=field || !ReferenceEquals(accepted.Command.Adapter,command) ||
+            !command.IsIndependentEstimateLaneScalar)return null;
+        TrackGroupMoneyEdit([row.Id],field,input,command:command,strictPrepared:true);
+        return current()?BeginScopedPricePreview(row,field,input,nativeChange:native,
+            ordinarySale:AcceptedEstimateOrdinaryForecast(burst,accepted,row)):null;
+    }
+
     private Action<PendingCellOutcome>? BeginScopedPricePreview(EditableEstimateRow row, string field, string input,
         decimal? preparedPrice = null, decimal? groupAmount = null, SqlWriteChange? nativeChange=null, OrdinarySaleForecast? ordinarySale=null,
         Action<PendingCellDisplay.Edit>? capturePriceEdit=null,(IReadOnlyList<long> Members,Func<bool> Current)? groupFifo=null)

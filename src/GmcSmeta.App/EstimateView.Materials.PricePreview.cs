@@ -251,7 +251,7 @@ public partial class EstimateView
     {
         var owner=new MaterialPaintOwner(edit.Visit,edit.Contract,edit.Nonce,edit.Snapshot);
         var row=edit.Row;
-        if(!owner.Current(this) || !MaterialsGroupEditorCurrent(edit) || reservation.Key is null ||
+        if(!owner.Current(this) || !MaterialsGroupEditorCurrent(edit) || (reservation.Key is null)!=edit.GroupPhysicalScalar ||
             !ReferenceEquals(reservation.Row,row) || cell is not (MaterialDisplayCell.Sale or MaterialDisplayCell.Cost) ||
             !ReferenceEquals(_scopedCellBurst,burst) || burst.GroupLane is not {Mode:"materials"} lane ||
             !lane.Reservations.Contains(reservation))return null;

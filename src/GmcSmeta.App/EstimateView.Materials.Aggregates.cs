@@ -453,10 +453,10 @@ public partial class EstimateView
                 var terminal=groups.Reservations.GroupBy(r=>(r.Row,r.Field)).Select(g=>g.Last()).ToArray();
                 if(terminal.Length!=retained.Length || terminal.Any(r=>retained.Count(p=>
                     ReferenceEquals(p.Value.GroupDraft?.Reservation,r))!=1))return false;
-                var cohorts=groups.Reservations.GroupBy(r=>r.Key).ToArray();
+                var cohorts=groups.Reservations.GroupBy(r=>(r.Key,Physical:r.Key is null?r.MemberIds[0]:0L)).ToArray();
                 return cohorts.Length==batches.Length && cohorts.All(g=>batches.Count(b=>
                     ReferenceEquals(b.NativeWriter,g.Last().Prepared) && b.Inputs is not null)==1 &&
-                    retained.Where(p=>p.Value.GroupDraft?.Reservation.Key==g.Key).All(p=>
+                    retained.Where(p=>g.Any(r=>ReferenceEquals(r,p.Value.GroupDraft?.Reservation))).All(p=>
                         ReferenceEquals(p.Value.Batch?.NativeWriter,g.Last().Prepared)));
             }
             bool OwnMixedMoney()=>exactMixedMoney && seriesCurrent() || OwnGroupedMoney() ||

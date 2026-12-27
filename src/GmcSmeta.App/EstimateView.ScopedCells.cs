@@ -166,7 +166,7 @@ public partial class EstimateView
         SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries = null,
         SqlFinancialGraphOriginal? FinancialRootOriginal = null,SqlFinancialGraphCommand.FinancialRootSeries? FinancialNoteSeries=null,
         IReadOnlyDictionary<long,SqlNoteWriteBaseline>? FinancialNoteOriginals=null,SqlEstimateIdentityOriginal? FinancialIdentitySource=null,
-        bool SummaryGroupWork=false);
+        bool SummaryGroupWork=false,bool MaterialsScalarGroupWork=false);
 
     private sealed record ScalarStructure(SqlWriteFeedCursor Cursor, SqlEstimateIdentityOriginal Identity,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? Inserts)
@@ -256,9 +256,10 @@ public partial class EstimateView
         var latest = _scopedCellReadbacks.Values.ToArray();
         // Both cost tabs use the same complete native group/receipt proof;
         // Summary UI-specific publication still requires SummaryGroupLane.
-        if(burst.GroupLane is not null)
+        if(burst.GroupLane is {} groupLane)
             return CompleteGroupWorkReceipts(burst)
-                ? new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray(),SummaryGroupWork:true) : null;
+                ? new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray(),SummaryGroupWork:true,
+                    MaterialsScalarGroupWork:groupLane.Mode=="materials" && groupLane.Reservations.Any(r=>r.Key is null)) : null;
         if (burst.MixedArticleRead is {} mixed && burst.TotalsBasis is { MixedFinancial:{HasExactClientBasis:true} } read &&
             ReferenceEquals(read,mixed) && ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(burst.ParentTotalsCells,cells) &&
             burst.Accepted.Count is >=2 and <=SqlTotalsArticlePolicy.MaxMixedSeries && (burst.Accepted.Count==2 || burst.FooterMixed is null) &&
@@ -1395,7 +1396,8 @@ public partial class EstimateView
             _inlineStagesOn ? _inlineStagesData : null);
         if (CrossTabNoteEditor(burst,row,row.Id,field,"estimate") is {} noteArrival)
             return EnqueueScopedBurstInput(burst,row.Id,field,input,row.Source.Name,prepared,
-                ()=>field=="note"?BeginCrossTabEstimateNote(burst,row,noteArrival,prepared):BeginScopedPricePreview(row,field,input),estimateRow:row,noteHandoff:noteArrival);
+                ()=>field=="note"?BeginCrossTabEstimateNote(burst,row,noteArrival,prepared):BeginScopedPricePreview(row,field,input),estimateRow:row,noteHandoff:noteArrival,
+                onAccepted:noteArrival.Offer.AcceptedPrefix is null?null:directEditorAccepted);
         var afterPurchase = burst.CostTabOwner is not null;
         var reverse=afterPurchase ? WarmEstimateTarget(burst,row,field) : null;
         if(reverse is WarmEstimateArticle && (field is not ("qty" or "price") || prepared.Adapter is not SqlPurchasePriceKeyCommand number ||
@@ -1629,11 +1631,12 @@ public partial class EstimateView
         using var laneChecks=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_enqueue_lane_checks");
         var groupWork=burst.GroupLane is not null;
         if (burst.CrossNotesJoined && (field is not ("cost_note" or "qty" or "price" or "purchase_price") ||
-            groupWork || noteHandoff is not null || handoff is not null || reverse is not null || totalsHandoff is not null ||
+            groupWork || handoff is not null || reverse is not null || totalsHandoff is not null ||
             footerHandoff is not null || predecessor is not null || otherFieldOriginal is not null || afterMaterialPurchase ||
-            !CrossNoteMaterialsPrefix(burst) || !DirectInput(prepared) ||
-            prepared.Intent.Changes.LastOrDefault()?.Target is not {Entity:SqlWriteEntity.Position} crossNoteTarget ||
-            crossNoteTarget.Id!=id || crossNoteTarget.Field!=field || !CanAppendIndependentRootInput(burst,prepared,"materials"))) return false;
+            !DirectInput(prepared) || prepared.Intent.Changes.LastOrDefault()?.Target is not {Entity:SqlWriteEntity.Position} crossNoteTarget ||
+            crossNoteTarget.Id!=id || crossNoteTarget.Field!=field || (noteHandoff is null ?
+                !CrossNoteMaterialsPrefix(burst) || !CanAppendIndependentRootInput(burst,prepared,"materials") :
+                noteHandoff.Offer.AcceptedPrefix is null || field!="price" || noteHandoff.Position!=id || noteHandoff.Field!=field)))return false;
         if (burst.PurchasePair?.Projection?.MemberQuantity is not null ||
             groupWork && (!GroupWorkEnqueue(burst,id,field,prepared,preparedRecovery) ||
                 burst.SupersededOwnRead is {} groupRead && !ExactGroupWorkReceiptPrefix(burst,groupRead.Count))) return false;
@@ -1785,7 +1788,7 @@ public partial class EstimateView
             // The destination owns its actual accepted scalar only after the
             // common FIFO reserved it; the borrowed visit was not writer admission.
             burst.CrossNotesJoined=true;
-            burst.CrossNoteSeries=new(noteHandoff.Offer,crossNoteNative!);
+            if(noteHandoff.Offer.AcceptedPrefix is null)burst.CrossNoteSeries=new(noteHandoff.Offer,crossNoteNative!);
             burst.HasCrossTabSale |= keepNumericOrigin;
             burst.CostTabOwner=noteTargetOwner;
             burst.CostTabReadOwner=null;
@@ -2863,7 +2866,7 @@ public partial class EstimateView
         if (DeferredFinancialPending) return false;
         if(_scopedCellBurst?.GroupLane is {Mode:"estimate"})return EstimateGroupFifoEditorReady(row,field);
         if(row.IsGroup && EstimateGroupFifoEditorReady(row,field))return true;
-        if (_scopedCellBurst?.CrossNotesJoined==true) return false;
+        if (_scopedCellBurst is {CrossNotesJoined:true} joined && CrossTabNoteEditor(joined,row,row.Id,field,"estimate") is null) return false;
         if (_scopedCellBurst?.PurchasePair?.Projection?.MemberQuantity is not null) return false;
         if (_scopedCellBurst is {} colorPrefix &&
             (HasDirectColorPrefix(colorPrefix) && !CanEditAfterDirectColor(colorPrefix,row,field) ||
@@ -3044,6 +3047,8 @@ public partial class EstimateView
             if(EstimateEditorPolicy.IsMixedPricePlaceholder(true,field,input))return true;
             return TryQueueEstimateGroupFifo(row,field,input,row.GroupMemberIds.ToArray(),groupFifoCells,nonce,ownerBeforeAdmission,directEditorAccepted);
         }
+        if(!row.IsGroup && _scopedCellBurst?.GroupLane is {Mode:"estimate"} && _scopedCells is {} scalarFifoCells)
+            return TryQueueEstimateGroupScalar(row,field,input,scalarFifoCells,nonce,ownerBeforeAdmission,directEditorAccepted);
         // Reject malformed physical numeric input while its actual WPF editor
         // still owns the draft. A failed fast projection must not fall through
         // to an admitted asynchronous financial writer just to discover this.

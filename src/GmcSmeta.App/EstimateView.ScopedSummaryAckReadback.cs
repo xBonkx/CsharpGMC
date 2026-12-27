@@ -12,7 +12,8 @@ public partial class EstimateView
     // Distinct receipt proof from the current native full Snapshot. Unlike
     // EstimatePurchasePairProof it owns every ordered complete Summary group.
     private sealed record SummaryGroupReceiptProof(SqlWriteFeedCursor Cursor,SqlSectionIdentity Owner,Guid Session,string Nonce,
-        (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[] Writes,IReadOnlyDictionary<(long,string),SqlScopedNumericCell> Numbers)
+        (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[] Writes,IReadOnlyDictionary<(long,string),SqlScopedNumericCell> Numbers,
+        bool MaterialsScalars=false)
     {
         internal bool Owns(ISqlWriteAdapter adapter,SqlWriteReceipt receipt,IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? native) =>
             ReferenceEquals(Numbers,native) && Writes.Any(w=>ReferenceEquals(w.Adapter,adapter)&&ReferenceEquals(w.Receipt,receipt));
@@ -76,8 +77,15 @@ public partial class EstimateView
             oldOwner.ProtocolEpoch!=cursor.ProtocolEpoch || floor.ProtocolEpoch!=cursor.ProtocolEpoch ||
             floor.IsPartial || cursor.IsPartial || !page.Cursor.IsSameCompletedCheckpoint(cursor) || page.MoreInWindow ||
             !page.HasValidContinuationFrom(floor))return null;
-        var estimateGroups=writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentEstimateNumericGroup:true});
-        var mixedSummary=writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryLaneScalar:true});
+        var mixedEstimate=writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentEstimateLaneScalar:true});
+        var estimateGroups=writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentEstimateNumericGroup:true}) &&
+            writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand number &&
+                (number.IsIndependentEstimateNumericGroup || number.IsIndependentEstimateLaneScalar));
+        var mixedMaterials=read.MaterialsScalarGroupWork;
+        var mixedSummary=!mixedMaterials && writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryLaneScalar:true});
+        if(mixedMaterials && (oldOwner.CompanyId is not null ||
+            !writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentMaterialsLaneScalar:true}) ||
+            !writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryMaterialPriceGroup:true})))return null;
         if(mixedSummary && (oldOwner.CompanyId is not null || !writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true})))return null;
         if(estimateGroups && (oldOwner.CompanyId is not null || currentIdentity is not {} nativeIdentity ||
             nativeIdentity.Owner!=currentOwner || nativeIdentity.Nonce!=nonce))return null;
@@ -88,13 +96,17 @@ public partial class EstimateView
         {
             token.ThrowIfCancellationRequested();
             if(adapter is not SqlPurchasePriceKeyCommand number ||
-                !(estimateGroups?number.IsIndependentEstimateNumericGroup:number.IsIndependentSummaryNumericGroup || mixedSummary && number.IsIndependentSummaryLaneScalar) ||
+                !(estimateGroups?number.IsIndependentEstimateNumericGroup || mixedEstimate && number.IsIndependentEstimateLaneScalar:
+                    number.IsIndependentSummaryNumericGroup || mixedSummary && number.IsIndependentSummaryLaneScalar ||
+                    mixedMaterials && number.IsIndependentMaterialsLaneScalar) ||
                 number.IndependentGroupOwner!=(oldOwner.CompanyId is null?null:oldOwner) ||
                 number.FixtureNonce!=nonce || number.Intent.ProtocolEpoch!=cursor.ProtocolEpoch || number.Intent.ClientSessionId!=session ||
                 receipt.ClientSessionId!=session || receipt.OperationId!=number.Intent.OperationId || !operations.Add(receipt.OperationId) || receipt.RequestFingerprint!=number.Intent.RequestFingerprint ||
                 receipt.GeneratedIdentity is not null || !kinds.Contains(number.Kind) ||
                 !receipt.Changes.SequenceEqual(number.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) ||
-                !(number.IsIndependentSummaryLaneScalar && mixedSummary ? number.PositionIds.Count()==1 && number.Intent.AtomicGroupId is null :
+                !((number.IsIndependentEstimateLaneScalar && mixedEstimate || number.IsIndependentSummaryLaneScalar && mixedSummary ||
+                    mixedMaterials && number.IsIndependentMaterialsLaneScalar) ?
+                    number.PositionIds.Count()==1 && number.Intent.AtomicGroupId is null :
                     number.MatchesOwnedGroupComposition(number.PositionIds)))return null;
             var positions=number.PositionIds.ToHashSet();var column=SqlPositionNumericPolicy.Column(number.Field);
             var formula=SqlPositionNumericPolicy.HasFormula(number.Field);var targetsSeen=new HashSet<SqlWriteTarget>();
@@ -123,9 +135,9 @@ public partial class EstimateView
             last=notice.CommitVersion;
         }
         var cohorts=estimateGroups?null:SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(commands,
-            includeOrdinaryScalar:mixedSummary,includeOrderedMaterialPrices:true);
+            includeOrdinaryScalar:mixedSummary,includeOrderedMaterialPrices:true,includeMaterialsScalar:mixedMaterials);
         if(next!=ownEvents.Length || ids.Count is <1 or >SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
-            (estimateGroups?!SqlPurchasePriceKeyCommand.IndependentEstimateGroupSeries(commands):cohorts is null))return null;
+            (estimateGroups?!SqlPurchasePriceKeyCommand.IndependentEstimateGroupSeries(commands,includeOrdinaryScalar:mixedEstimate):cohorts is null))return null;
         // The entire fresh parent has already been read, including any peer
         // changes. Reuse its native selected-cell transport once, then verify
         // every full native selector in this same Snapshot. Never claim an
@@ -134,7 +146,9 @@ public partial class EstimateView
         {
             if(estimateGroups)
                 return writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand number &&
-                    number.MatchesIndependentEstimateGroupReadback(currentIdentity,w.Receipt,cells.Numbers))
+                    (number.IsIndependentEstimateLaneScalar && mixedEstimate
+                        ? number.MatchesIndependentEstimateLaneScalarReadback(currentIdentity,w.Receipt,cells.Numbers)
+                        : number.MatchesIndependentEstimateGroupReadback(currentIdentity,w.Receipt,cells.Numbers)))
                     ? (cells,new(cursor,oldOwner,session,nonce,writes,cells.Numbers)):null;
             var work=writes.Where(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true} ||
                 mixedSummary && w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryLaneScalar:true,RequiresOwnedSummaryWorkJournalProof:true}).ToArray();
@@ -162,7 +176,13 @@ public partial class EstimateView
             }
             if(mixedSummary && writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryLaneScalar:true} scalar &&
                 !scalar.MatchesOwnedReadback(w.Receipt,updated.Numbers)))return null;
-            return (updated,new(cursor,oldOwner,session,nonce,writes,updated.Numbers));
+            // The real existing-procurement scalar owns the exact invoice
+            // role and terminal native value via its established adapter. Do
+            // not insert a procurement-backed original into the KP cell map.
+            if(mixedMaterials && writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentMaterialsLaneScalar:true} scalar &&
+                !(scalar.IsDirectExistingMaterialsPrice ? scalar.MatchesMaterialFactMarkupReadback(conn,tx,w.Receipt,token) :
+                    scalar.MatchesOwnedReadback(w.Receipt,updated.Numbers))))return null;
+            return (updated,new(cursor,oldOwner,session,nonce,writes,updated.Numbers,mixedMaterials));
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException)
         {return null;}

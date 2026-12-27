@@ -426,7 +426,12 @@ public partial class EstimateView
         (burst.PurchasePair?.Projection?.Prepared?.Amount is not null ||
             burst.GroupLane is {Mode:"estimate"} lane && lane.Owner() && lane.Reservations.All(r=>
                 r.Key is {Mode:SqlCostGroupMode.EstimateSame} && r.Field is ("price" or "purchase_price") &&
-                r.Row is EditableEstimateRow {IsGroup:true})) &&
+                r.Row is EditableEstimateRow {IsGroup:true} ||
+                r.Key is null && r.MemberIds is [var physical] && r.FullMembership is [var full] && full==physical &&
+                r.Field is ("qty" or "price" or "purchase_price") &&
+                r.Prepared?.Adapter is SqlPurchasePriceKeyCommand {IsIndependentEstimateLaneScalar:true} &&
+                r.Row is EditableEstimateRow {IsGroup:false,DisplayIndentLevel:0} scalar && scalar.Id==physical &&
+                ReferenceEquals(RowViewIndex.MountedPosition(scalar.Id),scalar))) &&
         ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
         !_serverConflict && _saveError is null && !_detached;
 

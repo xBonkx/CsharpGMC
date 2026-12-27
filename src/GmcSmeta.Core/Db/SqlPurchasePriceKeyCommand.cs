@@ -120,23 +120,88 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         catch(InvalidDataException){return false;}
     }
 
+    // A real physical KP singleton, never a one-member atomic selector.
+    // Quantity/retail keep their existing terminal journal writer; the plan
+    // uses the ordinary exact native key writer and retains SQL NULL vs zero.
+    internal bool IsIndependentEstimateLaneScalar => OrdinaryRootNumber && !directMaterialsPrice &&
+        !RequiresOwnedMaterialsJournalProof && !RequiresOwnedClipboardPriceJournalProof &&
+        originals[0].Identity is {EstimateScalarOnly:false,NoteOwner:null,NumericOwner:null,Field:"note",Form.Value:"" or "kp"} &&
+        Field is (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) &&
+        (Field==SqlPositionNumericField.PurchasePrice || RequiresOwnedFormulaCreationJournalProof) &&
+        Intent.Changes.Count==2 && Changes(0) is {Formula:{Expected.Value:null,Desired.Value:null},Price:{} price} &&
+        (price.Expected.Value is null || price.Expected.Value is double before && double.IsFinite(before)) &&
+        (Field==SqlPositionNumericField.PurchasePrice && price.Desired.Value is null ||
+            price.Desired.Value is double next && double.IsFinite(next) && next>=0d && next<=(double)NumberText.MaxNumber);
+
+    // The projected Same-mode singleton must still be a physical singleton
+    // in the complete native selector. A hidden or newly expanded member
+    // cannot borrow the independent scalar lane. The group index stays on
+    // the same immutable owner; the caller checks the actual mounted row.
+    internal bool MatchesOwnedEstimateLaneScalarSelection(SqlEstimateIdentityOriginal? identity,string key,long id)
+    {
+        if(!IsIndependentEstimateLaneScalar || identity is not {EstimateCells:true,Owner:
+                {Schema32Fixture:true,CompanyId:null,AgreementId:null,AnnexNumber:"",Form:"" or "kp"}} ||
+            id!=originals[0].Identity.PositionId || key!=EstimateGroups.Key(originals[0].Identity.Name.Value as string,
+                originals[0].Identity.Unit.Value as string) || identity.Group(key) is not [var member] || member!=id ||
+            !MatchesPreparedOwner(identity,key) || identity.Rows[id] is not {SourceOwner:null} row)return false;
+        try
+        {
+            // Quantity uses the established ordinary monetary leaf proof:
+            // no dependent m², and no price/work formula dependencies.
+            if(Field==SqlPositionNumericField.Quantity && (row.Manual.Value is not null ||
+                Area.AutoArea(row.Name.Value as string,row.Unit.Value as string).Value is not null))return false;
+            string[] keys=Field switch
+            {
+                SqlPositionNumericField.Quantity=>["qty","price","work_price"],
+                SqlPositionNumericField.SalePrice=>["qty","price"],
+                _=>["purchase_price"]
+            };
+            return SqlFormulaKeyEvidence.ReadSelected(row.Formulas,keys).Values.All(v=>v.Value is null);
+        }
+        catch(InvalidDataException){return false;}
+    }
+
+    internal bool MatchesIndependentEstimateLaneScalarOriginal(SqlEstimateIdentityOriginal identity,SqlScopedNumericCell basis) =>
+        MatchesOwnedEstimateLaneScalarSelection(identity,EstimateGroups.Key(basis.Identity.Name.Value as string,
+            basis.Identity.Unit.Value as string),basis.PositionId) && !basis.GroupMaterialPriceOnly && basis.Field==Field &&
+        SqlPlainPositionRead.SameIdentity(originals[0].Identity,basis.Identity) &&
+        Changes(0).Price.Expected.Equals(basis.Value) && Changes(0).Formula!.Expected.Equals(basis.FormulaEvidence) &&
+        SqlEstimateIdentityCommand.SupportsIndependentRootNumber(identity,basis);
+
+    internal bool MatchesIndependentEstimateLaneScalarReadback(SqlEstimateIdentityOriginal? identity,SqlWriteReceipt receipt,
+        IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> numbers) =>
+        identity is not null && receipt.GeneratedIdentity is null && IsIndependentEstimateLaneScalar &&
+        numbers.TryGetValue((originals[0].Identity.PositionId,SqlPositionNumericPolicy.Column(Field)),out var actual) &&
+        !actual.GroupMaterialPriceOnly && MatchesOwnedEstimateLaneScalarSelection(identity,EstimateGroups.Key(actual.Identity.Name.Value as string,
+            actual.Identity.Unit.Value as string),actual.PositionId) && SqlEstimateIdentityCommand.SupportsIndependentRootNumber(identity,actual) &&
+        MatchesOwnedReadback(receipt,numbers);
+
     // An ordered group FIFO owns disjoint physical positions, not merely
     // different captions or operation IDs. Retain the actual domain scopes.
-    internal static bool IndependentEstimateGroupSeries(IEnumerable<SqlPurchasePriceKeyCommand> writers)
+    internal static bool IndependentEstimateGroupSeries(IEnumerable<SqlPurchasePriceKeyCommand> writers,bool includeOrdinaryScalar=false)
     {
         var prefix=new List<SqlPurchasePriceKeyCommand>();var ids=new HashSet<long>();var operations=new HashSet<Guid>();
         foreach(var writer in writers)
         {
-            if(!writer.IsIndependentEstimateNumericGroup || prefix.Count>=SqlWriteQueueMode.MaxPendingCommands ||
-                !operations.Add(writer.Intent.OperationId) || writer.PositionIds.Any(id=>!ids.Add(id)))return false;
+            if(!(writer.IsIndependentEstimateNumericGroup || includeOrdinaryScalar && writer.IsIndependentEstimateLaneScalar) ||
+                prefix.Count>=SqlWriteQueueMode.MaxPendingCommands || !operations.Add(writer.Intent.OperationId) ||
+                writer.PositionIds.Any(id=>!ids.Add(id)))return false;
             if(prefix.FirstOrDefault() is {} first && (writer.FixtureNonce!=first.FixtureNonce ||
                 writer.Intent.ClientSessionId!=first.Intent.ClientSessionId || writer.Intent.ProtocolEpoch!=first.Intent.ProtocolEpoch ||
                 writer.originals[0].Identity.ContractId!=first.originals[0].Identity.ContractId ||
                 writer.originals[0].Identity.ObjectId!=first.originals[0].Identity.ObjectId ||
-                prefix.Any(prior=>prior.scope.ConflictsWith(writer.scope))))return false;
+                prefix.Any(prior=>prior.scope.ConflictsWith(writer.scope) ||
+                    includeOrdinaryScalar && (OwnsScalarSelector(prior,writer) || OwnsScalarSelector(writer,prior)))))return false;
             prefix.Add(writer);
         }
-        return prefix.Count>0;
+        return prefix.Any(w=>w.IsIndependentEstimateNumericGroup);
+
+        static bool OwnsScalarSelector(SqlPurchasePriceKeyCommand group,SqlPurchasePriceKeyCommand scalar)
+        {
+            if(!group.IsIndependentEstimateNumericGroup || !scalar.IsIndependentEstimateLaneScalar)return false;
+            var row=scalar.originals[0].Identity;
+            return group.displayGroup!.Matches(row.SystemId,row.Name.Value as string,row.Unit.Value as string,null);
+        }
     }
 
     internal bool TryGetInteractiveEstimatePurchase(out decimal price) =>
@@ -1615,6 +1680,17 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool IsIndependentSummaryLaneScalar => IsOrdinaryInputLiteral &&
         originals[0].Identity.NumericOwner is null && Changes(0).Price.Desired.Value is double &&
         (IsDirectMaterialsSalePrice || IsDirectMaterialsPurchasePrice || RequiresOwnedSummaryWorkJournalProof);
+    // A real physical Materials scalar uses the already admitted direct price
+    // adapter (including its existing typed fact witness). No displayed group,
+    // new factory, company grant or synthetic atomic ID.
+    internal bool IsIndependentMaterialsLaneScalar => directMaterialsPrice && FixtureNonce is not null && RequiresInEstimate &&
+        originals is [{Identity:{Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false,NumericOwner:null}}] &&
+        Field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) &&
+        Intent.AtomicGroupId is null && displayGroup is null && !markup && !materialsPriceClear && MaterialPlan is null &&
+        Changes(0) is {Formula:{Expected.Value:null,Desired.Value:null}} values &&
+        (values.Price.Expected.Value is null || values.Price.Expected.Value is double before && double.IsFinite(before)) &&
+        (values.Price.Desired.Value is double after && double.IsFinite(after) ||
+            Field==SqlPositionNumericField.PurchasePrice && values.Price.Desired.Value is null);
     internal SqlSectionIdentity? IndependentGroupOwner => originals[0].Identity.NumericOwner;
     internal bool MatchesOwnedSummaryNumericSelection(SqlCostGroupMode mode,long system,string name,string unit,
         IEnumerable<long> displayedIds,IEnumerable<long> fullIds,string? supplier=null) =>
@@ -1763,8 +1839,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // Reuse the exact same native cohort proof for projection and ordered
     // readback. Different selectors may not silently overlap physical IDs.
     internal static SqlPurchasePriceKeyCommand[][]? IndependentSummaryGroupCohorts(IEnumerable<SqlPurchasePriceKeyCommand> writers,bool includeOrdinaryScalar=false,
-        bool includeOrderedMaterialPrices=false)
+        bool includeOrderedMaterialPrices=false,bool includeMaterialsScalar=false)
     {
+        if(includeOrdinaryScalar && includeMaterialsScalar)return null;
         var cohorts=new Dictionary<SqlWriteExpectation,List<SqlPurchasePriceKeyCommand>>();
         var ids=new HashSet<long>();
         var scalars=new List<SqlPurchasePriceKeyCommand[]>();
@@ -1774,6 +1851,11 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         {
             if(orderedOperations is not null && (!orderedOperations.Add(writer.Intent.OperationId) ||
                 orderedOperations.Count>SqlWriteQueueMode.MaxPendingCommands))return null;
+            if(includeMaterialsScalar && writer.IsIndependentMaterialsLaneScalar)
+            {
+                if(!ids.Add(writer.originals[0].Identity.PositionId))return null;
+                scalars.Add([writer]);continue;
+            }
             if(includeOrdinaryScalar && writer.IsIndependentSummaryLaneScalar)
             {
                 var identity=writer.originals[0].Identity;
@@ -1804,7 +1886,16 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 cohorts.Add(writer.displayGroup.Evidence,[writer]);
             }
         }
-        if(scalars.Count!=0 && cohorts.Values.Any(g=>g[0].displayGroup is not {Mode:SqlCostGroupMode.System,IsCompleteOwnedSummarySystem:true} || g[0].IndependentGroupOwner is not null))return null;
+        if(includeMaterialsScalar)
+        {
+            // Every Materials selector owns its entire native membership, not
+            // a Summary subset. The ID fold above therefore excludes hidden
+            // overlaps. The reader/worker still prove current selector membership.
+            if(scalars.Count==0 || !cohorts.Values.Any(g=>g[0].originals.Length>1) ||
+                cohorts.Values.Any(g=>g.Any(w=>!w.IsIndependentSummaryMaterialPriceGroup ||
+                    w.displayGroup is not {IsCompleteOwnedMaterialsSelector:true} || w.IndependentGroupOwner is not null)))return null;
+        }
+        else if(scalars.Count!=0 && cohorts.Values.Any(g=>g[0].displayGroup is not {Mode:SqlCostGroupMode.System,IsCompleteOwnedSummarySystem:true} || g[0].IndependentGroupOwner is not null))return null;
         return cohorts.Values.Select(g=>g.ToArray()).Concat(scalars).ToArray();
     }
 

@@ -1,6 +1,6 @@
 # Текущая работа S‑01
 
-- 28.12 · №01.4/01.5 · [Групповые цены: 15/28 открытых сценариев](docs/S1_INPUT_BURST.md#fast-input-scenarios-20261228). Код #15 и #7 переданы в приёмку; #1 prepared sale 9–32, #11 supplier ordinary addressed ACK, #17 company color→text и прежние #20/#21/#25 частично готовы. Следующий приоритет: #1/2 большие/компания и #3, #11 affected filter/mixed SMR. Фоновый тест Dima SHA 6bdf033: два независимых групповых ввода, Enter 63/6 мс; p95 не измерен.
+- 28.12 · №01.4/01.5 · [Групповые цены: 15/28 открытых сценариев](docs/S1_INPUT_BURST.md#fast-input-scenarios-20261228). Код #15 и #7 переданы в приёмку; #1 prepared sale 9–32, #11 supplier ordinary addressed ACK, #17 company color→text и прежние #20/#21/#25 частично готовы. Девятый проход частично: #2 mixed ordinary group/true singleton, #3 physical A→B with native fact, #11 affected held groups, #20 warm third price. Следующий приоритет: #1 prepared purchase/large, #3 reverse/company, #11 mixed/expanded, #20 own SELECT. #17 palette proof gap. Фоновый тест Dima SHA 6bdf033: два независимых групповых ввода, Enter 63/6 мс; p95 не измерен.
 
 - 28.12 · №01.4.01 · [ТВИНС, обе цены групп Материалов](docs/FINAL_QA_20261227.md#tvins-group-prices) — CODE READY, проверено через Enter и SQL на копии.
 

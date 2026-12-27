@@ -453,11 +453,13 @@ public static partial class SqlServerCostSummary
         // Its native keyed rates use the same parent calculator, not a second
         // grouped sale formula. Plan and planning work are not billable inputs.
         Dictionary<IReadOnlyList<SqlWriteChange>,SqlWritePreparedCommand>? groupSeries=null;
+        var mixedMaterials=materials is not null && fifo?.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentMaterialsLaneScalar:true})==true;
         if((summary is not null || materials is not null) && fifo is {Count:>=1 and <=SqlWriteQueueMode.MaxPendingCommands} && fifo.All(w=>
-                w.Adapter is SqlPurchasePriceKeyCommand n && (n.IsIndependentSummaryNumericGroup || n.IsIndependentSummaryLaneScalar) && ReferenceEquals(w.Intent,n.Intent)) &&
+                w.Adapter is SqlPurchasePriceKeyCommand n && (n.IsIndependentSummaryNumericGroup ||
+                    (mixedMaterials?n.IsIndependentMaterialsLaneScalar:n.IsIndependentSummaryLaneScalar)) && ReferenceEquals(w.Intent,n.Intent)) &&
             fifo.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true}) &&
             SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(fifo.Select(w=>(SqlPurchasePriceKeyCommand)w.Adapter),
-                includeOrdinaryScalar:true,includeOrderedMaterialPrices:true) is {} cohorts &&
+                includeOrdinaryScalar:!mixedMaterials,includeOrderedMaterialPrices:true,includeMaterialsScalar:mixedMaterials) is {} cohorts &&
             DisjointMaterialScopes(fifo,new(new(SqlWriteEntity.Contract,estimate.ContractId,"kind"),SqlWriteValue.From("kp")),cohorts))
         {
             // Require exactly the actual FIFO inputs before constructing a
