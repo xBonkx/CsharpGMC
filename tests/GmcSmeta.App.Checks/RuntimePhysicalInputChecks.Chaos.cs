@@ -29,6 +29,87 @@ internal static partial class RuntimePhysicalInputChecks
             throw new InvalidOperationException("Chaos requires a positive seed, clean physical mixed fixture and no conflicting selectors.");
         return seed;
     }
+    // One deterministic stratification of the existing mixed chaos campaign.
+    // These are actual independent native leaf coordinates from the pristine TVINS copy.
+    private const int ChaosAnchorSeed=29122026;
+    private const long ChaosAnchorA=57339,ChaosAnchorB=68663;
+
+    private static bool ChaosAnchorOriginal(Dictionary<(long Id,string Field),object?> before,
+        Dictionary<(long Id,string Field),object?>? previous,object?[][] procurement,Func<string,object?> state)
+    {
+        if(procurement.Length!=1||Convert.ToInt64(procurement[0][0],CultureInfo.InvariantCulture)!=ChaosAnchorA||
+            state("_scopedEstimateIdentity") is not SqlEstimateIdentityOriginal identity||
+            !ReferenceEquals(state("_scopedIdentityCursor"),state("_scopedCursor"))||
+            identity.Nonce!=state("_scopedReadNonce") as string||
+            identity.Owner is not {ContractId:20066,ObjectId:10016,Kind:"kp",CompanyId:2,StageOf:null,Locked:false,AgreementId:null,BaseContractId:null}||
+            identity.Rows.Count!=1248)return false;
+        foreach(long id in new[]{ChaosAnchorA,ChaosAnchorB})
+        {
+            if(NativeFields.Append("catalog_item_id").Any(field=>!before.ContainsKey((id,field)))||
+                !identity.Rows.TryGetValue(id,out var row)||row is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false}||
+                identity.HasChildren(id)||SqlEstimateIdentityOriginal.Summary(row)||row.Manual.Value is not null||
+                EstimateStatistics.IsWorkName(row.Name.Value as string??"")||
+                row.System!=(id==ChaosAnchorA?32564:32647)||!row.Name.MatchesNative(before[(id,"name")])||
+                !row.Unit.MatchesNative(before[(id,"unit")])||!row.Quantity.MatchesNative(before[(id,"qty")])||
+                !row.Formulas.MatchesNative(before[(id,"formulas")])||before[(id,"catalog_item_id")] is not {} cat||
+                !row.Catalog.MatchesNative(Convert.ToInt64(cat,CultureInfo.InvariantCulture)))return false;
+        }
+        // Every later tab re-reads current native coordinates and catalog, then
+        // compares them with the previous exact terminal, not the pristine label.
+        if(previous is not null)return new[]{ChaosAnchorA,ChaosAnchorB}.All(id=>NativeFields.Append("catalog_item_id")
+            .All(field=>previous.TryGetValue((id,field),out var value)&&SqlWriteValue.From(value).MatchesNative(before[(id,field)])));
+        return SqlWriteValue.From(2d).MatchesNative(before[(ChaosAnchorA,"qty")])&&
+            SqlWriteValue.From(152d).MatchesNative(before[(ChaosAnchorA,"price")])&&
+            SqlWriteValue.From(52d).MatchesNative(before[(ChaosAnchorA,"purchase_price")])&&
+            Convert.ToInt64(before[(ChaosAnchorA,"catalog_item_id")],CultureInfo.InvariantCulture)==226&&
+            Equals(before[(ChaosAnchorA,"unit")],"\u0448\u0442")&&
+            SqlWriteValue.From(1d).MatchesNative(before[(ChaosAnchorB,"qty")])&&
+            SqlWriteValue.From(0d).MatchesNative(before[(ChaosAnchorB,"price")])&&
+            SqlWriteValue.From(1000000d).MatchesNative(before[(ChaosAnchorB,"purchase_price")])&&
+            Convert.ToInt64(before[(ChaosAnchorB,"catalog_item_id")],CultureInfo.InvariantCulture)==161&&
+            Equals(before[(ChaosAnchorB,"unit")],"\u0448\u0442")&&
+            Equals(before[(ChaosAnchorB,"name")],"\u0420\u0430\u0441\u0445\u043e\u0434\u043d\u044b\u0435 \u043c\u0430\u0442\u0435\u0440\u0438\u0430\u043b\u044b")&&
+            Equals(before[(ChaosAnchorA,"formulas")],"{}")&&Equals(before[(ChaosAnchorB,"formulas")],"{}");
+    }
+
+    private static void ObserveChaosAnchorPending(Sample sample,object? burst,EstimateView page,Func<string,object?> state)
+    {
+        if(burst is null||!ReferenceEquals(burst,state("_scopedCellBurst")))return;
+        var accepted=(Member(burst,"Accepted") as System.Collections.IEnumerable)?.Cast<object>()
+            .SingleOrDefault(e=>Equals(Member(e,"Id"),ChaosAnchorA)&&Equals(Member(e,"Field"),"price"));
+        bool reserved=Member(burst,"CompanyRows") is HashSet<long> rows&&rows.Contains(ChaosAnchorA);
+        sample.ChaosAnchorPending=(accepted is not null||reserved)&&
+            (page.HasUnsettledCacheWrites||state("_scopedWritePending") is true||state("_inputReadback") is not null);
+        // Mere pending UI or a different command cannot prove that A is still pre-ACK.
+        sample.ChaosAnchorBeforeAck=sample.ChaosAnchorPending&&accepted is not null&&
+            Member(accepted,"Completion") is Task {IsCompleted:false}&&Member(accepted,"ConfirmedReceipt") is null;
+    }
+
+    private static bool ChaosAnchorTerminal(string connection,string nonce,Sample a,Sample b,
+        Dictionary<(long Id,string Field),object?> before,Dictionary<(long Id,string Field),object?> after)
+    {
+        foreach(var sample in new[]{a,b})
+            foreach(string field in NativeFields.Append("catalog_item_id"))
+            {
+                var key=(sample.Slot.Id,field);
+                if(!before.TryGetValue(key,out var old)||!after.TryGetValue(key,out var current))return false;
+                if(sample.Committed&&field==sample.Slot.Field)
+                {
+                    object desired=sample.Slot.Numeric?(object)double.Parse(sample.Input,CultureInfo.InvariantCulture):sample.Input;
+                    if(!SqlWriteValue.From(desired).MatchesNative(current))return false;
+                }
+                else if(sample.Committed&&sample.Slot.Id==ChaosAnchorB&&field=="catalog_item_id")
+                {if(!sample.ChaosAnchorCatalogExact)return false;}
+                else if(!SqlWriteValue.From(old).MatchesNative(current))return false;
+            }
+        if(after[(ChaosAnchorB,"catalog_item_id")] is not {} cat||after[(ChaosAnchorB,"name")] is not string name||
+            after[(ChaosAnchorB,"unit")] is not string unit)return false;
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+        using var cmd=new SqlCommand("SELECT [key] FROM dbo.catalog_items WHERE id=@cat",conn);
+        cmd.Parameters.AddWithValue("@cat",Convert.ToInt64(cat,CultureInfo.InvariantCulture));
+        return cmd.ExecuteScalar() is string keyValue&&keyValue==Catalog.Key(name,unit);
+    }
+
     private static void Shuffle<T>(IList<T> list,Random rng)
     {
         for(int i=list.Count-1;i>0;i--){int j=rng.Next(i+1);(list[i],list[j])=(list[j],list[i]);}
@@ -186,7 +267,8 @@ internal static partial class RuntimePhysicalInputChecks
     }
 
     private static bool ChaosReceipts(string tab,List<Sample> samples,string connection,string nonce,
-        Guid session,HashSet<Guid> journalBefore,HashSet<object> bursts,Func<string,object?> state)
+        Guid session,HashSet<Guid> journalBefore,HashSet<object> bursts,Func<string,object?> state,
+        Dictionary<(long Id,string Field),object?>? anchorBefore=null,Dictionary<(long Id,string Field),object?>? anchorAfter=null)
     {
         var after=ChaosJournal(connection,nonce,session);after.ExceptWith(journalBefore);
         var own=new Dictionary<Guid,(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>();
@@ -245,6 +327,19 @@ internal static partial class RuntimePhysicalInputChecks
                     artifact.Parameters.AddWithValue("@session",session);
                     var stored=artifact.ExecuteScalar();var payload=step.Result.Receipt!.GeneratedIdentity;
                     acknowledged=payload is null?stored is DBNull:stored is byte[] bytes&&bytes.SequenceEqual(payload);
+                    if(anchorBefore is not null&&anchorAfter is not null&&sample.Slot.Id==ChaosAnchorB)
+                    {
+                        if(acknowledged&&sample.Slot.Field is ("name" or "unit")&&
+                            step.Command.Adapter is SqlEstimateIdentityCommand text&&payload is not null)
+                        {
+                            var delta=text.DecodeProof(payload,new SqlWriteGeneratedIds.RequestIdentity(intent));
+                            sample.ChaosAnchorCatalogExact=delta.Keys.SequenceEqual([ChaosAnchorB])&&
+                                delta[ChaosAnchorB].Before==Convert.ToInt64(anchorBefore[(ChaosAnchorB,"catalog_item_id")],CultureInfo.InvariantCulture)&&
+                                delta[ChaosAnchorB].After is >0&&
+                                delta[ChaosAnchorB].After==Convert.ToInt64(anchorAfter[(ChaosAnchorB,"catalog_item_id")],CultureInfo.InvariantCulture);
+                        }
+                        acknowledged&=sample.ChaosAnchorCatalogExact;
+                    }
                 }
             }
             sample.FinancialReceipt=acknowledged;
