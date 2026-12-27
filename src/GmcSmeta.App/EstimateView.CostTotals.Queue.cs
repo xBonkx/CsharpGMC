@@ -17,6 +17,30 @@ public partial class EstimateView
         SqlTotalsArticle Article, bool Direct, Func<bool> Current, Func<bool> OwnerCurrent, Func<bool> ReadOwnerCurrent);
     private TotalsTransportInput? _totalsTransportInput;
 
+    // A pure equality proof for one Enter, never permission to write.
+    // The existing transport owner fences visit/load/session/nonce/cursor.
+    private sealed record TotalsArticleProof(TotalsTransportInput Transport, string Column,
+        SqlServerCostTotals.OwnedTotals Read);
+
+    private TotalsArticleProof? CaptureProvenTotalsArticle(TotalsTransportInput transport,string column) =>
+        _totalsPublishedRead is {} read && ReferenceEquals(read.Totals,_costTotalsData) &&
+        ReferenceEquals(read.Totals,_totalsShownData) && ReferenceEquals(read.Original,transport.Original) &&
+        ReferenceEquals(read.Cursor,_totalsPublishedCursor) && transport.OwnerCurrent() &&
+        PlainTotalsArticle(transport.Row,column)==transport.Article ? new(transport,column,read) : null;
+
+    private bool OpeningArticleMatches(CostTotalsData? data,TotalsRow row,string column,SqlTotalsArticleOriginal original,
+        SqlTotalsArticle article,TotalsArticleProof? proof=null)
+    {
+        if (data is null) return false;
+        if (proof is not null && ReferenceEquals(proof.Transport.Row,row) && proof.Column==column &&
+            proof.Transport.Article==article && ReferenceEquals(proof.Transport.Original,original) &&
+            ReferenceEquals(proof.Read,_totalsPublishedRead) && ReferenceEquals(proof.Read.Totals,data) &&
+            ReferenceEquals(data,_costTotalsData) && ReferenceEquals(data,_totalsShownData) && ReferenceEquals(proof.Read.Cursor,_totalsPublishedCursor) &&
+            proof.Transport.OwnerCurrent()) return true;
+        using var phase=TotalsGrid is {} grid ? GridEditInteraction.MeasureInputPhase(grid,"totals_opening_article_match") : null;
+        return data.MatchesShownArticle(row.Key,column,original.Value(article));
+    }
+
     // This is a label, never a Totals input, SQL preimage or computed total.
     private sealed record TotalsPendingDisplay(TotalsRow Row)
     {
@@ -217,12 +241,12 @@ public partial class EstimateView
                 ? last : null;
     }
 
-    private bool TotalsArticleBurstField(TotalsRow row, string column) => (column is "cost" or "sell") &&
+    private bool TotalsArticleBurstField(TotalsRow row, string column,TotalsArticleProof? proof=null) => (column is "cost" or "sell") &&
         _doc is { Kind: "kp", IsStage: false } && !_inlineStagesOn &&
         _estimate is { Locked: false, MoneyFromStages: false } && _scopedTotalsGridOriginal is
             { StageGroup: false, Locked.Value: false } original &&
         PlainTotalsArticle(row, column) is { } article && ScopedArticleAvailable(original, article) &&
-        _costTotalsData?.MatchesShownArticle(row.Key, column, original.Value(article)) == true &&
+        OpeningArticleMatches(_costTotalsData,row,column,original,article,proof) &&
         _totalsFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true &&
         (_scopedCellBurst?.Accepted.Any(i => i.Field == TotalsField(row.Key, column)) != true || PendingArticlePredecessor(row,column) is not null);
 
@@ -243,9 +267,9 @@ public partial class EstimateView
         (burst.Running || _saveAwaitingReadback) && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
         ScopedCellBurstCurrent(burst, "totals"));
 
-    private bool TrySubmitTotalsArticle(TotalsTransportInput transport, string column, string field, decimal? value, string input)
+    private bool TrySubmitTotalsArticle(TotalsTransportInput transport, string column, string field, decimal? value, string input,TotalsArticleProof? proof)
     {
-        if (!transport.Direct || !TotalsArticleBurstField(transport.Row, column) ||
+        if (!transport.Direct || !TotalsArticleBurstField(transport.Row, column,proof) ||
             !ReferenceEquals(transport, _totalsTransportInput) || !transport.Current() ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { IsPartial: false } cursor ||
             _estimate is not { } document || TotalsGrid is not { } grid ||
@@ -293,7 +317,7 @@ public partial class EstimateView
         var connection = _sqlConnectionString; var session = _scopedSession;
         var source = grid.ItemsSource; var visit = _totalsFeedVisit; var load = _totalsLoadVersion;
         return EnqueueScopedBurstInput(burst, transport.Original.ContractId, field, input, "Итоги", prepared,
-            () => BeginTotalsArticlePreview(transport, column, value, burst,root,combined,priorFigures),
+            () => BeginTotalsArticlePreview(transport, column, value, burst,root,combined,priorFigures,proof),
             CaptureCostGridIdleRow(grid, transport.Row, () => !_detached && IsLoaded && _visibleEstimateMode == "totals" &&
                 grid.IsVisible && ReferenceEquals(grid, TotalsGrid) && _sqlConnectionString == connection &&
                 _scopedReadNonce == nonce && _scopedSession == session && visit == _totalsFeedVisit && load == _totalsLoadVersion &&
@@ -314,7 +338,7 @@ public partial class EstimateView
 
     private Action<PendingCellOutcome> BeginTotalsArticlePreview(TotalsTransportInput transport, string column, decimal? amount,
         ScopedCellBurst burst,WarmTotalsRoot? root=null,AcceptedMoneyImage? combined=null,
-        (int Count,CostTotalsData Paint)? priorFigures=null)
+        (int Count,CostTotalsData Paint)? priorFigures=null,TotalsArticleProof? proof=null)
     {
         var pending = _totalsPendingDisplay ??= new(transport.Row) { Batch = [], Writer = burst, Visit = _totalsFeedVisit };
         var batch = pending.Batch!;
@@ -326,7 +350,7 @@ public partial class EstimateView
         transport.Row.SetPendingDisplay(column, display);
         if (Owned() && transport.OwnerCurrent()) PreviewDirectTotalsTiles(transport, column, amount, pending, Owned,
             priorFigures?.Paint ?? root?.Paint,priorFigures?.Count ?? root?.Image.MixedArticleCount ?? 0,
-            root is not null,priorFigures is not null);
+            root is not null,priorFigures is not null,proof);
         if (root is not null && combined is not null && _acceptedCellTab is { } tab && ReferenceEquals(tab.Burst,burst) &&
             Owned() && root.Basis() && OwnsMixedArticlePublication(burst,root.Read))
         {
@@ -356,7 +380,7 @@ public partial class EstimateView
     // Never project those from this table, or change which writer/Undo is used.
     private void PreviewDirectTotalsTiles(TotalsTransportInput transport, string column, decimal? amount,
         TotalsPendingDisplay pending, Func<bool> isOwned,CostTotalsData? prefix=null,int alreadyPainted=0,
-        bool includesRoot=false,bool priorExactFrame=false)
+        bool includesRoot=false,bool priorExactFrame=false,TotalsArticleProof? proof=null)
     {
         pending.ExactFiguresCurrent = pending.HiddenArticleFrameCurrent = null;
         pending.PreparedFigures=null;
@@ -416,7 +440,7 @@ public partial class EstimateView
             }
             if (RenderTotalsTiles(preview, view, cost, sell, CurrentDisplay) && rowsReady &&
                 transport.Direct && OrdinaryEstimateMoneyOwner && _doc.CompanyId is null &&
-                data.MatchesShownArticle(transport.Row.Key, column, transport.Original.Value(transport.Article)))
+                OpeningArticleMatches(data,transport.Row,column,transport.Original,transport.Article,proof))
             {
                 var visit = _totalsFeedVisit; var owner = _scopedCursor; var nonce = _scopedReadNonce;
                 bool SameFrame() => isOwned() && SameDisplay() && ReferenceEquals(owner,_scopedCursor) && nonce==_scopedReadNonce && !_detached;
@@ -537,7 +561,10 @@ public partial class EstimateView
         {
             if (transport.Direct && TotalsArticleBurstField(transport.Row, column))
             {
-                if (TrySubmitTotalsArticle(transport, column, field, value, input) || _scopedCellBurst is not null) return;
+                // The preflight just proved the immutable native article. Reuse
+                // only this exact publication for the remaining checks of this Enter.
+                var proof=CaptureProvenTotalsArticle(transport,column);
+                if (TrySubmitTotalsArticle(transport, column, field, value, input,proof) || _scopedCellBurst is not null) return;
                 // Unsupported first input retains the original protected single-command route.
             }
             var grid = TotalsGrid!;

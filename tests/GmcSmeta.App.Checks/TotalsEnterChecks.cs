@@ -15,6 +15,11 @@ internal static class TotalsEnterChecks
 {
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_TOTALS_ARTICLE_PROOF_CHECK") == "1")
+        {
+            foreach (var end in new[] { "confirm", "reject", "unknown" }) Scenario(articleProof:end);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_TOTALS_MIXED_FRAME_CHECK") == "1")
         {
             foreach (var frame in new[] { "intact", "displaced", "unproved" }) Scenario(mixedFrame:frame);
@@ -33,7 +38,7 @@ internal static class TotalsEnterChecks
         Scenario(discardDraft:true); Scenario(failedDraft:true,reject:true);Scenario(failedDraft:true,unknown:true);Scenario(); Scenario(reject:true); Scenario(unknown:true); Scenario(locked:true); Scenario(linked:true); Scenario(headerSource:true);
     }
 
-    private static void Scenario(bool reject=false,bool unknown=false,bool locked=false,bool linked=false,bool headerSource=false,bool discardDraft=false,bool failedDraft=false,string? articleFrame=null,string? mixedFrame=null)
+    private static void Scenario(bool reject=false,bool unknown=false,bool locked=false,bool linked=false,bool headerSource=false,bool discardDraft=false,bool failedDraft=false,string? articleFrame=null,string? mixedFrame=null,string? articleProof=null)
     {
         const int id=27, obj=14;
         var header=new ContractTotals(id,"kp","kp",0,100,10,117,117,0,1,4,3);
@@ -44,7 +49,7 @@ internal static class TotalsEnterChecks
         using var h=new ScopedEnterHarness(doc);
         var page=h.Page;
         h.Window.Activate();
-        if (discardDraft || articleFrame is not null || mixedFrame is not null)
+        if (discardDraft || articleFrame is not null || mixedFrame is not null || articleProof is not null)
         {
             // No published document during initial selection: do not start a DB read.
             h.Set("_estimate",null);
@@ -104,7 +109,7 @@ internal static class TotalsEnterChecks
             {
                 batch.Add(New(cellType,rows[key],"sell",value));
                 var transport=New(inputType,rows[key],sellColumn,original,kind,true,owns,owns,owns);
-                project.Invoke(page,[transport,"sell",value,pending,owns,basis,count,true,exact]);
+                project.Invoke(page,[transport,"sell",value,pending,owns,basis,count,true,exact,null]);
             }
             Paint("pnr",SqlTotalsArticle.PnrAmount,13m,root,0,false);
             var prefix=root.PreviewLine("pnr","sell",13m);
@@ -172,6 +177,71 @@ internal static class TotalsEnterChecks
                 {RoutedEvent=TextCompositionManager.PreviewTextInputEvent};
             cell.RaiseEvent(args); grid.UpdateLayout();
             return args.Handled && cell.IsEditing && GridEditInteraction.FindTextEditor(cell) is { } editor && editor.Text==input;
+        }
+        if (articleProof is not null)
+        {
+            var type=typeof(EstimateView);
+            var baseline=data.ArticleSubtotals().Sell;
+            var subtotal=baseline;
+            const string matchPhase="totals_opening_article_match";
+            var openingMatches=0;
+            void Observe(string phase,double elapsed) { if(phase==matchPhase) openingMatches++; }
+            foreach (var item in new[] { (Key:"pnr",Kind:SqlTotalsArticle.PnrAmount,Before:3m,After:13m),
+                (Key:"trans",Kind:SqlTotalsArticle.TransportAmount,Before:4m,After:24m) })
+            {
+                Check(Type(Select(item.Key,"sell"),item.After.ToString()),"next independent article editor");
+                if(item.Key=="pnr")
+                {
+                    // Same native publication -> no second computation; a new
+                    // publication token with identical figures still requires proof.
+                    var transport=h.Get("_totalsTransportInput")!;
+                    var matches=type.GetMethod("OpeningArticleMatches",priv)!;
+                    var capture=type.GetMethod("CaptureProvenTotalsArticle",priv)!;
+                    var args=new object?[]{data,rows[item.Key],"sell",original,item.Kind,null};
+                    using(GridEditInteraction.ObserveInputPhases(grid,Observe))
+                    {
+                        openingMatches=0;
+                        Check((bool)matches.Invoke(page,args)! && openingMatches==1,"native opening proof");
+                        args[^1]=capture.Invoke(page,[transport,"sell"]);
+                        Check(args[^1] is not null && (bool)matches.Invoke(page,args)! && openingMatches==1,"same cut recomputed");
+                        h.Set("_totalsPublishedRead",pub with {});
+                        try { Check((bool)matches.Invoke(page,args)! && openingMatches==2,"displaced publication reused proof"); }
+                        finally { h.Set("_totalsPublishedRead",pub); }
+                    }
+                }
+                openingMatches=0;
+                using(GridEditInteraction.ObserveInputPhases(grid,Observe)) ScopedEnterHarness.Enter(grid);
+                Check(openingMatches==1,"one opening equality check per Enter, got "+openingMatches);
+                subtotal+=item.After-item.Before;
+                ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"held first writer");
+                Check(rows[item.Key].SellDisplay==Money.Format(item.After) &&
+                    rows["total"].SellDisplay==Money.Format(subtotal) && view.TotalsTileSellValue.Text==Money.Format(subtotal) &&
+                    ReferenceEquals(grid.ItemsSource,source),"stale dependent figures or wrong source");
+            }
+            if(articleProof=="confirm")
+            {
+                var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+                for(var i=0;i<2;i++)
+                {
+                    ScopedEnterHarness.Wait(()=>h.Submitted.Length==i+1,"next exact receipt");
+                    var command=h.Submitted[i];var change=command.Intent.Changes.Single();
+                    Check(change.Target.Field==(i==0?"pnr_amount":"transport_amount") &&
+                        change.Expected.MatchesNative(i==0?3d:4d) && change.Desired.MatchesNative(i==0?13d:24d),"native FIFO changed");
+                    h.AckNext();
+                    ScopedEnterHarness.Wait(()=>history.Any(step=>ReferenceEquals(step.Command,command) &&
+                        SqlWriteReceipt.IsConfirmed(h.Session,command.Intent,step.Result)),"own confirmed receipt");
+                }
+            }
+            else
+            {
+                h.RejectNext(articleProof=="unknown");
+                ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"definitive failure or unknown");
+                Check(h.Submitted.Length==1 && ((System.Collections.IList)h.Get("_scopedUndo")!).Count==0 &&
+                    rows["total"].SellDisplay==Money.Format(baseline) && view.TotalsTileSellValue.Text==Money.Format(baseline),
+                    "stale preview, fabricated history or suffix replay");
+            }
+            Console.WriteLine("PASS Totals native opening article proof: "+articleProof+"; one check per Enter, displaced proof reruns");
+            return;
         }
         if (articleFrame is not null)
         {
