@@ -384,6 +384,11 @@ internal static class RuntimeInputBurstChecks
                 throw new InvalidOperationException("Twin localized input requires its explicit run selector");
             if(twinLocale)RuntimePhysicalInputChecks.RequireTwinLocaleTarget(builder,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),
                 Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),int.Parse(Env("GMC_COST_DOCUMENT")));
+            bool twinHistoryPeer=RuntimePhysicalInputChecks.TwinHistoryPeerRequested;
+            if(!twinHistoryPeer && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TwinHistoryPeerFlag)))
+                throw new InvalidOperationException("Twin sale history peer requires its explicit run selector");
+            if(twinHistoryPeer)RuntimePhysicalInputChecks.RequireTwinHistoryPeerTarget(builder,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),
+                Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),int.Parse(Env("GMC_COST_DOCUMENT")));
             bool twinInvalid=RuntimePhysicalInputChecks.TwinInvalidRequested;
             if(!twinInvalid && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TwinInvalidFlag)))
                 throw new InvalidOperationException("Twin invalid input requires its explicit run selector");
@@ -509,7 +514,7 @@ internal static class RuntimeInputBurstChecks
             // The real footer check owns its own UI preferences; never make
             // the operator's hidden totals or persisted layout part of admission.
             if(linkedTrace is not null) EstimateUiSettings.CheckProfileDirectory=linkedTrace.CreatePrivateProfile();
-            else if(physicalMixed || largeOrdinary || clickCommit || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || cacheEviction || kpHeaderCostTabs || childStageRename || naturalOpening || kpNumberMenu || positionOrderWpf || documentCompare || standaloneDiscount || finalQaRateTransfer || finalQaEmptyTrash || finalQaKpArchive || finalQaArea || finalQaDel || finalQaSmrTransfer || finalQaPositionTransfer || finalQaTvinsWork || finalQaTvinsMissingWork || finalQaTvinsSupplier || twinFact || twinTransport || twinFormula || twinLocale || twinInvalid || finalQaMaterialsColor || finalQaMaterialsPlanClear || finalQaBlankInsert ||
+            else if(physicalMixed || largeOrdinary || clickCommit || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || cacheEviction || kpHeaderCostTabs || childStageRename || naturalOpening || kpNumberMenu || positionOrderWpf || documentCompare || standaloneDiscount || finalQaRateTransfer || finalQaEmptyTrash || finalQaKpArchive || finalQaArea || finalQaDel || finalQaSmrTransfer || finalQaPositionTransfer || finalQaTvinsWork || finalQaTvinsMissingWork || finalQaTvinsSupplier || twinFact || twinTransport || twinFormula || twinLocale || twinInvalid || twinHistoryPeer || finalQaMaterialsColor || finalQaMaterialsPlanClear || finalQaBlankInsert ||
                 Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_PAIR_062") is "before" or "after" or "profile-before" or "profile-after" ||
                 RuntimeLargeSummaryWorkInputChecks.SlotPairSide is ("before" or "after") || RuntimeSummaryWorkBurstChecks.Work1Requested)
             {
@@ -542,7 +547,7 @@ internal static class RuntimeInputBurstChecks
             bool warmPlanPair=Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR")=="1";
 
             var opened=Stopwatch.StartNew(); window.RetentionOpen(document); var host=(ContentControl)window.FindName("PageHost");
-            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(linkedTrace is not null || openingOnly || physicalMixed || historicalSale || ordinaryRawSale || acceptedPrewarm || summaryWorkRead || summaryWorkBurst || warmPlanPair || leafStage || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || kpHeaderCostTabs || childStageRename || positionOrderWpf || documentCompare || standaloneDiscount || finalQaRateTransfer || finalQaEmptyTrash || finalQaKpArchive || finalQaArea || finalQaDel || finalQaSmrTransfer || finalQaPositionTransfer || finalQaTvinsWork || finalQaTvinsMissingWork || finalQaTvinsSupplier || twinFact || twinTransport || twinFormula || twinLocale || twinInvalid || finalQaMaterialsColor || finalQaMaterialsPlanClear || finalQaBlankInsert ? 1 : 2500),"real large KP");
+            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(linkedTrace is not null || openingOnly || physicalMixed || historicalSale || ordinaryRawSale || acceptedPrewarm || summaryWorkRead || summaryWorkBurst || warmPlanPair || leafStage || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || kpHeaderCostTabs || childStageRename || positionOrderWpf || documentCompare || standaloneDiscount || finalQaRateTransfer || finalQaEmptyTrash || finalQaKpArchive || finalQaArea || finalQaDel || finalQaSmrTransfer || finalQaPositionTransfer || finalQaTvinsWork || finalQaTvinsMissingWork || finalQaTvinsSupplier || twinFact || twinTransport || twinFormula || twinLocale || twinInvalid || twinHistoryPeer || finalQaMaterialsColor || finalQaMaterialsPlanClear || finalQaBlankInsert ? 1 : 2500),"real large KP");
             var page=(EstimateView)host.Content;
             Console.WriteLine($"OPEN document={document} row_weight={page.CacheRowWeight} elapsed_ms={opened.Elapsed.TotalMilliseconds:F1} utc={DateTime.UtcNow:O}");
             if(linkedTrace is not null)return RuntimePhysicalInputChecks.RunLinkedTrace(page,cs,lease.Nonce,linkedTrace);
@@ -581,6 +586,12 @@ internal static class RuntimeInputBurstChecks
             {
                 var previousColumnProfile=TableColumnMenu.TestProfileDirectory;
                 try{TableColumnMenu.TestProfileDirectory=EstimateUiSettings.CheckProfileDirectory;return RuntimePhysicalInputChecks.RunTwinLocale(page,cs,lease.Nonce,document);}
+                finally{TableColumnMenu.TestProfileDirectory=previousColumnProfile;}
+            }
+            if(twinHistoryPeer)
+            {
+                var previousColumnProfile=TableColumnMenu.TestProfileDirectory;
+                try{TableColumnMenu.TestProfileDirectory=EstimateUiSettings.CheckProfileDirectory;return RuntimePhysicalInputChecks.RunTwinHistoryPeer(page,cs,lease.Nonce,document);}
                 finally{TableColumnMenu.TestProfileDirectory=previousColumnProfile;}
             }
             if(twinInvalid)
