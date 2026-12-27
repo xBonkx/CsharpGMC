@@ -724,6 +724,77 @@ internal static class SqlPlainPositionRead
     internal static string IndependentMaterialPriceReceiptEligibility(SqlPositionNumericField field) =>
         IndependentMaterialPriceEligibility(field,holdFact:true)+" "+ActiveKpArchive+" "+NoAgreementMapping;
 
+    private static readonly string MaterialPricePlanFlag = "CASE WHEN "+MaterialFactAbsent(false)+
+        " THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END";
+
+    // Large company Summary openings (and equivalent readback selections)
+    // previously repeated the incoming-edge anti scans inside a wide VALUES
+    // projection. Materialize only bounded numeric keys and each exact
+    // global incoming reference once. None of these edges may be scoped to
+    // the displayed contract: a foreign incoming reference still vetoes it.
+    private const string MaterialPriceRequestedKeys = """
+        DECLARE @materialPriceTargets TABLE (ordinal int PRIMARY KEY CLUSTERED,contract_id bigint NOT NULL,position_id bigint NOT NULL);
+        INSERT INTO @materialPriceTargets (ordinal,contract_id,position_id)
+        SELECT requested.ordinal,requested.contract_id,requested.position_id
+        FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal);
+        DECLARE @materialPriceBlocked TABLE (id bigint PRIMARY KEY);
+        INSERT INTO @materialPriceBlocked (id)
+        SELECT k.position_id FROM @materialPriceTargets k INNER HASH JOIN dbo.positions ch ON ch.parent_id=k.position_id
+        UNION
+        SELECT k.position_id FROM @materialPriceTargets k INNER HASH JOIN dbo.positions ch ON ch.stage_src=k.position_id
+        UNION
+        SELECT k.position_id FROM @materialPriceTargets k JOIN dbo.act_lines al ON al.position_id=k.position_id
+        UNION
+        SELECT k.position_id FROM @materialPriceTargets k JOIN dbo.shipment_lines sl ON sl.position_id=k.position_id
+        UNION
+        SELECT k.position_id FROM @materialPriceTargets k JOIN dbo.movements m ON m.position_id=k.position_id;
+        DECLARE @materialPriceEligible TABLE (ordinal int PRIMARY KEY CLUSTERED,position_id bigint NOT NULL,epoch uniqueidentifier NULL,plan_allowed bit NOT NULL);
+        """;
+
+    // Exposed internally for exact old/new native Snapshot comparison. There
+    // is still precisely one returned result and one provider round trip.
+    internal static string IndependentMaterialPriceReadSql(bool companyOwner,bool bounded)
+    {
+        var sql=WithSchema32Eligibility(CandidateSql)
+            .Replace(PlainPositionEligibility,IndependentMaterialPriceEligibility(SqlPositionNumericField.SalePrice,false),StringComparison.Ordinal)
+            .Replace("{{lockPredicate}}","AND ISNULL(p.out_of_kp,0)=0",StringComparison.Ordinal)
+            .Replace("{{value}}","CAST(NULL AS nvarchar(max))",StringComparison.Ordinal)
+            .Replace("{{extra}}",",p.price,p.purchase_price,p.formulas,"+MaterialPricePlanFlag+",p.extra_json",StringComparison.Ordinal);
+        if(companyOwner)sql=sql.Replace("c.company_id IS NULL",CompanyWorkOwnerPredicate,StringComparison.Ordinal);
+        if(!bounded || !companyOwner)return sql;
+        const string order="ORDER BY requested.ordinal;";
+        int source=sql.IndexOf(KeyedPositions,StringComparison.Ordinal);
+        int tail=sql.IndexOf(order,StringComparison.Ordinal);
+        if(source<1 || tail<=source)throw new InvalidOperationException("Expected exact material-price read template.");
+        // All owner, epoch, schema, archive, contract-link and row-shape
+        // predicates remain in the native narrow proof; only these five
+        // exact NOT EXISTS tests become a single distinct numeric map.
+        var eligibility=sql[source..tail]
+            .Replace(KeyedPositions,"FROM @materialPriceTargets requested JOIN dbo.positions p ON p.id=requested.position_id",StringComparison.Ordinal)
+            .Replace(SplitIndependentIncomingEdges(NoIncomingPosition),"NOT EXISTS(SELECT 1 FROM @materialPriceBlocked b WHERE b.id=p.id)",StringComparison.Ordinal)
+            .Replace("AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)","",StringComparison.Ordinal)
+            .Replace("AND "+NoShipmentHistory,"",StringComparison.Ordinal)
+            .Replace("AND "+NoMovementHistory,"",StringComparison.Ordinal);
+        // The plan bit is captured together with eligibility. SQL NULL fact
+        // means absent; zero is still a fact. Do not fetch a formula/text
+        // or alter the material-price receipt's independent locking checks.
+        var narrow="INSERT INTO @materialPriceEligible (ordinal,position_id,epoch,plan_allowed) "+
+            "SELECT requested.ordinal,p.id,pm.epoch,"+MaterialPricePlanFlag+" "+eligibility+";\n";
+        // Same immutable Snapshot; these PKs were already proved by the
+        // eligibility statement. Fetch native (unconverted) owner and system
+        // display names and position values in original ordinal order, with
+        // no wide join to history tables or repeated correlated guard.
+        var projected=sql[..source]
+            .Replace("pm.epoch","requested.epoch AS epoch",StringComparison.Ordinal)
+            .Replace(MaterialPricePlanFlag,"CAST(requested.plan_allowed AS bit)",StringComparison.Ordinal);
+        return MaterialPriceRequestedKeys+"\n"+narrow+projected+"""
+            FROM @materialPriceEligible requested INNER LOOP JOIN dbo.positions p ON p.id=requested.position_id
+            INNER LOOP JOIN dbo.systems sy ON sy.id=p.system_id
+            INNER LOOP JOIN dbo.contracts c ON c.id=sy.contract_id
+            ORDER BY requested.ordinal;
+            """;
+    }
+
     // One Snapshot query for both missing material price operands (the same
     // CandidateSql identity and logical map, no supplier join). The optional
     // plan is emitted only where the physical fact is absent.
@@ -736,13 +807,7 @@ internal static class SqlPlainPositionRead
                 targets.Any(t=>t.ContractId!=numericOwner.ContractId)))
             throw new SqlWriteDependencyException("Exact displayed material-price owner required.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
-        var sql=WithSchema32Eligibility(CandidateSql)
-            .Replace(PlainPositionEligibility,IndependentMaterialPriceEligibility(SqlPositionNumericField.SalePrice,false),StringComparison.Ordinal)
-            .Replace("{{lockPredicate}}","AND ISNULL(p.out_of_kp,0)=0",StringComparison.Ordinal)
-            .Replace("{{value}}","CAST(NULL AS nvarchar(max))",StringComparison.Ordinal)
-            .Replace("{{extra}}",",p.price,p.purchase_price,p.formulas,CASE WHEN "+MaterialFactAbsent(false)+
-                " THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END,p.extra_json",StringComparison.Ordinal);
-        if(numericOwner is not null)sql=sql.Replace("c.company_id IS NULL",CompanyWorkOwnerPredicate,StringComparison.Ordinal);
+        var sql=IndependentMaterialPriceReadSql(numericOwner is not null,targets.Count>64);
         return ReadCore(conn,tx,targets,sql,(reader,contract,position)=>
         {
             budget.ChargeIdentity(reader);budget.Charge(reader,13);
