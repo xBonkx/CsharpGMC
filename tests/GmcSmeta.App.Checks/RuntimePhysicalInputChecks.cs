@@ -44,6 +44,7 @@ internal static partial class RuntimePhysicalInputChecks
         internal ChaosRefusal? ChaosEditorRefusal;
         internal ChaosQuantityShape? ChaosSummaryQuantityShape;
         internal Guid OperationId;
+        internal PriceSeriesObservation? RowPrice;
         internal object? NativeBefore;
         internal int CommitEvents,PreviousEnterIndex;
         internal double QueueMs,ScrollMs,ClickMs=double.NaN,FirstSymbolMs=double.NaN,InputMs=double.NaN,NextMs=double.NaN,EnterMs=double.NaN;
@@ -269,6 +270,8 @@ internal static partial class RuntimePhysicalInputChecks
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
         var chaos=ReadChaosSeed();
+        var rowPrices=ReadPriceSeriesFixture(connection,nonce,document);
+        bool verifiedCampaign=chaos.HasValue||rowPrices is not null;
         bool anchoredChaos=chaos==ChaosAnchorSeed;
         if(anchoredChaos&&(document!=20066||
             Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID")!="853ab4fc-b107-4650-aefd-1768f34b821e"||
@@ -299,7 +302,7 @@ internal static partial class RuntimePhysicalInputChecks
         // method, change a guard, or re-submit an uncertain write.
         object? State(string key)=>typeof(EstimateView).GetField(key,BindingFlags.Instance|BindingFlags.NonPublic)?.GetValue(page);
         bool Unsafe()=>State("_scopedUnresolved") is not null || State("_saveError") is not null || State("_serverConflict") is true ||
-            chaos.HasValue&&(State("_scopedQueue") is ContractCellSaveQueue q&&(q.Blocked||q.FirstFailure is not null)||
+            verifiedCampaign&&(State("_scopedQueue") is ContractCellSaveQueue q&&(q.Blocked||q.FirstFailure is not null)||
                 State("_cellSaveQueue") is ContractCellSaveQueue legacy&&(legacy.Blocked||legacy.FirstFailure is not null));
         void DiagnosticSnapshot(string tab,string phase,int index)=>PrintGuardState(page,State,tab,phase,index);
 
@@ -307,12 +310,21 @@ internal static partial class RuntimePhysicalInputChecks
             throw new InvalidOperationException("The mounted document is not the selected editable test KP");
 
         Guid chaosSession=Guid.Empty;
-        if(chaos is int runSeed)
+        if(verifiedCampaign)
         {
             chaosSession=State("_scopedSession") is Guid session?session:Guid.Empty;
             if(chaosSession==Guid.Empty||Unsafe()||!Idle())throw new InvalidOperationException("Chaos preflight has no settled exact owner/session");
-            ClaimChaos(document,runSeed);
-            Console.WriteLine($"CHAOS_CAMPAIGN seed={runSeed} document={document} no_retry=True routed=True");
+            if(rowPrices is not null)
+            {
+                RequirePriceSeriesFresh(rowPrices,connection,nonce,owner,State,chaosSession);
+                ClaimChaos(document,0); // unique existing disposable-campaign consumption marker
+                Console.WriteLine($"ROW_PRICE_CAMPAIGN document={document} system={rowPrices.System} native_eligible={rowPrices.Roots.Length} no_retry=True routed=True");
+            }
+            else if(chaos is int runSeed)
+            {
+                ClaimChaos(document,runSeed);
+                Console.WriteLine($"CHAOS_CAMPAIGN seed={runSeed} document={document} no_retry=True routed=True");
+            }
         }
         // Only this off-screen fixture window is activated. All input events
         // below are routed to its own WPF cell, never the OS/global input queue.
@@ -393,12 +405,14 @@ internal static partial class RuntimePhysicalInputChecks
         int totalsVisits=0,editTabs=0;
         Dictionary<(long Id,string Field),object?>? previousAnchors=null;
         object?[][]? originalAnchorProcurement=null;
+        int rowPriceReceipts=0,rowPriceCompleted=0;
+        var rowPriceExpected=rowPrices?.Roots.ToDictionary(id=>id,_=>0d);
         foreach(var tab in tabs)
         {
             if(Unsafe())return 1;
             var open=Stopwatch.StartNew();
             var tabButton=(RadioButton)page.FindName(tab+"ModeTab");
-            if(chaos.HasValue&&(!tabButton.IsEnabled||!tabButton.IsVisible))
+            if(verifiedCampaign&&(!tabButton.IsEnabled||!tabButton.IsVisible))
             {Console.WriteLine($"CHAOS_TAB {tab} ready=False reason=actual_tab_unavailable");failed=true;continue;}
             tabButton.IsChecked=true;
             try
@@ -411,7 +425,7 @@ internal static partial class RuntimePhysicalInputChecks
             {Console.WriteLine($"PHYSICAL_TIMEOUT {tab} phase=open ms={open.Elapsed.TotalMilliseconds:F1} failure={ex.Message}");return 1;}
             if(Unsafe())return 1;
             editTabs++;
-            if(tab=="Estimate" && page.FindName("PurchaseToggle") is CheckBox purchase && purchase.IsEnabled)
+            if(rowPrices is null&&tab=="Estimate" && page.FindName("PurchaseToggle") is CheckBox purchase && purchase.IsEnabled)
                 purchase.IsChecked=true;
             page.UpdateLayout();
             var grid=tab=="Estimate"?(DataGrid)page.FindName("EstimateGrid"):
@@ -466,7 +480,19 @@ internal static partial class RuntimePhysicalInputChecks
             // columns are reported as uncovered, never guessed or auto-enabled.
             var noteField=tab=="Estimate"?"note":tab=="Materials"?"cost_note":null;
             bool includeNotes=(strict||chaos.HasValue) && noteField is not null && columns.ContainsKey(noteField);
-            if(sameRoot)
+            PriceSeriesPlan? pricePlan=null;
+            if(rowPrices is not null)
+            {
+                pricePlan=PlanPriceSeries(rowPrices,tab,grid,columns,State);
+                if(pricePlan is null){failed=true;continue;} // measured longest mounted run reported; no skipped heading or fabricated next row
+                for(int i=0;i<NumericQuota;i++)
+                {
+                    long id=pricePlan.Ids[i];
+                    if(!used.Add(id))throw new InvalidOperationException("Repeated contiguous price target");
+                    slots.Add(new(i+1,"price",id,true));
+                }
+            }
+            else if(sameRoot)
             {
                 // Three successive real editors on each of ten independent roots.
                 // Keep the first known reproduced root visible when possible; no
@@ -500,12 +526,14 @@ internal static partial class RuntimePhysicalInputChecks
                 Console.WriteLine("CHAOS_PLAN "+tab+" "+string.Join('|',slots.Select(s=>$"{s.Index}:{s.Id}:{s.Field}")));
             }
             int extraText=includeNotes?3:0;
-            Console.WriteLine($"PHYSICAL_PLAN {tab} numeric={NumericQuota} text={(financialRoots?0:TextQuota+extraText)} financial_roots={financialRoots} same_root={sameRoot} repeat_field={repeatField} unique_roots={used.Count} "+
+            Console.WriteLine($"PHYSICAL_PLAN {tab} numeric={NumericQuota} text={(rowPrices is not null||financialRoots?0:TextQuota+extraText)} financial_roots={financialRoots} same_root={sameRoot} repeat_field={repeatField} unique_roots={used.Count} "+
                 $"actual_candidates={roots.Length} existing_null_fact_preferred={used.Count(preferred.Contains)} columns={string.Join('|',columns.Keys)}");
             // Native baseline/verification SQL is explicitly outside the timed UI
             // loop; existing NULL-fact procurement and formulas do not filter rows.
-            var before=ReadNative(connection,nonce,document,used,includeNotes:includeNotes,includeCatalog:anchoredChaos);
-            var chaosBefore=chaos.HasValue?ChaosJournal(connection,nonce,chaosSession):null;
+            var before=ReadNative(connection,nonce,document,pricePlan?.Ids.AsEnumerable()??used,includeNotes:includeNotes||rowPrices is not null,includeCatalog:anchoredChaos||rowPrices is not null);
+            var chaosBefore=verifiedCampaign?ChaosJournal(connection,nonce,chaosSession):null;
+            var priceFrame=rowPrices is not null?CapturePriceSeries(rowPrices,pricePlan!,connection,nonce,State,before,rowPriceReceipts,rowPriceExpected!):null;
+            if(pricePlan is not null&&!PositionFirstPrice(tab,grid,columns["price"],pricePlan)){failed=true;continue;}
             object?[][]? anchorProcurement=null;
             object? anchorBurst=null;
             if(anchoredChaos)
@@ -518,7 +546,7 @@ internal static partial class RuntimePhysicalInputChecks
                 originalAnchorProcurement??=anchorProcurement;
                 Console.WriteLine($"CHAOS_ANCHOR_PLAN {tab} prior={ChaosAnchorA} target={ChaosAnchorB} field={anchorLabel} exact_native=True absent_procurement=True current_catalog={before[(ChaosAnchorB,"catalog_item_id")]}");
             }
-            if(chaos.HasValue&&!Equals(State("_scopedSession"),chaosSession))throw new InvalidOperationException("Chaos session changed before gestures");
+            if(verifiedCampaign&&!Equals(State("_scopedSession"),chaosSession))throw new InvalidOperationException("Chaos session changed before gestures");
             var samples=new List<Sample>(slots.Count);
             var priorChanges=new Dictionary<long,List<SqlWriteChange>>();
             var previousReservations=new Dictionary<long,object>();
@@ -534,8 +562,9 @@ internal static partial class RuntimePhysicalInputChecks
             var financialQueues=new HashSet<object>(ReferenceEqualityComparer.Instance);
             // Keep the actual accepted FIFO references, like the financial proof.
             // A 39-gesture chaos run intentionally exceeds the bounded Undo stack.
-            var chaosBursts=chaos.HasValue?new HashSet<object>(ReferenceEqualityComparer.Instance):null;
-            long previousEnter=0;
+            var chaosBursts=verifiedCampaign?new HashSet<object>(ReferenceEqualityComparer.Instance):null;
+            long previousEnter=0,previousEnterReturn=0;
+            var priceViewport=pricePlan is not null?GridViewportOffsets.FindScrollViewer(grid):null;
             int previousEnterIndex=0;
             bool firstBlockedLogged=false;
             string stamp=DateTime.UtcNow.ToString("HHmmssfff",CultureInfo.InvariantCulture);
@@ -544,10 +573,10 @@ internal static partial class RuntimePhysicalInputChecks
             {
                 var sample=new Sample(slot);samples.Add(sample);
                 if(Unsafe())
-                {sample.Reason="unresolved_prior_write_never_replay";if(!chaos.HasValue)Log(tab,sample);continue;}
+                {sample.Reason="unresolved_prior_write_never_replay";if(!verifiedCampaign)Log(tab,sample);if(pricePlan is not null)break;continue;}
                 if(slot.Id<=0 || !columns.TryGetValue(slot.Field,out var column) ||
                     !before.TryGetValue((slot.Id,slot.Field),out var prior))
-                {sample.Reason="missing_distinct_root_column_or_native_baseline";if(!chaos.HasValue)Log(tab,sample);continue;}
+                {sample.Reason="missing_distinct_root_column_or_native_baseline";if(!verifiedCampaign)Log(tab,sample);if(pricePlan is not null)break;continue;}
                 if(repeatField&&priorChanges.TryGetValue(slot.Id,out var ownPrior))
                 {
                     var sameField=ownPrior.Where(c=>c.Target.Field==slot.Field).ToArray();
@@ -560,7 +589,7 @@ internal static partial class RuntimePhysicalInputChecks
                 }
                 else sample.Input=InputFor(slot,prior,stamp);
                 sample.NativeBefore=prior;
-                if(!chaos.HasValue)Console.WriteLine($"PHYSICAL_REQUEST {tab} index={slot.Index} row={slot.Id} field={slot.Field} numeric={slot.Numeric} known_repro={slot.Known} utc={DateTime.UtcNow:O}");
+                if(!verifiedCampaign)Console.WriteLine($"PHYSICAL_REQUEST {tab} index={slot.Index} row={slot.Id} field={slot.Field} numeric={slot.Numeric} known_repro={slot.Known} utc={DateTime.UtcNow:O}");
                 dispatchPhases?.Prepare(sample);
                 sample.ViewportFitObserved=nativeDiagnostic&&chaos.HasValue;
                 // The observer runs only during the already existing queued
@@ -577,10 +606,13 @@ internal static partial class RuntimePhysicalInputChecks
                     queueFitObserver?.Dispose();
                     dispatchPhases?.End();
                     if(Unsafe()){sample.Reason="unresolved_before_gesture";return;}
-                    var matches=grid.Items.Cast<object>().Where(r=>PhysicalId(r)==slot.Id).Take(2).ToArray();
+                    if(pricePlan is not null&&!Equals(State("_scopedSession"),chaosSession)){sample.Reason="price_series_owner_retired";return;}
+                    var matches=pricePlan is null?grid.Items.Cast<object>().Where(r=>PhysicalId(r)==slot.Id).Take(2).ToArray():
+                        PriceSeriesCurrentRow(grid,pricePlan,slot.Index) is {} consecutive?new[]{consecutive}:Array.Empty<object>();
                     if(matches is not [var row]){sample.Reason="target_projection_missing_or_ambiguous";return;}
                     var cell=ScopedEnterHarness.VisibleCell(grid,row,column);
                     sample.InitiallyVisible=cell is not null;
+                    if(pricePlan is not null)sample.RowPrice=new(){BeforeInputV=priceViewport?.VerticalOffset??double.NaN,BeforeInputH=priceViewport?.HorizontalOffset??double.NaN};
                     if(cell is null)
                     {
                         using var scrollFitObserver=sample.ViewportFitObserved?GridEditInteraction.ObserveInputPhases(grid,sample.ScrollViewportFit):null;
@@ -601,6 +633,11 @@ internal static partial class RuntimePhysicalInputChecks
                     }
                     if(cell is null){sample.Reason="target_not_actually_visible_after_scroll";return;}
                     sample.VisibleAtInput=true;
+                    if(sample.RowPrice is {} priceInput)
+                    {
+                        priceInput.AutoAtInput=slot.Index>1&&ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,column)&&
+                            cell.IsKeyboardFocusWithin&&!cell.IsEditing&&GridEditInteraction.EditingCellContent(grid) is null;
+                    }
                     var source=grid.ItemsSource;
                     bool Current()=>ReferenceEquals(grid.ItemsSource,source) && ReferenceEquals(grid.CurrentCell.Item,row) &&
                         ReferenceEquals(grid.CurrentCell.Column,column) && ReferenceEquals(cell.DataContext,row);
@@ -615,7 +652,9 @@ internal static partial class RuntimePhysicalInputChecks
                     if(chaos.HasValue&&tab=="Summary"&&slot.Field=="qty"&&row is EstimateView.SummaryRow summaryQuantityRow)
                         ObserveChaosQuantityShape(page,summaryQuantityRow,sample,State,document);
                     var input=Stopwatch.StartNew();
-                    sample.Clicked=true;GridEditingChecks.Click(cell,1);
+                    // Continue with the real native focused cell if Enter advanced naturally.
+                    // Otherwise observe a user's adjacent click; never assign CurrentCell.
+                    if(sample.RowPrice?.AutoAtInput!=true){sample.Clicked=true;GridEditingChecks.Click(cell,1);}
                     sample.ClickMs=input.Elapsed.TotalMilliseconds;
                     sample.ClickClean=Current() && cell.IsKeyboardFocusWithin && !cell.IsEditing &&
                         GridEditInteraction.EditingCellContent(grid) is null;
@@ -639,6 +678,7 @@ internal static partial class RuntimePhysicalInputChecks
                     sample.InputMs=input.Elapsed.TotalMilliseconds;
                     sample.NextMs=previousEnter==0?double.NaN:Stopwatch.GetElapsedTime(previousEnter).TotalMilliseconds;
                     sample.PreviousEnterIndex=previousEnterIndex;
+                    if(sample.RowPrice is {} priceNext)priceNext.AfterEnterReturnMs=previousEnterReturn==0?double.NaN:Stopwatch.GetElapsedTime(previousEnterReturn).TotalMilliseconds;
                     sample.Ready=firstEvent.Handled && Current() && cell.IsEditing &&
                         editor is {IsKeyboardFocusWithin:true,IsReadOnly:false} && editor.Text==first;
                     if(sample.ChaosSimpleQuantity)sample.ChaosSimpleQuantityHasHint=SummaryQuantityHintDisplayed(page);
@@ -717,10 +757,30 @@ internal static partial class RuntimePhysicalInputChecks
                         Action<string,double>? enterPhase=dispatcherDiagnostic?sample.EnterPhase:null;
                         using var nativeObserver=nativeDiagnostic?new NativeEnterObservation(grid,sample):null;
                         using var enterObserver=nativeDiagnostic?GridEditInteraction.ObserveInputPhases(grid,sample.ColdEditorPhase):null;
+                        if(sample.RowPrice is {} priceBeforeEnter)
+                        {
+                            priceBeforeEnter.BeforeEnterV=priceViewport?.VerticalOffset??double.NaN;priceBeforeEnter.BeforeEnterH=priceViewport?.HorizontalOffset??double.NaN;
+                        }
                         sample.CommitAttempted=true;sample.CommitUtc=DateTime.UtcNow;previousEnter=Stopwatch.GetTimestamp();
                         previousEnterIndex=slot.Index;
                         ScopedEnterHarness.Enter(grid,enterPhase);
-                        sample.EnterMs=Stopwatch.GetElapsedTime(previousEnter).TotalMilliseconds;
+                        if(sample.RowPrice is null)sample.EnterMs=Stopwatch.GetElapsedTime(previousEnter).TotalMilliseconds;
+                        else
+                        {
+                            previousEnterReturn=Stopwatch.GetTimestamp();
+                            sample.EnterMs=Stopwatch.GetElapsedTime(previousEnter,previousEnterReturn).TotalMilliseconds;
+                        }
+                        if(sample.RowPrice is {} priceEnter)
+                        {
+                            priceEnter.ExpectedNext=pricePlan!.Ids[slot.Index];
+                            priceEnter.CurrentAfterEnter=grid.CurrentCell.Item is {} current?PhysicalId(current):0;
+                            priceEnter.SameColumnAfterEnter=ReferenceEquals(grid.CurrentCell.Column,column);
+                            priceEnter.AfterEnterV=priceViewport?.VerticalOffset??double.NaN;priceEnter.AfterEnterH=priceViewport?.HorizontalOffset??double.NaN;
+                            var actualNext=PriceSeriesCurrentRow(grid,pricePlan,slot.Index+1);
+                            var visibleNext=actualNext is null?null:ScopedEnterHarness.VisibleCell(grid,actualNext,column);
+                            priceEnter.NextVisibleAfterEnter=visibleNext is not null;
+                            priceEnter.NextFocusedAfterEnter=actualNext is not null&&ReferenceEquals(grid.CurrentCell.Item,actualNext)&&visibleNext?.IsKeyboardFocusWithin==true;
+                        }
                     }
                     finally{grid.CellEditEnding-=ObserveCommit;}
                     sample.Committed=sample.CommitEvents==1&&!canceled&&!cell.IsEditing &&
@@ -773,36 +833,37 @@ internal static partial class RuntimePhysicalInputChecks
                         }
                     }
                 }));
-                if(!chaos.HasValue&&slot.Index==1)
+                if(!verifiedCampaign&&slot.Index==1)
                     Console.WriteLine($"FIRST_VISIBLE_CLICK {tab} initially_visible={sample.InitiallyVisible} click_only={sample.ClickClean} first_symbol={sample.Ready}");
-                if(!chaos.HasValue)Log(tab,sample);
+                if(!verifiedCampaign)Log(tab,sample);
+                if(pricePlan is not null&&(!sample.Committed||!sample.Immediate))break; // no retry, no hidden skips
                 if(strict&&!firstBlockedLogged&&(!sample.Ready || !sample.Committed))
                 { DiagnosticSnapshot(tab,"first_failed_input",slot.Index);firstBlockedLogged=true; }
                 if(financialRoots&&sample.Committed&&!sample.FinancialLane)break;
             }
             dispatchPhases?.Dispose();
-            if(chaos.HasValue)foreach(var sample in samples)Log(tab,sample);
+            if(verifiedCampaign)foreach(var sample in samples)Log(tab,sample);
             var settle=Stopwatch.StartNew();
-            try{Program.PumpUntil(()=>Idle() || (strict||chaos.HasValue)&&Unsafe(),tab+" physical mixed SQL/readback settle");}
+            try{Program.PumpUntil(()=>Idle() || (strict||verifiedCampaign)&&Unsafe(),tab+" physical mixed SQL/readback settle");}
             catch(TimeoutException ex)
             {
                 Console.WriteLine($"PHYSICAL_TIMEOUT {tab} phase=settle ms={settle.Elapsed.TotalMilliseconds:F1} failure={ex.Message}");
                 if(dispatcherDiagnostic)foreach(var sample in samples)DispatcherWaitPhases.Log(tab,sample);
-                Result(tab,samples,false,financialRoots,financialQueues.Count,extraText);
+                if(pricePlan is not null)PriceSeriesResult(tab,samples,false,false);else Result(tab,samples,false,financialRoots,financialQueues.Count,extraText);
                 if(strict)DiagnosticSnapshot(tab,"settle_timeout",samples.LastOrDefault()?.Slot.Index??0);
                 if(!financialRoots)StrictResult(tab,slots,samples,visibleColumns,hiddenColumns,false);
                 return 1;
             }
-            if((strict||chaos.HasValue)&&Unsafe())
+            if((strict||verifiedCampaign)&&Unsafe())
             {
                 DiagnosticSnapshot(tab,"unsafe_terminal",samples.LastOrDefault()?.Slot.Index??0);
-                Result(tab,samples,false,financialRoots,financialQueues.Count,extraText);
+                if(pricePlan is not null)PriceSeriesResult(tab,samples,false,false);else Result(tab,samples,false,financialRoots,financialQueues.Count,extraText);
                 if(!financialRoots)StrictResult(tab,slots,samples,visibleColumns,hiddenColumns,false);
                 return 1;
             }
             Console.WriteLine($"PHYSICAL_SETTLE {tab} ms={settle.Elapsed.TotalMilliseconds:F1} committed={samples.Count(s=>s.Committed)} unsafe={Unsafe()} utc={DateTime.UtcNow:O}");
             if(dispatcherDiagnostic)foreach(var sample in samples)DispatcherWaitPhases.Log(tab,sample);
-            var after=ReadNative(connection,nonce,document,samples.Where(s=>chaos.HasValue||s.Committed).Select(s=>s.Slot.Id),includeNotes:includeNotes,includeCatalog:anchoredChaos);
+            var after=ReadNative(connection,nonce,document,pricePlan?.Ids.AsEnumerable()??samples.Where(s=>verifiedCampaign||s.Committed).Select(s=>s.Slot.Id),includeNotes:includeNotes||rowPrices is not null,includeCatalog:anchoredChaos||rowPrices is not null);
             var lastInputs=samples.Where(s=>s.Committed).GroupBy(s=>(s.Slot.Id,s.Slot.Field)).ToDictionary(g=>g.Key,g=>g.Last());
             foreach(var sample in samples.Where(s=>s.Committed))
             {
@@ -810,6 +871,19 @@ internal static partial class RuntimePhysicalInputChecks
                 sample.Verified=after.TryGetValue((sample.Slot.Id,sample.Slot.Field),out var observed) &&
                     MatchesNative(sample.Slot.Field,observed,terminal.Input);
                 Console.WriteLine($"PHYSICAL_SQL {tab} index={sample.Slot.Index} row={sample.Slot.Id} field={sample.Slot.Field} verified={sample.Verified} terminal_input_index={terminal.Slot.Index}");
+            }
+            if(rowPrices is not null)
+            {
+                bool receipts=Equals(State("_scopedSession"),chaosSession)&&ChaosReceipts(tab,samples,connection,nonce,chaosSession,chaosBefore!,chaosBursts!,State);
+                rowPriceReceipts+=samples.Count(s=>s.Committed);
+                bool native=PriceSeriesTerminal(rowPrices,pricePlan!,connection,nonce,State,priceFrame!,before,after,samples,rowPriceReceipts);
+                bool complete=PriceSeriesResult(tab,samples,!Unsafe(),receipts&&native);
+                if(!receipts||!native||Unsafe())return 1;
+                failed|=!complete;
+                if(samples.Count!=NumericQuota||samples.Any(s=>!s.Committed||!s.Immediate||!s.Verified))return 1; // do not hide a missing next edit by a new tab
+                foreach(var s in samples)rowPriceExpected![s.Slot.Id]=double.Parse(s.Input,CultureInfo.InvariantCulture);
+                rowPriceCompleted++;
+                continue; // price-only result is distinct from mixed/text coverage
             }
             if(chaos.HasValue)
             {
@@ -855,6 +929,7 @@ internal static partial class RuntimePhysicalInputChecks
                 }
             }
         }
+        if(rowPrices is not null)Console.WriteLine($"ROW_PRICE_FINISH opened_tabs={editTabs}/3 committed_tabs={rowPriceCompleted}/3 receipts={rowPriceReceipts}/90 pass={!failed} group_filter={rowPrices.Filter} no_replay=True");
         if(strict)Console.WriteLine($"PHYSICAL_STRICT_FINISH all_tabs_reported=true scoped_pass={(!failed)} full_acceptance=false");
         if(chaos.HasValue)Console.WriteLine($"CHAOS_FINISH seed={chaos.Value} edit_tabs={editTabs}/3 totals_read_only_visits={totalsVisits} pass={!failed} scope=planned_visible_root_fields totals_input_not_covered=True no_replay=True");
         return failed?1:0;

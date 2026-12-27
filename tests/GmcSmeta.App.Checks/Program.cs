@@ -40,6 +40,7 @@ internal static class Program
         if (args is ["--runtime-finalqa-kp-phase-gate-check",var phaseManifest]) return RuntimeFinalQaKpPhaseGateChecks.Run(phaseManifest);
         if (args is ["--runtime-finalqa-purchase-toggle-check",var purchaseToggleManifest]) return RuntimeFinalQaPurchaseToggleChecks.Run(purchaseToggleManifest);
         if (args is ["--runtime-finalqa-derived-cost-refusal-check",var derivedAreaManifest]) return RuntimeFinalQaDerivedCostRefusalChecks.Run(derivedAreaManifest);
+        if (args is ["--runtime-finalqa-catalog-picker-page-check",var catalogPickerPageManifest]) return RuntimeFinalQaCatalogPickerPageChecks.Run(catalogPickerPageManifest);
         if (args is ["--runtime-finalqa-kp-export-gate-check",var exportManifest]) return RuntimeFinalQaKpExportGateChecks.Run(exportManifest);
         if (args is ["--runtime-finalqa-linked-cost-idle-check"]) return RuntimePhysicalInputChecks.RunFinalQaLinkedCostIdle();
         if (args is ["--final-qa-ks-signed-check", var ksManifest, var ksDoc, var ksAct]) return RuntimeKsFinalQaChecks.Run(ksManifest, ksDoc, ksAct);
@@ -51,6 +52,7 @@ internal static class Program
         if(args is ["--final-qa-ks-samegroups-check",var ksSameGroupsManifest]) return RuntimeKsVolumeFinalQaChecks.RunSameGroups(ksSameGroupsManifest);
         if(args is ["--final-qa-ks-history-check",var ksHistoryManifest]) return RuntimeKsVolumeFinalQaChecks.RunHistory(ksHistoryManifest);
         if(args is ["--final-qa-ks-linked-member-check",var ksLinkedMemberManifest]) return RuntimeKsVolumeFinalQaChecks.RunLinkedMember(ksLinkedMemberManifest);
+        if(args is ["--final-qa-card-position-search-check",var cardSearchManifest]) return RuntimeKsVolumeFinalQaChecks.RunCardSearch(cardSearchManifest);
         if (args is ["--final-qa-document-history-check", var documentHistoryManifest]) return RuntimeFinalQaDocumentHistoryChecks.Run(documentHistoryManifest);
         if (args is ["--final-qa-procurement-read-check", var procurementReadManifest]) return RuntimeFinalQaProcurementReadChecks.Run(procurementReadManifest);
         if (args is ["--final-qa-procurement-request-cancel-check", var requestManifest, var requestMode] && requestMode is ("baseline" or "fixed")) return RuntimeFinalQaProcurementRequestCancelChecks.Run(requestManifest,requestMode=="fixed");
