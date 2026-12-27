@@ -16,7 +16,7 @@ internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TwinHistoryPeerFlag="GMC_INPUT_TWIN_HISTORY_PEER";
     private static string? HistoryPeerMode=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag);
-    private static bool HistoryPeerSummary=>HistoryPeerMode is "summary" or "summary-plan" or "summary-qty";
+    private static bool HistoryPeerSummary=>HistoryPeerMode is "summary" or "summary-plan" or "summary-qty" or "summary-qty-diagnostic" or "summary-qty-fixed";
     private sealed record HistoryPeerTarget(string Db,string Deployment,Guid Guid,Guid Epoch);
     private static HistoryPeerTarget? HistoryPeerFixture()=>HistoryPeerMode switch
     {
@@ -29,6 +29,8 @@ internal static partial class RuntimePhysicalInputChecks
         "materials-plan-fixed"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsPlanPeerFixed1","45fe01aabe554574b982d12898e1ff5f",new("a43988f4-78fc-4565-9a4f-ba19226babf3"),new("a35ec845-d846-417c-81b7-5eadca5084f8")),
         "materials-qty-fixed"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsQtyPeerFixed1","45ce3aae0e544b25bf0a233a499440a4",new("4bdf964c-2c8f-470c-9234-aaa256704a81"),new("763e092b-142d-47d2-9e27-dea6bb4a36da")),
         "summary-qty"=>new("GmcSmetaPilot_TxMeasure_20261228SummaryQtyPeerBaseline1","4a0cb2fd6fee4f87b54f0731e3f2580a",new("1081aeb6-eaae-4f1f-8628-dd0b09173c35"),new("1cdbdf16-49a1-412b-9e5f-faaba9b7527f")),
+        "summary-qty-diagnostic"=>new("GmcSmetaPilot_TxMeasure_20261228SummaryQtyPeerBaseline2","4f7342bf6f38403ebe1f2c59baff2081",new("ba56cb43-a02d-421e-9ee3-45d5769e1ec1"),new("63180d9e-1ef5-44b1-a1d0-cab4b391b399")),
+        "summary-qty-fixed"=>new("GmcSmetaPilot_TxMeasure_20261228SummaryQtyPeerFixed1","9756a3caa8eb43048bc3e290fffc47b5",new("a21f0920-cb82-4e86-82db-6e98e20e7211"),new("9e7d31c6-5d5e-4363-9fc2-538df5a103d8")),
         _=>null
     };
     private static string HistoryPeerDb=>HistoryPeerFixture()?.Db??"";
@@ -57,9 +59,9 @@ internal static partial class RuntimePhysicalInputChecks
         string Env(string k)=>Environment.GetEnvironmentVariable(k)??"";
         RequireTwinHistoryPeerTarget(new(cs),Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),document);
         var role=Env("GMC_ORDINARY_WPF_ROLE");bool first=role=="a";var other=first?"b":"a";
-        bool summary=HistoryPeerSummary;string tab=summary?"Summary":"Materials",mode=summary?"summary":"materials";
+        bool summary=HistoryPeerSummary,refusalBaseline=HistoryPeerMode=="summary-qty-diagnostic";string tab=summary?"Summary":"Materials",mode=summary?"summary":"materials";
         string cursorField=summary?"_scopedSummaryCursor":"_scopedMaterialsCursor",basisField=summary?"_summaryFeedBasis":"_materialsFeedBasis",seenField=summary?"_summaryFeedObserved":"_materialsFeedObserved";
-        string bField=HistoryPeerMode switch{"materials-plan" or "materials-plan-fixed" or "summary-plan"=>"purchase_price","materials-qty" or "materials-qty-fixed" or "summary-qty"=>"qty",_=>"price"};
+        string bField=HistoryPeerMode switch{"materials-plan" or "materials-plan-fixed" or "summary-plan"=>"purchase_price","materials-qty" or "materials-qty-fixed" or "summary-qty" or "summary-qty-diagnostic" or "summary-qty-fixed"=>"qty",_=>"price"};
         double bBefore=bField switch{"purchase_price"=>858,"qty"=>1,_=>1716},bAfter=bField switch{"purchase_price"=>861,"qty"=>1.25,_=>1720};
         string Field(long id)=>id==HistoryPeerA?"price":bField;
         long own=first?HistoryPeerA:HistoryPeerB;string ownField=Field(own);
@@ -247,17 +249,17 @@ internal static partial class RuntimePhysicalInputChecks
                 return S("_materialsData") is CostMaterialsData {Locked:false} materialData&&ids.All(id=>
                     materialData.Positions.SingleOrDefault(p=>p.Id==id) is {} source&&Row(id) is EstimateView.MaterialsRow row&&ReferenceEquals(source,row.Source));
             }
-            void Image(long journal,int clients,double a,double b,bool observed)
+            void Image(long journal,int clients,double a,double b,bool observed,bool held=false)
             {
                 var now=Read(); // J2 is deliberately read under the held native root: snapshot only.
-                var actual=journal==2?null:ReadNative(cs,nonce,document,ids,includeNotes:true,includeCatalog:true);
+                var actual=held?null:ReadNative(cs,nonce,document,ids,includeNotes:true,includeCatalog:true);
                 SqlWriteValue Expected(SqlWriteTarget t,SqlWriteValue original)=>t==Target(HistoryPeerA)?SqlWriteValue.From(a):t==Target(HistoryPeerB)?SqlWriteValue.From(b):original;
                 bool journalOk=now.Journal==journal&&now.Clients==clients;
                 bool graphOk=now.Graph.Graph.OwnerId==graph.OwnerId&&now.Graph.Graph.Cells.Count==graph.Cells.Count&&
                     graph.Cells.All(p=>now.Graph.Graph.Cells.TryGetValue(p.Key,out var value)&&value.Equals(Expected(p.Key,p.Value)));
-                bool rawOk=journal==2||actual is not null&&actual.Count==raw.Count&&raw.All(p=>actual.TryGetValue(p.Key,out var value)&&
+                bool rawOk=held||actual is not null&&actual.Count==raw.Count&&raw.All(p=>actual.TryGetValue(p.Key,out var value)&&
                     Expected(new(SqlWriteEntity.Position,p.Key.Id,p.Key.Field),SqlWriteValue.From(p.Value)).MatchesNative(value));
-                bool procOk=journal==2||SameClickProcurement(procurement,ClickCommitProcurement(cs,nonce,document,ids));
+                bool procOk=held||SameClickProcurement(procurement,ClickCommitProcurement(cs,nonce,document,ids));
                 var parent=S("_scopedCursor") as SqlWriteFeedCursor;
                 var cost=S(cursorField) as SqlWriteFeedCursor;
                 var seen=S(seenField) as SqlWriteFeedCursor;
@@ -267,7 +269,7 @@ internal static partial class RuntimePhysicalInputChecks
                     Equals(S("_contractId"),document)&&Equals(S("_objectId"),10016)&&Equals(S("_scopedReadNonce"),nonce)&&Equals(S("_scopedSession"),session)&&
                     grid.IsLoaded&&grid.IsVisible&&grid.IsEnabled&&RowsCurrent(a,b);
                 bool paintOk=Paint(a,b);
-                Console.WriteLine($"TWIN_HISTORY_PEER_IMAGE role={role} expected_j={journal} actual_j={now.Journal} expected_clients={clients} actual_clients={now.Clients} journal_ok={journalOk} graph_ok={graphOk} raw_ok={rawOk} procurement_ok={procOk} held_snapshot={journal==2} native_cursor={now.Cursor.Version} parent_cursor={parent?.Version} cost_cursor={cost?.Version} seen={seen?.Version} parent_ok={parentOk} cost_ok={costOk} owner_ok={ownerOk} paint_ok={paintOk} observed={observed}");
+                Console.WriteLine($"TWIN_HISTORY_PEER_IMAGE role={role} expected_j={journal} actual_j={now.Journal} expected_clients={clients} actual_clients={now.Clients} journal_ok={journalOk} graph_ok={graphOk} raw_ok={rawOk} procurement_ok={procOk} held_snapshot={held} native_cursor={now.Cursor.Version} parent_cursor={parent?.Version} cost_cursor={cost?.Version} seen={seen?.Version} parent_ok={parentOk} cost_ok={costOk} owner_ok={ownerOk} paint_ok={paintOk} observed={observed}");
                 Need(journalOk&&graphOk&&rawOk&&procOk&&(!observed||parentOk&&costOk&&ownerOk&&paintOk),
                     "exact native graph/peer/receipt/UI frame differs at J"+journal);
                 Console.WriteLine($"TWIN_HISTORY_PEER_NATIVE role={role} journal={journal} clients={clients} A={a} B_field={bField} B={b} graph_exact={graph.Cells.Count} observed={observed}");
@@ -319,18 +321,40 @@ internal static partial class RuntimePhysicalInputChecks
                 q.Parameters.AddWithValue("@op",op);q.Parameters.AddWithValue("@session",peerSession);
                 Need(Convert.ToInt64(q.ExecuteScalar())==1,"exact peer receipt missing "+phase);
             }
-            void GestureOwn()
+            bool GestureOwn()
             {
                 window.Activate();var sample=new Sample(new(1,ownField,own,true)){Input=after.ToString(CultureInfo.InvariantCulture)};
-                bool moved=Gesture(grid,Row(own),column,sample,()=>
+                var originals=S(summary?"_scopedSummaryNumbers":"_scopedMaterialsCells");
+                var numbers=originals is null?null:Member(originals,"Numbers") as IReadOnlyDictionary<(long,string),SqlScopedNumericCell>;
+                var financial=S(summary?"_scopedSummaryFinancial":"_scopedMaterialsFinancial");
+                var series=financial is null?null:Member(financial,"FinancialRoots") as SqlFinancialGraphCommand.FinancialRootSeries;
+                var nativeOriginal=financial is null?null:Member(financial,"Original") as SqlFinancialGraphOriginal;
+                Console.WriteLine($"TWIN_HISTORY_PEER_ADMISSION_BASIS role={role} field={ownField} scalar_original={numbers?.ContainsKey((own,ownField))==true} financial_operand={series?.Operands.ContainsKey(own)==true} independent_no_proc_qty={nativeOriginal is not null&&SqlFinancialGraphCommand.SupportsDirectCompanyQuantity(nativeOriginal,own)} basis_cursor={(financial is null?null:Member(financial,"Cursor") as SqlWriteFeedCursor)?.Version} parent={(S("_scopedCursor") as SqlWriteFeedCursor)?.Version} cost={(S(cursorField) as SqlWriteFeedCursor)?.Version}");
+                object targetRow=Row(own);int beginCount=0;DataGridBeginningEditEventArgs? begun=null;
+                void ObserveBeginning(object? _,DataGridBeginningEditEventArgs e)
+                {
+                    if(ReferenceEquals(e.Row.Item,targetRow)&&ReferenceEquals(e.Column,column)){beginCount++;begun=e;}
+                }
+                bool moved;
+                grid.BeginningEdit+=ObserveBeginning;
+                try{moved=Gesture(grid,targetRow,column,sample,()=>
                 {
                     var editor=S(summary?"_scopedSummaryInlineEdit":"_scopedMaterialsEditor");
                     object? E(string name)=>editor is null?null:Member(editor,name);
                     Console.WriteLine($"TWIN_HISTORY_PEER_EDITOR role={role} exact_editor={editor?.GetType().Name} root={E("FinancialRoot")?.GetType().Name} financial_sale={E(summary?"SingleSaleBasis":"FinancialSale")?.GetType().Name} financial_plan={E(summary?"SinglePlanOriginal":"FinancialPlan")?.GetType().Name} company_qty={E("CompanyQuantityBasis")?.GetType().Name} owner_cursor={(S("_scopedCursor") as SqlWriteFeedCursor)?.Version} cost_cursor={(S(cursorField) as SqlWriteFeedCursor)?.Version}");
-                },enterStarting:()=>{});
-                Console.WriteLine($"TWIN_HISTORY_PEER_GESTURE role={role} field={ownField} admitted={moved} commits={sample.CommitEvents} enter_ms={sample.EnterMs:F2} immediate={MatchesText(ownField,Displayed(Row(own),ownField),sample.Input)}");
+                },enterStarting:()=>{});}
+                finally{grid.BeginningEdit-=ObserveBeginning;}
+                Console.WriteLine($"TWIN_HISTORY_PEER_GESTURE role={role} field={ownField} admitted={moved} begin_observed={beginCount} canceled={begun?.Cancel} ready={sample.Ready} reason={sample.Reason} commits={sample.CommitEvents} enter_ms={sample.EnterMs:F2} immediate={MatchesText(ownField,Displayed(Row(own),ownField),sample.Input)}");
                 Diagnostic("after_actual_gesture");
+                if(!moved&&refusalBaseline&&!first)
+                {
+                    Need(sample.CommitEvents==0&&!sample.Ready&&!Unsafe()&&!Pending()&&Idle()&&History().Length==0&&History(false).Length==0&&
+                        GridEditInteraction.EditingCellContent(grid) is null&&MatchesText(ownField,Displayed(Row(own),ownField),before.ToString(CultureInfo.InvariantCulture)),
+                        "refusal not an exact pre-admission/no-write terminal");
+                    return false;
+                }
                 Need(moved&&sample.CommitEvents==1&&MatchesText(ownField,Displayed(Row(own),ownField),sample.Input),"one actual native selected field gesture refused");
+                return true;
 
             }
             Guid ConfirmOwnForward()
@@ -384,8 +408,8 @@ internal static partial class RuntimePhysicalInputChecks
             }
             if(first)
             {
-                GestureOwn();var forward=ConfirmOwnForward();Image(1,1,153.25,bBefore,true);Mark("forward",forward.ToString("N"));_=From("observed");
-                var start=Counts();
+                Need(GestureOwn(),"A own sale gesture refused");var forward=ConfirmOwnForward();Image(1,1,153.25,bBefore,true);Mark("forward",forward.ToString("N"));_=From("observed");
+                var start=Counts();bool refused=false;
                 using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
                 using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
                 {
@@ -398,15 +422,37 @@ internal static partial class RuntimePhysicalInputChecks
                         using var inspect=new SqlCommand("SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id=@@SPID AND session_id<>@@SPID AND database_id=DB_ID()",conn,tx){CommandTimeout=2};
                         Wait("actual inverse pending/blocked by exact A root",()=>Pending()&&Convert.ToInt32(inspect.ExecuteScalar())>0);
                         Mark("held","pending=true native_root="+HistoryPeerA);
-                        VerifyPeer("forward");
-                        Need(Pending()&&History(false).Length==0,"A inverse settled before held B receipt");
-                        Image(2,2,153.25,bAfter,false);
-                        Console.WriteLine("TWIN_HISTORY_PEER_HELD A_pending=true B_native_confirmed=true");
+                        if(refusalBaseline)
+                            Wait("B native receipt or exact pre-admission refusal",()=>File.Exists(PathFor(other,"forward"))||File.Exists(PathFor(other,"refused")));
+                        refused=refusalBaseline&&File.Exists(PathFor(other,"refused"));
+                        if(refused)
+                        {
+                            Need(!File.Exists(PathFor(other,"forward"))&&From("refused")=="pre_admission_no_write"&&Pending()&&History(false).Length==0,
+                                "B refusal must precede A inverse terminal");
+                            Image(1,1,153.25,bBefore,false,held:true);
+                        }
+                        else
+                        {
+                            VerifyPeer("forward");
+                            Need(Pending()&&History(false).Length==0,"A inverse settled before held B receipt");
+                            Image(2,2,153.25,bAfter,false,held:true);
+                            Console.WriteLine("TWIN_HISTORY_PEER_HELD A_pending=true B_native_confirmed=true");
+                        }
                     }
                     finally{tx.Rollback();}
                 }
                 Wait("actual A inverse settled",()=>Idle()&&History().Length==0&&History(false).Length==1);
-                var aInverse=Confirm(true,after,before);Image(3,2,152,bAfter,true);
+                var aInverse=Confirm(true,after,before);
+                if(refused)
+                {
+                    Image(2,1,152,bBefore,true);
+                    Need(ownOps.Count==2&&!Unsafe(),"baseline A own exact restore missing");
+                    Mark("inverse",aInverse.ToString("N"));_=From("refusal-restored");
+                    Mark("done","baseline exact known refusal J2");
+                    Console.WriteLine("TWIN_HISTORY_PEER_BLOCKED role=a no_B_receipt=true native_journal=2 exact_restore=true");
+                    return 1; // RED baseline, not a feature PASS.
+                }
+                Image(3,2,152,bAfter,true);
                 var end=Counts();var delta=end.Zip(start,(e,s)=>e-s).ToArray();
                 Console.WriteLine($"TWIN_HISTORY_PEER_READBACK role=a sparse_exact={delta[0]} sparse_refused={delta[1]} full_exact={delta[2]}");
                 Need(delta[0]==0&&delta[1]>0&&delta[2]>0,"mixed peer receipt not proved by actual full history fallback");
@@ -417,7 +463,20 @@ internal static partial class RuntimePhysicalInputChecks
             {
                 VerifyPeer("forward");Observe(153.25,bBefore,"B sees A own write naturally");Image(1,1,153.25,bBefore,true);
                 Mark("observed",session.ToString("N"));_=From("held");
-                GestureOwn();var durable=WaitDurableOwnForward();Image(2,2,153.25,bAfter,false);
+                if(!GestureOwn())
+                {
+                    Need(refusalBaseline,"unexpected refusal outside baseline");
+                    Image(1,1,153.25,bBefore,true,held:true);
+                    Mark("refused","pre_admission_no_write");
+                    VerifyPeer("inverse");
+                    Observe(152,bBefore,"B observes A own inverse after exact refusal");
+                    Image(2,1,152,bBefore,true);
+                    Need(ownOps.Count==0&&History().Length==0&&History(false).Length==0&&!Unsafe(),"baseline B must have no own receipts");
+                    Mark("refusal-restored","exact J2");Mark("done","baseline exact known refusal J2");
+                    Console.WriteLine("TWIN_HISTORY_PEER_BLOCKED role=b no_B_receipt=true native_journal=2 exact_restore=true");
+                    return 1;
+                }
+                var durable=WaitDurableOwnForward();Image(2,2,153.25,bAfter,false,held:true);
                 Console.WriteLine($"TWIN_HISTORY_PEER_B_DURABLE op={durable:N} pending={Pending()} history={History().Length}");
                 Mark("forward",durable.ToString("N"));
                 VerifyPeer("inverse");var forward=ConfirmOwnForward();Need(forward==durable,"B confirmed own receipt differs from exact durable operation");
