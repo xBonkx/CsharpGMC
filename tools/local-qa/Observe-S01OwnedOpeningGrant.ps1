@@ -245,7 +245,7 @@ IF CONVERT(varbinary(512),@@SERVERNAME)<>CONVERT(varbinary(512),@server)
 DECLARE @journal bigint=(SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations);
 IF @journal<>@expected THROW 51000,'Fixture journal mismatch',1;
 SELECT DB_ID() AS dbid,p.journal_tracking_begin_version AS tracking_begin,p.journal_table_object_id AS journal_table,
- CHANGE_TRACKING_CURRENT_VERSION() AS checkpoint,@journal AS journal_rows,counts.physical_rows,counts.visible_roots
+ CHANGE_TRACKING_CURRENT_VERSION() AS [checkpoint],@journal AS journal_rows,counts.physical_rows,counts.visible_roots
 FROM dbo.gmc_write_protocol p CROSS APPLY (
  SELECT COUNT_BIG(*) AS physical_rows,
     COALESCE(SUM(CONVERT(bigint,CASE WHEN pos.parent_id IS NULL AND ISNULL(pos.out_of_kp,0)=0 THEN 1 ELSE 0 END)),0) AS visible_roots
