@@ -402,7 +402,15 @@ internal static class SummaryColumnFitChecks
             }
             // dc9b052e9 intentionally persists only the named gripper target
             // (and priority), not the automatic widths redistributed by WPF.
-            string Id(DataGridColumn c) => TableColumnMenu.GetStableId(c) is { Length: >0 } id ? id : c.SortMemberPath;
+            string Identity(DataGridColumn c) => TableColumnMenu.GetStableId(target,c) is { Length: >0 } stable ? stable : c.SortMemberPath;
+            // TableColumnMenu.Initialize reserves occurrence suffixes in collection order.
+            // Summary has a stable, named SortMemberPath for every persisted column.
+            string Id(DataGrid target,DataGridColumn c)
+            {
+                var identity=Identity(c);
+                Require(!string.IsNullOrWhiteSpace(identity),"Summary persisted column has no named identity.");
+                return identity+"#"+target.Columns.TakeWhile(column=>!ReferenceEquals(column,c)).Count(column=>Identity(column)==identity);
+            }
             string? SavedPriority()
             {
                 if (!System.IO.File.Exists(path)) return null;
@@ -429,10 +437,10 @@ internal static class SummaryColumnFitChecks
                 var dpi=System.Windows.Media.VisualTreeHelper.GetDpi(target).DpiScaleX;
                 Require(viewport>0&&visible.Length>manual.Count,"Summary real viewport unavailable.");
                 var inputs=visible.Select(c=>new EstimateColumnLayout.Column(c.SortMemberPath,
-                    manual.GetValueOrDefault(Id(c),SummaryColumnFit.DefaultPreferred(c.SortMemberPath)),c.MinWidth,
+                    manual.GetValueOrDefault(Id(target,c),SummaryColumnFit.DefaultPreferred(c.SortMemberPath)),c.MinWidth,
                     c.SortMemberPath=="name"?EstimateColumnLayout.Role.Name:EstimateColumnLayout.Role.Fixed,
-                    UserPreferred:manual.ContainsKey(Id(c)))).ToArray();
-                var priorityKey=visible.FirstOrDefault(c=>Id(c)==manualPriority)?.SortMemberPath;
+                    UserPreferred:manual.ContainsKey(Id(target,c)))).ToArray();
+                var priorityKey=visible.FirstOrDefault(c=>Id(target,c)==manualPriority)?.SortMemberPath;
                 var expected=SummaryColumnFit.Calculate(inputs,viewport,dpi,priorityKey);
                 Require(visible.All(c=>c.Width.IsAbsolute&&Math.Abs(c.Width.Value-expected[c.SortMemberPath])<.02&&
                     c.ActualWidth>=c.MinWidth-.1&&Math.Abs(c.ActualWidth-c.Width.Value)<1.1),
@@ -467,7 +475,7 @@ internal static class SummaryColumnFitChecks
                 var completed=column.ActualWidth;
                 var completedWidth=column.Width;
                 Layout();
-                var id=Id(column);var saved=Saved();
+                var id=Id(grid,column);var saved=Saved();
                 Console.WriteLine(FormattableString.Invariant(
                     $"SUMMARY_GRIPPER key={key} id={id} delta={delta:F2} viewport={Viewport(grid):F2} before_actual={before:F2} before_width={beforeWidth.Value:F2}/{beforeWidth.UnitType} before_min={beforeMin:F2} gripped_actual={gripped:F2} gripped_width={grippedWidth.Value:F2}/{grippedWidth.UnitType} gripped_min={grippedMin:F2} completed_actual={completed:F2} completed_width={completedWidth.Value:F2}/{completedWidth.UnitType} final_actual={column.ActualWidth:F2} final_width={column.Width.Value:F2}/{column.Width.UnitType} final_min={column.MinWidth:F2} max={column.MaxWidth:F2} expected_prior={System.Text.Json.JsonSerializer.Serialize(manual)} saved={System.Text.Json.JsonSerializer.Serialize(saved)} priority={SavedPriority()}"));
                 Require(delta>0 ? column.ActualWidth>before+2 : column.ActualWidth<before-2,
