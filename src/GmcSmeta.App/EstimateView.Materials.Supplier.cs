@@ -82,7 +82,7 @@ public partial class EstimateView
             foreach (var batch in absentCandidates.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                 foreach (var item in SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(
                     conn, tx, contract, batch, token, budget, projectFirstAssignment,
-                    projectFirstComponentAssignment: projectFirstAssignment))
+                    projectFirstComponentAssignment: projectFirstAssignment, projectFirstCompanyAssignment: projectFirstAssignment))
                 {
                     if (item.ProtocolEpoch != cursor.ProtocolEpoch || item.ContractId != contract ||
                         !absent.TryAdd(item.PositionId, item))
@@ -99,7 +99,7 @@ public partial class EstimateView
         catch (SqlWriteDependencyException) { return null; }
     }
 
-    private long[]? ScopedMaterialsSupplierTargets(MaterialsRow row, SqlWriteFeedCursor cursor, bool firstGroup = false)
+    private long[]? ScopedMaterialsSupplierTargets(MaterialsRow row, SqlWriteFeedCursor cursor, bool firstGroup = false, bool companyBatch = false)
     {
         if (_scopedMaterialsSupplier is not { } basis || !ReferenceEquals(basis.Cursor, cursor))
             return null;
@@ -122,6 +122,7 @@ public partial class EstimateView
             _materialsById.TryGetValue(id, out var source) && Ordinary(source) &&
             source.NativeProcurementId is null && source.Supplier.Length == 0 &&
             basis.Absent.TryGetValue(id, out var absent) &&
+            (absent.MaterialCompanyId is null || companyBatch && _doc?.CompanyId == absent.MaterialCompanyId) &&
             absent.ContractId == _contractId && absent.ProtocolEpoch == cursor.ProtocolEpoch &&
             absent.PositionId == id && absent.SystemId == source.SystemId && absent.ParentId == source.ParentId &&
             string.Equals(absent.Name, source.Name, StringComparison.Ordinal) &&
@@ -356,6 +357,19 @@ public partial class EstimateView
     // existing components. System/supplier headers remain inadmissible.
     private long[] ScopedMaterialsSupplierSelectedIds() => MaterialsClearIds("supplier", null);
 
+    // Only explicit independent company roots, with the exact native absence
+    // and a real existing directory choice, may use the first-assignment batch.
+    // Inline, grouped, component, mixed and clear admission is unchanged.
+    private bool ScopedMaterialsCompanyFirstBatch(ScopedMaterialsSupplierBasis basis, MaterialsRow[] rows, long[] ids) =>
+        _materialsMode == "kp" &&
+        _doc is { Kind: "kp", CompanyId: long company, Locked: false, IsStage: false, StageRest: false, BaseContractId: null } &&
+        company > 0 && basis is { Locked: false, CanCreateSupplierRow: true, Directory.Count: > 0 } &&
+        rows.Length > 1 && rows.Length == ids.Length &&
+        rows.All(row => row is { IsGroup: false, IsSub: false, IsSystemHeader: false, IsWork: false, HasChildren: false,
+            Source: { ParentId: null, NativeProcurementId: null, Supplier.Length: 0, Fact: null, Work: false, IsAreaSummary: false } }) &&
+        ids.All(id => basis.Absent.TryGetValue(id, out var absent) &&
+            absent is { ParentId: null, Locked: false, OrdinaryRootForm: "" or "kp" } && absent.MaterialCompanyId == company);
+
     private static bool ScopedMaterialsIndependentComponent(ScopedMaterialsSupplierBasis basis, long id) =>
         basis.Originals.TryGetValue(id, out var original) &&
         original is { NativeParentId: not null, LegalOwner: null, LegalOutOfKp: not true };
@@ -446,7 +460,7 @@ public partial class EstimateView
 
     private static SqlMaterialSupplierAbsence? ScopedMaterialsSupplierFirstAssignment(ScopedMaterialsSupplierBasis basis, long[] ids) =>
         basis.CanCreateSupplierRow && basis.Directory is not null && ids.Length == 1 &&
-        basis.Absent.TryGetValue(ids[0], out var absent) && absent is { Locked: false, OrdinaryRootForm: not null }
+        basis.Absent.TryGetValue(ids[0], out var absent) && absent is { Locked: false, OrdinaryRootForm: not null, MaterialCompanyId: null }
             ? absent : null;
 
     private SqlMaterialSupplierCreateCommand PrepareScopedFirstComponentSupplier(string nonce,
@@ -466,7 +480,7 @@ public partial class EstimateView
     {
         if (!_materialsById.TryGetValue(id, out var source) || source.Supplier.Length != 0) return false;
         if (source.NativeProcurementId is null)
-            return basis.Absent.TryGetValue(id, out var absent) &&
+            return basis.Absent.TryGetValue(id, out var absent) && absent.MaterialCompanyId is null &&
                 absent.ContractId == _contractId && absent.ProtocolEpoch == basis.Cursor.ProtocolEpoch &&
                 absent.PositionId == id && absent.SystemId == source.SystemId && absent.ParentId == source.ParentId &&
                 string.Equals(absent.Name, source.Name, StringComparison.Ordinal) &&
@@ -802,6 +816,8 @@ public partial class EstimateView
             ids.All(id => basis.Absent.TryGetValue(id, out var item) &&
                 item is { ParentId: null, OrdinaryRootForm: not null })
             ? ids.Select(id => basis.Absent[id]).ToArray() : null;
+        var companyFirst = firstBatch?.Any(absence => absence.MaterialCompanyId is not null) == true;
+        if (companyFirst && !ScopedMaterialsCompanyFirstBatch(basis, selection, ids)) return;
         // One complete group in «Одинаковые» is invariant when only its supplier changes.
         // Supplier-dependent views still require their own transition.
         var existing = basis.CanReassignByName && !basis.Locked && basis.Directory is not null &&
@@ -827,7 +843,7 @@ public partial class EstimateView
             ? ids.Select(id => basis.Originals.GetValueOrDefault(id)?.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray()
             : Array.Empty<string>();
         var dialog = new PromptDialog("Поставщик",
-            pendingFirst is not null ? "Выберите существующего поставщика из справочника:" :
+            companyFirst || pendingFirst is not null ? "Выберите существующего поставщика из справочника:" :
             mixed is { } batch ? $"Поставщик для {ids.Length} строк (можно ввести нового). Будет создано закупок: {batch.Missing.Length}." :
             groupKeys is not null && (firstBatch is not null || existing is not null) ? $"Поставщик для {groupKeys.Length} групп ({ids.Length} позиций). Можно ввести новое имя." :
             firstBatch is not null && groupKey.HasValue ? $"Поставщик для всей группы (можно ввести нового). Будет создано закупок: {ids.Length}." :
@@ -934,8 +950,11 @@ public partial class EstimateView
                 if (_scopedReadNonce is not { } nonce)
                     throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
                 var operation = Guid.NewGuid();
-                var command = SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) && choice is not null
-                    ? SqlMaterialSupplierCreateCommand.CreateBatch(nonce, firstBatch, choice, operation, _scopedSession, groupKey, groupKeys)
+                var known = SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) && choice is not null;
+                if (companyFirst && !known)
+                    throw new SqlWriteDependencyException("Для первого назначения в КП с организацией выберите существующего поставщика из справочника.");
+                var command = known
+                    ? SqlMaterialSupplierCreateCommand.CreateBatch(nonce, firstBatch, choice!, operation, _scopedSession, groupKey, groupKeys)
                     : SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, firstBatch, dialog.Value, operation, _scopedSession, groupKey, groupKeys);
                 await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
                     "Поставщик материалов", "supplier", dialog.Value,

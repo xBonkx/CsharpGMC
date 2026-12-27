@@ -6,6 +6,23 @@ namespace GmcSmeta.Core.Tests;
 public sealed class MaterialsSupplierActionSourceTests
 {
     [Fact]
+    public void CompanyFirstSupplierIsExplicitUngroupedKnownDirectoryBatchOnly()
+    {
+        var supplier = AppResourceSource.ReadSource("EstimateView.Materials.Supplier.cs");
+        var view = AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        Assert.Contains("projectFirstCompanyAssignment: projectFirstAssignment", supplier);
+        Assert.Contains("rows.Length > 1 && rows.Length == ids.Length", supplier);
+        Assert.Contains("Directory.Count: > 0", supplier);
+        Assert.Contains("absent.MaterialCompanyId == company", supplier);
+        Assert.Contains("HasChildren: false", supplier);
+        Assert.Contains("OrdinaryRootForm: not null, MaterialCompanyId: null", supplier);
+        Assert.Contains("if (companyFirst && !known)", supplier);
+        Assert.Contains("companySupplierBatch: companyBatch", view);
+        Assert.Contains("if (companyBatch) rows = companyRows", view);
+        Assert.Contains("MenuSelectionCurrent()", supplier);
+    }
+
+    [Fact]
     public void OrdinaryFirstSupplierRangeIgnoresOnlyDecorativeHeadersAndRetainsRawModalScope()
     {
         var view = AppResourceSource.ReadSource("EstimateView.Materials.cs");

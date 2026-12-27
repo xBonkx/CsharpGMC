@@ -353,7 +353,7 @@ public partial class EstimateView
     // represents every matching top position, not just its visible children.
     private long[]? ScopedMaterialsTargets(MaterialsRow row, string field, bool inline = false,
         bool clearExistingPlan = false, IReadOnlySet<MaterialsRow>? visibleRows = null, bool supplierGroupCreation = false,
-        bool probeReadback = false, bool pendingKnownFirstSupplier = false)
+        bool probeReadback = false, bool pendingKnownFirstSupplier = false, bool companySupplierBatch = false)
     {
         if (_scopedCellBurst is {AdoptedPrefix:not null} adopted && (!inline && !probeReadback || field!="price" &&
             // A warm price→quantity prefix may retain only a proved distinct
@@ -402,7 +402,7 @@ public partial class EstimateView
         if (inline && ScopedMaterialsFinancialPlan(row, field, cursor) is not null) return [row.PositionId];
         if (inline && field is ("price" or "purchase_price") && row.Source?.NativeProcurementId is > 0)
             return ScopedExistingMaterialsPrice(row, field, cursor) is null ? null : [row.PositionId];
-        if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor, supplierGroupCreation);
+        if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor, supplierGroupCreation, companySupplierBatch);
         if (field == "cost_price") return ScopedMaterialsInvoiceFactTarget(row, cursor);
         if (field == "material_fact_markup")
             return ScopedMaterialFactMarkupTarget(row, cursor) ?? ScopedMaterialPlanMarkupTarget(row) ??
@@ -1182,6 +1182,14 @@ public partial class EstimateView
             return null;
         var rows = (column is null ? GridSelectionScope.Rows(MaterialsGrid) :
             GridSelectionScope.Rows(MaterialsGrid, column)).OfType<MaterialsRow>().ToArray();
+        // For a first company assignment, validate only the explicitly selected
+        // physical roots. The original, unfiltered selection stays fenced by
+        // the modal owner guard. The heading never implies hidden members.
+        var companyRows = field == "supplier" && supplierGroupCreation && _materialsMode == "kp" &&
+            rows.Any(row => row.IsSystemHeader) ? rows.Where(row => !row.IsSystemHeader).ToArray() : rows;
+        var companyBatch = field == "supplier" && supplierGroupCreation && _scopedMaterialsSupplier is { } companyBasis &&
+            ScopedMaterialsCompanyFirstBatch(companyBasis, companyRows, ids);
+        if (companyBatch) rows = companyRows;
         // In the ungrouped view a rectangle may cross a visual system heading.
         // Assign only the explicitly selected independent position rows; never
         // expand that heading into unselected or collapsed positions. Do not
@@ -1214,7 +1222,8 @@ public partial class EstimateView
         {
             if (ScopedMaterialsTargets(row, field, visibleRows: visible,
                     clearExistingPlan: ExistingMaterialsPlanClear(field, ids, rows),
-                    supplierGroupCreation: firstGroups || supplierGroupCreation && rows.Length == 1) is not { } exact) return null;
+                    supplierGroupCreation: firstGroups || supplierGroupCreation && rows.Length == 1,
+                    companySupplierBatch: companyBatch) is not { } exact) return null;
             foreach (var id in exact) targets.Add(id);
         }
         return targets.SetEquals(ids) ? rows : null;

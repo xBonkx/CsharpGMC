@@ -150,7 +150,8 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         Assert.DoesNotContain("field == \"cost_price\" && (ids.Length != 1", grid);
         Assert.Contains("ScopedMaterialsTargets(row, field, visibleRows: visible,", grid);
         Assert.Contains("clearExistingPlan: ExistingMaterialsPlanClear(field, ids, rows)",grid);
-        Assert.Contains("supplierGroupCreation: firstGroups || supplierGroupCreation && rows.Length == 1) is not { } exact) return null;",grid);
+        Assert.Contains("supplierGroupCreation: firstGroups || supplierGroupCreation && rows.Length == 1,",grid);
+        Assert.Contains("companySupplierBatch: companyBatch) is not { } exact) return null;",grid);
         Assert.Contains("targets.SetEquals(ids)", grid);
         Assert.Contains("selection.Where(row => row.IsGroup).ToArray()", grid);
         Assert.Contains("MessageBoxResult.No", clear);
@@ -194,7 +195,8 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         Assert.Contains("ScopedMaterialsTargets(scopedRow, field, inline: true)",grid);
         Assert.Contains("ScopedMaterialsTargets(row, editor.Field, inline: true)",grid);
         Assert.Contains("ScopedMaterialsTargets(row, field, visibleRows: visible,",grid);
-        Assert.Contains("supplierGroupCreation: firstGroups || supplierGroupCreation && rows.Length == 1) is not { } exact) return null;",grid);
+        Assert.Contains("supplierGroupCreation: firstGroups || supplierGroupCreation && rows.Length == 1,",grid);
+        Assert.Contains("companySupplierBatch: companyBatch) is not { } exact) return null;",grid);
         Assert.Contains("return targets.SetEquals(ids) ? rows : null;",grid);
         Assert.Contains("ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact)",grid);
         var read = Source("Core/Db/SqlPlainPositionRead.cs");
