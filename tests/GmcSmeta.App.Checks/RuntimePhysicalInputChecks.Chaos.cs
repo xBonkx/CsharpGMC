@@ -31,15 +31,19 @@ internal static partial class RuntimePhysicalInputChecks
     }
     // Exact fresh, separate native window diagnostic: no forced scroll and no
     // credit toward the existing broad 30-numeric/whole-tab acceptance.
-    private const int ChaosVisibleSeed=28122027;
+    private const int ChaosVisibleSeed=28122027,ChaosVisiblePhasesSeed=28122028;
     private static void RequireVisibleChaosFixture(string connection,string nonce,int document,Func<string,object?> state)
     {
-        const string db="GmcSmetaPilot_TxMeasure_20261228NightFinalTwinVisible1",deployment="646396f5f53a488ba4772c7487becdec";
-        var guid=new Guid("f6e853c8-d8d0-4980-9f21-8db4795b2530");var epoch=new Guid("3a4d08f4-1df7-438f-9b7b-9d80feeb2f31");
+        bool phases=Environment.GetEnvironmentVariable(ChaosSeedFlag)==ChaosVisiblePhasesSeed.ToString(CultureInfo.InvariantCulture);
+        string db=phases?"GmcSmetaPilot_TxMeasure_20261228NightFinalTwinVisible2":"GmcSmetaPilot_TxMeasure_20261228NightFinalTwinVisible1",
+            deployment=phases?"94fb0756cccd4b0aaacfd3a052d56ccf":"646396f5f53a488ba4772c7487becdec";
+        var guid=phases?new Guid("b8879e1c-26fc-4b57-8102-c9b62a6e9c2b"):new Guid("f6e853c8-d8d0-4980-9f21-8db4795b2530");
+        var epoch=phases?new Guid("95e8b8a7-6d3d-4812-83a8-d7406ef50a34"):new Guid("3a4d08f4-1df7-438f-9b7b-9d80feeb2f31");
         string? Env(string name)=>Environment.GetEnvironmentVariable(name);
         var target=new SqlConnectionStringBuilder(connection);
         if(document!=20066||target.InitialCatalog!=db||target.DataSource!="localhost"||!target.IntegratedSecurity||target.TrustServerCertificate||
             Env("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1"||Env("GMC_COST_DEPLOYMENT")!=deployment||
+            phases&&Env("GMC_INPUT_PHYSICAL_NATIVE_PHASES")!="1"||
             !Guid.TryParse(Env("GMC_INPUT_DATABASE_GUID"),out var suppliedGuid)||suppliedGuid!=guid||
             !Guid.TryParse(Env("GMC_COST_EPOCH"),out var suppliedEpoch)||suppliedEpoch!=epoch||
             nonce!=deployment||!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)||!SqlRuntimeAdmission.Active)

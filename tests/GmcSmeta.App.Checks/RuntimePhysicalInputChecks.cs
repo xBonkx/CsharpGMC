@@ -274,7 +274,7 @@ internal static partial class RuntimePhysicalInputChecks
         var rowPrices=ReadPriceSeriesFixture(connection,nonce,document);
         bool verifiedCampaign=chaos.HasValue||rowPrices is not null;
         bool rowPriceDiagnostic=rowPrices?.Diagnostic==true;
-        bool anchoredChaos=chaos==ChaosAnchorSeed,visibleOnly=chaos==ChaosVisibleSeed;
+        bool anchoredChaos=chaos==ChaosAnchorSeed,visibleOnly=chaos is ChaosVisibleSeed or ChaosVisiblePhasesSeed;
         if(anchoredChaos&&(document!=20066||
             Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID")!="853ab4fc-b107-4650-aefd-1768f34b821e"||
             Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")!="5eede4a4811347679caf133d5de113c6"||
@@ -410,7 +410,8 @@ internal static partial class RuntimePhysicalInputChecks
         }
         bool failed=false;
         var tabs=rowPriceDiagnostic?new[]{"Estimate"}:financialSingle?new[]{"Estimate","Materials"}:new[]{"Estimate","Materials","Summary"};
-        if(rng is not null){Shuffle(tabs,rng);Console.WriteLine("CHAOS_ORDER "+string.Join('|',tabs));}
+        if(visibleOnly){tabs=["Summary","Estimate","Materials"];Console.WriteLine("CHAOS_ORDER "+string.Join('|',tabs));}
+        else if(rng is not null){Shuffle(tabs,rng);Console.WriteLine("CHAOS_ORDER "+string.Join('|',tabs));}
         int totalsVisits=0,editTabs=0;
         Dictionary<(long Id,string Field),object?>? previousAnchors=null;
         object?[][]? originalAnchorProcurement=null;
