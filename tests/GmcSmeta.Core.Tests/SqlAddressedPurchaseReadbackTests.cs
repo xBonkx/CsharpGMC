@@ -386,6 +386,35 @@ public sealed class SqlAddressedPurchaseReadbackTests
     }
 
     [Fact]
+    public void AddressedPurchaseStrictOwnerImpliesEstimateCellOwnerAndIsReadOnlyOnce()
+    {
+        // The only two differences from the previous broader query admit MORE numbered
+        // main/base records. A new independent predicate must be reviewed before reuse.
+        const string extraMain=" OR (r.kind=N'main' AND r.id=c.id AND r.base_contract_id IS NULL AND DATALENGTH(r.annex_number) BETWEEN 2 AND 400)";
+        const string widerBase="DATALENGTH(b.annex_number) BETWEEN 0 AND 400";
+        var broader=SqlSectionOrderOriginal.EstimateCellIdentitySql;
+        Assert.Contains(extraMain,broader);
+        Assert.Contains(widerBase,broader);
+        Assert.Equal(SqlSectionOrderOriginal.RenameOrderIdentitySql,broader
+            .Replace(extraMain,"",StringComparison.Ordinal)
+            .Replace(widerBase,"DATALENGTH(b.annex_number)=0",StringComparison.Ordinal));
+
+        var core=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db",
+            "SqlFinancialGraphCommand.AddressedPurchaseReadback.cs"));
+        var gate=core.Split("internal static AddressedPurchaseSeries? ReadOwnAddressedPurchaseSeries(")[1]
+            .Split("internal static bool IsSingleAddressedNoteReadback")[0];
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn,tx)",gate);
+        Assert.Equal(1,gate.Split("ReadOwnedIdentity(",StringSplitOptions.None).Length-1);
+        Assert.Contains("renameAndOrder:true)==basis.Identity &&",gate);
+        Assert.Contains("AddressedPurchase.ConfirmSeries(conn,tx,basis,expected,token)",gate);
+        var app=AppResourceSource.ReadSource("EstimateView.AddressedPurchaseReadback.cs");
+        Assert.Contains("identity.Owner!=prior.Original.Identity",app);
+        Assert.Contains("SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token)",app);
+        Assert.DoesNotContain("ReadOwnedIdentity(",app);
+        Assert.DoesNotContain("ReadEstimateCellIdentity(",gate+app);
+    }
+
+    [Fact]
     public void LinkedSingleNoteUsesTheExistingSparsePurchaseProjectionBeforeFullRead()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);

@@ -91,8 +91,7 @@ public partial class EstimateView
         {
             if (SqlFinancialGraphCommand.ReadOwnAddressedPurchaseSeries(conn,tx,prior.Original,floor,page,sparse.Writes,session,token,history:history,notes:sparse.Cells.Notes) is not {} verified)
             { StartupTrace.Mark("addressed_purchase_sparse_native_refused"); return null; }
-            if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
-                SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,token,renameAndOrder:true)!=identity.Owner)
+            if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token))
             { StartupTrace.Mark("addressed_purchase_sparse_header_refused"); return null; }
             var metadata=Workspace.ReadDocumentMetadata(conn,contract,token,tx);
             var document=sparse.Document;

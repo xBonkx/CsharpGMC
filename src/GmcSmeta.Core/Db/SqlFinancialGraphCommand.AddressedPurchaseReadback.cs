@@ -79,7 +79,10 @@ internal sealed partial class SqlFinancialGraphCommand
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         return AfterOwnAddressedPurchases(basis,floor,page,writes,session,expected=>
-            SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,basis.Identity.ContractId,token)==basis.Identity &&
+            // The sparse projection also requires the narrower section owner. Its query
+            // implies the estimate-cell owner (which additionally permits numbered MAIN).
+            // Verify that stricter, current owner once, before the native terminal proof.
+            SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,basis.Identity.ContractId,token,renameAndOrder:true)==basis.Identity &&
             AddressedPurchase.ConfirmSeries(conn,tx,basis,expected,token),history,notes,
             ids=>SqlPlainPositionRead.ReadSchema32Notes(conn,tx,ids.Select(id=>(basis.Identity.ContractId,id)).ToArray(),token,
                 field:"note",estimateScalarOnly:true));
