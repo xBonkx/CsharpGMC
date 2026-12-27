@@ -194,6 +194,35 @@ public static class SqlServerSmrMode
         return (result.Identity ?? throw new InvalidDataException("Missing scoped SMR identity."), result.Evidence,knownOwner is not null);
     }
 
+    // The ordered native root proof includes nullable out_of_kp, but not children
+    // or true out-of-KP rows. Its sentinel and formula overflow bit are data:
+    // keep the same ordered first @rootLimit native rows, never publish a prefix.
+    private const string RootColumns = "p.work_price,p.work_sell," +
+        "CASE WHEN DATALENGTH(p.formulas)>@formulaByteLimit THEN NULL ELSE p.formulas END," +
+        "p.qty,p.id,p.system_id,p.out_of_kp," +
+        "CONVERT(bit,CASE WHEN DATALENGTH(p.formulas)>@formulaByteLimit THEN 1 ELSE 0 END)";
+    private const string RootOrder = "p.system_id,p.[order],p.id";
+    internal static string RootEvidenceSql(IsolationLevel isolation, bool schema32Fixture, bool proveCanonical, bool captureCollateral)
+    {
+        var snapshot = isolation == IsolationLevel.Snapshot;
+        var source = " FROM dbo.positions p" + (snapshot ? "" : " WITH (HOLDLOCK)") +
+            " JOIN dbo.systems sy ON sy.id=p.system_id " +
+            "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0";
+        if (snapshot && schema32Fixture && proveCanonical && !captureCollateral)
+        {
+            // Ordered membership and the subsequent PK lookups share the caller's
+            // transaction-level Snapshot. Sort only rank/id; read the LOB afterwards.
+            return "DECLARE @smrRootKeys TABLE (seq bigint NOT NULL PRIMARY KEY CLUSTERED,id bigint NOT NULL);" +
+                "INSERT INTO @smrRootKeys (seq,id) SELECT TOP (@rootLimit) ROW_NUMBER() OVER (ORDER BY " + RootOrder +
+                "),p.id" + source + " ORDER BY " + RootOrder + ";" +
+                "SELECT " + RootColumns + " FROM @smrRootKeys k INNER LOOP JOIN dbo.positions p ON p.id=k.id" +
+                " ORDER BY k.seq OPTION (FORCE ORDER, MAXDOP 1);";
+        }
+        // Unchanged writer/terminal/legacy shape and HOLDLOCK scope.
+        return (proveCanonical ? "SELECT TOP (@rootLimit) " + RootColumns : "SELECT p.work_price,p.work_sell,p.formulas") +
+            (captureCollateral ? ",p.price" : "") + source + (proveCanonical ? " ORDER BY " + RootOrder + ";" : ";");
+    }
+
     private static (SqlTotalsArticleOriginal? Identity, ModeEvidence Evidence) ReadEvidenceCore(
         SqlConnection conn, SqlTransaction tx, long contractId, string? revision,
         CancellationToken token, bool proveCanonical, bool schema32Fixture = false, bool captureCollateral = false,
@@ -223,19 +252,7 @@ public static class SqlServerSmrMode
             (captureCollateral ? ",c.discount_percent,c.vat_rate " : "") +
             "FROM dbo.contracts c" + update + " JOIN dbo.objects o" + hold +
             " ON o.id=c.object_id WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0;" +
-            // The scoped result has one sentinel row beyond the existing
-            // cap. Oversized formulas return an explicit failure flag, not
-            // an unbounded LOB or an indistinguishable native NULL.
-            (proveCanonical
-                ? "SELECT TOP (@rootLimit) p.work_price,p.work_sell," +
-                  "CASE WHEN DATALENGTH(p.formulas)>@formulaByteLimit THEN NULL ELSE p.formulas END," +
-                  "p.qty,p.id,p.system_id,p.out_of_kp," +
-                  "CONVERT(bit,CASE WHEN DATALENGTH(p.formulas)>@formulaByteLimit THEN 1 ELSE 0 END)"
-                : "SELECT p.work_price,p.work_sell,p.formulas") +
-            (captureCollateral ? ",p.price" : "") +
-            " FROM dbo.positions p" + hold + " JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0" +
-            (proveCanonical ? " ORDER BY p.system_id,p.[order],p.id;" : ";") +
+            RootEvidenceSql(tx.IsolationLevel, schema32Fixture, proveCanonical, captureCollateral) +
             "SELECT p.qty,p.work_price FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
             "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0;" +
             // Only a real write takes this additional contract-local witness.

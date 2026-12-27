@@ -243,12 +243,12 @@ public sealed class SmrModeSwitchPlanTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
-        Assert.Contains("SELECT TOP (@rootLimit) p.work_price,p.work_sell,", source);
+        Assert.Contains("SELECT TOP (@rootLimit) p.work_price,p.work_sell,", SqlServerSmrMode.RootEvidenceSql(IsolationLevel.Serializable,true,true,true));
         Assert.Contains("CASE WHEN DATALENGTH(p.formulas)>@formulaByteLimit THEN NULL ELSE p.formulas END,", source);
         Assert.Contains("CONVERT(bit,CASE WHEN DATALENGTH(p.formulas)>@formulaByteLimit THEN 1 ELSE 0 END)", source);
         Assert.Contains("SqlFeedSnapshot.MaxLargeRows + 1", source);
         Assert.Contains("SqlWriteBinaryCodec.MaxTextLength * 2", source);
-        Assert.Contains("ORDER BY p.system_id,p.[order],p.id;", source);
+        Assert.Contains("ORDER BY p.system_id,p.[order],p.id;", SqlServerSmrMode.RootEvidenceSql(IsolationLevel.Serializable,true,true,true));
         Assert.Contains("SELECT p.work_price,p.work_sell,p.formulas", source);
         Assert.Contains("SELECT p.qty,p.work_price FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id ", source);
         Assert.Contains("WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0;", source);
@@ -263,6 +263,33 @@ public sealed class SmrModeSwitchPlanTests
         Assert.Contains("nativeRootProof = SqlWriteFingerprint.ComputeEvidence(work => ReadRows(work));", source);
         Assert.Contains("CancelRejectedEvidence();", source);
         Assert.Contains("try { cmd.Cancel(); }", source);
+    }
+
+    [Theory]
+    [InlineData(IsolationLevel.Snapshot, true, true, false, true)]
+    [InlineData(IsolationLevel.Snapshot, true, true, true, false)]
+    [InlineData(IsolationLevel.Snapshot, false, true, false, false)]
+    [InlineData(IsolationLevel.Snapshot, true, false, false, false)]
+    [InlineData(IsolationLevel.Serializable, true, true, true, false)]
+    [InlineData(IsolationLevel.Serializable, true, true, false, false)]
+    [InlineData(IsolationLevel.ReadCommitted, true, true, false, false)]
+    public void KeyedSmrProofIsLimitedToReadOnlyCanonicalSnapshot(IsolationLevel level,bool schema,bool canonical,bool collateral,bool keyed)
+    {
+        var sql=SqlServerSmrMode.RootEvidenceSql(level,schema,canonical,collateral);
+        Assert.Equal(keyed,sql.Contains("DECLARE @smrRootKeys TABLE",StringComparison.Ordinal));
+        Assert.Equal(level!=IsolationLevel.Snapshot,sql.Contains(" WITH (HOLDLOCK)",StringComparison.Ordinal));
+        Assert.Contains("WHERE sy.contract_id=@id AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0",sql);
+        Assert.Equal(collateral,sql.Contains(",p.price FROM",StringComparison.Ordinal));
+        if(!keyed)return;
+        var statements=sql.Split(';',StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3,statements.Length);
+        Assert.Contains("TOP (@rootLimit) ROW_NUMBER() OVER (ORDER BY p.system_id,p.[order],p.id),p.id",statements[1]);
+        Assert.EndsWith(" ORDER BY p.system_id,p.[order],p.id",statements[1]);
+        Assert.DoesNotContain("formulas",statements[1]);
+        const string prefix="SELECT TOP (@rootLimit) ";
+        var old=SqlServerSmrMode.RootEvidenceSql(IsolationLevel.Snapshot,false,true,false);
+        var columns=old[prefix.Length..old.IndexOf(" FROM dbo.positions",StringComparison.Ordinal)];
+        Assert.Equal("SELECT "+columns+" FROM @smrRootKeys k INNER LOOP JOIN dbo.positions p ON p.id=k.id ORDER BY k.seq OPTION (FORCE ORDER, MAXDOP 1)",statements[2]);
     }
 
     private static string Collateral(double? discount, params (long Id,long? Parent,double? Smr,long? StageSource)[] systems)
