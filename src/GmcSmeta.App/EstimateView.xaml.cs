@@ -33,7 +33,7 @@ public partial class EstimateView : UserControl
     internal bool HasUnsettledCacheWrites => _blankBurst is { Entries.Count: > 1 } || _deletePreview is not null || _moveReadbackPending ||
         _bulkInsertPreview is not null || _stageReadbackRequired || Volatile.Read(ref _pendingWrites) > 0 ||
         _cellSaveQueue.PendingCount > 0 || _cellSaveQueue.Blocked || ScopedQueueBlocked ||
-        _saveAwaitingReadback || _saveError is not null;
+        _saveAwaitingReadback || _saveError is not null || DeferredFinancialPending;
     // Eviction is stricter than ordinary estimate revision validation: nested
     // editors can own independent operations and uncommitted input.
     internal bool NestedCacheAsyncInProgress => _summaryBusy || _costTabSavingMode is not null || _materialsBusy ||
@@ -352,7 +352,8 @@ public partial class EstimateView : UserControl
         using (StartupTrace.Measure("estimate_ui_row_reconcile"))
             nextRows = initialRows is not null && previousRows.Count == 0
                 ? initialRows : EstimateRowViewIndex.Reconcile(previousRows, est.Rows, allowReuse: true,
-                    ordinarySale:OrdinarySalePublication<EstimateRow>.OpeningAccessor(est));
+                    ordinarySale:OrdinarySalePublication<EstimateRow>.OpeningAccessor(est),
+                    retainedPrice:CaptureDeferredPriceOverlay(est,scopedInsert,request));
         if (initialProjection is not null && ReferenceEquals(initialProjection.Index.Rows, nextRows))
             _rowViewIndex = initialProjection.Index;
         else if (_rowViewIndex is { } index &&
@@ -1075,7 +1076,7 @@ public partial class EstimateView : UserControl
             target==TotalsModeTab ? "totals" : null;
 
     private bool HasPendingTabWrite(RadioButton target) =>
-        HasScopedCloseBarrier && (target == ContractActsTab ? PendingContractActsNote is null :
+        DeferredFinancialPending || HasScopedCloseBarrier && (target == ContractActsTab ? PendingContractActsNote is null :
             !(target==ContractEstimateTab && _coveredContractActs is {} covered && CoveredContractActsCurrent(covered)) &&
             (NavigableCellTab is null && CompanySummaryDisplayFor(CompanySummaryMode(target)) is null &&
                 !CanNavigateFinancialRootPassive(PassiveFinancialMode(target)) || _coveredContractActs is not null)) ||
@@ -2426,6 +2427,7 @@ public partial class EstimateView : UserControl
                 var scopedContinuation = !loaded.FeedHistoryLost &&
                     loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedCursor) == true &&
                     (_scopedFeedCursor is null || loaded.ScopedCursor.IsCompletedContinuationOf(_scopedFeedCursor));
+                StageDeferredFinancialReadback(loaded,scopedContinuation,request);
                 if (loaded.ScopedCursor is not null)
                 {
                     if (!scopedContinuation)
@@ -2581,12 +2583,13 @@ public partial class EstimateView : UserControl
                 SelectPositionFromSearch();
                 if (!PublicationCurrent()) return;
                 _publishedEstimateRevision = identityChanged ? "" : loaded.Revision;
+                MarkDeferredFinancialPublished(loaded,request);
                 CompleteInitialEstimateViewport(request, loaded.Estimate, loaded.ScopedCursor);
                 if (!identityChanged && PriceReadbackNotice.Text.Length != 0) PriceReadbackNotice.Text = "";
                 ScheduleCellRecoveryReport();
                 UpdateUndoButtons();
                 ScheduleMaterialsPrewarm();
-                if (EstimateEditorPolicy.CloseDisposition(Volatile.Read(ref _pendingWrites),
+                if (!DeferredFinancialPending && EstimateEditorPolicy.CloseDisposition(Volatile.Read(ref _pendingWrites),
                         _cellSaveQueue.PendingCount + ScopedQueuePending,
                         _cellSaveQueue.Blocked || ScopedQueueBlocked, _saveAwaitingReadback,
                         _saveError is not null, _serverConflict) == EstimateEditorPolicy.CloseAction.Allow)
@@ -2661,6 +2664,7 @@ public partial class EstimateView : UserControl
                 }
             }
             if (acquired) _reloadLock.Release();
+            FinishDeferredFinancialReadback(request,token);
             if (_reloadCancellation is null) _reloadTimer.Wake();
         }
 

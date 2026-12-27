@@ -1443,7 +1443,7 @@ public partial class EstimateView
 
     private bool ScopedEstimateReady(EstimateDocument estimate) =>
         _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } &&
-        ReferenceEquals(estimate, _estimate) && !_detached &&
+        ReferenceEquals(estimate, _estimate) && !_detached && _deferredFinancialReadback is null &&
         IsLoaded && IsVisible && IsEnabled && !_serverConflict && !ScopedQueueBlocked &&
         _saveError is null && !_saveAwaitingReadback &&
         _publishedEstimateRevision == _serverRevision &&
@@ -2055,6 +2055,7 @@ public partial class EstimateView
         var queue = _scopedQueue;
         _scopedQueue = null;
         _clearPreparedGroupPricePreview?.Invoke();
+        if(_scopedCellBurst is {} burst)RejectDeferredFinancialTail(burst,"Отложенная цена не получила подтверждённый новый снимок.");
         _scopedCellBurst = null;
         if (queue is not null) _ = queue.SealScopedAndDrainAsync();
     }
@@ -2131,7 +2132,7 @@ public partial class EstimateView
         IReadOnlyList<long>? recoveryPositions = null, Func<bool>? ownerBeforeAdmission = null,
         Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
         SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null, SqlFinancialGraphOriginal? checkedInverseBasis = null, HeaderTotalsHistoryInput? headerHistory = null, SystemTransferFrame? systemFrame = null,
-        Action<PendingCellOutcome>? writeSettled = null)
+        Action<PendingCellOutcome>? writeSettled = null,CellEditRecoveryLedger.Attempt? preparedRecovery=null)
     {
         var trace = IdentityQuantityTrace(prepared);
         using var submission = trace?.Phase("identity_qty_submit");
@@ -2160,11 +2161,15 @@ public partial class EstimateView
             ownerBeforeAdmission = header.BeforeAdmission;
         }
         var totalsInput = historyDirection != 0 && history.Count != 0 ? CaptureTotalsInverseInput(history[^1], prepared) : null;
-        var recovery = recoveryPositions is not null
+        if(preparedRecovery is not null&&(historyDirection!=0||recoveryPositions is null||
+            preparedRecovery.IsDraft||preparedRecovery.Field!=field||preparedRecovery.Input!=input||
+            preparedRecovery.Label!=caption||!preparedRecovery.PositionIds.SequenceEqual(recoveryPositions)))
+            throw new SqlWriteDependencyException("Исходный ввод отложенной правки не совпадает.");
+        var recovery = preparedRecovery??(recoveryPositions is not null
             ? _cellRecovery.Begin(recoveryPositions, field, input, caption)
             : recoveryPosition is long position
                 ? _cellRecovery.Begin([position], field, input, caption)
-                : _cellRecovery.BeginContract(_contractId, field, input, caption);
+                : _cellRecovery.BeginContract(_contractId, field, input, caption));
         var summaryIdleRow = historyDirection == 0 ? CaptureScopedSummaryAckIdleRow(estimate, cursor, recoveryPositions) : null;
         var admissionWindow = ownerBeforeAdmission is null ? null : Window.GetWindow(this);
         var reloadScheduled = _reloadTimer.IsEnabled;

@@ -55,7 +55,8 @@ public partial class EstimateView
     private static bool IsScopedGroupPreviewPrice(string field) => field is "price" or "purchase_price" or "work_price";
 
     private Action<PendingCellOutcome>? BeginScopedPricePreview(EditableEstimateRow row, string field, string input,
-        decimal? preparedPrice = null, decimal? groupAmount = null, SqlWriteChange? nativeChange=null, OrdinarySaleForecast? ordinarySale=null)
+        decimal? preparedPrice = null, decimal? groupAmount = null, SqlWriteChange? nativeChange=null, OrdinarySaleForecast? ordinarySale=null,
+        Action<PendingCellDisplay.Edit>? capturePriceEdit=null)
     {
         using var overlayTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_scoped_row_overlay");
         bool RowCurrent() => row.IsGroup ? EstimateGrid.Items.Contains(row) : _rows.Contains(row);
@@ -88,7 +89,7 @@ public partial class EstimateView
         // The authoritative sale column renders its formatted zero as a dash;
         // keep the unrounded native decimal for the independent row amount below.
         if (field is ("price" or "work_price") && preparedPrice.HasValue && text == EstimateVisualPolicy.Money(0m)) text = "—";
-        var complete = row.BeginNumericPreview(field, text, native, ordinarySale);
+        var complete = row.BeginNumericPreview(field, text, native, ordinarySale,capturePriceEdit);
         // Expanded members bind their own rows. Mark those same bounded originals
         // too, without enumerating the grid or treating a preview as a receipt.
         var rows = _rows;

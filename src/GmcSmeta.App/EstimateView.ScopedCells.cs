@@ -124,6 +124,7 @@ public partial class EstimateView
         internal AcceptedIndependentRootProof? AcceptedRootProof {get;set;}
         internal HashSet<long>? CompanyRows;
         internal SqlEstimateIdentityCommand.LinkedQuantitySeries? LinkedQuantities;
+        internal DeferredFinancialTail? DeferredFinancial;
         internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries;
         internal ScopedFinancialBasis? FinancialRootBasis;
         internal object? FinancialRootOriginRows;
@@ -2039,6 +2040,8 @@ public partial class EstimateView
         }
         finally
         {
+            if(_serverConflict||_saveError is not null||_scopedUnresolved is not null||queue.Blocked)
+                RejectDeferredFinancialTail(burst,"Предыдущая правка не подтверждена; отложенная цена не отправлена.");
             burst.Running = false;
             _scopedWritePending = false;
             _saveAwaitingReadback = true;
@@ -2761,6 +2764,7 @@ public partial class EstimateView
 
     private bool CanEditScopedCell(EditableEstimateRow row, string? field)
     {
+        if (DeferredFinancialPending) return false;
         if (_scopedCellBurst?.CrossNotesJoined==true) return false;
         if (_scopedCellBurst?.PurchasePair?.Projection?.MemberQuantity is not null) return false;
         if (_scopedCellBurst is {} colorPrefix &&
@@ -2774,6 +2778,7 @@ public partial class EstimateView
         if (field=="purchase_price" && AddressedPurchaseEditorReady(row,out _,out _)) return true;
         if (field=="note" && AddressedNoteEditorReady(row,out _,out _)) return true;
         if (field=="qty" && LinkedQuantityReady(row,out _,out _)) return true;
+        if (field=="price" && DeferredFinancialEditorReady(row,out _)) return true;
         if (_scopedCellBurst?.LinkedQuantities is not null)return false;
         if (field=="price" && LinkedPriceSeriesEditorReady(row,out _,out _)) return true;
         if (_scopedCellBurst?.AddressedPurchaseLane==true || _scopedCellBurst?.LinkedPriceSeries is not null) return false;
@@ -2967,7 +2972,9 @@ public partial class EstimateView
             return textAccepted;
         if(_scopedCellBurst?.FinancialRootBasis is not null) return false;
         if(field=="qty" && TrySubmitLinkedQuantity(row,input,ownerBeforeAdmission,out var qtyAccepted))return qtyAccepted;
-        if(_scopedCellBurst?.LinkedQuantities is not null)return false;
+        if(_scopedCellBurst?.LinkedQuantities is not null)
+            return field=="price" && ReserveDeferredFinancialCell(row,input,
+                ()=>ownerBeforeAdmission?.Invoke()!=false&&financialEditorCurrent?.Invoke()!=false,directEditorAccepted);
         if(field=="price" && TrySubmitLinkedLiteralPrice(row,input,ownerBeforeAdmission,out var linkedAccepted))return linkedAccepted;
         if(_scopedCellBurst?.LinkedPriceSeries is not null)return false;
         if(field=="purchase_price" && AddressedPurchaseEditorReady(row,out var basis,out var proof) && proof!.AllowsLiteral(basis!.Original,input))
@@ -3155,7 +3162,8 @@ public partial class EstimateView
     }
 
     private async Task SubmitScopedCellAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids, string name, string field, string input,
-        Func<bool>? ownerBeforeAdmission = null, Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null)
+        Func<bool>? ownerBeforeAdmission = null, Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
+        CellEditRecoveryLedger.Attempt? preparedRecovery=null)
     {
         var outcomePublished = false;
         void PublishOutcome(PendingCellOutcome outcome)
@@ -3167,13 +3175,13 @@ public partial class EstimateView
         {
             await SubmitScopedEstimateAsync(prepared, name, field, input, recoveryPositions: ids.Count == 0 ? null : ids,
                 ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: cellOutcome is null ? null : PublishOutcome,
-                displayAccepted: displayAccepted);
+                displayAccepted: displayAccepted,preparedRecovery:preparedRecovery);
         }
         catch (Exception ex)
         {
             if (!outcomePublished) NotifyPendingCellOutcome(cellOutcome, PendingCellOutcome.Rejected);
-            var recovery = ids.Count == 0 ? _cellRecovery.BeginContract(_contractId, field, input, name) :
-                _cellRecovery.Begin(ids, field, input, name);
+            var recovery = preparedRecovery??(ids.Count == 0 ? _cellRecovery.BeginContract(_contractId, field, input, name) :
+                _cellRecovery.Begin(ids, field, input, name));
             _cellRecovery.RecordFailure(recovery, false, ex.Message);
             SetStatus(ex.Message, true);
             ScheduleCellRecoveryReport();

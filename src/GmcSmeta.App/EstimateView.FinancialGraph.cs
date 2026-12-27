@@ -171,7 +171,9 @@ public partial class EstimateView
     }
 
     private async Task SubmitFinancialInputAsync(EditableEstimateRow row, string field, string input,
-        IReadOnlyList<long> ids, Func<bool>? ownerBeforeAdmission, bool ordinaryGroup)
+        IReadOnlyList<long> ids, Func<bool>? ownerBeforeAdmission, bool ordinaryGroup,
+        SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferred=null,CellEditRecoveryLedger.Attempt? preparedRecovery=null,
+        PendingCellDisplay.Edit? deferredPriceEdit=null)
     {
         var cells = _scopedCells;
         var key = row.GroupKey;
@@ -183,9 +185,10 @@ public partial class EstimateView
         var nonce = _scopedReadNonce;
         var connection = _sqlConnectionString;
         var source = row.Source;
-        var recovery = _cellRecovery.Begin(ids, field, input, source.Name);
+        var recovery = preparedRecovery??_cellRecovery.Begin(ids, field, input, source.Name);
         var preparing = false;
         Action<PendingCellOutcome>? pricePreview = null;
+        var pendingPriceEdit=deferredPriceEdit;
         var groupWork = row.IsGroup; // All existing groups use the same admitted group display; writer/receipt unchanged.
         var groupIdentity = ordinaryGroup && (field == "purchase_price" || field is ("price" or "work_price") && PreparedGroupMoneyReady) && OrdinaryEstimateMoneyOwner &&
             _temporaryGroupMode == EstimateGroups.Same && ids.Count is >= 2 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
@@ -222,14 +225,25 @@ public partial class EstimateView
             (ownerBeforeAdmission?.Invoke() ?? true);
         try
         {
-            if ((ordinaryGroup ? cells is null || nonce is null : basis is null) || !Current())
+            if(deferred is not null)StartupTrace.Mark("deferred_existing_financial_writer_begin");
+            if ((ordinaryGroup ? cells is null || nonce is null : basis is null) || !Current()||
+                deferred is not null&&(ordinaryGroup||field!="price"||ids.Count!=1||ids[0]!=deferred.Offer.Row.Id||
+                    deferred.Input!=input||preparedRecovery is null||preparedRecovery.Field!=field||preparedRecovery.Input!=input||
+                    !preparedRecovery.PositionIds.SequenceEqual(ids)))
                 throw new SqlWriteDependencyException("Изменился исходный редактор цены.");
             _scopedWritePending = true;
             preparing = true;
             if (!groupWork)
             {
                 SetStatus(field == "qty" ? "Подготовка изменения количества…" : "Подготовка изменения цены…", false);
-                if (OwnerCurrent()) pricePreview = BeginScopedPricePreview(row, field, input);
+                if (OwnerCurrent())
+                {
+                    if(deferred is not null&&pendingPriceEdit is {} retained&&row.OwnsPendingPriceEdit(retained))
+                        pricePreview=outcome=>row.CompletePendingPriceEdit(retained,outcome);
+                    else if(deferred is not null)
+                        pricePreview=BeginScopedPricePreview(row,field,input,nativeChange:deferred.Change,capturePriceEdit:edit=>pendingPriceEdit=edit);
+                    else pricePreview = BeginScopedPricePreview(row, field, input);
+                }
             }
             else SyncTotalsEditAvailability();
             var prepared = await Task.Run(() =>
@@ -292,6 +306,15 @@ public partial class EstimateView
                     : field == "qty"
                     ? SqlFinancialGraphCommand.CreateEstimateRootQuantity(basis!.Original, ids.Single(), input, Guid.NewGuid(), session)
                     : SqlFinancialGraphCommand.CreateCells(basis!.Original, field, inputs, Guid.NewGuid(), session);
+                if(deferred is not null)
+                {
+                    if(!deferred.MatchesPrepared(basis!.Original,command))
+                    {
+                        StartupTrace.Mark("deferred_existing_financial_prepare_refused");
+                        throw new SqlWriteDependencyException("Отложенная цена изменила ожидаемый состав финансовой операции.");
+                    }
+                    StartupTrace.Mark("deferred_existing_financial_prepare_verified");
+                }
                 return WithFinancialDisplay(SqlWriteExecutor.Prepare(command.Intent, command));
             });
             _scopedWritePending = false;
@@ -321,6 +344,11 @@ public partial class EstimateView
                     },displayAccepted:()=>
                     {
                         if(native is null || !OwnerCurrent() || !ReferenceEquals(row.Source,source))return;
+                        // The normal full factory already proved this exact
+                        // deferred literal, so keep its existing Edit token.
+                        // A different/stale preview still uses normal handling.
+                        if(deferred is not null&&native==deferred.Change&&pendingPriceEdit is {} token&&
+                            pricePreview is not null&&row.OwnsPendingPriceEdit(token))return;
                         NotifyPendingCellOutcome(pricePreview,PendingCellOutcome.Rejected);
                         pricePreview=null;
                         if(OwnerCurrent() && ReferenceEquals(row.Source,source) && source.MatchesNativeNumber(field,native.Expected))
@@ -329,13 +357,15 @@ public partial class EstimateView
                             if(pricePreview is not null && linkedMoney is {} linked && document is {MoneyFromStages:false})
                                 moneyPreview=BeginAdmittedFinancialFooterPreview(document,linked,MoneySourceCurrent);
                         }
-                    });
+                    },preparedRecovery:preparedRecovery);
             }
         }
         catch (Exception ex)
         {
             NotifyPendingCellOutcome(pricePreview, PendingCellOutcome.Rejected);
+            if(deferred is not null&&pendingPriceEdit is {} token)row.CompletePendingPriceEdit(token,PendingCellOutcome.Rejected);
             _cellRecovery.RecordFailure(recovery, false, ex.Message);
+            if(deferred is not null)StartupTrace.Mark("deferred_existing_financial_writer_refused");
             StartupTrace.Sample("rejected_numeric_financial_catch", preparing ? 1 : 0);
             if (preparing) RestoreRejectedPreparedNumericText(row, source, field, input, OwnerCurrent);
             SetStatus(ex.Message, true);

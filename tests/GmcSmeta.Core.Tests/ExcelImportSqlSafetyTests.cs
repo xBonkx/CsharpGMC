@@ -300,7 +300,14 @@ public sealed class ExcelImportSqlSafetyTests
         Assert.Contains("connection, contract, sourcePath, blocks, revision", route);
         var shell = Read("MainWindow.ExcelImport.cs");
         Assert.Contains("!_startupClosed && sourceCurrent?.Invoke() != false && (scopedNonce is null ? SqlWritesEnabled :", shell);
-        Assert.Contains("scopedNonce == ScopedShellNonce && (page is not EstimateView editor || editor.CanTransferDocument)", shell);
+        Assert.Contains("scopedNonce == ScopedShellNonce && ExcelImportPageReady(page)", shell);
+        var pageGate = shell[shell.IndexOf("private static bool ExcelImportPageReady(", StringComparison.Ordinal)..
+            shell.IndexOf("private bool CanOpenExcelImport", StringComparison.Ordinal)];
+        Assert.Contains("page is not EstimateView editor || editor.CanTransferDocument", pageGate);
+        var context = shell.IndexOf("bool ContextCurrent()", StringComparison.Ordinal);
+        var prePicker = shell.IndexOf("if (scopedNonce is not null && !ContextCurrent()) return;", context, StringComparison.Ordinal);
+        var shellPicker = shell.IndexOf("var fileDialog = CreateExcelCreatePicker();", context, StringComparison.Ordinal);
+        Assert.True(context >= 0 && prePicker > context && shellPicker > prePicker);
         Assert.Contains("connection == _sqlConnectionString", shell);
         Assert.Contains("scopedNonce == ScopedShellNonce", shell);
         Assert.Contains("ReferenceEquals(server, _serverConn) && ReferenceEquals(page, PageHost.Content)", shell);

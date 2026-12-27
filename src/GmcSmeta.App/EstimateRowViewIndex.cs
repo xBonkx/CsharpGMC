@@ -352,9 +352,13 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
 
     // Keep the original list when all SQL records are equal. A changed record
     // always gets a new model; previously published lists are never mutated.
+    // Only an exact separately proven deferred-price owner may retain one
+    // pending presentation across its predecessor's authoritative snapshot.
+    internal sealed record RetainedPriceOverlay(EditableEstimateRow Row,EstimateRow Next,PendingCellDisplay.Edit Edit);
+
     internal static List<EditableEstimateRow> Reconcile(
         List<EditableEstimateRow> previous, IReadOnlyList<EstimateRow> sources, bool allowReuse,
-        Func<EstimateRow,OrdinarySaleEvidence?>? ordinarySale=null)
+        Func<EstimateRow,OrdinarySaleEvidence?>? ordinarySale=null,RetainedPriceOverlay? retainedPrice=null)
     {
         if (!allowReuse || previous.Count != sources.Count)
             return sources.Select(source => new EditableEstimateRow(source,ordinarySale?.Invoke(source))).ToList();
@@ -362,7 +366,8 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         List<EditableEstimateRow>? next = null;
         for (var i = 0; i < sources.Count; i++)
         {
-            if (previous[i].TryReuseAuthoritative(sources[i],ordinarySale?.Invoke(sources[i]))) continue;
+            var price=retainedPrice is {} exact&&ReferenceEquals(exact.Row,previous[i])&&ReferenceEquals(exact.Next,sources[i])?exact.Edit:null;
+            if (previous[i].TryReuseAuthoritative(sources[i],ordinarySale?.Invoke(sources[i]),price)) continue;
             next ??= new List<EditableEstimateRow>(previous);
             next[i] = new EditableEstimateRow(sources[i],ordinarySale?.Invoke(sources[i]));
         }
