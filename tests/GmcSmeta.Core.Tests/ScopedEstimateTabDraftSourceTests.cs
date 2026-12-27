@@ -799,6 +799,8 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.DoesNotContain("LoadCost", retained);
         var publish = src.Split("private bool SetDocument(")[1].Split("private void ToggleSection_Click")[0];
         Assert.Contains("LoadMaterialsAsync(stagedDerivedParent:", publish);
+        Assert.Contains("FocusOwnerCurrent() ? CaptureStagedDerivedMaterialsParent(scopedInsert,est,focusCursor):null", publish);
+        foreach (var load in new[] { "LoadCostSummaryAsync()", "LoadCostTotalsAsync()" })
             Assert.Contains(load, publish);
         Assert.Contains("if (_serverConflict || _scopedUnresolved is not null || _saveError is not null) RetireAcceptedCellTab();", src);
         Assert.Contains("++_scopedEstimateVisit;", Read("EstimateView.ScopedFeed.cs"));

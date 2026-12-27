@@ -14,6 +14,7 @@ public sealed class MaterialsPendingPurchaseSourceTests
         Assert.Contains("var plannedPurchase = editor.Field == \"purchase_price\";", preview);
         Assert.Contains("row.IsWork || row.HasFact", preview);
         Assert.Contains("ParentId: null, Fact: null, Work: false", preview);
+        Assert.Contains("row.Source.IsAreaSummary && editor.FinancialPlan?.Derived is null", preview);
         Assert.Contains("cost: plannedPurchase ||", preview);
         Assert.Contains("plannedPurchase && value is null ? MissingMaterialPurchaseText(row.Price)", preview);
         Assert.Contains("outcome == PendingCellOutcome.Rejected", preview);
