@@ -77,7 +77,7 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
                 AND c.company_id IS NULL AND c.agreement_id IS NULL AND c.base_contract_id IS NULL AND c.stage_of IS NULL
                 AND c.stage_sum IS NULL AND c.smr_mode=N'pos' AND c.form=N'kp'
                 AND (SELECT COUNT(*) FROM dbo.systems WHERE contract_id=c.id)=3
-                AND (SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=c.id)=2508
+                AND (SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=c.id)=2500
                 AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
                 AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id);
             SELECT s.contract_id,s.id,s.name,p.id,p.[order],p.name,p.unit,p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost
@@ -114,8 +114,8 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
                 "fixture already used, no replay");
         }
         tx.Commit();
-        Console.WriteLine($"FILTERED_GROUP_OWNED_SEED document={doc} native_rows=2508 systems=3 pristine_journal=0");
-        return RunCore(page,connection,nonce,new(doc,epoch,aSystem,bSystem,a[..3],[b[1],b[3]],a,b,"S01G123",2508,3));
+        Console.WriteLine($"FILTERED_GROUP_OWNED_SEED document={doc} native_rows=2500 systems=3 pristine_journal=0");
+        return RunCore(page,connection,nonce,new(doc,epoch,aSystem,bSystem,a[..3],[b[1],b[3]],a,b,"S01G123",2500,3));
     }
 
     private static int RunCore(EstimateView page,string connection,string nonce,Scope scope)
@@ -224,6 +224,28 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
             Console.WriteLine($"FILTERED_GROUP_GESTURE system={system} field={key} scroll_ms={scroll:F2} click_ms={click:F2} symbol_ms={symbol:F2} enter_ms={enter:F2} opened={open} accepted={accepted} {State()}");
             return (open,accepted);
         }
+        // Observe native originals and owner fences, not a second admission,
+        // fake fixture projection or writer. On refusal this identifies which
+        // witness was withheld without submitting/repeating another command.
+        void AdmissionEvidence(long system,string field)
+        {
+            var row=Header(system);
+            var baseline=M(M(S("_summaryAggregateBaseline"),"AmountSnapshot"),"Data");
+            var numbers=M(S("_scopedSummaryNumbers"),"Numbers") as IReadOnlyDictionary<(long,string),SqlScopedNumericCell>;
+            var kp=M(S("_scopedCells"),"Numbers") as IReadOnlyDictionary<(long,string),SqlScopedNumericCell>;
+            var suppliers=S("_scopedSummarySuppliers") as IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>;
+            Console.WriteLine($"FILTERED_GROUP_EVIDENCE system={system} shape={row is {Kind:"system",IsTransport:false,IsFact:false,IsWork:false,HasKids:false,SupplierGroupKey:null,SupplierMixed:false}} ordinary={S("OrdinaryEstimateMoneyOwner")} supplier_owner={S("SummarySupplierSelectionDocument")} display={S("SummaryDisplayCurrent")} search_scope={S("SummaryGroupSearchScope")} readonly={S("_summaryReadOnlyShape")} confirmed_order={S("_summaryConfirmedOrder") is not null} supplier_dialog={S("_summarySupplierDialogOpen")} projection={M(S("_summaryProjection"),"IsPending")} search_pending={M(S("_summarySearchProjection"),"IsPending")} deferred={S("_summaryDeferredRows") is not null} baseline={ReferenceEquals(data,baseline)} kp_count={kp?.Count} summary_count={numbers?.Count} supplier_count={suppliers?.Count}");
+            foreach(var id in row.MemberIds)
+            {
+                var cell=numbers?.GetValueOrDefault((id,field));var parent=kp?.GetValueOrDefault((id,"purchase_price"));var witness=suppliers?.GetValueOrDefault(id);
+                bool identity=cell is not null&&parent is not null&&SqlPlainPositionRead.SameIdentity(cell.Identity,parent.Identity);
+                bool vacant=witness is {IsProcurementAbsent:true,SupplierId:null,SupplierName:null,NativeInvoiceFact:null,Form:"" or "kp",Source.Length:0};
+                bool witnessMatches=cell is not null&&witness is not null&&witness.SystemId==system&&witness.ObjectId==cell.Identity.ObjectId&&
+                    witness.PositionName==cell.Identity.Name.Value as string&&witness.Unit==cell.Identity.Unit.Value as string;
+                Console.WriteLine($"FILTERED_GROUP_MEMBER id={id} field={field} summary={cell is not null} kp={parent is not null} identity={identity} schema_root={cell?.Identity is {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false}} formula_absent={cell?.FormulaEvidence.Value is null} witness={witness is not null} vacant={vacant} match={witnessMatches}");
+            }
+        }
+        AdmissionEvidence(ASystem,"work_sell");AdmissionEvidence(BSystem,"work_cost");
         Console.WriteLine($"FILTERED_GROUP_GATE A_standalone={Gate("SummaryCellAllowed",Header(ASystem),"w_usell")} B_standalone={Gate("SummaryCellAllowed",Header(BSystem),"w_ucost")} A_common={Gate("SummaryGroupWorkAvailable",Header(ASystem),"w_usell")} B_common={Gate("SummaryGroupWorkAvailable",Header(BSystem),"w_ucost")}");
         bool preFrame=false,secondOpen=false,secondAccepted=false,blocked=false;Func<bool>[] filteredWitnesses=[];bool witnessWasCurrent=false;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
@@ -304,11 +326,11 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
         void Verify((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,bool next,bool inverse)
         {
             var (cmd,result)=step;var receipt=result.Receipt;
-            var expected=(next?desiredB:desired).Select(c=>new SqlWriteAppliedChange(c.Target,inverse?c.Desired:c.Expected,inverse?c.Expected:c.Desired));
+            var expected=(next?desiredB:desired).OrderBy(c=>c.Target.Id).Select(c=>new SqlWriteAppliedChange(c.Target,inverse?c.Desired:c.Expected,inverse?c.Expected:c.Desired));
             Need(SqlWriteReceipt.IsConfirmed(session,cmd.Intent,result)&&receipt is not null&&receipt.Changes.SequenceEqual(expected)&&
                 cmd.Adapter is SqlPurchasePriceKeyCommand {RequiresOwnedSummarySaleJournalProof:true,IsOwnedSummarySystemWorkGroup:false} number&&
                 number.MatchesOwnedSummarySystemWorkSelection(next?BSystem:ASystem,next?B:A,next?FullB:FullA)&&
-                M(M(number,"displayGroup"),"summaryFullGroupIds") is IEnumerable<long> full&&full.SequenceEqual(next?FullB:FullA),
+                M(M(number,"displayGroup"),"summaryFullGroupIds") is IEnumerable<long> full&&full.SequenceEqual((next?FullB:FullA).Order()),
                 "exact native filtered group receipt or full-members witness differs");
             Console.WriteLine($"FILTERED_GROUP_RECEIPT next={next} inverse={inverse} complete_system_marker={((SqlPurchasePriceKeyCommand)cmd.Adapter).IsOwnedSummarySystemWorkGroup}");
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
@@ -366,7 +388,7 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
                     Need(r.IsDBNull(2)&&r.IsDBNull(3)&&!r.GetBoolean(4)&&r.GetInt32(6)==0&&r.GetInt32(7)==0,"group linked/child/procurement/hidden row changed");
                     var sy=r.GetInt64(1);if(!members.TryGetValue(sy,out var ids))members.Add(sy,ids=new());ids.Add(r.GetInt64(0));
                 }
-                Need(members.Count==2&&members[ASystem].SequenceEqual(FullA)&&members[BSystem].SequenceEqual(FullB)&&r.NextResult()&&r.Read(),"complete filtered group membership changed");
+                Need(members.Count==2&&members[ASystem].SequenceEqual(FullA.Order())&&members[BSystem].SequenceEqual(FullB.Order())&&r.NextResult()&&r.Read(),"complete filtered group membership changed");
                 journal=r.GetInt64(0);Need(!r.Read()&&!r.NextResult(),"unexpected native result");
             }
             foreach(var t in terminal)

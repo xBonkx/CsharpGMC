@@ -17,7 +17,7 @@ internal static class OwnedFilteredSummaryGroupChecks
         using var manifest=JsonDocument.Parse(File.ReadAllText(manifestPath));
         string Get(string name)=>manifest.RootElement.GetProperty(name).GetString()??"";
         var nonce=Get("Nonce");var epoch=Get("Epoch");var instance=Get("Instance");var server=Get("ServerIdentity");
-        if(Get("FixtureProfile")!="strict-filtered-summary-work-v1"||Get("Status")!="PASS"||
+        if(Get("FixtureProfile")!="strict-filtered-summary-work-v2"||Get("Status")!="PASS"||
             !Regex.IsMatch(instance,@"\AGmcSqlConcur_[0-9a-f]{8}\z")||
             !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)||
             !Guid.TryParseExact(epoch,"N",out var eg)||eg==Guid.Empty||eg.ToString("N")!=epoch||
