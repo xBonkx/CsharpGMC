@@ -199,6 +199,142 @@ internal static class RuntimeKsFinalQaChecks
         }
     }
 
+    // Distinct exact legal R4 fixture. The DNS doc10/act1 path above is unchanged.
+    internal static int RunR4(string manifestPath,string documentText,string actText)
+    {
+        Application? app=null;Window? host=null;string? scratch=null;
+        try
+        {
+            int document=int.Parse(documentText,CultureInfo.InvariantCulture);
+            long actId=long.Parse(actText,CultureInfo.InvariantCulture);
+            Need(document==33&&actId==31,"exact reviewed R4 doc33/act31 only");
+            using var manifest=JsonDocument.Parse(File.ReadAllText(manifestPath));
+            var cfg=manifest.RootElement;
+            string cs=cfg.GetProperty("ConnectionString").GetString()!,server=cfg.GetProperty("Server").GetString()!;
+            Need(cfg.GetProperty("Database").GetString()==Database&&Guid.Parse(cfg.GetProperty("DatabaseGuid").GetString()!)==DatabaseGuid&&
+                new SqlConnectionStringBuilder(cs).InitialCatalog==Database&&server==Environment.MachineName,"exact isolated FinalQA A manifest only");
+            var target=new SqlRuntimeInstallTarget(cs,server,Database,DatabaseGuid);
+            using(var conn=new SqlConnection(target.ConnectionString)){conn.Open();target.RequireIdentity(conn);}
+            Environment.SetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION",cs);
+            Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");
+            Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
+            using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,Deployment,Epoch,default).GetAwaiter().GetResult();
+            var nativeDoc=lease.Documents.SingleOrDefault(d=>d.Id==document);
+            Need(nativeDoc is {ObjectId:11,CompanyId:2,Kind:"dop",Locked:false,StageRest:false},"exact reviewed R4 agreement addendum not admitted");
+            long Journal()
+            {
+                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
+                using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations",conn);
+                return Convert.ToInt64(cmd.ExecuteScalar(),CultureInfo.InvariantCulture);
+            }
+            var journal=Journal();Need(journal==0,"read-only A journal was not pristine");
+            scratch=Path.GetFullPath(Path.Combine(Path.GetTempPath(),"gmc-finalqa-r4-"+Guid.NewGuid().ToString("N")));
+            Directory.CreateDirectory(scratch);
+            app=Program.CreateApplication();var view=new ActsEditorView();
+            var statuses=new List<string>();view.StatusRequested+=(_,message)=>statuses.Add(message);
+            host=new Window{Content=view,Width=1100,Height=730,ShowActivated=false,ShowInTaskbar=false};host.Show();view.ShowActSelector(true);
+            var bind=view.BindOwnedSchema32ReadOnlyAsync(cs,lease.Nonce,document,"FinalQA signed R4",actId);
+            Program.PumpUntil(()=>bind.IsCompleted,"open exact signed R4");bind.GetAwaiter().GetResult();
+            var cursor=view.ScopedReadCursor;var selected=view.ActsSnapshot.Single(a=>a.Id==actId&&a.ContractId==document);
+            var sheet=Member(view,"_sheet") as SqlServerActs.ActSheetData;var details=Member(view,"_details") as SqlServerActs.ActDetails;
+            var signedCheck=(CheckBox)view.FindName("SignedCheck");var grid=(DataGrid)view.FindName("ActGrid");
+            Console.WriteLine($"FINAL_R4_SIGNED_GUARDS doc={document} act={actId} roots={sheet?.Positions.Count} lease_positions={nativeDoc?.Positions} owner={sheet?.NativeOwner} form={sheet?.Form} signed={selected.Signed} lines={selected.Lines} round_rows={selected.RoundRows} rows_exact={selected.RowsExact} host_locked={Member(view,"_contractLocked")} scoped_editable={Member(view,"_scopedEditable")} details_signed={details?.Signed} total={selected.Total}");
+            Need(selected is {Signed:true,Lines:38,RoundRows:true,RowsExact:false}&&details is {Signed:true}&&
+                sheet is not null&&sheet.Form.Trim().Equals("r4",StringComparison.OrdinalIgnoreCase)&&sheet.Positions.Count>=38&&sheet.NativeOwner==(document,actId),"exact native R4 signed act/sheet differs");
+            Need(view.ActsSnapshot.Where(a=>a.Signed).OrderBy(a=>a.Id).Select(a=>(a.Id,a.Lines)).SequenceEqual(
+                new (long,int)[]{(26,12),(27,13),(28,10),(29,8),(30,8),(31,38)}),"exact reviewed signed R4 inventory changed");
+            Need(cursor is {IsPartial:false}&&cursor.ProtocolEpoch==Epoch&&view.SelectedActId==actId&&
+                Member(view,"_contractLocked") is true&&Member(view,"_scopedEditable") is false&&Member(view,"_scopedInputs") is null&&
+                signedCheck is {IsChecked:true,IsEnabled:false}&&!view.CanCreateAct&&!(view.FindName("PnrInput") as TextBox)!.IsEnabled,"signed R4 read-only guards differ");
+            var editRow=grid.Items.OfType<KsRowVm>().First(r=>!r.IsSection&&r.NowValue>0m);
+            var qtyColumn=grid.Columns.Single(c=>Equals(c.Header,"В этом акте"));grid.ScrollIntoView(editRow,qtyColumn);grid.UpdateLayout();
+            Program.PumpUntil(()=>grid.ItemContainerGenerator.ContainerFromItem(editRow) is DataGridRow,"real signed R4 quantity row");
+            grid.CurrentCell=new DataGridCellInfo(editRow,qtyColumn);
+            if(grid.SelectionUnit==DataGridSelectionUnit.Cell){grid.SelectedCells.Clear();grid.SelectedCells.Add(grid.CurrentCell);}else grid.SelectedItem=editRow;
+            grid.Focus();Need(ReferenceEquals(grid.CurrentCell.Item,editRow)&&ReferenceEquals(grid.CurrentCell.Column,qtyColumn),"R4 exact editor cell not selected");
+            var began=grid.BeginEdit();var editor=GridEditInteraction.EditingCellContent(grid);
+            if(began||editor is not null){grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);}
+            Need(!began&&editor is null&&Journal()==journal,"signed R4 quantity editor opened or journal changed");
+            Need(((TextBlock)view.FindName("TotalValue")).Text==Money.Format(selected.Total),"visible R4 act total differs");
+            var save=(Button)view.FindName("SaveButton");var menu=CostTabToolbarChecks.OpenMenu(save,()=>Click(save));
+            Need(menu.Items.OfType<MenuItem>().Single(i=>i.Name=="ExportActMenuItem") is {IsEnabled:true,Tag:not null},"signed R4 customer export unavailable");menu.IsOpen=false;
+            var more=(Button)view.FindName("MoreButton");var writes=CostTabToolbarChecks.OpenMenu(more,()=>Click(more));
+            Need(!writes.Items.OfType<MenuItem>().Single(i=>i.Name=="DeleteActMenuItem").IsEnabled&&
+                !writes.Items.OfType<MenuItem>().Single(i=>i.Name=="ExtraMenuItem").IsEnabled,"signed R4 writes admitted");writes.IsOpen=false;
+            Console.WriteLine("FINAL_R4_SIGNED_MENU_PASS editor_refused=True journal=0");
+            var captured=typeof(ActsEditorView).GetMethod("CaptureScopedReadTarget",Members)!.Invoke(view,null);
+            Need(captured is not null,"displayed R4 target missing");
+            var readProof=(SqlServerKsPrintData.EditorExportReadCheck)typeof(ActsEditorView).GetMethod("CaptureEditorExportProof",Members)!.Invoke(view,[captured,SqlServerKsPrintData.EditorExport.Customer])!;
+            var package=Await(SqlServerKsPrintData.ReadOwnedActAsync(cs,lease.Nonce,cursor!,document,actId,selected.Number,selected.Date,false,
+                requiredEditorDisplay:readProof),"read native R4 customer package");
+            var terminalAct=package.Report.Acts.Single(a=>a.ContractId==document&&a.Id==actId);
+            var scopedDoc=package.Scope.Documents.Single(d=>d.Id==document);
+            Need(KsCustomerForms.Resolve(package)==KsCustomerForms.Form.R4&&package.Scope.LegalAgreementId==7&&
+                scopedDoc.Form.Trim().Equals("r4",StringComparison.OrdinalIgnoreCase)&&scopedDoc.SmrMode=="sum"&&
+                terminalAct.Signed&&terminalAct.Lines==38&&terminalAct.RoundRows&&!terminalAct.RowsExact&&
+                terminalAct.Total==selected.Total&&terminalAct.Ks3Net==selected.Ks3Net&&terminalAct.Vat==selected.Vat&&terminalAct.Materials==selected.Materials&&
+                terminalAct.Smr==selected.Smr&&terminalAct.Transport==selected.Transport&&terminalAct.Pnr==selected.Pnr&&package.LinesFor(actId).Count==38,
+                "R4 legal scope/accepted act or native rows differ");
+            Console.WriteLine($"FINAL_R4_NATIVE_PACKAGE legal=7 report_acts={package.Report.Acts.Count} rows=38 smr={terminalAct.Smr} transport={terminalAct.Transport} pnr={terminalAct.Pnr} authority_materials={terminalAct.Materials} authority_net={terminalAct.Ks3Net} authority_vat={terminalAct.Vat} authority_gross={terminalAct.Total} missing_requisites={KsExportRequisitesAudit.Missing(package).Count}");
+            string path=Path.Combine(scratch,"native-r4.xlsx");
+            using(var staged=Await(Task.Run(()=>ExportFilePublication.Stage(path,stream=>{using var book=KsCustomerForms.Create(package);book.SaveAs(stream); })),"stage R4 accepted render"))
+            {
+                var proof=Await(SqlServerKsPrintData.ProveOwnedEditorExportAsync(cs,lease.Nonce,document,actId,selected.Number,selected.Date,
+                    SqlServerKsPrintData.EditorExport.Customer,[package],package.ReadCursor,package.ReadKinds,default),"prove R4 accepted render");
+                Need(proof.IsCompletedContinuationOf(cursor!),"R4 terminal owner no longer current");staged.Publish();
+            }
+            CheckR4Workbook(path,package,actId);
+            Need(Journal()==journal,"R4 native check changed journal");
+            Console.WriteLine("FINAL_R4_NATIVE_FALLBACK_PASS actual_button_not_yet_proved=True");
+            string actual=Path.Combine(scratch,"actual-r4.xlsx");
+            RunPicker(host,view,save,statuses,"ExportActMenuItem","Сохранить КС-2 и КС-3",actual);
+            CheckR4Workbook(actual,package,actId);
+            Need(Journal()==journal&&view.SelectedActId==actId&&signedCheck.IsChecked==true&&
+                Member(view,"_scopedEditable") is false&&Member(view,"_scopedInputs") is null&&!Directory.EnumerateFiles(scratch,".gmc-export-*").Any(),"R4 export changed signed owner/journal or left staging");
+            Console.WriteLine($"FINAL_R4_ACTUAL_PASS doc={document} act={actId} rows=38 report_acts={package.Report.Acts.Count} gross={package.Report.PeriodGross} journal_unchanged=True");
+            return 0;
+        }
+        catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+        finally
+        {
+            host?.Close();app?.Shutdown();
+            if(scratch is not null&&Directory.Exists(scratch))
+            {
+                foreach(var file in Directory.EnumerateFiles(scratch))
+                {Need(Path.GetDirectoryName(Path.GetFullPath(file))==scratch,"unexpected outside R4 scratch path");File.Delete(file);}
+                Directory.Delete(scratch);
+            }
+        }
+    }
+
+    private static void CheckR4Workbook(string path,SqlServerKsPrintData.Package package,long actId)
+    {
+        using var book=new XLWorkbook(path);var report=package.Report;
+        Need(book.Worksheets.Count==report.Acts.Count+1,"R4 wrong report sheet count");
+        var actSheets=book.Worksheets.Where(s=>s.Name.StartsWith("кс-2",StringComparison.OrdinalIgnoreCase)).ToArray();
+        var summary=book.Worksheets.Single(s=>s.Name.StartsWith("кс-3",StringComparison.OrdinalIgnoreCase));
+        var (act,index)=report.Acts.Select((candidate,ordinal)=>(candidate,ordinal)).Single(pair=>pair.candidate.Id==actId&&pair.candidate.ContractId==33);
+        var sheet=actSheets[index];var lines=package.LinesFor(actId);int row=26;int seen=0,mismatches=0;decimal expectedRows=0m,actualRows=0m;
+        decimal Cents(IXLCell cell)=>decimal.Round((decimal)cell.GetDouble(),2,MidpointRounding.AwayFromZero);
+        foreach(var group in lines.GroupBy(l=>l.Section))
+        {
+            if(group.Key!="Без системы")row++;
+            foreach(var line in group)
+            {
+                Need(sheet.Cell(row,4).GetString()==line.Name&&sheet.Cell(row,5).GetString()==line.Unit&&
+                    sheet.Cell(row,6).GetDouble()==(double)line.Quantity&&sheet.Cell(row,7).GetDouble()==(double)line.Price&&sheet.Cell(row,8).HasFormula,"R4 exact physical row identity/operands differ");
+                var expected=KsFinancialPolicy.MaterialRowAmount(line.Quantity,line.Price,false,true);var actual=Cents(sheet.Cell(row,8));
+                expectedRows+=expected;actualRows+=actual;if(actual!=expected)mismatches++;row++;seen++;
+            }
+        }
+        int footer=row+(act.Smr!=0m?1:0)+(act.Transport!=0m?1:0)+(act.Pnr!=0m?1:0);
+        var actGross=Cents(sheet.Cell(footer+2,8));var actVat=Cents(sheet.Cell(footer+3,8));
+        var gross=Cents(summary.Cell("G29"));var vat=Cents(summary.Cell("G28"));
+        Console.WriteLine($"FINAL_R4_XLSX rows={seen} row_mismatches={mismatches} row_expected={expectedRows} row_actual={actualRows} authority_materials={act.Materials} act_net={actGross-actVat} act_vat={actVat} act_gross={actGross} report_net={gross-vat} report_vat={vat} report_gross={gross} authority_net={report.PeriodNet} authority_vat={report.PeriodVat} authority_gross={report.PeriodGross}");
+        Need(seen==38&&mismatches==0&&actGross==act.Total&&actVat==act.Vat&&actGross-actVat==act.Ks3Net&&
+            gross==report.PeriodGross&&vat==report.PeriodVat&&gross-vat==report.PeriodNet,"R4 actual editable row or authoritative act/report totals differ");
+    }
+
     private static void CheckKsWorkbook(string path,IReadOnlyList<SqlServerKsPrintData.Package> packages)
     {
         using var book=new XLWorkbook(path);
