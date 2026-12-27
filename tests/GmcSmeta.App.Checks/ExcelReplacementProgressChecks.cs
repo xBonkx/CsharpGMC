@@ -36,12 +36,12 @@ internal static class ExcelReplacementProgressChecks
             var run=EstimateView.WithExcelReplacementProgressAsync(new(label,()=>true),caption,(admitted,settled)=>
             {
                 // The actual visible notice must exist before even starting command preparation.
-                if(!label.IsVisible || !label.Text.Contains(caption) || !label.Text.Contains("проверяем"))throw new Exception("Late preparation notice");
+                if(!label.IsVisible || !label.Text.Contains(caption) || !label.Text.StartsWith("Проверка · "))throw new Exception("Late preparation notice");
                 accept=admitted;terminal=settled;return gate.Task;
             });
             if(run.IsCompleted || !SameRows())throw new Exception("Preparation changed native selection");
             accept!();
-            if(!label.IsVisible || !label.Text.Contains(caption) || !label.Text.Contains("ожидаем подтверждение"))throw new Exception("Admission phase missing");
+            if(!label.IsVisible || !label.Text.Contains(caption) || !label.Text.StartsWith("Ждём SQL · "))throw new Exception("Admission phase missing");
             terminal!(outcome);
             if(label.IsVisible || !SameRows())throw new Exception("Terminal kept provisional display or changed native selection");
             gate.SetResult();ScopedEnterHarness.Wait(()=>run.IsCompleted,"Excel replacement terminal");run.GetAwaiter().GetResult();

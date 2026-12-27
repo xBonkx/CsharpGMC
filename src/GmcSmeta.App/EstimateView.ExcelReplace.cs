@@ -147,7 +147,7 @@ public partial class EstimateView
         if(count==0 || incoming<=0)throw new ArgumentException("Пустая замена Excel.");
         Finish();
         var more=runs>spans.Count?$" (+{runs-spans.Count} диапаз.)":"";
-        return $"Замена Excel: позиции КП по порядку {string.Join(", ",spans)}{more}; строк {count} → {incoming}";
+        return $"Excel · {count} → {incoming} строк · позиции КП по порядку: {string.Join(", ",spans)}{more}";
     }
 
     internal static async Task WithExcelReplacementProgressAsync(EstimateOperationStatus notice,string caption,
@@ -157,8 +157,8 @@ public partial class EstimateView
         // changes the phase; unknown, rejection and confirmation all retire this notice.
         using(notice)
         {
-            notice.Show(caption+" · проверяем исходные строки…");
-            await execute(()=>notice.Show(caption+" · ожидаем подтверждение SQL…"),_=>notice.Dispose());
+            notice.Show("Проверка · "+caption);
+            await execute(()=>notice.Show("Ждём SQL · "+caption),_=>notice.Dispose());
         }
     }
 
