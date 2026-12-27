@@ -15,9 +15,9 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TwinHistoryPeerFlag="GMC_INPUT_TWIN_HISTORY_PEER";
-    private const string HistoryPeerDb="GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryPeer2";
-    private const string HistoryPeerDeployment="4d401d4e9c2f4ee09bdd1066f8920104";
-    private static readonly Guid HistoryPeerGuid=new("4b54378a-38e5-47cf-80ed-b90caa93ef3b"),HistoryPeerEpoch=new("08b97b7b-3ee9-4983-b6bb-3025eca010d2");
+    private const string HistoryPeerDb="GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryPeer3";
+    private const string HistoryPeerDeployment="90e68e5c40794d9481999c175800b3a7";
+    private static readonly Guid HistoryPeerGuid=new("a57b5849-b1ef-4c2d-957c-bb15d79fe314"),HistoryPeerEpoch=new("d09fe9d7-a38b-4a71-8547-33f9ab8a412c");
     private const long HistoryPeerA=57339,HistoryPeerB=57973;
     private static string HistoryPeerDir=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225","twinSaleHistoryPeer-barriers-"+HistoryPeerGuid.ToString("N"));
     internal static bool TwinHistoryPeerRequested=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag)=="1";
@@ -138,11 +138,25 @@ internal static partial class RuntimePhysicalInputChecks
                 var now=Read(); // J2 is deliberately read under the held native root: snapshot only.
                 var actual=journal==2?null:ReadNative(cs,nonce,document,ids,includeNotes:true,includeCatalog:true);
                 SqlWriteValue Expected(SqlWriteTarget t,SqlWriteValue original)=>t==Target(HistoryPeerA)?SqlWriteValue.From(a):t==Target(HistoryPeerB)?SqlWriteValue.From(b):original;
-                Need(now.Journal==journal&&now.Clients==clients&&now.Graph.Graph.OwnerId==graph.OwnerId&&now.Graph.Graph.Cells.Count==graph.Cells.Count&&
-                    graph.Cells.All(p=>now.Graph.Graph.Cells.TryGetValue(p.Key,out var value)&&value.Equals(Expected(p.Key,p.Value)))&&
-                    (journal==2||actual is not null&&actual.Count==raw.Count&&raw.All(p=>actual.TryGetValue(p.Key,out var value)&&Expected(new(SqlWriteEntity.Position,p.Key.Id,p.Key.Field),SqlWriteValue.From(p.Value)).MatchesNative(value))&&
-                    SameClickProcurement(procurement,ClickCommitProcurement(cs,nonce,document,ids)))&&
-                    (!observed||S("_scopedCursor") is SqlWriteFeedCursor current&&current.IsSameCompletedCheckpoint(now.Cursor)&&Paint(a,b)),
+                bool journalOk=now.Journal==journal&&now.Clients==clients;
+                bool graphOk=now.Graph.Graph.OwnerId==graph.OwnerId&&now.Graph.Graph.Cells.Count==graph.Cells.Count&&
+                    graph.Cells.All(p=>now.Graph.Graph.Cells.TryGetValue(p.Key,out var value)&&value.Equals(Expected(p.Key,p.Value)));
+                bool rawOk=journal==2||actual is not null&&actual.Count==raw.Count&&raw.All(p=>actual.TryGetValue(p.Key,out var value)&&
+                    Expected(new(SqlWriteEntity.Position,p.Key.Id,p.Key.Field),SqlWriteValue.From(p.Value)).MatchesNative(value));
+                bool procOk=journal==2||SameClickProcurement(procurement,ClickCommitProcurement(cs,nonce,document,ids));
+                var parent=S("_scopedCursor") as SqlWriteFeedCursor;
+                var cost=S("_scopedMaterialsCursor") as SqlWriteFeedCursor;
+                var seen=S("_materialsFeedObserved") as SqlWriteFeedCursor;
+                bool parentOk=parent is {IsPartial:false}&&parent.ProtocolEpoch==HistoryPeerEpoch&&cost?.IsCompletedContinuationOf(parent)==true;
+                bool costOk=cost?.IsSameCompletedCheckpoint(now.Cursor)==true&&ReferenceEquals(cost,S("_materialsFeedBasis"))&&seen?.IsCompletedContinuationOf(cost)==true;
+                var currentData=S("_materialsData") as CostMaterialsData;
+                bool ownerOk=Equals(S("_visibleEstimateMode"),"materials")&&Equals(S("_materialsMode"),"kp")&&
+                    Equals(S("_contractId"),document)&&Equals(S("_objectId"),10016)&&Equals(S("_scopedReadNonce"),nonce)&&Equals(S("_scopedSession"),session)&&
+                    grid.IsLoaded&&grid.IsVisible&&grid.IsEnabled&&currentData is {Locked:false}&&ids.All(id=>
+                        currentData.Positions.SingleOrDefault(p=>p.Id==id) is {} source&&ReferenceEquals(source,Row(id).Source));
+                bool paintOk=Paint(a,b);
+                Console.WriteLine($"TWIN_HISTORY_PEER_IMAGE role={role} expected_j={journal} actual_j={now.Journal} expected_clients={clients} actual_clients={now.Clients} journal_ok={journalOk} graph_ok={graphOk} raw_ok={rawOk} procurement_ok={procOk} held_snapshot={journal==2} native_cursor={now.Cursor.Version} parent_cursor={parent?.Version} cost_cursor={cost?.Version} seen={seen?.Version} parent_ok={parentOk} cost_ok={costOk} owner_ok={ownerOk} paint_ok={paintOk} observed={observed}");
+                Need(journalOk&&graphOk&&rawOk&&procOk&&(!observed||parentOk&&costOk&&ownerOk&&paintOk),
                     "exact native graph/peer/receipt/UI frame differs at J"+journal);
                 Console.WriteLine($"TWIN_HISTORY_PEER_NATIVE role={role} journal={journal} clients={clients} A={a} B={b} graph_exact={graph.Cells.Count} observed={observed}");
             }
