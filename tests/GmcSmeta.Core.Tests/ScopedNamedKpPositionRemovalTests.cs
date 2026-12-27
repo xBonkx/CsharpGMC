@@ -16,11 +16,12 @@ public sealed class ScopedNamedKpPositionRemovalTests
         new(Nonce,owner,[Native(1),Native(2,1),Native(3,1)]){EstimateCells=estimateCells};
 
     [Fact]
-    public void NamedOrdinaryKpAdmitsOneDirectChildOwnerButNotRootGroupOrSpecialForm()
+    public void NamedOrdinaryKpAdmitsSiblingsWithOneRetainedParentButNotRootsOrSpecialForm()
     {
         var named=Original(Owner);
         Assert.True(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(named,[2]));
-        foreach(var ids in new long[][]{[],[1],[2,3],[1,2],[9]})
+        Assert.True(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(named,[3,2]));
+        foreach(var ids in new long[][]{[],[1],[1,2],[2,9],[9]})
             Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(named,ids));
         Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(Original(Owner,false),[2]));
         foreach(var owner in new[]{
@@ -69,6 +70,33 @@ public sealed class ScopedNamedKpPositionRemovalTests
                 {EstimateCells=true};
             Assert.Null(SqlEstimateIdentityCommand.PlanPositionRemovalFamily(changedIdentity,Cells(changedIdentity),[2]));
         }
+    }
+
+    [Fact]
+    public void SiblingSelectionOwnsOnlyChosenComponentsAndKeepsNativeFormulaAndAreaWitnesses()
+    {
+        var identity=new SqlEstimateIdentityOriginal(Nonce,Owner,
+            [Native(1),Native(2,1),Native(3,1),Native(4,1),Native(5),Native(6,5)]){EstimateCells=true};
+        var cells=Cells(identity);
+        var plan=Assert.IsType<SqlEstimateIdentityCommand.PositionRemovalSelection>(
+            SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,[4,2]));
+        Assert.Equal(new long[]{2,4},plan.Physical.Order().ToArray());
+        Assert.Equal(new long[]{1,3},plan.Retained);
+        Assert.True(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(identity,[4,2]));
+        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(identity,[2,6]));
+        Assert.Null(SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,[2,2]));
+        // Both every selected row and the unselected sibling need the exact
+        // current native operand; an equal displayed amount is not proof.
+        foreach(var id in new long[]{2,3,4})
+        {
+            var key=new SqlWriteTarget(SqlWriteEntity.Position,id,"qty");
+            cells[key]=SqlWriteValue.From(double.BitIncrement(6d));
+            Assert.Null(SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,[4,2]));
+            cells[key]=SqlWriteValue.From(6d);
+        }
+        var synthetic=new SqlFinancialGraphOriginal(Nonce,Owner,new SqlLinkedFinancialGraph.Snapshot(Owner.ContractId,cells))
+            {EstimateCells=true};
+        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemoval(identity,synthetic,[4,2]));
     }
 
     [Fact]

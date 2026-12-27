@@ -17,15 +17,15 @@ internal sealed partial class SqlEstimateIdentityCommand
         IReadOnlyList<long> ids) =>
         PositionRemovalMembers(identity,financial,ids) is not null;
 
-    // The named ordinary КП form has the same physical family, but is not
-    // the legacy empty-form Excel owner. Start with one direct child: this
-    // guarantees a surviving root and the exact retained-financial witness
-    // required by the existing Resize writer for a nonlegacy owner.
+    // Named ordinary КП requires a surviving native family: one direct
+    // component or several explicit siblings under the same retained root.
+    // The common family planner still proves topology, formulas and peers.
     internal static bool SupportsPositionRemovalOwner(SqlEstimateIdentityOriginal identity,IReadOnlyList<long> ids) =>
         identity.Owner is { Schema32Fixture:true,Kind:"kp",Form:"" or "kp",Locked:false,StageOf:null,AgreementId:null,
             BaseContractId:null,AnnexNumber:"" } && identity.EstimateCells &&
         (identity.Owner.Form=="" || identity.Owner.CompanyId is null && SupportsExcelReplacementOwner(identity) &&
-            ids.Count==1 && identity.Rows.TryGetValue(ids[0],out var row) && row.Parent.HasValue);
+            ids.Count is >0 and <=EstimateDragPlan.MaxPositions && identity.Rows.TryGetValue(ids[0],out var first) &&
+            first.Parent is long parent && ids.All(id=>identity.Rows.TryGetValue(id,out var row) && row.Parent==parent));
 
     // Legacy Del owns an explicit selection and its direct children, never the
     // unselected parent of a selected child. Keep those live relatives in
