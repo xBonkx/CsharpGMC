@@ -163,7 +163,7 @@ try{
             $CheckpointFloor -lt $TrackingBeginVersion){throw 'Invalid exact LocalDB fixture input'}
         $db='GmcSmetaPilot_SqlConcur_'+$Nonce.Substring(0,12)
         $guid=$DatabaseGuid;$ownerNonce=$Nonce
-        $cs.DataSource='(localdb)\'+$Instance
+        $cs['Data Source']='(localdb)\'+$Instance
         $cs.Encrypt=$false # local named pipe, as in the owned fixture harness
     }else{
         if(!(Is-CanonicalNonce $Deployment)){throw 'Invalid runtime deployment'}
@@ -171,16 +171,16 @@ try{
         $db=[string]$config.Database;$guid=[guid]$config.DatabaseGuid;$ownerNonce=$Deployment
         if($config.Server -cne $env:COMPUTERNAME -or $db -cnotmatch '^GmcSmetaPilot_(Test|TxMeasure)_[A-Za-z0-9_]+$' -or $guid -eq [guid]::Empty){throw 'Exact local runtime test database required'}
         $approved=New-Object System.Data.SqlClient.SqlConnectionStringBuilder ([string]$config.ConnectionString)
-        if($approved.InitialCatalog -cne $db -or $approved.DataSource -cnotin @('localhost','tcp:localhost,1433') -or !$approved.IntegratedSecurity -or
-            $approved.UserID -or $approved.Password -or !$approved.Encrypt -or $approved.TrustServerCertificate -or
-            $approved.AttachDBFilename -or $approved.FailoverPartner -or $approved.UserInstance -or $approved.ContextConnection){throw 'Unapproved runtime transport'}
-        $cs.DataSource=$approved.DataSource;$cs.Encrypt=$true
+        if($approved['Initial Catalog'] -cne $db -or $approved['Data Source'] -cnotin @('localhost','tcp:localhost,1433') -or !$approved['Integrated Security'] -or
+            $approved['User ID'] -or $approved.Password -or !$approved.Encrypt -or $approved.TrustServerCertificate -or
+            $approved.AttachDBFilename -or $approved['Failover Partner'] -or $approved['User Instance'] -or $approved['Context Connection']){throw 'Unapproved runtime transport'}
+        $cs['Data Source']=$approved['Data Source'];$cs.Encrypt=$true
     }
     # Construct only the reviewed local Windows transport. Never inherit
     # arbitrary connection-string options or credentials from the input file.
-    $cs.InitialCatalog=$db;$cs.IntegratedSecurity=$true;$cs.TrustServerCertificate=$false
-    $cs.MultipleActiveResultSets=$false;$cs.Pooling=$false;$cs.Enlist=$false;$cs.ConnectTimeout=5;$cs.ConnectRetryCount=0
-    $cs.ApplicationName='GMC S01 read-only opening grant observer'
+    $cs['Initial Catalog']=$db;$cs['Integrated Security']=$true;$cs.TrustServerCertificate=$false
+    $cs.MultipleActiveResultSets=$false;$cs.Pooling=$false;$cs.Enlist=$false;$cs['Connect Timeout']=5;$cs.ConnectRetryCount=0
+    $cs['Application Name']='GMC S01 read-only opening grant observer'
 }catch{throw 'Exact approved local fixture/Windows-authenticated transport unavailable'}
 $conn=New-Object System.Data.SqlClient.SqlConnection ($cs.ConnectionString)
 function Add-Parameter($Command,[string]$Name,[System.Data.SqlDbType]$Type,$Value,[int]$Size=0){
