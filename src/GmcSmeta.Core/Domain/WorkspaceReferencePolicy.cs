@@ -40,10 +40,12 @@ public static class WorkspaceReferencePolicy
             throw new ArgumentException("Размер логотипа не должен превышать 5 МБ.");
     }
 
+    public static bool HasValidTagText(string name, string note) =>
+        !string.IsNullOrWhiteSpace(name) && name.Length <= 120 && note.Length <= 16000;
+
     public static string PrepareTag(SqlServerWorkspaceNavigation.TagEntry tag)
     {
-        if (string.IsNullOrWhiteSpace(tag.Name) || tag.Name.Length > 120 ||
-            tag.Note.Length > 16000)
+        if (!HasValidTagText(tag.Name, tag.Note))
             throw new ArgumentException("Название тега обязательно (до 120 символов); примечание — до 16000.");
         return NormalizeRules(tag.Rules);
     }
