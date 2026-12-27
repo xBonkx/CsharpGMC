@@ -3343,3 +3343,26 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1912"></a>
 
 - [ ] **A1912 Реквизиты КП: title/tooltip до ACK - CODE READY.** Existing phase label overlay and scoped contract header FIFO, same owner only; new title does not mutate authoritative document/tree/navigation; retain draft on refusal, clear on unknown, checked confirmation. Controlled WPF PASS held/prepare/reject/unknown/confirmed/signed/linked refusal. Real SQL 2500+ and two clients separately.
+<a id="s01-accept-a1913"></a>
+
+- [ ] **A1913 КП: узкий native read финансовой основы малого singleton - CODE READY.** Exact measured offsets 15336–15864 in EstimateCellSnapshotBasisSql → canonical positions. Same Snapshot @owners exactly @id, bounded TOP65 narrow bigint IDs; ≤64 exact all native fields ordered PK read, >=65/multiple owners old canonical result sets. Core boundary 0/3/64/65 native FLOAT/name/unit/parent/NULL/act PASS. Real fresh strict 3/2500 fixture GmcSqlConcur_3c8458f8, both same checkpoint/journal 0→0. Small first413.7ms/ready772.3ms, 0 grants/419 polls/0 errors (not proof; cache not_found). Large first23778.1ms/ready27754.6ms, 18 samples/6 poll errors; separate exact `estimate.positions` wide SELECT, requested/granted 41760KB, required1536, compiled ideal114256, elapsed22464ms MEMORY_ALLOCATION_EXT, blocker0, query hash 0xB924D71F2E0C16AA, offsets8756–9524, 5015×16352B, Sort+Hash+two scans; actual compiled @id true. Large initial read next, grant-reduction comparison on small not proven.
+
+<a id="s01-accept-a1914"></a>
+
+- [ ] **A1914 Linked fixed-only sale: reuse exact immutable stage/copy membership - CODE READY.** SqlFinancialGraphCommand.AddressedLinkedSale Advance/Rebase/postimage/inverse preserve one structural witness, exact price/qty/raw operands and native owner/range/receipt/foreign stale guards separately. 3 stages/64 copies, 338 repeated dictionary assignments→0 per transition; no SQL count claim. Core class and exact postimage/own Undo/refusal PASS; actual provider linked SQL separate.
+
+<a id="s01-accept-a1915"></a>
+
+- [ ] **A1915 SAFE обычный КП: режим СМР суммой↔по позициям, own Undo/Redo - CODE READY.** Exact same native amounts, shared footer renderer and existing typed SqlSmrModeCommand, no provisional authoritative snapshot. Prior comparison against receipt.Before and idle guard after own reservation prevented valid Undo; now exact receipt.After/native mode/owner and common two-phase history guard. Mounted real WPF ComboBox controlled FIFO confirm/reject/unknown/displaced and own Undo/Redo PASS. Actual native 2500+/two clients, changing money/systems/linked separately.
+
+<a id="s01-accept-a1916"></a>
+
+- [ ] **A1916 Excel: показ выбранных диапазонов и статуса штатной замены - CODE READY.** Common EstimateOperationStatus and existing PrepareExcelReplacementAsync/PrepareResizeAsync → SubmitScopedEstimateAsync, no fake progress or new writer. Controlled actual WPF 2501 rows, same/grow/shrink, disjoint ranges, held prepare/admission/confirmed/refused/unknown/displaced; unchanged row/selection before SQL. Native replace/Undo/two clients separate.
+
+<a id="s01-accept-a1917"></a>
+
+- [ ] **A1917 Подписание/снятие блокировки: достоверный ход штатной операции - CODE READY.** Existing CaptureReviewedAsync→confirm→SqlContractLockCommand→Submit FIFO, common compact owner-stamped UI notice; no urgent change to rights or native doc prior to server. Controlled mounted WPF capture/confirmation/admission/reconciliation/refusal/unknown/cancel/displacement PASS, no early unlock. Actual server concurrency separately.
+
+<a id="s01-accept-a1918"></a>
+
+- [ ] **A1918 Del: несколько явно выбранных комплектующих одного родителя в named ordinary КП - CODE READY.** Existing common native family planner/Resize/vector generated IDs/receipt/own inverse, root survives; exact formula/manual area and native retained witness, no cross-parent, foreign, signed/company/linked expansion. Core four focused cases PASS. Actual fresh indexed schema32 GmcSqlConcur_1defe4c0, exact named native Del two noncontiguous children/own Undo, full retained root/sibling/peer, two durable receipts, foreign inverse refused PASS; no replay. Earlier runner refused explicit admin setup before connection; fresh instance only. Physical Del/ПКМ/two clients and linked/collapsed m² separate.

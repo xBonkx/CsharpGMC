@@ -1,3 +1,9 @@
+## S-01 - 27.12 - Седьмая пачка: bounded opening, режим СМР, Excel, статус блокировки и linked witness
+
+- A1913: точный источник small 45MB — EstimateCellSnapshotBasisSql; sibling-free singleton <=64 native IDs ordered PK read, >=65/linked unchanged. Real same native fixture 3/2500: small first413.7/ready772.3ms, 0 sample not proof/grant cache absent. Large first23778.1/ready27754.6ms: exact estimate.positions wide Sort+Hash requested/granted41760KB, 5015×16352B, MEMORY_ALLOCATION_EXT and elapsed22464ms, 6 polling errors; checkpoint/journal unchanged 0→0 обоих. Large initial ordered key scan remains urgent.
+- A1914: fixed linked price immutable stage/copy membership 338 repeated assignments→0 per transition, SQL/guards unchanged, Core PASS. A1915: SAFE sum↔pos replay-safe own Undo/Redo exact receipt.After and two-phase history guard; real mounted held WPF PASS. A1916/17: shared owner-stamped visible notice Excel and lock; 2501 rows/actual disjoint selection and no early unlock, controlled WPF PASS.
+- A1918: named ordinary KP two selected sibling components, existing exact native Resize and own inverse; fresh indexed schema32 actual SQL GmcSqlConcur_1defe4c0 PASS, full retained root/sibling/peer and two receipts, foreign inverse refused. Prior harness refused before connection (missing explicitly dedicated admin), no retry; fresh fixture only.
+- Common Release 0 errors/600 warnings; Core 268 PASS/0 FAIL/1 existing SKIP after test-only corrections; strict Pilot 0/1. Product +293/−73. No new lane, release/version unchanged.
 ## S-01 - 27.12 - Шестая пачка: скидка, транспорт, реквизиты, узкий SQL и ранний footer
 
 - A1908 accepted: fresh strict unsigned КС-2 2500, first native footer visible=True во всех 3 modes, first visible10+4, tail≤64, exact final/cancel/replace PASS. First real frame 978.1/478.8/482.2ms; linked/other modes отдельно.

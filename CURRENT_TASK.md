@@ -1,5 +1,7 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 14:26 - A1913–A1918: exact native two-component Del/own Undo PASS; exact small read, 3-row native ready 772.3ms; large 2500 still 27.75s/41.76MB exact estimate.positions. Linked witness, SAFE СМР own Undo/Redo, Excel/lock progress controlled PASS. Release 0/600 Core268/269 (1 existing SKIP). [S1_START](docs/S1_START.md). Релиз не выпускался.
+
 - 27.12 14:08 - A1908 accepted native footer; A1909 narrow system SQL + actual two groups/Undo, A1910–A1912 discount/transport/title controlled WPF PASS. Release 0/600, Core 99/99, full 2500+/linked/two clients still open; first Enter 68.82ms. [S1_START](docs/S1_START.md). Релиз не выпускался.
 
 - 27.12 13:44 - A1905–A1908: component batch WPF/SQL Save/Undo, disjoint filtered SMR 2 Enter before ACK 46.32/33.38ms + two own Save/Undo, native unsigned KS-2 2500 viewport+4/64 and cancellation PASS; shared indexed snapshot Core PASS. Release 0/600, Core190/190, StageTrash latest PASS. Остаток: ранний footer, 11.9MB group membership query, arbitrary >2500 witnesses и семь phase audit операций. [S1_START](docs/S1_START.md). Релиз не выпускался.
