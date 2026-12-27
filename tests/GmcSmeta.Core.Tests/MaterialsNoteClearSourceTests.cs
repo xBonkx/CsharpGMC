@@ -117,6 +117,14 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.Contains("bool legalOnly=companyMaterials &&", fallback);
         Assert.Contains("companyRootExclusion?.ExcludesMaterials(conn,tx,expectedEpoch,targets)==true", fallback);
         Assert.Contains("var materialBudget = budget.Fork();", fallback);
+        Assert.Contains("companyMaterials && companyRootExclusion is {} company &&", fallback);
+        Assert.Contains("CanReadCompanyMaterialNotes(conn,tx,expectedEpoch,missingTargets,company)", fallback);
+        Assert.Contains("ReadSchema32CompanyMaterialNotes(conn,tx,missingTargets,", fallback);
+        Assert.Contains("materialBudget,token,company,expectedEpoch", fallback);
+        Assert.Contains("missingTargets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)", fallback);
+        Assert.Contains("foreach(var note in ReadMaterialNotes())", fallback);
+        Assert.True(fallback.IndexOf("note.ProtocolEpoch != expectedEpoch", StringComparison.Ordinal) <
+            fallback.IndexOf("additionalText.Add((note.PositionId, note.Field), note)", StringComparison.Ordinal));
         Assert.Contains("note.ProtocolEpoch != expectedEpoch", fallback);
         Assert.DoesNotContain("numbers.Add", fallback);
         Assert.DoesNotContain("cost_color", fallback);

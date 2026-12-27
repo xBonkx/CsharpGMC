@@ -2764,25 +2764,38 @@ public partial class EstimateView
                 var materialNotes = new List<SqlNoteWriteBaseline>();
                 try
                 {
-                    foreach (var chunk in materialIds.Where(id => !additionalText.ContainsKey((id, "cost_note")))
-                        .Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                    var missingTargets=materialIds.Where(id => !additionalText.ContainsKey((id, "cost_note")))
+                        .Select(id=>((long)contractId,id)).ToArray();
+                    IEnumerable<SqlNoteWriteBaseline> ReadMaterialNotes()
                     {
-                        token.ThrowIfCancellationRequested();
-                        var targets=chunk.Select(id=>((long)contractId,id)).ToArray();
-                        // The ordinary leg requires CompanyId NULL. Only
-                        // omit that impossible leg; retain the exact existing
-                        // legal scalar reader, eligibility checks and budget.
-                        bool legalOnly=companyMaterials &&
-                            companyRootExclusion?.ExcludesMaterials(conn,tx,expectedEpoch,targets)==true;
-                        if(legalOnly)StartupTrace.Sample("materials_company_note_ordinary_leg_skipped",targets.Length);
-                        foreach (var note in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
-                            targets, token, materialBudget,
-                            field: "cost_note", estimateScalarOnly:legalOnly, allowIneligible: true))
+                        if(companyMaterials && companyRootExclusion is {} company &&
+                            SqlPlainPositionRead.CanReadCompanyMaterialNotes(conn,tx,expectedEpoch,missingTargets,company))
                         {
-                            if (note.ProtocolEpoch != expectedEpoch)
-                                throw new SqlWriteDependencyException("Изменилось поколение исходных пометок Материалов.");
-                            materialNotes.Add(note);
+                            StartupTrace.Sample("materials_company_note_ordinary_leg_skipped",missingTargets.Length);
+                            foreach(var note in SqlPlainPositionRead.ReadSchema32CompanyMaterialNotes(conn,tx,missingTargets,
+                                materialBudget,token,company,expectedEpoch))yield return note;
+                            yield break;
                         }
+                        foreach(var targets in missingTargets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                        {
+                            token.ThrowIfCancellationRequested();
+                            // The ordinary leg requires CompanyId NULL. Only
+                            // omit that impossible leg; retain the exact existing
+                            // legal scalar reader, eligibility checks and budget.
+                            bool legalOnly=companyMaterials &&
+                                companyRootExclusion?.ExcludesMaterials(conn,tx,expectedEpoch,targets)==true;
+                            if(legalOnly)StartupTrace.Sample("materials_company_note_ordinary_leg_skipped",targets.Length);
+                            foreach (var note in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
+                                targets, token, materialBudget,
+                                field: "cost_note", estimateScalarOnly:legalOnly, allowIneligible: true))
+                                yield return note;
+                        }
+                    }
+                    foreach(var note in ReadMaterialNotes())
+                    {
+                        if (note.ProtocolEpoch != expectedEpoch)
+                            throw new SqlWriteDependencyException("Изменилось поколение исходных пометок Материалов.");
+                        materialNotes.Add(note);
                     }
                     foreach (var note in materialNotes)
                         additionalText.Add((note.PositionId, note.Field), note);
