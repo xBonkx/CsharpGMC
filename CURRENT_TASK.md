@@ -1,6 +1,6 @@
 # ГМЦ‑Смета · S‑01
 
-- 27.12 · S‑01 №04.5 · [Сверка СМР после Enter](docs/S1_INPUT_BURST.md#smr-045) · CODE READY. Нужна повторная проверка в обновлённом клиенте. [Предыдущая сводка](docs/NIGHT_GMC_20261227.md#wave-29---native-filtered-peer-proof-and-standalone-discount).
+- 27.12 · S‑01 №02.4 · [Построчная наценка СМР](docs/S1_INPUT_BURST.md#smr-024) · CODE READY. Остаётся проверка с задержкой SQL. [Сверка после Enter](docs/S1_INPUT_BURST.md#smr-045).
 
 
 - 27.12 06:29 - Wave 28: filtered SMR preACK leaves/heading/all6 exact, Enter16.49ms, 2 own receipts/full restore; next B denied separate. Real reorder diagnostic reselection132.435ms vs Reset33.027ms (239ms total), no speed claim. Compare native read-only PASS, common Company default existing NULL retained, extra parser and GRAND source hash. Core243/243 relevant, broader88/89 old stale oracle documented; Release0/572 prod+92/-41. [Details](docs/NIGHT_GMC_20261227.md#wave-28---filtered-smr-immediate-leaves-and-precise-reorder-profile).

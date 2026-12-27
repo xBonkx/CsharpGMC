@@ -318,9 +318,9 @@ public partial class EstimateView
     private SummaryFinancialRootOffer? SummaryFinancialRoot(SummaryRow row,string column,EstimateDocument estimate)
     {
         bool label=column is "name" or "unit";
-        bool workRate=column is "w_ucost" or "w_usell";
+        bool workRate=column is "w_ucost" or "w_usell" or "markup";
         var field=label?column:ScopedSummaryNumericField(column);
-        if(column is not ("m_ucost" or "m_uprice" or "qty" or "name" or "unit" or "w_ucost" or "w_usell") || estimate.Locked ||
+        if(!workRate && !label && column is not ("m_ucost" or "m_uprice" or "qty") || estimate.Locked ||
             !_isKp || _doc.IsStage || _inlineStagesOn || _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible ||
             _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered ||
             _summaryReadOnlyShape || !SummaryDisplayOwnerCurrent || _summarySupplierDialogOpen ||
@@ -441,11 +441,19 @@ public partial class EstimateView
                 prepared=>Owns()?BeginCostTabIdentityPreview(row,field,(string?)prepared.Intent.Changes[0].Desired.Value??""):null);
         }
         // Preserve the established idle-only formula/graph fallback.
-        if(!TryFinancialRootReservation(offer.Basis,row.PositionId,field,input,out var reservation) || reservation is null)
+        var writerBasis=FinancialRootCommandBasis(basis);
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation? reservation;
+        if(edit.Field=="markup")
+        {
+            if(SummaryMarkupInput.Parse(input) is not {} percent ||
+                !writerBasis.FinancialRoots!.TryProjectMarkup(writerBasis.Original,id,percent,offer.Previous,out reservation))
+                return _scopedCellBurst is null?null:false;
+            input=reservation.Input;
+        }
+        else if(!TryFinancialRootReservation(offer.Basis,row.PositionId,field,input,out reservation) || reservation is null)
             return _scopedCellBurst?.FinancialRootBasis is not null || field=="qty"?false:null;
         if(!ReferenceEquals(offer.Previous,reservation.Previous))return false;
         var change=reservation.Change;
-        var writerBasis=FinancialRootCommandBasis(basis);
         var cross=CrossFinancialRootOffer("summary",basis);
         CrossSummaryFinancialFrame? borrowed=null;
         if(cross is not null)

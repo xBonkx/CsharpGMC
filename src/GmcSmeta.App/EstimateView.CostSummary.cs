@@ -2241,8 +2241,10 @@ public partial class EstimateView
                     ScopedSummarySingleWorkBasis(row, column, estimate) : null, singlePlan, costTabIdentity)
         {
             FinancialRoot = root,
-            NativeLiteral = ScopedSummaryNumericField(column) is {} rootField
-                ? PreviousFinancialRootField(root?.Previous,rootField)?.Input : null,
+            // Markup shares the sale target, but its editor shows a percent.
+            NativeLiteral = column=="markup" && root?.Previous is not null ? row.PreviewMarkupText :
+                column!="markup" && ScopedSummaryNumericField(column) is {} rootField
+                    ? PreviousFinancialRootField(root?.Previous,rootField)?.Input : null,
             CompanyQuantityBasis = _estimate is { } current ? ScopedSummaryCompanyQuantityBasis(row, column, current) : null,
             SingleWorkSupplier = SingleSummaryWorkSupplier(row, column),
             ScalarSupplier = SummarySupplierScalarLeaf(row, column),

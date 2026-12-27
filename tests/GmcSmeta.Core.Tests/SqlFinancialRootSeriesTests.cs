@@ -1302,10 +1302,9 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.False(SqlFinancialGraphCommand.VerifyAddressedFinancialRootReceipts(observed,operands,latest,session,_=>false));
     }
 
-    [Fact]
-    public void CompanyWorkUsesOneNativeFieldInTheSameSealedFifoAndIndependentInverse()
+    private static (SqlFinancialGraphOriginal Basis,Dictionary<long,SqlMaterialMarkupOriginal> Operands) WorkBasis()
     {
-        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
+        var (basis,operands)=Basis();
         var cells=basis.Graph.Cells.ToDictionary();
         foreach(var id in new[]{3L,4L,5L})
         {
@@ -1314,6 +1313,52 @@ public sealed class SqlFinancialRootSeriesTests
                 ProcurementId=id==5?operands[id].ProcurementId:null};
         }
         basis=basis with {Graph=new(10,cells),IndependentCompanyQuantities=new HashSet<long>{3L,4L}};
+        return (basis,operands);
+    }
+
+    [Fact]
+    public void CompanyMarkupProjectsBeforeCostAckAndGuardsTheExactCost()
+    {
+        var (basis,operands)=WorkBasis();
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        var session=Guid.NewGuid();
+        Assert.False(series.TryProjectMarkup(basis,3,23m,null,out _));
+        Assert.True(series.TryProject(basis,3,"work_cost","123",null,out var cost));
+        Assert.True(series.TryProjectMarkup(basis,3,123m,cost,out var markup));
+        Assert.Equal(V(274.29d),markup.After.WorkSell);
+        Assert.Equal(V(123d),markup.After.WorkCost);
+        Assert.True(series.TryProjectMarkup(basis,3,-100m,markup,out var free));
+        Assert.Equal(V(0d),free.After.WorkSell);
+        Assert.False(series.TryProjectMarkup(basis,3,10001m,cost,out _));
+        Assert.False(series.TryProjectMarkup(basis,4,50m,cost,out _));
+        var first=series.Prepare(basis,cost,Guid.NewGuid(),session);
+        Assert.True(series.ReservationScope(basis,markup)!.ConflictsWith(first.PrepareScope(first.Intent)));
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,markup,Guid.NewGuid(),session,first,new(SqlWriteExecutionState.Unconfirmed)));
+        var sale=series.Prepare(basis,markup,Guid.NewGuid(),session,first,Confirm(first));
+        Assert.Contains(sale.Intent.Expectations,e=>e.Target==P(3,"work_cost"));
+        Assert.True(sale.PrepareScope(sale.Intent).ConflictsWith(first.PrepareScope(first.Intent)));
+        Assert.False(sale.AllowsOppositeWorkPeerAcknowledgement(Receipt(sale),session,P(3,"work_cost")));
+        Assert.Equal(markup.Change,Assert.Single(sale.Intent.Changes));
+        var terminal=basis with {Graph=sale.ExpectedGraph};
+        var latest=new Dictionary<long,(SqlFinancialGraphCommand,SqlWriteReceipt)>{{3,(sale,Receipt(sale))}};
+        var native=new Dictionary<long,SqlMaterialMarkupOriginal>{{3,markup.After}};
+        Assert.True(SqlFinancialGraphCommand.VerifyAddressedFinancialRootReceipts(terminal,native,latest,session,_=>true));
+        // Even a self-consistent full read with the same sale cannot confirm
+        // a markup computed from a different purchase price.
+        native[3]=markup.After with {WorkCost=V(124d)};
+        var changed=terminal.Graph.Cells.ToDictionary();
+        changed[P(3,"work_cost")]=V(124d);
+        Assert.False(SqlFinancialGraphCommand.VerifyAddressedFinancialRootReceipts(
+            terminal with {Graph=new(10,changed)},native,latest,session,_=>true));
+        var repeat=series.Prepare(basis,free,Guid.NewGuid(),session,sale,Confirm(sale));
+        Assert.Equal(V(0d),Assert.Single(repeat.Intent.Changes).Desired);
+    }
+
+    [Fact]
+    public void CompanyWorkUsesOneNativeFieldInTheSameSealedFifoAndIndependentInverse()
+    {
+        var (basis,operands)=WorkBasis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
+        var cells=basis.Graph.Cells.ToDictionary();
         var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
         Assert.True(series.CanReserve(basis,3,"work_cost"));Assert.True(series.CanReserve(basis,3,"work_sell"));
         Assert.True(series.CanReserve(basis,3,"price"));Assert.True(series.CanReserve(basis,3,"qty"));

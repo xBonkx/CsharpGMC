@@ -133,12 +133,23 @@ internal sealed partial class SqlFinancialGraphCommand
         var (trimmed,value,native)=PrepareSummaryWorkInput(input);
         var target = new SqlWriteTarget(SqlWriteEntity.Position, position, field);
         var change = new SqlWriteChange(target, original.Graph.Cells[target],native);
+        if(addressed?.MarkupPercent is {} percent && (field!="work_sell" || addressed.Row.WorkCost is not {} cost ||
+            !SqlPositionNumericPolicy.PrepareMarkup(change.Expected,cost,percent).Equals(native)))
+            throw new SqlWriteDependencyException("Изменилась закупочная цена СМР.");
         // The addressed route has one exact scalar and the unchanged graph
         // backing; preserve the old full graph command for other owners.
         var expected = addressed is not null ? original.Graph.ProjectCell(change) : new SqlLinkedFinancialGraph.Snapshot(original.Graph.OwnerId,
             original.Graph.Cells.ToDictionary(p => p.Key, p => p.Key == target ? change.Desired : p.Value));
         return new(original, expected, operation, session, (conn, tx, _) =>
         {
+            if(addressed?.MarkupPercent is {} markup)
+            {
+                // Series admission excludes act lines and dependent positions.
+                var contract=checked((int)original.Identity.ContractId);
+                SqlServerCostSummary.ApplySmrMarkupBatch(conn,tx,contract,[(position,value!.Value)]);
+                SqlServerCostSummary.WriteSmrMarkupAudit(conn,tx,contract,1,markup);
+                return;
+            }
             if (!change.Expected.Equals(change.Desired))
                 if (!SqlServerCostSummary.WriteSummaryWorkCore(conn, tx, checked((int)original.Identity.ContractId),
                     position, field, trimmed, value))

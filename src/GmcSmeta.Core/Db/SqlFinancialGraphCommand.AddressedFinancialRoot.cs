@@ -8,8 +8,9 @@ internal sealed partial class SqlFinancialGraphCommand
     // Exact standalone company root with either witnessed procurement absence
     // or one existing unpriced procurement row. The same canonical material/sale DML and full raw map receipt are
     // reused; only the irrelevant graph-wide dependencies are removed.
-    private sealed class AddressedFinancialRoot(SqlFinancialGraphOriginal basis,SqlMaterialMarkupOriginal row,string rootField)
+    private sealed class AddressedFinancialRoot(SqlFinancialGraphOriginal basis,SqlMaterialMarkupOriginal row,string rootField,decimal? markupPercent=null)
     {
+        internal decimal? MarkupPercent=>markupPercent;
         internal long Position=>row.PositionId;
         internal string Field=>rootField;
         internal SqlMaterialMarkupOriginal Row=>row;
@@ -118,8 +119,8 @@ internal sealed partial class SqlFinancialGraphCommand
             if(row.ProcurementId is long plan)
                 native=native.Append(new(new(SqlWriteEntity.Procurement,plan,"cost_price"),row.Fact));
             if(Work)native=native.Append(P("formulas",row.Plan.Formulas.Value));
-            // No peer work field is a dependency of this literal write. The
-            // original sale/quantity/identity/absence guards remain intact.
+            // Only a calculated sale consumes the opposite work field.
+            if(markupPercent.HasValue)native=native.Append(P("work_cost",row.WorkCost!.Value));
             return (rootField=="qty"?native.Append(P("area_summary",false)):native).Where(e=>!writes.Contains(e.Target));
         }
 
@@ -140,6 +141,7 @@ internal sealed partial class SqlFinancialGraphCommand
         }
 
         internal bool MatchesNative(SqlMaterialMarkupOriginal actual)=>SameOperands(row,actual) &&
+            (!markupPercent.HasValue || row.WorkCost is not null && row.WorkCost.Equals(actual.WorkCost)) &&
             (row.Quantity is null ? rootField!="qty" : row.Quantity.Equals(actual.Quantity)) &&
             (!Work || Amount is {} expected && Operand(actual,rootField) is {} observed && expected.Equals(observed));
 
@@ -189,7 +191,7 @@ internal sealed partial class SqlFinancialGraphCommand
             return new(basis with {Graph=expected},WithNativeScalars(row,price,plan,map,
                 row.Quantity is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"qty")],
                 row.WorkCost is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"work_cost")],
-                row.WorkSell is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"work_sell")]),rootField);
+                row.WorkSell is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"work_sell")]),rootField,markupPercent);
         }
     }
 }
