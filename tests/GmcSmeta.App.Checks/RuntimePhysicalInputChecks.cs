@@ -40,6 +40,7 @@ internal static partial class RuntimePhysicalInputChecks
         internal bool InitiallyVisible,VisibleAtInput,Clicked,ClickClean,Attempted,Ready,CommitAttempted,Committed,Immediate,Verified;
         internal bool FinancialLane,FinancialMoney,FinancialReceipt;
         internal bool ChaosComposedQuantity,ChaosSimpleQuantity,ChaosSimpleQuantityHasHint,ChaosDeniedNoOwnReceipt;
+        internal bool ChaosAnchorPending,ChaosAnchorBeforeAck,ChaosAnchorCatalogExact;
         internal ChaosRefusal? ChaosEditorRefusal;
         internal ChaosQuantityShape? ChaosSummaryQuantityShape;
         internal Guid OperationId;
@@ -268,6 +269,14 @@ internal static partial class RuntimePhysicalInputChecks
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
         var chaos=ReadChaosSeed();
+        bool anchoredChaos=chaos==ChaosAnchorSeed;
+        if(anchoredChaos&&(document!=20066||
+            Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID")!="853ab4fc-b107-4650-aefd-1768f34b821e"||
+            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")!="5eede4a4811347679caf133d5de113c6"||
+            Environment.GetEnvironmentVariable("GMC_COST_EPOCH")!="67c4cd81-bcfe-47b1-b27f-ed2b4355499b"||
+            new SqlConnectionStringBuilder(connection).InitialCatalog!="GmcSmetaPilot_Test_Dot_FinalQA_ChaosTVINS_20261229A"||
+            !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)||!SqlRuntimeAdmission.Active))
+            throw new InvalidOperationException("Anchored chaos requires exact fresh TVINS fixture");
         var rng=chaos is int seed?new Random(seed):null;
         bool financialSingle=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS")=="1";
         bool financialMixed=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_MIXED")=="1";
@@ -380,6 +389,8 @@ internal static partial class RuntimePhysicalInputChecks
         var tabs=financialSingle?new[]{"Estimate","Materials"}:new[]{"Estimate","Materials","Summary"};
         if(rng is not null){Shuffle(tabs,rng);Console.WriteLine("CHAOS_ORDER "+string.Join('|',tabs));}
         int totalsVisits=0,editTabs=0;
+        Dictionary<(long Id,string Field),object?>? previousAnchors=null;
+        object?[][]? originalAnchorProcurement=null;
         foreach(var tab in tabs)
         {
             if(Unsafe())return 1;
@@ -421,6 +432,17 @@ internal static partial class RuntimePhysicalInputChecks
                 {["price"]=new([57957L,57973L,58124L])} :
                 document==20066 && tab=="Materials" ? new Dictionary<string,Queue<long>>
                 {["purchase_price"]=new([57545L,57173L,58123L])} : new Dictionary<string,Queue<long>>();
+            string anchorLabel=tab=="Materials"?"name":"unit";
+            if(anchoredChaos)
+            {
+                if(!columns.ContainsKey("price")||!columns.ContainsKey(anchorLabel)||
+                    !roots.Any(r=>r.Id==ChaosAnchorA)||!roots.Any(r=>r.Id==ChaosAnchorB))
+                    throw new InvalidOperationException("Anchored chaos native candidates/columns missing");
+                // Reserve exact physical targets before filling the random remaining slots.
+                var priorPrices=known.TryGetValue("price",out var plannedPrice)?plannedPrice.AsEnumerable():Enumerable.Empty<long>();
+                known["price"]=new(new[]{ChaosAnchorA}.Concat(priorPrices));
+                known[anchorLabel]=new([ChaosAnchorB]);
+            }
             var reserved=known.Values.SelectMany(q=>q).ToHashSet();
             var used=new HashSet<long>();var slots=new List<Slot>();
             void Plan(string field)
@@ -465,6 +487,13 @@ internal static partial class RuntimePhysicalInputChecks
             if(rng is not null)
             {
                 Shuffle(slots,rng);
+                if(anchoredChaos)
+                {
+                    var a=slots.Single(x=>x.Id==ChaosAnchorA&&x.Field=="price");
+                    var b=slots.Single(x=>x.Id==ChaosAnchorB&&x.Field==anchorLabel);
+                    slots.Remove(a);slots.Remove(b);
+                    slots.InsertRange(rng.Next(slots.Count+1),[a,b]);
+                }
                 for(int i=0;i<slots.Count;i++)slots[i]=slots[i] with{Index=i+1};
                 Console.WriteLine("CHAOS_PLAN "+tab+" "+string.Join('|',slots.Select(s=>$"{s.Index}:{s.Id}:{s.Field}")));
             }
@@ -473,8 +502,20 @@ internal static partial class RuntimePhysicalInputChecks
                 $"actual_candidates={roots.Length} existing_null_fact_preferred={used.Count(preferred.Contains)} columns={string.Join('|',columns.Keys)}");
             // Native baseline/verification SQL is explicitly outside the timed UI
             // loop; existing NULL-fact procurement and formulas do not filter rows.
-            var before=ReadNative(connection,nonce,document,used,includeNotes:includeNotes);
+            var before=ReadNative(connection,nonce,document,used,includeNotes:includeNotes,includeCatalog:anchoredChaos);
             var chaosBefore=chaos.HasValue?ChaosJournal(connection,nonce,chaosSession):null;
+            object?[][]? anchorProcurement=null;
+            object? anchorBurst=null;
+            if(anchoredChaos)
+            {
+                anchorProcurement=ClickCommitProcurement(connection,nonce,document,[ChaosAnchorA,ChaosAnchorB]);
+                if(!ChaosAnchorOriginal(before,previousAnchors,anchorProcurement,State)||
+                    previousAnchors is null&&chaosBefore?.Count!=0||
+                    originalAnchorProcurement is not null&&!SameClickProcurement(originalAnchorProcurement,anchorProcurement))
+                    throw new InvalidOperationException("Anchored chaos exact native opening/current original changed");
+                originalAnchorProcurement??=anchorProcurement;
+                Console.WriteLine($"CHAOS_ANCHOR_PLAN {tab} prior={ChaosAnchorA} target={ChaosAnchorB} field={anchorLabel} exact_native=True absent_procurement=True current_catalog={before[(ChaosAnchorB,"catalog_item_id")]}");
+            }
             if(chaos.HasValue&&!Equals(State("_scopedSession"),chaosSession))throw new InvalidOperationException("Chaos session changed before gestures");
             var samples=new List<Sample>(slots.Count);
             var priorChanges=new Dictionary<long,List<SqlWriteChange>>();
@@ -584,6 +625,8 @@ internal static partial class RuntimePhysicalInputChecks
                     // passive cell. No direct BeginEdit and no assignment to Text.
                     string first=sample.Input[..1];
                     sample.Attempted=true;sample.AttemptUtc=DateTime.UtcNow;
+                    if(anchoredChaos&&slot.Id==ChaosAnchorB)
+                        ObserveChaosAnchorPending(sample,anchorBurst,page,State);
                     var observation=nativeDiagnostic?GridEditInteraction.ObserveInputPhases(grid,sample.ColdEditorPhase):null;
                     var symbol=Stopwatch.StartNew();
                     TextCompositionEventArgs firstEvent;
@@ -684,7 +727,10 @@ internal static partial class RuntimePhysicalInputChecks
                     sample.Immediate=MatchesText(slot.Field,Displayed(row,slot.Field),sample.Input);
                     sample.Reason=sample.Immediate?"entered":"visible_value_not_immediate";
                     if(chaosBursts is not null&&State("_scopedCellBurst") is {} chaosBurst)
+                    {
                         chaosBursts.Add(chaosBurst);
+                        if(anchoredChaos&&slot.Id==ChaosAnchorA)anchorBurst=chaosBurst;
+                    }
                     if(financialRoots)
                     {
                         var burst=State("_scopedCellBurst");
@@ -754,7 +800,7 @@ internal static partial class RuntimePhysicalInputChecks
             }
             Console.WriteLine($"PHYSICAL_SETTLE {tab} ms={settle.Elapsed.TotalMilliseconds:F1} committed={samples.Count(s=>s.Committed)} unsafe={Unsafe()} utc={DateTime.UtcNow:O}");
             if(dispatcherDiagnostic)foreach(var sample in samples)DispatcherWaitPhases.Log(tab,sample);
-            var after=ReadNative(connection,nonce,document,samples.Where(s=>chaos.HasValue||s.Committed).Select(s=>s.Slot.Id),includeNotes:includeNotes);
+            var after=ReadNative(connection,nonce,document,samples.Where(s=>chaos.HasValue||s.Committed).Select(s=>s.Slot.Id),includeNotes:includeNotes,includeCatalog:anchoredChaos);
             var lastInputs=samples.Where(s=>s.Committed).GroupBy(s=>(s.Slot.Id,s.Slot.Field)).ToDictionary(g=>g.Key,g=>g.Last());
             foreach(var sample in samples.Where(s=>s.Committed))
             {
@@ -767,10 +813,25 @@ internal static partial class RuntimePhysicalInputChecks
             {
                 bool deniedExact=samples.Where(s=>!s.Committed&&before.ContainsKey((s.Slot.Id,s.Slot.Field))).All(s=>
                     after.TryGetValue((s.Slot.Id,s.Slot.Field),out var value)&&Equals(before[(s.Slot.Id,s.Slot.Field)],value));
-                var exact=Equals(State("_scopedSession"),chaosSession)&&ChaosReceipts(tab,samples,connection,nonce,chaosSession,chaosBefore!,chaosBursts!,State);
+                var exact=Equals(State("_scopedSession"),chaosSession)&&ChaosReceipts(tab,samples,connection,nonce,chaosSession,chaosBefore!,chaosBursts!,State,
+                    anchoredChaos?before:null,anchoredChaos?after:null);
                 Console.WriteLine($"CHAOS_TERMINAL {tab} admitted={samples.Count(s=>s.Committed)} verified={samples.Count(s=>s.Verified)} denied_field_unchanged={deniedExact} receipt_delta_exact={exact}");
                 bool composedReason=ChaosDenialEvidence(tab,document,chaos.Value,samples,before,after);
                 if(!exact||!deniedExact||!composedReason||samples.Any(s=>s.Committed&&!s.Verified))return 1; // no additional write after mismatched proof
+                if(anchoredChaos)
+                {
+                    var a=samples.Single(x=>x.Slot.Id==ChaosAnchorA&&x.Slot.Field=="price");
+                    var b=samples.Single(x=>x.Slot.Id==ChaosAnchorB&&x.Slot.Field==anchorLabel);
+                    bool raw=ChaosAnchorTerminal(connection,nonce,a,b,before,after)&&
+                        SameClickProcurement(anchorProcurement!,ClickCommitProcurement(connection,nonce,document,[ChaosAnchorA,ChaosAnchorB]));
+                    bool complete=a.Committed&&a.Immediate&&a.Verified&&a.FinancialReceipt&&
+                        b.Committed&&b.Immediate&&b.Verified&&b.FinancialReceipt&&b.ChaosAnchorCatalogExact&&
+                        b.PreviousEnterIndex==a.Slot.Index;
+                    Console.WriteLine($"CHAOS_ANCHOR_TERMINAL {tab} adjacent={b.Slot.Index==a.Slot.Index+1} prior_accepted={a.Committed} label_accepted={b.Committed} same_pending_owner={b.ChaosAnchorPending} before_ack={b.ChaosAnchorBeforeAck} native_exact={raw} complete={complete}");
+                    if(!raw)return 1; // no more input after a side/identity mismatch
+                    failed|=!complete||!b.ChaosAnchorPending||!b.ChaosAnchorBeforeAck;
+                    previousAnchors=after.Where(p=>p.Key.Id is ChaosAnchorA or ChaosAnchorB).ToDictionary(p=>p.Key,p=>p.Value);
+                }
             }
             if(financialRoots)
                 VerifyFinancialReceipts(tab,samples,financialBursts,financialQueues.Count,connection,nonce,before,after,

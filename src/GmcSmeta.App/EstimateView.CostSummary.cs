@@ -1487,7 +1487,7 @@ public partial class EstimateView
     // purchase-price key (or treating the supplier caption as an owner).
     private CostSummaryRow? CurrentCompanyWorkRoot(SummaryRow row,string field)
     {
-        if(field is not ("work_cost" or "work_sell") || _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered ||
+        if(field is not ("work_cost" or "work_sell") || _summaryMode!="kp" || _summarySort!="kp" ||
             !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not >0 || _estimate is not {SmrMode:"sum"} ||
             row is not {Kind:"pos",IsTransport:false,IsWork:false,HasKids:false,IsFact:false,SupplierMixed:false,SupplierGroupKey:null,MemberIds:[var id]} ||
             row.PositionId!=id || id<=0 || _scopedCursor is not {IsPartial:false} floor ||
@@ -1518,6 +1518,10 @@ public partial class EstimateView
             !raw.MatchesBefore("work_cost",cost.Value) || !raw.MatchesBefore("work_sell",sell.Value) ||
             row.WorkCostRaw!=SummaryMoneyDisplay.Unit(native.UWcost,false,false).Raw ||
             row.WorkSellRaw!=SummaryMoneyDisplay.Unit(native.UWsell,false,false).Raw)return null;
+        // A pure selected system retains the same physical native root. Its
+        // current complete indexed group is required, not the filtered caption.
+        if(!ScopedSummaryUnfiltered && (!SummaryRowMounted(row) ||
+            CurrentCompanyWorkFilteredGroup(row.SystemId)?.Contains(native)!=true))return null;
         var graph=financial.Original.Graph.Cells;
         return graph.TryGetValue(new(SqlWriteEntity.Position,id,"work_cost"),out var graphCost) && graphCost.Equals(cost.Value) &&
             graph.TryGetValue(new(SqlWriteEntity.Position,id,"work_sell"),out var graphSell) && graphSell.Equals(sell.Value) ? native:null;
@@ -1526,7 +1530,7 @@ public partial class EstimateView
     // Both ordinary and company rows put the same canonical display image on
     // the existing work-rate prefix. This is display evidence only.
     private bool SummaryWorkDisplayOwnerCurrent(SummaryRow row,string field,CostSummaryRow post) =>
-        SummarySupplierSelectionDocument ? post.NativeProcurementId is null :
+        SummarySupplierSelectionDocument ? ScopedSummaryUnfiltered && post.NativeProcurementId is null :
         CurrentCompanyWorkRoot(row,field) is {} before && post.NativeProcurementId==before.NativeProcurementId &&
         post.Supplier==before.Supplier && post.Id==before.Id && post.SystemId==before.SystemId;
 
@@ -2419,6 +2423,8 @@ public partial class EstimateView
         // old editor still owns its row; Unfiltered alone cannot detect that
         // retired selector. Capture the existing filter generation for rates.
         var groupRate = IsScopedSummaryRate(column) && SummaryGroupKey(row,_summaryMode) is not null;
+        var filteredCompanyWork = !ScopedSummaryUnfiltered && column is ("w_ucost" or "w_usell") &&
+            CurrentCompanyWorkRoot(row,ScopedSummaryNumericField(column)!) is not null;
         var root = _estimate is { } rootEstimate ? SummaryFinancialRoot(row,column,rootEstimate) : null;
         var singlePlan = column=="m_ucost" && root is not null ? root.Operand :
             _estimate is { } planEstimate ? ScopedSummarySinglePlanOriginal(row, column, planEstimate) : null;
@@ -2426,7 +2432,7 @@ public partial class EstimateView
             nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion, identityTextField, identityTextOriginal,
             column == "supplier" ? ScopedSummarySupplierOriginal(row) : null, column,
             _costSummaryData, _scopedSummaryNumbers, _scopedSummaryArticles, ScopedSummaryUnfiltered,
-            row.IsTransport || column == "supplier" && _summaryMode == "sup" || groupIdentity || groupRate ? _summaryTransportFilterVersion : null,
+            row.IsTransport || column == "supplier" && _summaryMode == "sup" || groupIdentity || groupRate || filteredCompanyWork ? _summaryTransportFilterVersion : null,
             IsScopedSummarySupplierMarkup(row, column) || row.SupplierGroupKey is not null && column is ("w_ucost" or "w_usell") ||
                 SingleSummaryWorkSupplier(row, column) is not null ? _scopedSummarySuppliers : null,
             singlePlan is not null ? _scopedSummaryFinancial :

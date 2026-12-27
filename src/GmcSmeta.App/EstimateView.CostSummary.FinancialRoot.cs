@@ -106,15 +106,26 @@ public partial class EstimateView
     // missing-price histogram, keeping the prior accepted system witness.
     internal static CrossSummarySparse? PrepareCrossSummarySparse(SummaryProjection previous,CostSummaryData next,
         CrossSummaryHeader scope,IReadOnlyDictionary<SummaryRow,SummaryRow>? priorLabels,
-        CostMissingPriceIndex missing,IReadOnlyDictionary<long,CostSummaryGroupDelta>? priorDeltas,CancellationToken token)
+        CostMissingPriceIndex missing,IReadOnlyDictionary<long,CostSummaryGroupDelta>? priorDeltas,CancellationToken token,
+        long? filteredWorkSystem=null)
     {
-        if(previous.Filtered || !previous.AmountSnapshot.Exact ||
+        if(previous.Filtered!=filteredWorkSystem.HasValue || !previous.AmountSnapshot.Exact ||
             CostRowPreview.TryGetChangedIndices(previous.AmountSnapshot.Data.Rows,next.Rows) is not {} changed ||
             CostSummaryAmounts.TryUpdateSnapshot(previous.AmountSnapshot,next,token) is not {Exact:true} amounts)return null;
         var labels=priorLabels is null?new Dictionary<SummaryRow,SummaryRow>(ReferenceEqualityComparer.Instance):
             new Dictionary<SummaryRow,SummaryRow>(priorLabels,ReferenceEqualityComparer.Instance);
         var deltas=priorDeltas is null?new Dictionary<long,CostSummaryGroupDelta>():new(priorDeltas);
         var delta=priorDeltas?.GetValueOrDefault(scope.SystemId)??scope.Delta;
+        // Only the proved complete single-system work view may use a filtered
+        // sparse prefix. Its visible amounts belong to the same group delta;
+        // never substitute the whole document, the filtered caption or a scan.
+        if(filteredWorkSystem is {} system && (system!=scope.SystemId || delta is null ||
+            scope.Header.SystemId!=system || scope.Header.SupplierGroupKey is not null ||
+            scope.MountedMembers.Length!=delta.Count || scope.MountedGroups.Count!=1 ||
+            scope.MountedMembership?.Shown!=previous.Shown || !ReferenceEquals(scope.MountedMembership?.Groups,scope.MountedGroups) ||
+            scope.MountedGroups.GetValueOrDefault(system)?.Delta is not {} mountedDelta || !ReferenceEquals(mountedDelta,scope.Delta) ||
+            previous.Shown>=previous.AmountSnapshot.Data.Rows.Count || !ExactFilteredWorkAmounts(previous,delta) ||
+            priorDeltas is {Count:>0} && (priorDeltas.Count!=1 || !priorDeltas.ContainsKey(system))))return null;
         if(delta is not null)
         {
             foreach(var i in changed)
@@ -146,11 +157,42 @@ public partial class EstimateView
             labels[scope.Header]=SummaryRowFromGroup(scope.SystemId,null,scope.Title,members,AccumulateSummaryGroup(members),scope.Collapsed);
         }
         var a=amounts.Amounts;
-        var totalLabel=SetSummaryAmounts(new(),a.MaterialCost,a.MaterialSell,a.WorkCost,a.WorkSell);
-        totalLabel.TotalCostText=SumText(a.TotalCost);totalLabel.TotalSellText=SumText(a.PositionSell);
+        var visible=filteredWorkSystem.HasValue?delta!.Amounts:(SummaryGroupAccumulator?)null;
+        var mc=visible?.MaterialCost??a.MaterialCost;var ms=visible?.MaterialSell??a.MaterialSell;
+        var wc=visible?.WorkCost??a.WorkCost;var ws=visible?.WorkSell??a.WorkSell;
+        var totalLabel=SetSummaryAmounts(new(),mc,ms,wc,ws);
+        totalLabel.TotalCostText=SumText(visible.HasValue?mc+wc:a.TotalCost);
+        totalLabel.TotalSellText=SumText(visible.HasValue?ms+ws:a.PositionSell);
         labels[scope.Total]=totalLabel;
-        var projection=previous with {AmountSnapshot=amounts,MCost=a.MaterialCost,MSell=a.MaterialSell,WCost=a.WorkCost,WSell=a.WorkSell};
+        var projection=previous with {AmountSnapshot=amounts,MCost=mc,MSell=ms,WCost=wc,WSell=ws};
         return new(projection,labels,missing,deltas);
+    }
+
+    private static bool ExactFilteredWorkAmounts(SummaryProjection projection,CostSummaryGroupDelta delta) =>
+        projection.Filtered && projection.Shown==delta.Count &&
+        projection.MCost==delta.Amounts.MaterialCost && projection.MSell==delta.Amounts.MaterialSell &&
+        projection.WCost==delta.Amounts.WorkCost && projection.WSell==delta.Amounts.WorkSell;
+
+    // Both admission and paint use a single existing published native group.
+    // The full indexed amount snapshot remains the actual document owner;
+    // this is a read-only proof of a stable one-system display, not a writer.
+    private CostSummaryGroupDelta? CurrentCompanyWorkFilteredGroup(long system,SummaryProjectionOptions? captured=null)
+    {
+        if(system<=0 || _doc.CompanyId is not >0 || !OrdinaryEstimateMoneyOwner ||
+            _summaryMode!="kp" || _summarySort!="kp" || _summaryMissingOn ||
+            !string.IsNullOrWhiteSpace(SummarySearch.Text) || _summarySelectedSystems.Count!=1 ||
+            !_summarySelectedSystems.Contains(system) || !SummaryDisplayOwnerCurrent || _summaryReadOnlyShape ||
+            _summaryProjection.IsPending || _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
+            _costSummaryData is not {} data || _summaryAggregateBaseline is not {Filtered:true} baseline ||
+            !ReferenceEquals(baseline.AmountSnapshot.Data,data) || !ReferenceEquals(_summaryPublishedAmounts,baseline.AmountSnapshot) ||
+            baseline.Shown>=data.Rows.Count || SummaryFinancialIndex(baseline,data) is not {Exact:true} ||
+            _summaryPublishedKpGroups is not {Count:1} groups || _summaryPublishedKpMembership is not {} member ||
+            !ReferenceEquals(member.Groups,groups) || member.Shown!=baseline.Shown ||
+            groups.GetValueOrDefault(system)?.Delta is not {} delta || !ExactFilteredWorkAmounts(baseline,delta))return null;
+        var options=captured??CaptureSummaryProjectionOptions();
+        if(!SummaryOptionsStillCurrent(options) || options.CollapsedSystems.Contains(system))return null;
+        var input=MakeSummaryProjectionInput(data,_summarySearchIndex,_summaryLabels,options);
+        return input.SystemIds is {Count:1} systems && systems.Contains(system) && member.Matches(input)?delta:null;
     }
 
     // Search matches name/system/supplier, not a numeric operand; name
@@ -163,7 +205,8 @@ public partial class EstimateView
     // Borrow only its completed index, not the filtered displayed aggregates.
     // Never use an equal-looking index from another visit or create one on Enter.
     internal static CostSummaryAmounts.Snapshot? SummaryFinancialIndex(SummaryProjection? projection,CostSummaryData data) =>
-        projection is {IndexedAmounts:{} seed} && ReferenceEquals(projection.AmountSnapshot.Data,data) &&
+        projection is {IndexedAmounts:{} seed} && (!projection.Filtered || projection.Shown<data.Rows.Count) &&
+        ReferenceEquals(projection.AmountSnapshot.Data,data) &&
         ReferenceEquals(CostSummaryAmounts.PreparedIndex(projection.AmountSnapshot),seed) ? seed : null;
 
     // Display-only lookup: the immutable index contains the original row objects.

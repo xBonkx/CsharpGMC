@@ -209,7 +209,7 @@ public partial class EstimateView
     {
         var row=edit.Row;
         if(!OrdinaryEstimateMoneyOwner ||
-            _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered || _summaryMissingOn ||
+            _summaryMode!="kp" || _summarySort!="kp" || _summaryMissingOn ||
             burst is not {CostTabOwner:not null,Arrival:null,SupersededOwnRead:null,CrossNotesJoined:false} ||
             edit.Data is not {} data || _summaryAggregateBaseline is not {} baseline ||
             !ReferenceEquals(baseline.AmountSnapshot.Data,data) ||
@@ -231,7 +231,7 @@ public partial class EstimateView
             ReferenceEquals(burst.Cursor,_scopedCursor)&&ReferenceEquals(data,_costSummaryData)&&
             ReferenceEquals(baseline,_summaryAggregateBaseline)&&ScopedSummaryInlineAdmissionCurrent(edit)&&
             OrdinaryEstimateMoneyOwner&&SummaryWorkDisplayOwnerCurrent(row,ScopedSummaryNumericField(edit.Field)!,post)&&
-            !_summaryMissingOn&&_summaryMode=="kp"&&_summarySort=="kp"&&ScopedSummaryUnfiltered&&
+            !_summaryMissingOn&&_summaryMode=="kp"&&_summarySort=="kp"&&
             marks.SetEquals(SummaryMissingSelected())&&burst.Accepted.Count(a=>a.Id==id)==1&&
             burst.Accepted.Any(a=>a.Id==id&&ReferenceEquals(a.Command,prepared));
         if(!Current())return null;
@@ -630,7 +630,7 @@ public partial class EstimateView
     // certified row/system/document delta. Its native source never becomes a writer.
     private CrossSummarySparse? AdvanceFixedSummaryWork(SummaryProjection baseline,CostSummaryAmounts.Snapshot seed,
         CostMissingPriceIndex missing,DataGrid grid,SummaryProjectionOptions options,Dictionary<long,CrossSummaryHeader> scopes,
-        CrossSummarySparse? candidate,SummaryRow row,long id,CostSummaryRow post,bool allowWorkRow=false)
+        CrossSummarySparse? candidate,SummaryRow row,long id,CostSummaryRow post,bool allowWorkRow=false,long? filteredWorkSystem=null)
     {
         if(!scopes.TryGetValue(row.SystemId,out var scope))
         {
@@ -648,12 +648,13 @@ public partial class EstimateView
         var next=data with {Rows=CostRowPreview.MapSelectedById(data.Rows,new HashSet<long>{id},
             SqlServerCostSummary.PreviewRowId,_=>post),Origin=null};
         if(PrepareCrossSummarySparse(projection,next,scope,candidate?.Labels,candidate?.Missing??missing,
-            candidate?.Deltas,default) is not {} advanced)return null;
+            candidate?.Deltas,default,filteredWorkSystem) is not {} advanced)return null;
         return advanced;
     }
 
     private sealed record OrdinaryWorkFrame(ScopedCellBurst Burst,SummaryProjection Baseline,CostMissingPriceIndex Missing,
-        SummaryMoneyDraft[] Prefix,CrossSummarySparse Image,Dictionary<long,CrossSummaryHeader> Scopes);
+        SummaryMoneyDraft[] Prefix,CrossSummarySparse Image,Dictionary<long,CrossSummaryHeader> Scopes,
+        long FilterVersion,long? FilteredSystem);
     private OrdinaryWorkFrame? _ordinaryWorkFrame;
 
     // Ordinary КП: only append the last exact native work-rate draft to an
@@ -661,7 +662,7 @@ public partial class EstimateView
     // undo or uncertain result goes through canonical reconciliation instead.
     private bool PaintOrdinaryWorkOnEnter(SummaryProjection baseline,DataGrid grid,SummaryProjectionOptions options,Func<bool> current)
     {
-        if(!OrdinaryEstimateMoneyOwner || !ScopedSummaryUnfiltered ||
+        if(!OrdinaryEstimateMoneyOwner ||
             _summaryMode!="kp" || _summarySort!="kp" || _summarySearchDirty || _summaryReadOnlyShape ||
             _summaryConfirmedOrder is not null || _summaryDeferredRows is not null || _summaryLoading || _summaryBusy ||
             _summarySupplierDialogOpen || _summarySearchProjection.IsPending || _summaryProjection.IsPending ||
@@ -682,8 +683,12 @@ public partial class EstimateView
             member!=id || row.PositionId!=id || row.SystemId!=post.SystemId || row.IsWork!=post.Work ||
             !post.ProcurementIdentityKnown || post.Fact || post.Kids || post.FactPrice is not null ||
             !SummaryWorkDisplayOwnerCurrent(row,last.Field,post) || !GridSelectionScope.IsCurrentRow(grid,row))return false;
+        var filteredSystem=ScopedSummaryUnfiltered?(long?)null:row.SystemId;
+        if(filteredSystem is {} system && CurrentCompanyWorkFilteredGroup(system,options) is null)return false;
+        var filterVersion=_summaryTransportFilterVersion;
         var missing=_summaryMissingIndex;var prior=n==1?null:_ordinaryWorkFrame;
         if(n>1 && (prior is null || !ReferenceEquals(prior.Burst,burst) || !ReferenceEquals(prior.Baseline,baseline) ||
+            prior.FilterVersion!=filterVersion || prior.FilteredSystem!=filteredSystem ||
             !ReferenceEquals(prior.Missing,missing) || prior.Prefix.Length!=n-1 ||
             !prior.Scopes.Values.All(v=>CrossSummaryHeaderCurrent(v,grid))))return false;
         var prefix=new SummaryMoneyDraft[n];bool sameRow=false;
@@ -705,11 +710,12 @@ public partial class EstimateView
         else if(_summaryCombinedPrices.ContainsKey(row))return false;
         prefix[n-1]=draft;
         var scopes=prior is null?new Dictionary<long,CrossSummaryHeader>():new(prior.Scopes);
-        if(AdvanceFixedSummaryWork(baseline,seed,missing,grid,options,scopes,prior?.Image,row,id,post,true) is not {} image)return false;
+        if(AdvanceFixedSummaryWork(baseline,seed,missing,grid,options,scopes,prior?.Image,row,id,post,true,filteredSystem) is not {} image)return false;
         bool Owns()=>current() && ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(missing,_summaryMissingIndex) &&
+            filterVersion==_summaryTransportFilterVersion && (filteredSystem is null || SummaryOptionsStillCurrent(options)) &&
             GridSelectionScope.IsCurrentRow(grid,row) && scopes.Values.All(s=>CrossSummaryHeaderCurrent(s,grid));
         if(!Owns() || !PublishCrossSummaryMoney(image.Projection,image.Missing,image.Labels,null,Owns) || !Owns())return false;
-        _ordinaryWorkFrame=new(burst,baseline,missing,prefix,image,scopes);
+        _ordinaryWorkFrame=new(burst,baseline,missing,prefix,image,scopes,filterVersion,filteredSystem);
         return true;
     }
 

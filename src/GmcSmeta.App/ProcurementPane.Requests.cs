@@ -76,16 +76,37 @@ public partial class ProcurementPane
 
     private async Task OpenScopedSupplierRequestAsync()
     {
+        void RefuseCurrentRequest()
+        {
+            // Do not replace the status of an already running report or write,
+            // or let a retired pane report against a different owner.
+            if (!_controlExportBusy && !_batchBusy && _pendingScopedBuy is null &&
+                _buyCellSession is null && !_ownedSheetPreviewBusy && IsLoaded && IsVisible && IsEnabled &&
+                Window.GetWindow(this) is { IsLoaded: true } &&
+                _scopedBuyLaunchCursor is { IsPartial: false } launch &&
+                _scopedBuyReportOwner?.Invoke() is { IsPartial: false } live &&
+                live.IsCompletedContinuationOf(launch))
+                SetStatus("Сначала завершите ввод и обновите закупки.");
+        }
+
         if (_controlExportBusy || !ScopedBuyReportReady ||
             _scopedBuyNonce is not { } nonce || _scopedBuySnapshot is not { } basis ||
-            _scopedBuyHistoryCursor is not { } observed) return;
+            _scopedBuyHistoryCursor is not { } observed)
+        {
+            RefuseCurrentRequest();
+            return;
+        }
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var visit = _controlExportVisibilityGeneration;
         var preferred = (GridSelectionScope.Primary(BuyGrid) as ProcurementPreviewRow)?.Supplier ?? "";
         var window = Window.GetWindow(this);
         SqlWriteFeedCursor? CurrentFloor() => ScopedBuyReportFloor(observed);
-        if (window is not { IsLoaded: true } || CurrentFloor() is not { } floor) return;
+        if (window is not { IsLoaded: true } || CurrentFloor() is not { } floor)
+        {
+            RefuseCurrentRequest();
+            return;
+        }
         bool IsCurrent() => ScopedBuyReportReady && attachment == _attachmentGeneration &&
             generation == _reloadGeneration && visit == _controlExportVisibilityGeneration &&
             ReferenceEquals(basis, _scopedBuySnapshot) && ReferenceEquals(observed, _scopedBuyHistoryCursor);
@@ -119,7 +140,12 @@ public partial class ProcurementPane
                     });
                 }
             };
-            if (!CanExport() || dialog.ShowDialog() != true || !dialog.FileSaved) return;
+            if (!CanExport()) return;
+            if (dialog.ShowDialog() != true || !dialog.FileSaved)
+            {
+                if (IsCurrent()) SetStatus("Формирование заявки отменено.");
+                return;
+            }
             fileSaved = true;
             if (dialog.MarkedIds.Count == 0)
             {

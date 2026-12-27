@@ -61,8 +61,69 @@ internal static class SummaryFinancialIndexChecks
         Console.WriteLine($"SUMMARY_WARM_MIXED_OVERLAY rows={count} candidates={scanned}->{addressed} delta_slots={slots!.Count} amount_parity=true addressed_readback=true stale_refused=true");
     }
 
+    private static void PureSystemWorkOverlay()
+    {
+        static void Check(bool ok,string reason){if(!ok)throw new InvalidOperationException(reason);}
+        CostSummaryRow Native(long id,long system,double qty,double? workSell)=>SqlServerCostSummary.MapNativeSummaryPosition(id,system,"R"+id,"m",
+            qty,10d,5d,3d,workSell,null,"supplier"+id,"","",true,100+id,true,200+id);
+        var rows=new List<CostSummaryRow>{Native(1,2,2d,null),Native(2,2,3d,null),Native(3,3,7d,4d)};
+        var data=SqlServerCostSummary.FinalizePrivateSummaryRows(rows,default,
+            new SqlServerCostSummary.SummaryComponentCosts(captureNative:true),openingBounds:true)!.Attach(
+                new([(2L,"visible",false),(3L,"hidden",false)],rows,[("transport",11m,19m,"trans")],[],0m));
+        EstimateView.SummaryProjection Project(CostSummaryData d)
+        {
+            var labels=d.Systems.ToDictionary(x=>x.Id,x=>x.Label);
+            return EstimateView.BuildSummaryProjection(new(d,new CostSummarySearchIndex(d.Rows,labels),labels,new HashSet<long>{2},
+                "","kp","kp",false,CostMissingPrice.None,new(),new(),new()){PrepareScalarIndex=true},default);
+        }
+        var original=Project(data);
+        var seed=EstimateView.SummaryFinancialIndex(original,data)??throw new InvalidOperationException("Missing real filtered full index.");
+        Check(original.Filtered && original.Shown==2 && original.KpGroups is {Count:1} && original.KpMembership is not null &&
+            original.Amounts.OtherCost==11m && original.Amounts.OtherSell==19m,"Exact real filtered predecessor required.");
+        var header=original.Rows.Single(r=>r.IsSystemHeader);var total=original.Rows.Single(r=>r.IsTotalRow);
+        var delta=original.KpGroups![2].CaptureMountedDelta(header)??throw new InvalidOperationException("Missing exact filtered group witness.");
+        var scope=new EstimateView.CrossSummaryHeader(header,total,2,header.Name,header.MemberIds.ToArray(),false,header.MemberIds,header with {},
+            delta,original.KpGroups,original.KpMembership);
+        var missing=new CostMissingPriceIndex(data.Rows);
+        CostSummaryData Next(CostSummaryData source,long id,double value)
+        {
+            var old=source.Rows.Single(p=>p.Id==id);
+            var changed=SqlServerCostSummary.PreparedMoneyRows(source,[id],
+                [new(new(SqlWriteEntity.Position,id,"work_sell"),SqlWriteValue.From(old.UWsell is decimal v?(object)(double)v:null),SqlWriteValue.From(value))]);
+            Check(changed.Count==1,"Exact work-rate postimage required.");
+            return source with {Rows=CostRowPreview.MapSelectedById(source.Rows,new HashSet<long>{id},SqlServerCostSummary.PreviewRowId,_=>changed[id]),Origin=null};
+        }
+        var indexed=original with {AmountSnapshot=seed};var a=Next(seed.Data,1,123d);
+        Check(EstimateView.PrepareCrossSummarySparse(indexed,a,scope,null,missing,null,default)==null &&
+            EstimateView.PrepareCrossSummarySparse(indexed,a,scope,null,missing,null,default,3)==null &&
+            EstimateView.PrepareCrossSummarySparse(indexed,a,scope with {Delta=null},null,missing,null,default,2)==null &&
+            EstimateView.PrepareCrossSummarySparse(indexed,a,scope with {MountedMembership=null},null,missing,null,default,2)==null &&
+            EstimateView.PrepareCrossSummarySparse(indexed with {Shown=3},a,scope,null,missing,null,default,2)==null &&
+            EstimateView.PrepareCrossSummarySparse(indexed,Next(seed.Data,3,9d),scope,null,missing,null,default,2)==null,
+            "Foreign/missing/changed filter proof admitted.");
+        var first=EstimateView.PrepareCrossSummarySparse(indexed,a,scope,null,missing,null,default,2)??throw new InvalidOperationException("Real single-system A not admitted.");
+        var b=Next(first.Projection.AmountSnapshot.Data,2,234d);
+        Check(EstimateView.PrepareCrossSummarySparse(first.Projection,b,scope,first.Labels,first.Missing,null,default,2)==null,
+            "Stale pre-A group delta admitted on B prefix.");
+        var second=EstimateView.PrepareCrossSummarySparse(first.Projection,b,scope,first.Labels,first.Missing,first.Deltas,default,2)??
+            throw new InvalidOperationException("Real filtered B prefix not admitted.");
+        foreach(var frame in new[]{first,second})
+        {
+            var actual=frame.Projection;var canonical=Project(actual.AmountSnapshot.Data);var exactHeader=canonical.Rows.Single(x=>x.IsSystemHeader);
+            var exactTotal=canonical.Rows.Single(x=>x.IsTotalRow);
+            Check(actual.Filtered && actual.Shown==2 && actual.MCost==canonical.MCost && actual.MSell==canonical.MSell &&
+                actual.WCost==canonical.WCost && actual.WSell==canonical.WSell && actual.Amounts==CostSummaryAmounts.Calculate(actual.AmountSnapshot.Data) &&
+                ReferenceEquals(actual.AmountSnapshot.Data.Rows.Single(x=>x.Id==3),data.Rows.Single(x=>x.Id==3)) &&
+                frame.Labels[header].WSellText==exactHeader.WSellText && frame.Labels[total].WSellText==exactTotal.WSellText &&
+                frame.Labels[total].TotalCostText==exactTotal.TotalCostText && frame.Labels[total].TotalSellText==exactTotal.TotalSellText,
+                "Filtered group/footer or complete hidden document amount diverged from canonical projection.");
+        }
+        Console.WriteLine("SUMMARY_PURE_SYSTEM_WORK_INDEX exact_prefix2=true full_hidden_unchanged=true filtered_group_footer=true stale_foreign_refused=true");
+    }
+
     internal static void Run()
     {
+        PureSystemWorkOverlay();
         MixedOverlay(2500); MixedOverlay(10000);
         static void Check(bool ok,string reason){if(!ok)throw new InvalidOperationException(reason);}
         const int count=2500, id=2499;

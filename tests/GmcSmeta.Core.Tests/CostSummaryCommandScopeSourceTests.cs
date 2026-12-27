@@ -44,7 +44,9 @@ public sealed class CostSummaryCommandScopeSourceTests
         var publish = source.IndexOf("SummarySyncSystemFilter();", same, StringComparison.Ordinal);
         Assert.True(same >= 0 && advance > same && advance < publish);
         Assert.Contains("var groupRate = IsScopedSummaryRate(column) && SummaryGroupKey(row,_summaryMode) is not null;", source);
-        Assert.Contains("row.IsTransport || column == \"supplier\" && _summaryMode == \"sup\" || groupIdentity || groupRate ? _summaryTransportFilterVersion : null", source);
+        Assert.Contains("var filteredCompanyWork = !ScopedSummaryUnfiltered && column is (\"w_ucost\" or \"w_usell\") &&", source);
+        Assert.Contains("CurrentCompanyWorkRoot(row,ScopedSummaryNumericField(column)!) is not null;", source);
+        Assert.Contains("row.IsTransport || column == \"supplier\" && _summaryMode == \"sup\" || groupIdentity || groupRate || filteredCompanyWork ? _summaryTransportFilterVersion : null", source);
         Assert.Contains("edit.TransportFilterVersion is null || edit.TransportFilterVersion == _summaryTransportFilterVersion", source);
         Assert.Contains("ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit)", source);
         var equal = source.IndexOf("if (CostEditorUnchanged(originalEdit?.NativeLiteral,SummaryInlineText(row,column),text))", StringComparison.Ordinal);
