@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 27.12 21:03 - [FQA-02](docs/FINAL_QA_20261227.md#fqa-02--actual-native-input-opening-and-rate-transfer): live strict mixed input RED, exact redundant owner query removed and native customer-rate transfer/Undo/Redo PASS. Shared build 0 errors; other actual checks continue.
+
 - 27.12 20:49 — [FQA-01](docs/FINAL_QA_20261227.md#fqa-01--current-main-baseline): fresh main baseline, actual supplied backup restored to isolated copy; obsolete test API compile fix, build 0 errors and addressed 3/3 PASS. Detached Excel review real PASS, live SQL/UI final acceptance in progress. Version and release unchanged.
 
 **Актуальная цель (указание владельца 27.12 18:37):** P0 №01 — все штатные цены/ячейки и группы КП, Материалов, Сводной мгновенно, без ложных блокировок и ожидания SQL. [S1_START](docs/S1_START.md): единая FIFO, допуск по реальным зависимостям, не отдельные pair-маршруты; Текущий проход — КС №01.4.11–13, затем открытые TODO по указанию владельца. Оперативная очередь 01.4.01–01.4.13 в S1_START. Совместные правки, signed docs, own Undo и неизвестный COMMIT не ослаблять; рабочую БД, release и версию не трогать. Владелец при обкатке СМР не ловит зависаний; после текущего исправления перейти к КС №01.4.11–13 и затем к любым открытым TODO. Рабочие обычные ячейки не переделывать ради унификации.

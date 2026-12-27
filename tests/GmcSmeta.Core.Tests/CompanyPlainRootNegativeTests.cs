@@ -33,6 +33,7 @@ public sealed class CompanyPlainRootNegativeTests
             proof?.Excludes(connection,transaction,expected,targets)==true?0:targets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).Count();
         var exact=new SqlPlainPositionRead.CompanyRootExclusion(tx,owner,cursor);
         Assert.Equal(0,Queries(exact,conn,tx,epoch,candidates));
+        Assert.False(exact.Excludes(conn,tx,epoch,Array.Empty<(long ContractId,long PositionId)>()));
         Assert.Equal(11,Queries(null,conn,tx,epoch,candidates));
         foreach(var different in new[]{owner with {CompanyId=null}, owner with {CompanyId=0}, owner with {Locked=true},
             owner with {StageOf=40},owner with {Kind="main"},owner with {Schema32Fixture=false},
@@ -69,6 +70,14 @@ public sealed class CompanyPlainRootNegativeTests
         Assert.True(start>=0&&validate>start&&exclude>validate&&query>exclude);
         var scoped=Read("src/GmcSmeta.App/EstimateView.ScopedCells.cs");
         Assert.Contains("primaryAdmitted ? SqlPlainPositionRead.ReviewSchema32NoteTargets",scoped);
+        var combinedStart=scoped.IndexOf("var reviewed = SqlPlainPositionRead.PrepareReviewTargets(conn, tx, nonce, reviewTargets, token, materialRootReview)",StringComparison.Ordinal);
+        var combinedNegative=scoped.IndexOf("companyRootExclusion?.Excludes(conn, tx, expectedEpoch, reviewed) == true",combinedStart,StringComparison.Ordinal);
+        var combinedFallback=scoped.IndexOf("else eligible = reviewed.Select(t => t.PositionId).ToArray();",combinedNegative,StringComparison.Ordinal);
+        var rootProjection=scoped.IndexOf("SqlPositionFeedProjection.TryReadEstimateOpening",combinedFallback,StringComparison.Ordinal);
+        Assert.True(combinedStart>=0&&combinedNegative>combinedStart&&combinedFallback>combinedNegative&&rootProjection>combinedFallback);
+        Assert.Contains("ownedRoots == OwnedRootProjection.Estimate",scoped[combinedStart..combinedNegative]);
+        Assert.Contains("token.ThrowIfCancellationRequested();",scoped[combinedNegative..combinedFallback]);
+        Assert.Contains("eligible = Array.Empty<long>();",scoped[combinedNegative..combinedFallback]);
         Assert.Contains("SqlPlainPositionRead.ReadSchema32EstimateColors(conn, tx,",scoped);
         Assert.Contains("SqlPlainPositionRead.ReadSchema32Notes(conn, tx,",scoped);
         Assert.Contains("field: \"basis\", estimateScalarOnly: true, allowIneligible: true",scoped);

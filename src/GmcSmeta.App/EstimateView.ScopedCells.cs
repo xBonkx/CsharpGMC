@@ -2445,10 +2445,24 @@ public partial class EstimateView
             }
             bool combinedRoots = ownedRoots != OwnedRootProjection.Strict;
             var reviewTargets = ids.Select(id => ((long)contractId, id)).ToArray();
-            var eligible = combinedRoots
-                ? SqlPlainPositionRead.PrepareReviewTargets(conn, tx, nonce, reviewTargets, token, materialRootReview)
-                    .Select(t => t.PositionId).ToArray()
-                : primaryAdmitted ? SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce, reviewTargets, token,
+            long[] eligible;
+            if (combinedRoots)
+            {
+                var reviewed = SqlPlainPositionRead.PrepareReviewTargets(conn, tx, nonce, reviewTargets, token, materialRootReview);
+                // The exact native company owner in this very Snapshot already
+                // disproves every ordinary Estimate root (PlainOwnerEligibility
+                // requires company_id IS NULL). Preserve all independent
+                // note/color, component and company financial readers below.
+                if (ownedRoots == OwnedRootProjection.Estimate &&
+                    companyRootExclusion?.Excludes(conn, tx, expectedEpoch, reviewed) == true)
+                {
+                    token.ThrowIfCancellationRequested();
+                    eligible = Array.Empty<long>();
+                    StartupTrace.Sample("estimate_combined_company_roots_projection_skipped", reviewed.Count);
+                }
+                else eligible = reviewed.Select(t => t.PositionId).ToArray();
+            }
+            else eligible = primaryAdmitted ? SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce, reviewTargets, token,
                     allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields,
                     materialRootReview: materialRootReview, companyRootExclusion: companyRootExclusion,
                     expectedEpoch: expectedEpoch).ToArray()
