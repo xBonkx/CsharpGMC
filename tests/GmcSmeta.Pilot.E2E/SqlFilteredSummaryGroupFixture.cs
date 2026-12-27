@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 // transaction before the journal/protocol guards exist. No post-install DML.
 internal static class SqlFilteredSummaryGroupFixture
 {
-    internal const string Profile="strict-filtered-summary-work-v2";
+    internal const string Profile="strict-filtered-summary-work-v3";
 
     internal static void Seed(SqlConnection conn,SqlTransaction tx)
     {

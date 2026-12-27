@@ -1,3 +1,4 @@
+using System.Data;
 using System.IO;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -17,7 +18,7 @@ internal static class OwnedFilteredSummaryGroupChecks
         using var manifest=JsonDocument.Parse(File.ReadAllText(manifestPath));
         string Get(string name)=>manifest.RootElement.GetProperty(name).GetString()??"";
         var nonce=Get("Nonce");var epoch=Get("Epoch");var instance=Get("Instance");var server=Get("ServerIdentity");
-        if(Get("FixtureProfile")!="strict-filtered-summary-work-v2"||Get("Status")!="PASS"||
+        if(Get("FixtureProfile")!="strict-filtered-summary-work-v3"||Get("Status")!="PASS"||
             !Regex.IsMatch(instance,@"\AGmcSqlConcur_[0-9a-f]{8}\z")||
             !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)||
             !Guid.TryParseExact(epoch,"N",out var eg)||eg==Guid.Empty||eg.ToString("N")!=epoch||
@@ -48,6 +49,27 @@ internal static class OwnedFilteredSummaryGroupChecks
             EstimateUiSettings.CheckProfileDirectory=output;
             return OwnedS01TabChecks.Run(page=>
             {
+                // Verify the exact installed/enabled extension set in an
+                // authoritative Snapshot, under the retained owned launch.
+                // Neither a manifest label nor an empty witness dictionary
+                // may substitute for native procurement-absence capability.
+                using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+                using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+                {
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                    var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,default);
+                    var expected=SqlWriteProtocolAdmission.Fixture32Kinds
+                        .Append(SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind)
+                        .Append(SqlSectionCreateCommand.FixtureKind)
+                        .Append(SqlMaterialSupplierCreateCommand.FixtureKind);
+                    if(checkpoint.Cursor.ProtocolEpoch!=eg || checkpoint.Cursor.IsPartial || checkpoint.HistoryLost ||
+                        !checkpoint.EnabledKinds.SetEquals(expected) ||
+                        !checkpoint.EnabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind) ||
+                        !checkpoint.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind))
+                        throw new InvalidOperationException("Strict filtered work fixture lacks the exact native adapter manifest.");
+                    Console.WriteLine($"FILTERED_GROUP_ADAPTERS exact=true supplier_create=true count={checkpoint.EnabledKinds.Count}");
+                    tx.Commit();
+                }
                 GridEditInteraction.Install();
                 if(RuntimeFilteredSummaryGroupHeldChecks.RunOwned(page,cs,nonce,eg,dg,server)!=0)
                     throw new InvalidOperationException("Filtered Summary owned FIFO check refused.");

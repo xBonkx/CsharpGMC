@@ -99,8 +99,11 @@ internal static class SqlR66OwnedPairedNote
     }
 
     // Shared fresh synthetic seed; preparation is not a strict functional test.
-    internal static SqlR66PairedController.Target[] PrepareTargets(string initialCs,string nonce,SqlConnection seed,bool scoped,out Guid epoch, bool strictFullAccess = false, Action<SqlConnection,SqlTransaction>? prepareExtra = null)
+    internal static SqlR66PairedController.Target[] PrepareTargets(string initialCs,string nonce,SqlConnection seed,bool scoped,out Guid epoch, bool strictFullAccess = false, Action<SqlConnection,SqlTransaction>? prepareExtra = null,
+        bool filteredGroupSupplierAbsences = false)
     {
+        if (filteredGroupSupplierAbsences && !strictFullAccess)
+            throw new InvalidOperationException("Filtered Summary supplier absence proof requires the isolated strict fixture.");
         if (strictFullAccess && !scoped) throw new InvalidOperationException("Full diagnostics requires owned scoped fixture.");
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(initialCs,nonce);
         var cs=new SqlConnectionStringBuilder(initialCs){Pooling=false}.ConnectionString;
@@ -196,7 +199,12 @@ internal static class SqlR66OwnedPairedNote
                 journal.ExecuteNonQuery();
                 tx.Commit();
             }
-            epoch = strictFullAccess
+            // The filtered group scenario needs actual native absence witnesses.
+            // Use the existing exact disabled supplier-create extension ONLY
+            // in that strict profile; other profiles preserve their prior set.
+            epoch = filteredGroupSupplierAbsences
+                ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32MaterialSupplierCreateFixture(cs, nonce)
+                : strictFullAccess
                 ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32SystemCreateFixture(cs, nonce)
                 : SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32Fixture(cs,nonce);
             using var setup=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
@@ -210,6 +218,8 @@ internal static class SqlR66OwnedPairedNote
                 var kinds = SqlWriteProtocolAdmission.Fixture32Kinds
                     .Append(SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind)
                     .Append(SqlSectionCreateCommand.FixtureKind).ToArray();
+                if (filteredGroupSupplierAbsences)
+                    kinds=kinds.Append(SqlMaterialSupplierCreateCommand.FixtureKind).ToArray();
                 using var verify = new SqlCommand { Connection = setup, Transaction = lockTx };
                 verify.CommandText = "SELECT CASE WHEN " +
                     SqlWriteProtocolAdmission.BindAdapterManifest(verify, kinds, requireDisabled: true) +

@@ -133,7 +133,8 @@ internal static class SqlConcurrencyBaselineChecks
                 var targets = SqlR66OwnedPairedNote.PrepareTargets(cs, nonce, seed, scoped: true, out var epoch, strictFullAccess: true,
                     prepareExtra: mixed ? (connection,tx)=>SeedMixedPnrQuantity(connection,tx,expenseClear,mode)
                         : filteredGroup ? SqlFilteredSummaryGroupFixture.Seed
-                        : financialGraphOnly ? SqlR11FinancialGraphChecks.Seed : null);
+                        : financialGraphOnly ? SqlR11FinancialGraphChecks.Seed : null,
+                    filteredGroupSupplierAbsences: filteredGroup);
                 using var proof = new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME)", seed);
                 var identity = proof.ExecuteScalar() as string;
                 if (epoch == Guid.Empty || string.IsNullOrWhiteSpace(identity))
