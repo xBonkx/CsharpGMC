@@ -24,10 +24,10 @@ internal static class RuntimeTvinsMaterialsSupplierChecks
     internal const string Flag="GMC_INPUT_TVINS_MATERIALS_SUPPLIER_ONLY";
     internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag) is "1" or "multi";
     private static bool Multi=>Environment.GetEnvironmentVariable(Flag)=="multi";
-    private static string Database=>Multi?"GmcSmetaPilot_TxMeasure_20261228MultiSupplier1":"GmcSmetaPilot_Test_Dot_FinalQA_ContextTvinsSupplier_20261227B";
-    private static string Deployment=>Multi?"65d0c46a20c749478f33686de0bfb00c":"d0bf9912ff8a40bd83bedba398f5e8e0";
-    private static Guid DatabaseGuid=>Multi?Guid.Parse("4aa3f256-c8dd-4bc2-8ea7-e9e2718f3dbc"):Guid.Parse("3639fb34-af5d-4698-ad7f-edc76d4ab19c");
-    private static Guid Epoch=>Multi?Guid.Parse("8acaa5a5-b40e-460c-9bb7-f35b1ff513ed"):Guid.Parse("eda6c7b5-5e2c-4537-8a88-ce2b0d44ef5e");
+    private static string Database=>Multi?"GmcSmetaPilot_TxMeasure_20261228MultiSupplier2":"GmcSmetaPilot_Test_Dot_FinalQA_ContextTvinsSupplier_20261227B";
+    private static string Deployment=>Multi?"809d93afdacf4d9c8e46f43c846d6a78":"d0bf9912ff8a40bd83bedba398f5e8e0";
+    private static Guid DatabaseGuid=>Multi?Guid.Parse("e82247fa-f928-4726-8b5e-4b0c3518a161"):Guid.Parse("3639fb34-af5d-4698-ad7f-edc76d4ab19c");
+    private static Guid Epoch=>Multi?Guid.Parse("3f651f0f-7c64-4f57-958c-1064c6785abe"):Guid.Parse("eda6c7b5-5e2c-4537-8a88-ce2b0d44ef5e");
     private const int Document=20066,ObjectId=10016,Positions=1248;
     private static int System=>Multi?32562:32559;
     private static long A=>Multi?58126:58123;
@@ -272,7 +272,8 @@ internal static class RuntimeTvinsMaterialsSupplierChecks
                             var box=(TextBox)M(dialog,"Box")!;
                             ((IValueProvider)new TextBoxAutomationPeer(box).GetPattern(PatternInterface.Value)!).SetValue(newName);
                             Need(dialog.Value==newName,"exact existing supplier name not selected");
-                            var save=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>b.IsDefault);
+                            var save=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c"));
+                            Need(save.IsEnabled&&save.IsVisible&&!save.IsCancel&&save.IsDefault==!Multi,"actual explicit supplier Save action or bulk Enter policy differs");
                             ((IInvokeProvider)new ButtonAutomationPeer(save).GetPattern(PatternInterface.Invoke)!).Invoke();
                         }
                         else ((IInvokeProvider)new ButtonAutomationPeer(cancel).GetPattern(PatternInterface.Invoke)!).Invoke();
