@@ -38,6 +38,7 @@ internal static class Program
         if (args is ["--runtime-finalqa-excel-admission-check"]) return RuntimeFinalQaExcelAdmissionChecks.Run();
         if (args is ["--runtime-finalqa-identity-escape-check",var escapeManifest]) return RuntimeFinalQaIdentityEscapeChecks.Run(escapeManifest);
         if (args is ["--runtime-finalqa-kp-phase-gate-check",var phaseManifest]) return RuntimeFinalQaKpPhaseGateChecks.Run(phaseManifest);
+        if (args is ["--runtime-finalqa-purchase-toggle-check",var purchaseToggleManifest]) return RuntimeFinalQaPurchaseToggleChecks.Run(purchaseToggleManifest);
         if (args is ["--runtime-finalqa-kp-export-gate-check",var exportManifest]) return RuntimeFinalQaKpExportGateChecks.Run(exportManifest);
         if (args is ["--runtime-finalqa-linked-cost-idle-check"]) return RuntimePhysicalInputChecks.RunFinalQaLinkedCostIdle();
         if (args is ["--final-qa-ks-signed-check", var ksManifest, var ksDoc, var ksAct]) return RuntimeKsFinalQaChecks.Run(ksManifest, ksDoc, ksAct);
@@ -47,6 +48,7 @@ internal static class Program
         if(args is ["--final-qa-ks-group-requisites-check", var ksGroupManifest]) return RuntimeKsVolumeFinalQaChecks.RunGroupRequisites(ksGroupManifest);
         if(args is ["--final-qa-ks-filters-check",var ksFiltersManifest]) return RuntimeKsVolumeFinalQaChecks.RunFilters(ksFiltersManifest);
         if (args is ["--final-qa-document-history-check", var documentHistoryManifest]) return RuntimeFinalQaDocumentHistoryChecks.Run(documentHistoryManifest);
+        if (args is ["--final-qa-procurement-read-check", var procurementReadManifest]) return RuntimeFinalQaProcurementReadChecks.Run(procurementReadManifest);
         if (args is ["--runtime-native-del-check"]) return RuntimeNativeDelChecks.Run();
         if (args is ["--runtime-native-del-preflight-check"]) return RuntimeNativeDelChecks.Run(readOnly:true);
         if (args is ["--final-qa-active-attachment-menu-check", var activeAttachmentManifest]) return RuntimeArchivedAttachmentMenuChecks.RunSuppliedActive(activeAttachmentManifest);

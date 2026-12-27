@@ -2833,6 +2833,15 @@ public partial class EstimateView : UserControl
     private void PurchaseToggle_Changed(object sender, RoutedEventArgs e)
     {
         if (PurchaseColumn is null || PurchaseToggle is null || _applyingPurchaseVisibility || !_uiSettingsReady) return;
+        if (_detached || !TableColumnMenu.CanChange(EstimateGrid))
+        {
+            // A hidden editing column leaves the row transaction without its editor.
+            // Reflect the existing layout without changing its saved preference.
+            _applyingPurchaseVisibility = true;
+            try { PurchaseToggle.IsChecked = PurchaseColumn.Visibility == Visibility.Visible; }
+            finally { _applyingPurchaseVisibility = false; }
+            return;
+        }
         PurchaseColumn.Visibility = PurchaseToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         _uiSettings.ChoosePurchaseVisibility(PurchaseToggle.IsChecked == true);
         SaveEstimateUiSettings();
