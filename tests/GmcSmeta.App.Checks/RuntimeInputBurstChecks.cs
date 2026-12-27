@@ -52,6 +52,7 @@ internal static class RuntimeInputBurstChecks
             _=RuntimePhysicalInputChecks.ReadChaosSeed(); // refuse conflicting selectors before SQL
             RuntimePhysicalInputChecks.ValidateAreaChildSelector();
             RuntimePhysicalInputChecks.ValidateAreaRootPriceSelector();
+            RuntimePhysicalInputChecks.ValidateLarge27DerivedSelector();
             bool strict=RuntimePhysicalInputChecks.StrictBurst;
             var linkedTrace=RuntimePhysicalInputChecks.ReadLinkedTraceRequest();
             if(strict)
