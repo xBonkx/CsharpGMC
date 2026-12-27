@@ -218,7 +218,7 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.Contains("!cursor.IsPartial", feed);
         Assert.Contains("includeTransportNote: true, stageGroupHint: stageGroupHint.IsPhysicalStage || stageGroupHint.MoneyFromStages", feed);
         Assert.Contains("var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: _estimate?.MoneyFromStages == true);", feed);
-        Assert.Contains("ct, stageGroupHint,ordinaryHint:ordinaryHint,companyFirstHint:companyFirstHint)", feed);
+        Assert.Contains("ct, stageGroupHint,ordinaryHint:ordinaryHint,companyFirstHint:companyFirstHint,derivedParent:derivedParent)", feed);
         var materials = Read("src/GmcSmeta.App/EstimateView.Materials.cs");
         Assert.Contains("var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: displayed.MoneyFromStages);", materials);
         Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,", materials);
