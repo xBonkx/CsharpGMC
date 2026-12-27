@@ -67,7 +67,7 @@ public sealed class FinancialRootCrossReadbackSourceTests
             "ReferenceEquals(cursor,displayedBasis)","ReferenceEquals(openedObserved,observed)","observed?.IsSameCompletedCheckpoint(cursor)==true",
             "costKinds?.SetEquals(kinds)==true","ReferenceEquals(_scopedIdentityCursor,owner)","cost.Original.Identity==identity.Owner",
             "cost.Original.SummaryLink is null","ReferenceEquals(operand,native)","procurement is not >0","operand.Fact.Value is not null",
-            "Money.FromDouble(quantity)!=shownQty","field is not (\"price\" or \"purchase_price\")","series.TryProject(cost.Original,id,field,input,null,out var ticket)"})
+            "Money.FromDouble(quantity)!=shownQty","field is not (\"price\" or \"purchase_price\" or \"qty\")","series.TryProject(cost.Original,id,field,input,null,out var ticket)"})
             Assert.Contains(guard,common);
         var fifo=roots.Split("private bool FinancialRootBasisCurrent(")[1].Split("private bool FinancialRootAvailable(")[0];
         Assert.Contains("basis.Cursor.Version!=floor.Version",fifo);
@@ -75,7 +75,7 @@ public sealed class FinancialRootCrossReadbackSourceTests
         var materials=AppResourceSource.ReadSource("EstimateView.Materials.cs");
         var gate=materials.Split("CaptureCostCurrentLiteralPrice(ScopedMaterialsEditor editor,string input)")[1]
             .Split("private async Task SubmitScopedMaterialsFinancialPriceAsync(")[0];
-        foreach(var guard in new[]{"editor.Field is not (\"price\" or \"purchase_price\")","editor.FinancialRoot is not null","_materialsSalePreviews.Count!=0",
+        foreach(var guard in new[]{"editor.Field is not (\"price\" or \"purchase_price\" or \"qty\")","editor.FinancialRoot is not null","_materialsSalePreviews.Count!=0",
             "editor.FinancialPlan is not {Derived:null}","current.Derived is not null",
             "ReferenceEquals(plan.Snapshot,markup)","ReferenceEquals(plan.Original,operand)",
             "ReferenceEquals(current.Financial,cost)","ReferenceEquals(current.Original,operand)",
