@@ -102,6 +102,14 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token, companyFirstHint,companyRootExclusion)", feed);
         Assert.Contains("_scopedMaterialsSupplier = scoped.Suppliers", feed);
         Assert.Contains("SqlProcurementFeedProjection.CaptureEligibleOwned", owned);
+        Assert.Contains("existingIds.Length>SqlNoteWriteBaseline.MaxRefreshPositions", owned);
+        Assert.Contains("!data.Locked && !cursor.IsPartial && companyFirstHint && companyRootExclusion is {} company", owned);
+        Assert.Contains("company.ExcludesMaterials(conn,tx,cursor.ProtocolEpoch,existingIds.Select(id=>((long)contract,id)).ToArray())", owned);
+        Assert.Contains("CaptureCompanyMaterialsOpening(conn,tx,contract,existingIds,token,budget,fields,", owned);
+        Assert.Contains("companyRootExclusion!,cursor.ProtocolEpoch,materialMarkup:markup", owned);
+        Assert.Contains("existingIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).SelectMany", owned);
+        Assert.Contains("foreach(var original in materialOriginals)", owned);
+        Assert.Contains("original.ProtocolEpoch != cursor.ProtocolEpoch || original.ContractId != contract", owned);
         Assert.Contains("ReferenceEquals(basis.Cursor, cursor)", owned);
         Assert.Contains("original.SupplierName ?? \"\", source.Supplier", owned);
         Assert.Contains("original.ProcurementId == source.NativeProcurementId", owned);

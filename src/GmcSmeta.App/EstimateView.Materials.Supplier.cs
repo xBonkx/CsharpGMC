@@ -76,22 +76,32 @@ public partial class EstimateView
                 if (capturePlan || eligible.Any(row => row.ParentId is null && row.Fact.HasValue))
                     markup = (new(), new(), capturePlan ? new() : null, capturePlan ? new() : null, new(), new());
             }
-            foreach (var batch in existingIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
-                foreach (var original in SqlProcurementFeedProjection.CaptureEligibleOwned(
-                    conn, tx, contract, batch, token, budget, fields, materialSupplier: true, materialMarkup: markup))
+            // Only the exact company Materials opening may use the full
+            // supplier/fact packet. Keep the same decoder, budgets and role
+            // checks; work and absence have their own routes below.
+            var companyOpening=existingIds.Length>SqlNoteWriteBaseline.MaxRefreshPositions &&
+                !data.Locked && !cursor.IsPartial && companyFirstHint && companyRootExclusion is {} company &&
+                company.ExcludesMaterials(conn,tx,cursor.ProtocolEpoch,existingIds.Select(id=>((long)contract,id)).ToArray());
+            var materialOriginals=companyOpening
+                ? SqlProcurementFeedProjection.CaptureCompanyMaterialsOpening(conn,tx,contract,existingIds,token,budget,fields,
+                    companyRootExclusion!,cursor.ProtocolEpoch,materialMarkup:markup)
+                : existingIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).SelectMany(batch=>
+                    SqlProcurementFeedProjection.CaptureEligibleOwned(
+                        conn, tx, contract, batch, token, budget, fields, materialSupplier: true, materialMarkup: markup));
+            foreach(var original in materialOriginals)
+            {
+                if (original.ProtocolEpoch != cursor.ProtocolEpoch || original.ContractId != contract)
+                    throw new SqlWriteDependencyException("Изменился исходный состав закупок.");
+                if (original.Field == SqlProcurementField.Supplier)
                 {
-                    if (original.ProtocolEpoch != cursor.ProtocolEpoch || original.ContractId != contract)
-                        throw new SqlWriteDependencyException("Изменился исходный состав закупок.");
-                    if (original.Field == SqlProcurementField.Supplier)
-                    {
-                        if (!originals.TryAdd(original.PositionId, original))
-                            throw new SqlWriteDependencyException("Изменился исходный состав поставщиков.");
-                    }
-                    else if (!(SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(original) ||
-                            SqlProcurementFieldCommand.IsMaterialComponentInvoiceFactOriginal(original)) ||
-                        !invoiceFacts.TryAdd(original.PositionId, original))
-                        throw new SqlWriteDependencyException("Изменился исходный состав факта по счёту.");
+                    if (!originals.TryAdd(original.PositionId, original))
+                        throw new SqlWriteDependencyException("Изменился исходный состав поставщиков.");
                 }
+                else if (!(SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(original) ||
+                        SqlProcurementFieldCommand.IsMaterialComponentInvoiceFactOriginal(original)) ||
+                    !invoiceFacts.TryAdd(original.PositionId, original))
+                    throw new SqlWriteDependencyException("Изменился исходный состав факта по счёту.");
+            }
             var projectFirstAssignment = !cursor.IsPartial &&
                 enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind);
             void ReadAbsence(IEnumerable<long> targets, SqlFeedProjectionBudget readBudget)
