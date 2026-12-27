@@ -345,6 +345,11 @@ internal static class RuntimeInputBurstChecks
                 throw new InvalidOperationException("Twin Summary transport requires its explicit run selector");
             if(twinTransport)RuntimePhysicalInputChecks.RequireTwinTransportTarget(builder,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),
                 Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),int.Parse(Env("GMC_COST_DOCUMENT")));
+            bool twinFormula=RuntimePhysicalInputChecks.TwinFormulaRequested;
+            if(!twinFormula && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TwinFormulaFlag)))
+                throw new InvalidOperationException("Twin formula pair requires its explicit run selector");
+            if(twinFormula)RuntimePhysicalInputChecks.RequireTwinFormulaTarget(builder,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),
+                Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),int.Parse(Env("GMC_COST_DOCUMENT")));
             bool finalQaTvinsSupplier=RuntimeTvinsMaterialsSupplierChecks.RunRequested;
             if(!finalQaTvinsSupplier && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimeTvinsMaterialsSupplierChecks.Flag)))
                 throw new InvalidOperationException("TVINS materials supplier requires its explicit run selector");
@@ -451,7 +456,7 @@ internal static class RuntimeInputBurstChecks
             // The real footer check owns its own UI preferences; never make
             // the operator's hidden totals or persisted layout part of admission.
             if(linkedTrace is not null) EstimateUiSettings.CheckProfileDirectory=linkedTrace.CreatePrivateProfile();
-            else if(physicalMixed || largeOrdinary || clickCommit || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || cacheEviction || kpHeaderCostTabs || childStageRename || naturalOpening || kpNumberMenu || positionOrderWpf || documentCompare || standaloneDiscount || finalQaRateTransfer || finalQaEmptyTrash || finalQaArea || finalQaDel || finalQaSmrTransfer || finalQaPositionTransfer || finalQaTvinsWork || finalQaTvinsSupplier || twinFact || twinTransport || finalQaMaterialsColor || finalQaBlankInsert ||
+            else if(physicalMixed || largeOrdinary || clickCommit || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || cacheEviction || kpHeaderCostTabs || childStageRename || naturalOpening || kpNumberMenu || positionOrderWpf || documentCompare || standaloneDiscount || finalQaRateTransfer || finalQaEmptyTrash || finalQaArea || finalQaDel || finalQaSmrTransfer || finalQaPositionTransfer || finalQaTvinsWork || finalQaTvinsSupplier || twinFact || twinTransport || twinFormula || finalQaMaterialsColor || finalQaBlankInsert ||
                 Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_PAIR_062") is "before" or "after" or "profile-before" or "profile-after" ||
                 RuntimeLargeSummaryWorkInputChecks.SlotPairSide is ("before" or "after") || RuntimeSummaryWorkBurstChecks.Work1Requested)
             {
@@ -484,7 +489,7 @@ internal static class RuntimeInputBurstChecks
             bool warmPlanPair=Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR")=="1";
 
             var opened=Stopwatch.StartNew(); window.RetentionOpen(document); var host=(ContentControl)window.FindName("PageHost");
-            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(linkedTrace is not null || openingOnly || physicalMixed || historicalSale || ordinaryRawSale || acceptedPrewarm || summaryWorkRead || summaryWorkBurst || warmPlanPair || leafStage || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || kpHeaderCostTabs || childStageRename || positionOrderWpf || documentCompare || standaloneDiscount || finalQaRateTransfer || finalQaEmptyTrash || finalQaArea || finalQaDel || finalQaSmrTransfer || finalQaPositionTransfer || finalQaTvinsWork || finalQaTvinsSupplier || twinFact || twinTransport || finalQaMaterialsColor || finalQaBlankInsert ? 1 : 2500),"real large KP");
+            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(linkedTrace is not null || openingOnly || physicalMixed || historicalSale || ordinaryRawSale || acceptedPrewarm || summaryWorkRead || summaryWorkBurst || warmPlanPair || leafStage || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || kpHeaderCostTabs || childStageRename || positionOrderWpf || documentCompare || standaloneDiscount || finalQaRateTransfer || finalQaEmptyTrash || finalQaArea || finalQaDel || finalQaSmrTransfer || finalQaPositionTransfer || finalQaTvinsWork || finalQaTvinsSupplier || twinFact || twinTransport || twinFormula || finalQaMaterialsColor || finalQaBlankInsert ? 1 : 2500),"real large KP");
             var page=(EstimateView)host.Content;
             Console.WriteLine($"OPEN document={document} row_weight={page.CacheRowWeight} elapsed_ms={opened.Elapsed.TotalMilliseconds:F1} utc={DateTime.UtcNow:O}");
             if(linkedTrace is not null)return RuntimePhysicalInputChecks.RunLinkedTrace(page,cs,lease.Nonce,linkedTrace);
@@ -516,6 +521,7 @@ internal static class RuntimeInputBurstChecks
                 try{TableColumnMenu.TestProfileDirectory=EstimateUiSettings.CheckProfileDirectory;return RuntimePhysicalInputChecks.RunTwinTransport(page,cs,lease.Nonce,document);}
                 finally{TableColumnMenu.TestProfileDirectory=previousColumnProfile;}
             }
+            if(twinFormula)return RuntimePhysicalInputChecks.RunTwinFormula(page,cs,lease.Nonce,document);
             if(finalQaTvinsSupplier)return RuntimeTvinsMaterialsSupplierChecks.Run(page,cs,lease.Nonce,document);
             if(finalQaMaterialsColor)return RuntimeFinalQaMaterialsColorChecks.Run(page,cs,lease.Nonce,document);
             if(finalQaBlankInsert)return RuntimeFinalQaBlankInsertChecks.Run(page,cs,lease.Nonce,document);
