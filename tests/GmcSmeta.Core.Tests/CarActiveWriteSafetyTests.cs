@@ -203,6 +203,48 @@ public sealed class CarActiveWriteSafetyTests
     }
 
     [Fact]
+    public void ScopedCarActionRequiresCurrentSelectionAndSharesAdmissionWithWriter()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "PeopleWindow.Scoped.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string name) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name))
+            .ReplaceLineEndings("\n");
+
+        var scoped = Read("PeopleWindow.Scoped.cs");
+        var predicate = scoped[scoped.IndexOf("private bool CanChangeScopedCarActive()", StringComparison.Ordinal)..
+            scoped.IndexOf("private async Task ReloadScopedDirectoryAsync", StringComparison.Ordinal)];
+        Assert.Contains("ScopedAdmissionCurrent && _scopedBasis is not null", predicate);
+        Assert.Contains("ReferenceEquals(_scopedCarsSource, _cars)", predicate);
+        Assert.Contains("_pendingCarActive is null && !_loading && !_operationBusy && !_inlinePending", predicate);
+        Assert.Contains("CarsGrid.SelectedItems.OfType<PeopleCar>().Any()", predicate);
+        Assert.Contains("if (!IsScoped || _closed) return;", predicate);
+        Assert.Contains("CarActiveButton.IsEnabled = CanChangeScopedCarActive();", predicate);
+
+        var submit = scoped[scoped.IndexOf("private Task ChangeCarActiveScopedAsync", StringComparison.Ordinal)..
+            scoped.IndexOf("private void BeginUndoScopedCarActive", StringComparison.Ordinal)];
+        var admission = submit.IndexOf("if (!CanChangeScopedCarActive()) return Task.CompletedTask;", StringComparison.Ordinal);
+        var owner = submit.IndexOf("if (!IsMenuSnapshot(false, entries, revision)) return Task.CompletedTask;", StringComparison.Ordinal);
+        var changes = submit.IndexOf("PeopleEntrySelection.ChangedIds(entries, active)", StringComparison.Ordinal);
+        var command = submit.IndexOf("SqlCarActiveCommand.Create(", StringComparison.Ordinal);
+        Assert.True(admission >= 0 && owner > admission && changes > owner && command > changes);
+        Assert.Contains("basis is null || !ReferenceEquals(_scopedCarsSource, _cars)", submit);
+        Assert.Contains("await SubmitScopedCarActiveAsync(command, basis, isUndo: false, isRedo: false)", submit);
+
+        var xaml = System.Xml.Linq.XDocument.Parse(Read("PeopleWindow.xaml"));
+        System.Xml.Linq.XNamespace names = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var grid = Assert.Single(xaml.Descendants().Where(element =>
+            element.Name.LocalName == "DataGrid" && (string?)element.Attribute(names + "Name") == "CarsGrid"));
+        Assert.Equal("Selection_Changed", (string?)grid.Attribute("SelectionChanged"));
+        var code = Read("PeopleWindow.xaml.cs");
+        var selection = code[code.IndexOf("private void Selection_Changed", StringComparison.Ordinal)..
+            code.IndexOf("private void People_PreviewKeyDown", StringComparison.Ordinal)];
+        Assert.Contains("UpdateCounts();", selection);
+        Assert.Contains("if (ReferenceEquals(sender, CarsGrid)) UpdateScopedControls();", selection);
+    }
+
+    [Fact]
     public void ScopedPeopleViewExposesOnlyTheCarToggleAndOwnUndoRedo()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

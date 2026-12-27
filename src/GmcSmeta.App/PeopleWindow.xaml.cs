@@ -381,7 +381,11 @@ public partial class PeopleView : UserControl
         if (IsScoped) await ReloadScopedDirectoryAsync();
         else await ReloadReadOnlyAsync();
     }
-    private void Selection_Changed(object sender, SelectionChangedEventArgs e) => UpdateCounts();
+    private void Selection_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateCounts();
+        if (ReferenceEquals(sender, CarsGrid)) UpdateScopedControls();
+    }
     private void People_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (IsScoped) return;

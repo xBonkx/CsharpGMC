@@ -162,7 +162,7 @@
                           HeadersVisibility="Column" SelectionMode="Extended" SelectionUnit="FullRow" IsReadOnly="False"
                           GridLinesVisibility="All" MinRowHeight="27" AlternationCount="0" EnableRowVirtualization="True" EnableColumnVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" Background="White"
                           BeginningEdit="Inline_BeginningEdit" CellEditEnding="Inline_CellEditEnding" ContextMenuOpening="Cars_ContextMenuOpening"
-                          PreviewKeyDown="Cars_PreviewKeyDown"
+                          SelectionChanged="Selection_Changed" PreviewKeyDown="Cars_PreviewKeyDown"
                           CurrentCellChanged="CheckCell_Changed" Style="{StaticResource DocumentTable}" CanUserResizeRows="False">
                     <DataGrid.ContextMenu><ContextMenu/></DataGrid.ContextMenu>
                     <DataGrid.Columns>

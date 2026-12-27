@@ -153,11 +153,16 @@ public partial class PeopleView
     private const string ScopedHint =
         "Выберите автомобили и нажмите «Не работает / Снова работает». Ctrl+Z / Ctrl+Y — своя отмена и повтор.";
 
+    private bool CanChangeScopedCarActive() =>
+        ScopedAdmissionCurrent && _scopedBasis is not null &&
+        ReferenceEquals(_scopedCarsSource, _cars) &&
+        _pendingCarActive is null && !_loading && !_operationBusy && !_inlinePending &&
+        CarsGrid.SelectedItems.OfType<PeopleCar>().Any();
+
     private void UpdateScopedControls()
     {
         if (!IsScoped || _closed) return;
-        CarActiveButton.IsEnabled = ScopedAdmissionCurrent && _scopedBasis is not null &&
-            _pendingCarActive is null && !_loading && !_operationBusy && !_inlinePending;
+        CarActiveButton.IsEnabled = CanChangeScopedCarActive();
     }
 
     private async Task ReloadScopedDirectoryAsync()
@@ -236,7 +241,7 @@ public partial class PeopleView
     private Task ChangeCarActiveScopedAsync((long Id, bool Active, string Name)[] entries,
         bool active, string revision)
     {
-        if (!ScopedAdmissionCurrent || _pendingCarActive is not null) return Task.CompletedTask;
+        if (!CanChangeScopedCarActive()) return Task.CompletedTask;
         if (!IsMenuSnapshot(false, entries, revision)) return Task.CompletedTask;
         var ids = PeopleEntrySelection.ChangedIds(entries, active);
         if (ids.Length == 0) return Task.CompletedTask;

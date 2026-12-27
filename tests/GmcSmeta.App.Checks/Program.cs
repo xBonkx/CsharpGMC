@@ -38,12 +38,16 @@ internal static class Program
         if (args is ["--runtime-finalqa-linked-cost-idle-check"]) return RuntimePhysicalInputChecks.RunFinalQaLinkedCostIdle();
         if (args is ["--final-qa-ks-signed-check", var ksManifest, var ksDoc, var ksAct]) return RuntimeKsFinalQaChecks.Run(ksManifest, ksDoc, ksAct);
         if (args is ["--final-qa-ks-r4-signed-check", var r4Manifest, var r4Doc, var r4Act]) return RuntimeKsFinalQaChecks.RunR4(r4Manifest, r4Doc, r4Act);
+        if(args is ["--final-qa-ks-volume-check", var ksVolumeManifest]) return RuntimeKsVolumeFinalQaChecks.Run(ksVolumeManifest);
         if (args is ["--runtime-native-del-check"]) return RuntimeNativeDelChecks.Run();
         if (args is ["--runtime-native-del-preflight-check"]) return RuntimeNativeDelChecks.Run(readOnly:true);
         if (args is ["--final-qa-active-attachment-menu-check", var activeAttachmentManifest]) return RuntimeArchivedAttachmentMenuChecks.RunSuppliedActive(activeAttachmentManifest);
         if (args is ["--final-qa-legal-card-check", var legalCardManifest]) return RuntimeFinalQaLegalCardChecks.Run(legalCardManifest);
         if (args is ["--final-qa-company-read-check", var companyReadManifest]) return RuntimeFinalQaCompanyReadChecks.Run(companyReadManifest);
         if (args is ["--final-qa-company-contact-check", var companyContactManifest]) return RuntimeFinalQaCompanyContactChecks.Run(companyContactManifest);
+        if (args is ["--final-qa-tag-note-check", var tagNoteManifest]) return RuntimeFinalQaTagNoteChecks.Run(tagNoteManifest);
+        if (args is ["--runtime-finalqa-people-directory-check",var peopleManifest]) return RuntimeFinalQaPeopleDirectoryChecks.Run(peopleManifest);
+        if (args is ["--runtime-finalqa-people-mutation-check",var peopleWriteManifest]) return RuntimeFinalQaPeopleMutationChecks.Run(peopleWriteManifest);
         if (args is ["--archived-attachment-menu-check"])
         {
             var app = CreateApplication();
