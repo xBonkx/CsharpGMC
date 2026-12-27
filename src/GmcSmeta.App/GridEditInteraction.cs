@@ -612,6 +612,10 @@ internal static class GridEditInteraction
             editor is not null && _origins.TryGetValue(editor,out var origin) && ReferenceEquals(origin.Element,e.EditingElement) &&
             ReferenceEquals(origin.Row,e.Row.Item) && ReferenceEquals(origin.Row,editor.DataContext) &&
             ReferenceEquals(origin.Column,e.Column) ? origin.Context : null;
+
+        // A mismatched recycled origin cannot become a legacy edit merely
+        // because it lost the exact row/column pin.
+        internal bool Contains(TextBox? editor) => editor is not null && _origins.TryGetValue(editor,out _);
     }
 
     // Native WPF can raise CellEditEnding again for the same editor after

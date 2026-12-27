@@ -41,7 +41,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     internal static SqlMaterialSupplierCreateCommand Create(string nonce, SqlMaterialSupplierAbsence original,
         SqlSupplierChoice choice, Guid operation, Guid session)
     {
-        RequireOriginal(nonce, original);
+        RequireOriginal(nonce, original, companyBatch: true);
         if (choice.ProtocolEpoch != original.ProtocolEpoch)
             throw new SqlWriteDependencyException("Изменился справочник поставщиков.");
         return new(nonce, original, new SqlServerSuppliers.Identity(choice.Id, choice.Name), null, operation, session, null, false);
@@ -154,7 +154,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     internal static SqlMaterialSupplierCreateCommand CreateByName(string nonce, SqlMaterialSupplierAbsence original,
         string name, Guid operation, Guid session)
     {
-        RequireOriginal(nonce, original);
+        RequireOriginal(nonce, original, companyBatch: true);
         return new(nonce, original, null, RequireName(name), operation, session, null, false);
     }
 
@@ -1128,7 +1128,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     private bool IsKnownFirstRoot => previous is null && !delete && !procurementAssignment &&
         selected is { Id: > 0 } && requestedName is null && summaryCatalogId is null &&
         materialGroup is null && rows.Length == 0 && createTargets.Length == 0 &&
-        original is { ParentId:null, Locked:false, OrdinaryRootForm:"" or "kp" } &&
+        original is { ParentId:null, Locked:false, OrdinaryRootForm:"" or "kp", MaterialCompanyId:null } &&
         Intent.Changes is [{ Target.Field: "material_supplier_creation" }];
 
     internal bool IsKnownFirstSummaryRoot => summaryLeaves && IsKnownFirstRoot &&
@@ -1409,10 +1409,14 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         if (root is not null && (summaryFirstName is null || root.CatalogId is <= 0 ||
             (expected with {Name=original.Name,Unit=original.Unit}) != original))
             throw new SqlWriteDependencyException("Supplier native root does not match the admitted owner.");
+        var unresolvedCompanyPreflight = UnresolvedCompanyForward && supplier is null && proof is null && requireKeyShape;
         using var cmd = new SqlCommand((requireKeyShape ? UniquePositionKeySql : "") +
             NativeSql(tx.IsolationLevel == IsolationLevel.ReadCommitted, supplier is not null,
-                summaryFirstName is not null, component: original.ParentId.HasValue), conn, tx);
+                summaryFirstName is not null, component: original.ParentId.HasValue,
+                company: original.MaterialCompanyId is not null, unresolvedCompanyPreflight: unresolvedCompanyPreflight), conn, tx);
         BindIdentity(cmd, supplier);
+        if (original.MaterialCompanyId is long company)
+            cmd.Parameters.Add("@company", SqlDbType.BigInt).Value = company;
         if (original.ParentId is long parent)
             cmd.Parameters.Add("@componentParent", SqlDbType.BigInt).Value = parent;
         if (summaryFirstName is not null)
@@ -1424,12 +1428,14 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         return ReadNativeResults(reader, expected, proof, supplier) && !reader.NextResult();
     }
 
-    // Only the first forward typed-name company batch may read its absence
+    // Only the first forward typed-name company creation may read its absence
     // before acquiring a physical directory identity. All history requests
     // and all terminal reads must use the exact supplier from the journal.
-    internal bool UnresolvedCompanyBatchForward => original.MaterialCompanyId is > 0 &&
+    private bool UnresolvedCompanyForward => original.MaterialCompanyId is > 0 &&
         previous is null && !delete && selected is null && requestedName is { Length: > 0 } &&
-        !summaryLeaves && materialGroup is null && !procurementAssignment && rows.Length == 0 && createTargets.Length > 1;
+        !summaryLeaves && materialGroup is null && !procurementAssignment && rows.Length == 0;
+
+    internal bool UnresolvedCompanyBatchForward => UnresolvedCompanyForward && createTargets.Length > 1;
 
     private bool ReadNativeBatch(SqlConnection conn, SqlTransaction tx, CreatedProof[]? proofs, CancellationToken token,
         SqlServerSuppliers.Identity? supplier, bool requireKeyShape = false)

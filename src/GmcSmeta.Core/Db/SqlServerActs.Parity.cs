@@ -320,28 +320,55 @@ public static partial class SqlServerActs
     // Common SQL implementation; the properties dialog never writes amounts.
     // The legacy full draft route preserves its existing financial behavior.
     internal static bool ApplyDraftFields(SqlConnection conn,SqlTransaction tx,long actId,long contractId,
-        ActDraftEdit edit,bool propertiesOnly=false)
+        ActDraftEdit edit,bool propertiesOnly=false,IReadOnlyList<SqlWriteChange>? dsTextChanges=null)
     {
+        var no=dsTextChanges?.FirstOrDefault(c=>c.Target.Field=="ds_no");
+        var extra=dsTextChanges?.FirstOrDefault(c=>c.Target.Field=="ds_extra");
+        if(dsTextChanges is not null && (!propertiesOnly || dsTextChanges.Count is <1 or >2 ||
+            dsTextChanges.Count!=(no is null?0:1)+(extra is null?0:1) ||
+            dsTextChanges.Any(c=>c.Target.Entity!=SqlWriteEntity.Act || c.Target.Id!=actId ||
+                c.Expected.Value is not string || c.Desired.Value is not string || c.Expected.Equals(c.Desired)) ||
+            no is not null && !no.Desired.Equals(SqlWriteValue.From(edit.DsNo)) ||
+            extra is not null && !extra.Desired.Equals(SqlWriteValue.From(edit.DsExtra))))
+            throw new SqlWriteDependencyException("Нет точного изменения текста реквизитов ДС.");
+        var assignments=dsTextChanges is null
+            ? "number=@number,[date]=@date,period_from=@from,period_to=@to," +
+              (propertiesOnly ? "" : "smr_amount=@smr,transport_amount=@tr,pnr_amount=@pnr,smr_by_system=@bySystem,") +
+              "ds_no=@dsNo,ds_date=@dsDate,ds_extra=@dsExtra"
+            : no is not null && extra is not null ? "ds_no=@dsNo,ds_extra=@dsExtra" :
+              no is not null ? "ds_no=@dsNo" : "ds_extra=@dsExtra";
+        // The narrow operation must not touch the act's structural fields or
+        // another table through a schema-specific cascading text key. Compare
+        // the actual native bytes, not a collation/padded text equality.
+        var textGuard=dsTextChanges is null ? "" :
+            (no is null ? "" : " AND DATALENGTH(ds_no)=DATALENGTH(@oldDsNo) AND CONVERT(varbinary(max),ds_no)=CONVERT(varbinary(max),@oldDsNo)") +
+            (extra is null ? "" : " AND DATALENGTH(ds_extra)=DATALENGTH(@oldDsExtra) AND CONVERT(varbinary(max),ds_extra)=CONVERT(varbinary(max),@oldDsExtra)") +
+            " AND NOT EXISTS(SELECT 1 FROM sys.foreign_keys fk JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id=fk.object_id" +
+            " JOIN sys.columns k ON k.object_id=fkc.referenced_object_id AND k.column_id=fkc.referenced_column_id" +
+            " WHERE fk.is_disabled=0 AND fk.update_referential_action<>0 AND fkc.referenced_object_id=OBJECT_ID(N'dbo.acts',N'U') AND (k.is_computed=1 OR k.name IN (" +
+            (no is not null && extra is not null ? "N'ds_no',N'ds_extra'" : no is not null ? "N'ds_no'" : "N'ds_extra'") + ")))";
         using (var update=new SqlCommand(
-            "UPDATE dbo.acts SET number=@number,[date]=@date,period_from=@from,period_to=@to," +
-            (propertiesOnly ? "" : "smr_amount=@smr,transport_amount=@tr,pnr_amount=@pnr,smr_by_system=@bySystem,") +
-            "ds_no=@dsNo,ds_date=@dsDate,ds_extra=@dsExtra " +
-            "WHERE id=@id AND contract_id=@cid AND signed=0",conn,tx))
+            "UPDATE dbo.acts SET "+assignments+" WHERE id=@id AND contract_id=@cid AND signed=0"+textGuard,conn,tx))
         {
-            update.Parameters.Add("@number",SqlDbType.NVarChar,32).Value=edit.Number;
-            update.Parameters.Add("@date",SqlDbType.Date).Value=edit.Date;
-            update.Parameters.Add("@from",SqlDbType.Date).Value=edit.PeriodFrom;
-            update.Parameters.Add("@to",SqlDbType.Date).Value=edit.PeriodTo;
-            if(!propertiesOnly)
+            if(dsTextChanges is null)
             {
-                update.Parameters.Add("@smr",SqlDbType.Float).Value=(double)edit.Smr;
-                update.Parameters.Add("@tr",SqlDbType.Float).Value=(double)edit.Transport;
-                update.Parameters.Add("@pnr",SqlDbType.Float).Value=(double)edit.Pnr;
-                update.Parameters.Add("@bySystem",SqlDbType.Bit).Value=edit.SmrBySystem;
+                update.Parameters.Add("@number",SqlDbType.NVarChar,32).Value=edit.Number;
+                update.Parameters.Add("@date",SqlDbType.Date).Value=edit.Date;
+                update.Parameters.Add("@from",SqlDbType.Date).Value=edit.PeriodFrom;
+                update.Parameters.Add("@to",SqlDbType.Date).Value=edit.PeriodTo;
+                if(!propertiesOnly)
+                {
+                    update.Parameters.Add("@smr",SqlDbType.Float).Value=(double)edit.Smr;
+                    update.Parameters.Add("@tr",SqlDbType.Float).Value=(double)edit.Transport;
+                    update.Parameters.Add("@pnr",SqlDbType.Float).Value=(double)edit.Pnr;
+                    update.Parameters.Add("@bySystem",SqlDbType.Bit).Value=edit.SmrBySystem;
+                }
+                update.Parameters.Add("@dsDate",SqlDbType.NVarChar,16).Value=edit.DsDate ?? "";
             }
-            update.Parameters.Add("@dsNo",SqlDbType.NVarChar,32).Value=edit.DsNo ?? "";
-            update.Parameters.Add("@dsDate",SqlDbType.NVarChar,16).Value=edit.DsDate ?? "";
-            update.Parameters.Add("@dsExtra",SqlDbType.NVarChar,-1).Value=edit.DsExtra ?? "";
+            if(dsTextChanges is null || no is not null)update.Parameters.Add("@dsNo",SqlDbType.NVarChar,dsTextChanges is null?32:-1).Value=edit.DsNo ?? "";
+            if(dsTextChanges is null || extra is not null)update.Parameters.Add("@dsExtra",SqlDbType.NVarChar,-1).Value=edit.DsExtra ?? "";
+            if(no is not null)update.Parameters.Add("@oldDsNo",SqlDbType.NVarChar,-1).Value=no.Expected.Value!;
+            if(extra is not null)update.Parameters.Add("@oldDsExtra",SqlDbType.NVarChar,-1).Value=extra.Expected.Value!;
             update.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
             update.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
             return SqlDmlCount.Execute(update)==1;

@@ -290,6 +290,9 @@ public partial class EstimateView : UserControl
                     case "totals": _ = LoadCostTotalsAsync(); break;
                 }
             }
+            // An admitted note may finish while this cached contract is detached.
+            // Reuse the same completed parent fence on its next attachment.
+            CompleteCoveredContractActs();
         };
         SetStatus("Загрузка сметы из SQL Server…", false);
         _ = ReloadDocumentAsync();
@@ -632,6 +635,70 @@ public partial class EstimateView : UserControl
             SetContractWorkspace("acts");
     }
 
+    // Only already admitted, independent native estimate notes can lend their
+    // own parent visit to a covered KS page. The KS editor gets no old writer
+    // or export floor: the ordinary parent readback opens it afterwards.
+    private AcceptedCellTab? _coveredContractActs;
+    private AcceptedCellTab? PendingContractActsNote =>
+        _isContract && _visibleEstimateMode=="estimate" && _activeContractWorkspace=="estimate" &&
+        !_refreshing && _reloadCancellation is null && _financialRootPassiveCover is null &&
+        ContractActsControl?.HasCacheActivity!=true &&
+        NavigableCellTab is {Mode:"estimate",Burst:{CostTabOwner:null,Arrival:null,StageSnapshot:null,
+            GroupLane:null,CompanyRows:null,PurchasePair:null,LinkedQuantities:null,FinancialRootBasis:null,
+            CrossNotesJoined:false} burst} tab &&
+        ReferenceEquals(tab.Grid,EstimateGrid) && ReferenceEquals(tab.Rows,EstimateGrid.ItemsSource) &&
+        burst.Preparation.IsCompletedSuccessfully && burst.Accepted.Count>0 &&
+        burst.Accepted.All(a=>a.Field=="note" && a.Command.Adapter is SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true} &&
+            a.Command.Intent.Changes is [{Target:{Entity:SqlWriteEntity.Position,Field:"note"} target}] && target.Id==a.Id &&
+            ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
+            (!a.Completion.IsCompleted || OwnCellReceipt(burst,a)))?tab:null;
+
+    private bool CoveredContractActsCurrent(AcceptedCellTab source) =>
+        ReferenceEquals(source,_coveredContractActs) && _isContract && !_detached && IsLoaded && IsVisible &&
+        _visibleEstimateMode=="acts" && _activeContractWorkspace=="acts" &&
+        ReferenceEquals(_financialRootPassiveCoveredPanel,ContractActsPanel) &&
+        source.DisplaySession==_scopedSession && source.Burst.Document.ContractId==_contractId &&
+        source.Burst.Nonce==_scopedReadNonce && source.Burst.Connection==_sqlConnectionString;
+
+    private void BindContractActsWorkspace()
+    {
+        var ks=EnsureContractActsWorkspace(ContractActsPanel);
+        if (_scopedReadNonce is { } ksNonce)
+        {
+            if (_scopedCursor is not { IsPartial:false } ksCursor)
+                throw new InvalidOperationException("Сначала обновите исходный снимок договора S-01.");
+            ks.BindOwnedKs2(_sqlConnectionString, ksNonce, _contractId, _estimate!.Title, ksCursor,
+                () => IsLoaded && IsVisible && !_detached && !_serverConflict && !_estimateReadbackPublicationPending &&
+                    _scopedReadNonce == ksNonce && _estimate is { } shown &&
+                    (_scopedFeedCursor ?? _scopedCursor) is { IsPartial: false } floor
+                    ? new(_doc, shown.Title, floor) : null);
+        }
+        else
+            ks.Bind(_sqlConnectionString, _contractId, _estimate!.Title);
+    }
+
+    private void CompleteCoveredContractActs()
+    {
+        if(_coveredContractActs is not {} source || !CoveredContractActsCurrent(source) || ContractActsTab.IsChecked!=true ||
+            _estimate is not {} document || !ScopedEstimateReady(document) || HasScopedCloseBarrier ||
+            _scopedCellBurst is not null || _estimateReadbackPublicationPending || _scopedCursor?.IsCompletedContinuationOf(source.Burst.Cursor)!=true)return;
+        try
+        {
+            // Keep the host hidden during the bind, so a cached act cannot
+            // launch its old-floor visibility refresh before the new floor.
+            BindContractActsWorkspace();
+            if(!CoveredContractActsCurrent(source) || ContractActsTab.IsChecked!=true || !ScopedEstimateReady(document) || HasScopedCloseBarrier)return;
+            ContractActsPanel.Visibility=Visibility.Visible;
+            if(!CoveredContractActsCurrent(source) || ContractActsTab.IsChecked!=true)return;
+            _coveredContractActs=null;
+            HideFinancialRootPassiveCover();
+        }
+        catch(Exception ex)
+        {
+            if(CoveredContractActsCurrent(source))SetStatus("Не удалось открыть КС после сверки: "+ex.Message,true);
+        }
+    }
+
     /// <summary>
     /// Keep the actual editors in place instead of opening another Window.
     /// The standalone-window wrappers still serve legacy context-menu entry points.
@@ -654,6 +721,31 @@ public partial class EstimateView : UserControl
             return;
 
         var was = _activeContractWorkspace;
+        if(page=="acts" && _coveredContractActs is not null)return;
+        var coverActs = page=="acts" && HasScopedCloseBarrier ? PendingContractActsNote : null;
+        var returningCoveredActs = page!="acts" && _coveredContractActs is not null;
+        if(page=="acts" && was!=page && (HasScopedCloseBarrier && coverActs is null ||
+            coverActs is not null && !ShowFinancialRootPassiveCover(ContractActsPanel)))
+        {
+            // A reentrant change between radio validation and page selection
+            // must not enter the ordinary KS binder on the old parent floor.
+            var source=was switch
+            {
+                "costs"=>ContractCostsTab,"procurement"=>ContractProcurementTab,
+                "shipments"=>ContractShipmentsTab,_=>ContractEstimateTab
+            };
+            _restoringEditorTab=true;
+            try { source.IsChecked=true; }
+            finally { _restoringEditorTab=false; }
+            return;
+        }
+        if(coverActs is not null)
+            _coveredContractActs=coverActs;
+        else if(returningCoveredActs)
+        {
+            _coveredContractActs=null;
+            HideFinancialRootPassiveCover();
+        }
         var openingDocument = _estimate;
         var openingCursor = _scopedCursor;
         _contractTabs.SelectPage(page);
@@ -666,7 +758,7 @@ public partial class EstimateView : UserControl
         DocumentHeaderLayout.Visibility = acts ? Visibility.Collapsed : Visibility.Visible;
         DocumentHeaderLayout.MinimumLeftWidth = acts ? 0 : 420;
         EstimateTablePanel.Visibility = estimate ? Visibility.Visible : Visibility.Collapsed;
-        ContractActsPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
+        ContractActsPanel.Visibility = acts && coverActs is null ? Visibility.Visible : Visibility.Collapsed;
         // CostSummaryPane (contract) replaced by the same panels as KP (Materials/Summary/Totals).
         ContractCostsPanel.Visibility = Visibility.Collapsed;
         ContractProcurementPanel.Visibility = page == "procurement" ? Visibility.Visible : Visibility.Collapsed;
@@ -690,22 +782,11 @@ public partial class EstimateView : UserControl
                 case "estimate":
                     // Revalidate the published estimate on SQL Server. A clean
                     // unchanged snapshot need not be mapped and rebound again.
-                    if (was != "estimate") _ = ReloadDocumentAsync(allowUnchanged: true);
+                    if (was != "estimate" && (!returningCoveredActs || !HasScopedCloseBarrier && _reloadCancellation is null))
+                        _ = ReloadDocumentAsync(allowUnchanged: true);
                     break;
                 case "acts":
-                    var ks = EnsureContractActsWorkspace(ContractActsPanel);
-                    if (_scopedReadNonce is { } ksNonce)
-                    {
-                        if (_scopedCursor is not { IsPartial:false } ksCursor)
-                            throw new InvalidOperationException("Сначала обновите исходный снимок договора S-01.");
-                        ks.BindOwnedKs2(_sqlConnectionString, ksNonce, _contractId, _estimate.Title, ksCursor,
-                            () => IsLoaded && IsVisible && !_detached && !_serverConflict && !_estimateReadbackPublicationPending &&
-                                _scopedReadNonce == ksNonce && _estimate is { } shown &&
-                                (_scopedFeedCursor ?? _scopedCursor) is { IsPartial: false } floor
-                                ? new(_doc, shown.Title, floor) : null);
-                    }
-                    else
-                        ks.Bind(_sqlConnectionString, _contractId, _estimate.Title);
+                    if(coverActs is null)BindContractActsWorkspace();
                     break;
                 case "costs":
                     // Keep the selected subsection when returning from another main tab.
@@ -980,8 +1061,10 @@ public partial class EstimateView : UserControl
             target==TotalsModeTab ? "totals" : null;
 
     private bool HasPendingTabWrite(RadioButton target) =>
-        HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null &&
-            CompanySummaryDisplayFor(CompanySummaryMode(target)) is null && !CanNavigateFinancialRootPassive(PassiveFinancialMode(target))) ||
+        HasScopedCloseBarrier && (target == ContractActsTab ? PendingContractActsNote is null :
+            !(target==ContractEstimateTab && _coveredContractActs is {} covered && CoveredContractActsCurrent(covered)) &&
+            (NavigableCellTab is null && CompanySummaryDisplayFor(CompanySummaryMode(target)) is null &&
+                !CanNavigateFinancialRootPassive(PassiveFinancialMode(target)) || _coveredContractActs is not null)) ||
         CompanyTotalsSummaryBlocked(CompanySummaryMode(target)) || _visibleEstimateMode == "acts" && target != ContractActsTab && ContractActsControl?.HasDetachedActTabWrite == true ||
         _acceptedCellTab is { StandaloneCurrent: not null } group && !CanShowStandaloneMoney(group,
             target == EstimateModeTab ? "estimate" : target == MaterialsModeTab ? "materials" : target == SummaryModeTab ? "summary" :
@@ -2558,6 +2641,7 @@ public partial class EstimateView : UserControl
                     UpdateUndoButtons();
                     if (_inlineStagesOn) RefreshInlineStagesSelectionButtons();
                     CompleteFinancialRootPassiveParent();
+                    CompleteCoveredContractActs();
                 }
             }
             if (acquired) _reloadLock.Release();

@@ -355,6 +355,21 @@ public partial class ActsEditorView
         SqlActQuantityCommand.Original? graph=null;
         var hasExistingExtra=sheet.Positions.Any(row=>row.OutOfKp && row.LineId.HasValue);
         var hasFormula=sheet.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula));
+        var formulaSources=new HashSet<long>();
+        var formulaSourcesComplete=true;
+        void ExcludeFormula(long id,string? formula)
+        {
+            if(string.IsNullOrEmpty(formula))return;
+            if(formula.Length>SqlActQuantityCommand.MaxFormulaCharacters)
+            { formulaSourcesComplete=false;return; }
+            // An expression owner needs the graph even for a constant.
+            // Every transitive dependency on a literal starts at a direct
+            // native incoming reference to its stable position ID.
+            formulaSources.Add(id);
+            formulaSources.UnionWith(ActQuantityFormulas.StoredReferenceIds(formula));
+        }
+        if(hasFormula)
+            foreach(var row in sheet.Positions)ExcludeFormula(row.PositionId,row.LineFormula);
         // Only extend the complete graph for existing extras in a reviewed
         // adjusted special form. Full-rest separately requires an exact charge balance.
         var adjustedExtraGraph=grossAdjustment!=0 && details.SmrMode!="pos" && hasExistingExtra;
@@ -383,18 +398,31 @@ public partial class ActsEditorView
             if(graph is not null && quantityAdapter)
             {
                 var otherByPosition=graph.OtherLines.ToLookup(other=>other.PositionId);
+                var independentFormulaRows=hasFormula && formulaSourcesComplete && !graph.AllowExtraFinancialMetadata && !graph.AllowChildStage &&
+                    SqlActQuantityCommand.SupportsIndependentFormulaQuantityHeader(graph.Header);
+                if(independentFormulaRows)
+                {
+                    foreach(var row in graph.Rows)ExcludeFormula(row.PositionId,row.Formula);
+                    foreach(var row in graph.FixedExtras)ExcludeFormula(row.PositionId,row.Formula);
+                }
                 foreach(var row in graph.Rows)
-                    quantities.Add(row.PositionId,new(graph.Header,[row],otherByPosition[row.PositionId].ToArray()));
+                    quantities.Add(row.PositionId,new(graph.Header,[row],otherByPosition[row.PositionId].ToArray())
+                    {
+                        AllowUnrelatedFormulas=independentFormulaRows && formulaSourcesComplete && !formulaSources.Contains(row.PositionId)
+                    });
             }
-            else if(quantityAdapter && !hasFormula && manualSmr)
+            else if(quantityAdapter && manualSmr && formulaSourcesComplete)
                 try
                 {
-                    foreach(var basis in SqlActQuantityCommand.ReadPlainBatches(conn,tx,contractId,actId,ids,token,
-                        tryOrdinaryInitialOnly:!hasExistingExtra && details.SmrMode=="sum",readModel:readModel))
+                    var plainIds=hasFormula ? ids.Where(id=>!formulaSources.Contains(id)).ToArray() : ids;
+                    foreach(var basis in SqlActQuantityCommand.ReadPlainBatches(conn,tx,contractId,actId,plainIds,token,
+                        tryOrdinaryInitialOnly:!hasExistingExtra && details.SmrMode=="sum",readModel:readModel,
+                        allowUnrelatedFormulas:hasFormula))
                     {
                         var otherByPosition=basis.OtherLines.ToLookup(other=>other.PositionId);
                         foreach(var row in basis.Rows)
-                            quantities.Add(row.PositionId,new(basis.Header,[row],otherByPosition[row.PositionId].ToArray()));
+                            quantities.Add(row.PositionId,new(basis.Header,[row],otherByPosition[row.PositionId].ToArray())
+                                {AllowUnrelatedFormulas=basis.AllowUnrelatedFormulas});
                     }
                 }
                 catch(SqlWriteDependencyException) { /* unsupported header stays read-only */ }
@@ -643,7 +671,7 @@ public partial class ActsEditorView
     private string? OpenScopedQuantityLiteral(KsRowVm row)
     {
         if (_scopedReadNonce is null || row.OutOfKp || row.IsSection || !row.InAct || !CanOpenScopedQuantity(row) ||
-            NeedsScopedQuantityGraph(1,false) || _ownedLinkedAct is not null ||
+            NeedsScopedQuantityGraph([row.PositionId],false) || _ownedLinkedAct is not null ||
             _sheet?.NativeOwner != ((long)_contractId,_actId) || ScopedReadCursor is not {IsPartial:false} cursor ||
             _scopedInputs?.Quantities.TryGetValue(row.PositionId,out var basis)!=true || basis is null ||
             !PlainActCellHeader(basis.Header) || basis.HasManualFinancialSettings ||
@@ -655,11 +683,11 @@ public partial class ActsEditorView
         return NumberText.SamePlainLiteral(text,row.NowRaw) ? row.NowRaw : text;
     }
 
-    private void CommitScopedQuantity(DataGridCellEditEndingEventArgs e)
+    private void CommitScopedQuantity(DataGridCellEditEndingEventArgs e,ActBoundDraft? draft)
     {
         if(e.Row.Item is not KsRowVm row || GridEditInteraction.FindTextEditor(e.EditingElement) is not { } box ||
-            e.Column.Header?.ToString()!="В этом акте" || !RequireOwnedQuantityDraft(row,box) || !CanOpenScopedQuantity(row))
-        { PreserveActDraft(_ownedQuantityDraft); e.Cancel=true; return; }
+            e.Column.Header?.ToString()!="В этом акте" || draft is null || !RequireOwnedQuantityDraft(e,row,box,draft) || !CanOpenScopedQuantity(row))
+        { PreserveActDraft(draft); e.Cancel=true; return; }
         if(row.OutOfKp)
         {
             if(_scopedExtraQuantityPreparing || !ScopedExtraQuantityRowAvailable(row) || _sheet is not { } sheet ||
@@ -735,14 +763,21 @@ public partial class ActsEditorView
             var prepared=_actCells is null ? PrepareScopedQuantityEdits(edits) :
                 PrepareScopedQuantityEdits(_scopedReadNonce!,_scopedSession,_scopedInputs!,false,edits);
             var displayed=PreparedQuantityText(prepared,basis.Rows.Single().Target,row.Now);
-            // WPF commits the old confirmed text, not an unacknowledged value.
-            box.Text=row.Now;
-            DetachQuantityEditor();
             var step=_moveAfter;
             _moveAfter=0;
             var direct=PlainActCellHeader(basis.Header) && prepared.Adapter is SqlActQuantityCommand
                 {RequiresTerminalGraph:false,IsStructural:false} ? basis.Rows[0].Target : null;
-            var completion=BeginScopedActWrite(prepared,row.Name+": "+raw,directCell:direct);
+            if(direct is null)
+            {
+                // Standalone formula/financial path retains its existing ownership.
+                box.Text=row.Now;
+                DetachQuantityEditor();
+            }
+            // Until the direct reservation exists a reentrant native event may
+            // not re-submit this draft. The reservation callback owns retirement.
+            draft.Committing=direct is not null;
+            var completion=BeginScopedActWrite(prepared,row.Name+": "+raw,directCell:direct,
+                onDirectRegistered:direct is null ? null : ()=>AcceptNativeQuantityEditor(e,draft,row,raw));
             ScopedWriteCompletion=ShowScopedQuantityInputAsync(row,displayed,completion);
             if(_actCells is not null) ShowSectionCellDelta(row,basis,prepared);
             if(step!=0 && _actCells is { } burst)
@@ -759,16 +794,27 @@ public partial class ActsEditorView
         }
         catch(Exception ex)
         {
+            if(draft.AcceptedEditorText is not null)
+            {
+                // The exact FIFO reservation is already authoritative. A failed
+                // optional editor/preview callback must not report it unsent.
+                System.Diagnostics.Trace.WriteLine(ex);
+                return;
+            }
             // Do not leave a rejected value painted as a second editor when the
             // user tabs or clicks another row. The original input remains copyable.
-            var recovery=$"КС-2 ID {_actId}, строка {row.Num} «{row.Name}»\nВведено: {raw}\n{ex.Message}";
+            var recovery=$"Договор ID {draft.Owner.Contract}, КС-2 ID {draft.Owner.Act}, строка {row.Num} «{row.Name}»\nВведено: {raw}\n{ex.Message}";
             RememberActRecoveryText(recovery);
-            box.Text=row.Now;
-            DetachQuantityEditor();
-            _moveAfter=0;
+            if(ReferenceEquals(_ownedQuantityDraft,draft))
+            {
+                box.Text=row.Now;
+                DetachQuantityEditor();
+                _moveAfter=0;
+            }
             SetStatus("Объём не сохранён: "+ex.Message,true);
             // No write was admitted. Keep the text copyable from «Ещё» without a recovery dialog.
         }
+        finally { draft.Committing=false; }
     }
 
     private async Task CommitScopedFormulaQuantityAsync(Window owner,KsRowVm row,SqlActQuantityCommand.Original basis,
@@ -1076,15 +1122,16 @@ public partial class ActsEditorView
     }
 
     private bool NeedsScopedQuantityGraph(IReadOnlyList<SqlServerActs.ActQuantityEdit> edits) =>
-        NeedsScopedQuantityGraph(edits.Count, edits.Any(edit=>edit.Formula.Length!=0));
+        NeedsScopedQuantityGraph(edits.Select(edit=>edit.PositionId).ToArray(), edits.Any(edit=>edit.Formula.Length!=0));
 
-    private bool NeedsScopedQuantityGraph(int count,bool newFormula) =>
+    private bool NeedsScopedQuantityGraph(IReadOnlyCollection<long> ids,bool newFormula) =>
         _details?.SmrMode=="pos" || _scopedInputs?.FormulaGraph is {Header.Identity.GrossAdjustmentCents:not 0L} ||
             _scopedInputs?.FormulaGraph is {HasManualFinancialSettings:true,FixedExtras.Count:>0} ||
             _scopedInputs?.FormulaGraph is {AllowExtraFinancialMetadata:true} ||
             _scopedInputs?.FormulaGraph is {AllowChildStage:true} ||
-            count>SqlActQuantityCommand.MaxSelectionRows || newFormula ||
-            _scopedInputs?.HasStoredFormula==true;
+            ids.Count>SqlActQuantityCommand.MaxSelectionRows || newFormula ||
+            _scopedInputs is {HasStoredFormula:true} inputs &&
+                ids.Any(id=>inputs.Quantities.GetValueOrDefault(id)?.AllowUnrelatedFormulas!=true);
 
     private SqlWritePreparedCommand PrepareScopedQuantityEdits(IReadOnlyList<SqlServerActs.ActQuantityEdit> edits)
     {
@@ -1106,11 +1153,14 @@ public partial class ActsEditorView
             throw new InvalidOperationException("S-01: недопустимый размер или состав пакета; ничего не сохранено.");
         var originals=edits.Select(edit=>inputs.Quantities.TryGetValue(edit.PositionId,out var basis)
             ? basis : throw new InvalidOperationException("S-01: пакет содержит неподдерживаемую строку; ничего не сохранено.")).ToArray();
+        if(inputs.HasStoredFormula && originals.Any(b=>!b.AllowUnrelatedFormulas))
+            throw new SqlWriteDependencyException("Изменяемые объёмы требуют полного проверенного графа КС-2.");
         var header=originals[0].Header;
         if(originals.Any(b=>b.Header.Identity!=header.Identity || b.Header.ActId!=header.ActId))
             throw new InvalidOperationException("S-01: исходные данные относятся к разным актам.");
         var combined=new SqlActQuantityCommand.Original(header,originals.SelectMany(b=>b.Rows).ToArray(),
-            originals.SelectMany(b=>b.OtherLines).OrderBy(line=>line.LineId).ToArray());
+            originals.SelectMany(b=>b.OtherLines).OrderBy(line=>line.LineId).ToArray())
+            {AllowUnrelatedFormulas=originals.All(b=>b.AllowUnrelatedFormulas)};
         var command=SqlActQuantityCommand.CreateOwnedSchema32(nonce,combined,Guid.NewGuid(),session,
             edits.ToDictionary(edit=>edit.PositionId,edit=>edit.Qty),edits.Count>1 ? Guid.NewGuid() : null);
         return SqlWriteExecutor.Prepare(command.Intent,command);
@@ -1165,7 +1215,7 @@ public partial class ActsEditorView
             _sheet is not { } sheet || _scopedInputs is not { } inputs) return;
         if(edits.Count==0) { SetStatus("Нет объёмов для изменения."); return; }
         var requests = edits.ToArray();
-        var needsGraph = NeedsScopedQuantityGraph(requests.Length,false);
+        var needsGraph = NeedsScopedQuantityGraph(requests.Select(edit=>edit.PositionId).ToArray(),false);
         var nonce = target.ScopedNonce!;
         var session = _scopedSession;
         await RunScopedQuantityBatchAsync(target,sheet,inputs,selection,async _ =>
@@ -1398,7 +1448,7 @@ public partial class ActsEditorView
         };
 
     private Task BeginScopedActWrite(SqlWritePreparedCommand command,string input,int direction=0,ScopedHistory? historySource=null,
-        bool previewQuantities=false,PayableRemoval? removal=null,SqlWriteTarget? directCell=null)
+        bool previewQuantities=false,PayableRemoval? removal=null,SqlWriteTarget? directCell=null,Action? onDirectRegistered=null)
     {
         var ready=command.Adapter switch
         {
@@ -1454,6 +1504,7 @@ public partial class ActsEditorView
         }
         var entry=directCell is null ? null : RegisterActCell(pending,directCell);
         if(entry is null || entry.Prior.IsCompleted && _scopedPending is null) _scopedPending=pending;
+        if(entry is not null) onDirectRegistered?.Invoke();
         var completion=RunScopedActWriteAsync(pending,reconcileOnly:false);
         if(entry is not null)
         {
@@ -1970,12 +2021,35 @@ public partial class ActsEditorView
                     PreserveRetiredActDrafts();
                 }
                 if(!burst.Failed) ParkUntouchedActEditor(burst);
-                while(!burst.Failed && ScopedActCellDraftActive() && ScopedPendingOwnerCurrent(pending) && IsVisible)
+                while(!burst.Failed && ScopedPendingOwnerCurrent(pending) && IsVisible)
+                {
+                    if(ScopedActCellDraftActive())
                     {
                         var changed=burst.NextInput;
                         await changed.Task;
                         if(!ReferenceEquals(cell,burst.Entries[^1])) return;
+                        continue;
                     }
+                    // A detached application draft is not proof that WPF has
+                    // released its row/template. Give its exact registered
+                    // accepted editor the normal native idle finalization.
+                    if(pending.DisplayOwner is { } display && ActInputOwnerCurrent(display) &&
+                        burst.Entries.Any(x=>x.Pending.Command.Adapter is SqlActQuantityCommand) &&
+                        GridEditInteraction.HasLayoutBlockingEdit(ActGrid))
+                    {
+                        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
+                        if(!burst.Failed && !ReferenceEquals(cell,burst.Entries[^1]))return;
+                        if(ScopedActCellDraftActive())continue;
+                        bool SameIdleOwner()=>ReferenceEquals(_actCells,burst) && !burst.Failed &&
+                            ReferenceEquals(cell,burst.Entries[^1]) && IsVisible && ActInputOwnerCurrent(display) &&
+                            !ScopedActCellDraftActive();
+                        if(SameIdleOwner())GridEditInteraction.FinishIdleRowEdit(ActGrid,SameIdleOwner);
+                        if(!burst.Failed && !ReferenceEquals(cell,burst.Entries[^1]))return;
+                        if(ScopedActCellDraftActive())continue;
+                        if(!ActInputOwnerCurrent(display))ready=null;
+                    }
+                    break;
+                }
                 if(ScopedActCellDraftActive()) PreserveRetiredActDrafts();
                 burst.Closing=true;
             }

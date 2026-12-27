@@ -57,7 +57,7 @@ public partial class ActsEditorView
         PlainActCellHeader(basis) && CanContinueActCells(target);
     private bool CanOpenScopedQuantity(KsRowVm row) => !row.IsSection && (ScopedCanSubmit
         ? _scopedInputs?.Quantities.ContainsKey(row.PositionId)==true || ScopedExtraQuantityRowAvailable(row)
-        : !row.OutOfKp && !NeedsScopedQuantityGraph(1,false) &&
+        : !row.OutOfKp && !NeedsScopedQuantityGraph([row.PositionId],false) &&
             _scopedInputs?.Quantities.TryGetValue(row.PositionId,out var basis)==true &&
             CanAdmitActCell(basis.Header,basis.Rows[0].Target));
 

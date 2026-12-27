@@ -19,10 +19,11 @@ public partial class ActsEditorView
         internal readonly KsRowVm? Row=row;
         internal readonly string Label=label,Initial=editor.Text;
         internal string Text=editor.Text;
-        internal bool Retired;
+        internal bool Retired,Committing;
+        internal string? AcceptedEditorText;
     }
     private ActBoundDraft? _ownedQuantityDraft;
-    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TextBox,ActBoundDraft> _ownedQuantityOrigins=new();
+    private readonly GridEditInteraction.EditorOrigins<ActBoundDraft> _ownedQuantityOrigins=new();
     private readonly Dictionary<ActChargeKind,ActBoundDraft> _ownedChargeDrafts=[];
 
     private ActInputOwner? CaptureActInputOwner() => _scopedReadNonce is { } nonce &&
@@ -40,12 +41,11 @@ public partial class ActsEditorView
         (!exactAttachment || owner.Attachment==_exportAttachmentGeneration && IsLoaded) &&
         (Window.GetWindow(this) is not { } host ? !exactAttachment : ReferenceEquals(host,owner.Window));
 
-    private void OpenOwnedQuantityDraft(TextBox editor,KsRowVm row)
+    private void OpenOwnedQuantityDraft(TextBox editor,KsRowVm row,DataGridPreparingCellForEditEventArgs e)
     {
-        _ownedQuantityOrigins.Remove(editor);
         _ownedQuantityDraft=CaptureActInputOwner() is { } owner
             ? new(owner,editor,row,$"Позиция ID {row.PositionId}, раздел ID {row.SystemId}, «{row.Name}»") : null;
-        if(_ownedQuantityDraft is { } draft) _ownedQuantityOrigins.Add(editor,draft);
+        _ownedQuantityOrigins.Remember(_ownedQuantityDraft,row,e.Column,e);
     }
 
     private void OpenOwnedChargeDraft(ActChargeKind kind)
@@ -82,20 +82,23 @@ public partial class ActsEditorView
         // actual focus session; a late event cannot enter a legacy writer.
     }
 
-    private bool RequireOwnedQuantityDraft(KsRowVm row,TextBox editor)
+    private bool RequireOwnedQuantityDraft(DataGridCellEditEndingEventArgs e,KsRowVm row,TextBox editor,ActBoundDraft? draft)
     {
-        if(!_ownedQuantityOrigins.TryGetValue(editor,out var draft)) return false;
+        if(draft is null || !ReferenceEquals(_ownedQuantityOrigins.Original(e,editor),draft)) return false;
         if(!draft.Retired && ReferenceEquals(draft,_ownedQuantityDraft) && ReferenceEquals(draft.Row,row) && ReferenceEquals(draft.Editor,editor) && ActInputOwnerCurrent(draft.Owner)) return true;
         PreserveActDraft(draft);
         // Cancel only the same stale cell after its current WPF commit event.
         // A successor editor, even on the same row, owns a different draft.
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input,new Action(()=>
         {
-            if(_ownedQuantityOrigins.TryGetValue(editor,out var current) && ReferenceEquals(current,draft) &&
+            if(ReferenceEquals(_ownedQuantityOrigins.Original(e,editor),draft) &&
                 ReferenceEquals(GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(ActGrid)),editor))
             {
-                ActGrid.CancelEdit(DataGridEditingUnit.Cell);
-                ActGrid.CancelEdit(DataGridEditingUnit.Row);
+                if(ActGrid.CancelEdit(DataGridEditingUnit.Cell) &&
+                    ReferenceEquals(ActGrid.ItemsSource,draft.Owner.Source) && ReferenceEquals(ActGrid.CurrentCell.Item,row) &&
+                    ReferenceEquals(ActGrid.CurrentCell.Column,e.Column) && GridEditInteraction.EditingCellContent(ActGrid) is null &&
+                    ActGrid.Items is System.ComponentModel.IEditableCollectionView {IsEditingItem:true} view &&
+                    ReferenceEquals(view.CurrentEditItem,row)) ActGrid.CancelEdit(DataGridEditingUnit.Row);
                 SignalActCellInput();
             }
         }));
@@ -103,7 +106,50 @@ public partial class ActsEditorView
     }
 
     private bool IsOwnedQuantityOrigin(DataGridCellEditEndingEventArgs e) =>
-        GridEditInteraction.FindTextEditor(e.EditingElement) is { } box && _ownedQuantityOrigins.TryGetValue(box,out _);
+        _ownedQuantityOrigins.Contains(GridEditInteraction.FindTextEditor(e.EditingElement));
+
+    // The local reservation (not SQL acknowledgement) owns this exact raw
+    // input now. Normalize the one-way editor only after that reservation;
+    // never detach a successor which opened during a synchronous WPF event.
+    private void AcceptNativeQuantityEditor(DataGridCellEditEndingEventArgs e,ActBoundDraft draft,KsRowVm row,string raw)
+    {
+        draft.AcceptedEditorText=raw;
+        draft.Retired=true;
+        try
+        {
+            var box=draft.Editor;
+            bool SameEditor()=>ReferenceEquals(_ownedQuantityDraft,draft) &&
+                ReferenceEquals(_ownedQuantityOrigins.Original(e,box),draft) && ActInputOwnerCurrent(draft.Owner);
+            if(!SameEditor() || box.Text!=raw)return;
+            var normalized=row.Now;
+            box.SetCurrentValue(TextBox.TextProperty,normalized);
+            if(!SameEditor() || box.Text!=normalized)return;
+            draft.AcceptedEditorText=normalized;
+            GridEditInteraction.MarkAcceptedCellEdit(ActGrid,e);
+            GridEditInteraction.FinishRowAfterCellEdit(ActGrid,e,System.Windows.Threading.DispatcherPriority.Loaded,
+                ()=>ActInputOwnerCurrent(draft.Owner));
+        }
+        catch(Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        finally
+        {
+            // UI finalization must never interrupt registration before the
+            // already reserved command reaches the common SQL writer.
+            try { if(ReferenceEquals(_ownedQuantityDraft,draft)) DetachQuantityEditor(); }
+            catch(Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        }
+    }
+
+    private bool FinishAcceptedQuantityOrigin(ActBoundDraft draft,TextBox editor)
+    {
+        if(draft.AcceptedEditorText is not { } accepted) return false;
+        if(editor.Text!=accepted)
+        {
+            var owner=draft.Owner;
+            RememberActRecoveryText($"Договор ID {owner.Contract}, КС-2 ID {owner.Act}\n{draft.Label}\n"+
+                $"Введено (не отправлено): {editor.Text}\nИсходный редактор уже передал прежний ввод; сверить с SQL.");
+        }
+        return true; // never replay an accepted reservation from an old template
+    }
 
     private void RememberActRecoveryText(string text)
     {

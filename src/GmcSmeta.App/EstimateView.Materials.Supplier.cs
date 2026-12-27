@@ -367,14 +367,13 @@ public partial class EstimateView
     // existing components. System/supplier headers remain inadmissible.
     private long[] ScopedMaterialsSupplierSelectedIds() => MaterialsClearIds("supplier", null);
 
-    // Only explicit independent company roots, with the exact native absence
-    // and a complete directory snapshot may use the first-assignment batch.
-    // Inline, grouped, component, mixed and clear admission is unchanged.
+    // Explicit independent company roots retain their exact native absence in
+    // every presentation; neither row coloring nor ordering changes the owner.
     private bool ScopedMaterialsCompanyFirstBatch(ScopedMaterialsSupplierBasis basis, MaterialsRow[] rows, long[] ids) =>
-        _materialsMode == "kp" &&
+        _materialsMode is "kp" or "same" or "sup" or "sup_same" &&
         _doc is { Kind: "kp", CompanyId: long company, Locked: false, IsStage: false, StageRest: false, BaseContractId: null } &&
         company > 0 && basis is { Locked: false, CanCreateSupplierRow: true, Directory: not null } &&
-        rows.Length > 1 && rows.Length == ids.Length &&
+        rows.Length > 0 && rows.Length == ids.Length &&
         rows.All(row => row is { IsGroup: false, IsSub: false, IsSystemHeader: false, IsWork: false, HasChildren: false,
             Source: { ParentId: null, NativeProcurementId: null, Supplier.Length: 0, Fact: null, Work: false, IsAreaSummary: false } }) &&
         ids.All(id => basis.Absent.TryGetValue(id, out var absent) &&
@@ -483,7 +482,8 @@ public partial class EstimateView
 
     private static SqlMaterialSupplierAbsence? ScopedMaterialsSupplierFirstAssignment(ScopedMaterialsSupplierBasis basis, long[] ids) =>
         basis.CanCreateSupplierRow && basis.Directory is not null && ids.Length == 1 &&
-        basis.Absent.TryGetValue(ids[0], out var absent) && absent is { Locked: false, OrdinaryRootForm: not null, MaterialCompanyId: null }
+        basis.Absent.TryGetValue(ids[0], out var absent) && absent is { Locked: false, OrdinaryRootForm: not null } &&
+        (absent.MaterialCompanyId is null || absent is { MaterialCompanyId: > 0, ParentId: null, OrdinaryRootForm: "" or "kp" })
             ? absent : null;
 
     private SqlMaterialSupplierCreateCommand PrepareScopedFirstComponentSupplier(string nonce,
@@ -950,7 +950,7 @@ public partial class EstimateView
                         ScopedMaterialsOrdinaryComponentBatch(basis, ids, selection));
                 return;
             }
-            if (firstBatch is not null && string.IsNullOrWhiteSpace(dialog.Value)) return;
+            if ((firstBatch is not null || first?.MaterialCompanyId is > 0) && string.IsNullOrWhiteSpace(dialog.Value)) return;
             if (mixed is { } assignment)
             {
                 var input = dialog.Value.Trim();
@@ -980,6 +980,13 @@ public partial class EstimateView
                 if (_scopedReadNonce is not { } nonce)
                     throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
                 var operation = Guid.NewGuid();
+                if (first.MaterialCompanyId is not null &&
+                    !ScopedMaterialsCompanyFirstBatch(basis, selection, ids))
+                    throw new SqlWriteDependencyException("Изменился исходный владелец закупки.");
+                if (first.MaterialCompanyId is not null &&
+                    !SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out _) &&
+                    basis.Directory!.Any(item => string.Equals(item.Name.Trim(), dialog.Value.Trim(), StringComparison.OrdinalIgnoreCase)))
+                    throw new SqlWriteDependencyException("Имя поставщика неоднозначно. Проверьте справочник.");
                 var command = first.ParentId.HasValue
                     ? PrepareScopedFirstComponentSupplier(nonce, basis, first, dialog.Value, operation)
                     : SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) && choice is not null

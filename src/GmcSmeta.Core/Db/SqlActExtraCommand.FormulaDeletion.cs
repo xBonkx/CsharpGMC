@@ -108,7 +108,7 @@ internal sealed partial class SqlActExtraCommand
     private static readonly string IncomingExtraReferencePattern="N'%@%'"+
         string.Concat(Enumerable.Range(1,19).Select(i=>$"+SUBSTRING(d.digits,{i},1)+N'%'"));
 
-    internal static string IncomingExtraReferencesQuery(string keys)
+    internal static string IncomingExtraReferencesQuery(string keys,bool sameAct=false)
     {
         // Both existing staging shapes are internal SQL: a bounded parameter
         // list or the already-proved SELECT of exact generated/source IDs.
@@ -119,7 +119,7 @@ internal sealed partial class SqlActExtraCommand
             SELECT TOP(@maxOriginalRowsPlusOne) al.id,
                 CASE WHEN DATALENGTH(al.qty_formula)<=2048 THEN al.qty_formula END
             FROM dbo.act_lines al
-            WHERE CHARINDEX(N'@',al.qty_formula)>0 AND EXISTS(
+            WHERE {{(sameAct ? "al.act_id=@act AND " : "")}}CHARINDEX(N'@',al.qty_formula)>0 AND EXISTS(
                 SELECT 1 FROM extra_reference_ids k
                 CROSS APPLY (VALUES (CONVERT(nvarchar(20),k.id))) AS d(digits)
                 WHERE al.qty_formula LIKE {{IncomingExtraReferencePattern}})
@@ -127,10 +127,12 @@ internal sealed partial class SqlActExtraCommand
             """;
     }
 
-    internal static void RequireNoIncomingExtraReferences(DbDataReader reader,IReadOnlySet<long> ids,CancellationToken token,int maxTargetCount=MaxOriginalRows)
+    internal static void RequireNoIncomingExtraReferences(DbDataReader reader,IReadOnlySet<long> ids,CancellationToken token,
+        int maxTargetCount=MaxOriginalRows,bool quantityEdit=false)
     {
         if(ids.Count<1 || ids.Count>maxTargetCount || ids.Any(id=>id<=0) || !reader.NextResult())
-            throw new SqlWriteDependencyException("Нет полного состава входящих ссылок доппозиций КС-2.");
+            throw new SqlWriteDependencyException(quantityEdit ? "Нет полного состава входящих ссылок КС-2." :
+                "Нет полного состава входящих ссылок доппозиций КС-2.");
         var count=0;
         while(reader.Read())
         {
@@ -141,7 +143,8 @@ internal sealed partial class SqlActExtraCommand
             if(formula.Length>1024)
                 throw new SqlWriteDependencyException("Входящие ссылки формул превышают проверенный пакет.");
             if(ActQuantityFormulas.ReferencesAnyStoredId(formula,ids))
-                throw new SqlWriteDependencyException("Формула КС-2 ссылается на удаляемую доппозицию. Сначала исправьте ссылку.");
+                throw new SqlWriteDependencyException(quantityEdit ? "Формула КС-2 ссылается на изменяемый объём. Требуется сверка графа." :
+                    "Формула КС-2 ссылается на удаляемую доппозицию. Сначала исправьте ссылку.");
         }
     }
 

@@ -29,6 +29,7 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
     private readonly SqlServerActs.ActDraftEdit edit;
     private readonly bool structural;
     internal bool IsStructural=>structural;
+    private readonly bool independentDsText;
     private readonly string? proposedLedger;
     private readonly SqlWriteScopePlan scope;
 
@@ -41,6 +42,8 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         structural=edit.Number!=h.ActNumber || edit.Date!=h.Date || edit.PeriodFrom!=h.From ||
             edit.PeriodTo!=h.To || edit.GroupTransfer is not null;
         var changes=Fields(n,edit);
+        independentDsText=!structural && n.Adjusted is null && edit.DsDate==n.DsDate &&
+            (edit.DsNo!=n.DsNo || edit.DsExtra!=n.DsExtra) && IndependentDsTextScope(original.Scope,h,n.ActId);
         if(edit.GroupTransfer is not null)
         {
             proposedLedger=JsonSerializer.Serialize(original.Scope.ExplicitGroups.PlanDraftTransfer(original.Scope,n.ActId,edit));
@@ -73,7 +76,14 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
             if(n.Adjusted.TagId is long tagId && h.SpecialForm is null)
                 requests=requests.Append(new(new(SqlWriteEntity.Tag,tagId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared));
         }
-        requests=requests
+        // A literal DS description on one ordinary draft does not alter
+        // membership, dates, links or any financial graph. Keep the existing
+        // shared legal/lifecycle fences and the exclusive target act state;
+        // only actual text fields need their own exclusive addresses.
+        if(independentDsText)
+            requests=requests.Concat(changes.Where(c=>!c.Expected.Equals(c.Desired))
+                .Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive)));
+        else requests=requests
                 .Append(new(new(SqlWriteEntity.Agreement,h.AgreementId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive))
                 .Append(new(new(SqlWriteEntity.Agreement,h.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive))
                 .Concat(original.Scope.Documents.Select(d=>new SqlWriteScopeRequest(
@@ -328,6 +338,24 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         act.ContractId==h.ContractId && !act.Signed && act.Number==h.ActNumber &&
         act.Date==h.Date && act.PeriodFrom==h.From && act.PeriodTo==h.To;
 
+    // Narrow only the ordinary draft with no persisted legal financial graph.
+    // The existing Snapshot has already proved complete legal ownership,
+    // including the exact main/annex association for a linked document.
+    private static bool IndependentDsTextScope(SqlServerKsContractScope.Scope scope,SqlActChargeOriginal.Scope h,long actId) =>
+        h is {Signed:false,Form:"",SpecialForm:null,ExplicitGroup:null,GroupFingerprint:null,LinkedInitialNet:null,
+            GrossAdjustmentCents:0,ManualTotalCents:-1,SmrBySystem:false,SectionJson:"",DiscountOverride:false} &&
+        h.DocumentKind is ("main" or "dop") && scope.SelectedDocumentId==h.ContractId && scope.LegalAgreementId==h.AgreementId &&
+        scope.Documents.All(d=>d.ObjectId==h.ObjectId && d.Form.Length==0) &&
+        scope.Documents.Where(d=>d.Kind=="main").Take(2).ToArray() is [var main] &&
+        main.Id==(h.BaseContractId??h.ContractId) && main.BaseContractId is null && main.Number==(h.BaseNumber??h.DocumentNumber) &&
+        scope.Documents.Where(d=>d.Id==h.ContractId).Take(2).ToArray() is [var doc] &&
+        doc.Kind==h.DocumentKind && doc.Number==h.DocumentNumber && doc.BaseContractId==h.BaseContractId &&
+        scope is {Opening:null,InitialCosts:null,OptionalDeductionsActIds.Count:0,
+            Storage:{Initial:null,Opening:null,OptionalDeductions:null,Order:null,Ledger:null},
+            ExplicitGroups:{Version:1,Groups.Length:0}} &&
+        scope.Acts.Where(a=>a.Id==actId).Take(2).ToArray() is [var act] && act.ContractId==h.ContractId &&
+        !act.Signed && act.Number==h.ActNumber && act.Date==h.Date && act.PeriodFrom==h.From && act.PeriodTo==h.To;
+
     internal SqlActPropertiesCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)
     {
         if(structural) throw new InvalidOperationException("Изменения состава и дат КС подтверждаются отдельно.");
@@ -361,8 +389,10 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         var h=n.Identity;
         var current=ReadNativeCore(conn,tx,h.ContractId,n.ActId,default,true,out var beforeCharges,n.Adjusted is not null,h.GrossAdjustmentCents);
         if((n.Adjusted is null ? current with { Adjusted=null } : current)!=n || !current.Identity.SameNative(h)) throw new SqlWriteDependencyException("Реквизиты КС-2 изменились.");
-        var nativePeers=SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,original.Scope,n.ActId);
+        var nativePeers=independentDsText ? null : SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,original.Scope,n.ActId);
         var beforeStorage=structural ? null : SqlActChargeOriginal.ReadChargeFinancialStorage(conn,tx,current.Identity,default);
+        if(independentDsText && beforeStorage is not null)
+            throw new SqlWriteDependencyException("Появились связанные финансовые реквизиты КС-3. Обновите акт.");
         SqlServerKsContractScope.Scope? legal=null;
         SqlServerKsExplicitGroups.DraftTransferPlan? groupPlan=null;
         if(structural)
@@ -382,8 +412,11 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         // Read current amounts for audit only, not for writing. A concurrent
         // completed charge change is preserved when only DS text is edited.
         var before=SqlServerActs.ReadDetails(conn,n.ActId,transaction:tx,rehearsalSchema:32);
+        if(independentDsText && (before.Signed || before.ContractLocked || before.ContractId!=h.ContractId))
+            throw new SqlWriteDependencyException("Изменился исходный акт для реквизитов ДС.");
         var actualEdit=edit with { Smr=before.Smr,Transport=before.Transport,Pnr=before.Pnr,SmrBySystem=before.SmrBySystem };
-        if(!SqlServerActs.ApplyDraftFields(conn,tx,n.ActId,h.ContractId,actualEdit,propertiesOnly:true))
+        var textChanges=independentDsText ? intent.Changes.Where(c=>!c.Expected.Equals(c.Desired)).ToArray() : null;
+        if(!SqlServerActs.ApplyDraftFields(conn,tx,n.ActId,h.ContractId,actualEdit,propertiesOnly:true,dsTextChanges:textChanges))
             throw new SqlWriteDependencyException("Сохранение реквизитов не подтверждено.");
         if(groupPlan is not null)
             SqlServerKsExplicitGroups.PersistDraftTransfer(conn,tx,h.ContractId,n.ActId,edit.GroupTransfer!,groupPlan,32);
@@ -399,7 +432,7 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
             !afterCharges.UnselectedAmounts.SequenceEqual(beforeCharges.UnselectedAmounts))
             throw new SqlWriteDependencyException("Изменились точные финансовые суммы при сохранении реквизитов КС-2.");
         if(!structural && beforeStorage!=SqlActChargeOriginal.ReadChargeFinancialStorage(conn,tx,readback.Identity,default) ||
-            nativePeers!=SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,original.Scope,n.ActId))
+            !independentDsText && nativePeers!=SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,original.Scope,n.ActId))
             throw new SqlWriteDependencyException("Реквизиты изменили точных владельцев или соседние строки КС.");
         var after=SqlServerActs.ReadDetails(conn,n.ActId,transaction:tx,rehearsalSchema:32);
         if(after!= (before with { Number=edit.Number,Date=edit.Date,PeriodFrom=edit.PeriodFrom,PeriodTo=edit.PeriodTo,

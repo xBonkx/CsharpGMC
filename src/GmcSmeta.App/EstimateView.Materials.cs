@@ -1340,6 +1340,8 @@ public partial class EstimateView
                 ids.Any(headerBasis.Originals.ContainsKey) && ids.Any(headerBasis.Absent.ContainsKey) &&
                 ids.All(id => headerBasis.Originals.ContainsKey(id) || headerBasis.Absent.ContainsKey(id))))
             rows = physicalRows;
+        if (field == "cost_color" && MaterialsColorRectangle(rows))
+            rows = rows.Where(row => !row.IsSystemHeader).ToArray();
         // A merged row keeps its whole-group proof. An explicit multi-clear never expands groups or headers.
         if (rows.Length == 0 || field == "cost_price" && rows.Length != 1 &&
             (rows.Length != ids.Length || rows.Any(r => r.IsGroup || r.IsSystemHeader || r.IsWork || r.IsSub != rows[0].IsSub) ||
@@ -2655,10 +2657,22 @@ public partial class EstimateView
     private List<long> MaterialsSelectedIds() => MaterialsEditPolicy.SelectedIds(
         _materialsTop, GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().Select(SelectionRow));
 
-    private long[] MaterialsColorIds() => MaterialsSelectedIds().Concat(
-            GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
-                .Where(row => row.IsSub && row.PositionId > 0).Select(row => row.PositionId))
-        .Distinct().Order().ToArray();
+    // A selected KP rectangle may cross decorative system headings. Like the
+    // supplier command, color applies to the explicitly selected physical rows,
+    // never to hidden extra members of an intervening heading.
+    private bool MaterialsColorRectangle(MaterialsRow[] rows) =>
+        _scopedReadNonce is not null && _materialsMode == "kp" &&
+        rows.Any(row => row.IsSystemHeader) && rows.Any(row => !row.IsSystemHeader);
+
+    private long[] MaterialsColorIds()
+    {
+        var rows = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
+        if (MaterialsColorRectangle(rows))
+            return MaterialsEditPolicy.ClearIds("cost_color", rows.Select(SelectionRow));
+        return MaterialsEditPolicy.SelectedIds(_materialsTop, rows.Select(SelectionRow)).Concat(
+                rows.Where(row => row.IsSub && row.PositionId > 0).Select(row => row.PositionId))
+            .Distinct().Order().ToArray();
+    }
 
     // ------------------------------------------------------------------ editing
     private void MaterialsGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)

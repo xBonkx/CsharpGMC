@@ -225,6 +225,10 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         internal bool AllowExtraFinancialMetadata { get; init; }
         // Child-stage admission requires the complete legal owner's graph.
         internal bool AllowChildStage { get; init; }
+        // A selected empty-formula row in an ordinary act may share the
+        // quantity graph gate if the current native reverse probe proves
+        // that no stored expression consumes its quantity.
+        internal bool AllowUnrelatedFormulas { get; init; }
         internal IEnumerable<FixedExtra> EvidenceExtras
         {
             get
@@ -753,7 +757,8 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         long[] ids, CancellationToken token = default,bool fullFormulaScope=false,IReadOnlyCollection<long>? extraTargets=null,
         bool captureUnselectedCharges=false,bool captureRestMoney=false,long expectedGrossAdjustmentCents=0,
         bool allowExtraFinancialMetadata=false,bool tryExtraFinancialMetadata=false,bool allowChildStage=false,
-        bool tryOrdinaryInitialOnly=false,bool requireOrdinaryInitialOnly=false,SqlKsReadModel? readModel=null)
+        bool tryOrdinaryInitialOnly=false,bool requireOrdinaryInitialOnly=false,SqlKsReadModel? readModel=null,
+        bool allowUnrelatedFormulas=false)
     {
         // Only a graph write holding the exclusive legal fence needs the
         // extra charge witness. Ordinary independent edits keep their scope.
@@ -803,7 +808,8 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         if(expectedGrossAdjustmentCents!=0 &&
             (!fullFormulaScope || header.Identity.SpecialForm is null))
             throw new SqlWriteDependencyException("Корректировка требует полного проверенного графа особой формы.");
-        var graph=ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets,captureRestMoney:captureRestMoney);
+        var graph=ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets,captureRestMoney:captureRestMoney,
+            allowUnrelatedFormulas:allowUnrelatedFormulas);
         return CaptureStructuralLegal(conn,tx,graph with
             { AllowExtraFinancialMetadata=allowExtraFinancialMetadata,AllowChildStage=allowChildStage },token,readModel);
     }
@@ -815,10 +821,18 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             requireUnstaged:true,currentInTransaction:currentInTransaction,captureUnselected:captureUnselected,
             allowOrdinaryInitialOnly:true,readModel:readModel).Single().WithOrdinaryInitialSignedPeer(conn,tx,token);
 
+    internal static bool SupportsIndependentFormulaQuantityHeader(SqlActChargeOriginal header) =>
+        header is {SpecialFinancialCharge:false,FullRestOnly:false,ExtraFinancialStorageDigest:null,
+            OrdinaryInitialSignedPeer:null,DisplayedOpeningGraph:null} && header.Identity is
+            {Signed:false,Form:"",DocumentKind:"main",BaseContractId:null,ExplicitGroup:null,GroupFingerprint:null,
+             SpecialForm:null,LinkedInitialNet:null,GrossAdjustmentCents:0,SectionJson:"",SmrBySystem:false,ManualTotalCents:-1} &&
+        SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,header.Identity.SmrMode);
+
     // Large formula-free sheets use one reviewed header on the same owned
     // Snapshot, rather than recapturing legal/group membership per batch.
     internal static IEnumerable<Original> ReadPlainBatches(SqlConnection conn,SqlTransaction tx,
-        long contractId,long actId,long[] ids,CancellationToken token,bool tryOrdinaryInitialOnly=false,SqlKsReadModel? readModel=null)
+        long contractId,long actId,long[] ids,CancellationToken token,bool tryOrdinaryInitialOnly=false,SqlKsReadModel? readModel=null,
+        bool allowUnrelatedFormulas=false)
     {
         if(tx.IsolationLevel!=IsolationLevel.Snapshot)
             throw new InvalidOperationException("Plain batch capture requires the owned Snapshot.");
@@ -832,11 +846,12 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         {
             header=ReadOrdinaryInitialOnlyHeader(conn,tx,contractId,actId,token,captureUnselected:false,readModel:readModel);
         }
+        if(allowUnrelatedFormulas && !SupportsIndependentFormulaQuantityHeader(header))yield break;
         foreach(var batch in ids.Chunk(MaxSelectionRows))
         {
             token.ThrowIfCancellationRequested();
             Original? original=null;
-            try { original=ReadRows(conn,tx,header,batch,token,false); }
+            try { original=ReadRows(conn,tx,header,batch,token,false,allowUnrelatedFormulas:allowUnrelatedFormulas); }
             catch(SqlWriteDependencyException) { /* Unsupported batch stays read-only. */ }
             if(original is not null) yield return original;
         }
@@ -844,8 +859,10 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
 
     private static Original ReadRows(SqlConnection conn,SqlTransaction tx,SqlActChargeOriginal header,
         long[] ids,CancellationToken token,bool fullFormulaScope,Original? priorExtraGraph=null,
-        IReadOnlyCollection<long>? extraTargets=null,bool captureRestMoney=false)
+        IReadOnlyCollection<long>? extraTargets=null,bool captureRestMoney=false,bool allowUnrelatedFormulas=false)
     {
+        if(allowUnrelatedFormulas && (fullFormulaScope || !SupportsIndependentFormulaQuantityHeader(header)))
+            throw new SqlWriteDependencyException("Independent quantity with unrelated formulas requires an ordinary act.");
         ids=Selection(ids,fullFormulaScope);
         var fixedFormulaTargets=FixedFormulaTargets(header,fullFormulaScope);
         var peerRowBudget=PeerEvidenceRowBudget(ids.Length,fullFormulaScope,fixedFormulaTargets:fixedFormulaTargets);
@@ -881,7 +898,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             ? " AND EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id"+
               " WHERE p.id=al.position_id AND sy.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0)"
             : " AND al.position_id IN ("+string.Join(",",names)+")";
-        cmd.CommandText = """
+        cmd.CommandText = $$"""
             SELECT TOP (@count+1) al.id,p.id,p.system_id,al.qty,p.qty,p.price,ISNULL(p.work_price,0),
                    al.price,al.work_price,
                    CASE WHEN DATALENGTH(al.qty_formula)<=@formulaBytes THEN al.qty_formula END
@@ -891,7 +908,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
               AND p.out_of_kp=0 AND p.stage_src IS NULL
               AND (al.id IS NULL OR al.qty_formula IS NOT NULL)
               AND (@full=1 OR NOT EXISTS(SELECT 1 FROM dbo.act_lines f WHERE f.act_id=@act
-                AND (f.qty_formula IS NULL OR DATALENGTH(f.qty_formula)<>0)))
+                AND (f.qty_formula IS NULL{{(allowUnrelatedFormulas ? "" : " OR DATALENGTH(f.qty_formula)<>0")}})))
               AND (@full=0 OR @count=(SELECT COUNT_BIG(*) FROM dbo.positions root
                 JOIN dbo.systems root_system ON root_system.id=root.system_id
                 WHERE root_system.contract_id=@cid AND root.parent_id IS NULL AND root.out_of_kp=0))
@@ -920,6 +937,15 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                 (specialGraph ? " AND (a.ds_no IS NULL OR DATALENGTH(a.ds_no)<=@specialTextBytes)"+
                     " AND (a.ds_date IS NULL OR DATALENGTH(a.ds_date)<=@specialTextBytes)"+
                     " AND (a.ds_extra IS NULL OR DATALENGTH(a.ds_extra)<=@specialTextBytes)" : "")+";" : "");
+        if(allowUnrelatedFormulas)
+        {
+            // Same act, selected stable IDs; a transitive path must have
+            // a direct incoming edge to one of these literal sources.
+            // All formula mutations take the exclusive quantity graph gate,
+            // while this command owns its shared gate and position aggregates.
+            cmd.Parameters.Add("@maxOriginalRowsPlusOne",SqlDbType.Int).Value=SqlActExtraCommand.MaxOriginalRows+1;
+            cmd.CommandText+=SqlActExtraCommand.IncomingExtraReferencesQuery(string.Join(",",names),sameAct:true);
+        }
         // Full-rest already owns the selected contract's exclusive State fence.
         // Reuse the native totals/act kernel in the same provider command, not
         // another calculated overview or a read of other legal documents.
@@ -995,6 +1021,9 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Peer formula outside exact reviewed graph.");
             otherLines.Add(ReadOtherLine(reader,contractId,formulaBudget));
         }
+        if(allowUnrelatedFormulas)
+            SqlActExtraCommand.RequireNoIncomingExtraReferences(reader,ids.ToHashSet(),token,
+                MaxSelectionRows,quantityEdit:true);
         if(reader.NextResult()!=(fullFormulaScope||positional||captureRestMoney) ||
             otherLines.Select(line=>(line.ActId,line.PositionId)).Distinct().Count()!=otherLines.Count)
             throw new SqlWriteDependencyException("Ambiguous other-act line membership.");
@@ -1062,6 +1091,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         {
             SpecialWork=specialWork,ExtraReadbackOwners=fullFormulaScope?extraOwners:null,
             OrdinaryReadbackLineIds=physicalLineIds,
+            AllowUnrelatedFormulas=allowUnrelatedFormulas,
             RestMoneyDigest=captureRestMoney
                 ? FullRestMoneyDigest(actId,SqlContractDiscountCommand.ReadRatesResult(reader,token,maxActRows:MaxFullRestActRates))
                 : null
@@ -1228,6 +1258,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new InvalidOperationException("Exact owned fixture nonce required.");
         if(captured.FullFormulaScope ||
             !SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,captured.Header.Identity.SmrMode) ||
+            captured.AllowUnrelatedFormulas && !SupportsIndependentFormulaQuantityHeader(captured.Header) ||
             captured.Rows.Any(row=>row.Formula.Length!=0))
             throw new ArgumentException("Formula graphs require the shared graph planner.",nameof(captured));
         var ids = Selection(captured.Rows.Select(row=>row.PositionId));
@@ -1236,7 +1267,8 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             (ids.Length>1 && atomicGroup is null))
             throw new ArgumentException("Exact selected quantity inputs and group identity required.",nameof(inputs));
         // Freeze the original array; no caller mutation after submission.
-        var original = new Original(captured.Header,captured.Rows.ToArray(),captured.OtherLines.ToArray());
+        var original = new Original(captured.Header,captured.Rows.ToArray(),captured.OtherLines.ToArray())
+            {AllowUnrelatedFormulas=captured.AllowUnrelatedFormulas};
         var closed=original.ClosedTotals();
         if(ids.Length!=1 && original.Rows.Any(row=>ActQuantityPolicy.ExceedsKp(Amount(row.Quantity),
             Amount(row.Limit),closed.GetValueOrDefault(row.PositionId),0m)))
@@ -1517,7 +1549,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             captureUnselectedCharges:captureCharges,captureRestMoney:fullRest is not null,
             expectedGrossAdjustmentCents:header.Identity.GrossAdjustmentCents,
             allowExtraFinancialMetadata:original.AllowExtraFinancialMetadata,allowChildStage:original.AllowChildStage,
-            requireOrdinaryInitialOnly:initialOnly);
+            requireOrdinaryInitialOnly:initialOnly,allowUnrelatedFormulas:original.AllowUnrelatedFormulas);
         if(!current.Header.Identity.SameNative(header.Identity) || !current.OtherLines.SequenceEqual(original.OtherLines) ||
             current.Header.OrdinaryInitialSignedPeer!=header.OrdinaryInitialSignedPeer ||
             !current.FixedExtras.SequenceEqual(original.FixedExtras) ||
@@ -1672,7 +1704,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         }
         var after=ReadRows(conn,tx,afterHeader,ids,default,original.FullFormulaScope,
             priorExtraGraph:current.LinkedExtraEvidence is null ? null : current,
-            captureRestMoney:fullRest is not null);
+            captureRestMoney:fullRest is not null,allowUnrelatedFormulas:original.AllowUnrelatedFormulas);
         issued?.RequireCurrent(conn,tx,header.Identity.ContractId);
         if(fullRest is not null) RequireFullRestMoney(current.RestMoneyDigest,after.RestMoneyDigest);
         if(RequiresSpecialWorkProof && (current.SpecialWork is null || !current.SpecialWork.Equals(after.SpecialWork)))

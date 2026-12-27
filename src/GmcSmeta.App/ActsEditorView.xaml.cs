@@ -996,13 +996,14 @@ public partial class ActsEditorView : UserControl
     {
         if(e.EditingElement is ContentPresenter presenter) presenter.ApplyTemplate();
         if (GridEditInteraction.FindTextEditor(e.EditingElement) is not { } editor) return;
+        PreserveActDraft(_ownedQuantityDraft);
         DetachQuantityEditor();
         _qtyEditor = editor;
         var row = (KsRowVm)e.Row.Item;
         var raw = OpenScopedQuantityLiteral(row) ?? row.NowRaw;
-        editor.Text = !raw.StartsWith('=') &&
-            QuantityReferenceIndex().EditingReferences("="+raw).Count>0 ? "="+raw : raw;
-        OpenOwnedQuantityDraft(editor,row);
+        editor.SetCurrentValue(TextBox.TextProperty,!raw.StartsWith('=') &&
+            QuantityReferenceIndex().EditingReferences("="+raw).Count>0 ? "="+raw : raw);
+        OpenOwnedQuantityDraft(editor,row,e);
         editor.TextChanged += QuantityEditor_TextChanged;
         editor.Unloaded += QuantityEditor_Unloaded;
         editor.ToolTip = "Начните с = и щёлкайте по ячейкам «В этом акте». Enter — сохранить, Esc — отменить.";
@@ -1014,6 +1015,7 @@ public partial class ActsEditorView : UserControl
 
     private void QtyEditor_KeyDown(object sender, KeyEventArgs e)
     {
+        if(!ReferenceEquals(sender,_qtyEditor)) return;
         if (e.Key is Key.Down or Key.Up or Key.Enter or Key.Return)
         {
             _moveAfter = e.Key == Key.Up ? -1 : 1;
@@ -1025,20 +1027,30 @@ public partial class ActsEditorView : UserControl
     private async void ActGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
         using var inputTiming = GridEditInteraction.MeasureCellCommit(sender, e);
+        if(GridEditInteraction.TryFinishAcceptedCellEdit(ActGrid,e))return;
+        var endingBox=GridEditInteraction.FindTextEditor(e.EditingElement);
+        var origin=_ownedQuantityOrigins.Original(e,endingBox);
+        if(origin is {Committing:true}) { e.Cancel=true; return; }
+        if(origin is not null && endingBox is not null && FinishAcceptedQuantityOrigin(origin,endingBox))return;
         if (e.EditAction == DataGridEditAction.Cancel)
         {
-            DetachQuantityEditor();
-            _moveAfter=0;
+            if(endingBox is not null && ReferenceEquals(endingBox,_qtyEditor) &&
+                ReferenceEquals(origin,_ownedQuantityDraft) && (origin is not null || !_ownedQuantityOrigins.Contains(endingBox)))
+            {
+                DetachQuantityEditor();
+                _moveAfter=0;
+            }
+            else PreserveActDraft(origin);
             return;
         }
         if (_building)
         {
-            if(IsOwnedQuantityOrigin(e)) { PreserveActDraft(_ownedQuantityDraft); e.Cancel=true; }
+            if(IsOwnedQuantityOrigin(e)) { PreserveActDraft(origin); e.Cancel=true; }
             return;
         }
         if(_scopedReadNonce is not null || IsOwnedQuantityOrigin(e))
         {
-            CommitScopedQuantity(e);
+            CommitScopedQuantity(e,origin);
             return;
         }
         if (ActWritePending && !CanEditQueuedQuantity) { e.Cancel = true; return; }

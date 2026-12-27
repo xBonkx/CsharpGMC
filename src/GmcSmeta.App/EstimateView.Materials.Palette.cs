@@ -60,9 +60,10 @@ public partial class EstimateView
             _scopedMaterialsPalette is not { } palette || !MaterialsPaletteCurrent(palette) ||
             _materialsData is not { Locked: false })
             return null;
-        var rows = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
-        // This bridge uses only explicit rows. Never expand a group/header or
-        // combine the two different original shapes in one color command.
+        var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
+        var rows = MaterialsColorRectangle(selection) ? selection.Where(row => !row.IsSystemHeader).ToArray() : selection;
+        // Never expand a group/header or combine two original shapes. Keep
+        // the complete raw rectangle as the async owner fence.
         if (rows.Length != ids.Length) return null;
         var remaining = ids.ToHashSet();
         var originals = new SqlNoteWriteBaseline[rows.Length];
@@ -81,7 +82,7 @@ public partial class EstimateView
                 return null;
             originals[i] = native;
         }
-        return remaining.Count == 0 ? (palette, rows, originals) : null;
+        return remaining.Count == 0 ? (palette, selection, originals) : null;
     }
 
     private bool MaterialsPaletteCurrent(MaterialsPalette palette) =>
