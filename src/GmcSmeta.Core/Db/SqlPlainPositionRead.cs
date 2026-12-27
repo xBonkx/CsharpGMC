@@ -1313,15 +1313,22 @@ internal static class SqlPlainPositionRead
 
     // Keep the previous exact whole-owner SELECT as the sentinel fallback.
     // Candidate counts are normally known from the complete same-Snapshot DTO.
-    private static readonly string EstimateOpeningFallbackRows = EstimateOpeningFields + """
+    private const string EstimateOpeningOwnerFrom = """
          FROM @openingOwner pm JOIN dbo.contracts c ON c.id=pm.id
         JOIN dbo.systems sy ON sy.contract_id=c.id JOIN dbo.positions p ON p.system_id=sy.id
-        WHERE ISNULL(p.out_of_kp,0)=0
-        """ + " " + SplitIndependentIncomingEdges(EstimateOpeningRootEligibility) + " ORDER BY p.id;";
+        """;
+    private static readonly string EstimateOpeningFallbackRows = EstimateOpeningFields + EstimateOpeningOwnerFrom +
+        "\nWHERE ISNULL(p.out_of_kp,0)=0 " + SplitIndependentIncomingEdges(EstimateOpeningRootEligibility) + " ORDER BY p.id;";
+
+    // A refused owner or an owner without any candidate roots has the same
+    // typed result shape but no rows. Do not scan GLOBAL edges for this case.
+    private static readonly string EstimateOpeningEmptyRows = EstimateOpeningFields + EstimateOpeningOwnerFrom +
+        " WHERE 1=0 ORDER BY p.id;";
 
     private static readonly string EstimateOpeningKeys = """
         DECLARE @openingRootKeys TABLE (id bigint NOT NULL PRIMARY KEY);
         DECLARE @openingIncoming TABLE (id bigint NOT NULL PRIMARY KEY);
+        DECLARE @openingRootCount int;
         INSERT INTO @openingRootKeys (id)
         SELECT TOP (@rootLimit) p.id FROM @openingOwner pm JOIN dbo.systems sy ON sy.contract_id=pm.id
         JOIN dbo.positions p ON p.system_id=sy.id WHERE ISNULL(p.out_of_kp,0)=0 AND
@@ -1349,7 +1356,8 @@ internal static class SqlPlainPositionRead
             .Replace("AND "+NoIncomingPosition,"",StringComparison.Ordinal) + " ORDER BY p.id;";
 
     internal static readonly string EstimateOpeningProjectionSql = EstimateOpeningOwnerSql + "\n" +
-        EstimateOpeningKeys + "\nIF @@ROWCOUNT<@rootLimit BEGIN\n" +
+        EstimateOpeningKeys + "\nSET @openingRootCount=@@ROWCOUNT;\nIF @openingRootCount=0 BEGIN\n" +
+        EstimateOpeningEmptyRows + "\nEND ELSE IF @openingRootCount<@rootLimit BEGIN\n" +
         EstimateOpeningIncoming + "\n" + EstimateOpeningKeyedRows +
         "\nEND ELSE BEGIN\n"+ EstimateOpeningFallbackRows + "\nEND;";
 
