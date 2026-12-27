@@ -36,6 +36,7 @@ internal static class Program
         if (args is ["--runtime-independent-material-price-parity-check"]) return RuntimeIndependentMaterialPriceParityChecks.Run();
         if (args is ["--runtime-materials-palette-reuse-check",var paletteReuseManifest]) return RuntimeMaterialsPaletteReuseChecks.Run(paletteReuseManifest);
         if (args is ["--runtime-materials-supplier-absence-json-check",var supplierAbsenceJsonManifest]) return RuntimeMaterialsSupplierAbsenceJsonChecks.Run(supplierAbsenceJsonManifest);
+        if (args is ["--runtime-materials-procurement-json-check",var procurementJsonManifest]) return RuntimeMaterialsProcurementJsonChecks.Run(procurementJsonManifest);
         if (args is ["--runtime-materials-company-exclusion-check",var companyExclusionManifest]) return RuntimeMaterialsCompanyExclusionChecks.Run(companyExclusionManifest);
         if (args is ["--runtime-materials-company-note-json-check",var companyNoteJsonManifest]) return RuntimeMaterialsCompanyMaterialNoteJsonChecks.Run(companyNoteJsonManifest);
         if (args is ["--runtime-finalqa-kp-copy-check"]) return RuntimeFinalQaKpCopyChecks.Run();
