@@ -60,6 +60,7 @@ internal static class MaterialsGridAuditChecks
                     $"grid={(double)state["gridBottom"]:0.##}, panel={(double)state["panelBottom"]:0.##}.");
             }
             CheckStableScrollFrame(window,grid,profile);
+            if(Environment.GetEnvironmentVariable("GMC_MATERIALS_STAR_PIXEL_PROBE")=="1") CheckStarPixelExperiment(output);
             Console.WriteLine("PASS GRID-19/STATUS-05 materials: long values measured at 1366/1920 DIP, no clipping while width is available, table bottom stays inside the panel.");
         }
         finally
@@ -133,6 +134,120 @@ internal static class MaterialsGridAuditChecks
         Require(fits>0&&GridViewportOffsets.VisibleItems(grid).Contains(replacement[0])&&cost.Width.Value>costBefore+2&&
             Math.Abs(price.Width.Value-manual)<.1,"Source replacement must refit the automatic cost but preserve the saved price width");
         Console.WriteLine("PASS MATERIALS_STABLE_SCROLL rows=2500 scrolls=3 realized=true fits=0 width_and_minimum_stationary=true long_value_wrapped=true manual_resize=true new_source_refit=true no_sql=true");
+    }
+
+    private sealed record StarPixelSample(bool Pixel,int Run,int Target,double NativeMs,double ExplicitLayoutMs,
+        int RealizedRows,int RealizedCells,int HorizontallyOffscreenCells,double TargetHeight);
+
+    // Controlled actual WPF experiment, not a product mode or acceptance
+    // shortcut. The original Materials checks run regardless of this probe.
+    private static void CheckStarPixelExperiment(string output)
+    {
+        var previous=TableColumnMenu.TestProfileDirectory;
+        TableColumnMenu.TestProfileDirectory=Path.Combine(output,"star-pixel-profile-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(TableColumnMenu.TestProfileDirectory);
+        var panel=new EstimateMaterialsPanel();
+        var grid=(DataGrid)panel.FindName("MaterialsGrid");
+        var window=new Window { Width=1140,Height=760,Content=panel,ShowActivated=false,ShowInTaskbar=false,
+            Left=-10000,Top=-10000,WindowStartupLocation=WindowStartupLocation.Manual };
+        const string wideMoney="123 456 789 012 345 678 901,23";
+        var rows=Enumerable.Range(1,2500).Select(i=>new EstimateView.MaterialsRow
+        {
+            PositionId=i,Num=i.ToString(),Name=i%11==0?new string('W',100):"Material "+i,Unit="pc",
+            QtyText="1",PriceText=i==2500?wideMoney:"12 345,67",AmountText="12 345,67",CostText="9 876,54",
+            CostSumText="9 876,54",MarginText="2 469,13",MarkupText="25",FactText="9 876,54",Supplier="Supplier",NoteText="note"
+        }).ToArray();
+        grid.ItemsSource=rows;
+        try
+        {
+            window.Show();Pump(window);
+            var name=grid.Columns.Single(c=>c.Width.IsStar);
+            var price=grid.Columns.Single(c=>TableColumnMenu.GetFitDisplayPath(c)=="PriceText");
+            var viewer=GridViewportOffsets.FindScrollViewer(grid)??throw new InvalidOperationException("Star/pixel viewer absent.");
+            var viewport=GridViewportOffsets.FindViewport(viewer)??throw new InvalidOperationException("Star/pixel viewport absent.");
+            var starWidth=name.Width;
+            var starPixels=name.ActualWidth;
+            var starViewport=viewer.ViewportWidth;
+            var starExtent=viewer.ExtentWidth;
+            var initialWidths=grid.Columns.Where(c=>c.Visibility==Visibility.Visible).ToDictionary(c=>c,c=>c.ActualWidth);
+            Require(starWidth.IsStar&&starPixels>0&&starExtent>starViewport+100&&grid.EnableColumnVirtualization&&grid.EnableRowVirtualization,
+                "Experiment requires genuine horizontal overflow with the current star and virtualization enabled.");
+            void Geometry(bool pixels)
+            {
+                Require(ReferenceEquals(grid.ItemsSource,rows)&&ReferenceEquals(viewer,GridViewportOffsets.FindScrollViewer(grid))&&
+                    ReferenceEquals(viewport,GridViewportOffsets.FindViewport(viewer))&&
+                    name.Width.IsStar!=pixels&&Math.Abs(viewer.ViewportWidth-starViewport)<1&&Math.Abs(viewer.ExtentWidth-starExtent)<1&&
+                    initialWidths.All(p=>p.Key.Visibility==Visibility.Visible&&Math.Abs(p.Key.ActualWidth-p.Value)<1)&&
+                    grid.EnableColumnVirtualization&&grid.EnableRowVirtualization,
+                    "Star/pixel experiment changed the source, viewport, extent, column geometry or virtualization.");
+            }
+            var targets=new[]{449,1299,2199,799,2499,124,1799,599,1449,2299,399,1949};
+            var samples=new List<StarPixelSample>();
+            var heights=new Dictionary<int,double>();
+            void Reset()
+            {
+                viewer.ScrollToHorizontalOffset(0);grid.ScrollIntoView(rows[0],price);Pump(window);
+                Require(GridViewportOffsets.VisibleItems(grid).Contains(rows[0])&&Math.Abs(viewer.HorizontalOffset)<1,
+                    "Star/pixel initial viewport not identical.");
+            }
+            void Run(bool pixel,int run)
+            {
+                name.Width=pixel?new DataGridLength(starPixels):starWidth;
+                Pump(window);Geometry(pixel);
+                // Same warm-up and initial target for both modes. No extra
+                // gesture or artificial wait inside the measured sequence.
+                Reset();grid.ScrollIntoView(rows[1200],price);grid.UpdateLayout();Reset();Geometry(pixel);
+                foreach(var index in targets)
+                {
+                    var target=rows[index];
+                    Require(!GridViewportOffsets.VisibleItems(grid).Contains(target),"Star/pixel target was already visible.");
+                    long started=System.Diagnostics.Stopwatch.GetTimestamp();
+                    grid.ScrollIntoView(target,price);
+                    double nativeMs=System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    started=System.Diagnostics.Stopwatch.GetTimestamp();
+                    grid.UpdateLayout();
+                    double explicitMs=System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    Geometry(pixel);
+                    Require(GridViewportOffsets.VisibleItems(grid).Contains(target)&&ScopedEnterHarness.VisibleCell(grid,target,price) is {}&&
+                        Math.Abs(viewer.HorizontalOffset)<1,"Star/pixel exact target cell is not really visible.");
+                    var targetRow=(DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(target);
+                    Require(ReferenceEquals(targetRow.Item,target)&&targetRow.IsMeasureValid&&targetRow.IsArrangeValid,
+                        "Star/pixel target row is not actually realized and arranged.");
+                    if(heights.TryGetValue(index,out var height))Require(Math.Abs(height-targetRow.ActualHeight)<1,
+                        "Star/pixel changed the target row height.");
+                    else heights.Add(index,targetRow.ActualHeight);
+                    if(index==2499)
+                    {
+                        var text=Descendants<TextBlock>(ScopedEnterHarness.VisibleCell(grid,target,price)!).Single(t=>t.Text==wideMoney);
+                        Require(text.TextWrapping==TextWrapping.Wrap&&text.TextTrimming==TextTrimming.None&&text.ActualHeight>1.5*text.FontSize,
+                            "Star/pixel lost full multiline money display.");
+                    }
+                    var realized=GridViewportOffsets.RealizedRows(grid).ToArray();
+                    var cells=realized.SelectMany(Descendants<DataGridCell>).ToArray();
+                    int offscreen=cells.Count(cell=>
+                    {
+                        if(cell.ActualWidth<=0||!viewport.IsAncestorOf(cell))return false;
+                        var x=cell.TranslatePoint(new Point(),viewport).X;
+                        return x+cell.ActualWidth<=0||x>=viewport.ActualWidth;
+                    });
+                    Require(realized.Length>0&&realized.Length<100&&cells.Length>0,"Star/pixel lost bounded row realization.");
+                    samples.Add(new(pixel,run,index+1,nativeMs,explicitMs,realized.Length,cells.Length,offscreen,targetRow.ActualHeight));
+                }
+            }
+            // Counterbalance cold/hot layout order using the very same mounted
+            // grid, collection, columns, viewport and target sequence.
+            Run(false,1);Run(true,2);Run(true,3);Run(false,4);
+            foreach(var p in samples)Console.WriteLine(FormattableString.Invariant(
+                $"MATERIALS_STAR_PIXEL_SAMPLE mode={(p.Pixel?"pixel":"star")} run={p.Run} target={p.Target} native_ms={p.NativeMs:F2} explicit_layout_ms={p.ExplicitLayoutMs:F2} rows={p.RealizedRows} cells={p.RealizedCells} horizontal_offscreen_cells={p.HorizontallyOffscreenCells} target_height={p.TargetHeight:F2}"));
+            double Percentile(IEnumerable<double> values,double quantile)
+            {var sorted=values.Order().ToArray();return sorted[Math.Clamp((int)Math.Ceiling(quantile*sorted.Length)-1,0,sorted.Length-1)];}
+            var star=samples.Where(p=>!p.Pixel).ToArray();var pixel=samples.Where(p=>p.Pixel).ToArray();
+            var starCells=Percentile(star.Select(p=>(double)p.RealizedCells),.5);var pixelCells=Percentile(pixel.Select(p=>(double)p.RealizedCells),.5);
+            var starMedian=Percentile(star.Select(p=>p.NativeMs),.5);var pixelMedian=Percentile(pixel.Select(p=>p.NativeMs),.5);
+            Console.WriteLine(FormattableString.Invariant(
+                $"MATERIALS_STAR_PIXEL_TERMINAL geometry_exact=true targets_visible={samples.Count} viewport={starViewport:F2} extent={starExtent:F2} auto_name_pixels={starPixels:F2} star_cells_median={starCells:F0} pixel_cells_median={pixelCells:F0} star_offscreen_median={Percentile(star.Select(p=>(double)p.HorizontallyOffscreenCells),.5):F0} pixel_offscreen_median={Percentile(pixel.Select(p=>(double)p.HorizontallyOffscreenCells),.5):F0} star_native_p50={starMedian:F2} pixel_native_p50={pixelMedian:F2} star_native_p95={Percentile(star.Select(p=>p.NativeMs),.95):F2} pixel_native_p95={Percentile(pixel.Select(p=>p.NativeMs),.95):F2} fewer_cells={pixelCells<starCells} median_improved={pixelMedian<starMedian} no_sql=true"));
+        }
+        finally {window.Close();TableColumnMenu.TestProfileDirectory=previous;}
     }
 
     private static void Pump(Window window)
