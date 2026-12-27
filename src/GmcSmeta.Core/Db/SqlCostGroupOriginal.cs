@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Text.Json;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -934,6 +935,7 @@ public sealed class SqlCostGroupOriginal
             transaction.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted))
             throw new InvalidOperationException("Active group evidence transaction required.");
         SqlServerWorkspace.RequirePilotDatabase(connection.ConnectionString);
+        if(HasBoundedOwnedSummarySystem) return BindOwnedSummarySystemMembership(cmd);
         // The UI's invariant .NET comparison is intentional. SQL collations
         // cannot be assumed equivalent (case, trailing spaces, Unicode).
         // A system-only palette does not depend on names or units of any
@@ -970,9 +972,40 @@ public sealed class SqlCostGroupOriginal
             "sup.name,pm.epoch,pr.id,pr.supplier_id,pr.source,pr.cost_price", StringComparison.Ordinal) : query;
     }
 
-    internal Guid ReadCurrentResult(SqlDataReader reader)
+    private bool HasBoundedOwnedSummarySystem => IsOwnedSummary && Mode==SqlCostGroupMode.System &&
+        SystemId is >0 && !IsOwnedSummarySupplierWorkCost && estimateColorKeys is null && materialKeys is null;
+
+    // SQL binding only; BindCurrent still requires the caller's active
+    // transaction and admitted database. A system selector ignores names,
+    // units and suppliers for membership, but retains the old exact UTF-16
+    // key-length refusal. No LOB values or irrelevant supplier joins in
+    // the ordered result, and TOP must cover the WHOLE original group.
+    internal string BindOwnedSummarySystemMembership(SqlCommand cmd)
     {
-        if (reader.FieldCount != (IsOwnedSummarySupplierWorkCost ? 10 : 6)) throw new InvalidDataException("Unexpected cost group result shape.");
+        if(!HasBoundedOwnedSummarySystem)throw new ArgumentException("Exact owned Summary system selector required.");
+        cmd.Parameters.Add("@groupScanLimit",SqlDbType.Int).Value=checked((summaryFullGroupIds??PositionIds).Count+1);
+        cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=ContractId;
+        cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=SystemId!.Value;
+        cmd.Parameters.Add("@unsigned",SqlDbType.Bit).Value=RequiresUnsigned;
+        cmd.Parameters.Add("@groupKeyBytes",SqlDbType.Int).Value=MaxKeyChars*2;
+        return """
+            SELECT TOP (@groupScanLimit) p.id,p.system_id,pm.epoch,
+                CAST(CASE WHEN DATALENGTH(p.name)>@groupKeyBytes OR DATALENGTH(p.unit)>@groupKeyBytes
+                    THEN 1 ELSE 0 END AS bit) AS oversized_key
+            FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+            CROSS JOIN dbo.gmc_write_protocol pm
+            WHERE pm.id=1 AND pm.protocol_version=2 AND sy.contract_id=@contract AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0
+              AND sy.id=@system
+              AND (@unsigned=0 OR EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.id=sy.contract_id AND c.locked=0))
+            ORDER BY p.id;
+            """;
+    }
+
+    internal Guid ReadCurrentResult(DbDataReader reader)
+    {
+        var bounded=HasBoundedOwnedSummarySystem;
+        if (reader.FieldCount != (bounded ? 4 : IsOwnedSummarySupplierWorkCost ? 10 : 6))
+            throw new InvalidDataException("Unexpected cost group result shape.");
         var colorSystemsOnly = IsOwnedEstimateColor && estimateColorKeys!.Count == 0;
         var expectedIds = estimateColorGroupIds ?? summaryFullGroupIds ?? materialGroupIds ?? PositionIds;
         var index = 0;
@@ -985,7 +1018,7 @@ public sealed class SqlCostGroupOriginal
             if (++scanned > MaxScannedRows || id <= previous)
                 throw new SqlWriteDependencyException("Ambiguous or oversized group membership.");
             previous = id;
-            var actualEpoch = reader.GetGuid(5);
+            var actualEpoch = reader.GetGuid(bounded?2:5);
             epoch ??= actualEpoch;
             if (actualEpoch == Guid.Empty || epoch != actualEpoch || ProtocolEpoch != Guid.Empty && ProtocolEpoch != actualEpoch)
                 throw new SqlWriteDependencyException("Group protocol epoch changed.");
@@ -997,7 +1030,13 @@ public sealed class SqlCostGroupOriginal
                 return reader.GetString(ordinal);
             }
             var system = SqlInteger.ReadInt64(reader, 1);
-            if (!(colorSystemsOnly ? estimateColorSystems!.Contains(system) :
+            if(bounded)
+            {
+                if(system!=SystemId)throw new SqlWriteDependencyException("Displayed cost group membership changed.");
+                if(reader.IsDBNull(3) || reader.GetBoolean(3))
+                    throw new SqlWriteDependencyException("Group identity text budget exceeded.");
+            }
+            else if (!(colorSystemsOnly ? estimateColorSystems!.Contains(system) :
                 Matches(system, Text(2), Text(3), Text(4)))) continue;
             if (summarySupplierMembers is not null &&
                 (!summarySupplierMembers.TryGetValue(id, out var member) ||

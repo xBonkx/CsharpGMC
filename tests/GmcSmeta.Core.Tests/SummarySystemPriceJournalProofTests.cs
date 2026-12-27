@@ -658,6 +658,151 @@ public sealed class SummarySystemPriceJournalProofTests
     }
 
     [Theory]
+    [InlineData(SqlPositionNumericField.WorkCost,false)]
+    [InlineData(SqlPositionNumericField.WorkCost,true)]
+    [InlineData(SqlPositionNumericField.WorkSell,false)]
+    [InlineData(SqlPositionNumericField.WorkSell,true)]
+    public void OwnedSystemMembershipSqlBoundsTheCompleteGroupAndInverse(SqlPositionNumericField field,bool filtered)
+    {
+        var cells=new[]{Row(15,null,false,field:field,name:"Panel"),Row(16,0d,false,field:field,name:"Panel"),
+            Row(18,9d,false,field:field,name:"Panel")};
+        var ids=new[]{15L,16L,18L};
+        long[] full=filtered?[15L,16L,17L,18L]:ids;
+        var group=SqlCostGroupOriginal.FromOwnedSummary(cells,SqlCostGroupMode.System,systemId:14,fullGroupIds:full);
+        using var sql=new Microsoft.Data.SqlClient.SqlCommand();
+        var query=group.BindOwnedSummarySystemMembership(sql);
+        Assert.Equal(full.Length+1,(int)sql.Parameters["@groupScanLimit"].Value);
+        Assert.Equal(14L,(long)sql.Parameters["@system"].Value);
+        Assert.Equal(12L,(long)sql.Parameters["@contract"].Value);
+        Assert.Equal(SqlPositionNumericPolicy.RequiresUnsigned(field),(bool)sql.Parameters["@unsigned"].Value);
+        Assert.Equal(8192,(int)sql.Parameters["@groupKeyBytes"].Value);
+        Assert.Contains("SELECT TOP (@groupScanLimit) p.id,p.system_id,pm.epoch,",query);
+        Assert.Contains("DATALENGTH(p.name)>@groupKeyBytes OR DATALENGTH(p.unit)>@groupKeyBytes",query);
+        Assert.Contains("THEN 1 ELSE 0 END AS bit) AS oversized_key",query);
+        Assert.Contains("WHERE pm.id=1 AND pm.protocol_version=2 AND sy.contract_id=@contract AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0",query);
+        Assert.Contains("AND sy.id=@system",query);
+        Assert.Contains("AND (@unsigned=0 OR EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.id=sy.contract_id AND c.locked=0))",query);
+        Assert.Contains("ORDER BY p.id",query);
+        Assert.DoesNotContain("LEFT JOIN",query);
+        Assert.DoesNotContain("dbo.procurement",query);
+        Assert.DoesNotContain("@system IS NULL",query);
+        Assert.DoesNotContain("@readNames",query);
+        Assert.DoesNotContain("THEN p.name",query);
+
+        var session=Guid.NewGuid();
+        var command=SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(Guid.NewGuid().ToString("N"),cells,Guid.NewGuid(),session,
+            ids.ToDictionary(id=>id,_=>"7"),Guid.NewGuid(),group,requireInEstimate:true);
+        Assert.Equal(ids,command.PositionIds);
+        var inverse=command.CreateInverse(session,Confirm(command),Guid.NewGuid());
+        var retained=typeof(SqlPurchasePriceKeyCommand).GetField("displayGroup",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(inverse);
+        Assert.Same(group,retained);
+        Assert.Equal(ids,inverse.PositionIds);
+        using var undoSql=new Microsoft.Data.SqlClient.SqlCommand();
+        Assert.Equal(query,((SqlCostGroupOriginal)retained!).BindOwnedSummarySystemMembership(undoSql));
+        Assert.Equal(full.Length+1,(int)undoSql.Parameters["@groupScanLimit"].Value);
+    }
+
+    [Theory]
+    [InlineData("exact")]
+    [InlineData("missing-hidden")]
+    [InlineData("wrong-hidden")]
+    [InlineData("extra")]
+    [InlineData("duplicate")]
+    [InlineData("unordered")]
+    [InlineData("wrong-system")]
+    [InlineData("stale-epoch")]
+    [InlineData("empty-epoch")]
+    [InlineData("oversized-hidden")]
+    [InlineData("invalid-flag")]
+    [InlineData("empty")]
+    [InlineData("extra-result")]
+    [InlineData("wrong-shape")]
+    public void OwnedSystemMembershipDecoderRequiresEveryHiddenIdAndNativeWitness(string mode)
+    {
+        var cells=new[]{Row(15,null,false,field:SqlPositionNumericField.WorkSell),
+            Row(16,0d,false,field:SqlPositionNumericField.WorkSell),Row(18,9d,false,field:SqlPositionNumericField.WorkSell)};
+        var group=SqlCostGroupOriginal.FromOwnedSummary(cells,SqlCostGroupMode.System,systemId:14,fullGroupIds:[15L,16L,17L,18L]);
+        var epoch=cells[0].Identity.ProtocolEpoch;
+        var data=new long[]{15,16,17,18}.Select(id=>new object?[]{id,14L,epoch,false}).ToArray();
+        if(mode=="wrong-hidden")data[2][0]=19L;
+        if(mode=="wrong-system")data[2][1]=99L;
+        if(mode=="stale-epoch")data[2][2]=Guid.NewGuid();
+        if(mode=="empty-epoch")data[2][2]=Guid.Empty;
+        if(mode=="oversized-hidden")data[2][3]=true;
+        if(mode=="invalid-flag")data[2][3]=null;
+        if(mode=="missing-hidden")data=[data[0],data[1],data[3]];
+        if(mode=="duplicate")data=[data[0],data[1],data[1],data[2],data[3]];
+        if(mode=="unordered")(data[1],data[2])=(data[2],data[1]);
+        if(mode=="extra")data=[..data,[19L,14L,epoch,false]];
+        if(mode=="empty")data=[];
+        var names=new[]{"id","system_id","epoch","oversized_key"};
+        var sets=new List<(string[],object?[][])>{(mode=="wrong-shape"?names[..^1]:names,data)};
+        if(mode=="extra-result")sets.Add((["extra"],[]));
+        using var reader=ScriptedReader.Of(sets.ToArray());
+        if(mode=="exact")Assert.Equal(epoch,group.ReadCurrentResult(reader));
+        else if(mode=="wrong-shape")Assert.Throws<InvalidDataException>(()=>group.ReadCurrentResult(reader));
+        else Assert.Throws<SqlWriteDependencyException>(()=>group.ReadCurrentResult(reader));
+    }
+
+    [Theory]
+    [InlineData(4096,true)]
+    [InlineData(4097,false)]
+    public void BoundedSystemBudgetMatchesGenericUtf16LengthGuard(int characters,bool accepted)
+    {
+        var cell=Row(15,null,false,field:SqlPositionNumericField.WorkSell,name:"P");
+        var unit=(string)cell.Identity.Unit.Value!;
+        var header=SqlCostGroupOriginal.FromOwnedSummary([cell],SqlCostGroupMode.System,systemId:14,fullGroupIds:[15L,16L]);
+        // Other modes remain on the existing six-column name/unit decoder.
+        var generic=SqlCostGroupOriginal.FromOwnedSummary([cell],SqlCostGroupMode.Same,name:"P",unit:unit,fullGroupIds:[15L,16L]);
+        using var unsupported=new Microsoft.Data.SqlClient.SqlCommand();
+        Assert.Throws<ArgumentException>(()=>generic.BindOwnedSummarySystemMembership(unsupported));
+        var epoch=cell.Identity.ProtocolEpoch;
+        string raw="P"+new string(' ',characters-1);
+        using var legacy=ScriptedReader.Of((["id","system_id","name","unit","supplier","epoch"],
+            [[15L,14L,"P",unit,null,epoch],[16L,14L,raw,unit,null,epoch]]));
+        // The narrow SQL transmits the exact limit bit, not the LOB. Native
+        // nvarchar DATALENGTH counts two bytes per UTF-16 code unit, including
+        // trailing whitespace; the old reader's GetChars returned raw length.
+        bool tooLong=System.Text.Encoding.Unicode.GetByteCount(raw)>8192;
+        using var bounded=ScriptedReader.Of((["id","system_id","epoch","oversized_key"],
+            [[15L,14L,epoch,false],[16L,14L,epoch,tooLong]]));
+        if(accepted)
+        {
+            Assert.Equal(epoch,generic.ReadCurrentResult(legacy));
+            Assert.Equal(epoch,header.ReadCurrentResult(bounded));
+        }
+        else
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>generic.ReadCurrentResult(legacy));
+            Assert.Throws<SqlWriteDependencyException>(()=>header.ReadCurrentResult(bounded));
+        }
+    }
+
+    [Fact]
+    public void BoundedSystemReadDoesNotAdmitSupplierOrSummaryAllSelectors()
+    {
+        var cell=Row(15,null,false,field:SqlPositionNumericField.WorkSell,name:"P");
+        var unit=(string)cell.Identity.Unit.Value!;var epoch=cell.Identity.ProtocolEpoch;
+        var full=SqlCostGroupOriginal.FromOwnedSummary([cell],SqlCostGroupMode.SummaryAll);
+        var supplier=SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost([cell],"Vendor",
+            new Dictionary<long,SqlCostGroupOriginal.SummarySupplierMember>{{15,new(81,7,"native")},{16,new(82,7,"native")}});
+        using var rejectedSql=new Microsoft.Data.SqlClient.SqlCommand();
+        Assert.Throws<ArgumentException>(()=>full.BindOwnedSummarySystemMembership(rejectedSql));
+        Assert.Throws<ArgumentException>(()=>supplier.BindOwnedSummarySystemMembership(rejectedSql));
+        Assert.Empty(rejectedSql.Parameters.Cast<Microsoft.Data.SqlClient.SqlParameter>());
+        using var ordinary=ScriptedReader.Of((["id","system_id","name","unit","supplier","epoch"],[[15L,14L,null,null,null,epoch]]));
+        Assert.Equal(epoch,full.ReadCurrentResult(ordinary));
+        string[] names=["id","system_id","name","unit","supplier","epoch","procurement","supplier_id","source","fact"];
+        object?[] a=[15L,14L,"P",unit,"Vendor",epoch,81L,7L,"native",null];
+        object?[] b=[16L,14L,"P",unit,"Vendor",epoch,82L,7L,"native",null];
+        using var exact=ScriptedReader.Of((names,[a,b]));
+        Assert.Equal(epoch,supplier.ReadCurrentResult(exact));
+        b[8]="changed";
+        using var stale=ScriptedReader.Of((names,[a,b]));
+        Assert.Throws<SqlWriteDependencyException>(()=>supplier.ReadCurrentResult(stale));
+    }
+
+    [Theory]
     [InlineData(SqlPositionNumericField.WorkCost,SqlCostGroupMode.System,false,true)]
     [InlineData(SqlPositionNumericField.WorkSell,SqlCostGroupMode.System,false,true)]
     [InlineData(SqlPositionNumericField.WorkCost,SqlCostGroupMode.System,true,false)]
