@@ -478,6 +478,7 @@ internal static class RuntimeInputBurstChecks
             if(summaryWorkRead)return RuntimeSummaryPlanningReadChecks.Run(page,cs,lease.Nonce,document);
             if(summaryWorkBurst)return RuntimeSummaryWorkBurstChecks.Run(page,cs,lease.Nonce,document);
             if(warmPlanPair)return RuntimeWarmPlanPairChecks.Run(page,cs,lease.Nonce,document);
+            if(RuntimeTwinTotalsInputChecks.RunRequested) return RuntimeTwinTotalsInputChecks.Run(page,cs,lease.Nonce,document);
             if(physicalMixed)return RuntimePhysicalInputChecks.Run(page,cs,lease.Nonce,document);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_COST_PURCHASE_ONLY")=="1") return RuntimeAddressedCostPurchaseChecks.Run(page,cs,lease.Nonce);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_PRICE_SERIES_ONLY")=="1") return RuntimeLinkedPriceSeriesChecks.Run(page,cs,lease.Nonce);
