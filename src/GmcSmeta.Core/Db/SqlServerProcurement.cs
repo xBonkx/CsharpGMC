@@ -866,7 +866,12 @@ public static partial class SqlServerProcurement
         "THEN 1 ELSE 0 END ";
     private const string BuyWriteScopeFrom = " FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id";
     private const string BuyWriteScope = BuyWriteScopeValue + BuyWriteScopeFrom;
-    private const string OwnedBuyWriteScope = BuyWriteScopeValue + LinkedNoteAdmissionColumn + BuyWriteScopeFrom;
+    // Runtime admission proves its deployment, not synthetic LocalDB provenance.
+    // Keep the ordinary scope's two-column shape, but do not compile a reference
+    // to the fixture-only table or use that nonce to admit a runtime write.
+    internal static string OwnedBuyWriteScopeFor(bool runtime) => BuyWriteScopeValue +
+        (runtime ? ", CAST(NULL AS nvarchar(40))" : LinkedNoteAdmissionColumn) + BuyWriteScopeFrom;
+    private static string OwnedBuyWriteScope => OwnedBuyWriteScopeFor(SqlRuntimeAdmission.Active);
 
     // Common text budget for the bounded owned BuyRows projection and
     // supplier-request proof. Include every string read by MapBuyRow.

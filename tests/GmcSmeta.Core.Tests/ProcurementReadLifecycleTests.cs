@@ -7,6 +7,37 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ProcurementReadLifecycleTests
 {
     [Fact]
+    public void RuntimeBuyScopeDoesNotCompileFixtureProvenanceOrGrantLinkedNoteAdmission()
+    {
+        const string editable = "SELECT CASE WHEN c.locked=0 AND ISNULL(c.stage_rest,0)=0 " +
+            "AND ISNULL(o.archived,0)=0 AND " +
+            "CONVERT(nvarchar(60),DATABASEPROPERTYEX(DB_NAME(),'Updateability'))=N'READ_WRITE' " +
+            "THEN 1 ELSE 0 END ";
+        const string owner = " FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id";
+
+        var runtime = SqlServerProcurement.OwnedBuyWriteScopeFor(runtime: true);
+        Assert.Equal(editable + ", CAST(NULL AS nvarchar(40))" + owner, runtime);
+        Assert.DoesNotContain("dbo.__pilot_provenance", runtime);
+        Assert.DoesNotContain("gmc_write_adapters", runtime);
+
+        var fixture = SqlServerProcurement.OwnedBuyWriteScopeFor(runtime: false);
+        Assert.Equal(editable +
+            ", CASE WHEN COL_LENGTH(N'dbo.gmc_write_operations',N'generated_identity') IS NOT NULL " +
+            "AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=N'" +
+            SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind + "' " +
+            "AND protocol_version=2 AND enabled=1) THEN (SELECT CASE WHEN COUNT_BIG(*)=1 THEN MAX(token) END " +
+            "FROM dbo.__pilot_provenance) END" + owner, fixture);
+
+        // Both existing owned read routes use the same immutable launch gate.
+        var source = AppResourceSource.ReadSource(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerProcurement.cs"));
+        Assert.Contains("OwnedBuyWriteScope => OwnedBuyWriteScopeFor(SqlRuntimeAdmission.Active)", source);
+        Assert.Contains("(includeProcurementIdentity ? OwnedBuyWriteScope : BuyWriteScope), conn, tx)", source);
+        Assert.Contains("new SqlCommand(OwnedBuyWriteScope, conn, tx)", source);
+        Assert.Contains("ReadLinkedNoteNonce(reader) != basis.Snapshot.LinkedNoteNonce", source);
+        Assert.Contains("if (reader.IsDBNull(1)) return null;", source);
+    }
+
+    [Fact]
     public void NonemptyOwnedWindowSkipsHistoryReadOnlyForTheUnchangedPublishedSelection()
     {
         var load = AppResourceSource.ReadSource("ProcurementPane.Loading.cs");
