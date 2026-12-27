@@ -1,6 +1,7 @@
 using System.Data;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
@@ -66,8 +67,10 @@ internal static class RuntimeTwinTotalsInputChecks
         Need(RunRequested&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&document==Document&&
             SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)&&
             new SqlConnectionStringBuilder(cs).InitialCatalog.StartsWith("GmcSmetaPilot_TxMeasure_",StringComparison.Ordinal)&&
-            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var db)&&db!=Guid.Empty,
+            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out _),
             "disposable exact Twin session required");
+        if(!Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var db)||db==Guid.Empty)
+            throw new InvalidOperationException("TWIN_TOTALS_INPUT: exact nonempty database GUID required");
         object? S(string name)=>Get(page,name);
         bool Idle()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress;
         bool Unsafe()=>S("_serverConflict") is true||S("_saveError") is not null||S("_scopedUnresolved") is not null;
