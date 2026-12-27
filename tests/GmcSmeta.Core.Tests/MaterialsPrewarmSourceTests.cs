@@ -215,8 +215,8 @@ public sealed class MaterialsPrewarmSourceTests
         Assert.Contains("articles?.LegalOwner==held.Identity && held.Identity.ContractId==contract",feed);
         Assert.Contains("common.Graph is {HasOtherContract:false} paletteGraph && paletteGraph.OwnerId==contract",feed);
         Assert.Contains("stageGroupHint.IsPhysicalStage,reusePalette,common.Graph)",feed);
-        // Existing poll/readback routes never pass a parent publication.
-        Assert.Contains("companyFirstHint:companyFirstHint) : null",feed);
+        // Existing poll/readback routes never pass a palette loan; the separate composed-plan operand carries no palette.
+        Assert.Contains("companyFirstHint:companyFirstHint,derivedParent:derivedParent) : null",feed);
         Assert.DoesNotContain("MaterialsPaletteLoan",Source("EstimateView.ScopedMaterialsAckReadback.cs"));
     }
 

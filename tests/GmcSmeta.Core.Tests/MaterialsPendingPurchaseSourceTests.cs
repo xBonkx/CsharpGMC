@@ -13,7 +13,7 @@ public sealed class MaterialsPendingPurchaseSourceTests
         var preview = App("EstimateView.Materials.PricePreview.cs");
         Assert.Contains("var plannedPurchase = editor.Field == \"purchase_price\";", preview);
         Assert.Contains("row.IsWork || row.HasFact", preview);
-        Assert.Contains("Fact: null, IsAreaSummary: false", preview);
+        Assert.Contains("ParentId: null, Fact: null, Work: false", preview);
         Assert.Contains("cost: plannedPurchase ||", preview);
         Assert.Contains("plannedPurchase && value is null ? MissingMaterialPurchaseText(row.Price)", preview);
         Assert.Contains("outcome == PendingCellOutcome.Rejected", preview);
