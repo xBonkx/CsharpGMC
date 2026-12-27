@@ -76,6 +76,20 @@ public partial class EstimateView
         CleanCompanyMaterialsNativeOwner(document,cursor,nonce) is not null
             ? CaptureWarmSummarySource(document,cursor):null;
 
+    // SetDocument already has this canonical parent from its own completed
+    // Snapshot. Its receipt/publication is still being verified: this is
+    // only a worker comparison operand, never permission to edit. The
+    // derived editor still requires ScopedEstimateReady and exact current refs.
+    private SqlFinancialGraphOriginal.UnchangedSummarySource? CaptureStagedDerivedMaterialsParent(
+        EstimateLoad? loaded,EstimateDocument document,SqlWriteFeedCursor? cursor) =>
+        loaded is {FeedHistoryLost:false,Financial:{} financial,EnabledKinds:{} kinds,StructureIdentity:{} identity} &&
+        cursor is {IsPartial:false} && _scopedReadNonce is {} nonce &&
+        ReferenceEquals(loaded.Estimate,document) && ReferenceEquals(loaded.ScopedCursor,cursor) &&
+        ReferenceEquals(financial,_scopedEstimateFinancial) && ReferenceEquals(kinds,_scopedFeedKinds) &&
+        ReferenceEquals(identity,_scopedStructureIdentity) &&
+        CleanCompanyMaterialsNativeOwner(document,cursor,nonce)==identity
+            ? new(financial.Original,cursor,kinds.ToHashSet()):null;
+
     private bool CleanMaterialsPrewarmOwner(MaterialsAcceptedPrewarm held) =>
         _isKp && !_detached && IsLoaded && IsVisible && !_inlineStagesOn &&
         _doc is {Kind:"kp",CompanyId:null or >0,StageOf:null,StageRest:false,IsKpArchived:false,BaseContractId:null} &&

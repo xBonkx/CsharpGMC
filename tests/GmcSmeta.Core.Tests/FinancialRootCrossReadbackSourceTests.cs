@@ -51,7 +51,7 @@ public sealed class FinancialRootCrossReadbackSourceTests
         Assert.Contains("PrepareAddressedCostRead(capturedCost,companySparse,enabled,ct,financialRead:verified,conn:conn,tx:tx)",parent);
         Assert.Contains("!TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent)",nav);
         Assert.Contains("if(!PassiveFinancialCovered(\"summary\")) _ = LoadCostSummaryAsync()",nav);
-        Assert.Contains("if(!PassiveFinancialCovered(\"materials\")) _ = LoadMaterialsAsync()",nav);
+        Assert.Contains("if(!PassiveFinancialCovered(\"materials\")) _ = LoadMaterialsAsync(stagedDerivedParent:",nav);
         Assert.Contains("!TryPublishParentTotals(scopedInsert, FocusOwnerCurrent) && !PassiveFinancialCovered(\"totals\")) _ = LoadCostTotalsAsync()",nav);
     }
 

@@ -1564,7 +1564,7 @@ public partial class EstimateView
     // `prewarm` prepares the same owned Snapshot while the estimate tab is still shown
     // (EstimateView.Materials.Prewarm.cs). The explicit open then only revalidates the journal.
     private async Task LoadMaterialsAsync(bool force = false, MaterialsSupplierPublication? supplierRetry = null,
-        bool prewarm = false)
+        bool prewarm = false, SqlFinancialGraphOriginal.UnchangedSummarySource? stagedDerivedParent = null)
     {
         if (_estimate is null || MaterialsPanel is null || (_detached && !_materialsBusy)) return;
         if (_materialsLoading) { ShowPrewarmedMaterialsOpening(); return; }
@@ -1595,7 +1595,7 @@ public partial class EstimateView
         var contract = _contractId;
         var connection = _sqlConnectionString;
         var readNonce = _scopedReadNonce;
-        var derivedParent=CaptureDerivedMaterialsParent(_estimate,_scopedCursor,readNonce);
+        var derivedParent=CaptureDerivedMaterialsParent(_estimate,_scopedCursor,readNonce) ?? stagedDerivedParent;
         var retryOwner = supplierRetry is null ? null : _scopedCursor;
         var retryVisit = _materialsFeedVisit;
         // A prewarm may finish after the user opened the tab; it may not start in any other mode.

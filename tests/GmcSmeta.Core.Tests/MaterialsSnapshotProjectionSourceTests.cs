@@ -65,6 +65,23 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var warm=Read("EstimateView.Materials.Prewarm.cs","GmcSmeta.App");
         Assert.Contains("CleanCompanyMaterialsNativeOwner(document,cursor,nonce) is not null",warm);
         Assert.Contains("? CaptureWarmSummarySource(document,cursor):null",warm);
+        // Post-ACK reload starts the existing Materials worker before the
+        // parent finishes publication, so only its exact staged native
+        // operand is borrowed. Editor admission remains post-publication.
+        Assert.Contains("?? stagedDerivedParent",app);
+        Assert.Contains("!ScopedEstimateReady(document) || !OrdinaryEstimateMoneyOwner",gate);
+        Assert.Contains("ReferenceEquals(loaded.Estimate,document) && ReferenceEquals(loaded.ScopedCursor,cursor)",warm);
+        Assert.Contains("ReferenceEquals(financial,_scopedEstimateFinancial) && ReferenceEquals(kinds,_scopedFeedKinds)",warm);
+        Assert.Contains("ReferenceEquals(identity,_scopedStructureIdentity)",warm);
+        Assert.Contains("CleanCompanyMaterialsNativeOwner(document,cursor,nonce)==identity",warm);
+        var parent=Read("EstimateView.xaml.cs","GmcSmeta.App");
+        Assert.Contains("FocusOwnerCurrent() ? CaptureStagedDerivedMaterialsParent(scopedInsert,est,focusCursor):null",parent);
+        Assert.Contains("scopedContinuation ? loaded : null",parent);
+        var verify=parent.IndexOf("!VerifyScopedFinancialReadback(loaded, scopedContinuation)",StringComparison.Ordinal);
+        Assert.True(verify>=0 && parent.IndexOf("_publishedEstimateRevision = identityChanged ? \"\" : loaded.Revision;",verify,StringComparison.Ordinal)>verify);
+        var admission=Read("EstimateView.ScopedDiscount.cs","GmcSmeta.App");
+        Assert.Contains("_publishedEstimateRevision == _serverRevision",admission);
+        Assert.Contains("_reloadCancellation is null && !_refreshing",admission);
     }
 
     [Fact]

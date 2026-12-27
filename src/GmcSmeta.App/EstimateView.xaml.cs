@@ -470,7 +470,8 @@ public partial class EstimateView : UserControl
         {
             if(!TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent))
             {
-                if(!PassiveFinancialCovered("materials")) _ = LoadMaterialsAsync();
+                if(!PassiveFinancialCovered("materials")) _ = LoadMaterialsAsync(stagedDerivedParent:
+                    FocusOwnerCurrent() ? CaptureStagedDerivedMaterialsParent(scopedInsert,est,focusCursor):null);
             }
             else RetainFinancialRootPassiveTerminal(scopedInsert,"materials");
         }
