@@ -56,7 +56,11 @@ internal sealed class SummaryColumnFit
         grid.Unloaded += (_, _) => { Suspended = false; ForgetMeasurements(); };
         grid.IsVisibleChanged += (_, _) =>
         {
-            if (!grid.IsVisible) ForgetMeasurements();
+            // A warm tab is still the same loaded grid and measured source.
+            // Cancel an unfinished slice, but retain the completed first frame;
+            // otherwise revealing a scrolled tab samples a different page and
+            // moves its column boundaries despite unchanged data and viewport.
+            if (!grid.IsVisible) ++_measurementVersion;
             Request();
         };
         grid.SizeChanged += (_, e) => { if (e.WidthChanged) Request(); };

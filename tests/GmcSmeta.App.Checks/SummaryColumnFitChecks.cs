@@ -277,6 +277,8 @@ internal static class SummaryColumnFitChecks
         var fit=new SummaryColumnFit(grid,c=>c==money ? preferred : SummaryColumnFit.DefaultPreferred(c.SortMemberPath));
         host.Layout(grid);
         var widths=grid.Columns.Select(c=>c.ActualWidth).ToArray();
+        var openingDpi=System.Windows.Media.VisualTreeHelper.GetDpi(grid);
+        var openingMinimums=fit.GetMinimums(openingDpi.DpiScaleX,openingDpi.PixelsPerDip);
         var shortText=(TextBlock)money.GetCellContent(rows[0]);
         double singleHeight=shortText.ActualHeight;
         Require(singleHeight>0 && double.IsNaN(grid.RowHeight), "Summary must be ready to show a rare complete multiline value.");
@@ -291,10 +293,23 @@ internal static class SummaryColumnFitChecks
             shown.ActualHeight>singleHeight && end.Bottom<=shown.ActualHeight+1 && end.Top>0,
             "The complete signed amount, including the last digit, must fit on wrapped lines.");
 
+        // A tab merely hides this still-loaded grid. The existing bounded
+        // opening frame must survive even when the last visible page has a
+        // much wider value. Do not silently measure that page on reveal.
+        grid.Visibility=Visibility.Collapsed; host.Layout(grid);
+        Require(!grid.IsVisible&&grid.IsLoaded,"Hidden Summary should remain mounted for warm return.");
+        grid.Visibility=Visibility.Visible; host.Layout(grid);
+        Require(grid.IsVisible&&ReferenceEquals(openingMinimums,
+                fit.GetMinimums(openingDpi.DpiScaleX,openingDpi.PixelsPerDip))&&
+            widths.SequenceEqual(grid.Columns.Select(c=>c.ActualWidth)),
+            "Warm hide/show changed the completed first-frame minima or column boundaries.");
+        grid.ScrollIntoView(rows[^1],money); host.Layout(grid);
         // Explicit reset at the wide row may now fit that viewport; scrolling alone never does.
         fit.InvalidateMeasurements(); host.Layout(grid);
         Require(money.ActualWidth>widths[1],"An explicit width reset must measure the current, not the opening, frame.");
-        grid.ItemsSource=rows.Take(8).ToArray(); host.Layout(grid);
+        grid.Visibility=Visibility.Collapsed; host.Layout(grid);
+        grid.ItemsSource=rows.Take(8).ToArray();
+        grid.Visibility=Visibility.Visible; host.Layout(grid);
         Require(money.ActualWidth==widths[1],"A new small source must not retain an earlier document's outlier.");
         fit.Suspended=true; preferred=151; money.Width=preferred;
         fit.Suspended=false; fit.Request(); host.Layout(grid);
@@ -302,6 +317,22 @@ internal static class SummaryColumnFitChecks
         var nameBefore=name.ActualWidth; grid.Width=600; host.Layout(grid);
         Require(name.ActualWidth<nameBefore && Math.Abs(money.ActualWidth-preferred)<1,
             "A real viewport resize must redistribute space while honoring the saved preference.");
+        // New viewport/font and visible-column choices still use the current
+        // geometry and preferences, never a stale cached frame.
+        var resizedWidth=name.ActualWidth;
+        money.Visibility=Visibility.Collapsed; fit.Request(); host.Layout(grid);
+        Require(name.ActualWidth>resizedWidth,"Visible-column change must refit the remaining Summary column.");
+        money.Visibility=Visibility.Visible; fit.Request(); host.Layout(grid);
+        Require(Math.Abs(name.ActualWidth-resizedWidth)<1&&Math.Abs(money.ActualWidth-preferred)<1,
+            "Restored visible column must honor the same current preference.");
+        var beforeFont=fit.GetMinimums(openingDpi.DpiScaleX,openingDpi.PixelsPerDip);
+        grid.Visibility=Visibility.Collapsed; host.Layout(grid);
+        grid.FontSize+=2;
+        grid.Visibility=Visibility.Visible; host.Layout(grid);
+        var currentDpi=System.Windows.Media.VisualTreeHelper.GetDpi(grid);
+        Require(!ReferenceEquals(beforeFont,fit.GetMinimums(currentDpi.DpiScaleX,currentDpi.PixelsPerDip)),
+            "Changed Summary font while hidden must invalidate the previous measurement frame.");
+        Console.WriteLine("PASS SUMMARY_WARM_FRAME: same source hide/show retained exact widths; explicit reset, hidden source/font changes, viewport, visibility and manual widths refit.");
     }
 
     public sealed record WidthFixture(decimal Amount, string Status);
