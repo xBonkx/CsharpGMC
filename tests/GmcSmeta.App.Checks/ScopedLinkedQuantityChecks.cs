@@ -15,6 +15,7 @@ internal static class ScopedLinkedQuantityChecks
     internal static void Run()
     {
         SuccessOrRefusal(null);SuccessOrRefusal(false);SuccessOrRefusal(true);
+        SuccessOrRefusal(null,text:true);SuccessOrRefusal(false,text:true);SuccessOrRefusal(true,text:true);
     }
 
     private static void WaitBounded(Func<bool> done,string operation)
@@ -29,7 +30,7 @@ internal static class ScopedLinkedQuantityChecks
         Console.WriteLine("LINKED_QTY_PHASE "+phase);Console.Out.Flush();
     }
 
-    private static void SuccessOrRefusal(bool? unknown)
+    private static void SuccessOrRefusal(bool? unknown,bool text=false)
     {
         static void Need(bool b,string detail){if(!b)throw new InvalidOperationException("LINKED_QTY_HELD "+detail);}
         static SqlWriteValue V(object? v)=>SqlWriteValue.From(v);
@@ -62,6 +63,11 @@ internal static class ScopedLinkedQuantityChecks
         h.Set("_scopedEstimateFinancial",basis);h.Set("_scopedIdentityCursor",h.Cursor);h.Set("_scopedEstimateIdentity",tree);h.Set("_scopedStructureIdentity",owner);
         h.Set("_scopedCells",NewNested("ScopedCells",[new Dictionary<long,SqlNoteWriteBaseline>(),new Dictionary<(long,string),SqlScopedNumericCell>(),new Dictionary<(long,string),SqlNoteWriteBaseline>()]));
         var grid=(DataGrid)h.Page.FindName("EstimateGrid");
+        if (text)
+        {
+            ScopedLinkedTextHeldChecks.Check(h,grid,doc,tree,unknown);
+            return;
+        }
         var column=grid.Columns.Single(c=>c.SortMemberPath=="qty");
         var A=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==31);var B=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==42);
         var C=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==53);

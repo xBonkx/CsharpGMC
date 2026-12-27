@@ -304,6 +304,17 @@ internal sealed class ScopedEnterHarness : IDisposable
             intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))){GeneratedIdentity=payload}));
     }
 
+    internal void AckIdentityText(SqlEstimateIdentityOriginal source,long id,string field,long beforeCatalog,long afterCatalog)
+    {
+        if(!pending.TryDequeue(out var held) || held.Command.Adapter is not SqlEstimateIdentityCommand writer ||
+            !writer.MatchesOrdinaryTextQueueOriginal(source,id,field))
+            throw new InvalidOperationException("No dispatched independent linked text.");
+        var intent=writer.Intent;
+        var payload=writer.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{id,new(beforeCatalog,afterCatalog)}});
+        held.Done.SetResult(new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(intent,
+            intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))){GeneratedIdentity=payload}));
+    }
+
     internal void AckNext() => Finish(true,false);
     internal void RejectNext(bool unknown=false,bool isolated=false) => Finish(false,unknown,isolated);
     private void Finish(bool ack,bool unknown,bool isolated=false)
