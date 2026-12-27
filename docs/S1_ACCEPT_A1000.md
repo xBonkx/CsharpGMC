@@ -3366,9 +3366,7 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1918"></a>
 
 - [ ] **A1918 Del: несколько явно выбранных комплектующих одного родителя в named ordinary КП - CODE READY.** Existing common native family planner/Resize/vector generated IDs/receipt/own inverse, root survives; exact formula/manual area and native retained witness, no cross-parent, foreign, signed/company/linked expansion. Core four focused cases PASS. Actual fresh indexed schema32 GmcSqlConcur_1defe4c0, exact named native Del two noncontiguous children/own Undo, full retained root/sibling/peer, two durable receipts, foreign inverse refused PASS; no replay. Earlier runner refused explicit admin setup before connection; fresh instance only. Physical Del/ПКМ/two clients and linked/collapsed m² separate.
-<a id="s01-accept-a1920"></a>
 
-- [ ] **A1920 Linked quantity mixed no-copy/copied roots: one native FIFO - CODE READY.** Same linked owner/checkpoint can offer both independently proven root shapes; no-copy opening without copied roots performs no extra SQL. Exact typed writer/own inverse per native range retained, terminal proofs both shapes before receipt use, otherwise complete readback, no repeated COMMIT. Core OneOpeningKeepsCopiedAndUncopiedRootsInOneSeriesWithDifferentNativeGuards PASS. Actual mixed WPF+SQL/two clients/≤50ms separate. Ninth real mixed native fixture RED: 2500 eligible, actual first86.17/B16.26ms, next editor23.47ms, two reserved/one accepted native awaiting first receipt, both leaf/group/footer before ACK exact. Strict guard blocked dynamic-or-unreviewed-exec at SqlWriteGeneratedIds.ReadPayloadCore→SqlEstimateIdentityCommand.ReadProof; exact preserved fixture later journal=0/CT=0, targeted root/root/rest-copy qty all original2 (read-only forensic), no mutation or retry. Existing mandatory slot reader route to address in next fresh pass. No Undo/Redo accepted.
 
 <a id="s01-accept-a1921"></a>
 
@@ -3388,3 +3386,18 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1928"></a>
 
 - [ ] **A1928 Del: два явных компонента двух корней в двух самостоятельных разделах - CODE READY.** Named ordinary unsigned owner, exact displayed section order+independent retained families, existing SqlSectionOrderOriginal/Resize/receipt/own inverse; no nested/third/ambiguous section, all original native fields retained or restored. Core scoped PASS, fresh indexed schema32 GmcSqlConcur_f5ec849d real `s1_named_kp_two_sections_native_del_own_undo_exact_receipts` PASS. Physical WPF selection and linked/company/other scope separate.
+<a id="s01-accept-a1930"></a>
+
+- [ ] **A1930 КП: exact native opening projection, set-based owner/root proof - CODE READY.** Exact measured D2C5446C5927F84B (2407 chars, offsets86–4972) = SqlPlainPositionRead.EstimateOpeningProjectionSql. Owner once + same Snapshot bounded native root set TOP sentinel, global parent/stage edges exact distinct blocked IDs; other per-root guards and overflow fallback unchanged. Pretest actual 2500×25 parity old587666 reads/5283ms CPU→1517/100ms. Fresh actual GmcSqlConcur_c3dd2e3c large first757.6/ready1273.6ms, final parity 62500 native ordered cells, old586246 reads/4714ms→794/102ms. All 167668 cells of four differential modes small/large exact, journal/CT0→0; one sample per case, no poll errors. Remaining risk opening.keyed cached wide grant86416KB used3592 despite no memory wait sampled; small linked owner exact zero eligible, new10266 reads/28ms vs old507/8ms. Next avoid owner-absent root scan and separate eligible keys from wide projection (no broad hints/guard weakening). CPU optimization proved, overall memory/linked latency not accepted as complete.
+
+<a id="s01-accept-a1931"></a>
+
+- [ ] **A1931 Linked quantity UI: одно полное literal proof вместо трёх - CODE READY.** Same checked raw FLOAT/quantity/formula JSON patch across existing UI preflight/reservation/preview; writer independent proof, same owner/row, reentrant WPF guard after callbacks, terminal/readback/Undo unchanged. Core one-bit/foreign row and controlled WPF held/reject/unknown PASS. Actual mixed A1920 two roots/own history PASS; first copied Enter85.68ms/first key61.89, plain23.39ms/next22.14, projection48.05ms after last Enter (prior178.51 in failed fixture). No claim cold/global≤50ms; further exact instrumentation needed.
+
+<a id="s01-accept-a1932"></a>
+
+- [ ] **A1932 Материалы без группировки: reuse exact total delta - CODE READY.** Flat non-KP sort, exact current publication, local input and return from other tab use existing TryApplyExactTotalDelta, no duplicate mechanism; stale/partial/precision mismatch old fallback. Mounted controlled WPF 2500/10000 roots, presentation_rows2500/10000→0, 2 native delta rows + hidden component, exact totals true, stale/partial refused and precision fallback PASS; actual SQL/two-client separately.
+
+<a id="s01-accept-a1933"></a>
+
+- [ ] **A1933 Del named ordinary KP: одиночный независимый корень с exact сохранённым соседом - CODE READY.** Existing common Resize/owner/receipt/native full retained peer and own inverse, only exactly one other independent root same section; no last, children/incoming/company/linked/signed/ambiguous. Fresh actual indexed SQL GmcSqlConcur_39485fda PASS `s1_named_kp_standalone_root_native_del_own_undo_foreign_peer_refused`: stale order refused journal0, restore exact native/ID/order, foreign peer note prevents later Redo with no lost data/extra receipt. Physical WPF/two-client and other forms separately.
