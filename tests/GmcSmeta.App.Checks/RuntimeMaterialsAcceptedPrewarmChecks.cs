@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
@@ -184,14 +185,17 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
     private static int RunCleanCompany(EstimateView page,string connection,string nonce,int document,string mode)
     {
         const int twin=20066,positionCount=1248;
-        const string database="GmcSmetaPilot_TxMeasure_20261228PaletteProbe1",deployment="c1dfcbed4d6a46c5adcb736c44e8c6bf";
-        var guid=Guid.Parse("e3a3c2ca-e8e4-4dba-b311-98ec5ebfe6f3");
-        var epoch=Guid.Parse("8cdf5b5e-3b73-456e-a31c-2a12541b3f71");
-        bool fixedMode=mode=="fixed";
+        bool inputMode=mode=="input",fixedMode=mode is "fixed" or "input";
+        string database=inputMode?"GmcSmetaPilot_TxMeasure_20261228CompanyCleanInput1":"GmcSmetaPilot_TxMeasure_20261228PaletteProbe1";
+        string deployment=inputMode?"0fe63b711a66470f94d13604276db312":"c1dfcbed4d6a46c5adcb736c44e8c6bf";
+        var guid=Guid.Parse(inputMode?"6c63bb79-d7ca-4fae-81f0-35e887b39b6b":"e3a3c2ca-e8e4-4dba-b311-98ec5ebfe6f3");
+        var epoch=Guid.Parse(inputMode?"be40dc8a-b66e-4972-9d55-4348655dffb4":"8cdf5b5e-3b73-456e-a31c-2a12541b3f71");
+        string AttemptPath()=>System.IO.Path.Combine(System.IO.Path.GetTempPath(),"GmcSmeta-CompanyCleanInput-"+guid.ToString("N")+".once");
         var selectors=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"GMC_INPUT_DISPOSABLE_COPY",
             "GMC_INPUT_DATABASE_GUID","GMC_INPUT_MATERIALS_ACCEPTED_PREWARM","GMC_INPUT_MATERIALS_CLEAN_PREWARM",
             "GMC_INPUT_MATERIALS_CLEAN_PREWARM_COMPANY"};
-        Need(mode is "baseline" or "fixed" && document==twin &&
+        Need(mode is "baseline" or "fixed" or "input" && document==twin &&
+            (!inputMode||Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&!System.IO.File.Exists(AttemptPath()))&&
             Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
             Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_ACCEPTED_PREWARM")=="1" &&
             Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_CLEAN_PREWARM")=="1" &&
@@ -342,16 +346,133 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
                     full==(fixedMode?1:2)&&reused==(fixedMode?1:0)&&retains==(fixedMode?1:0),
                     "native document, current worker terms or exact trace count differs");
                 Console.WriteLine($"COMPANY_CLEAN_PREWARM_RESULT mode={mode} doc={twin} natural_gap=True full_reads={full} retained={retains} guarded_reuse={reused} exact_all_roles=True refs={refs} same_checkpoint=True raw_document_unchanged=True worker_admission_owner_terms=True visible={visible.Length} journal=0 ready_ms={ms:F1} pass=True");
+                if(inputMode)ExerciseRetainedPrice(grid,currentData,original.Graph,before.Digest,currentCursor!);
             }
             catch(Exception ex){failure=ex;}
             finally{done=true;}
         };
         SelectNaturalCompletedPrewarm(page,task,exercise,()=>done);
-        if(failure is not null)throw new InvalidOperationException("Company clean prewarm scenario failed or was not exercised; no writes",failure);
+        if(failure is not null)throw new InvalidOperationException(inputMode?
+            "Company clean prewarm input scenario failed; never replay":"Company clean prewarm scenario failed or was not exercised; no writes",failure);
         return 0;
 
-        (SqlWriteFeedCursor Cursor,long Journal,int PositionCount,string Digest,bool WorkerTerms) ReadNativeImage(
-            SqlLinkedFinancialGraph.Snapshot? graph=null,SqlPositionFeedFields? fields=null) =>
+        // A separate fresh fixture only: one real literal sale and its own
+        // toolbar inverse after the actual retained complete native packet.
+        void ExerciseRetainedPrice(DataGrid grid,CostMaterialsData source,SqlLinkedFinancialGraph.Snapshot graph,
+            string originalDigest,SqlWriteFeedCursor initialCursor)
+        {
+            const long root=57339,system=32564;
+            const double oldPrice=152d,newPrice=153.25d;
+            const string input="153.25";
+            var price=new SqlWriteTarget(SqlWriteEntity.Position,root,"price");
+            var formulas=new SqlWriteTarget(SqlWriteEntity.Position,root,"formulas");
+            var map=SqlWriteValue.From("{}");
+            var session=(Guid)State("_scopedSession")!;
+            bool Failed()=>State("_scopedUnresolved") is not null||State("_saveError") is not null||
+                State("_serverConflict") is true||page.HasCellRecovery;
+            bool Ready()=>!Failed()&&State("_scopedSession") is Guid active&&active==session&&
+                Equals(State("_visibleEstimateMode"),"materials")&&Equals(native,State("_scopedStructureIdentity"))&&
+                !page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress&&
+                Equals(State("_materialsRevision"),page.ServerRevision)&&
+                State("_scopedCursor") is SqlWriteFeedCursor owner&&State("_scopedMaterialsCursor") is SqlWriteFeedCursor cost&&
+                cost.IsSameCompletedCheckpoint(owner);
+            (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(string key)=>
+                State(key) is IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> history?history.ToArray():[];
+            RuntimeKpPhaseMenuChecks.Native NativeGraph()=>RuntimeKpPhaseMenuChecks.ReadStandaloneNative(connection,nonce,database,guid,epoch,
+                document:twin,objectId:10016,positions:positionCount);
+            EstimateView.MaterialsRow Row()=>grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.PositionId==root&&
+                !r.IsSub&&!r.IsSystemHeader&&!r.IsGroup&&!r.IsWork);
+            bool Display(double expected)
+            {
+                if(State("_materialsData") is not CostMaterialsData data)return false;
+                var row=Row();var p=data.Positions.Single(n=>n.Id==root);
+                var value=MaterialsProjection.Position(p);
+                return ReferenceEquals(row.Source,p)&&p.Qty==2m&&p.Price==Money.FromDouble(expected)&&
+                    p.Plan==52m&&p.Fact is null&&p.NativeProcurementId is >0&&
+                    p.NativeReadValues?.SalePair is {} raw&&SqlWriteValue.From(2d).MatchesNative(raw.Qty)&&
+                    SqlWriteValue.From(expected).MatchesNative(raw.Price)&&
+                    row.PriceText==Money.Format(p.Price)&&row.PendingAmountText==Money.Format(value.Amount)&&
+                    row.PendingPurchaseAmount==(value.CostSum is decimal cost?Money.Format(cost):"");
+            }
+            var item=source.Positions.Single(p=>p.Id==root);
+            bool Raw(string field,object? value)=>graph.Cells.TryGetValue(new(SqlWriteEntity.Position,root,field),out var actual)&&actual.MatchesNative(value);
+            Need(Ready()&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&
+                ReferenceEquals(source,State("_materialsData"))&&initialCursor.IsSameCompletedCheckpoint((SqlWriteFeedCursor)State("_scopedCursor")!)&&
+                item is {SystemId:system,ParentId:null,IsAreaSummary:false,Work:false,Qty:2m,Price:152m,Plan:52m,Fact:null,NativeProcurementId:>0}&&
+                Raw("system_id",system)&&Raw("parent_id",null)&&Raw("stage_src",null)&&Raw("out_of_kp",false)&&
+                Raw("qty",2d)&&Raw("price",oldPrice)&&Raw("purchase_price",52d)&&Raw("formulas","{}")&&
+                !graph.Cells.Any(p=>p.Key.Entity==SqlWriteEntity.Position&&p.Key.Field is ("parent_id" or "stage_src")&&p.Value.MatchesNative(root))&&
+                Display(oldPrice),"exact retained ordinary positive sale root preimage missing; no gesture");
+            var exactBefore=NativeGraph();
+            var otherBefore=ReadNativeImage(requiredFloor:initialCursor,omitPriceFor:root);
+            Need(exactBefore.Journal==0&&exactBefore.Cursor.IsSameCompletedCheckpoint(initialCursor)&&
+                SqlLinkedFinancialGraph.Same(graph,exactBefore.Graph)&&otherBefore.Journal==0&&
+                otherBefore.SelectedPrice?.MatchesNative(oldPrice)==true&&otherBefore.PositionCount==positionCount,
+                "exact native graph and selected raw price needed before gesture");
+            var row=Row();
+            var column=grid.Columns.Single(c=>c.Visibility==Visibility.Visible&&!c.IsReadOnly&&
+                (RuntimeInputBurstChecks.NativeField("Materials",c.SortMemberPath)=="price"||
+                 RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")=="price"));
+            grid.ScrollIntoView(row,column);grid.UpdateLayout();
+            var cell=ScopedEnterHarness.VisibleCell(grid,row,column);
+            Need(cell is not null&&Ready()&&ReferenceEquals(row.Source,item),"actual retained physical price cell unavailable");
+            using(var marker=new System.IO.FileStream(AttemptPath(),System.IO.FileMode.CreateNew,System.IO.FileAccess.Write,System.IO.FileShare.Read))
+            {marker.Write(System.Text.Encoding.UTF8.GetBytes($"{DateTime.UtcNow:O} root={root} exact retained price; no replay"));marker.Flush(true);}
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            GridEditingChecks.Click(cell!,1);
+            var typed=GridEditingChecks.TypeAtCell(cell!,input[..1]);
+            var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
+            double firstMs=clock.Elapsed.TotalMilliseconds;
+            Need(typed.Handled&&editor is {IsReadOnly:false,IsKeyboardFocusWithin:true}&&editor.Text==input[..1]&&
+                ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,column),"actual retained first symbol refused; no retry");
+            TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,input[1..]));
+            Need(NumberText.Parse(editor!.Text)==Money.FromDouble(newPrice),"actual retained price editor changed input; no retry");
+            clock.Restart();ScopedEnterHarness.Enter(grid);double enterMs=clock.Elapsed.TotalMilliseconds;
+            var immediate=Row().PriceText==Money.Format(Money.FromDouble(newPrice))&&
+                Row().PendingAmountText==Money.Format(Money.Amount(2m,Money.FromDouble(newPrice)));
+            Program.PumpUntil(()=>Failed()||Ready()&&History("_scopedUndo").Length==1,"retained company own sale terminal");
+            Need(Ready()&&History("_scopedUndo").Length==1&&History("_scopedRedo").Length==0,"retained sale unresolved; no retry");
+            var own=new HashSet<Guid>();
+            void Receipt((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,bool inverse)
+            {
+                var receipt=SqlWriteReceipt.RequireConfirmed(session,step.Command.Intent,step.Result);
+                Need(step.Command.Adapter is SqlFinancialGraphCommand&&own.Add(step.Command.Intent.OperationId)&&
+                    receipt.GeneratedIdentity is null&&receipt.Changes.Count==2&&receipt.Changes.Any(c=>c.Target==price)&&
+                    receipt.Changes.Any(c=>c.Target==formulas)&&receipt.Changes.All(c=>
+                        c.Target==price?c.Before.MatchesNative(inverse?newPrice:oldPrice)&&c.After.MatchesNative(inverse?oldPrice:newPrice):
+                        c.Target==formulas&&c.Before.Equals(map)&&c.After.Equals(map)),"exact own scalar/formula receipt missing; no replay");
+                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+                RuntimeInlineGroupedStageChecks.VerifyJournal(conn,null,session,step.Command.Intent,step.Result);
+            }
+            var forward=History("_scopedUndo").Single();Receipt(forward,false);
+            var expected=exactBefore.Graph.ProjectCell(forward.Command.Intent.Changes.Single(c=>c.Target==price));
+            var after=NativeGraph();
+            var live=(SqlWriteFeedCursor)State("_scopedCursor")!;
+            var otherAfter=ReadNativeImage(requiredFloor:live,omitPriceFor:root);
+            Need(after.Journal==1&&after.Cursor.IsSameCompletedCheckpoint(live)&&SqlLinkedFinancialGraph.Same(expected,after.Graph)&&
+                otherAfter.Journal==1&&otherAfter.Digest==otherBefore.Digest&&otherAfter.PositionCount==positionCount&&
+                otherAfter.SelectedPrice?.MatchesNative(newPrice)==true&&Display(newPrice),
+                "exact selected sale-only native postimage and display differ; no undo");
+            Console.WriteLine($"COMPANY_CLEAN_INPUT_FORWARD root={root} native_graph={after.Graph.Cells.Count} other_fields_and_procurement_unchanged=True own_receipt=True immediate={immediate} first_ms={firstMs:F3} enter_ms={enterMs:F3} journal=1");
+            Need(page.FindName("UndoButton") is Button {IsEnabled:true,IsVisible:true},"actual own toolbar Undo unavailable");
+            CostTabToolbarChecks.Click((Button)page.FindName("UndoButton"));
+            Program.PumpUntil(()=>Failed()||Ready()&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==1,
+                "retained company own sale Undo");
+            Need(Ready()&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==1,"retained own Undo unresolved; no retry");
+            Receipt(History("_scopedRedo").Single(),true);
+            var restored=NativeGraph();var restoredFloor=(SqlWriteFeedCursor)State("_scopedCursor")!;
+            var rawRestored=ReadNativeImage(requiredFloor:restoredFloor);
+            Need(restored.Journal==2&&restored.Cursor.IsSameCompletedCheckpoint(restoredFloor)&&
+                SqlLinkedFinancialGraph.Same(exactBefore.Graph,restored.Graph)&&rawRestored.Journal==2&&
+                rawRestored.Digest==originalDigest&&rawRestored.PositionCount==positionCount&&own.Count==2&&Display(oldPrice),
+                "exact own inverse native document, graph or display differs");
+            Console.WriteLine($"COMPANY_CLEAN_INPUT_UNDO root={root} native_graph={restored.Graph.Cells.Count} exact_full_native_restore=True procurement_unchanged=True own_receipts={own.Count} immediate={immediate} journal=2");
+            Need(immediate,"retained price was not painted immediately; exact own native Undo already restored");
+            Console.WriteLine("PASS COMPANY_CLEAN_INPUT real_editor=True immediate=True exact_native_restore=True journal=2");
+        }
+
+        (SqlWriteFeedCursor Cursor,long Journal,int PositionCount,string Digest,bool WorkerTerms,SqlWriteValue? SelectedPrice) ReadNativeImage(
+            SqlLinkedFinancialGraph.Snapshot? graph=null,SqlPositionFeedFields? fields=null,SqlWriteFeedCursor? requiredFloor=null,long? omitPriceFor=null) =>
             SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
             {
                 SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce,ct);
@@ -368,13 +489,13 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
                     Need(verify.ExecuteScalar() is true,"wrong native database/deployment");
                 }
                 var point=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct);
-                Need(!point.HistoryLost&&point.MatchesDisplayFloor(floor!,kinds),"native company checkpoint differs");
+                Need(!point.HistoryLost&&point.MatchesDisplayFloor(requiredFloor??floor!,kinds),"native company checkpoint differs");
                 var owner=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,twin,ct,renameAndOrder:true);
                 Need(owner==native,"native current company identity differs");
                 long journal;
                 using(var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations",conn,tx))
                     journal=Convert.ToInt64(cmd.ExecuteScalar(),CultureInfo.InvariantCulture);
-                int positions=0;
+                int positions=0;SqlWriteValue? selectedPrice=null;
                 using var read=new SqlCommand("""
                     SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc ORDER BY p.id;
                     SELECT pr.* FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc ORDER BY pr.id;
@@ -394,8 +515,13 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
                             {
                                 if(result==0)positions++;
                                 writer.Write(true);
+                                bool selected=result==0&&omitPriceFor is long id&&SqlInteger.ReadInt64(reader,reader.GetOrdinal("id"))==id;
                                 for(int i=0;i<reader.FieldCount;i++)
-                                {writer.Write(reader.GetName(i));SqlNativeValueWitness.WriteEvidence(writer,reader,i,ct);}
+                                {
+                                    var name=reader.GetName(i);writer.Write(name);
+                                    if(selected&&name=="price")selectedPrice=SqlWriteValue.From(reader.IsDBNull(i)?null:reader.GetValue(i));
+                                    else SqlNativeValueWitness.WriteEvidence(writer,reader,i,ct);
+                                }
                             }
                             writer.Write(false);
                             Need(reader.NextResult()==(result<3),"native image result shape differs");
@@ -405,7 +531,8 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
                 bool worker=graph is null||fields is {} admitted&&
                     SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn,tx,admitted,ct)&&
                     SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,graph,ct);
-                return (point.Cursor,journal,positions,digest,worker);
+                Need(omitPriceFor is null||selectedPrice is not null,"exact selected native scalar missing");
+                return (point.Cursor,journal,positions,digest,worker,selectedPrice);
             },default).GetAwaiter().GetResult();
     }
 
