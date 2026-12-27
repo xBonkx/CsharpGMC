@@ -10,12 +10,22 @@ internal sealed partial class SqlEstimateIdentityCommand
     // Stable top-to-bottom order for the receipt; the native preimage owns each
     // procurement's actual parent and its original PK (a separate ID namespace).
     private sealed record PositionRemoval(long[] Ids,long[] ProcurementIds,long[] RetainedIds);
-    private sealed record PositionRemovalSelection(HashSet<long> Physical,long[] Retained);
+    internal sealed record PositionRemovalSelection(HashSet<long> Physical,long[] Retained);
     internal bool IsPositionRemoval => resize?.Removal is not null;
 
     internal static bool SupportsPositionRemoval(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,
         IReadOnlyList<long> ids) =>
         PositionRemovalMembers(identity,financial,ids) is not null;
+
+    // The named ordinary КП form has the same physical family, but is not
+    // the legacy empty-form Excel owner. Start with one direct child: this
+    // guarantees a surviving root and the exact retained-financial witness
+    // required by the existing Resize writer for a nonlegacy owner.
+    internal static bool SupportsPositionRemovalOwner(SqlEstimateIdentityOriginal identity,IReadOnlyList<long> ids) =>
+        identity.Owner is { Schema32Fixture:true,Kind:"kp",Form:"" or "kp",Locked:false,StageOf:null,AgreementId:null,
+            BaseContractId:null,AnnexNumber:"" } && identity.EstimateCells &&
+        (identity.Owner.Form=="" || identity.Owner.CompanyId is null && SupportsExcelReplacementOwner(identity) &&
+            ids.Count==1 && identity.Rows.TryGetValue(ids[0],out var row) && row.Parent.HasValue);
 
     // Legacy Del owns an explicit selection and its direct children, never the
     // unselected parent of a selected child. Keep those live relatives in
@@ -24,11 +34,21 @@ internal sealed partial class SqlEstimateIdentityCommand
         IReadOnlyList<long> ids)
     {
         if(ids.Count is <1 or >EstimateDragPlan.MaxPositions ||
-            identity.Owner is not { Schema32Fixture:true,Kind:"kp",Form:"",Locked:false,StageOf:null,AgreementId:null,
-                BaseContractId:null,AnnexNumber:"" } || !identity.EstimateCells ||
+            !SupportsPositionRemovalOwner(identity,ids) ||
             financial.HistoricalSale is not null || !financial.EstimateCells || identity.Owner!=financial.Identity ||
             identity.Nonce!=financial.FixtureNonce || financial.Graph.OwnerId!=identity.Owner.ContractId ||
             financial.Graph is not {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false} && DependentReplacement(financial.Graph))return null;
+        var plan=PlanPositionRemovalFamily(identity,financial.Graph.Cells,ids);
+        // The pure family plan is not SQL admission. Surviving families must
+        // still be bound to the complete, independent native graph.
+        return plan is {Retained.Length:>0} &&
+            (financial.Graph is not {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false} ||
+                DependentReplacement(financial.Graph) || financial.SummaryLink is not null) ? null : plan;
+    }
+
+    internal static PositionRemovalSelection? PlanPositionRemovalFamily(SqlEstimateIdentityOriginal identity,
+        IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> cells,IReadOnlyList<long> ids)
+    {
         static bool Ordinary(SqlEstimateIdentityOriginal.Row row) => row is
             {Id:>0,System:>0,SourceOwner:null,StageSource:null,Outside:false} &&
             row.Extra.Value is (null or string) && OrdinarySummaryGroupMetadata(row.Extra.Value as string);
@@ -44,10 +64,6 @@ internal sealed partial class SqlEstimateIdentityCommand
             if(!chosen.Contains(parent))retainedRoots.Add(parent);
         }
         if(retainedRoots.Count==0 && !ids.Any(identity.HasChildren))return new(chosen,[]);
-        // A surviving family has its own exact financial witness. Never
-        // infer its operands from partial/linked graphs or collapsed rows.
-        if(retainedRoots.Count!=0 && (financial.Graph is not {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false} ||
-            DependentReplacement(financial.Graph) || financial.SummaryLink is not null))return null;
         var physical=new HashSet<long>(chosen);
         var retained=new HashSet<long>(retainedRoots);
         // On an ordinary physical row, manual area is a per-unit display
@@ -61,7 +77,6 @@ internal sealed partial class SqlEstimateIdentityCommand
             // КП freezes temporary cell picks into arithmetic on save. Reuse
             // the order/copy grammar, with native FLOATs from this very graph;
             // it rejects stale results, reference tokens and child sale/СМР.
-            var cells=financial.Graph.Cells;
             bool Float(string field,out double? number)
             {
                 number=null;

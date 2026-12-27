@@ -1,0 +1,89 @@
+using GmcSmeta.Core.Db;
+using Row=GmcSmeta.Core.Db.SqlEstimateIdentityOriginal.Row;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ScopedNamedKpPositionRemovalTests
+{
+    private const string Nonce="abcdef0123456789abcdef0123456789";
+    private static readonly SqlSectionIdentity Owner=new(12,14,Guid.NewGuid(),"kp","kp",
+        null,null,null,"",null,null,null,false,true);
+    private static Row Native(long id,long? parent=null) =>
+        new(id,17,parent,null,false,SqlWriteValue.From("Воздуховод"),SqlWriteValue.From("м"),
+            SqlWriteValue.From(null),SqlWriteValue.From(6d),SqlWriteValue.From(1.25d),SqlWriteValue.From(null),
+            SqlWriteValue.From("""{"qty":"=2*3"}"""));
+    private static SqlEstimateIdentityOriginal Original(SqlSectionIdentity owner,bool estimateCells=true) =>
+        new(Nonce,owner,[Native(1),Native(2,1),Native(3,1)]){EstimateCells=estimateCells};
+
+    [Fact]
+    public void NamedOrdinaryKpAdmitsOneDirectChildOwnerButNotRootGroupOrSpecialForm()
+    {
+        var named=Original(Owner);
+        Assert.True(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(named,[2]));
+        foreach(var ids in new long[][]{[],[1],[2,3],[1,2],[9]})
+            Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(named,ids));
+        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(Original(Owner,false),[2]));
+        foreach(var owner in new[]{
+            Owner with {Form="general"},Owner with {Form="main"},Owner with {Locked=true},
+            Owner with {Kind="main"},Owner with {Kind="dop"},Owner with {CompanyId=5},
+            Owner with {StageOf=23},Owner with {AgreementId=25},Owner with {BaseContractId=26},
+            Owner with {AnnexNumber="1"},Owner with {ParentKind="main"}})
+            Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(Original(owner),[2]));
+        // Preserve the existing empty-form eligibility; this is not a new
+        // contract-level permission for other forms or special documents.
+        Assert.True(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(Original(Owner with {Form=""}),[1]));
+    }
+
+    private static Dictionary<SqlWriteTarget,SqlWriteValue> Cells(SqlEstimateIdentityOriginal identity)
+    {
+        var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
+        foreach(var row in identity.Rows.Values)
+        {
+            void Cell(string field,object? value)=>cells.Add(new(SqlWriteEntity.Position,row.Id,field),SqlWriteValue.From(value));
+            Cell("qty",6d); Cell("price",row.Parent is null?10d:0d); Cell("purchase_price",2d);
+            Cell("work_price",null); Cell("formulas",row.Formulas.Value);
+        }
+        return cells;
+    }
+
+    [Fact]
+    public void LocalFormulaAndManualAreaChildPlanOwnsOnlySelectedNativeIdAndRetainsFamily()
+    {
+        var identity=Original(Owner);
+        var cells=Cells(identity);
+        var plan=Assert.IsType<SqlEstimateIdentityCommand.PositionRemovalSelection>(
+            SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,[2]));
+        Assert.Equal(new long[]{2},plan.Physical.Order().ToArray());
+        Assert.Equal(new long[]{1,3},plan.Retained);
+        var key=new SqlWriteTarget(SqlWriteEntity.Position,3,"qty");
+        cells[key]=SqlWriteValue.From(double.BitIncrement(6d));
+        Assert.Null(SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,[2]));
+        cells[key]=SqlWriteValue.From(6d);
+        foreach(var changed in new[]{
+            identity.Rows[3] with {Extra=SqlWriteValue.From("""{"m2_sys":17,"m2_order":1}""")},
+            identity.Rows[3] with {Formulas=SqlWriteValue.From("""{"qty":"=@2"}""")},
+            identity.Rows[3] with {Parent=2},
+            identity.Rows[3] with {StageSource=88}})
+        {
+            var changedIdentity=new SqlEstimateIdentityOriginal(Nonce,Owner,[identity.Rows[1],identity.Rows[2],changed])
+                {EstimateCells=true};
+            Assert.Null(SqlEstimateIdentityCommand.PlanPositionRemovalFamily(changedIdentity,Cells(changedIdentity),[2]));
+        }
+    }
+
+    [Fact]
+    public void NamedChildStillRequiresCompleteNativeGraphAndCannotUseSyntheticFormulaMap()
+    {
+        var identity=Original(Owner);
+        var cells=Cells(identity);
+        // Real arithmetic and manual area in the source rows are not enough:
+        // the nonlegacy owner needs the native, same-checkpoint financial graph.
+        Assert.True(new SqlPositionOrderOriginal.ColorFormulaNative(2,true,"""{"qty":"=2*3"}""",6d,0d,2d,null).IsLocal);
+        Assert.False(new SqlPositionOrderOriginal.ColorFormulaNative(2,true,"""{"qty":"=2*3"}""",6.01d,0d,2d,null).IsLocal);
+        Assert.False(new SqlPositionOrderOriginal.ColorFormulaNative(2,true,"""{"qty":"=@3"}""",6d,0d,2d,null).IsLocal);
+        var graph=new SqlLinkedFinancialGraph.Snapshot(Owner.ContractId,cells);
+        var financial=new SqlFinancialGraphOriginal(Nonce,Owner,graph){EstimateCells=true};
+        Assert.False(graph.HasCompleteNativeSnapshot);
+        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemoval(identity,financial,[2]));
+    }
+}
