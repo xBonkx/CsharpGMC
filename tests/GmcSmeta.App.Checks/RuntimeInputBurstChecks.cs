@@ -453,6 +453,8 @@ internal static class RuntimeInputBurstChecks
             window.InitializeWorkspaceNavigation(); window.Show();
             var init=window.InitializeWorkspaceAsync(offerRetry:false); Program.PumpUntil(()=>init.IsCompleted,"runtime workspace");
             if(!init.GetAwaiter().GetResult()) throw new Exception("Workspace failed");
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TwinDocumentNavFlag)=="1")
+                return RuntimePhysicalInputChecks.RunTwinDocumentNavigation(window,cs,lease.Nonce,document,lease.Documents.ToArray());
             if(cacheEviction)return RuntimeScopedCacheEvictionChecks.Run(window,cs,lease.Nonce,document);
             if(naturalOpening)return RuntimeNaturalOpeningSupersessionChecks.Run(window,cs,lease.Nonce,document);
             if(kpNumberMenu)return RuntimeKpNumberMenuChecks.Run(window,cs,lease.Nonce,document);
