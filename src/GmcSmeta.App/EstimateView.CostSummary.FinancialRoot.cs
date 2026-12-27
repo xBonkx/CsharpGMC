@@ -372,6 +372,53 @@ public partial class EstimateView
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Plans,SqlMaterialMarkupOriginal Operand,
         CostSummaryData Data,CostSummaryRow Native,SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous);
 
+    private sealed record CostCurrentSummaryQuantityRole(ScopedFinancialBasis Financial,
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Plans,SqlMaterialMarkupOriginal Operand,
+        CostSummaryData Data,CostSummaryRow Native)
+    {
+        internal bool Matches(CostCurrentSummaryQuantityRole? other) => other is not null &&
+            ReferenceEquals(Financial,other.Financial) && ReferenceEquals(Plans,other.Plans) &&
+            ReferenceEquals(Operand,other.Operand) && ReferenceEquals(Data,other.Data) && ReferenceEquals(Native,other.Native);
+    }
+
+    // Same exact current-cost admission as the selected sale/plan writer,
+    // but no parent FIFO lease and no generic formula/area quantity fallback.
+    private CostCurrentSummaryQuantityRole? CostCurrentSummaryQuantity(SummaryRow row,string column,EstimateDocument estimate)
+    {
+        if(column!="qty" || estimate.Locked || !ScopedSummaryInputReady(estimate) ||
+            _scopedWritePending || _scopedConfirmedReadback is not null || _inputReadback is not null ||
+            _financialRootPassive is not null || _scopedReadNonce is not {} nonce ||
+            _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered || !SummaryDisplayOwnerCurrent ||
+            _summarySalePreviewOwner is not null || _summaryMoneyDrafts.Count!=0 || _summaryPaintedGroups.Count!=0 ||
+            row is not {Kind:"pos",IsTransport:false,IsWork:false,HasKids:false,IsFact:false,
+                SupplierGroupKey:null,SupplierMixed:false,MemberIds:[var id]} || id<=0 || id!=row.PositionId ||
+            !SummaryRowMounted(row) || _scopedEstimateIdentity is not {} identity ||
+            !identity.Rows.TryGetValue(id,out var parentRow) || SqlEstimateIdentityOriginal.Summary(parentRow) ||
+            identity.HasChildren(id) || _scopedSummaryNumbers?.Numbers.ContainsKey((id,"qty"))==true ||
+            _scopedSummaryCursor is not {IsPartial:false} cursor || _scopedSummaryFinancial is not {} cost ||
+            !CostCurrentPriceOwner(cost,cursor,_scopedCursor,_summaryFeedObserved,_summaryFeedBasis,_summaryFeedObserved,
+                _summaryFeedKinds,nonce,_sqlConnectionString,_scopedSession) ||
+            _costSummaryData is not {} data ||
+            !CostRowPreview.TryGetUniqueById(SummaryDisplayLookup(data).Rows,id,SqlServerCostSummary.PreviewRowId,out var native) ||
+            native is not {ProcurementIdentityKnown:true,NativeProcurementId:>0,Fact:false,FactPrice:null,Kids:false,Work:false,
+                NativeComponents:{Complete:true,Count:0}} ||
+            native.SystemId!=row.SystemId || native.Name!=row.Name || native.Unit!=row.Unit || native.Supplier!=row.SupplierRaw ||
+            NumberText.QtyText(native.Qty)!=row.QtyRaw || SummaryMoneyDisplay.Unit(native.UPrice,false,true).Raw!=row.PriceUnitRaw ||
+            SummaryMoneyDisplay.Unit(native.UCost,false,false,forceMissing:native.NoCost).Raw!=row.CostUnitRaw ||
+            native.Plan!=native.UCost || _scopedSummaryPlans is not {} plans || !plans.TryGetValue(id,out var operand) ||
+            cost.FinancialRoots is not {} series || !series.Operands.TryGetValue(id,out var proved) ||
+            !ReferenceEquals(operand,proved) || !series.CanReserve(cost.Original,id,"qty") ||
+            operand.ProcurementId!=native.NativeProcurementId || operand.Fact.Value is not null ||
+            operand.Plan.Identity.SystemId!=native.SystemId || (operand.Plan.Identity.Name.Value as string??"")!=native.Name ||
+            (operand.Plan.Identity.Unit.Value as string??"")!=native.Unit || SummaryPlanDisplay(operand.Plan.Price)!=native.Plan ||
+            native.NativeReadValues?.SalePair is not {} raw || !operand.Sale.Price.MatchesNative(raw.Price) ||
+            operand.Quantity?.MatchesNative(raw.Qty)!=true ||
+            native.NativeCostValues is not {SupplierKnown:true} costs || !costs.MatchesBefore("purchase_price",operand.Plan.Price) ||
+            !costs.MatchesBefore("cost_price",operand.Fact) ||
+            SqlFormulaKeyEvidence.Read(operand.Plan.Formulas,"qty").Value is not null)return null;
+        return new(cost,plans,operand,data,native);
+    }
+
     // One ordinary physical row with an exact procurement witness and SQL NULL fact.
     // The financial graph, typed plan operand and displayed cost row must all
     // belong to the same current publication. Group selectors are not roots.

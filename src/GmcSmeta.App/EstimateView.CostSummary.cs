@@ -1792,6 +1792,7 @@ public partial class EstimateView
         if (SummaryFinancialRoot(row,column,estimate) is not null) return true;
         if (ScopedSummarySingleWorkBasis(row, column, estimate) is not null) return true;
         if (ScopedSummaryCompanyQuantityBasis(row, column, estimate) is not null) return true;
+        if (CostCurrentSummaryQuantity(row,column,estimate) is not null) return true;
         if (ScopedSummarySingleSaleBasis(row, column, estimate) is not null ||
             ScopedSummarySinglePlanOriginal(row, column, estimate) is not null) return true;
         if(column=="markup" && OrdinarySummaryMarkupRow(row,_summaryMode) && ScopedSummaryInputReady(estimate) &&
@@ -2046,6 +2047,7 @@ public partial class EstimateView
     {
         internal string? NativeLiteral { get; set; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
+        internal CostCurrentSummaryQuantityRole? CostCurrentQuantity { get; init; }
         internal SummaryFinancialRootOffer? FinancialRoot { get; init; }
         internal Guid Session { get; init; }
         internal string? SingleWorkSupplier { get; init; }
@@ -2172,8 +2174,10 @@ public partial class EstimateView
         CaptureCostCurrentLiteralPrice(ScopedSummaryInlineEdit edit,string input)
     {
         var sale=edit.Field=="m_uprice";
-        if(edit.Field is not ("m_uprice" or "m_ucost") || edit.FinancialRoot is not null ||
-            (sale?edit.SinglePlanOriginal is not null:edit.SinglePlanOriginal is null) || edit.IsComplexGroup ||
+        var quantity=edit.Field=="qty";
+        if(edit.Field is not ("m_uprice" or "m_ucost" or "qty") || edit.FinancialRoot is not null ||
+            (quantity?edit.CostCurrentQuantity is null || edit.SinglePlanOriginal is not null || edit.CompanyQuantityBasis is not null:
+                edit.CostCurrentQuantity is not null || (sale?edit.SinglePlanOriginal is not null:edit.SinglePlanOriginal is null)) || edit.IsComplexGroup ||
             _estimate is not {} document || !ScopedSummaryInputReady(document) || !ScopedSummaryInlineAdmissionCurrent(edit) ||
             _summaryMode!="kp" || _summarySort!="kp" || !edit.Unfiltered || !ScopedSummaryUnfiltered ||
             _summarySalePreviewOwner is not null || _summaryMoneyDrafts.Count!=0 || _summaryPaintedGroups.Count!=0 ||
@@ -2193,7 +2197,14 @@ public partial class EstimateView
             (operand.Plan.Identity.Unit.Value as string??"")!=row.Unit || SummaryPlanDisplay(operand.Plan.Price)!=row.Plan ||
             row.NativeReadValues?.SalePair is not {} raw || !operand.Sale.Price.MatchesNative(raw.Price) ||
             operand.Quantity?.MatchesNative(raw.Qty)!=true)return null;
-        if(sale)
+        if(quantity)
+        {
+            if(edit.CostCurrentQuantity is not {} opened ||
+                !opened.Matches(CostCurrentSummaryQuantity(edit.Row,edit.Field,document)) ||
+                !ReferenceEquals(opened.Financial,cost) || !ReferenceEquals(opened.Plans,plans) ||
+                !ReferenceEquals(opened.Operand,operand) || !ReferenceEquals(opened.Native,row))return null;
+        }
+        else if(sale)
         {
             if(!ReferenceEquals(cost,ScopedSummarySingleSaleBasis(edit.Row,edit.Field,document)))return null;
         }
@@ -2203,7 +2214,7 @@ public partial class EstimateView
             !costs.MatchesBefore("cost_price",operand.Fact))return null;
         if(CaptureCostCurrentPriceTicket(cost,edit.Cursor,edit.Owner,edit.Observed,_summaryFeedBasis,_summaryFeedObserved,
                 _summaryFeedKinds,edit.Nonce,edit.Connection,edit.Session,id,operand,row.NativeProcurementId,row.Qty,
-                sale?"price":"purchase_price",input) is not {} ticket)return null;
+                quantity?"qty":sale?"price":"purchase_price",input) is not {} ticket)return null;
         return (plans,ticket);
     }
 
@@ -2212,13 +2223,15 @@ public partial class EstimateView
     {
         var ids = edit.MemberIds;
         var session = _scopedSession;
-        var graphField = edit.Field is "w_ucost" or "w_usell" ? ScopedSummaryNumericField(edit.Field)! :
+        var quantity=edit.CostCurrentQuantity;
+        var graphField = quantity is not null ? "qty" : edit.Field is "w_ucost" or "w_usell" ? ScopedSummaryNumericField(edit.Field)! :
             edit.SinglePlanOriginal is null ? "price" : "purchase_price";
         var field = native?.Field ?? graphField;
         var name = edit.Row.Name;
         var recovery = _cellRecovery.Begin(ids, field, input, name);
         var preparing = false;
         Action<PendingCellOutcome>? pricePreview = null;
+        CostPurchasePaint? quantityPaint=null;
         (IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Plans,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Ticket)? selected=null;
         bool Current() => session == _scopedSession && selectionCurrent?.Invoke() != false && ScopedSummaryInlineAdmissionCurrent(edit) &&
             (native is null || native.Name == edit.Row.Name && native.Unit == edit.Row.Unit) &&
@@ -2233,11 +2246,22 @@ public partial class EstimateView
             if (native is null && basis is null || !Current())
                 throw new SqlWriteDependencyException("Изменился исходный снимок цены Сводной.");
             if(native is null)selected=CaptureCostCurrentLiteralPrice(edit,input);
+            if(quantity is not null)
+            {
+                if(selected is not {} exact || basis is null ||
+                    ProjectSummaryRootMoney(edit.Row,quantity.Native,quantity.Data,exact.Ticket.Change,Current,
+                        graph=>basis.FinancialRoots!.OwnsCommand(graph,basis.Original,exact.Ticket.Position,"qty",exact.Ticket),
+                        exact.Ticket) is not {} paint)
+                    throw new SqlWriteDependencyException("Current Summary quantity original is no longer admitted.");
+                quantityPaint=paint;
+            }
             AttachSaveCloseGuard();
             _scopedWritePending = true;
             preparing = true;
             Interlocked.Increment(ref _pendingWrites);
-            pricePreview = BeginScopedSummarySalePreview(edit, input);
+            if(quantityPaint is not null)
+                pricePreview=quantityPaint.Begin() ?? throw new SqlWriteDependencyException("Current Summary quantity preview is no longer admitted.");
+            else pricePreview = BeginScopedSummarySalePreview(edit, input);
             var lookup = SummaryDisplayLookup(edit.Data!);
             var (prepared, money, rates, groupDraft, groupMoney) = await Task.Run(() =>
             {
@@ -2257,8 +2281,11 @@ public partial class EstimateView
                     return SqlWriteExecutor.Prepare(command.Intent, command);
                 }
                 var command = Prepare();
-                var rows = SqlServerCostSummary.PreparedMoneyRows(lookup, ids, command.Intent.Changes);
-                var rateFrame = EstimateGroups.PreparedRates(ids,field,command.Intent.Changes,
+                // The selected quantity painter already owns its exact
+                // single-row money. Do not prepare the same result twice.
+                var rows = quantity is not null ? new Dictionary<long,CostSummaryRow>() :
+                    SqlServerCostSummary.PreparedMoneyRows(lookup, ids, command.Intent.Changes);
+                var rateFrame = quantity is not null ? null : EstimateGroups.PreparedRates(ids,field,command.Intent.Changes,
                     financialGraph: !edit.IsComplexGroup && command.Adapter is SqlFinancialGraphCommand);
                 var draft = edit.IsComplexGroup ? PrepareSummaryMoneyDraft(command,rows) : null;
                 var selector = edit.Selector;
@@ -2290,6 +2317,17 @@ public partial class EstimateView
                 await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current,
                     cellOutcome: outcome => NotifyPendingCellOutcome(pricePreview, outcome), displayAccepted: () =>
                     {
+                        if(quantityPaint is not null)
+                        {
+                            if(!Current()) { NotifyPendingCellOutcome(pricePreview,PendingCellOutcome.Rejected); return; }
+                            var promoted=quantityPaint.Prepared?.Invoke(prepared);
+                            if(promoted is not null)
+                            {
+                                var prior=pricePreview;
+                                pricePreview=outcome=>{try{NotifyPendingCellOutcome(prior,outcome);}finally{NotifyPendingCellOutcome(promoted,outcome);}};
+                            }
+                            return;
+                        }
                         // The actual FIFO admission, not preparation or the
                         // editor's formatted input, now owns this scalar.
                         var tentative=pricePreview;pricePreview=null;
@@ -2484,6 +2522,7 @@ public partial class EstimateView
         var filteredCompanyWork = !ScopedSummaryUnfiltered && column is ("w_ucost" or "w_usell") &&
             CurrentCompanyWorkRoot(row,ScopedSummaryNumericField(column)!) is not null;
         var root = _estimate is { } rootEstimate ? SummaryFinancialRoot(row,column,rootEstimate) : null;
+        var currentQuantity=_estimate is {} quantityEstimate ? CostCurrentSummaryQuantity(row,column,quantityEstimate):null;
         var singlePlan = column=="m_ucost" && root is not null ? root.Operand :
             _estimate is { } planEstimate ? ScopedSummarySinglePlanOriginal(row, column, planEstimate) : null;
         return new(row, gridColumn, row.MemberIds.ToArray(), SummaryInlineText(row, column), _summaryMode, cursor, owner, observed,
@@ -2493,12 +2532,12 @@ public partial class EstimateView
             row.IsTransport || column == "supplier" && _summaryMode == "sup" || groupIdentity || groupRate || filteredCompanyWork ? _summaryTransportFilterVersion : null,
             IsScopedSummarySupplierMarkup(row, column) || row.SupplierGroupKey is not null && column is ("w_ucost" or "w_usell") ||
                 SingleSummaryWorkSupplier(row, column) is not null ? _scopedSummarySuppliers : null,
-            singlePlan is not null ? _scopedSummaryFinancial :
+            currentQuantity is {} quantity ? quantity.Financial : singlePlan is not null ? _scopedSummaryFinancial :
                 root is not null && column is ("m_uprice" or "w_ucost" or "w_usell") ? root.Basis :
                 _estimate is { } estimate ? ScopedSummarySingleSaleBasis(row, column, estimate) ??
                     ScopedSummarySingleWorkBasis(row, column, estimate) : null, singlePlan, costTabIdentity)
         {
-            FinancialRoot = root, Session = _scopedSession,
+            FinancialRoot = root, Session = _scopedSession, CostCurrentQuantity=currentQuantity,
             // Markup shares the sale target, but its editor shows a percent.
             NativeLiteral = column=="markup" && root?.Previous is not null ? row.PreviewMarkupText :
                 column!="markup" && ScopedSummaryNumericField(column) is {} rootField
@@ -2828,6 +2867,15 @@ public partial class EstimateView
                     _ = SubmitCostTabRootIdentityAsync(identity, row.PositionId, edit.Field, text, row.Name, row,
                         () => ScopedSummaryInlineAdmissionCurrent(edit) &&
                             ReferenceEquals(identity, SummaryCostTabIdentity(row, edit.Field)));
+                    return;
+                }
+                if(edit.CostCurrentQuantity is {} currentQuantity)
+                {
+                    if(_estimate is not {} quantityEstimate ||
+                        !currentQuantity.Matches(CostCurrentSummaryQuantity(row,column,quantityEstimate)))
+                        throw new SqlWriteDependencyException("Current Summary quantity original is no longer admitted.");
+                    HandedOff(edit,text);
+                    _ = SubmitScopedSummarySinglePriceAsync(edit,text);
                     return;
                 }
                 if (edit.CompanyQuantityBasis is not null)
