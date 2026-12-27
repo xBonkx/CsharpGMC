@@ -6,6 +6,8 @@ using System.IO;
 using System.Reflection;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
 using GmcSmeta.App;
@@ -22,14 +24,24 @@ namespace GmcSmeta.App.Checks;
 internal static class RuntimeTvinsSummaryWorkInputChecks
 {
     internal const string Flag="GMC_INPUT_TVINS_SUMMARY_WORK_ONLY";
-    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1";
-    private const string Database="GmcSmetaPilot_Test_Dot_FinalQA_ContextTvinsWork_20261227A",Deployment="45699ac1ea23435fa21b58792803038f";
-    private static readonly Guid DatabaseGuid=Guid.Parse("cf9e9ca1-86fa-4d15-a707-42c27aa7c26d"),Epoch=Guid.Parse("51a88866-6a12-45c4-954f-8d1c3b56cf49");
+    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag) is "1" or "natural";
+    private static bool NaturalRequested=>Environment.GetEnvironmentVariable(Flag)=="natural";
+    // Two separately pinned single-use fixtures; no caller-supplied identity.
+    private sealed record Fixture(string Database,string Deployment,Guid DatabaseGuid,Guid Epoch,string Marker);
+    private static readonly Fixture HeldFixture=new("GmcSmetaPilot_Test_Dot_FinalQA_ContextTvinsWork_20261227A","45699ac1ea23435fa21b58792803038f",
+        Guid.Parse("cf9e9ca1-86fa-4d15-a707-42c27aa7c26d"),Guid.Parse("51a88866-6a12-45c4-954f-8d1c3b56cf49"),"finalQAContextTvinsWorkA-attempt.json");
+    private static readonly Fixture NaturalFixture=new("GmcSmetaPilot_Test_Dot_FinalQA_ContextTvinsWork_20261227B","fa90f1aa07fb4069aa14f2b8e36b97b2",
+        Guid.Parse("35acb488-ce3e-4d65-bcee-3115af28e680"),Guid.Parse("412c14b3-3c11-4e8c-8bf9-3dd1c643e8aa"),"finalQAContextTvinsWorkB-attempt.json");
+    private static Fixture Reviewed=>NaturalRequested?NaturalFixture:HeldFixture;
+    private static string Database=>Reviewed.Database;
+    private static string Deployment=>Reviewed.Deployment;
+    private static Guid DatabaseGuid=>Reviewed.DatabaseGuid;
+    private static Guid Epoch=>Reviewed.Epoch;
     private const int Document=20066,ObjectId=10016,Positions=1248,Systems=90;
     private const long A=58123,B=57967,C=57173;
     private static readonly long[] Targets=[A,B];private static readonly double[] Desired=[123d,234d];
     private static string AttemptPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        "GMC_S01_Dot_20261225","finalQAContextTvinsWorkA-attempt.json");
+        "GMC_S01_Dot_20261225",Reviewed.Marker);
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("TVINS_SUMMARY_WORK: "+why);}
     internal static void RequireTarget(string catalog,Guid guid,string deployment,Guid epoch,int document)
@@ -74,7 +86,7 @@ internal static class RuntimeTvinsSummaryWorkInputChecks
         var before=Read(cs,nonce);var graph=before.Header.Graph;
         Need(before.Header.Journal==0&&graph.Cells[new(SqlWriteEntity.Contract,Document,"smr_mode")].MatchesNative("sum")&&
             graph.Cells.Keys.Count(k=>k.Entity==SqlWriteEntity.System&&k.Field=="contract_id")==Systems&&graph.Cells[Target(A,"work_cost")].MatchesNative(1300d)&&
-            graph.Cells[Target(B,"work_cost")].MatchesNative(500d)&&new[]{A,B,C}.All(id=>graph.Cells[Target(id)].Value is null),"exact live-user raw NULL originals differ");
+            graph.Cells[Target(B,"work_cost")].MatchesNative(500d)&&graph.Cells[Target(C,"work_cost")].MatchesNative(1300d)&&new[]{A,B,C}.All(id=>graph.Cells[Target(id)].Value is null),"exact live-user raw NULL originals differ");
         object? S(string name)=>M(page,name);
         bool Failed()=>S("_serverConflict") is true||S("_saveError") is not null||S("_scopedUnresolved") is not null||page.HasCellRecovery;
         bool Ready()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress&&
@@ -120,19 +132,21 @@ internal static class RuntimeTvinsSummaryWorkInputChecks
             int painted=tiles.Count(t=>pane.FindName(t.Item1) is TextBlock value&&value.IsVisible&&value.Text==Money.Format(t.Item2));
             Console.WriteLine($"TVINS_WORK_FRAME count={count} rows={rows} groups={groups} total={total} tiles={painted}/6");return rows&&groups&&total&&painted==6;
         }
-        TextBox OpenEditor(long id,string first)
+        TextBox OpenEditor(long id,string first,DataGridColumn? targetColumn=null)
         {
-            var row=Row(id);grid.ScrollIntoView(row,column);grid.UpdateLayout();var cell=ScopedEnterHarness.VisibleCell(grid,row,column)??throw new InvalidOperationException("actual cell not mounted "+id);
-            GridEditingChecks.Click(cell,1);Need(!cell.IsEditing&&ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,column),"single click missed "+id);
+            var selectedColumn=targetColumn??column;
+            var row=Row(id);grid.ScrollIntoView(row,selectedColumn);grid.UpdateLayout();var cell=ScopedEnterHarness.VisibleCell(grid,row,selectedColumn)??throw new InvalidOperationException("actual cell not mounted "+id);
+            GridEditingChecks.Click(cell,1);Need(!cell.IsEditing&&ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,selectedColumn),"single click missed "+id);
             var typed=GridEditingChecks.TypeAtCell(cell,first);var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
             Need(typed.Handled&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==first,"first digit refused "+id+" "+State());return editor!;
         }
-        double Gesture(long id,string text,out double editorMs,long previousEnter=0)
+        double Gesture(long id,string text,out double editorMs,long previousEnter=0,DataGridColumn? targetColumn=null)
         {
-            var start=Stopwatch.GetTimestamp();var editor=OpenEditor(id,text[..1]);editorMs=Stopwatch.GetElapsedTime(previousEnter==0?start:previousEnter).TotalMilliseconds;
+            var selectedColumn=targetColumn??column;
+            var start=Stopwatch.GetTimestamp();var editor=OpenEditor(id,text[..1],selectedColumn);editorMs=Stopwatch.GetElapsedTime(previousEnter==0?start:previousEnter).TotalMilliseconds;
             if(text.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor,text[1..]));
             Need(editor.Text==text,"actual editor composition differs");var row=Row(id);int commits=0;bool cancelled=false;
-            void End(object? _,DataGridCellEditEndingEventArgs args){if(ReferenceEquals(args.Row.Item,row)&&ReferenceEquals(args.Column,column)&&args.EditAction==DataGridEditAction.Commit){commits++;cancelled|=args.Cancel;}}
+            void End(object? _,DataGridCellEditEndingEventArgs args){if(ReferenceEquals(args.Row.Item,row)&&ReferenceEquals(args.Column,selectedColumn)&&args.EditAction==DataGridEditAction.Commit){commits++;cancelled|=args.Cancel;}}
             grid.CellEditEnding+=End;var watch=Stopwatch.StartNew();try{ScopedEnterHarness.Enter(grid);}finally{grid.CellEditEnding-=End;}
             var elapsed=watch.Elapsed.TotalMilliseconds;Need(commits==1&&!cancelled&&GridEditInteraction.EditingCellContent(grid) is null,"Enter not accepted "+id+" "+State());return elapsed;
         }
@@ -142,9 +156,45 @@ internal static class RuntimeTvinsSummaryWorkInputChecks
                 change.Expected.Equals(SqlWriteValue.From(inverse?Desired[index]:(object?)null))&&change.Desired.Equals(SqlWriteValue.From(inverse?(object?)null:Desired[index]));
         }
         SqlWritePreparedCommand[] held=[];
-        bool immediateA=false,immediateBoth=false;
+        bool immediateA=false,immediateBoth=false,tabsPass=true,noopPass=true,naturalHeld=false;
+        bool SelectTab(string from,string tabName,string destination,string panelName)
+        {
+            var tab=(RadioButton)page.FindName(tabName);var watch=Stopwatch.StartNew();
+            bool correctOwner=Equals(S("_visibleEstimateMode"),from);
+            bool pending=page.HasUnsettledCacheWrites||S("_scopedWritePending") is true||S("_saveAwaitingReadback") is true;
+            string? refusal=null;
+            if(tab.IsEnabled)
+                try{((ISelectionItemProvider)new RadioButtonAutomationPeer(tab).GetPattern(PatternInterface.SelectionItem)!).Select();}
+                catch(Exception ex){refusal=ex.Message;}
+            var elapsed=watch.Elapsed.TotalMilliseconds;
+            bool selected=correctOwner&&tab.IsChecked==true&&Equals(S("_visibleEstimateMode"),destination)&&
+                page.FindName(panelName) is FrameworkElement {IsVisible:true};
+            Console.WriteLine($"TVINS_WORK_TAB from={from} to={destination} selected={selected} enabled={tab.IsEnabled} ms={elapsed:F2} pending_at_click={pending} refusal={refusal} {State()}");
+            return selected;
+        }
         try
         {
+        if(NaturalRequested)
+        {
+            // No held SQL, no timer or Dispatcher wait between gestures. All
+            // receipt observations are taken only after A and B have returned.
+            var rowA=Row(A);var enterA=Gesture(A,"123",out var first);long enterReturned=Stopwatch.GetTimestamp();
+            immediateA=rowA.PreviewWorkSellText==SummaryMoneyDisplay.Unit(123m,false,false).Text;
+            var enterB=Gesture(B,"234",out var next,enterReturned);
+            immediateBoth=ExactFrame(2);
+            var accepted=(M(S("_scopedCellBurst"),"Accepted") as IEnumerable)?.Cast<object>().ToArray()??[];
+            var staged=accepted.Select(x=>(SqlWritePreparedCommand)M(x,"Command")!).ToArray();
+            held=History().Select(x=>x.Command).Concat(staged).DistinctBy(x=>x.Intent.OperationId).ToArray();
+            Need(held.Length<=2&&held.All(c=>Enumerable.Range(0,2).Any(i=>ExactCommand(c,i))),"unexpected native natural command before tabs");
+            naturalHeld=History().Length==0&&staged.Length==2&&accepted.All(x=>M(x,"Completion") is Task {IsCompleted:false});
+            Console.WriteLine($"TVINS_WORK_NATURAL_PAIR first_editor_ms={first:F2} enterA_ms={enterA:F2} enterA_to_B_editor_ms={next:F2} enterB_ms={enterB:F2} A_immediate={immediateA} combined_immediate={immediateBoth} pending2_before_ack={naturalHeld} known_prepared={held.Length}");
+            // Real accessibility selection invokes the existing visible WPF
+            // Checked handler; do not artificially wait for native settlement.
+            tabsPass&=SelectTab("summary","MaterialsModeTab","materials","MaterialsPanel");
+            tabsPass&=SelectTab("materials","EstimateModeTab","estimate","EstimateTablePanel");
+            tabsPass&=SelectTab("estimate","SummaryModeTab","summary","SummaryPanel");
+        }
+        else
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var tx=conn.BeginTransaction(IsolationLevel.Serializable))
         {
             try
@@ -202,12 +252,54 @@ internal static class RuntimeTvinsSummaryWorkInputChecks
             Need(r.Read()&&((byte[])r.GetValue(0)).SequenceEqual(Convert.FromHexString(cmd.Intent.RequestFingerprint))&&r.GetInt32(1)==SqlWriteReceiptCodec.Version&&r.GetByte(2)==1&&
                 !r.IsDBNull(3)&&SqlWriteReceiptCodec.Decode((byte[])r.GetValue(3),cmd.Intent).Changes.SequenceEqual(receipt.Changes)&&!r.Read(),"durable own work receipt differs");
         }
+        if(NaturalRequested&&!Equals(S("_visibleEstimateMode"),"summary"))
+        {
+            // A rejected tab change is still RED; after known native terminal
+            // return once only to inspect the two own histories and restore.
+            Wait("known actual terminal despite tab refusal",()=>!page.CacheReadOrWriteInProgress&&
+                !page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress&&History().Length==2);
+            SelectTab((string)S("_visibleEstimateMode")!,"SummaryModeTab","summary","SummaryPanel");
+        }
         Wait("both native own work receipts and Summary current",()=>Ready()&&History().Length==2&&History(false).Length==0);
-        for(int i=0;i<2;i++){Need(History()[i].Command.Intent.OperationId==held[i].Intent.OperationId,"actual prepared operation identity changed");Receipt(History()[i],i,false);}
+        for(int i=0;i<2;i++)
+        {
+            var actual=History()[i];
+            Need(NaturalRequested?held.Where(c=>ExactCommand(c,i)).All(c=>c.Intent.OperationId==actual.Command.Intent.OperationId):
+                actual.Command.Intent.OperationId==held[i].Intent.OperationId,"actual prepared operation identity changed");
+            Receipt(actual,i,false);
+        }
         NativeImage(2,2);Need(ExactFrame(2),"current settled rows/tiles differ");
-        var nextClock=Stopwatch.StartNew();var draft=OpenEditor(C,"7");double natural=nextClock.Elapsed.TotalMilliseconds;Need(draft.Text=="7"&&grid.CancelEdit(DataGridEditingUnit.Cell),"unsubmitted next editor cancel failed");grid.CancelEdit(DataGridEditingUnit.Row);
-        Wait("natural third editor cancelled with no write",Ready);NativeImage(2,2);
-        Console.WriteLine($"TVINS_WORK_NATURAL_NEXT id={C} first_digit_ms={natural:F2} editor=true no_commit=true");
+        if(NaturalRequested)
+        {
+            var workCost=grid.Columns.Single(c=>c.SortMemberPath=="w_ucost");
+            try
+            {
+                var enter=Gesture(C,"1300",out var noopEditor,targetColumn:workCost);
+                Wait("same actual raw work cost closes without write",Ready);
+                Need(History().Length==2&&History(false).Length==0,"same raw literal unexpectedly changed own history");
+                Console.WriteLine($"TVINS_WORK_NATURAL_NOOP id={C} field=work_cost editor_ms={noopEditor:F2} enter_ms={enter:F2} history_unchanged=true");
+                foreach(var digit in new[]{"7","8"})
+                {
+                    var clock=Stopwatch.StartNew();var editor=OpenEditor(C,digit,workCost);double ms=clock.Elapsed.TotalMilliseconds;
+                    Need(editor.Text==digit&&grid.CancelEdit(DataGridEditingUnit.Cell),"unsubmitted work cost editor cancel failed");grid.CancelEdit(DataGridEditingUnit.Row);
+                    Console.WriteLine($"TVINS_WORK_NATURAL_CANCEL id={C} digit={digit} first_digit_ms={ms:F2} editor=true no_commit=true");
+                }
+            }
+            catch(Exception failure)
+            {
+                noopPass=false;Console.WriteLine($"TVINS_WORK_NATURAL_NOOP_REFUSED {failure.Message} {State()}");
+                // Cancel only an unsubmitted editor, never repeat a native write.
+                if(GridEditInteraction.EditingCellContent(grid) is not null){grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);}
+            }
+            Wait("natural no-op/cancel terminal without write",Ready);Need(History().Length==2&&History(false).Length==0,"unexpected own no-op history; stop without inverse of unknown operation");
+            NativeImage(2,2);
+        }
+        else
+        {
+            var nextClock=Stopwatch.StartNew();var draft=OpenEditor(C,"7");double natural=nextClock.Elapsed.TotalMilliseconds;Need(draft.Text=="7"&&grid.CancelEdit(DataGridEditingUnit.Cell),"unsubmitted next editor cancel failed");grid.CancelEdit(DataGridEditingUnit.Row);
+            Wait("natural third editor cancelled with no write",Ready);NativeImage(2,2);
+            Console.WriteLine($"TVINS_WORK_NATURAL_NEXT id={C} first_digit_ms={natural:F2} editor=true no_commit=true");
+        }
         for(int index=1;index>=0;index--)
         {
             int left=index;CostTabToolbarChecks.Click((Button)page.FindName("UndoButton"));
@@ -215,6 +307,9 @@ internal static class RuntimeTvinsSummaryWorkInputChecks
             Receipt(History(false)[^1],index,true);NativeImage(left,4-left);Need(ExactFrame(left),"undo visible frame differs");
         }
         Need(ops.Count==4,"exact four durable own forward/inverse operations required");Need(immediateA&&immediateBoth,"row/group/total/six tiles not immediate before held ACK (native own Undo restored)");
-        Console.WriteLine("TVINS_SUMMARY_WORK_RESULT direct2_before_ack=true immediate_dependent_money=true natural_next_editor=true exact_native_NULL_restore=true procurement_unchanged=true receipts=4 pass=True");return 0;
+        Need(!NaturalRequested||tabsPass&&noopPass,"actual tab/no-op/cancel path refused (known own writes restored)");
+        if(NaturalRequested)Console.WriteLine($"TVINS_SUMMARY_WORK_NATURAL_RESULT rapid2=true pending2_before_ack={naturalHeld} immediate_dependent_money=true tabs3=true same_literal_noop=true cancel_reopen=true exact_native_NULL_restore=true procurement_unchanged=true graph_cells={graph.Cells.Count} receipts=4 pass=True");
+        else Console.WriteLine("TVINS_SUMMARY_WORK_RESULT direct2_before_ack=true immediate_dependent_money=true natural_next_editor=true exact_native_NULL_restore=true procurement_unchanged=true receipts=4 pass=True");
+        return 0;
     }
 }
