@@ -2291,22 +2291,79 @@ public partial class MainWindow : Window
     }
 
 
+    private Window? _aboutWindow;
+
     private void ShowAbout()
     {
+        if (_aboutWindow is { } existing) { existing.Activate(); return; }
         var database = "—";
         try
         {
             if (_sqlConnectionString is not null)
                 database = new SqlConnectionStringBuilder(_sqlConnectionString).InitialCatalog;
         }
-        catch { /* строка подключения может быть неполной — не повод падать */ }
-        MessageBox.Show(this,
-            "ГМЦ-Смета 0.66.4 — порт C#/WPF под SQL Server.\n" +
-            "КП → КС-2/КС-3 → сводная → контроль оборудования.\n\n" +
-            $"База: {database}\n" +
-            $"Пользователь: {Environment.UserName}\n" +
-            $"Настройки: {EstimateUiSettings.SettingsFilePath}",
-            "О программе", MessageBoxButton.OK, MessageBoxImage.Information);
+        catch (ArgumentException) { }
+        var window = new Window
+        {
+            Title = "О программе", Owner = this, ShowInTaskbar = false,
+            Width = 690, Height = 470, MinWidth = 480, MinHeight = 340,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        DynamicFormLayout.Apply(window);
+        var panel = new DockPanel();
+        panel.SetResourceReference(MarginProperty, "LayoutFormDialogMargin");
+        var heading = new TextBlock { Text = $"{WindowTitle} · SQL Server\nБаза: {database}\nПользователь: {Environment.UserName}\nНастройки: {EstimateUiSettings.SettingsFilePath}",
+            TextWrapping = TextWrapping.Wrap };
+        heading.SetResourceReference(MarginProperty, "LayoutFormGroupSeparatorGap");
+        DockPanel.SetDock(heading, Dock.Top); panel.Children.Add(heading);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        actions.SetResourceReference(MarginProperty, "LayoutReviewFooterGap");
+        DockPanel.SetDock(actions, Dock.Bottom); panel.Children.Add(actions);
+        var report = new TextBox { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Text = "Нажмите «Проверить работоспособность». Данные и права не изменяются." };
+        panel.Children.Add(report);
+        Button Action(string caption, bool primary = false)
+        {
+            var button = new Button { Content = caption };
+            WorkspaceWindowUi.StyleButton(button, primary: primary);
+            button.SetResourceReference(MarginProperty, "LayoutDialogActionGap");
+            actions.Children.Add(button); return button;
+        }
+        var check = Action("Проверить работоспособность", primary: true);
+        var copy = Action("Скопировать отчёт"); copy.IsEnabled = false;
+        var close = Action("Закрыть"); close.Click += (_, _) => window.Close();
+        CancellationTokenSource? active = null;
+        window.Closed += (_, _) => { _aboutWindow = null; active?.Cancel(); };
+        copy.Click += (_, _) =>
+        {
+            try { Clipboard.SetText(report.Text); }
+            catch (System.Runtime.InteropServices.ExternalException)
+            { MessageBox.Show(window, "Буфер обмена занят. Повторите копирование.", window.Title); }
+        };
+        check.Click += async (_, _) =>
+        {
+            if (active is not null || _startupClosed) return;
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            active = cancellation;
+            check.IsEnabled = copy.IsEnabled = false;
+            report.Text = "Проверяем подключение и готовность S-01…";
+            try
+            {
+                var nonce = ScopedShellNonce;
+                report.Text = await SqlRuntimeHealthCheck.CheckAsync(_sqlConnectionString, nonce,
+                    nonce is null ? null : ScopedShellCursor, cancellation.Token);
+            }
+            catch (OperationCanceledException) { report.Text = "Проверка не завершена: истекло время ожидания или окно закрыто."; }
+            catch (Exception) { report.Text = "Проверка не завершена. Повторите её или обратитесь к администратору."; }
+            finally
+            {
+                active = null;
+                if (ReferenceEquals(_aboutWindow, window)) check.IsEnabled = copy.IsEnabled = true;
+            }
+        };
+        window.Content = panel;
+        _aboutWindow = window;
+        window.Show();
     }
 
 
