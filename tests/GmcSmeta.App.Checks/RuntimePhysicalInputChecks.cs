@@ -38,6 +38,8 @@ internal static partial class RuntimePhysicalInputChecks
         internal string Input="",Reason="not_dispatched";
         internal bool InitiallyVisible,VisibleAtInput,Clicked,ClickClean,Attempted,Ready,CommitAttempted,Committed,Immediate,Verified;
         internal bool FinancialLane,FinancialMoney,FinancialReceipt;
+        internal bool ChaosComposedQuantity,ChaosSimpleQuantity,ChaosSimpleQuantityHasTip,ChaosDeniedNoOwnReceipt;
+        internal ChaosRefusal? ChaosEditorRefusal;
         internal Guid OperationId;
         internal object? NativeBefore;
         internal int CommitEvents,PreviousEnterIndex;
@@ -539,6 +541,14 @@ internal static partial class RuntimePhysicalInputChecks
                     {
                         sample.Reason="single_click_did_not_select_or_opened_editor";CancelDraft();return;
                     }
+                    if(chaos.HasValue && tab=="Summary" && slot.Field=="qty" &&
+                        row is EstimateView.SummaryRow {Kind:"pos",IsTransport:false,IsWork:false,IsFact:false,
+                            SupplierGroupKey:null,MemberIds:[var member]} summary && member==slot.Id && summary.PositionId==slot.Id &&
+                        Equals(State("_summaryMode"),"kp"))
+                    {
+                        sample.ChaosComposedQuantity=summary.HasKids;
+                        sample.ChaosSimpleQuantity=!summary.HasKids;
+                    }
                     // Route the actual first text composition to the focused
                     // passive cell. No direct BeginEdit and no assignment to Text.
                     string first=sample.Input[..1];
@@ -555,8 +565,13 @@ internal static partial class RuntimePhysicalInputChecks
                     sample.PreviousEnterIndex=previousEnterIndex;
                     sample.Ready=firstEvent.Handled && Current() && cell.IsEditing &&
                         editor is {IsKeyboardFocusWithin:true,IsReadOnly:false} && editor.Text==first;
+                    if(sample.ChaosSimpleQuantity)sample.ChaosSimpleQuantityHasTip=State("_summaryFamilyQuantityTip") is ToolTip {IsOpen:true};
                     if(!sample.Ready)
-                    {sample.Reason="first_symbol_or_editor_blocked";CancelDraft();return;}
+                    {
+                        sample.Reason="first_symbol_or_editor_blocked";
+                        if(chaos.HasValue)sample.ChaosEditorRefusal=ObserveChaosRefusal(page,cell,State);
+                        CancelDraft();return;
+                    }
                     if(sample.Input.Length>1)
                         TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,sample.Input[1..]));
                     if(!Current() || !ReferenceEquals(editor,GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid))) ||
@@ -723,7 +738,8 @@ internal static partial class RuntimePhysicalInputChecks
                     after.TryGetValue((s.Slot.Id,s.Slot.Field),out var value)&&Equals(before[(s.Slot.Id,s.Slot.Field)],value));
                 var exact=Equals(State("_scopedSession"),chaosSession)&&ChaosReceipts(tab,samples,connection,nonce,chaosSession,chaosBefore!,chaosBursts!,State);
                 Console.WriteLine($"CHAOS_TERMINAL {tab} admitted={samples.Count(s=>s.Committed)} verified={samples.Count(s=>s.Verified)} denied_field_unchanged={deniedExact} receipt_delta_exact={exact}");
-                if(!exact||!deniedExact||samples.Any(s=>s.Committed&&!s.Verified))return 1; // no additional write after mismatched proof
+                bool composedReason=ChaosDenialEvidence(tab,document,chaos.Value,samples,before,after);
+                if(!exact||!deniedExact||!composedReason||samples.Any(s=>s.Committed&&!s.Verified))return 1; // no additional write after mismatched proof
             }
             if(financialRoots)
                 VerifyFinancialReceipts(tab,samples,financialBursts,financialQueues.Count,connection,nonce,before,after,

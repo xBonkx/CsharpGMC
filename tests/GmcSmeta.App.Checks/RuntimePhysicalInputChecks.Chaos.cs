@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Windows;
 using System.Windows.Controls;
 using GmcSmeta.App;
 using GmcSmeta.Core;
@@ -52,6 +53,70 @@ internal static partial class RuntimePhysicalInputChecks
         while(read.Read())if(!ids.Add(read.GetGuid(0)))throw new InvalidOperationException("Duplicate owned journal identity");
         return ids;
     }
+    // Observe the actual existing WPF surfaces immediately after the physical
+    // first symbol. No BeginEdit, artificial status, extra dispatcher pass, or retry.
+    private sealed class ChaosRefusal
+    {
+        internal string Status="",Hint="";
+        internal bool StatusVisible,HintOpen,HintAnchored,HintVisible,HintClosed;
+    }
+    private static ChaosRefusal ObserveChaosRefusal(EstimateView page,DataGridCell cell,Func<string,object?> state)
+    {
+        var status=Window.GetWindow(page)?.FindName("StatusText") as TextBlock;
+        var observed=new ChaosRefusal{Status=status?.Text??"",StatusVisible=status?.IsVisible==true};
+        if(state("_summaryFamilyQuantityTip") is not ToolTip tip || tip.Content is not TextBlock text)return observed;
+        observed.Hint=text.Text;
+        observed.HintOpen=tip.IsOpen;
+        observed.HintAnchored=ReferenceEquals(tip.PlacementTarget,cell);
+        void ActualVisible()=>observed.HintVisible|=observed.HintAnchored&&tip.IsOpen&&tip.IsVisible&&text.IsVisible&&
+            PresentationSource.FromVisual(tip) is not null;
+        ActualVisible();
+        void Opened(object sender,RoutedEventArgs e)=>ActualVisible();
+        void Closed(object sender,RoutedEventArgs e)
+        {
+            observed.HintClosed=!tip.IsOpen;
+            tip.Opened-=Opened;tip.Closed-=Closed;
+        }
+        tip.Opened+=Opened;tip.Closed+=Closed;
+        return observed;
+    }
+    private const string ComposedQuantityReason="Количество составной позиции в Сводной пока нельзя изменить: требуется проверка дочерних строк.";
+    private static bool ChaosDenialEvidence(string tab,int document,int seed,List<Sample> samples,
+        Dictionary<(long Id,string Field),object?> before,Dictionary<(long Id,string Field),object?> after)
+    {
+        foreach(var sample in samples.Where(s=>s.ChaosEditorRefusal is not null))
+        {
+            var refusal=sample.ChaosEditorRefusal!;
+            Console.WriteLine($"CHAOS_EDITOR_REFUSAL {tab} index={sample.Slot.Index} row={sample.Slot.Id} field={sample.Slot.Field} composed={sample.ChaosComposedQuantity} status_visible={refusal.StatusVisible} status_text={System.Text.Json.JsonSerializer.Serialize(refusal.Status)} hint_open={refusal.HintOpen} hint_anchored={refusal.HintAnchored} hint_visible={refusal.HintVisible} hint_closed={refusal.HintClosed} hint_text={System.Text.Json.JsonSerializer.Serialize(refusal.Hint)}");
+        }
+        if(tab!="Summary"||document!=20066||seed!=27122026)return true;
+        bool pass=true;int checkedRows=0;
+        foreach(var sample in samples.Where(s=>s.Slot.Field=="qty"&&s.Slot.Id is 58137 or 58142))
+        {
+            bool eligible=sample.ChaosComposedQuantity&&sample.Attempted&&sample.ClickClean&&sample.VisibleAtInput;
+            if(!eligible)
+            {Console.WriteLine($"CHAOS_FAMILY_REFUSAL row={sample.Slot.Id} checked=False reason=actual_composed_or_clean_gesture_not_proved");continue;}
+            checkedRows++;
+            bool native=NativeFields.All(field=>before.TryGetValue((sample.Slot.Id,field),out var a)&&
+                after.TryGetValue((sample.Slot.Id,field),out var b)&&SameNative(a,b));
+            bool explained=sample.ChaosEditorRefusal is {} refusal&&refusal.Status==ComposedQuantityReason&&
+                refusal.Hint==ComposedQuantityReason&&refusal.HintOpen&&refusal.HintAnchored&&refusal.HintVisible;
+            // Deliberately remains a denied edit, not an accepted entry. The
+            // final one may still own focus until the next real tab navigation.
+            bool denied=!sample.Ready&&!sample.CommitAttempted&&sample.CommitEvents==0&&!sample.Committed;
+            bool displaced=samples.Any(s=>s.Slot.Index>sample.Slot.Index&&s.ClickClean);
+            bool closed=!displaced||sample.ChaosEditorRefusal?.HintClosed==true;
+            bool verified=denied&&native&&sample.ChaosDeniedNoOwnReceipt&&explained&&closed;
+            Console.WriteLine($"CHAOS_FAMILY_REFUSAL row={sample.Slot.Id} checked=True denied={denied} native_all_fields_unchanged={native} no_own_receipt={sample.ChaosDeniedNoOwnReceipt} explained_visible={explained} subsequent_displacement={displaced} hint_closed_on_displacement={closed} pass={verified}");
+            pass&=verified;
+        }
+        var simple=samples.Where(s=>s.ChaosSimpleQuantity).ToArray();
+        bool ordinary=simple.Length>0&&simple.All(s=>s.Ready&&s.Committed&&s.Verified&&s.FinancialReceipt&&!s.ChaosSimpleQuantityHasTip&&s.ChaosEditorRefusal is null);
+        Console.WriteLine($"CHAOS_FAMILY_REFUSAL_SUMMARY checked={checkedRows} ordinary_qty={simple.Length} ordinary_accepted={simple.Count(s=>s.Committed)} ordinary_exact={ordinary} pass={pass&&ordinary}");
+        return pass&&ordinary;
+        static bool SameNative(object? a,object? b)=>a is double d?b is double e&&BitConverter.DoubleToInt64Bits(d)==BitConverter.DoubleToInt64Bits(e):Equals(a,b);
+    }
+
     private static bool ChaosReceipts(string tab,List<Sample> samples,string connection,string nonce,
         Guid session,HashSet<Guid> journalBefore,HashSet<object> bursts,Func<string,object?> state)
     {
@@ -118,6 +183,9 @@ internal static partial class RuntimePhysicalInputChecks
             exact&=acknowledged;
             Console.WriteLine($"CHAOS_RECEIPT {tab} index={sample.Slot.Index} row={sample.Slot.Id} field={sample.Slot.Field} exact={acknowledged}");
         }
+        foreach(var denied in samples.Where(s=>!s.Committed&&s.ChaosComposedQuantity))
+            denied.ChaosDeniedNoOwnReceipt=!own.Values.Any(x=>x.Command.Intent.Changes.Any(c=>
+                c.Target.Entity==SqlWriteEntity.Position&&c.Target.Id==denied.Slot.Id));
         exact&=used.SetEquals(after)&&own.Count==after.Count&&after.Count==samples.Count(s=>s.Committed);
         Console.WriteLine($"CHAOS_RECEIPTS {tab} committed={samples.Count(s=>s.Committed)} journal_delta={after.Count} matched={used.Count} exact={exact}");
         return exact;
