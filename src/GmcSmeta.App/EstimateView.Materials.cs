@@ -2692,6 +2692,12 @@ public partial class EstimateView
     // ------------------------------------------------------------------ editing
     private void MaterialsGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
+        MaterialsGrid_BeginningEditCore(sender, e);
+        if (e.Cancel) ExplainDerivedCostRefusal(sender, e);
+    }
+
+    private void MaterialsGrid_BeginningEditCore(object sender, DataGridBeginningEditEventArgs e)
+    {
         _scopedMaterialsEditor = null;
         _addressedMaterialsPurchase = _scopedReadNonce is null ? null : CaptureMaterialsPurchase(e);
         if (_addressedMaterialsPurchase is {} purchase && _scopedCellBurst is not null)
