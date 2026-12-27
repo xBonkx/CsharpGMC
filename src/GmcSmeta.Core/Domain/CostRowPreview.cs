@@ -97,6 +97,12 @@ public static class CostRowPreview
         Func<T, long> identity, Func<T, T> project) where T : class =>
         MapSelectedCore(rows, ids, identity, project, indexStableIds: false);
 
+    // For a verified projection which also needs exact selected references:
+    // report the actual buffer row, including a retained equal/no-op row.
+    internal static IReadOnlyList<T> MapSelected<T>(IReadOnlyList<T> rows, IReadOnlySet<long> ids,
+        Func<T, long> identity, Func<T, T> project, Action<T,T>? selectedRow) where T : class =>
+        MapSelectedCore(rows,ids,identity,project,indexStableIds:false,selectedRow:selectedRow);
+
     // Only domain adapters with a stable, pure ID selector opt in. The same
     // delegate instance must be used for every edit to share the index.
     internal static IReadOnlyList<T> MapSelectedById<T>(IReadOnlyList<T> rows, IReadOnlySet<long> ids,
@@ -161,7 +167,7 @@ public static class CostRowPreview
     }
 
     private static IReadOnlyList<T> MapSelectedCore<T>(IReadOnlyList<T> rows, IReadOnlySet<long> ids,
-        Func<T, long> identity, Func<T, T> project, bool indexStableIds) where T : class
+        Func<T, long> identity, Func<T, T> project, bool indexStableIds,Action<T,T>? selectedRow=null) where T : class
     {
         if (ids.Count == 0 || rows.Count == 0) return rows;
         GridSnapshotBuffer<T>.Editor? next = null;
@@ -202,6 +208,7 @@ public static class CostRowPreview
                         for (var j = 0; j < i; j++) builder.Add(identity(next[j]), j);
                     }
                 }
+                selectedRow?.Invoke(old,updated);
             }
             if (builder is not null)
                 builder.Add(ReferenceEquals(old, updated) ? oldId : identity(updated), i);

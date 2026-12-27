@@ -1715,11 +1715,20 @@ public partial class EstimateView
                 var materialCommands=rawMaterials is null ? null : burst.Accepted.ToLookup(a=>a.Id,a=>a.Command);
                 var patch = await Task.Run(() =>
                 {
-                    if ((checkedMaterials ?? delta.Materials(materials, token)) is not { } updated) return null;
+                    AcceptedMoneyImage.MaterialRows? selected=null;
+                    if ((checkedMaterials ?? delta.Materials(materials,token,out selected)) is not { } updated) return null;
                     nativeImage=updated;
-                    var touched=delta.AffectedMaterialIds.ToHashSet();
-                    var before = materials.Positions.Where(p => touched.Contains(p.Id)).ToDictionary(p => p.Id);
-                    var after = updated.Positions.Where(p => touched.Contains(p.Id)).ToDictionary(p => p.Id);
+                    // The direct native projection just proved these exact
+                    // selected references. Do not scan both immutable buffers again.
+                    // Frozen/fact/composed images keep the existing fallback.
+                    if (selected is null)
+                    {
+                        var touched=delta.AffectedMaterialIds.ToHashSet();
+                        selected=new(materials.Positions.Where(p => touched.Contains(p.Id)).ToDictionary(p => p.Id),
+                            updated.Positions.Where(p => touched.Contains(p.Id)).ToDictionary(p => p.Id));
+                    }
+                    var before=selected.Before;
+                    var after=selected.After;
                     discountBatch=new(before,after);
                     var aggregate = ProjectMaterialsAggregate(materials, grouping, built, [discountBatch], grouped, ordered, token);
                     if (aggregate is null) return null;

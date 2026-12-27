@@ -505,8 +505,18 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
         return true;
     }
 
-    internal CostMaterialsData? Materials(CostMaterialsData source, CancellationToken token)
+    internal sealed record MaterialRows(IReadOnlyDictionary<long,CostMaterialsPosition> Before,
+        IReadOnlyDictionary<long,CostMaterialsPosition> After);
+
+    internal CostMaterialsData? Materials(CostMaterialsData source, CancellationToken token) =>
+        ProjectMaterials(source,token,false,out _);
+
+    internal CostMaterialsData? Materials(CostMaterialsData source,CancellationToken token,out MaterialRows? selected) =>
+        ProjectMaterials(source,token,true,out selected);
+
+    private CostMaterialsData? ProjectMaterials(CostMaterialsData source,CancellationToken token,bool collectRows,out MaterialRows? selected)
     {
+        selected=null;
         if (!source.MatchesRowRounding(Basis)) return null;
         if (MaterialFacts is not null)
         {
@@ -521,6 +531,14 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
             return source with { TransportAmount = Document.Totals.Transport, TransportCost = values[(int)SqlTotalsArticle.TransportCost] };
         var missing = Positions.Keys.ToHashSet();
         var valid = true;
+        // Only the direct reducer has one exact before/after pair for each
+        // selected member. Facts/header-prefix composition retains its existing path.
+        Dictionary<long,CostMaterialsPosition>? before=collectRows && !WorkUnitsOnly ? new(Positions.Count) : null;
+        Dictionary<long,CostMaterialsPosition>? after=before is null ? null : new(Positions.Count);
+        Action<CostMaterialsPosition,CostMaterialsPosition>? capture=before is null ? null : (old,next)=>
+        {
+            if (!before.TryAdd(old.Id,old) || !after!.TryAdd(old.Id,next)) valid=false;
+        };
         var rows = CostRowPreview.MapSelected(source.Positions, Positions.Keys.ToHashSet(), static p => p.Id, p =>
         {
             token.ThrowIfCancellationRequested();
@@ -530,8 +548,9 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
                 p.Qty == old.Qty && p.Price == old.Price && p.Plan == old.PurchasePrice &&
                 Totals.NativeClientValues.CompatibleSale(p.NativeReadValues,old.NativeReadValues);
             return WorkUnitsOnly ? p : p with { Qty = next.Qty, Price = next.Price, Plan = next.PurchasePrice };
-        });
+        },capture);
         if (!valid || missing.Count!=0) return null;
+        if (before is not null && after is not null) selected=new(before,after);
         return WorkUnitsOnly ? source : source with { Positions = rows };
     }
 
