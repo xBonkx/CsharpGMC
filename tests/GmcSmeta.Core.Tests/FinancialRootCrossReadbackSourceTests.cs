@@ -27,10 +27,16 @@ public sealed class FinancialRootCrossReadbackSourceTests
         var cost=AppResourceSource.ReadSource("EstimateView.AddressedPurchaseCostReadback.cs");
         var parent=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
         var nav=AppResourceSource.ReadSource("EstimateView.xaml.cs");
-        Assert.Contains("Active:true,Paint:not null,Prefix:{} prefix,TargetWriterOwner:not null",cost);
+        Assert.Contains("Active:true,Sealed:false,Paint:not null,Prefix:{} prefix,TargetWriterOwner:not null",cost);
         Assert.Contains("!ReferenceEquals(parent.Original,read.FinancialRootOriginal)",cost);
-        Assert.Contains("!ReferenceEquals(read.Writes[0].Receipt,source.ConfirmedReceipt)",cost);
-        Assert.Contains("!ReferenceEquals(read.Writes[1].Receipt,target.ConfirmedReceipt)",cost);
+        Assert.Contains("!ReferenceEquals(burst.Cursor,floor) || !ReferenceEquals(burst.Document,read.Document)",cost);
+        Assert.Contains("!CrossFinancialReservationPrefix(burst,prefix,cross.Target.Mode)",cost);
+        Assert.Contains("burst.FinancialReservations is not {Count:>=2} tickets || read.Writes.Length!=tickets.Count",cost);
+        Assert.Contains("burst.Accepted.Count!=tickets.Count || !ExactFinancialRootPrefix(burst)",cost);
+        Assert.Contains("for(int i=0;i<tickets.Count;i++)",cost);
+        Assert.Contains("accepted.Id!=ticket.Position || accepted.Field!=ticket.Field",cost);
+        Assert.Contains("!ReferenceEquals(read.Writes[i].Adapter,accepted.Command.Adapter)",cost);
+        Assert.Contains("!ReferenceEquals(read.Writes[i].Receipt,accepted.ConfirmedReceipt)",cost);
         Assert.Contains("!ExactFinancialRootPrefix(burst)",cost);
         Assert.Contains("source.CrossTab?source.Parent.Original:source.Tab.Original",cost);
         Assert.Contains("financialRead!.WorkHistoryPage is {} history && financialRead.Writes is [var inverse]",cost);
@@ -44,7 +50,9 @@ public sealed class FinancialRootCrossReadbackSourceTests
         Assert.Contains("financial_root_cross_cost_prepared_exact",parent);
         Assert.Contains("PrepareAddressedCostRead(capturedCost,companySparse,enabled,ct,financialRead:verified,conn:conn,tx:tx)",parent);
         Assert.Contains("!TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent)",nav);
-        Assert.Contains("!PassiveFinancialCovered(_visibleEstimateMode)",nav);
+        Assert.Contains("if(!PassiveFinancialCovered(\"summary\")) _ = LoadCostSummaryAsync()",nav);
+        Assert.Contains("if(!PassiveFinancialCovered(\"materials\")) _ = LoadMaterialsAsync()",nav);
+        Assert.Contains("!TryPublishParentTotals(scopedInsert, FocusOwnerCurrent) && !PassiveFinancialCovered(\"totals\")) _ = LoadCostTotalsAsync()",nav);
     }
 
     [Fact]

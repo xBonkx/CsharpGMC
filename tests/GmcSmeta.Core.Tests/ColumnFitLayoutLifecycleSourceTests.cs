@@ -41,7 +41,20 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         Assert.Contains("grid.Tag is not bool current || current != ready", code);
         Assert.Contains("grid.Tag = ready;", code);
         Assert.Contains("if (!TotalsSnapshotReady || e.Row.Item is not TotalsRow row)", code);
-        Assert.Contains("if (!TotalsSnapshotReady) { e.Cancel = true; return; }", code);
+        Assert.Contains("if (!TotalsSnapshotReady) { e.Cancel = !(RecoverOwnerChange() || RecoverTerminal()); return; }", code);
+        Assert.Contains("origin is { Standalone: true } &&", code);
+        Assert.Contains("!TotalsEditorSnapshotCurrent(origin) && RecoverRetired(", code);
+        Assert.Contains("origin is not null && editor is not null && CompleteIdleTotalsArticleLane(origin)", code);
+        Assert.Contains("TryReadTotalsInput(editor.Text, SqlTotalsArticlePolicy.Column(origin.Article), out _, out _)", code);
+        Assert.Contains("!ResolveRetiredTotalsEditor(origin, editor.Text, reason)", code);
+        var queue = Source("EstimateView.CostTotals.Queue.cs");
+        var recovery = queue[queue.IndexOf("private bool ResolveRetiredTotalsEditor(", StringComparison.Ordinal)..
+            queue.IndexOf("private bool CompleteIdleTotalsArticleLane(", StringComparison.Ordinal)];
+        Assert.Contains("!TotalsEditorRecoveryOwner(edit) || edit.OpenInput is null", recovery);
+        Assert.Contains("_cellRecovery.RecordFailure(_cellRecovery.BeginContract(_contractId, field, raw", recovery);
+        Assert.Contains("edit.RecoveredInput = raw;", recovery);
+        Assert.DoesNotContain("SubmitScopedEstimateAsync", recovery);
+        Assert.DoesNotContain("ExecutePrepared", recovery);
     }
 
     [Fact]
@@ -67,7 +80,11 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         Assert.Contains("Math.Ceiling(_measure.Text(value) + 14)", summary);
         Assert.DoesNotContain("new FormattedText", summary);
         Assert.Contains("var minimums = await ReadMinimumsInSlicesAsync(_grid, input.PixelsPerDip, Current, visible);", summary);
-        Assert.Contains("var fitted = Calculate(inputs, viewport, dpi);", summary);
+        Assert.Contains("var fitted = Calculate(inputs, viewport, dpi, _priorityKey());", summary);
+        Assert.Contains("Preferred = Math.Round(c.Preferred * dpi)", summary);
+        Assert.Contains("Minimum = Math.Ceiling(c.Minimum * dpi)", summary);
+        Assert.Contains("EstimateColumnLayout.Fit(pixels, Math.Max(0, Math.Floor(viewport * dpi) - 1), priorityKey: priorityKey)", summary);
+        Assert.Contains("UserPreferred: preferred.HasValue", summary);
         Assert.DoesNotContain("manual: true", summary);
         Assert.Contains("pixelsPerDip ?? VisualTreeHelper.GetDpi(grid).PixelsPerDip", measure);
         Assert.Contains("_headerWords.Count < 256", measure);
@@ -93,11 +110,16 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         var menu = Source("TableColumnMenu.cs");
         Assert.Contains("OwnsSummaryFit() => _initialized && key == \"estimate-summary\"", menu);
         Assert.Contains("OwnsDocumentFit() => _initialized && key != \"estimate-summary\"", menu);
-        Assert.Contains("SummaryColumnFit.DefaultPreferred(c.SortMemberPath)", menu);
-        Assert.Contains("() => OwnsSummaryFit() && _prefs.Widths.Count == 0", menu);
+        Assert.Contains("new SummaryColumnFit(grid, SummaryPreferred, OwnsSummaryFit, SummaryWidthPriority)", menu);
+        Assert.Contains("_prefs.Widths.TryGetValue(entry.Id, out var width)", menu);
+        Assert.Contains("double.IsFinite(width) && width is >= 36 and <= 2000 ? width : null", menu);
+        Assert.Contains("e.Id == _prefs.SummaryWidthPriority && e.Column.Visibility == Visibility.Visible", menu);
         Assert.DoesNotContain("OwnsLegacyFit", menu);
         Assert.Contains("DocumentPreferred, OwnsDocumentFit", menu);
         var fit = Source("SummaryColumnFit.cs");
+        Assert.Contains("var preferred = _preferred(c);", fit);
+        Assert.Contains("preferred ?? DefaultPreferred(key)", fit);
+        Assert.Contains("UserPreferred: preferred.HasValue", fit);
         Assert.Contains("private bool FitOwnerActive() => _active() && !Suspended && _grid.IsLoaded && _grid.IsVisible;", fit);
         Assert.Contains("private bool CanFit() => FitOwnerActive() && !GridEditInteraction.HasLayoutBlockingEdit(_grid);", fit);
         Assert.Contains("if (!CanFit()) { _requestAfterEdit = true; return; }", fit);
@@ -152,7 +174,15 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
             Assert.Contains("InvalidateMeasurements();", handler);
             Assert.Contains("grid.LoadingRow += (_, _) => { if (_minimums is null) Request(); };", lifecycle);
             Assert.DoesNotContain("ObserveVisibleRows(", lifecycle);
-            Assert.DoesNotContain("ScrollChangedEvent", lifecycle);
+            // Scrollbar width can change without grid SizeChanged. Row scrolling
+            // is still prohibited from requesting a fit or invalidating measurements.
+            var scroll = lifecycle[lifecycle.IndexOf("grid.AddHandler(ScrollViewer.ScrollChangedEvent", StringComparison.Ordinal)..
+                lifecycle.IndexOf("grid.Columns.CollectionChanged", StringComparison.Ordinal)];
+            Assert.Contains("if (Math.Abs(e.ViewportWidthChange) > .1 && ReferenceEquals(e.OriginalSource, Viewer()))", scroll);
+            Assert.Single(scroll.Split("Request();", StringSplitOptions.None).Skip(1));
+            Assert.DoesNotContain("VerticalChange", scroll);
+            Assert.DoesNotContain("HorizontalChange", scroll);
+            Assert.DoesNotContain("InvalidateMeasurements", scroll);
             Assert.Contains("if (OwnsSummaryFit()) InvalidateSummaryFit();", Source("TableColumnMenu.cs"));
         }
         else Assert.Contains("CollectionChangedEventManager.AddHandler(grid.Items, (_, _) => " + invalidate + ")", lifecycle);

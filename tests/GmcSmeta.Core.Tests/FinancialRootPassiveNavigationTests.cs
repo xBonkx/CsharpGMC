@@ -19,7 +19,15 @@ public sealed class FinancialRootPassiveNavigationTests
         Assert.Contains("!CanNavigateFinancialRootPassive(PassiveFinancialMode(target))",nav);
         Assert.Contains("RetainingAcceptedCellTab = accepted is not null || passive",nav);
         Assert.Contains("!FinancialRootWriterBasisCurrent(burst)",roots);
-        Assert.Contains("(_financialRootPassive is null || CrossFinancialRootTargetAvailable(basis,id,field))",roots);
+        Assert.Contains("(_financialRootPassive is null || CrossFinancialRootTargetAvailable(basis,id,field) ||",roots);
+        Assert.Contains("mode==\"estimate\" && ReturnedFinancialRootTargetAvailable(basis,id,field))",roots);
+        Assert.Contains("Active:true,Sealed:true,ReturnedParent:{ } image,Prefix:{} first",roots);
+        Assert.Contains("CrossFinancialReservationPrefix(cross.Burst,first,cross.Target.Mode)",roots);
+        Assert.Contains("ReferenceEquals(tab,cross.Burst.FinancialRootBasis) && cross.Burst.CompanyRows?.Contains(id)==false",roots);
+        Assert.Contains("field is (\"qty\" or \"price\" or \"purchase_price\")",roots);
+        Assert.Contains("ticket.Previous is null && source.FinancialRoots is {} series",roots);
+        Assert.Contains("series.ReservationScope(source.Original,ticket) is {} scope",roots);
+        Assert.Contains("series.ReservationScope(source.Original,previous) is {} prior && !prior.ConflictsWith(scope)",roots);
         Assert.Contains("(_financialRootPassive is null || !ReferenceEquals(_financialRootPassive.Burst,burst) ||",burst);
     }
 
@@ -33,7 +41,12 @@ public sealed class FinancialRootPassiveNavigationTests
         Assert.Contains("!PassiveFinancialCovered(\"materials\")",nav);
         Assert.Contains("!PassiveFinancialCovered(\"summary\")",nav);
         Assert.Contains("_scopedCellReadbacks.Count!=0 || _saveAwaitingReadback",nav);
-        Assert.Contains("if(passive.Target.Mode==\"materials\")await LoadMaterialsAsync(force:true)",nav);
+        Assert.Contains("var mode=_visibleEstimateMode;",nav);
+        Assert.Contains("if(mode==\"materials\")await LoadMaterialsAsync(force:true)",nav);
+        Assert.Contains("else if(mode==\"totals\")await LoadCostTotalsAsync()",nav);
+        Assert.Contains("_visibleEstimateMode==mode && _publishedEstimateRevision==_serverRevision",nav);
+        Assert.Contains("if(!ReferenceEquals(passive,_financialRootPassive))return",nav);
+        Assert.Contains("bool parent=ParentCurrent(),target=TargetCurrent()",nav);
         Assert.Contains("else await LoadCostSummaryAsync(force:true)",nav);
         Assert.Contains("if(parent && target)ClearFinancialRootPassive()",nav);
     }
@@ -48,13 +61,22 @@ public sealed class FinancialRootPassiveNavigationTests
         Assert.Contains("cross.Burst.FinancialReservations is not [var prior]",roots);
         Assert.Contains("!prior.Before.Sale.Formulas.Equals(prior.After.Sale.Formulas)",roots);
         Assert.Contains("series.OwnsCommand(command,basis.Original,prior.Position,prior.Field,prior)",roots);
-        Assert.Contains("PrepareCrossFinancialRootPaint(cross.Burst,cross.Target.Basis,cross.Target.Mode)",roots);
+        Assert.Contains("PaintAttempted:false,ColorNavigation:null,Target.Basis:{} targetBasis",roots);
+        Assert.Contains("PrepareCrossFinancialRootPaint(cross.Burst,targetBasis,cross.Target.Mode)",roots);
         Assert.Contains("!paint.Current())return",roots);
         Assert.Contains("cross.Active=true",roots);
-        Assert.Contains("FinancialReservations:[var first]} && first.Position!=id",roots);
+        Assert.Contains("FinancialReservations:{Count:>0} tickets,CompanyRows:{} roots",roots);
+        Assert.Contains("CrossFinancialReservationPrefix(burst,tickets[0],_visibleEstimateMode) && !roots.Contains(id)",roots);
+        Assert.Contains("SameFinancialRootNativeParent(tab,id,IsFinancialPlanningField(field))",roots);
         Assert.Contains("SqlFinancialGraphCommand.SameFinancialRootOperands(a,b)",roots);
         Assert.Contains("SqlFormulaKeyEvidence.Read(a.Sale.Formulas,\"qty\").Value is null",roots);
-        Assert.Contains("ReferenceEquals(first,prefix) && first.Position!=second.Position",roots);
+        var cross=AppResourceSource.ReadSource("EstimateView.AddressedPurchaseCostTabs.cs");
+        Assert.Contains("!ReferenceEquals(tickets[0],first) || burst.CompanyRows is not {} ids",cross);
+        Assert.Contains("ids.Count!=tickets.Count || burst.LastFinancialReservation is not {} latest || latest.Count!=tickets.Count",cross);
+        Assert.Contains("tickets.All(t=>ids.Contains(t.Position) && ReferenceEquals(latest.GetValueOrDefault(t.Position),t)",cross);
+        Assert.Contains("t.Previous is null && series.OwnsReservation(parent.Original,t,null)",cross);
+        Assert.Contains("accepted.Id!=ticket.Position || accepted.Field!=ticket.Field",cross);
+        Assert.Contains("!series.OwnsReceipt(graph,accepted.Completion.Result.ScopedResult!.Receipt!,source.Session)",cross);
         Assert.Contains("cross.TargetWriterOwner=Owner",queue);
         Assert.Contains("commandBasis!.FinancialRoots!.Prepare(original!,financialReservation!",queue);
         Assert.Contains("await previous.Completion",queue);

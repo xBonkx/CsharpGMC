@@ -11,19 +11,25 @@ public sealed class ContractSignatureAdmissionSourceTests
             root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, path));
+        var visitStart = source.IndexOf("bool SameVisibleVisit()", StringComparison.Ordinal);
         var start = source.IndexOf("bool OwnerCurrent()", StringComparison.Ordinal);
-        Assert.True(start >= 0, "A separate owner check must survive the shared handoff's own pending state.");
+        Assert.True(visitStart >= 0 && start > visitStart, "A separate owner check must survive the shared handoff's own pending state.");
         var end = source.IndexOf("bool Current()", start, StringComparison.Ordinal);
         Assert.True(end > start);
+        var visit = source[visitStart..start];
         var owner = source[start..end];
-        foreach (var fence in new[] { "cancellation.IsCancellationRequested", "ReferenceEquals(snapshot, _estimate)",
+        foreach (var fence in new[] { "cancellation.IsCancellationRequested", "!_detached", "IsLoaded", "IsVisible",
+            "EstimateTablePanel.IsVisible", "_visibleEstimateMode == \"estimate\"", "visit == _scopedEstimateVisit",
+            "ReferenceEquals(main, Window.GetWindow(this))", "_scopedReadNonce == nonce", "_sqlConnectionString == connection",
+            "_scopedSession == session", "_objectId == objectId", "_contractId == contract", "main.IsCurrentEstimatePage(contract, objectId, this)" })
+            Assert.Contains(fence, visit);
+        foreach (var fence in new[] { "SameVisibleVisit()", "ReferenceEquals(snapshot, _estimate)",
             "ReferenceEquals(document, _doc)", "ReferenceEquals(cursor, _scopedCursor)",
-            "ReferenceEquals(main, Window.GetWindow(this))", "_scopedReadNonce == nonce",
-            "_scopedSession == session", "_objectId == objectId", "_contractId == contract",
             "ScopedContractLockLifecycleCurrent(snapshot)" })
             Assert.Contains(fence, owner);
-        Assert.DoesNotContain("ScopedEstimateReady", owner);
-        Assert.DoesNotContain("CanTransferDocument", owner);
+        Assert.DoesNotContain("ScopedEstimateReady", visit + owner);
+        Assert.DoesNotContain("CanTransferDocument", visit + owner);
+        Assert.Contains("bool Current() => OwnerCurrent() && ScopedEstimateReady(snapshot) && CanTransferDocument;", source);
         Assert.Contains("ownerBeforeAdmission: OwnerCurrent", source);
     }
 

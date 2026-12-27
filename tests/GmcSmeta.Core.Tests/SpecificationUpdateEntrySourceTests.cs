@@ -223,7 +223,8 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("VerifyExcelQuantityAudit(conn, tx, token)", readReceipt);
         // Shared readback now treats the same superseded receipt as unavailable
         // for multiple protected write kinds, not only Excel quantity batches.
-        Assert.Matches(@"catch \(SqlWriteDependencyException\) when \([^\r\n]*\|\| IsExcelQuantityBatch \|\|[^\r\n]*\) \{ return null; \}", readReceipt);
+        Assert.Contains("RequireReviewedExcelFamily(conn,tx,token)", readReceipt);
+        Assert.Matches(@"catch \(SqlWriteDependencyException\) when \([^\r\n]*\|\| IsExcelQuantityBatch \|\|[^\r\n]*\)\s*\{[^}]*return null;\s*\}", readReceipt);
         Assert.Matches(@"catch \(SqlException error\) when \(\([^\r\n]*\|\| IsExcelQuantityBatch \|\|[^\r\n]*\) && error.Number is 51007 or 8622\)\s*\{[^}]*return null;\s*\}", readReceipt);
     }
 
@@ -244,9 +245,21 @@ public sealed class SpecificationUpdateEntrySourceTests
         var entry = Read("EstimateView.SpecificationUpdate.cs");
         Assert.Contains("AddSpecificationUpdateCommand(menu);", Read("EstimateView.xaml.cs"));
         var actions = Read("EstimateView.DocumentActions.cs");
-        Assert.Contains("Add(SpecificationUpdateCaption", actions);
-        Assert.Contains("() => SpecificationMenuCurrent() && CanOpenSpecificationUpdate(), kp", actions);
-        Assert.Contains("if (SpecificationMenuCurrent()) SpecificationUpdate_Click(s, args);", actions);
+        Assert.Contains("AddEstimateAction(SpecificationUpdateCaption, SpecificationUpdate_Click, \"Upload\"", actions);
+        Assert.Contains("nav => CanOpenSpecificationUpdate(nav), SpecificationUpdateUnavailableReason, kp", actions);
+        Assert.Contains("legacyReady: () => SameVisit() && CanOpenSpecificationUpdate()", actions);
+        Assert.Contains("actionConnection == _sqlConnectionString && ReferenceEquals(actionCursor, _scopedCursor)", actions);
+        Assert.Contains("ActionDocumentCurrent() && visit == _scopedEstimateVisit && actionMode == _visibleEstimateMode", actions);
+        Assert.Contains("ReferenceEquals(actionPanel, ScopedContractHeaderPanel())", actions);
+        var common = actions[actions.IndexOf("void AddEstimateAction(",StringComparison.Ordinal)..
+            actions.IndexOf("Group(\"Документ\");",StringComparison.Ordinal)];
+        Assert.Contains("ActionOriginCurrent() && scopedReady(actionMode != \"estimate\")", common);
+        var sourceReady=common.IndexOf("if (!SourceReady()) return;",StringComparison.Ordinal);
+        var navigate=common.IndexOf("EstimateModeTab.IsChecked = true;",StringComparison.Ordinal);
+        var ownerRecheck=common.IndexOf("if (!ActionDocumentCurrent() || _visibleEstimateMode != \"estimate\" ||",StringComparison.Ordinal);
+        var invoke=common.IndexOf("handler(s, args);",StringComparison.Ordinal);
+        Assert.True(sourceReady>=0&&navigate>sourceReady&&ownerRecheck>navigate&&invoke>ownerRecheck);
+        Assert.Contains("!EstimateTablePanel.IsVisible || !CanTransferDocument || !scopedReady(false)", common);
         Assert.DoesNotContain(", UpdateSpec_Click,", actions);
         var legacy = Read("EstimateView.SpecUpdate.cs");
         Assert.DoesNotContain("UpdateSpec_Click(", legacy);

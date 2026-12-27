@@ -10,34 +10,46 @@ public sealed class EmptyDopTrashUiSourceTests
         var flow = Source("MainWindow.EmptyKpTrash.cs");
         Assert.Contains("EnableProbedEmptyDopTrashAsync(delete, document", estimate);
         Assert.Contains("EnableProbedEmptyDopTrashAsync(delete, doc", tree);
-        Assert.Contains("await CaptureEmptyTrashAsync(connection, nonce, shown, doc, dop: true, token: probe.Token)", flow);
+        Assert.Contains("EnableProbedEmptyTrashAsync(item, doc, dop: true, menuCurrent);", flow);
+        var shared = flow.Split("private async Task EnableProbedEmptyTrashAsync")[1].Split("private bool EmptyKpTrashAffects")[0];
+        Assert.Contains("bool CanOffer() => dop ? CanOfferOwnedEmptyDopTrash(doc) : CanOfferOwnedEmptyKpTrash(doc);", shared);
+        Assert.Contains("if (!menuCurrent() || !CanOffer() ||", shared);
+        Assert.Contains("await CaptureEmptyTrashAsync(connection, nonce, shown, doc, dop, token: probe.Token)", shared);
         Assert.Contains("SqlEmptyDopTrashRestoreCommand.FixtureKind", flow);
-        Assert.Contains("menuCurrent() || !CanOfferOwnedEmptyDopTrash(doc)", flow);
+        Assert.Contains("await DopCommand.CaptureAsync(connection, nonce, shown, doc, operation, _emptyKpTrashSession, token)", flow);
     }
 
     [Fact]
     public void ExactFamilyIsProvedBeforeEnablingAndTheSameCommandIsConsumedOnce()
     {
         var flow = Source("MainWindow.EmptyKpTrash.cs");
-        var probe = flow.Split("internal async Task EnableProbedEmptyDopTrashAsync")[1].Split("private bool EmptyKpTrashAffects")[0];
+        var probe = flow.Split("private async Task EnableProbedEmptyTrashAsync")[1].Split("private bool EmptyKpTrashAffects")[0];
         var capture = probe.IndexOf("await CaptureEmptyTrashAsync(", StringComparison.Ordinal);
         var enable = probe.IndexOf("item.IsEnabled = true", StringComparison.Ordinal);
-        Assert.True(probe.IndexOf("item.IsEnabled = false", StringComparison.Ordinal) < capture && capture < enable);
+        var disabled = probe.IndexOf("item.IsEnabled = false", StringComparison.Ordinal);
+        Assert.True(disabled >= 0 && disabled < capture && capture < enable);
         Assert.Contains("!ReferenceEquals(item.Tag, probe)", probe[capture..enable]);
         Assert.Contains("!review.Current(this, doc)", probe[capture..enable]);
         Assert.Contains("probe.IsCancellationRequested", probe[capture..enable]);
         Assert.Contains("item.Unloaded += Cancel;", probe[..capture]);
         Assert.Contains("item.Unloaded -= Cancel;", probe[enable..]);
-        var owner = flow.Split("internal bool Current(MainWindow shell, DocRow doc)")[1].Split("internal async Task EnableProbed")[0];
+        var owner = flow.Split("internal bool Current(MainWindow shell, DocRow doc)")[1].Split("internal Task EnableProbedEmptyDopTrashAsync")[0];
         foreach (var fence in new[]{"ReferenceEquals(Document, doc)", "ReferenceEquals(Page, shell.PageHost.Content)",
             "ReferenceEquals(Server, shell._serverConn)", "ReferenceEquals(Shown, shell.ScopedShellCursor)",
+            "Connection == shell._sqlConnectionString", "Nonce == shell.ScopedShellNonce",
             "Visit == shell._estimateOpenGeneration", "Generation == shell._navigationDataGeneration",
-            "shell.EmptyDopParentSettled(doc)", "Command.RetainedMain == doc.BaseContractId"})
+            "shell.CurrentMode == (Dop ? NavigationMode.Contracts : NavigationMode.Kp)", "shell.DocumentLocallyCurrent(doc)",
+            "Dop ? Command.Adapter is DopCommand", "shell.EmptyDopParentSettled(doc)", "Command.RetainedMain == doc.BaseContractId",
+            "Command.Id == doc.Id", "Command.ObjectId == doc.ObjectId", "Command.Cursor.IsCompletedContinuationOf(Shown)"})
             Assert.Contains(fence, owner);
         var click = flow.Split("internal Task RunOwnedEmptyDopTrashAsync")[1].Split("private async Task<ForwardTrash>")[0];
-        Assert.Contains("if (item is null) return RunOwnedEmptyTrashAsync(doc, dop: true);", click);
-        Assert.True(click.IndexOf("item.Tag = null;",StringComparison.Ordinal) < click.IndexOf("review.Current(this, doc)",StringComparison.Ordinal));
-        Assert.Contains("dop: true, review: review", click);
+        Assert.Contains("RunReviewedEmptyTrashAsync(doc, dop: true, item);", click);
+        Assert.Contains("if (item is null) return RunOwnedEmptyTrashAsync(doc, dop);", click);
+        var consume = click.IndexOf("item.Tag = null;", StringComparison.Ordinal);
+        var disableClick = click.IndexOf("item.IsEnabled = false;", StringComparison.Ordinal);
+        var recheck = click.IndexOf("review is not null && review.Dop == dop && review.Current(this, doc)", StringComparison.Ordinal);
+        Assert.True(consume >= 0 && disableClick > consume && recheck > disableClick);
+        Assert.Contains("return RunOwnedEmptyTrashAsync(doc, dop, review: review);", click[recheck..]);
         Assert.Contains("var command = review?.Command ?? await CaptureEmptyTrashAsync(", flow);
         Assert.Contains("Current() && (review is null || review.Current(this, doc))", flow);
         Assert.Contains("RunOwnedEmptyDopTrashAsync(document, delete)", Source("EstimateView.DocumentActions.cs"));

@@ -179,8 +179,18 @@ public sealed class StagesDialogLifecycleTests
         Assert.Contains("session.Rows.TryGetValue(id, out row!)", queue);
         Assert.Contains("data.Rows.TryGetValue(id, out row!)", queue);
         Assert.Contains("StageAllocationPresentation.CellLabels(source.PerStage, source.Rest)", code);
-        Assert.Contains("values[i] += found.PerStage[i]", code);
-        Assert.Contains("remaining += found.Rest", code);
+        Assert.Contains("var projection = new StageQuantityPreview.GroupProjection(data.Stages.Count);", code);
+        Assert.Contains("foreach (var id in row.GroupMemberIds)", code);
+        Assert.Contains("projection.Add(found);", code);
+        Assert.Contains("projection.HasMember ? projection.Labels() : _blankStageLabels, projection.Overrun", code);
+        var projection = Source("GmcSmeta.Core/Domain/StageQuantityPreview.cs");
+        var add=projection[projection.IndexOf("public void Add(SqlServerStages.StageTableRow source)", StringComparison.Ordinal)..
+            projection.IndexOf("public bool TryAdvance", StringComparison.Ordinal)];
+        Assert.Contains("var value = source.PerStage[i];", add);
+        Assert.Contains("_values[i] += value;", add);
+        Assert.Contains("_remaining += source.Rest;", add);
+        Assert.Contains("if (_exact) _exact = Track(value, ref _absoluteBudget);", add);
+        Assert.Contains("if (_exact) _exact = Track(source.Rest, ref _absoluteBudget);", add);
     }
 
     [Fact]

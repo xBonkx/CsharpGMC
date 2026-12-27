@@ -23,12 +23,25 @@ public sealed class OwnedEstimateKpArchiveSourceTests
             shell.IndexOf("private async void RunOwnedKpArchive(", StringComparison.Ordinal)];
         Assert.Contains("Locked: false, IsStage: false, StageRest: false, IsKpArchived: false, BaseContractId: null", gate);
         Assert.Contains("doc.LegalIdentity?.AgreementId is null", gate);
-        Assert.Contains("SelectDisplayedStages(doc, _docs)", gate);
-        Assert.Contains("stages.All(CanStartDocumentMutation)", gate);
-        Assert.Contains("d.BaseContractId == doc.Id", gate);
+        Assert.Contains("CanOfferOwnedKpArchive(doc, nonce)", gate);
+        Assert.Contains("estimate.OffersOwnedKpArchive(connection, nonce, floor)", gate);
         Assert.Contains("IsCurrentEstimatePage(doc.Id, doc.ObjectId, estimate)", gate);
-        Assert.Contains("!o.Archived", gate);
-        Assert.Contains("CanStartDocumentMutation(doc)", gate);
+        var common = shell[shell.IndexOf("private (DocRow[] Stages, DocRow? RetainedBase)? SelectOwnedKpArchiveMembers(", StringComparison.Ordinal)..
+            shell.IndexOf("internal bool CanOfferOwnedEstimateKpArchive(", StringComparison.Ordinal)];
+        Assert.Contains("!_kpArchiveBusy && _kpArchivePending is null && SelectOwnedKpArchiveMembers(doc, nonce) is not null", common);
+        Assert.Contains("!o.Archived", common);
+        Assert.Contains("CanStartDocumentMutation(doc)", common);
+        Assert.Contains("DocumentLocallyCurrent(doc)", common);
+        Assert.Contains("SqlKpArchiveCommand.SelectDisplayedStages(doc, _docs)", common);
+        Assert.Contains("stages.All(CanStartDocumentMutation)", common);
+        Assert.Contains("SelectOwnedKpArchiveMembers(doc, nonce) is not { } membersForArchive", shell);
+        Assert.Contains("SelectOwnedKpArchiveMembers(doc, nonce) is { } currentMembers", shell);
+        var adapter = Source("src/GmcSmeta.Core/Db/SqlKpArchiveCommand.cs");
+        var stages = adapter[adapter.IndexOf("internal static DocRow[]? SelectDisplayedStages(", StringComparison.Ordinal)..
+            adapter.IndexOf("internal static Task<SqlKpArchiveCommand> CaptureAsync(", StringComparison.Ordinal)];
+        Assert.Contains("var historical = root.IsKpArchived && stages.All(d => !d.IsKpArchived);", stages);
+        Assert.Contains("!documents.Any(d => (!historical || stages.Length != 0) && d.BaseContractId == root.Id ||", stages);
+        Assert.Contains("stages.Any(stage => d.StageOf == stage.Id || d.BaseContractId == stage.Id)", stages);
         Assert.Contains("if (CanOfferOwnedEstimateKpArchive(doc, estimate, nonce))", gate);
         Assert.Contains("RunOwnedKpArchive(doc, nonce);", gate);
         Assert.DoesNotContain("ToggleKpArchive", gate);

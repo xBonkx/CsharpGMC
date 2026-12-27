@@ -7,7 +7,11 @@ public sealed class ScopedKsQuantityBackgroundSourceTests
     {
         var source = AppResourceSource.ReadSource("ActsEditorView.ScopedWrites.cs");
         Assert.Contains("ScopedWriteCompletion=CommitScopedFormulaQuantityAsync", source);
-        Assert.Contains("_scopedInputs?.HasStoredFormula==true", source);
+        Assert.Contains("_scopedInputs is {HasStoredFormula:true} inputs &&", source);
+        Assert.Contains("ids.Any(id=>inputs.Quantities.GetValueOrDefault(id)?.AllowUnrelatedFormulas!=true)", source);
+        Assert.Contains("ids.Count>SqlActQuantityCommand.MaxSelectionRows || newFormula ||", source);
+        Assert.Contains("if(inputs.HasStoredFormula && originals.Any(b=>!b.AllowUnrelatedFormulas))", source);
+        Assert.Contains("throw new SqlWriteDependencyException(\"Изменяемые объёмы требуют полного проверенного графа КС-2.\");", source);
         var worker = source.Split("private async Task CommitScopedFormulaQuantityAsync(", StringSplitOptions.None)[1]
             .Split("private static SqlActQuantityCommand.Original CaptureFormulaPreparationInput", StringSplitOptions.None)[0];
         var freeze = worker.IndexOf("var frozen=CaptureFormulaPreparationInput(graph)", StringComparison.Ordinal);

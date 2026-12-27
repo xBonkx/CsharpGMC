@@ -18,12 +18,12 @@ public sealed class OrdinaryMixedNoteTests
         static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
         static SqlEstimateIdentityOriginal.Row Row(long id)=>new(id,14,null,null,false,V("A"),V("m"),V(null),V(8d),V(null),V("{}"),V("{}"));
         var source=new SqlEstimateIdentityOriginal(nonce,owner,[Row(1),Row(2)]){EstimateCells=true};
-        SqlNoteWriteBaseline Native(long id,string field,bool scalar)
+        SqlNoteWriteBaseline Native(long id,string field,bool scalar,long system=14)
         {
             var native=(SqlNoteWriteBaseline)RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
             void Set(string key,object? value)=>typeof(SqlNoteWriteBaseline).GetField($"<{key}>k__BackingField",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(native,value);
             Set(nameof(native.Schema32Fixture),true);Set(nameof(native.EstimateScalarOnly),scalar);Set(nameof(native.NoteOwner),scalar?owner:null);
-            Set(nameof(native.ProtocolEpoch),epoch);Set(nameof(native.ContractId),12L);Set(nameof(native.ObjectId),13L);Set(nameof(native.SystemId),14L);
+            Set(nameof(native.ProtocolEpoch),epoch);Set(nameof(native.ContractId),12L);Set(nameof(native.ObjectId),13L);Set(nameof(native.SystemId),system);
             Set(nameof(native.PositionId),id);Set(nameof(native.Name),V("A"));Set(nameof(native.Unit),V("m"));Set(nameof(native.CatalogId),V(null));
             Set(nameof(native.Field),field);Set(nameof(native.Form),V(""));Set(nameof(native.OriginalNote),V("old"));
             return native;
@@ -49,7 +49,19 @@ public sealed class OrdinaryMixedNoteTests
             var label=SqlWriteExecutor.Prepare(text.Intent,text);
             var textAck=Ack(label,text.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{id,new(null,72L)}}));
             Assert.True(SqlEstimateIdentityCommand.CanFollowConfirmedNoteWithText(source,write,noteAck,label,note));
-            Assert.Equal(!same,SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNote(source,label,textAck,write,note));
+            // A direct physical Materials note is deliberately independent of label/catalog.
+            // The ordinary Estimate note still needs the exact rebased label on the same row.
+            Assert.Equal(costTab||!same,SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNote(source,label,textAck,write,note));
+            Assert.False(SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNote(source,label,
+                new(SqlWriteExecutionState.Unconfirmed),write,note));
+            var stale=note.WithConfirmedValue(V("foreign old note"));
+            var staleCommand=SqlSchema32NoteCommand.Create(nonce,stale,Guid.NewGuid(),session,"new");
+            Assert.False(SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNote(source,label,textAck,
+                SqlWriteExecutor.Prepare(staleCommand.Intent,staleCommand),note));
+            var wrongSystem=Native(note.PositionId,note.Field,!costTab,15);
+            var foreignCommand=SqlSchema32NoteCommand.Create(nonce,wrongSystem,Guid.NewGuid(),session,"new");
+            Assert.False(SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNote(source,label,textAck,
+                SqlWriteExecutor.Prepare(foreignCommand.Intent,foreignCommand),wrongSystem));
             var rebased=Assert.IsType<SqlNoteWriteBaseline>(SqlEstimateIdentityCommand.RebaseConfirmedTextNote(source,label,textAck,note,session));
             var next=SqlSchema32NoteCommand.Create(nonce,rebased,Guid.NewGuid(),session,"new");
             Assert.True(SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNote(source,label,textAck,SqlWriteExecutor.Prepare(next.Intent,next),note));
@@ -64,7 +76,48 @@ public sealed class OrdinaryMixedNoteTests
             Assert.Equal(V(null),note.CatalogId);Assert.Equal(V(72L),rebased.CatalogId);
             var nextWrite=SqlWriteExecutor.Prepare(next.Intent,next);
             var inverse=next.CreateInverse(session,Ack(nextWrite),Guid.NewGuid());
-            Assert.Contains(inverse.Intent.Expectations,e=>e.Target.Field=="catalog_item_id"&&e.Expected.Equals(V(72L)));
+            var forwardChange=Assert.Single(next.Intent.Changes);
+            var inverseChange=Assert.Single(inverse.Intent.Changes);
+            Assert.Equal(new SqlWriteChange(forwardChange.Target,forwardChange.Desired,forwardChange.Expected),inverseChange);
+            Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Position,id,note.Field),forwardChange.Target);
+            Assert.Equal(V("old"),forwardChange.Expected);Assert.Equal(V("new"),forwardChange.Desired);
+            if(!costTab)
+            {
+                Assert.Contains(inverse.Intent.Expectations,e=>e.Target.Field=="catalog_item_id"&&e.Expected.Equals(V(72L)));
+                continue;
+            }
+
+            // Only the direct ungrouped physical material note omits label witnesses.
+            // Verify exact physical owner/CAS in BOTH directions and keep group labels.
+            foreach(var intent in new[]{next.Intent,inverse.Intent})
+            {
+                Assert.DoesNotContain(intent.Expectations,e=>e.Target.Entity==SqlWriteEntity.Position&&
+                    e.Target.Field is "name" or "unit" or "catalog_item_id");
+                void Needs(SqlWriteEntity entity,long key,string f,object? value)=>
+                    Assert.Contains(intent.Expectations,e=>e.Target==new SqlWriteTarget(entity,key,f)&&e.Expected.Equals(V(value)));
+                Needs(SqlWriteEntity.Position,id,"system_id",14L);
+                Needs(SqlWriteEntity.Position,id,"parent_id",null);
+                Needs(SqlWriteEntity.Position,id,"stage_src",null);
+                Needs(SqlWriteEntity.Position,id,"out_of_kp",false);
+                Needs(SqlWriteEntity.System,14,"contract_id",12L);
+                Needs(SqlWriteEntity.Contract,12,"object_id",13L);
+                Needs(SqlWriteEntity.Contract,12,"kind","kp");
+                Needs(SqlWriteEntity.Contract,12,"company_id",null);
+                Needs(SqlWriteEntity.Contract,12,"agreement_id",null);
+                Needs(SqlWriteEntity.Contract,12,"agreement_mapping_present",false);
+                Needs(SqlWriteEntity.Contract,12,"base_contract_id",null);
+                Needs(SqlWriteEntity.Contract,12,"stage_of",null);
+                Needs(SqlWriteEntity.Contract,12,"stage_rest",false);
+                Needs(SqlWriteEntity.Contract,12,"kp_archived",false);
+                Needs(SqlWriteEntity.Object,13,"archived",false);
+            }
+            var grouped=SqlSchema32NoteCommand.CreateGroup(nonce,[note,Native(2,"cost_note",false)],
+                Guid.NewGuid(),session,new Dictionary<long,string>{{1,"new"},{2,"other"}},Guid.NewGuid());
+            foreach(var target in new[]{1L,2L})
+                foreach(var (labelField,labelValue) in new (string,object?)[]{("name","A"),("unit","m"),("catalog_item_id",null)})
+                    Assert.Contains(grouped.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Position,target,labelField)&&e.Expected.Equals(V(labelValue)));
+            Assert.False(SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNote(source,label,textAck,
+                SqlWriteExecutor.Prepare(grouped.Intent,grouped),note));
         }
     }
 }

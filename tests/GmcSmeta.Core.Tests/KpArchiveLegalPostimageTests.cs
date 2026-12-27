@@ -211,7 +211,23 @@ public sealed class KpArchiveLegalPostimageTests
         var detach = dispatch.IndexOf("DetachArchiveMembers(command)", enqueue, StringComparison.Ordinal);
         Assert.True(cancel >= 0 && cancel < acquire && acquire < ownLayout && ownLayout < disable &&
             disable < owner && owner < pending && pending < reserve && reserve < enqueue && enqueue < detach);
-        Assert.Contains("bool Current() => CurrentOwner() && members.All(CanStartDocumentMutation)", dispatch);
+        var memberAdmission=dispatch[dispatch.IndexOf("private (DocRow[] Stages, DocRow? RetainedBase)? SelectOwnedKpArchiveMembers", StringComparison.Ordinal)..
+            dispatch.IndexOf("private const string OwnedKpArchiveUnavailable", StringComparison.Ordinal)];
+        Assert.Contains("!OwnedKpArchiveShellCurrent(nonce)", memberAdmission);
+        Assert.Contains("!DocumentLocallyCurrent(doc) || !CanStartDocumentMutation(doc)", memberAdmission);
+        Assert.Contains("SelectDisplayedStages(doc, _docs)", memberAdmission);
+        Assert.Contains("!stages.All(CanStartDocumentMutation)", memberAdmission);
+        Assert.Contains("retainedBase is null || !CanStartDocumentMutation(retainedBase)", memberAdmission);
+        Assert.DoesNotContain("_kpArchiveBusy", memberAdmission);
+        var current=dispatch[dispatch.IndexOf("bool Current() => connection == _sqlConnectionString", StringComparison.Ordinal)..
+            dispatch.IndexOf("var command = await SqlServerWorkspace.SqlKpArchiveCommand.CaptureAsync", StringComparison.Ordinal)];
+        Assert.Contains("ReferenceEquals(server, _serverConn) && mode == CurrentMode", current);
+        Assert.Contains("generation == _estimateOpenGeneration && dataGeneration == _navigationDataGeneration", current);
+        Assert.Contains("ReferenceEquals(PageHost.Content, page) && members.All(DocumentLocallyCurrent)", current);
+        Assert.Contains("retainedBase is null || DocumentLocallyCurrent(retainedBase)", current);
+        Assert.Contains("SelectOwnedKpArchiveMembers(doc, nonce) is { } currentMembers", current);
+        Assert.Contains("currentMembers.Stages.Select(d => d.Id).SequenceEqual(stages.Select(d => d.Id))", current);
+        Assert.Contains("currentMembers.RetainedBase?.Id == retainedBase?.Id", current);
         Assert.Contains("var layoutDisabled = false;", dispatch);
         Assert.Contains("if (layoutDisabled && !_startupClosed) RootLayout.IsEnabled = true;", dispatch);
         Assert.Contains("if (ticket is null || !ticket.HasQueueAdmission) _kpArchivePending = null;", dispatch);

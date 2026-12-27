@@ -262,8 +262,20 @@ public sealed class DemoSqlModeTests
         Assert.Contains("DemoMode.ProfilePath(ModePath)", Source("PtoWindow.xaml.cs"));
         Assert.Contains("DemoMode.ProfilePath(SettingsFile)", Source("LettersWindow.xaml.cs"));
         Assert.Contains("DemoMode.EnsureProfileDirectory(TemplatesFolder)", Source("PeopleDocuments.cs"));
-        Assert.Contains("\"workspace\", \"orders\"", Source("OrdersWindow.xaml.cs"));
-        Assert.Contains("DemoMode.ProfilePath(choose.FolderName)", Source("OrdersWindow.xaml.cs"));
+        var orders = Source("OrdersWindow.xaml.cs");
+        var scopedOrders = Source("OrdersWindow.Scoped.cs");
+        Assert.Contains("var folder = DefaultFolder(site);", orders);
+        Assert.Contains("var folder = DefaultFolder(snapshot.Site);", scopedOrders);
+        var defaultFolder = scopedOrders[scopedOrders.IndexOf("private static string DefaultFolder(AccessSite site)", StringComparison.Ordinal)..
+            scopedOrders.IndexOf("private void UpdateScopedControls()", StringComparison.Ordinal)];
+        Assert.Contains("DemoMode.Active", defaultFolder);
+        Assert.Contains("DemoMode.ProfilePath(Path.Combine(GmcSmeta.Core.Demo.DemoMode.ProfileRoot,", defaultFolder);
+        Assert.Contains("\"workspace\", \"orders\", PeopleRules.SafeFileName(site.Name)", defaultFolder);
+        Assert.Contains("Directory.Exists(site.Folder)", defaultFolder);
+        Assert.Contains("DemoMode.ProfilePath(choose.FolderName)", orders);
+        Assert.Contains("DemoMode.ProfilePath(initial)", orders);
+        Assert.Contains("DemoFileDialogPolicy.Apply(new OpenFolderDialog", orders);
+        Assert.Contains("choose.InitialDirectory = safeInitial;", orders);
         Assert.Contains("DemoMode.ProfilePath(PathName)", Source("TableColumnMenu.cs"));
         Assert.Contains("DemoArchivePaths.DeleteProfileTree(conversionDir)", Source("LettersPdf.cs"));
     }

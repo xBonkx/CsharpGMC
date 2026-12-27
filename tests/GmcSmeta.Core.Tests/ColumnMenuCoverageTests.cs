@@ -166,7 +166,7 @@ public sealed class ColumnMenuCoverageTests
         var end = common.IndexOf("AddLayoutCommand(menu, LayoutCommand.ResetOrder", start, StringComparison.Ordinal);
         var body = common[start..end];
         var set = body.IndexOf("entry.Column.Width = entry.Width;", StringComparison.Ordinal);
-        var save = body.IndexOf("Save(prefs => prefs.Widths.Clear());", StringComparison.Ordinal);
+        var save = body.IndexOf("Save(prefs => { prefs.Widths.Clear(); prefs.SummaryWidthPriority = null; });", StringComparison.Ordinal);
         Assert.True(set >= 0 && save > set);
         Assert.Contains("if (!Current()) return;", body[..set]);
         Assert.Contains("if (!Current()) return;", body[set..save]);

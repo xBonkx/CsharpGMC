@@ -46,7 +46,11 @@ public sealed class KsSummaryQuantityNavigationTests
         Assert.Contains("SetStatus(\"Объём не сохранён: ",rejected[..manual]);
         Assert.Contains("ShowActRecoveryText(text);",rejected[manual..]);
         var host=File.ReadAllText(Path.Combine(app,"ActsEditorView.xaml.cs"));
-        Assert.Contains("CommitScopedQuantity(e);",host);
+        Assert.Contains("var origin=_ownedQuantityOrigins.Original(e,endingBox);",host);
+        Assert.Contains("if(_scopedReadNonce is not null || IsOwnedQuantityOrigin(e))",host);
+        Assert.Contains("CommitScopedQuantity(e,origin);",host);
+        Assert.Contains("!RequireOwnedQuantityDraft(e,row,box,draft) || !CanOpenScopedQuantity(row)",source);
+        Assert.Contains("PreserveActDraft(draft); e.Cancel=true; return;",source);
         Assert.Contains("CellEditEnding=\"ActGrid_CellEditEnding\"",File.ReadAllText(Path.Combine(app,"ActsEditorView.xaml")));
     }
 

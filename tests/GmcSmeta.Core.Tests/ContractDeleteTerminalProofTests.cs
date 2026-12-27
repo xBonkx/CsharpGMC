@@ -32,7 +32,17 @@ public sealed class ContractDeleteTerminalProofTests
         Assert.Contains("CONVERT(varbinary(max),t.data)=CONVERT(varbinary(max),@payload)", readback);
         Assert.Contains(".Value = trashPayload", readback);
         var store = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlServerTrash.cs"));
-        Assert.Contains("return (SqlInteger.RequireInt64(cmd.ExecuteScalar()), payload);", store);
+        Assert.Contains("OUTPUT INSERTED.id,INSERTED.deleted_at INTO @created", store);
+        Assert.Contains("SELECT c.id AS id FROM dbo.trash t JOIN @created c ON c.id=t.id", store);
+        Assert.Contains("DATALENGTH(t.data)=DATALENGTH(@data)", store);
+        Assert.Contains("CONVERT(varbinary(max),t.data)=CONVERT(varbinary(max),@data)", store);
+        var generated = store.IndexOf("SELECT c.id AS id FROM dbo.trash t JOIN @created c ON c.id=t.id", StringComparison.Ordinal);
+        var identityType = store.IndexOf("r.FieldCount != 1 || r.GetName(0) != \"id\" || r.GetFieldType(0) != typeof(long)", generated, StringComparison.Ordinal);
+        var identity = store.IndexOf("var id = r.GetInt64(0);", identityType, StringComparison.Ordinal);
+        var unique = store.IndexOf("if (id <= 0 || r.Read() || r.NextResult())", identity, StringComparison.Ordinal);
+        var returned = store.IndexOf("return (id, payload);", unique, StringComparison.Ordinal);
+        Assert.True(generated >= 0 && identityType > generated && identity > identityType &&
+            unique > identity && returned > unique);
         Assert.Contains("o.id=@object AND o.archived=0", readback);
         Assert.Contains("WHERE c.id=@id", readback);
         Assert.Contains("WHERE c.stage_of=@id", readback);

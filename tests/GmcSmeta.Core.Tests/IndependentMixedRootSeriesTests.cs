@@ -260,7 +260,16 @@ public sealed class IndependentMixedRootSeriesTests
         Assert.Contains("outcome==PendingCellOutcome.Uncertain?PendingCellOutcome.Rejected:outcome",supplier);
         Assert.Contains("SqlMaterialSupplierCreateCommand.VerifyKnownFirstSummaryReceipts",parent);
         Assert.Contains("ConfirmMaterialNoteSeries(materialNoteTail",parent);
-        Assert.Contains("Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand)==true",materials);
+        Assert.Contains("supplierBurst.Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand) &&",materials);
+        Assert.Contains("(probeReadback || !KnownFirstMaterialPriceLane(supplierBurst,row.PositionId,field))) return false",materials);
+        Assert.Contains("if(afterFirstSupplier && !KnownFirstMaterialPriceLane(burst,id,editor.Field,prepared)) return false",materials);
+        Assert.Contains("burst.Accepted.Count!=(accepted?3:2)",materials);
+        Assert.Contains("id==first.Id || id==supplier.Id || first.Id==supplier.Id",materials);
+        Assert.Contains("!basis.Absent.TryGetValue(supplier.Id,out var absence)",materials);
+        Assert.Contains("!CurrentReceipt(supplier,generated:true)",materials);
+        Assert.Contains("MixedRootNumber(\"materials\",id,field) is not {FormulaEvidence.Value:null}",materials);
+        Assert.Contains("!next.CanPrecedeFirstMaterialSupplier(supplier.Command,absence) || !firstProof.CanPrecede(next)",materials);
+        Assert.Contains("!generated || own?.GeneratedIdentity is not null",materials);
     }
 
     [Theory]

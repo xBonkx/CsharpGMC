@@ -37,11 +37,19 @@ public sealed class ContractDialogVatInputSourceTests
         var focus = source.IndexOf("VatBox.Focus();", validate, StringComparison.Ordinal);
         var select = source.IndexOf("VatBox.SelectAll();", focus, StringComparison.Ordinal);
         var refuse = source.IndexOf("return;", select, StringComparison.Ordinal);
-        var result = source.IndexOf("Result = new ContractDialogResult", refuse, StringComparison.Ordinal);
-        var submit = source.IndexOf("DialogResult = true;", result, StringComparison.Ordinal);
-        Assert.True(ok >= 0 && validate > ok && focus > validate && select > focus &&
-            refuse > select && result > refuse && submit > result);
-        Assert.Contains("vat, NoteBox.Text,", source[result..submit]);
+        Assert.True(ok >= 0 && validate > ok && focus > validate && select > focus && refuse > select);
+        var result = source.IndexOf("var result = new ContractDialogResult", refuse, StringComparison.Ordinal);
+        Assert.True(result > refuse);
+        var creation = source.IndexOf("if (_isNew)", result, StringComparison.Ordinal);
+        var sharedValidation = source.IndexOf("WorkspaceInputPolicy.ValidateContract(new SqlServerWorkspace.NewContractData(result.Kind,", creation, StringComparison.Ordinal);
+        var invalid = source.IndexOf("catch (ArgumentException ex)", sharedValidation, StringComparison.Ordinal);
+        var retainDraft = source.IndexOf("return;", invalid, StringComparison.Ordinal);
+        var publish = source.IndexOf("Result = result;", retainDraft, StringComparison.Ordinal);
+        var submit = source.IndexOf("DialogResult = true;", publish, StringComparison.Ordinal);
+        Assert.True(creation > result && sharedValidation > creation && invalid > sharedValidation &&
+            retainDraft > invalid && publish > retainDraft && submit > publish);
+        Assert.Contains("vat, NoteBox.Text,", source[result..publish]);
+        Assert.Contains("AgreementId = result.AgreementId, AnnexNumber = result.AnnexNumber", source[sharedValidation..invalid]);
         Assert.Contains("internal decimal? VatValue() => GmcSmeta.Core.NumberText.Parse(VatBox.Text);", source);
         var helper = source.IndexOf("internal bool TryReadVatInput(out decimal? value)", StringComparison.Ordinal);
         var validation = source[helper..];

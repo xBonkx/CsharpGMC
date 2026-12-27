@@ -120,7 +120,14 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         var scoped = Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
         Assert.Contains("quantityAdapter || extraAdapter && hasExistingExtra && sheet.Form.Length!=0", scoped);
         Assert.Contains("if(graph is not null && quantityAdapter)", scoped);
-        Assert.Contains("else if(quantityAdapter && !hasFormula && manualSmr)", scoped);
+        Assert.Contains("else if(quantityAdapter && manualSmr && formulaSourcesComplete)", scoped);
+        Assert.Contains("formulaSourcesComplete=false;return;", scoped);
+        Assert.Contains("formulaSources.Add(id);", scoped);
+        Assert.Contains("formulaSources.UnionWith(ActQuantityFormulas.StoredReferenceIds(formula))", scoped);
+        Assert.Contains("var plainIds=hasFormula ? ids.Where(id=>!formulaSources.Contains(id)).ToArray() : ids;", scoped);
+        Assert.Contains("allowUnrelatedFormulas:hasFormula", scoped);
+        Assert.Contains("SqlActQuantityCommand.SupportsIndependentFormulaQuantityHeader(graph.Header)", scoped);
+        Assert.Contains("AllowUnrelatedFormulas=independentFormulaRows && formulaSourcesComplete && !formulaSources.Contains(row.PositionId)", scoped);
         Assert.Contains("if(quantityAdapter && graph is {Rows.Length:>0}", scoped);
         Assert.Contains("quantityAdapter ? graph : null,fullRest", scoped);
         Assert.Contains("!quantityAdapter && extraDeletion ? graph : null", scoped);

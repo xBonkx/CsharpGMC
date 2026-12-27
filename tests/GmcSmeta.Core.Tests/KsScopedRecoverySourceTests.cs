@@ -40,7 +40,21 @@ public sealed class KsScopedRecoverySourceTests
         Assert.Contains("owner.Session==_scopedSession",recovery);
         Assert.Contains("ReferenceEquals(owner.Source,ActGrid.ItemsSource)",recovery);
         Assert.Contains("owner.Attachment==_exportAttachmentGeneration",recovery);
-        Assert.Contains("_ownedQuantityOrigins.TryGetValue",recovery);
+        Assert.Contains("GridEditInteraction.EditorOrigins<ActBoundDraft> _ownedQuantityOrigins",recovery);
+        Assert.Contains("_ownedQuantityOrigins.Remember(_ownedQuantityDraft,row,e.Column,e)",recovery);
+        Assert.Contains("ReferenceEquals(_ownedQuantityOrigins.Original(e,editor),draft)",recovery);
+        Assert.Contains("_ownedQuantityOrigins.Contains(GridEditInteraction.FindTextEditor(e.EditingElement))",recovery);
+        Assert.Contains("ReferenceEquals(draft,_ownedQuantityDraft)",recovery);
+        Assert.Contains("ReferenceEquals(draft.Row,row) && ReferenceEquals(draft.Editor,editor) && ActInputOwnerCurrent(draft.Owner)",recovery);
+        var common=Read("GridEditInteraction.cs");
+        var origins=common[common.IndexOf("internal sealed class EditorOrigins<T>",StringComparison.Ordinal)..
+            common.IndexOf("private sealed class NativeEditor",StringComparison.Ordinal)];
+        Assert.Contains("ConditionalWeakTable<TextBox, Origin>",origins);
+        Assert.Contains("_origins.TryGetValue(editor,out var origin)",origins);
+        Assert.Contains("ReferenceEquals(origin.Element,e.EditingElement)",origins);
+        Assert.Contains("ReferenceEquals(origin.Row,e.Row.Item) && ReferenceEquals(origin.Row,editor.DataContext)",origins);
+        Assert.Contains("ReferenceEquals(origin.Column,e.Column) ? origin.Context : null",origins);
+        Assert.Contains("Contains(TextBox? editor) => editor is not null && _origins.TryGetValue(editor,out _)",origins);
         Assert.Contains("_scopedReadNonce is not null || IsOwnedQuantityOrigin(e)",view);
         Assert.Contains("_scopedReadNonce is not null || draft is not null",charge);
         Assert.Contains("draft is {Retired:false} && ActInputOwnerCurrent(draft.Owner)",charge);

@@ -179,7 +179,13 @@ public sealed class EstimateKeyboardRouteSourceTests
         Assert.Contains("GridSelectionScope.IsCurrentRow(grid, current)", source);
         Assert.Contains("GridSelectionScope.IsSelectedRow(grid, current) ? current : null", source);
         var scope = Source("GridSelectionScope.cs");
-        Assert.Contains("ReferenceEquals(grid.Items[index], item)", scope);
+        var live = scope[scope.IndexOf("internal static bool IsCurrentRow(DataGrid grid, object item)", StringComparison.Ordinal)..
+            scope.IndexOf("internal static bool IsSelectedRow(DataGrid grid, object item)", StringComparison.Ordinal)];
+        Assert.Contains("var items = grid.Items;", live);
+        Assert.Contains("int index = items.CurrentPosition;", live);
+        Assert.Contains("(uint)index < (uint)items.Count && ReferenceEquals(items[index], item)", live);
+        Assert.Contains("index = items.IndexOf(item);", live);
+        Assert.Contains("return index >= 0 && ReferenceEquals(items[index], item);", live);
         Assert.Contains("ReferenceEquals(grid.SelectedItems[index], item)", scope);
         Assert.DoesNotContain("grid.SelectedItem as T", source);
     }

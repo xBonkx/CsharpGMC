@@ -7,8 +7,16 @@ public sealed class RateTransferOwnedUiSourceTests
     {
         var menu = AppResourceSource.ReadSource("EstimateView.DocumentActions.cs");
         Assert.Contains("Скопировать расценки…", menu);
-        Assert.Contains("Current() && CanOpenScopedRateTransfer()", menu);
+        Assert.Contains("Current() && CanOpenRateTransfer()", menu);
+        var header = AppResourceSource.ReadSource("EstimateView.Header.cs");
+        var shared = header[header.IndexOf("private bool CanOpenRateTransfer()", StringComparison.Ordinal)..
+            header.IndexOf("private string RateTransferUnavailableReason()", StringComparison.Ordinal)];
+        Assert.Contains("_estimate is { } snapshot && _isKp && !_doc.IsStage && !_doc.StageRest", shared);
+        Assert.Contains("_scopedReadNonce is null ? CanChangeHeader(snapshot, _publishedEstimateRevision, false) : CanOpenScopedRateTransfer()", shared);
         var route = AppResourceSource.ReadSource("EstimateView.ScopedRateTransfer.cs");
+        Assert.Contains("CanOpenScopedRateTransfer() => !_scopedRateTransferOpen && ScopedRateTransferReady();", route);
+        Assert.Contains("ScopedRateTransferAdmitted() &&", route);
+        Assert.Contains("main.IsCurrentEstimatePage(_contractId, _objectId, this)", route);
         Assert.Contains("SqlWriteProtocolAdmission.IsFixture32Kind(SqlServerRateTransfer.OwnedCommand.FixtureKind)", route);
         Assert.Contains("_scopedFeedKinds?.Contains(SqlServerRateTransfer.OwnedCommand.FixtureKind) == true", route);
     }
@@ -151,7 +159,15 @@ public sealed class RateTransferOwnedUiSourceTests
         Assert.Contains("RateTransferReadbackOperation", host);
         Assert.Contains("await TryRunScopedRateTransferHistoryAsync(undo, previous)", host);
         var route = AppResourceSource.ReadSource("EstimateView.ScopedRateTransfer.cs");
-        Assert.Contains("CreateInverse(Guid.NewGuid(), _scopedSession, previous.Result)", route);
-        Assert.Contains("ReferenceEquals(steps[^1].Command, previous.Command)", route);
+        var history = route[route.IndexOf("private async Task<bool> TryRunScopedRateTransferHistoryAsync(", StringComparison.Ordinal)..];
+        Assert.Contains("var session = _scopedSession;", history);
+        Assert.Contains("ReferenceEquals(steps[^1].Command, previous.Command)", history);
+        Assert.Contains("ReferenceEquals(steps[^1].Result, previous.Result)", history);
+        Assert.Contains("session == _scopedSession", history);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed(session, previous.Command.Intent, previous.Result) && ScopedRateTransferHistorySurfaceCurrent(command)", history);
+        var guard = history.IndexOf("if (!Owner()) return true;", StringComparison.Ordinal);
+        var inverse = history.IndexOf("CreateInverse(Guid.NewGuid(), session, previous.Result)", StringComparison.Ordinal);
+        var submit = history.IndexOf("ownerBeforeAdmission: Owner", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && inverse > guard && submit > inverse);
     }
 }

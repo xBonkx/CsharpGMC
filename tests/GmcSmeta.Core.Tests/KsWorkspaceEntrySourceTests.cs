@@ -90,11 +90,25 @@ public sealed class KsWorkspaceEntrySourceTests
         Assert.Contains("if (!_isContract || _detached || !IsEnabled) return;", view);
         Assert.Contains("ContractActsTab.IsChecked = true;", view);
         Assert.Contains("if (_isContract && !_detached && ContractActsTab.IsChecked == true &&", view);
-        Assert.Contains("var ks = EnsureContractActsWorkspace(ContractActsPanel);", view);
-        Assert.Contains("ks.Bind(_sqlConnectionString, _contractId, _estimate.Title);", view);
-        Assert.Contains("_scopedCursor is not { IsPartial:false } ksCursor", view);
-        Assert.Contains("ks.BindOwnedKs2(_sqlConnectionString, ksNonce, _contractId, _estimate.Title, ksCursor,", view);
-        Assert.Contains("? new(_doc, shown.Title, floor) : null", view);
+        Assert.Contains("if (host.Child is ContractActsWorkspace existing) return existing;", view);
+        var bind = view[view.IndexOf("private void BindContractActsWorkspace()",StringComparison.Ordinal)..
+            view.IndexOf("private void CompleteCoveredContractActs()",StringComparison.Ordinal)];
+        Assert.Contains("var ks=EnsureContractActsWorkspace(ContractActsPanel);", bind);
+        Assert.Contains("ks.Bind(_sqlConnectionString, _contractId, _estimate!.Title);", bind);
+        Assert.Contains("_scopedCursor is not { IsPartial:false } ksCursor", bind);
+        Assert.Contains("ks.BindOwnedKs2(_sqlConnectionString, ksNonce, _contractId, _estimate!.Title, ksCursor,", bind);
+        Assert.Contains("_scopedReadNonce == ksNonce && _estimate is { } shown", bind);
+        Assert.Contains("(_scopedFeedCursor ?? _scopedCursor) is { IsPartial: false } floor", bind);
+        Assert.Contains("? new(_doc, shown.Title, floor) : null", bind);
+        Assert.Contains("if(coverActs is null)BindContractActsWorkspace();", view);
+        var covered = view[view.IndexOf("private void CompleteCoveredContractActs()",StringComparison.Ordinal)..
+            view.IndexOf("private void SetContractWorkspace(",StringComparison.Ordinal)];
+        var ready=covered.IndexOf("_scopedCursor?.IsCompletedContinuationOf(source.Burst.Cursor)!=true",StringComparison.Ordinal);
+        var coveredBind=covered.IndexOf("BindContractActsWorkspace();",StringComparison.Ordinal);
+        var recheck=covered.IndexOf("!CoveredContractActsCurrent(source)",coveredBind,StringComparison.Ordinal);
+        var visible=covered.IndexOf("ContractActsPanel.Visibility=Visibility.Visible;",StringComparison.Ordinal);
+        Assert.True(ready>=0&&coveredBind>ready&&recheck>coveredBind&&visible>recheck);
+        Assert.Contains("!ScopedEstimateReady(document) || HasScopedCloseBarrier", covered);
         Assert.Contains("if (!_isContract || _estimate is null || ContractActsPanel is null ||", view);
     }
 }
