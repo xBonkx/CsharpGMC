@@ -45,6 +45,8 @@ internal static partial class RuntimePhysicalInputChecks
                 SqlWriteGeneratedIds.IsFixtureColumnInstalled(con,tx,default),"Unexpected strict native capability set.");
             using var guard=new SqlCommand("SELECT CASE WHEN ("+SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate+") THEN 1 ELSE 0 END",con,tx);
             Need(Equals(guard.ExecuteScalar(),1),"Incomplete native guard coverage.");
+            // The profile label alone is not proof of the complete native seek ranges.
+            Need(SqlCatalogPurchaseSource.CanSeek(con,tx,default),"Incomplete native catalog purchase seek ranges; provision a fresh fixture, no writes.");
             using var check=new SqlCommand("""
                 SELECT COUNT_BIG(*) FROM dbo.contracts c WHERE c.id=1 AND c.number=N'R66 isolated draft 0' AND c.kind=N'kp'
                     AND c.locked=0 AND c.company_id IS NULL AND c.stage_of IS NULL AND c.agreement_id IS NULL AND c.base_contract_id IS NULL
