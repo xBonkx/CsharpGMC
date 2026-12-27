@@ -8,7 +8,7 @@ namespace GmcSmeta.App;
 internal static class GridPresentationPatch
 {
     internal static void Apply<T>(T current, T next, PropertyInfo[] properties,
-        Action<string> notify, Action? beforeSet = null) where T : class
+        Action<string> notify, Action? beforeSet = null, PropertyInfo? changedCanonicalProperty = null) where T : class
     {
         if (ReferenceEquals(current, next)) return;
         // A refresh may patch thousands of rows. Borrow only for this call:
@@ -27,7 +27,11 @@ internal static class GridPresentationPatch
                 var value = property.GetValue(next);
                 // Equal member-ID order preserves both the binding and the write targets.
                 if (value is long[] ids && before[i] is long[] oldIds && oldIds.AsSpan().SequenceEqual(ids)) continue;
-                if (!Equals(before[i], value)) property.SetValue(current, value);
+                // A caller can prove one canonical backing changed even when
+                // a live preview masks it as the incoming display value. Set
+                // that property once, but still notify only effective changes.
+                if (!Equals(before[i], value) || ReferenceEquals(changedCanonicalProperty, property))
+                    property.SetValue(current, value);
             }
             // Derived properties are compared after every setter and parent update.
             for (var i = 0; i < properties.Length; i++)

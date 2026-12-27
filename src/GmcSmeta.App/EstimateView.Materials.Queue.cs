@@ -234,6 +234,8 @@ public partial class EstimateView
 
         private static readonly PropertyInfo[] PresentationProperties = typeof(MaterialsRow).GetProperties()
             .Where(p => p.Name != nameof(IsExpanded) && p.Name != nameof(IsDisplayedExpanded)).ToArray();
+        private static readonly PropertyInfo CanonicalRowBackgroundProperty =
+            PresentationProperties.Single(p => p.Name == nameof(RowBackground));
 
         internal void ApplyPresentation(MaterialsRow next)
         {
@@ -248,9 +250,14 @@ public partial class EstimateView
             }
             Source = next.Source;
             RebindOrdinarySaleDisplay(next.OrdinarySaleDisplay);
+            // The Color getter can currently return exactly the confirmed
+            // swatch from the provisional overlay. The detached presentation
+            // owns the canonical color, which must survive overlay retirement.
+            var canonicalColorChange = _rowBackground != next._rowBackground && next.RowBackground == next._rowBackground
+                ? CanonicalRowBackgroundProperty : null;
             GridPresentationPatch.Apply(this, next, PresentationProperties,
                 property => PropertyChanged?.Invoke(this, new(property)),
-                beforeSet: () => Parent = next.Parent);
+                beforeSet: () => Parent = next.Parent, changedCanonicalProperty: canonicalColorChange);
         }
     }
 }

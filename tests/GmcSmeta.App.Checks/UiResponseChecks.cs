@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Reflection;
 using System.Windows.Controls;
@@ -138,6 +138,30 @@ internal static class UiResponseChecks
         Require(selected.RowBackground == "#D4F0C8", "Lost acknowledgement cleared the pending color");
         selected.CompleteSalePreview(color, PendingCellOutcome.Rejected);
         Require(selected.RowBackground == "#E8F0FE", "Rejected color lost original group fill");
+        // A confirmed readback may arrive while the exact color is already
+        // visible through its preview. Retiring that token must reveal the
+        // new canonical backing, not the pre-command white row.
+        var colorSource = new CostMaterialsPosition(7, 2, null, "Material", "unit", 1, 2, null, null, "", "", "", false);
+        var liveColor = new EstimateView.MaterialsRow { PositionId = 7, SystemId = 2, Source = colorSource, RowBackground = "White" };
+        var paintToken = liveColor.BeginSalePreview("#FFF1A8", EstimateView.MaterialDisplayCell.Color);
+        liveColor.CompleteSalePreview(paintToken, PendingCellOutcome.Confirmed);
+        Require(liveColor.RowBackground == "#FFF1A8", "Confirmed color must retain its provisional paint before readback");
+        var colorAfter = colorSource with { CostColor = "#FFF1A8" };
+        int colorNotifications = 0;
+        liveColor.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(liveColor.RowBackground)) colorNotifications++; };
+        liveColor.ApplyPresentation(new EstimateView.MaterialsRow { PositionId = 7, SystemId = 2, Source = colorAfter,
+            RowBackground = RowColorPalette.Background(colorAfter.CostColor) });
+        Require(ReferenceEquals(liveColor.Source, colorAfter) && colorNotifications == 0 && liveColor.RowBackground == "#FFF1A8",
+            "Canonical color readback repainted the already visible exact swatch or lost source ownership");
+        liveColor.CompleteSalePreview(paintToken, PendingCellOutcome.Rejected); // existing native-readback preview retirement
+        Require(liveColor.RowBackground == "#FFF1A8" && colorNotifications == 1,
+            "Retiring the confirmed color preview exposed the obsolete canonical background");
+        colorNotifications = 0;
+        var originalColor = colorAfter with { CostColor = "" };
+        liveColor.ApplyPresentation(new EstimateView.MaterialsRow { PositionId = 7, SystemId = 2, Source = originalColor,
+            RowBackground = RowColorPalette.Background(originalColor.CostColor) });
+        Require(liveColor.RowBackground == "White" && colorNotifications == 1 && ReferenceEquals(liveColor.Source, originalColor),
+            "Unmasked canonical color change must notify once and retain the new owner");
         var clear = selected.BeginSalePreview("", EstimateView.MaterialDisplayCell.Note);
         selected.CompleteSalePreview(color, PendingCellOutcome.Rejected);
         Require(selected.PendingNoteText == "" && selected.NoteText == "ещё здесь", "Old menu reply erased the pending note clear");

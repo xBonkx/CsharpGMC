@@ -50,6 +50,43 @@ public sealed class GridPresentationPatchTests(ITestOutputHelper output)
         Assert.Equal(["Name", "Members", "Display"], innerEvents);
     }
 
+    private sealed class PreviewRow(string backing, string? overlay = null)
+    {
+        private string _backing = backing;
+        public string? Overlay { get; set; } = overlay;
+        public int Sets { get; private set; }
+        public string Backing => _backing;
+        public string Color { get => Overlay ?? _backing; set { Sets++; _backing = value; } }
+        public string Display => Color;
+    }
+
+    [Fact]
+    public void ExplicitChangedCanonicalPropertySetsMaskedBackingOnceWithoutDuplicateDisplayNotification()
+    {
+        var property = typeof(PreviewRow).GetProperty(nameof(PreviewRow.Color))!;
+        PropertyInfo[] fields = [property, typeof(PreviewRow).GetProperty(nameof(PreviewRow.Display))!];
+        var live = new PreviewRow("White", "#FFF1A8");
+        var next = new PreviewRow("#FFF1A8");
+        var changes = new List<string>();
+        Assert.Equal(next.Color, live.Color);
+        GridPresentationPatch.Apply(live, next, fields, changes.Add, changedCanonicalProperty: property);
+        Assert.Equal(1, live.Sets);
+        Assert.Equal("#FFF1A8", live.Backing);
+        Assert.Empty(changes);
+        live.Overlay = null;
+        Assert.Equal("#FFF1A8", live.Color);
+        GridPresentationPatch.Apply(live, next, fields, changes.Add);
+        Assert.Equal(1, live.Sets);
+        Assert.Empty(changes);
+
+        // The same explicit backing proof on an unmasked different value
+        // neither performs a second setter nor repeats effective notification.
+        GridPresentationPatch.Apply(live, new PreviewRow("White"), fields, changes.Add, changedCanonicalProperty: property);
+        Assert.Equal(2, live.Sets);
+        Assert.Equal("White", live.Backing);
+        Assert.Equal(["Color", "Display"], changes);
+    }
+
     [Fact]
     public void CallbackFailureDoesNotAffectNextPatch()
     {
