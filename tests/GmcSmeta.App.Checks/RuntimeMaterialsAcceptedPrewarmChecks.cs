@@ -202,7 +202,10 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
             SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)&&StartupTrace.Enabled &&
             !Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name=>name.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&
                 !selectors.Contains(name)&&!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))),"exact read-only company prewarm fixture only");
-        var target=new SqlRuntimeInstallTarget(connection,Environment.MachineName,database,guid);
+        // RuntimeInputBurstChecks already performed the exact local admin
+        // target check before mounting the authorized runtime. Do not construct
+        // an installer capability while that runtime is active.
+        SqlRuntimeAdmission.RequireEpoch(epoch);
         object? State(string name)=>Member(page,name);
         bool Unsafe()=>page.HasUnsettledCacheWrites||State("_scopedUnresolved") is not null||
             State("_saveError") is not null||State("_serverConflict") is true;
@@ -351,7 +354,19 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
             SqlLinkedFinancialGraph.Snapshot? graph=null,SqlPositionFeedFields? fields=null) =>
             SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
             {
-                target.RequireIdentity(conn,tx);
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce,ct);
+                using(var verify=new SqlCommand("""
+                    SELECT CONVERT(bit,CASE WHEN DB_NAME()=@db AND @@SERVERNAME=@server AND
+                      EXISTS(SELECT 1 FROM sys.database_recovery_status WHERE database_id=DB_ID() AND database_guid=@guid)
+                      AND EXISTS(SELECT 1 FROM dbo.gmc_write_runtime WHERE id=1 AND deployment_id=@deployment AND epoch=@epoch)
+                    THEN 1 ELSE 0 END);
+                    """,conn,tx))
+                {
+                    verify.Parameters.AddWithValue("@db",database);verify.Parameters.AddWithValue("@server",Environment.MachineName);
+                    verify.Parameters.AddWithValue("@guid",guid);verify.Parameters.AddWithValue("@deployment",deployment);
+                    verify.Parameters.AddWithValue("@epoch",epoch);
+                    Need(verify.ExecuteScalar() is true,"wrong native database/deployment");
+                }
                 var point=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct);
                 Need(!point.HistoryLost&&point.MatchesDisplayFloor(floor!,kinds),"native company checkpoint differs");
                 var owner=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,twin,ct,renameAndOrder:true);
