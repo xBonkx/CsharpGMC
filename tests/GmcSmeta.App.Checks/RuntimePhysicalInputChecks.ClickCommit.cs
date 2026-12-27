@@ -141,9 +141,14 @@ internal static partial class RuntimePhysicalInputChecks
     private static object?[][] ClickCommitProcurement(string connection,string nonce,int document,long[] ids)
     {
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+        return ClickCommitProcurement(conn,null,document,ids);
+    }
+
+    internal static object?[][] ClickCommitProcurement(SqlConnection conn,SqlTransaction? tx,int document,long[] ids)
+    {
         var parameters=ids.Select((_,i)=>"@id"+i).ToArray();
         using var cmd=new SqlCommand("SELECT p.id,pr.* FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id "+
-            "JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc AND p.parent_id IS NULL AND p.id IN ("+string.Join(',',parameters)+") ORDER BY p.id,pr.id",conn);
+            "JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc AND p.parent_id IS NULL AND p.id IN ("+string.Join(',',parameters)+") ORDER BY p.id,pr.id",conn,tx);
         cmd.Parameters.AddWithValue("@doc",document);
         for(int i=0;i<ids.Length;i++)cmd.Parameters.AddWithValue(parameters[i],ids[i]);
         using var reader=cmd.ExecuteReader();
@@ -152,7 +157,7 @@ internal static partial class RuntimePhysicalInputChecks
         return result.ToArray();
     }
 
-    private static bool SameClickProcurement(object?[][] before,object?[][] after)=>before.Length==after.Length &&
+    internal static bool SameClickProcurement(object?[][] before,object?[][] after)=>before.Length==after.Length &&
         before.Zip(after).All(row=>row.First.Length==row.Second.Length && row.First.Zip(row.Second).All(v=>
             v.First is byte[] bytes?v.Second is byte[] current && bytes.AsSpan().SequenceEqual(current):
             SqlWriteValue.From(v.First).MatchesNative(v.Second)));
