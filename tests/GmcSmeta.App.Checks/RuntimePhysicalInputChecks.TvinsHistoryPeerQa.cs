@@ -16,10 +16,10 @@ internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TwinHistoryPeerFlag="GMC_INPUT_TWIN_HISTORY_PEER";
     private static bool HistoryPeerSummary=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag)=="summary";
-    private static string HistoryPeerDb=>HistoryPeerSummary?"GmcSmetaPilot_TxMeasure_20261228SummarySalePeerBaseline1":"GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryPeer5";
-    private static string HistoryPeerDeployment=>HistoryPeerSummary?"13b23166f7fc472aaffef5ad2705e0ce":"9629709564004030ab0542057b246ce4";
-    private static Guid HistoryPeerGuid=>HistoryPeerSummary?new("b83c3431-4471-4e0e-b3db-14f45cd72974"):new("dfa52440-2092-44a5-9779-6e8c43580fca");
-    private static Guid HistoryPeerEpoch=>HistoryPeerSummary?new("b4399c2f-3d99-40cb-b091-6c1dc121962a"):new("aa0501da-5061-4582-bfc4-03a8950e8e22");
+    private static string HistoryPeerDb=>HistoryPeerSummary?"GmcSmetaPilot_TxMeasure_20261228SummarySalePeerFixed1":"GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryPeer5";
+    private static string HistoryPeerDeployment=>HistoryPeerSummary?"afdfea307a9c4a1584b8f2c148da7a49":"9629709564004030ab0542057b246ce4";
+    private static Guid HistoryPeerGuid=>HistoryPeerSummary?new("30943c12-8fc5-4ca9-bf27-a5898972e15e"):new("dfa52440-2092-44a5-9779-6e8c43580fca");
+    private static Guid HistoryPeerEpoch=>HistoryPeerSummary?new("325f3473-98f3-43a6-a488-762065219aec"):new("aa0501da-5061-4582-bfc4-03a8950e8e22");
     private const long HistoryPeerA=57339,HistoryPeerB=57973;
     private static string HistoryPeerDir=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225","twinSaleHistoryPeer-barriers-"+HistoryPeerGuid.ToString("N"));
     internal static bool TwinHistoryPeerRequested=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag) is "1" or "summary";
