@@ -49,6 +49,7 @@ internal static class RuntimeInputBurstChecks
             }
             string Env(string n)=>Environment.GetEnvironmentVariable(n)??throw new InvalidOperationException("Missing "+n);
             if(Env("GMC_INPUT_DISPOSABLE_COPY")!="YES") throw new InvalidOperationException("Explicit disposable test copy required");
+            _=RuntimePhysicalInputChecks.ReadChaosSeed(); // refuse conflicting selectors before SQL
             bool strict=RuntimePhysicalInputChecks.StrictBurst;
             var linkedTrace=RuntimePhysicalInputChecks.ReadLinkedTraceRequest();
             if(strict)

@@ -1,0 +1,114 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Windows.Controls;
+using GmcSmeta.App;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App.Checks;
+
+// A reproducible, opt-in ordering of the existing physical mixed gestures.
+// This campaign observes native inputs; it never replaces the writer or retries.
+internal static partial class RuntimePhysicalInputChecks
+{
+    internal const string ChaosSeedFlag="GMC_INPUT_PHYSICAL_CHAOS_SEED";
+    internal static int? ReadChaosSeed()
+    {
+        string? value=Environment.GetEnvironmentVariable(ChaosSeedFlag);
+        if(value is null)return null;
+        var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID",
+            "GMC_INPUT_PHYSICAL_MIXED",ChaosSeedFlag,"GMC_INPUT_PHYSICAL_NATIVE_PHASES","GMC_INPUT_PHYSICAL_DISPATCHER_PHASES"};
+        if(!int.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out int seed)||seed<=0||
+            Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")!="1"||
+            Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name=>name.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&
+                !allowed.Contains(name)&&!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))))
+            throw new InvalidOperationException("Chaos requires a positive seed, clean physical mixed fixture and no conflicting selectors.");
+        return seed;
+    }
+    private static void Shuffle<T>(IList<T> list,Random rng)
+    {
+        for(int i=list.Count-1;i>0;i--){int j=rng.Next(i+1);(list[i],list[j])=(list[j],list[i]);}
+    }
+    private static void ClaimChaos(int document,int seed)
+    {
+        // Called only after the existing runtime target, lease and mounted owner checks.
+        // One campaign per restored target; a failed/unknown write is not replayed.
+        var db=Guid.Parse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID")!);
+        var epoch=Guid.Parse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH")!);
+        var dir=Path.Combine(Path.GetTempPath(),"GmcSmeta-physical-chaos-consumed");
+        Directory.CreateDirectory(dir);
+        using var stream=new FileStream(Path.Combine(dir,$"{db:N}-{epoch:N}-{document}.consumed"),FileMode.CreateNew,FileAccess.Write,FileShare.None);
+        using var writer=new StreamWriter(stream);writer.Write(seed.ToString(CultureInfo.InvariantCulture));
+    }
+    private static HashSet<Guid> ChaosJournal(string connection,string nonce,Guid session)
+    {
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+        using var cmd=new SqlCommand("SELECT operation_id FROM dbo.gmc_write_operations WHERE client_session_id=@session",conn);
+        cmd.Parameters.AddWithValue("@session",session);
+        using var read=cmd.ExecuteReader();var ids=new HashSet<Guid>();
+        while(read.Read())if(!ids.Add(read.GetGuid(0)))throw new InvalidOperationException("Duplicate owned journal identity");
+        return ids;
+    }
+    private static bool ChaosReceipts(string tab,List<Sample> samples,string connection,string nonce,
+        Guid session,HashSet<Guid> journalBefore,Func<string,object?> state)
+    {
+        var after=ChaosJournal(connection,nonce,session);after.ExceptWith(journalBefore);
+        var own=state("_scopedUndo") is IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> history?
+            history.Where(x=>after.Contains(x.Command.Intent.OperationId)).ToArray():[];
+        var used=new HashSet<Guid>();bool exact=true;
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+        foreach(var sample in samples.Where(s=>s.Committed))
+        {
+            var target=new SqlWriteTarget(SqlWriteEntity.Position,sample.Slot.Id,sample.Slot.Field);
+            object desired=sample.Slot.Numeric?(object)double.Parse(sample.Input,CultureInfo.InvariantCulture):sample.Input;
+            var matches=own.Where(x=>x.Command.Intent.Changes.Any(c=>c.Target==target&&c.Expected.MatchesNative(sample.NativeBefore)&&
+                c.Desired.MatchesNative(desired))).Take(2).ToArray();
+            bool acknowledged=matches.Length==1;
+            if(acknowledged)
+            {
+                var step=matches[0];var intent=step.Command.Intent;
+                acknowledged=used.Add(intent.OperationId)&&SqlWriteReceipt.IsConfirmed(session,intent,step.Result)&&
+                    step.Result.Receipt!.Changes.Count(c=>c.Target==target&&c.Before.MatchesNative(sample.NativeBefore)&&
+                        c.After.MatchesNative(desired))==1;
+                if(acknowledged)RuntimeInlineGroupedStageChecks.VerifyJournal(conn,null,session,intent,step.Result);
+            }
+            sample.FinancialReceipt=acknowledged;
+            exact&=acknowledged;
+            Console.WriteLine($"CHAOS_RECEIPT {tab} index={sample.Slot.Index} row={sample.Slot.Id} field={sample.Slot.Field} exact={acknowledged}");
+        }
+        exact&=used.SetEquals(after)&&own.Length==after.Count&&after.Count==samples.Count(s=>s.Committed);
+        Console.WriteLine($"CHAOS_RECEIPTS {tab} committed={samples.Count(s=>s.Committed)} journal_delta={after.Count} matched={used.Count} exact={exact}");
+        return exact;
+    }
+    private static bool ChaosVisitTotals(EstimateView page,string connection,string nonce,Guid session,
+        Func<string,object?> state,Func<bool> idle,Func<bool> unsafeState,out bool safe)
+    {
+        safe=false;
+        if(unsafeState())return false;
+        var journal=ChaosJournal(connection,nonce,session);
+        var floor=state("_scopedCursor") as SqlWriteFeedCursor;var revision=page.ServerRevision;
+        var sw=Stopwatch.StartNew();
+        if(page.FindName("TotalsModeTab") is not RadioButton {IsEnabled:true,IsVisible:true} tab)
+        {Console.WriteLine("CHAOS_TOTALS ready=False reason=actual_tab_unavailable");safe=idle()&&!unsafeState();return false;}
+        tab.IsChecked=true;
+        try{Program.PumpUntil(()=>unsafeState()||idle()&&state("_totalsLoading") is false&&
+            state("_costTotalsData") is CostTotalsData&&Equals(state("_totalsRevision"),revision),"chaos actual Totals");}
+        catch(TimeoutException){Console.WriteLine($"CHAOS_TOTALS ready=False timeout=True ms={sw.Elapsed.TotalMilliseconds:F1}");return false;}
+        page.UpdateLayout();
+        var view=(EstimateTotalsPanel)((Border)page.FindName("TotalsPanel")).Child;
+        var lines=view.TotalsGrid.Items.OfType<EstimateView.TotalsRow>().Where(r=>r.Kind=="line").ToArray();
+        var actual=state("_costTotalsData") as CostTotalsData;
+        var read=state("_totalsPublishedRead") as SqlServerCostTotals.OwnedTotals;
+        bool rendered=view.TotalsGrid.IsVisible&&actual is not null&&lines.Length==actual.Lines.Count&&lines.Length>0&&
+            lines.Zip(actual.Lines).All(x=>x.First.Key==x.Second.Key&&x.First.CostText==TotalsDisplayPolicy.MoneyText(x.Second.Cost)&&
+                x.First.SellText==TotalsDisplayPolicy.SellText(x.Second.Sell));
+        bool same=floor is {IsPartial:false}&&read is not null&&read.Cursor.IsSameCompletedCheckpoint(floor)&&page.ServerRevision==revision;
+        bool noWrite=journal.SetEquals(ChaosJournal(connection,nonce,session));
+        Console.WriteLine($"CHAOS_TOTALS ready={idle()} ms={sw.Elapsed.TotalMilliseconds:F1} lines={lines.Length} display_exact={rendered} same_checkpoint={same} no_own_write={noWrite} read_only_visit=True");
+        safe=same&&noWrite&&idle()&&!unsafeState();
+        return rendered&&safe;
+    }
+}

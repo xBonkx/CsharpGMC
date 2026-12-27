@@ -248,6 +248,8 @@ internal static partial class RuntimePhysicalInputChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        var chaos=ReadChaosSeed();
+        var rng=chaos is int seed?new Random(seed):null;
         bool financialSingle=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS")=="1";
         bool financialMixed=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_MIXED")=="1";
         bool repeatField=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_REPEAT_FIELD")=="1";
@@ -268,12 +270,22 @@ internal static partial class RuntimePhysicalInputChecks
         // Status observation only: never invoke a private candidate/admission
         // method, change a guard, or re-submit an uncertain write.
         object? State(string key)=>typeof(EstimateView).GetField(key,BindingFlags.Instance|BindingFlags.NonPublic)?.GetValue(page);
-        bool Unsafe()=>State("_scopedUnresolved") is not null || State("_saveError") is not null || State("_serverConflict") is true;
+        bool Unsafe()=>State("_scopedUnresolved") is not null || State("_saveError") is not null || State("_serverConflict") is true ||
+            chaos.HasValue&&(State("_scopedQueue") is ContractCellSaveQueue q&&(q.Blocked||q.FirstFailure is not null)||
+                State("_cellSaveQueue") is ContractCellSaveQueue legacy&&(legacy.Blocked||legacy.FirstFailure is not null));
         void DiagnosticSnapshot(string tab,string phase,int index)=>PrintGuardState(page,State,tab,phase,index);
 
         if(State("_estimate") is not EstimateDocument owner || owner.ContractId!=document || owner.Locked)
             throw new InvalidOperationException("The mounted document is not the selected editable test KP");
 
+        Guid chaosSession=Guid.Empty;
+        if(chaos is int runSeed)
+        {
+            chaosSession=State("_scopedSession") is Guid session?session:Guid.Empty;
+            if(chaosSession==Guid.Empty||Unsafe()||!Idle())throw new InvalidOperationException("Chaos preflight has no settled exact owner/session");
+            ClaimChaos(document,runSeed);
+            Console.WriteLine($"CHAOS_CAMPAIGN seed={runSeed} document={document} no_retry=True routed=True");
+        }
         // Only this off-screen fixture window is activated. All input events
         // below are routed to its own WPF cell, never the OS/global input queue.
         Window.GetWindow(page)?.Activate();
@@ -340,11 +352,17 @@ internal static partial class RuntimePhysicalInputChecks
             if(positions<2500)return 1;
         }
         bool failed=false;
-        foreach(var tab in financialSingle?new[]{"Estimate","Materials"}:new[]{"Estimate","Materials","Summary"})
+        var tabs=financialSingle?new[]{"Estimate","Materials"}:new[]{"Estimate","Materials","Summary"};
+        if(rng is not null){Shuffle(tabs,rng);Console.WriteLine("CHAOS_ORDER "+string.Join('|',tabs));}
+        int totalsVisits=0,editTabs=0;
+        foreach(var tab in tabs)
         {
             if(Unsafe())return 1;
             var open=Stopwatch.StartNew();
-            ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
+            var tabButton=(RadioButton)page.FindName(tab+"ModeTab");
+            if(chaos.HasValue&&(!tabButton.IsEnabled||!tabButton.IsVisible))
+            {Console.WriteLine($"CHAOS_TAB {tab} ready=False reason=actual_tab_unavailable");failed=true;continue;}
+            tabButton.IsChecked=true;
             try
             {
                 Program.PumpUntil(()=>Idle() && (tab=="Estimate" ||
@@ -354,6 +372,7 @@ internal static partial class RuntimePhysicalInputChecks
             catch(TimeoutException ex)
             {Console.WriteLine($"PHYSICAL_TIMEOUT {tab} phase=open ms={open.Elapsed.TotalMilliseconds:F1} failure={ex.Message}");return 1;}
             if(Unsafe())return 1;
+            editTabs++;
             if(tab=="Estimate" && page.FindName("PurchaseToggle") is CheckBox purchase && purchase.IsEnabled)
                 purchase.IsChecked=true;
             page.UpdateLayout();
@@ -372,6 +391,7 @@ internal static partial class RuntimePhysicalInputChecks
                 .GroupBy(r=>r.Id).Where(g=>g.Count()==1).Select(g=>g.Single()).ToArray();
             var preferred=financialRoots?ReadExistingNullFactRoots(connection,nonce,document):new HashSet<long>();
             if(financialRoots)roots=roots.OrderByDescending(r=>preferred.Contains(r.Id)).ToArray();
+            if(rng is not null)Shuffle(roots,rng);
             var known=document==20066 && tab=="Estimate" ? new Dictionary<string,Queue<long>>
                 {["price"]=new([57957L,57973L,58124L])} :
                 document==20066 && tab=="Materials" ? new Dictionary<string,Queue<long>>
@@ -396,7 +416,7 @@ internal static partial class RuntimePhysicalInputChecks
             // Add only these known fields to the strict mixed plan. Other visible
             // columns are reported as uncovered, never guessed or auto-enabled.
             var noteField=tab=="Estimate"?"note":tab=="Materials"?"cost_note":null;
-            bool includeNotes=strict && noteField is not null && columns.ContainsKey(noteField);
+            bool includeNotes=(strict||chaos.HasValue) && noteField is not null && columns.ContainsKey(noteField);
             if(sameRoot)
             {
                 // Three successive real editors on each of ten independent roots.
@@ -417,12 +437,20 @@ internal static partial class RuntimePhysicalInputChecks
                 if(!financialRoots&&(i+1)%5==0)Plan((i/5)%2==0?"name":"unit");
                 if(includeNotes&&i%10==4)Plan(noteField!);
             }
+            if(rng is not null)
+            {
+                Shuffle(slots,rng);
+                for(int i=0;i<slots.Count;i++)slots[i]=slots[i] with{Index=i+1};
+                Console.WriteLine("CHAOS_PLAN "+tab+" "+string.Join('|',slots.Select(s=>$"{s.Index}:{s.Id}:{s.Field}")));
+            }
             int extraText=includeNotes?3:0;
             Console.WriteLine($"PHYSICAL_PLAN {tab} numeric={NumericQuota} text={(financialRoots?0:TextQuota+extraText)} financial_roots={financialRoots} same_root={sameRoot} repeat_field={repeatField} unique_roots={used.Count} "+
                 $"actual_candidates={roots.Length} existing_null_fact_preferred={used.Count(preferred.Contains)} columns={string.Join('|',columns.Keys)}");
             // Native baseline/verification SQL is explicitly outside the timed UI
             // loop; existing NULL-fact procurement and formulas do not filter rows.
             var before=ReadNative(connection,nonce,document,used,includeNotes:includeNotes);
+            var chaosBefore=chaos.HasValue?ChaosJournal(connection,nonce,chaosSession):null;
+            if(chaos.HasValue&&!Equals(State("_scopedSession"),chaosSession))throw new InvalidOperationException("Chaos session changed before gestures");
             var samples=new List<Sample>(slots.Count);
             var priorChanges=new Dictionary<long,List<SqlWriteChange>>();
             var previousReservations=new Dictionary<long,object>();
@@ -445,10 +473,10 @@ internal static partial class RuntimePhysicalInputChecks
             {
                 var sample=new Sample(slot);samples.Add(sample);
                 if(Unsafe())
-                {sample.Reason="unresolved_prior_write_never_replay";Log(tab,sample);continue;}
+                {sample.Reason="unresolved_prior_write_never_replay";if(!chaos.HasValue)Log(tab,sample);continue;}
                 if(slot.Id<=0 || !columns.TryGetValue(slot.Field,out var column) ||
                     !before.TryGetValue((slot.Id,slot.Field),out var prior))
-                {sample.Reason="missing_distinct_root_column_or_native_baseline";Log(tab,sample);continue;}
+                {sample.Reason="missing_distinct_root_column_or_native_baseline";if(!chaos.HasValue)Log(tab,sample);continue;}
                 if(repeatField&&priorChanges.TryGetValue(slot.Id,out var ownPrior))
                 {
                     var sameField=ownPrior.Where(c=>c.Target.Field==slot.Field).ToArray();
@@ -461,7 +489,7 @@ internal static partial class RuntimePhysicalInputChecks
                 }
                 else sample.Input=InputFor(slot,prior,stamp);
                 sample.NativeBefore=prior;
-                Console.WriteLine($"PHYSICAL_REQUEST {tab} index={slot.Index} row={slot.Id} field={slot.Field} numeric={slot.Numeric} known_repro={slot.Known} utc={DateTime.UtcNow:O}");
+                if(!chaos.HasValue)Console.WriteLine($"PHYSICAL_REQUEST {tab} index={slot.Index} row={slot.Id} field={slot.Field} numeric={slot.Numeric} known_repro={slot.Known} utc={DateTime.UtcNow:O}");
                 dispatchPhases?.Prepare(sample);
                 long requested=Stopwatch.GetTimestamp();
                 dispatchPhases?.Begin(sample,requested);
@@ -642,16 +670,17 @@ internal static partial class RuntimePhysicalInputChecks
                         }
                     }
                 }));
-                if(slot.Index==1)
+                if(!chaos.HasValue&&slot.Index==1)
                     Console.WriteLine($"FIRST_VISIBLE_CLICK {tab} initially_visible={sample.InitiallyVisible} click_only={sample.ClickClean} first_symbol={sample.Ready}");
-                Log(tab,sample);
+                if(!chaos.HasValue)Log(tab,sample);
                 if(strict&&!firstBlockedLogged&&(!sample.Ready || !sample.Committed))
                 { DiagnosticSnapshot(tab,"first_failed_input",slot.Index);firstBlockedLogged=true; }
                 if(financialRoots&&sample.Committed&&!sample.FinancialLane)break;
             }
             dispatchPhases?.Dispose();
+            if(chaos.HasValue)foreach(var sample in samples)Log(tab,sample);
             var settle=Stopwatch.StartNew();
-            try{Program.PumpUntil(()=>Idle() || strict&&Unsafe(),tab+" physical mixed SQL/readback settle");}
+            try{Program.PumpUntil(()=>Idle() || (strict||chaos.HasValue)&&Unsafe(),tab+" physical mixed SQL/readback settle");}
             catch(TimeoutException ex)
             {
                 Console.WriteLine($"PHYSICAL_TIMEOUT {tab} phase=settle ms={settle.Elapsed.TotalMilliseconds:F1} failure={ex.Message}");
@@ -661,7 +690,7 @@ internal static partial class RuntimePhysicalInputChecks
                 if(!financialRoots)StrictResult(tab,slots,samples,visibleColumns,hiddenColumns,false);
                 return 1;
             }
-            if(strict&&Unsafe())
+            if((strict||chaos.HasValue)&&Unsafe())
             {
                 DiagnosticSnapshot(tab,"unsafe_terminal",samples.LastOrDefault()?.Slot.Index??0);
                 Result(tab,samples,false,financialRoots,financialQueues.Count,extraText);
@@ -670,7 +699,7 @@ internal static partial class RuntimePhysicalInputChecks
             }
             Console.WriteLine($"PHYSICAL_SETTLE {tab} ms={settle.Elapsed.TotalMilliseconds:F1} committed={samples.Count(s=>s.Committed)} unsafe={Unsafe()} utc={DateTime.UtcNow:O}");
             if(dispatcherDiagnostic)foreach(var sample in samples)DispatcherWaitPhases.Log(tab,sample);
-            var after=ReadNative(connection,nonce,document,samples.Where(s=>s.Committed).Select(s=>s.Slot.Id),includeNotes:includeNotes);
+            var after=ReadNative(connection,nonce,document,samples.Where(s=>chaos.HasValue||s.Committed).Select(s=>s.Slot.Id),includeNotes:includeNotes);
             var lastInputs=samples.Where(s=>s.Committed).GroupBy(s=>(s.Slot.Id,s.Slot.Field)).ToDictionary(g=>g.Key,g=>g.Last());
             foreach(var sample in samples.Where(s=>s.Committed))
             {
@@ -679,6 +708,14 @@ internal static partial class RuntimePhysicalInputChecks
                     MatchesNative(sample.Slot.Field,observed,terminal.Input);
                 Console.WriteLine($"PHYSICAL_SQL {tab} index={sample.Slot.Index} row={sample.Slot.Id} field={sample.Slot.Field} verified={sample.Verified} terminal_input_index={terminal.Slot.Index}");
             }
+            if(chaos.HasValue)
+            {
+                bool deniedExact=samples.Where(s=>!s.Committed&&before.ContainsKey((s.Slot.Id,s.Slot.Field))).All(s=>
+                    after.TryGetValue((s.Slot.Id,s.Slot.Field),out var value)&&Equals(before[(s.Slot.Id,s.Slot.Field)],value));
+                var exact=Equals(State("_scopedSession"),chaosSession)&&ChaosReceipts(tab,samples,connection,nonce,chaosSession,chaosBefore!,State);
+                Console.WriteLine($"CHAOS_TERMINAL {tab} admitted={samples.Count(s=>s.Committed)} verified={samples.Count(s=>s.Verified)} denied_field_unchanged={deniedExact} receipt_delta_exact={exact}");
+                if(!exact||!deniedExact||samples.Any(s=>s.Committed&&!s.Verified))return 1; // no additional write after mismatched proof
+            }
             if(financialRoots)
                 VerifyFinancialReceipts(tab,samples,financialBursts,financialQueues.Count,connection,nonce,before,after,
                     (Guid)(State("_scopedSession")??throw new InvalidOperationException("Missing scoped session")));
@@ -686,8 +723,15 @@ internal static partial class RuntimePhysicalInputChecks
             if(!financialRoots && !StrictResult(tab,slots,samples,visibleColumns,hiddenColumns,!Unsafe()) && strict)failed=true;
             if(ownHistory && !VerifyHistory(tab,page,connection,nonce,document,samples,before,after,State,Idle,Unsafe))failed=true;
             if(Unsafe())return 1; // no retry, no write after unknown/refused owner
+            if(chaos.HasValue)
+            {
+                totalsVisits++;
+                if(!ChaosVisitTotals(page,connection,nonce,chaosSession,State,Idle,Unsafe,out bool safe))failed=true;
+                if(!safe)return 1;
+            }
         }
         if(strict)Console.WriteLine($"PHYSICAL_STRICT_FINISH all_tabs_reported=true scoped_pass={(!failed)} full_acceptance=false");
+        if(chaos.HasValue)Console.WriteLine($"CHAOS_FINISH seed={chaos.Value} edit_tabs={editTabs}/3 totals_read_only_visits={totalsVisits} pass={!failed} scope=planned_visible_root_fields totals_input_not_covered=True no_replay=True");
         return failed?1:0;
     }
 
