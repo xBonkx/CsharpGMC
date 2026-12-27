@@ -96,7 +96,76 @@ public sealed class SqlAddressedPurchaseReadbackTests
         Assert.True(inverse.MatchesAddressedPurchaseReceipt(restored.Original,undo,session));
     }
 
-    private static (SqlFinancialGraphOriginal Basis,Dictionary<long,SqlFinancialGraphCommand.AddressedPurchase> Proofs,Guid Epoch,Guid Session) CreateBasis(int roots=3)
+    [Theory]
+    [InlineData(null,"8")]
+    [InlineData("","8")]
+    [InlineData("  \t ","8")]
+    [InlineData("{}","8")]
+    [InlineData(" { \"qty\":\"=2*4\", \"price\":\"=1+2\" } ","8")]
+    [InlineData("","")]
+    [InlineData(null,"")]
+    public void LiteralAddressedPurchasePreservesRawMapThroughOwnReceiptAndInverse(string? raw,string input)
+    {
+        var (basis,proofs,epoch,session)=CreateBasis(formulaMap:raw);
+        var map=Target(10,"formulas");var price=Target(10);var before=V(raw);
+        var desired=V(input.Length==0?null:8d);
+        var proof=proofs[10];
+        Assert.True(proof.AllowsLiteral(basis,input));
+        Assert.False(proof.AllowsLiteral(basis,"7"));
+        Assert.False(proof.AllowsLiteral(basis,"=2*4"));
+        var command=SqlFinancialGraphCommand.CreateAddressedPurchase(basis,proof,input,Guid.NewGuid(),session);
+        Assert.True(command.IsAddressedPurchase);
+        Assert.Equal(2,command.Intent.Changes.Count);
+        Assert.Equal(new SqlWriteChange(price,V(7d),desired),command.Intent.Changes.Single(c=>c.Target==price));
+        Assert.Equal(new SqlWriteChange(map,before,before),command.Intent.Changes.Single(c=>c.Target==map));
+        Assert.True(SqlLinkedFinancialGraph.IsExactCellChange(basis.Graph,command.ExpectedGraph,new(price,V(7d),desired)));
+        Assert.Equal(before,command.ExpectedGraph.Cells[map]);
+        var receipt=Receipt(command);
+        Assert.Equal(before,receipt.Changes.Single(c=>c.Target==map).Before);
+        Assert.Equal(before,receipt.Changes.Single(c=>c.Target==map).After);
+        SqlWriteFeedPage Page(SqlWriteReceipt own,long version)=>new(new(epoch,version,1,7),
+            [new(own.OperationId,session,epoch,own.RequestFingerprint,version,[price])]);
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);var page=Page(receipt,11);
+        var current=SqlFinancialGraphCommand.AfterOwnAddressedPurchases(basis,floor,page,[(command,receipt)],session,
+            roots=>roots.Count==1&&roots[10].SameNative(proof.Advance(command.ExpectedGraph)))!.Original;
+        Assert.Equal(before,current.Graph.Cells[map]);
+        Assert.True(command.MatchesAddressedPurchaseReceipt(current,receipt,session));
+        var inverse=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        Assert.Equal(new SqlWriteChange(map,before,before),inverse.Intent.Changes.Single(c=>c.Target==map));
+        Assert.True(SqlLinkedFinancialGraph.Same(basis.Graph,inverse.ExpectedGraph));
+        var undo=Receipt(inverse);
+        var restored=SqlFinancialGraphCommand.AfterOwnAddressedPurchases(current,page.Cursor,Page(undo,12),
+            [(inverse,undo)],session,roots=>roots.Count==1&&roots[10].SameNative(proof),history:true)!.Original;
+        Assert.True(inverse.MatchesAddressedPurchaseReceipt(restored,undo,session));
+        Assert.True(SqlLinkedFinancialGraph.Same(basis.Graph,restored.Graph));
+        Assert.Equal(before,restored.Graph.Cells[map]);
+        // A different raw representation is stale, even when logically empty.
+        var stale=basis with {Graph=basis.Graph.ProjectCell(new(map,before,V(raw=="{}"?" { } ":"{}")))};
+        Assert.False(proof.AllowsLiteral(stale,input));
+        Assert.False(proof.AllowsLiteral(basis with {Identity=basis.Identity with {Locked=true}},input));
+        Assert.False(proof.AllowsLiteral(basis with {FixtureNonce=Guid.NewGuid().ToString("N")},input));
+    }
+
+    [Theory]
+    [InlineData("{\"purchase_price\":\"=2*4\"}")]
+    [InlineData("{\"purchase_price\":null}")]
+    [InlineData("{\"purchase_price\":7}")]
+    [InlineData("{\"Purchase_Price\":\"=2*4\"}")]
+    [InlineData("{\"qty\":\"=1+2\",\"qty\":\"=3+4\"}")]
+    [InlineData("{\"qty\":\"=1+2\",\"QTY\":\"=3+4\"}")]
+    [InlineData("{broken")]
+    [InlineData("[]")]
+    public void LiteralAddressedPurchaseRefusesExistingOrAmbiguousFormulaMap(string raw)
+    {
+        var (basis,proofs,_,session)=CreateBasis(formulaMap:raw);
+        var proof=proofs[10];
+        Assert.False(proof.AllowsLiteral(basis,"8"));
+        var failure=Record.Exception(()=>SqlFinancialGraphCommand.CreateAddressedPurchase(basis,proof,"8",Guid.NewGuid(),session));
+        Assert.True(failure is ArgumentException or InvalidDataException or SqlWriteDependencyException);
+        Assert.Equal(V(raw),basis.Graph.Cells[Target(10,"formulas")]);
+    }
+
+    private static (SqlFinancialGraphOriginal Basis,Dictionary<long,SqlFinancialGraphCommand.AddressedPurchase> Proofs,Guid Epoch,Guid Session) CreateBasis(int roots=3,string? formulaMap="{}")
     {
         var epoch=Guid.NewGuid();var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
         var owner=new SqlSectionIdentity(1,2,epoch,"","kp",8,null,null,"",null,null,null,false,true);
@@ -109,7 +178,7 @@ public sealed class SqlAddressedPurchaseReadbackTests
                 [new(SqlWriteEntity.Position,id,"parent_id")]=V(null),[new(SqlWriteEntity.Position,id,"stage_src")]=V(null),
                 [new(SqlWriteEntity.Position,id,"out_of_kp")]=V(false),[new(SqlWriteEntity.Position,id,"name")]=V("A"),
                 [new(SqlWriteEntity.Position,id,"unit")]=V("m"),[new(SqlWriteEntity.Position,id,"catalog_item_id")]=V(null),
-                [new(SqlWriteEntity.Position,id,"purchase_price")]=V(7d),[new(SqlWriteEntity.Position,id,"formulas")]=V("{}"),
+                [new(SqlWriteEntity.Position,id,"purchase_price")]=V(7d),[new(SqlWriteEntity.Position,id,"formulas")]=V(formulaMap),
                 [new(SqlWriteEntity.System,3,"name")]=V("S"),[new(SqlWriteEntity.System,3,"contract_id")]=V(1L),
                 [new(SqlWriteEntity.Contract,1,"name")]=V("KP")};
             // No public factory for forging SQL authority; exercise the real writer/receipt against a frozen fixture.
