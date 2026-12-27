@@ -209,9 +209,12 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
 
     // Dedicated disposable company fixture, not a change to any existing KP.
     internal sealed record HeadingSeed(long Doc,long A,long B,long Peer);
+    internal sealed record ComponentBatchSeed(long Doc,long A,long B,long Peer,long Absent,
+        long LinkedDoc,long LinkedA,long LinkedB);
     internal sealed record CompanySeed(long Company,long Other,long Doc,long System,long A,long B,long Peer,
         long BlockedDoc,long BlockedSystem,long BlockedA,long BlockedB,long ExistingDoc,long ExistingA,long ExistingB,
-        HeadingSeed CompanyHeading,HeadingSeed OrdinaryHeading,HeadingSeed? NewNameHeading=null,HeadingSeed? MixedHeading=null);
+        HeadingSeed CompanyHeading,HeadingSeed OrdinaryHeading,HeadingSeed? NewNameHeading=null,HeadingSeed? MixedHeading=null,
+        ComponentBatchSeed? ComponentBatch=null);
 
     // Only the fresh synthetic fixture installer can seed real business rows.
     // All operations after guard installation use the registered typed writer.
@@ -307,6 +310,8 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
             result=result with {NewNameHeading=SeedNewNameHeading(conn,tx,nonce,result)};
         if(Environment.GetEnvironmentVariable("GMC_COMPANY_SUPPLIER_MIXED")=="1")
             result=result with {MixedHeading=SeedMixedHeading(conn,tx,nonce,result)};
+        if(Environment.GetEnvironmentVariable("GMC_MATERIAL_COMPONENT_SUPPLIER_BATCH")=="1")
+            result=result with {ComponentBatch=SeedComponentBatch(conn,tx,nonce,result)};
         return result;
     }
 
@@ -387,11 +392,77 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         return result;
     }
 
+    // Two independent direct families with a native existing supplier on each
+    // selected child, an existing peer, and an absent child for the menu
+    // exclusions. A separate base/linked family never touches the positive KP.
+    // All business rows are seeded before the fixture business guards.
+    private static ComponentBatchSeed SeedComponentBatch(SqlConnection conn,SqlTransaction tx,string nonce,CompanySeed seed)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+        using var cmd=new SqlCommand("""
+            DECLARE @object bigint=(SELECT object_id FROM dbo.contracts WHERE id=@source
+                AND company_id IS NULL AND kind=N'kp' AND locked=0 AND stage_of IS NULL AND base_contract_id IS NULL);
+            DECLARE @supplier bigint=(SELECT id FROM dbo.suppliers WHERE name=N'S1 fixture supplier');
+            IF @object IS NULL OR @supplier IS NULL THROW 51007,'Missing exact component fixture owner or supplier',1;
+            DECLARE @docs TABLE(id bigint NOT NULL,name nvarchar(255) NOT NULL);
+            INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                pnr_amount,transport_note,locked,locked_by,company_id,agreement_id,annex_number)
+                OUTPUT inserted.id,inserted.name INTO @docs
+                SELECT @object,N'kp',v.name,N'',N'',N'',22,0,0,N'',N'',0,SYSUTCDATETIME(),N'sum',0,N'',N'volumes',0,N'kp',N'',0,N'',0,N'',NULL,NULL,N''
+                FROM (VALUES(@title),(@baseTitle)) v(name);
+            DECLARE @doc bigint=(SELECT id FROM @docs WHERE name=@title),@base bigint=(SELECT id FROM @docs WHERE name=@baseTitle);
+            INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                pnr_amount,transport_note,locked,locked_by,company_id,agreement_id,annex_number,base_contract_id)
+                VALUES(@object,N'kp',@linkedTitle,N'',N'',N'',22,0,0,N'',N'',0,SYSUTCDATETIME(),N'sum',0,N'',N'volumes',0,N'kp',N'',0,N'',0,N'',NULL,NULL,N'',@base);
+            DECLARE @linked bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            DECLARE @systems TABLE(id bigint NOT NULL,doc bigint NOT NULL);
+            INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                OUTPUT inserted.id,inserted.contract_id INTO @systems
+                SELECT v.doc,N'S1 component supplier section',0,N'',N'' FROM (VALUES(@doc),(@linked)) v(doc);
+            DECLARE @parents TABLE(id bigint NOT NULL,sys bigint NOT NULL,n int NOT NULL);
+            INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order])
+                OUTPUT inserted.id,inserted.system_id,inserted.[order] INTO @parents
+                SELECT s.id,v.name,N'ea',1,20,NULL,v.n FROM @systems s
+                CROSS JOIN (VALUES(N'S1 component parent A',0),(N'S1 component parent B',3)) v(name,n);
+            DECLARE @children TABLE(id bigint NOT NULL,sys bigint NOT NULL,n int NOT NULL);
+            INSERT dbo.positions(system_id,parent_id,name,unit,qty,price,purchase_price,work_price,[order])
+                OUTPUT inserted.id,inserted.system_id,inserted.[order] INTO @children
+                SELECT s.id,r.id,v.name,N'ea',v.qty,0,v.plan,NULL,v.n FROM @systems s
+                CROSS JOIN (VALUES(N'S1 supplier component A',2,5.25,1,0),(N'S1 supplier component peer',4,7.25,2,0),
+                    (N'S1 supplier component B',3,6.25,4,3),(N'S1 absent supplier component',5,8.25,5,3)) v(name,qty,plan,n,parentOrder)
+                JOIN @parents r ON r.sys=s.id AND r.n=v.parentOrder;
+            INSERT dbo.procurement(position_id,supplier_id,source,stage,buy_name,note,updated_by)
+                SELECT p.id,@supplier,N'buy',N'plan',p.name,
+                    CASE WHEN c.n=2 THEN N'unchanged peer cost note' ELSE N'' END,N'S1 native component fixture'
+                FROM @children c JOIN dbo.positions p ON p.id=c.id WHERE c.n IN(1,2,4)
+                UNION ALL
+                SELECT p.id,@supplier,N'buy',N'plan',p.name,N'',N'S1 native component fixture'
+                FROM @parents r JOIN dbo.positions p ON p.id=r.id WHERE r.n=0;
+            SELECT @doc,(SELECT c.id FROM @children c WHERE c.sys=s.id AND c.n=1),
+                (SELECT c.id FROM @children c WHERE c.sys=s.id AND c.n=4),(SELECT c.id FROM @children c WHERE c.sys=s.id AND c.n=2),
+                (SELECT c.id FROM @children c WHERE c.sys=s.id AND c.n=5),@linked,
+                (SELECT c.id FROM @children c WHERE c.sys=l.id AND c.n=1),(SELECT c.id FROM @children c WHERE c.sys=l.id AND c.n=4)
+                FROM @systems s CROSS JOIN @systems l WHERE s.doc=@doc AND l.doc=@linked;
+            """,conn,tx);
+        cmd.Parameters.Add("@source",SqlDbType.BigInt).Value=seed.OrdinaryHeading.Doc;
+        cmd.Parameters.Add("@title",SqlDbType.NVarChar,100).Value="S1 ordinary component supplier KP "+nonce;
+        cmd.Parameters.Add("@baseTitle",SqlDbType.NVarChar,100).Value="S1 linked component base KP "+nonce;
+        cmd.Parameters.Add("@linkedTitle",SqlDbType.NVarChar,100).Value="S1 linked component supplier KP "+nonce;
+        using var r=cmd.ExecuteReader();
+        Check(r.Read()&&r.FieldCount==8,"Component batch fixture seed missing.");
+        long L(int i)=>SqlInteger.ReadInt64(r,i);
+        var result=new ComponentBatchSeed(L(0),L(1),L(2),L(3),L(4),L(5),L(6),L(7));
+        Check(!r.Read()&&!r.NextResult(),"Ambiguous component batch fixture seed.");
+        return result;
+    }
+
     private static void CompanyFirstBatchCheck(string cs, string nonce, SqlSupplierChoice choice,CompanySeed seed)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
-        var (company,other,doc,system,a,b,_,blockedDoc,blockedSystem,blockedA,blockedB,existingDoc,existingA,existingB,companyHeading,ordinaryHeading,newNameHeading,_)=seed;
+        var (company,other,doc,system,a,b,_,blockedDoc,blockedSystem,blockedA,blockedB,existingDoc,existingA,existingB,companyHeading,ordinaryHeading,newNameHeading,_,_)=seed;
         long[] ids=[a,b]; var owner=Guid.NewGuid();
         T Snapshot<T>(Func<SqlConnection,SqlTransaction,CancellationToken,T> action) =>
             SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,action,default).GetAwaiter().GetResult();
@@ -450,6 +521,8 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         Console.WriteLine($"PASS company existing supplier fixture doc={existingDoc} roots={existingA},{existingB}");
         InitializeHeading(companyHeading,company,"company");
         InitializeHeading(ordinaryHeading,null,"ordinary");
+        if(seed.ComponentBatch is { } components)
+            Console.WriteLine($"PASS ordinary component batch supplier fixture doc={components.Doc} roots={components.A},{components.B} peer={components.Peer} absent={components.Absent} linked_doc={components.LinkedDoc} linked_rows={components.LinkedA},{components.LinkedB}");
         if(newNameHeading is { } fresh)
         {
             var originals=Snapshot((c,tx,ct)=>SqlPlainPositionRead.ReadMaterialSupplierAbsence(c,tx,fresh.Doc,
