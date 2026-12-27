@@ -16,7 +16,7 @@ internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TwinHistoryPeerFlag="GMC_INPUT_TWIN_HISTORY_PEER";
     private static string? HistoryPeerMode=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag);
-    private static bool HistoryPeerSummary=>HistoryPeerMode is "summary" or "summary-plan";
+    private static bool HistoryPeerSummary=>HistoryPeerMode is "summary" or "summary-plan" or "summary-qty";
     private sealed record HistoryPeerTarget(string Db,string Deployment,Guid Guid,Guid Epoch);
     private static HistoryPeerTarget? HistoryPeerFixture()=>HistoryPeerMode switch
     {
@@ -27,6 +27,8 @@ internal static partial class RuntimePhysicalInputChecks
         "materials-qty"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsQtyPeerBaseline1","fbb29ce31ed043e6867f5a9f99c7b7e4",new("b8f005b6-0147-469c-a873-fa3847579ce8"),new("a733cad2-a593-4269-a366-f6841861b05b")),
         "summary-plan"=>new("GmcSmetaPilot_TxMeasure_20261228SummaryPlanPeerFixed1","1b403d311c9c435c8e9fdffbdf3bb038",new("dafd225c-aa99-4de2-8826-6744340cec8a"),new("3f963598-77fa-4441-939d-3e6564713690")),
         "materials-plan-fixed"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsPlanPeerFixed1","45fe01aabe554574b982d12898e1ff5f",new("a43988f4-78fc-4565-9a4f-ba19226babf3"),new("a35ec845-d846-417c-81b7-5eadca5084f8")),
+        "materials-qty-fixed"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsQtyPeerFixed1","45ce3aae0e544b25bf0a233a499440a4",new("4bdf964c-2c8f-470c-9234-aaa256704a81"),new("763e092b-142d-47d2-9e27-dea6bb4a36da")),
+        "summary-qty"=>new("GmcSmetaPilot_TxMeasure_20261228SummaryQtyPeerBaseline1","4a0cb2fd6fee4f87b54f0731e3f2580a",new("1081aeb6-eaae-4f1f-8628-dd0b09173c35"),new("1cdbdf16-49a1-412b-9e5f-faaba9b7527f")),
         _=>null
     };
     private static string HistoryPeerDb=>HistoryPeerFixture()?.Db??"";
@@ -57,7 +59,7 @@ internal static partial class RuntimePhysicalInputChecks
         var role=Env("GMC_ORDINARY_WPF_ROLE");bool first=role=="a";var other=first?"b":"a";
         bool summary=HistoryPeerSummary;string tab=summary?"Summary":"Materials",mode=summary?"summary":"materials";
         string cursorField=summary?"_scopedSummaryCursor":"_scopedMaterialsCursor",basisField=summary?"_summaryFeedBasis":"_materialsFeedBasis",seenField=summary?"_summaryFeedObserved":"_materialsFeedObserved";
-        string bField=HistoryPeerMode switch{"materials-plan" or "materials-plan-fixed" or "summary-plan"=>"purchase_price","materials-qty"=>"qty",_=>"price"};
+        string bField=HistoryPeerMode switch{"materials-plan" or "materials-plan-fixed" or "summary-plan"=>"purchase_price","materials-qty" or "materials-qty-fixed" or "summary-qty"=>"qty",_=>"price"};
         double bBefore=bField switch{"purchase_price"=>858,"qty"=>1,_=>1716},bAfter=bField switch{"purchase_price"=>861,"qty"=>1.25,_=>1720};
         string Field(long id)=>id==HistoryPeerA?"price":bField;
         long own=first?HistoryPeerA:HistoryPeerB;string ownField=Field(own);
@@ -232,6 +234,7 @@ internal static partial class RuntimePhysicalInputChecks
                 {
                     return S("_costSummaryData") is CostSummaryData {Origin:{ContractId:20066,IntegratedSecurity:true} origin} data&&origin.Database==HistoryPeerDb&&ids.All(id=>
                         data.Rows.SingleOrDefault(p=>p.Id==id) is {Kids:false,Work:false,Fact:false,NativeProcurementId:>0} source&&
+                        source.Qty==(Field(id)=="qty"?Desired(id):Money.FromDouble((double)raw[(id,"qty")]!))&&
                         source.UPrice==(Field(id)=="price"?Desired(id):Money.FromDouble((double)raw[(id,"price")]!))&&
                         source.Plan==(Field(id)=="purchase_price"?Desired(id):Money.FromDouble((double)raw[(id,"purchase_price")]!))&&source.UCost==source.Plan&&
                         Row(id) is EstimateView.SummaryRow {Kind:"pos",IsWork:false,IsTransport:false,HasKids:false,MemberIds:[var physical]} row&&
