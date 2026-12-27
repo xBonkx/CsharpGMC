@@ -578,7 +578,7 @@ public partial class EstimateView
             : $"По договору к оплате: {MatMoney(contract.Total)} ₽ · предварительно";
         if(publicationCurrent?.Invoke()==false) return;
         var vatLabel=estimate.VatTop ? "НДС сверху" : "в том числе НДС";
-        label.ToolTip=$"До сверки с SQL Server: СМР {MatMoney(contract.Smr)} ₽, {vatLabel} {MatMoney(contract.Vat)} ₽, " +
+        label.ToolTip=$"{label.Text}\nДо сверки с SQL Server: СМР {MatMoney(contract.Smr)} ₽, {vatLabel} {MatMoney(contract.Vat)} ₽, " +
             $"скидка {MatMoney(contract.DiscountAmount)} ₽.";
         if(publicationCurrent?.Invoke()!=false) label.Visibility=System.Windows.Visibility.Visible;
     }

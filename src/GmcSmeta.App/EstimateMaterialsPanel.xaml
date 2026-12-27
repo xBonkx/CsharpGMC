@@ -368,7 +368,25 @@
             <StackPanel>
                 <TextBlock x:Name="MatTileRevCaption" Text="Цена клиенту (материалы)" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
                 <TextBlock x:Name="MatTileRevValue" Style="{StaticResource PythonTileValue}"/>
-                <TextBlock x:Name="MatContractPreview" Visibility="Collapsed" TextWrapping="Wrap" Style="{StaticResource PythonTileLabel}"/>
+                <!-- Reserve precisely two caption lines before the pending
+                     contract amount arrives. The actual preview is an overlay
+                     in this slot, never a new footer row that steals the bottom
+                     visible material cell during a cross-tab edit. -->
+                <Grid>
+                    <TextBlock Visibility="Hidden" IsHitTestVisible="False"
+                               HorizontalAlignment="Left" Style="{StaticResource PythonTileLabel}">
+                        <Run Text="0"/><LineBreak/><Run Text="0"/>
+                    </TextBlock>
+                    <Canvas x:Name="MatContractPreviewSlot" Background="Transparent"
+                            ToolTip="{Binding ToolTip, ElementName=MatContractPreview}">
+                        <TextBlock x:Name="MatContractPreview" Visibility="Collapsed" TextWrapping="Wrap"
+                                   TextTrimming="CharacterEllipsis"
+                                   Width="{Binding ActualWidth, ElementName=MatContractPreviewSlot}"
+                                   Height="{Binding ActualHeight, ElementName=MatContractPreviewSlot}"
+                                   AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                   Style="{StaticResource PythonTileLabel}"/>
+                    </Canvas>
+                </Grid>
             </StackPanel>
         </Border>
         <Border Style="{StaticResource PythonTile}" Margin="0,0,10,0">

@@ -58,6 +58,7 @@ internal static class ToolbarGapChecks
                          "MaterialsResetViewButton", "SummaryResetViewButton" })
                 if (pane.FindName(name) is ButtonBase action) action.Visibility = Visibility.Visible;
             Layout(host, width);
+            if(tab=="materials")CheckMaterialsPreviewGeometry(host,pane,width);
             var panels = tab == "materials"
                 ? new[] { pane.Children.OfType<WrapPanel>().Single() }
                 : new[] { Named<WrapPanel>(pane, "SummaryActions"), Named<WrapPanel>(pane, "SummaryFilters") };
@@ -106,6 +107,42 @@ internal static class ToolbarGapChecks
         finally { host.Child = null; }
     }
 
+    // The compiled Materials panel must retain the exact baseline footprint at
+    // both supported widths, including a much longer native payment amount.
+    // These are layout-only probes; the live cross-tab test separately verifies
+    // the actual protected PaintMaterialsContractPreview+financial write route.
+    private static void CheckMaterialsPreviewGeometry(Border host,Grid pane,double width)
+    {
+        var grid=Named<DataGrid>(pane,"MaterialsGrid");
+        var preview=Named<TextBlock>(pane,"MatContractPreview");
+        var slot=Named<Canvas>(pane,"MatContractPreviewSlot");
+        var footer=pane.Children.OfType<UniformGrid>().Single();
+        var baselineGrid=Bounds(grid,pane);var baselineFooter=Bounds(footer,pane);
+        var font=preview.FontSize;
+        var baselineWidths=grid.Columns.Select(c=>c.ActualWidth).ToArray();
+        Require(preview.Visibility==Visibility.Collapsed&&slot.ActualHeight>=20&&slot.ActualHeight<=36&&slot.ActualWidth>0,
+            "Materials must reserve only two caption lines when there is no provisional amount.");
+        static bool Same(Rect a,Rect b)=>Math.Abs(a.X-b.X)<=Tolerance&&Math.Abs(a.Y-b.Y)<=Tolerance&&
+            Math.Abs(a.Width-b.Width)<=Tolerance&&Math.Abs(a.Height-b.Height)<=Tolerance;
+        foreach(var text in new[]{
+            "По договору к оплате: 12 345 678,90 ₽ · предварительно",
+            "По договору к оплате: 999 999 999 999 999,99 ₽ · предварительно"})
+        {
+            preview.Text=text;preview.ToolTip=text;preview.Visibility=Visibility.Visible;Layout(host,width);
+            var formed=Bounds(preview,slot);
+            Require(Same(Bounds(grid,pane),baselineGrid)&&Same(Bounds(footer,pane),baselineFooter)&&
+                grid.Columns.Select(c=>c.ActualWidth).Zip(baselineWidths).All(p=>Math.Abs(p.First-p.Second)<=Tolerance),
+                "Provisional Materials tile displaced the grid or changed column widths.");
+            Require(preview.Text==text&&Equals(preview.ToolTip,text)&&preview.FontSize==font&&preview.TextTrimming==TextTrimming.CharacterEllipsis&&
+                formed.Width>0&&formed.Height>0&&
+                formed.Left>=-Tolerance&&formed.Top>=-Tolerance&&formed.Right<=slot.ActualWidth+Tolerance&&formed.Bottom<=slot.ActualHeight+Tolerance,
+                "The Materials preview must fit without font scaling, preserving full overflow text in its tooltip.");
+        }
+        preview.Visibility=Visibility.Collapsed;preview.Text="";preview.ToolTip=null;Layout(host,width);
+        Require(Same(Bounds(grid,pane),baselineGrid)&&Same(Bounds(footer,pane),baselineFooter),
+            "Clearing provisional Materials text changed the original grid footprint.");
+        Console.WriteLine($"PASS MATERIALS_PREVIEW_GEOMETRY width={width:F0} grid_height={baselineGrid.Height:F2} footer_height={baselineFooter.Height:F2} slot_height={slot.ActualHeight:F2} columns_stable=true");
+    }
     private static void CheckPair(Panel panel, FrameworkElement left, FrameworkElement right,
         string tab, double width, List<string> report)
     {

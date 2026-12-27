@@ -79,7 +79,8 @@ internal static class MaterialsTransportPreviewChecks
                 trans.Text.Contains(Money.Format(nativeCost),StringComparison.Ordinal)&&caption.Text.Contains(Money.Format(nativeSale),StringComparison.Ordinal)&&
                 label.Visibility==Visibility.Visible&&label.Text.Contains(Money.Format(expectedContract.Total),StringComparison.Ordinal),
                 "six dependent transport/customer/cost/margin/contract labels must paint before ACK");
-            Require(label.ToolTip?.ToString()?.Contains(Money.Format(expectedContract.Vat),StringComparison.Ordinal)==true&&
+            Require(label.ToolTip?.ToString()?.Contains(label.Text,StringComparison.Ordinal)==true&&
+                label.ToolTip?.ToString()?.Contains(Money.Format(expectedContract.Vat),StringComparison.Ordinal)==true&&
                 label.ToolTip?.ToString()?.Contains(Money.Format(expectedContract.DiscountAmount),StringComparison.Ordinal)==true,
                 "provisional contract must carry exact VAT and discount");
             lease.Outcome(outcome);
