@@ -150,7 +150,7 @@
                         </StackPanel>
                     </Button>
                     <Button x:Name="TransferRatesButton" Style="{StaticResource DocumentPhaseTool}"
-                            Content="Скопировать расценки" ContentTemplate="{StaticResource IconLabelCopy}" Click="TransferRates_Click" Visibility="Collapsed"
+                            Content="Скопировать расценки" ContentTemplate="{StaticResource IconLabelCopy}" Visibility="Collapsed"
                             Margin="0,0,6,6" MinWidth="0"
                             ToolTip="Скопировать цены из другого КП: СМР или материалы"/>
                 </StackPanel>

@@ -159,6 +159,7 @@ public static class KpExcelForms
                     SetRow(sheet, row, lastCol, 23);
                     if (source.ParentSystemId.HasValue)
                         sheet.Range(row, 1, row, lastCol).Style.Fill.BackgroundColor = SubColor;
+                    FitDescriptionRow(sheet, row, source.Name);
                     row++;
                 }
                 activeFirst = row;
@@ -191,7 +192,7 @@ public static class KpExcelForms
                     }
                 }
             }
-            SetRow(sheet, row, lastCol, Math.Min(94.5, Math.Max(19, Math.Ceiling(source.Name.Length / 50d) * 15.75)));
+            SetRow(sheet, row, lastCol, 19);
             sheet.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
             if (source.IsSub)
             {
@@ -201,6 +202,7 @@ public static class KpExcelForms
             FormatQuantity(sheet.Cell(row, 4), source.Qty);
             for (var col = 5; col <= lastCol; col++)
                 sheet.Cell(row, col).Style.NumberFormat.Format = MoneyFormat;
+            FitDescriptionRow(sheet, row, source.Name);
             row++;
         }
         FinishSystem();
@@ -324,7 +326,8 @@ public static class KpExcelForms
                 sheet.Range(row, 1, row, 8).Style.Fill.BackgroundColor = source.ParentSystemId.HasValue
                     ? XLColor.FromHtml("#E2F0D9") : XLColor.FromHtml("#92D050");
                 sheet.Cell(row, 2).Style.Font.Bold = true;
-                SetRow(sheet, row++, 8, 24);
+                SetRow(sheet, row, 8, 24);
+                FitDescriptionRow(sheet, row++, source.Name);
                 continue;
             }
             if (source.OutOfKp || (source.ParentPositionId.HasValue &&
@@ -341,12 +344,13 @@ public static class KpExcelForms
                 sheet.Cell(row, 7).Value = (double)(source.WorkPrice ?? 0m);
                 sheet.Cell(row, 8).FormulaA1 = "G" + row + "*D" + row;
             }
-            SetRow(sheet, row, 8, Math.Min(75, Math.Max(19, Math.Ceiling(source.Name.Length / 70d) * 15)));
+            SetRow(sheet, row, 8, 19);
             sheet.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
             sheet.Cell(row, 2).Style.Font.Italic = source.IsSub;
             FormatQuantity(sheet.Cell(row, 4), source.Qty);
             for (var col = 5; col <= 8; col++)
                 sheet.Cell(row, col).Style.NumberFormat.Format = MoneyFormat;
+            FitDescriptionRow(sheet, row, source.Name);
             row++;
         }
         var last = row - 1;
@@ -508,6 +512,10 @@ public static class KpExcelForms
         range.Style.Border.OutsideBorderColor = BorderColor;
         range.Style.Border.InsideBorderColor = BorderColor;
     }
+
+    // Measure the description after its final row/cell styles are applied.
+    private static void FitDescriptionRow(IXLWorksheet sheet, int row, string description) =>
+        sheet.Row(row).Height = KsExcelForms.DescriptionRowHeight(sheet.Cell(row, 2), description, sheet.Row(row).Height);
 
     private static string Rate(decimal value) =>
         value.ToString("0.################", CultureInfo.InvariantCulture);

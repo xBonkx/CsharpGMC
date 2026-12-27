@@ -1060,7 +1060,14 @@ public partial class EstimateView
             }
             nativeReadbacksTiming?.Dispose();
             using var nativeGraphTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_financial_graph") : null;
-            var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? retainedMixedSupplierFinancial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
+            // A native remainder header from this Snapshot is already a negative
+            // witness for both general and historical KP financial-cell owners:
+            // their identity SQL requires stage_rest=0. Only skip the initial
+            // capability probes, never a receipt/Undo or the display read itself.
+            var passiveRestOpening = metadata.StageRest && requiredDisplayed is null && string.IsNullOrEmpty(publishedRevision) &&
+                pending is null && !hasCellReadbacks && stageReadbacks.Length==0 && sparse is null;
+            if(passiveRestOpening)StartupTrace.Mark("estimate_open_native_rest_financial_probes_skipped");
+            var financialBasis = passiveRestOpening || historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? retainedMixedSupplierFinancial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
                 () => financialRootHistoryRead || sparse?.FinancialRootOriginal is not null || sparse?.LinkedPriceSeries is not null ||
                     pending?.Adapter is SqlFinancialGraphCommand {IsAddressedLinkedSale:true} ||
                     checkpoint.HistoryLost || probeKinds is null || !enabled.SetEquals(probeKinds) ? null :
@@ -1378,7 +1385,7 @@ public partial class EstimateView
             nativeHistoryTiming?.Dispose();
             using var nativeHistoricalTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_historical_basis") : null;
             ScopedFinancialBasis? historicalSale=WithLinkedLiteralPriceSeries(conn,tx,historicalSparse,document,ct);
-            if(historicalSale is null && financialBasis is null && document is {Locked:false} && !cursor.IsPartial &&
+            if(!passiveRestOpening && historicalSale is null && financialBasis is null && document is {Locked:false} && !cursor.IsPartial &&
                 enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind))
                 try
                 {

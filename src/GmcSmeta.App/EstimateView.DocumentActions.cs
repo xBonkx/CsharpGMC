@@ -215,9 +215,8 @@ public partial class EstimateView
         Group("Цены");
         Add(_scopedReadNonce is null ? "Скопировать расценки" : "Скопировать расценки…",
             TransferRates_Click, "Download",
-            () => _scopedReadNonce is null ? Write(false) : Current() && CanOpenScopedRateTransfer(), kp,
-            disabledReason: _scopedReadNonce is null ? null : () =>
-                "Для переноса нужны обычные КП одного объекта и разрешённая операция S-01.");
+            () => Current() && CanOpenRateTransfer(), kp,
+            disabledReason: RateTransferUnavailableReason);
         var discountNonce = _scopedReadNonce;
         var discountVisit = _scopedEstimateVisit;
         var discountOriginal = _scopedDiscountOriginal;

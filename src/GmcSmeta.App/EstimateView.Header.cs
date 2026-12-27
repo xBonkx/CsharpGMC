@@ -323,16 +323,63 @@ public partial class EstimateView
     }
 
     // ---------------------------------------------------------------- Скопировать расценки (btn_transfer_rates)
+    private static readonly RoutedCommand TransferRatesCommand = new();
+
+    private bool CanOpenRateTransfer() => _estimate is { } snapshot && _isKp && !_doc.IsStage && !_doc.StageRest &&
+        (_scopedReadNonce is null ? CanChangeHeader(snapshot, _publishedEstimateRevision, false) : CanOpenScopedRateTransfer());
+
+    private string RateTransferUnavailableReason()
+    {
+        if (_estimate is not { } snapshot) return "Дождитесь загрузки КП.";
+        if (snapshot.Locked || _doc.Locked) return "КП заблокировано.";
+        if (!_isKp || _doc.IsStage || _doc.StageRest || _doc.IsKpArchived)
+            return "Перенос расценок доступен для обычного КП, не этапа или остатка.";
+        if (_scopedReadNonce is not null)
+        {
+            if (!SqlServerRateTransfer.IsOwnedOrdinaryRateKp(_doc))
+                return "Перенос расценок доступен для обычного КП без юридических связей.";
+            if (_scopedFeedKinds is not null && !ScopedRateTransferAdmitted())
+                return "На этом подключении S-01 не разрешена операция переноса расценок.";
+            if (snapshot.MoneyFromStages) return "Перенос недоступен для КП, суммы которого рассчитываются из этапов.";
+            if (_inlineStagesOn) return "Выключите отображение распределения по этапам.";
+        }
+        return "Завершите редактирование и дождитесь сверки КП, затем повторите перенос.";
+    }
+
+    private void InitializeRateTransferAction()
+    {
+        // Same live admission as the Actions menu and click handler. A
+        // RoutedCommand rechecks after WPF input/focus changes without a poll.
+        CommandBindings.Add(new CommandBinding(TransferRatesCommand, TransferRates_Click, (_, e) =>
+        {
+            e.CanExecute = CanOpenRateTransfer();
+            e.Handled = true;
+            TransferRatesButton.ToolTip = e.CanExecute
+                ? "Скопировать цены из другого КП: СМР или материалы"
+                : RateTransferUnavailableReason();
+        }));
+        ToolTipService.SetShowOnDisabled(TransferRatesButton, true);
+        TransferRatesButton.Command = TransferRatesCommand;
+        EstimateGrid.SelectionChanged += (_, _) =>
+        {
+            if (TransferRatesButton.IsVisible) CommandManager.InvalidateRequerySuggested();
+        };
+    }
+
     private void TransferRates_Click(object sender, RoutedEventArgs e)
     {
-        if (_estimate is not { } snapshot || !_isKp || _doc.IsStage) return;
+        if (!CanOpenRateTransfer() || _estimate is not { } snapshot)
+        {
+            SetStatus(RateTransferUnavailableReason(), true);
+            CommandManager.InvalidateRequerySuggested();
+            return;
+        }
         if (_scopedReadNonce is not null)
         {
             OpenScopedRateTransfer(snapshot);
             return;
         }
         var revision = _publishedEstimateRevision;
-        if (!CanChangeHeader(snapshot, revision, false)) return;
         var dialog = new RateTransferDialog(_sqlConnectionString, _contractId, snapshot.Title,
             revision, () => CanChangeHeader(snapshot, revision, false),
             writer => ApplyRateTransferAsync(snapshot, revision, writer))

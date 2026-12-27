@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Input;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -26,7 +27,11 @@ public partial class EstimateView
     private void OpenScopedRateTransfer(EstimateDocument snapshot)
     {
         if (!CanOpenScopedRateTransfer() || _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
-            Window.GetWindow(this) is not MainWindow main) return;
+            !ReferenceEquals(snapshot, _estimate) || Window.GetWindow(this) is not MainWindow main)
+        {
+            SetStatus(RateTransferUnavailableReason(), true);
+            return;
+        }
         var sourceConnection = _sqlConnectionString;
         var doc = _doc;
         var visit = _scopedEstimateVisit;
@@ -45,7 +50,12 @@ public partial class EstimateView
         try
         {
             var sources = main.CaptureScopedRateDonors(doc, this, allowOtherObjects: true);
-            if (!Ready()) return;
+            if (!Ready())
+            {
+                if (!_detached && IsLoaded && IsVisible && main.IsCurrentEstimatePage(doc.Id, doc.ObjectId, this))
+                    SetStatus("КП изменилось. Ничего не записано. Повторите перенос.", true);
+                return;
+            }
             if (sources.Count == 0)
             {
                 SetStatus("Нет другого доступного обычного КП для переноса расценок.", false);
@@ -65,7 +75,7 @@ public partial class EstimateView
             dialog.ShowDialog();
         }
         catch (Exception ex) { if (Owner()) SetStatus("Перенос расценок: " + ex.Message, true); }
-        finally { _scopedRateTransferOpen = false; }
+        finally { _scopedRateTransferOpen = false; CommandManager.InvalidateRequerySuggested(); }
     }
 
     private async Task<bool> TryRunScopedRateTransferHistoryAsync(bool undo,

@@ -188,6 +188,7 @@ public partial class EstimateView : UserControl
             EnsureUndoBaselineAsync);
         _cellSaveQueue = new ContractCellSaveQueue(WriteCellOnBackgroundAsync);
         using (StartupTrace.Measure("estimate_shell_initialize")) InitializeComponent();
+        InitializeRateTransferAction();
         // Python kp_table: «Обоснование» is last by default, not fixed.
         BasisColumn.DisplayIndex = EstimateGrid.Columns.Count - 1;
         BasisColumn.CanUserReorder = true;
@@ -255,7 +256,11 @@ public partial class EstimateView : UserControl
             if (pendingCostResume && PendingCostQueueCanResume) return;
             if (pendingCostResume) _reloadAfterAttach = true; // drain settled before attach: normal authoritative reload
             // Cached pages may be attached before shell selection is published.
-            Dispatcher.BeginInvoke(new Action(UpdateAddToolbarVisibility), DispatcherPriority.Loaded);
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                UpdateAddToolbarVisibility();
+                CommandManager.InvalidateRequerySuggested();
+            }), DispatcherPriority.Loaded);
             ScheduleCellRecoveryReport();
             _uiSettings.RefreshColumnPreferences();
             SetInlineStagesPanelHidden(_uiSettings.InlineStagesPanelHidden);
@@ -2641,6 +2646,7 @@ public partial class EstimateView : UserControl
             if (ReferenceEquals(_reloadCancellation, cancellation))
             {
                 _reloadCancellation = null;
+                if (_isKp) CommandManager.InvalidateRequerySuggested();
                 var ownedDocumentAction = _ownedDocumentActionAfterRead;
                 _ownedDocumentActionAfterRead = null;
                 if (ownedDocumentAction is not null && !token.IsCancellationRequested)
