@@ -47,6 +47,7 @@ internal static class Program
         if(args is ["--final-qa-ks-progress-check", var ksProgressManifest]) return RuntimeKsVolumeFinalQaChecks.RunProgress(ksProgressManifest);
         if(args is ["--final-qa-ks-group-requisites-check", var ksGroupManifest]) return RuntimeKsVolumeFinalQaChecks.RunGroupRequisites(ksGroupManifest);
         if(args is ["--final-qa-ks-filters-check",var ksFiltersManifest]) return RuntimeKsVolumeFinalQaChecks.RunFilters(ksFiltersManifest);
+        if(args is ["--final-qa-ks-samegroups-check",var ksSameGroupsManifest]) return RuntimeKsVolumeFinalQaChecks.RunSameGroups(ksSameGroupsManifest);
         if (args is ["--final-qa-document-history-check", var documentHistoryManifest]) return RuntimeFinalQaDocumentHistoryChecks.Run(documentHistoryManifest);
         if (args is ["--final-qa-procurement-read-check", var procurementReadManifest]) return RuntimeFinalQaProcurementReadChecks.Run(procurementReadManifest);
         if (args is ["--runtime-native-del-check"]) return RuntimeNativeDelChecks.Run();
