@@ -91,7 +91,7 @@ public partial class EstimateView
                 if (item.ToolTip is not null) ToolTipService.SetShowOnDisabled(item, true);
             }
             Update();
-            refresh.Add(Update);
+            if (!item.IsEnabled) refresh.Add(() => { if (!item.IsEnabled) Update(); });
             item.Click += (s, args) =>
             {
                 if (!item.IsEnabled || !allowed())
@@ -162,7 +162,7 @@ public partial class EstimateView
                 ReferenceEquals(rows, EstimateGrid.ItemsSource) && EstimateGrid.CurrentCell.Equals(cell));
         }
         var propertiesPanel = ScopedContractHeaderPanel();
-        Add(_scopedReadNonce is null ? "Свойства: номер, дата, организация, НДС…" :
+        Add(_scopedReadNonce is null || kp ? "Свойства: номер, дата, организация, НДС…" :
                 IsLinkedApplicationHeader(document) ? "Свойства: название и примечание приложения…" : "Свойства: название, организация, примечание…",
             EditTitle_Click, "Edit", () => ordinary && (_scopedReadNonce is null
                 ? Write(false) : Current() && ReferenceEquals(propertiesPanel, ScopedContractHeaderPanel()) &&
@@ -295,9 +295,9 @@ public partial class EstimateView
         else Add("Удалить документ…", DeleteContract_Click, "Trash", () => _scopedReadNonce is null && ordinary && Write(false),
             danger: true, disabledReason: _scopedReadNonce is null ? null : () => MainWindow.ScopedDocumentDeleteUnavailable);
 
-        // Re-evaluate the original predicates once after a transient load/save.
+        // Cursor and command admission can finish after the initial load flag clears.
         // Never rebind a menu opened for an older revision to a new snapshot.
-        if (nonce is not null && Waiting())
+        if (nonce is not null && refresh.Count != 0)
         {
             var pending = new System.Windows.Threading.DispatcherTimer
                 { Interval = TimeSpan.FromMilliseconds(250) };
@@ -310,7 +310,6 @@ public partial class EstimateView
                     return;
                 }
                 if (Waiting()) return;
-                pending.Stop();
                 foreach (var update in refresh) update();
             };
             menu.Opened += (_, _) => pending.Start();

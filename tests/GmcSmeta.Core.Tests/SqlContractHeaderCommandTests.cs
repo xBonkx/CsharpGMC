@@ -279,8 +279,27 @@ public sealed class SqlContractHeaderCommandTests
             new(SqlWriteExecutionState.ConfirmedApplied, undone), Guid.NewGuid());
         Assert.True(redo.MatchesReadback(after, Receipt(redo)));
         Assert.Throws<SqlWriteDependencyException>(() => Create(before with { NumberEligible = false }, request));
-        Assert.Throws<SqlWriteDependencyException>(() => Create(before, request with { Name = "чужое поле" }));
-        Assert.Throws<SqlWriteDependencyException>(() => Create(before, request with { Date = "05.01.2027" }));
+    }
+
+    [Fact]
+    public void Standalone_number_date_name_note_and_vat_are_one_guarded_edit()
+    {
+        var before = Original() with { NumberEligible = true };
+        var input = new ContractProperties(Name: "Новое КП", Number: "123", Date: "05.01.2027", Note: "А", VatRate: 22m);
+        Assert.Throws<SqlWriteDependencyException>(() => Create(before with { NumberEligible = false }, input));
+        var command = Create(before, input)!;
+        Assert.Equal(5, command.Intent.Changes.Count);
+        var after = before with
+        {
+            Identity = before.Identity with { Number = "123", NativeNumber = "123", Date = input.Date, NativeDate = input.Date, VatRate = 22d },
+            Row = before.Row with { Name = input.Name, Note = input.Note }
+        };
+        var receipt = Receipt(command);
+        Assert.True(command.MatchesReadback(after, receipt));
+        Assert.False(command.MatchesReadback(after with { Identity = after.Identity with { VatRate = 20d } }, receipt));
+        var undo = command.CreateInverse(command.Intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.True(undo.MatchesReadback(before, Receipt(undo)));
     }
 
     [Fact]
@@ -334,7 +353,7 @@ public sealed class SqlContractHeaderCommandTests
         Assert.Null(Create(spaced, new(Name: "КП", Date: "27.02.2028")));
         Assert.Throws<ArgumentException>(() => Create(before, new(Name: "КП", Date: "29.02.2027")));
         Assert.Throws<SqlWriteDependencyException>(() => Create(before, new(Name: "КП", Date: "29.02.2028", Number: "1")));
-        Assert.Throws<SqlWriteDependencyException>(() => Create(before, new(Name: "КП", Date: "29.02.2028", VatRate: 22m)));
+        Assert.Equal(2, Create(before, new(Name: "КП", Date: "29.02.2028", VatRate: 22m))!.Intent.Changes.Count);
         var ds = before with { Identity = before.Identity with { DocumentKind = "dop" } };
         Assert.Throws<SqlWriteDependencyException>(() => Create(ds, new(Kind: "dop", Name: "КП", Date: "29.02.2028")));
     }
@@ -475,7 +494,9 @@ public sealed class SqlContractHeaderCommandTests
         var redo = undo.CreateInverse(intent.ClientSessionId,
             new(SqlWriteExecutionState.ConfirmedApplied, undone), Guid.NewGuid());
         Assert.True(redo.MatchesReadback(after, Receipt(redo)));
-        Assert.Throws<SqlWriteDependencyException>(() => Create(before, requested with { Number = "новый номер" }));
+        var renumbered = Create(before, requested with { Number = "новый номер" })!;
+        Assert.True(renumbered.MatchesReadback(after with { Identity = after.Identity with
+            { Number = "новый номер", NativeNumber = "новый номер" } }, Receipt(renumbered)));
         Assert.Throws<SqlWriteDependencyException>(() => Create(before, requested with { Form = "иная форма" }));
         Assert.Throws<SqlWriteDependencyException>(() => Create(before, requested with { BaseContractId = 30 }));
         Assert.Throws<SqlWriteDependencyException>(() => Create(before, requested with { AgreementId = 30 }));
@@ -954,7 +975,7 @@ public sealed class SqlContractHeaderCommandTests
     [InlineData("kp", null, null, null, "", "001", "", null)]
     [InlineData("kp", null, null, null, "", "", "tenant", null)]
     [InlineData("kp", null, 5L, null, "", "", "", null)]
-    [InlineData("kp", null, null, null, "", "", "", 10)]
+    [InlineData("kp", null, null, null, "", "", "tenant", 10)]
     public void Compound_change_is_never_reclassified_as_ordinary(string kind, long? agreement, long? company,
         long? parent, string annex, string number, string form, int? vat) =>
         Assert.Throws<SqlWriteDependencyException>(() => Create(Original(), new(Kind: kind, Name: "другое",

@@ -129,12 +129,9 @@ public static partial class SqlServerWorkspace
             }
             if (!StringComparer.Ordinal.Equals(value.Number, owner.Number.Trim()))
             {
-                if (owner.DocumentKind != "kp" || !basis.NumberEligible || changes.Count != 0 ||
-                    !StringComparer.Ordinal.Equals(value.Date, owner.Date.Trim()) || value.CompanyId != owner.CompanyId ||
-                    value.VatRate.HasValue)
-                    throw new SqlWriteDependencyException("Номер сохраняется отдельно и только у КП без этапов, ДС и актов.");
+                if (owner.DocumentKind != "kp" || !basis.NumberEligible)
+                    throw new SqlWriteDependencyException("Изменить номер можно только у самостоятельного КП без этапов, ДС и актов.");
                 Add("number", owner.NativeNumber, value.Number);
-                return new(nonce, basis, operation, session, changes, selected);
             }
             if (value.CompanyId != owner.CompanyId)
             {
@@ -152,8 +149,6 @@ public static partial class SqlServerWorkspace
                     value.VatRate, _ => selected?.Vat);
                 if (BitConverter.DoubleToInt64Bits(nextVat) != BitConverter.DoubleToInt64Bits(owner.VatRate))
                 {
-                    if (value.CompanyId == owner.CompanyId && changes.Count != 0)
-                        throw new SqlWriteDependencyException("Ручной НДС КП сохраняется отдельно от других реквизитов.");
                     changes.Add(new(Target(basis.Id, "vat_rate"), SqlWriteValue.From(owner.VatRate),
                         SqlWriteValue.From(nextVat)));
                 }
@@ -162,10 +157,6 @@ public static partial class SqlServerWorkspace
             // NULL, empty text, or legacy spacing into an explicit change.
             if (!StringComparer.Ordinal.Equals(value.Date, owner.Date.Trim()))
             {
-                // The legacy modal also saves the new company and its VAT with the date.
-                // A manual VAT-only adjustment to the same company remains separate.
-                if (value.CompanyId == owner.CompanyId && changes.Any(c => c.Target.Field == "vat_rate"))
-                    throw new SqlWriteDependencyException("Дату КП сохраняйте отдельно от ручного НДС.");
                 changes.Add(new(Target(basis.Id, "date"), SqlWriteValue.From(owner.NativeDate),
                     SqlWriteValue.From(value.Date)));
             }

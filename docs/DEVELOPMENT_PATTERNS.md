@@ -695,3 +695,9 @@ R44.22 · Для разной длины EstimateView.ExcelReplace → SqlEstima
 №07 · SqlContractHeaderCommand.ReadFamily сопоставляет членство по agreement_id с группами SqlServerKsContractScope.ResolveDocuments. При передаче selectedForm этот столбец выбранной строки обязан проверяться отдельно через Owner и обратимое изменение. Для подрядчика передавать null, тогда учитываются все формы. Снимок повторять под блокировками до и после записи. Проверено чтением кода, SQL-приёмка A1121 впереди.
 
 Материалы и Сводная · R27/A1122–A1123. Передавать sameGroups в CreateBatch, CreateBatchByName, CreateSummaryBatch или AssignSummaryMixed. SqlCostGroupOriginal.FromOwnedMaterialSupplierGroups сверяет объединение отсутствующих и существующих закупок. Размер проверяет FitsCreationScope, порции журнала по 32 не делят транзакцию. SqlProcurementFieldCommand.BindSummaryLeafProbe принимает один или несколько ID и проверяет stage_src и наличие фактической цены cost_price (0 тоже факт). Для корней Материалов с допустимыми комплектующими requireLeaves=false. На записи HOLDLOCK, на чтении Snapshot без подсказки. Проверены подготовка, отмена и текст SQL в ScopedSummarySupplierSelectionTests, живой SQL впереди.
+
+
+<a id="kp-header-2812"></a>
+### Реквизиты самостоятельного КП · 28.12.2026
+
+В SqlServerWorkspace.ContractHeaderCommand.cs метод Create собирает номер, название, примечание, дату, организацию и НДС в одном запросе. PrepareScope при наличии номера защищает состав и идентичность КП, WriteContractHeaderFields записывает весь набор, MatchesReadback и CreateInverse проверяют и отменяют его целиком. NumberEligible и повторная проверка связей обязательны. Форму менять отдельно. Проверены модель команды и обратная операция в SqlContractHeaderCommandTests, реальная SQL-запись ещё не проверена.
