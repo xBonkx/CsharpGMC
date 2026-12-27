@@ -5,17 +5,22 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SummaryCommandPolicyTests
 {
     [Theory]
-    [InlineData("kp","pos","w_ucost",15,15,"A","A")]
-    [InlineData("kp","pos","w_usell",15,15,"A","A")]
+    [InlineData("kp","pos","w_ucost",15,15,"A",null)]
+    [InlineData("kp","pos","w_usell",15,15,"A",null)]
     [InlineData("kp","pos","w_usell",15,16,"A",null)]
     [InlineData("kp","pos","w_usell",0,15,"A",null)]
     [InlineData("kp","pos","w_ucost",15,15,"",null)]
     [InlineData("kp","pos","markup",15,15,"A",null)]
     [InlineData("kp","pos","m_ucost",15,15,"A",null)]
     [InlineData("same","pos","w_usell",15,15,"A",null)]
-    [InlineData("sup","pos","w_usell",15,15,"A",null)]
+    [InlineData("sup","pos","w_usell",15,15,"A","A")]
+    [InlineData("sup","pos","w_ucost",15,15,"A","A")]
+    [InlineData("sup","pos","w_usell",15,16,"A",null)]
+    [InlineData("sup","pos","w_usell",0,15,"A",null)]
+    [InlineData("sup","pos","w_ucost",15,15,"",null)]
+    [InlineData("sup","system","w_usell",15,15,"A",null)]
     [InlineData("kp","system","w_ucost",15,15,"A",null)]
-    public void SingleRowSupplierWorkUsesOnlyItsExactDisplayedKpPosition(string mode, string kind,
+    public void SingleRowSupplierWorkUsesOnlyItsExactDisplayedSupplierPosition(string mode, string kind,
         string column, long position, long member, string supplier, string? expected)
     {
         Assert.Equal(expected, SummaryCommandPolicy.SingleRowWorkSupplier(mode, kind, column, position, [member], supplier));

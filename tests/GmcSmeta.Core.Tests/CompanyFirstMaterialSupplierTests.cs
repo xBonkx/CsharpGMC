@@ -10,6 +10,22 @@ public sealed class CompanyFirstMaterialSupplierTests
         new(1, id, epoch, id + 20, 3, null, $"Material {id}", "ea", false, null, null)
         { OrdinaryRootForm = "kp", MaterialCompanyId = company };
 
+    private static void RequireSingleCompanyRoot(SqlMaterialSupplierCreateCommand command, SqlMaterialSupplierAbsence root, object desired)
+    {
+        var companyTarget = new SqlWriteTarget(SqlWriteEntity.Contract, root.ContractId, "company_id");
+        Assert.Equal(root.MaterialCompanyId, Assert.Single(command.Intent.Expectations,
+            e => e.Target == companyTarget).Expected.Value);
+        Assert.Contains(command.PrepareScope(command.Intent).Requests,
+            r => r.Key == SqlWriteScopeKey.ForField(companyTarget) && r.Mode == SqlWriteLockMode.Shared);
+        Assert.Contains(command.Intent.Expectations, e => e.Target.Entity == SqlWriteEntity.Contract &&
+            e.Target.Id == root.ContractId && e.Target.Field == "locked" && Equals(e.Expected.Value, false));
+        var change = Assert.Single(command.Intent.Changes);
+        Assert.Equal(root.PositionId, change.Target.Id);
+        Assert.Equal("material_supplier_creation", change.Target.Field);
+        Assert.Null(change.Expected.Value);
+        Assert.Equal(desired, change.Desired.Value);
+    }
+
     [Fact]
     public void CompanyExplicitBatchBindsOneOwnerToBothGeneratedNativeIdsAndOwnHistory()
     {
@@ -49,7 +65,7 @@ public sealed class CompanyFirstMaterialSupplierTests
     }
 
     [Fact]
-    public void CompanyCreationCannotBorrowOrdinarySingleGroupedOrSummaryCapability()
+    public void CompanyCreationOwnsExactSingleRootButCannotBorrowMismatchedGroupOrSummaryCapability()
     {
         var epoch = Guid.NewGuid(); var session = Guid.NewGuid(); var op = Guid.NewGuid();
         var a = Root(epoch, 10); var b = Root(epoch, 20); var choice = new SqlSupplierChoice(55, "Supply", epoch);
@@ -65,7 +81,16 @@ public sealed class CompanyFirstMaterialSupplierTests
             [a with { LockedBy = "" }, b with { LockedBy = "" }], choice, op, session));
         Refuse(a, b with { LockedAt = new DateTime(2026, 12, 27) });
         Refuse(a, b with { ParentId = a.PositionId });
-        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.Create(Nonce, a, choice, op, session));
+        // A1962 admits a single exact company Materials root, including Work;
+        // it must retain the native company, state and own-position proof.
+        var single = SqlMaterialSupplierCreateCommand.Create(Nonce, a, choice, op, session);
+        RequireSingleCompanyRoot(single, a, 55L);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.Create(Nonce,
+            a with { Locked = true }, choice, op, session));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.Create(Nonce,
+            a with { MaterialCompanyId = 0 }, choice, op, session));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.Create(Nonce,
+            a, new SqlSupplierChoice(55, "Supply", Guid.NewGuid()), op, session));
         Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.CreateComponent(Nonce,
             b with { ParentId = a.PositionId }, choice, op, session));
         Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.CreateBatch(Nonce,
@@ -139,7 +164,12 @@ public sealed class CompanyFirstMaterialSupplierTests
         Refuse(a,b with {ParentId=a.PositionId});Refuse(a,b with {Locked=true});Refuse(a,b with {LockedBy=""});
         Assert.Throws<ArgumentException>(()=>SqlMaterialSupplierCreateCommand.CreateBatchByName(Nonce,[a,b],"   ",operation,session));
         Assert.Throws<ArgumentException>(()=>SqlMaterialSupplierCreateCommand.CreateBatchByName(Nonce,[a,b],new string('x',256),operation,session));
-        Assert.Throws<SqlWriteDependencyException>(()=>SqlMaterialSupplierCreateCommand.CreateByName(Nonce,a,"New Supply",operation,session));
+        var single = SqlMaterialSupplierCreateCommand.CreateByName(Nonce,a,"New Supply",operation,session);
+        RequireSingleCompanyRoot(single, a, "New Supply");
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlMaterialSupplierCreateCommand.CreateByName(Nonce,
+            a with { LockedBy = "peer" },"New Supply",operation,session));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlMaterialSupplierCreateCommand.CreateByName(Nonce,
+            a with { ParentId = b.PositionId },"New Supply",operation,session));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlMaterialSupplierCreateCommand.CreateComponentByName(Nonce,
             b with {ParentId=a.PositionId},"New Supply",operation,session));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlMaterialSupplierCreateCommand.CreateBatchByName(Nonce,[a,b],"New Supply",operation,session,(a.Name,a.Unit)));
