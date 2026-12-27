@@ -18,8 +18,8 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TwinInvalidFlag="GMC_INPUT_TWIN_INVALID";
-    private const string InvalidDb="GmcSmetaPilot_TxMeasure_20261228InvalidInput1",InvalidDeployment="af0c9a18c7d44c09877e1e6dfc94b91b";
-    private static readonly Guid InvalidGuid=new("6a9954e1-24b3-41e0-96db-e7b345c75d20"),InvalidEpoch=new("98034171-f7ce-41bf-b90c-172362c7100c");
+    private const string InvalidDb="GmcSmetaPilot_TxMeasure_20261228InvalidInput2",InvalidDeployment="9114f2254ee4440f9d26eb017198426e";
+    private static readonly Guid InvalidGuid=new("0e618918-f90b-475d-89c1-9d88bb6a2f01"),InvalidEpoch=new("a03bcf80-104f-4ca5-a30f-9c6ebc020c88");
     private const int InvalidDocument=20066;
     private const long InvalidA=58123,InvalidB=57967,InvalidControl=81191;
     private static string InvalidMarker=>Path.Combine(Path.GetTempPath(),"GmcSmeta-Twin-Invalid-"+InvalidGuid.ToString("N")+".once");
@@ -33,7 +33,7 @@ internal static partial class RuntimePhysicalInputChecks
             target.InitialCatalog!=InvalidDb||target.DataSource!="localhost"||!target.IntegratedSecurity||target.TrustServerCertificate||
             guid!=InvalidGuid||deployment!=InvalidDeployment||epoch!=InvalidEpoch||document!=InvalidDocument||File.Exists(InvalidMarker)||
             Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k=>k.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!allowed.Contains(k)&&!string.IsNullOrEmpty(Env(k))))
-            throw new InvalidOperationException("TWIN_INVALID refused: exact fresh isolated InvalidInput1 required; never replay.");
+            throw new InvalidOperationException("TWIN_INVALID refused: exact fresh isolated InvalidInput2 required; never replay.");
     }
 
     internal static int RunTwinInvalid(EstimateView page,string cs,string nonce,int document)
@@ -177,13 +177,14 @@ internal static partial class RuntimePhysicalInputChecks
         // potentially valid remainder. Record the prevention separately.
         var entered=malformedExact?Enter(InvalidA):(Commits:0,Canceled:false,Ms:double.NaN);
         bool immediateRetained=ReferenceEquals(malformed,Editor())&&malformed.Text==retainedInput;
-        Console.WriteLine($"TWIN_INVALID_ENTER raw={invalid} attempted={malformedExact} commits={entered.Commits} canceled={entered.Canceled} retained={immediateRetained} enter_ms={entered.Ms:F2} {State()}");
+        bool immediateRefusal=immediateRetained&&!Pending()&&History().Length==0&&(!malformedExact||entered.Commits==1&&entered.Canceled);
+        Console.WriteLine($"TWIN_INVALID_ENTER raw={invalid} attempted={malformedExact} commits={entered.Commits} canceled={entered.Canceled} retained={immediateRetained} refused_before_admission={immediateRefusal} enter_ms={entered.Ms:F2} {State()}");
         if(!Idle()||Pending())Program.PumpUntil(()=>Unsafe()||Idle()&&!Pending(),"natural invalid outcome, without retry");
         if(S("_scopedUnresolved") is not null||Pending())
         {Console.WriteLine($"TWIN_INVALID_STOP reason=unsettled_unknown no_replay=true {State()}");return 1;}
         NativeImage(false,0);
         bool retained=ReferenceEquals(malformed,Editor())&&malformed.Text==retainedInput;
-        bool refusal=History().Length==0&&History(false).Length==0&&retained&&entered.Commits<=1;
+        bool refusal=immediateRefusal&&History().Length==0&&History(false).Length==0&&retained;
         Console.WriteLine($"TWIN_INVALID_REFUSAL native_j0=true retained={retained} validation_refused={malformedExact&&refusal} input_prevented={!malformedExact} {State()}");
         if(Unsafe()||page.HasCellRecovery||!retained||!refusal)
         {
