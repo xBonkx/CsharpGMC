@@ -8,10 +8,11 @@ using Microsoft.Data.SqlClient;
 internal static class SqlKsOpeningFixture
 {
     internal const string Profile = "strict-ks-opening-v1";
+    internal const string LinkedProfile = "strict-ks-linked-opening-v1";
     internal const string DocumentNumber = "S01-KS-OPENING-2500";
-    internal sealed record Identity(int Document, long Agreement, long Draft, long Signed, int Roots);
+    internal sealed record Identity(int Document, long Agreement, long Draft, long Signed, int Roots, int? Overview);
 
-    internal static Identity Seed(SqlConnection connection, SqlTransaction transaction, string nonce)
+    internal static Identity Seed(SqlConnection connection, SqlTransaction transaction, string nonce, bool linked = false)
     {
         SqlWriteClientAdmission.RequireOwnedFixture(connection, transaction, nonce);
         using var seed = new SqlCommand("""
@@ -38,6 +39,23 @@ internal static class SqlKsOpeningFixture
                 N'sum',0,N'',N'',0,N'',N'',25,N'',0,N'',@agreement,N'');
             DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
             INSERT dbo.agreement_migration_links(document_id,agreement_id) VALUES(@doc,@agreement);
+
+            -- The linked run opens the DC's act from its main agreement overview.
+            -- Leave the established ordinary fixture unchanged.
+            DECLARE @overview int=NULL;
+            IF @linked=1
+            BEGIN
+                SET @overview=CONVERT(int,@doc);
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number,base_contract_id)
+                    SELECT object_id,N'dop',@number+N'-DOP',ks_site_part,@number+N'-DOP',[date],vat_rate,0,transport_amount,
+                        source_file,source_sheet,1,created_at,N'percent',7.5,note,kp_phase,stage_rest,form,m2_mode,
+                        pnr_amount,transport_note,locked,locked_by,agreement_id,N'2',@overview
+                    FROM dbo.contracts WHERE id=@overview;
+                SET @doc=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.agreement_migration_links(document_id,agreement_id) VALUES(@doc,@agreement);
+            END;
 
             INSERT dbo.systems(contract_id,name,[order],heading,source_num)
                 VALUES(@doc,N'KS opening section A',0,N'',N'');
@@ -66,15 +84,17 @@ internal static class SqlKsOpeningFixture
                 FROM dbo.positions p CROSS JOIN (VALUES(@signed,1),(@draft,2)) v(act,qty)
                 WHERE p.system_id IN (@a,@b) AND p.parent_id IS NULL AND p.out_of_kp=0;
             IF @@ROWCOUNT<>5000 THROW 51007,'Incomplete native act rows.',1;
-            SELECT CONVERT(int,@doc),@agreement,@draft,@signed,CONVERT(int,2500);
+            SELECT CONVERT(int,@doc),@agreement,@draft,@signed,CONVERT(int,2500),@overview;
             """, connection, transaction);
         seed.Parameters.Add("@number", SqlDbType.NVarChar, 64).Value = DocumentNumber;
+        seed.Parameters.Add("@linked", SqlDbType.Bit).Value = linked;
         using var result=seed.ExecuteReader();
         if (!result.Read()) throw new InvalidOperationException("Missing KS opening fixture identity.");
         var identity=new Identity(result.GetInt32(0),SqlInteger.ReadInt64(result,1),
-            SqlInteger.ReadInt64(result,2),SqlInteger.ReadInt64(result,3),result.GetInt32(4));
+            SqlInteger.ReadInt64(result,2),SqlInteger.ReadInt64(result,3),result.GetInt32(4),result.IsDBNull(5)?null:result.GetInt32(5));
         if (identity.Document<=0 || identity.Agreement<=0 || identity.Draft<=0 || identity.Signed<=0 ||
-            identity.Draft==identity.Signed || identity.Roots!=2500 || result.Read() || result.NextResult())
+            identity.Draft==identity.Signed || identity.Roots!=2500 || (linked ? identity.Overview is not > 0 || identity.Overview==identity.Document : identity.Overview is not null) ||
+            result.Read() || result.NextResult())
             throw new InvalidOperationException("Ambiguous KS opening fixture identity.");
         return identity; // caller commits and installs the normal owned guards before publishing the manifest
     }

@@ -35,7 +35,7 @@ internal static class OwnedKsOpeningChecks
     private sealed record Native(List<SqlServerActs.ActInfo> Acts, ContractTotals Totals,
         TagRules Rules, SqlServerActs.ActSheetData Sheet, SqlServerActs.ActDetails Details);
 
-    internal static int Run(string path)
+    internal static int Run(string path,bool linked=false)
     {
         Application? app=null;
         var oldProfile=EstimateUiSettings.CheckProfileDirectory;
@@ -45,7 +45,7 @@ internal static class OwnedKsOpeningChecks
             var root=manifest.RootElement;
             string Get(string name)=>root.GetProperty(name).GetString()??"";
             var nonce=Get("Nonce"); var instance=Get("Instance"); var epochText=Get("Epoch"); var dg=Guid.Parse(Get("DatabaseGuid"));
-            Need(Get("Status")=="PASS" && Get("FixtureProfile")=="strict-ks-opening-v1" &&
+            Need(Get("Status")=="PASS" && Get("FixtureProfile")== (linked ? "strict-ks-linked-opening-v1" : "strict-ks-opening-v1") &&
                 Regex.IsMatch(instance,@"\AGmcSqlConcur_[0-9a-f]{8}\z") &&
                 Guid.TryParseExact(nonce,"N",out var ng) && ng!=Guid.Empty && ng.ToString("N")==nonce &&
                 Guid.TryParseExact(epochText,"N",out var eg) && eg!=Guid.Empty && eg.ToString("N")==epochText &&
@@ -54,6 +54,8 @@ internal static class OwnedKsOpeningChecks
                 "fresh dedicated manifest required");
             var target=root.GetProperty("KsOpening");
             var document=target.GetProperty("Document").GetInt32();
+            int? overview=target.TryGetProperty("Overview",out var ov) && ov.ValueKind==JsonValueKind.Number ? ov.GetInt32() : null;
+            Need(linked ? overview is >0 && overview!=document : overview is null,"wrong standalone/linked fixture identity");
             var agreement=target.GetProperty("Agreement").GetInt64();
             var draft=target.GetProperty("Draft").GetInt64();
             var signed=target.GetProperty("Signed").GetInt64();
@@ -77,11 +79,14 @@ internal static class OwnedKsOpeningChecks
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForLaunchAsync(cs,nonce,epoch,startupTimeout.Token)
                 .GetAwaiter().GetResult();
             var doc=lease.Documents.Single(d=>d.Id==document);
-            Need(doc.Kind=="main" && doc.Number=="S01-KS-OPENING-2500" && doc.Positions==roots &&
-                !doc.Locked && !doc.IsStage && !doc.StageRest && doc.BaseContractId is null &&
+            Need(doc.Kind==(linked?"dop":"main") && doc.Number==(linked?"S01-KS-OPENING-2500-DOP":"S01-KS-OPENING-2500") &&
+                doc.Positions==roots && !doc.Locked && !doc.IsStage && !doc.StageRest && doc.BaseContractId==overview &&
                 doc.LegalIdentity?.AgreementId==agreement && lease.Objects.Single(o=>o.Id==doc.ObjectId).Archived==false &&
-                lease.Documents.Count(d=>d.ObjectId==doc.ObjectId)==1 && lease.Cursor.ProtocolEpoch==epoch,
-                "exact ordinary unsigned legal owner missing");
+                lease.Documents.Count(d=>d.ObjectId==doc.ObjectId)==(linked?2:1) && lease.Cursor.ProtocolEpoch==epoch,
+                "exact native document and legal owner missing");
+            if (linked)
+                Need(lease.Documents.Single(d=>d.Id==overview) is {Kind:"main", Number:"S01-KS-OPENING-2500", BaseContractId:null} main &&
+                    main.ObjectId==doc.ObjectId && main.LegalIdentity?.AgreementId==agreement,"wrong legal overview document");
             DemoMode.ConfigureOwnedProcess(lease);
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
             app=Program.CreateApplication();
@@ -107,9 +112,23 @@ internal static class OwnedKsOpeningChecks
                     !reader.Read(),"exact draft and signed peer identity missing");
                 return true;
             },default);
-            // Validate only the target headers first. Do not warm the full
-            // native KS sheet just to establish the expected first frame.
+            // A linked visitor comes from a real legal overview. Read that
+            // selection exactly as the production route does; do not pre-read the act sheet.
             CheckHeaders();
+            var members=linked ? SqlFeedSnapshot.RunOwnedSchema32OnWorker(cs,nonce,(conn,tx,ct)=>
+            {
+                ExactCheckpoint(conn,tx,ct,lease.Cursor);
+                var scope=SqlServerKsContractScope.Read(conn,overview!.Value,32,ct,tx,requireOverview:true);
+                Need(scope.LegalAgreementId==agreement && scope.Documents.Count==2 &&
+                    scope.Documents.Any(d=>d.Id==document && d.Kind=="dop" && d.BaseContractId==overview && d.SmrMode=="percent") &&
+                    scope.Acts.Count==2 && scope.Acts.All(a=>a.ContractId==document && a.SourceName.Length>0) &&
+                    scope.Acts.Single(a=>a.Id==draft) is {Signed:false,Materials:106875m} &&
+                    scope.Acts.Single(a=>a.Id==signed) is {Signed:true,Materials:53437.5m},
+                    "native linked selected act, legal owner or signed peer missing");
+                return scope.Acts.ToDictionary(a=>a.Id);
+            },default) : null;
+            Task BindLinked(ActsEditorView targetView,SqlServerActs.ActInfo member)=>
+                targetView.BindOwnedLinkedSchema32ReadOnlyAsync(cs,nonce,overview!.Value,agreement,member,lease.Cursor);
             Native Read(long actId,SqlWriteFeedCursor floor)=>SqlFeedSnapshot.RunOwnedSchema32OnWorker(cs,nonce,(conn,tx,ct)=>
             {
                 ExactCheckpoint(conn,tx,ct,floor);
@@ -124,24 +143,27 @@ internal static class OwnedKsOpeningChecks
                     sheet.NativeOwner==((long)document,actId) && sheet.Positions.Count==roots && sheet.Systems.Count==2 &&
                     sheet.Form=="" && sheet.Positions.All(r=>!r.OutOfKp && r.LineId is not null &&
                         r.QtyByKp==10m && r.LineQty==(actId==draft?2m:1m)) &&
-                    details.Signed==(actId==signed) && !details.ContractLocked,
+                    details.Signed==(actId==signed) && !details.ContractLocked && details.SmrMode==(linked?"percent":"sum"),
                     "exact unsigned/signed ordinary roots changed");
                 return new Native(acts,totals!,rules,sheet,details);
             },default);
             string? verifiedDraftFooter=null;
-            foreach(string mode in new[]{"complete","replace","cancel"})
+            foreach(string mode in linked ? new[]{"complete","signed","replace","cancel"} : new[]{"complete","replace","cancel"})
             {
                 var view=new ActsEditorView();
                 var host=new Window{Content=view, Width=1100,Height=730,ShowInTaskbar=false,ShowActivated=true};
                 host.Show();
                 try
                 {
-                    view.ShowActSelector(true);
+                    view.ShowActSelector(!linked);
+                    if (linked) view.ShowListToggle(false);
+                    long initial=mode=="signed"?signed:draft;
                     var grid=(DataGrid)view.FindName("ActGrid");
                     var quantity=grid.Columns.Single(c=>Equals(c.Header,"В этом акте"));
                     var clock=Stopwatch.StartNew();
                     using var probe=new PrefixProbe(grid,()=>view.ScopedReadCursor is null);
-                    Task? bind=null;
+                    Task? bind=null,replacementBind=null;
+                    ActsEditorView? replacement=null;
                     ObservableCollection<KsRowVm>? firstSource=null;
                     KsRowVm[] firstRows=[];
                     int firstMounted=0,stoppedCount=0;
@@ -162,7 +184,7 @@ internal static class OwnedKsOpeningChecks
                                 view.ScopedReadCursor is null,
                                 $"first actual mutable-owner viewport: mounted {firstMounted}, visible {visible.Length}, completed={bind?.IsCompleted}");
                             var section=visible.FirstOrDefault(row=>row.IsSection);
-                            Need(section is not null && section.Amount==Money.Format(43750m),"first visible section sum differs");
+                            Need(section is not null && section.Amount==Money.Format(initial==signed?21875m:43750m),"first visible section sum differs");
                             var line=(TextBlock)view.FindName("TotLine");
                             earlyFooter=CompactFooter(view);
                             Need(line.IsVisible && !line.IsEnabled && earlyFooter.Length>0 &&
@@ -170,7 +192,7 @@ internal static class OwnedKsOpeningChecks
                                 view.FindName("SignedCheck") is CheckBox {IsEnabled:false},
                                 "full checked footer not visible or its write actions admitted early");
                             // Subsequent visits use the same unmodified completed checkpoint.
-                            if(verifiedDraftFooter is not null)
+                            if(initial==draft && verifiedDraftFooter is not null)
                                 Need(earlyFooter==verifiedDraftFooter,"replacement/cancel visit showed a different native draft footer");
                             var row=visible.First(r=>!r.IsSection);
                             grid.CurrentCell=new DataGridCellInfo(row,quantity);
@@ -178,8 +200,24 @@ internal static class OwnedKsOpeningChecks
                             if(mode=="replace")
                             {
                                 stoppedCount=source.Count;
-                                view.SelectAct(signed);
-                                Need(view.SelectedActId==signed,"new exact act selection refused during cold prefix");
+                                if(linked)
+                                {
+                                    // Each linked visit owns a distinct editor. Rebinding the same
+                                    // read-only instance, or calling its hidden selector, is not navigation.
+                                    view.Visibility=Visibility.Collapsed;
+                                    var next=new ActsEditorView();
+                                    replacement=next;
+                                    next.ShowActSelector(false); next.ShowListToggle(false);
+                                    RoutedEventHandler? mounted=null;
+                                    mounted=(_,_)=>{next.Loaded-=mounted; replacementBind=BindLinked(next,members![signed]);};
+                                    next.Loaded+=mounted;
+                                    host.Content=next;
+                                }
+                                else
+                                {
+                                    view.SelectAct(signed);
+                                    Need(view.SelectedActId==signed,"new exact act selection refused during cold prefix");
+                                }
                                 Need(!line.IsVisible && CompactFooter(view).Length==0,"old compact footer survived replacement");
                                 interrupted=true;
                             }
@@ -195,7 +233,8 @@ internal static class OwnedKsOpeningChecks
                     CompositionTarget.Rendering+=Render;
                     try
                     {
-                        bind=view.BindOwnedSchema32EditableAsync(cs,nonce,document,doc.Title,draft,lease.Cursor,agreement);
+                        bind=linked ? BindLinked(view,members![initial]) :
+                            view.BindOwnedSchema32EditableAsync(cs,nonce,document,doc.Title,initial,lease.Cursor,agreement);
                         Program.PumpUntil(()=>observedFailure is not null || (firstSource is not null && bind.IsCompleted),
                             "real KS first frame "+mode);
                         if(observedFailure is not null) throw observedFailure;
@@ -204,16 +243,23 @@ internal static class OwnedKsOpeningChecks
                         var readyMs=clock.Elapsed.TotalMilliseconds;
                         if(mode=="replace")
                         {
-                            Program.PumpUntil(()=>!view.HasCacheActivity && view.SelectedActId==signed &&
-                                view.ScopedReadCursor is {IsPartial:false},"replacement signed act");
+                            var current=replacement??view;
+                            var currentGrid=(DataGrid)current.FindName("ActGrid");
+                            Program.PumpUntil(()=>(!linked || replacementBind is {IsCompleted:true}) &&
+                                !current.HasCacheActivity && current.SelectedActId==signed &&
+                                current.ScopedReadCursor is {IsPartial:false},"replacement signed act");
+                            replacementBind?.GetAwaiter().GetResult();
+                            if(linked) Need(view.ScopedReadCursor is null && grid.ItemsSource is null &&
+                                ReferenceEquals(host.Content,current),"retired linked owner retained its grid/cursor");
                             readyMs=clock.Elapsed.TotalMilliseconds;
                             Need(interrupted && firstSource!.Count==stoppedCount && !ReferenceEquals(grid.ItemsSource,firstSource),
                                 "canceled prefix continued or was retained under new signed owner");
                             var expectedSigned=Read(signed,lease.Cursor);
                             Need(expectedSigned.Acts.Single(a=>a.Id==signed).Materials==53437.5m,
                                 "native signed materials differ from seeded amounts");
-                            VerifyFinal(view,grid,expectedSigned,signed,lease.Cursor,editable:false);
-                            Need(!BeginQuantity(grid,quantity),"signed replacement admitted quantity edit");
+                            VerifyFinal(current,currentGrid,expectedSigned,signed,lease.Cursor,editable:false);
+                            Need(!BeginQuantity(currentGrid,currentGrid.Columns.Single(c=>Equals(c.Header,quantity.Header))),
+                                "signed replacement admitted quantity edit");
                         }
                         else if(mode=="cancel")
                         {
@@ -227,25 +273,49 @@ internal static class OwnedKsOpeningChecks
                                 "first native row/collection identity was lost");
                             Need(probe.Additions==roots+2-firstMounted && probe.MaxPortion is >0 and <=64 && probe.Error is null,
                                 $"background tail not proven: appended {probe.Additions}, max portion {probe.MaxPortion}, {probe.Error}");
-                            var expected=Read(draft,lease.Cursor);
-                            Need(expected.Acts.Single(a=>a.Id==draft).Materials==106875m,
-                                "native draft materials differ from seeded amounts");
+                            var expected=Read(initial,lease.Cursor);
+                            Need(expected.Acts.Single(a=>a.Id==initial).Materials==(initial==draft?106875m:53437.5m),
+                                "native materials differ from seeded amounts");
                             Need(earlyFooter is not null,"first actual footer missing");
-                            VerifyCompactFooter(earlyFooter!,expected,draft);
-                            VerifyFinal(view,grid,expected,draft,lease.Cursor,editable:true);
-                            verifiedDraftFooter=CompactFooter(view);
-                            Need(earlyFooter==verifiedDraftFooter,"first and confirmed native footer text differs");
-                            Need(BeginQuantity(grid,quantity),"completed native unsigned editor not admitted");
+                            VerifyCompactFooter(earlyFooter!,expected,initial);
+                            VerifyFinal(view,grid,expected,initial,lease.Cursor,editable:!linked);
+                            var finalFooter=CompactFooter(view);
+                            if(initial==draft) verifiedDraftFooter=finalFooter;
+                            Need(earlyFooter==finalFooter,"first and confirmed native footer text differs");
+                            Need(BeginQuantity(grid,quantity)==!linked,"completed editor has wrong linked/unsigned admission");
                             grid.CancelEdit(DataGridEditingUnit.Cell);
                             grid.CancelEdit(DataGridEditingUnit.Row);
                             Need(GridEditInteraction.EditingCellContent(grid) is null,"unchanged quantity edit was not canceled");
                         }
                         Need(probe.Error is null,probe.Error??"prefix append evidence");
-                        Console.WriteLine($"KS_OPENING_2500 mode={mode} actual_first_ms={firstMs:F1} " +
+                        Console.WriteLine($"{(linked?"KS_LINKED_OPENING_2500":"KS_OPENING_2500")} mode={mode} document={document} overview={overview} actual_first_ms={firstMs:F1} " +
                             $"first_mounted={firstMounted} first_visible={firstRows.Length} appended={probe.Additions} max_dispatcher_portion={probe.MaxPortion} " +
                             $"first_footer_visible={earlyFooter is not null} ready_or_stopped_ms={readyMs:F1} pass=True");
                     }
                     finally { CompositionTarget.Rendering-=Render; }
+                }
+                finally{host.Close();}
+            }
+            if(linked)
+            {
+                // A stale amount under real, still-valid IDs may not leak a
+                // single row or previous owner's totals before the refusal.
+                var view=new ActsEditorView();
+                var host=new Window{Content=view, Width=1100,Height=730,ShowInTaskbar=false};
+                try
+                {
+                    host.Show(); view.ShowActSelector(false); view.ShowListToggle(false);
+                    var grid=(DataGrid)view.FindName("ActGrid");
+                    using var probe=new PrefixProbe(grid,()=>view.ScopedReadCursor is null);
+                    var selected=members![draft];
+                    var read=BindLinked(view,selected with{Total=selected.Total+1m});
+                    Program.PumpUntil(()=>read.IsCompleted,"reject stale native linked member");
+                    read.GetAwaiter().GetResult();
+                    Need(probe.Source is null && grid.ItemsSource is null && view.ScopedReadCursor is null &&
+                        view.FindName("EditorRoot") is UIElement {IsVisible:false} &&
+                        view.FindName("RetryActButton") is Button {IsVisible:true},
+                        "stale linked overview did not fail closed before presentation");
+                    Console.WriteLine("KS_LINKED_OPENING_2500 mode=stale_member mounted=0 pass=True");
                 }
                 finally{host.Close();}
             }
@@ -306,8 +376,11 @@ internal static class OwnedKsOpeningChecks
         var act=native.Acts.Single(a=>a.Id==actId);
         Need(((TextBlock)view.FindName("MatValue")).Text==Money.Format(act.Materials) &&
             ((TextBlock)view.FindName("TotalValue")).Text==Money.Format(act.Total) &&
-            ((CheckBox)view.FindName("SignedCheck")).IsChecked==!editable &&
+            ((CheckBox)view.FindName("SignedCheck")).IsChecked==native.Details.Signed &&
             ((TextBox)view.FindName("PnrInput")).IsEnabled==editable,"final footer, signature or charge availability differs");
+        var otherSmr=native.Acts.Where(peer=>peer.Id!=actId).Sum(peer=>peer.Smr);
+        Need(otherSmr>0 && ((TextBlock)view.FindName("SmrHint")).Text.Contains(Money.Format(native.Totals.Smr-otherSmr)),
+            "remaining SMR does not include the native peer");
         VerifyCompactFooter(CompactFooter(view),native,actId);
     }
 
