@@ -59,6 +59,8 @@ public partial class EstimateView
     // Figures already held by the bound rows and tiles. Unlike the write
     // original they outlive invalidation, exactly as those rows do.
     private CostTotalsData? _totalsShownData;
+    // Canonical amounts from the completed row/tile bind; read only with its exact publication.
+    private (decimal Cost, decimal Sell) _totalsShownSubtotals;
     private CostSummaryData? _totalsSourceSummary;
     private string _totalsRevision = "";
     // Parent identity, last full financial snapshot, and latest no-change observation.
@@ -721,6 +723,7 @@ public partial class EstimateView
             ReferenceEquals(grid.ItemsSource, publishedSource);
         if (RenderTotalsTiles(d, view, costSum, sellSum, Current))
         {
+            _totalsShownSubtotals = (costSum, sellSum);
             _totalsShownData = d;
             saved?.Restore(grid, CostViewportKey, Current);
         }

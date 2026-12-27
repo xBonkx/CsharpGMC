@@ -105,7 +105,10 @@ public sealed class VisibleTotalsTransportSubmitTests
         Assert.Contains("!shown.SameTotals(data)", preview);
         Assert.Contains("data.PreviewLine(transport.Row.Key, column, value)", preview);
         Assert.Contains("preview.ArticleSubtotals()", preview);
-        Assert.Contains("pending.RestoreTiles = () => RenderTotalsTiles(data", preview);
+        var restore = preview[preview.IndexOf("pending.RestoreTiles = () =>",StringComparison.Ordinal)..preview.IndexOf("var rowsReady",StringComparison.Ordinal)];
+        Assert.Contains("if (!RestoreCurrent()) return;",restore);
+        Assert.Contains("RestoreTileSubtotals(data, transport, column, proof)",restore);
+        Assert.Contains("RenderTotalsTiles(data, view, oldCost, oldSell, RestoreCurrent)",restore);
         Assert.Contains("(_totalsPendingDisplay is null || isOwned()) && SameDisplay()", preview);
         Assert.DoesNotContain("_costTotalsData =", preview);
         Assert.DoesNotContain("_totalsShownData =", preview);

@@ -18,7 +18,7 @@ internal static class TotalsOpeningChecks
             CheckOpening(scenario, "sum", 1);
     }
 
-    private sealed class CountedLines(IReadOnlyList<CostTotalsLine> rows) : IReadOnlyList<CostTotalsLine>
+    internal sealed class CountedLines(IReadOnlyList<CostTotalsLine> rows) : IReadOnlyList<CostTotalsLine>
     {
         internal int Traversals;
         public int Count => rows.Count;

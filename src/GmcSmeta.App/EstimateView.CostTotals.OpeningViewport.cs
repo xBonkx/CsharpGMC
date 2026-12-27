@@ -15,6 +15,7 @@ public partial class EstimateView
         internal readonly SqlWriteFeedCursor Cursor = cursor;
         internal readonly Stack<Action> Undo = new();
         internal ObservableCollection<TotalsRow>? Source;
+        internal (decimal Cost, decimal Sell) Subtotals;
         internal bool Complete, Retain;
         internal Func<bool>? FiguresCurrent;
         internal IReadOnlyList<TotalsRow>? PaintedRows;
@@ -63,7 +64,7 @@ public partial class EstimateView
             var (cost, sell) = data.ArticleSubtotals();
             var rows = BuildTotalsRows(data, cost, sell);
             if (rows.Any(row => row.CostEditable || row.SellEditable)) return await read;
-            var opening = _totalsOpening = new(version, data, cursor);
+            var opening = _totalsOpening = new(version, data, cursor) { Subtotals = (cost, sell) };
             bool Live() => ReferenceEquals(opening, _totalsOpening) && Current();
             var paint = BindOpeningRows(grid, rows, Live, opening.Undo,
                 () => Task.FromResult<IReadOnlyList<TotalsRow>>(rows), () => opening.Retain,
@@ -130,6 +131,7 @@ public partial class EstimateView
             source[i].ApplyOpeningInputs(cost, sell, raw, TotalsSellInput(line, sell));
         }
         if (!Current() || !source.SequenceEqual(rows, ReferenceEqualityComparer.Instance)) return false;
+        _totalsShownSubtotals = opening.Subtotals;
         _totalsShownData = opening.Data;
         TakeAcceptedColdView("totals", grid)?.Restore(grid, CostViewportKey, Current);
         return true;

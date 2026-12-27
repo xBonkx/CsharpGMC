@@ -28,17 +28,29 @@ public partial class EstimateView
         ReferenceEquals(read.Cursor,_totalsPublishedCursor) && transport.OwnerCurrent() &&
         PlainTotalsArticle(transport.Row,column)==transport.Article ? new(transport,column,read) : null;
 
+    private bool CurrentOpeningProof(TotalsArticleProof? proof, CostTotalsData data, TotalsRow row, string column,
+        SqlTotalsArticleOriginal original, SqlTotalsArticle article) =>
+        proof is not null && ReferenceEquals(proof.Transport.Row,row) && proof.Column==column &&
+        proof.Transport.Article==article && ReferenceEquals(proof.Transport.Original,original) &&
+        ReferenceEquals(proof.Read,_totalsPublishedRead) && ReferenceEquals(proof.Read.Totals,data) &&
+        ReferenceEquals(data,_costTotalsData) && ReferenceEquals(data,_totalsShownData) && ReferenceEquals(proof.Read.Cursor,_totalsPublishedCursor) &&
+        proof.Transport.OwnerCurrent();
+
     private bool OpeningArticleMatches(CostTotalsData? data,TotalsRow row,string column,SqlTotalsArticleOriginal original,
         SqlTotalsArticle article,TotalsArticleProof? proof=null)
     {
         if (data is null) return false;
-        if (proof is not null && ReferenceEquals(proof.Transport.Row,row) && proof.Column==column &&
-            proof.Transport.Article==article && ReferenceEquals(proof.Transport.Original,original) &&
-            ReferenceEquals(proof.Read,_totalsPublishedRead) && ReferenceEquals(proof.Read.Totals,data) &&
-            ReferenceEquals(data,_costTotalsData) && ReferenceEquals(data,_totalsShownData) && ReferenceEquals(proof.Read.Cursor,_totalsPublishedCursor) &&
-            proof.Transport.OwnerCurrent()) return true;
+        if (CurrentOpeningProof(proof,data,row,column,original,article)) return true;
         using var phase=TotalsGrid is {} grid ? GridEditInteraction.MeasureInputPhase(grid,"totals_opening_article_match") : null;
         return data.MatchesShownArticle(row.Key,column,original.Value(article));
+    }
+
+    private (decimal Cost, decimal Sell) RestoreTileSubtotals(CostTotalsData data, TotalsTransportInput transport,
+        string column, TotalsArticleProof? proof)
+    {
+        if (ReferenceEquals(proof?.Transport,transport) && CurrentOpeningProof(proof,data,transport.Row,column,transport.Original,transport.Article))
+            return _totalsShownSubtotals;
+        return data.ArticleSubtotals();
     }
 
     // This is a label, never a Totals input, SQL preimage or computed total.
@@ -409,9 +421,15 @@ public partial class EstimateView
                 }
             else preview = data.PreviewLine(transport.Row.Key, column, value);
             var (cost, sell) = preview.ArticleSubtotals();
-            var (oldCost, oldSell) = data.ArticleSubtotals();
-            pending.RestoreTiles = () => RenderTotalsTiles(data, view, oldCost, oldSell,
-                () => (_totalsPendingDisplay is null || isOwned()) && SameDisplay());
+            // The input path needs only the new amounts. Defer rollback work and
+            // never calculate or repaint the retired source after a rebind.
+            pending.RestoreTiles = () =>
+            {
+                bool RestoreCurrent() => (_totalsPendingDisplay is null || isOwned()) && SameDisplay();
+                if (!RestoreCurrent()) return;
+                var (oldCost, oldSell) = RestoreTileSubtotals(data, transport, column, proof);
+                RenderTotalsTiles(data, view, oldCost, oldSell, RestoreCurrent);
+            };
             var rowsReady = false;
             if (source is ObservableCollection<TotalsRow> rows && rows.Contains(transport.Row))
             {

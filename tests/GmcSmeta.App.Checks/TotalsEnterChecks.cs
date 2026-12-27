@@ -15,6 +15,11 @@ internal static class TotalsEnterChecks
 {
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_TOTALS_EXPENSE_RESTORE_CHECK") == "1")
+        {
+            foreach (var end in new[] { "confirm", "reject", "unknown" }) Scenario(articleFrame:end, restoreBaseline:true);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_TOTALS_ARTICLE_PROOF_CHECK") == "1")
         {
             foreach (var end in new[] { "confirm", "reject", "unknown" }) Scenario(articleProof:end);
@@ -38,7 +43,7 @@ internal static class TotalsEnterChecks
         Scenario(discardDraft:true); Scenario(failedDraft:true,reject:true);Scenario(failedDraft:true,unknown:true);Scenario(); Scenario(reject:true); Scenario(unknown:true); Scenario(locked:true); Scenario(linked:true); Scenario(headerSource:true);
     }
 
-    private static void Scenario(bool reject=false,bool unknown=false,bool locked=false,bool linked=false,bool headerSource=false,bool discardDraft=false,bool failedDraft=false,string? articleFrame=null,string? mixedFrame=null,string? articleProof=null)
+    private static void Scenario(bool reject=false,bool unknown=false,bool locked=false,bool linked=false,bool headerSource=false,bool discardDraft=false,bool failedDraft=false,string? articleFrame=null,string? mixedFrame=null,string? articleProof=null,bool restoreBaseline=false)
     {
         const int id=27, obj=14;
         var header=new ContractTotals(id,"kp","kp",0,100,10,117,117,0,1,4,3);
@@ -78,6 +83,8 @@ internal static class TotalsEnterChecks
             [(long)id,(long)obj,h.Cursor.ProtocolEpoch,SqlWriteValue.From("kp"),values,SqlWriteValue.From(locked),
                 SqlWriteValue.From(mode),true,null,null,false,linked,false,false]);
         var data=SqlServerCostTotals.ProjectTotals(new(50,0,5,0,0,0,100,10),header,0,false,locked,!locked && !headerSource,0,3,0,4,0,0,0);
+        var counted = restoreBaseline ? new TotalsOpeningChecks.CountedLines(data.Lines) : null;
+        if (counted is not null) data = data with { Lines = counted };
         var pub=new SqlServerCostTotals.OwnedTotals(data,original,h.Cursor,kinds,false){Document=header};
         typeof(EstimateView).GetMethod("PublishScopedTotals",priv)!.Invoke(page,[pub,h.Cursor,h.Get("_serverRevision"),null,null]);
         var grid=view.TotalsGrid; var source=grid.ItemsSource;
@@ -245,9 +252,9 @@ internal static class TotalsEnterChecks
         }
         if (articleFrame is not null)
         {
-            var keys = new[] { "pnr", "trans", "other" };
-            var native = new[] { "pnr_cost", "transport_cost", "other_cost" };
-            var inputs = new[] { 13, 24, 11 };
+            var keys = restoreBaseline ? new[] { "reserve", "consumables" } : ["pnr", "trans", "other"];
+            var native = restoreBaseline ? new[] { "reserve_cost", "consumables_cost" } : ["pnr_cost", "transport_cost", "other_cost"];
+            var inputs = restoreBaseline ? new[] { 17, 26 } : [13, 24, 11];
             var installed = typeof(EstimateView.TotalsRow).GetField("_pendingFigures",priv)!;
             var figures = new object?[keys.Length];
             var baseline = data.ArticleSubtotals();
@@ -257,6 +264,30 @@ internal static class TotalsEnterChecks
             for (int i=0; i<keys.Length; i++)
             {
                 Check(Type(Select(keys[i],"cost"),inputs[i].ToString()),"independent cost editor blocked: "+keys[i]);
+                if (restoreBaseline && i==0)
+                {
+                    var type = typeof(EstimateView);
+                    var transport = h.Get("_totalsTransportInput")!;
+                    var proof = type.GetMethod("CaptureProvenTotalsArticle",priv)!.Invoke(page,[transport,"cost"]);
+                    var restore = type.GetMethod("RestoreTileSubtotals",priv)!;
+                    Check(proof is not null,"missing warm expense ownership");
+                    void CheckScans(CostTotalsData snapshot, int scans)
+                    {
+                        var before = counted!.Traversals;
+                        var amounts = ((decimal Cost,decimal Sell))restore.Invoke(page,[snapshot,transport,"cost",proof])!;
+                        Check(amounts==baseline && counted.Traversals-before==scans,
+                            $"restore baseline: expected {scans} scans, got {counted.Traversals-before}");
+                    }
+                    CheckScans(data,0);
+                    h.Set("_totalsPublishedRead",pub with {});
+                    try { CheckScans(data,1); } finally { h.Set("_totalsPublishedRead",pub); }
+                    h.Set("_totalsPublishedCursor",null);
+                    try { CheckScans(data,1); } finally { h.Set("_totalsPublishedCursor",h.Cursor); }
+                    var visit=(int)h.Get("_totalsFeedVisit")!;
+                    h.Set("_totalsFeedVisit",visit+1);
+                    try { CheckScans(data,1); } finally { h.Set("_totalsFeedVisit",visit); }
+                    CheckScans(data with {DiscountPercent=9m},1);
+                }
                 ScopedEnterHarness.Enter(grid);
                 if (i==0) ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"first cost dispatch");
                 subtotal+=inputs[i];
@@ -280,6 +311,13 @@ internal static class TotalsEnterChecks
                     h.AckNext();
                     ScopedEnterHarness.Wait(()=>history.Any(step=>ReferenceEquals(step.Command,command) &&
                         SqlWriteReceipt.IsConfirmed(h.Session,command.Intent,step.Result)),"own confirmed cost receipt");
+                    if (restoreBaseline)
+                    {
+                        var step = history.Single(s=>ReferenceEquals(s.Command,command));
+                        var inverse = ((SqlTotalsArticleCommand)command.Adapter).CreateInverse(h.Session,step.Result,Guid.NewGuid());
+                        Check(inverse.Intent.Changes.SequenceEqual([new SqlWriteChange(change.Target,change.Desired,change.Expected)]),
+                            "expense inverse did not restore its own exact native cell");
+                    }
                 }
             }
             else
@@ -292,7 +330,8 @@ internal static class TotalsEnterChecks
                     keys.Select(k=>rows[k].MarginText).SequenceEqual(initialMargin) &&
                     keys.All(k=>installed.GetValue(rows[k]) is null),"stale cost overlay, suffix replay or fabricated Undo");
             }
-            Console.WriteLine("PASS Totals independent article prefix: "+articleFrame+"; three accepted edits pre-ACK, one distinct article built per step");
+            Console.WriteLine(restoreBaseline ? $"PASS Totals reserve -> consumables: {articleFrame}; exact restore baseline 0 scans, displaced source 1" :
+                "PASS Totals independent article prefix: "+articleFrame+"; three accepted edits pre-ACK, one distinct article built per step");
             return;
         }
 
