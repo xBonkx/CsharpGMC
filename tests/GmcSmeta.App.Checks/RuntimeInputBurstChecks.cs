@@ -629,6 +629,51 @@ internal static class RuntimeInputBurstChecks
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_QTY_HELD_ONLY")=="1") return RuntimeLinkedHeldInputChecks.RunQuantities(page,cs,lease.Nonce,document);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_HELD_INPUT_ONLY")=="1") return RuntimeLinkedHeldInputChecks.Run(page,cs,lease.Nonce,document);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_COMPANY_TEXT_ONLY")=="1") return RuntimeLinkedCompanyTextChecks.Run(page,cs,lease.Nonce);
+            if(Environment.GetEnvironmentVariable("GMC_INPUT_TVINS_GROUP_PRICES")=="1")
+            {
+                object? State(string key)=>typeof(EstimateView).GetField(key,Private)!.GetValue(page);
+                bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites &&
+                    !page.NestedCacheAsyncInProgress && State("_materialsLoading") is false && State("_materialsBusy") is false;
+                ((RadioButton)page.FindName("MaterialsModeTab")).IsChecked=true;
+                Program.PumpUntil(()=>Idle() && State("_materialsData")!=null,"Materials");
+                var grid=(DataGrid)((FrameworkElement)((Border)page.FindName("MaterialsPanel")).Child).FindName("MaterialsGrid");
+                typeof(EstimateView).GetMethod("MaterialsSetView",Private)!.Invoke(page,["same","kp"]);
+                EstimateView.MaterialsRow? Group()=>grid.Items.OfType<EstimateView.MaterialsRow>()
+                    .SingleOrDefault(r=>r.IsGroup && r.MemberIds.Order().SequenceEqual(new long[]{57951,57952}));
+                Program.PumpUntil(()=>Idle() && Group()!=null,"TVINS group");
+                void Verify(int sale,double plan)
+                {
+                    using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
+                    using var cmd=new SqlCommand("""
+                        SELECT COUNT(*) FROM dbo.positions p JOIN dbo.procurement pr ON pr.position_id=p.id
+                        WHERE ((p.id=57951 AND pr.id=4268) OR (p.id=57952 AND pr.id=4269))
+                        AND p.price=@sale AND p.purchase_price=@plan AND pr.supplier_id=12 AND pr.cost_price IS NULL
+                        """,conn);
+                    cmd.Parameters.AddWithValue("@sale",sale);
+                    cmd.Parameters.AddWithValue("@plan",plan);
+                    if((int)cmd.ExecuteScalar()! !=2)throw new InvalidOperationException($"TVINS SQL mismatch {sale}/{plan}");
+                    Console.WriteLine($"TVINS verified {sale}/{plan}");
+                }
+                void EditPrice(string header,decimal value)
+                {
+                    page.UpdateLayout();
+                    var col=grid.Columns.Single(c=>Equals(c.Header,header));
+                    var editor=ScopedEnterHarness.Begin(grid,Group()!,col)??throw new InvalidOperationException("Blocked "+header);
+                    editor.Text=value.ToString(CultureInfo.CurrentCulture);
+                    ScopedEnterHarness.Enter(grid);
+                    Program.PumpUntil(()=>Idle() && Group()!=null,"ACK "+header);
+                }
+                Verify(29946,17967.6);
+                EditPrice("Цена клиенту",29947);
+                Verify(29947,17967.6);
+                EditPrice("Закуп за ед.",17968);
+                Verify(29947,17968);
+                EditPrice("Закуп за ед.",17967.6m);
+                Verify(29947,17967.6);
+                EditPrice("Цена клиенту",29946);
+                Verify(29946,17967.6);
+                return 0;
+            }
             return RunMountedBurst(page,cs,lease.Nonce,false);
         }
         catch(Exception ex) when(RuntimePhysicalInputChecks.LinkedTraceRequested)
