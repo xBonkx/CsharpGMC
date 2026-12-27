@@ -248,7 +248,8 @@ internal static class SqlNamedKpPositionRemovalChecks
         // gesture on the same fixture or manufacture a successful receipt.
         if(Environment.GetEnvironmentVariable("GMC_S01_NAMED_KP_DEL_BULK_WPF_EXPORT") is {Length:>0} manifestPath)
         {
-            Need(seed.BulkRoot.HasValue && seed.BulkPeer.HasValue && seed.SingleRoot.HasValue,"WPF export requires named bulk roots only");
+            if(seed is not {SingleRoot:long exportedTarget,BulkRoot:long exportedSecond,BulkPeer:long exportedMiddle})
+                throw new InvalidOperationException("NAMED_KP_DEL: WPF export requires named bulk roots only");
             var proof=Read((conn,tx,ct)=>
             {
                 Need(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).IsSameCompletedCheckpoint(basis.Cursor),
@@ -273,7 +274,7 @@ internal static class SqlNamedKpPositionRemovalChecks
                 Checkpoint=basis.Cursor.Version,TrackingStart=basis.Cursor.TrackingStartVersion,
                 JournalTable=basis.Cursor.JournalTableObjectId,JournalRows=proof.Journal,
                 Document=seed.Contract,System=seed.System,Parent=seed.Parent,Child=seed.Child,Sibling=seed.Sibling,
-                Target=seed.SingleRoot.Value,SecondTarget=seed.BulkRoot.Value,Peer=seed.Peer,MiddlePeer=seed.BulkPeer.Value
+                Target=exportedTarget,SecondTarget=exportedSecond,Peer=seed.Peer,MiddlePeer=exportedMiddle
             };
             RequireJournal();
             using(var file=new FileStream(Path.GetFullPath(manifestPath),FileMode.CreateNew,FileAccess.Write,FileShare.None))
