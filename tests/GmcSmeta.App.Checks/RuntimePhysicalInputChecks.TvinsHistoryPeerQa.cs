@@ -61,11 +61,37 @@ internal static partial class RuntimePhysicalInputChecks
         bool Pending()=>page.HasUnsettledCacheWrites||S("_scopedWritePending") is true||S("_saveAwaitingReadback") is true||S("_inputReadback") is not null;
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(bool undo=true)=>
             ((IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)S(undo?"_scopedUndo":"_scopedRedo")!).ToArray();
+        // Read-only evidence. Never print recovery text/labels or connection data;
+        // report typed SQL result and fixed diagnostic categories instead.
+        string Category(string? error)
+        {
+            if(string.IsNullOrEmpty(error))return "none";
+            string[] keys=["timeout","timed out","deadlock","lock request","1205","1222","-2","истекло время","превышено время","взаимоблок","блокиров","конфликт","не подтвержден","не подтверждён","сверка","Dependency","SqlException","InvalidOperationException"];
+            var matching=keys.Where(k=>error.Contains(k,StringComparison.OrdinalIgnoreCase)).ToArray();
+            return matching.Length==0?$"other_length_{error.Length}":string.Join("|",matching);
+        }
+        void Diagnostic(string phase)
+        {
+            var queue=S("_scopedQueue") as ContractCellSaveQueue;
+            var failure=queue?.FirstFailure;
+            var result=failure?.ScopedResult;
+            var unresolved=S("_scopedUnresolved");
+            var pendingCommand=unresolved is null?null:Member(unresolved,"Command") as SqlWritePreparedCommand;
+            var burst=S("_scopedCellBurst");
+            var accepted=burst is null?null:Member(burst,"Accepted") as System.Collections.IEnumerable;
+            var commands=accepted?.Cast<object>().Select(e=>Member(e,"Command") as SqlWritePreparedCommand).Where(c=>c is not null).ToArray()??[];
+            string Describe(SqlWritePreparedCommand? command)=>command is null?"none":
+                $"{command.Adapter.GetType().Name}/{command.Adapter.Kind}/{command.Intent.OperationId:N}/"+string.Join(",",command.Intent.Changes.Select(c=>$"{c.Target.Entity}:{c.Target.Field}"));
+            var recovery=(S("_cellRecovery") as CellEditRecoveryLedger)?.Snapshot()??[];
+            var status=(Window.GetWindow(page)?.FindName("StatusText") as TextBlock)?.Text;
+            Console.WriteLine($"TWIN_HISTORY_PEER_DIAGNOSTIC role={role} phase={phase} server_conflict={S("_serverConflict")} save_error={Category(S("_saveError") as string)} status={Category(status)} pending={Pending()} queue_pending={queue?.PendingCount} queue_blocked={queue?.Blocked} queue_error={Category(queue?.LastError)} queue_saved={failure?.Saved} queue_unknown={failure?.UnknownCommit} queue_isolated={failure?.IsolatedConflict} result_state={result?.State} result_error_type={result?.ErrorType} result_sql_number={result?.SqlErrorNumber} result_has_conflict={result?.Conflict is not null} unresolved_type={unresolved?.GetType().Name} unresolved_command={Describe(pendingCommand)} accepted={string.Join("|",commands.Select(Describe))} recovery={string.Join("|",recovery.Select(x=>$"{x.Edit.Field}:{x.UnknownCommit}:{Category(x.Error)}"))} parent={(S("_scopedCursor") as SqlWriteFeedCursor)?.Version} cost={(S("_scopedMaterialsCursor") as SqlWriteFeedCursor)?.Version}");
+        }
         void Wait(string phase,Func<bool> until,int seconds=25)
         {
             var clock=Stopwatch.StartNew();
             bool Failed()=>Unsafe()||File.Exists(PathFor(other,"failed"));
             Program.PumpUntil(()=>Failed()||until()||clock.Elapsed>TimeSpan.FromSeconds(seconds),phase);
+            if(Failed()||!until())Diagnostic(phase);
             Need(!Failed()&&until(),phase+" unsafe="+Unsafe()+" pending="+Pending()+" undo="+History().Length);
         }
         string From(string phase)
@@ -207,7 +233,14 @@ internal static partial class RuntimePhysicalInputChecks
             Guid GestureOwn()
             {
                 window.Activate();var sample=new Sample(new(1,"price",own,true)){Input=after.ToString(CultureInfo.InvariantCulture)};
-                bool moved=Gesture(grid,Row(own),column,sample,()=>{},enterStarting:()=>{});
+                bool moved=Gesture(grid,Row(own),column,sample,()=>
+                {
+                    var editor=S("_scopedMaterialsEditor");
+                    object? E(string name)=>editor is null?null:Member(editor,name);
+                    Console.WriteLine($"TWIN_HISTORY_PEER_EDITOR role={role} exact_editor={editor?.GetType().Name} root={E("FinancialRoot")?.GetType().Name} financial_sale={E("FinancialSale")?.GetType().Name} financial_plan={E("FinancialPlan")?.GetType().Name} company_qty={E("CompanyQuantityBasis")?.GetType().Name} owner_cursor={(S("_scopedCursor") as SqlWriteFeedCursor)?.Version} cost_cursor={(S("_scopedMaterialsCursor") as SqlWriteFeedCursor)?.Version}");
+                },enterStarting:()=>{});
+                Console.WriteLine($"TWIN_HISTORY_PEER_GESTURE role={role} admitted={moved} commits={sample.CommitEvents} enter_ms={sample.EnterMs:F2} immediate={MatchesText("price",Displayed(Row(own),"price"),sample.Input)}");
+                Diagnostic("after_actual_gesture");
                 Need(moved&&sample.CommitEvents==1&&MatchesText("price",Displayed(Row(own),"price"),sample.Input),"one actual native sale gesture refused");
                 Wait("exact own forward history",()=>Idle()&&History().Length==1&&History(false).Length==0);
                 return Confirm(false,before,after);
