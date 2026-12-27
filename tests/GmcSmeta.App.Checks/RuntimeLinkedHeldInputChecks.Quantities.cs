@@ -114,6 +114,10 @@ internal static partial class RuntimeLinkedHeldInputChecks
         int[] affectedSections=[];
         var frame=Stopwatch.StartNew();double previousEnter=0;
         var directMeasurements=new List<(long Id,double Realize,double Key,double Enter,double NextStart,double NextEditor,double Frame)>();
+        // Optional memory-only observer on this grid and these two routed gestures.
+        // Never print or pump between the two legitimate edits, or while timing the projection.
+        var phases=mixed is not null && Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_PHASES")=="1"
+            ? new List<(long Root,string Step,string Phase,double Ms)>(256) : null;
         bool firstReserved=false;
         try
         {
@@ -131,23 +135,42 @@ internal static partial class RuntimeLinkedHeldInputChecks
                     var r=candidates[i];var qty=Money.FromDouble((double)expected[i].Desired.Value!);
                     var text=qty.ToString("0.################",CultureInfo.InvariantCulture);
                     double nextStart=i==0?0:frame.Elapsed.TotalMilliseconds-previousEnter;
+                    string step="realize";
+                    Action<string,double>? record=phases is null?null:(phase,ms)=>phases.Add((r.Id,step,phase,ms));
+                    using var observation=record is null?null:GridEditInteraction.ObserveInputPhases(grid,record);
                     var gesture=Stopwatch.StartNew();
                     var cell=ScopedEnterHarness.VisibleCell(grid,r,col);
                     if(cell is null){grid.ScrollIntoView(r,col);grid.UpdateLayout();cell=ScopedEnterHarness.VisibleCell(grid,r,col);}
                     Need(cell is not null,"physical cell missing");
                     double realized=gesture.Elapsed.TotalMilliseconds;
-                    GridEditingChecks.Click(cell!,1);
+                    step="click";
+                    using(GridEditInteraction.MeasureInputPhase(grid,"routed_click"))
+                        GridEditingChecks.Click(cell!,1);
                     if(restCopy)Need(!cell!.IsEditing&&ReferenceEquals(grid.CurrentCell.Item,r),"single click must only select copied root");
-                    var input=GridEditingChecks.TypeAtCell(cell!,text[..1]);
-                    var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
-                    bool editorReady=input.Handled&&editor is {IsReadOnly:false,IsKeyboardFocusWithin:true}&&editor.Text==text[..1];
+                    step="first_key";
+                    TextCompositionEventArgs input;
+                    using(GridEditInteraction.MeasureInputPhase(grid,"routed_first_key"))
+                        input=GridEditingChecks.TypeAtCell(cell!,text[..1]);
+                    step="verify_editor";
+                    TextBox? editor;
+                    bool editorReady;
+                    using(GridEditInteraction.MeasureInputPhase(grid,"lookup_and_verify"))
+                    {
+                        editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
+                        editorReady=input.Handled&&editor is {IsReadOnly:false,IsKeyboardFocusWithin:true}&&editor.Text==text[..1];
+                    }
                     if(direct&&!editorReady)Console.WriteLine($"LINKED_COPY_DIRECT_REJECT root={r.Id} first_key_handled={input.Handled} editor_present={editor is not null} first_reserved={firstReserved} actual_attempt_ms={gesture.Elapsed.TotalMilliseconds:F2} since_prior_enter_ms={(i==0?0:frame.Elapsed.TotalMilliseconds-previousEnter):F2} write_pending={S("_scopedWritePending")} burst_running={Get(S("_scopedCellBurst"),"Running")}");
                     Need(editorReady,"no actual first-key editor");
                     double typed=gesture.Elapsed.TotalMilliseconds-realized;
                     double nextEditor=i==0?0:frame.Elapsed.TotalMilliseconds-previousEnter;
-                    if(text.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,text[1..]));
-                    var entered=Stopwatch.StartNew();ScopedEnterHarness.Enter(grid);double enterMs=entered.Elapsed.TotalMilliseconds;
+                    step="tail";
+                    if(text.Length>1)
+                        using(GridEditInteraction.MeasureInputPhase(grid,"routed_remaining_text"))
+                            TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,text[1..]));
+                    step="enter";
+                    var entered=Stopwatch.StartNew();ScopedEnterHarness.Enter(grid,record);double enterMs=entered.Elapsed.TotalMilliseconds;
                     previousEnter=frame.Elapsed.TotalMilliseconds;
+                    step="post_enter";
                     Need(r.PreviewQtyText==EstimateVisualPolicy.Quantity(qty) && r.DisplayAmount==Money.Amount(qty,r.Source.Price),"immediate quantity or root amount missing");
                     if(direct)
                     {
@@ -169,8 +192,6 @@ internal static partial class RuntimeLinkedHeldInputChecks
                 }
                 if(direct)
                 {
-                    foreach(var sample in directMeasurements)
-                        Console.WriteLine($"LINKED_COPY_DIRECT_GESTURE root={sample.Id} realize_ms={sample.Realize:F2} first_key_ms={sample.Key:F2} enter_ms={sample.Enter:F2} next_start_ms={sample.NextStart:F2} next_editor_ms={sample.NextEditor:F2} immediate_root=true no_diagnostic_wait=true frame_ms={sample.Frame:F2}");
                     Need(firstReserved&&Get(S("_scopedCellBurst"),"CompanyRows") is HashSet<long> both&&both.SetEquals(candidates.Select(r=>(long)r.Id))&&History().Length==0,
                         "both direct gestures must reserve the same exact local FIFO before ACK");
                 }
@@ -228,6 +249,14 @@ internal static partial class RuntimeLinkedHeldInputChecks
             finally{tx.Rollback();}
         }
         catch(Exception ex){gestures=ex;}
+        // The aggregate first_key_ms intentionally still includes the selection click
+        // and editor verification for comparability. Per-step phases below are nested
+        // inclusive values (and zero-duration hit counters), not additive latencies.
+        foreach(var sample in directMeasurements)
+            Console.WriteLine($"LINKED_COPY_DIRECT_GESTURE root={sample.Id} realize_ms={sample.Realize:F2} first_key_ms={sample.Key:F2} enter_ms={sample.Enter:F2} next_start_ms={sample.NextStart:F2} next_editor_ms={sample.NextEditor:F2} immediate_root=true no_diagnostic_wait=true frame_ms={sample.Frame:F2}");
+        if(phases is not null)
+            foreach(var group in phases.GroupBy(p=>(p.Root,p.Step,p.Phase)))
+                Console.WriteLine(FormattableString.Invariant($"MIXED_LINKED_QTY_PHASE root={group.Key.Root} step={group.Key.Step} phase={group.Key.Phase} calls={group.Count()} sum_ms={group.Sum(p=>p.Ms):F3} max_ms={group.Max(p=>p.Ms):F3}"));
         Until(Idle,"confirmed real journal and terminal snapshot");
         var history=History();var terminal=Load();var image=before.Graph;
         for(int i=0;i<history.Length;i++)

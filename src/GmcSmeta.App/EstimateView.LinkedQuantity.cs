@@ -36,6 +36,7 @@ public partial class EstimateView
 
     private bool LinkedQuantityReady(EditableEstimateRow row,out ScopedFinancialBasis? basis,out SqlEstimateIdentityCommand.LinkedQuantitySeries? series)
     {
+        using var timing=GridEditInteraction.MeasureInputPhase(EstimateGrid,"linked_qty_editor_ready");
         basis=_scopedEstimateFinancial;series=basis?.LinkedQuantities;
         return basis is not null && series is not null && _estimate is {} document && _scopedCursor is {} floor &&
             _scopedEstimateIdentity is {} identity && FinancialBasisCurrent(basis,floor) && ReferenceEquals(_scopedIdentityCursor,floor) &&
@@ -53,19 +54,24 @@ public partial class EstimateView
     {
         accepted=false;
         var source=row.Source;
-        if(!LinkedQuantityReady(row,out var basis,out var series) || _scopedEstimateIdentity is not {} identity ||
-            !series!.TryLiteral(identity,basis!.Original,_estimate!,basis.Cursor,source,input,out var amount))
+        if(!LinkedQuantityReady(row,out var basis,out var series) || _scopedEstimateIdentity is not {} identity)
             return _scopedCellBurst?.LinkedQuantities is not null;
+        SqlWriteChange? amount;
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"linked_qty_native_literal"))
+            if(!series!.TryLiteral(identity,basis!.Original,_estimate!,basis.Cursor,source,input,out amount))
+                return _scopedCellBurst?.LinkedQuantities is not null;
         // Pin the checked native literal before any WPF callback. The queue checks the
         // same row/series/checkpoint again; the writer still prepares its own command.
         var literal=new EstimateEditPreview.LinkedPriceMoney(basis.Original,null,source,input,amount){QuantitySeries=series};
-        accepted=editorCurrent?.Invoke()!=false &&
-            QueueCompanyRow(row,row.Id,source.Name,input,basis,null,linkedInput:literal,financialEditorCurrent:editorCurrent);
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"linked_qty_queue_submit"))
+            accepted=editorCurrent?.Invoke()!=false &&
+                QueueCompanyRow(row,row.Id,source.Name,input,basis,null,linkedInput:literal,financialEditorCurrent:editorCurrent);
         return true;
     }
 
     private bool TryTrackLinkedQuantityMoney(ScopedFinancialBasis basis,EstimateEditPreview.LinkedPriceMoney literal)
     {
+        using var timing=GridEditInteraction.MeasureInputPhase(EstimateGrid,"linked_qty_track_root_money");
         var row=literal.Row;
         if(_estimate is not {MoneyFromStages:true} document || !RootSaleOwner(document) || _scopedCellBurst is not {CompanyRows:{} roots} burst ||
             literal.QuantitySeries is not {} series || !ReferenceEquals(burst.LinkedQuantities,series) || !ReferenceEquals(_scopedEstimateFinancial,basis) ||
