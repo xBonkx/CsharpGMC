@@ -24,6 +24,60 @@ public sealed class EstimatePaletteTransportTests
         Assert.Contains("AND c.stage_of IS NULL AND p.stage_src IS NULL",candidate);
         Assert.Contains("WHERE al.position_id=p.id AND a.contract_id<>c.id",candidate);
     }
+    [Fact]
+    public void CompanyMaterialNoteTransportKeepsExactLegalSqlAndOrdinal()
+    {
+        const string values="(VALUES {{targets}}) requested(contract_id,position_id,ordinal)";
+        const string json=SqlPlainPositionRead.EstimatePaletteJsonSource;
+        var baseline=SqlPlainPositionRead.CompanyMaterialNoteSql(values);
+        var candidate=SqlPlainPositionRead.CompanyMaterialNoteSql(json);
+        Assert.Equal(2,baseline.Split(values,StringSplitOptions.None).Length);
+        Assert.Equal(baseline.Replace(values,json,StringComparison.Ordinal),candidate);
+        Assert.Contains("p.[cost_note]",candidate);
+        Assert.Contains("CASE WHEN c.kind=N'kp' THEN p.extra_json END",candidate);
+        Assert.Contains("pr.position_id=p.id AND pr.cost_price IS NULL",candidate);
+        Assert.Contains("ORDER BY requested.ordinal;",candidate);
+        Assert.DoesNotContain("{{targets}}",candidate);
+        Assert.DoesNotContain("HOLDLOCK",candidate);
+    }
+
+    [Fact]
+    public void CompanyMaterialNoteOpeningRequiresSameExactPositiveOwnerAndTargets()
+    {
+        using var conn=new SqlConnection();
+        using var tx=new Transaction(conn);
+        using var next=new Transaction(conn);
+        using var weaker=new Transaction(conn,IsolationLevel.ReadCommitted);
+        using var second=new SqlConnection();
+        var epoch=Guid.NewGuid();var cursor=new SqlWriteFeedCursor(epoch,19,4,43);
+        var partial=new SqlWriteFeedCursor(epoch,19,4,43,21,20,Guid.NewGuid());
+        var owner=new SqlSectionIdentity(27,2,epoch,"","kp",2,null,null,"",null,null,null,false,true);
+        var full=Enumerable.Range(1,1248).Select(id=>(ContractId:27L,PositionId:(long)id)).ToArray();
+        var exact=new SqlPlainPositionRead.CompanyRootExclusion(tx,owner,cursor);
+        bool Use(SqlPlainPositionRead.CompanyRootExclusion? proof,IReadOnlyList<(long,long)>? ids=null) =>
+            SqlPlainPositionRead.CanReadCompanyMaterialNotes(conn,tx,epoch,ids??full,proof);
+        Assert.True(Use(exact));
+        Assert.False(Use(null));
+        Assert.False(Use(exact,[]));
+        Assert.False(Use(exact,[(27,1),(27,1)]));
+        Assert.False(Use(exact,[(27,1),(27,0)]));
+        Assert.False(Use(exact,[(27,1),(28,2)]));
+        Assert.False(Use(new(tx,owner with {CompanyId=null},cursor)));
+        Assert.False(Use(new(tx,owner with {Locked=true},cursor)));
+        Assert.False(Use(new(tx,owner with {AgreementId=3},cursor)));
+        Assert.False(Use(new(tx,owner with {BaseContractId=3},cursor)));
+        Assert.False(Use(new(tx,owner with {AnnexNumber="1"},cursor)));
+        Assert.False(Use(new(tx,owner,partial)));
+        Assert.False(Use(new(next,owner,cursor)));
+        Assert.False(SqlPlainPositionRead.CanReadCompanyMaterialNotes(conn,weaker,epoch,full,new(weaker,owner,cursor)));
+        Assert.False(SqlPlainPositionRead.CanReadCompanyMaterialNotes(second,tx,epoch,full,exact));
+        Assert.False(SqlPlainPositionRead.CanReadCompanyMaterialNotes(conn,tx,Guid.NewGuid(),full,exact));
+        int packet=SqlPlainPositionRead.EstimatePalettePacketSize(conn,tx,epoch,full,exact);
+        Assert.Equal(new[]{1024,224},full.Chunk(packet).Select(chunk=>chunk.Length));
+        Assert.True(SqlPlainPositionRead.EstimatePaletteUsesJson(packet,1024));
+        Assert.False(SqlPlainPositionRead.EstimatePaletteUsesJson(packet,224));
+    }
+
     private sealed class Transaction(DbConnection connection,IsolationLevel isolation=IsolationLevel.Snapshot) : DbTransaction
     {
         protected override DbConnection DbConnection=>connection;
