@@ -15,9 +15,9 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TwinHistoryPeerFlag="GMC_INPUT_TWIN_HISTORY_PEER";
-    private const string HistoryPeerDb="GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryPeer4";
-    private const string HistoryPeerDeployment="83a6b37171294bd9828fb5ecdb5ce5a9";
-    private static readonly Guid HistoryPeerGuid=new("e85baf38-dcf3-4e77-a0e5-189b030bc6f4"),HistoryPeerEpoch=new("1fc6d609-11b6-45f8-bc46-e2e467569f41");
+    private const string HistoryPeerDb="GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryPeer5";
+    private const string HistoryPeerDeployment="9629709564004030ab0542057b246ce4";
+    private static readonly Guid HistoryPeerGuid=new("dfa52440-2092-44a5-9779-6e8c43580fca"),HistoryPeerEpoch=new("aa0501da-5061-4582-bfc4-03a8950e8e22");
     private const long HistoryPeerA=57339,HistoryPeerB=57973;
     private static string HistoryPeerDir=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225","twinSaleHistoryPeer-barriers-"+HistoryPeerGuid.ToString("N"));
     internal static bool TwinHistoryPeerRequested=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag)=="1";
@@ -237,7 +237,7 @@ internal static partial class RuntimePhysicalInputChecks
                 q.Parameters.AddWithValue("@op",op);q.Parameters.AddWithValue("@session",peerSession);
                 Need(Convert.ToInt64(q.ExecuteScalar())==1,"exact peer receipt missing "+phase);
             }
-            Guid GestureOwn()
+            void GestureOwn()
             {
                 window.Activate();var sample=new Sample(new(1,"price",own,true)){Input=after.ToString(CultureInfo.InvariantCulture)};
                 bool moved=Gesture(grid,Row(own),column,sample,()=>
@@ -249,8 +249,44 @@ internal static partial class RuntimePhysicalInputChecks
                 Console.WriteLine($"TWIN_HISTORY_PEER_GESTURE role={role} admitted={moved} commits={sample.CommitEvents} enter_ms={sample.EnterMs:F2} immediate={MatchesText("price",Displayed(Row(own),"price"),sample.Input)}");
                 Diagnostic("after_actual_gesture");
                 Need(moved&&sample.CommitEvents==1&&MatchesText("price",Displayed(Row(own),"price"),sample.Input),"one actual native sale gesture refused");
+
+            }
+            Guid ConfirmOwnForward()
+            {
                 Wait("exact own forward history",()=>Idle()&&History().Length==1&&History(false).Length==0);
                 return Confirm(false,before,after);
+            }
+            Guid WaitDurableOwnForward()
+            {
+                Guid operation=Guid.Empty;
+                var clock=Stopwatch.StartNew();long nextRead=0;
+                // This is a test-only snapshot observation of the durable journal,
+                // independent of the application's timers and publication. Do not
+                // wait for its UI readback while the other root is deliberately held.
+                Wait("native own B receipt while A remains held",()=>
+                {
+                    if(operation!=Guid.Empty)return true;
+                    if(clock.ElapsedMilliseconds<nextRead)return false;
+                    nextRead=clock.ElapsedMilliseconds+100;
+                    using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+                    using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+                    using var q=new SqlCommand("""
+                        SELECT operation_id,outcome,receipt_version,DATALENGTH(request_hash),DATALENGTH(receipt),DATALENGTH(notification)
+                        FROM dbo.gmc_write_operations WHERE client_session_id=@session;
+                        """,conn,tx){CommandTimeout=2};
+                    q.Parameters.AddWithValue("@session",session);
+                    using var reader=q.ExecuteReader();
+                    if(reader.Read())
+                    {
+                        operation=reader.GetGuid(0);
+                        Need(operation!=Guid.Empty&&reader.GetByte(1)==1&&reader.GetInt32(2)==SqlWriteReceiptCodec.Version&&
+                            reader.GetInt32(3)==32&&reader.GetInt64(4)>0&&reader.GetInt64(5)>0&&!reader.Read(),
+                            "B native terminal journal does not contain one applied receipt");
+                    }
+                    reader.Close();tx.Commit();
+                    return operation!=Guid.Empty;
+                });
+                return operation;
             }
             Button UndoButton()=>(Button)page.FindName("UndoButton");
             void UndoSettled()
@@ -266,7 +302,7 @@ internal static partial class RuntimePhysicalInputChecks
             }
             if(first)
             {
-                var forward=GestureOwn();Image(1,1,153.25,1716,true);Mark("forward",forward.ToString("N"));_=From("observed");
+                GestureOwn();var forward=ConfirmOwnForward();Image(1,1,153.25,1716,true);Mark("forward",forward.ToString("N"));_=From("observed");
                 var start=Counts();
                 using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
                 using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
@@ -299,8 +335,11 @@ internal static partial class RuntimePhysicalInputChecks
             {
                 VerifyPeer("forward");Observe(153.25,1716,"B sees A own write naturally");Image(1,1,153.25,1716,true);
                 Mark("observed",session.ToString("N"));_=From("held");
-                var forward=GestureOwn();Image(2,2,153.25,1720,true);Mark("forward",forward.ToString("N"));
-                VerifyPeer("inverse");Observe(152,1720,"B sees A own inverse naturally");Image(3,2,152,1720,true);
+                GestureOwn();var durable=WaitDurableOwnForward();Image(2,2,153.25,1720,false);
+                Console.WriteLine($"TWIN_HISTORY_PEER_B_DURABLE op={durable:N} pending={Pending()} history={History().Length}");
+                Mark("forward",durable.ToString("N"));
+                VerifyPeer("inverse");var forward=ConfirmOwnForward();Need(forward==durable,"B confirmed own receipt differs from exact durable operation");
+                Observe(152,1720,"B sees A own inverse naturally");Image(3,2,152,1720,true);
                 UndoSettled();Wait("actual B inverse settled",()=>Idle()&&History().Length==0&&History(false).Length==1);
                 var inverse=Confirm(true,after,before);Image(4,2,152,1716,true);Mark("inverse",inverse.ToString("N"));
             }
