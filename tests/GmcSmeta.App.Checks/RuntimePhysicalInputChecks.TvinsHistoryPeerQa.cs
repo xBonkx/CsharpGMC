@@ -25,7 +25,7 @@ internal static partial class RuntimePhysicalInputChecks
         "materials-regression"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsSalePeerRegression1","e62065a0e9484068a07687f634e779b5",new("7e0f04c1-19d0-4749-8aed-f8411c1406be"),new("a5d96a9e-f677-498c-826f-9b36eaf5d003")),
         "materials-plan"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsPlanPeerBaseline1","d8c54346779c405c9518a10225e60773",new("25327822-3ba9-459d-938c-7c095a324348"),new("5c29f266-d697-46b2-b2f2-12019ccb0112")),
         "materials-qty"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsQtyPeerBaseline1","fbb29ce31ed043e6867f5a9f99c7b7e4",new("b8f005b6-0147-469c-a873-fa3847579ce8"),new("a733cad2-a593-4269-a366-f6841861b05b")),
-        "summary-plan"=>new("GmcSmetaPilot_TxMeasure_20261228SummaryPlanPeerBaseline1","a8fe3011bc4d428daee71eb81c093dd4",new("4f1a22e6-3276-4210-9f95-eee5f740ddbb"),new("6d5055c9-5f29-4d09-b0bd-21e65802cb18")),
+        "summary-plan"=>new("GmcSmetaPilot_TxMeasure_20261228SummaryPlanPeerFixed1","1b403d311c9c435c8e9fdffbdf3bb038",new("dafd225c-aa99-4de2-8826-6744340cec8a"),new("3f963598-77fa-4441-939d-3e6564713690")),
         "materials-plan-fixed"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsPlanPeerFixed1","45fe01aabe554574b982d12898e1ff5f",new("a43988f4-78fc-4565-9a4f-ba19226babf3"),new("a35ec845-d846-417c-81b7-5eadca5084f8")),
         _=>null
     };
