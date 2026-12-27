@@ -440,9 +440,9 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
             DECLARE @children TABLE(id bigint NOT NULL,sys bigint NOT NULL,n int NOT NULL);
             INSERT dbo.positions(system_id,parent_id,name,unit,qty,price,purchase_price,work_price,[order])
                 OUTPUT inserted.id,inserted.system_id,inserted.[order] INTO @children
-                SELECT s.id,r.id,v.name,N'ea',v.qty,0,v.plan,NULL,v.n FROM @systems s
+                SELECT s.id,r.id,v.name,N'ea',v.qty,0,v.[plan],NULL,v.n FROM @systems s
                 CROSS JOIN (VALUES(N'S1 supplier component A',2,5.25,1,0),(N'S1 supplier component peer',4,7.25,2,0),
-                    (N'S1 supplier component B',3,6.25,4,3),(N'S1 absent supplier component',5,8.25,5,3)) v(name,qty,plan,n,parentOrder)
+                    (N'S1 supplier component B',3,6.25,4,3),(N'S1 absent supplier component',5,8.25,5,3)) v(name,qty,[plan],n,parentOrder)
                 JOIN @parents r ON r.sys=s.id AND r.n=v.parentOrder;
             INSERT dbo.procurement(position_id,supplier_id,source,stage,buy_name,note,updated_by)
                 SELECT p.id,@supplier,N'buy',N'plan',p.name,
