@@ -325,6 +325,8 @@ internal static partial class RuntimePhysicalInputChecks
             return RunFinalQaTvinsChaos(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(FinalQaReadbackFailureFlag) is {Length:>0})
             return RunFinalQaReadbackFailure(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(AbsentIdentityFlag) is {Length:>0})
+            return RunAbsentIdentity(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(FinalQaGroupRenameFlag) is {Length:>0})
             return RunFinalQaGroupRename(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_CLICK_COMMIT_SERIES") is {Length:>0} clickTab)
