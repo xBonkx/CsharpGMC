@@ -32,28 +32,38 @@ internal static partial class RuntimeLinkedHeldInputChecks
         Need(document==Document&&(original||openDirect),"linked copied quantity requires its exact fresh disposable target");
     }
 
-    internal static int RunQuantities(EstimateView page,string connection,string nonce,int document,bool restCopy=false,bool direct=false)
+    internal static int RunQuantities(EstimateView page,string connection,string nonce,int document,bool restCopy=false,bool direct=false,OwnedMixedLinkedQuantityChecks.Target? mixed=null)
     {
         Need(!direct||restCopy,"direct mode is only for the exact copied-root scenario");
         var catalog=new SqlConnectionStringBuilder(connection).InitialCatalog;
         bool openDirect=direct&&catalog==RestOpenDirectDatabase;
-        var expectedEpoch=direct?(openDirect?RestOpenDirectEpoch:RestDirectEpoch):restCopy?RestWpfEpoch:Epoch;
+        var expectedEpoch=mixed?.Epoch??(direct?(openDirect?RestOpenDirectEpoch:RestDirectEpoch):restCopy?RestWpfEpoch:Epoch);
         bool hasGuid=Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid);
         var deployment=Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT");
-        Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
-            Environment.GetEnvironmentVariable(direct?"GMC_INPUT_LINKED_REST_COPY_DIRECT_ONLY":restCopy?"GMC_INPUT_LINKED_REST_COPY_HELD_ONLY":"GMC_INPUT_LINKED_QTY_HELD_ONLY")=="1" && document==Document &&
-            hasGuid&&Environment.GetEnvironmentVariable("GMC_COST_EPOCH")==expectedEpoch.ToString("D") &&
-            SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"only the pinned, separately restored test database");
-        if(restCopy)RequireRestCopyTarget(catalog,guid,deployment,expectedEpoch,document,direct);
-        else Need(catalog==Database&&guid==DatabaseGuid&&deployment==Deployment,"original no-copy fixture identity");
+        if(mixed is null)
+        {
+            Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
+                Environment.GetEnvironmentVariable(direct?"GMC_INPUT_LINKED_REST_COPY_DIRECT_ONLY":restCopy?"GMC_INPUT_LINKED_REST_COPY_HELD_ONLY":"GMC_INPUT_LINKED_QTY_HELD_ONLY")=="1" && document==Document &&
+                hasGuid&&Environment.GetEnvironmentVariable("GMC_COST_EPOCH")==expectedEpoch.ToString("D") &&
+                SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"only the pinned, separately restored test database");
+            if(restCopy)RequireRestCopyTarget(catalog,guid,deployment,expectedEpoch,document,direct);
+            else Need(catalog==Database&&guid==DatabaseGuid&&deployment==Deployment,"original no-copy fixture identity");
+        }
+        else
+        {
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection,nonce);
+            Need(direct&&restCopy&&!openDirect&&document==mixed.Document&&catalog=="GmcSmetaPilot_SqlConcur_"+nonce[..12]&&
+                expectedEpoch!=Guid.Empty,"only the separately verified fresh owned mixed manifest");
+        }
+        NativeImage Load()=>Read(connection,nonce,expectedEpoch,mixed?.RestStage??(restCopy?17:Stage),document);
         object? S(string name)=>Get(page,name);
         bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
         bool Failed()=>S("_serverConflict") is true || S("_saveError") is not null || S("_scopedUnresolved") is not null;
-        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History()=>
-            ((IEnumerable<(SqlWritePreparedCommand,SqlWriteExecutionResult)>)S("_scopedUndo")!).ToArray();
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(bool undo=true)=>
+            ((IEnumerable<(SqlWritePreparedCommand,SqlWriteExecutionResult)>)S(undo?"_scopedUndo":"_scopedRedo")!).ToArray();
         void Until(Func<bool> done,string name){Program.PumpUntil(()=>done()||Failed(),name);Need(!Failed(),name+" conflict/unknown; do not retry");}
         ((RadioButton)page.FindName("EstimateModeTab")).IsChecked=true;Until(Idle,"real linked KP ready");
-        var before=Read(connection,nonce,expectedEpoch,restCopy?17:Stage);var basis=S("_scopedEstimateFinancial");
+        var before=Load();var basis=S("_scopedEstimateFinancial");
         var graph=Get(basis,"Original") as SqlFinancialGraphOriginal;var series=Get(basis,"LinkedQuantities") as SqlEstimateIdentityCommand.LinkedQuantitySeries;
         var tree=S("_scopedEstimateIdentity") as SqlEstimateIdentityOriginal;var shown=S("_estimate") as EstimateDocument;
         var cursor=S("_scopedCursor") as SqlWriteFeedCursor;var session=(Guid)S("_scopedSession")!;
@@ -63,9 +73,20 @@ internal static partial class RuntimeLinkedHeldInputChecks
         var grid=(DataGrid)page.FindName("EstimateGrid");var col=grid.Columns.Single(c=>c.SortMemberPath=="qty"&&!c.IsReadOnly&&c.Visibility==Visibility.Visible);
         var ready=grid.Items.OfType<EditableEstimateRow>().Where(r=>!r.IsSystem&&!r.IsVirtual&&!r.IsSub&&!r.IsGroup && r.Source.Price>0 &&
             series!.CanReserve(tree!,graph!,shown!,cursor!,r.Source)).ToArray();
-        var candidates=restCopy?RestWpfPairs.Select(p=>ready.SingleOrDefault(r=>r.Id==p.Root)).OfType<EditableEstimateRow>().ToArray():ready.Take(2).ToArray();
+        var candidates=mixed is not null?new[]{mixed.CopiedRoot,mixed.PlainRoot}.Select(id=>ready.SingleOrDefault(r=>r.Id==id)).OfType<EditableEstimateRow>().ToArray():
+            restCopy?RestWpfPairs.Select(p=>ready.SingleOrDefault(r=>r.Id==p.Root)).OfType<EditableEstimateRow>().ToArray():ready.Take(2).ToArray();
+        if(mixed is not null)Console.WriteLine($"MIXED_LINKED_QTY_OPEN parent={document} copied={mixed.CopiedRoot} copy={mixed.RestCopy} plain={mixed.PlainRoot} eligible={ready.Length} matched={candidates.Length}");
         Need(candidates.Length==2&&candidates.All(r=>r.Id is not (4485 or 4486)),"requires two exact approved independent roots; no fixture seeding");
-        if(restCopy)
+        if(mixed is not null)
+        {
+            Need(tree!.Owner.ContractId==mixed.Document && graph!.Identity==tree.Owner&&graph.FixtureNonce==nonce&&
+                before.Parent.Positions==2500&&before.Graph.HasCompleteNativeSnapshot&&History(false).Length==0&&
+                series!.HasRestCopy(mixed.CopiedRoot)&&!series.HasRestCopy(mixed.PlainRoot)&&
+                before.Graph.LinkedTopology(default).Incoming(mixed.CopiedRoot).SequenceEqual(new long[]{mixed.RestCopy})&&
+                before.Graph.LinkedTopology(default).Incoming(mixed.PlainRoot).Count==0,
+                "same complete native opening must authorize the actual copied AND uncopied root");
+        }
+        else if(restCopy)
         {
             bool Raw(long id,string field,object value)=>before.Graph.Cells.TryGetValue(P(id,field),out var raw)&&raw.MatchesNative(value);
             Need(RestWpfPairs.All(p=>Raw(p.Root,"qty",p.Quantity)&&Raw(p.Copy,"qty",p.Quantity)&&Raw(p.Root,"price",p.Price)&&
@@ -82,7 +103,7 @@ internal static partial class RuntimeLinkedHeldInputChecks
         }
         Exception? gestures=null;bool groupsAndFooter=false,held=false,addresses=false;
         var seen=new HashSet<Guid>();
-        if(restCopy)
+        if(restCopy&&mixed is null)
         {
             var directory=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225","smr062-night",direct?(openDirect?"linked-rest-open-direct-stage":"linked-rest-direct-stage"):"linked-rest-wpf-proof-stage");
             var marker=Path.Combine(directory,$"{guid:N}-{expectedEpoch:N}-{Document}-copy-wpf.consumed");
@@ -100,8 +121,10 @@ internal static partial class RuntimeLinkedHeldInputChecks
             using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
             try
             {
-                using var hold=new SqlCommand("SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK) JOIN dbo.systems s ON s.id=p.system_id WHERE p.id=@id AND s.contract_id=@doc",conn,tx);
-                hold.Parameters.AddWithValue("@id",candidates[0].Id);hold.Parameters.AddWithValue("@doc",Document);hold.CommandTimeout=5;
+                using var hold=new SqlCommand(mixed is null?
+                    "SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK) JOIN dbo.systems s ON s.id=p.system_id WHERE p.id=@id AND s.contract_id=@doc":
+                    "SELECT p.id FROM dbo.positions p WITH(XLOCK,ROWLOCK,INDEX(1),FORCESEEK) WHERE p.id=@id AND EXISTS(SELECT 1 FROM dbo.systems s WHERE s.id=p.system_id AND s.contract_id=@doc)",conn,tx);
+                hold.Parameters.AddWithValue("@id",candidates[0].Id);hold.Parameters.AddWithValue("@doc",document);hold.CommandTimeout=5;
                 Need(Convert.ToInt32(hold.ExecuteScalar(),CultureInfo.InvariantCulture)==candidates[0].Id,"missing held root");
                 for(int i=0;i<2;i++)
                 {
@@ -158,7 +181,7 @@ internal static partial class RuntimeLinkedHeldInputChecks
                     // The second command's SQL preparation follows the first
                     // exact own receipt in the same FIFO. Its local reservation
                     // and all displayed values are already complete.
-                    using var inspect=new SqlCommand("SELECT COUNT_BIG(*) FROM sys.dm_exec_requests WHERE database_id=DB_ID() AND blocking_session_id=@@SPID AND session_id<>@@SPID",conn,tx){CommandTimeout=2};
+                    using var inspect=new SqlCommand(mixed is null?"SELECT COUNT_BIG(*) FROM sys.dm_exec_requests WHERE database_id=DB_ID() AND blocking_session_id=@@SPID AND session_id<>@@SPID":MixedPositionWaitSql,conn,tx){CommandTimeout=2};
                     bool blocked=false;
                     Until(()=>
                     {
@@ -206,11 +229,11 @@ internal static partial class RuntimeLinkedHeldInputChecks
         }
         catch(Exception ex){gestures=ex;}
         Until(Idle,"confirmed real journal and terminal snapshot");
-        var history=History();var terminal=Read(connection,nonce,expectedEpoch,restCopy?17:Stage);var image=before.Graph;
+        var history=History();var terminal=Load();var image=before.Graph;
         for(int i=0;i<history.Length;i++)
         {
             var (cmd,res)=history[i];
-            Need(i<2 && cmd.Adapter is SqlEstimateIdentityCommand writer && (!restCopy||writer.IsLinkedRestCopyQuantity) && res.Receipt is {} own && seen.Add(own.OperationId) &&
+            Need(i<2 && cmd.Adapter is SqlEstimateIdentityCommand writer && (!restCopy||writer.IsLinkedRestCopyQuantity==(mixed is null||i==0)) && res.Receipt is {} own && seen.Add(own.OperationId) &&
                 series!.OwnReceipt(writer,own,session,tree!) is {} delta && delta.Target==expected[i].Target &&
                 delta.Before.Equals(expected[i].Expected) && delta.After.Equals(expected[i].Desired),"unrecognised receipt; do not guess an inverse");
             image=image.ProjectCell(expected[i]);
@@ -222,13 +245,23 @@ internal static partial class RuntimeLinkedHeldInputChecks
         bool heldMatchesNative=heldProjection is not null&&heldProjection.Totals==terminal.Parent.Totals&&affectedSections.All(id=>
             heldProjection.Rows.Single(h=>h.IsSystem&&h.SystemId==id).Amount==terminal.Parent.Rows.Single(h=>h.IsSystem&&h.SystemId==id).Amount);
         if(restCopy)Console.WriteLine($"LINKED_COPY_TERMINAL receipts={history.Length} targeted={addresses} held_matches_native={heldMatchesNative} raw_graph={terminal.Graph.Cells.Count}");
+        if(mixed is not null && gestures is null && history.Length==2)
+        {
+            Need(held&&groupsAndFooter&&addresses&&heldMatchesNative&&affectedSections.Any(id=>
+                before.Parent.Rows.Single(h=>h.IsSystem&&h.SystemId==id).Amount!=terminal.Parent.Rows.Single(h=>h.IsSystem&&h.SystemId==id).Amount),
+                "held UI differs from native terminal, group total did not change, or targeted receipt missing");
+            VerifyMixedHistory(page,connection,nonce,session,before,terminal,expected,history,History,Load,Idle,Until);
+            Console.WriteLine("MIXED_LINKED_QTY_NATIVE PASS forward=2 own_undo=4 own_redo=2 "+
+                "same_fifo=true first_native_blocked=true second_before_ack=true groups_footer=true complete_graph_restored=true journal=8");
+            return 0;
+        }
         for(int i=history.Length-1;i>=0;i--)
         {
             var undo=(Button)page.FindName("UndoButton");Need(undo.IsEnabled,"real own Undo unavailable");
             undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));int remaining=i;
             Until(()=>Idle()&&History().Length==remaining,"known own inverse");
         }
-        var restored=Read(connection,nonce,expectedEpoch,restCopy?17:Stage);
+        var restored=Load();
         Need(SqlLinkedFinancialGraph.Same(restored.Graph,before.Graph)&&restored.Parent.Totals==before.Parent.Totals &&
             restored.StageDto.Totals==before.StageDto.Totals && restored.Journal-before.Journal==history.Length*2,"real Undo restore not proven");
         if(gestures is not null)throw new InvalidOperationException("Held WPF quantity input failed; known receipts restored",gestures);
