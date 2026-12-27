@@ -31,6 +31,10 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     private readonly bool materialInvoiceFact;
     private readonly SqlCostGroupOriginal? materialGroup;
     private readonly SqlCostGroupOriginal.SupplierTransition? supplierTransition;
+    // The existing v2 expectation and request fingerprint bind this stricter
+    // admission to the exact own receipt. SqlWriteUndoStep retains it on every inverse.
+    private const string ComponentBatchEvidenceField = "material_supplier_component_batch";
+    internal bool IsOrdinaryComponentSupplierBatch { get; }
 
     private SqlProcurementFieldCommand(SqlProcurementFieldOriginal[] originals, SqlWriteIntent intent,
         SqlSupplierChoice[]? choices = null, string? fixtureNonce = null,
@@ -46,6 +50,13 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         this.materialGroup = materialGroup;
         this.supplierTransition = supplierTransition;
         this.originals = originals; Intent = intent; Field = originals[0].Field;
+        IsOrdinaryComponentSupplierBatch = intent.Expectations.Any(e => e.Target ==
+            new SqlWriteTarget(SqlWriteEntity.Contract,originals[0].ContractId,ComponentBatchEvidenceField) &&
+            Equals(e.Expected.Value,true));
+        if (IsOrdinaryComponentSupplierBatch && (!materialSupplier || Field != SqlProcurementField.Supplier ||
+            summaryLeaves || materialGroup is not null || supplierTransition is not null || summaryFacts is not null ||
+            fixtureNonce is null || intent.AtomicGroupId is null || !OrdinaryComponentBatchShape(originals)))
+            throw new SqlWriteDependencyException("Exact independent component supplier batch required.");
         supplierChoices = choices ?? [];
         this.requestProof = requestProof ?? [];
         var expanded = fixtureNonce is not null && materialSupplier && originals.Length > SqlPurchasePriceWriteCommand.MaxPositions;
@@ -186,13 +197,14 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
 
     // Materials' legacy SetSupplierBatch/ClearMaterialCells preserve source
     // on existing procurement rows. Do not apply the Buy pane's source rule.
-    // Assign an existing supplier only to a standalone independent KP component.
-    // Keep the broader existing clear contract, including explicit mixed clears.
+    // Assign an existing supplier to a standalone independent KP component.
+    // Explicit ordinary component-only batches require their own strict native
+    // owner witness; the singleton and broader clear paths remain unchanged.
     internal static SqlProcurementFieldCommand AssignOwnedMaterialSupplier(string nonce,
         IEnumerable<SqlProcurementFieldOriginal> originals, Guid operation, Guid session,
         SqlSupplierChoice? desired, Guid atomicGroupId, IEnumerable<(string Name, string Unit)> groups,
         SqlCostGroupOriginal.SupplierTransition? supplierTransition = null, bool summarySingleton = false,
-        IReadOnlyList<SummaryFactWitness>? exactFacts=null)
+        IReadOnlyList<SummaryFactWitness>? exactFacts=null,bool ordinaryComponentBatch=false)
     {
         RequireNonce(nonce);
         ArgumentNullException.ThrowIfNull(originals);
@@ -204,7 +216,10 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             o.LegalOutOfKp == true))
             throw new SqlWriteDependencyException("Exact existing material supplier originals required.");
         var keys = groups.Take(rows.Length + 1).ToArray();
-        if (desired is not null && rows.Any(o => o.NativeParentId is not null) &&
+        if (ordinaryComponentBatch && (desired is null || keys.Length != 0 || supplierTransition is not null ||
+            summarySingleton || exactFacts is not null || !OrdinaryComponentBatchShape(rows)))
+            throw new SqlWriteDependencyException("Exact independent component supplier batch required.");
+        if (!ordinaryComponentBatch && desired is not null && rows.Any(o => o.NativeParentId is not null) &&
             (rows.Length != 1 || rows[0].LegalOwner is not null || keys.Length != 0 || supplierTransition is not null))
             throw new SqlWriteDependencyException("Назначение поставщика доступно только отдельной комплектующей независимого КП.");
         if (summarySingleton && (rows.Length != 1 || rows[0].LegalOwner is not null ||
@@ -217,7 +232,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         return CreateCore(rows, operation, session, rows.ToDictionary(o => o.PositionId, _ => ""),
             default, atomicGroupId, supplierAssignment: true, desiredSupplier: desired, fixtureNonce: nonce,
             explicitValues: row => (SqlWriteValue.From(desired?.Id), row.Companion!),
-            materialSupplier: true, materialGroup: proof, supplierTransition: supplierTransition, summaryLeaves: summarySingleton,exactFacts:exactFacts);
+            materialSupplier: true, materialGroup: proof, supplierTransition: supplierTransition, summaryLeaves: summarySingleton,
+            exactFacts:exactFacts, ordinaryComponentBatch:ordinaryComponentBatch);
     }
 
     // Explicit, ungrouped Summary rows only. Group headings, components and
@@ -346,7 +362,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         Func<SqlProcurementFieldOriginal, (SqlWriteValue Value, SqlWriteValue Companion)>? explicitValues = null,
         SqlSupplierRequestProof[]? requestProof = null, bool materialSupplier = false,
         SqlCostGroupOriginal? materialGroup = null, SqlCostGroupOriginal.SupplierTransition? supplierTransition = null,
-        bool materialInvoiceFact = false, bool summaryLeaves = false,IReadOnlyList<SummaryFactWitness>? exactFacts=null)
+        bool materialInvoiceFact = false, bool summaryLeaves = false,IReadOnlyList<SummaryFactWitness>? exactFacts=null,
+        bool ordinaryComponentBatch=false)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         if (rows.Length < 1 || rows.Length > PositionLimit(fixtureNonce is not null) ||
@@ -407,6 +424,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
                 .Concat((materialGroup?.Evidence ?? supplierTransition?.Evidence) is { } groupEvidence ? [groupEvidence] : [])
                 .Concat(materialSupplier ? new[] { new SqlWriteExpectation(new(SqlWriteEntity.Contract,
                     rows[0].ContractId, "material_supplier"), SqlWriteValue.From(true)) } : [])
+                .Concat(ordinaryComponentBatch ? new[] {new SqlWriteExpectation(new(SqlWriteEntity.Contract,
+                    rows[0].ContractId,ComponentBatchEvidenceField),SqlWriteValue.From(true))} : [])
                 .Concat(summaryLeaves ? rows.Select(row => new SqlWriteExpectation(new(SqlWriteEntity.Position,
                     row.PositionId, "summary_supplier_leaf"), SqlWriteValue.From(true))) : [])
                 .Concat(facts is null ? [] : facts.Select(f=>new SqlWriteExpectation(
@@ -524,6 +543,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, schema32Fixture: true,
             materialSupplier: materialSupplier || materialInvoiceFact, materialInvoiceFact: materialInvoiceFact);
         RequireSummaryLeaves(connection, transaction, token);
+        RequireOrdinaryComponentBatch(connection,transaction,token);
         if (materialSupplier)
         {
             if(!soleDirectoryChoiceRead)SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
@@ -787,6 +807,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, FixtureNonce is not null,
             materialSupplier || materialInvoiceFact, materialInvoiceFact);
         RequireSummaryLeaves(connection, transaction, default);
+        RequireOrdinaryComponentBatch(connection,transaction,default);
         SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
         if (materialGroup is not null) materialGroup.RequireCurrent(connection, transaction);
         supplierTransition?.RequireCurrent(connection, transaction, after: false, default);
@@ -817,6 +838,111 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         SqlWriteReceipt receipt, int capturedChoiceCount) =>
         field == SqlProcurementField.Supplier && fixtureNonce is not null && capturedChoiceCount > 0 &&
         receipt.Changes.Any(change => !change.Before.Equals(change.After));
+
+    private static bool OrdinaryComponentOriginal(SqlProcurementFieldOriginal r) =>
+        SqlMaterialSupplierCreateCommand.CanReassignComponent(r) && r.Identity.ParentId is null &&
+        r.MaterialCompanyId is null && r.LegalOwner is null && r.LegalBase is null &&
+        string.IsNullOrEmpty(r.DocumentLockedBy) && r.DocumentLockedAt is null;
+
+    private static bool OrdinaryComponentBatchShape(IReadOnlyList<SqlProcurementFieldOriginal> rows,int maximum=MaxPositions) =>
+        rows.Count>=2 && rows.Count<=maximum && rows.Select(r=>r.PositionId).Distinct().Count()==rows.Count &&
+        rows.Select(r=>r.ProcurementId).Distinct().Count()==rows.Count &&
+        rows.All(r=>OrdinaryComponentOriginal(r) && r.ContractId==rows[0].ContractId && r.ProtocolEpoch==rows[0].ProtocolEpoch &&
+            r.Identity.ObjectId==rows[0].Identity.ObjectId && r.Identity.Form.Equals(rows[0].Identity.Form));
+
+    internal static bool CanAssignOrdinaryExistingComponentBatch(IReadOnlyList<SqlProcurementFieldOriginal> rows) =>
+        OrdinaryComponentBatchShape(rows);
+
+    // Called inside the same published Materials Snapshot, only for the existing
+    // component candidates. Absence from the returned set is a refusal, never
+    // permission to drop that row when the user explicitly selects it.
+    internal static IReadOnlySet<long> ReadOrdinaryComponentSupplierEligibility(SqlConnection connection,SqlTransaction transaction,
+        IEnumerable<SqlProcurementFieldOriginal> originals,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(connection,transaction);
+        var candidates=originals.Where(OrdinaryComponentOriginal).Take(MaxOwnedPositions+1).ToArray();
+        if(!OrdinaryComponentBatchShape(candidates,MaxOwnedPositions))return new HashSet<long>();
+        using var command=new SqlCommand {Connection=connection,Transaction=transaction};
+        BindOrdinaryComponentBatchProbe(command,candidates,writing:false,projection:true);
+        return ReadOrdinaryComponentMatches(command,candidates,token);
+    }
+
+    // Existing supplier ReadCurrent may admit genuine stage copies on source
+    // rows. Never borrow that broader evidence for this new multi-component
+    // capability. Reuse the independent first-supplier component owner
+    // predicate, which does not include a procurement-absence requirement.
+    internal static void BindOrdinaryComponentBatchProbe(SqlCommand command,
+        IReadOnlyList<SqlProcurementFieldOriginal> rows,bool writing,bool projection=false)
+    {
+        if (projection && writing || !OrdinaryComponentBatchShape(rows,projection?MaxOwnedPositions:MaxPositions))
+            throw new SqlWriteDependencyException("Exact independent component supplier batch required.");
+        var hint=writing?" WITH (HOLDLOCK)":"";
+        var predicate=SqlPlainPositionRead.MaterialSupplierCreateOwnerWithComponents;
+        if (writing)
+        {
+            // Fence precisely the same relationship/history predicates, not an
+            // unrelated revision or metadata range. The existing state scope
+            // owns the active archive marker, like the other material writers.
+            foreach(var alias in new[]{"dbo.positions cp","dbo.positions linked","dbo.contracts d","dbo.positions ch",
+                "dbo.act_lines al","dbo.shipment_lines sl","dbo.movements m","dbo.agreement_migration_links ml"})
+                predicate=predicate.Replace(alias,alias+hint,StringComparison.Ordinal);
+        }
+        command.CommandText=$"""
+            SELECT p.id FROM @componentPairs.nodes('/pairs/p') AS selected(n)
+            JOIN dbo.positions p{hint} ON p.id=selected.n.value('(@id)[1]','bigint')
+                AND p.parent_id=selected.n.value('(@parent)[1]','bigint')
+            JOIN dbo.systems sy{hint} ON sy.id=p.system_id
+            JOIN dbo.contracts c{hint} ON c.id=sy.contract_id
+            JOIN dbo.objects o{hint} ON o.id=c.object_id
+            JOIN dbo.procurement pr{hint} ON pr.position_id=p.id AND pr.id=selected.n.value('(@procurement)[1]','bigint')
+            WHERE c.id=@componentContract AND c.object_id=@componentObject AND p.parent_id IS NOT NULL
+                AND (c.locked_by IS NULL OR DATALENGTH(c.locked_by)=0) AND c.locked_at IS NULL
+                AND sy.stage_sys_src IS NULL
+                AND NOT EXISTS(SELECT 1 FROM dbo.systems linkedSystem{hint} WHERE linkedSystem.stage_sys_src=sy.id)
+                {predicate}
+            OPTION (FORCE ORDER, LOOP JOIN, MAXDOP 1);
+            """;
+        command.Parameters.Add("@componentContract",SqlDbType.BigInt).Value=rows[0].ContractId;
+        command.Parameters.Add("@componentObject",SqlDbType.BigInt).Value=rows[0].Identity.ObjectId;
+        command.Parameters.Add("@componentPairs",SqlDbType.Xml).Value=new XElement("pairs",rows.Select(r=>
+            new XElement("p",new XAttribute("id",r.PositionId),new XAttribute("parent",r.NativeParentId!.Value),
+                new XAttribute("procurement",r.ProcurementId)))).ToString(SaveOptions.DisableFormatting);
+    }
+
+    private void RequireOrdinaryComponentBatch(SqlConnection connection,SqlTransaction transaction,CancellationToken token)
+    {
+        if (!IsOrdinaryComponentSupplierBatch)return;
+        if (!ReferenceEquals(transaction.Connection,connection) ||
+            transaction.IsolationLevel is not (IsolationLevel.ReadCommitted or IsolationLevel.Snapshot))
+            throw new InvalidOperationException("Exact component supplier owner transaction required.");
+        using var command=new SqlCommand {Connection=connection,Transaction=transaction};
+        BindOrdinaryComponentBatchProbe(command,originals,transaction.IsolationLevel==IsolationLevel.ReadCommitted);
+        if (ReadOrdinaryComponentMatches(command,originals,token).Count!=originals.Length)
+            throw new SqlWriteDependencyException("Component procurement, parent, independent owner or history changed.");
+    }
+
+    private static HashSet<long> ReadOrdinaryComponentMatches(SqlCommand command,
+        IReadOnlyList<SqlProcurementFieldOriginal> originals,CancellationToken token)
+    {
+        using var cancellation=SqlReadCancellation.Register(command,token);
+        using var reader=SqlReadCancellation.ExecuteReader(command,token);
+        return DecodeOrdinaryComponentMatches(reader,originals,token);
+    }
+
+    internal static HashSet<long> DecodeOrdinaryComponentMatches(System.Data.Common.DbDataReader reader,
+        IReadOnlyList<SqlProcurementFieldOriginal> originals,CancellationToken token)
+    {
+        if(reader.FieldCount!=1)throw new InvalidDataException("Unexpected independent component batch result shape.");
+        var selected=originals.Select(o=>o.PositionId).ToHashSet();var matched=new HashSet<long>();
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            var id=SqlInteger.ReadInt64(reader,0);
+            if(!selected.Contains(id)||!matched.Add(id))throw new SqlWriteDependencyException("Ambiguous independent component batch proof.");
+        }
+        if(reader.NextResult())throw new InvalidDataException("Unexpected independent component batch result.");
+        return matched;
+    }
 
     internal bool IsMaterialInvoiceFact => materialInvoiceFact;
     internal bool IsMaterialSupplier => materialSupplier;
@@ -871,7 +997,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         bool recordMaterialSupplier = false)
     {
         RequireIntent(intent);
-        var retained=summaryFacts is null ? null : SqlMaterialSupplierCreateCommand.ReadRetainedSupplierNative(connection,transaction,originals);
+        var retained=summaryFacts is null && !IsOrdinaryComponentSupplierBatch ? null :
+            SqlMaterialSupplierCreateCommand.ReadRetainedSupplierNative(connection,transaction,originals);
         var receipt=SqlProcurementFieldSql.Apply(connection, transaction, intent, originals);
         if(requestProof.Length!=0) SqlSupplierRequestProof.RequireCurrent(connection,transaction,checked((int)ContractId),requestProof);
         // The supplier ID can survive an audit trigger while its selected or
