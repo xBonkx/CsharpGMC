@@ -343,6 +343,50 @@ internal static class SqlPlainPositionRead
         return DecodeEligibleRows(reader,targets,(r,contract,id)=>DecodeEstimatePaletteRow(r,contract,id,budget,missingNotes.Contains(id)),token);
     }
 
+    // Only the optional full Materials opening may use this transport. The
+    // exact current company owner already excludes the NULL-company leg of
+    // the reader; retain the same legal scalar SQL and ineligible-row decoder.
+    internal static string CompanyMaterialNoteSql(string targets) => EstimateScalarSql(targets,"cost_note");
+    private static SqlNoteWriteBaseline? DecodeCompanyMaterialNote(SqlDataReader reader,long contract,long id,SqlFeedProjectionBudget budget) =>
+        TryReadEstimateScalarOriginal(reader,contract,id,budget,"cost_note",null,allowIneligibleCompanyRoot:true);
+
+    internal static bool CanReadCompanyMaterialNotes(System.Data.Common.DbConnection conn,System.Data.Common.DbTransaction tx,
+        Guid? epoch,IReadOnlyList<(long ContractId,long PositionId)> targets,CompanyRootExclusion? company) =>
+        ExactPaletteTargets(targets) && company?.ExcludesMaterials(conn,tx,epoch,targets)==true;
+
+    internal static IEnumerable<SqlNoteWriteBaseline> ReadSchema32CompanyMaterialNotes(
+        SqlConnection conn,SqlTransaction tx,IReadOnlyList<(long ContractId,long PositionId)> fullTargets,
+        SqlFeedProjectionBudget budget,CancellationToken token,CompanyRootExclusion company,Guid? expectedEpoch)
+    {
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        if(!CanReadCompanyMaterialNotes(conn,tx,expectedEpoch,fullTargets,company))
+            throw new ArgumentException("Exact company Materials note Snapshot required.");
+        token.ThrowIfCancellationRequested();
+        int packetSize=EstimatePalettePacketSize(conn,tx,expectedEpoch,fullTargets,company);
+        foreach(var chunk in fullTargets.Chunk(packetSize))
+        {
+            token.ThrowIfCancellationRequested();
+            if(!EstimatePaletteUsesJson(packetSize,chunk.Length))
+            {
+                foreach(var note in ReadSchema32Notes(conn,tx,chunk,token,budget,field:"cost_note",
+                    estimateScalarOnly:true,allowIneligible:true))yield return note;
+                continue;
+            }
+            // Reuse the bounded typed parameter and ordinal transport. The
+            // mask is unused for this field; no display value is inferred.
+            using var command=new SqlCommand(CompanyMaterialNoteSql(EstimatePaletteJsonSource),conn,tx);
+            BindEstimatePaletteJson(command,chunk,new int[chunk.Length]);
+            using var timing=GmcSmeta.Core.StartupTrace.MeasureElapsed("materials_company_note_json_sql");
+            using var cancellation=SqlReadCancellation.Register(command,token);
+            using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(command,token);
+            if(reader.FieldCount!=EstimateScalarBeforeOrdinal+1)
+                throw new InvalidDataException("Unexpected legal material note field count.");
+            var notes=DecodeEligibleRows(reader,chunk,(r,contract,id)=>
+                DecodeCompanyMaterialNote(r,contract,id,budget),token);
+            foreach(var note in notes.OfType<SqlNoteWriteBaseline>())yield return note;
+        }
+    }
+
     // Both transports keep exactly the same owner SQL, field layout and decoder.
     internal static string EstimatePaletteSql(string targets) => EstimateScalarSql(targets, "cost_color",
         ",CASE WHEN requested.mask=1 THEN p.note ELSE NULL END");
@@ -385,8 +429,8 @@ internal static class SqlPlainPositionRead
             throw new ArgumentException("Exact distinct displayed note targets required.", nameof(targets));
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         if(estimateScalarOnly && costText && field=="cost_note" && allowIneligible)
-            return ReadCore(conn,tx,targets,EstimateScalarSql("(VALUES {{targets}}) requested(contract_id,position_id,ordinal)",field),
-                (reader,contractId,positionId)=>TryReadEstimateScalarOriginal(reader,contractId,positionId,textBudget,field,null,allowIneligibleCompanyRoot:true),
+            return ReadCore(conn,tx,targets,CompanyMaterialNoteSql("(VALUES {{targets}}) requested(contract_id,position_id,ordinal)"),
+                (reader,contractId,positionId)=>DecodeCompanyMaterialNote(reader,contractId,positionId,textBudget),
                 null,token,allowIneligible:true).OfType<SqlNoteWriteBaseline>().ToArray();
         if (estimateScalarOnly)
             return ReadCore(conn, tx, targets,
