@@ -132,6 +132,7 @@ internal static class SqlSchema32StageTrashChecks
             extra.Parameters.Add("@object",SqlDbType.BigInt).Value=forgetB.Object;
             Check(SqlDmlCount.Execute(extra)==1,"missing second root");
         }
+        SqlTrashStoreEnvelopeChecks.RequirePostInsertMetadata(conn,tx,nonce,forgetB.Object);
         var trashA=SqlServerTrash.KeepContract(conn,tx,forgetA.Full,expectedObjectId:forgetA.Object);
         var trashB=SqlServerTrash.KeepObject(conn,tx,forgetB.Object);
         foreach(var f in new[]{forgetA,forgetB})

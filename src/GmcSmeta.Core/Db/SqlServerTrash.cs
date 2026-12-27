@@ -28,11 +28,12 @@ public static partial class SqlServerTrash
 
     internal static long KeepObject(SqlConnection conn, SqlTransaction tx, long objectId, string? reviewedSnapshot)
     {
-        var name = ScalarText(conn, tx,
-            "SELECT name FROM dbo.objects WHERE id=@id", objectId) ?? "";
         var dump = BuildObjectDump(conn, tx, objectId, out var currentSnapshot);
         if (reviewedSnapshot is not null && reviewedSnapshot != currentSnapshot)
             throw new DBConcurrencyException("Содержимое или реквизиты папки изменились после подтверждения. Удаление отменено.");
+        // The labels must describe the very same native row as the stored payload.
+        var header = ((List<Dictionary<string, object?>>)dump["objects"]!).Single();
+        var name = header["name"] as string ?? "";
         return Store(conn, tx, "object", name, name, dump).Id;
     }
 
@@ -288,12 +289,16 @@ public static partial class SqlServerTrash
         }
         using var cmd = new SqlCommand(
             """
-            DECLARE @created TABLE(id bigint NOT NULL);
+            DECLARE @created TABLE(id bigint NOT NULL, deleted_at datetime2(7) NOT NULL);
             INSERT dbo.trash (kind,title,object_name,[rows],deleted_at,deleted_by,data)
-            OUTPUT INSERTED.id INTO @created VALUES (@kind,@title,@object,@rows,@at,@by,@data);
-            SELECT t.id FROM dbo.trash t JOIN @created c ON c.id=t.id
-            WHERE t.kind=@kind AND t.[rows]=@rows
-                AND CONVERT(varbinary(max),t.data)=CONVERT(varbinary(max),@data);
+            OUTPUT INSERTED.id,INSERTED.deleted_at INTO @created VALUES (@kind,@title,@object,@rows,@at,@by,@data);
+            SELECT c.id AS id FROM dbo.trash t JOIN @created c ON c.id=t.id
+            WHERE t.[rows]=@rows AND t.deleted_at=c.deleted_at
+                AND DATALENGTH(t.kind)=DATALENGTH(@kind) AND CONVERT(varbinary(max),t.kind)=CONVERT(varbinary(max),@kind)
+                AND DATALENGTH(t.title)=DATALENGTH(@title) AND CONVERT(varbinary(max),t.title)=CONVERT(varbinary(max),@title)
+                AND DATALENGTH(t.object_name)=DATALENGTH(@object) AND CONVERT(varbinary(max),t.object_name)=CONVERT(varbinary(max),@object)
+                AND DATALENGTH(t.deleted_by)=DATALENGTH(@by) AND CONVERT(varbinary(max),t.deleted_by)=CONVERT(varbinary(max),@by)
+                AND DATALENGTH(t.data)=DATALENGTH(@data) AND CONVERT(varbinary(max),t.data)=CONVERT(varbinary(max),@data);
             """, conn, tx);
         cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 16).Value = kind;
         cmd.Parameters.Add("@title", SqlDbType.NVarChar, -1).Value = title;
@@ -302,7 +307,14 @@ public static partial class SqlServerTrash
         cmd.Parameters.Add("@at", SqlDbType.DateTime2).Value = DateTime.Now;
         cmd.Parameters.Add("@by", SqlDbType.NVarChar, 64).Value = ChangeLog.CurrentUser;
         cmd.Parameters.Add("@data", SqlDbType.NVarChar, -1).Value = payload;
-        return (SqlInteger.RequireInt64(cmd.ExecuteScalar()), payload);
+        using var r = cmd.ExecuteReader();
+        if (r.FieldCount != 1 || r.GetName(0) != "id" || r.GetFieldType(0) != typeof(long) ||
+            !r.Read() || r.IsDBNull(0))
+            throw new DBConcurrencyException("Не подтверждена сохранённая запись корзины.");
+        var id = r.GetInt64(0);
+        if (id <= 0 || r.Read() || r.NextResult())
+            throw new DBConcurrencyException("Неоднозначный результат сохранения в корзину.");
+        return (id, payload);
     }
 
     // Keep the existing SHA-256 of exact UTF-8 JSON bytes. A stateful writer
@@ -386,13 +398,5 @@ public static partial class SqlServerTrash
         while (r.Read())
             result.Add(SqlInteger.ReadInt64(r, 0));
         return result;
-    }
-
-    private static string? ScalarText(SqlConnection conn, SqlTransaction tx, string sql, long id)
-    {
-        using var cmd = new SqlCommand(sql, conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-        var value = cmd.ExecuteScalar();
-        return value is null or DBNull ? null : Convert.ToString(value, CultureInfo.InvariantCulture);
     }
 }
