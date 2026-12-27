@@ -35,6 +35,7 @@ internal static class Program
         if (args is ["--company-supplier-menu-check"]) return CompanySupplierMenuChecks.Run();
         if (args is ["--runtime-independent-material-price-parity-check"]) return RuntimeIndependentMaterialPriceParityChecks.Run();
         if (args is ["--runtime-materials-palette-reuse-check",var paletteReuseManifest]) return RuntimeMaterialsPaletteReuseChecks.Run(paletteReuseManifest);
+        if (args is ["--runtime-materials-company-exclusion-check",var companyExclusionManifest]) return RuntimeMaterialsCompanyExclusionChecks.Run(companyExclusionManifest);
         if (args is ["--runtime-finalqa-kp-copy-check"]) return RuntimeFinalQaKpCopyChecks.Run();
         if (args is ["--runtime-finalqa-excel-admission-check"]) return RuntimeFinalQaExcelAdmissionChecks.Run();
         if (args is ["--runtime-finalqa-identity-escape-check",var escapeManifest]) return RuntimeFinalQaIdentityEscapeChecks.Run(escapeManifest);
