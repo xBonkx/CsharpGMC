@@ -22,13 +22,13 @@ internal static class RuntimeTwinTotalsInputChecks
     private static void Need(bool ok,string reason){if(!ok)throw new InvalidOperationException("TWIN_TOTALS_INPUT: "+reason);}
     private static object? Get(object o,string name)=>o.GetType().GetField(name,Members)?.GetValue(o)??o.GetType().GetProperty(name,Members)?.GetValue(o);
     private sealed record Cell(string Key,string Column,SqlTotalsArticle Article,decimal Input);
-    private sealed record Native(SqlTotalsArticleOriginal Original,SqlWriteFeedCursor Cursor,string Collateral,long Journal);
-    private static Native Read(string cs,string nonce,IReadOnlySet<string> allowed)
+    internal sealed record Native(SqlTotalsArticleOriginal Original,SqlWriteFeedCursor Cursor,string Collateral,long Journal);
+    internal static Native Read(string cs,string nonce,IReadOnlySet<string> allowed,bool includeTransportNote=false)
     {
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
         var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);
-        var original=SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,Document,"kp");
+        var original=SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,Document,"kp",includeTransportNote:includeTransportNote);
         using var cmd=new SqlCommand("""
             SELECT c.* FROM dbo.contracts c WHERE c.id=@doc AND c.kind=N'kp' AND c.company_id=2
                 AND c.locked=0 AND c.stage_of IS NULL AND c.agreement_id IS NULL AND c.base_contract_id IS NULL
