@@ -254,6 +254,16 @@ internal static partial class SqlKpCopyUndoSql
         return ReadSchemaEligibility(conn, tx, token, out _);
     }
 
+    // Same exact metadata proof as publication and actual Undo, but within
+    // the idle administrative transaction. This is diagnostic, not consent
+    // to remove any particular copy or a reason to block safe creation.
+    internal static bool IsAdministrativeSchemaEligible(SqlConnection conn, SqlTransaction tx)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.ReadCommitted)
+            throw new InvalidOperationException("KP copy activation requires the administrative transaction.");
+        return ReadSchemaEligibility(conn, tx, default, out _);
+    }
+
     internal static bool RequireSchema(SqlConnection conn,SqlTransaction tx)
     {
         if(!ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.Serializable)

@@ -22,6 +22,26 @@ internal static class SqlRuntimeObjectCreateUpgrade
         string deployment, Guid epoch) =>
         EnableKind(conn, tx, target, deployment, epoch, SqlSystemCopyCommand.FixtureKind, ReviewedSystemShape);
 
+    internal static bool EnableKpCopy(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch, out bool undoSchemaEligible)
+    {
+        bool eligible = false;
+        var added = EnableKind(conn, tx, target, deployment, epoch, SqlKpCopyCommand.FixtureKind,
+            (c, t) =>
+            {
+                if (!HasExactGeneratedIdentitySlot(c, t))
+                    throw new InvalidOperationException("Не подтверждён защищённый журнал копирования КП; манифест не изменён.");
+                SqlKpCopyCommand.RequireActivationPrerequisites(c, t);
+                // A missing destructive-route prerequisite must not prohibit
+                // a safe creation. Report it separately, using the same full
+                // schema proof as the native own-Undo route.
+                eligible = SqlKpCopyUndoSql.IsAdministrativeSchemaEligible(c, t);
+                return true;
+            });
+        undoSchemaEligible = eligible;
+        return added;
+    }
+
     internal static bool EnableRateTransfer(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch) =>
         EnableKind(conn, tx, target, deployment, epoch, SqlServerRateTransfer.OwnedCommand.FixtureKind,

@@ -14,6 +14,27 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
     internal const string FixtureKind = "fixture32_kp_copy";
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
+    // The creation path seeks the physical source and destination, the
+    // destination object's membership and the new KP's incoming legal/stage
+    // edges. Undo has a different, stricter proof for deleting the whole graph.
+    internal static void RequireActivationPrerequisites(SqlConnection conn, SqlTransaction tx)
+    {
+        var ranges = SqlAdministrativeLeadingRanges.BuildMissingTypedRangeProof(
+        [
+            ("contracts","id",127,true), ("objects","id",127,true), ("companies","id",127,true),
+            ("systems","id",127,true), ("positions","id",127,true), ("meta","key",231,true),
+            ("contracts","object_id",127,false), ("contracts","base_contract_id",127,false),
+            ("contracts","stage_of",127,false), ("agreement_migration_links","document_id",127,false),
+            ("systems","contract_id",127,false), ("positions","system_id",127,false)
+        ], minimumNvarcharBytes:128);
+        using var probe = new SqlCommand(ranges, conn, tx) { CommandTimeout = 5 };
+        var missing = probe.ExecuteScalar();
+        if (missing is not null)
+            throw new SqlWriteDependencyException(missing is string key
+                ? $"Не подтверждён пригодный ведущий индекс {key}; манифест не изменён."
+                : "Не подтверждены нативные индексы копирования КП; манифест не изменён.");
+    }
+
     internal sealed record Basis(SqlKpCopySourceSnapshot.Evidence Source, SqlEmptyKpCreateCommand.Basis Destination,
         DocRow SourceDocument)
     {
