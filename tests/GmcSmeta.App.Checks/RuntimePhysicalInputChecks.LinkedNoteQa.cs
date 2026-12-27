@@ -23,7 +23,7 @@ internal static partial class RuntimePhysicalInputChecks
     private static LinkedNoteFixture LinkedNoteTarget()=>Environment.GetEnvironmentVariable(LinkedNoteQaFlag) switch
     {
         "idle"=>new("GmcSmetaPilot_TxMeasure_20261228LinkedNoteIdle1",new("72d23e31-b272-486c-b834-fef62564dc41"),"d70b5b2a9d724e88aed3e9f663a7f382",new("8bc5f5fd-d8bd-41a0-af03-b73fdfdb0255"),false),
-        "after-quantity"=>new("GmcSmetaPilot_TxMeasure_20261228LinkedQtyNote1",new("eebf6020-7388-4dd1-a752-2d841060489f"),"3782e20b44bb4fa1b236cbedb930c378",new("bf3540a3-0224-4c6e-afae-a08630b57048"),true),
+        "after-quantity"=>new("GmcSmetaPilot_TxMeasure_20261228LinkedQtyNote2",new("536edb97-63b4-4cbf-86a9-990444a87c2e"),"c97894f9a9ef4fd68a66b7c4970cd85a",new("dd2e2713-d3b3-4056-a4ea-518bac4a481b"),true),
         _=>throw new InvalidOperationException("Unknown exact linked note QA mode")
     };
     private static void LinkedNoteNeed(bool condition,string cause)
@@ -139,13 +139,26 @@ internal static partial class RuntimePhysicalInputChecks
             void Verify((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,bool quantity,bool inverse)
             {
                 var receipt=SqlWriteReceipt.RequireConfirmed(session,step.Command.Intent,step.Result);
-                LinkedNoteNeed(!step.Result.AlreadyRecorded&&receipt.GeneratedIdentity is null&&(quantity?
-                    step.Command.Adapter is SqlEstimateIdentityCommand&&receipt.Changes.Count==2&&receipt.Changes.All(c=>c.Target==qty?
+                Console.WriteLine($"LINKED_NOTE_RECEIPT writer={step.Command.Adapter.GetType().Name} quantity={quantity} inverse={inverse} changes={receipt.Changes.Count} fields={string.Join('|',receipt.Changes.Select(c=>c.Target.Field))} artifact_bytes={receipt.GeneratedIdentity?.Length??0}");
+                LinkedNoteNeed(!step.Result.AlreadyRecorded&&(quantity?
+                    step.Command.Adapter is SqlEstimateIdentityCommand quantityCommand&&quantityCommand.MatchesCompanyQuantityArtifact(receipt)&&receipt.Changes.Count==2&&receipt.Changes.All(c=>c.Target==qty?
                         c.Before.MatchesNative(inverse?2.25d:1d)&&c.After.MatchesNative(inverse?1d:2.25d):c.Target==qtyKey&&c.Before.Value is null&&c.After.Value is null):
-                    step.Command.Adapter is SqlSchema32NoteCommand&&receipt.Changes is [var change]&&change.Target==noteTarget&&
+                    receipt.GeneratedIdentity is null&&step.Command.Adapter is SqlSchema32NoteCommand&&receipt.Changes is [var change]&&change.Target==noteTarget&&
                     change.Before.Equals(inverse?afterNote:beforeNote)&&change.After.Equals(inverse?beforeNote:afterNote)),"exact actual own receipt not another writer or replay");
                 using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
-                RuntimeInlineGroupedStageChecks.VerifyJournal(conn,null,session,step.Command.Intent,step.Result);
+                using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+                RuntimeInlineGroupedStageChecks.VerifyJournal(conn,tx,session,step.Command.Intent,step.Result);
+                if(quantity)
+                {
+                    var adapter=(SqlEstimateIdentityCommand)step.Command.Adapter;
+                    var artifact=receipt.GeneratedIdentity!;
+                    var proof=adapter.DecodeProof(artifact,new(step.Command.Intent));
+                    var oldCatalog=rawA["catalog_item_id"] is {} catalog?Convert.ToInt64(catalog):(long?)null;
+                    LinkedNoteNeed(proof.Count==1&&proof.TryGetValue(LinkedNoteA,out var delta)&&delta.Before==oldCatalog&&delta.After==oldCatalog&&
+                        SqlWriteGeneratedIds.ReadPayload(conn,tx,step.Command.Intent,artifact.Length,default) is {} durable&&durable.AsSpan().SequenceEqual(artifact),
+                        "exact native persisted catalog artifact unchanged for own quantity/inverse");
+                }
+                tx.Commit();
                 LinkedNoteNeed(journal.Add(step.Command.Intent.OperationId),"unique own operation");
             }
             ClaimChaos(document,fixture.AfterQuantity?131:130);Window.GetWindow(page)?.Activate();
