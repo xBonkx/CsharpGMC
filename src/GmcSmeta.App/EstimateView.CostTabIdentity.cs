@@ -294,8 +294,10 @@ public partial class EstimateView
     {
         using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_capture");
         Func<string,IDisposable?>? phase=timing is null?null:GridEditInteraction.MeasureEstimateRowInputPhase;
-        return RootInput.Capture(source,command,id,currentNumber??MixedRootNumber(mode,id,field),
-            field==OrdinaryRootNoteField(mode)?MixedRootNote(mode,id):null,phase:phase);
+        var text=field==OrdinaryRootNoteField(mode)?MixedRootNote(mode,id):
+            mode=="estimate" && field=="cost_color" && command.Adapter is SqlSchema32NoteCommand {IsDirectEstimateColor:true} ?
+                _scopedCells?.AdditionalText.GetValueOrDefault((id,field)) : null;
+        return RootInput.Capture(source,command,id,currentNumber??MixedRootNumber(mode,id,field),text,phase:phase);
     }
 
     // Owned by the document/cursor and the actual FIFO slots, not the most
@@ -379,6 +381,7 @@ public partial class EstimateView
     {
         using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_prefix");
         if(_scopedEstimateIdentity is not {} source || !OrdinaryMixedRootLane(burst,source,mode) ||
+            mode!="estimate" && HasDirectColorPrefix(burst) ||
             burst.SupersededOwnRead is {} lease && (!InputVisitCurrent(lease) || lease.Count<1 || lease.Count>burst.Accepted.Count))return null;
         if(AcceptedRootProofOwner(burst,source) is not null)
             return CurrentAcceptedRootProof(burst,source,confirmed);

@@ -179,6 +179,13 @@ public partial class EstimateView
                 FinancialRootOriginVisit=financialRoot && mode=="estimate" ? _scopedEstimateVisit : null,
                 FinancialReservations=financialRoot ? new() : null, LastFinancialReservation=financialRoot ? new() : null,
                 FinancialTextReservations=financialRoot ? new() : null };
+        // The visible editor is checked again immediately before accepting
+        // the ticket. Background preparation thereafter owns the actual
+        // sealed native reservation, not the radio button.
+        bool WriterOwner()=>cross?.Sealed==true && financialReservation is {} slot
+            ? ReferenceEquals(identity,_scopedEstimateIdentity) && session==_scopedSession &&
+              FinancialRootBasisCurrent(basis!,mode) && CrossFinancialSealedSlotCurrent(burst,basis!,mode,slot,grid,row,source)
+            : Owner();
         int reservedBefore=FinancialRootSlotCount(burst);
         ContractCellSaveQueue queue;
         using(GridEditInteraction.MeasureInputPhase(grid,"company_queue_get_or_create"))
@@ -306,7 +313,7 @@ public partial class EstimateView
             try
             {
                 await prior;
-                if((linkedQty is not null || linkedPrice is not null || financialRoot) && (!Owner() || _serverConflict || _scopedUnresolved is not null || _scopedQueue?.Blocked==true))
+                if((linkedQty is not null || linkedPrice is not null || financialRoot) && (!WriterOwner() || _serverConflict || _scopedUnresolved is not null || _scopedQueue?.Blocked==true))
                     throw new SqlWriteDependencyException("The linked price reservation no longer owns its snapshot.");
                 var original = commandBasis?.Original;
                 SqlFinancialGraphCommand? predecessor=null;
@@ -346,7 +353,7 @@ public partial class EstimateView
                     else if (original is not null)
                         original = ((SqlFinancialGraphCommand)previous.Command.Adapter).Advance(session,result);
                 }
-                if((linkedQty is not null || linkedPrice is not null || financialRoot) && (!Owner() ||
+                if((linkedQty is not null || linkedPrice is not null || financialRoot) && (!WriterOwner() ||
                     !ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode,reserved:true)))
                     throw new SqlWriteDependencyException("The linked price reservation no longer owns its snapshot.");
                 var prepared = await Task.Run(() =>
@@ -400,7 +407,7 @@ public partial class EstimateView
                     }
                     return outcome=>NotifyPendingCellOutcome(preview,outcome);
                 }
-                if (!Owner() || !ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode, reserved:true) ||
+                if (!WriterOwner() || !ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode, reserved:true) ||
                     !ScopedQueueIntentCurrent(prepared,burst.Connection,nonce,cursor.ProtocolEpoch) ||
                     addressedLane && mode=="estimate" && burst.SupersededOwnRead is null && !CanAppendAddressedInputs(burst,prepared) ||
                     financialRoot && !CanAppendFinancialRootInputs(burst,prepared,id,field) ||

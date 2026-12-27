@@ -1753,7 +1753,8 @@ public partial class EstimateView
         IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers, bool Unfiltered, string Nonce,
         SqlServerCostSummary.SummarySupplierWitness? ScalarSupplier = null);
 
-    private static SqlWritePreparedCommand PrepareScopedSummaryRateCommand(SummaryRateInput plan, string input, Guid session,bool protectFormula=false)
+    private static SqlWritePreparedCommand PrepareScopedSummaryRateCommand(SummaryRateInput plan, string input, Guid session,bool protectFormula=false,
+        bool independentGroupRates=false)
     {
         var rows = plan.MemberIds.Select(id => plan.Originals.Numbers[(id, plan.Field)]).ToArray();
         var operation = Guid.NewGuid();
@@ -1793,26 +1794,8 @@ public partial class EstimateView
         var command = group is null
             ? CreateDirectScopedRootNumber(plan.Nonce,rows[0],operation,session,input,directCostPrice:directRootPrice,estimateFormula:protectFormula,protectCostQuantity:true)
             : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(plan.Nonce, rows, operation, session,
-                    plan.MemberIds.ToDictionary(id => id, _ => input), Guid.NewGuid(), group, requireInEstimate: true);
-        return SqlWriteExecutor.Prepare(command.Intent, command);
-    }
-
-    private SqlWritePreparedCommand PrepareScopedSummarySupplierMarkup(ScopedSummaryInlineEdit edit, string input)
-    {
-        var row = edit.Row;
-        if (!IsScopedSummarySupplierMarkup(row, edit.Field) || !ScopedSummaryInlineAdmissionCurrent(edit) ||
-            edit.NumericOriginals is not { } originals ||
-            ScopedSummarySupplierWorkMembers(row, "markup", originals) is not { } supplierMembers)
-            throw new SqlWriteDependencyException("Недоступен точный состав группы поставщика для наценки.");
-
-        var percent = SummaryMarkupInput.Parse(input) ?? throw new ArgumentException("Недопустимая наценка.");
-        var pairs = SummaryNativeMarkupPairs(originals,edit.MemberIds);
-        // Full supplier membership is separate from the edited subset.
-        // Native cost is a dependency, not a write; the same proof survives Undo/Redo.
-        var group = SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(
-            pairs.Select(pair => pair.Sell).ToArray(), row.SupplierGroupKey!, supplierMembers);
-        var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(edit.Nonce, pairs,
-            Guid.NewGuid(), _scopedSession, percent, Guid.NewGuid(), group);
+                    plan.MemberIds.ToDictionary(id => id, _ => input), Guid.NewGuid(), group, requireInEstimate: true,
+                    independentSummaryMaterialPrice:independentGroupRates && plan.Column is ("m_uprice" or "m_ucost"));
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 
@@ -2525,7 +2508,7 @@ public partial class EstimateView
                 }
                 if (IsScopedSummaryRate(column))
                 {
-                    if(edit.IsComplexGroup && column is ("w_ucost" or "w_usell") && TryQueueSummaryGroupWork(edit,text) is bool grouped)
+                    if(edit.IsComplexGroup && TryQueueSummaryGroupWork(edit,text) is bool grouped)
                     {
                         e.Cancel=!grouped;
                         if(grouped)_scopedSummaryInlineEdit=null;
@@ -2557,24 +2540,20 @@ public partial class EstimateView
                     _ = SubmitScopedSummarySinglePriceAsync(edit, text, plan);
                     return;
                 }
-                if (column == "markup" && !IsScopedSummarySupplierMarkup(row, column))
+                if (column == "markup")
                 {
                     _scopedSummaryInlineEdit = null;
-                    _ = SubmitFinancialSummaryMarkupInputAsync(edit, text);
+                    _ = IsScopedSummarySupplierMarkup(row, column)
+                        ? SubmitSupplierSummaryMarkupInputAsync(edit, text)
+                        : SubmitFinancialSummaryMarkupInputAsync(edit, text);
                     return;
                 }
-                var prepared = column == "markup" ? PrepareScopedSummarySupplierMarkup(edit, text) :
-                    row.IsTransport ? PrepareScopedSummaryTransport(row, column, text) :
+                var prepared = row.IsTransport ? PrepareScopedSummaryTransport(row, column, text) :
                     originalEdit is { IdentityTextField: not null } ? PrepareScopedSummaryIdentityText(originalEdit, text) :
                     PrepareConfirmedMixedNumber("summary",row.PositionId,ScopedSummaryNumericField(column),text) ?? PrepareScopedSummaryNumeric(row,column,text);
                 var field = row.IsTransport ? SqlTotalsArticlePolicy.Column(ScopedSummaryTransportArticle(column)!.Value) :
-                    originalEdit?.IdentityTextField ?? (column == "markup" ? column : ScopedSummaryNumericField(column)!);
+                    originalEdit?.IdentityTextField ?? ScopedSummaryNumericField(column)!;
                 _scopedSummaryInlineEdit = null;
-                if (column == "markup")
-                {
-                    _ = SubmitPreparedSummaryMarkupAsync(edit, prepared, text, () => ScopedSummaryInlineAdmissionCurrent(edit));
-                    return;
-                }
                 if (column == "qty" && row.Kind == "pos" && row.MemberIds is [var position] && position == row.PositionId)
                 {
                     if (_scopedCellBurst?.CostTabOwner is not null ||

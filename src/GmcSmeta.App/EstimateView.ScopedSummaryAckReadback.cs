@@ -72,14 +72,19 @@ public partial class EstimateView
         foreach(var (adapter,receipt) in writes)
         {
             token.ThrowIfCancellationRequested();
-            if(adapter is not SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true} number ||
-                number.IndependentWorkOwner!=(oldOwner.CompanyId is null?null:oldOwner) ||
+            if(adapter is not SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} number ||
+                number.IndependentGroupOwner!=(oldOwner.CompanyId is null?null:oldOwner) ||
                 number.FixtureNonce!=nonce || number.Intent.ProtocolEpoch!=cursor.ProtocolEpoch || number.Intent.ClientSessionId!=session ||
                 receipt.ClientSessionId!=session || receipt.OperationId!=number.Intent.OperationId || receipt.RequestFingerprint!=number.Intent.RequestFingerprint ||
                 receipt.GeneratedIdentity is not null || !kinds.Contains(number.Kind) ||
                 !receipt.Changes.SequenceEqual(number.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) ||
-                !number.MatchesOwnedGroupComposition(receipt.Changes.Select(c=>c.Target.Id)) ||
-                receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position || c.Target.Field!=SqlPositionNumericPolicy.Column(number.Field) || !ids.Add(c.Target.Id)))return null;
+                !number.MatchesOwnedGroupComposition(number.PositionIds))return null;
+            var positions=number.PositionIds.ToHashSet();var column=SqlPositionNumericPolicy.Column(number.Field);
+            var formula=SqlPositionNumericPolicy.HasFormula(number.Field);var targetsSeen=new HashSet<SqlWriteTarget>();
+            if(positions.Count==0 || receipt.Changes.Count!=positions.Count*(formula?2:1) ||
+                receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position || !positions.Contains(c.Target.Id) ||
+                    !targetsSeen.Add(c.Target) || c.Target.Field!=column && (!formula || c.Target.Field!=SqlPositionNumericPolicy.FormulaTarget(number.Field))) ||
+                positions.Any(id=>!ids.Add(id)))return null;
             var targets=receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray();
             // A confirmed no-op has no notification; still require the real
             // complete journal continuation and the exact native membership/value.
@@ -96,10 +101,20 @@ public partial class EstimateView
         // own-only feed when an unrelated peer notification is present.
         try
         {
-            var updated=ReadSummaryWorkCells(conn,tx,nonce,new(document,cells,writes,SummaryGroupWork:true),cursor.ProtocolEpoch,
-                session,token,out var observed,out var independentlyVerified);
-            if(updated is null || !observed.SetEquals(ids) || !independentlyVerified && !writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand number &&
-                number.MatchesOrdinarySummaryWorkReadback(conn,tx,w.Receipt,updated.Numbers,token)))return null;
+            var work=writes.Where(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true}).ToArray();
+            var updated=cells;
+            if(work.Length!=0)
+            {
+                updated=ReadSummaryWorkCells(conn,tx,nonce,new(document,cells,work,SummaryGroupWork:true),cursor.ProtocolEpoch,
+                    session,token,out var observed,out var independentlyVerified);
+                if(updated is null || !observed.SetEquals(work.SelectMany(w=>((SqlPurchasePriceKeyCommand)w.Adapter).PositionIds)) ||
+                    !independentlyVerified && !work.All(w=>w.Adapter is SqlPurchasePriceKeyCommand number &&
+                        number.MatchesOrdinarySummaryWorkReadback(conn,tx,w.Receipt,updated.Numbers,token)))return null;
+            }
+            // Material group-only keys are independently verified, never
+            // promoted into the writable KP cell map on receipt publication.
+            if(writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryMaterialPriceGroup:true} number &&
+                !number.MatchesSummaryMaterialPriceReadback(conn,tx,w.Receipt,cells.Numbers,token)))return null;
             return (updated,new(cursor,oldOwner,session,nonce,writes,updated.Numbers));
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException)
@@ -140,7 +155,8 @@ public partial class EstimateView
         else if(pending is null && _scopedCellBurst is {SummaryGroupLane:not null} groupBurst &&
             ReferenceEquals(groupBurst.Document,document) && ReferenceEquals(groupBurst.Cursor,floor) &&
             groupBurst.Nonce==nonce && groupBurst.Connection==connection && CompleteGroupWorkReceipts(groupBurst) &&
-            groupBurst.Accepted.All(a=>kinds.Contains(a.Command.Adapter.Kind)))
+            groupBurst.Accepted.All(a=>kinds.Contains(a.Command.Adapter.Kind) &&
+                a.Command.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true}))
         {
             // Exact FIFO of complete native groups; never use the scalar-only sparse reader.
             writes=groupBurst.Accepted.Select(a=>(a.Command.Adapter,a.ConfirmedReceipt!)).ToArray();

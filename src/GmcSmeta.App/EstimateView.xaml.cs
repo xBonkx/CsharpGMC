@@ -953,11 +953,19 @@ public partial class EstimateView : UserControl
                 CanNavigateFinancialRootPassive(PassiveFinancialMode(target)) && _scopedCellBurst is {} financial)
             {
                 bool SameFinancialRow() => Owner() && CanNavigateFinancialRootPassive(PassiveFinancialMode(target)) &&
-                    ReferenceEquals(financial,_scopedCellBurst) && ReferenceEquals(grid,EstimateGrid) &&
+                    ReferenceEquals(financial,_scopedCellBurst) &&
                     grid.Items is System.ComponentModel.IEditableCollectionView items &&
-                    (!items.IsEditingItem || items.CurrentEditItem is EditableEstimateRow row &&
-                        financial.CompanyRows?.Contains(row.Id)==true && RowViewIndex.ByPositionId.TryGetValue(row.Id,out var own) &&
-                        ReferenceEquals(own,row));
+                    (!items.IsEditingItem ||
+                        ReferenceEquals(grid,EstimateGrid) && items.CurrentEditItem is EditableEstimateRow row &&
+                            financial.CompanyRows?.Contains(row.Id)==true && RowViewIndex.ByPositionId.TryGetValue(row.Id,out var own) &&
+                            ReferenceEquals(own,row) ||
+                        _financialRootPassive is {Active:true} cross && ReferenceEquals(financial,cross.Burst) &&
+                            cross.Target.Mode==mode && ReferenceEquals(grid,cross.Target.Grid) &&
+                            ReferenceEquals(grid.ItemsSource,cross.Target.Rows) &&
+                            items.CurrentEditItem is {} cost && GridSelectionScope.IsCurrentRow(grid,cost) &&
+                            (cost is MaterialsRow m && m.PositionId>0 && financial.CompanyRows?.Contains(m.PositionId)==true ||
+                             cost is SummaryRow sum && sum.MemberIds is [var member] && member==sum.PositionId &&
+                                financial.CompanyRows?.Contains(member)==true));
                 if(!SameFinancialRow() || !GridEditInteraction.FinishIdleRowEdit(grid,SameFinancialRow))return source;
             }
             return Owner() && !HasPendingTabWrite(target) ? null : source;
@@ -1034,11 +1042,14 @@ public partial class EstimateView : UserControl
         return false;
     }
 
-    private void CancelInactiveCostReads(string active,bool cleanTabMove=false)
+    private void CancelInactiveCostReads(string active,bool cleanTabMove=false,string? retainedFinancialMode=null)
     {
-        UpdateEstimateSearchActivity(active);
-        if (active != "summary" && !_summaryBusy) CancelSummaryRead();
-        if (active != "materials") CancelMaterialsRead(retainCompletedForSummary:cleanTabMove && active=="summary");
+        // An admitted native cost prefix has its own read/owner lifetime.
+        // Its already completed projection must not be retired by the
+        // normal inactive-tab cancellation before the observed move.
+        UpdateEstimateSearchActivity(retainedFinancialMode is null?active:"");
+        if (active != "summary" && retainedFinancialMode!="summary" && !_summaryBusy) CancelSummaryRead();
+        if (active != "materials" && retainedFinancialMode!="materials") CancelMaterialsRead(retainCompletedForSummary:cleanTabMove && active=="summary");
         if (active != "totals") CancelTotalsRead();
     }
 
@@ -1089,13 +1100,22 @@ public partial class EstimateView : UserControl
                 RefreshMaterialsAggregate();
             if (mode == "estimate" && accepted is not null) ShareCostPriceWithEstimate(accepted);
         }
-        CancelInactiveCostReads(mode,cleanTabMove:!passive && accepted is null && mode!=_visibleEstimateMode);
+        CancelInactiveCostReads(mode,cleanTabMove:!passive && accepted is null && mode!=_visibleEstimateMode,
+            retainedFinancialMode:_financialRootPassive is {Active:true} sourceFinancial &&
+                (passive || mode==_visibleEstimateMode) ? sourceFinancial.Target.Mode:null);
         var changing=mode!=_visibleEstimateMode && accepted?.BeginOwnMove is not null;
         var finish=changing ? accepted!.BeginOwnMove!(_visibleEstimateMode,mode) : null;
         if (changing && finish is null) return;
         var passiveFinish=passive?BeginFinancialRootPassiveMove(mode):null;
         if(passive && passiveFinish is null)return;
-        if(passive && mode!="estimate" && !ShowFinancialRootPassiveCover(_financialRootPassive!.Target.Panel))
+        // The unextended KP image already has its original exact scalar
+        // preview. A cost suffix may change that image (or another warm
+        // sibling); keep it covered until the normal authoritative reader,
+        // never publish cached numbers as a confirmed combined prefix.
+        bool coverFinancial=passive && (mode!="estimate" ||
+            _financialRootPassive!.Sealed && _financialRootPassive.Burst.FinancialReservations is {Count:>1});
+        if(coverFinancial && (FinancialRootPanel(mode) is not {} financialPanel ||
+            !ShowFinancialRootPassiveCover(financialPanel)))
         {
             passiveFinish?.Invoke(); // no observed move => old lease cannot authorize anything
             return;
@@ -1127,16 +1147,17 @@ public partial class EstimateView : UserControl
         else
         {
             LockedBar.Visibility = _estimate is { Locked: true } ? Visibility.Visible : Visibility.Collapsed;
-            TotalsFooterPanel.Visibility = _isContract ? Visibility.Collapsed : Visibility.Visible;
+            TotalsFooterPanel.Visibility = _isContract || coverFinancial || PassiveFinancialCovered(mode)
+                ? Visibility.Collapsed : Visibility.Visible;
         }
         if(passive)
         {
-            if(mode=="estimate")
+            if(mode=="estimate" && !coverFinancial)
             {
                 HideFinancialRootPassiveCover();
                 ResumeHiddenFinancialRootProjection();
             }
-            else TryStartFinancialRootCrossPaint();
+            else if(_financialRootPassive?.Sealed!=true)TryStartFinancialRootCrossPaint();
             return; // covered until the existing target projection proves the exact source image
         }
         if(PassiveFinancialCovered(mode))return;
@@ -1167,12 +1188,25 @@ public partial class EstimateView : UserControl
     private Border? _financialRootPassiveCoveredPanel;
     private bool _financialRootPassivePanelEnabled;
 
+    private Border? FinancialRootPanel(string mode)=>mode switch
+    {
+        "estimate"=>EstimateTablePanel,
+        "materials"=>MaterialsPanel,
+        "summary"=>SummaryPanel,
+        _=>null
+    };
+
     private bool PassiveFinancialCovered(string mode) =>
-        _financialRootPassiveCover is not null && _financialRootPassive?.Target.Mode==mode;
+        _financialRootPassiveCover is not null && _financialRootPassive is not null &&
+        ReferenceEquals(_financialRootPassiveCoveredPanel,FinancialRootPanel(mode));
 
     private bool ShowFinancialRootPassiveCover(Border panel)
     {
-        if(_financialRootPassiveCover is not null)return ReferenceEquals(_financialRootPassiveCoveredPanel,panel);
+        if(_financialRootPassiveCover is not null)
+        {
+            if(ReferenceEquals(_financialRootPassiveCoveredPanel,panel))return true;
+            HideFinancialRootPassiveCover();
+        }
         if(Content is not Grid layout)return false;
         var message=new TextBlock
         {
@@ -1189,6 +1223,7 @@ public partial class EstimateView : UserControl
         _financialRootPassiveCoveredPanel=panel;
         _financialRootPassivePanelEnabled=panel.IsEnabled;
         panel.SetCurrentValue(IsEnabledProperty,false);
+        if(ReferenceEquals(panel,EstimateTablePanel))TotalsFooterPanel.Visibility=Visibility.Collapsed;
         _financialRootPassiveCover=cover;
         layout.Children.Add(cover);
         return true;
@@ -1209,6 +1244,11 @@ public partial class EstimateView : UserControl
         _financialRootPassive=null;
         HideFinancialRootPassiveCover();
         if(cross?.Paint is {} paint) NotifyPendingCellOutcome(paint.Complete,PendingCellOutcome.Confirmed);
+        if(cross?.Sealed==true)
+        {
+            if(_visibleEstimateMode=="estimate" && !_isContract)TotalsFooterPanel.Visibility=Visibility.Visible;
+            UpdateEstimateSearchActivity(_visibleEstimateMode);
+        }
     }
 
     // Called only AFTER TryPublishAddressedCostReadback returned true.
@@ -1246,25 +1286,26 @@ public partial class EstimateView : UserControl
             _scopedCursor is not {IsPartial:false} cursor || !cursor.IsCompletedContinuationOf(passive.Burst.Cursor) ||
             passive.Burst.Nonce!=_scopedReadNonce || passive.Session!=_scopedSession ||
             _estimate is not {} document || document.ContractId!=passive.Burst.Document.ContractId)return;
-        if(_visibleEstimateMode=="estimate" || !PassiveFinancialCovered(_visibleEstimateMode))
+        var mode=_visibleEstimateMode;
+        if(mode=="estimate" || !PassiveFinancialCovered(mode))
         {ClearFinancialRootPassive();return;}
         bool Same(SqlWriteFeedCursor? c)=>c is not null && c.Version==cursor.Version && c.IsCompletedContinuationOf(cursor);
         bool ParentCurrent()=>ReferenceEquals(passive,_financialRootPassive) &&
             !_detached && !_serverConflict && !_saveAwaitingReadback && _saveError is null &&
             _scopedUnresolved is null && _scopedCellBurst is null && passive.Session==_scopedSession &&
             ReferenceEquals(document,_estimate) && ReferenceEquals(cursor,_scopedCursor) &&
-            _visibleEstimateMode==passive.Target.Mode && _publishedEstimateRevision==_serverRevision;
-        bool TargetCurrent()=>passive.Target.Mode=="materials"
+            _visibleEstimateMode==mode && _publishedEstimateRevision==_serverRevision;
+        bool TargetCurrent()=>mode=="materials"
             ? MaterialsPreparedCurrent && Same(_scopedMaterialsCursor) && ReferenceEquals(_scopedMaterialsCursor,_materialsFeedBasis) &&
                 Same(_materialsFeedObserved)
             : SummaryDisplayOwnerCurrent && Same(_scopedSummaryCursor) && ReferenceEquals(_scopedSummaryOwner,cursor) &&
                 ReferenceEquals(_scopedSummaryCursor,_summaryFeedBasis) && Same(_summaryFeedObserved) &&
                 _summaryPublishedAmounts is {} amounts && ReferenceEquals(amounts.Data,_costSummaryData) &&
                 ReferenceEquals(amounts,_summaryAggregateBaseline?.AmountSnapshot);
-        bool PublishedTerminalCurrent()=>passive.TerminalCost is {} terminal && ReferenceEquals(terminal.Cursor,cursor) &&
+        bool PublishedTerminalCurrent()=>mode==passive.Target.Mode && passive.TerminalCost is {} terminal && ReferenceEquals(terminal.Cursor,cursor) &&
             ReferenceEquals(terminal.Basis.Cursor,cursor) &&
             ReferenceEquals(terminal.Basis.Original.Graph,_scopedEstimateFinancial?.Original.Graph) &&
-            (passive.Target.Mode=="materials"
+            (mode=="materials"
                 ? ReferenceEquals(terminal.Cursor,_scopedMaterialsCursor) && ReferenceEquals(terminal.Basis,_scopedMaterialsFinancial) &&
                     ReferenceEquals(terminal.Data,_materialsData) && ReferenceEquals(terminal.Grid,MaterialsGrid)
                 : ReferenceEquals(terminal.Cursor,_scopedSummaryCursor) && ReferenceEquals(terminal.Basis,_scopedSummaryFinancial) &&
@@ -1286,7 +1327,7 @@ public partial class EstimateView : UserControl
             {
                 // Missing/retired cost publication retains the original
                 // authoritative one-load fallback behind the cover.
-                if(passive.Target.Mode=="materials")await LoadMaterialsAsync(force:true);
+                if(mode=="materials")await LoadMaterialsAsync(force:true);
                 else await LoadCostSummaryAsync(force:true);
                 if(!ReferenceEquals(passive,_financialRootPassive))return;
                 bool parent=ParentCurrent(),target=TargetCurrent();

@@ -34,7 +34,8 @@ public partial class EstimateView
         internal bool MatchesReceipt(ISqlWriteAdapter adapter, SqlWriteReceipt receipt) => adapter switch
         {
             SqlPurchasePriceKeyCommand number => number.MatchesOwnedReadback(receipt, Numbers),
-            SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } text => MatchesEstimateTextReceipt(text, receipt),
+            SqlSchema32NoteCommand text when text.IsDirectEstimateTextReadback || text.IsDirectEstimateColor =>
+                MatchesEstimateTextReceipt(text, receipt),
             _ => receipt.Changes.All(Matches)
         };
 
@@ -236,7 +237,7 @@ public partial class EstimateView
                 ReferenceEquals(_scopedIdentityCursor,cursor) && _scopedEstimateIdentity is { } historyIdentity &&
                 identityHistory.OwnLiteralCompanyQuantity(single.Receipt,_scopedSession,historyIdentity) is not null))
             return new(document,cells,[(single.Command.Adapter,single.Receipt)],SummaryGroupWork:single.HistoryOwnerCurrent &&
-                single.Command.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true} &&
+                single.Command.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} &&
                 OrdinaryEstimateMoneyOwner);
         if (_scopedCellBurst is not { Running: false } burst || _scopedConfirmedReadback is not null ||
             _scopedCellReadbacks.Count == 0 ||
@@ -583,7 +584,8 @@ public partial class EstimateView
         (readingOwn || !_refreshing && _reloadCancellation is null && burst.Arrival is null) &&
         (costMode is not null ? (reserved || _visibleEstimateMode == costMode) &&
             ((readingOwn ? burst.CostTabReadOwner ?? burst.CostTabOwner : burst.CostTabOwner)?.Invoke() == true ||
-                CrossFinancialRootModeCurrent(burst,costMode))
+                CrossFinancialRootModeCurrent(burst,costMode) ||
+                reserved && CrossFinancialSealedModeCurrent(burst,costMode))
                               : (reserved || _visibleEstimateMode == "estimate") && burst.CostTabOwner is null) &&
         ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null) && ScopedInlineNoteReady &&
         _publishedEstimateRevision == _serverRevision &&
@@ -958,7 +960,7 @@ public partial class EstimateView
         c.Adapter switch
         {
             SqlSchema32NoteCommand n => ReferenceEquals(n.Intent,c.Intent) &&
-                (n.IsSingleMaterialNote || n.IsDirectEstimateTextReadback),
+                (n.IsSingleMaterialNote || n.IsDirectEstimateTextReadback || n.IsDirectEstimateColor),
             SqlPurchasePriceKeyCommand n => ReferenceEquals(n.Intent,c.Intent) && n.IsOrdinaryInputLiteral,
             SqlTotalsArticleCommand n => ReferenceEquals(n.Intent,c.Intent) && !n.RequiresParentSeriesProof &&
                 c.Intent.Changes is [var change] && n.IsIndependentArticle(change.Target.Field),
@@ -1330,6 +1332,9 @@ public partial class EstimateView
             return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString,
             _inlineStagesOn ? _inlineStagesData : null);
+        if (HasDirectColorPrefix(burst) &&
+            (prepared.Adapter is not SqlPurchasePriceKeyCommand { IsOrdinaryInputLiteral: true } ||
+                !CanAppendIndependentRootInput(burst,prepared,"estimate"))) return false;
         if (CrossTabNoteEditor(burst,row,row.Id,field,"estimate") is {} noteArrival)
             return EnqueueScopedBurstInput(burst,row.Id,field,input,row.Source.Name,prepared,
                 ()=>field=="note"?BeginCrossTabEstimateNote(burst,row,noteArrival,prepared):BeginScopedPricePreview(row,field,input),estimateRow:row,noteHandoff:noteArrival);
@@ -2621,6 +2626,8 @@ public partial class EstimateView
     {
         if (_scopedCellBurst?.CrossNotesJoined==true) return false;
         if (_scopedCellBurst?.PurchasePair?.Projection?.MemberQuantity is not null) return false;
+        if (_scopedCellBurst is {} colorPrefix && HasDirectColorPrefix(colorPrefix) &&
+            !CanEditAfterDirectColor(colorPrefix,row,field)) return false;
         // A worker still proving its group has no FIFO ticket: don't let another
         // cell reserve ahead of it. Once admitted, the normal burst gate below applies.
         if (FinancialRootEditorReady(row,field,out _) || field=="note" && FinancialRootNoteEditorReady(row,out _,out _) ||
@@ -2941,6 +2948,7 @@ public partial class EstimateView
             var rows = ids.Select(id => originals.AdditionalText[(id, "cost_color")]).ToArray();
             var targets = ids.ToHashSet();
             var mark = RowColorPalette.Normalize(color);
+            if (TryQueueOrdinaryPhysicalColor(snapshot,rows,mark,groupKeys,systemIds,current,targetsCurrent)) return;
             var operation = Guid.NewGuid();
             var group = Guid.NewGuid();
             var session = _scopedSession;

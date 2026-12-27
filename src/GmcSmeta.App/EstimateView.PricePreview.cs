@@ -608,7 +608,8 @@ public partial class EstimateView
 
     // The click owns these physical IDs. A later selection never retargets
     // either the local paint or the prepared command.
-    private Action<PendingCellOutcome> BeginScopedColorPreview(IReadOnlySet<long> targets, string color)
+    private Action<PendingCellOutcome> BeginScopedColorPreview(IReadOnlySet<long> targets, string color,
+        EditableEstimateRow? physical = null)
     {
         ClearScopedColorPreviews();
         var settle = new List<Action<PendingCellOutcome>>();
@@ -618,7 +619,8 @@ public partial class EstimateView
         }
         try
         {
-            foreach (var row in EstimateGrid.Items.OfType<EditableEstimateRow>())
+            IEnumerable<EditableEstimateRow> rows=physical is null ? EstimateGrid.Items.OfType<EditableEstimateRow>() : [physical];
+            foreach (var row in rows)
             {
                 if (row.IsTypeHeader || row.IsPendingInsert) continue;
                 if (row.IsGroup ? !row.GroupMemberIds.All(targets.Contains)

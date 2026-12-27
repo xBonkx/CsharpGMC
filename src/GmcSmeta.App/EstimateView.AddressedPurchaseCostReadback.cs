@@ -64,7 +64,7 @@ public partial class EstimateView
         ScopedFinancialBasis parent,SqlWriteFeedCursor floor)
     {
         if(burst.CostTabOwner is not null || _financialRootPassive is not
-            {Active:true,Paint:not null,Prefix:{} prefix,TargetWriterOwner:not null} cross ||
+            {Active:true,Sealed:false,Paint:not null,Prefix:{} prefix,TargetWriterOwner:not null} cross ||
             !ReferenceEquals(cross.Burst,burst) || cross.Session!=_scopedSession ||
             cross.Target.Mode!=_visibleEstimateMode || !cross.Current ||
             !ReferenceEquals(parent,burst.FinancialRootBasis) ||

@@ -363,7 +363,8 @@ public static class SqlWriteExecutor
                 mixedProcurement.VerifyTerminalOwnedProcurement(conn, tx);
                 mixedProcurement.VerifyTerminalSummary(conn,tx,receipt);
             }
-            if (adapter is SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } estimateText)
+            if (adapter is SqlSchema32NoteCommand estimateText &&
+                (estimateText.IsDirectEstimateTextReadback || estimateText.IsDirectEstimateColor))
                 estimateText.VerifyTerminalEstimateText(conn, tx, receipt);
             if (adapter is SqlSchema32NoteCommand { IsMaterialNote: true } materialNote)
                 materialNote.VerifyTerminalMaterialNote(conn, tx, receipt);

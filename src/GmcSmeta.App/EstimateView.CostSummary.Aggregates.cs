@@ -839,8 +839,8 @@ public partial class EstimateView
             // search selector. All other views keep the aggregate-only route.
             var groupWorkContract=_contractId;
             bool ExactGroupDraft(SummaryMoneyDraft candidate) =>
-                candidate is {Complete:true,FixedDocument:true,Text:false,
-                    DisplayWriter:{Adapter:SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true} command} groupWriter} &&
+                candidate is {Complete:true,Text:false,
+                    DisplayWriter:{Adapter:SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} command} groupWriter} &&
                 ReferenceEquals(command.Intent,groupWriter.Intent) &&
                 ReferenceEquals(candidate.Inputs,groupWriter.Intent.Changes);
             var groupWorkDrafts=OrdinaryEstimateMoneyOwner && SameContractBasis() &&
@@ -853,6 +853,15 @@ public partial class EstimateView
                     groupBurst.Accepted.All(a=>GroupWorkAccepted(groupBurst,a) &&
                         _summaryMoneyDrafts.TryGetValue(a.Command.Intent.OperationId,out var own) && ExactGroupDraft(own) &&
                         ReferenceEquals(own.DisplayWriter,a.Command))) ? drafts : Array.Empty<SummaryMoneyDraft>();
+            // Actual admitted group commands (including a confirmed prefix)
+            // own their native scalar/key operands for the same calculator.
+            if(groupWorkDrafts.Length!=0 && _scopedCellBurst is {SummaryGroupLane:{ } acceptedLane} acceptedGroups)
+            {
+                var heldGroupCommands=acceptedGroups.Accepted.Select(a=>a.Command).ToArray();
+                series=heldGroupCommands;
+                seriesCurrent=()=>ReferenceEquals(acceptedGroups,_scopedCellBurst) && acceptedLane.Owner() &&
+                    acceptedGroups.Accepted.Count==heldGroupCommands.Length && heldGroupCommands.Select((w,i)=>ReferenceEquals(w,acceptedGroups.Accepted[i].Command)).All(x=>x);
+            }
             var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups,
                 bool SameMembers, ContractTotals? Contract, IReadOnlySet<long>? OutsideFolded,IReadOnlySet<long>? GroupWorkLeaves)>(() =>
             {
@@ -950,7 +959,7 @@ public partial class EstimateView
                 var knownDocument = stableDocument || computed.Contract is not null;
                 var textMoved = drafts.Any(d => d.Text);
                 bool cohortShown = computed.SameMembers && !textMoved;
-                // A work-only FIFO has stable membership. Keep the mounted
+                // The exact group FIFO has stable membership. Keep the mounted
                 // order until ACK even for monetary sorts so a new independent
                 // group can accept input; the complete authoritative view then
                 // reorders normally without stealing our active editor.
@@ -1004,8 +1013,8 @@ public partial class EstimateView
         internal void NotifyAggregateMoney()
         {
             // Physical group labels use the same publication/removal as
-            // aggregates. Notify their work columns as well as money.
-            if(GroupWorkLeaf(this))NotifyAggregateLeafWork();
+            // aggregates. Notify their rate columns as well as money.
+            if(GroupWorkLeaf(this))NotifyAggregateLeafRates();
             NotifyMoneyPreview();
         }
     }

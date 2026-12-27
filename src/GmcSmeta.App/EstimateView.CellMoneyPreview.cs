@@ -215,7 +215,9 @@ public partial class EstimateView
     {
         if(field is not ("qty" or "price") || edit is not {PreparedNumber:{} native} || edit.PositionId!=rowId ||
             edit.Field!=field || edit.Input!=input || _cellMoneyUnknown || _cellMoneyWorkerRunning ||
-            _scopedCellBurst is not {} burst || burst.Accepted.Count!=_cellMoneyEdits.Count+1 ||
+            _scopedCellBurst is not {} burst ||
+            // The one explicit color ticket has no monetary operand.
+            burst.Accepted.Count-(HasDirectColorPrefix(burst)?1:0)!=_cellMoneyEdits.Count+1 ||
             burst.Accepted[^1] is not {} accepted || accepted.Id!=rowId || accepted.Field!=field ||
             accepted.Command.Adapter is not SqlPurchasePriceKeyCommand || !PendingOrConfirmedPrice(accepted) ||
             accepted.Command.Intent.Changes.Count!=2 || !accepted.Command.Intent.Changes.Contains(native.Change) ||

@@ -414,6 +414,9 @@ public partial class EstimateView
         internal bool PaintAttempted;
         internal CrossFinancialRootPaint? Paint;
         internal bool Active;
+        // An observed move retires editor/paint admission, NOT the already
+        // accepted native reservations. Source grid/basis remains pinned.
+        internal bool Sealed;
         internal FinancialReservation? Prefix;
         internal Func<bool>? TargetWriterOwner;
     }
@@ -513,9 +516,21 @@ public partial class EstimateView
         if(mode is null || mode==_visibleEstimateMode || _scopedCellBurst is not {} burst ||
             !PassiveFinancialWriterCurrent(burst))return false;
         if(_financialRootPassive is {} existing)
-            return ReferenceEquals(existing.Burst,burst) && existing.Current && !existing.PaintAttempted &&
-                (mode=="estimate" && _visibleEstimateMode==existing.Target.Mode ||
-                 mode==existing.Target.Mode && _visibleEstimateMode=="estimate");
+        {
+            if(!ReferenceEquals(existing.Burst,burst) || !existing.Current)return false;
+            if(!existing.PaintAttempted)
+                return mode=="estimate" && _visibleEstimateMode==existing.Target.Mode ||
+                    mode==existing.Target.Mode && _visibleEstimateMode=="estimate";
+            // Do not move a separately pinned SELECT lease. The FIFO may
+            // still be preparing reserved slots; its owner must survive the
+            // synchronous, observed visit change.
+            return existing.Active && existing.Prefix is {} prefix &&
+                CrossFinancialReservationPrefix(burst,prefix,existing.Target.Mode) &&
+                burst.SupersededOwnRead is null && !_refreshing && _reloadCancellation is null &&
+                Content is Grid &&
+                (mode=="estimate" || mode==existing.Target.Mode ||
+                    CapturePassiveFinancialTarget(burst,mode) is not null);
+        }
         return _visibleEstimateMode=="estimate" && burst.FinancialRootOriginVisit==_scopedEstimateVisit &&
             ExactPassiveFinancialTarget(burst,mode) is not null &&
             Content is Grid;
@@ -539,7 +554,8 @@ public partial class EstimateView
                 ReferenceEquals(identity,_scopedEstimateIdentity) &&
                 ReferenceEquals(rows,EstimateGrid.ItemsSource) &&
                 PassiveFinancialTargetCurrent(burst,target,verifyIdle:state?.PaintAttempted!=true) &&
-                (state?.Paint?.Owner()??true) && (state?.TargetWriterOwner?.Invoke()??true);
+                (state?.Sealed==true || (state?.Paint?.Owner()??true) &&
+                    (state?.TargetWriterOwner?.Invoke()??true));
             var visits=new AcceptedCostVisits(()=>(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit),
                 page=>page=="estimate"?EstimateTablePanel.IsVisible:
                     page=="materials"?MaterialsPanel.IsVisible:SummaryPanel.IsVisible);
@@ -547,6 +563,10 @@ public partial class EstimateView
         }
         var finish=state.Visits.Begin(_visibleEstimateMode,mode,state.Owner);
         if(finish is null)return null;
+        // AcceptedCostVisits will fence any unobserved/foreign transition.
+        // Freeze the old editor before hiding it; its native source, receipt
+        // prefix and every individual writer still have the same owner.
+        if(state.Active)state.Sealed=true;
         _financialRootPassive=state;
         return finish;
     }
@@ -555,7 +575,7 @@ public partial class EstimateView
     // Only the mounted sibling's independently verified raw native row may
     // borrow it, and only after the combined canonical money paint is ready.
     private ScopedCellBurst? CrossFinancialRootOffer(string mode,ScopedFinancialBasis tab) =>
-        _financialRootPassive is {Active:true,Paint:not null} cross &&
+        _financialRootPassive is {Active:true,Sealed:false,Paint:not null} cross &&
         cross.Target.Mode==mode && _visibleEstimateMode==mode &&
         ReferenceEquals(tab,cross.Target.Basis) && cross.Current &&
         cross.Burst.Accepted.FirstOrDefault() is {} first && PendingOrConfirmedPrice(first)
@@ -580,6 +600,25 @@ public partial class EstimateView
     private bool CrossFinancialRootModeCurrent(ScopedCellBurst burst,string mode) =>
         _financialRootPassive is {Active:true} cross && ReferenceEquals(cross.Burst,burst) &&
         ReferenceEquals(CrossFinancialRootOffer(mode,cross.Target.Basis),burst);
+
+    private bool CrossFinancialSealedModeCurrent(ScopedCellBurst burst,string mode) =>
+        _financialRootPassive is {Active:true,Sealed:true,Prefix:{} prefix} cross &&
+        ReferenceEquals(cross.Burst,burst) && cross.Target.Mode==mode && cross.Current &&
+        CrossFinancialReservationPrefix(burst,prefix,mode);
+
+    private bool CrossFinancialSealedSlotCurrent(ScopedCellBurst burst,ScopedFinancialBasis tab,string mode,
+        FinancialReservation ticket,DataGrid grid,object row,object? items) =>
+        CrossFinancialSealedModeCurrent(burst,mode) && _financialRootPassive is {} cross &&
+        ReferenceEquals(cross.Target.Basis,tab) && ReferenceEquals(cross.Target.Grid,grid) &&
+        ReferenceEquals(cross.Target.Rows,items) && ReferenceEquals(grid.ItemsSource,items) &&
+        burst.FinancialReservations?.Any(r=>ReferenceEquals(r,ticket))==true &&
+        ReferenceEquals(burst.LastFinancialReservation?.GetValueOrDefault(ticket.Position),ticket) &&
+        GridSelectionScope.IsCurrentRow(grid,row) &&
+        (row is MaterialsRow material && mode=="materials" && material.PositionId==ticket.Position &&
+            material.Source is {} source && _materialsById.TryGetValue(ticket.Position,out var native) &&
+            ReferenceEquals(source,native) ||
+         row is SummaryRow summary && mode=="summary" && summary.PositionId==ticket.Position &&
+            summary.MemberIds is [var member] && member==ticket.Position);
 
     private bool TryStartFinancialRootCrossPaint()
     {
@@ -630,7 +669,8 @@ public partial class EstimateView
         // Never keep a predicted joint image on screen after rejection or
         // unknown COMMIT. The ordinary authoritative reload owns recovery.
         cross.Active=false;
-        if(_visibleEstimateMode==cross.Target.Mode) ShowFinancialRootPassiveCover(cross.Target.Panel);
+        if(cross.Sealed || _visibleEstimateMode==cross.Target.Mode)
+            if(FinancialRootPanel(_visibleEstimateMode) is {} panel)ShowFinancialRootPassiveCover(panel);
         var paint=cross.Paint;cross.Paint=null;
         if(paint is not null) NotifyPendingCellOutcome(paint.Complete,outcome);
     }

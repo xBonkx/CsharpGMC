@@ -13,6 +13,10 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     internal const int MaxEstimateColorPositions = GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions;
     internal bool IsEstimateColorSelection { get; }
     internal bool RequireUnsignedColor { get; }
+    // A standalone explicitly addressed root is not the palette's group selector.
+    internal bool IsDirectOrdinaryColor => RequireUnsignedColor && !IsEstimateColorSelection && DisplayGroup is null &&
+        originals is [{ Schema32Fixture: true, EstimateScalarOnly: false, ComponentNumeric: false,
+            ParentId: null, StageSourceId: null, Field: "cost_color" }];
     public const string CommandKind = "position_notes";
     private readonly SqlNoteWriteBaseline[] originals;
     public string Kind { get; }
@@ -282,7 +286,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     private bool MatchesSingleTextReadback(SqlWriteIntent intent,SqlWriteReceipt receipt,SqlNoteWriteBaseline current)
     {
         RequireIntent(intent);
-        if (originals.Length != 1 || field is not ("note" or "basis" or "name" or "unit") ||
+        if (originals.Length != 1 || !(field is ("note" or "basis" or "name" or "unit") ||
+                field == "cost_color" && IsDirectOrdinaryColor && intent.AtomicGroupId is null) ||
             receipt.OperationId != intent.OperationId || receipt.ClientSessionId != intent.ClientSessionId ||
             receipt.RequestFingerprint != intent.RequestFingerprint || receipt.Changes.Count != 1)
             return false;
@@ -325,7 +330,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         // No cache refresh or retry: a missing/changed owner must roll back this receipt.
         var original = originals.Single();
         var current = SqlPlainPositionRead.ReadSchema32Notes(connection, transaction,
-            [(original.ContractId, original.PositionId)], field: field, estimateScalarOnly: original.EstimateScalarOnly);
+            [(original.ContractId, original.PositionId)], field: field, estimateScalarOnly: original.EstimateScalarOnly,
+            requireUnsignedColor: RequireUnsignedColor);
         if (!MatchesEstimateTextReadback(intent, receipt, current.Single()))
             throw new SqlWriteDependencyException("Изменились строка или текст сметы после записи журнала.");
     }

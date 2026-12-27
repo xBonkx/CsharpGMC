@@ -431,6 +431,15 @@ public static partial class SqlServerCostSummary
             DisjointMaterialScopes(fifo, new(new(SqlWriteEntity.Contract,estimate.ContractId,"kind"),SqlWriteValue.From("kp")))
             ? fifo.ToDictionary<SqlWritePreparedCommand, IReadOnlyList<SqlWriteChange>, SqlWritePreparedCommand>(
                 w => w.Intent.Changes, w => w, ReferenceEqualityComparer.Instance) : null;
+        // The Summary group lane already owns disjoint complete selectors.
+        // Its native keyed rates use the same parent calculator, not a second
+        // grouped sale formula. Plan and planning work are not billable inputs.
+        var groupSeries=summary is not null && fifo is {Count:>=1 and <=SqlWriteQueueMode.MaxPendingCommands} && fifo.All(w=>
+            w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} n && ReferenceEquals(w.Intent,n.Intent)) &&
+            DisjointMaterialScopes(fifo,new(new(SqlWriteEntity.Contract,estimate.ContractId,"kind"),SqlWriteValue.From("kp"))) &&
+            fifo.SelectMany(w=>((SqlPurchasePriceKeyCommand)w.Adapter).PositionIds).GroupBy(id=>id).All(g=>g.Count()==1)
+            ? fifo.ToDictionary<SqlWritePreparedCommand,IReadOnlyList<SqlWriteChange>,SqlWritePreparedCommand>(
+                w=>w.Intent.Changes,w=>w,ReferenceEqualityComparer.Instance):null;
         var formulas = new Dictionary<long,(SqlWritePreparedCommand Writer, SqlWriteChange Key, string Field)>();
         SqlFinancialGraphCommand? graphMoney = null;
         int operationCount = 0;
@@ -440,7 +449,8 @@ public static partial class SqlServerCostSummary
             operationCount++;
             if(detachedTextOwner is not null && (operationCount!=1 || !ReferenceEquals(operation,rootWriter!.Intent.Changes)))return null;
             var writer = rootWriter;
-            if (series is not null && !series.TryGetValue(operation,out writer)) return null;
+            if (series is not null && !series.TryGetValue(operation,out writer) ||
+                groupSeries is not null && !groupSeries.TryGetValue(operation,out writer)) return null;
             foreach (var c in operation)
             {
                 token.ThrowIfCancellationRequested();
@@ -456,6 +466,14 @@ public static partial class SqlServerCostSummary
                         !graph.Original.Graph.Cells.TryGetValue(c.Target,out var map) || !map.Equals(c.Expected)) return null;
                     if (ProjectGraphFormula(c, field) is not {} formula || !formulas.TryAdd(c.Target.Id,(writer,formula,field))) return null;
                     graphMoney = graph; continue;
+                }
+                if(groupSeries is not null && c.Target.Field is ("formula_price" or "formula_purchase_price"))
+                {
+                    if(writer?.Adapter is not SqlPurchasePriceKeyCommand {IsIndependentSummaryMaterialPriceGroup:true} number ||
+                        c.Target.Field!=SqlPositionNumericPolicy.FormulaTarget(number.Field))return null;
+                    if(number.Field==SqlPositionNumericField.SalePrice &&
+                        (!UnsignedMaterialOwner(writer,estimate.ContractId) || !formulas.TryAdd(c.Target.Id,(writer,c,"price"))))return null;
+                    continue;
                 }
                 if (c.Target.Field is "formula_qty" or "formula_price" || series is not null && c.Target.Field == "formula_purchase_price")
                 {
@@ -483,8 +501,9 @@ public static partial class SqlServerCostSummary
                 edits.Add(edit);
             }
         }
-        if (edits.Count>10_000 || edits.Count==0 && detachedTextOwner is null || formulas.Count > 0 && (series is null ? operationCount != 1 :
-            operationCount != series.Count || formulas.Count != series.Count || edits.Count + plans.Count != series.Count)) return null;
+        if (edits.Count>10_000 || edits.Count==0 && detachedTextOwner is null || groupSeries is not null && operationCount!=groupSeries.Count ||
+            groupSeries is null && formulas.Count > 0 && (series is null ? operationCount != 1 :
+                operationCount != series.Count || formulas.Count != series.Count || edits.Count + plans.Count != series.Count)) return null;
         // A company quantity writer already proved no children in its immutable native original;
         // check both view snapshots in their existing row walks instead of rescanning that graph.
         bool graphFamily = graphMoney is not null && formulas.Values.Single().Field == "price";
@@ -515,7 +534,7 @@ public static partial class SqlServerCostSummary
         // row lookup. Formula/graph writers keep their additional leaf/identity checks.
         var summaryInputs = summary is not null ? SelectSummaryPreviewRows(summary,
             ids.Concat(formulas.Keys).Distinct().ToDictionary(id => id, id => formulas.GetValueOrDefault(id).Field),
-            (r,field) => field is null || !r.Kids && !r.Work && (graphMoney is null || field != "qty" || !r.Fact) ? r : null,token) : null;
+            (r,field) => field is null || !r.Kids && (!r.Work || groupSeries is not null) && (graphMoney is null || field != "qty" || !r.Fact) ? r : null,token) : null;
         if (summary is not null && summaryInputs is null) return null;
         (long System,string Name,string Unit,decimal Qty,decimal Price)? Basis(long id, string field) =>
             materialInputs?.GetValueOrDefault((int)id) is {} m &&

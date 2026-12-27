@@ -47,7 +47,7 @@ public partial class EstimateView
 
     private bool SummaryGroupWorkAvailable(SummaryRow row,string column)
     {
-        if(column is not ("w_ucost" or "w_usell") || SummaryGroupKey(row,_summaryMode) is not {} key ||
+        if(!IsScopedSummaryRate(column) || SummaryGroupKey(row,_summaryMode) is not {} key ||
             row is not {IsTransport:false,HasKids:false} || !OrdinaryEstimateMoneyOwner ||
             _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible || !SummaryDisplayCurrent ||
             !SummaryGroupOrderScope || !SummaryGroupSearchScope || _summaryReadOnlyShape ||
@@ -78,7 +78,7 @@ public partial class EstimateView
             if(id<=0 || !numbers.Numbers.TryGetValue((id,field),out var cell) ||
                 cell.Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
                 cell.Identity.ContractId!=_contractId || cell.Identity.ObjectId!=_objectId ||
-                cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch || cell.FormulaEvidence.Value is not null ||
+                cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch ||
                 cell.Identity.NumericOwner!=(_doc.CompanyId is null?null:nativeOwner) ||
                 !key.Matches(cell.Identity.SystemId,cell.Identity.Name.Value as string,cell.Identity.Unit.Value as string))return false;
         }
@@ -88,14 +88,18 @@ public partial class EstimateView
     private static bool ExactGroupWorkCommand(SummaryGroupWorkReservation reservation,SqlWritePreparedCommand prepared)
     {
         var ids=reservation.Edit.MemberIds;
-        return reservation.ExactMembership && prepared.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true} number &&
-            ReferenceEquals(number.Intent,prepared.Intent) &&
-            SqlPositionNumericPolicy.Column(number.Field)==reservation.Field &&
-            number.MatchesOwnedGroupComposition(ids) && prepared.Intent.AtomicGroupId is not null &&
-            prepared.Intent.Changes.Count==ids.Length && prepared.Intent.Changes.All(c=>
-                c.Target.Entity==SqlWriteEntity.Position && c.Target.Field==reservation.Field &&
-                reservation.Edit.NumericOriginals?.Numbers.TryGetValue((c.Target.Id,reservation.Field),out var original)==true &&
-                c.Expected.Equals(original.Value)) && reservation.Recovery.PositionIds.SequenceEqual(ids);
+        if(!reservation.ExactMembership || prepared.Adapter is not SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} number ||
+            !ReferenceEquals(number.Intent,prepared.Intent) || SqlPositionNumericPolicy.Column(number.Field)!=reservation.Field ||
+            !number.MatchesOwnedGroupComposition(ids) || prepared.Intent.AtomicGroupId is null ||
+            !reservation.Recovery.PositionIds.SequenceEqual(ids))return false;
+        var formula=SqlPositionNumericPolicy.HasFormula(number.Field);
+        var targets=new HashSet<SqlWriteTarget>();
+        return prepared.Intent.Changes.Count==ids.Length*(formula?2:1) && prepared.Intent.Changes.All(c=>
+            c.Target.Entity==SqlWriteEntity.Position && targets.Add(c.Target) &&
+            reservation.Edit.NumericOriginals?.Numbers.TryGetValue((c.Target.Id,reservation.Field),out var original)==true &&
+            (c.Target.Field==reservation.Field && c.Expected.Equals(original.Value) ||
+                formula && c.Target.Field==SqlPositionNumericPolicy.FormulaTarget(number.Field) && c.Expected.Equals(original.FormulaEvidence))) &&
+            targets.Select(t=>t.Id).ToHashSet().SetEquals(ids);
     }
 
     private static bool GroupWorkEnqueue(ScopedCellBurst burst,long id,string field,SqlWritePreparedCommand prepared,
@@ -178,21 +182,22 @@ public partial class EstimateView
                 if(!Current())throw new SqlWriteDependencyException("Summary group input owner changed.");
                 var (prepared,draft,rates,label,fullMembers)=await Task.Run(()=>
                 {
-                    var cmd=PrepareScopedSummaryRateCommand(plan,input,session);
+                    var cmd=PrepareScopedSummaryRateCommand(plan,input,session,independentGroupRates:true);
                     // The worker verifies both the selected physical rows and
                     // the original full group from the same authoritative
                     // snapshot. The SQL writer independently rechecks it.
                     var full=data.Rows.Where(r=>key.Matches(r.SystemId,r.Name,r.Unit)).Select(r=>r.Id).ToArray();
                     if(cmd.Adapter is not SqlPurchasePriceKeyCommand number ||
-                        !number.MatchesOwnedSummaryWorkSelection(key.Mode,key.System,key.Name,key.Unit,plan.MemberIds,full))
+                        !number.MatchesOwnedSummaryNumericSelection(key.Mode,key.System,key.Name,key.Unit,plan.MemberIds,full))
                         throw new SqlWriteDependencyException("Complete Summary group membership differs.");
                     var rows=SqlServerCostSummary.PreparedMoneyRows(lookup,edit.MemberIds,cmd.Intent.Changes);
                     var frame=EstimateGroups.PreparedRates(edit.MemberIds,field,cmd.Intent.Changes,financialGraph:false);
                     var money=PrepareSummaryMoneyDraft(cmd,rows);
-                    var shown=money is {Complete:true,FixedDocument:true} && frame is not null
+                    var shown=money is {Complete:true} && frame is not null
                         ? PreparedSummaryMoneyLabel(edit.Selector.Kind,edit.Selector.PositionId,edit.Selector.IsTransport,edit.MemberIds,rows):null;
                     if(shown is null || rows.Count!=edit.MemberIds.Length || rows.Values.Any(r=>r is not
-                        {Id:>0,Kids:false,ProcurementIdentityKnown:true,ComponentCost:0m} || !key.Matches(r.SystemId,r.Name,r.Unit)))
+                        {Id:>0,Kids:false,ProcurementIdentityKnown:true,ComponentCost:0m} ||
+                        field=="purchase_price" && (r.Fact || r.FactPrice is not null) || !key.Matches(r.SystemId,r.Name,r.Unit)))
                         throw new SqlWriteDependencyException("Exact ordinary group money scope changed.");
                     return (cmd,money,frame,shown,full);
                 });

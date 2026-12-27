@@ -757,7 +757,8 @@ public partial class EstimateView
             var cells = (metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest
                 ? sparseCells ?? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
                     includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == "cost_note" ||
-                        c.Target.Field == "cost_color" && pending.Adapter is not SqlSchema32NoteCommand { IsEstimateColorSelection: true }) == true || materialNoteTail.Length!=0,
+                        c.Target.Field == "cost_color" && pending.Adapter is not (SqlSchema32NoteCommand { IsEstimateColorSelection: true } or
+                            SqlSchema32NoteCommand { IsDirectEstimateColor: true })) == true || materialNoteTail.Length!=0,
                     expectedEpoch: cursor.ProtocolEpoch, noteOnly: metadata.Kind != "kp" || metadata.IsStage,
                     componentNumericIds: (pending?.Adapter as SqlPurchasePriceKeyCommand)?.ComponentPositionIds ?? componentReadbacks,
                     includeEstimateColor: !metadata.IsStage && !cursor.IsPartial,
@@ -1627,7 +1628,8 @@ public partial class EstimateView
         if (_materialsSupplierPublication is not null &&
             adapter is SqlProcurementFieldCommand { MaterialSupplierTransition: not null }) return false;
         if (_scopedFeedKinds?.Contains(adapter.Kind) != true) return false;
-        if (adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true } && !ScopedInlineNoteReady) return false;
+        if (adapter is SqlSchema32NoteCommand color && (color.IsEstimateColorSelection || color.IsDirectEstimateColor) &&
+            !ScopedInlineNoteReady) return false;
         if (IsScopedStageCommand(adapter) &&
             (!CanTransferDocument || _inlineStageCommandBusy || _stageEditSession is not null))
             return false;
@@ -1719,7 +1721,8 @@ public partial class EstimateView
                     ownerBeforeAdmission: Owns,recoveryPositions: positions),progress:null);
                 return;
             }
-            if (previous.Command.Adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true } palette)
+            if (previous.Command.Adapter is SqlSchema32NoteCommand palette &&
+                (palette.IsEstimateColorSelection || palette.IsDirectEstimateColor))
             {
                 var snapshot = _estimate;
                 var cursor = _scopedCursor;
@@ -2160,7 +2163,7 @@ public partial class EstimateView
         Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // structural financial edit: full reload
         if (_inlineStagesOn && (IsScopedStageCommand(prepared.Adapter) || prepared.Adapter is SqlPositionOrderCommand ||
-                prepared.Adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true }) &&
+                prepared.Adapter is SqlSchema32NoteCommand color && (color.IsEstimateColorSelection || color.IsDirectEstimateColor)) &&
             (prepared.Adapter is not SqlStageRestoreCommand stage || stage.AffectsLiveContract(_contractId)))
         {
             void RequireStageReadback()
@@ -2466,11 +2469,12 @@ public partial class EstimateView
                     ? (loaded.ParentExpenseReadback?.Original ?? loaded.VerifiedMixedRootRead?.Original ?? loaded.VerifiedHeaderSeries ?? (article.RequiresParentSeriesProof ? null : loaded.ArticleOriginal)) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
                     : (cell.Adapter is not SqlPurchasePriceKeyCommand { HasDisplayedGroup: true } ||
                         loaded.EstimatePurchasePairProof == cell.Receipt.OperationId ||
-                        exactSummaryGroups && cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true}) &&
+                        exactSummaryGroups && cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true}) &&
                         (cell.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true }
                             ? ReferenceEquals(loaded.VerifiedBulkGroup,cell.Receipt)
                             : cell.Adapter is SqlSchema32NoteCommand && loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId)==true ||
                               ReferenceEquals(cell.Receipt,loaded.VerifiedNumberBeforeText) || ReferenceEquals(cell.Receipt,loaded.VerifiedNoteBeforeText) ||
+                              exactSummaryGroups && cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} ||
                               loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt)));
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;
@@ -2496,7 +2500,8 @@ public partial class EstimateView
         {
             if (pending.Command.Adapter is SqlSchema32NoteCommand { IsMaterialNote: true })
                 return loaded.MaterialNoteReadbackOperation == pending.Command.Intent.OperationId;
-            if (pending.Command.Adapter is SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } text)
+            if (pending.Command.Adapter is SqlSchema32NoteCommand text &&
+                (text.IsDirectEstimateTextReadback || text.IsDirectEstimateColor))
                 return loaded.Cells?.MatchesEstimateTextReceipt(text, pending.Receipt) == true;
             if (pending.Command.Adapter is SqlSchema32NoteCommand)
                 return loaded.Cells?.Matches(change) == true;
@@ -2571,6 +2576,9 @@ public partial class EstimateView
                         ? loaded.SummarySupplierWorkCostReadbackOperation == pending.Receipt.OperationId
                         : number.IsIndependentSummaryWork
                         ? loaded.SummaryIndependentWorkReadbackOperation == pending.Receipt.OperationId
+                        : number.IsIndependentSummaryMaterialPriceGroup && pending.HistoryOwnerCurrent && OrdinaryEstimateMoneyOwner
+                        ? loaded.SummaryGroupProof is {Writes:[var materialGroup]} materialProof && CurrentGroupProof(materialProof) &&
+                            ReferenceEquals(materialGroup.Adapter,number) && ReferenceEquals(materialGroup.Receipt,pending.Receipt)
                         : number.HasMaterialFactMarkupDependency
                         ? loaded.MaterialFactMarkupReadbackOperation == pending.Receipt.OperationId
                         : loaded.Cells is { } cells && number.MatchesOwnedReadback(pending.Receipt, cells.Numbers) &&

@@ -12,6 +12,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     internal string Nonce { get; }
     internal SqlWriteIntent Intent { get; }
     internal bool IsEstimateColorSelection => _implementation.IsEstimateColorSelection;
+    internal bool IsDirectEstimateColor => Intent.AtomicGroupId is null && _implementation.IsDirectOrdinaryColor;
     internal bool IsMaterialNote => Intent.Changes[0].Target.Field == "cost_note";
     internal bool IsSingleMaterialNote => IsMaterialNote && Intent.AtomicGroupId is null && Intent.Changes.Count == 1;
     // The mixed-input readers must use exactly this command's own dependency
@@ -155,7 +156,8 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
         _implementation.AdvanceConfirmed(Intent, result);
 
     internal bool MatchesEstimateTextReadback(SqlWriteReceipt receipt, SqlNoteWriteBaseline current) =>
-        IsDirectEstimateTextReadback && _implementation.MatchesEstimateTextReadback(Intent, receipt, current);
+        (IsDirectEstimateTextReadback || IsDirectEstimateColor) &&
+            _implementation.MatchesEstimateTextReadback(Intent, receipt, current);
 
     // A single, non-atomic note has no displayed group membership to reread.
     internal bool MatchesSingleMaterialNoteReadback(SqlWriteReceipt receipt,

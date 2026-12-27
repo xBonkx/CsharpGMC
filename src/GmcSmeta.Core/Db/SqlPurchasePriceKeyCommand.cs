@@ -885,12 +885,14 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalGroup(string nonce,
         IEnumerable<SqlScopedNumericCell> originals, Guid operation, Guid session,
         IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId, SqlCostGroupOriginal? displayGroup = null,
-        bool requireInEstimate = false, bool clearMaterialsPrice = false, bool formulaCreationFromEstimateEditor = false)
+        bool requireInEstimate = false, bool clearMaterialsPrice = false, bool formulaCreationFromEstimateEditor = false,
+        bool independentSummaryMaterialPrice=false)
     {
         ArgumentNullException.ThrowIfNull(originals);
         return BuildOwnedLogical(nonce, originals.Take(MaxOwnedPositions + 1).ToArray(),
             operation, session, inputs, atomicGroupId, displayGroup: displayGroup, requireInEstimate: requireInEstimate,
-            clearMaterialsPrice: clearMaterialsPrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor);
+            clearMaterialsPrice: clearMaterialsPrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor,
+            independentSummaryMaterialPrice:independentSummaryMaterialPrice);
     }
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedClipboardSalePrices(string nonce,
@@ -1183,7 +1185,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         SqlCostGroupOriginal? displayGroup = null, bool keepUnspecified = false, bool requireInEstimate = false,
         bool clearMaterialsPrice = false, bool formulaCreationFromEstimateEditor = false, bool directMaterialsPrice = false,
         SqlProcurementFieldOriginal? materialFact = null, SqlClipboardPriceTargets? clipboardTargets = null,
-        bool terminalQuantityCandidate=false,Func<string,IDisposable?>? phase=null)
+        bool terminalQuantityCandidate=false,Func<string,IDisposable?>? phase=null,bool independentSummaryMaterialPrice=false)
     {
         using var preparation=phase?.Invoke("owned_logical_prepare");
         var single=rows.Length==1;
@@ -1223,7 +1225,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             })))
             throw new ArgumentException("Exact owned Materials price clear required.");
         }
-        var independentMaterialGroup=rows.Any(row=>row.GroupMaterialPriceOnly);
+        var independentMaterialGroup=independentSummaryMaterialPrice || rows.Any(row=>row.GroupMaterialPriceOnly);
         if(independentMaterialGroup && (!requireInEstimate || clearMaterialsPrice || keepUnspecified || mixedPart ||
             displayGroup is not {IsOwnedSummary:true,Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System} ||
             rows[0].Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice)))
@@ -1520,10 +1522,39 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // complete group; its separate full membership must remain in the proof.
     internal bool IsIndependentSummaryWorkGroup => IsIndependentSummaryWork && !HasMarkupCostDependency &&
         RequiresOwnedSummarySaleJournalProof && displayGroup is {IsOwnedSummary:true,Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System};
-    internal SqlSectionIdentity? IndependentWorkOwner => originals[0].Identity.NumericOwner;
-    internal bool MatchesOwnedSummaryWorkSelection(SqlCostGroupMode mode,long system,string name,string unit,
+    internal bool IsIndependentSummaryMaterialPriceGroup => RequiresOwnedSummarySaleJournalProof &&
+        Field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) &&
+        !markup && !materialsPriceClear && originals.All(o=>o.Identity is
+            {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false});
+    internal bool IsIndependentSummaryNumericGroup => IsIndependentSummaryWorkGroup || IsIndependentSummaryMaterialPriceGroup;
+    internal SqlSectionIdentity? IndependentGroupOwner => originals[0].Identity.NumericOwner;
+    internal bool MatchesOwnedSummaryNumericSelection(SqlCostGroupMode mode,long system,string name,string unit,
         IEnumerable<long> displayedIds,IEnumerable<long> fullIds) =>
-        IsIndependentSummaryWorkGroup && displayGroup!.MatchesOwnedSummaryWorkSelection(mode,system,name,unit,displayedIds,fullIds);
+        IsIndependentSummaryNumericGroup && displayGroup!.MatchesOwnedSummaryNumericSelection(mode,system,name,unit,displayedIds,fullIds);
+
+    // Group-only material originals are not writable KP cells. Verify their
+    // native price/key and full selector without adding them to the KP map.
+    internal bool MatchesSummaryMaterialPriceReadback(SqlConnection conn,SqlTransaction tx,SqlWriteReceipt receipt,
+        IReadOnlyDictionary<(long,string),SqlScopedNumericCell> numbers,CancellationToken token)
+    {
+        if(!IsIndependentSummaryMaterialPriceGroup)return false;
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            displayGroup!.RequireCurrent(conn,tx);
+            // The fresh ordinary, non-procurement KP map is a stronger
+            // witness; don't query those same physical originals twice.
+            if(MatchesOwnedReadback(receipt,numbers))return true;
+            if(!independentMaterialPriceGroup)return false;
+            var budget=new SqlFeedProjectionBudget();
+            var native=originals.Select(o=>(o.Identity.ContractId,o.Identity.PositionId))
+                .Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).SelectMany(chunk=>
+                    SqlPlainPositionRead.ReadIndependentMaterialPrices(conn,tx,chunk,budget,token,IndependentGroupOwner))
+                .Where(row=>row.Field==Field).ToDictionary(row=>(row.PositionId,SqlPositionNumericPolicy.Column(row.Field)),SqlScopedNumericCell.From);
+            return MatchesOwnedReadback(receipt,native);
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException){return false;}
+    }
     internal bool IsOwnedSummarySystemWorkGroup => RequiresOwnedSummarySaleJournalProof &&
         Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
         !markup && !materialsPriceClear && displayGroup?.IsCompleteOwnedSummarySystem==true;

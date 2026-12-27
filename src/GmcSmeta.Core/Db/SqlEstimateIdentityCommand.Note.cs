@@ -2,12 +2,14 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlEstimateIdentityCommand
 {
-    internal static bool MatchesPlainRootNote(SqlEstimateIdentityOriginal source,SqlNoteWriteBaseline note,SqlEstimateIdentityOriginal.Row? terminal=null)
+    internal static bool MatchesPlainRootNote(SqlEstimateIdentityOriginal source,SqlNoteWriteBaseline note,
+        SqlEstimateIdentityOriginal.Row? terminal=null,bool allowDirectColor=false)
     {
         var owner=source.Owner;var row=terminal??source.Rows.GetValueOrDefault(note.PositionId);
         return PlainTextNumberOwner(source) && row is {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} &&
             !source.HasChildren(row.Id) && SupportsCostTabRootText(source,row.Id,"name") &&
-            note is {Schema32Fixture:true,ComponentNumeric:false,ParentId:null,StageSourceId:null,Field:"note" or "cost_note"} &&
+            note is {Schema32Fixture:true,ComponentNumeric:false,ParentId:null,StageSourceId:null} &&
+            (note.Field is ("note" or "cost_note") || allowDirectColor && note.Field=="cost_color" && !note.EstimateScalarOnly) &&
             (note.EstimateScalarOnly?note.Field=="note" && note.NoteOwner==owner:note.NoteOwner is null) &&
             note.ContractId==owner.ContractId && note.ObjectId==owner.ObjectId && note.ProtocolEpoch==owner.ProtocolEpoch &&
             note.PositionId==row.Id && note.SystemId==row.System && note.Form.MatchesNative(owner.Form) &&
@@ -16,7 +18,8 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     private static bool PlainRootNoteBasis(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand prepared,SqlNoteWriteBaseline note,
         SqlEstimateIdentityOriginal.Row? terminal=null) =>
-        MatchesPlainRootNote(source,note,terminal) && prepared.Adapter is SqlSchema32NoteCommand command &&
+        prepared.Adapter is SqlSchema32NoteCommand command &&
+        MatchesPlainRootNote(source,note,terminal,allowDirectColor:command.IsDirectEstimateColor) &&
         ReferenceEquals(command.Intent,prepared.Intent) && command.Nonce==source.Nonce && prepared.FixtureNonce==source.Nonce &&
         prepared.Intent.ProtocolEpoch==source.Owner.ProtocolEpoch && prepared.Intent.AtomicGroupId is null &&
         prepared.Intent.Changes is [var change] && change.Target==Target(note.PositionId,note.Field) &&
