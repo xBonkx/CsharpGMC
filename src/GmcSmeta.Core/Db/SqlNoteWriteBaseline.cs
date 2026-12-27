@@ -36,6 +36,10 @@ public sealed class SqlNoteWriteBaseline
     // KP root. It is not a quantity/price/cost-note admission.
     internal bool IsIndependentCompanyRootNote => Field=="note" && IsIndependentCompanyRootText;
     internal bool IsIndependentCompanyRootMaterialNote => Field=="cost_note" && IsIndependentCompanyRootText;
+    // A direct ordinary Materials note belongs to its physical root ID,
+    // not to the current label/catalog used for a displayed group selector.
+    internal bool IsPhysicalMaterialRoot => this is { Schema32Fixture: true, Field: "cost_note",
+        EstimateScalarOnly: false, ComponentNumeric: false, ParentId: null, StageSourceId: null, NoteOwner: null };
     private bool IsIndependentCompanyRootText => this is { Schema32Fixture: true, EstimateScalarOnly: true,
         Field: "note" or "cost_note", ParentId: null, StageSourceId: null, ComponentNumeric: false,
         NoteOwner: { Schema32Fixture: true, Kind: "kp", CompanyId: > 0, Locked: false, StageOf: null,
@@ -238,7 +242,8 @@ public sealed class SqlNoteWriteBaseline
     };
 
     internal IEnumerable<SqlWriteExpectation> Dependencies(bool requireUnsigned = true, bool requireInEstimate = false,
-        bool requireUnsignedColor = false) => PositionDependencies(requireInEstimate).Append(SystemDependency())
+        bool requireUnsignedColor = false, bool includeIdentityText = true) =>
+        PositionDependencies(requireInEstimate, includeIdentityText).Append(SystemDependency())
             .Concat(OwnerDependencies(requireUnsigned, requireUnsignedColor));
 
     private static SqlWriteExpectation Expected(SqlWriteEntity entity, long id, string field, object? value) =>
@@ -247,12 +252,17 @@ public sealed class SqlNoteWriteBaseline
     // Separate repeated owner/system evidence from per-position originals.
     // The ordinary path emits the identical sequence; large palettes can
     // retain shared evidence once without changing canonical fingerprints.
-    internal IEnumerable<SqlWriteExpectation> PositionDependencies(bool requireInEstimate)
+    internal IEnumerable<SqlWriteExpectation> PositionDependencies(bool requireInEstimate, bool includeIdentityText = true)
     {
+        if (!includeIdentityText && !IsPhysicalMaterialRoot)
+            throw new ArgumentException("Only a direct physical material note may omit label dependencies.");
         yield return Expected(SqlWriteEntity.Position, PositionId, "system_id", SystemId);
-        yield return new(new(SqlWriteEntity.Position, PositionId, "name"), Name);
-        yield return new(new(SqlWriteEntity.Position, PositionId, "unit"), Unit);
-        yield return new(new(SqlWriteEntity.Position, PositionId, "catalog_item_id"), CatalogId);
+        if (includeIdentityText)
+        {
+            yield return new(new(SqlWriteEntity.Position, PositionId, "name"), Name);
+            yield return new(new(SqlWriteEntity.Position, PositionId, "unit"), Unit);
+            yield return new(new(SqlWriteEntity.Position, PositionId, "catalog_item_id"), CatalogId);
+        }
         yield return Expected(SqlWriteEntity.Position, PositionId, "parent_id", ParentId);
         yield return Expected(SqlWriteEntity.Position, PositionId, "stage_src", StageSourceId);
         if (requireInEstimate || Field is ("cost_note" or "cost_color")) yield return Expected(SqlWriteEntity.Position, PositionId, "out_of_kp", false);

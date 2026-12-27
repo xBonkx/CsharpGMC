@@ -93,14 +93,22 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         Func<SqlNoteWriteBaseline, int, SqlWriteValue> desired, Guid? atomicGroupId) =>
         new(operationId, clientSessionId, Kind,
             originals.Select((o, index) => new SqlWriteChange(new(SqlWriteEntity.Position, o.PositionId, field), o.OriginalNote, desired(o, index))),
-            Dependencies().Concat(DisplayGroup is { } group ? new[] { group.Evidence } : []),
+            Dependencies(atomicGroupId).Concat(DisplayGroup is { } group ? new[] { group.Evidence } : []),
             atomicGroupId, originals[0].ProtocolEpoch);
 
-    private IEnumerable<SqlWriteExpectation> Dependencies()
+    internal bool UsesPhysicalMaterialIdentity(Guid? atomicGroupId) =>
+        atomicGroupId is null && DisplayGroup is null && originals is [{ IsPhysicalMaterialRoot: true }];
+
+    private bool SameNoteIdentity(SqlWriteIntent intent, SqlNoteWriteBaseline before, SqlNoteWriteBaseline now) =>
+        UsesPhysicalMaterialIdentity(intent.AtomicGroupId)
+            ? now.IsPhysicalMaterialRoot && SqlPlainPositionRead.SameIdentityOwner(before, now)
+            : SqlPlainPositionRead.SameIdentity(before, now);
+
+    private IEnumerable<SqlWriteExpectation> Dependencies(Guid? atomicGroupId)
     {
         if (!IsEstimateColorSelection)
             return originals.SelectMany(o => o.Dependencies(requireInEstimate: o.Schema32Fixture,
-                requireUnsignedColor: RequireUnsignedColor));
+                requireUnsignedColor: RequireUnsignedColor, includeIdentityText: !UsesPhysicalMaterialIdentity(atomicGroupId)));
 
         // Each position keeps every native dependency. Only identical
         // repeated owner and system witnesses are emitted once. DistinctBy
@@ -241,7 +249,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             {
                 var before = chunk[index];
                 var now = current[index];
-                if (!SqlPlainPositionRead.SameIdentity(before, now))
+                if (!SameNoteIdentity(intent, before, now))
                     throw new SqlWriteDependencyException("Note identity, ownership or protocol changed after the displayed original.");
                 if (now.OriginalNote.Equals(before.OriginalNote)) continue;
                 if (firstConflict < 0)
@@ -304,7 +312,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             if (change.Target != intent.Changes[index].Target || !change.Before.Equals(original.OriginalNote) ||
                 !change.After.Equals(intent.Changes[index].Desired) ||
                 !current.TryGetValue((original.PositionId, field), out var after) ||
-                after.Field != field || !SqlPlainPositionRead.SameIdentity(original, after) ||
+                after.Field != field || !SameNoteIdentity(intent, original, after) ||
                 !change.After.Equals(after.OriginalNote)) return false;
         }
         return true;
@@ -356,6 +364,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        return SqlNoteWriteSql.Apply(connection, transaction, intent, originals, IsEstimateColorSelection);
+        return SqlNoteWriteSql.Apply(connection, transaction, intent, originals, IsEstimateColorSelection,
+            physicalMaterialRoot: UsesPhysicalMaterialIdentity(intent.AtomicGroupId));
     }
 }

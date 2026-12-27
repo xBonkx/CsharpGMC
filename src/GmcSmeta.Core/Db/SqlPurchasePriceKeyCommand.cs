@@ -910,9 +910,13 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         SqlPositionNumericPolicy.RequireMarkupPercent(percent);
         if (!Guid.TryParseExact(nonce, "N", out _) || atomicGroupId == Guid.Empty ||
             rows.Count is < 1 or > MaxOwnedPositions ||
+            displayGroup is not null && !displayGroup.IsOwnedSummarySupplierWorkCost &&
+                displayGroup is not {IsOwnedSummary:true,Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System or SqlCostGroupMode.SummaryAll} ||
             rows.Any(row => row.Sell is null || row.Cost is null ||
                 row.Sell.Field != SqlPositionNumericField.WorkSell || row.Cost.Field != SqlPositionNumericField.WorkCost ||
-                !row.Sell.Identity.Schema32Fixture || !SqlPlainPositionRead.SameIdentity(row.Sell.Identity, row.Cost.Identity)) ||
+                row.Sell.Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
+                row.Sell.FormulaEvidence.Value is not null || row.Cost.FormulaEvidence.Value is not null ||
+                !SqlPlainPositionRead.SameIdentity(row.Sell.Identity, row.Cost.Identity)) ||
             rows.Select(row => row.Sell.PositionId).Distinct().Count() != rows.Count ||
             rows.Select(row => row.Sell.ContractId).Distinct().Count() != 1 ||
             rows.Select(row => row.Sell.Identity.ProtocolEpoch).Distinct().Count() != 1)
@@ -995,9 +999,16 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         return MatchesSummaryWorkReadback(conn, tx, receipt, token, out native);
     }
 
-    internal bool IsIndependentSummaryWork => !IsOwnedSummarySupplierWorkCost && !markup && !materialsPriceClear &&
+    // An atomic markup owns the selected native work pair. It has no act or
+    // stage effect on the ordinary roots admitted by the same work-only reader.
+    private bool IsOwnedIndependentSummaryMarkup => markup && FixtureNonce is not null &&
+        RequiresInEstimate && Intent.AtomicGroupId is not null && Field==SqlPositionNumericField.WorkSell &&
+        (displayGroup is null or {IsOwnedSummary:true,Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System or SqlCostGroupMode.SummaryAll}) &&
+        originals.All(o=>o.Identity is {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false});
+
+    internal bool IsIndependentSummaryWork => !IsOwnedSummarySupplierWorkCost && !materialsPriceClear &&
         Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
-        (RequiresOwnedSummaryWorkJournalProof || RequiresOwnedSummarySaleJournalProof);
+        (markup ? IsOwnedIndependentSummaryMarkup : RequiresOwnedSummaryWorkJournalProof || RequiresOwnedSummarySaleJournalProof);
 
     internal bool MatchesSummaryWorkReadback(SqlConnection conn, SqlTransaction tx,SqlWriteReceipt receipt,
         CancellationToken token,out IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? native)
@@ -1023,7 +1034,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> numbers,CancellationToken token)
     {
         if(Field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) ||
-            !RequiresOwnedSummaryWorkJournalProof && !RequiresOwnedSummarySaleJournalProof)return false;
+            !RequiresOwnedSummaryWorkJournalProof && !RequiresOwnedSummarySaleJournalProof && !IsIndependentSummaryWork)return false;
         token.ThrowIfCancellationRequested();
         try { displayGroup?.RequireCurrent(conn,tx);return MatchesOwnedReadback(receipt,numbers); }
         catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException){return false;}
@@ -1515,7 +1526,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) =>
         IsOwnedSummarySupplierWorkCost
             ? throw new InvalidOperationException("Exact scoped supplier work scalar requires terminal journal proof.")
-            : RequiresOwnedEstimatePriceLikeJournalProof || RequiresOwnedSummarySaleJournalProof ||
+            : RequiresOwnedEstimatePriceLikeJournalProof || RequiresOwnedSummarySaleJournalProof || IsIndependentSummaryWork ||
                 RequiresOwnedSummaryWorkJournalProof || RequiresOwnedClipboardPriceJournalProof
                 ? throw new InvalidOperationException("Exact scoped price group requires terminal journal proof.")
                 : RequiresOwnedFormulaCreationJournalProof || RequiresOwnedAreaClearJournalProof
@@ -1534,7 +1545,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecordOwnedPurchaseGroup(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         if (!RequiresOwnedMaterialsJournalProof && !RequiresOwnedEstimatePriceLikeJournalProof &&
-            !RequiresOwnedSummarySaleJournalProof && !RequiresOwnedSummaryWorkJournalProof &&
+            !RequiresOwnedSummarySaleJournalProof && !RequiresOwnedSummaryWorkJournalProof && !IsIndependentSummaryWork &&
             !RequiresOwnedFormulaCreationJournalProof && !RequiresOwnedAreaClearJournalProof &&
             !RequiresOwnedClipboardPriceJournalProof)
             throw new InvalidOperationException("Exact owned numeric journal route required.");

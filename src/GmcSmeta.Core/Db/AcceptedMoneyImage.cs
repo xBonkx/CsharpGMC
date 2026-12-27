@@ -231,13 +231,14 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
         if (shown is not null && next.DomainScope.Requests.Any(request=>prefix.DomainScope.TryGetMode(request.Key,out var mode) &&
             (request.Mode==SqlWriteLockMode.Exclusive || mode==SqlWriteLockMode.Exclusive))) return false;
         var before=graph.Original.Graph.Cells; var after=graph.ExpectedGraph.Cells;
-        var fields=original.Dependencies(requireInEstimate:true).Append(new(change.Target,change.Expected)).ToArray();
+        var fields=note.DirectInputDependencies(original).Append(new(change.Target,change.Expected)).ToArray();
         if (fields.Length!=next.Intent.Expectations.Count || !fields.All(f=>next.Intent.Expectations.Contains(f))) return false;
-        // The graph does not read all note fields (e.g. catalog_item_id). Those keep
-        // their exact original and SQL CAS. Every shared native dependency must stay equal.
+        // A physical note need not CAS its labels. Nevertheless this borrowed
+        // financial display still proves all of its original shared graph fields.
         return before.ContainsKey(new(SqlWriteEntity.Position,original.PositionId,"system_id")) &&
             before.ContainsKey(new(SqlWriteEntity.Position,original.PositionId,"unit")) &&
-            fields.All(f=>!before.TryGetValue(f.Target,out var value) ? !after.ContainsKey(f.Target) :
+            original.Dependencies(requireInEstimate:true).Append(new(change.Target,change.Expected))
+                .All(f=>!before.TryGetValue(f.Target,out var value) ? !after.ContainsKey(f.Target) :
                 value.Equals(f.Expected) && after.TryGetValue(f.Target,out var terminal) && terminal.Equals(value));
     }
 

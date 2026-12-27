@@ -350,18 +350,21 @@ public partial class EstimateView
         var basis = _scopedSummaryFinancial;
         var session = _scopedSession;
         var ids = edit.MemberIds.ToArray();
+        SummaryRateInput? native=null;
         var recovery = _cellRecovery.Begin(ids, "markup", input, edit.Row.Name);
-        bool Current() => ReferenceEquals(basis, _scopedSummaryFinancial) && session == _scopedSession &&
-            ScopedSummaryInlineAdmissionCurrent(edit) && FinancialBasisCurrent(basis, _scopedSummaryCursor);
+        bool Current() => session == _scopedSession && ScopedSummaryInlineAdmissionCurrent(edit) &&
+            (native is not null || ReferenceEquals(basis,_scopedSummaryFinancial) && FinancialBasisCurrent(basis,_scopedSummaryCursor));
         try
         {
-            if (basis is null || !Current()) throw new SqlWriteDependencyException("Изменился исходный редактор наценки.");
+            if(OrdinarySummaryMarkupRow(edit.Row,edit.Mode) && OrdinarySummaryMarkupPairsReady(ids,edit.NumericOriginals))native=SummaryRatePlan(edit);
+            if (native is null && basis is null || !Current()) throw new SqlWriteDependencyException("Изменился исходный редактор наценки.");
             var percent = SummaryMarkupInput.Parse(input) ?? throw new ArgumentException("Недопустимая наценка.");
             // CellEditEnding can release the row before the graph is ready.
             // Keep the existing close/cache guard until the FIFO takes over.
             await RunScopedPalettePreparationAsync(() =>
             {
-                var command = SqlFinancialGraphCommand.CreateSummaryMarkup(basis.Original, ids, percent, Guid.NewGuid(), session);
+                if(native is not null)return PrepareScopedSummaryRateCommand(native,input,session);
+                var command = SqlFinancialGraphCommand.CreateSummaryMarkup(basis!.Original, ids, percent, Guid.NewGuid(), session);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             }, Current, prepared => SubmitPreparedSummaryMarkupAsync(edit, prepared, input, Current), progress: null);
         }

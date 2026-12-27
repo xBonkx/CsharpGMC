@@ -21,7 +21,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         prepared.Intent.ProtocolEpoch==source.Owner.ProtocolEpoch && prepared.Intent.AtomicGroupId is null &&
         prepared.Intent.Changes is [var change] && change.Target==Target(note.PositionId,note.Field) &&
         change.Expected.Equals(note.OriginalNote) && !change.Expected.Equals(change.Desired) &&
-        note.Dependencies(requireInEstimate:true).All(e=>prepared.Intent.Expectations.Contains(e));
+        command.DirectInputDependencies(note).All(e=>prepared.Intent.Expectations.Contains(e));
 
     internal static bool IsConfirmedPlainRootNote(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand prepared,
         SqlWriteExecutionResult? result,SqlNoteWriteBaseline note,Guid session) =>

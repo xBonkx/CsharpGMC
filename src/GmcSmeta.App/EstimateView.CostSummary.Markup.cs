@@ -19,6 +19,30 @@ public partial class EstimateView
         IEnumerable<long> ids) => ids.Where(id =>
         original.Graph.Cells[new(SqlWriteEntity.Position, id, "work_sell")].Value is null);
 
+    // Both planning scalars were captured by the ordinary native work reader.
+    // Linked/act/company roots lack this admission; keep their graph route.
+    private bool OrdinarySummaryMarkupPairsReady(IReadOnlyCollection<long> ids,ScopedCells? originals) =>
+        OrdinaryEstimateMoneyOwner && _doc.CompanyId is null &&
+        _scopedSummaryCursor is {IsPartial:false} cursor && originals is not null &&
+        _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind)==true &&
+        ids.Count is >=1 and <=SqlPurchasePriceKeyCommand.MaxOwnedPositions && ids.Distinct().Count()==ids.Count && ids.All(id=>
+            originals.Numbers.TryGetValue((id,"work_sell"),out var sell) &&
+            originals.Numbers.TryGetValue((id,"work_cost"),out var cost) &&
+            sell.ContractId==_contractId && sell.Identity.ObjectId==_objectId && sell.Identity.ProtocolEpoch==cursor.ProtocolEpoch &&
+            sell.Identity is {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} &&
+            SqlPlainPositionRead.SameIdentity(sell.Identity,cost.Identity));
+
+    private static (SqlScopedNumericCell Sell,SqlScopedNumericCell Cost)[] SummaryNativeMarkupPairs(
+        ScopedCells originals,IEnumerable<long> ids) => ids.Select(id=>
+            (originals.Numbers[(id,"work_sell")],originals.Numbers[(id,"work_cost")])).ToArray();
+
+    private static bool ExplicitSummaryMarkupRows(IEnumerable<SummaryRow> rows)=>rows.All(row=>
+        row.Kind=="pos" && row.MemberIds is [var id] && id==row.PositionId);
+
+    private static bool OrdinarySummaryMarkupRow(SummaryRow row,string mode)=>!row.IsTransport &&
+        (row.Kind=="pos" && (mode=="same" || row.MemberIds is [var id] && id==row.PositionId) ||
+         mode=="kp" && row.Kind=="system" && row.SystemId>0 && row.SupplierGroupKey is null);
+
     // Markup owns work_cost/work_sell in the financial snapshot, not the
     // supplier's purchase/invoice. The direct-row proof also fences name/unit,
     // stages and exact system ownership for every selected row.

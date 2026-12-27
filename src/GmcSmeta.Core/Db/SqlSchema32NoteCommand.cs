@@ -14,6 +14,11 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     internal bool IsEstimateColorSelection => _implementation.IsEstimateColorSelection;
     internal bool IsMaterialNote => Intent.Changes[0].Target.Field == "cost_note";
     internal bool IsSingleMaterialNote => IsMaterialNote && Intent.AtomicGroupId is null && Intent.Changes.Count == 1;
+    // The mixed-input readers must use exactly this command's own dependency
+    // policy; grouped and expanded note writers keep their full label proof.
+    internal IEnumerable<SqlWriteExpectation> DirectInputDependencies(SqlNoteWriteBaseline original) =>
+        original.Dependencies(requireInEstimate: true,
+            includeIdentityText: !_implementation.UsesPhysicalMaterialIdentity(Intent.AtomicGroupId));
     internal bool IsDirectEstimateTextReadback => Intent.AtomicGroupId is null && Intent.Changes.Count == 1 &&
         Intent.Changes[0].Target.Field is ("note" or "basis" or "name" or "unit");
     private readonly SqlNoteWriteBatchAdapter _implementation;

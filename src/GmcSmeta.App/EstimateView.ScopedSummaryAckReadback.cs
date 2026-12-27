@@ -29,8 +29,8 @@ public partial class EstimateView
         Guid epoch,Guid session,CancellationToken token,out HashSet<long> ids,out bool independentlyVerified)
     {
         independentlyVerified=false;
-        if(HasPlainSummaryWorkParents(basis.Cells,basis.Writes))
-            return ReadCellOriginals(conn,tx,nonce,basis,epoch,token,out ids,out _);
+        if(HasPlainSummaryWorkParents(basis.Cells,basis.Writes) &&
+            ReadCellOriginals(conn,tx,nonce,basis,epoch,token,out ids,out _) is {} plain)return plain;
         ids=[];
         var updates=new Dictionary<(long,string),SqlScopedNumericCell>();
         foreach(var (adapter,receipt) in basis.Writes)

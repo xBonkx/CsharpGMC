@@ -81,7 +81,9 @@ public partial class EstimateView
             operations.Any(op=>writers.Count(w=>ReferenceEquals(op,w.Intent.Changes))!=1))return null;
         bool SameTickets()=>ScopedCellBurstCurrent(burst,mode) && burst.Accepted.Count==accepted.Length &&
             accepted.Select((a,i)=>ReferenceEquals(a,burst.Accepted[i])).All(own=>own);
-        bool OwnMixed()=>SameTickets() && IndependentRootPrefix(burst,mode) is not null &&
+        bool OwnMixed()=>SameTickets() && (IndependentRootPrefix(burst,mode) is not null ||
+            mode=="materials" && accepted is [_,_,var suffix] &&
+            KnownFirstMaterialPriceLane(burst,suffix.Id,suffix.Field,suffix.Command,accepted:true)) &&
             accepted.Count(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand)==writers.Length;
         bool StillPending()=>SameTickets() && accepted.Length==writers.Length &&
             accepted.All(a=>!a.Completion.IsCompleted && a.Command.Intent.ClientSessionId==_scopedSession);
@@ -386,6 +388,15 @@ public partial class EstimateView
             var series = PendingRootMoneySeries("materials",batches.Select(b=>b.Inputs!).ToArray(),out var seriesCurrent,out var exactMixedMoney);
             var mixedRoot=_scopedCellBurst;
             var mixedSlots=mixedRoot?.Accepted.ToArray();
+            var supplierPriceTail=mixedSlots is [_,{Command.Adapter:SqlMaterialSupplierCreateCommand},_];
+            // The supplier itself changes no amount. Every numeric command
+            // still needs its complete immutable postimage; a missing head
+            // must not produce a tail-only subtotal against the old snapshot.
+            if(supplierPriceTail && !exactMixedMoney)
+            {
+                if(_materialsAggregatePainted)Paint(null);
+                return;
+            }
             // Preparing a financial writer consumes its predecessor's own receipt.
             // A numeric-only series therefore has exactly the same settled head
             // as a series containing a note; a note is not a monetary witness.
@@ -506,7 +517,8 @@ public partial class EstimateView
                         _materialsSalePreviews.TryGetValue(p.Key,out var now) && ReferenceEquals(p.Value,now)));
                 }
             }
-            if (!Current() || warm && !Publishable() || prefix is {} held && (!held.Current() || !SameContractBasis() || !AllPending())) return;
+            if (!Current() || warm && !Publishable() || supplierPriceTail && !seriesCurrent() ||
+                prefix is {} held && (!held.Current() || !SameContractBasis() || !AllPending())) return;
             Paint(projected);
             bool FooterCurrent()=>Current() && SameContractBasis() && Publishable() && seriesCurrent() &&
                 (prefix is not {} discount || discount.Current() && AllPending());

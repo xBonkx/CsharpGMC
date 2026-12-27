@@ -44,13 +44,14 @@ internal static class SqlPlainPositionWriteIdentity
 
     // Final identity witness, not a second admission/read round trip. The existing
     // transaction and domain fences still protect the full dependency graph.
-    internal static string FinalJoin(bool requireInEstimate, bool requireUnsigned, bool schema32Fixture) =>
+    internal static string FinalJoin(bool requireInEstimate, bool requireUnsigned, bool schema32Fixture,
+        bool compareIdentityText = true) =>
         "JOIN @requested r ON r.id=a.id JOIN dbo.positions p ON p.id=a.id" +
         (requireInEstimate ? " AND ISNULL(p.out_of_kp,0)=0" : "") +
         " AND p.system_id=r.system_id AND p.stage_src IS NULL" +
-        " AND (p.parent_id=r.parent_id OR (p.parent_id IS NULL AND r.parent_id IS NULL)) AND " +
-        ExactText("name", "after_name") + " AND " + ExactText("unit", "after_unit") +
-        " AND (p.catalog_item_id=r.after_catalog OR (p.catalog_item_id IS NULL AND r.after_catalog IS NULL))" +
+        " AND (p.parent_id=r.parent_id OR (p.parent_id IS NULL AND r.parent_id IS NULL))" +
+        (compareIdentityText ? " AND " + ExactText("name", "after_name") + " AND " + ExactText("unit", "after_unit") +
+            " AND (p.catalog_item_id=r.after_catalog OR (p.catalog_item_id IS NULL AND r.after_catalog IS NULL))" : "") +
         " JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=r.contract_id" +
         " JOIN dbo.contracts c ON c.id=sy.contract_id AND c.object_id=r.object_id AND " +
         ExactText("form", "after_form", "c") +

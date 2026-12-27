@@ -1685,6 +1685,8 @@ public partial class EstimateView
         if (ScopedSummaryCompanyQuantityBasis(row, column, estimate) is not null) return true;
         if (ScopedSummarySingleSaleBasis(row, column, estimate) is not null ||
             ScopedSummarySinglePlanOriginal(row, column, estimate) is not null) return true;
+        if(column=="markup" && OrdinarySummaryMarkupRow(row,_summaryMode) && ScopedSummaryInputReady(estimate) &&
+            OrdinarySummaryMarkupPairsReady(row.MemberIds,_scopedSummaryNumbers))return true;
         if (column == "markup" && !IsScopedSummarySupplierMarkup(row, column) &&
             !estimate.Locked && ScopedSummaryInputReady(estimate) &&
             row.Kind is ("pos" or "system") && !row.IsTransport &&
@@ -1771,6 +1773,13 @@ public partial class EstimateView
                 ? SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.Same, name: plan.Name, unit: plan.Unit,
                     fullGroupIds: plan.Unfiltered ? null : SummaryFullSameIds(plan.SummaryRows, [(plan.Name, plan.Unit)]))
                 : null;
+        if(plan.Column=="markup")
+        {
+            var percent=SummaryMarkupInput.Parse(input)??throw new ArgumentException("Недопустимая наценка.");
+            var markup=SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(plan.Nonce,SummaryNativeMarkupPairs(plan.Originals,plan.MemberIds),
+                operation,session,percent,Guid.NewGuid(),group);
+            return SqlWriteExecutor.Prepare(markup.Intent,markup);
+        }
         // A direct material leaf owns the same native price/formula as on Materials.
         // Supplier mode adds only the exact, vacant physical leaf, never its heading.
         var directRootPrice = group is null && (plan.Mode == "kp" ||
@@ -1793,8 +1802,7 @@ public partial class EstimateView
             throw new SqlWriteDependencyException("Недоступен точный состав группы поставщика для наценки.");
 
         var percent = SummaryMarkupInput.Parse(input) ?? throw new ArgumentException("Недопустимая наценка.");
-        var pairs = edit.MemberIds.Select(id =>
-            (Sell: originals.Numbers[(id, "work_sell")], Cost: originals.Numbers[(id, "work_cost")])).ToArray();
+        var pairs = SummaryNativeMarkupPairs(originals,edit.MemberIds);
         // Full supplier membership is separate from the edited subset.
         // Native cost is a dependency, not a write; the same proof survives Undo/Redo.
         var group = SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(
@@ -2944,18 +2952,19 @@ public partial class EstimateView
     private bool ScopedSummaryMarkupReady(IReadOnlyList<long> ids, bool allRows)
     {
         if (_estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
-            !FinancialBasisCurrent(_scopedSummaryFinancial, _scopedSummaryCursor) ||
             ids.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
-            ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count ||
+            ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count) return false;
+        var native=OrdinarySummaryMarkupPairsReady(ids,_scopedSummaryNumbers) &&
+            (allRows || _summaryMode=="same" || ExplicitSummaryMarkupRows(GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>()));
+        if(!native && (!FinancialBasisCurrent(_scopedSummaryFinancial,_scopedSummaryCursor) ||
             !ids.All(id => _scopedSummaryFinancial!.Original.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position, id, "work_sell")) &&
-                _scopedSummaryFinancial.Original.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position, id, "work_cost")))) return false;
+                _scopedSummaryFinancial.Original.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position, id, "work_cost")))))return false;
         return new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds());
     }
 
     private async Task ApplyScopedSummaryMarkupAsync(List<long> ids, bool allRows, bool onlyEmpty = false)
     {
         if (_scopedWritePending || _estimate is not { } estimate || !ScopedSummaryMarkupReady(ids, allRows) ||
-            _scopedSummaryFinancial is not { } financial ||
             _scopedReadNonce is not { } nonce)
         {
             SetStatus("Наценка недоступна: нужны точные исходные данные всех позиций (без неподдерживаемых связей).", true);
@@ -2973,14 +2982,19 @@ public partial class EstimateView
         var mode = _summaryMode;
         var selection = GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>().ToArray();
         var originals = _scopedSummaryNumbers;
+        var financial = _scopedSummaryFinancial;
+        var native=OrdinarySummaryMarkupPairsReady(ids,originals) &&
+            (allRows || mode=="same" || ExplicitSummaryMarkupRows(selection)) ? originals:null;
+        var groupKeys=mode=="same"&&!allRows?selection.Select(row=>(row.Name,row.Unit)).ToArray():null;
         var planIds = ids.ToArray();
         var selectedIds = planIds.ToHashSet();
         var filter = _summaryTransportFilterVersion;
         var items = SummaryGrid.ItemsSource;
         if (onlyEmpty)
         {
-            if (allRows || !ScopedSummaryFillEmptyMarkupScope(selection, selectedIds.Count, financial.Original)) return;
-            planIds = EmptySummaryWorkSellTargets(financial.Original, planIds).ToArray();
+            if (allRows || financial is null || !ScopedSummaryFillEmptyMarkupScope(selection, selectedIds.Count, financial.Original)) return;
+            planIds = native is not null ? planIds.Where(id=>native.Numbers[(id,"work_sell")].Value.Value is null).ToArray() :
+                EmptySummaryWorkSellTargets(financial.Original, planIds).ToArray();
             if (planIds.Length == 0) return;
         }
         // FIFO admission runs this after synchronous status/edit-availability
@@ -3000,7 +3014,7 @@ public partial class EstimateView
             ReferenceEquals(data, _costSummaryData) && (!onlyEmpty ||
                 !HasGridEdit(SummaryGrid) && filter == _summaryTransportFilterVersion &&
                 ReferenceEquals(items, SummaryGrid.ItemsSource) &&
-                ScopedSummaryFillEmptyMarkupScope(selection, selectedIds.Count, financial.Original)) && (allRows ||
+                financial is not null && ScopedSummaryFillEmptyMarkupScope(selection, selectedIds.Count, financial.Original)) && (allRows ||
                 SummaryMarkupSelectionCurrent(selection, selectedIds));
         bool Ready() => !_scopedWritePending && ScopedSummaryInputReady(estimate) && OwnerCurrent();
         var caption = onlyEmpty ? "Заполнить пустую розницу СМР" :
@@ -3035,7 +3049,16 @@ public partial class EstimateView
                 prepared = await Task.Run(() =>
                 {
                     using var timing = StartupTrace.Measure("summary_bulk_markup_prepare");
-                    var command = SqlFinancialGraphCommand.CreateSummaryMarkup(financial.Original, planIds, percent,
+                    if(native is not null)
+                    {
+                        var pairs=SummaryNativeMarkupPairs(native,planIds);
+                        var group=allRows ? SqlCostGroupOriginal.FromOwnedSummary(pairs.Select(p=>p.Sell).ToArray(),SqlCostGroupMode.SummaryAll) :
+                            groupKeys is not null ? SqlCostGroupOriginal.FromOwnedSummarySameSelection(pairs.Select(p=>p.Sell).ToArray(),groupKeys,
+                                SummaryFullSameIds(data!.Rows,groupKeys)) : null;
+                        var markup=SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(nonce,pairs,Guid.NewGuid(),session,percent,Guid.NewGuid(),group);
+                        return SqlWriteExecutor.Prepare(markup.Intent,markup);
+                    }
+                    var command = SqlFinancialGraphCommand.CreateSummaryMarkup(financial!.Original, planIds, percent,
                         Guid.NewGuid(), session);
                     return SqlWriteExecutor.Prepare(command.Intent, command);
                 });

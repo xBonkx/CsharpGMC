@@ -487,7 +487,7 @@ public partial class EstimateView
          command.Adapter is SqlPurchasePriceKeyCommand
             { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice or
                 SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell } number &&
-         (number.RequiresOwnedSummarySaleJournalProof ||
+         (number.RequiresOwnedSummarySaleJournalProof || number.IsIndependentSummaryWork && number.HasMarkupCostDependency ||
           command.Intent.AtomicGroupId is null && !number.PositionIds.Skip(1).Any()));
 
     // The parent read confirms SQL, but does not publish the visibly retained
@@ -551,7 +551,8 @@ public partial class EstimateView
             ReferenceEquals(steps[^1].Result, previous.Result) && !HasActiveEstimateEdit() && !HasNestedCacheActivity && PlanCurrent() &&
             // The refreshed Summary must still contain our exact receipt targets.
             // The writer rechecks the original full group, never the active filter.
-            (previous.Command.Adapter is not SqlPurchasePriceKeyCommand { RequiresOwnedSummarySaleJournalProof: true } number ||
+            (previous.Command.Adapter is not SqlPurchasePriceKeyCommand number ||
+             !(number.RequiresOwnedSummarySaleJournalProof || number.IsIndependentSummaryWork && number.HasMarkupCostDependency) ||
              previous.Result.Receipt is { } receipt && _scopedSummaryNumbers is { } numbers &&
              number.MatchesOwnedReadback(receipt, numbers.Numbers));
     }
