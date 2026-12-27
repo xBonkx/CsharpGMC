@@ -992,12 +992,22 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool MatchesSummarySupplierWorkCostReadback(SqlConnection conn, SqlTransaction tx,SqlWriteReceipt receipt,
         CancellationToken token,out IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? native)
     {
+        return MatchesSummaryWorkReadback(conn, tx, receipt, token, out native);
+    }
+
+    internal bool IsIndependentSummaryWork => !IsOwnedSummarySupplierWorkCost && !markup && !materialsPriceClear &&
+        Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
+        (RequiresOwnedSummaryWorkJournalProof || RequiresOwnedSummarySaleJournalProof);
+
+    internal bool MatchesSummaryWorkReadback(SqlConnection conn, SqlTransaction tx,SqlWriteReceipt receipt,
+        CancellationToken token,out IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? native)
+    {
         native=null;
-        if (!IsOwnedSummarySupplierWorkCost) return false;
+        if (!IsOwnedSummarySupplierWorkCost && !IsIndependentSummaryWork) return false;
         try
         {
-            displayGroup!.RequireCurrent(conn, tx);
-            var cells = ReadCurrentSummarySupplierWork(conn, tx, token, readback: true)
+            displayGroup?.RequireCurrent(conn, tx);
+            var cells = ReadCurrentSummaryWork(conn, tx, token, readback: true)
                 .ToDictionary(row => (row.PositionId, SqlPositionNumericPolicy.Column(row.Field)), SqlScopedNumericCell.From);
             if(!MatchesOwnedReadback(receipt,cells))return false;
             native=cells;
@@ -1019,14 +1029,16 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException){return false;}
     }
 
-    private IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentSummarySupplierWork(
-        SqlConnection conn, SqlTransaction tx, CancellationToken token = default, bool readback = false) =>
-        SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx,
-            originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray(),
-            token, new SqlFeedProjectionBudget(), readback && markup ? null : Field,
-            includeMarkupCost: markup && !readback,
-            allowProcurementFact: displayGroup?.SummarySupplierHasInvoiceFact == true,
-            allowVacant: displayGroup?.IsOwnedSummarySameWork == true);
+    private IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentSummaryWork(
+        SqlConnection conn, SqlTransaction tx, CancellationToken token = default, bool readback = false)
+    {
+        var budget = new SqlFeedProjectionBudget();
+        return originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId))
+            .Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).SelectMany(targets =>
+                SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx, targets, token, budget,
+                    readback && markup ? null : Field, includeMarkupCost: markup && !readback,
+                    independentWork: true)).ToArray();
+    }
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedMaterialPlanMarkup(string nonce,
         SqlScopedNumericCell sale, SqlScopedNumericCell plan, Guid operation, Guid session, decimal percent,
@@ -1540,7 +1552,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             ? [ReadCurrentMaterialFactMarkup(connection, transaction).Plan ?? throw new SqlWriteDependencyException("Отсутствует исходный план Материалов.")]
             : HasMaterialFactMarkupDependency
             ? [ReadCurrentMaterialFactMarkup(connection, transaction).Sale]
-            : IsOwnedSummarySupplierWorkCost ? ReadCurrentSummarySupplierWork(connection, transaction)
+            : IsOwnedSummarySupplierWorkCost || IsIndependentSummaryWork ? ReadCurrentSummaryWork(connection, transaction)
             : FixtureNonce is not null
             ? SqlPurchasePriceOriginal.ReadCurrentSchema32(connection, transaction, targets, Field,
                 requireInEstimate: RequiresInEstimate, includeMarkupCost: markup,

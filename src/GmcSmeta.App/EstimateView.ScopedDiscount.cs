@@ -109,7 +109,8 @@ public partial class EstimateView
         SqlServerCostTotals.OwnedTotals? VerifiedMixedRootRead = null, SqlServerCostTotals.OwnedTotals? MixedRootSource = null,
         Guid? DirectArticleInverseOperation = null, AddressedCostReadback? AddressedCostReadback = null,
         Guid? FinancialRootHistoryOperation = null, Guid? LinkedSaleHistoryOperation = null, ScopedFinancialBasis? HistoricalKpSale = null,SqlWriteReceipt? VerifiedNumberBeforeText=null,SqlWriteReceipt? VerifiedNoteBeforeText=null,
-        SqlSectionCreateCommand.Original? SectionDeleteOriginal=null,SummaryGroupReceiptProof? SummaryGroupProof=null);
+        SqlSectionCreateCommand.Original? SectionDeleteOriginal=null,SummaryGroupReceiptProof? SummaryGroupProof=null,
+        Guid? SummaryIndependentWorkReadbackOperation=null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -831,10 +832,11 @@ public partial class EstimateView
             // Planning columns are not part of the ordinary KP projection.
             // Verify only the confirmed targets inside this same readback Snapshot.
             if (sparseCells is null && cells is not null && planningReceipts.Length != 0)
-                cells = ReadCellOriginals(conn, tx, nonce, new(document, cells, planningReceipts),
-                    cursor.ProtocolEpoch, ct, out _, out _) ?? cells;
+                cells = ReadSummaryWorkCells(conn,tx,nonce,new(document,cells,planningReceipts),
+                    cursor.ProtocolEpoch,literalSession,ct,out _,out _) ?? cells;
             if (sparseCells is null && sparse?.SummaryGroupWork!=true && pending?.Adapter is SqlPurchasePriceKeyCommand planning && !planning.IsOwnedSummarySupplierWorkCost &&
-                planning.Field is SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell)
+                planning.Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
+                (!planning.IsIndependentSummaryWork || cells is not null && planning.PositionIds.All(id=>cells.Numbers.ContainsKey((id,"purchase_price")))))
             {
                 var field = planning.Field == SqlPositionNumericField.WorkCost
                     ? SqlPositionFeedFields.WorkCost : SqlPositionFeedFields.WorkSell;
@@ -975,6 +977,24 @@ public partial class EstimateView
                 supplierCost.FixtureNonce == nonce && supplierCost.Intent.ProtocolEpoch == cursor.ProtocolEpoch &&
                 supplierCost.MatchesSummarySupplierWorkCostReadback(conn, tx, confirmedSupplierCost.Receipt, ct,out supplierWorkNative))
                 supplierWorkCostReadback = confirmedSupplierCost.Receipt.OperationId;
+            SqlWriteReceipt? independentWorkReceipt=null;
+            IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? independentWorkNative=null;
+            if(pendingReadback is {Command.Adapter:SqlPurchasePriceKeyCommand {IsIndependentSummaryWork:true} independentWork} independentAck &&
+                independentWork.FixtureNonce==nonce && independentWork.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
+                independentWork.Intent.ClientSessionId==literalSession && enabled.Contains(independentWork.Kind) &&
+                !checkpoint.HistoryLost)
+            {
+                // Reuse the already proved packed plain/group readback. A root
+                // with procurement instead needs its work-only native packet;
+                // the parent KP legitimately has no editable purchase operand.
+                if(cells is not null && (summaryGroupProof?.Owns(independentWork,independentAck.Receipt,cells.Numbers)==true ||
+                    independentWork.MatchesOwnedReadback(independentAck.Receipt,cells.Numbers) &&
+                    independentWork.MatchesOrdinarySummaryWorkReadback(conn,tx,independentAck.Receipt,cells.Numbers,ct)))
+                    independentWorkNative=cells.Numbers;
+                else if(!independentWork.MatchesSummaryWorkReadback(conn,tx,independentAck.Receipt,ct,out independentWorkNative))
+                    independentWorkNative=null;
+                if(independentWorkNative is not null)independentWorkReceipt=independentAck.Receipt;
+            }
             Guid? materialMarkupReadback = null;
             if (pendingReadback is { Command.Adapter: SqlPurchasePriceKeyCommand { HasMaterialFactMarkupDependency: true } markup } confirmedMarkup &&
                 markup.MatchesMaterialFactMarkupReadback(conn, tx, confirmedMarkup.Receipt, ct))
@@ -1096,7 +1116,8 @@ public partial class EstimateView
                     addressedCost=planningWriter switch
                     {
                         SqlPurchasePriceKeyCommand workWriter=>PrepareConfirmedSummaryWorkRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,
-                            workWriter.IsOwnedSummarySupplierWorkCost?supplierWorkNative:cells?.Numbers,ct,verifiedGroup:summaryGroupProof),
+                            workWriter.IsOwnedSummarySupplierWorkCost?supplierWorkNative:independentWorkReceipt is not null?independentWorkNative:cells?.Numbers,
+                            ct,verifiedGroup:summaryGroupProof,verifiedIndependentWork:independentWorkReceipt),
                         SqlProcurementFieldCommand {IsMaterialInvoiceFact:true} when structural is not null=>
                             PrepareConfirmedSummaryFactRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,summarySupplierNative,ct),
                         SqlProcurementFieldCommand {IsOwnedSummarySupplier:true} when structural is not null=>
@@ -1399,7 +1420,8 @@ public partial class EstimateView
                         (purchasePair.Projection?.Prepared?.MatchesOwner(identityCells,purchasePair.Key) ?? true)) &&
                     (purchasePair.Projection is null || purchasePair.Projection.Matches(cells) && purchasePair.Projection.MatchesDisplay(document))
                     ? purchasePair.Operation : null,
-                SummaryGroupProof:summaryGroupProof,AddressedCostReadback: addressedCost, FinancialRootHistoryOperation: financialRootHistoryOperation,
+                SummaryGroupProof:summaryGroupProof,SummaryIndependentWorkReadbackOperation:independentWorkReceipt?.OperationId,
+                AddressedCostReadback: addressedCost, FinancialRootHistoryOperation: financialRootHistoryOperation,
                 LinkedSaleHistoryOperation: linkedSaleHistoryOperation,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
                     ordinaryKp: metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false },
@@ -2546,6 +2568,8 @@ public partial class EstimateView
                     ? number.IsPreparedBulkEstimate ? ReferenceEquals(loaded.VerifiedBulkGroup,pending.Receipt) :
                         number.IsOwnedSummarySupplierWorkCost
                         ? loaded.SummarySupplierWorkCostReadbackOperation == pending.Receipt.OperationId
+                        : number.IsIndependentSummaryWork
+                        ? loaded.SummaryIndependentWorkReadbackOperation == pending.Receipt.OperationId
                         : number.HasMaterialFactMarkupDependency
                         ? loaded.MaterialFactMarkupReadbackOperation == pending.Receipt.OperationId
                         : loaded.Cells is { } cells && number.MatchesOwnedReadback(pending.Receipt, cells.Numbers) &&

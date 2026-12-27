@@ -114,6 +114,7 @@ public partial class EstimateView
             stagedNumbers ??= new();
             SqlServerCostSummary.AppendSupplierWorkNumbers(stagedNumbers,native,contract,cursor.ProtocolEpoch,token);
         }
+        AppendIndependentSummaryWorkNumbers(conn,tx,summary,locked,document.Kind,stagedNumbers,contract,cursor.ProtocolEpoch,token);
         ScopedCells? numbers = stagedNumbers is null ? null : new(new Dictionary<long, SqlNoteWriteBaseline>(),
             stagedNumbers, new Dictionary<(long, string), SqlNoteWriteBaseline>());
         var articlesAdmitted = enabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind);
@@ -231,6 +232,33 @@ public partial class EstimateView
         };
     }
 
+    private static void AppendIndependentSummaryWorkNumbers(SqlConnection conn,SqlTransaction tx,CostSummaryData summary,
+        bool locked,string documentKind,Dictionary<(long,string),SqlScopedNumericCell>? stagedNumbers,int contract,Guid epoch,CancellationToken token)
+    {
+        if (!locked && documentKind == "kp" && stagedNumbers is not null)
+        {
+            var missingWork = summary.Rows.Where(row => !row.Kids && row.ProcurementIdentityKnown && row.NativeProcurementId is > 0 &&
+                !stagedNumbers.ContainsKey((row.Id,"work_cost")) && !stagedNumbers.ContainsKey((row.Id,"work_sell")))
+                .Select(row => ((long)contract,row.Id)).Distinct().Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1).ToArray();
+            if (missingWork.Length <= SqlPurchasePriceKeyCommand.MaxOwnedPositions)
+            {
+                var nativeBudget = new SqlFeedProjectionBudget();
+                var additional = new Dictionary<(long,string),SqlScopedNumericCell>();
+                try
+                {
+                    foreach (var chunk in missingWork.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                    {
+                        var native = SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx, chunk, token, nativeBudget,
+                            allowIneligible:true, independentWork:true);
+                        SqlServerCostSummary.AppendSupplierWorkNumbers(additional,native,contract,epoch,token);
+                    }
+                    foreach(var (key,cell) in additional) stagedNumbers.Add(key,cell);
+                }
+                catch (SqlWriteDependencyException) { /* Optional work-only evidence cannot retire the existing Summary snapshot. */ }
+            }
+        }
+    }
+
     private static IReadOnlyList<SqlPurchasePriceOriginal> ReadSummarySupplierWorkOpening(SqlConnection conn,SqlTransaction tx,
         (long ContractId,long PositionId)[] keys,(long ContractId,long PositionId)[] factKeys,CancellationToken token,
         IReadOnlyList<SqlPurchasePriceOriginal>? openedSupplier=null)
@@ -264,7 +292,7 @@ public partial class EstimateView
     {
         openedSupplier=null;
         var ids = candidates.Distinct().Take(EstimateDragPlan.MaxPositions + 1).ToArray();
-        if (ids.Length is < 1 or > EstimateDragPlan.MaxPositions) return null;
+        if (ids.Length > EstimateDragPlan.MaxPositions) return null;
         if (contract <= 0 || ids.Any(id => id <= 0))
             throw new ArgumentException("Summary numeric originals require exact position IDs.", nameof(candidates));
         var fields = locked ? SqlPositionFeedProjection.SummaryPrivateCostFields : SqlPositionFeedProjection.SummaryDraftFields;
@@ -275,6 +303,7 @@ public partial class EstimateView
         try
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
+            if (ids.Length == 0) return numbers; // no material-plain roots; independent work may still be present
             // Keep the original cap/ID validation, manifest and nonce checks above,
             // even when ALL native candidates were already proved ineligible.
             ids = plainProbe?.Remaining(ids, documentKind) ?? ids;

@@ -342,12 +342,10 @@ internal static class SqlPurchasePriceWriteSql
         else if (materialPlan is not null)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.MaterialPlanMarkupReceiptEligibility);
         else if (terminalGroup?.IsOwnedSummarySupplierWorkCost == true)
-            sql.Append(" WHERE 1=1 ").Append(terminalGroup.IsOwnedSummarySameWork
-                ? SqlPlainPositionRead.SummarySameWorkReceiptEligibility(terminalGroup.SummarySupplierHasInvoiceFact)
-                : terminalGroup.SummarySupplierHasInvoiceFact
-                ? SqlPlainPositionRead.SummarySupplierWorkSellWithFactReceiptEligibility
-                : SqlPlainPositionRead.SummarySupplierWorkCostReceiptEligibility);
-        else if (preparedBulkPurchase || preparedSaleGroup || summarySaleGroup || summaryWorkDirect || directEstimateRoot || clipboardPrice || materialsPriceClear && terminalGroup is null)
+            sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.IndependentSummaryWorkReceiptEligibility);
+        else if (summaryWorkDirect || summarySaleGroup && field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell))
+            sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.IndependentSummaryWorkReceiptEligibility);
+        else if (preparedBulkPurchase || preparedSaleGroup || summarySaleGroup || directEstimateRoot || clipboardPrice || materialsPriceClear && terminalGroup is null)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.PlainOwnedRootReceiptEligibility);
         else if (directMaterialsPrice)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.PlainOwnedRootMarkerReceiptEligibility);

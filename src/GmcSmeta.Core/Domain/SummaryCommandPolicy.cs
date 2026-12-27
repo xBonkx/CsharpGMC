@@ -11,10 +11,10 @@ public static class SummaryCommandPolicy
         _ => false
     };
 
-    // A row in the KP view targets one position, not all other rows from its supplier.
+    // A physical row within the supplier view targets one position, never all rows from its supplier.
     internal static string? SingleRowWorkSupplier(string mode, string kind, string column,
         long position, IReadOnlyList<long> members, string supplier) =>
-        mode == "kp" && kind == "pos" && column is ("w_ucost" or "w_usell") &&
+        mode == "sup" && kind == "pos" && column is ("w_ucost" or "w_usell") &&
         position > 0 && members.Count == 1 && members[0] == position && supplier.Length > 0
             ? supplier : null;
 
