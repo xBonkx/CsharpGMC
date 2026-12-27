@@ -1913,7 +1913,10 @@ public partial class EstimateView : UserControl
         SyncTotalsEditAvailability();
         // Python: status.emit → нижняя строка главного окна (QStatusBar).
         if (!_detached && Window.GetWindow(this) is MainWindow main)
+        {
+            if(error)main.CancelDeferredDocumentSelectionFromEditor(this);
             main.SetEstimateStatus(message, error);
+        }
     }
 
     private async void RefreshAfterSave(object? sender, EventArgs e)
@@ -2729,6 +2732,9 @@ public partial class EstimateView : UserControl
             !token.IsCancellationRequested && CanTransferDocument && !_detached &&
             Window.GetWindow(this) is MainWindow main)
             main.PublishScopedTrashNavigation(this, restoredNavigation);
+        else if(_reloadGate.IsLatest(request)&&!token.IsCancellationRequested&&!_detached&&
+            Window.GetWindow(this) is MainWindow navigation)
+            navigation.CompleteDeferredDocumentSelection(this);
     }
 
     // Only the return-to-estimate tab may use this shortcut. Explicit

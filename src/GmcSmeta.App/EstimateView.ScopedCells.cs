@@ -1958,6 +1958,7 @@ public partial class EstimateView
                     bool uncertainPaint=unknown;
                     if (unknown)
                     {
+                        if(Window.GetWindow(this) is MainWindow shell)shell.CancelDeferredDocumentSelectionFromEditor(this);
                         // Only the exact operation, after the accepted FIFO
                         // prefix has reached its fence. No replay.
                         _serverConflict = true;

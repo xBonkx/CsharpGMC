@@ -91,6 +91,7 @@ public partial class MainWindow : Window
     {
         StartupTrace.Mark("main_initialize_component_begin");
         InitializeComponent();
+        InitializeDeferredDocumentSelection();
         StartupTrace.Mark("main_initialize_component_end");
         StartupTrace.Mark("main_shell_setup_begin");
         Closing += (_, e) => { if (_peopleWorkspace is { } view && !view.TryLeave()) e.Cancel = true; };
@@ -445,7 +446,11 @@ public partial class MainWindow : Window
         var pending = editing.HasUnsettledCacheWrites;
         bool offerRecovery = e is MouseButtonEventArgs { ChangedButton: MouseButton.Left } &&
             editing.CanOfferDocumentSwitchRecovery;
-        if (!offerRecovery && !editing.HasDocumentSwitchInput) return;
+        if (!offerRecovery && !editing.HasDocumentSwitchInput)
+        {
+            if(e is MouseButtonEventArgs {ChangedButton:MouseButton.Left})TryRetireCleanSidebarRead(editing,doc);
+            return;
+        }
         if (_docs.FirstOrDefault(d => d.Id == sourceId) is not { } source ||
             !OrdinaryDocument(source) || !editing.MatchesDocumentIdentity(source)) return;
         e.Handled = true;
@@ -454,6 +459,7 @@ public partial class MainWindow : Window
             QueueDocumentSwitchRecovery(editing, source, doc, target);
             return;
         }
+        if(pending&&e is MouseButtonEventArgs {ChangedButton:MouseButton.Left}&&TryDeferDocumentSelection(editing,source,doc,target))return;
         if (pending || editing.HasCellRecovery) ReportScopedNavigationBlocked(editing);
         else ShowNavigationRefusal(NavigationInputHint);
     }
@@ -461,6 +467,7 @@ public partial class MainWindow : Window
     private void NavigationTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
         ++_treeSelectionVersion;
+        CancelDeferredDocumentSelection();
         if (_startupClosed || !_ready || _syncingNavigation || e.NewValue is not TreeViewItem node ||
             ReferenceEquals(node.Tag, NavigationPlaceholder) ||
             !ReferenceEquals(NavigationTree.SelectedItem, node)) return;
@@ -544,6 +551,7 @@ public partial class MainWindow : Window
 
     private void ShowPage(FrameworkElement? page)
     {
+        if(!ReferenceEquals(PageHost.Content,page))CancelDeferredDocumentSelection();
         RetainScopedShellBinding();
         var nonce = ScopedShellNonce;
         // A delayed or cached page must never change the admitted protocol.

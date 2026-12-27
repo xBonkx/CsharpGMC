@@ -24,6 +24,8 @@ internal static partial class RuntimePhysicalInputChecks
     {
         void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("TWIN_DOCUMENT_NAV: "+why);}
         string Env(string key)=>Environment.GetEnvironmentVariable(key)??"";
+        string variant=Env("GMC_TWIN_NAV_DEFERRED_MODE") is {Length:>0} mode?mode:"auto";
+        Need(variant is ("auto" or "cancel"),"exact deferred navigation variant");
         var builder=new SqlConnectionStringBuilder(connection);
         var manifest=Env("GMC_TWIN_NAV_MANIFEST").Split('|');
         var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -174,17 +176,47 @@ internal static partial class RuntimePhysicalInputChecks
                     Need(Convert.ToInt64(cmd.ExecuteScalar())==NavDocs[0].Row,"held exact independent source");
                 }
                 Need(Gesture(ag,ar,ac,sa)&&a.HasUnsettledCacheWrites&&!Unsafe(a),"first actual source input not pending");
+                // Observe actual accepted SQL command (not merely provisional
+                // editor admission) while the native row is held; no replay.
+                Program.PumpUntil(()=>Unsafe(a)||Member(a,"_scopedCellBurst") is {} burst&&
+                    Member(burst,"Preparation") is Task {IsCompletedSuccessfully:true}&&
+                    (Member(burst,"Accepted") as System.Collections.IEnumerable)?.Cast<object>().ToArray() is [var input]&&
+                    Member(input,"Completion") is Task {IsCompleted:false},"exact accepted native source while held");
+                Need(!Unsafe(a)&&a.HasUnsettledCacheWrites,"accepted pending source lost");
                 var watch=Stopwatch.StartNew();GridEditingChecks.Click(destinationHeader,1);
                 var returnMs=watch.Elapsed.TotalMilliseconds;
                 Dispatcher.CurrentDispatcher.Invoke(()=>{},DispatcherPriority.Input);
                 pendingRefused=Mounted(a,0)&&a.HasUnsettledCacheWrites&&!a.CanTransferDocument&&!Unsafe(a);
                 Console.WriteLine($"TWIN_NAV_PENDING source={NavDocs[0].Id} target={NavDocs[1].Id} return_ms={returnMs:F2} native_held=true refused_retained_owner={pendingRefused} cache_busy={a.CacheReadOrWriteInProgress} nested={a.HasNestedCacheActivity} transfer={a.CanTransferDocument}");
                 Need(pendingRefused,"pending click did not retain the exact protected source; no forced navigation");
+                Need(Member(window,"_deferredDocumentSelection") is not null,
+                    "actual user header click did not retain exact deferred navigation intent");
+                if(variant=="cancel")
+                {
+                    GridEditingChecks.Click(Header(0),1);
+                    Dispatcher.CurrentDispatcher.Invoke(()=>{},DispatcherPriority.Input);
+                    Need(Mounted(a,0)&&a.HasUnsettledCacheWrites&&Member(window,"_deferredDocumentSelection") is null,
+                        "later explicit current-document click did not cancel pending destination");
+                    Console.WriteLine("TWIN_NAV_CANCEL later_actual_source_click=true deferred_intent_cleared=true");
+                }
             }
             finally{hold.Rollback();}
         }
         Program.PumpUntil(()=>Unsafe(a)||Settled(a),"source authoritative readback");
-        Need(!Unsafe(a)&&Mounted(a,0),"source readback failed; no replay");
+        Need(!Unsafe(a),"source readback failed; no replay");
+        if(variant=="auto")
+        {
+            Program.PumpUntil(()=>host.Content is EstimateView dest&&(Unsafe(dest)||Mounted(dest,1)&&Settled(dest)&&dest.CanTransferDocument),
+                "deferred exact actual destination after source confirmation, without second click");
+            Need(host.Content is EstimateView dest&&Mounted(dest,1)&&Settled(dest)&&dest.CanTransferDocument&&
+                Member(window,"_deferredDocumentSelection") is null,"deferred confirmed navigation not published");
+            Console.WriteLine("TWIN_NAV_DEFERRED auto_destination_after_confirmation=true second_click=false");
+        }
+        else
+        {
+            Dispatcher.CurrentDispatcher.Invoke(()=>{},DispatcherPriority.Input);
+            Need(Mounted(a,0)&&Member(window,"_deferredDocumentSelection") is null,"cancelled destination auto-navigated");
+        }
         Receipt(a,0,sa);
         var afterA=Read();
         Need(afterA.Journal==1&&Same(baseline.Originals[1],afterA.Originals[1]),"source write changed another document or journal");
@@ -192,7 +224,7 @@ internal static partial class RuntimePhysicalInputChecks
         Console.WriteLine($"TWIN_NAV_CONFIRMED owner={NavDocs[0].Id} unsettled={a.HasUnsettledCacheWrites} nested={a.HasNestedCacheActivity} cache_busy={a.CacheReadOrWriteInProgress} transfer={a.CanTransferDocument}");
         // This is the second deliberate user navigation gesture after the known
         // source receipt. It is not a replay of a write or an automatic retry.
-        var b=Open(1);
+        var b=variant=="auto"?(EstimateView)host.Content:Open(1);
         Need(History(b).Length==0&&History(b,false).Length==0,"destination borrowed source history");
         var sb=Prepare(b,1,out var bg,out var br,out var bc);
         Need(Gesture(bg,br,bc,sb),"destination independent physical numeric input refused");
@@ -222,7 +254,7 @@ internal static partial class RuntimePhysicalInputChecks
         var final=Read();
         Need(final.Journal==4&&final.Originals.Select((x,i)=>Same(x,baseline.Originals[i])).All(x=>x),
             "exact four own receipts and both native graphs restored");
-        Console.WriteLine("TWIN_DOCUMENT_NAV SAFETY_PASS: held write refused transfer; confirmed source then actual destination click, two independent owner receipts and two own Undo, J4, both exact native graphs restored. PENDING_NAV_SPEED_BLOCKER remains.");
+        Console.WriteLine("TWIN_DOCUMENT_NAV SAFETY_PASS: held writer retained source; exact deferred destination after confirmation (or later-click cancellation), two independent owner receipts and two own Undo, J4, both exact native graphs restored. Pending SQL still owns active source.");
         return 0;
     }
 }
