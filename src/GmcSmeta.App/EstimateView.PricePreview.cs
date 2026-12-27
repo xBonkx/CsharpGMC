@@ -57,12 +57,12 @@ public partial class EstimateView
     private static string GroupRateDisplayText(string field,decimal? value) =>
         field is ("price" or "work_price") && value == 0m ? "—" : EstimateVisualPolicy.Money(value);
 
-    // Like the cost-tab reservation, paint only the entered literal on the
-    // group header while the existing native writer prepares in the worker.
+    // Like the cost-tab reservation, paint only the resolved numeric input on
+    // the group header while the existing native writer prepares in the worker.
     // No member/amount/frame or admitted group pointer exists at this point.
     private Action<PendingCellOutcome>? BeginEnteredGroupPricePreview(EditableEstimateRow row,string field,string input)
     {
-        if(!row.IsGroup || !IsScopedGroupPreviewPrice(field) || NumberText.FormulaText(input) is not null ||
+        if(!row.IsGroup || !IsScopedGroupPreviewPrice(field) ||
             !EstimateGrid.Items.Contains(row) || SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out var value) is not null)
             return null;
         return row.BeginNumericPreview(field,GroupRateDisplayText(field,value));

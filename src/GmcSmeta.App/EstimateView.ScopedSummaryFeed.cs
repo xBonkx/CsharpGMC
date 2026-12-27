@@ -367,9 +367,11 @@ public partial class EstimateView
     // material price originals in this already-owned Summary Snapshot.
     private static void AppendSummaryGroupMaterialPrices(SqlConnection conn,SqlTransaction tx,string nonce,CostSummaryData summary,
         ScopedFinancialBasis financial,Dictionary<(long,string),SqlScopedNumericCell> numbers,bool projectionAdmitted,CancellationToken token)
-        => AppendGroupMaterialPrices(conn,tx,nonce,summary.Rows.Where(r=>!r.Kids && !r.Work)
+        // Summary displays the physical material prices even on rows named
+        // as work. Use their exact native bits, not the ordinary raw-cents role.
+        => AppendGroupMaterialPrices(conn,tx,nonce,summary.Rows.Where(r=>!r.Kids)
             .Select(r=>new GroupPriceSource(r.Id,r.SystemId,r.Name,r.Unit,r.Fact || r.FactPrice.HasValue,
-                r.ProcurementIdentityKnown,r.NativeProcurementId,r.NativeSaleValues,r.NativeCostValues)),
+                r.ProcurementIdentityKnown,r.NativeProcurementId,r.NativeReadValues,r.NativeCostValues)),
             financial,numbers,projectionAdmitted,token);
 
     private static void AppendGroupMaterialPrices(SqlConnection conn,SqlTransaction tx,string nonce,IEnumerable<GroupPriceSource> rows,

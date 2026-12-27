@@ -516,8 +516,10 @@ public partial class EstimateView
                 ExactWarmSaleQuantityTail(adopted) && !adopted.Accepted.Any(a=>a.Id==row.PositionId) &&
                 adopted.Accepted.All(a=>!a.Completion.IsCompleted && a.ConfirmedReceipt is null)))) return null;
         var groupLane = _scopedCellBurst?.GroupLane;
-        var companyGroup=inline && _doc.CompanyId is >0 && row.IsGroup && field is ("price" or "purchase_price");
-        if (groupLane is not null && (!inline || !companyGroup && !MaterialsGroupPriceAvailable(row,field,groupPrice))) return null;
+        var inlineGroupPrice=inline && row.IsGroup && field is ("price" or "purchase_price");
+        if(inlineGroupPrice)groupPrice??=new();
+        var typedGroup=inlineGroupPrice && MaterialsGroupPriceAvailable(row,field,groupPrice);
+        if(groupLane is not null && !typedGroup || inlineGroupPrice && _doc.CompanyId is >0 && !typedGroup)return null;
         if (_estimate is not { } estimate ||
             !(groupLane is not null || ScopedEstimateReady(estimate) || field=="supplier" && pendingKnownFirstSupplier &&
                 PendingFirstMaterialSupplier(row) is not null || inline && (MaterialNoteAfterDiscount(row,field,
@@ -544,11 +546,10 @@ public partial class EstimateView
             row.IsSub && field is not ("unit" or "qty" or "purchase_price" or "cost_price" or "cost_note" or "cost_color" or "supplier") ||
             (visibleRows is null ? MaterialsGrid?.Items.Contains(row) != true : !visibleRows.Contains(row)))
             return null;
-        // The company's ordinary group owns its own exact group-only numeric
-        // operands; never add them to the published scalar Materials map.
-        if(companyGroup)
+        // Group-only originals (company or procurement-backed plain roots)
+        // are never added to the published scalar Materials map.
+        if(typedGroup && groupPrice?.UsesPrivateOperands==true)
         {
-            if(!MaterialsGroupPriceAvailable(row,field,groupPrice))return null;
             var groupKey=MaterialsMerge.IdentityKey(row.Name,row.Unit);
             var groupIds=row.MemberIds.Order().ToArray();
             return _materialsTop.Where(p=>MaterialsMerge.IdentityKey(p.Name,p.Unit)==groupKey)
@@ -2852,6 +2853,13 @@ public partial class EstimateView
                 e.Cancel=_scopedMaterialsEditor is null;
                 return;
             }
+            if(_inputReadback is not null && _scopedCellBurst?.GroupLane is not null &&
+                e.Row.Item is MaterialsRow candidateGroup &&
+                ScopedMaterialsField(e.Column.Header?.ToString()??"") is {} groupField &&
+                MaterialsGroupPriceAvailable(candidateGroup,groupField,readingOwn:true))
+            {
+                if(!TryContinueCostGroupReadback("materials")){e.Cancel=true;return;}
+            }
             if (_inputReadback is not null && _scopedCellBurst?.FinancialRootBasis is not null)
             {
                 // The same exact physical root is required before canceling an
@@ -2875,7 +2883,7 @@ public partial class EstimateView
                 ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not { } field ||
                 ScopedMaterialsTargets(scopedRow, field, inline: true,groupPrice:groupPrice) is not { } ids ||
                 (field is not ("supplier" or "cost_price" or "material_fact_markup") && _scopedMaterialsCells is null &&
-                 !(_doc.CompanyId is >0 && scopedRow.IsGroup && field is ("price" or "purchase_price")) &&
+                 groupPrice?.UsesPrivateOperands!=true &&
                  !(field is ("price" or "purchase_price") && scopedRow.Source?.NativeProcurementId is > 0) &&
                  !(_scopedMaterialsCursor is { } financialCursor &&
                    (MaterialsCostTabIdentity(scopedRow, field, financialCursor) is not null ||
@@ -2891,8 +2899,7 @@ public partial class EstimateView
             }
             var financialRootOffer=MaterialsFinancialRootOperand(scopedRow,field,cursor);
             var repeatQuantity=_scopedCellBurst is {} pending ? RepeatMaterialQuantity(pending,scopedRow,field) : null;
-            var companyGroup=_doc.CompanyId is >0 && scopedRow.IsGroup && field is ("price" or "purchase_price");
-            if(companyGroup && groupPrice?.Originals is null){e.Cancel=true;return;}
+            if(groupPrice?.UsesPrivateOperands==true && groupPrice.Originals is null){e.Cancel=true;return;}
             // Company and an existing group lane already passed the strict
             // group availability check in ScopedMaterialsTargets. The first
             // ordinary group must prove the same typed route explicitly.
@@ -2905,7 +2912,7 @@ public partial class EstimateView
             { IsComplexGroup = scopedRow.IsGroup, RecoveryLabel = scopedRow.Name, ParentCursor = _scopedCursor,
                 Observed = _materialsFeedObserved, Connection = _sqlConnectionString, Session = _scopedSession,
                 GroupPriceHandoff=groupHandoff,GroupDisplayOrder=groupHandoff?scopedRow.MemberIds.ToArray():null,
-                GroupFinancialBasis=groupPrice?.Company,GroupOriginals=groupPrice?.Originals,
+                GroupFinancialBasis=groupPrice?.Financial,GroupOriginals=groupPrice?.Originals,
                 CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
                 CostCurrentQuantity = CostCurrentMaterialsQuantity(scopedRow,field,cursor),
                 FinancialRoot = financialRootOffer, RepeatQuantity=repeatQuantity,

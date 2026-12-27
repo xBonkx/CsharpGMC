@@ -443,6 +443,11 @@ public partial class EstimateView
                 !(pinned.Row.IsGroup ? pinned.Row.GroupMemberIds.SequenceEqual(pinned.Ids) :
                     pinned.Ids.Length == 1 && pinned.Ids[0] == pinned.Row.Id) ||
                 !ReferenceEquals(pinned.Financial, EstimateFormulaFinancialBasis(pinned.Ids,field)) ||
+                // The exact frozen financial graph owns every initial group
+                // operand. An idle group on that same basis needs no second
+                // pass through every member's raw formula JSON.
+                !(pinned.Row.IsGroup && pinned.Financial is not null && _scopedCellBurst is null &&
+                    pinned.Originals.All(original=>ReferenceEquals(original.Owner,pinned.Financial))) &&
                 pinned.Originals.Where((original, i) =>
                     !TryGetFormulaEditorOriginal(pinned.Ids[i], field, pinned.Financial, out var current) ||
                     !original.SameOwner(current)).Any())

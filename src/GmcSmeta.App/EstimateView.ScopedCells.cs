@@ -1079,7 +1079,7 @@ public partial class EstimateView
         });
 
     private bool CanContinueInputReadback(long request,CancellationTokenSource read,ScopedCellBurst burst) =>
-        burst.GroupLane is null && (_financialRootPassive is null || !ReferenceEquals(_financialRootPassive.Burst,burst) ||
+        (_financialRootPassive is null || !ReferenceEquals(_financialRootPassive.Burst,burst) ||
             _financialRootPassive is {Active:true} cross &&
             (burst.FinancialReservations is {Count:1} && CrossFinancialRootModeCurrent(burst,cross.Target.Mode) ||
                 ReturnedFinancialRootCurrent(cross))) &&
@@ -1094,7 +1094,8 @@ public partial class EstimateView
         (_scopedAttachFloor is null || burst.Cursor.IsCompletedContinuationOf(_scopedAttachFloor)) &&
         (_scopedFeedCursor is null || _scopedFeedCursor.IsCompletedContinuationOf(burst.Cursor) && _scopedFeedCursor.Version==burst.Cursor.Version) &&
         ScopedCellBurstCurrent(burst,_visibleEstimateMode=="estimate" ? null : _visibleEstimateMode,readingOwn:true) &&
-        (burst.Arrival is null ? (burst.FinancialRootBasis is not null ? ExactFinancialRootPrefix(burst) :
+        (burst.GroupLane is not null ? CompleteGroupWorkReceipts(burst) :
+         burst.Arrival is null ? (burst.FinancialRootBasis is not null ? ExactFinancialRootPrefix(burst) :
              burst.AddressedPurchaseLane ? ExactAddressedInputPrefix(burst) :
              burst.LinkedPriceSeries is not null ? ExactLinkedPriceReadbackPrefix(burst) :
             ExactPreparedGroupPricePrefix(burst) || burst.Accepted.All(a=>ExactInputReceipt(burst,a)) || ExactDirectCostQuantityReceipts(burst) ||
@@ -1153,10 +1154,12 @@ public partial class EstimateView
     // Only BeginningEdit of a candidate with a native original calls this.
     // Invalidate publication first. Preserve the FIFO, all evidence and the
     // mandatory readback even if the new editor escapes without submitting.
-    private bool TryContinueScopedInputReadback(string mode,long? addressedNext=null,bool allowQuantityReadToFinish=false)
+    private bool TryContinueScopedInputReadback(string mode,long? addressedNext=null,bool allowQuantityReadToFinish=false,bool costGroupReadback=false)
     {
         if (_inputReadback is not { } lease || lease.Mode!=mode || !InputVisitCurrent(lease) ||
             !CanContinueInputReadback(lease.Request,lease.Read,lease.Burst) ||
+            costGroupReadback!=(lease.Burst.GroupLane is not null) ||
+            costGroupReadback && (!CostGroupReadOwnerCurrent(lease,mode) || allowQuantityReadToFinish) ||
             lease.Burst.PurchasePair is not null && (addressedNext is not long groupId || groupId is <=0 or >int.MaxValue ||
                 RowViewIndex.MountedPosition((int)groupId) is not {} groupMember || !SameGroupQuantityEditorReady(lease.Burst,groupMember,"qty",readingOwn:true)) ||
             lease.Burst.AddressedPurchaseLane && (addressedNext is not long id || !CanBeginAddressedPurchaseReadback(lease.Burst,id,mode)) ||
@@ -1597,8 +1600,10 @@ public partial class EstimateView
         SqlScopedNumericCell? otherFieldOriginal=null,CrossNoteAdmission? noteHandoff=null,Func<bool>? noteTargetOwner=null,Action? onAccepted=null)
     {
         using var laneChecks=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_enqueue_lane_checks");
+        var groupWork=burst.GroupLane is not null;
         if (burst.CrossNotesJoined || burst.PurchasePair?.Projection?.MemberQuantity is not null ||
-            burst.GroupLane is not null && !GroupWorkEnqueue(burst,id,field,prepared,preparedRecovery)) return false;
+            groupWork && (!GroupWorkEnqueue(burst,id,field,prepared,preparedRecovery) ||
+                burst.SupersededOwnRead is {} groupRead && !ExactGroupWorkReceiptPrefix(burst,groupRead.Count))) return false;
         var crossNoteNative=noteHandoff is null?null:CanAppendCrossTabNote(noteHandoff,burst,prepared);
         if (noteHandoff is not null && (crossNoteNative is null ||
             (_visibleEstimateMode!="estimate")!=(noteTargetOwner is not null) || noteTargetOwner?.Invoke()==false))return false;
@@ -1610,8 +1615,12 @@ public partial class EstimateView
             ? ComposeSameGroupQuantity(burst,groupQuantityNumber) : null;
         if (sameQuantity is null && noteHandoff is null && burst.Accepted.Count!=0 && required is null && predecessor is null &&
             IndependentRootCandidate(burst,id,field,_visibleEstimateMode) && !CanAppendIndependentRootInput(burst,prepared,_visibleEstimateMode))return false;
+        // A reserved group has already proved its complete selector and
+        // disjoint prepared scope above. Its retained ACK prefix is not a
+        // scalar warm handoff; keep the visit guard and its own FIFO proof.
         if (handoff is {} transfer && !transfer.Owner() || totalsHandoff is {} totalsTransfer && !totalsTransfer.Owner() || burst.SupersededOwnRead is {} heldRead && !InputVisitCurrent(heldRead) ||
             (required is not null || burst.SupersededOwnRead is not null || footerHandoff is not null) &&
+                !(groupWork && required is null && predecessor is null && otherFieldOriginal is null && footerHandoff is null && noteHandoff is null) &&
                 !ScopedInputLaneAllows(burst,prepared,required,predecessor,otherFieldOriginal) ||
             footerHandoff is {} footer && (!footer.Owner() || burst.Accepted is not [var only] || !ReferenceEquals(footer.First,only))) return false;
         if (prepared.Intent.EncodedPayloadBytes > SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes)

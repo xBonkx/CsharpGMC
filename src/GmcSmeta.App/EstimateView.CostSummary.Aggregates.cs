@@ -38,7 +38,7 @@ public partial class EstimateView
     private readonly Dictionary<Guid, SummaryMoneyDraft> _summaryMoneyDrafts = new();
     private readonly GridSearchRequestSlot _summaryMoneyRequest = new();
     private static readonly ConditionalWeakTable<SummaryRow, SummaryRow> SummaryAggregateLabels = new();
-    private readonly List<SummaryRow> _summaryPaintedGroups = new();
+    private readonly HashSet<SummaryRow> _summaryPaintedGroups = new(ReferenceEqualityComparer.Instance);
     private SummaryProjection? _summaryAggregateBaseline;
     private SummaryFixedWorkFrame? _summaryFixedWorkFrame;
     private CostMissingPriceIndex? _summaryDisplayMissing;
@@ -453,7 +453,7 @@ public partial class EstimateView
     // again. Keep the new reference even when its visible fields are equal:
     // exact cross-tab paint witnesses compare the reference, not the text.
     internal static bool PublishSummaryAggregateLabels(ConditionalWeakTable<SummaryRow,SummaryRow> cache,
-        List<SummaryRow> painted,IReadOnlyDictionary<SummaryRow,SummaryRow> labels,Func<bool> current,
+        ICollection<SummaryRow> painted,IReadOnlyDictionary<SummaryRow,SummaryRow> labels,Func<bool> current,
         Func<SummaryRow,bool>? mounted=null)
     {
         if(!current())return false;
@@ -461,7 +461,8 @@ public partial class EstimateView
         {
             if(!current())return false;
             if(labels.ContainsKey(old))continue;
-            painted.RemoveAll(p=>ReferenceEquals(p,old));
+            if(painted is List<SummaryRow> list)list.RemoveAll(p=>ReferenceEquals(p,old));
+            else painted.Remove(old);
             cache.Remove(old);
             old.NotifyAggregateMoney();
         }
@@ -474,10 +475,13 @@ public partial class EstimateView
     }
 
     private static void ReplaceSummaryAggregateLabel(ConditionalWeakTable<SummaryRow,SummaryRow> cache,
-        List<SummaryRow> painted,SummaryRow row,SummaryRow label)
+        ICollection<SummaryRow> painted,SummaryRow row,SummaryRow label)
     {
         cache.TryGetValue(row,out var previous);
-        if(!painted.Any(p=>ReferenceEquals(p,row)))painted.Add(row);
+        // A system edit may publish thousands of mounted physical leaf labels.
+        // The live reference set tracks each one without a growing linear walk.
+        if(painted is HashSet<SummaryRow> set)set.Add(row);
+        else if(!painted.Any(p=>ReferenceEquals(p,row)))painted.Add(row);
         if(ReferenceEquals(previous,label))return;
         cache.Remove(row);
         cache.Add(row,label);
@@ -516,7 +520,7 @@ public partial class EstimateView
     // or the explicitly proven group-work leaves, to the mounted rows after
     // sorting/filtering; never bind worker rows to editors.
     internal static bool PublishProjectedSummaryGroups(System.Windows.Controls.DataGrid grid,
-        List<SummaryRow> painted, IReadOnlyDictionary<string, SummaryRow>? groups, bool showTotal, Func<bool> current,
+        ICollection<SummaryRow> painted, IReadOnlyDictionary<string, SummaryRow>? groups, bool showTotal, Func<bool> current,
         IReadOnlySet<long>? groupWorkLeaves=null)
     {
         if (!current()) return false;

@@ -2464,6 +2464,15 @@ public partial class EstimateView
                 ShowSummaryFamilyQuantityRefusal(e,familyReason);
             return;
         }
+        if (_inputReadback is not null && _scopedCellBurst?.GroupLane is not null &&
+            ReferenceEquals(sender, SummaryGrid) && e.Row.Item is SummaryRow candidateGroup &&
+            ReferenceEquals(SummaryGrid.ItemContainerGenerator.ItemFromContainer(e.Row),candidateGroup) &&
+            SummaryCommandPolicy.CanEdit(candidateGroup.Kind,column,candidateGroup.IsTransport,candidateGroup.IsWork,
+                candidateGroup.MemberIds.Length,candidateGroup.PositionId,_estimate?.Locked!=false) &&
+            SummaryGroupWorkAvailable(candidateGroup,column,readingOwn:true))
+        {
+            if (!TryContinueCostGroupReadback("summary")) { e.Cancel=true; return; }
+        }
         if (_scopedReadNonce is not null && _saveAwaitingReadback && _reloadCancellation is not null &&
             ReferenceEquals(sender, SummaryGrid) && e.Row.Item is SummaryRow candidate && _estimate is { Locked: false } &&
             ReferenceEquals(SummaryGrid.ItemContainerGenerator.ItemFromContainer(e.Row), candidate) &&

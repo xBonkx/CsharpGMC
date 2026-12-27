@@ -62,10 +62,10 @@ public partial class EstimateView
             new(identity,operand.Plan.Price,operand.Plan.Formulas,SqlPositionNumericField.PurchasePrice));
     }
 
-    // Search-only selectors may continue on this same group lane. A missing
-    // price filter can change membership on edit; keep it on its existing route.
-    private bool SummaryGroupSearchScope => ScopedSummaryUnfiltered ||
-        !_summaryMissingOn && _summarySelectedSystems.Count==0 && !string.IsNullOrWhiteSpace(SummarySearch.Text);
+    // Text and system selectors are stable under a rate edit. The command
+    // retains their displayed subset and independently verifies the full native
+    // group. Only the missing-price filter can change membership on edit.
+    private bool SummaryGroupSearchScope => !_summaryMissingOn;
 
     private bool SummaryGroupOrderScope => _summaryMode is "kp" or "same";
 
@@ -75,11 +75,11 @@ public partial class EstimateView
         Guid Epoch,SqlSectionIdentity? Owner,long[] Members);
     private readonly ConditionalWeakTable<ScopedCells,SummaryGroupNativeProof> _summaryGroupNative=new();
 
-    private bool SummaryGroupWorkAvailable(SummaryRow row,string column)
+    private bool SummaryGroupWorkAvailable(SummaryRow row,string column,bool readingOwn=false)
     {
         if(!IsScopedSummaryRate(column) || SummaryGroupKey(row,_summaryMode) is not {} key ||
             row is not {IsTransport:false,HasKids:false} || !OrdinaryEstimateMoneyOwner ||
-            _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible || !SummaryDisplayCurrent ||
+            _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible || !(readingOwn?SummaryDisplayOwnerCurrent:SummaryDisplayCurrent) ||
             !SummaryGroupOrderScope || !SummaryGroupSearchScope || _summaryReadOnlyShape ||
             _summaryConfirmedOrder is not null || _summarySupplierDialogOpen || _summaryProjection.IsPending ||
             _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
@@ -96,7 +96,7 @@ public partial class EstimateView
             ScopedSummaryNumericField(column) is not { } field)return false;
         if(_scopedCellBurst is { } burst)
         {
-            if(burst.SummaryGroupLane is not { } lane || !CostGroupLaneAvailable(burst,"summary") ||
+            if(burst.SummaryGroupLane is not { } lane || !CostGroupLaneAvailable(burst,"summary",readingOwn) ||
                 lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands)return false;
             var cohort=lane.Reservations.Where(r=>r.Key==key).ToArray();
             if(cohort.Length==0)
@@ -177,8 +177,10 @@ public partial class EstimateView
     // The previous group may reach its own terminal ACK while the next
     // exact editor is still open. That editor correctly defers readback;
     // it must also be able to append to the confirmed but unpublished FIFO.
-    // Never reopen an unknown/refused receipt or supersede an active read.
-    private bool CostGroupLaneAvailable(ScopedCellBurst burst,string mode) =>
+    // An active, unpublished reader can be superseded only by BeginningEdit
+    // after proving the whole positive group prefix and the exact new selector.
+    private bool CostGroupLaneAvailable(ScopedCellBurst burst,string mode,bool readingOwn=false) =>
+        readingOwn ? CanContinueCostGroupReadback(burst,mode) :
         burst.Running ? burst.GroupLane?.Mode==mode && ScopedCellBurstCurrent(burst,mode) :
             CompleteIdleCostGroupLane(burst,mode);
 
@@ -189,8 +191,23 @@ public partial class EstimateView
     private bool CompleteGroupWorkReceipts(ScopedCellBurst burst) => burst is {Running:false,GroupLane:{ } lane,Arrival:null} &&
         lane.Reservations.Count==burst.Accepted.Count && burst.Accepted.Count>0 && burst.Next==burst.Accepted.Count &&
         burst.Pending.Count==0 && burst.Preparation.IsCompletedSuccessfully && _scopedCellReadbacks.Count==burst.Accepted.Count &&
-        burst.Accepted.Select((a,i)=>GroupWorkMatches(lane.Reservations[i],a) && lane.Reservations[i].ConflictFreePrefix!.Length==i &&
-            OwnCellReceipt(burst,a)).All(x=>x);
+        ExactGroupWorkReceiptPrefix(burst,burst.Accepted.Count);
+
+    private bool ExactGroupWorkReceiptPrefix(ScopedCellBurst burst,int count) =>
+        burst.GroupLane is {} lane && count>0 && count<=burst.Accepted.Count && count<=lane.Reservations.Count &&
+        burst.Accepted.Take(count).Select((a,i)=>GroupWorkMatches(lane.Reservations[i],a) &&
+            lane.Reservations[i].ConflictFreePrefix!.Length==i && OwnCellReceipt(burst,a)).All(x=>x);
+
+    private static bool CostGroupReadOwnerCurrent(InputReadback lease,string mode) =>
+        lease.Burst.GroupLane is {} lane && lane.Mode==mode && lane.Owner() &&
+        lease.Count==lease.Burst.Accepted.Count;
+
+    private bool CanContinueCostGroupReadback(ScopedCellBurst burst,string mode) =>
+        _inputReadback is {} lease && lease.Mode==mode && ReferenceEquals(lease.Burst,burst) &&
+        CostGroupReadOwnerCurrent(lease,mode) && InputVisitCurrent(lease) &&
+        CanContinueInputReadback(lease.Request,lease.Read,burst);
+
+    private bool TryContinueCostGroupReadback(string mode) => TryContinueScopedInputReadback(mode,costGroupReadback:true);
 
     private bool? TryQueueSummaryGroupWork(ScopedSummaryInlineEdit edit,string input,Action? onReserved=null)
     {

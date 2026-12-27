@@ -93,11 +93,15 @@ public partial class EstimateView
         if(snapshot.Financial is {} graph && snapshot.Markup is {} plans &&
             ReferenceEquals(graph.Cursor,plans.Cursor))
             snapshot=snapshot with {Financial=WithFinancialRootSeries(graph,plans.Originals,token)};
-        if(snapshot.Financial is {Original.Identity.CompanyId:>0} prices && financial && !data.Locked)
+        if(snapshot.Financial is {Original.Identity.CompanyId:null or >0} prices && financial && !data.Locked &&
+            (prices.Original.Identity.CompanyId.HasValue || data.Positions.Any(p=>p.NativeProcurementId.HasValue)))
         {
             var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
+            // A plain owner already has exact scalar originals for vacant
+            // roots. Capture only the missing procurement-backed group roles.
             var roots=data.Positions.Where(p=>p is {ParentId:null,Work:false,IsAreaSummary:false})
-                .GroupBy(p=>MaterialsMerge.IdentityKey(p.Name,p.Unit)).Where(g=>g.Count()>1).SelectMany(g=>g);
+                .GroupBy(p=>MaterialsMerge.IdentityKey(p.Name,p.Unit)).Where(g=>g.Count()>1).SelectMany(g=>g)
+                .Where(p=>prices.Original.Identity.CompanyId.HasValue || p.NativeProcurementId.HasValue);
             AppendGroupMaterialPrices(conn,tx,nonce,roots.Select(p=>new GroupPriceSource(p.Id,p.SystemId,p.Name,p.Unit,
                 p.Fact.HasValue,true,p.NativeProcurementId,p.NativeSaleValues,p.NativeCostValues)),prices,numbers,false,token);
             snapshot=snapshot with {Financial=prices with {GroupPrices=numbers}};

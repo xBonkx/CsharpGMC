@@ -150,7 +150,7 @@ public partial class EstimateView
         bool RestoreCurrent() => (_summarySalePreviewOwner is null || ReferenceEquals(token, _summarySalePreviewOwner)) && SameDisplay();
         void Restore()
         {
-            if (!RestoreCurrent() || _summaryPaintedGroups.Count != 1 || !ReferenceEquals(_summaryPaintedGroups[0], total) ||
+            if (!RestoreCurrent() || _summaryPaintedGroups.Count != 1 || !_summaryPaintedGroups.Contains(total) ||
                 !SummaryAggregateLabels.TryGetValue(total, out var shown) || !ReferenceEquals(shown, label)) return;
             if (PublishSummaryAggregateLabels(SummaryAggregateLabels, _summaryPaintedGroups,
                 new Dictionary<SummaryRow, SummaryRow>(ReferenceEqualityComparer.Instance), RestoreCurrent) && RestoreCurrent())

@@ -264,8 +264,8 @@ public partial class EstimateView
             }
             else
             {
-                // Pin the original header; do not forecast a formula or a
-                // different membership before preparation proves the command.
+                // Pin the original header; paint only its resolved numeric
+                // draft, not members or dependent money, before preparation.
                 if(OwnerCurrent() && ReferenceEquals(row.GroupMemberIds,displayedMembers) &&
                     (ReferenceEquals(ids,displayedMembers) || displayedMembers.SequenceEqual(ids)))
                     enteredGroupPreview=BeginEnteredGroupPricePreview(row,field,input);

@@ -29,23 +29,31 @@ public sealed record CostMaterialsPosition(
     // Called only for a newly constructed row after the actual owned
     // terminal graph and its retained predecessor were proved.
     internal CostMaterialsPosition? ConfirmSaleReadback(CostMaterialsPosition original,
-        Totals.NativeClientValues before,Totals.NativeClientValues after,SqlWriteAppliedChange? confirmedPlan=null)
+        Totals.NativeClientValues before,Totals.NativeClientValues after,SqlWriteAppliedChange? confirmedPlan=null,
+        (SqlWriteValue Before,SqlWriteValue After)? confirmedRootPlans=null)
     {
         if(Id!=original.Id || SystemId!=original.SystemId || ParentId is not null || original.ParentId is not null ||
             Work || original.Work || IsAreaSummary || original.IsAreaSummary || NativeSaleValues is not null ||
             original._native.AfterConfirmed(original,this,before,after,Qty,Price) is not {} native) return null;
-        // A single own plan ACK leaves procurement untouched. Carry its reader-owned
-        // evidence, changing only the plan bits verified against the terminal graph.
-        if(confirmedPlan is {} plan && original.NativeCostValues is {} costs)
+        // The addressed root series proves both plan operands even for a sale
+        // or quantity change. The earlier single-plan path is still valid.
+        if(confirmedRootPlans is null && confirmedPlan is {} plan &&
+            (plan.Target!=new SqlWriteTarget(SqlWriteEntity.Position,Id,"purchase_price") || before!=after))return null;
+        var pair=confirmedRootPlans ?? (confirmedPlan is {} single ? (single.Before,single.After) : null);
+        if(pair is {} plans && original.NativeCostValues is {} costs)
         {
-            if(plan.Target!=new SqlWriteTarget(SqlWriteEntity.Position,Id,"purchase_price") || before!=after ||
-                Name!=original.Name || Unit!=original.Unit || NativeProcurementId!=original.NativeProcurementId ||
+            if(Name!=original.Name || Unit!=original.Unit || NativeProcurementId!=original.NativeProcurementId ||
                 Fact is not null || original.Fact is not null || Supplier!=original.Supplier ||
-                !costs.MatchesBefore("purchase_price",plan.Before) ||
-                !Totals.NativeClientValues.Bits(plan.After.Value,out var bits) ||
-                original.Plan!=SqlMaterialMarkupOriginal.SummaryPlanDisplay(plan.Before) ||
-                Plan!=SqlMaterialMarkupOriginal.SummaryPlanDisplay(plan.After))return null;
-            _nativeCosts=new(this,costs with {Plan=bits});
+                !costs.MatchesBefore("cost_price",SqlWriteValue.From(null)) || !costs.MatchesBefore("purchase_price",plans.Before) ||
+                !Totals.NativeClientValues.Bits(plans.After.Value,out var bits) ||
+                original.Plan!=SqlMaterialMarkupOriginal.SummaryPlanDisplay(plans.Before) ||
+                Plan!=SqlMaterialMarkupOriginal.SummaryPlanDisplay(plans.After))
+            {
+                // Optional group evidence must not invalidate an otherwise
+                // confirmed addressed scalar publication.
+                if(confirmedRootPlans is null)return null;
+            }
+            else _nativeCosts=new(this,costs with {Plan=bits});
         }
         _native=native;
         return this;

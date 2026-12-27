@@ -454,15 +454,19 @@ public partial class EstimateView
                 return Totals.NativeClientValues.ReadConfirmedSale(before.Graph,after.Graph,id,values) ??
                     throw new InvalidDataException("Unproved native sale operands");
             }
-            CostMaterialsPosition? singlePlanRow=null;
+            var confirmedGroupRows=new Dictionary<long,CostMaterialsPosition>();
             CostMaterialsPosition ConfirmMaterial(CostMaterialsPosition original,CostMaterialsPosition next)
             {
                 var raw=SalePairs(original.Id);
                 var plan=source.Readback.Writes.Length==1 && values.Count==1
                     ? values.GetValueOrDefault(new(SqlWriteEntity.Position,original.Id,"purchase_price")):null;
-                var confirmed=next.ConfirmSaleReadback(original,raw.Before,raw.After,plan) ??
+                (SqlWriteValue Before,SqlWriteValue After)? rootPlans=null;
+                if(financialPlanSeries && planOperands.TryGetValue(original.Id,out var prior))
+                    rootPlans=(prior.Plan.Price,financialRead!.Operands[original.Id].Plan.Price);
+                var confirmed=next.ConfirmSaleReadback(original,raw.Before,raw.After,plan,confirmedRootPlans:rootPlans) ??
                     throw new InvalidDataException("Stale native Materials sale operands");
-                if(plan is not null)singlePlanRow=confirmed;
+                if(source.Tab.GroupPrices is {Count:>0} && rootPlans is not null)
+                    confirmedGroupRows.Add(confirmed.Id,confirmed);
                 return confirmed;
             }
             CostSummaryRow? ConfirmSummary(CostSummaryRow original,CostSummaryRow next)
@@ -663,10 +667,9 @@ public partial class EstimateView
                 if(old.PlanLeaf is {} leaf && (displayIds.Contains(leaf.Leaf.Id)||displayIds.Contains(leaf.Parent.Id)))return null;
                 var markup=old.Markup is {} m?m with {Cursor=cursor,Originals=AdvancePlans(m.Originals)!}:null;
                 if(!financialPlanSeries)financial=WithFinancialRootSeries(financial,markup?.Originals,token)!;
-                // Group-only operands live outside the scalar map. Advance only
-                // the single plan whose exact DTO cost bits ConfirmMaterial retained.
-                // A missing optional proof retires that changed operand alone;
-                // it never promotes scalar access or forces a full tab reread.
+                // Keep group-only originals in step with exact own addressed
+                // retail/plan receipts, not only a single plan ACK. A missing
+                // optional row witness retires just that changed group key.
                 if(financial.GroupPrices is {Count:>0} grouped)
                 {
                     Dictionary<(long,string),SqlScopedNumericCell>? changed=null;
@@ -675,9 +678,11 @@ public partial class EstimateView
                         var key=(delta.Target.Id,delta.Target.Field);
                         if(!grouped.TryGetValue(key,out var cell))continue;
                         changed??=new(grouped);
-                        if(financialPlanSeries && singlePlanRow is {NativeCostValues:{} costs} confirmed && confirmed.Id==key.Id &&
-                            key.Field=="purchase_price" && costs.MatchesBefore(key.Field,delta.After) && cell.GroupMaterialPriceOnly &&
-                            cell.Identity.NumericOwner==source.Tab.Original.Identity)
+                        if(financialPlanSeries && confirmedGroupRows.TryGetValue(key.Id,out var confirmed) &&
+                            confirmed.NativeCostValues is {} costs && confirmed.NativeSaleValues is {} nativeSale &&
+                            key.Field is ("price" or "purchase_price") &&
+                            nativeSale.MatchesSaleBefore(key.Field,delta.After) && costs.MatchesBefore(key.Field,delta.After) &&
+                            cell.GroupMaterialPriceOnly && cell.Identity.NumericOwner==source.Tab.Original.Identity)
                         {
                             try { changed[key]=AdvanceNumber(cell,delta);continue; }
                             catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or FormatException or ArgumentException or OverflowException)

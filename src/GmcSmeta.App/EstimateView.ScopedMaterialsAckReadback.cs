@@ -248,6 +248,56 @@ public partial class EstimateView
             financial=WithFinancialRootSeries(financial,newMarkup?.Originals,token)!;
             if(financial.FinancialRoots is null)return null;
         }
+        // A supplier rename/reassignment does not change material-price
+        // operands. Creation/deletion (plain scalar eligibility) and a changed
+        // invoice fact can add/remove a group-only role. Refresh only those
+        // exact changed rows in this already verified ACK Snapshot.
+        if((isCreation || isFact) && owner.CompanyId is (null or >0) && kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind))
+        {
+            var prices=new Dictionary<(long,string),SqlScopedNumericCell>(financial.GroupPrices??
+                new Dictionary<(long,string),SqlScopedNumericCell>());
+            var candidates=new List<CostMaterialsPosition>();
+            foreach(var row in actual.Values)
+            {
+                if(row is not {ParentId:null,Work:false,IsAreaSummary:false})continue;
+                if(row.Fact.HasValue || owner.CompanyId is null && row.NativeProcurementId is null)
+                    prices.Remove((row.Id,"purchase_price"));
+                if(owner.CompanyId is null && row.NativeProcurementId is null)
+                {
+                    prices.Remove((row.Id,"price"));
+                    continue;
+                }
+                if(!prices.ContainsKey((row.Id,"price")) || !row.Fact.HasValue && !prices.ContainsKey((row.Id,"purchase_price")))
+                    candidates.Add(row);
+            }
+            if(candidates.Count!=0)
+            {
+                // A former group operand is a sufficient reason for an optional
+                // refresh, not authority to write. Otherwise count only missing
+                // keys; stop scanning as soon as every key has two roots.
+                var groupMemberCounts=candidates.Where(row=>financial.GroupPrices?.ContainsKey((row.Id,"price"))!=true &&
+                    financial.GroupPrices?.ContainsKey((row.Id,"purchase_price"))!=true)
+                    .Select(row=>MaterialsMerge.IdentityKey(row.Name,row.Unit)).Distinct().ToDictionary(key=>key,_=>0);
+                int notProved=groupMemberCounts.Count;
+                if(notProved!=0)
+                    foreach(var row in projected.Positions)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if(row is not {ParentId:null,Work:false,IsAreaSummary:false})continue;
+                        var key=MaterialsMerge.IdentityKey(row.Name,row.Unit);
+                        if(groupMemberCounts.TryGetValue(key,out var count) && count<2)
+                        {
+                            groupMemberCounts[key]=count+1;
+                            if(count==1 && --notProved==0)break;
+                        }
+                    }
+                var newOperands=candidates.Where(row=>!groupMemberCounts.TryGetValue(MaterialsMerge.IdentityKey(row.Name,row.Unit),out var count) || count==2)
+                    .Select(row=>new GroupPriceSource(row.Id,row.SystemId,row.Name,row.Unit,row.Fact.HasValue,true,
+                        row.NativeProcurementId,row.NativeSaleValues,row.NativeCostValues)).ToArray();
+                if(newOperands.Length!=0)AppendGroupMaterialPrices(conn,tx,nonce,newOperands,financial,prices,false,token);
+            }
+            financial=financial with {GroupPrices=prices};
+        }
         var leaf=old.PlanLeaf is {} held?held with {Leaf=actual.GetValueOrDefault(held.Leaf.Id,held.Leaf),
             Parent=actual.GetValueOrDefault(held.Parent.Id,held.Parent)}:null;
         var cells=old.Cells;
