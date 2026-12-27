@@ -33,6 +33,11 @@ public partial class MainWindow
         if(_deferredDocumentSelection is not {} pending || editor is not null&&!ReferenceEquals(editor,pending.Editor))return;
         _deferredDocumentSelection=null;
         if(StatusText.Text==DeferredDocumentSelectionHint)StatusText.Text="";
+        if(NavigationRefusal.Text==DeferredDocumentSelectionHint)
+        {
+            NavigationRefusal.Text="";
+            NavigationRefusal.Visibility=Visibility.Collapsed;
+        }
     }
 
     internal void CancelDeferredDocumentSelectionFromEditor(EstimateView editor)=>CancelDeferredDocumentSelection(editor);
@@ -55,7 +60,7 @@ public partial class MainWindow
             !ReferenceEquals(NavigationTree.SelectedItem,from)||!ReferenceEquals(target.Tag,destination)||
             !IsEnabled||Application.Current.Windows.OfType<Window>().Any(w=>w.IsVisible&&ReferenceEquals(w.Owner,this)))return false;
         _deferredDocumentSelection=new(editor,source,destination,target,CaptureTreeSelectionOwner(),Keyboard.FocusedElement,confirmed);
-        StatusText.Text=DeferredDocumentSelectionHint;
+        ShowNavigationRefusal(DeferredDocumentSelectionHint);
         return true;
     }
 
@@ -79,7 +84,6 @@ public partial class MainWindow
             if(!Current()||!pending.Confirmed()||!editor.CanTransferDocument||!CanLeaveScopedEstimate())
             {CancelDeferredDocumentSelection(editor);return;}
             CancelDeferredDocumentSelection(editor);
-            NavigationRefusal.Visibility=Visibility.Collapsed;
             OpenEstimate(pending.Destination.Id);
         }));
     }

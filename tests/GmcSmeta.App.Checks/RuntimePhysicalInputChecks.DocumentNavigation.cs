@@ -93,6 +93,9 @@ internal static partial class RuntimePhysicalInputChecks
         Directory.CreateDirectory(markerDir);
         using(var marker=new FileStream(Path.Combine(markerDir,$"{db:N}-{epoch:N}.once"),FileMode.CreateNew)){}
         var (tree,host,nodes)=RuntimeOpeningOverlapChecks.ResolveRealTreeTargets(window,metadata);
+        var deferredHint=(TextBlock)window.FindName("NavigationRefusal");
+        const string pendingHint="Выбранное КП откроется после сверки сохранения.";
+        bool OwnHintVisible()=>deferredHint.IsVisible&&deferredHint.Text==pendingHint;
         bool Mounted(EstimateView v,int i)=>ReferenceEquals(host.Content,v)&&ReferenceEquals(tree.SelectedItem,nodes[i])&&
             v.IsLoaded&&v.MatchesDocumentIdentity(metadata[i])&&window.IsCurrentEstimatePage(NavDocs[i].Id,NavDocs[i].ObjectId,v);
         bool Unsafe(EstimateView v)=>v.HasCellRecovery||Member(v,"_serverConflict") is true||Member(v,"_saveError") is not null||Member(v,"_scopedUnresolved") is not null;
@@ -191,12 +194,14 @@ internal static partial class RuntimePhysicalInputChecks
                 Need(pendingRefused,"pending click did not retain the exact protected source; no forced navigation");
                 Need(Member(window,"_deferredDocumentSelection") is not null,
                     "actual user header click did not retain exact deferred navigation intent");
+                Need(OwnHintVisible(),"pending destination hint not actually visible in sidebar");
+                Console.WriteLine("TWIN_NAV_HINT visible_while_held=true");
                 if(variant=="cancel")
                 {
                     GridEditingChecks.Click(Header(0),1);
                     Dispatcher.CurrentDispatcher.Invoke(()=>{},DispatcherPriority.Input);
-                    Need(Mounted(a,0)&&a.HasUnsettledCacheWrites&&Member(window,"_deferredDocumentSelection") is null,
-                        "later explicit current-document click did not cancel pending destination");
+                    Need(Mounted(a,0)&&a.HasUnsettledCacheWrites&&Member(window,"_deferredDocumentSelection") is null&&!OwnHintVisible(),
+                        "later explicit current-document click did not cancel pending destination or its own sidebar hint");
                     Console.WriteLine("TWIN_NAV_CANCEL later_actual_source_click=true deferred_intent_cleared=true");
                 }
             }
@@ -209,13 +214,13 @@ internal static partial class RuntimePhysicalInputChecks
             Program.PumpUntil(()=>host.Content is EstimateView dest&&(Unsafe(dest)||Mounted(dest,1)&&Settled(dest)&&dest.CanTransferDocument),
                 "deferred exact actual destination after source confirmation, without second click");
             Need(host.Content is EstimateView dest&&Mounted(dest,1)&&Settled(dest)&&dest.CanTransferDocument&&
-                Member(window,"_deferredDocumentSelection") is null,"deferred confirmed navigation not published");
+                Member(window,"_deferredDocumentSelection") is null&&!OwnHintVisible(),"deferred confirmed navigation or clearing its own hint not published");
             Console.WriteLine("TWIN_NAV_DEFERRED auto_destination_after_confirmation=true second_click=false");
         }
         else
         {
             Dispatcher.CurrentDispatcher.Invoke(()=>{},DispatcherPriority.Input);
-            Need(Mounted(a,0)&&Member(window,"_deferredDocumentSelection") is null,"cancelled destination auto-navigated");
+            Need(Mounted(a,0)&&Member(window,"_deferredDocumentSelection") is null&&!OwnHintVisible(),"cancelled destination auto-navigated or retained its own sidebar hint");
         }
         Receipt(a,0,sa);
         var afterA=Read();
