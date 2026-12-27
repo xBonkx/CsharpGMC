@@ -1531,6 +1531,8 @@ public partial class EstimateView
 
     private async Task ApplyScopedModeAsync(EstimateDocument estimate, string mode)
     {
+        Func<bool>? retained=null;
+        var displayedVisit=_scopedEstimateVisit;
         try
         {
             if (!ScopedEstimateReady(estimate) || _scopedModeOriginal is not { } original ||
@@ -1555,11 +1557,14 @@ public partial class EstimateView
                 SmrModeCombo.SelectedItem is ComboBoxItem { Tag: string selected } && selected == mode;
             var command = SqlSmrModeCommand.CreateOwnedSchema32(_scopedReadNonce!, original,
                 Guid.NewGuid(), _scopedSession, mode);
-            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), "Режим СМР", "smr_mode", mode,
-                ownerBeforeAdmission: Current);
+            var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+            var view=CaptureSafeSmrModeDisplay(estimate,prepared);
+            retained=view?.Retain;
+            await SubmitScopedEstimateAsync(prepared, "Режим СМР", "smr_mode", mode,
+                ownerBeforeAdmission: Current,cellOutcome:view?.Complete,displayAccepted:view?.Begin);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
-        finally { if (_estimate is { } current) SetSmrControls(current); }
+        finally { if (retained?.Invoke()!=true && displayedVisit==_scopedEstimateVisit && ReferenceEquals(estimate,_estimate) && !_detached) SetSmrControls(estimate); }
     }
 
     private bool ScopedHistoryReady(bool undo, bool areaMenuNavigation = false)
@@ -1780,8 +1785,7 @@ public partial class EstimateView
             if (IsVisibleTotalsTransportHistory(previous.Command))
                 numericOwner = CaptureTotalsTransportHistoryOwner(undo, previous);
             var visibleHeaderHistory = IsVisibleHeaderTotalsHistory(previous.Command);
-            if (IsVisibleSmrModeHistory(previous.Command))
-                numericOwner = CaptureSmrModeHistoryOwner(undo, previous);
+            var visibleModeHistory=IsVisibleSmrModeHistory(previous.Command);
             if (previous.Command.Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedClipboardPriceJournalProof: true })
                 numericOwner = CaptureClipboardPriceHistoryOwner(undo, previous);
             else if (_visibleEstimateMode == "estimate" && previous.Command.Adapter is SqlPurchasePriceKeyCommand historyNumber &&
@@ -1836,12 +1840,15 @@ public partial class EstimateView
                 SqlStageTargetCommand money => PrepareInverse(money.CreateInverse(_scopedSession, previous.Result, operation)),
                 _ => throw new InvalidOperationException("Операция необратима.")
             };
-            var headerHistory = visibleHeaderHistory ? CaptureHeaderTotalsHistoryOwner(undo, previous, prepared) : null;
-            if (visibleHeaderHistory && headerHistory is null)
+            var headerHistory = visibleHeaderHistory ? CaptureHeaderTotalsHistoryOwner(undo, previous, prepared) :
+                visibleModeHistory ? CaptureSmrModeHistoryOwner(undo,previous,prepared) : null;
+            var modeDisplay=visibleModeHistory && _estimate is {} modeSource ? CaptureSafeSmrModeDisplay(modeSource,prepared) : null;
+            if ((visibleHeaderHistory || visibleModeHistory) && headerHistory is null)
                 throw new SqlWriteDependencyException("Контекст истории итогов изменился.");
             await SubmitScopedEstimateAsync(prepared, undo ? "Отмена" : "Повтор",
                 prepared.Intent.Changes[0].Target.Field, prepared.Intent.Changes[0].Desired.Value?.ToString() ?? "", undo ? -1 : 1,
-                ownerBeforeAdmission: numericOwner ?? identityOwner, headerHistory: headerHistory);
+                ownerBeforeAdmission: numericOwner ?? identityOwner, headerHistory: headerHistory,
+                cellOutcome:modeDisplay?.Complete,displayAccepted:modeDisplay?.Begin);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
         finally { UpdateUndoButtons(); }
@@ -2490,8 +2497,8 @@ public partial class EstimateView
             if (pending.Command.Adapter is SqlTotalsArticleCommand articleCommand &&
                 !articleCommand.MatchesReadbackOwner(articles)) return false;
             if (pending.Command.Adapter is SqlSmrModeCommand modeCommand)
-                return change.Target.Field == "smr_mode" && modeCommand.MatchesReadbackOwner(articles) &&
-                    change.After.Equals(articles.SmrMode);
+                return loaded.ModeOriginal is { } nativeMode ? modeCommand.MatchesPublishedMode(nativeMode,articles,change) :
+                    change.Target.Field == "smr_mode" && modeCommand.MatchesReadbackOwner(articles) && change.After.Equals(articles.SmrMode);
             if (pending.Command.Adapter is not SqlTotalsArticleCommand) return false;
             if (change.Target == articles.TransportNoteTarget) return change.After.Equals(articles.TransportNote);
             return SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) &&

@@ -118,14 +118,14 @@ public sealed class VisibleTotalsTransportHistoryTests
             "IsVisibleSmrModeHistory(step.Command) && !_detached", "EstimateTablePanel.IsVisible",
             "mode.ProtocolEpoch == cursor.ProtocolEpoch", "_scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true",
             "_scopedFeedKinds?.Contains(step.Command.Adapter.Kind) == true",
-            "modeCommand.MatchesReadbackOwner(articles)",
-            "change.After.Equals(articles.SmrMode)",
-            "change.Before.Equals(SqlWriteValue.From(mode.Snapshot.CurrentMode))",
-            "ReferenceEquals(steps[^1].Result, step.Result)" })
+            "modeCommand.MatchesPublishedMode(mode,articles,change)",
+            "SqlWriteReceipt.IsConfirmed(_scopedSession,step.Command.Intent,step.Result)",
+            "mirror.Expected.Equals(changed.After)", "mirror.Desired.Equals(changed.Before)",
+            "ReferenceEquals(steps[^1].Result,step.Result)" })
             Assert.Contains(headerFence, header);
         foreach (var routeFence in new[] { "IsVisibleSmrModeHistory(steps[^1].Command) && !SmrModeHistoryPublished(steps[^1])",
-            "if (IsVisibleSmrModeHistory(previous.Command))",
-            "numericOwner = CaptureSmrModeHistoryOwner(undo, previous);",
+            "var visibleModeHistory=IsVisibleSmrModeHistory(previous.Command);",
+            "visibleModeHistory ? CaptureSmrModeHistoryOwner(undo,previous,prepared)",
             "ReferenceEquals(original, _scopedModeOriginal) && cursor is { IsPartial: false }",
             "visit == _scopedEstimateVisit && ReferenceEquals(document, _estimate)",
             "SmrModeCombo.SelectedItem is ComboBoxItem { Tag: string selected } && selected == mode;",

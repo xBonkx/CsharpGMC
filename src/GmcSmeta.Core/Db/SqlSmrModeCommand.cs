@@ -139,6 +139,17 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
     internal bool MatchesReadbackOwner(SqlTotalsArticleOriginal observed) =>
         original.Identity.SameIdentity(observed);
 
+    // A sum publication may expose the smaller direct article capability. Its
+    // legal identity is intentionally absent; prove the actual extended mode
+    // owner and exact article object from this same authoritative read instead.
+    internal bool MatchesPublishedMode(SqlSmrModeOriginal mode, SqlTotalsArticleOriginal articles, SqlWriteAppliedChange change) =>
+        MatchesReadbackOwner(mode.Identity) &&
+        (ReferenceEquals(articles,mode.Identity) || ReferenceEquals(articles,mode.OrdinaryDirectArticle)) &&
+        Intent.Changes is [var written] && change.Target==written.Target &&
+        change.Before.Equals(written.Expected) && change.After.Equals(written.Desired) &&
+        change.After.Equals(articles.SmrMode) && change.After.Equals(mode.Evidence.RawMode) &&
+        change.After.Equals(SqlWriteValue.From(mode.Snapshot.CurrentMode));
+
     private SqlSmrModeCommand(SqlSmrModeOriginal original, SqlWriteIntent intent, string? fixtureNonce = null)
     {
         FixtureNonce = fixtureNonce;

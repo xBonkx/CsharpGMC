@@ -495,7 +495,9 @@ public partial class EstimateView
             MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
 
     // ---------------------------------------------------------------- итоговые карточки (tile_smr / tile_tr / tile_pnr)
-    private void SetSmrControls(EstimateDocument est)
+    private void SetSmrControls(EstimateDocument est) => RenderSmrControls(est, pendingMode:false);
+
+    private void RenderSmrControls(EstimateDocument est, bool pendingMode)
     {
         var mode = string.IsNullOrWhiteSpace(est.SmrMode) ? "sum" : est.SmrMode;
         // Restore the stored mode without executing a mutation, including
@@ -534,7 +536,7 @@ public partial class EstimateView
         switch (mode)
         {
             case "pos":
-                var emptyWork = _rows.Count(r => !r.IsSystem && !r.IsSub && !r.IsVirtual &&
+                var emptyWork = pendingMode ? 0 : _rows.Count(r => !r.IsSystem && !r.IsSub && !r.IsVirtual &&
                                                  r.Source.WorkPrice is null or 0m);
                 SmrHintText.Text = "сумма работ по строкам" +
                     (emptyWork > 0 ? $" · без цены работы: {emptyWork}" : "");
@@ -566,7 +568,10 @@ public partial class EstimateView
         TransportEdit.ToolTip = est.MoneyFromStages
             ? "Транспорт определяется этапами и остатком"
             : "Транспорт: сумма (Enter — сохранить)";
-        SmrModeCombo.IsEnabled = !est.Locked && !est.MoneyFromStages;
+        // A provisional mode is display only. In particular switching pos→sum
+        // must not open the amount editor before exact native confirmation.
+        SmrEdit.IsReadOnly |= pendingMode;
+        SmrModeCombo.IsEnabled = !pendingMode && !est.Locked && !est.MoneyFromStages;
         TransportEdit.IsReadOnly = est.Locked || est.MoneyFromStages;
         PnrEdit.IsReadOnly = est.Locked;
         if (_scopedReadNonce is not null)
@@ -994,33 +999,90 @@ public partial class EstimateView
         command.Intent.AtomicGroupId is null &&
         command.Intent.Changes is [{ Target: { Entity: SqlWriteEntity.Contract, Field: "smr_mode" } }];
 
-    private bool SmrModeHistoryPublished((SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step) =>
+    private bool SmrModeHistoryPublished((SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step, bool ownDispatch=false) =>
         IsVisibleSmrModeHistory(step.Command) && !_detached && IsLoaded && IsVisible && IsEnabled &&
         EstimateTablePanel.IsVisible && !_serverConflict && !_saveAwaitingReadback && _saveError is null && !_refreshing &&
         !string.IsNullOrEmpty(_publishedEstimateRevision) && _publishedEstimateRevision == _serverRevision &&
-        Volatile.Read(ref _pendingWrites) == 0 && ScopedQueuePending == 0 && _reloadCancellation is null &&
+        (ownDispatch ? _scopedWritePending && Volatile.Read(ref _pendingWrites)==1 :
+            !_scopedWritePending && Volatile.Read(ref _pendingWrites)==0) &&
+        ScopedQueuePending == 0 && _reloadCancellation is null &&
         _scopedModeOriginal is { } mode && mode.ContractId == _contractId &&
         _scopedArticleOriginal is { } articles && articles.ContractId == _contractId &&
         _scopedCursor is { IsPartial: false } cursor && mode.ProtocolEpoch == cursor.ProtocolEpoch &&
         _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
         _scopedFeedKinds?.Contains(step.Command.Adapter.Kind) == true &&
-        step.Command.Adapter is SqlSmrModeCommand modeCommand && modeCommand.MatchesReadbackOwner(articles) &&
-        step.Result.Receipt?.Changes is [var change] && change.Target.Id == mode.ContractId &&
-        change.Target.Field == "smr_mode" && change.After.Equals(articles.SmrMode) &&
-        change.Before.Equals(SqlWriteValue.From(mode.Snapshot.CurrentMode));
+        step.Command.Adapter is SqlSmrModeCommand modeCommand && SqlWriteReceipt.IsConfirmed(_scopedSession,step.Command.Intent,step.Result) &&
+        step.Result.Receipt?.Changes is [var change] && modeCommand.MatchesPublishedMode(mode,articles,change);
 
-    private Func<bool> CaptureSmrModeHistoryOwner(bool undo,
-        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step)
+    private HeaderTotalsHistoryInput? CaptureSmrModeHistoryOwner(bool undo,
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step, SqlWritePreparedCommand inverse)
     {
-        var steps = undo ? _scopedUndo : _scopedRedo;
-        var original = _scopedModeOriginal;
-        var document = _estimate;
-        var visit = _scopedEstimateVisit;
-        return () => SmrModeHistoryPublished(step) && visit == _scopedEstimateVisit &&
-            ReferenceEquals(document, _estimate) && ReferenceEquals(original, _scopedModeOriginal) &&
-            steps.Count != 0 && ReferenceEquals(steps[^1].Command, step.Command) &&
-            ReferenceEquals(steps[^1].Result, step.Result) &&
-            !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+        if (!SmrModeHistoryPublished(step) || _scopedModeOriginal is not {} original ||
+            _scopedCursor is not {} floor || _scopedReadNonce is not {} nonce || Window.GetWindow(this) is not {} window ||
+            step.Result.Receipt is not {Changes:[var changed]} receipt ||
+            inverse.Adapter is not SqlSmrModeCommand mode || !ReferenceEquals(mode.Intent,inverse.Intent) ||
+            !mode.MatchesReadbackOwner(original.Identity) || inverse.Intent.AtomicGroupId is not null ||
+            inverse.Intent.Changes is not [var mirror] || mirror.Target!=changed.Target ||
+            !mirror.Expected.Equals(changed.After) || !mirror.Desired.Equals(changed.Before) ||
+            inverse.Intent.OperationId==receipt.OperationId) return null;
+        var steps=undo ? _scopedUndo : _scopedRedo;
+        var document=_estimate;var metadata=_doc;var visit=_scopedEstimateVisit;
+        var session=_scopedSession;var connection=_sqlConnectionString;var articles=_scopedArticleOriginal;
+        bool Current(bool reserved) => SmrModeHistoryPublished(step,reserved) && visit==_scopedEstimateVisit &&
+            ReferenceEquals(document,_estimate) && ReferenceEquals(metadata,_doc) && ReferenceEquals(original,_scopedModeOriginal) &&
+            ReferenceEquals(articles,_scopedArticleOriginal) && ReferenceEquals(floor,_scopedCursor) &&
+            session==_scopedSession && ReferenceEquals(window,Window.GetWindow(this)) && ReferenceEquals(receipt,step.Result.Receipt) &&
+            ScopedQueueIntentCurrent(inverse,connection,nonce,floor.ProtocolEpoch) &&
+            steps.Count!=0 && ReferenceEquals(steps[^1].Command,step.Command) &&
+            ReferenceEquals(steps[^1].Result,step.Result) && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+        return Current(false) ? new(undo,step.Command,inverse,()=>Current(false),()=>Current(true)) : null;
+    }
+
+    // SAFE sum↔pos changes *only* the representation; the canonical amounts
+    // must already agree. Reuse the native totals/rows and the normal footer
+    // renderer. No financial fold and no provisional document/editor baseline.
+    private (Action Begin,Action<PendingCellOutcome> Complete,Func<bool> Retain)? CaptureSafeSmrModeDisplay(
+        EstimateDocument source,SqlWritePreparedCommand prepared)
+    {
+        if (!OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null || source.VatTop || source.ContractId!=_contractId || !ReferenceEquals(source,_estimate) ||
+            _doc.LegalIdentity is not {AgreementId:null,ActiveCard:false,AnnexNumber:"",CompanyId:null} ||
+            _scopedCursor is not {IsPartial:false} cursor || _scopedReadNonce is not {} nonce ||
+            _scopedModeOriginal is not {} original || original.ContractId!=_contractId || original.Identity.ObjectId!=_objectId ||
+            original.ProtocolEpoch!=cursor.ProtocolEpoch || original.Identity.LegalOwner is not {Kind:"kp",StageOf:null,CompanyId:null,AgreementId:null,BaseContractId:null,Locked:false} ||
+            prepared.Adapter is not SqlSmrModeCommand command ||
+            !ReferenceEquals(command.Intent,prepared.Intent) || !command.MatchesReadbackOwner(original.Identity) ||
+            prepared.Intent.Changes is not [var delta] || delta.Expected.Value is not string before || delta.Desired.Value is not string after ||
+            source.SmrMode!=before || original.Snapshot.CurrentMode!=before || before==after ||
+            original.Preview(after) is not {Allowed:true,BeforeSmr:decimal prior,AfterSmr:decimal next} ||
+            prior!=next || source.Totals.Smr!=prior || source.Statistics.Smr!=prior || source.Statistics.WorkRows!=0 ||
+            CurrentHeaderPreview is not null || _initialEstimateOpening is not null || HasActiveEstimateEdit() ||
+            SmrEdit.IsKeyboardFocusWithin || PnrEdit.IsKeyboardFocusWithin || TransportEdit.IsKeyboardFocusWithin) return null;
+        var image=source with {SmrMode=after};
+        var metadata=_doc;var visit=_scopedEstimateVisit;var session=_scopedSession;var connection=_sqlConnectionString;
+        bool Owner() => !_detached && IsLoaded && IsVisible && IsEnabled && _visibleEstimateMode=="estimate" &&
+            EstimateTablePanel.IsVisible && TotalsFooterPanel.IsVisible && visit==_scopedEstimateVisit &&
+            ReferenceEquals(source,_estimate) && ReferenceEquals(metadata,_doc) && ReferenceEquals(original,_scopedModeOriginal) &&
+            ReferenceEquals(cursor,_scopedCursor) && nonce==_scopedReadNonce && session==_scopedSession &&
+            connection==_sqlConnectionString && _publishedEstimateRevision==_serverRevision;
+        bool painted=false;
+        void Paint(EstimateDocument document,bool pending)
+        {
+            RenderSmrControls(document,pending);
+            if(Owner())PublishEstimateMoney(document,preserveEditor:true,preserveLayout:true,provisional:pending);
+        }
+        void Begin()
+        {
+            if(painted || !Owner() || _serverConflict || _scopedFeedCursor?.IsSameCompletedCheckpoint(cursor)!=true ||
+                _scopedFeedKinds?.Contains(command.Kind)!=true) return;
+            painted=true;Paint(image,true);
+        }
+        void Complete(PendingCellOutcome outcome)
+        {
+            if(!painted || outcome==PendingCellOutcome.Confirmed) return;
+            painted=false;
+            if(Owner())Paint(source,false);
+        }
+        return (Begin,Complete,()=>painted&&Owner());
     }
 
     // ---------------------------------------------------------------- режим СМР (_save_smr_mode)
