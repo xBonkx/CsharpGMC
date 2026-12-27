@@ -56,7 +56,7 @@ public sealed class FinancialSnapshotBasisTests
     {
         var packet=SqlFinancialGraphOriginal.EstimateCellSnapshotBasisSql;
         Assert.StartsWith(SqlSectionOrderOriginal.EstimateCellIdentitySql+"\nIF @@ROWCOUNT <> 1 RETURN;",packet);
-        Assert.EndsWith(SqlLinkedFinancialGraph.Sql,packet);
+        Assert.EndsWith(SqlLinkedFinancialGraph.EstimateCellSql,packet);
         Assert.NotEqual(SqlFinancialGraphOriginal.SnapshotBasisSql,packet);
         object?[] row=[Epoch,9L,"",kind,3L,5L,kind=="dop" ? 7L : null,stage ? "" : "2",
             "0000000000000003","17",kind=="dop" ? "BASE" : null,false,stage ? 23L : null,stage ? "dop" : null,stage ? 7L : null];
@@ -77,6 +77,61 @@ public sealed class FinancialSnapshotBasisTests
         row[11]=true;
         using var signed=new DataTableReader(Table(names,row)); // refuses before requesting a graph
         Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphOriginal.DecodeSnapshotBasis(signed,Owner,null,default,estimateCells:true));
+    }
+
+    [Fact]
+    public void SmallEstimatePacketBoundsOnlyPhysicalKeyLookupAndPreservesCanonicalFallback()
+    {
+        var canonical=SqlLinkedFinancialGraph.Sql;
+        var limited=SqlLinkedFinancialGraph.EstimateCellSql;
+        var start=canonical.IndexOf("SELECT p.id,p.name,p.unit,p.system_id",StringComparison.Ordinal);
+        var end=canonical.IndexOf(';',start)+1;
+        var oldSelect=canonical[start..end];
+        var split=limited.IndexOf("DECLARE @smallGraphPositions",StringComparison.Ordinal);
+        var tail=limited.IndexOf("END;\nSELECT a.id",split,StringComparison.Ordinal);
+        Assert.True(start>0 && split==start && end>start && tail>split);
+        Assert.Equal(canonical[..start],limited[..split]);
+        Assert.Equal(canonical[end..],limited[(tail+4)..]); // every legal/act/line/object/tag set is unchanged
+        var arms=limited[split..(tail+4)].Replace("\r\n","\n",StringComparison.Ordinal);
+        Assert.Contains("IF EXISTS(SELECT 1 FROM @owners WHERE id=@id) AND NOT EXISTS(SELECT 1 FROM @owners WHERE id<>@id)",arms);
+        Assert.Contains("SELECT TOP (65) p.id FROM dbo.systems s JOIN dbo.positions p ON p.system_id=s.id WHERE s.contract_id=@id;\n    IF @@ROWCOUNT<65 SET @readSmallGraph=1;",arms);
+        Assert.Contains("DECLARE @readSmallGraph bit=0;",arms);
+        Assert.Contains("IF @readSmallGraph=1\nBEGIN",arms);
+        var columns=oldSelect[..oldSelect.IndexOf("FROM dbo.positions",StringComparison.Ordinal)].Trim();
+        Assert.Contains(columns+"\n    FROM @smallGraphPositions k INNER LOOP JOIN dbo.positions p ON p.id=k.id\n    ORDER BY k.id OPTION (FORCE ORDER, MAXDOP 1);",arms);
+        Assert.Contains("ELSE\nBEGIN\n    "+oldSelect.Replace("\r\n","\n",StringComparison.Ordinal)+"\nEND;",arms);
+        Assert.DoesNotContain("WHERE p.parent_id",arms);
+        Assert.DoesNotContain("ISNULL(p.out_of_kp",arms);
+        Assert.DoesNotContain("smallGraphPositions",SqlFinancialGraphOriginal.SnapshotBasisSql);
+        Assert.DoesNotContain("smallGraphPositions",SqlFinancialGraphOriginal.SummaryPlanSnapshotBasisSql);
+        Assert.DoesNotContain("smallGraphPositions",SqlMaterialsSnapshotRead.BatchSql);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    [InlineData(64)]
+    [InlineData(65)]
+    public void EstimateCellDecoderPreservesEveryNativeValueAcrossSmallBoundary(int count)
+    {
+        var grant=Graph();
+        const string names="id,name,unit,system_id,stage_src,parent_id,out_of_kp,qty,price,purchase_price,formulas,work_price,work_sell,work_cost";
+        var rows=Enumerable.Range(1,count).Select(i=>new object?[]{(long)i,"P"+i,"u",5L,null,
+            i%2==0?1L:null,i%2==0,1.25d,Math.BitIncrement((double)i),null,null,0d,1d,null}).ToArray();
+        grant[2]=Table(names.Split(','),rows);
+        using var packet=new DataTableReader([Identity(1),..grant]);
+        var (identity,graph)=SqlFinancialGraphOriginal.DecodeSnapshotBasis(packet,Owner,null,default,estimateCells:true);
+        using var oldReader=new DataTableReader(grant);
+        var canonical=SqlLinkedFinancialGraph.Read(Owner,oldReader,null)!;
+        Assert.Equal(Owner,identity.ContractId);
+        Assert.True(SqlLinkedFinancialGraph.Same(canonical,graph));
+        for(int i=1;i<=count;i++)
+        {
+            Assert.True(graph.Cells[new(SqlWriteEntity.Position,i,"price")].MatchesNative(Math.BitIncrement((double)i)));
+            Assert.True(graph.Cells[new(SqlWriteEntity.Position,i,"parent_id")].MatchesNative(i%2==0?1L:null));
+            Assert.Null(graph.Cells[new(SqlWriteEntity.Position,i,"formulas")].Value);
+        }
+        Assert.True(graph.Cells[new(SqlWriteEntity.Act,4,"signed")].MatchesNative(true));
     }
 
     private static DataTable LinkedOwner(string? parentAnnex, int count=1, bool locked=false)

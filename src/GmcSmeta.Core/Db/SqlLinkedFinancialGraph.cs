@@ -181,13 +181,43 @@ internal static partial class SqlLinkedFinancialGraph
         (materialSystems ? ",s.parent_id,s.[order]" : "") + SystemsFrom + "\n" + positionsSql + "\n" +
         ActsSql + "\n" + ActLinesSql + "\n" + (materialSystems ? "" : ObjectsSql + "\n" + TagsSql) + appended;
 
-    private const string PositionGraphSql = """
-        SELECT p.id,p.name,p.unit,p.system_id,p.stage_src,p.parent_id,p.out_of_kp,p.qty,p.price,p.purchase_price,p.formulas,p.work_price,p.work_sell,p.work_cost
+    private const string PositionGraphColumns = "SELECT p.id,p.name,p.unit,p.system_id,p.stage_src,p.parent_id,p.out_of_kp,p.qty,p.price,p.purchase_price,p.formulas,p.work_price,p.work_sell,p.work_cost";
+    private const string PositionGraphSql = $$"""
+        {{PositionGraphColumns}}
         FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
         JOIN @owners o ON o.id=s.contract_id
         """;
+    private const string FullPositionGraph = PositionGraphSql + " ORDER BY p.id;";
+    internal static readonly string Sql = BatchSql(FullPositionGraph);
 
-    internal static readonly string Sql = BatchSql(PositionGraphSql + " ORDER BY p.id;");
+    // Only the read-side Estimate cell packet uses this split. The ordinary
+    // graph, writer/Undo checks, Summary/Materials projections and all other
+    // result sets keep their existing statements and ownership predicates.
+    // In the same Snapshot, singleton membership makes s.contract_id=@id
+    // equivalent to the full @owners join. TOP only probes the cutoff: never
+    // publish a prefix. 65 rows, or *any* other owner, uses the full graph.
+    // Do not filter children, out-of-KP, nulls or stage copies in either arm.
+    private const string EstimatePositionGraph = $$"""
+        DECLARE @smallGraphPositions TABLE (id bigint NOT NULL PRIMARY KEY CLUSTERED);
+        DECLARE @readSmallGraph bit=0;
+        IF EXISTS(SELECT 1 FROM @owners WHERE id=@id) AND NOT EXISTS(SELECT 1 FROM @owners WHERE id<>@id)
+        BEGIN
+            INSERT INTO @smallGraphPositions (id)
+                SELECT TOP (65) p.id FROM dbo.systems s JOIN dbo.positions p ON p.system_id=s.id WHERE s.contract_id=@id;
+            IF @@ROWCOUNT<65 SET @readSmallGraph=1;
+        END;
+        IF @readSmallGraph=1
+        BEGIN
+            {{PositionGraphColumns}}
+            FROM @smallGraphPositions k INNER LOOP JOIN dbo.positions p ON p.id=k.id
+            ORDER BY k.id OPTION (FORCE ORDER, MAXDOP 1);
+        END
+        ELSE
+        BEGIN
+            {{FullPositionGraph}}
+        END;
+        """;
+    internal static readonly string EstimateCellSql = BatchSql(EstimatePositionGraph);
 
     internal static Snapshot Read(SqlConnection conn, SqlTransaction tx, long ownerId)
     {

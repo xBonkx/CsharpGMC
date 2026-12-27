@@ -48,6 +48,15 @@ foreach($native in @('',', stage_sys_src')){
 foreach($native in @('',', p.stage_src',', p.stage_src,p.catalog_item_id AS identity_catalog_item_id')){
     Register-Template 'estimate.positions' ('SELECT p.id, p.system_id, p.parent_id, p.num, p.name, p.unit, p.qty, p.price, p.purchase_price, p.out_of_kp, p.note, p."order", p.work_price, p.area_manual, p.basis, p.extra_json, p.formulas, p.cost_color'+$native+' FROM positions p JOIN systems sy ON sy.id = p.system_id WHERE sy.contract_id = @id ORDER BY p."order", p.id')
 }
+# Native graph capture is a later statement in the Estimate cell identity batch,
+# not the estimate DTO positions SELECT. Only these exact code-owned routes.
+$graphColumns='SELECT p.id,p.name,p.unit,p.system_id,p.stage_src,p.parent_id,p.out_of_kp,p.qty,p.price,p.purchase_price,p.formulas,p.work_price,p.work_sell,p.work_cost'
+$fullGraph=$graphColumns+' FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id JOIN @owners o ON o.id=s.contract_id ORDER BY p.id'
+$smallGraph=$graphColumns+' FROM @smallGraphPositions k INNER LOOP JOIN dbo.positions p ON p.id=k.id ORDER BY k.id OPTION (FORCE ORDER, MAXDOP 1)'
+$smallIds='SELECT TOP (65) p.id FROM dbo.systems s JOIN dbo.positions p ON p.system_id=s.id WHERE s.contract_id=@id'
+Register-Template 'financial.positions.full' $fullGraph
+Register-Template 'financial.positions.small' $smallGraph
+Register-Template 'financial.positions.small.ids' ('INSERT INTO @smallGraphPositions (id) '+$smallIds)
 $meta='SELECT c.id,c.object_id,c.kind,c.number,c.[date],c.name,c.locked,c.stage_of,c.stage_no,c.stage_rest,c.kp_phase,c.base_contract_id,c.[order],c.company_id'
 $archive=',(SELECT CONVERT(nvarchar(32),m.[value]) FROM dbo.meta m WHERE m.[key]=N''gmc_kp_archived:'' + CONVERT(nvarchar(32),c.id))'
 $suffix=' WHERE c.id=@contract ORDER BY c.object_id,c.[order],c.id'
@@ -133,6 +142,15 @@ if($SelfCheck){
     $start=$prefix.Length*2;$end=($batch.Length-1)*2
     $route=Resolve-Statement $batch $start $end
     if($route.name -ne 'estimate.positions' -or $route.statement -ne $sql){throw 'Exact position statement parser failed'}
+    # The observed old packet had (@id bigint) + 7656 chars before this exact
+    # statement on Windows: offsets 15336..15864 inclusive, 265 raw/263 normalized.
+    $raw=$fullGraph.Replace(' FROM dbo.positions',"`r`nFROM dbo.positions").Replace(' JOIN @owners',"`r`nJOIN @owners")
+    $old=(' '*7668)+$raw+';';$matched=Resolve-Statement $old 15336 15864
+    if($matched.name -ne 'financial.positions.full' -or $matched.chars -ne 263){throw 'Full financial statement offset recognition failed'}
+    foreach($name in 'financial.positions.small','financial.positions.small.ids'){
+        $expected=($templates.Values|Where-Object {$_.name -eq $name}).statement
+        if((Resolve-Statement ($prefix+$expected+';') ($prefix.Length*2) -1).name -ne $name){throw 'Small financial statement recognition failed'}
+    }
     $private=Resolve-Statement $batch 0 (($prefix.Length-1)*2)
     if($private.name -ne 'unclassified' -or $null -ne $private.statement){throw 'Unclassified statement was exposed'}
     $xml=@'

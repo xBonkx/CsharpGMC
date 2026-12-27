@@ -93,7 +93,7 @@ internal sealed partial record SqlFinancialGraphOriginal(string FixtureNonce, Sq
     internal static readonly string UnchangedLegalSummaryTermsSql=WithSnapshotStatements(
         IdentitySql+"\nIF @@ROWCOUNT <> 1 RETURN;\n"+SummaryPlanIdentityAtEpochSql,SqlLinkedFinancialGraph.LiteralTermsSql);
     internal static readonly string SnapshotBasisSql = WithSnapshotGraph(IdentitySql);
-    internal static readonly string EstimateCellSnapshotBasisSql = WithSnapshotGraph(SqlSectionOrderOriginal.EstimateCellIdentitySql);
+    internal static readonly string EstimateCellSnapshotBasisSql = WithSnapshotStatements(SqlSectionOrderOriginal.EstimateCellIdentitySql,SqlLinkedFinancialGraph.EstimateCellSql);
     // Match the existing epoch check on the server as well: a stale cursor must not
     // cause the rest of the batch to read the graph. The linked SQL and fields stay intact.
     internal static readonly string SummaryPlanSnapshotBasisSql = WithSnapshotGraph(SummaryPlanIdentityAtEpochSql);
