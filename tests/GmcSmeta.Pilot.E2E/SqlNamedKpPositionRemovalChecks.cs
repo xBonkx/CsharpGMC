@@ -8,6 +8,7 @@ using Microsoft.Data.SqlClient;
 /// isolated StageTrash runner. All business setup precedes guard installation.</summary>
 internal static class SqlNamedKpPositionRemovalChecks
 {
+    internal const string WpfExportFlag="GMC_S01_NAMED_KP_DEL_BULK_WPF_EXPORT";
     internal sealed record SeedInfo(long Contract,long System,long Parent,long Child,long Sibling,long Peer,long? Second,
         long? OtherParent,long? OtherSibling,long? OtherSystem,long? SingleRoot,long? BulkRoot,long? BulkPeer);
     private sealed record NativeRow(long Id,long? Parent,int Order,Dictionary<string,SqlWriteValue> Cells);
@@ -168,7 +169,9 @@ internal static class SqlNamedKpPositionRemovalChecks
         {
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct);
             Need(checkpoint.Cursor.ProtocolEpoch==epoch && !checkpoint.Cursor.IsPartial &&
-                checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind),"current enabled checkpoint");
+                checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) &&
+                (Environment.GetEnvironmentVariable(WpfExportFlag) is not {Length:>0} ||
+                    checkpoint.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)),"current enabled checkpoint and WPF financial reader kind");
             var financial=SqlFinancialGraphOriginal.Capture(conn,tx,seed.Contract,nonce,estimateCells:true,token:ct);
             var identity=SqlEstimateIdentityOriginal.Capture(conn,tx,nonce,financial.Identity,ct,estimateCells:true);
             var document=EstimateReader.LoadSqlAsync(conn,checked((int)seed.Contract),ct,tx,
@@ -246,7 +249,7 @@ internal static class SqlNamedKpPositionRemovalChecks
         // Export only the reviewed, still untouched named bulk fixture for
         // the WPF entry-point check. Never execute the SQL test and the live
         // gesture on the same fixture or manufacture a successful receipt.
-        if(Environment.GetEnvironmentVariable("GMC_S01_NAMED_KP_DEL_BULK_WPF_EXPORT") is {Length:>0} manifestPath)
+        if(Environment.GetEnvironmentVariable(WpfExportFlag) is {Length:>0} manifestPath)
         {
             if(seed is not {SingleRoot:long exportedTarget,BulkRoot:long exportedSecond,BulkPeer:long exportedMiddle})
                 throw new InvalidOperationException("NAMED_KP_DEL: WPF export requires named bulk roots only");

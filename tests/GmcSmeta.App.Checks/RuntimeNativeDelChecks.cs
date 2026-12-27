@@ -300,6 +300,24 @@ internal static class RuntimeNativeDelChecks
             ReportPreflight("before_production_admission");
             var remove=RemoveReady();
             var keyboard=KeyboardReady();
+            if(scope.Bulk is not null)
+            {
+                var snapshot=(EstimateDocument)Field("_estimate")!;
+                var money=Field("_scopedEstimateFinancial");
+                var kinds=Field("_scopedFeedKinds") as IReadOnlySet<string>;
+                var financialReady=(bool)typeof(EstimateView).GetMethod("FinancialBasisCurrent",Private)!
+                    .Invoke(page,new[]{money,Field("_scopedCursor")})!;
+                var context=(bool)typeof(EstimateView).GetMethod("ScopedExcelReplacementContextReady",Private)!
+                    .Invoke(page,new object[]{snapshot})!;
+                var order=(bool)typeof(EstimateView).GetProperty("ScopedOrderViewReady",Private)!.GetValue(page)!;
+                var selectionCurrent=(bool)typeof(EstimateView).GetMethod("CommandSelectionCurrent",Private)!
+                    .Invoke(page,new object[]{selection,false})!;
+                var native=money?.GetType().GetProperty("Original",BindingFlags.Public|Private)?.GetValue(money) as SqlFinancialGraphOriginal;
+                var identity=Field("_scopedEstimateIdentity") as SqlEstimateIdentityOriginal;
+                var eligible=native is not null && identity is not null &&
+                    SqlEstimateIdentityCommand.SupportsPositionRemoval(identity,native,scope.Targets,snapshot);
+                Console.WriteLine($"NATIVE_DEL_BULK_GATES note_kind={kinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true} numeric_kind={kinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind)==true} money_present={money is not null} financial_current={financialReady} native_eligible={eligible} context_ready={context} order_view={order} selection_current={selectionCurrent}");
+            }
             Console.WriteLine($"NATIVE_DEL_ADMISSION opening={opening} focus={focus} active_editor={activeEditor} remove={remove} keyboard={keyboard}");
             Console.Out.Flush();
             // The real PreviewKeyDown may deliberately consume Del without running a writer.

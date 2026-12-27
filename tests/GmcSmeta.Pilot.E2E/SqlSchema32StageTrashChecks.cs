@@ -219,6 +219,13 @@ internal static class SqlSchema32StageTrashChecks
                     SqlStageTargetCommand.FixtureKind,SqlStageDeleteCommand.FixtureKind,SqlStageRestoreCommand.FixtureKind,
                     SqlTrashForgetCommand.FixtureKind}
                 : new[]{SqlSchema32NoteCommand.CommandKind};
+            // Unlike the native Del test's direct Snapshot capture, the
+            // real WPF page reads its financial basis only while the normal
+            // numeric kind is enabled. Install both reviewed fixture kinds
+            // for the explicit, fresh WPF handoff; do not bypass admission.
+            if(fixture.NamedRemoval is {BulkRoot:>0,BulkPeer:>0,SingleRoot:>0} &&
+                Environment.GetEnvironmentVariable(SqlNamedKpPositionRemovalChecks.WpfExportFlag) is {Length:>0})
+                kinds=[..kinds,SqlPurchasePriceKeyCommand.FixtureKind];
             foreach(var kind in kinds)
             {
                 using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2;",conn,tx);
