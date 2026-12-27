@@ -126,7 +126,7 @@ internal static partial class RuntimePhysicalInputChecks
                 LargeDerivedNeed(root["parent_id"] is null&&root["stage_src"] is null&&root["area_manual"] is null&&root["out_of_kp"] is false&&
                     Convert.ToInt64(root["system_id"])==item.System&&Convert.ToInt64(root["catalog_item_id"])==item.Catalog&&
                     AreaNativeEqual(root["qty"],item.Qty)&&AreaNativeEqual(root["price"],item.Price)&&AreaNativeEqual(root["purchase_price"],item.Plan)&&
-                    root["unit"] is string unit&&unit=="\u043c2"&&Area.IsSummary(root["extra_json"] as string)&&map.Value is string {Length:>0}&&
+                    root["unit"] is string unit&&unit=="\u043c2"&&Area.IsSummary(root["extra_json"] as string)&&map.Value is string {Length:0}&&
                     new[]{"qty","price","purchase_price"}.All(f=>SqlFormulaKeyEvidence.Read(map,f).Value is null)&&
                     baseline.Rows.Values.Count(r=>r["parent_id"] is {} parent&&Convert.ToInt64(parent)==item.Root)==item.Children&&
                     baseline.Procurement.Values.Where(r=>Convert.ToInt64(r["position_id"])==item.Root).ToArray() is [var proc]&&
@@ -151,11 +151,15 @@ internal static partial class RuntimePhysicalInputChecks
                 var row=Row();var column=grid.Columns.Single(c=>c.Visibility==Visibility.Visible&&
                     (RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)==item.Field||RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")==item.Field));
                 var old=item.Field=="price"?item.Price:item.Plan;string input=(Convert.ToDecimal(old,CultureInfo.InvariantCulture)+1.25m).ToString("0.00",CultureInfo.InvariantCulture);
-                var map=SqlWriteValue.From(baseline.Rows[item.Root]["formulas"]);var logical=SqlFormulaKeyEvidence.Read(map,item.Field);
-                var prepared=SqlPositionNumericPolicy.Prepare(item.Field=="price"?SqlPositionNumericField.SalePrice:SqlPositionNumericField.PurchasePrice,SqlWriteValue.From(old),logical,input);
-                var mapAfter=SqlFormulaKeyEvidence.Patch(map,item.Field,logical,prepared.Formula);
-                LargeDerivedNeed(prepared.Value.Value is double&&mapAfter.Equals(map),"exact unchanged raw map required before input");
-                var desired=(double)prepared.Value.Value!;
+                var map=SqlWriteValue.From(baseline.Rows[item.Root]["formulas"]);
+                // Actual idle full-graph CreateCells / CreateMaterialsPlannedPurchase both
+                // use PrepareFinancialCellBatch without preserveLiteralFormulaMap.
+                // Unlike the addressed leaf writer, a changed literal normalizes raw EMPTY to {}.
+                var prepared=SqlServerDatabase.PrepareScopedPurchasePrice(SqlWriteValue.From(old),map,input,item.Field);
+                var mapAfter=prepared.Formulas;
+                LargeDerivedNeed(prepared.Price.Value is double&&map.Value is string {Length:0}&&mapAfter.Value is string json&&json=="{}"&&
+                    new[]{"qty","price","purchase_price"}.All(f=>SqlFormulaKeyEvidence.Read(mapAfter,f).Value is null),"exact full-graph EMPTY to empty JSON normalization required");
+                var desired=(double)prepared.Price.Value!;
                 string Old()=>old.ToString("R",CultureInfo.InvariantCulture);
                 string initialDisplay=Displayed(row,item.Field);
                 bool initialStoredDisplay=MatchesText(item.Field,initialDisplay,Old());
@@ -203,20 +207,20 @@ internal static partial class RuntimePhysicalInputChecks
                 {
                     var receipt=SqlWriteReceipt.RequireConfirmed(session,entry.Command.Intent,entry.Result);
                     LargeDerivedNeed(receipt.GeneratedIdentity is null&&receipt.Changes.Count==2&&receipt.Changes.All(c=>c.Target==amount?
-                        c.Before.MatchesNative(inverse?desired:old)&&c.After.MatchesNative(inverse?old:desired):c.Target==formulas&&c.Before.Equals(map)&&c.After.Equals(map)),"own exact number/raw-map receipt required");
+                        c.Before.MatchesNative(inverse?desired:old)&&c.After.MatchesNative(inverse?old:desired):c.Target==formulas&&c.Before.Equals(inverse?mapAfter:map)&&c.After.Equals(inverse?map:mapAfter)),"own exact number/raw-map receipt required");
                     using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
                     RuntimeInlineGroupedStageChecks.VerifyJournal(conn,null,session,entry.Command.Intent,entry.Result);
                     LargeDerivedNeed(journal.Add(entry.Command.Intent.OperationId),"duplicate own operation");
                 }
                 var ownStep=history[0];Receipt(ownStep,false);
-                var expectedRows=before.Rows.ToDictionary(p=>p.Key,p=>new Dictionary<string,object?>(p.Value,StringComparer.Ordinal));expectedRows[item.Root][item.Field]=desired;
-                var expectedGraph=before.Graph.ProjectCells([new(amount,SqlWriteValue.From(old),SqlWriteValue.From(desired)),new(formulas,map,map)]);
+                var expectedRows=before.Rows.ToDictionary(p=>p.Key,p=>new Dictionary<string,object?>(p.Value,StringComparer.Ordinal));expectedRows[item.Root][item.Field]=desired;expectedRows[item.Root]["formulas"]=mapAfter.Value;
+                var expectedGraph=before.Graph.ProjectCells([new(amount,SqlWriteValue.From(old),SqlWriteValue.From(desired)),new(formulas,map,mapAfter)]);
                 LargeDerivedNeed(after.Owner==before.Owner&&SqlLinkedFinancialGraph.Same(expectedGraph,after.Graph)&&AreaRowsEqual(expectedRows,after.Rows)&&
                     AreaRowsEqual(before.Procurement,after.Procurement)&&after.Own.SetEquals(journal)&&after.Journal==journal.Count&&
                     state("_estimate") is EstimateDocument exactDoc&&exactDoc.Totals==after.Totals&&MatchesText(item.Field,Displayed(Row(),item.Field),input),
                     "exact full native graph/root-only postimage, own journal and displayed result required before Undo");
                 admitted++;if(fallback)alternate++;
-                Console.WriteLine($"LARGE27_DERIVED_FORWARD tab={tab} root={item.Root} field={item.Field} fallback={fallback} displayed_matches_stored={initialStoredDisplay} immediate={immediate} native_exact=True journal={after.Journal}");
+                Console.WriteLine($"LARGE27_DERIVED_FORWARD tab={tab} root={item.Root} field={item.Field} fallback={fallback} displayed_matches_stored={initialStoredDisplay} immediate={immediate} native_exact=True map_before=EMPTY map_after=EMPTY_OBJECT journal={after.Journal}");
                 phase+="/undo";var undo=(Button)page.FindName("UndoButton");
                 Settle("actual own toolbar ready",()=>undo.IsVisible&&undo.IsEnabled&&History("_scopedUndo").Length==1&&ReferenceEquals(History("_scopedUndo")[0].Command,ownStep.Command));
                 CostTabToolbarChecks.Click(undo);
@@ -225,7 +229,7 @@ internal static partial class RuntimePhysicalInputChecks
                 var restored=Read();LargeDerivedNeed(SameNative(baseline,restored)&&restored.Own.SetEquals(journal)&&restored.Journal==journal.Count&&
                     state("_estimate") is EstimateDocument restoredDoc&&restoredDoc.Totals==restored.Totals&&Displayed(Row(),item.Field)==initialDisplay,
                     "own inverse must restore every raw native position/procurement/graph and visible value");
-                Console.WriteLine($"LARGE27_DERIVED_UNDO tab={tab} root={item.Root} field={item.Field} fallback={fallback} native_restored=True journal={restored.Journal}");
+                Console.WriteLine($"LARGE27_DERIVED_UNDO tab={tab} root={item.Root} field={item.Field} fallback={fallback} native_restored=True map_before=EMPTY_OBJECT map_after=EMPTY journal={restored.Journal}");
                 return true;
             }
             foreach(var item in LargeDerivedCases)
