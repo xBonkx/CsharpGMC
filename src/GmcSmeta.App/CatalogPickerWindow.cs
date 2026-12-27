@@ -53,6 +53,8 @@ public sealed class CatalogPickerWindow : Window
     private readonly Button _prev;
     private readonly Button _next;
     private readonly Button _add;
+    private readonly Button _selectPage;
+    private readonly Button _clearPage;
     private int _page;
     private readonly GridSearchRequestSlot _pageRequest = new();
     private bool _closed;
@@ -114,11 +116,12 @@ public sealed class CatalogPickerWindow : Window
         pager.Children.Add(_count);
 
         // Массовое выделение затрагивает только загруженную страницу, не все результаты поиска.
-        var selectPage = WorkspaceWindowUi.Button("Отметить страницу", (_, _) => SelectCurrentPage(true));
-        var clearPage = WorkspaceWindowUi.Button("Снять на странице", (_, _) => SelectCurrentPage(false));
-        selectPage.TabIndex = 3;
-        clearPage.TabIndex = 4;
-        var pageSelection = WorkspaceWindowUi.Buttons(selectPage, clearPage);
+        _selectPage = WorkspaceWindowUi.Button("Отметить страницу", (_, _) => SelectCurrentPage(true));
+        _clearPage = WorkspaceWindowUi.Button("Снять на странице", (_, _) => SelectCurrentPage(false));
+        _selectPage.TabIndex = 3;
+        _clearPage.TabIndex = 4;
+        RefreshPageSelectionActions();
+        var pageSelection = WorkspaceWindowUi.Buttons(_selectPage, _clearPage);
         pageSelection.HorizontalAlignment = HorizontalAlignment.Left;
         pageSelection.Margin = LayoutSpacing.Get("LayoutCompactSectionGap");
         DockPanel.SetDock(pageSelection, Dock.Top);
@@ -177,6 +180,7 @@ public sealed class CatalogPickerWindow : Window
             _delay.Stop();
             _pageRequest.Cancel();
             _pageReady = false;
+            RefreshPageSelectionActions();
             ReleasePage();
             _chosen.Clear();
         };
@@ -188,12 +192,19 @@ public sealed class CatalogPickerWindow : Window
         return column;
     }
 
+    private bool CanChangeCurrentPageSelection() =>
+        !_closed && _pageReady && _rows.Count > 0 && OwnerCurrent();
+
+    private void RefreshPageSelectionActions() =>
+        _selectPage.IsEnabled = _clearPage.IsEnabled = CanChangeCurrentPageSelection();
+
     private void InvalidatePage()
     {
         _pageRequest.Cancel();
         _pageReady = false;
         _add.IsEnabled = false;
         _prev.IsEnabled = _next.IsEnabled = false;
+        RefreshPageSelectionActions();
     }
 
     private bool CommitPageEdit()
@@ -260,6 +271,7 @@ public sealed class CatalogPickerWindow : Window
             _add.IsEnabled = true;
             _prev.IsEnabled = _page > 0;
             _next.IsEnabled = rows.Count > PageSize;
+            RefreshPageSelectionActions();
             RefreshSelectionCount();
         }
         catch (Exception ex)
@@ -292,7 +304,13 @@ public sealed class CatalogPickerWindow : Window
 
     private void SelectCurrentPage(bool selected)
     {
-        if (_closed || !_pageReady || !CommitPageEdit()) return;
+        var page = _rows;
+        if (!CanChangeCurrentPageSelection() || !CommitPageEdit() ||
+            !ReferenceEquals(_rows, page) || !CanChangeCurrentPageSelection())
+        {
+            RefreshPageSelectionActions();
+            return;
+        }
         SetSelectedOnPage(_rows, selected);
         SavePageState();
         RefreshSelectionCount();
