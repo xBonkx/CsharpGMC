@@ -2266,6 +2266,10 @@ public partial class EstimateView
         var costTabIdentity = identityTextField is null ? null : SummaryCostTabIdentity(row, identityTextField);
         if (identityTextField is not null && identityTextOriginal is null && costTabIdentity is null) return null;
         var groupIdentity = row.IsMerged && costTabIdentity is not null && identityTextField is not null;
+        // A nonempty search can change to another nonempty search while the
+        // old editor still owns its row; Unfiltered alone cannot detect that
+        // retired selector. Capture the existing filter generation for rates.
+        var groupRate = IsScopedSummaryRate(column) && SummaryGroupKey(row,_summaryMode) is not null;
         var root = _estimate is { } rootEstimate ? SummaryFinancialRoot(row,column,rootEstimate) : null;
         var singlePlan = column=="m_ucost" && root is not null ? root.Operand :
             _estimate is { } planEstimate ? ScopedSummarySinglePlanOriginal(row, column, planEstimate) : null;
@@ -2273,7 +2277,7 @@ public partial class EstimateView
             nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion, identityTextField, identityTextOriginal,
             column == "supplier" ? ScopedSummarySupplierOriginal(row) : null, column,
             _costSummaryData, _scopedSummaryNumbers, _scopedSummaryArticles, ScopedSummaryUnfiltered,
-            row.IsTransport || column == "supplier" && _summaryMode == "sup" || groupIdentity ? _summaryTransportFilterVersion : null,
+            row.IsTransport || column == "supplier" && _summaryMode == "sup" || groupIdentity || groupRate ? _summaryTransportFilterVersion : null,
             IsScopedSummarySupplierMarkup(row, column) || row.SupplierGroupKey is not null && column is ("w_ucost" or "w_usell") ||
                 SingleSummaryWorkSupplier(row, column) is not null ? _scopedSummarySuppliers : null,
             singlePlan is not null ? _scopedSummaryFinancial :

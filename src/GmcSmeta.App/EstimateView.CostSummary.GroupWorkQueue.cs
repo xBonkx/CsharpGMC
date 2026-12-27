@@ -29,6 +29,7 @@ public partial class EstimateView
     {
         internal SqlWritePreparedCommand? Prepared { get; set; }
         internal long[]? FullMembership { get; set; }
+        internal SqlWritePreparedCommand[]? ConflictFreePrefix { get; set; }
         internal int SummarySlot { get; init; } = -1;
     }
     private sealed class CostGroupLane(string mode,Func<bool> owner)
@@ -139,12 +140,24 @@ public partial class EstimateView
         CellEditRecoveryLedger.Attempt? recovery) => burst.GroupLane is { } lane &&
         burst.Accepted.Count<lane.Reservations.Count && lane.Reservations[burst.Accepted.Count] is { } own &&
         ReferenceEquals(own.Prepared,prepared) && ReferenceEquals(own.Recovery,recovery) && own.Field==field &&
-        own.MemberIds[0]==id && own.FullMembership is not null &&
-        burst.Accepted.All(a=>!a.Command.DomainScope.ConflictsWith(prepared.DomainScope));
+        own.MemberIds[0]==id && own.FullMembership is not null && own.ConflictFreePrefix is {} prefix &&
+        GroupWorkPrefixCurrent(burst,prefix);
+
+    private static bool GroupWorkPrefixCurrent(ScopedCellBurst burst,SqlWritePreparedCommand[] prefix)
+    {
+        if(burst.Accepted.Count!=prefix.Length)return false;
+        for(var i=0;i<prefix.Length;i++)
+            if(!ReferenceEquals(prefix[i],burst.Accepted[i].Command))return false;
+        return true;
+    }
+
+    private static bool GroupWorkMatches(CostGroupReservation reservation,ScopedCellInput item) =>
+        ReferenceEquals(reservation.Prepared,item.Command) && ReferenceEquals(reservation.Recovery,item.Recovery) &&
+        reservation.MemberIds[0]==item.Id && reservation.Field==item.Field &&
+        reservation.FullMembership is not null && reservation.ConflictFreePrefix is not null;
 
     private static bool GroupWorkAccepted(ScopedCellBurst burst,ScopedCellInput item) =>
-        burst.GroupLane is { } lane && lane.Reservations.Any(r=>ReferenceEquals(r.Prepared,item.Command) &&
-            ReferenceEquals(r.Recovery,item.Recovery) && r.MemberIds[0]==item.Id && r.Field==item.Field && r.FullMembership is not null);
+        burst.GroupLane is { } lane && lane.Reservations.Any(r=>GroupWorkMatches(r,item));
 
     // The previous group may reach its own terminal ACK while the next
     // exact editor is still open. That editor correctly defers readback;
@@ -161,7 +174,7 @@ public partial class EstimateView
     private bool CompleteGroupWorkReceipts(ScopedCellBurst burst) => burst is {Running:false,GroupLane:{ } lane,Arrival:null} &&
         lane.Reservations.Count==burst.Accepted.Count && burst.Accepted.Count>0 && burst.Next==burst.Accepted.Count &&
         burst.Pending.Count==0 && burst.Preparation.IsCompletedSuccessfully && _scopedCellReadbacks.Count==burst.Accepted.Count &&
-        burst.Accepted.Select((a,i)=>ReferenceEquals(lane.Reservations[i].Prepared,a.Command) && GroupWorkAccepted(burst,a) &&
+        burst.Accepted.Select((a,i)=>GroupWorkMatches(lane.Reservations[i],a) && lane.Reservations[i].ConflictFreePrefix!.Length==i &&
             OwnCellReceipt(burst,a)).All(x=>x);
 
     private bool? TryQueueSummaryGroupWork(ScopedSummaryInlineEdit edit,string input,Action? onReserved=null)
@@ -271,6 +284,10 @@ public partial class EstimateView
                 if(priorCohort.Any(r=>r.Prepared?.Adapter is not SqlPurchasePriceKeyCommand || r.FullMembership is null))
                     throw new SqlWriteDependencyException("Exact preceding cost group is missing.");
                 var priorWriters=priorCohort.Select(r=>(SqlPurchasePriceKeyCommand)r.Prepared!.Adapter).ToArray();
+                // Earlier preparations have now completed and own real FIFO
+                // tickets. Freeze that prefix; a later reservation cannot
+                // publish its command before this preparation has finished.
+                var prefix=burst.Accepted.Select(a=>a.Command).ToArray();
                 var (prepared,fullMembers,paint)=await Task.Run(()=>
                 {
                     var result=prepare(priorWriters);
@@ -280,15 +297,18 @@ public partial class EstimateView
                     // or every previously accepted draft on the dispatcher.
                     if(!ExactGroupWorkCommand(lane.Mode,reservation,result.Command,result.FullMembers))
                         throw new SqlWriteDependencyException("Exact cost group command differs from its reservation.");
+                    if(prefix.Any(p=>p.DomainScope.ConflictsWith(result.Command.DomainScope)))
+                        throw new SqlWriteDependencyException("Exact cost group command conflicts with the accepted FIFO.");
                     return result;
                 });
                 // Hidden members may be shared only by the same independently
                 // proved selector; another group must remain physically disjoint.
-                if(!Current() || (priorCohort.Length==0 ? fullMembers.Any(lane.FullMembers.Contains) :
+                if(!Current() || !GroupWorkPrefixCurrent(burst,prefix) || (priorCohort.Length==0 ? fullMembers.Any(lane.FullMembers.Contains) :
                     priorCohort.Any(r=>!r.FullMembership!.SequenceEqual(fullMembers))))
                     throw new SqlWriteDependencyException("Complete cost group membership overlaps or changed.");
                 lane.FullMembers.UnionWith(fullMembers);
                 reservation.FullMembership=fullMembers;
+                reservation.ConflictFreePrefix=prefix;
                 reservation.Prepared=prepared;
                 if(!Current() || !ScopedQueueIntentCurrent(prepared,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
                     !EnqueueScopedBurstInput(burst,ids[0],field,input,caption,prepared,()=>paint(Current),

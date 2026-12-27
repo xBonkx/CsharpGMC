@@ -866,7 +866,8 @@ public partial class EstimateView
             // calculator sees only the actual numeric command, not a fake
             // second (empty) numeric operation.
             var contractDrafts=financial.Where(d=>d.Inputs is not {Count:0}).ToArray();
-            var series=PendingRootMoneySeries("summary",contractDrafts.Select(d=>d.Inputs!).ToArray(),out var seriesCurrent,out _);
+            SqlWritePreparedCommand[]? series;
+            Func<bool> seriesCurrent;
             var writer = CurrentMoneyWriter(contractDrafts is [var one] ? one.RootWriter : null,summaryCursor);
             var detachedTextOwner=CaptureMixedTextNumberProjection("summary",writer);
             if (arrival is null && projectContract && writer is not null && drafts[0].PriceOwner is { MemberIds: [var id] } &&
@@ -909,6 +910,10 @@ public partial class EstimateView
                 seriesCurrent=()=>ReferenceEquals(acceptedGroups,_scopedCellBurst) && acceptedLane.Owner() &&
                     acceptedGroups.Accepted.Count==heldGroupCommands.Length && heldGroupCommands.Select((w,i)=>ReferenceEquals(w,acceptedGroups.Accepted[i].Command)).All(x=>x);
             }
+            else
+                // Exact groups already own the complete native FIFO above.
+                // Only other routes need the generic root/formula prefix check.
+                series=PendingRootMoneySeries("summary",contractDrafts.Select(d=>d.Inputs!).ToArray(),out seriesCurrent,out _);
             var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups,
                 bool SameMembers, ContractTotals? Contract, IReadOnlySet<long>? OutsideFolded,IReadOnlySet<long>? GroupWorkLeaves)>(() =>
             {
