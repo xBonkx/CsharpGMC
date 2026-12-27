@@ -104,7 +104,7 @@ public partial class EstimateView
                         company:companyRootExclusion,expectedEpoch:cursor.ProtocolEpoch)
                     : complete.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).SelectMany(batch=>
                         SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(conn,tx,contract,batch,token,readBudget,projectFirstAssignment,
-                            projectFirstComponentAssignment:projectFirstAssignment,projectFirstCompanyAssignment:projectFirstAssignment&&companyFirstHint));
+                            projectFirstComponentAssignment:projectFirstAssignment,projectFirstCompanyAssignment: projectFirstAssignment && companyFirstHint));
                 foreach(var item in items)
                 {
                     if (item.ProtocolEpoch != cursor.ProtocolEpoch || item.ContractId != contract ||
