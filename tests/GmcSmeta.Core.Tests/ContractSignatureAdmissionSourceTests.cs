@@ -26,4 +26,16 @@ public sealed class ContractSignatureAdmissionSourceTests
         Assert.DoesNotContain("CanTransferDocument", owner);
         Assert.Contains("ownerBeforeAdmission: OwnerCurrent", source);
     }
+
+    [Fact]
+    public void TheVisibleLockNoticeUsesAdmissionAndReceiptWithoutPublishingRights()
+    {
+        var source=AppResourceSource.ReadSource("EstimateView.ScopedContractLock.cs");
+        Assert.Contains("ShowContractLockProgressAsync(desired, OwnerCurrent, cancellation.Token, ReviewAndSubmit)",source);
+        Assert.Contains("cellOutcome: outcome, displayAccepted: admitted",source);
+        Assert.Contains("lostPage.Register(progress.Dispose)",source);
+        Assert.Contains("(!_isKp || snapshot.Locked)",source);
+        Assert.DoesNotContain("Locked =",source);
+        Assert.DoesNotContain("SetContractLocked(",source);
+    }
 }

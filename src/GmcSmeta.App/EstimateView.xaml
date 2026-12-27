@@ -89,6 +89,11 @@
                                 </Style>
                             </TextBlock.Style>
                         </TextBlock>
+                        <TextBlock x:Name="EstimateOperationNotice" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                   Style="{Binding Style, ElementName=PriceReadbackNotice}" Margin="6,0,0,0" MaxWidth="230"
+                                   FontSize="{StaticResource UiCaptionSize}" Foreground="{StaticResource UiMutedTextBrush}"
+                                   FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Focusable="False" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"
+                                   AutomationProperties.LiveSetting="Polite"/>
                         <Button x:Name="EditTitleButton" DockPanel.Dock="Right" Click="EditTitle_Click" Margin="4,0,0,0"
                                 ToolTip="Изменить номер, дату и название документа"
                                 Style="{StaticResource DocumentTitleEdit}" Content="Изменить" ContentTemplate="{StaticResource IconLabelEdit}" AutomationProperties.Name="Изменить реквизиты документа"/>

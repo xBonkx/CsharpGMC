@@ -23,6 +23,22 @@ public partial class EstimateView
     private bool CanStartScopedContractLock(EstimateDocument snapshot) =>
         !_scopedLockOpening && ScopedContractLockCurrent(snapshot);
 
+    internal async Task ShowContractLockProgressAsync(bool desired, Func<bool> owner, CancellationToken lostPage,
+        Func<Action,Action,Action<PendingCellOutcome>,Task> execute)
+    {
+        using var progress = new EstimateOperationStatus(EstimateOperationNotice, owner);
+        // Only UI-thread Unloaded/IsVisibleChanged cancels this page token.
+        using var registration = lostPage.Register(progress.Dispose);
+        var operation = desired ? "Подписание" : "Снятие блокировки";
+        progress.Show(operation + ": проверка…");
+        await execute(() => progress.Show(operation + ": подтвердите…"),
+            () => progress.Show(operation + ": ждём сервер…"), outcome =>
+        {
+            if (outcome == PendingCellOutcome.Confirmed) progress.Show(operation + ": сверка…");
+            else progress.Dispose(); // A refusal or unknown COMMIT grants no editing right.
+        });
+    }
+
     private async Task ToggleScopedContractLockAsync(EstimateDocument snapshot)
     {
         if (!CanStartScopedContractLock(snapshot) || _scopedReadNonce is not { } nonce ||
@@ -55,25 +71,29 @@ public partial class EstimateView
         _scopedLockOpening = true;
         Unloaded += LostPage;
         EstimateTablePanel.IsVisibleChanged += LostEstimate;
-        try
+        async Task ReviewAndSubmit(Action ask, Action admitted, Action<PendingCellOutcome> outcome)
         {
+            if (!Current()) return; // the visible notice may synchronously displace this owner
             // Capture before the explicit modal confirmation; the worker
             // verifies the same displayed estimate and native snapshot.
             var basis = SqlFeedSnapshot.RequireRecoveryBasis(cursor, _scopedFeedCursor) ?? cursor;
             var original = await SqlServerWorkspace.SqlContractLockCommand.CaptureReviewedAsync(
                 connection, nonce, snapshot, document, basis, cancellation.Token);
             if (!Current()) throw new SqlWriteDependencyException("Смета изменилась. Обновите её.");
-            if (!ConfirmContractLock(desired)) return;
+            ask();
+            if (!Current() || !ConfirmContractLock(desired)) return;
             if (!Current()) throw new SqlWriteDependencyException("Смета изменилась во время подтверждения.");
             var command = SqlServerWorkspace.SqlContractLockCommand.Create(nonce, original, desired,
                 Guid.NewGuid(), session, Environment.UserName, DateTime.Now);
             // Signing/unlocking is an explicit lifecycle barrier, not a cell
             // inverse. The existing receipt/history owner handles that policy.
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                "Блокировка сметы", "locked", desired ? "1" : "0", ownerBeforeAdmission: OwnerCurrent);
+                "Блокировка сметы", "locked", desired ? "1" : "0", ownerBeforeAdmission: OwnerCurrent,
+                cellOutcome: outcome, displayAccepted: admitted);
         }
+        try { await ShowContractLockProgressAsync(desired, OwnerCurrent, cancellation.Token, ReviewAndSubmit); }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-        catch (Exception ex) { if (IsLoaded && !_detached && !cancellation.IsCancellationRequested) SetStatus(ex.Message, true); }
+        catch (Exception ex) { if (OwnerCurrent()) SetStatus(ex.Message, true); }
         finally
         {
             Unloaded -= LostPage;
