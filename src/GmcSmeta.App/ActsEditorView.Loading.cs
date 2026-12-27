@@ -719,16 +719,21 @@ public partial class ActsEditorView
                     ? new TaskCompletionSource<KsRowVm[]>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
                 var roundRows = rules.Has(sheet.Form, "round_rows");
                 var details = loaded.Details;
-                // The exact linked member, group, signature and (when requested) report lines
-                // have all passed above. Carry this read-only footer with that single snapshot.
+                // Both consumers use the full native act list and contract totals from
+                // this SQL Snapshot, not the partially formatted row collection. The
+                // linked member/group/report proof remains mandatory; an ordinary
+                // unsigned scoped editor may show the same read-only line before admission.
+                var ordinaryUnsignedOpening = linked is null && scopedNonce is not null && scopedEditable &&
+                    loaded.ScopedCursor is { IsPartial:false } && details is { Signed:false, ContractLocked:false };
                 var openingActs = loaded.Acts;
                 var openingTotals = loaded.Totals;
                 var openingAct = openingMember.Selected;
-                ActFooter? linkedFooter = null;
+                ActFooter? openingFooter = null;
                 var preparation = Task.Run<IReadOnlyList<KsRowVm>>(() =>
                 {
-                    if (limit > 0 && linked is not null && checkedOpening && openingAct is not null && openingTotals?.Id == contractId)
-                        linkedFooter = ActFooter.For(openingActs, openingAct, openingTotals, token);
+                    if (limit > 0 && (linked is not null || ordinaryUnsignedOpening) &&
+                        checkedOpening && openingAct is not null && openingTotals?.Id == contractId)
+                        openingFooter = ActFooter.For(openingActs, openingAct, openingTotals, token);
                     var all = PrepareActGridRows(sheet, details, roundRows, token, limit,
                         prefix is null ? null : rows => prefix.TrySetResult(rows));
                     return prefix is null && !projected ? new ObservableCollection<KsRowVm>(all) : all;
@@ -740,7 +745,7 @@ public partial class ActsEditorView
                     if (prefix.Task.IsCompletedSuccessfully && MayShowPrefix())
                     {
                         var paint = OfferActGridAsync(generation, sheet, loaded.ScopedCursor!, await prefix.Task,
-                            MayShowPrefix, SameVisit, () => preparation, loaded.Revision, loaded.ActId, linkedFooter: linkedFooter);
+                            MayShowPrefix, SameVisit, () => preparation, loaded.Revision, loaded.ActId, linkedFooter: openingFooter);
                         await Task.WhenAll(paint, preparation);
                         mounted = await paint;
                     }
@@ -752,9 +757,9 @@ public partial class ActsEditorView
                         filterState.OnlyRestOutside, sort, culture, limit, savedTop, token), token);
                     if (MayShowPrefix())
                         mounted = await OfferActGridAsync(generation, sheet, loaded.ScopedCursor, formatted,
-                            MayShowPrefix, SameVisit, () => preparation, loaded.Revision, loaded.ActId, view, SameFilter, linkedFooter);
+                            MayShowPrefix, SameVisit, () => preparation, loaded.Revision, loaded.ActId, view, SameFilter, openingFooter);
                 }
-                loaded = loaded with { PreparedFooter = linkedFooter, PreparedRows = mounted ?? formatted as ObservableCollection<KsRowVm> ??
+                loaded = loaded with { PreparedFooter = openingFooter, PreparedRows = mounted ?? formatted as ObservableCollection<KsRowVm> ??
                     await Task.Run(() => new ObservableCollection<KsRowVm>(formatted), token) };
                 if (RetryAttachmentOnly()) goto ReadAttached;
                 if (RetryAdvancedWorkspaceFloor(loaded)) goto ReadAttached;

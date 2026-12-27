@@ -218,7 +218,7 @@ public partial class ActsEditorView
                     ActLoadingPanel.Visibility = Visibility.Collapsed;
                     if (!Owns()) return await complete();
                     // Do not publish a header, editor, signature action or a SQL owner early.
-                    // Expose only the canonical compact line, after the exact linked sheet
+                    // Expose only the canonical compact line, after the exact owned sheet
                     // and collection agree. The normal handoff restores the user's tile mode.
                     if (linkedFooter is { } footer && cursor is { IsPartial:false } &&
                         sheet.NativeOwner == (footer.Act.ContractId, footer.Act.Id) &&

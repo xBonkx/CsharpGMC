@@ -128,6 +128,7 @@ internal static class OwnedKsOpeningChecks
                     "exact unsigned/signed ordinary roots changed");
                 return new Native(acts,totals!,rules,sheet,details);
             },default);
+            string? verifiedDraftFooter=null;
             foreach(string mode in new[]{"complete","replace","cancel"})
             {
                 var view=new ActsEditorView();
@@ -162,7 +163,15 @@ internal static class OwnedKsOpeningChecks
                                 $"first actual mutable-owner viewport: mounted {firstMounted}, visible {visible.Length}, completed={bind?.IsCompleted}");
                             var section=visible.FirstOrDefault(row=>row.IsSection);
                             Need(section is not null && section.Amount==Money.Format(43750m),"first visible section sum differs");
-                            if(((TextBlock)view.FindName("TotLine")).IsVisible) earlyFooter=CompactFooter(view);
+                            var line=(TextBlock)view.FindName("TotLine");
+                            earlyFooter=CompactFooter(view);
+                            Need(line.IsVisible && !line.IsEnabled && earlyFooter.Length>0 &&
+                                view.FindName("PnrInput") is TextBox {IsEnabled:false} &&
+                                view.FindName("SignedCheck") is CheckBox {IsEnabled:false},
+                                "full checked footer not visible or its write actions admitted early");
+                            // Subsequent visits use the same unmodified completed checkpoint.
+                            if(verifiedDraftFooter is not null)
+                                Need(earlyFooter==verifiedDraftFooter,"replacement/cancel visit showed a different native draft footer");
                             var row=visible.First(r=>!r.IsSection);
                             grid.CurrentCell=new DataGridCellInfo(row,quantity);
                             Need(!grid.BeginEdit() && GridEditInteraction.EditingCellContent(grid) is null,"early editor admitted");
@@ -171,6 +180,7 @@ internal static class OwnedKsOpeningChecks
                                 stoppedCount=source.Count;
                                 view.SelectAct(signed);
                                 Need(view.SelectedActId==signed,"new exact act selection refused during cold prefix");
+                                Need(!line.IsVisible && CompactFooter(view).Length==0,"old compact footer survived replacement");
                                 interrupted=true;
                             }
                             else if(mode=="cancel")
@@ -208,7 +218,8 @@ internal static class OwnedKsOpeningChecks
                         else if(mode=="cancel")
                         {
                             Need(interrupted && firstSource!.Count==stoppedCount && grid.ItemsSource is null &&
-                                view.ScopedReadCursor is null,"hidden owner published or continued its canceled prefix");
+                                view.ScopedReadCursor is null && !((TextBlock)view.FindName("TotLine")).IsVisible &&
+                                CompactFooter(view).Length==0,"hidden owner published or continued its canceled prefix/footer");
                         }
                         else
                         {
@@ -219,8 +230,11 @@ internal static class OwnedKsOpeningChecks
                             var expected=Read(draft,lease.Cursor);
                             Need(expected.Acts.Single(a=>a.Id==draft).Materials==106875m,
                                 "native draft materials differ from seeded amounts");
-                            if(earlyFooter is not null) VerifyCompactFooter(earlyFooter,expected,draft);
+                            Need(earlyFooter is not null,"first actual footer missing");
+                            VerifyCompactFooter(earlyFooter!,expected,draft);
                             VerifyFinal(view,grid,expected,draft,lease.Cursor,editable:true);
+                            verifiedDraftFooter=CompactFooter(view);
+                            Need(earlyFooter==verifiedDraftFooter,"first and confirmed native footer text differs");
                             Need(BeginQuantity(grid,quantity),"completed native unsigned editor not admitted");
                             grid.CancelEdit(DataGridEditingUnit.Cell);
                             grid.CancelEdit(DataGridEditingUnit.Row);
