@@ -267,6 +267,41 @@ public partial class EstimateView
     private void EstimateGrid_CellEditEnding(object sender, DataGridCellEditEndingEventArgs e)
     {
         using var inputTiming = GridEditInteraction.MeasureCellCommit(sender, e);
+        if(sender is DataGrid acceptedGrid && GridEditInteraction.TryFinishAcceptedCellEdit(acceptedGrid,e))return;
+        var endingBox=GridEditInteraction.FindTextEditor(e.EditingElement);
+        var directOrigin=_directFormulaOrigins.Original(e,endingBox);
+        void ResolveNativeDirectEditor(string raw)
+        {
+            e.Cancel=false;
+            if(directOrigin is null || sender is not DataGrid grid || endingBox?.Text!=raw)return;
+            GridEditInteraction.MarkAcceptedCellEdit(grid,e);
+            if(directOrigin.NativeFinishQueued)return;
+            directOrigin.NativeFinishQueued=true;
+            var visit=_scopedEstimateVisit;var document=_estimate;var cursor=_scopedCursor;
+            GridEditInteraction.FinishRowAfterCellEdit(grid,e,System.Windows.Threading.DispatcherPriority.Loaded,
+                ()=>!_detached && visit==_scopedEstimateVisit && ReferenceEquals(grid,EstimateGrid) &&
+                    ReferenceEquals(document,_estimate) && ReferenceEquals(cursor,_scopedCursor) && _visibleEstimateMode=="estimate");
+        }
+        void DirectHandedOff(string raw)
+        {
+            if(directOrigin is null)return;
+            directOrigin.HandedOffInput=raw;
+            ResolveNativeDirectEditor(raw);
+        }
+        if(directOrigin is {OtherRoute:false} old && endingBox is not null)
+        {
+            if(old.HandedOffInput is not null || !ReferenceEquals(old,_scopedFormulaEdit))
+            {
+                // A stale event belongs to this editor's exact old input, not
+                // to the current editor. Retain unsent text before native close.
+                if(!PreserveRetiredDirectFormula(old,endingBox.Text)){e.Cancel=true;return;}
+                if(e.EditAction==DataGridEditAction.Commit)ResolveNativeDirectEditor(endingBox.Text);
+                return;
+            }
+            // Reentrant WPF callbacks before actual reservation must not
+            // submit a second ticket. The outer event retains the input.
+            if(old.Committing){e.Cancel=true;return;}
+        }
         if (_estimateTabDraft is { GroupIds.Length: > 1 } group && ReferenceEquals(group.Row, e.Row.Item) &&
             ReferenceEquals(group.Column, e.Column) && ReferenceEquals(group.Element, e.EditingElement) &&
             (!EstimateGroupDraftCurrent(group) || _serverConflict || _scopedUnresolved is not null) &&
@@ -407,9 +442,19 @@ public partial class EstimateView
         ownerTiming?.Dispose();
         bool resolved,formulaUnchanged;
         string? scopedFormulaInput;
-        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_commit_formula"))
-            resolved=ResolveEstimateFormulaEdit(e,out formulaUnchanged,out scopedFormulaInput);
-        if (!resolved) { e.Cancel = true; return; }
+        if(directOrigin is not null)directOrigin.Committing=true;
+        try
+        {
+            using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_commit_formula"))
+                resolved=ResolveEstimateFormulaEdit(e,out formulaUnchanged,out scopedFormulaInput);
+        }
+        finally {if(directOrigin is not null)directOrigin.Committing=false;}
+        if (!resolved)
+        {
+            if(directOrigin is not null && !ReferenceEquals(directOrigin,_scopedFormulaEdit) && endingBox is not null)
+                PreserveRetiredDirectFormula(directOrigin,endingBox.Text);
+            e.Cancel=true;return;
+        }
         // Restoring an untouched formula's display text can synchronously close
         // or replace the editor. Do not let the old event enter another route.
         if (formulaCommit is not null && !FormulaCommitCurrent()) { e.Cancel = true; return; }
@@ -462,30 +507,41 @@ public partial class EstimateView
             }
             if (formulaUnchanged)
             {
+                if(directOrigin is not null)DirectHandedOff(editor.Text); // exact untouched native editor
                 EndEstimateFormulaEdit();
                 return;
             }
             using var submitTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_commit_submit");
-            if (field == "area_manual" && (ordinaryRootArea || string.IsNullOrWhiteSpace(input)))
+            var directRaw=editor.Text;
+            if(directOrigin is not null)directOrigin.Committing=true;
+            try
             {
-                // The shared handoff invokes this guard synchronously, after
-                // status callbacks but before reserving a FIFO ticket.
-                var areaRefused = true;
-                bool AreaOwnerCurrent()
+                if (field == "area_manual" && (ordinaryRootArea || string.IsNullOrWhiteSpace(input)))
                 {
-                    areaRefused = _detached || !EstimateTablePanel.IsLoaded || !EstimateTablePanel.IsVisible ||
-                        areaCommit?.Visit != _scopedEstimateVisit || !AreaCommitCurrent() ||
-                        !TextCommitCurrent() || !FormulaCommitCurrent();
-                    return !areaRefused;
+                    // The shared handoff invokes this guard synchronously, after
+                    // status callbacks but before reserving a FIFO ticket.
+                    var areaRefused = true;
+                    bool AreaOwnerCurrent()
+                    {
+                        areaRefused = _detached || !EstimateTablePanel.IsLoaded || !EstimateTablePanel.IsVisible ||
+                            areaCommit?.Visit != _scopedEstimateVisit || !AreaCommitCurrent() ||
+                            !TextCommitCurrent() || !FormulaCommitCurrent();
+                        return !areaRefused;
+                    }
+                    e.Cancel = !TrySubmitScopedCell(row, field, input, AreaOwnerCurrent) || areaRefused;
                 }
-                e.Cancel = !TrySubmitScopedCell(row, field, input, AreaOwnerCurrent) || areaRefused;
+                else
+                    e.Cancel = !TrySubmitScopedCell(row, field, input,
+                        (CanEditIdentityCell(row, field) || field=="note" && AddressedNoteEditorReady(row,out _,out _))
+                        ? () => TextCommitCurrent() && FormulaCommitCurrent() &&
+                            (field != "area_manual" || AreaCommitCurrent()) : null,
+                        financialEditorCurrent:() => TextCommitCurrent() && FormulaCommitCurrent(),
+                        directEditorAccepted:directOrigin is not null?()=>DirectHandedOff(directRaw):null);
             }
-            else
-                e.Cancel = !TrySubmitScopedCell(row, field, input,
-                    (CanEditIdentityCell(row, field) || field=="note" && AddressedNoteEditorReady(row,out _,out _))
-                    ? () => TextCommitCurrent() && FormulaCommitCurrent() &&
-                        (field != "area_manual" || AreaCommitCurrent()) : null,
-                    financialEditorCurrent:() => TextCommitCurrent() && FormulaCommitCurrent());
+            finally {if(directOrigin is not null)directOrigin.Committing=false;}
+            if(!e.Cancel && directOrigin is {HandedOffInput:null})directOrigin.OtherRoute=true;
+            else if(e.Cancel && directOrigin is {HandedOffInput:null} && !ReferenceEquals(directOrigin,_scopedFormulaEdit))
+                PreserveRetiredDirectFormula(directOrigin,directRaw);
             submitTiming?.Dispose();
             using var cleanupTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_commit_cleanup");
             // The writer already admitted this intent. Reentrant UI updates
@@ -493,7 +549,13 @@ public partial class EstimateView
             if (!e.Cancel && scopedFormulaInput is not null)
             {
                 if (FormulaCommitCurrent())
+                {
+                    // The accepted input may have been normalized by the
+                    // formula resolver. Retag only the same owned editor.
+                    if(directOrigin?.HandedOffInput is not null)directOrigin.HandedOffInput=scopedFormulaInput;
                     editor.SetCurrentValue(TextBox.TextProperty, scopedFormulaInput);
+                    if(directOrigin?.HandedOffInput is not null && FormulaCommitCurrent())ResolveNativeDirectEditor(scopedFormulaInput);
+                }
             }
             if (!e.Cancel && field == "area_manual" && ReferenceEquals(areaCommit, _scopedAreaEdit)) _scopedAreaEdit = null;
             if (!e.Cancel && IsEstimateTextField(field)) EndScopedTextEdit();

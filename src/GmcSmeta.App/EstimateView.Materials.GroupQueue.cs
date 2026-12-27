@@ -34,7 +34,7 @@ public partial class EstimateView
         var key=new CostGroupKey(SqlCostGroupMode.Same,0,name,unit);
         if(_scopedCellBurst is { } burst)
         {
-            if(burst.GroupLane is not {Mode:"materials"} lane || !burst.Running || !ScopedCellBurstCurrent(burst,"materials") ||
+            if(burst.GroupLane is not {Mode:"materials"} lane || !CostGroupLaneAvailable(burst,"materials") ||
                 lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands ||
                 row.MemberIds.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions-lane.Members.Count ||
                 lane.Reservations.Any(r=>r.Key==key) || row.MemberIds.Any(lane.Members.Contains))return false;
@@ -93,7 +93,7 @@ public partial class EstimateView
             new Dictionary<(long,string),SqlNoteWriteBaseline>());
     }
 
-    private bool? TryQueueMaterialsGroupPrice(ScopedMaterialsEditor edit,string input)
+    private bool? TryQueueMaterialsGroupPrice(ScopedMaterialsEditor edit,string input, Action? onReserved=null)
     {
         var row=edit.Row;
         if(!MaterialsGroupPriceAvailable(row,edit.Field) || NumberText.FormulaText(input) is not null ||
@@ -148,6 +148,6 @@ public partial class EstimateView
                 return new(prepared,full,current=>!current() || text is null?null:
                     BeginMaterialsCellDisplay(edit,display is null?text:cellType==MaterialDisplayCell.Sale?display.PriceText:display.CostText,
                         cellType,display));
-            },()=>CaptureCostGridIdleRow(grid,row,Owner));
+            },()=>CaptureCostGridIdleRow(grid,row,Owner),onReserved);
     }
 }

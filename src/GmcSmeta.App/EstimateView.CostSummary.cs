@@ -1,6 +1,5 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -1952,21 +1951,15 @@ public partial class EstimateView
     }
 
     private ScopedSummaryInlineEdit? _scopedSummaryInlineEdit;
-    private sealed record SummaryEditorOrigin(ScopedSummaryInlineEdit Edit,FrameworkElement Element);
-    private readonly ConditionalWeakTable<TextBox,SummaryEditorOrigin> _summaryEditorOrigins=new();
+    private readonly GridEditInteraction.EditorOrigins<ScopedSummaryInlineEdit> _summaryEditorOrigins=new();
 
     private void RememberSummaryEditor(ScopedSummaryInlineEdit? edit,DataGridPreparingCellForEditEventArgs e)
     {
-        if(GridEditInteraction.FindTextEditor(e.EditingElement) is not {} editor || !ReferenceEquals(editor.DataContext,e.Row.Item))return;
-        _summaryEditorOrigins.Remove(editor);
-        if(edit is not null && edit.Field!="supplier" && ReferenceEquals(edit.Row,e.Row.Item) && ReferenceEquals(edit.Column,e.Column))
-            _summaryEditorOrigins.Add(editor,new(edit,e.EditingElement));
+        _summaryEditorOrigins.Remember(edit?.Field!="supplier"?edit:null,edit?.Row,edit?.Column,e);
     }
 
     private ScopedSummaryInlineEdit? SummaryEditorOriginal(DataGridCellEditEndingEventArgs e,TextBox? editor) =>
-        editor is not null && _summaryEditorOrigins.TryGetValue(editor,out var origin) &&
-        ReferenceEquals(origin.Element,e.EditingElement) && ReferenceEquals(origin.Edit.Row,e.Row.Item) &&
-        ReferenceEquals(origin.Edit.Row,editor.DataContext) && ReferenceEquals(origin.Edit.Column,e.Column)?origin.Edit:null;
+        _summaryEditorOrigins.Original(e,editor);
 
     // An old realized editor cannot borrow the newer cursor's members. A
     // previous handoff already owns its raw value; an unsubmitted value is
@@ -2434,15 +2427,37 @@ public partial class EstimateView
                 return;
             }
         }
-        void RefuseUnsubmittedSummaryInput()
+        bool ResolveUnsubmittedSummaryGroup()
         {
-            e.Cancel = true;
-            if (originalEdit is not null && PreserveRetiredSummaryGroupDraft(originalEdit,row,e.Column,editor.Text))
+            if(originalEdit is not {} draft || draft.HandedOffInput is not null)return false;
+            var raw=editor.Text;
+            if(PreserveRetiredSummaryGroupDraft(draft,row,e.Column,raw))
             {
-                ClearEdit(originalEdit);ResolvedNativeEditor(editor.Text);
-                SetStatus("Исходная группа изменилась. Ввод сохранён в «Несохранённых правках».", true);
+                ClearEdit(draft);ResolvedNativeEditor(raw);
+                SetStatus("Исходная группа изменилась. Ввод сохранён в «Несохранённых правках».",true);
+                return true;
             }
+            // A valid draft may still own the displayed parent, yet be unable
+            // to join the now-terminal group FIFO (same native target, limit,
+            // etc.). Its cancelled CellEditEnding otherwise blocks the very
+            // readback it needs. Preserve only this actual unsubmitted editor,
+            // never enqueue its raw value against a replacement snapshot.
+            if(!ReferenceEquals(draft,exactOrigin) || !draft.IsComplexGroup || !IsScopedSummaryRate(column) ||
+                ScopedSummaryNumericField(column) is not {} field ||
+                _scopedCellBurst is not {Running:false,SummaryGroupLane:not null} terminal ||
+                !ReferenceEquals(terminal.Document,_estimate) || !ReferenceEquals(terminal.Cursor,draft.Owner) ||
+                terminal.Nonce!=draft.Nonce || terminal.Connection!=draft.Connection ||
+                draft.Contract!=_contractId || draft.Nonce!=_scopedReadNonce || draft.Connection!=_sqlConnectionString ||
+                !CompleteIdleCostGroupLane(terminal,"summary"))return false;
+            var unchanged=CostEditorUnchanged(draft.NativeLiteral,draft.OriginalText,raw);
+            if(!unchanged && (raw.Trim().Length!=0 && NumberText.Parse(raw) is null ||
+                !PreserveComplexCostDraft(draft.MemberIds,field,raw,draft.RecoveryLabel,draft.RecoveredDraft,
+                    value=>draft.RecoveredDraft=value,"Правка не отправлена: ожидается сверка предыдущей группы Сводной.")))return false;
+            ClearEdit(draft);ResolvedNativeEditor(raw);
+            if(!unchanged)SetStatus("Ввод не отправлен; значение сохранено в «Несохранённых правках». Повторите после сверки.",true);
+            return true;
         }
+        void RefuseUnsubmittedSummaryInput() => e.Cancel=!ResolveUnsubmittedSummaryGroup();
         if (!SummarySnapshotReady && !SummaryBurstScalarReady(row,column) && !SummaryGroupWorkAvailable(row,column)) { RefuseUnsubmittedSummaryInput(); return; }
         if (!SummaryCellAllowed(row, column)) { RefuseUnsubmittedSummaryInput(); return; }
         var text = editor.Text;
@@ -2539,12 +2554,7 @@ public partial class EstimateView
             {
                 if (originalEdit is not { } edit || !ScopedSummaryInlineAdmissionCurrent(edit))
                 {
-                    if (originalEdit is not null && PreserveRetiredSummaryGroupDraft(originalEdit,row,e.Column,text))
-                    {
-                        ClearEdit(originalEdit);e.Cancel=false;
-                        SetStatus("Исходная группа изменилась. Ввод сохранён в «Несохранённых правках».",true);
-                        return;
-                    }
+                    if(ResolveUnsubmittedSummaryGroup())return;
                     throw new SqlWriteDependencyException("Изменился исходный снимок Сводной.");
                 }
                 if (edit.FinancialRoot is not null)
@@ -2604,7 +2614,8 @@ public partial class EstimateView
                 {
                     if(edit.IsComplexGroup && TryQueueSummaryGroupWork(edit,text,()=>HandedOff(edit,text)) is bool grouped)
                     {
-                        e.Cancel=!grouped;
+                        if(!grouped)RefuseUnsubmittedSummaryInput();
+                        else e.Cancel=false;
                         return;
                     }
                     var plan = SummaryRatePlan(edit);
@@ -2628,7 +2639,7 @@ public partial class EstimateView
                             return;
                         }
                     }
-                    if (_scopedCellBurst is not null) { e.Cancel = true; return; }
+                    if (_scopedCellBurst is not null) { RefuseUnsubmittedSummaryInput(); return; }
                     HandedOff(edit,text);
                     _ = SubmitScopedSummarySinglePriceAsync(edit, text, plan);
                     return;

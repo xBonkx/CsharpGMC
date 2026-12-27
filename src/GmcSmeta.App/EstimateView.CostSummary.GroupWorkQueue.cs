@@ -89,7 +89,7 @@ public partial class EstimateView
             ScopedSummaryNumericField(column) is not { } field)return false;
         if(_scopedCellBurst is { } burst)
         {
-            if(burst.SummaryGroupLane is not { } lane || !burst.Running || !ScopedCellBurstCurrent(burst,"summary") ||
+            if(burst.SummaryGroupLane is not { } lane || !CostGroupLaneAvailable(burst,"summary") ||
                 lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands)return false;
             var cohort=lane.Reservations.Where(r=>r.Key==key).ToArray();
             if(cohort.Length==0)
@@ -145,6 +145,18 @@ public partial class EstimateView
     private static bool GroupWorkAccepted(ScopedCellBurst burst,ScopedCellInput item) =>
         burst.GroupLane is { } lane && lane.Reservations.Any(r=>ReferenceEquals(r.Prepared,item.Command) &&
             ReferenceEquals(r.Recovery,item.Recovery) && r.MemberIds[0]==item.Id && r.Field==item.Field && r.FullMembership is not null);
+
+    // The previous group may reach its own terminal ACK while the next
+    // exact editor is still open. That editor correctly defers readback;
+    // it must also be able to append to the confirmed but unpublished FIFO.
+    // Never reopen an unknown/refused receipt or supersede an active read.
+    private bool CostGroupLaneAvailable(ScopedCellBurst burst,string mode) =>
+        burst.Running ? burst.GroupLane?.Mode==mode && ScopedCellBurstCurrent(burst,mode) :
+            CompleteIdleCostGroupLane(burst,mode);
+
+    private bool CompleteIdleCostGroupLane(ScopedCellBurst burst,string mode) =>
+        !burst.Running && burst.GroupLane?.Mode==mode && _saveAwaitingReadback && !_scopedWritePending &&
+        ScopedQueuePending==0 && ScopedCellBurstCurrent(burst,mode) && CompleteGroupWorkReceipts(burst);
 
     private bool CompleteGroupWorkReceipts(ScopedCellBurst burst) => burst is {Running:false,GroupLane:{ } lane,Arrival:null} &&
         lane.Reservations.Count==burst.Accepted.Count && burst.Accepted.Count>0 && burst.Next==burst.Accepted.Count &&

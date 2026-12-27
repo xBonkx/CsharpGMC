@@ -879,7 +879,7 @@ public partial class EstimateView
         QueueCompanyRow(row,id,caption,input,basis,null,owner,preview,preparedPreview,
             financialField:field,financialReservation:reservation);
 
-    private bool TrySubmitFinancialRoot(EditableEstimateRow row,string field,string input,Func<bool>? ownerBeforeAdmission,out bool accepted)
+    private bool TrySubmitFinancialRoot(EditableEstimateRow row,string field,string input,Func<bool>? ownerBeforeAdmission,out bool accepted,Action? directEditorAccepted=null)
     {
         using var rootSubmitTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"financial_root_submit");
         accepted=false;
@@ -898,13 +898,14 @@ public partial class EstimateView
                 NumberText.SamePlainLiteral(SqlScopedNumericCell.DisplayEvidence(old,SqlWriteValue.From(null)),input))
             {
                 accepted=ownerBeforeAdmission?.Invoke()!=false;
+                if(accepted)try{directEditorAccepted?.Invoke();}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
                 return true;
             }
             return _scopedCellBurst?.FinancialRootBasis is not null;
         }
         using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"financial_root_queue_submit"))
             accepted=QueueCompanyRow(row,row.Id,row.Source.Name,input,basis,null,
-                financialField:field,financialEditorCurrent:ownerBeforeAdmission,financialReservation:reservation);
+                financialField:field,financialEditorCurrent:ownerBeforeAdmission,financialReservation:reservation,directEditorAccepted:directEditorAccepted);
         return true;
     }
 

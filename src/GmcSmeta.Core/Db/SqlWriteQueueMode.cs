@@ -42,6 +42,12 @@ internal sealed class SqlWriteQueueMode
             { ScopedIntent = command.Intent };
         }
         var result = await _execute(command).ConfigureAwait(false);
+        // One new transaction under the SAME FIFO reservation and immutable
+        // intent, only after the executor proved no application and rollback.
+        // Re-run the native CAS/owner/journal checks; never refresh originals
+        // or retry a possible COMMIT, timeout, conflict or structural writer.
+        if (CanRetryDeadlock(command, result))
+            result = await _execute(command).ConfigureAwait(false);
         // Only a coherent terminal result can leave the dispatch boundary.
         // Never expose a foreign or incomplete receipt as a confirmed outcome
         // alongside an unknown-COMMIT flag, even to a caller inspecting only Result.
@@ -71,4 +77,14 @@ internal sealed class SqlWriteQueueMode
             IsolatedConflict = !unknown && policy.CanDrainAfterConflict
         };
     }
+
+    private static bool CanRetryDeadlock(SqlWritePreparedCommand command, SqlWriteExecutionResult? result) =>
+        result is { State: SqlWriteExecutionState.Rejected, HasConsistentEvidence: true,
+            ErrorType: nameof(Microsoft.Data.SqlClient.SqlException), SqlErrorNumber: 1205, Conflict: null } &&
+        command.Adapter is (SqlPurchasePriceKeyCommand { IsOrdinaryInputLiteral: true } or
+            SqlPurchasePriceKeyCommand { IsIndependentSummaryNumericGroup: true } or
+            SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } or
+            SqlSchema32NoteCommand { IsSingleMaterialNote: true } or
+            SqlFinancialGraphCommand { IsAddressedFinancialRoot: true } or
+            SqlFinancialGraphCommand { IsAddressedPurchase: true });
 }

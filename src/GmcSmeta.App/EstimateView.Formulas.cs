@@ -20,7 +20,14 @@ public partial class EstimateView
     private sealed record ScopedFormulaEdit(EditableEstimateRow Row, DataGridColumn Column, TextBox Editor,
         string Nonce, string Connection, int Contract, Guid Session, SqlWriteFeedCursor Cursor,
         long[] Ids, ScopedFormulaOriginal[] Originals, ScopedFinancialBasis? Financial,
-        string InitialInput, string DisplayInput, bool PreserveUntouched);
+        string InitialInput, string DisplayInput, bool PreserveUntouched)
+    {
+        internal bool DirectNumeric {get;init;}
+        internal string? DirectLabel {get;init;}
+        internal string? HandedOffInput,RecoveredInput;
+        internal bool Committing,OtherRoute,NativeFinishQueued;
+    }
+    private readonly GridEditInteraction.EditorOrigins<ScopedFormulaEdit> _directFormulaOrigins=new();
     private readonly record struct ScopedFormulaOriginal(object Owner, string InputText)
     {
         internal bool SameOwner(ScopedFormulaOriginal current) => ReferenceEquals(Owner, current.Owner);
@@ -93,8 +100,33 @@ public partial class EstimateView
         return true;
     }
 
+    private bool DirectEstimateNumericCandidate(EditableEstimateRow row,string field)=>
+        field is ("qty" or "price") && OrdinaryEstimateMoneyOwner && PhysicalRootMoneyView &&
+        row is {IsPendingInsert:false,IsVirtual:false,IsGroup:false,IsSystem:false,IsSub:false,IsAreaSummary:false,OutOfKp:false,Source.ParentPositionId:null} &&
+        row.Id>0 && ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) &&
+        (FinancialRootEditorReady(row,field,out _) || _doc.CompanyId is null &&
+         _scopedCells is {} cells && cells.Numbers.ContainsKey((row.Id,field)) &&
+         HasPublishedIndependentLeaf(row.Id,_scopedCursor,_scopedReadNonce) && !CanEditIdentityCell(row,field) &&
+         !NeedsFinancialEditorGraph([row.Id],field));
+
+    private bool PreserveRetiredDirectFormula(ScopedFormulaEdit origin,string raw)
+    {
+        // A handed-off value is already owned by its FIFO/recovery; never
+        // manufacture another attempt for it. A changed old raw editor is
+        // report-only and must never be resubmitted against the new cursor.
+        if(!origin.DirectNumeric || origin.OtherRoute || origin.Contract!=_contractId || origin.Nonce!=_scopedReadNonce ||
+            origin.Connection!=_sqlConnectionString || origin.Session!=_scopedSession || origin.Ids is not [var id] ||
+            id<=0 || Field(origin.Column) is not ("qty" or "price"))return false;
+        if(raw==origin.HandedOffInput || origin.HandedOffInput is null && origin.PreserveUntouched && raw==origin.InitialInput)return true;
+        return PreserveComplexCostDraft(origin.Ids,Field(origin.Column)!,raw,origin.DirectLabel??"Позиция",origin.RecoveredInput,
+            value=>origin.RecoveredInput=value,"Правка не отправлена: исходная ячейка КП изменилась во время ввода.");
+    }
+
     private void BeginEstimateFormulaEdit(DataGridPreparingCellForEditEventArgs e)
     {
+        if(_scopedFormulaEdit is {DirectNumeric:true,Committing:false} retired)
+            PreserveRetiredDirectFormula(retired,retired.Editor.Text);
+        _directFormulaOrigins.Remember(null,null,null,e);
         EndEstimateFormulaEdit();
         _formulaWasScoped = false;
         if (e.Row.Item is not EditableEstimateRow row || !IsEstimateFormulaColumn(e.Column)) return;
@@ -139,7 +171,9 @@ public partial class EstimateView
                 if (!ScopedActivationCurrent()) return;
             }
             _scopedFormulaEdit = new(row, e.Column, editor, nonce, connection, contract,
-                session, cursor, ids, originals, financial, editor.Text, displayInput, preserveUntouched);
+                session, cursor, ids, originals, financial, editor.Text, displayInput, preserveUntouched)
+            {DirectNumeric=DirectEstimateNumericCandidate(row,field),DirectLabel=row.Source.Name};
+            if(_scopedFormulaEdit.DirectNumeric)_directFormulaOrigins.Remember(_scopedFormulaEdit,row,e.Column,e);
             editor.Unloaded += EstimateFormula_Unloaded;
         }
         // Group editors already accept ordinary arithmetic through the shared
@@ -501,6 +535,8 @@ public partial class EstimateView
 
     private void EstimateFormula_Unloaded(object sender, RoutedEventArgs e)
     {
+        if(_scopedFormulaEdit is {DirectNumeric:true,Committing:false} retired && ReferenceEquals(retired.Editor,sender))
+            PreserveRetiredDirectFormula(retired,retired.Editor.Text);
         if (ReferenceEquals(sender, _formulaEditor) ||
             ReferenceEquals(sender, _scopedFormulaEdit?.Editor)) EndEstimateFormulaEdit();
     }

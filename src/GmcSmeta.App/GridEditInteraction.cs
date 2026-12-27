@@ -383,6 +383,7 @@ internal static class GridEditInteraction
         var element = e.EditingElement;
         var itemsSource = grid.ItemsSource;
         if(trackAcceptedEditor)TrackNativeEditor(grid,row,column,element);
+        else if(Ancestor<DataGridCell>(element) is {} cell)LiveNativeEditors(grid)?.Remove(cell);
         TextBox? pinnedEditor = null;
         var ownershipLost = false;
         bool OwnsSelection() => grid.IsEnabled && !grid.IsReadOnly &&
@@ -592,6 +593,27 @@ internal static class GridEditInteraction
         return FinishIdleRowEdit(grid, SameContext);
     }
 
+    // The application original belongs to a realized editor generation, not
+    // to the grid's mutable CurrentCell. Both cost tabs use the same pin.
+    internal sealed class EditorOrigins<T> where T : class
+    {
+        private sealed record Origin(T Context, object Row, DataGridColumn Column, FrameworkElement Element);
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TextBox, Origin> _origins = new();
+
+        internal void Remember(T? context, object? row, DataGridColumn? column, DataGridPreparingCellForEditEventArgs e)
+        {
+            if (FindTextEditor(e.EditingElement) is not {} editor || !ReferenceEquals(editor.DataContext,e.Row.Item)) return;
+            _origins.Remove(editor);
+            if (context is not null && row is not null && column is not null && ReferenceEquals(row,e.Row.Item) && ReferenceEquals(column,e.Column))
+                _origins.Add(editor,new(context,row,column,e.EditingElement));
+        }
+
+        internal T? Original(DataGridCellEditEndingEventArgs e, TextBox? editor) =>
+            editor is not null && _origins.TryGetValue(editor,out var origin) && ReferenceEquals(origin.Element,e.EditingElement) &&
+            ReferenceEquals(origin.Row,e.Row.Item) && ReferenceEquals(origin.Row,editor.DataContext) &&
+            ReferenceEquals(origin.Column,e.Column) ? origin.Context : null;
+    }
+
     // Native WPF can raise CellEditEnding again for the same editor after
     // its application FIFO ticket was accepted but before it leaves the
     // editing template. Keep that exact editor generation separate from SQL
@@ -696,7 +718,8 @@ internal static class GridEditInteraction
     // Only after WPF itself has completed the cell/row transaction, retire
     // an exact orphaned, accepted, noncurrent editor's presentation. This is
     // not CommitEdit(Cell), does not invoke its writer again and cannot alter
-    // a two-way or unsubmitted editor. Never touch another live row transaction.
+    // an unsubmitted editor or an automatic two-way source binding. Never
+    // touch another live row transaction.
     private static void RetireSettledNativeEditors(DataGrid grid,Func<bool>? ownerCurrent)
     {
         if(ownerCurrent?.Invoke()==false || !grid.IsLoaded || !grid.IsVisible || HasPendingEdit(grid) ||
@@ -706,7 +729,7 @@ internal static class GridEditInteraction
             if(ownerCurrent?.Invoke()==false || HasPendingEdit(grid) || EditingCellContent(grid) is not null)return;
             if(!edit.Mounted(grid) || !edit.Accepted || edit.AcceptedBox is not {} box || edit.Cell.IsKeyboardFocusWithin ||
                 ReferenceEquals(grid.CurrentCell.Item,edit.Item) && ReferenceEquals(grid.CurrentCell.Column,edit.Column) ||
-                box.GetBindingExpression(TextBox.TextProperty)?.ParentBinding.Mode is not (System.Windows.Data.BindingMode.OneWay or System.Windows.Data.BindingMode.OneTime) ||
+                !RetirableAcceptedBinding(grid,edit.Column,box) ||
                 Validation.GetHasError(edit.Cell) || Validation.GetHasError(edit.Element) || Validation.GetHasError(box) ||
                 !ReferenceEquals(edit.Column.GetCellContent(edit.Row),edit.Element) || !editors.TryGetValue(edit.Cell,out var tracked) ||
                 !ReferenceEquals(tracked,edit))continue;
@@ -714,6 +737,13 @@ internal static class GridEditInteraction
             if(editors.TryGetValue(edit.Cell,out tracked) && ReferenceEquals(tracked,edit))editors.Remove(edit.Cell);
         }
     }
+
+    private static bool RetirableAcceptedBinding(DataGrid grid,DataGridColumn column,TextBox box)=>
+        box.GetBindingExpression(TextBox.TextProperty)?.ParentBinding is {} binding &&
+        (binding.Mode is System.Windows.Data.BindingMode.OneWay or System.Windows.Data.BindingMode.OneTime ||
+         grid.Name=="EstimateGrid" && column.SortMemberPath is ("qty" or "price") &&
+         binding.Mode==System.Windows.Data.BindingMode.TwoWay &&
+         binding.UpdateSourceTrigger==System.Windows.Data.UpdateSourceTrigger.Explicit);
 
     // The collection transaction can outlive keyboard focus. Layout and
     // column commands must not mutate the grid while either operation is open.

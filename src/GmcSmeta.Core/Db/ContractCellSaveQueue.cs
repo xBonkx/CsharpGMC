@@ -7,7 +7,8 @@ namespace GmcSmeta.Core.Db;
 /// A user edit remains unconfirmed until its SQL writer returns success.
 /// FIFO, one consumer. A proven isolated cell conflict may drain contiguous
 /// independent direct edits already queued; all other failures stop the burst.
-/// It NEVER retries an edit automatically.
+/// Scoped dispatch may re-execute a proved rolled-back deadlock once;
+/// the queue never re-enqueues a failed edit or an uncertain COMMIT.
 /// The queue is an ordering layer, NOT an atomic multi-cell SQL transaction.
 /// </summary>
 public sealed class ContractCellSaveQueue

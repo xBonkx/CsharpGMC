@@ -98,7 +98,7 @@ public partial class EstimateView
     private bool QueueCompanyRow(object row, long id, string name, string input, ScopedFinancialBasis? basis,SqlFinancialGraphCommand.AddressedPurchase? addressed,Func<bool>? costOwner=null,Func<Action<PendingCellOutcome>?>? costPreview=null,Func<SqlWritePreparedCommand,Action<PendingCellOutcome>?>? costPreparedPreview=null,
         SqlNoteWriteBaseline? addressedNote=null, SqlFinancialGraphCommand.LinkedLiteralPriceSeries? linkedPrice=null,
         string? financialField=null, Func<bool>? financialEditorCurrent=null, FinancialReservation? financialReservation=null,SqlWritePreparedCommand? financialText=null,
-        EstimateEditPreview.LinkedPriceMoney? linkedInput=null)
+        EstimateEditPreview.LinkedPriceMoney? linkedInput=null,Action? directEditorAccepted=null)
     {
         var linkedQty=linkedInput?.QuantitySeries;
         var mode = _visibleEstimateMode;
@@ -283,6 +283,9 @@ public partial class EstimateView
             }
             else burst.FinancialTextReservations!.Add((id,field),(reservedNote!,addressedNote));
             burst.Pending.Add((id,field));
+            // Exact independent company root reservation, before monetary
+            // callbacks and before background preparation. No SQL ACK implied.
+            if(!nonMoney)try{directEditorAccepted?.Invoke();}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
         }
         if(financialRoot && !nonMoney && row is EditableEstimateRow financialKp && EstimateEditPreview.AffectsMoney(field))
         {

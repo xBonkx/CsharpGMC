@@ -1354,7 +1354,7 @@ public partial class EstimateView
     }
 
     private bool AcceptScopedCellBurst(EditableEstimateRow row, string field, string input,
-        SqlWritePreparedCommand prepared)
+        SqlWritePreparedCommand prepared,Action? directEditorAccepted=null)
     {
         using var acceptTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_accept_native_checks");
         if (_estimate is not { } document || _scopedCursor is not { IsPartial: false } cursor ||
@@ -1400,7 +1400,8 @@ public partial class EstimateView
         acceptTiming?.Dispose();
         return EnqueueScopedBurstInput(burst, row.Id, field, input, row.Source.Name, prepared,
             () => BeginScopedPricePreview(row, field, input), estimateRow: row, afterMaterialPurchase: afterPurchase,
-            predecessor: precedingField ?? RepeatEstimateNumber(burst,row.Id,field), reverse:reverse,otherFieldOriginal:otherFieldOriginal);
+            predecessor: precedingField ?? RepeatEstimateNumber(burst,row.Id,field), reverse:reverse,otherFieldOriginal:otherFieldOriginal,
+            onAccepted:afterPurchase?null:directEditorAccepted);
     }
 
     // Only the terminally journalled prepared group (not the small quick display pair)
@@ -1585,7 +1586,7 @@ public partial class EstimateView
         EditableEstimateRow? estimateRow = null, CellEditRecoveryLedger.Attempt? preparedRecovery = null, bool afterMaterialPurchase = false,
         ScopedCellInput? predecessor = null,(WarmRootArrival Prefix,Func<bool> Owner)? handoff = null,WarmEstimateArrival? reverse=null,Action? afterPreview=null,
         (WarmTotalsRoot Prefix,Func<bool> Owner,Func<bool> ReadOwner)? totalsHandoff=null,FooterMixedPercent? footerHandoff=null,
-        SqlScopedNumericCell? otherFieldOriginal=null,CrossNoteAdmission? noteHandoff=null,Func<bool>? noteTargetOwner=null)
+        SqlScopedNumericCell? otherFieldOriginal=null,CrossNoteAdmission? noteHandoff=null,Func<bool>? noteTargetOwner=null,Action? onAccepted=null)
     {
         using var laneChecks=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_enqueue_lane_checks");
         if (burst.CrossNotesJoined || burst.PurchasePair?.Projection?.MemberQuantity is not null ||
@@ -1738,6 +1739,9 @@ public partial class EstimateView
         transferTiming?.Dispose();
         using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_accepted_fifo_append"))
             burst.Accepted.Add(accepted);
+        // The real FIFO ticket is now owned; this notification only stamps the
+        // current WPF editor before a synchronous projection can reenter it.
+        try{onAccepted?.Invoke();}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
         RetainAcceptedIndependentRoot(burst,accepted,_visibleEstimateMode);
         if(retainedPlan is not null && _acceptedCellTab is {} planOwner && ReferenceEquals(planOwner.Burst,burst))
         {
@@ -2212,6 +2216,13 @@ public partial class EstimateView
         if (!ScopedEstimateEditorReadbackPending || _detached || !IsLoaded)
             return !HasActiveEstimateEdit();
 
+        if (GridEditInteraction.HasAcceptedCurrentCellEdit(EstimateGrid))
+        {
+            // Native duplicate CellEditEnding closes only the exact admitted
+            // editor. The shared hook never commits a different raw input.
+            try{return GridEditInteraction.FinishIdleRowEdit(EstimateGrid,()=>ScopedEstimateEditorReadbackPending&&!_detached);}
+            catch(InvalidOperationException ex){SetStatus("Не удалось завершить строку: "+ex.Message,true);return false;}
+        }
         if (GridEditInteraction.EditingCellContent(EstimateGrid) is { } content)
         {
             if (_estimateTabDraft is { GroupIds.Length: > 1 } group && ReferenceEquals(group.Element, content) &&
@@ -2886,7 +2897,7 @@ public partial class EstimateView
     }
 
     private bool TrySubmitScopedCell(EditableEstimateRow row, string field, string input, Func<bool>? ownerBeforeAdmission = null,
-        Func<bool>? financialEditorCurrent=null)
+        Func<bool>? financialEditorCurrent=null,Action? directEditorAccepted=null)
     {
         using var routeTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_submit_route_probe");
         if (!CanEditScopedCell(row, field) || _scopedReadNonce is not { } nonce) return false;
@@ -2905,7 +2916,7 @@ public partial class EstimateView
         using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_submit_financial_probe"))
         if(field is ("price" or "purchase_price" or "qty") &&
             TrySubmitFinancialRoot(row,field,input,() => ownerBeforeAdmission?.Invoke()!=false &&
-                financialEditorCurrent?.Invoke()!=false,out var rootAccepted)) return rootAccepted;
+                financialEditorCurrent?.Invoke()!=false,out var rootAccepted,directEditorAccepted)) return rootAccepted;
         if(field=="note" && FinancialRootNoteEditorReady(row,out var rootNoteBasis,out var rootNote))
         {
             if(ownerBeforeAdmission?.Invoke()==false)return false;
@@ -3010,7 +3021,8 @@ public partial class EstimateView
             }
             writerTiming?.Dispose();
             if (prepared.Adapter is not SqlFinancialGraphCommand && !row.IsGroup && IsScopedBurstField(field))
-                return AcceptScopedCellBurst(row, field, input, prepared);
+                return AcceptScopedCellBurst(row,field,input,prepared,
+                    prepared.Adapter is SqlPurchasePriceKeyCommand {IsOrdinaryProtectedNumber:true}?directEditorAccepted:null);
             _ = SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, ownerBeforeAdmission);
             return true;
         }
