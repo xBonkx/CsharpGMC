@@ -52,10 +52,18 @@ public sealed class ScopedSummaryPriceRefusalTests
         Assert.Contains("ShowSummaryFamilyQuantityRefusal(e,familyReason)",begin);
         Assert.Contains("ShowSummaryFamilyQuantityRefusal(e,pendingFamilyReason)",begin);
         Assert.Contains("ShowSummaryFamilyQuantityRefusal(e,refusedFamilyReason)",begin);
-        Assert.Contains("PlacementTarget=cell,Placement=PlacementMode.Bottom,Focusable=false,IsHitTestVisible=false",reason);
-        Assert.Contains("tip.IsOpen=true",reason);
-        Assert.Contains("cell.DataContextChanged-=Displaced",reason);
-        Assert.Contains("grid.CurrentCellChanged-=CurrentCellChanged",reason);
+        Assert.Contains("SummaryView?.ShowQuantityRefusal(e,reason)",reason);
+        Assert.DoesNotContain("new ToolTip",reason);
+        var panel=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"EstimateSummaryPanel.xaml.cs"));
+        var xaml=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"EstimateSummaryPanel.xaml"));
+        Assert.Contains("SummaryTitle.Visibility=Visibility.Hidden",panel);
+        Assert.Contains("SummaryQuantityRefusal.Visibility=Visibility.Visible",panel);
+        Assert.Contains("SummaryTitle.Visibility=Visibility.Visible",panel);
+        Assert.Contains("SummaryGrid.CurrentCellChanged",panel);
+        Assert.Contains("e.HorizontalChange!=0 || e.VerticalChange!=0",panel);
+        Assert.Contains("SummaryGrid.UnloadingRow",panel);
+        Assert.Contains("x:Name=\"SummaryQuantityRefusal\" Grid.Column=\"0\"",xaml);
+        Assert.Contains("TextWrapping=\"Wrap\" LineHeight=\"16\" MaxHeight=\"34\"",xaml);
         Assert.Contains("SummaryUnavailableEditReason(e.Row.Item as SummaryRow, column)",begin);
         Assert.Contains("SummaryGroupWorkAvailable(quantity,SummaryColumnKey(e.Column))",begin);
     }

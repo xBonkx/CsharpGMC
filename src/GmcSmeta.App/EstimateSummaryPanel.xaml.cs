@@ -9,17 +9,62 @@ public partial class EstimateSummaryPanel : Grid
     internal EstimateView? Owner { get; set; }
 
     private MainWindow? _sidebarHost;
+    private object? _quantityRefusalItem;
+    private DataGridColumn? _quantityRefusalColumn;
 
     public EstimateSummaryPanel()
     {
         InitializeComponent();
         Loaded += (_, _) => SyncSidebar();
-        IsVisibleChanged += (_, _) => SyncSidebar();
+        IsVisibleChanged += (_, _) =>
+        {
+            SyncSidebar();
+            if(!IsVisible)ClearQuantityRefusal();
+        };
+        SummaryGrid.CurrentCellChanged+=(_,_)=>
+        {
+            if(_quantityRefusalItem is not null &&
+                (!ReferenceEquals(SummaryGrid.CurrentCell.Item,_quantityRefusalItem) ||
+                 !ReferenceEquals(SummaryGrid.CurrentCell.Column,_quantityRefusalColumn)))ClearQuantityRefusal();
+        };
+        SummaryGrid.UnloadingRow+=(_,e)=>
+        {
+            if(ReferenceEquals(e.Row.Item,_quantityRefusalItem))ClearQuantityRefusal();
+        };
+        SummaryGrid.AddHandler(ScrollViewer.ScrollChangedEvent,new ScrollChangedEventHandler((_,e)=>
+        {
+            if(e.HorizontalChange!=0 || e.VerticalChange!=0)ClearQuantityRefusal();
+        }),true);
         Unloaded += (_, _) =>
         {
+            ClearQuantityRefusal();
             _sidebarHost?.SetSummarySidebarActive(this, false);
             _sidebarHost = null;
         };
+    }
+
+    // Called only for a proven native family refusal from the actual mounted
+    // StartingEdit event. Canceled editing can transiently change keyboard
+    // focus; the explanation belongs to the selected cell until displacement.
+    internal void ShowQuantityRefusal(DataGridBeginningEditEventArgs e,string reason)
+    {
+        if(!IsVisible || !ReferenceEquals(SummaryGrid.CurrentCell.Item,e.Row.Item) ||
+            !ReferenceEquals(SummaryGrid.CurrentCell.Column,e.Column))return;
+        _quantityRefusalItem=e.Row.Item;
+        _quantityRefusalColumn=e.Column;
+        SummaryQuantityRefusal.Text=reason;
+        SummaryTitle.Visibility=Visibility.Hidden;
+        SummaryQuantityRefusal.Visibility=Visibility.Visible;
+    }
+
+    private void ClearQuantityRefusal()
+    {
+        if(_quantityRefusalItem is null)return;
+        _quantityRefusalItem=null;
+        _quantityRefusalColumn=null;
+        SummaryTitle.Visibility=Visibility.Visible;
+        SummaryQuantityRefusal.Visibility=Visibility.Collapsed;
+        SummaryQuantityRefusal.Text="";
     }
 
     private void SyncSidebar()
