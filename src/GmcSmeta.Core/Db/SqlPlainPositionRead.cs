@@ -1071,7 +1071,7 @@ internal static class SqlPlainPositionRead
     // Do not widen ordinary/linked, Summary or component readers by default.
     internal static readonly string MaterialSupplierCompanyCreateOwner = MaterialSupplierCreateOwner
         .Replace("c.company_id IS NULL", "c.company_id>0", StringComparison.Ordinal)
-        + " AND c.locked_by IS NULL AND c.locked_at IS NULL AND sy.stage_sys_src IS NULL";
+        + " AND (c.locked_by IS NULL OR DATALENGTH(c.locked_by)=0) AND c.locked_at IS NULL AND sy.stage_sys_src IS NULL";
 
     internal static IReadOnlyList<SqlMaterialSupplierAbsence> ReadMaterialSupplierAbsence(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<long> positions, CancellationToken token = default,

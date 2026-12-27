@@ -139,7 +139,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             targets.Any(row => row.ContractId != first.ContractId || row.ObjectId != first.ObjectId ||
                 row.ProtocolEpoch != first.ProtocolEpoch || choice is not null && choice.ProtocolEpoch != first.ProtocolEpoch ||
                 row.OrdinaryRootForm != first.OrdinaryRootForm || row.Locked ||
-                row.MaterialCompanyId != first.MaterialCompanyId))
+                row.MaterialCompanyId != first.MaterialCompanyId || companyBatch && row.LockedBy != first.LockedBy))
             throw new SqlWriteDependencyException("Не подтверждён общий владелец, снимок или поставщик.");
         foreach (var target in targets) RequireOriginal(nonce, target, companyBatch: companyBatch);
         var group = sameGroups is not null ? SqlCostGroupOriginal.FromOwnedMaterialSupplierGroups(targets, sameGroups) :
@@ -272,7 +272,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             : original.ParentId is null;
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) ||
             original.MaterialCompanyId is not null && (!companyBatch || original.MaterialCompanyId <= 0 ||
-                original.ParentId is not null || original.Locked || original.LockedBy is not null || original.LockedAt is not null) ||
+                original.ParentId is not null || original.Locked || !string.IsNullOrEmpty(original.LockedBy) || original.LockedAt is not null) ||
             !legalReassignment && original.OrdinaryRootForm is not ("" or "kp") || !shapeMatches ||
             original.ContractId <= 0 || original.ObjectId <= 0 || original.SystemId <= 0 || original.PositionId <= 0 ||
             EstimateStatistics.IsWorkName(original.Name))
@@ -326,6 +326,12 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         };
         if ((original.MaterialCompanyId ?? rows.FirstOrDefault()?.MaterialCompanyId) is long company)
             evidence.Add(new(new(SqlWriteEntity.Contract, original.ContractId, "company_id"), SqlWriteValue.From(company)));
+        if (original.MaterialCompanyId is not null)
+        {
+            evidence.Add(new(new(SqlWriteEntity.Contract, original.ContractId, "locked"), SqlWriteValue.From(original.Locked)));
+            evidence.Add(new(new(SqlWriteEntity.Contract, original.ContractId, "locked_by"), SqlWriteValue.From(original.LockedBy)));
+            evidence.Add(new(new(SqlWriteEntity.Contract, original.ContractId, "locked_at"), SqlWriteValue.From(original.LockedAt)));
+        }
         if (rows.FirstOrDefault()?.LegalOwner is not null)
             evidence.AddRange(rows.SelectMany(r => r.Dependencies()));
         if (materialGroup is not null) evidence.Add(materialGroup.Evidence);
@@ -1477,7 +1483,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         return
             " SELECT p.system_id,c.object_id,p.name,p.unit,c.form,s.name,DATALENGTH(p.extra_json)," +
             "CASE WHEN DATALENGTH(p.extra_json)<=@metaBytes THEN p.extra_json END" +
-            (company ? ",c.company_id" : "") + " FROM dbo.positions p" + ownerLock +
+            (company ? ",c.company_id,c.locked_by" : "") + " FROM dbo.positions p" + ownerLock +
             " JOIN dbo.systems sy" + ownerLock + " ON sy.id=p.system_id JOIN dbo.contracts c" + ownerLock +
             " ON c.id=sy.contract_id JOIN dbo.objects o" + ownerLock + " ON o.id=c.object_id" +
             (!supplierKnown ? " LEFT JOIN dbo.suppliers s" : " JOIN dbo.suppliers s") + ownerLock + " ON s.id=@supplier" +
@@ -1499,8 +1505,9 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             SqlInteger.ReadInt64(reader, 1) != original.ObjectId ||
             !Exact(2, original.Name) || !Exact(3, original.Unit) || !Exact(4, original.OrdinaryRootForm) ||
             (supplier is { } exactSupplier && !Exact(5, exactSupplier.Name)) ||
-            original.MaterialCompanyId is long company && (reader.FieldCount != 9 || reader.IsDBNull(8) ||
-                SqlInteger.ReadInt64(reader, 8) != company) || !reader.IsDBNull(6) &&
+            original.MaterialCompanyId is long company && (reader.FieldCount != 10 || reader.IsDBNull(8) ||
+                SqlInteger.ReadInt64(reader, 8) != company ||
+                (reader.IsDBNull(9) ? null : reader.GetString(9)) != original.LockedBy) || !reader.IsDBNull(6) &&
                 (reader.IsDBNull(7) || Area.IsSummary(reader.GetString(7))) || reader.Read() || !reader.NextResult())
             return false;
         if (proof is null) return !reader.Read();

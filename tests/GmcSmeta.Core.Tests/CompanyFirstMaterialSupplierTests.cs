@@ -60,6 +60,9 @@ public sealed class CompanyFirstMaterialSupplierTests
         Refuse(a with { MaterialCompanyId = 0 }, b with { MaterialCompanyId = 0 });
         Refuse(a, b with { Locked = true });
         Refuse(a, b with { LockedBy = "peer" });
+        Refuse(a, b with { LockedBy = "" });
+        Assert.NotNull(SqlMaterialSupplierCreateCommand.CreateBatch(Nonce,
+            [a with { LockedBy = "" }, b with { LockedBy = "" }], choice, op, session));
         Refuse(a, b with { LockedAt = new DateTime(2026, 12, 27) });
         Refuse(a, b with { ParentId = a.PositionId });
         Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.Create(Nonce, a, choice, op, session));
@@ -106,14 +109,15 @@ public sealed class CompanyFirstMaterialSupplierTests
         Assert.False(Read(proof, proof.Id, 12, fact:1));
         Assert.False(Read(proof, proof.Id, 12, supplierName:"Renamed"));
         Assert.False(Read(proof, proof.Id, 12, stage:"paid"));
+        Assert.False(Read(proof, proof.Id, 12, lockedBy:""));
 
         bool Read(SqlMaterialSupplierCreateCommand.CreatedProof? expected, long? id, long? company,
-            bool touchChanged = false, double? fact = null, string supplierName = "Supply", string stage = "plan")
+            bool touchChanged = false, double? fact = null, string supplierName = "Supply", string stage = "plan", string? lockedBy = null)
         {
             using var owner = new DataTable();
             Add(owner, ("sys",typeof(long)),("obj",typeof(long)),("name",typeof(string)),("unit",typeof(string)),
-                ("form",typeof(string)),("supplier",typeof(string)),("extra_bytes",typeof(long)),("extra_json",typeof(string)),("company",typeof(long)));
-            owner.Rows.Add(root.SystemId,root.ObjectId,root.Name,root.Unit,"kp",supplierName,DBNull.Value,DBNull.Value,(object?)company??DBNull.Value);
+                ("form",typeof(string)),("supplier",typeof(string)),("extra_bytes",typeof(long)),("extra_json",typeof(string)),("company",typeof(long)),("locked_by",typeof(string)));
+            owner.Rows.Add(root.SystemId,root.ObjectId,root.Name,root.Unit,"kp",supplierName,DBNull.Value,DBNull.Value,(object?)company??DBNull.Value,(object?)lockedBy??DBNull.Value);
             using var row = new DataTable();
             Add(row,("id",typeof(long)),("supplier_id",typeof(long)),("source",typeof(string)),("stage",typeof(string)),
                 ("order_ref",typeof(long)),("invoice_ref",typeof(long)),("paid",typeof(DateTime)),("due",typeof(DateTime)),
