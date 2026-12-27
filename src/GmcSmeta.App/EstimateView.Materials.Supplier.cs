@@ -358,12 +358,12 @@ public partial class EstimateView
     private long[] ScopedMaterialsSupplierSelectedIds() => MaterialsClearIds("supplier", null);
 
     // Only explicit independent company roots, with the exact native absence
-    // and a real existing directory choice, may use the first-assignment batch.
+    // and a complete directory snapshot may use the first-assignment batch.
     // Inline, grouped, component, mixed and clear admission is unchanged.
     private bool ScopedMaterialsCompanyFirstBatch(ScopedMaterialsSupplierBasis basis, MaterialsRow[] rows, long[] ids) =>
         _materialsMode == "kp" &&
         _doc is { Kind: "kp", CompanyId: long company, Locked: false, IsStage: false, StageRest: false, BaseContractId: null } &&
-        company > 0 && basis is { Locked: false, CanCreateSupplierRow: true, Directory.Count: > 0 } &&
+        company > 0 && basis is { Locked: false, CanCreateSupplierRow: true, Directory: not null } &&
         rows.Length > 1 && rows.Length == ids.Length &&
         rows.All(row => row is { IsGroup: false, IsSub: false, IsSystemHeader: false, IsWork: false, HasChildren: false,
             Source: { ParentId: null, NativeProcurementId: null, Supplier.Length: 0, Fact: null, Work: false, IsAreaSummary: false } }) &&
@@ -843,7 +843,7 @@ public partial class EstimateView
             ? ids.Select(id => basis.Originals.GetValueOrDefault(id)?.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray()
             : Array.Empty<string>();
         var dialog = new PromptDialog("Поставщик",
-            companyFirst || pendingFirst is not null ? "Выберите существующего поставщика из справочника:" :
+            pendingFirst is not null ? "Выберите существующего поставщика из справочника:" :
             mixed is { } batch ? $"Поставщик для {ids.Length} строк (можно ввести нового). Будет создано закупок: {batch.Missing.Length}." :
             groupKeys is not null && (firstBatch is not null || existing is not null) ? $"Поставщик для {groupKeys.Length} групп ({ids.Length} позиций). Можно ввести новое имя." :
             firstBatch is not null && groupKey.HasValue ? $"Поставщик для всей группы (можно ввести нового). Будет создано закупок: {ids.Length}." :
@@ -951,8 +951,12 @@ public partial class EstimateView
                     throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
                 var operation = Guid.NewGuid();
                 var known = SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) && choice is not null;
-                if (companyFirst && !known)
-                    throw new SqlWriteDependencyException("Для первого назначения в КП с организацией выберите существующего поставщика из справочника.");
+                // A captured ambiguous directory name is not a new supplier.
+                // A unique new name uses the existing transactional typed-name
+                // route, whose receipt freezes the resulting native ID/name.
+                if (companyFirst && !known && basis.Directory!.Any(item =>
+                    string.Equals(item.Name.Trim(), dialog.Value.Trim(), StringComparison.OrdinalIgnoreCase)))
+                    throw new SqlWriteDependencyException("Имя поставщика неоднозначно. Проверьте справочник.");
                 var command = known
                     ? SqlMaterialSupplierCreateCommand.CreateBatch(nonce, firstBatch, choice!, operation, _scopedSession, groupKey, groupKeys)
                     : SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, firstBatch, dialog.Value, operation, _scopedSession, groupKey, groupKeys);

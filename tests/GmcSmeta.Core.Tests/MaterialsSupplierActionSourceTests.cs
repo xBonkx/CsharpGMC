@@ -6,17 +6,18 @@ namespace GmcSmeta.Core.Tests;
 public sealed class MaterialsSupplierActionSourceTests
 {
     [Fact]
-    public void CompanyFirstSupplierIsExplicitUngroupedKnownDirectoryBatchOnly()
+    public void CompanyFirstSupplierIsExplicitUngroupedTypedDirectoryBatchOnly()
     {
         var supplier = AppResourceSource.ReadSource("EstimateView.Materials.Supplier.cs");
         var view = AppResourceSource.ReadSource("EstimateView.Materials.cs");
         Assert.Contains("projectFirstCompanyAssignment: projectFirstAssignment", supplier);
         Assert.Contains("rows.Length > 1 && rows.Length == ids.Length", supplier);
-        Assert.Contains("Directory.Count: > 0", supplier);
+        Assert.Contains("Directory: not null", supplier);
         Assert.Contains("absent.MaterialCompanyId == company", supplier);
         Assert.Contains("HasChildren: false", supplier);
         Assert.Contains("OrdinaryRootForm: not null, MaterialCompanyId: null", supplier);
-        Assert.Contains("if (companyFirst && !known)", supplier);
+        Assert.Contains("if (companyFirst && !known && basis.Directory!.Any", supplier);
+        Assert.Contains("SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, firstBatch", supplier);
         Assert.Contains("companySupplierBatch: companyBatch", view);
         Assert.Contains("if (companyBatch) rows = physicalRows", view);
         Assert.Contains("MenuSelectionCurrent()", supplier);
