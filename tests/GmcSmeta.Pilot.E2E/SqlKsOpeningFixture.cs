@@ -1,0 +1,81 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+/// <summary>Separate test-only KS-2 fixture. Seed before the existing owned
+/// journal/guard installer, in its fresh transaction; never repair or seed a
+/// running protected database. Nothing in the regular small KS fixture changes.</summary>
+internal static class SqlKsOpeningFixture
+{
+    internal const string Profile = "strict-ks-opening-v1";
+    internal const string DocumentNumber = "S01-KS-OPENING-2500";
+    internal sealed record Identity(int Document, long Agreement, long Draft, long Signed, int Roots);
+
+    internal static Identity Seed(SqlConnection connection, SqlTransaction transaction, string nonce)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixture(connection, transaction, nonce);
+        using var seed = new SqlCommand("""
+            IF NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32')
+                OR OBJECT_ID(N'dbo.gmc_write_operations') IS NOT NULL
+                OR OBJECT_ID(N'dbo.gmc_write_protocol') IS NOT NULL
+                OR OBJECT_ID(N'dbo.gmc_write_adapters') IS NOT NULL
+                OR EXISTS(SELECT 1 FROM sys.triggers WHERE name LIKE N'gmc[_]v2[_]guard[_]%')
+                OR EXISTS(SELECT 1 FROM dbo.contracts WHERE number=@number)
+                THROW 51007,'Separate fresh/pre-guard KS opening fixture required.',1;
+
+            INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,
+                archived,form,works_start)
+                VALUES(@number,N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N'');
+            DECLARE @object bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.agreements(object_id,number,subject)
+                VALUES(@object,@number,N'Isolated KS opening fixture');
+            DECLARE @agreement bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number)
+                VALUES(@object,N'main',@number,N'',@number,N'24.12.2026',22,300,50,N'',N'',0,SYSUTCDATETIME(),
+                N'sum',0,N'',N'',0,N'',N'',25,N'',0,N'',@agreement,N'');
+            DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.agreement_migration_links(document_id,agreement_id) VALUES(@doc,@agreement);
+
+            INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                VALUES(@doc,N'KS opening section A',0,N'',N'');
+            DECLARE @a bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                VALUES(@doc,N'KS opening section B',1,N'',N'');
+            DECLARE @b bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            WITH digits(n) AS (SELECT n FROM (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) d(n)),
+            seq AS (SELECT TOP(1250) ROW_NUMBER() OVER(ORDER BY a.n,b.n,c.n,d.n) AS n
+                FROM digits a CROSS JOIN digits b CROSS JOIN digits c CROSS JOIN digits d
+                ORDER BY a.n,b.n,c.n,d.n)
+            INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order])
+                SELECT v.system_id,CONCAT(N'KS opening ',v.label,N' ',n),N'шт',10,v.price,0,n
+                FROM seq CROSS JOIN (VALUES(@a,N'A',17.5),(@b,N'B',25.25)) v(system_id,label,price);
+            IF @@ROWCOUNT<>2500 THROW 51007,'Incomplete KS opening roots.',1;
+
+            INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed,smr_amount,transport_amount,pnr_amount)
+                VALUES(@doc,N'1','20261130','20261101','20261130',1,30,7,1);
+            DECLARE @signed bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed,smr_amount,transport_amount,pnr_amount)
+                VALUES(@doc,N'2','20261224','20261201','20261224',0,120,20,5);
+            DECLARE @draft bigint=CONVERT(bigint,SCOPE_IDENTITY());
+
+            INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
+                SELECT v.act,p.id,v.qty,p.price,0
+                FROM dbo.positions p CROSS JOIN (VALUES(@signed,1),(@draft,2)) v(act,qty)
+                WHERE p.system_id IN (@a,@b) AND p.parent_id IS NULL AND p.out_of_kp=0;
+            IF @@ROWCOUNT<>5000 THROW 51007,'Incomplete native act rows.',1;
+            SELECT CONVERT(int,@doc),@agreement,@draft,@signed,CONVERT(int,2500);
+            """, connection, transaction);
+        seed.Parameters.Add("@number", SqlDbType.NVarChar, 64).Value = DocumentNumber;
+        using var result=seed.ExecuteReader();
+        if (!result.Read()) throw new InvalidOperationException("Missing KS opening fixture identity.");
+        var identity=new Identity(result.GetInt32(0),SqlInteger.ReadInt64(result,1),
+            SqlInteger.ReadInt64(result,2),SqlInteger.ReadInt64(result,3),result.GetInt32(4));
+        if (identity.Document<=0 || identity.Agreement<=0 || identity.Draft<=0 || identity.Signed<=0 ||
+            identity.Draft==identity.Signed || identity.Roots!=2500 || result.Read() || result.NextResult())
+            throw new InvalidOperationException("Ambiguous KS opening fixture identity.");
+        return identity; // caller commits and installs the normal owned guards before publishing the manifest
+    }
+}

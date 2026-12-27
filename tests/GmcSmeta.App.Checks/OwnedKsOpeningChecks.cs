@@ -1,0 +1,362 @@
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Media;
+using System.Windows.Threading;
+using GmcSmeta.App;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App.Checks;
+
+// Native SQL + WPF rendering on a dedicated committed, nonce-owned strict fixture.
+// No timing injection, synthetic rows, SQL writes, or bypass of the editable admission.
+internal static class OwnedKsOpeningChecks
+{
+    private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic;
+    private static object? M(ActsEditorView owner,string name)=>typeof(ActsEditorView).GetField(name,Members)?.GetValue(owner);
+    private static void Need(bool condition,string why)
+    {
+        if (!condition) throw new InvalidOperationException("KS_OPENING_2500: "+why);
+    }
+
+    private sealed record Native(List<SqlServerActs.ActInfo> Acts, ContractTotals Totals,
+        TagRules Rules, SqlServerActs.ActSheetData Sheet, SqlServerActs.ActDetails Details);
+
+    internal static int Run(string path)
+    {
+        Application? app=null;
+        var oldProfile=EstimateUiSettings.CheckProfileDirectory;
+        try
+        {
+            using var manifest=JsonDocument.Parse(File.ReadAllText(path));
+            var root=manifest.RootElement;
+            string Get(string name)=>root.GetProperty(name).GetString()??"";
+            var nonce=Get("Nonce"); var instance=Get("Instance"); var epochText=Get("Epoch");
+            Need(Get("Status")=="PASS" && Get("FixtureProfile")=="strict-ks-opening-v1" &&
+                Regex.IsMatch(instance,@"\AGmcSqlConcur_[0-9a-f]{8}\z") &&
+                Guid.TryParseExact(nonce,"N",out var ng) && ng!=Guid.Empty && ng.ToString("N")==nonce &&
+                Guid.TryParseExact(epochText,"N",out var eg) && eg!=Guid.Empty && eg.ToString("N")==epochText &&
+                Get("Database")=="GmcSmetaPilot_SqlConcur_"+nonce[..12] && Get("ServerIdentity").Length>0,
+                "fresh dedicated manifest required");
+            var target=root.GetProperty("KsOpening");
+            var document=target.GetProperty("Document").GetInt32();
+            var agreement=target.GetProperty("Agreement").GetInt64();
+            var draft=target.GetProperty("Draft").GetInt64();
+            var signed=target.GetProperty("Signed").GetInt64();
+            const int roots=2500;
+            Need(document>0 && agreement>0 && draft>0 && signed>0 && draft!=signed && target.GetProperty("Roots").GetInt32()==roots,
+                "exact document/agreement/act identity required");
+            var epoch=Guid.ParseExact(epochText,"N");
+            var cs=new SqlConnectionStringBuilder { DataSource=@"(localdb)\"+instance,InitialCatalog=Get("Database"),
+                IntegratedSecurity=true,Encrypt=false,Pooling=false,Enlist=false,ConnectRetryCount=0 }.ConnectionString;
+            var output=Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!,
+                "ks-opening-wpf-"+Guid.NewGuid().ToString("N"))).FullName;
+            Environment.SetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION",cs);
+            Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");
+            Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
+            Environment.SetEnvironmentVariable(SqlStrictMetaRevGuard.Switch,"1");
+            Environment.SetEnvironmentVariable("GMC_S01_DIAGNOSTIC_CASE_ID",Guid.NewGuid().ToString("N"));
+            Environment.SetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR",output);
+            EstimateUiSettings.CheckProfileDirectory=output;
+            using var guard=SqlStrictMetaRevGuard.BeginOwned(cs,nonce);
+            using var startupTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForLaunchAsync(cs,nonce,epoch,startupTimeout.Token)
+                .GetAwaiter().GetResult();
+            var doc=lease.Documents.Single(d=>d.Id==document);
+            Need(doc.Kind=="main" && doc.Number=="S01-KS-OPENING-2500" && doc.Positions==roots &&
+                !doc.Locked && !doc.IsStage && !doc.StageRest && doc.BaseContractId is null &&
+                doc.LegalIdentity?.AgreementId==agreement && lease.Objects.Single(o=>o.Id==doc.ObjectId).Archived==false &&
+                lease.Documents.Count(d=>d.ObjectId==doc.ObjectId)==1 && lease.Cursor.ProtocolEpoch==epoch,
+                "exact ordinary unsigned legal owner missing");
+            DemoMode.ConfigureOwnedProcess(lease);
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+            app=Program.CreateApplication();
+            GridEditInteraction.Install();
+
+            void ExactCheckpoint(SqlConnection conn,SqlTransaction tx,CancellationToken ct,SqlWriteFeedCursor floor)
+            {
+                var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:floor);
+                Need(checkpoint.Cursor.IsSameCompletedCheckpoint(floor) && !checkpoint.HistoryLost,"oracle checkpoint changed");
+                using var identity=new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME), (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations)",conn,tx);
+                using var reader=identity.ExecuteReader();
+                Need(reader.Read() && reader.GetString(0)==Get("ServerIdentity") && reader.GetInt64(1)==0 && !reader.Read(),
+                    "separate fixture identity or zero-write journal changed");
+            }
+            void CheckHeaders()=>_ = SqlFeedSnapshot.RunOwnedSchema32OnWorker(cs,nonce,(conn,tx,ct)=>
+            {
+                ExactCheckpoint(conn,tx,ct,lease.Cursor);
+                using var query=new SqlCommand("SELECT id,number,signed FROM dbo.acts WHERE contract_id=@doc ORDER BY id",conn,tx);
+                query.Parameters.Add("@doc",System.Data.SqlDbType.BigInt).Value=document;
+                using var reader=query.ExecuteReader();
+                Need(reader.Read() && SqlInteger.ReadInt64(reader,0)==signed && reader.GetString(1)=="1" && reader.GetBoolean(2) &&
+                    reader.Read() && SqlInteger.ReadInt64(reader,0)==draft && reader.GetString(1)=="2" && !reader.GetBoolean(2) &&
+                    !reader.Read(),"exact draft and signed peer identity missing");
+                return true;
+            },default);
+            // Validate only the target headers first. Do not warm the full
+            // native KS sheet just to establish the expected first frame.
+            CheckHeaders();
+            Native Read(long actId,SqlWriteFeedCursor floor)=>SqlFeedSnapshot.RunOwnedSchema32OnWorker(cs,nonce,(conn,tx,ct)=>
+            {
+                ExactCheckpoint(conn,tx,ct,floor);
+                // Same independent native read as RuntimeKsOpeningTagsChecks, not prepared UI rows.
+                var closed=new Dictionary<long,decimal>();
+                var acts=SqlServerActs.ActsOfVersion(conn,document,tx,32,ct,closed);
+                var (totals,rules)=Totals.ReadOneWithRules(conn,document,ct,tx,32);
+                Need(totals is not null && totals.Id==document && totals.Positions==roots,"native contract total missing");
+                var (sheet,details)=SqlServerActs.ReadExactSheet(conn,tx,actId,document,rules,totals!.Form,closed,ct);
+                Need(acts.Count==2 && acts.Single(a=>a.Id==draft) is { Signed:false, Number:"2" } &&
+                    acts.Single(a=>a.Id==signed) is { Signed:true, Number:"1" } &&
+                    sheet.NativeOwner==((long)document,actId) && sheet.Positions.Count==roots && sheet.Systems.Count==2 &&
+                    sheet.Form=="" && sheet.Positions.All(r=>!r.OutOfKp && r.LineId is not null &&
+                        r.QtyByKp==10m && r.LineQty==(actId==draft?2m:1m)) &&
+                    details.Signed==(actId==signed) && !details.ContractLocked,
+                    "exact unsigned/signed ordinary roots changed");
+                return new Native(acts,totals!,rules,sheet,details);
+            },default);
+            foreach(string mode in new[]{"complete","replace","cancel"})
+            {
+                var view=new ActsEditorView();
+                var host=new Window{Content=view, Width=1100,Height=730,ShowInTaskbar=false,ShowActivated=true};
+                host.Show();
+                try
+                {
+                    view.ShowActSelector(true);
+                    var grid=(DataGrid)view.FindName("ActGrid");
+                    var quantity=grid.Columns.Single(c=>Equals(c.Header,"В этом акте"));
+                    var clock=Stopwatch.StartNew();
+                    using var probe=new PrefixProbe(grid,()=>view.ScopedReadCursor is null);
+                    Task? bind=null;
+                    ObservableCollection<KsRowVm>? firstSource=null;
+                    KsRowVm[] firstRows=[];
+                    int firstMounted=0,stoppedCount=0;
+                    double firstMs=0;
+                    Exception? observedFailure=null;
+                    bool interrupted=false;
+                    string? earlyFooter=null;
+                    void Render(object? sender,EventArgs e)
+                    {
+                        if (firstSource is not null || !grid.IsVisible || grid.ItemsSource is not ObservableCollection<KsRowVm> source) return;
+                        var visible=GridViewportOffsets.VisibleItems(grid).OfType<KsRowVm>().ToArray();
+                        if (!visible.Any(row=>!row.IsSection)) return;
+                        firstSource=source; firstRows=visible; firstMounted=source.Count; firstMs=clock.Elapsed.TotalMilliseconds;
+                        try
+                        {
+                            Need(ReferenceEquals(source,probe.Source) && bind is {IsCompleted:false} && firstMounted==visible.Length+4 &&
+                                firstMounted<roots && grid.IsReadOnly && !grid.CanUserSortColumns && view.FindName("PropsButton") is Button {IsEnabled:false} &&
+                                view.ScopedReadCursor is null,
+                                $"first actual mutable-owner viewport: mounted {firstMounted}, visible {visible.Length}, completed={bind?.IsCompleted}");
+                            var section=visible.FirstOrDefault(row=>row.IsSection);
+                            Need(section is not null && section.Amount==Money.Format(43750m),"first visible section sum differs");
+                            if(((TextBlock)view.FindName("TotLine")).IsVisible) earlyFooter=CompactFooter(view);
+                            var row=visible.First(r=>!r.IsSection);
+                            grid.CurrentCell=new DataGridCellInfo(row,quantity);
+                            Need(!grid.BeginEdit() && GridEditInteraction.EditingCellContent(grid) is null,"early editor admitted");
+                            if(mode=="replace")
+                            {
+                                stoppedCount=source.Count;
+                                view.SelectAct(signed);
+                                Need(view.SelectedActId==signed,"new exact act selection refused during cold prefix");
+                                interrupted=true;
+                            }
+                            else if(mode=="cancel")
+                            {
+                                stoppedCount=source.Count;
+                                view.Visibility=Visibility.Collapsed;
+                                interrupted=true;
+                            }
+                        }
+                        catch(Exception ex){observedFailure=ex;}
+                    }
+                    CompositionTarget.Rendering+=Render;
+                    try
+                    {
+                        bind=view.BindOwnedSchema32EditableAsync(cs,nonce,document,doc.Title,draft,lease.Cursor,agreement);
+                        Program.PumpUntil(()=>observedFailure is not null || (firstSource is not null && bind.IsCompleted),
+                            "real KS first frame "+mode);
+                        if(observedFailure is not null) throw observedFailure;
+                        bind.GetAwaiter().GetResult();
+                        Need(firstSource is not null,"no real rendered first frame");
+                        var readyMs=clock.Elapsed.TotalMilliseconds;
+                        if(mode=="replace")
+                        {
+                            Program.PumpUntil(()=>!view.HasCacheActivity && view.SelectedActId==signed &&
+                                view.ScopedReadCursor is {IsPartial:false},"replacement signed act");
+                            readyMs=clock.Elapsed.TotalMilliseconds;
+                            Need(interrupted && firstSource!.Count==stoppedCount && !ReferenceEquals(grid.ItemsSource,firstSource),
+                                "canceled prefix continued or was retained under new signed owner");
+                            var expectedSigned=Read(signed,lease.Cursor);
+                            Need(expectedSigned.Acts.Single(a=>a.Id==signed).Materials==53437.5m,
+                                "native signed materials differ from seeded amounts");
+                            VerifyFinal(view,grid,expectedSigned,signed,lease.Cursor,editable:false);
+                            Need(!BeginQuantity(grid,quantity),"signed replacement admitted quantity edit");
+                        }
+                        else if(mode=="cancel")
+                        {
+                            Need(interrupted && firstSource!.Count==stoppedCount && grid.ItemsSource is null &&
+                                view.ScopedReadCursor is null,"hidden owner published or continued its canceled prefix");
+                        }
+                        else
+                        {
+                            Need(ReferenceEquals(firstSource,grid.ItemsSource) && firstRows.All(row=>firstSource!.Contains(row)),
+                                "first native row/collection identity was lost");
+                            Need(probe.Additions==roots+2-firstMounted && probe.MaxPortion is >0 and <=64 && probe.Error is null,
+                                $"background tail not proven: appended {probe.Additions}, max portion {probe.MaxPortion}, {probe.Error}");
+                            var expected=Read(draft,lease.Cursor);
+                            Need(expected.Acts.Single(a=>a.Id==draft).Materials==106875m,
+                                "native draft materials differ from seeded amounts");
+                            if(earlyFooter is not null) VerifyCompactFooter(earlyFooter,expected,draft);
+                            VerifyFinal(view,grid,expected,draft,lease.Cursor,editable:true);
+                            Need(BeginQuantity(grid,quantity),"completed native unsigned editor not admitted");
+                            grid.CancelEdit(DataGridEditingUnit.Cell);
+                            grid.CancelEdit(DataGridEditingUnit.Row);
+                            Need(GridEditInteraction.EditingCellContent(grid) is null,"unchanged quantity edit was not canceled");
+                        }
+                        Need(probe.Error is null,probe.Error??"prefix append evidence");
+                        Console.WriteLine($"KS_OPENING_2500 mode={mode} actual_first_ms={firstMs:F1} " +
+                            $"first_mounted={firstMounted} first_visible={firstRows.Length} appended={probe.Additions} max_dispatcher_portion={probe.MaxPortion} " +
+                            $"first_footer_visible={earlyFooter is not null} ready_or_stopped_ms={readyMs:F1} pass=True");
+                    }
+                    finally { CompositionTarget.Rendering-=Render; }
+                }
+                finally{host.Close();}
+            }
+            CheckHeaders(); // exact completed checkpoint, native headers and zero journal after all visits
+            Need(!File.Exists(guard.ReportPath) || !File.ReadLines(guard.ReportPath).Any(),"strict SQL barrier recorded an error");
+            return 0;
+        }
+        catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+        finally{app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=oldProfile;}
+    }
+
+    private static bool BeginQuantity(DataGrid grid,DataGridColumn column)
+    {
+        var row=grid.Items.OfType<KsRowVm>().First(r=>!r.IsSection);
+        grid.ScrollIntoView(row,column); grid.UpdateLayout();
+        grid.CurrentCell=new(row,column); grid.Focus();
+        bool admitted=grid.BeginEdit();
+        Need(admitted==(GridEditInteraction.EditingCellContent(grid) is not null),
+            "quantity admission and realized editor disagree");
+        return admitted;
+    }
+
+    private static string CompactFooter(ActsEditorView view)
+    {
+        var line=(TextBlock)view.FindName("TotLine");
+        return new TextRange(line.ContentStart,line.ContentEnd).Text;
+    }
+
+    private static void VerifyCompactFooter(string text,Native native,long actId)
+    {
+        var act=native.Acts.Single(a=>a.Id==actId);
+        var footer=ActsEditorView.ActFooter.For(native.Acts,act,native.Totals);
+        Need(new[]{act.Materials,act.Smr,act.Total,footer.Pending,footer.Left}.All(x=>text.Contains(Money.Format(x))) &&
+            text.Contains($"{footer.SignedPercent:0}%"),"compact footer differs from native act/contract");
+    }
+
+    private static void VerifyFinal(ActsEditorView view,DataGrid grid,Native native,long actId,SqlWriteFeedCursor floor,bool editable)
+    {
+        var sheet=M(view,"_sheet") as SqlServerActs.ActSheetData;
+        var details=M(view,"_details") as SqlServerActs.ActDetails;
+        var totals=M(view,"_totals") as ContractTotals;
+        static bool Map(IReadOnlyDictionary<long,string> a,IReadOnlyDictionary<long,string> b)=>
+            a.Count==b.Count && a.All(x=>b.TryGetValue(x.Key,out var value)&&value==x.Value);
+        Need(view.ScopedReadCursor?.IsSameCompletedCheckpoint(floor)==true && view.SelectedActId==actId &&
+            string.IsNullOrEmpty(view.ActsSnapshotRevision) && sheet is not null && sheet.NativeOwner==native.Sheet.NativeOwner &&
+            sheet.Systems.SequenceEqual(native.Sheet.Systems) && sheet.Positions.SequenceEqual(native.Sheet.Positions) &&
+            Map(sheet.RefNumbers,native.Sheet.RefNumbers) && Map(sheet.RefDisplay,native.Sheet.RefDisplay) &&
+            sheet.NumManual==native.Sheet.NumManual && sheet.Form==native.Sheet.Form && details==native.Details &&
+            totals==native.Totals && view.ActsSnapshot.SequenceEqual(native.Acts),"final authoritative owner/sheet differs");
+        var expected=ActsEditorView.PrepareActGridRows(native.Sheet,native.Details,native.Rules.Has(native.Sheet.Form,"round_rows"),default);
+        var actual=grid.Items.OfType<KsRowVm>().ToArray();
+        static bool Same(KsRowVm a,KsRowVm b)=>a.IsSection==b.IsSection && a.SystemId==b.SystemId && a.PositionId==b.PositionId &&
+            a.Num==b.Num && a.Name==b.Name && a.Unit==b.Unit && a.QtyByKp==b.QtyByKp && a.Before==b.Before &&
+            a.NowValue==b.NowValue && a.DisplayNow==b.DisplayNow && a.Left==b.Left && a.Issued==b.Issued &&
+            a.Price==b.Price && a.DisplayAmount==b.DisplayAmount && a.NameToolTip==b.NameToolTip;
+        Need(actual.Length==2502 && actual.Length==expected.Count && actual.Zip(expected).All(p=>Same(p.First,p.Second)),
+            "final native positions/section amounts differ");
+        var act=native.Acts.Single(a=>a.Id==actId);
+        Need(((TextBlock)view.FindName("MatValue")).Text==Money.Format(act.Materials) &&
+            ((TextBlock)view.FindName("TotalValue")).Text==Money.Format(act.Total) &&
+            ((CheckBox)view.FindName("SignedCheck")).IsChecked==!editable &&
+            ((TextBox)view.FindName("PnrInput")).IsEnabled==editable,"final footer, signature or charge availability differs");
+        VerifyCompactFooter(CompactFooter(view),native,actId);
+    }
+
+    // Count Add notifications inside actual Dispatcher operations, not render
+    // deltas (several <=64 batches may fit between two composition frames).
+    private sealed class PrefixProbe : IDisposable
+    {
+        private readonly DataGrid grid;
+        private readonly Func<bool> unadmitted;
+        private readonly DependencyPropertyDescriptor descriptor;
+        private readonly DispatcherHooks hooks;
+        private readonly List<DispatcherOperation> active=new();
+        private readonly Dictionary<DispatcherOperation,int> portions=new();
+        internal ObservableCollection<KsRowVm>? Source { get; private set; }
+        internal int Additions { get; private set; }
+        internal int MaxPortion { get; private set; }
+        internal string? Error { get; private set; }
+
+        internal PrefixProbe(DataGrid grid,Func<bool> unadmitted)
+        {
+            this.grid=grid;
+            this.unadmitted=unadmitted;
+            descriptor=DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty,typeof(DataGrid))!;
+            descriptor.AddValueChanged(grid,SourceChanged);
+            hooks=grid.Dispatcher.Hooks;
+            hooks.OperationStarted+=Started;
+            hooks.OperationCompleted+=Finished;
+            hooks.OperationAborted+=Finished;
+        }
+        private void Started(object? sender,DispatcherHookEventArgs e)
+        { if(grid.Dispatcher.CheckAccess()) active.Add(e.Operation); }
+        private void Finished(object? sender,DispatcherHookEventArgs e)
+        { if(grid.Dispatcher.CheckAccess()) active.Remove(e.Operation); }
+        private void SourceChanged(object? sender,EventArgs e)
+        {
+            if(Source is null && grid.ItemsSource is ObservableCollection<KsRowVm> source)
+            {
+                Source=source;
+                source.CollectionChanged+=Changed;
+            }
+        }
+        private void Changed(object? sender,NotifyCollectionChangedEventArgs e)
+        {
+            if(e.Action!=NotifyCollectionChangedAction.Add) return; // measured viewport may trim its first candidate prefix
+            int added=e.NewItems?.Count??0;
+            Additions+=added;
+            if(!ReferenceEquals(grid.ItemsSource,Source) || !grid.IsReadOnly || grid.CanUserSortColumns || !unadmitted() || added<=0 ||
+                active.LastOrDefault() is not { Priority:DispatcherPriority.Background } operation)
+            {
+                Error??="tail joined foreign/unprotected source or was not a background operation";
+                return;
+            }
+            int count=portions.GetValueOrDefault(operation)+added;
+            portions[operation]=count;
+            MaxPortion=Math.Max(MaxPortion,count);
+            if(count>64) Error??="more than 64 rows in one Dispatcher background portion";
+        }
+        public void Dispose()
+        {
+            if(Source is { } source) source.CollectionChanged-=Changed;
+            descriptor.RemoveValueChanged(grid,SourceChanged);
+            hooks.OperationStarted-=Started;
+            hooks.OperationCompleted-=Finished;
+            hooks.OperationAborted-=Finished;
+        }
+    }
+}
