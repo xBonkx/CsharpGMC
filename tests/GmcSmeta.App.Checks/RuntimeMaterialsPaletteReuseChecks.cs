@@ -90,7 +90,7 @@ internal static class RuntimeMaterialsPaletteReuseChecks
                         workspace.CompanyId==metadata.CompanyId&&workspace.LegalIdentity==metadata.LegalIdentity,
                         "Workspace and Estimate metadata roles differ");
                     var card=workspace!.LegalIdentity;
-                    bool FitsLegal(DocRow doc)=>(bool)Invoke("PaletteCompanyLegalMetadataMatches",doc)!;
+                    bool FitsLegal(DocRow doc)=>(bool)Invoke("CompanyMaterialsLegalMetadataMatches",doc)!;
                     Need(workspace.CompanyId==owner.CompanyId&&owner.AgreementId is null&&owner.BaseContractId is null&&owner.StageOf is null&&
                         (card is null||card is {AgreementId:null,ActiveCard:false,Number:"",Date:"",CompanyId:null,AnnexNumber:""})&&
                         FitsLegal(workspace)&&FitsLegal(workspace with {LegalIdentity=null}),"actual Workspace unlinked agreement metadata differs");

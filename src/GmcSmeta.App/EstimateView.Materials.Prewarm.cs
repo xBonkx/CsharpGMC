@@ -38,13 +38,23 @@ public partial class EstimateView
     // first Materials. No active reader, formatter or second writer crosses the edge.
     private MaterialsAcceptedPrewarm? _materialsCleanPrewarm;
 
+    // Workspace projects LegalIdentity.CompanyId from the LEFT JOIN to
+    // agreements, not from c.company_id. An ordinary unlinked company KP
+    // has no agreement card; a present conflicting card is never a loan or a
+    // retained complete Materials packet.
+    private static bool CompanyMaterialsLegalMetadataMatches(DocRow doc) =>
+        doc is {Kind:"kp",CompanyId:>0,Locked:false,IsKpArchived:false,StageOf:null,
+            StageRest:false,BaseContractId:null} &&
+        (doc.LegalIdentity is null || doc.LegalIdentity is {AgreementId:null,ActiveCard:false,
+            Number:"",Date:"",CompanyId:null,AnnexNumber:""});
+
     // The full canonical parent capture already counted every linked stage
     // and act. Do not scan its graph on the dispatcher or derive ownership
     // from the company label. The packet proves its own identity again below.
     private SqlSectionIdentity? CleanCompanyMaterialsPrewarmOwner(EstimateDocument document,
         SqlWriteFeedCursor cursor,string nonce) =>
-        _doc is {CompanyId:>0,LegalIdentity:{AgreementId:null,AnnexNumber:""} legal} &&
-        legal.CompanyId==_doc.CompanyId ? CleanCompanyMaterialsNativeOwner(document,cursor,nonce):null;
+        CompanyMaterialsLegalMetadataMatches(_doc) && _doc.Id==_contractId && _doc.ObjectId==_objectId
+            ? CleanCompanyMaterialsNativeOwner(document,cursor,nonce):null;
 
     // One typed native owner proof, shared by the existing complete prewarm
     // policy and the independently fenced scalar palette loan.
@@ -63,9 +73,9 @@ public partial class EstimateView
     private bool CleanMaterialsPrewarmOwner(MaterialsAcceptedPrewarm held) =>
         _isKp && !_detached && IsLoaded && IsVisible && !_inlineStagesOn &&
         _doc is {Kind:"kp",CompanyId:null or >0,StageOf:null,StageRest:false,IsKpArchived:false,BaseContractId:null} &&
-        _doc.LegalIdentity is {AgreementId:null,AnnexNumber:""} &&
-        (_doc.CompanyId is null ? held.CompanyOwner is null : held.CompanyOwner is {} company &&
-            company==CleanCompanyMaterialsPrewarmOwner(held.Document,held.Owner,held.Nonce)) &&
+        (_doc.CompanyId is null
+            ? _doc.LegalIdentity is {AgreementId:null,AnnexNumber:""} && held.CompanyOwner is null
+            : held.CompanyOwner is {} company && company==CleanCompanyMaterialsPrewarmOwner(held.Document,held.Owner,held.Nonce)) &&
         _estimate is {Locked:false,MoneyFromStages:false} document &&
         ReferenceEquals(held.Document,document) && ReferenceEquals(held.Owner,_scopedCursor) &&
         held.Contract==_contractId && held.Connection==_sqlConnectionString && held.Nonce==_scopedReadNonce &&
