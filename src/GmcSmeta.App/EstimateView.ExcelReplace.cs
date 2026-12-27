@@ -83,8 +83,8 @@ public partial class EstimateView
             var ids=selected.Select(row=>row.Id).ToHashSet();
             // The pairs follow the estimate from top to bottom, as in the
             // old editor, even if rows were clicked in a different order.
-            var shownIds=snapshot.PositionsInOrder.Where(row=>ids.Contains(row.Id)).Select(row=>row.Id);
-            if(ordered.Length!=selected.Length || table.Count==0 || !ordered.Select(row=>row.Id).SequenceEqual(shownIds) ||
+            var selectedOrdinals=snapshot.PositionsInOrder.Select((row,i)=>(row.Id,Ordinal:i+1)).Where(row=>ids.Contains(row.Id)).ToArray();
+            if(ordered.Length!=selected.Length || table.Count==0 || !ordered.Select(row=>row.Id).SequenceEqual(selectedOrdinals.Select(row=>row.Id)) ||
                 ordered.Any(row=>!orders.TryGetValue(row.Id,out var native) ||
                 native.Order is null || native.SystemId!=row.Source.SystemId))
                 throw new SqlWriteDependencyException("Изменился порядок выбранных строк.");
@@ -96,26 +96,72 @@ public partial class EstimateView
                     row.Price!=0m)).ToArray(), []) {Owner=window};
             if(dialog.ShowDialog()!=true || !Current()) return;
             var choices=dialog.ComputeResult();
-            if(!dialog.SameCount)
-            {
-                var incoming=choices.Select(r=>new CopiedRow(r.Name??"",r.Unit??"шт",r.Qty??0m,r.Price??0m,
-                    r.PurchasePrice,"","",null)).ToArray();
-                var replacement=await SqlEstimateIdentityCommand.PrepareResizeAsync(connection,original,
-                    ordered.Select(r=>((long)r.Id,orders[r.Id].Order!.Value)).ToArray(),incoming,cursor,owner,sections,financial.Original);
-                if(Current()) await SubmitScopedEstimateAsync(replacement,$"Замена строк из Excel: {ordered.Length} → {incoming.Length}",
-                    "excel_replace","Замена из буфера обмена",ownerBeforeAdmission:BeforeAdmission);
-                return;
-            }
-            var updates=choices.Select((row,i)=>new SqlEstimateIdentityCommand.ExcelReplacement(
-                new(ordered[i].Id,row.Name,row.Unit,row.Qty,row.Price,row.PurchasePrice),orders[ordered[i].Id].Order!.Value)).ToArray();
-            var command=await SqlEstimateIdentityCommand.PrepareExcelReplacementAsync(connection,original,financial.Original,
-                updates,cursor,owner,sections);
-            if(!Current()) return;
-            await SubmitScopedEstimateAsync(command,$"Замена строк из Excel: {updates.Length}","excel_replace",
-                "Замена из буфера обмена",ownerBeforeAdmission:BeforeAdmission);
+            var caption=ExcelReplacementRange(selectedOrdinals.Select(r=>r.Ordinal),choices.Count);
+            var historyCaption=dialog.SameCount?$"Замена строк из Excel: {choices.Count}":
+                $"Замена строк из Excel: {ordered.Length} → {choices.Count}";
+            bool SameSurface()=>!_detached && IsLoaded && IsVisible && EstimateTablePanel.IsVisible &&
+                _visibleEstimateMode=="estimate" && ReferenceEquals(snapshot,_estimate) &&
+                ReferenceEquals(window,Window.GetWindow(this)) && _scopedReadNonce==nonce &&
+                _scopedSession==owner && _scopedEstimateVisit==visit && _sqlConnectionString==connection;
+            await WithExcelReplacementProgressAsync(new EstimateOperationStatus(EstimateOperationNotice,SameSurface),caption,
+                async (admitted,settled)=>
+                {
+                    if(!Current()) return;
+                    SqlWritePreparedCommand prepared;
+                    if(!dialog.SameCount)
+                    {
+                        var incoming=choices.Select(r=>new CopiedRow(r.Name??"",r.Unit??"шт",r.Qty??0m,r.Price??0m,
+                            r.PurchasePrice,"","",null)).ToArray();
+                        prepared=await SqlEstimateIdentityCommand.PrepareResizeAsync(connection,original,
+                            ordered.Select(r=>((long)r.Id,orders[r.Id].Order!.Value)).ToArray(),incoming,cursor,owner,sections,financial.Original);
+                    }
+                    else
+                    {
+                        var updates=choices.Select((row,i)=>new SqlEstimateIdentityCommand.ExcelReplacement(
+                            new(ordered[i].Id,row.Name,row.Unit,row.Qty,row.Price,row.PurchasePrice),orders[ordered[i].Id].Order!.Value)).ToArray();
+                        prepared=await SqlEstimateIdentityCommand.PrepareExcelReplacementAsync(connection,original,financial.Original,
+                            updates,cursor,owner,sections);
+                    }
+                    if(Current()) await SubmitScopedEstimateAsync(prepared,historyCaption,"excel_replace","Замена из буфера обмена",
+                        ownerBeforeAdmission:BeforeAdmission,displayAccepted:admitted,cellOutcome:settled);
+                });
         }
         catch(Exception error) { if(Current()) SetStatus("Замена из Excel: "+error.Message,true); }
     }
+    // These are physical position ordinals in the full KP (not database IDs or the
+    // endpoints of a possibly disjoint selection). The same native pass checks pairing order.
+    internal static string ExcelReplacementRange(IEnumerable<int> ordinals,int incoming)
+    {
+        var spans=new List<string>(4);
+        int first=0,last=0,count=0,runs=0;
+        void Finish()
+        {
+            if(++runs<=4)spans.Add(first==last?$"{first}":$"{first}–{last}");
+        }
+        foreach(var n in ordinals)
+        {
+            if(n<=last)throw new ArgumentException("Порядок выделенных позиций изменился.",nameof(ordinals));
+            if(count==0 || n!=last+1){if(count!=0)Finish();first=n;}
+            last=n;count++;
+        }
+        if(count==0 || incoming<=0)throw new ArgumentException("Пустая замена Excel.");
+        Finish();
+        var more=runs>spans.Count?$" (+{runs-spans.Count} диапаз.)":"";
+        return $"Замена Excel: позиции КП по порядку {string.Join(", ",spans)}{more}; строк {count} → {incoming}";
+    }
+
+    internal static async Task WithExcelReplacementProgressAsync(EstimateOperationStatus notice,string caption,
+        Func<Action,Action<PendingCellOutcome>,Task> execute)
+    {
+        // Presentation only; preparation is not a write. Only the existing FIFO admission
+        // changes the phase; unknown, rejection and confirmation all retire this notice.
+        using(notice)
+        {
+            notice.Show(caption+" · проверяем исходные строки…");
+            await execute(()=>notice.Show(caption+" · ожидаем подтверждение SQL…"),_=>notice.Dispose());
+        }
+    }
+
     private async Task<bool> TryRunScopedExcelReplacementHistoryAsync(bool undo,
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) previous)
     {
