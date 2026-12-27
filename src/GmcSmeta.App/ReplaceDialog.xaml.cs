@@ -59,6 +59,10 @@ public partial class ReplaceDialog : Window
               "закупки и место в системе остаются."
             : "⚠ Число строк разное: выделенные строки будут удалены, а скопированные встанут на их место " +
               "(количество — из буфера).";
+        // Resizing deletes old rows and inserts the incoming rows. Their
+        // identity/unit/quantity are mandatory, not optional field updates.
+        if (!SameCount) TakeName.IsChecked = TakeUnit.IsChecked = true;
+        TakeName.IsEnabled = TakeUnit.IsEnabled = SameCount;
         TakeQty.IsChecked = !SameCount || LastReplaceQty;
         TakeQty.IsEnabled = SameCount;
         (LastPriceMode switch
@@ -73,7 +77,12 @@ public partial class ReplaceDialog : Window
             : "";
         ExcludedText.Visibility = _excluded.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         Refresh();
-        Loaded += (_, _) => TakeName.Focus();
+        Loaded += (_, _) =>
+        {
+            if (TakeName.IsEnabled) TakeName.Focus();
+            else (ModePrice.IsChecked == true ? ModePrice : ModeMarkup.IsChecked == true ? ModeMarkup :
+                ModeNone.IsChecked == true ? ModeNone : ModePurch).Focus();
+        };
     }
 
     private void OnChanged(object sender, RoutedEventArgs e) => Refresh();

@@ -46,6 +46,8 @@ public sealed partial class CompanyWindow
 
     private bool CanEditCompanyLogo()=>CanEditNewCompany() || SelectedMetadataBasis() is not null;
 
+    private bool CanClearLogo()=>_logo is not null && (_ownedCompanies is null || CanEditCompanyLogo());
+
     private SqlCompanyContactCommand.Basis? SelectedCompanyBasis()
     {
         if(_ownedCompanies is not { } owned || _pendingContact is not null ||
@@ -74,7 +76,7 @@ public sealed partial class CompanyWindow
         if(_newCompanyButton is not null) _newCompanyButton.IsEnabled=CanStartCompanyCreation()&&!_dirty;
         if(_deleteCompanyButton is not null) _deleteCompanyButton.IsEnabled=SelectedDeletionBasis() is not null;
         if(_chooseCompanyLogo is not null) _chooseCompanyLogo.IsEnabled=creating||metadata;
-        if(_clearCompanyLogo is not null) _clearCompanyLogo.IsEnabled=creating||metadata;
+        if(_clearCompanyLogo is not null) _clearCompanyLogo.IsEnabled=CanClearLogo();
         _contactSave.IsEnabled=(editable||creating||metadata) && _dirty;
         _contactUndoButton.IsEnabled=editable && !_dirty && _contactUndo is { Ack: not null, Command: { } own } && own.Matches(basis!);
         _list.IsEnabled=_pendingContact is null;

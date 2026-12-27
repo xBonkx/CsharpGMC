@@ -43,6 +43,9 @@ internal static class Program
         if (args is ["--runtime-finalqa-purchase-toggle-check",var purchaseToggleManifest]) return RuntimeFinalQaPurchaseToggleChecks.Run(purchaseToggleManifest);
         if (args is ["--runtime-finalqa-derived-cost-refusal-check",var derivedAreaManifest]) return RuntimeFinalQaDerivedCostRefusalChecks.Run(derivedAreaManifest);
         if (args is ["--runtime-finalqa-catalog-picker-page-check",var catalogPickerPageManifest]) return RuntimeFinalQaCatalogPickerPageChecks.Run(catalogPickerPageManifest);
+        if (args is ["--runtime-finalqa-company-empty-logo-check",var companyLogoManifest]) return RuntimeFinalQaCompanyEmptyLogoChecks.Run(companyLogoManifest);
+        if(args is ["--runtime-finalqa-object-archive-gate-check",var objectArchiveManifest]) return RuntimeFinalQaObjectArchiveGateChecks.Run(objectArchiveManifest);
+        if (args is ["--replace-resize-choice-check", var resizeChoiceMode] && resizeChoiceMode is ("baseline" or "fixed")) return ReplaceDialogResizeChoiceChecks.Run(resizeChoiceMode == "fixed");
         if (args is ["--runtime-finalqa-kp-export-gate-check",var exportManifest]) return RuntimeFinalQaKpExportGateChecks.Run(exportManifest);
         if (args is ["--runtime-finalqa-linked-cost-idle-check"]) return RuntimePhysicalInputChecks.RunFinalQaLinkedCostIdle();
         if (args is ["--final-qa-ks-signed-check", var ksManifest, var ksDoc, var ksAct]) return RuntimeKsFinalQaChecks.Run(ksManifest, ksDoc, ksAct);
