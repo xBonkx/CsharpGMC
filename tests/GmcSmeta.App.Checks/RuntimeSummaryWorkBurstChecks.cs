@@ -39,6 +39,42 @@ internal static class RuntimeSummaryWorkBurstChecks
     private static readonly Guid CompanyTraceDatabaseGuid=Guid.Parse("621fa015-86a5-4abe-80d2-b400beed7956");
     private static readonly Guid CompanyTraceEpoch=Guid.Parse("873b15cb-e1b3-4c1f-80d6-8ab6d899429f");
     private const string CompanyTraceDeployment="af2efb4b2df44d2cb5dfeef15931eb99";
+    // A fresh archive restore for the common addressed history regression.
+    // The old exact company fixture selectors remain untouched.
+    internal const string Work1Flag="GMC_INPUT_SUMMARY_COMPANY_WORK_HISTORY_WORK1";
+    internal static bool Work1Requested=>Environment.GetEnvironmentVariable(Work1Flag)=="1";
+    private const string Work1Database="GmcSmetaPilot_TxMeasure_20261228Work1";
+    private static readonly Guid Work1DatabaseGuid=Guid.Parse("18886bd3-7afc-45a6-ad22-55e95f0b33f4");
+    private const string Work1Deployment="13b748e017ca49eaa87ae1bc1ddde685";
+    private static readonly Guid Work1Epoch=Guid.Parse("8a71ea33-aa6f-4b2c-a4f4-a9d29c399654");
+    private static string Work1Attempt=>System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        "GMC_S01_Dot_20261225","nightCompanyWork1-attempt.json");
+    internal static void RequireWork1(string catalog)
+    {
+        if(!Work1Requested)
+        {
+            Need(string.IsNullOrEmpty(Environment.GetEnvironmentVariable(Work1Flag)) && catalog!=Work1Database,
+                "Work1 requires explicit new selector; do not replay");
+            return;
+        }
+        var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID","GMC_INPUT_SUMMARY_WORK_BURST",
+            "GMC_INPUT_SUMMARY_COMPANY_WORK_BURST","GMC_INPUT_SUMMARY_COMPANY_WORK_TRACE",
+            "GMC_INPUT_SUMMARY_COMPANY_WORK_HISTORY",Work1Flag};
+        Need(!Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name=>
+            name.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!allowed.Contains(name)&&
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))) &&
+            Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
+            Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST")=="1" &&
+            Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_BURST")=="1" &&
+            Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_TRACE")=="1" &&
+            Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_HISTORY")=="1" &&
+            catalog==Work1Database && Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid) &&
+            guid==Work1DatabaseGuid && Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==Work1Deployment &&
+            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH"),out var epoch) && epoch==Work1Epoch &&
+            Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")=="37" && !System.IO.File.Exists(Work1Attempt),
+            "exact unused Work1 company history fixture and clean selectors required");
+    }
     private const int CompanyDocument=37;
     private static readonly long[] CompanyIds=Enumerable.Range(15866,30).Select(id=>(long)id).ToArray();
     private sealed record Edit(long Id,string Field,double After)
@@ -122,6 +158,12 @@ internal static class RuntimeSummaryWorkBurstChecks
             epoch=Guid.Parse(before?"8747187b-dd33-4db3-a46f-ebd75eb16784":"5831130d-8fc2-4aa3-93ba-86c40199a9b0");
             if(RuntimeSummaryWorkColdProfile.IsProfile(instantPair))
                 (database,databaseGuid,deployment,epoch)=RuntimeSummaryWorkColdProfile.Target(instantPair);
+        }
+        if(Work1Requested)
+        {
+            RequireWork1(new SqlConnectionStringBuilder(connection).InitialCatalog);
+            Need(companyHistory&&companyTrace&&company,"Work1 requires exact company history run");
+            (database,databaseGuid,deployment,epoch)=(Work1Database,Work1DatabaseGuid,Work1Deployment,Work1Epoch);
         }
         int expectedDocument=large?RuntimeLargeSummaryWorkInputChecks.Document:company?CompanyDocument:positiveOrdinary?RuntimeOrdinarySummaryWorkBurst30Checks.Document:Document;
         int expectedNativeRoots=large?RuntimeLargeSummaryWorkInputChecks.NativeRootCount:company?616:47;
@@ -496,6 +538,16 @@ internal static class RuntimeSummaryWorkBurstChecks
             return(head,total,tiles.Count(t=>panel.FindName(t.Item1) is TextBlock value&&value.IsVisible&&value.Text==Money.Format(t.Item2)));
         }
         var times=new List<(double Next,double Enter,bool RowPaint)>();var nextClock=Stopwatch.StartNew();SqlWritePreparedCommand[] held=[];
+        if(Work1Requested)
+        {
+            // Consume the exact fixture only after all native seed and opening
+            // proofs succeeded, and before the first held transaction or input.
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Work1Attempt)!);
+            using var marker=new System.IO.FileStream(Work1Attempt,System.IO.FileMode.CreateNew,System.IO.FileAccess.Write);
+            System.Text.Json.JsonSerializer.Serialize(marker,new{database,databaseGuid,deployment,epoch,document,StartedUtc=DateTime.UtcNow});
+            marker.Flush(flushToDisk:true);
+            Console.WriteLine("SUMMARY_WORK_WORK1_ATTEMPT exact=true no_replay=true");
+        }
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.Serializable))
         {

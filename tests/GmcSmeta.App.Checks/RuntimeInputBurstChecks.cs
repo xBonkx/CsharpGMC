@@ -73,6 +73,7 @@ internal static class RuntimeInputBurstChecks
             var cs=Env("GMC_SMETA_SQL_CONNECTION"); var builder=new SqlConnectionStringBuilder(cs);
             if(!builder.InitialCatalog.StartsWith("GmcSmetaPilot_TxMeasure_",StringComparison.Ordinal) &&
                !builder.InitialCatalog.StartsWith("GmcSmetaPilot_Test_",StringComparison.Ordinal)) throw new InvalidOperationException("Use a disposable local measurement database");
+            RuntimeSummaryWorkBurstChecks.RequireWork1(builder.InitialCatalog);
             linkedTrace?.RequireTarget(builder.InitialCatalog,Env("GMC_INPUT_DATABASE_GUID"),Env("GMC_COST_DEPLOYMENT"),Env("GMC_COST_EPOCH"),Env("GMC_COST_DOCUMENT"));
             bool inlineGroupedStage=RuntimeInlineGroupedStageChecks.SetupRequested||RuntimeInlineGroupedStageChecks.RunRequested;
             if(!inlineGroupedStage && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_INPUT_INLINE_GROUP_STAGE_TRANSFER")))
@@ -427,7 +428,7 @@ internal static class RuntimeInputBurstChecks
             if(linkedTrace is not null) EstimateUiSettings.CheckProfileDirectory=linkedTrace.CreatePrivateProfile();
             else if(physicalMixed || largeOrdinary || clickCommit || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || cacheEviction || kpHeaderCostTabs || childStageRename || naturalOpening || kpNumberMenu || positionOrderWpf || documentCompare || standaloneDiscount || finalQaRateTransfer || finalQaEmptyTrash || finalQaArea || finalQaDel || finalQaSmrTransfer || finalQaPositionTransfer || finalQaTvinsWork || finalQaMaterialsColor || finalQaBlankInsert ||
                 Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_PAIR_062") is "before" or "after" or "profile-before" or "profile-after" ||
-                RuntimeLargeSummaryWorkInputChecks.SlotPairSide is ("before" or "after"))
+                RuntimeLargeSummaryWorkInputChecks.SlotPairSide is ("before" or "after") || RuntimeSummaryWorkBurstChecks.Work1Requested)
             {
                 var profile=Path.Combine(Path.GetTempPath(),(strict?"gmc-strict-burst-":physicalMixed || largeOrdinary || clickCommit?"gmc-physical-burst-":openingOnly?"gmc-kp-open-check-":"gmc-percent-header-check-")+Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
