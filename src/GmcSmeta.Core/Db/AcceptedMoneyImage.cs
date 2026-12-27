@@ -534,10 +534,10 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
         // Only the direct reducer has one exact before/after pair for each
         // selected member. Facts/header-prefix composition retains its existing path.
         Dictionary<long,CostMaterialsPosition>? before=collectRows && !WorkUnitsOnly ? new(Positions.Count) : null;
-        Dictionary<long,CostMaterialsPosition>? after=before is null ? null : new(Positions.Count);
+        Dictionary<long,CostMaterialsPosition>? afterRows=before is null ? null : new(Positions.Count);
         Action<CostMaterialsPosition,CostMaterialsPosition>? capture=before is null ? null : (old,next)=>
         {
-            if (!before.TryAdd(old.Id,old) || !after!.TryAdd(old.Id,next)) valid=false;
+            if (!before.TryAdd(old.Id,old) || !afterRows!.TryAdd(old.Id,next)) valid=false;
         };
         var rows = CostRowPreview.MapSelected(source.Positions, Positions.Keys.ToHashSet(), static p => p.Id, p =>
         {
@@ -550,7 +550,7 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
             return WorkUnitsOnly ? p : p with { Qty = next.Qty, Price = next.Price, Plan = next.PurchasePrice };
         },capture);
         if (!valid || missing.Count!=0) return null;
-        if (before is not null && after is not null) selected=new(before,after);
+        if (before is not null && afterRows is not null) selected=new(before,afterRows);
         return WorkUnitsOnly ? source : source with { Positions = rows };
     }
 
