@@ -7,9 +7,10 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private sealed record CostGroupKey(SqlCostGroupMode Mode,long System,string Name,string Unit)
+    private sealed record CostGroupKey(SqlCostGroupMode Mode,long System,string Name,string Unit,string? Supplier=null)
     {
-        internal bool Matches(long system,string? name,string? unit)=>Mode==SqlCostGroupMode.System ? system==System :
+        internal bool Matches(long system,string? name,string? unit,string? supplier=null)=>Mode==SqlCostGroupMode.System ? system==System :
+            (Mode!=SqlCostGroupMode.SupplierSame || string.Equals(Supplier,supplier,StringComparison.Ordinal)) &&
             MaterialsMerge.IdentityKey(name,unit)==(Name,Unit);
     }
 
@@ -137,7 +138,7 @@ public partial class EstimateView
             !(mode=="summary" ? number.IsIndependentSummaryNumericGroup :
                 mode=="materials" && number.IsIndependentSummaryMaterialPriceGroup &&
                 number.MatchesOwnedSummaryNumericSelection(reservation.Key.Mode,reservation.Key.System,
-                    reservation.Key.Name,reservation.Key.Unit,ids,fullMembership)) ||
+                    reservation.Key.Name,reservation.Key.Unit,ids,fullMembership,reservation.Key.Supplier)) ||
             !ReferenceEquals(number.Intent,prepared.Intent) || SqlPositionNumericPolicy.Column(number.Field)!=reservation.Field ||
             !number.MatchesOwnedGroupComposition(ids) || prepared.Intent.AtomicGroupId is null ||
             !reservation.Recovery.PositionIds.SequenceEqual(ids))return false;

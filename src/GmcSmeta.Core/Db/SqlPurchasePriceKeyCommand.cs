@@ -698,6 +698,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Intent = intent;
         var numericOwner=originals[0].Identity.NumericOwner;
         this.independentMaterialPriceGroup=independentMaterialPriceGroup;
+        if(displayGroup?.IsOwnedMaterialSupplierSame==true && (!independentMaterialPriceGroup ||
+            !intent.Expectations.Contains(displayGroup.Evidence)))
+            throw new SqlWriteDependencyException("Exact independent material supplier selector required.");
         if(independentMaterialPriceGroup &&
             (!RequiresOwnedSummarySaleJournalProof || field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
              markup || materialsPriceClear || originals.Any(o=>o.Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false}) ||
@@ -1234,9 +1237,10 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             })))
             throw new ArgumentException("Exact owned Materials price clear required.");
         }
-        var independentMaterialGroup=independentSummaryMaterialPrice || rows.Any(row=>row.GroupMaterialPriceOnly);
+        var independentMaterialGroup=independentSummaryMaterialPrice || rows.Any(row=>row.GroupMaterialPriceOnly) ||
+            displayGroup?.IsOwnedMaterialSupplierSame==true;
         if(independentMaterialGroup && (!requireInEstimate || clearMaterialsPrice || keepUnspecified || mixedPart ||
-            displayGroup is not {IsOwnedSummary:true,Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System} ||
+            displayGroup?.SupportsOwnedSummaryNumericPrice(rows[0].Field)!=true ||
             rows[0].Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice)))
             throw new SqlWriteDependencyException("Group-only material price original cannot authorize a different command.");
         Basis[] basis;
@@ -1523,10 +1527,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // even for a filtered singleton.
     internal bool RequiresOwnedSummarySaleJournalProof =>
         FixtureNonce is not null &&
-        Field is SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice or
-            SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell &&
         RequiresInEstimate && Intent.AtomicGroupId is not null &&
-        displayGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System };
+        displayGroup?.SupportsOwnedSummaryNumericPrice(Field)==true;
     // Read-side discriminator only. A filtered selector never becomes a
     // complete group; its separate full membership must remain in the proof.
     internal bool IsIndependentSummaryWorkGroup => IsIndependentSummaryWork && !HasMarkupCostDependency &&
@@ -1538,8 +1540,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool IsIndependentSummaryNumericGroup => IsIndependentSummaryWorkGroup || IsIndependentSummaryMaterialPriceGroup;
     internal SqlSectionIdentity? IndependentGroupOwner => originals[0].Identity.NumericOwner;
     internal bool MatchesOwnedSummaryNumericSelection(SqlCostGroupMode mode,long system,string name,string unit,
-        IEnumerable<long> displayedIds,IEnumerable<long> fullIds) =>
-        IsIndependentSummaryNumericGroup && displayGroup!.MatchesOwnedSummaryNumericSelection(mode,system,name,unit,displayedIds,fullIds);
+        IEnumerable<long> displayedIds,IEnumerable<long> fullIds,string? supplier=null) =>
+        IsIndependentSummaryNumericGroup && displayGroup!.MatchesOwnedSummaryNumericSelection(mode,system,name,unit,displayedIds,fullIds,supplier);
 
     // Only independent absolute fields can share one immutable Summary
     // selector. Opposite planning-work rates own different scalar keys;

@@ -129,7 +129,9 @@ internal sealed partial class SqlFinancialGraphCommand
             {
                 var operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,original.Identity.ContractId,candidate.Order().ToArray(),
                     snapshotRead:true,token:token,includeQuantity:true,includeWork:true).ToDictionary(r=>r.PositionId);
-                return Capture(original,operands,candidate,token);
+                // Only the native parent editor owns the purchased sale
+                // role. The cost-tab Capture retains its existing capabilities.
+                return Capture(original,operands,candidate,token,allowSaleFact:true);
             }
             catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException)
             { return null; }
@@ -144,7 +146,7 @@ internal sealed partial class SqlFinancialGraphCommand
         }
 
         private static FinancialRootSeries? Capture(SqlFinancialGraphOriginal original,
-            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,HashSet<long> candidate,CancellationToken token)
+            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,HashSet<long> candidate,CancellationToken token,bool allowSaleFact=false)
         {
             // Equal-valued rows at a new checkpoint still need the exact new
             // native object, including when a series of edits had zero net effect.
@@ -152,13 +154,14 @@ internal sealed partial class SqlFinancialGraphCommand
             foreach(var (id,row) in operands)
             {
                 token.ThrowIfCancellationRequested();
-                if(!candidate.Contains(id) || id!=row.PositionId || !AddressedFinancialRoot.MatchesGraph(original,row))continue;
+                if(!candidate.Contains(id) || id!=row.PositionId || !AddressedFinancialRoot.MatchesGraph(original,row,allowSaleFact))continue;
                 try
                 {
                     if(row.Plan.Formulas.Value is string text && text.Length>4096)continue;
                     var keys=SqlFormulaKeyEvidence.ReadSelected(row.Plan.Formulas,["price","purchase_price","qty"]);
-                    bool sale=keys["price"].Value is null,purchase=keys["purchase_price"].Value is null;
-                    bool quantity=row.Quantity is not null && row.Quantity.Value is null or double;
+                    bool noFact=row.Fact.Value is null;
+                    bool sale=keys["price"].Value is null,purchase=noFact && keys["purchase_price"].Value is null;
+                    bool quantity=noFact && row.Quantity is not null && row.Quantity.Value is null or double;
                     // Initially only the exact independently absent procurement
                     // row can reserve literal work. Both native planning fields
                     // and the quantity must be captured, even when SQL NULL.
@@ -177,7 +180,7 @@ internal sealed partial class SqlFinancialGraphCommand
             ReferenceEquals(basis,original) && (note.IsIndependentCompanyRootNote || note.IsIndependentCompanyRootMaterialNote ||
                 note.IsIndependentCompanyRootColor) && note.NoteOwner==original.Identity &&
             !original.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position,id,note.Field)) && roots.TryGetValue(id,out var root) &&
-            (root.Row.ProcurementId is >0 || note.IsIndependentCompanyRootColor) &&
+            root.Row.Fact.Value is null && (root.Row.ProcurementId is >0 || note.IsIndependentCompanyRootColor) &&
             root.Row.Sale.Identity is {} native && note.PositionId==id && note.ContractId==native.ContractId &&
             note.ObjectId==native.ObjectId && note.ProtocolEpoch==native.ProtocolEpoch && note.SystemId==native.SystemId &&
             note.Name.Equals(native.Name) && note.Unit.Equals(native.Unit) && note.CatalogId.Equals(native.CatalogId) && note.Form.Equals(native.Form);
@@ -261,7 +264,7 @@ internal sealed partial class SqlFinancialGraphCommand
             SqlEstimateIdentityCommand.SupportsCostTabRootText(source,id,field) && !source.HasChildren(id) &&
             source.Rows.TryGetValue(id,out var row) && row is {Parent:null,StageSource:null,SourceOwner:null,Outside:false} &&
             row.Manual.Value is null && !EstimateStatistics.IsWorkName(row.Name.Value as string??"") &&
-            roots.TryGetValue(id,out var root) && (root.Row.ProcurementId is >0 ||
+            roots.TryGetValue(id,out var root) && root.Row.Fact.Value is null && (root.Row.ProcurementId is >0 ||
                 // A captured absent procurement is proved by the same native
                 // independent range and raw NULL-fact graph as numeric roots.
                 root.Row.ProcurementId is null && AddressedFinancialRoot.MatchesGraph(original,root.Row)) &&
@@ -273,7 +276,7 @@ internal sealed partial class SqlFinancialGraphCommand
         // The absence guard is part of the actual typed command and its
         // receipt fingerprint, not just eligibility of the mounted row.
         internal bool MatchesIdentityCommandRole(SqlFinancialGraphOriginal original,long id,SqlEstimateIdentityCommand text) =>
-            ReferenceEquals(basis,original) && roots.TryGetValue(id,out var root) &&
+            ReferenceEquals(basis,original) && roots.TryGetValue(id,out var root) && root.Row.Fact.Value is null &&
             text.RequiresCompanyAbsentProcurement==(root.Row.ProcurementId is null);
 
         internal bool CanReserveIndependentIdentity(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,long id,string field,
@@ -454,7 +457,7 @@ internal sealed partial class SqlFinancialGraphCommand
             // predecessor. The exact native catalog/identity/procurement/fact
             // are retained from capture. Never rebase from displayed text.
             var row=reservation.Label?.Operand??new AddressedFinancialRoot(original,roots[position].Row,field).Advance(current.Graph).Row;
-            if(!AddressedFinancialRoot.MatchesGraph(current,row) || !SameFinancialRootOperands(row,reservation.Before) ||
+            if(!AddressedFinancialRoot.MatchesGraph(current,row,allowSaleFact:field=="price") || !SameFinancialRootOperands(row,reservation.Before) ||
                 !current.Graph.Cells[reservation.Change.Target].Equals(reservation.Change.Expected))throw InvalidRoot();
             var proof=new AddressedFinancialRoot(current,row,field,reservation.MarkupPercent);
             var command=field=="qty"?CreateGraphRootQuantity(current,position,reservation.Input,operation,session,addressedFinancialRoot:proof):
@@ -577,10 +580,10 @@ internal sealed partial class SqlFinancialGraphCommand
                     prior.Row.WorkCost is null || prior.Row.WorkSell is null || actual.WorkCost is null || actual.WorkSell is null :
                     (change.Target.Field=="price" ?
                         !prior.Sale || prior.Row.ProcurementId is not >0 || actual.ProcurementId!=prior.Row.ProcurementId ||
-                        prior.Row.Fact.Value is not null || actual.Fact.Value is not null : !prior.Purchase) ||
+                        !prior.Row.Fact.Equals(actual.Fact) : !prior.Purchase) ||
                     prior.Row.Quantity is null || actual.Quantity is null) ||
-                !AddressedFinancialRoot.MatchesGraph(basis,prior.Row) ||
-                !AddressedFinancialRoot.MatchesGraph(terminal,actual))return null;
+                !AddressedFinancialRoot.MatchesGraph(basis,prior.Row,allowSaleFact:change.Target.Field=="price") ||
+                !AddressedFinancialRoot.MatchesGraph(terminal,actual,allowSaleFact:change.Target.Field=="price"))return null;
             var field=change.Target.Field;
             var proof=new AddressedFinancialRoot(basis,prior.Row,field);
             if(!proof.CanApply(basis,terminal.Graph,command.Intent.Changes,inverse:true) ||

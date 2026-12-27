@@ -41,12 +41,13 @@ internal sealed partial class SqlFinancialGraphCommand
         OwnFinancialLiteralHistoryValue(receipt,session,"purchase_price",allowNull:true);
 
     // Literal sale history is limited to the exact guarded previously
-    // captured existing procurement row with NULL fact and native quantity.
+    // captured existing procurement row with exact fact and native quantity.
     // The existing current range/identity checks still reject area/links;
     // no absence, markup or inferred visible amount is admitted here.
     internal SqlWriteAppliedChange? OwnFinancialSaleHistoryValue(SqlWriteReceipt receipt,Guid session)=>
-        addressedFinancialRoot is {Row:{ProcurementId:>0,Fact:{Value:null},Quantity:not null,
-            Sale.MarkupCost:null,Plan.MarkupCost:null}}
+        addressedFinancialRoot is {Row:{ProcurementId:>0,Quantity:not null,
+            Sale.MarkupCost:null,Plan.MarkupCost:null}} proof &&
+            (proof.Row.Fact.Value is null || AddressedFinancialRoot.HasRetainedFact(proof.Row))
             ? OwnFinancialLiteralHistoryValue(receipt,session,"price",allowNull:false):null;
 
     private SqlWriteAppliedChange? OwnFinancialLiteralHistoryValue(SqlWriteReceipt receipt,Guid session,string field,bool allowNull)
@@ -88,7 +89,7 @@ internal sealed partial class SqlFinancialGraphCommand
             (AddressedFinancialRoot.IsWorkField(change.Target.Field) ?
                 actual.ProcurementId is not null || actual.WorkCost is null || actual.WorkSell is null :
                 actual.ProcurementId is <=0 || change.Target.Field=="price" && actual.ProcurementId is not >0 ||
-                actual.Fact.Value is not null || actual.Quantity is null ||
+                change.Target.Field!="price" && actual.Fact.Value is not null || actual.Quantity is null ||
                 receipt.Changes.Single(c=>c.Target.Field=="formulas") is not {} map ||
                 !displayed.Graph.Cells.TryGetValue(map.Target,out var raw) || !raw.Equals(map.Before)) ||
             !displayed.Graph.Cells.TryGetValue(change.Target,out var before) || !before.Equals(change.Before))return null;
@@ -171,7 +172,7 @@ internal sealed partial class SqlFinancialGraphCommand
         foreach(var (id,reservation) in latest)
             if(!currentOperands.TryGetValue(id,out var row) ||
                 !SameFinancialRootOperands(reservation.After,row,allowAdditionalQuantity:true,allowAdditionalWork:true) ||
-                !AddressedFinancialRoot.MatchesGraph(terminal,row))return false;
+                !AddressedFinancialRoot.MatchesGraph(terminal,row,allowSaleFact:reservation.Field=="price"))return false;
         return true;
     }
 
@@ -221,7 +222,7 @@ internal sealed partial class SqlFinancialGraphCommand
 
     // Same native Snapshot as the single batched operand reader. Reuse the
     // existing batched retained-procurement independent-root guard (including
-    // no stages/children/acts/shipments/movements, NULL fact and ordinary area).
+    // no stages/children/acts/shipments/movements and ordinary area).
     internal static bool FinancialRootHasSystemTerms(SqlLinkedFinancialGraph.Snapshot graph) =>
         graph.Cells.TryGetValue(new(SqlWriteEntity.Contract,graph.OwnerId,"smr_mode"),out var mode) && mode.MatchesNative("systems");
 
@@ -251,14 +252,31 @@ internal sealed partial class SqlFinancialGraphCommand
     private static bool RequireCurrentFinancialRootRanges(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal displayed,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> currentOperands,IReadOnlyList<(long Position,long? Procurement)> roots,CancellationToken token)
     {
-        var targets=roots.Select(r=>
+        if(roots.Count is <1 or >SqlSummaryPriceExchange.MaxRows)return false;
+        var targets=new List<SummaryPlanClearTarget>(roots.Count);
+        var purchasedSales=new Dictionary<long,long>();
+        foreach(var root in roots)
         {
-            var id=currentOperands[r.Position].Sale.Identity;
-            return new SummaryPlanClearTarget(new(r.Position,id.SystemId,id.Name.Value as string??"",id.Unit.Value as string??""),r.Procurement);
-        }).ToArray();
-        RequireIndependentExchangeRows(conn,tx,displayed.Identity,roots.Select(r=>r.Position).ToArray(),
-            standalone:false,token:token,snapshot:true,planFacts:targets);
-        return true;
+            if(!currentOperands.TryGetValue(root.Position,out var operand) ||
+                operand.ProcurementId!=root.Procurement)return false;
+            if(operand.Fact.Value is not null)
+            {
+                // Only sale can reach the terminal checks with a non-NULL
+                // fact. Its receipt already compared that exact native fact.
+                // Verify the same retained procurement and all root ranges,
+                // without the unrelated NULL-fact requirement of plan clear.
+                if(!displayed.EstimateCells || !AddressedFinancialRoot.HasRetainedFact(operand) ||
+                    !purchasedSales.TryAdd(root.Position,operand.ProcurementId!.Value))return false;
+                continue;
+            }
+            var id=operand.Sale.Identity;
+            targets.Add(new(new(root.Position,id.SystemId,id.Name.Value as string??"",id.Unit.Value as string??""),root.Procurement));
+        }
+        if(targets.Count!=0)
+            RequireIndependentExchangeRows(conn,tx,displayed.Identity,targets.Select(r=>r.Row.Position).ToArray(),
+                standalone:false,token:token,snapshot:true,planFacts:targets);
+        return purchasedSales.Count==0 || IndependentCompanyRowsCurrent(conn,tx,displayed.Identity,
+            purchasedSales.Keys.ToArray(),token,confirmedSupplierRoots:purchasedSales);
     }
 
     // Bind the nonfinancial note slots separately, while the actual ordered
@@ -599,7 +617,8 @@ internal sealed partial class SqlFinancialGraphCommand
                 !operations.Add(receipt.OperationId) || command.OwnFinancialRootValue(receipt,session) is null ||
                 current.Identity!=command.original.Identity || current.FixtureNonce!=command.FixtureNonce ||
                 !operands.TryGetValue(id,out var operand) || operand.ProcurementId is <=0 ||
-                !proof.Advance(command.expected).MatchesNative(operand) || !AddressedFinancialRoot.MatchesGraph(current,operand))return false;
+                !proof.Advance(command.expected).MatchesNative(operand) ||
+                !AddressedFinancialRoot.MatchesGraph(current,operand,allowSaleFact:proof.Field=="price"))return false;
             roots.Add((id,operand.ProcurementId));
         }
         return currentRoots(roots);

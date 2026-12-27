@@ -216,20 +216,21 @@ public partial class EstimateView
         var name = hit.Name;
         var unit = hit.Unit;
         var materialKey = sameGroup ? MaterialsMerge.IdentityKey(name, unit) : default;
-        // The plain numeric writer owns root positions without separate purchases.
-        // Eligibility is checked against the full group, even with a display filter.
-        if (materialGroup && (_costSummaryData is not { } data || data.Rows.Any(row =>
+        // Retain the existing split between plain plan clear and its separate
+        // procurement/financial fallback. Neither fact nor a supplier owns
+        // the independent customer price or either planning-work field.
+        var plainMaterialPlanGroup = !materialGroup || _costSummaryData is { } data && !data.Rows.Any(row =>
             (systemHeading ? row.SystemId == hit.SystemId : MaterialsMerge.IdentityKey(row.Name, row.Unit) == materialKey) &&
-            row is not { ProcurementIdentityKnown: true, NativeProcurementId: null, Fact: false, Kids: false }))) return;
+            row is not { ProcurementIdentityKnown: true, NativeProcurementId: null, Fact: false, Kids: false });
 
         var filter = _summaryTransportFilterVersion;
         var items = SummaryGrid.ItemsSource;
         if (!supplierHeading)
         {
-            if (!hit.IsFact && supplierSale is null) Add("m_ucost", "Очистить закупочную цену материала");
+            if (!hit.IsFact && supplierSale is null && plainMaterialPlanGroup) Add("m_ucost", "Очистить закупочную цену материала");
             Add("m_uprice", "Очистить цену материала для клиента");
         }
-        if (systemHeading || supplierHeading || SingleSummaryWorkSupplier(hit, "w_ucost") is not null)
+        if (materialGroup || supplierHeading || SingleSummaryWorkSupplier(hit, "w_ucost") is not null)
         {
             Add("w_ucost", "Очистить закуп СМР");
             Add("w_usell", "Очистить розницу СМР");
@@ -237,7 +238,8 @@ public partial class EstimateView
 
         void Add(string field, string caption)
         {
-            if ((!checkNativeValue && string.IsNullOrWhiteSpace(SummaryInlineText(hit, field))) || !SummaryCellAllowed(hit, field) ||
+            if ((!checkNativeValue && string.IsNullOrWhiteSpace(SummaryInlineText(hit, field))) ||
+                !plainMaterialPlanGroup && !SummaryGroupWorkAvailable(hit, field) || !SummaryCellAllowed(hit, field) ||
                 SummaryGrid.Columns.FirstOrDefault(c => SummaryColumnKey(c) == field) is not { } column ||
                 CaptureSummaryEdit(hit, column, nonce, cursor, owner, observed) is not { } edit) return;
 
@@ -247,7 +249,7 @@ public partial class EstimateView
             {
                 if (edit.SingleSaleBasis is not null || (!groupHeading && edit.SingleWorkSupplier is null) ||
                     edit.NumericOriginals is null ||
-                    (!systemHeading && ScopedSummarySupplierWorkMembers(hit, field, edit.NumericOriginals) is null)) return;
+                    (!materialGroup && ScopedSummarySupplierWorkMembers(hit, field, edit.NumericOriginals) is null)) return;
             }
             // A blank aggregate can hide different prices. Inspect the native
             // values and own formula; an already-zero customer price needs no clear.
@@ -265,7 +267,8 @@ public partial class EstimateView
                 (!sameGroup || IsScopedSummarySamePriceGroup(hit)) &&
                 ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit);
             bool Ready() => (supplierSale is null || _scopedCellBurst is null && !_scopedWritePending) &&
-                Current() && SummaryCellAllowed(hit, field) && ScopedSummaryInlineAdmissionCurrent(edit);
+                Current() && (plainMaterialPlanGroup || SummaryGroupWorkAvailable(hit, field)) &&
+                SummaryCellAllowed(hit, field) && ScopedSummaryInlineAdmissionCurrent(edit);
             var item = new MenuItem { Header = groupHeading ? $"{caption} ({edit.MemberIds.Length})" : caption };
             item.Click += async (_, _) =>
             {
@@ -273,6 +276,11 @@ public partial class EstimateView
                 if (!Ready() || MessageBox.Show(window, $"{caption} для {target}?", caption,
                     MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes ||
                     !Ready()) return;
+                if (materialGroup && TryQueueSummaryGroupWork(edit,string.Empty) is bool queued)
+                {
+                    if (!queued) SetStatus("Состав группы или данные изменились. Откройте меню снова.", true);
+                    return;
+                }
                 await SubmitScopedSummarySinglePriceAsync(edit, string.Empty,
                     edit.SingleSaleBasis is null ? SummaryRatePlan(edit) : null, Current);
             };

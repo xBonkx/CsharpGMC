@@ -150,6 +150,8 @@ internal sealed class MaterialsVisibleRows
 
     internal IReadOnlyList<Row> PreparedVisibleRows => _lastUiFilter!.Rows;
     internal bool ContainsReference(Row row) => _indexes.ContainsKey(row);
+    internal bool ContainsReference(IReadOnlyList<Row> sourceRows,Row row) => ReferenceEquals(_sourceRows,sourceRows) &&
+        _indexes.TryGetValue(row,out var index) && (uint)index<(uint)sourceRows.Count && ReferenceEquals(sourceRows[index],row);
 
     private MaterialsVisibleRows(Entry[] entries, int[] parentIndices,
         IReadOnlyList<Row> sourceRows, Dictionary<Row, int> indexes,

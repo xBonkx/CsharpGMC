@@ -12,60 +12,119 @@ public partial class EstimateView
     {
         internal readonly bool CaptureOperands=captureOperands;
         internal bool Available;
+        internal CostGroupKey? Key;
+        internal IReadOnlyDictionary<long,SqlCostGroupOriginal.SummarySupplierMember>? SupplierMembers;
         internal ScopedFinancialBasis? Financial;
         internal bool UsesPrivateOperands;
         internal ScopedCells? Originals;
     }
 
-    // The Materials selector owns a whole equal-name/unit root group, not
-    // just the visible children. System and supplier headers are not numeric
-    // editors. Independent company roots use the same group writer and
-    // exact owner-aware native operands already admitted in Summary.
+    // Header labels ("Поставщик не указан", etc.) are not group keys.
+    // The ordinal branch key comes from the mounted supplier header itself.
+    private static CostGroupKey? MaterialsGroupKey(MaterialsRow row,string mode)
+    {
+        if(row is not {IsSystemHeader:false,IsSub:false,IsWork:false})return null;
+        var (name,unit)=MaterialsMerge.IdentityKey(row.Name,row.Unit);
+        // The same-mode projection uses a physical row for a cohort of one.
+        // An expanded physical member has a parent group and is not a selector.
+        if(mode=="same" && row.Parent is null && (row.IsGroup || row is
+            {PositionId:>0,HasChildren:false,Source:{ParentId:null,Work:false,IsAreaSummary:false}}))
+            return new(SqlCostGroupMode.Same,0,name,unit);
+        if(!row.IsGroup)return null;
+        if(mode=="sup_same" && row.Parent is {IsGroup:true,IsSystemHeader:true,SupplierBranch:{ } supplier})
+            return new(SqlCostGroupMode.SupplierSame,0,name,unit,supplier);
+        return null;
+    }
+
+    private static long[] MaterialsGroupMemberIds(MaterialsRow row)=>row.IsGroup?row.MemberIds:[row.PositionId];
+
+    private static SqlCostGroupOriginal.SummarySupplierMember? GroupSupplierMember(CostMaterialsPosition source,string supplier)
+    {
+        if(source.NativeCostValues is not {SupplierKnown:true} costs || source.NativeProcurementId is <=0 ||
+            (supplier.Length==0 ? costs.SupplierId is not null : source.NativeProcurementId is not >0 || costs.SupplierId is not >0))
+            return null;
+        return new(source.NativeProcurementId,costs.SupplierId);
+    }
+
+    // The displayed "Без цены" flag depends only on retail, so planning
+    // cost is independent. "Без закупа" also depends on retail being nonzero:
+    // a strictly positive retail must not reveal a previously hidden member.
+    private bool StableMaterialsGroupFilter(string field,out Predicate<CostMaterialsPosition>? positiveWouldAdd)
+    {
+        positiveWouldAdd=null;
+        var filter=ExportFilter();
+        if(filter.NoPrice && field=="price" || filter.NoCost && field=="purchase_price")return false;
+        if(filter.NoCost)
+        {
+            var matches=MaterialsVisibleRows.OpeningNativeFilter(_materialsLabels,filter.Query,filter.NoCost,filter.NoPrice,filter.SystemId);
+            positiveWouldAdd=source=>source.Price==0m && matches(source with {Price=1m});
+        }
+        return true;
+    }
+
+    // Only the supplier-group selector owns procurement/supplier membership.
+    // A regular same-name/unit group still edits prices across suppliers.
     private bool MaterialsGroupPriceAvailable(MaterialsRow row,string field,MaterialsGroupPriceProbe? probe=null,bool readingOwn=false)
     {
-        if(field is not ("price" or "purchase_price") || _materialsMode!="same" ||
-            row is not {IsGroup:true,IsSystemHeader:false,IsSub:false,IsWork:false} ||
+        if(field is not ("price" or "purchase_price") || MaterialsGroupKey(row,_materialsMode) is not {} key ||
             !OrdinaryEstimateMoneyOwner ||
             _visibleEstimateMode!="materials" || !MaterialsPanel.IsVisible ||
             _materialsLoading || _materialsBusy || _materialsSearchDirty || _materialsFilterDeferred ||
             _materialsViewProjection.IsPending || _materialsSearchProjection.IsPending || _materialsProjection.IsPending ||
-            ExportFilter() is {NoCost:true} or {NoPrice:true} ||
-            _estimate is not { } document || _materialsData is not {Locked:false} ||
+            !StableMaterialsGroupFilter(field,out var positiveWouldAdd) ||
+            _estimate is not { } document || _materialsData is not {Locked:false} data ||
             _materialsRevision!=_serverRevision || _scopedMaterialsCursor is not {IsPartial:false} cursor ||
             _scopedCursor is not {IsPartial:false} parent || _scopedCells is null || !cursor.IsSameCompletedCheckpoint(parent) ||
             _materialsFeedObserved?.IsSameCompletedCheckpoint(cursor)!=true ||
             _materialsFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind)!=true ||
             !ReferenceEquals(_scopedIdentityCursor,parent) ||
             _scopedEstimateIdentity is not {EstimateCells:true} identity || identity.Owner!=_scopedStructureIdentity ||
-            identity.Owner.CompanyId!=_doc.CompanyId || !GridSelectionScope.IsCurrentRow(MaterialsGrid,row) ||
-            row.MemberIds.Length is <2 or >SqlPurchasePriceKeyCommand.MaxOwnedPositions)return false;
+            identity.Owner.CompanyId!=_doc.CompanyId || !GridSelectionScope.IsCurrentRow(MaterialsGrid,row))return false;
+        var ids=MaterialsGroupMemberIds(row);
+        // The current complete ordered same projection has already grouped all
+        // top roots before any visibility filter. Its sole parentless physical
+        // row represents exactly one member. Sparse ordered patches preserve
+        // every grouping key, owner and position; do not regroup on the UI.
+        if(ids.Length<(row.IsGroup?2:1) || ids.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
+            !row.IsGroup && (_materialsOrderedPublished is not {Mode:"same"} ordered || ordered.Contract!=_contractId ||
+                ordered.Sort!=_materialsSort || ordered.OrderVersion!=_materialsOrderVersion ||
+                !ReferenceEquals(ordered.Data,data) || !ReferenceEquals(ordered.Counts.Source,data.Positions) ||
+                !ReferenceEquals(ordered.Rows,_materialsBuilt) || !ReferenceEquals(_materialsCachedPositions,data.Positions) ||
+                !_materialsVisibleRows.ContainsReference(_materialsBuilt,row) ||
+                !_materialsById.TryGetValue(row.PositionId,out var singleton) || !ReferenceEquals(row.Source,singleton)))return false;
         var company=MaterialsGroupFinancialBasis();
         if(_doc.CompanyId is not null && company is null)return false;
-        var (name,unit)=MaterialsMerge.IdentityKey(row.Name,row.Unit);
-        var key=new CostGroupKey(SqlCostGroupMode.Same,0,name,unit);
         if(_scopedCellBurst is { } burst)
         {
             if(burst.GroupLane is not {Mode:"materials"} lane || !CostGroupLaneAvailable(burst,"materials",readingOwn) ||
                 lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands ||
-                row.MemberIds.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions-lane.Members.Count ||
-                lane.Reservations.Any(r=>r.Key==key) || row.MemberIds.Any(lane.Members.Contains))return false;
+                ids.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions-lane.Members.Count ||
+                lane.Reservations.Any(r=>r.Key==key) || ids.Any(lane.Members.Contains))return false;
         }
         else if(!ScopedEstimateReady(document))return false;
         // Different fields of the same Materials root still share the formula
         // map; admit only completely distinct, ordinary roots.
         var numbers=company is not null && probe?.CaptureOperands==true
-            ? new Dictionary<(long,string),SqlScopedNumericCell>(row.MemberIds.Length) : null;
+            ? new Dictionary<(long,string),SqlScopedNumericCell>(ids.Length) : null;
+        var supplierMembers=key.Mode==SqlCostGroupMode.SupplierSame && probe?.CaptureOperands==true
+            ? new Dictionary<long,SqlCostGroupOriginal.SummarySupplierMember>(ids.Length):null;
         bool privateOperands=_doc.CompanyId is >0;
-        foreach(var id in row.MemberIds)
+        foreach(var id in ids)
         {
-            if(id<=0 || !_materialsById.TryGetValue(id,out var source) || !key.Matches(source.SystemId,source.Name,source.Unit) ||
+            if(id<=0 || !_materialsById.TryGetValue(id,out var source) || !key.Matches(source.SystemId,source.Name,source.Unit,source.Supplier) ||
+                positiveWouldAdd?.Invoke(source)==true ||
                 MaterialsGroupNativeNumber(identity,company,source,field) is not {} native ||
                 numbers is not null && !numbers.TryAdd((id,field),native))return false;
+            if(key.Mode==SqlCostGroupMode.SupplierSame &&
+                (GroupSupplierMember(source,key.Supplier!) is not {} member ||
+                 supplierMembers is not null && !supplierMembers.TryAdd(id,member)))return false;
             privateOperands|=native.GroupMaterialPriceOnly;
         }
         if(probe is not null)
         {
             probe.Available=true;
+            probe.Key=key;
+            probe.SupplierMembers=supplierMembers;
             probe.UsesPrivateOperands=privateOperands;
             probe.Financial=privateOperands?company:null;
             if(privateOperands && numbers is not null)probe.Originals=new(new Dictionary<long,SqlNoteWriteBaseline>(),numbers,
@@ -142,22 +201,39 @@ public partial class EstimateView
     private bool? TryQueueMaterialsGroupPrice(ScopedMaterialsEditor edit,string input,MaterialsGroupPriceProbe? probe,Action? onReserved=null)
     {
         var row=edit.Row;
+        // A projected singleton remains a physical editor. Unsupported formula
+        // input at idle may still use its unchanged separately guarded writer.
+        if(!row.IsGroup && NumberText.FormulaText(input) is not null && _scopedCellBurst is null)return null;
         if(probe?.Available!=true && !MaterialsGroupPriceAvailable(row,edit.Field) || NumberText.FormulaText(input) is not null ||
             SqlServerDatabase.ValidateCellInput(edit.Field,input,out _,out _,out var value) is not null)
-            return _scopedCellBurst?.GroupLane is null && edit.GroupOriginals is null?null:false;
+            return _scopedCellBurst?.GroupLane is null && edit.GroupOriginals is null && row.IsGroup &&
+                edit.GroupSelector?.Mode!=SqlCostGroupMode.SupplierSame?null:false;
         if(!MaterialsGroupEditorCurrent(edit) || (edit.GroupOriginals??edit.Originals) is not { } originals ||
             _estimate is not { } document || _scopedCursor is not { } parent)return false;
         var grid=MaterialsGrid;var items=grid.ItemsSource;
         var order=_materialsOrderVersion;var load=_materialsLoadVersion;var sort=_materialsSort;var filter=ExportFilter();
-        var membership=MaterialsMerge.IdentityKey(row.Name,row.Unit);
-        var key=new CostGroupKey(SqlCostGroupMode.Same,0,membership.Name,membership.Unit);
-        var labels=new MaterialsRow {IsGroup=true,MemberIds=row.MemberIds.ToArray()};
+        var mode=_materialsMode;
+        if(MaterialsGroupKey(row,mode) is not {} key || key!=edit.GroupSelector ||
+            key.Mode==SqlCostGroupMode.SupplierSame && edit.GroupSupplierMembers is null)return false;
+        // A nonzero six-decimal native display was proved stable for every
+        // physical member above. Zero/rounded-zero changes the active filter:
+        // do not reserve it on this lane. Keep any already existing idle
+        // ordinary standalone route (but never the wrong global SupplierSame selector).
+        if(filter.NoCost && edit.Field=="price" && (value is not decimal retail || Money.FromDouble((double)retail)==0m))
+        {
+            if(_scopedCellBurst is null && (!row.IsGroup || edit.GroupOriginals is null &&
+                key.Mode==SqlCostGroupMode.Same))return null;
+            SetStatus("Чтобы обнулить цену, снимите фильтр «Без закупочных цен».",true);
+            return false;
+        }
+        var labels=row.IsGroup?new MaterialsRow {IsGroup=true,MemberIds=row.MemberIds.ToArray()}
+            :new MaterialsRow {PositionId=row.PositionId};
         var ids=edit.Ids;var field=edit.Field;var data=edit.Snapshot;
         bool Owner()=>MaterialsGroupEditorCurrent(edit) && OrdinaryEstimateMoneyOwner &&
             (edit.GroupFinancialBasis is null ? _doc.CompanyId is null && edit.GroupOriginals is null :
                 ReferenceEquals(edit.GroupFinancialBasis,MaterialsGroupFinancialBasis())) &&
             ReferenceEquals(document,_estimate) && ReferenceEquals(parent,_scopedCursor) &&
-            _visibleEstimateMode=="materials" && MaterialsPanel.IsVisible && _materialsMode=="same" &&
+            _visibleEstimateMode=="materials" && MaterialsPanel.IsVisible && _materialsMode==mode &&
             order==_materialsOrderVersion && load==_materialsLoadVersion && sort==_materialsSort && filter==ExportFilter() &&
             ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
             !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
@@ -176,17 +252,19 @@ public partial class EstimateView
             _cellRecovery.Begin(ids,field,input,row.Name)),"Материалы: "+row.Name,Owner,
             ()=>MaterialsGroupEditorCurrent(edit),Entered,prior=>
             {
-                var sources=data.Positions.Where(p=>p.ParentId is null && key.Matches(p.SystemId,p.Name,p.Unit))
+                var sources=data.Positions.Where(p=>p.ParentId is null && key.Matches(p.SystemId,p.Name,p.Unit,p.Supplier))
                     .ToDictionary(p=>p.Id);
                 var full=sources.Keys.Order().ToArray();
                 if(prior.Length!=0 || !full.SequenceEqual(ids))
                     throw new SqlWriteDependencyException("Изменился полный состав группы Материалов.");
                 var native=ids.Select(id=>originals.Numbers[(id,field)]).ToArray();
-                var selector=SqlCostGroupOriginal.FromOwnedSummary(native,SqlCostGroupMode.Same,name:key.Name,unit:key.Unit);
+                var selector=key.Mode==SqlCostGroupMode.SupplierSame
+                    ? SqlCostGroupOriginal.FromOwnedMaterialSupplierSame(native,key.Name,key.Unit,key.Supplier!,edit.GroupSupplierMembers!)
+                    : SqlCostGroupOriginal.FromOwnedSummary(native,SqlCostGroupMode.Same,name:key.Name,unit:key.Unit);
                 var command=SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(edit.Nonce,native,Guid.NewGuid(),edit.Session,
                     ids.ToDictionary(id=>id,_=>input),Guid.NewGuid(),selector,requireInEstimate:true,independentSummaryMaterialPrice:true);
                 var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
-                if(!command.MatchesOwnedSummaryNumericSelection(key.Mode,key.System,key.Name,key.Unit,ids,full))
+                if(!command.MatchesOwnedSummaryNumericSelection(key.Mode,key.System,key.Name,key.Unit,ids,full,key.Supplier))
                     throw new SqlWriteDependencyException("Не подтверждён исходный состав группы Материалов.");
                 var display=ProjectMaterialsMoney(prepared.Intent.Changes,field,sources,[labels],prepared).GetValueOrDefault(labels);
                 if(display?.PreparedMoneyBatch is {} batch)batch.NativeWriter=prepared;

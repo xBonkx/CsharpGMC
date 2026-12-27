@@ -281,6 +281,32 @@ public partial class EstimateView
         read.Document==parent.Totals && read.HasOwnHeaderBasis(burst.Nonce) &&
         _totalsPendingDisplay is {} pending && CanRetainTotalsDisplay(pending) ? read : null;
 
+    // Company PNR/transport are legal-owner articles, not generic independent
+    // cells. Only the same mounted Totals frame and its complete direct ACK
+    // ledger may relinquish their in-flight parent read.
+    private bool ExactOwnCompanyTotalsArticlePrefix(ScopedCellBurst burst) =>
+        _visibleEstimateMode=="totals" && ReferenceEquals(burst,_scopedCellBurst) &&
+        _scopedTotalsGridOriginal is {} original && SqlTotalsArticleCommand.CompanyClientReadback(original) &&
+        ExactTotalsArticleHeader(original) is not null &&
+        _totalsPendingDisplay is {} pending && ReferenceEquals(pending.Writer,burst) &&
+        OwnExpenseReadback(pending) is {} own && ReferenceEquals(own.Before,original) &&
+        CollectCellReadback() is {Expense:{} expense,ParentFifo:{} fifo} &&
+        ReferenceEquals(own,expense) && fifo.Length==burst.Accepted.Count &&
+        burst.Accepted.All(a=>OwnCellReceipt(burst,a));
+
+    // The resumed editor can submit only the other exact native article. Its
+    // actual prepared write must remain disjoint; no owner or field is rebased.
+    private bool CanAppendOwnCompanyTotalsArticle(ScopedCellBurst burst,SqlWritePreparedCommand next) =>
+        burst.SupersededOwnRead is {} lease && lease.Mode=="totals" && lease.Count==burst.Accepted.Count &&
+        InputVisitCurrent(lease) && ExactOwnCompanyTotalsArticlePrefix(burst) &&
+        _scopedTotalsGridOriginal is {} original && next.Adapter is SqlTotalsArticleCommand article &&
+        ReferenceEquals(article.Intent,next.Intent) && !article.RequiresParentSeriesProof &&
+        next.Intent.Changes is [var change] && article.CanReadOwnArticle(change.Target.Field) &&
+        article.MatchesOwnReadbackOwner(original) && SqlTotalsArticlePolicy.TryFind(change.Target.Field,out var kind) &&
+        change.Target==original.Target(kind) && change.Expected.Equals(original.Value(kind)) &&
+        burst.Accepted.All(a=>a.Field!=change.Target.Field && a.Command.Intent.OperationId!=next.Intent.OperationId &&
+            !a.Command.DomainScope.ConflictsWith(next.DomainScope));
+
     // Repeat from the last input TO THIS CELL. Retain all intervening FIFO receipts;
     // only the previous input text is used to seed the next editor.
     private ScopedCellInput? PendingArticlePredecessor(TotalsRow row, string column)

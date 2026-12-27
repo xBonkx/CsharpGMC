@@ -1042,6 +1042,8 @@ public partial class EstimateView
             _visibleEstimateMode=="materials" && ReferenceEquals(predecessor,burst.Accepted.LastOrDefault()) &&
             ExactDirectCostQuantityReceipts(burst) && next.Adapter is SqlPurchasePriceKeyCommand repeat &&
             predecessor.Command.Adapter is SqlPurchasePriceKeyCommand priorRepeat && repeat.FollowsProjectedEstimateNumber(priorRepeat) ||
+        requiredPrefix is null && predecessor is null && otherFieldOriginal is null &&
+            CanAppendOwnCompanyTotalsArticle(burst,next) ||
         DirectInput(next) && burst.Accepted.All(a => a.Command.FixtureNonce==burst.Nonce &&
             ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
             PendingOrConfirmedPrice(a) && DirectInput(a.Command) && a.Command.Intent.OperationId!=next.Intent.OperationId &&
@@ -1099,6 +1101,7 @@ public partial class EstimateView
              burst.AddressedPurchaseLane ? ExactAddressedInputPrefix(burst) :
              burst.LinkedPriceSeries is not null ? ExactLinkedPriceReadbackPrefix(burst) :
             ExactPreparedGroupPricePrefix(burst) || burst.Accepted.All(a=>ExactInputReceipt(burst,a)) || ExactDirectCostQuantityReceipts(burst) ||
+            ExactOwnCompanyTotalsArticlePrefix(burst) ||
             IndependentRootPrefix(burst,_visibleEstimateMode,confirmed:true) is not null ||
             OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>OwnCellReceipt(burst,a))) :
             NavigableCellTab is {} tab && ReferenceEquals(tab.Burst,burst) && CurrentWarmReadImage(tab) &&
@@ -1375,7 +1378,9 @@ public partial class EstimateView
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString,
             _inlineStagesOn ? _inlineStagesData : null);
         if (HasDirectColorPrefix(burst) &&
-            (prepared.Adapter is not SqlPurchasePriceKeyCommand { IsOrdinaryInputLiteral: true } ||
+            (prepared.Adapter is not SqlPurchasePriceKeyCommand colorNext ||
+                !(colorNext.IsOrdinaryInputLiteral || field=="purchase_price" && colorNext.IsOrdinaryProtectedNumber &&
+                    prepared.Intent.Changes is [{Target.Field:"formula_purchase_price",Expected.Value:null,Desired.Value:null},_]) ||
                 !CanAppendIndependentRootInput(burst,prepared,"estimate"))) return false;
         if (CrossTabNoteEditor(burst,row,row.Id,field,"estimate") is {} noteArrival)
             return EnqueueScopedBurstInput(burst,row.Id,field,input,row.Source.Name,prepared,

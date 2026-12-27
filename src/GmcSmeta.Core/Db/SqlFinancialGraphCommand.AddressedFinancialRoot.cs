@@ -39,12 +39,19 @@ internal sealed partial class SqlFinancialGraphCommand
             return (desired.Value,SqlFormulaKeyEvidence.Patch(raw,"qty",key,desired.Formula));
         }
 
-        internal static bool MatchesGraph(SqlFinancialGraphOriginal original,SqlMaterialMarkupOriginal row)
+        // A sale may retain an actual procurement cost, including native zero.
+        // The procurement row and its exact fact remain guarded operands, not
+        // a plan-price write capability.
+        internal static bool HasRetainedFact(SqlMaterialMarkupOriginal row) =>
+            row.ProcurementId is >0 && row.Fact.Value is double fact && double.IsFinite(fact);
+
+        internal static bool MatchesGraph(SqlFinancialGraphOriginal original,SqlMaterialMarkupOriginal row,bool allowSaleFact=false)
         {
             var owner=original.Identity;var identity=row.Sale.Identity;var id=row.PositionId;
             if(!IsIndependentCompanyQuantityOwner(owner) || original.SummaryLink is not null ||
                 original.Graph.OwnerId!=owner.ContractId || original.Graph.HasOtherContract ||
-                row.ProcurementId is <=0 || row.Fact.Value is not null ||
+                row.ProcurementId is <=0 || row.Fact.Value is not null &&
+                    !(allowSaleFact && original.EstimateCells && HasRetainedFact(row)) ||
                 row.ProcurementId is null && original.IndependentCompanyQuantities?.Contains(id)!=true ||
                 row.Sale.Field!=SqlPositionNumericField.SalePrice || row.Plan.Field!=SqlPositionNumericField.PurchasePrice ||
                 identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
@@ -80,7 +87,7 @@ internal sealed partial class SqlFinancialGraphCommand
             IReadOnlyList<SqlWriteChange> changes,bool inverse)
         {
             if(!ReferenceEquals(basis.Graph,original.Graph) || original.Identity!=basis.Identity || original.FixtureNonce!=basis.FixtureNonce ||
-                changes.Count!=(Work?1:2) || !MatchesGraph(original,row))return false;
+                changes.Count!=(Work?1:2) || !MatchesGraph(original,row,allowSaleFact:rootField=="price"))return false;
             var amount=changes.SingleOrDefault(c=>c.Target==ValueTarget);
             if(Work)
                 return row.ProcurementId is null && SupportsSummaryWork(original,Position,rootField) &&
@@ -147,7 +154,7 @@ internal sealed partial class SqlFinancialGraphCommand
 
         // The existing independent-company guard locks the root and absence
         // ranges (including procurement), allowing only the exact retained
-        // row if it exists. The operand reader verifies NULL fact, both
+        // row if it exists. The operand reader verifies exact fact, both
         // scalars, native catalog/identity and raw formula bytes. A captured
         // quantity remains a peer CAS witness even in a later sale/plan edit.
         internal void RequireCurrent(SqlConnection conn,SqlTransaction tx)

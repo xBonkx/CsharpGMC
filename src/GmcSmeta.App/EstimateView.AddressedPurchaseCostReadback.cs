@@ -463,6 +463,12 @@ public partial class EstimateView
                 (SqlWriteValue Before,SqlWriteValue After)? rootPlans=null;
                 if(financialPlanSeries && planOperands.TryGetValue(original.Id,out var prior))
                     rootPlans=(prior.Plan.Price,financialRead!.Operands[original.Id].Plan.Price);
+                else if(financialPlanSeries && noteValues?.ContainsKey(original.Id)==true &&
+                    oldSeries!.Operands.TryGetValue(original.Id,out var notePrior) &&
+                    financialRead?.MixedNotes?.NoteOperands?.TryGetValue(original.Id,out var noteTerminal)==true)
+                    // The exact mixed-note reader already matched all retained
+                    // money operands; a note-only DTO must not discard them.
+                    rootPlans=(notePrior.Plan.Price,noteTerminal.Plan.Price);
                 var confirmed=next.ConfirmSaleReadback(original,raw.Before,raw.After,plan,confirmedRootPlans:rootPlans) ??
                     throw new InvalidDataException("Stale native Materials sale operands");
                 if(source.Tab.GroupPrices is {Count:>0} && rootPlans is not null)

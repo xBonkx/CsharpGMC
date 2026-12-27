@@ -64,9 +64,10 @@ internal static class SqlPurchasePriceWriteSql
             terminalGroup?.Mode == SqlCostGroupMode.EstimateCatalog && edits[0].Original.Identity.Schema32Fixture;
         var materialsSaleGroup = field == SqlPositionNumericField.SalePrice &&
             terminalGroup?.IsOwnedMaterials == true && edits[0].Original.Identity.Schema32Fixture;
-        var summarySaleGroup = field is SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice or
-                SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell &&
-            terminalGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System };
+        var summarySaleGroup = terminalGroup?.SupportsOwnedSummaryNumericPrice(field)==true;
+        if(terminalGroup?.IsOwnedMaterialSupplierSame==true && (!independentMaterialPriceGroup ||
+            !intent.Expectations.Contains(terminalGroup.Evidence)))
+            throw new SqlWriteDependencyException("Exact independent material supplier selector terminal proof required.");
         var independentSummaryMarkup = markup && recordTerminalGroup && logicalKey &&
             intent.Kind==SqlPurchasePriceKeyCommand.FixtureKind && intent.AtomicGroupId is not null &&
             (terminalGroup is null or {IsOwnedSummary:true,Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System or SqlCostGroupMode.SummaryAll}) &&

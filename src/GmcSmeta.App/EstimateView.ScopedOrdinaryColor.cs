@@ -13,7 +13,7 @@ public partial class EstimateView
         burst.FinancialRootBasis is not null && burst.FinancialTextReservations?.Keys.Any(k=>k.Field=="cost_color")==true;
 
     private bool CanEditAfterCompanyColor(ScopedCellBurst burst, EditableEstimateRow row,string? field) =>
-        PhysicalRootMoneyView && _visibleEstimateMode=="estimate" && field is ("qty" or "price") &&
+        PhysicalRootMoneyView && _visibleEstimateMode=="estimate" && field is ("qty" or "price" or "purchase_price") &&
         row is { IsVirtual:false, IsSystem:false, IsGroup:false, IsSub:false,
             IsAreaSummary:false, OutOfKp:false, Source.ParentPositionId:null } &&
         ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) &&
@@ -34,7 +34,7 @@ public partial class EstimateView
 
     private bool CanEditAfterDirectColor(ScopedCellBurst burst, EditableEstimateRow row, string? field) =>
         PhysicalRootMoneyView && _visibleEstimateMode=="estimate" &&
-        field is ("qty" or "price") && row is { IsVirtual:false, IsSystem:false, IsGroup:false, IsSub:false,
+        SqlEstimateIdentityCommand.IsPlainTextNumberField(field) && row is { IsVirtual:false, IsSystem:false, IsGroup:false, IsSub:false,
             IsAreaSummary:false, OutOfKp:false, Source.ParentPositionId:null } &&
         ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) &&
         IndependentRootCandidate(burst,row.Id,field,"estimate");

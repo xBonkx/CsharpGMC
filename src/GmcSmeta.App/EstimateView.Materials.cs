@@ -183,6 +183,9 @@ public partial class EstimateView
         internal string? RecoveredDraft { get; set; }
         internal bool GroupPriceHandoff { get; init; }
         internal long[]? GroupDisplayOrder { get; init; }
+        internal CostMaterialsPosition? GroupSingletonSource { get; init; }
+        internal CostGroupKey? GroupSelector { get; init; }
+        internal IReadOnlyDictionary<long,SqlCostGroupOriginal.SummarySupplierMember>? GroupSupplierMembers { get; init; }
         internal bool GroupReservationAccepted { get; set; }
         internal string? HandedOffInput { get; set; }
         internal DiscountNoteOffer? DiscountNote { get; init; }
@@ -246,7 +249,11 @@ public partial class EstimateView
         // The opened row may be color/supplier sorted. An exact unchanged
         // display order needs no sort on every FIFO owner callback. A real
         // reorder still takes the existing exact canonical membership check.
-        (editor.GroupDisplayOrder is {} order && editor.Row.MemberIds.AsSpan().SequenceEqual(order) ||
+        (editor.GroupSelector is null || MaterialsGroupKey(editor.Row,_materialsMode)==editor.GroupSelector) &&
+        (editor.GroupSingletonSource is null || !editor.Row.IsGroup && editor.Ids is [var singleton] &&
+            editor.Row.PositionId==singleton && ReferenceEquals(editor.Row.Source,editor.GroupSingletonSource) &&
+            ReferenceEquals(_materialsById.GetValueOrDefault(singleton),editor.GroupSingletonSource)) &&
+        (editor.GroupSingletonSource is not null || editor.GroupDisplayOrder is {} order && editor.Row.MemberIds.AsSpan().SequenceEqual(order) ||
             editor.Row.MemberIds.Order().SequenceEqual(editor.Ids)) && editor.Input == ScopedMaterialsInput(editor.Row, editor.Field);
 
     private bool PreserveRetiredMaterialsGroupDraft(ScopedMaterialsEditor editor, MaterialsRow row, DataGridColumn column,
@@ -516,10 +523,10 @@ public partial class EstimateView
                 ExactWarmSaleQuantityTail(adopted) && !adopted.Accepted.Any(a=>a.Id==row.PositionId) &&
                 adopted.Accepted.All(a=>!a.Completion.IsCompleted && a.ConfirmedReceipt is null)))) return null;
         var groupLane = _scopedCellBurst?.GroupLane;
-        var inlineGroupPrice=inline && row.IsGroup && field is ("price" or "purchase_price");
+        var inlineGroupPrice=inline && (row.IsGroup || MaterialsGroupKey(row,_materialsMode) is not null) && field is ("price" or "purchase_price");
         if(inlineGroupPrice)groupPrice??=new();
         var typedGroup=inlineGroupPrice && MaterialsGroupPriceAvailable(row,field,groupPrice);
-        if(groupLane is not null && !typedGroup || inlineGroupPrice && _doc.CompanyId is >0 && !typedGroup)return null;
+        if(groupLane is not null && !typedGroup || row.IsGroup && inlineGroupPrice && (_doc.CompanyId is >0 || _materialsMode=="sup_same") && !typedGroup)return null;
         if (_estimate is not { } estimate ||
             !(groupLane is not null || ScopedEstimateReady(estimate) || field=="supplier" && pendingKnownFirstSupplier &&
                 PendingFirstMaterialSupplier(row) is not null || inline && (MaterialNoteAfterDiscount(row,field,
@@ -548,11 +555,14 @@ public partial class EstimateView
             return null;
         // Group-only originals (company or procurement-backed plain roots)
         // are never added to the published scalar Materials map.
-        if(typedGroup && groupPrice?.UsesPrivateOperands==true)
+        // A genuine one-member same selector already proved its complete
+        // membership in MaterialsGroupPriceAvailable; keep the physical ID.
+        if(typedGroup && !row.IsGroup)return [row.PositionId];
+        if(typedGroup && groupPrice?.Key is {} numericGroupKey &&
+            (groupPrice.UsesPrivateOperands || numericGroupKey.Mode==SqlCostGroupMode.SupplierSame))
         {
-            var groupKey=MaterialsMerge.IdentityKey(row.Name,row.Unit);
             var groupIds=row.MemberIds.Order().ToArray();
-            return _materialsTop.Where(p=>MaterialsMerge.IdentityKey(p.Name,p.Unit)==groupKey)
+            return _materialsTop.Where(p=>numericGroupKey.Matches(p.SystemId,p.Name,p.Unit,p.Supplier))
                 .Select(p=>p.Id).Order().SequenceEqual(groupIds)?groupIds:null;
         }
         // A single visible plan with an existing procurement row uses the same
@@ -1121,7 +1131,7 @@ public partial class EstimateView
             }
             return true;
         }
-        var groupPrice=row.IsGroup && editor.Field is ("price" or "purchase_price") ? new MaterialsGroupPriceProbe() : null;
+        var groupPrice=(row.IsGroup || editor.GroupPriceHandoff) && editor.Field is ("price" or "purchase_price") ? new MaterialsGroupPriceProbe() : null;
         if (!ReferenceEquals(editor.Row, row) || !ReferenceEquals(editor.Column, column) ||
             !ReferenceEquals(editor.Originals, _scopedMaterialsCells) ||
             // A reused row, cursor or native basis cannot confer ownership of a different visit or snapshot.
@@ -1170,6 +1180,10 @@ public partial class EstimateView
                 return false;
             }
         }
+        // Same-mode singleton literals share the existing full selector FIFO.
+        // Any separately proved idle formula route remains below.
+        if(!row.IsGroup && editor.GroupPriceHandoff && TryQueueMaterialsGroupPrice(editor,input,groupPrice,onGroupReserved) is bool singletonGroup)
+            return singletonGroup;
         if (editor.FinancialRoot is not null)
         {
             if(TryQueueMaterialsFinancialRoot(editor,input) is bool submitted)return submitted;
@@ -2878,7 +2892,9 @@ public partial class EstimateView
                 MaterialsGrid is { } grid && GridSelectionScope.IsCurrentRow(grid,candidate) &&
                 ScopedMaterialsTargets(candidate,next,probeReadback:true) is [var target] && target==candidate.PositionId)
                 TryContinueScopedInputReadback("materials");
-            var groupPrice=e.Row.Item is MaterialsRow {IsGroup:true} ? new MaterialsGroupPriceProbe(captureOperands:true) : null;
+            var groupPrice=e.Row.Item is MaterialsRow candidateSelector &&
+                (candidateSelector.IsGroup || MaterialsGroupKey(candidateSelector,_materialsMode) is not null)
+                ? new MaterialsGroupPriceProbe(captureOperands:true) : null;
             if (e.Row.Item is not MaterialsRow scopedRow ||
                 ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not { } field ||
                 ScopedMaterialsTargets(scopedRow, field, inline: true,groupPrice:groupPrice) is not { } ids ||
@@ -2899,19 +2915,22 @@ public partial class EstimateView
             }
             var financialRootOffer=MaterialsFinancialRootOperand(scopedRow,field,cursor);
             var repeatQuantity=_scopedCellBurst is {} pending ? RepeatMaterialQuantity(pending,scopedRow,field) : null;
-            if(groupPrice?.UsesPrivateOperands==true && groupPrice.Originals is null){e.Cancel=true;return;}
+            if(groupPrice?.UsesPrivateOperands==true && groupPrice.Originals is null ||
+                groupPrice?.Key?.Mode==SqlCostGroupMode.SupplierSame && groupPrice.SupplierMembers is null){e.Cancel=true;return;}
             // Company and an existing group lane already passed the strict
             // group availability check in ScopedMaterialsTargets. The first
             // ordinary group must prove the same typed route explicitly.
-            var groupHandoff=scopedRow.IsGroup && field is ("price" or "purchase_price") &&
-                (groupPrice?.Available==true || MaterialsGroupPriceAvailable(scopedRow,field));
+            var groupHandoff=field is ("price" or "purchase_price") &&
+                (groupPrice?.Available==true || scopedRow.IsGroup && MaterialsGroupPriceAvailable(scopedRow,field));
             _scopedMaterialsEditor = new(scopedRow, e.Column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
                 ids.ToArray(), ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact,
                 _materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),
                 ScopedMaterialsFinancialPlan(scopedRow, field, cursor), MaterialsCostTabIdentity(scopedRow, field, cursor))
-            { IsComplexGroup = scopedRow.IsGroup, RecoveryLabel = scopedRow.Name, ParentCursor = _scopedCursor,
+            { IsComplexGroup = scopedRow.IsGroup || groupHandoff, RecoveryLabel = scopedRow.Name, ParentCursor = _scopedCursor,
                 Observed = _materialsFeedObserved, Connection = _sqlConnectionString, Session = _scopedSession,
                 GroupPriceHandoff=groupHandoff,GroupDisplayOrder=groupHandoff?scopedRow.MemberIds.ToArray():null,
+                GroupSingletonSource=groupHandoff && !scopedRow.IsGroup?scopedRow.Source:null,
+                GroupSelector=groupPrice?.Key,GroupSupplierMembers=groupPrice?.SupplierMembers,
                 GroupFinancialBasis=groupPrice?.Financial,GroupOriginals=groupPrice?.Originals,
                 CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
                 CostCurrentQuantity = CostCurrentMaterialsQuantity(scopedRow,field,cursor),
