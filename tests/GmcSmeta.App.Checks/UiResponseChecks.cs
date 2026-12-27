@@ -78,12 +78,18 @@ internal static class UiResponseChecks
         summary.SupplierRaw = "Старый";
         var firstSupplier = summary.BeginSalePricePreview("Новый", "supplier");
         var secondSupplier = summary.BeginSalePricePreview("Другой", "supplier");
+        var supplierState = SummaryPreviewState(summary, "supplier");
+        var supplierToken = supplierState?.Current;
         firstSupplier(PendingCellOutcome.Rejected);
+        Require(summary.PreviewSupplierText == "Другой" && summary.SupplierRaw == "Старый" &&
+            ReferenceEquals(supplierState?.Current, supplierToken), "Late supplier rejection removed a newer edit or changed its source");
         secondSupplier(PendingCellOutcome.Uncertain);
-        Require(summary.PreviewSupplierText == "Другой" && summary.SupplierRaw == "Старый",
-            "Late supplier rejection or uncertain outcome changed the edit or its source");
+        Require(summary.PreviewSupplierText == "Старый" && summary.SupplierRaw == "Старый",
+            "Unknown supplier must not look like a confirmed assignment");
+        RequireUncertain(SummaryPreviewState(summary, "supplier"), supplierToken, "Другой");
         secondSupplier(PendingCellOutcome.Rejected);
-        Require(summary.PreviewSupplierText == summary.SupplierText, "Unsubmitted supplier name remained displayed");
+        Require(summary.PreviewSupplierText == summary.SupplierText && SummaryPreviewState(summary, "supplier") is null,
+            "Unsubmitted supplier name or token remained after definite refusal");
         summary.TotalCostText = "5"; summary.TotalSellText = "7";
         var transport = summary.BeginSalePricePreview("", "t_cost");
         Require(summary.PreviewTotalCostText == "" && summary.PreviewTotalSellText == "7" && summary.TotalCostText == "5",
@@ -97,8 +103,12 @@ internal static class UiResponseChecks
         var receipt = markup.BeginSalePricePreview("0,04", "w_usell", result);
         Require(markup.PreviewMarkupText == "33,33" && markup.PreviewWorkSellText == "0,04" &&
                 markup.WorkSellText == "0,03" && markup.MarkupText == "0,00", "Markup must reflect the prepared rounded retail");
+        var markupToken = SummaryPreviewState(markup, "w_usell")?.Current;
         receipt(PendingCellOutcome.Uncertain);
-        Require(markup.PreviewMarkupText == "33,33", "Unknown markup lost its pending display");
+        Require(markup.PreviewMarkupText == "0,00" && markup.PreviewWorkSellText == "0,03" &&
+            markup.WorkSellText == "0,03" && markup.MarkupText == "0,00",
+            "Unknown markup exposed derived rate or percentage before reconciliation");
+        RequireUncertain(SummaryPreviewState(markup, "w_usell"), markupToken, "0,04");
         receipt(PendingCellOutcome.Rejected);
         Require(markup.PreviewWorkSellText == "0,03" && markup.PreviewMarkupText == "0,00",
             "Rejected markup left a fictitious pending percentage or rate");
@@ -119,7 +129,9 @@ internal static class UiResponseChecks
         Require(material.PendingSaleText == "14" && material.PendingMarkupText == "350" && material.PendingMarkupWarn &&
             material.PriceText == "1" && material.MarkupText == "5", "Markup didn't paint the prepared retail and effective percent");
         material.CompleteSalePreview(mark, PendingCellOutcome.Uncertain);
-        Require(material.PendingMarkupText == "350", "Unknown markup lost the entered value");
+        Require(material.PendingSaleText == "1" && material.PendingMarkupText == "5" && !material.PendingMarkupWarn &&
+            material.PriceText == "1" && material.MarkupText == "5", "Unknown material markup retained hypothetical money");
+        RequireUncertain(MaterialPreviewState(material), mark, "350");
         material.CompleteSalePreview(mark, PendingCellOutcome.Rejected);
         Require(material.PendingSaleText == "1" && material.PendingMarkupText == "5" && !material.PendingMarkupWarn, "Markup rejection lost original display");
         var supplier = material.BeginSalePreview("новый", EstimateView.MaterialDisplayCell.Supplier);
@@ -135,7 +147,8 @@ internal static class UiResponseChecks
         Require(selected.RowBackground == "#D4F0C8" && !notifications.Contains(nameof(selected.PendingSaleText)),
             "Changing a menu color delayed paint or invalidated unrelated prices");
         selected.CompleteSalePreview(color, PendingCellOutcome.Uncertain);
-        Require(selected.RowBackground == "#D4F0C8", "Lost acknowledgement cleared the pending color");
+        Require(selected.RowBackground == "#E8F0FE", "Unknown color looked like a confirmed new swatch");
+        RequireUncertain(MaterialPreviewState(selected), color, "#D4F0C8");
         selected.CompleteSalePreview(color, PendingCellOutcome.Rejected);
         Require(selected.RowBackground == "#E8F0FE", "Rejected color lost original group fill");
         // A confirmed readback may arrive while the exact color is already
@@ -176,7 +189,10 @@ internal static class UiResponseChecks
         Require(priced.PendingSaleText=="123,45" && priced.PendingAmountText=="370,35" && priced.PendingNoteText=="заказать",
             "Withdrawing the graph discarded the independently accepted note");
         priced.CompleteSalePreview(annotation,PendingCellOutcome.Uncertain);
-        Require(priced.PendingNoteText=="заказать" && priced.PendingSaleStatus=="Исход неизвестен","Unknown note replayed the graph");
+        Require(priced.PendingNoteText==priced.NoteText && priced.NoteText=="старая" &&
+            priced.PendingSaleText=="123,45" && priced.PendingAmountText=="370,35",
+            "Unknown note replayed the graph or exposed an unconfirmed annotation");
+        RequireUncertain(MaterialPreviewState(priced), annotation, "заказать");
         priced.CompleteSalePreview(annotation,PendingCellOutcome.Rejected);
         Require(priced.PendingNoteText=="старая" && priced.PendingSaleText=="123,45","Independent note refusal lost either original");
         CheckOrder();
@@ -201,10 +217,20 @@ internal static class UiResponseChecks
         var notifications = new List<string?>();
         selected[0].PropertyChanged += (_, e) => notifications.Add(e.PropertyName);
         var receipt = selected[0].BeginSalePricePreview("Поставщик", "supplier");
+        var token = SummaryPreviewState(selected[0], "supplier")?.Current;
+        Require(notifications.SequenceEqual(new[] { "PreviewSupplierText" }), "Supplier admission repainted unrelated columns");
+        notifications.Clear();
         receipt(PendingCellOutcome.Uncertain);
+        Require(notifications.SequenceEqual(new[] { "PreviewSupplierText", "PreviewCostMark", "PreviewCostText",
+            "PreviewPriceMark", "PreviewSalePriceText", "PreviewWorkCostMark", "PreviewMarkupText", "PreviewWorkCostText",
+            "PreviewWorkSellMark", "PreviewMarkupText", "PreviewWorkSellText", "ShownMoney",
+            "PreviewTotalCostText", "PreviewTotalSellText" }) && selected[0].PreviewSupplierText == selected[0].SupplierText,
+            "Unknown supplier did not withdraw all potentially affected forecasts, or repainted identity columns");
+        RequireUncertain(SummaryPreviewState(selected[0], "supplier"), token, "Поставщик");
+        notifications.Clear();
         receipt(PendingCellOutcome.Rejected);
-        Require(notifications.SequenceEqual(new[] { "PreviewSupplierText", "PreviewSupplierText" }),
-            "Supplier preview invalidated unrelated columns or repainted on unknown outcome");
+        Require(notifications.SequenceEqual(new[] { "PreviewSupplierText" }) && SummaryPreviewState(selected[0], "supplier") is null,
+            "Definite supplier rejection failed to retire only its token");
     }
 
     private static void CheckMaterialsSupplierTree()
@@ -259,7 +285,9 @@ internal static class UiResponseChecks
         var edit = row.BeginSalePreview("Ввод", EstimateView.MaterialDisplayCell.SupplierRequest);
         Require(row.PendingSupplier == "Ввод …" && row.Supplier == "Старый", "Unconfirmed supplier text resembled a canonical name.");
         row.CompleteSalePreview(edit, PendingCellOutcome.Uncertain);
-        Require(row.PendingSupplier == "Ввод ?", "Unknown supplier request lost its ambiguity.");
+        Require(row.PendingSupplier == "Старый" && row.Supplier == "Старый" && row.PendingSaleMarker == "?",
+            "Unknown supplier request must withdraw the unconfirmed label and retain its ambiguity.");
+        RequireUncertain(MaterialPreviewState(row), edit, "Ввод");
         row.CompleteSalePreview(edit, PendingCellOutcome.Rejected);
         Require(row.PendingSupplier == "Старый", "Rejected free-form supplier did not restore the previous name.");
     }
@@ -295,8 +323,9 @@ internal static class UiResponseChecks
         Require(row.PendingMarginText == row.MarginText && row.PendingSaleStatus == "Исход неизвестен",
             "An uncertain receipt left a combined margin on screen.");
         row.CompleteSalePreview(a, PendingCellOutcome.Rejected);
-        Require(row.PendingSaleText == "5,00" && row.PendingCostText == "2,50" && row.PendingMarginText == "5,00" &&
-            row.PendingSaleStatus == "Исход неизвестен", "Rejecting the sale cleared or incorrectly confirmed a different, uncertain purchase.");
+        Require(row.PendingSaleText == "5,00" && row.PendingCostText == "3,00" && row.PendingMarginText == row.MarginText &&
+            row.PendingSaleStatus == "Исход неизвестен", "Rejecting the sale exposed hypothetical money from a different, uncertain purchase.");
+        RequireUncertain(MaterialScalarState(row, EstimateView.MaterialDisplayCell.Cost), b, "2,50");
         var another = row.BeginScalarPrice(sale.PriceText, EstimateView.MaterialDisplayCell.Sale, sale);
         row.CompleteSalePreview(a, PendingCellOutcome.Rejected);
         row.CompleteSalePreview(b, PendingCellOutcome.Rejected);
@@ -398,7 +427,9 @@ internal static class UiResponseChecks
         Require(detail.PendingCostText == "1,00" && detail.PendingMarkupText == "300" && detail.CostText == "2,00",
             "Reverse markup changed authoritative data or did not paint the purchase price.");
         detail.CompleteSalePreview(token, PendingCellOutcome.Uncertain);
-        Require(detail.PendingCostText == "1,00", "Unknown commit discarded the projected markup.");
+        Require(detail.PendingCostText == "2,00" && detail.PendingMarkupText == detail.MarkupText,
+            "Unknown reverse markup exposed a projected purchase price or percent.");
+        RequireUncertain(MaterialPreviewState(detail), token, projected.MarkupText);
         detail.CompleteSalePreview(token, PendingCellOutcome.Rejected);
         Require(detail.PendingCostText == "2,00", "Rejected bulk markup did not restore the prior purchase price.");
         Require(plan[detail].AmountText == "4,00" && plan[group].CostSumText == "1,00" && plan[group].MarginText == "7,00",
@@ -409,7 +440,10 @@ internal static class UiResponseChecks
         Require(detail.PendingAmountText == "3,00" && detail.PendingPurchaseAmount == "6,00" && detail.PendingMarginText == "-3,00" &&
             detail.PendingMarginNegative && detail.AmountText == "", "Compound qty+price lost the margin sign or changed the native amount.");
         detail.CompleteSalePreview(edit, PendingCellOutcome.Uncertain);
-        Require(detail.PendingMarginText == "-3,00", "Unknown quantity outcome discarded the provisional margin.");
+        Require(detail.PendingMarginText == detail.MarginText && detail.PendingMarginNegative == detail.MarginNegative &&
+            detail.PendingAmountText == detail.AmountText && detail.PendingPurchaseAmount == detail.CostSumText,
+            "Unknown compound quantity/price exposed a provisional amount or margin.");
+        RequireUncertain(MaterialPreviewState(detail), edit, quantity.MarkupText);
         detail.CompleteSalePreview(edit, PendingCellOutcome.Rejected);
         Require(detail.PendingMarginText == detail.MarginText && !detail.PendingMarginNegative, "Refusal did not restore original margin.");
         var fact = a with { NativeProcurementId = 52, Fact = 0m };
@@ -440,9 +474,13 @@ internal static class UiResponseChecks
         var missing = EstimateView.PreparedSummaryPlanClearLabel(detail, marks);
         Require(missing is { Marked: true, Text: "—" }, "A missing planned cost with retail must show a dash");
         var receipt = detail.BeginSalePricePreview(missing!.Value.Text, "m_ucost", marked: missing.Value.Marked);
-        receipt(PendingCellOutcome.Uncertain);
+        var planToken = SummaryPreviewState(detail, "m_ucost")?.Current;
         Require(detail.PreviewCostMark && detail.PreviewCostText == "—" && detail.CostUnitText == "8,00",
             "Pending plan clear changed the confirmed row");
+        receipt(PendingCellOutcome.Uncertain);
+        Require(!detail.PreviewCostMark && detail.PreviewCostText == "8,00" && detail.CostUnitText == "8,00",
+            "Unknown plan clear left the hypothetical mark or missing price on screen");
+        RequireUncertain(SummaryPreviewState(detail, "m_ucost"), planToken, "—");
         receipt(PendingCellOutcome.Rejected);
         Require(!detail.PreviewCostMark && detail.PreviewCostText == "8,00", "Rejected plan clear must restore label and color");
         marks[2] = false;
@@ -486,8 +524,11 @@ internal static class UiResponseChecks
         Require(row.ShownMoney.Value.MatMarginText == "—" && row.ShownMoney.Value.WorkMarginNeg &&
             row.ShownMoney.Value.TotalLegacyMarginText == "-2,49" &&
             row.PreviewTotalSellText == "2,51" && row.TotalSellText == "1,23", "Financial label overwrote raw values or rounded from visible unit price");
+        var moneyToken = row.DisplayedPrice(true);
         complete(PendingCellOutcome.Uncertain);
-        Require(row.PreviewTotalSellText == "2,51", "Unknown dropped the pending monetary row");
+        Require(ReferenceEquals(row.ShownMoney.Value, row) && row.PreviewTotalSellText == "1,23" && row.TotalSellText == "1,23",
+            "Unknown monetary total remained exposed instead of the authoritative row");
+        RequireUncertain(SummaryPreviewState(row, "m_uprice"), moneyToken, "1,26");
         complete(PendingCellOutcome.Rejected);
         Require(ReferenceEquals(row.ShownMoney.Value, row) && row.PreviewTotalSellText == "1,23", "Refused preview should show confirmed totals again");
         var group = new EstimateView.SummaryRow { Kind = "system", MemberIds = [1, 2] };
@@ -507,9 +548,13 @@ internal static class UiResponseChecks
         }
         var cost = EstimateView.PreparedSummaryClearCell("work_cost", mask)!.Value;
         var receipt = row.BeginSalePricePreview(cost.Cell.Text, cost.Column, "", cost.Cell.Marked);
-        receipt(PendingCellOutcome.Uncertain);
+        var clearToken = SummaryPreviewState(row, cost.Column)?.Current;
         Require(row.PreviewWorkCostText == "—" && row.PreviewWorkCostMark && row.PreviewMarkupText == "" &&
-            row.WorkCostText == "8,00" && !row.WorkCostMark, "Unknown clear rewrote the confirmed basis");
+            row.WorkCostText == "8,00" && !row.WorkCostMark, "Pending clear rewrote the confirmed basis");
+        receipt(PendingCellOutcome.Uncertain);
+        Require(row.PreviewWorkCostText == "8,00" && !row.PreviewWorkCostMark && row.PreviewMarkupText == "25,00" &&
+            row.WorkCostText == "8,00" && !row.WorkCostMark, "Unknown clear still exposed hypothetical color or markup");
+        RequireUncertain(SummaryPreviewState(row, cost.Column), clearToken, cost.Cell.Text);
         receipt(PendingCellOutcome.Rejected);
         Require(row.PreviewWorkCostText == "8,00" && !row.PreviewWorkCostMark && row.PreviewMarkupText == "25,00",
             "Rejected clear lost the confirmed color or markup");
@@ -538,18 +583,54 @@ internal static class UiResponseChecks
         var owner = typeof(EstimateView);
         var basisType = owner.GetNestedType("MaterialsOrderBasis", BindingFlags.NonPublic)!;
         var previewType = owner.GetNestedType("MaterialsOrderPreview", BindingFlags.NonPublic)!;
+        // Pure visible-order preview, not native admission: no fabricated Estimate or SqlSectionIdentity.
+        var selected = new[] { before[0] };
+        var ownerCurrent = false;
         var basis = Activator.CreateInstance(basisType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-            null, [null!, null!, grid, rows, before, before[0], new Func<bool>(() => true), new Func<bool>(() => true)], null)!;
+            null, [null!, null!, grid, rows, before, before, selected, selected, false,
+                new Func<bool>(() => ownerCurrent), new Func<bool>(() => true), new Func<bool>(() => true)], null)!;
         var preview = Activator.CreateInstance(previewType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-            null, [basis, rows, null!, null!, before[0], 0], null)!;
+            null, [basis, rows, null!, Array.Empty<DataGridCellInfo>(), null!, 0], null)!;
         var apply = owner.GetMethod("ApplyMaterialsOrder", BindingFlags.Static | BindingFlags.NonPublic)!;
         var moves = 0;
         rows.CollectionChanged += (_, e) => { Require(e.Action == NotifyCollectionChangedAction.Move, "Whole-table notification during a single-row move"); moves++; };
         var requested = before.Skip(1).Append(before[0]).Select(r => r.PositionId).ToArray();
         apply.Invoke(null, [preview, requested]);
+        Require(moves == 0 && ReferenceEquals(grid.ItemsSource, rows) && rows.SequenceEqual(before) &&
+            rows.Select(r => r.Num).SequenceEqual(Enumerable.Range(1, 1000).Select(i => i.ToString())),
+            "A retired owner displaced the original rows or numbering");
+        ownerCurrent = true;
+        apply.Invoke(null, [preview, requested]);
         Require(moves == 1 && ReferenceEquals(grid.ItemsSource, rows) && ReferenceEquals(rows[^1], before[0]), "Move recreated the table or moved extra rows");
         apply.Invoke(null, [preview, before.Select(r => r.PositionId).ToArray()]);
         Require(moves == 2 && rows.SequenceEqual(before) && rows.Select(r => r.Num).SequenceEqual(Enumerable.Range(1, 1000).Select(i => i.ToString())), "Rollback lost references/order/numbering");
+    }
+
+    private static PendingCellDisplay? SummaryPreviewState(EstimateView.SummaryRow row, string field)
+    {
+        var slots = typeof(EstimateView.SummaryRow).GetProperty("Prices", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?.GetValue(row) as System.Collections.IDictionary;
+        var entry = slots?[field];
+        return entry?.GetType().GetProperty("Display")?.GetValue(entry) as PendingCellDisplay;
+    }
+
+    private static PendingCellDisplay? MaterialPreviewState(EstimateView.MaterialsRow row) =>
+        typeof(EstimateView.MaterialsRow).GetField("_salePreview", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?.GetValue(row) as PendingCellDisplay;
+
+    private static PendingCellDisplay? MaterialScalarState(EstimateView.MaterialsRow row, EstimateView.MaterialDisplayCell cell)
+    {
+        var slots = typeof(EstimateView.MaterialsRow).GetField("_scalarSlots", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?.GetValue(row) as System.Collections.IDictionary;
+        var entry = slots?[cell];
+        return entry?.GetType().GetProperty("State")?.GetValue(entry) as PendingCellDisplay;
+    }
+
+    private static void RequireUncertain(PendingCellDisplay? state, PendingCellDisplay.Edit? token, string exact)
+    {
+        Require(state is not null && token is not null && ReferenceEquals(state.Current, token) && token.Text == exact &&
+            state.Text == exact && state.ForecastText is null && !state.HasForecast && state.Status == "Исход неизвестен",
+            "Unknown outcome lost its exact owned input token or exposed a forecast");
     }
 
     private static void Require(bool condition, string message) { if (!condition) throw new Exception(message); }
