@@ -56,6 +56,31 @@ public sealed class FinancialRootCrossReadbackSourceTests
     }
 
     [Fact]
+    public void LiteralSaleHistoryUsesOnlyTheExistingMountedMaterialsSelectedReader()
+    {
+        var cost=AppResourceSource.ReadSource("EstimateView.AddressedPurchaseCostReadback.cs");
+        var gate=cost.Split("private AddressedCostRead? CaptureConfirmedSelectedHistoryRead(")[1]
+            .Split("private AddressedCostRead? CaptureAddressedMaterialsRead(")[0];
+        foreach(var guard in new[]{"HistoryOwnerCurrent:true","writer.OwnFinancialSelectedHistoryValue(own.Receipt,_scopedSession)",
+            "_scopedCellBurst is not null","_scopedCellReadbacks.Count!=0","_scopedStageReadbacks.Count!=0",
+            "OrdinaryEstimateMoneyOwner","ReferenceEquals(floor,_scopedCursor)","ReferenceEquals(parent.Cursor,floor)",
+            "IsFinancialPlanningField(change.Target.Field)","summary ? change.Target.Field==\"price\"",
+            "cursor.IsSameCompletedCheckpoint(floor)","observed?.IsSameCompletedCheckpoint(floor)",
+            "tabKinds?.SetEquals(kinds)","writer.FixtureNonce!=parent.Original.FixtureNonce",
+            "CaptureAddressedMaterialsRead(parent,read,session,Owner)"}) Assert.Contains(guard,gate);
+        var parent=AppResourceSource.ReadSource("EstimateView.FinancialRootReadback.cs");
+        var reader=parent.Split("private static OwnFinancialRootRead? ReadOwnSelectedFinancialHistory(")[1]
+            .Split("private static OwnFinancialRootRead? ReadOwnFinancialRootReadback(")[0];
+        Assert.Contains("change.Target.Field==\"price\" && source.Materials is null",reader);
+        Assert.Contains("page.ProvesCellWrites(floor,[receipt],exactFifo:true)",reader);
+        Assert.Contains("ReadCurrent(conn,tx,displayed.Identity.ContractId,[change.Target.Id]",reader);
+        Assert.Contains("ReadOwnFinancialSelectedHistory(conn,tx,displayed,writer,receipt,actual",reader);
+        Assert.Contains("retained.AdvanceOwnSelectedHistory(displayed,terminal,writer,receipt,actual",reader);
+        Assert.Contains("EstimateReader.ReadSparseSqlAsync(conn,contract,document,ids,token,tx,null,",parent);
+        Assert.Contains("!EstimateReader.SameFinancialReuseTerms(document,projected)",parent);
+    }
+
+    [Fact]
     public void SuccessfulSameSnapshotCostPublicationPreventsOnlyItsOwnDuplicateForceLoad()
     {
         var roots=AppResourceSource.ReadSource("EstimateView.FinancialRoots.cs");

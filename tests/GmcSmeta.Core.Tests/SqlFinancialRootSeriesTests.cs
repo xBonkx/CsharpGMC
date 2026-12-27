@@ -770,6 +770,7 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.All(command.Intent.Changes,c=>Assert.True(c.Target==P(3,"price")||c.Target==P(3,"formulas")));
         var inverse=command.CreateInverse(session,Confirm(command),Guid.NewGuid());
         Assert.True(SqlLinkedFinancialGraph.Same(composed.Graph,inverse.ExpectedGraph));
+        Assert.Null(inverse.OwnFinancialSaleHistoryValue(Receipt(inverse),session));
     }
 
     [Fact]
@@ -825,6 +826,88 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.Null(Read(Operand(epoch,3,formulas:"{}") with {Quantity=V(8d)},historyPage));
         Assert.Null(retained.AdvanceOwnSelectedHistory(current,terminal with {Graph=inverse.ExpectedGraph},
             inverse,receipt,native,session,floor,historyPage,end));
+        var redo=inverse.CreateInverse(session,Confirm(inverse),Guid.NewGuid());var redReceipt=Receipt(redo);
+        var redEnd=new SqlWriteFeedCursor(epoch,14,1,7);var redPage=new SqlWriteFeedPage(redEnd,[Event(redReceipt,14)]);
+        var restored=SqlFinancialGraphCommand.AfterOwnFinancialSelectedHistory(terminal,redo,redReceipt,changed[3],
+            session,end,redPage,redEnd,()=>true,_=>true);
+        Assert.NotNull(restored);Assert.True(SqlLinkedFinancialGraph.Same(current.Graph,restored.Graph));
+        Assert.NotNull(next.AdvanceOwnSelectedHistory(terminal,restored,redo,redReceipt,changed[3],session,end,redPage,redEnd));
+    }
+
+    [Fact]
+    public void LiteralSaleHistoryAdvancesOnlyCurrentSelectedRootAndRefusesUnprovedCuts()
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
+        foreach(var id in operands.Keys.ToArray())operands[id]=operands[id] with {Quantity=V(8d)};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        var first=series.Prepare(basis,3,"price","18",Guid.NewGuid(),session);
+        var second=series.Prepare(basis,4,"purchase_price","9",Guid.NewGuid(),session,first,Confirm(first));
+        var writes=new[]{(first,Receipt(first)),(second,Receipt(second))};
+        var changed=new Dictionary<long,SqlMaterialMarkupOriginal>
+        {
+            [3]=Operand(epoch,3,sale:18) with {Quantity=V(8d)},
+            [4]=Operand(epoch,4,plan:9) with {Quantity=V(8d)}
+        };
+        SqlWriteNotification Event(SqlWriteReceipt r,long version)=>SqlWriteNotificationCodec.Decode(
+            SqlWriteNotificationCodec.Encode(r,epoch),r.OperationId,r.ClientSessionId,epoch,r.RequestFingerprint,version);
+        var initial=new SqlWriteFeedCursor(epoch,10,1,7);var floor=new SqlWriteFeedCursor(epoch,12,1,7);
+        var page=new SqlWriteFeedPage(floor,[Event(writes[0].Item2,11),Event(writes[1].Item2,12)]);
+        var current=SqlFinancialGraphCommand.AfterOwnFinancialRootSeries(basis,writes,changed,session,initial,page,floor,()=>true,_=>true)!;
+        var retained=series.AdvanceOwn(current,writes,changed,session)!;
+        var inverse=first.CreateInverse(session,Confirm(first),Guid.NewGuid());var receipt=Receipt(inverse);
+        var end=new SqlWriteFeedCursor(epoch,13,1,7);var ev=Event(receipt,13);
+        var historyPage=new SqlWriteFeedPage(end,[ev]);
+        var native=operands[3];
+        int termReads=0,rangeReads=0;
+        SqlFinancialGraphOriginal? Read(SqlMaterialMarkupOriginal actual,SqlWriteFeedPage cut,
+            bool terms=true,bool ranges=true,SqlFinancialGraphOriginal? displayed=null,Guid? owner=null,
+            SqlWriteFeedCursor? cursor=null)=>
+            SqlFinancialGraphCommand.AfterOwnFinancialSelectedHistory(displayed??current,inverse,receipt,actual,
+                owner??session,floor,cut,cursor??end,()=>{termReads++;return terms;},
+                r=>{rangeReads++;return ranges&&r.SequenceEqual(new[]{(3L,(long?)503L)});});
+        Assert.NotNull(inverse.OwnFinancialSaleHistoryValue(receipt,session));
+        Assert.Null(first.OwnFinancialSaleHistoryValue(Receipt(first),session));
+        Assert.Null(inverse.OwnFinancialPlanHistoryValue(receipt,session));
+        Assert.Null(inverse.OwnFinancialWorkHistoryValue(receipt,session));
+        var planInverse=second.CreateInverse(session,Confirm(second),Guid.NewGuid());
+        Assert.Null(planInverse.OwnFinancialSaleHistoryValue(Receipt(planInverse),session));
+        var generated=new SqlWriteReceipt(inverse.Intent,receipt.Changes){GeneratedIdentity=[1]};
+        Assert.Null(inverse.OwnFinancialSaleHistoryValue(generated,session));
+        var wrongSession=Guid.NewGuid();
+        Assert.Null(inverse.OwnFinancialSaleHistoryValue(receipt,wrongSession));
+        var terminal=Read(native,historyPage);Assert.NotNull(terminal);
+        Assert.Equal(1,termReads);Assert.Equal(1,rangeReads);
+        Assert.Equal(V(12d),terminal.Graph.Cells[P(3,"price")]);
+        Assert.Equal(V(9d),terminal.Graph.Cells[P(4,"purchase_price")]);
+        Assert.Equal(V(Raw),terminal.Graph.Cells[P(3,"formulas")]);
+        Assert.False(SqlLinkedFinancialGraph.Same(inverse.ExpectedGraph,terminal.Graph));
+        var next=retained.AdvanceOwnSelectedHistory(current,terminal,inverse,receipt,native,session,floor,historyPage,end);
+        Assert.NotNull(next);Assert.Same(retained.Operands[4],next.Operands[4]);Assert.Same(retained.Operands[5],next.Operands[5]);
+        Assert.True(next.CanReserve(terminal,3,"price"));
+        Assert.Null(Read(native,historyPage,terms:false));
+        Assert.Null(Read(native,historyPage,ranges:false));
+        Assert.Null(Read(native,historyPage,displayed:basis));
+        Assert.Null(Read(native,historyPage,displayed:current with {Identity=current.Identity with {Locked=true}}));
+        Assert.Null(Read(native,historyPage,displayed:current with {FixtureNonce=Guid.NewGuid().ToString("N")}));
+        Assert.Null(Read(native,historyPage,owner:wrongSession));
+        Assert.Null(Read(native,new(end,[ev],silentJournalEntries:true)));
+        Assert.Null(Read(native,new(end,[Event(writes[1].Item2,12),ev])));
+        var peer=retained.Prepare(current,5,"price","19",Guid.NewGuid(),wrongSession);
+        var peerEnd=new SqlWriteFeedCursor(epoch,14,1,7);
+        Assert.Null(Read(native,new(peerEnd,[Event(Receipt(peer),13),Event(receipt,14)]),cursor:peerEnd));
+        Assert.Null(Read(native,historyPage,cursor:peerEnd));
+        Assert.Null(Read(native with {ProcurementId=null},historyPage));
+        Assert.Null(Read(native with {ProcurementId=999L},historyPage));
+        Assert.Null(Read(native with {Fact=V(0d)},historyPage));
+        Assert.Null(Read(native with {Quantity=V(10d)},historyPage));
+        Assert.Null(Read(Operand(epoch,3,sale:1) with {Quantity=V(8d)},historyPage));
+        Assert.Null(Read(Operand(epoch,3,plan:1) with {Quantity=V(8d)},historyPage));
+        Assert.Null(Read(Operand(epoch,3,formulas:"{}") with {Quantity=V(8d)},historyPage));
+        Assert.Null(Read(Operand(epoch,3,formulas:"{\"price\":\"=2*6\"}") with {Quantity=V(8d)},historyPage));
+        Assert.Null(retained.AdvanceOwnSelectedHistory(current,terminal with {Graph=inverse.ExpectedGraph},
+            inverse,receipt,native,session,floor,historyPage,end));
+        Assert.Null(retained.AdvanceOwnSelectedHistory(current,terminal,inverse,receipt,native with {ProcurementId=null},
+            session,floor,historyPage,end));
         var redo=inverse.CreateInverse(session,Confirm(inverse),Guid.NewGuid());var redReceipt=Receipt(redo);
         var redEnd=new SqlWriteFeedCursor(epoch,14,1,7);var redPage=new SqlWriteFeedPage(redEnd,[Event(redReceipt,14)]);
         var restored=SqlFinancialGraphCommand.AfterOwnFinancialSelectedHistory(terminal,redo,redReceipt,changed[3],
@@ -1030,6 +1113,10 @@ public sealed class SqlFinancialRootSeriesTests
 
         var inverse=first.CreateInverse(session,Confirm(first),Guid.NewGuid());
         Assert.True(inverse.IsAddressedFinancialRoot);
+        // Existing absent-procurement writer/Undo remains legal, but cannot
+        // enter the narrower retained-positive-procurement history reader.
+        Assert.Null(inverse.OwnFinancialSaleHistoryValue(Receipt(inverse),session));
+        Assert.Null(inverse.OwnFinancialSelectedHistoryValue(Receipt(inverse),session));
         var latest=new Dictionary<long,(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)>{{3L,(inverse,Receipt(inverse))}};
         var observed=basis with {Graph=terminal.Graph.ProjectCells(inverse.Intent.Changes)};
         Assert.True(SqlFinancialGraphCommand.VerifyAddressedFinancialRootReceipts(observed,operands,latest,session,
