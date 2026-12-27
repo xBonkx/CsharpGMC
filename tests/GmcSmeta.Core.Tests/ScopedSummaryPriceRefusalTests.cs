@@ -31,11 +31,16 @@ public sealed class ScopedSummaryPriceRefusalTests
         var source = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "EstimateView.CostSummary.cs"));
         var start=source.IndexOf("private string? SummaryFamilyQuantityRefusalReason",StringComparison.Ordinal);
         var reason=source[start..source.IndexOf("private string SummaryUnavailableEditReason",start,StringComparison.Ordinal)];
-        Assert.Contains("_scopedReadNonce is not null && column==\"qty\"",reason);
-        Assert.Contains("_summaryMode==\"kp\"",reason);
-        Assert.Contains("_isKp && !_doc.IsStage && _estimate is { Locked:false }",reason);
-        Assert.Contains("Kind:\"pos\", HasKids:true, MemberIds:[var member]",reason);
-        Assert.Contains("member>0 && member==row.PositionId",reason);
+        Assert.Contains("_scopedReadNonce is null || column!=\"qty\"",reason);
+        Assert.Contains("_summaryMode!=\"kp\"",reason);
+        Assert.Contains("!_isKp || _doc.IsStage || _estimate is not {Locked:false}",reason);
+        Assert.Contains("Kind:\"pos\",IsTransport:false,SupplierGroupKey:null,MemberIds:[var member]",reason);
+        Assert.Contains("member<=0 || member!=row.PositionId",reason);
+        Assert.Contains("!SummaryRowMounted(row) || !SummaryDisplayOwnerCurrent",reason);
+        Assert.Contains("native.NativeComponents is not {Complete:true,Count:>0}",reason);
+        Assert.Contains("native.Kids!=row.HasKids",reason);
+        Assert.DoesNotContain("HasKids:true",reason);
+        Assert.Contains("SummaryDisplayLookup(data).Rows",reason);
         Assert.Contains("Количество составной позиции в Сводной пока нельзя изменить: требуется проверка дочерних строк.",reason);
         var admission=source[source.IndexOf("private bool SummaryCellAllowed",StringComparison.Ordinal)..
             source.IndexOf("internal readonly record struct SummaryEditSelector",StringComparison.Ordinal)];

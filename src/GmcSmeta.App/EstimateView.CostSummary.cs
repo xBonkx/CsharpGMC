@@ -2281,12 +2281,25 @@ public partial class EstimateView
     // A composed physical row has a protected family, not the independent
     // quantity witness. Explain the refusal even while a prior edit is saving.
     // This is a status only; it never broadens or changes edit admission.
-    private string? SummaryFamilyQuantityRefusalReason(SummaryRow? row,string column) =>
-        _scopedReadNonce is not null && column=="qty" && _summaryMode=="kp" &&
-        _isKp && !_doc.IsStage && _estimate is { Locked:false } &&
-        row is { Kind:"pos", HasKids:true, MemberIds:[var member] } && member>0 && member==row.PositionId
-            ? "Количество составной позиции в Сводной пока нельзя изменить: требуется проверка дочерних строк."
-            : null;
+    private string? SummaryFamilyQuantityRefusalReason(SummaryRow? row,string column)
+    {
+        // HasKids is a *cost display* flag. Unpriced or outside-KP children
+        // do not contribute a subtotal, but still participate in the native
+        // writer's incoming-family guard. Require the exact complete native
+        // membership from this same mounted publication, not that display flag.
+        if(_scopedReadNonce is null || column!="qty" || _summaryMode!="kp" ||
+            !_isKp || _doc.IsStage || _estimate is not {Locked:false} ||
+            row is not {Kind:"pos",IsTransport:false,SupplierGroupKey:null,MemberIds:[var member]} ||
+            member<=0 || member!=row.PositionId || !SummaryRowMounted(row) || !SummaryDisplayOwnerCurrent ||
+            _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible ||
+            _summaryProjection.IsPending || _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
+            _costSummaryData is not {Origin:{ } origin} data || origin.ContractId!=_contractId ||
+            !CostRowPreview.TryGetUniqueById(SummaryDisplayLookup(data).Rows,member,SqlServerCostSummary.PreviewRowId,out var native) ||
+            native.NativeComponents is not {Complete:true,Count:>0} || native.SystemId!=row.SystemId ||
+            native.Name!=row.Name || native.Unit!=row.Unit || NumberText.QtyText(native.Qty)!=row.QtyRaw ||
+            native.Kids!=row.HasKids || native.Work!=row.IsWork || native.Fact!=row.IsFact)return null;
+        return "Количество составной позиции в Сводной пока нельзя изменить: требуется проверка дочерних строк.";
+    }
 
     // The global status text is retained for diagnostics, not rendered in the
     // workspace. Show this precise refusal on the actual cell without moving
