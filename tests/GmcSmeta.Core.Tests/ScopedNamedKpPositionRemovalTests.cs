@@ -148,20 +148,20 @@ public sealed class ScopedNamedKpPositionRemovalTests
     }
 
     [Fact]
-    public void StandaloneNamedRootOwnsOnlyItselfAndRequiresOneProvedNativePeerInItsSection()
+    public void StandaloneNamedRootOwnsOnlyItselfAndRequiresAProvedNativePeerInItsSection()
     {
         SqlEstimateIdentityOriginal Make(params Row[] rows)=>new(Nonce,Owner,rows){EstimateCells=true};
         var a=Native(3);var b=Native(4);
         var identity=Make(Native(1),Native(2,1),a,b);
         Assert.True(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(identity,[3]));
         Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(identity,[1]));
-        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(identity,[3,4]));
         var cells=Cells(identity);
+        Assert.Null(SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,[3,4]));
         var plan=Assert.IsType<SqlEstimateIdentityCommand.PositionRemovalSelection>(
             SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,[3]));
         Assert.Equal(new long[]{3},plan.Physical.Order().ToArray());
         Assert.Equal(new long[]{4},plan.Retained);
-        foreach(var bad in new[]{Make(a),Make(a,b with {System=18}),Make(a,b,Native(5)),Make(a,b,Native(5,4)),
+        foreach(var bad in new[]{Make(a),Make(a,b with {System=18}),Make(a,b,Native(5,4)),
             Make(a,b with {Extra=SqlWriteValue.From("""{"m2_sys":17,"m2_order":1}""")}),
             Make(a,b with {StageSource=88}),Make(a with {Outside=true},b)})
             Assert.Null(SqlEstimateIdentityCommand.PlanPositionRemovalFamily(bad,Cells(bad),[3]));
@@ -175,6 +175,40 @@ public sealed class ScopedNamedKpPositionRemovalTests
         var synthetic=new SqlFinancialGraphOriginal(Nonce,Owner,new SqlLinkedFinancialGraph.Snapshot(Owner.ContractId,cells))
             {EstimateCells=true};
         Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemoval(identity,synthetic,[3]));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(16)]
+    public void NamedStandaloneRootsKeepEveryIndependentPeerAndOnlyRestoreTheirExplicitSelection(int count)
+    {
+        SqlEstimateIdentityOriginal Make(IEnumerable<Row> rows)=>new(Nonce,Owner,rows){EstimateCells=true};
+        var selected=Enumerable.Range(1,count).Select(i=>(long)i).Reverse().ToArray();
+        long peer=count+1,otherPeer=count+2,foreignSection=count+3;
+        var rows=selected.Select(id=>Native(id)).Concat([Native(peer),Native(otherPeer),Native(foreignSection) with {System=18}]).ToArray();
+        var identity=Make(rows);
+        var cells=Cells(identity);
+        Assert.True(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(identity,selected));
+        var plan=Assert.IsType<SqlEstimateIdentityCommand.PositionRemovalSelection>(
+            SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,selected));
+        Assert.True(plan.Physical.SetEquals(selected));
+        Assert.Equal(new[]{peer,otherPeer},plan.Retained);
+        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(identity,[selected[0],foreignSection]));
+        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(identity,Enumerable.Range(1,17).Select(i=>(long)i).ToArray()));
+        Assert.Null(SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,[selected[0],selected[0]]));
+        Assert.Null(SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,[selected[0],foreignSection]));
+        var last=Make(rows.Where(r=>r.Id!=peer && r.Id!=otherPeer));
+        Assert.Null(SqlEstimateIdentityCommand.PlanPositionRemovalFamily(last,Cells(last),selected));
+        foreach(var id in selected.Concat([peer,otherPeer]))
+        {
+            var key=new SqlWriteTarget(SqlWriteEntity.Position,id,"qty");
+            cells[key]=SqlWriteValue.From(double.BitIncrement(6d));
+            Assert.Null(SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,selected));
+            cells[key]=SqlWriteValue.From(6d);
+        }
+        var synthetic=new SqlFinancialGraphOriginal(Nonce,Owner,new SqlLinkedFinancialGraph.Snapshot(Owner.ContractId,cells))
+            {EstimateCells=true};
+        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemoval(identity,synthetic,selected));
     }
 
     [Fact]

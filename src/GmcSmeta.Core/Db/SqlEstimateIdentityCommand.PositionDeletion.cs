@@ -21,7 +21,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         try
         {
             var first=identity.Rows[ids[0]];
-            if(ids.Count==1 && first.Parent is null)_=RootRemovalSectionOrder(identity,displayed,first.System);
+            if(first.Parent is null)_=RootRemovalSectionOrder(identity,displayed,first.System);
             else if(ids.Count==2 && first.System!=identity.Rows[ids[1]].System)
                 _=IndependentRemovalSections(identity,displayed,[first.System,identity.Rows[ids[1]].System]);
             return true;
@@ -54,18 +54,21 @@ internal sealed partial class SqlEstimateIdentityCommand
     // Named ordinary КП admits explicit direct components under at most two
     // surviving roots in one section, or one child each in two independent
     // root sections. The section witness is required for the latter.
-    // A standalone root binds one surviving standalone peer and the native
-    // section order. The common planner still proves topology, formulas and peers.
+    // Standalone roots bind the surviving standalone peers in their section
+    // plus its native order. No peer belongs to the write/restore vector.
     internal static bool SupportsPositionRemovalOwner(SqlEstimateIdentityOriginal identity,IReadOnlyList<long> ids) =>
         identity.Owner is { Schema32Fixture:true,Kind:"kp",Form:"" or "kp",Locked:false,StageOf:null,AgreementId:null,
             BaseContractId:null,AnnexNumber:"" } && identity.EstimateCells &&
         (identity.Owner.Form=="" || identity.Owner.CompanyId is null && SupportsExcelReplacementOwner(identity) &&
             NamedRemovalSelection(identity,ids));
 
+    private const int MaxNamedStandaloneRemoval=16;
+
     private static bool NamedRemovalSelection(SqlEstimateIdentityOriginal identity,IReadOnlyList<long> ids)
     {
         if(ids.Count is <1 or >EstimateDragPlan.MaxPositions || !identity.Rows.TryGetValue(ids[0],out var first))return false;
-        if(first.Parent is not long firstParent)return ids.Count==1 && !identity.HasChildren(first.Id);
+        if(first.Parent is not long firstParent)return ids.Count<=MaxNamedStandaloneRemoval && ids.All(id=>
+            identity.Rows.TryGetValue(id,out var row) && row.Parent is null && row.System==first.System && !identity.HasChildren(id));
         long? second=null;
         foreach(var id in ids)
         {
@@ -138,14 +141,14 @@ internal sealed partial class SqlEstimateIdentityCommand
         if(retainedRoots.Count==0 && !ids.Any(identity.HasChildren))
         {
             if(identity.Owner.Form!="kp")return new(chosen,[]);
-            if(ids.Count!=1)return null;
-            var selected=identity.Rows[ids[0]];
-            if(!LocalFamily(selected))return null;
-            // Bind one unambiguous surviving standalone root of the SAME section.
-            // Neither its native row nor its procurement is a Del/Undo target.
-            var peers=identity.Rows.Values.Where(row=>row.System==selected.System &&
-                row.Parent is null && row.Id!=selected.Id && !identity.HasChildren(row.Id)).Take(2).ToArray();
-            return peers is [var peer] && LocalFamily(peer)?new(chosen,[peer.Id]):null;
+            if(ids.Count is <1 or >MaxNamedStandaloneRemoval)return null;
+            var section=identity.Rows[ids[0]].System;
+            if(ids.Any(id=>identity.Rows[id].System!=section || identity.Rows[id].Parent.HasValue ||
+                !LocalFamily(identity.Rows[id])))return null;
+            var peers=identity.Rows.Values.Where(row=>row.System==section && row.Parent is null &&
+                !chosen.Contains(row.Id) && !identity.HasChildren(row.Id)).ToArray();
+            return peers.Length!=0 && peers.All(LocalFamily)?
+                new(chosen,peers.Select(row=>row.Id).Order().ToArray()):null;
         }
         var physical=new HashSet<long>(chosen);
         var retained=new HashSet<long>(retainedRoots);
@@ -207,7 +210,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             var systems=ids.Select(id=>owner.Rows[id].System).Distinct().ToArray();
             var sections=owner.Owner.Form=="kp" && systems.Length>1?IndependentRemovalSections(owner,document,systems):null;
             var touched=systems.ToHashSet();
-            int? rootOrder=owner.Owner.Form=="kp" && physical is [{IsSub:false}]?
+            int? rootOrder=owner.Owner.Form=="kp" && physical.All(row=>!row.IsSub)?
                 RootRemovalSectionOrder(owner,document,systems[0]):null;
             var source=ReadResize(conn,tx,owner,systems,ids,[],ct,retainedIds:selection.Retained,rootSectionOrder:rootOrder);
             var peers=orders.Where(e=>touched.Contains(e.Value.SystemId)).ToArray();
