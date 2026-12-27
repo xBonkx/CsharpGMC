@@ -145,6 +145,7 @@ public partial class OrdersWindow
             OrderAgreementPolicy.BlockReason(_site, _companies) is null;
         MakeButton.IsEnabled = ScopedAdmissionCurrent && !_issuing && !_folderActionBusy &&
             (pending || canIssue);
+        UpdateHistoryAvailability();
     }
 
     private async Task MakeScopedAsync()
@@ -184,6 +185,7 @@ public partial class OrdersWindow
             _folder, chosen, operation);
         _issuing = true;
         OrderContent.IsEnabled = false;
+        UpdateHistoryAvailability();
         MakeButton.IsEnabled = false;
         CloseButton.IsEnabled = false;
         StatusInfo.Text = "Формирование приказов и регистрация в SQL Server…";
@@ -235,6 +237,7 @@ public partial class OrdersWindow
         if (!ScopedAdmissionCurrent) { Error("Допуск к записи приказов изменился. Откройте окно заново."); return; }
         _issuing = true;
         OrderContent.IsEnabled = false;
+        UpdateHistoryAvailability();
         MakeButton.IsEnabled = false;
         CloseButton.IsEnabled = false;
         StatusInfo.Text = "Сверка регистрации приказов в SQL Server…";

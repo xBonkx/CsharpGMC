@@ -69,4 +69,50 @@ public sealed class OrderHistoryFileResolverTests
         Assert.Contains("if (_historyOpenCancellation is not null) return;", source);
         Assert.Equal(2, source.Split("_historyOpenCancellation?.Cancel();", StringSplitOptions.None).Length - 1);
     }
+
+    [Fact]
+    public void WindowSharesSelectedCurrentHistoryAvailabilityForPaintAndDispatch()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "OrdersWindow.xaml.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var source = File.ReadAllText(Path.Combine(app, "OrdersWindow.xaml.cs"));
+        var markup = File.ReadAllText(Path.Combine(app, "OrdersWindow.xaml"));
+        var scoped = File.ReadAllText(Path.Combine(app, "OrdersWindow.Scoped.cs"));
+        Assert.Contains("<Button x:Name=\"OpenHistoryButton\" IsEnabled=\"False\"", markup);
+        var rule = source[source.IndexOf("private bool HistoryReadOwnerCurrent", StringComparison.Ordinal)..
+            source.IndexOf("private void UpdateInflection()", StringComparison.Ordinal)];
+        Assert.Contains("HistoryReadOwnerCurrent => !IsScoped || ScopedAdmissionCurrent", rule);
+        Assert.DoesNotContain("LegacyAdmissionCurrent", rule);
+        Assert.Contains("OrderHistory.ItemsSource is OrderHistoryItem[] history", rule);
+        Assert.Contains("history.Any(item => ReferenceEquals(item, selected))", rule);
+        Assert.Contains("_closed || _initializing || _issuing || _folderActionBusy || _historyOpenCancellation is not null", rule);
+        Assert.Contains("!HistoryReadOwnerCurrent || OrderHistory?.SelectedItem is not OrderHistoryItem selected", rule);
+        Assert.Contains("!HistorySelectionBelongs(selected)", rule);
+        Assert.Contains("OpenHistoryButton.IsEnabled = HistorySelectionToOpen() is not null;", rule);
+        var click = source[source.IndexOf("private async void OpenHistory_Click", StringComparison.Ordinal)..
+            source.IndexOf("private async void Make_Click", StringComparison.Ordinal)];
+        var admission = click.IndexOf("if (HistorySelectionToOpen() is not { } selected) return;", StringComparison.Ordinal);
+        var reserve = click.IndexOf("_historyOpenCancellation = cancellation;", StringComparison.Ordinal);
+        var resolver = click.IndexOf("await Task.Run(() => OrderHistoryFileResolver.Resolve", StringComparison.Ordinal);
+        Assert.True(admission >= 0 && reserve > admission && resolver > reserve);
+        var after = click.IndexOf("!HistorySelectionBelongs(selected)", resolver, StringComparison.Ordinal);
+        Assert.True(after > resolver);
+        var owner = click.IndexOf("!HistoryReadOwnerCurrent", after, StringComparison.Ordinal);
+        Assert.True(owner > after && click.IndexOf("Process.Start(", StringComparison.Ordinal) > owner);
+        Assert.DoesNotContain("OpenHistoryButton.IsEnabled = true;", click);
+        Assert.Contains("OpenHistoryButton.Content = originalLabel;", click);
+        Assert.Equal(2, click.Split("UpdateHistoryAvailability();", StringSplitOptions.None).Length - 1);
+        var apply = source[source.IndexOf("private void ApplyHistory", StringComparison.Ordinal)..
+            source.IndexOf("private bool HistoryReadOwnerCurrent", StringComparison.Ordinal)];
+        var selection = source[source.IndexOf("private void History_SelectionChanged", StringComparison.Ordinal)..
+            source.IndexOf("private async void OpenHistory_Click", StringComparison.Ordinal)];
+        Assert.Contains("UpdateHistoryAvailability();", apply);
+        Assert.Contains("_historyOpenCancellation?.Cancel();", selection);
+        Assert.Contains("UpdateHistoryAvailability();", selection);
+        Assert.Contains("UpdateHistoryAvailability();", scoped[scoped.IndexOf("private void UpdateScopedControls()", StringComparison.Ordinal)..
+            scoped.IndexOf("private async Task MakeScopedAsync()", StringComparison.Ordinal)]);
+    }
 }
