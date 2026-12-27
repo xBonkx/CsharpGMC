@@ -1473,7 +1473,7 @@ public partial class EstimateView
 
     private async Task ApplyScopedArticleAsync(SqlTotalsArticleOriginal? original,
         string field, decimal? value, string caption, string input, Func<bool>? ownerBeforeAdmission = null,
-        Action<PendingCellOutcome>? cellOutcome = null)
+        Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null)
     {
         var outcomePublished = false;
         Action<PendingCellOutcome>? outcomeCallback = cellOutcome is null ? null : outcome =>
@@ -1545,7 +1545,7 @@ public partial class EstimateView
             var command = SqlTotalsArticleCommand.CreateOwnedSchema32(_scopedReadNonce!, original,
                 Guid.NewGuid(), _scopedSession, new Dictionary<SqlTotalsArticle, decimal?> { [article] = value });
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), caption, field, input,
-                ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: outcomeCallback);
+                ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: outcomeCallback, displayAccepted: displayAccepted);
         }
         catch (Exception ex)
         {

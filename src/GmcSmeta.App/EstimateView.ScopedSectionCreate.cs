@@ -13,6 +13,42 @@ public partial class EstimateView
     private bool CanStartScopedSystemCreate() => CanStartScopedSectionCreate(false);
     private bool CanStartScopedSubsectionCreate() => CanStartScopedSectionCreate(true);
 
+    // Section commands address a physical system, not individual positions.
+    // A real multi-selection is unambiguous only when every selected row
+    // belongs to that very same system. Preserve the entire selection witness
+    // across modal prompts and workers; never choose one of several systems.
+    private sealed record ScopedSystemSelection(EditableEstimateRow? Primary,
+        EditableEstimateRow[] Rows, int? SystemId);
+
+    private ScopedSystemSelection? CaptureScopedSystemSelection(EditableEstimateRow? target)
+    {
+        var selected = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        if (target is not null && !selected.Any(row => ReferenceEquals(row, target))) return null;
+        var scope = new ScopedSystemSelection(EstimateGrid.SelectedItem as EditableEstimateRow,
+            selected, target?.Source.SystemId);
+        return ScopedSystemSelectionCurrent(scope) ? scope : null;
+    }
+
+    private bool ScopedSystemSelectionCurrent(ScopedSystemSelection scope) =>
+        ReferenceEquals(scope.Primary, EstimateGrid.SelectedItem) &&
+        (scope.Primary is null
+            ? scope.SystemId is null && scope.Rows.Length == 0 && GridSelectionScope.MatchesRows(EstimateGrid, scope.Rows)
+            : scope.SystemId is > 0 && scope.Primary.Source.SystemId == scope.SystemId &&
+                scope.Rows.Any(row => ReferenceEquals(row, scope.Primary)) &&
+                scope.Rows.All(row => row.Source.SystemId == scope.SystemId) && CommandSelectionCurrent(scope.Rows));
+
+    private string? ScopedSystemSelectionIssue() => !ScopedOrderViewReady
+        ? "Верните обычный порядок сметы без поиска и группировки."
+        : EstimateGrid.SelectedItems.Count > 0 && CaptureScopedSystemSelection(EstimateGrid.SelectedItem as EditableEstimateRow) is null
+            ? "Выберите одну систему или реальные строки одного подраздела/системы."
+            : null;
+
+    private string ScopedSystemCreateUnavailableReason() => _estimate?.Locked == true
+        ? "Смета подписана и заблокирована."
+        : ScopedSystemSelectionIssue() ?? (_scopedStructureIdentity is { } owner && !SqlSectionCreateCommand.Supports(owner)
+            ? "Создание систем доступно в обычном КП без защищённых и юридических связей."
+            : "Нет подтверждённого состава систем либо выполняется сохранение. Обновите смету (F5).");
+
     private EditableEstimateRow? ScopedSubsectionFallback() => EstimateGrid.Items.OfType<EditableEstimateRow>()
         .FirstOrDefault(row => row.IsSystem && row.Level == 0 && IsRealCommandRow(row));
 
@@ -24,23 +60,20 @@ public partial class EstimateView
             _scopedFeedKinds?.Contains(SqlSectionCreateCommand.FixtureKind) != true ||
             !ScopedStructureContextReady(snapshot) || !ScopedOrderViewReady || HasNestedCacheActivity)
             return false;
-        return EstimateGrid.SelectedItem switch
-        {
-            null => EstimateGrid.SelectedItems.Count == 0 && (!subsection ||
-                ScopedSubsectionFallback() is { } first && original.Sections.Any(section => section.Id == first.Source.SystemId)),
-            EditableEstimateRow row => EstimateGrid.SelectedItems.Count == 1 &&
-                ReferenceEquals(EstimateGrid.CurrentItem, row) && CommandSelectionCurrent([row]) &&
-                original.Sections.Any(section => section.Id == row.Source.SystemId),
-            _ => false
-        };
+        if (CaptureScopedSystemSelection(EstimateGrid.SelectedItem as EditableEstimateRow) is not { } selection) return false;
+        return selection.Primary is null
+            ? !subsection || ScopedSubsectionFallback() is { } first && original.Sections.Any(section => section.Id == first.Source.SystemId)
+            : selection.Rows.Any(row => ReferenceEquals(EstimateGrid.CurrentItem, row)) &&
+                original.Sections.Any(section => section.Id == selection.SystemId);
     }
 
     private async Task CreateScopedSystemAsync(bool subsection)
     {
         if (!CanStartScopedSectionCreate(subsection) || _scopedReadNonce is not { } nonce ||
-            _scopedCursor is not { IsPartial: false } cursor || _scopedSystemCreateOriginal is not { } original)
+            _scopedCursor is not { IsPartial: false } cursor || _scopedSystemCreateOriginal is not { } original ||
+            CaptureScopedSystemSelection(EstimateGrid.SelectedItem as EditableEstimateRow) is not { } selection)
         {
-            SetStatus("Создание системы недоступно: нужна подтверждённая смета и обычное выделение.", true);
+            SetStatus(ScopedSystemCreateUnavailableReason(), true);
             return;
         }
         var snapshot = _estimate;
@@ -48,7 +81,8 @@ public partial class EstimateView
         var owner = _scopedSession;
         var connection = _sqlConnectionString;
         var window = Window.GetWindow(this);
-        var selected = EstimateGrid.SelectedItem as EditableEstimateRow;
+        var selected = selection.Primary;
+        var currentItem = EstimateGrid.CurrentItem;
         var selectedColumn = EstimateGrid.CurrentCell.Column;
         var anchorRow = selected ?? (subsection ? ScopedSubsectionFallback() : null);
         var selectedSource = anchorRow?.Source;
@@ -68,12 +102,10 @@ public partial class EstimateView
             !_inlineStagesOn && EstimateWriteStateCurrent() && ScopedOrderViewReady &&
             !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
             _scopedFeedKinds?.Contains(SqlSectionCreateCommand.FixtureKind) == true &&
-            ReferenceEquals(selected, EstimateGrid.SelectedItem) &&
+            ScopedSystemSelectionCurrent(selection) &&
             ReferenceEquals(anchorRow, selected ?? (subsection ? ScopedSubsectionFallback() : null)) &&
             ReferenceEquals(selectedSource, anchorRow?.Source) &&
-            (selected is null ? EstimateGrid.SelectedItems.Count == 0 :
-                EstimateGrid.SelectedItems.Count == 1 && ReferenceEquals(EstimateGrid.CurrentItem, selected) &&
-                CommandSelectionCurrent([selected]));
+            (selected is null || ReferenceEquals(currentItem, EstimateGrid.CurrentItem));
         bool Current() => OwnerBeforeAdmission() && CanStartScopedSectionCreate(subsection);
         if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || !Current()) return;
 
@@ -146,7 +178,7 @@ public partial class EstimateView
                     bool RestoreOwner() => SameOwner() && visit == _scopedEstimateVisit &&
                         ReferenceEquals(window, Window.GetWindow(this)) && ReferenceEquals(source, EstimateGrid.ItemsSource) &&
                         ScopedInsertEditorMayFocus;
-                    var restore = outcome != PendingCellOutcome.Confirmed && displayedDraft is { } draft &&
+                    var restore = outcome != PendingCellOutcome.Confirmed && selection.Rows.Length == 1 && displayedDraft is { } draft &&
                         selected is not null && RestoreOwner() && EstimateGrid.SelectedItems.Count == 1 &&
                         ReferenceEquals(EstimateGrid.SelectedItem,draft) && ReferenceEquals(EstimateGrid.CurrentCell.Item,draft);
                     if (outcome != PendingCellOutcome.Confirmed && _scopedInsertFocus?.Operation == command.Intent.OperationId)

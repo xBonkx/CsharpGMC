@@ -117,10 +117,11 @@ public partial class EstimateView
             costVisits == (_materialsFeedVisit, _summaryFeedVisit, _totalsFeedVisit);
 
         void AddEstimateAction(string caption, RoutedEventHandler handler, string glyph, Func<bool, bool> scopedReady,
-            Func<string> reason, bool visible = true, bool scopedOnly = false, bool applicable = true)
+            Func<string> reason, bool visible = true, bool scopedOnly = false, bool applicable = true,
+            Func<bool>? legacyReady = null)
         {
             if (nonce is null && scopedOnly) return;
-            bool SourceReady() => applicable && (nonce is null ? Write(false) :
+            bool SourceReady() => applicable && (nonce is null ? (legacyReady?.Invoke() ?? Write(false)) :
                 ActionOriginCurrent() && scopedReady(actionMode != "estimate"));
             Add(caption, (s, args) =>
             {
@@ -138,7 +139,7 @@ public partial class EstimateView
                     }
                 }
                 handler(s, args);
-            }, glyph, SourceReady, visible, disabledReason: nonce is null ? null : reason);
+            }, glyph, SourceReady, visible, disabledReason: nonce is null && legacyReady is null ? null : reason);
         }
 
         Group("Документ");
@@ -236,15 +237,9 @@ public partial class EstimateView
         AddEstimateAction(_scopedExcelAppendOriginal is null ? "Проверить и загрузить строки из Excel…" : "Загрузить строки из файла Excel…",
             ImportFile_Click, "Upload", nav => CanRequestScopedExcelAppend(snapshot, nav),
             () => ScopedExcelAppendUnavailableReason(snapshot), kp, scopedOnly: true);
-        var specificationNonce = _scopedReadNonce;
-        var specificationVisit = _scopedEstimateVisit;
-        bool SpecificationMenuCurrent() => Current() && specificationNonce == _scopedReadNonce &&
-            specificationVisit == _scopedEstimateVisit;
-        Add(SpecificationUpdateCaption, (s, args) =>
-            {
-                if (SpecificationMenuCurrent()) SpecificationUpdate_Click(s, args);
-            }, "Upload", () => SpecificationMenuCurrent() && CanOpenSpecificationUpdate(), kp,
-            disabledReason: SpecificationUpdateUnavailableReason);
+        AddEstimateAction(SpecificationUpdateCaption, SpecificationUpdate_Click, "Upload",
+            nav => CanOpenSpecificationUpdate(nav), SpecificationUpdateUnavailableReason, kp,
+            legacyReady: () => SameVisit() && CanOpenSpecificationUpdate());
         Add("Отчёты по прежним изм. спецификации…", SpecHistory_Click, "History", Current);
         void AddCollapse(string caption, RoutedEventHandler handler, bool rectangularOnly = false, bool whole = false) =>
             AddEstimateAction(caption, handler, "Layers",

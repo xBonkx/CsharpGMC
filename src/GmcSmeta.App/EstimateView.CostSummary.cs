@@ -370,7 +370,7 @@ public partial class EstimateView
                 firstPaintRows = EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, 0, OpeningGridRows.RowHeightBound(grid));
             var offer = new TaskCompletionSource<(CostSummaryData Data, SqlWriteFeedCursor? Cursor, SummaryRow[] Rows)>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
-            var formatted = new TaskCompletionSource<IReadOnlyList<SummaryRow>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var formatted = new TaskCompletionSource<PreparedSummaryProjection>(TaskCreationOptions.RunContinuationsAsynchronously);
             var identityReadback = CaptureCostTabIdentityReadback(materials: false);
             var read = Task.Run(async () =>
             {
@@ -392,13 +392,18 @@ public partial class EstimateView
                             var checkpoint = CaptureSummaryRecoveryCheckpoint(conn, tx, ct, displayed, summaryBasis, observed);
                             void StartProjection(CostSummaryData data, CostSummaryAmounts.Snapshot? borrowedAmounts,SummaryRawProjection? raw)
                             {
-                                if (data.Rows.Count <= firstPaintRows || checkpoint.HistoryLost || !checkpoint.Cursor.IsCompletedContinuationOf(displayed)) return;
+                                if (checkpoint.HistoryLost || !checkpoint.Cursor.IsCompletedContinuationOf(displayed)) return;
                                 early = Task.Run(() =>
                                 {
                                     var exactCache = borrowedAmounts is null ? cache : cache with { Amounts = borrowedAmounts };
                                     var projection = PrepareSummaryProjection(data, options, previewToken, exactCache,
                                         rows => offer.TrySetResult((data, checkpoint.Cursor, rows)), firstPaintRows, openingPicker: true,rawSales:raw);
-                                    formatted.TrySetResult(projection.Result.Rows);
+                                    formatted.TrySetResult(projection);
+                                    // A small document or a narrow exact view may never
+                                    // fill the streaming prefix; its completed rows can
+                                    // still paint before the SQL edit witnesses.
+                                    if (HasNativeSummaryOpeningOwner(data) && !offer.Task.IsCompleted)
+                                        offer.TrySetResult((data, checkpoint.Cursor, projection.Result.Rows.Take(firstPaintRows).ToArray()));
                                     return projection;
                                 }, previewToken);
                             }
@@ -449,7 +454,7 @@ public partial class EstimateView
                 var prepared = PrepareSummaryProjection(data, options, token, cache,
                     previewView is null ? null : rows => offer.TrySetResult((data, null, rows)),
                     firstPaintRows, openingPicker: previewView is not null);
-                formatted.TrySetResult(prepared.Result.Rows);
+                formatted.TrySetResult(prepared);
                 return (Data: (CostSummaryData?)data, Revision: before, Missing: (CostMissingPriceIndex?)prepared.Missing,
                     Labels: (Dictionary<long, string>?)prepared.Input.Labels, Search: (CostSummarySearchIndex?)prepared.Input.Index,
                     Baseline: (CellWriteBaseline?)baseline, Prepared: (PreparedSummaryProjection?)prepared, Cursor: (SqlWriteFeedCursor?)null, Owned: (OwnedSummarySnapshot?)null, Kinds: (IReadOnlySet<string>?)null);
@@ -464,11 +469,12 @@ public partial class EstimateView
                     ReadCurrent() && OpeningContextCurrent(offered.Cursor) && ReferenceEquals(previewView, SummaryView) &&
                     previewView.IsVisible && ReferenceEquals(grid, SummaryGrid) && _costSummaryData is null &&
                     (!read.IsCompletedSuccessfully || ReferenceEquals(read.Result.Data, offered.Data));
-                async Task<IReadOnlyList<SummaryRow>> Full()
+                async Task<PreparedSummaryProjection> FullProjection()
                 {
                     await Task.WhenAny(formatted.Task, read);
-                    return formatted.Task.IsCompletedSuccessfully ? formatted.Task.Result : (await read).Prepared!.Result.Rows;
+                    return formatted.Task.IsCompletedSuccessfully ? formatted.Task.Result : (await read).Prepared!;
                 }
+                async Task<IReadOnlyList<SummaryRow>> Full() => (await FullProjection()).Result.Rows;
                 if (Current() && grid.ItemsSource is null &&
                     SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options))
                 {
@@ -492,7 +498,30 @@ public partial class EstimateView
                                 if (!(grid.RowHeight > 0) && Live() && lease.Source is ObservableCollection<SummaryRow> mounted &&
                                     !OpeningGridRows.TryTrimToViewport(grid, mounted, Live) && Live())
                                     ClearSummaryOpening();
-                                return await Full();
+                                var prepared = await FullProjection();
+                                // The whole financial fold, not the mounted viewport,
+                                // is ready before the native edit witnesses and tail.
+                                bool SameSource() => lease.Source is not null && ReferenceEquals(grid.ItemsSource, lease.Source) &&
+                                    ReferenceEquals(previewView, SummaryView);
+                                bool Painting() => Live() && SameSource() &&
+                                    ReferenceEquals(prepared.Input.Data, lease.Data) &&
+                                    ReferenceEquals(prepared.Result.AmountSnapshot.Data, lease.Data) &&
+                                    SummaryOptionsStillCurrent(prepared.RequestedOptions);
+                                if (Painting() && SameSummaryProjectionOptions(prepared.RequestedOptions, CaptureSummaryProjectionOptions()))
+                                {
+                                    HoldSummaryOpeningTiles(previewView, lease, SameSource);
+                                    var result = prepared.Result;
+                                    if (SummaryFillTiles(result.MCost, result.MSell, result.WCost, result.WSell,
+                                        prepared.Input.Data, result.Amounts, result.Filtered,
+                                        prepared.Missing.CountAny(CostMissingPrice.MaterialCost),
+                                        result.FoldedVisible ?? result.Shown, prepared.Input.Data.Rows.Count,
+                                        result.FoldedVisible.HasValue ? result.Shown : null, Painting) && Painting())
+                                    {
+                                        previewView.SummaryOpeningTiles.Visibility = Visibility.Visible;
+                                        StartupTrace.Mark("summary_opening_tiles_bound");
+                                    }
+                                }
+                                return prepared.Result.Rows;
                             }
                             var binding = BindOpeningRows(grid, prefix, Live, lease.Undo, Complete, () => lease.Retain,
                                 static rows => new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows), measuredPrefix: budget,
@@ -904,6 +933,27 @@ public partial class EstimateView
     }
 
     // ------------------------------------------------------------------ tiles
+    private static void HoldSummaryOpeningTiles(EstimateSummaryPanel view, SummaryOpening opening, Func<bool> sameSource)
+    {
+        // Match the exact read-only collection's rollback. A replacement
+        // authoritative view owns its figures and must never be overwritten.
+        TextBlock[] text = [view.SummaryTileMatValue, view.SummaryTileMatDetail,
+            view.SummaryTileWorkValue, view.SummaryTileWorkDetail, view.SummaryTileCostValue, view.SummaryTileCostDetail,
+            view.SummaryTileSellValue, view.SummaryTileSellDetail, view.SummaryTileMatMarginValue,
+            view.SummaryTileWorkMarginValue, view.SummaryNote];
+        var heldText = text.Select(block => block.Text).ToArray();
+        Border[] tips = [view.SummaryTileMat, view.SummaryTileWork, view.SummaryTileCost, view.SummaryTileSell];
+        var heldTips = tips.Select(tile => tile.ToolTip).ToArray();
+        var noteVisibility = view.SummaryNote.Visibility;
+        opening.Undo.Push(() =>
+        {
+            if (opening.Retain) return;
+            for (var i = 0; i < text.Length && sameSource(); i++) text[i].Text = heldText[i];
+            for (var i = 0; i < tips.Length && sameSource(); i++) tips[i].ToolTip = heldTips[i];
+            if (sameSource()) view.SummaryNote.Visibility = noteVisibility;
+        });
+    }
+
     private bool SummaryFillTiles(decimal mCost, decimal mSell, decimal wCost, decimal wSell,
         CostSummaryData data, CostSummaryAmounts amounts, bool filtered, int nNocost, int shownRows, int totalRows, int? matchingRows = null,
         Func<bool>? publicationCurrent = null,ContractTotals? provisionalContract=null)

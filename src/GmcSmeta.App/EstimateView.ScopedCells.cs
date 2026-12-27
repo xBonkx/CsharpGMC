@@ -2098,7 +2098,7 @@ public partial class EstimateView
     private bool FinishConfirmedCostIdleRow(DataGrid grid)
     {
         if(_serverConflict || _scopedUnresolved is not null || _saveError is not null || _scopedQueue?.Blocked==true ||
-            _visibleEstimateMode is not ("materials" or "summary") || _estimate is not {} document ||
+            _visibleEstimateMode is not ("materials" or "summary" or "totals") || _estimate is not {} document ||
             _scopedCursor is not {IsPartial:false} cursor || _scopedReadNonce is not {} nonce ||
             grid.ItemsSource is not {} source || !grid.IsLoaded || !grid.IsVisible ||
             grid.Items is not System.ComponentModel.IEditableCollectionView {IsAddingNew:false} items)return false;
@@ -2106,14 +2106,17 @@ public partial class EstimateView
         var row=items.IsEditingItem?items.CurrentEditItem:editor is not null?cell.Item:null;
         if(items.IsEditingItem && row is null || row is not null && !GridSelectionScope.IsCurrentRow(grid,row) ||
             editor is not null && (!ReferenceEquals(cell.Item,row) || !GridEditInteraction.HasAcceptedCurrentCellEdit(grid)))return false;
+        var totalsGrid = ReferenceEquals(grid, TotalsGrid);
         string? field=editor is not null && cell.Column is {} column ? ReferenceEquals(grid,SummaryGrid)
             ? ScopedSummaryNumericField(SummaryColumnKey(column))??ScopedSummaryIdentityTextField(SummaryColumnKey(column))
-            : ScopedMaterialsField(column.Header?.ToString()??"") : null;
+            : totalsGrid && row is TotalsRow total ? TotalsField(total.Key,column.SortMemberPath) :
+                ScopedMaterialsField(column.Header?.ToString()??"") : null;
         if(editor is not null && field is null)return false;
         var ids = row switch
         {
             SummaryRow summary when ReferenceEquals(grid,SummaryGrid) => summary.MemberIds,
             MaterialsRow material when ReferenceEquals(grid,MaterialsGrid) => material.IsGroup ? material.MemberIds : [material.PositionId],
+            TotalsRow _ when totalsGrid => [_contractId],
             _ => Array.Empty<long>()
         };
         if(row is not null && (ids.Length==0 || ids.Any(id=>id<=0)))return false;
@@ -2124,6 +2127,23 @@ public partial class EstimateView
             ReferenceEquals(editor,active) && grid.CurrentCell.Equals(cell) && GridEditInteraction.HasAcceptedCurrentCellEdit(grid);
         var mode=_visibleEstimateMode;var session=_scopedSession;var connection=_sqlConnectionString;
         var burst=_scopedCellBurst;var single=_scopedConfirmedReadback;
+        bool TotalsReceipt(SqlWritePreparedCommand command, SqlWriteReceipt receipt) =>
+            totalsGrid && mode == "totals" && _doc is { Kind: "kp", IsStage: false } &&
+            _scopedTotalsGridOriginal is { StageGroup: false } original && original.ContractId == _contractId &&
+            original.ProtocolEpoch == cursor.ProtocolEpoch && ReferenceEquals(_totalsFeedOwner, cursor) &&
+            _totalsPublishedCursor?.IsCompletedContinuationOf(cursor) == true &&
+            _totalsFeedObserved?.IsCompletedContinuationOf(_totalsPublishedCursor) == true &&
+            (original.LegalOwner is null && _doc.CompanyId is null ||
+                original.LegalOwner is { Kind: "kp", CompanyId: > 0, StageOf: null, AgreementId: null, BaseContractId: null } legal &&
+                    legal.CompanyId == _doc.CompanyId) &&
+            command.Adapter is SqlTotalsArticleCommand article && article.MatchesReadbackOwner(original) &&
+            command.Intent.AtomicGroupId is null && command.Intent.Changes is [var expected] &&
+            receipt.Changes is [var actual] && actual.Target == expected.Target && actual.Before.Equals(expected.Expected) &&
+            actual.After.Equals(expected.Desired) && actual.Target is { Entity: SqlWriteEntity.Contract } target &&
+            target.Id == _contractId && SqlTotalsArticlePolicy.TryFind(target.Field, out var kind) &&
+            !original.CanUseStageMoneyArticle(kind) && !original.CanUseParentMoneyArticle(kind) &&
+            (row is null || row is TotalsRow totalRow && (field is not null ? target.Field == field :
+                target.Field == TotalsField(totalRow.Key, "cost") || target.Field == TotalsField(totalRow.Key, "sell")));
         bool ConfirmedOwner()=>burst is not null
             ? ReferenceEquals(burst,_scopedCellBurst) && !burst.Running && burst.Next==burst.Accepted.Count &&
                 burst.Preparation.IsCompletedSuccessfully && burst.Pending.Count==0 &&
@@ -2131,15 +2151,17 @@ public partial class EstimateView
                 (burst.CostTabOwner?.Invoke()==true || CrossFinancialRootModeCurrent(burst,mode) ||
                     CurrentAcceptedCellTab is {} tab && ReferenceEquals(tab.Burst,burst) && tab.Mode==mode &&
                     ReferenceEquals(tab.Grid,grid) && ReferenceEquals(tab.Rows,source)) &&
-                burst.Accepted.Any(a=>SameMembers(a.Recovery.PositionIds) && (field is null || a.Field==field) && a.ConfirmedReceipt is {} own &&
+                burst.Accepted.Any(a=>a.ConfirmedReceipt is {} own && (totalsGrid ? TotalsReceipt(a.Command,own) :
+                        SameMembers(a.Recovery.PositionIds) && (field is null || a.Field==field)) &&
                     ScopedQueueIntentCurrent(a.Command,connection,nonce,cursor.ProtocolEpoch) && a.Completion.IsCompletedSuccessfully &&
                     ReferenceEquals(own,a.Completion.Result.ScopedResult?.Receipt) &&
                     SqlWriteReceipt.IsConfirmed(session,a.Command.Intent,a.Completion.Result.ScopedResult))
-            : _scopedCellBurst is null && mode=="summary" && SummaryDisplayOwnerCurrent &&
+            : _scopedCellBurst is null && (totalsGrid && mode=="totals" || mode=="summary" && SummaryDisplayOwnerCurrent) &&
                 single is {} ack && _scopedConfirmedReadback is {} live && ReferenceEquals(ack.Command,live.Command) &&
                 ReferenceEquals(ack.Receipt,live.Receipt) && ScopedQueueIntentCurrent(ack.Command,connection,nonce,cursor.ProtocolEpoch) &&
-                SameMembers(ack.Receipt.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position).Select(c=>c.Target.Id).Distinct()) &&
-                (field is null || ack.Receipt.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Field==field));
+                (totalsGrid ? TotalsReceipt(ack.Command,ack.Receipt) :
+                    SameMembers(ack.Receipt.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position).Select(c=>c.Target.Id).Distinct()) &&
+                    (field is null || ack.Receipt.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Field==field)));
         bool Current()=>!_detached && IsLoaded && _visibleEstimateMode==mode && session==_scopedSession &&
             ReferenceEquals(document,_estimate) && ReferenceEquals(cursor,_scopedCursor) && _scopedReadNonce==nonce && _sqlConnectionString==connection &&
             _saveAwaitingReadback && !_scopedWritePending && !_serverConflict && _scopedUnresolved is null && _saveError is null &&

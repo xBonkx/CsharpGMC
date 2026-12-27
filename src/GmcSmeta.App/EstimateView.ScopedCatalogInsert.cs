@@ -11,7 +11,7 @@ public partial class EstimateView
         (_scopedFirstSectionOriginal is { RequiresProtectedIdentity: true } ||
          _scopedPositionInsertOriginals?.Values.Any(section => section.RequiresProtectedIdentity) == true);
 
-    private async Task OpenScopedCatalogFromEstimateAsync()
+    private async Task OpenScopedCatalogFromEstimateAsync(bool browseOnly = false)
     {
         if (!CanOpenScopedCatalogFromEstimate() || _scopedReadNonce is not { } nonce ||
             _scopedCursor is not { IsPartial:false } displayed || Window.GetWindow(this) is not MainWindow shell)
@@ -41,7 +41,7 @@ public partial class EstimateView
         long? after=placement is { IsSystem:false } ? placement.Id : null;
         var firstSection=_scopedFirstSectionOriginal;
         SqlRootPositionInsertCommand.Original? section=null;
-        if (placement is not null && anchor is { IsVirtual:false, IsAreaSummary:false } && !anchor.Source.OutOfKp &&
+        if (!browseOnly && placement is not null && anchor is { IsVirtual:false, IsAreaSummary:false } && !anchor.Source.OutOfKp &&
             CanStartScopedPositionInsert(anchor) && originals?.TryGetValue(anchor.Source.SystemId,out var candidate)==true &&
             candidate.RequiresProtectedIdentity &&
             (after is null || candidate.Members?.Any(row => row.Id == after && row.ParentId is null && row.Outside == false) == true))
@@ -64,7 +64,7 @@ public partial class EstimateView
             !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
             _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind)==true;
         if (!Current()) return;
-        if (section is null && firstSection is not null && IsEmptyScopedDocument(estimate, firstSection))
+        if (!browseOnly && section is null && firstSection is not null && IsEmptyScopedDocument(estimate, firstSection))
         {
             await OpenScopedCatalogFirstSectionAsync(shell, connection, nonce, objectId, document, estimate,
                 displayed, firstSection, Current);

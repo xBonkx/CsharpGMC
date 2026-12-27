@@ -2648,6 +2648,7 @@ public partial class EstimateView : UserControl
                 if (_scopedReadNonce is not null)
                 {
                     UpdateUndoButtons();
+                    if (_visibleEstimateMode == "summary") SummaryUpdateTransferButton();
                     if (_inlineStagesOn) RefreshInlineStagesSelectionButtons();
                     CompleteFinancialRootPassiveParent();
                     CompleteCoveredContractActs();

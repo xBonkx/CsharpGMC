@@ -196,7 +196,7 @@ public partial class EstimateView
             if (document?.Locked == true)
                 return "Смета подписана и заблокирована.";
             if (_scopedReadNonce is not null)
-                return "Выберите систему или подраздел в обычном КП и дождитесь сохранения. Из этапа можно скопировать систему в другое обычное КП.";
+                return ScopedSystemSelectionIssue() ?? "Выберите систему или подраздел в обычном КП и дождитесь сохранения. Из этапа можно скопировать систему в другое обычное КП.";
             if (!canWrite)
                 return "Дождитесь сохранения или обновления сметы.";
             return "Выберите одну систему или её позицию.";
@@ -261,18 +261,30 @@ public partial class EstimateView
         bool CatalogReady() => catalogNonce == _scopedReadNonce && (catalogNonce is null
             ? CanWrite() && revision == _serverRevision
             : menuVisit == _scopedEstimateVisit && CanOpenScopedCatalogFromEstimate());
-        Add(catalogNonce is null || HasScopedCatalogInsertCapability ? "Из справочника…" : "Справочник (просмотр)…",
-            () => AddFromCatalog_Click(this, new RoutedEventArgs()),
-            ordinaryAnchor && CatalogReady() || catalogNonce is not null && emptyDocument && CatalogReady(),
-            "Ctrl+K", glyph: "Book", needsAnchor: !emptyDocument, writeGuard: CatalogReady);
-        Add("Добавить систему", () => AddSection_Click(this, new RoutedEventArgs()), _scopedReadNonce is not null ? CanStartScopedSystemCreate() : canWrite && (ordinaryAnchor || emptyDocument),
+        // Viewing prices/history needs only the live document owner. A block
+        // of real selected rows is not an insertion anchor; use the existing
+        // read-only catalog route explicitly, never select a row for the user.
+        var catalogBlockBrowse = catalogNonce is not null && allReal && selection.Length > 1;
+        Add(catalogNonce is null || !catalogBlockBrowse && HasScopedCatalogInsertCapability ? "Из справочника…" : "Справочник (просмотр)…",
+            async () =>
+            {
+                if(catalogBlockBrowse) await OpenScopedCatalogFromEstimateAsync(browseOnly:true);
+                else AddFromCatalog_Click(this, new RoutedEventArgs());
+            },
+            (ordinaryAnchor || catalogBlockBrowse || catalogNonce is not null && emptyDocument) && CatalogReady(),
+            "Ctrl+K", glyph: "Book", needsAnchor: !emptyDocument && !catalogBlockBrowse, writeGuard: CatalogReady);
+        var createSystem = Add("Добавить систему", () => AddSection_Click(this, new RoutedEventArgs()), _scopedReadNonce is not null ? CanStartScopedSystemCreate() : canWrite && (ordinaryAnchor || emptyDocument),
             "Ctrl+Shift+Insert", needsAnchor: false, glyph: "Layers",
             writeGuard: _scopedReadNonce is null ? null : CanStartScopedSystemCreate);
+        if (_scopedReadNonce is not null) ExplainDisabled(createSystem, ScopedSystemCreateUnavailableReason);
         if (realSelected)
-            Add("Добавить подраздел в систему", () => AddSubsection_Click(this, new RoutedEventArgs()),
+        {
+            var createSubsection = Add("Добавить подраздел в систему", () => AddSubsection_Click(this, new RoutedEventArgs()),
                 _scopedReadNonce is not null ? CanStartScopedSubsectionCreate() : canWrite && ordinaryAnchor,
-                "Ctrl+Alt+Insert", glyph: "Indent",
+                "Ctrl+Alt+Insert", needsAnchor: _scopedReadNonce is null, glyph: "Indent",
                 writeGuard: _scopedReadNonce is null ? null : CanStartScopedSubsectionCreate);
+            if (_scopedReadNonce is not null) ExplainDisabled(createSubsection, ScopedSystemCreateUnavailableReason);
+        }
         menu.Items.Add(new Separator());
         if (realSelected)
             Add(nSel > 1 ? $"Копировать строки ({nSel})" : "Копировать", CopySelectedRows,
@@ -317,13 +329,15 @@ public partial class EstimateView
             bool IndentReady(bool makeSub) => _scopedReadNonce is not null
                 ? CanStartScopedIndent(selected, makeSub)
                 : CanWrite() && CanPlaceEstimateRows && selection.Length == 1 && CanIndentRow(selected, makeSub);
-            if (selected.Source.ParentPositionId is null)
-                Add("Сделать комплектующим строки выше", () => _ = IndentSelectedAsync(true),
-                    IndentReady(true),
-                    "Ctrl+]", glyph: "Indent", writeGuard: () => IndentReady(true));
-            else
-                Add("Сделать обычной строкой", () => _ = IndentSelectedAsync(false),
-                    IndentReady(false), "Ctrl+[", glyph: "Outdent", writeGuard: () => IndentReady(false));
+            var makeComponent = selected.Source.ParentPositionId is null;
+            var indent = Add(makeComponent ? "Сделать комплектующим строки выше" : "Сделать обычной строкой",
+                () => _ = IndentSelectedAsync(makeComponent), IndentReady(makeComponent),
+                makeComponent ? "Ctrl+]" : "Ctrl+[", glyph: makeComponent ? "Indent" : "Outdent",
+                writeGuard: () => IndentReady(makeComponent));
+            ExplainDisabled(indent, () => selection.Length != 1
+                ? "Изменить вложенность можно только у одной строки. Снимите остальное выделение."
+                : document?.Locked == true ? "Смета подписана и заблокирована."
+                : "Вложенность недоступна для выбранной строки или текущего вида сметы. Выберите обычную позицию в порядке КП после завершения записи.");
             var toSections = Add("Превратить в раздел", () => ToSections_Click(this, new RoutedEventArgs()),
                 _scopedReadNonce is not null ? CanStartScopedPositionToSection(selection) :
                     canWrite && rootsOnly && selection.All(row => row.Source.SystemId == selected.Source.SystemId),
@@ -397,7 +411,8 @@ public partial class EstimateView
         {
             var copySystem = Add("Копировать систему…", () => CopySection_Click(this, new RoutedEventArgs()),
                 _scopedReadNonce is not null ? CanStartScopedSystemCopy(selected) :
-                    canWrite && ordinaryAnchor && CopySourceSystem(selected) is not null, glyph: "Copy",
+                    canWrite && ordinaryAnchor && CopySourceSystem(selected) is not null,
+                needsAnchor: _scopedReadNonce is null, glyph: "Copy",
                 writeGuard: _scopedReadNonce is null ? null : () => CanStartScopedSystemCopy(selected));
             ExplainDisabled(copySystem, CopySystemDisabledReason);
             if (selected is { IsSystem: true, IsVirtual: false })

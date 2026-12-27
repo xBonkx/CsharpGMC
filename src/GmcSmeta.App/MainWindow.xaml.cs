@@ -454,8 +454,8 @@ public partial class MainWindow : Window
             QueueDocumentSwitchRecovery(editing, source, doc, target);
             return;
         }
-        ShowNavigationRefusal(pending ? "Переход пока недоступен: правки ещё не сверены." :
-            "Завершите ввод в ячейке (Enter) или отмените его (Esc), затем выберите другой документ.");
+        if (pending || editing.HasCellRecovery) ReportScopedNavigationBlocked(editing);
+        else ShowNavigationRefusal(NavigationInputHint);
     }
 
     private void NavigationTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
@@ -468,9 +468,6 @@ public partial class MainWindow : Window
         CommandManager.InvalidateRequerySuggested();
         if ((node.Tag is not DocRow selected || selected.Id != _openDocumentId) && !CanLeaveScopedEstimate())
         {
-            ShowNavigationRefusal(PageHost.Content is EstimateView { HasCellRecovery: true }
-                ? "Есть несохранённые правки. После сверки откройте «Несохранённые правки…» в меню строки."
-                : StatusText.Text);
             QueueBlockedNavigationSelection(owner);
             return;
         }
@@ -501,7 +498,7 @@ public partial class MainWindow : Window
         if (ScopedShellNonce is null || PageHost.Content is not EstimateView editing ||
             editing.CanTransferDocument || editing.CanLeaveCleanOpening)
             return true;
-        StatusText.Text = "Завершите текущие правки и сверку перед переходом.";
+        ReportScopedNavigationBlocked(editing);
         return false;
     }
 
@@ -1926,6 +1923,7 @@ public partial class MainWindow : Window
                 if (focusPosition is int position) current.FocusPositionFromSearch(position);
                 return;
             }
+            if (!CanLeaveScopedEstimate()) return;
             try
             {
                 var target = _docs.FirstOrDefault(d => d.Id == contractId);

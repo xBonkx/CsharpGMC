@@ -74,6 +74,26 @@ public partial class MainWindow
         NavigationRefusal.Visibility = Visibility.Visible;
     }
 
+    private const string NavigationInputHint =
+        "Завершите ввод в ячейке (Enter) или отмените его (Esc), затем выберите другой документ.";
+
+    // Ordinary pending work is not an error. Keep the transfer fence and the
+    // actionable recovery report, but do not publish a persistent waiting banner.
+    private void ReportScopedNavigationBlocked(EstimateView editor)
+    {
+        StartupTrace.Sample("scoped_navigation_blocked",
+            (editor.HasUnsettledCacheWrites ? 1 : 0) | (editor.HasDocumentSwitchInput ? 2 : 0) |
+            (editor.HasNestedCacheActivity ? 4 : 0) | (editor.CacheReadOrWriteInProgress ? 8 : 0) |
+            (editor.HasCellRecovery ? 16 : 0));
+        if (editor.HasCellRecovery)
+            ShowNavigationRefusal("Есть несохранённые правки. После сверки откройте «Несохранённые правки…» в меню строки.");
+        else if (editor.HasUnsettledCacheWrites && NavigationRefusal.Text == NavigationInputHint)
+        {
+            NavigationRefusal.Visibility = Visibility.Collapsed;
+            if (StatusText.Text == NavigationInputHint) StatusText.Text = "";
+        }
+    }
+
     // Only the explicit document-header click enters this route. Never show a
     // modal from a background recovery or from WPF selection/focus notifications.
     private void QueueDocumentSwitchRecovery(EstimateView editor, DocRow source, DocRow destination, TreeViewItem target)

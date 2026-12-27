@@ -811,6 +811,17 @@ public partial class EstimateView
     };
 
     // ------------------------------------------------------------------ editing
+    private static bool TryReadTotalsInput(string raw, string field, out decimal? value, out string? error)
+    {
+        var text = raw.Trim().Replace("₽", "").Trim();
+        value = text.Length == 0 ? (decimal?)null : NumberText.Parse(text);
+        error = text.Length > 0 && value is null ? "Недопустимое число: " + text :
+            value < 0m ? "Отрицательные расходы или суммы недопустимы." : null;
+        // Client amounts are never unknown; costs retain their native NULL.
+        if (value is null && field is "pnr_amount" or "transport_amount") value = 0m;
+        return error is null;
+    }
+
     private void TotalsGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         // A refused second editor must not invalidate the accepted input
@@ -841,6 +852,7 @@ public partial class EstimateView
         if (row.CanEdit(column) && CanEditTotalsArticle(row.Key, column))
         {
             if (sender is DataGrid grid) _totalsTransportInput = CaptureTotalsTransportInput(grid, row, e.Column);
+            if (_scopedReadNonce is not null && _totalsTransportInput is null) e.Cancel = true;
             return;
         }
         if (column == "sell" && (row.Key is "pnr" or "trans" or "smr"))
@@ -853,65 +865,120 @@ public partial class EstimateView
         if (sender is not DataGrid grid) return;
         if (_totalsTransportInput is not null || e.EditingElement.Tag is TotalsTransportInput)
             e.EditingElement.Tag = _totalsTransportInput;
-        if (e.Row.Item is TotalsRow row && PendingArticlePredecessor(row,e.Column.SortMemberPath) is { } previous &&
-            GridEditInteraction.FindTextEditor(e.EditingElement) is { } editor)
+        var previous = e.Row.Item is TotalsRow row ? PendingArticlePredecessor(row,e.Column.SortMemberPath) : null;
+        if (previous is not null && GridEditInteraction.FindTextEditor(e.EditingElement) is { } editor)
             editor.Text = previous.Recovery.Input;
+        var captured = _totalsTransportInput;
+        _totalsEditorOrigins.Remember(captured, captured?.Row, captured?.Column, e);
+        if (captured is not null && ReferenceEquals(captured.Row, e.Row.Item) && ReferenceEquals(captured.Column, e.Column))
+            captured.OpenInput = previous?.Recovery.Input ??
+                (e.Column.SortMemberPath == "cost" ? captured.Row.CostRaw : captured.Row.SellRaw);
         GridEditInteraction.FocusTextEditor(grid, e);
     }
 
     private void TotalsGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
         using var inputTiming = GridEditInteraction.MeasureCellCommit(sender, e);
+        if (sender is DataGrid accepted && GridEditInteraction.TryFinishAcceptedCellEdit(accepted, e)) return;
+        var editor = GridEditInteraction.FindTextEditor(e.EditingElement);
+        var origin = _totalsEditorOrigins.Original(e, editor);
+        void Resolved(string input)
+        {
+            e.Cancel = false;
+            if (sender is DataGrid grid && editor?.Text == input)
+                GridEditInteraction.MarkAcceptedCellEdit(grid, e);
+        }
+        bool RecoverRetired(string reason)
+        {
+            if (origin is null || editor is null || !ResolveRetiredTotalsEditor(origin, editor.Text, reason)) return false;
+            Resolved(editor.Text);
+            if (ReferenceEquals(origin, _totalsTransportInput)) _totalsTransportInput = null;
+            return true;
+        }
         if (e.EditAction != DataGridEditAction.Commit)
         {
-            if (ReferenceEquals(e.EditingElement.Tag, _totalsTransportInput)) _totalsTransportInput = null;
+            if (origin is not null && ReferenceEquals(origin, _totalsTransportInput) ||
+                origin is null && ReferenceEquals(e.EditingElement.Tag, _totalsTransportInput)) _totalsTransportInput = null;
             return;
         }
-        if (!TotalsSnapshotReady) { e.Cancel = true; return; }
+        if (sender is DataGrid owningGrid && origin is not null)
+        {
+            var visit = _totalsFeedVisit;
+            GridEditInteraction.FinishRowAfterCellEdit(owningGrid, e, DispatcherPriority.Loaded,
+                () => !_detached && visit == _totalsFeedVisit && ReferenceEquals(owningGrid, TotalsGrid));
+        }
+        if (origin is not null && (!ReferenceEquals(origin, _totalsTransportInput) || origin.HandedOffInput is not null))
+        {
+            e.Cancel = !RecoverRetired("Правка не отправлена: исходный редактор Итогов был заменён.");
+            return;
+        }
+        bool RecoverOwnerChange() => origin is { Standalone: true } &&
+            !TotalsEditorSnapshotCurrent(origin) && RecoverRetired("Правка не отправлена: исходная статья Итогов изменилась во время ввода.");
+        bool RecoverTerminal() => origin is not null && editor is not null && CompleteIdleTotalsArticleLane(origin) &&
+            TryReadTotalsInput(editor.Text, SqlTotalsArticlePolicy.Column(origin.Article), out _, out _) &&
+            RecoverRetired("Правка не отправлена: ожидается сверка предыдущей статьи Итогов.");
+        if (!TotalsSnapshotReady) { e.Cancel = !(RecoverOwnerChange() || RecoverTerminal()); return; }
         if (e.Row.Item is not TotalsRow row || TotalsGrid?.Items.Contains(row) != true)
-        { e.Cancel = true; return; }
-        var editor = GridEditInteraction.FindTextEditor(e.EditingElement);
+        { e.Cancel = !RecoverOwnerChange(); return; }
         if (editor is null) return;
         var column = e.Column.SortMemberPath ?? "";
-        var transport = e.EditingElement.Tag as TotalsTransportInput;
-        if (_scopedReadNonce is not null || transport is not null)
+        // The Tag remains the existing current-editor proof if the template
+        // was prepared before its TextBox had a realized DataContext. It is
+        // never used to recover a retired editor without the exact origin.
+        var transport = origin ?? (!_totalsEditorOrigins.Contains(editor) ? e.EditingElement.Tag as TotalsTransportInput : null);
+        if (_scopedReadNonce is not null || transport is not null || _totalsEditorOrigins.Contains(editor) ||
+            e.EditingElement.Tag is TotalsTransportInput)
         {
             if (transport is null || !ReferenceEquals(transport, _totalsTransportInput) ||
                 !ReferenceEquals(transport.Row, row) || !ReferenceEquals(transport.Column, e.Column) ||
                 !ReferenceEquals(e.Column.GetCellContent(row), e.EditingElement) || !transport.Current())
-            { e.Cancel = true; return; }
-            if (sender is DataGrid grid)
+            { e.Cancel = !(RecoverOwnerChange() || RecoverTerminal()); return; }
+            if (origin is null && sender is DataGrid grid)
             {
-                // A same-row move ends the cell but not WPF's row transaction.
                 var visit = _totalsFeedVisit;
                 GridEditInteraction.FinishRowAfterCellEdit(grid, e, DispatcherPriority.Loaded,
-                    () => !_detached && visit == _totalsFeedVisit && ReferenceEquals(grid, TotalsGrid) &&
-                        ReferenceEquals(transport, _totalsTransportInput));
+                    () => !_detached && visit == _totalsFeedVisit && ReferenceEquals(grid, TotalsGrid));
             }
         }
-        var text = editor.Text.Trim().Replace("₽", "").Trim();
-        if (!row.CanEdit(column) || !CanEditTotalsArticle(row.Key, column)) { e.Cancel = true; return; }
-        if (editor.Text == (PendingArticlePredecessor(row,column)?.Recovery.Input ?? (column == "cost" ? row.CostRaw : row.SellRaw))) return;
+        if (!row.CanEdit(column) || !CanEditTotalsArticle(row.Key, column)) { e.Cancel = !(RecoverOwnerChange() || RecoverTerminal()); return; }
+        if (editor.Text == ((transport is { Standalone: true } ? transport.OpenInput : null) ??
+                PendingArticlePredecessor(row,column)?.Recovery.Input ?? (column == "cost" ? row.CostRaw : row.SellRaw)))
+        {
+            if (transport is { Standalone: true }) { transport.HandedOffInput = editor.Text; Resolved(editor.Text); }
+            return;
+        }
 
         var field = TotalsField(row.Key, column);
         if (field.Length == 0) return;
 
-        var value = text.Length == 0 ? (decimal?)null : NumberText.Parse(text);
-        if (text.Length > 0 && value is null)
+        if (!TryReadTotalsInput(editor.Text, field, out var value, out var error))
         {
-            SetStatus("Недопустимое число: " + text, true);
+            SetStatus(error!, true);
             e.Cancel = true;
             return;
         }
-        // суммы клиенту не бывают «неизвестны» (cost_totals_view._changed)
-        if (value is null && field is "pnr_amount" or "transport_amount")
-            value = 0m;
-        if (value < 0m)
+        var raw = editor.Text;
+        void HandedOff()
         {
-            SetStatus("Отрицательные расходы или суммы недопустимы.", true);
-            e.Cancel = true;
-            return;
+            if (transport is null) return;
+            transport.HandedOffInput = raw;
+            Resolved(raw);
         }
-        _ = TotalsCommitAsync(row.Key, column, field, value, editor.Text, transport);
+        if (transport is { Direct: true } && TotalsArticleBurstField(row, column))
+        {
+            try
+            {
+                var proof = CaptureProvenTotalsArticle(transport, column);
+                if (TrySubmitTotalsArticle(transport, column, field, value, raw, proof, HandedOff)) return;
+            }
+            catch (Exception ex)
+            {
+                e.Cancel = transport.HandedOffInput != raw && !RecoverRetired("Правка не отправлена: " + ex.Message);
+                return;
+            }
+            if (_scopedCellBurst is not null) { e.Cancel = !(RecoverOwnerChange() || RecoverTerminal()); return; }
+            // Unsupported first input retains the existing protected single-command route.
+        }
+        _ = TotalsCommitAsync(row.Key, column, field, value, raw, transport, transport is { Standalone: true } ? HandedOff : null);
     }
 }

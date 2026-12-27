@@ -13,7 +13,7 @@ public partial class EstimateView
         _scopedCursor is { IsPartial: false } && _scopedStructureIdentity is { } owner &&
         SqlSystemCopyCommand.Supports(owner) && _scopedFeedKinds?.Contains(SqlSystemCopyCommand.FixtureKind) == true &&
         ScopedStructureContextReady(snapshot) && ScopedOrderViewReady && !HasNestedCacheActivity &&
-        row is not null && CommandSelectionCurrent([row]) && CopySourceSystem(row) is { } system &&
+        row is not null && CaptureScopedSystemSelection(row) is not null && CopySourceSystem(row) is { } system &&
         (owner.StageOf is null || Window.GetWindow(this) is MainWindow shell &&
             shell.ScopedSystemCopyDestinations(_doc, this).Length != 0) &&
         SqlSystemCopyCommand.SupportsPlainSystem(snapshot, system.Source.SystemId);
@@ -21,10 +21,15 @@ public partial class EstimateView
     private async Task CopyScopedSystemAsync()
     {
         var row = EstimateGrid.SelectedItem as EditableEstimateRow;
-        if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || !CanStartScopedSystemCopy(row) ||
+        if (CaptureScopedSystemSelection(row) is not { } selection || !GridEditInteraction.TryCommitEditor(EstimateGrid) ||
+            !ScopedSystemSelectionCurrent(selection) || !CanStartScopedSystemCopy(row) ||
             _estimate is not { } snapshot || _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
             _scopedStructureIdentity is not { } owner || CopySourceSystem(row) is not { } source ||
-            Window.GetWindow(this) is not { } window) return;
+            Window.GetWindow(this) is not { } window)
+        {
+            SetStatus(ScopedSystemSelectionIssue() ?? "Для копирования нужна доступная система и завершённое сохранение.", true);
+            return;
+        }
         var sourceId = source.Source.SystemId;
         var visit = _scopedEstimateVisit;
         var connection = _sqlConnectionString;
@@ -37,7 +42,8 @@ public partial class EstimateView
             _visibleEstimateMode == "estimate" && !_inlineStagesOn && !_serverConflict &&
             _publishedEstimateRevision == _serverRevision && EstimateWriteStateCurrent() &&
             !HasActiveEstimateEdit() && !HasNestedCacheActivity && ScopedOrderViewReady &&
-            row is not null && CommandSelectionCurrent([row]) && ReferenceEquals(source, CopySourceSystem(row));
+            ScopedSystemSelectionCurrent(selection) && source.Source.SystemId == sourceId &&
+            ReferenceEquals(source, CopySourceSystem(row));
 
         Action<PendingCellOutcome>? settle = null;
         var outcome = PendingCellOutcome.Rejected;

@@ -10,11 +10,11 @@ public partial class EstimateView
 {
     private bool _specificationUpdateOpening;
 
-    private bool CanOpenSpecificationUpdate() =>
+    private bool CanOpenSpecificationUpdate(bool forMenuNavigation = false) =>
         _isKp && !_doc.IsStage && !_doc.StageRest &&
         !_specificationUpdateOpening && CanTransferDocument &&
         (_scopedReadNonce is null ? CanAppendImport(_serverRevision) :
-            _estimate is { } snapshot && CanCompareScopedSpecification(snapshot));
+            _estimate is { } snapshot && CanCompareScopedSpecification(snapshot, forMenuNavigation));
 
     private string SpecificationUpdateCaption => _scopedReadNonce is null
         ? "Актуализировать из спецификации…" : "Сравнить КП со спецификацией Excel…";
@@ -25,8 +25,8 @@ public partial class EstimateView
             ? "Сравнение доступно только для обычного открытого КП без этапов, связанных документов и блокировки."
             : "Завершите редактирование и дождитесь сверки КП, затем повторите сравнение.";
 
-    private bool CanCompareScopedSpecification(EstimateDocument snapshot) =>
-        ScopedEstimateReady(snapshot) && _visibleEstimateMode == "estimate" && EstimateTablePanel.IsVisible &&
+    private bool CanCompareScopedSpecification(EstimateDocument snapshot, bool forMenuNavigation = false) =>
+        ScopedEstimateReady(snapshot) && EstimateActionSurface(forMenuNavigation) &&
         !_inlineStagesOn && EstimateWriteStateCurrent() && !HasActiveEstimateEdit() && !_doc.IsKpArchived &&
         _scopedStructureIdentity is { } identity && identity.ContractId == _contractId &&
         identity.ObjectId == _objectId && identity.CompanyId == _doc.CompanyId &&

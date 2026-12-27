@@ -95,7 +95,7 @@ public partial class MainWindow
         var nonce = ScopedShellNonce;
         if (nonce is not null && PageHost.Content is EstimateView editing && !editing.CanTransferDocument)
         {
-            StatusText.Text = "Завершите текущие правки и сверку перед переходом.";
+            ReportScopedNavigationBlocked(editing);
             return;
         }
         ActivateDocumentsWorkspace();
