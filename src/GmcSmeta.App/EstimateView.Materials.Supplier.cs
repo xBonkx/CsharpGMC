@@ -367,28 +367,41 @@ public partial class EstimateView
     // existing components. System/supplier headers remain inadmissible.
     private long[] ScopedMaterialsSupplierSelectedIds() => MaterialsClearIds("supplier", null);
 
-    // Explicit independent company roots retain their exact native supplier
-    // role in every presentation. For a mixed creation/reassignment, only the
-    // KP rectangle is admitted; it owns no supplier-dependent group.
+    // Explicit roots and complete same-name/unit groups retain the same native
+    // supplier roles. Supplier-dependent groups need a different transition
+    // proof, so their first/mixed creation remains outside this selector.
     private bool ScopedMaterialsCompanyFirstBatch(ScopedMaterialsSupplierBasis basis, MaterialsRow[] rows, long[] ids)
     {
         if (_materialsMode is not ("kp" or "same" or "sup" or "sup_same") ||
             _doc is not { Kind: "kp", CompanyId: > 0, Locked: false, IsStage: false, StageRest: false, BaseContractId: null } ||
             basis is not { Locked: false, CanCreateSupplierRow: true, Directory: not null } ||
-            rows.Length == 0 || rows.Length != ids.Length || !ids.Any(basis.Absent.ContainsKey)) return false;
+            rows.Length == 0 || !ids.Any(basis.Absent.ContainsKey)) return false;
         var company = _doc.CompanyId;
         var mixed = ids.Any(basis.Originals.ContainsKey);
-        if (mixed && _materialsMode != "kp") return false;
-        return rows.All(row => row is { IsGroup: false, IsSub: false, IsSystemHeader: false, IsWork: false, HasChildren: false,
-                Source: { ParentId: null, Work: false, IsAreaSummary: false } source } &&
-            row.PositionId == source.Id &&
+        bool Eligible(CostMaterialsPosition source) => source is { ParentId: null, Work: false, IsAreaSummary: false } &&
             (source is { NativeProcurementId: null, Supplier.Length: 0, Fact: null } &&
                 basis.Absent.TryGetValue(source.Id, out var absent) &&
                 absent is { ParentId: null, Locked: false, OrdinaryRootForm: "" or "kp" } && absent.MaterialCompanyId == company ||
              mixed && source.NativeProcurementId is > 0 &&
                 basis.Originals.TryGetValue(source.Id, out var existing) && existing.ProcurementId == source.NativeProcurementId &&
                 existing is { NativeParentId: null, LegalOwner: null, LegalBase: null, LegalOutOfKp: not true, DocumentLocked: false,
-                    Identity.StageSourceId: null, Identity.Form.Value: "" or "kp" } && existing.MaterialCompanyId == company));
+                    Identity.StageSourceId: null, Identity.Form.Value: "" or "kp" } && existing.MaterialCompanyId == company);
+
+        if (_materialsMode == "same" && rows.All(row => row is { IsGroup: true, IsSub: false, IsSystemHeader: false, IsWork: false }))
+        {
+            // The common group target proof below checks unfiltered membership;
+            // this pass only verifies the native role of every actual member.
+            var members = rows.SelectMany(row => row.MemberIds).ToArray();
+            var selected = ids.ToHashSet();
+            return members.Length == ids.Length && selected.SetEquals(members) &&
+                SqlMaterialSupplierCreateCommand.FitsCreationScope(0, ids.Length, companyOwner: true) &&
+                !_materialsById.Values.Any(p => p.ParentId is long parent && selected.Contains(parent)) &&
+                members.All(id => _materialsById.TryGetValue(id, out var source) && Eligible(source));
+        }
+        if (mixed && _materialsMode != "kp") return false;
+        return rows.Length == ids.Length && rows.All(row => row is { IsGroup: false, IsSub: false,
+            IsSystemHeader: false, IsWork: false, HasChildren: false, Source: { } source } &&
+            row.PositionId == source.Id && Eligible(source));
     }
 
     private static bool ScopedMaterialsIndependentComponent(ScopedMaterialsSupplierBasis basis, long id) =>
@@ -576,7 +589,7 @@ public partial class EstimateView
     {
         var grouped = groupKey.HasValue || MultipleMaterialsSupplierGroups(selection, ids);
         var company = _doc?.CompanyId;
-        var companyMixed = company is > 0 && !grouped && _materialsMode == "kp" &&
+        var companyMixed = company is > 0 && (grouped || _materialsMode == "kp") &&
             ScopedMaterialsCompanyFirstBatch(basis, selection, ids);
         var markup = companyMixed ? null : _scopedMaterialsMarkup;
         if ((!grouped && (_materialsMode is not ("kp" or "sup" or "same") || selection.Length != ids.Length)) ||
@@ -630,7 +643,8 @@ public partial class EstimateView
     private (string Name, string Unit)? ScopedMaterialsReassignmentGroup(ScopedMaterialsSupplierBasis basis,
         MaterialsRow[] selection, long[] ids, bool firstGroup = false) => _materialsMode == "same" &&
         selection is [{ IsGroup: true, IsSystemHeader: false, IsSub: false } group] &&
-        ScopedMaterialsSupplierTargets(group, basis.Cursor, firstGroup) is { } complete && complete.SequenceEqual(ids)
+        ScopedMaterialsSupplierTargets(group, basis.Cursor, firstGroup,
+            companyBatch: firstGroup && ScopedMaterialsCompanyFirstBatch(basis, selection, ids)) is { } complete && complete.SequenceEqual(ids)
         ? (group.Name, group.Unit) : null;
 
     // This temporary ItemsSource has NO MaterialsRow items. Even a re-entrant command
@@ -955,10 +969,15 @@ public partial class EstimateView
                 ScopedMaterialsSupplierActionSelection(ids) is not { } current ||
                 !current.SequenceEqual(selection, ReferenceEqualityComparer.Instance))
                 throw new SqlWriteDependencyException("Выбор или данные изменились. Повторите действие.");
-            bool GroupsCurrent() => groupKeys is null || MultipleMaterialsSupplierGroups(selection, ids) &&
-                ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids) &&
-                selection.Select(row => (row.Name, row.Unit)).SequenceEqual(groupKeys) &&
-                selection.All(row => ScopedMaterialsSupplierTargets(row, basis.Cursor, firstGroup: true) is not null);
+            bool GroupsCurrent()
+            {
+                if (groupKeys is null) return true;
+                var companyGroup = ScopedMaterialsCompanyFirstBatch(basis, selection, ids);
+                return MultipleMaterialsSupplierGroups(selection, ids) && ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids) &&
+                    selection.Select(row => (row.Name, row.Unit)).SequenceEqual(groupKeys) &&
+                    selection.All(row => ScopedMaterialsSupplierTargets(row, basis.Cursor, firstGroup: true,
+                        companyBatch: companyGroup) is not null);
+            }
             if (ordinaryComponentBatch)
             {
                 if (!ScopedMaterialsOrdinaryComponentBatch(basis, ids, current))

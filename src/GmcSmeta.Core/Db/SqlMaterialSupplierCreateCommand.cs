@@ -131,11 +131,12 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             throw new SqlWriteDependencyException("Недопустимый размер группы первого назначения.");
         var targets = selection.OrderBy(row => row.PositionId).ToArray();
         var first = targets[0];
-        // Company creation is limited to explicit independent roots, either
-        // a captured directory choice or a validated name, never both. No
-        // grouped, component, Summary or mixed route may borrow this authority.
+        // A company Materials creation owns independent roots; the existing
+        // same-group selector additionally proves its complete membership.
         var companyBatch = first.MaterialCompanyId is > 0 && (choice is not null) != (name is not null) &&
-            summaryName is null && summaryCatalogs is null && groupKey is null && sameGroups is null;
+            summaryName is null && summaryCatalogs is null;
+        if (companyBatch && !FitsCreationScope(0, targets.Length, companyOwner: true))
+            throw new SqlWriteDependencyException("Недоступен полный состав закупок выделенных строк.");
         if (targets.Select(row => row.PositionId).Distinct().Count() != targets.Length ||
             targets.Any(row => row.ContractId != first.ContractId || row.ObjectId != first.ObjectId ||
                 row.ProtocolEpoch != first.ProtocolEpoch || choice is not null && choice.ProtocolEpoch != first.ProtocolEpoch ||
@@ -1433,7 +1434,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     // and all terminal reads must use the exact supplier from the journal.
     private bool UnresolvedCompanyForward => original.MaterialCompanyId is > 0 &&
         previous is null && !delete && selected is null && requestedName is { Length: > 0 } &&
-        materialGroup is null && !procurementAssignment &&
+        (materialGroup is null or { IsOwnedMaterials: true, Mode: SqlCostGroupMode.Same }) && !procurementAssignment &&
         (!summaryLeaves && rows.Length == 0 || IsCompanyMaterialMixed);
 
     internal bool UnresolvedCompanyBatchForward => UnresolvedCompanyForward && createTargets.Length > 1;

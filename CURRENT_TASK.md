@@ -2,6 +2,8 @@
 
 **Актуальная цель (указание владельца 27.12 18:37):** P0 №01 — все штатные цены/ячейки и группы КП, Материалов, Сводной мгновенно, без ложных блокировок и ожидания SQL. [S1_START](docs/S1_START.md): единая FIFO, допуск по реальным зависимостям, не отдельные pair-маршруты; Текущий проход — КС №01.4.11–13, затем открытые TODO по указанию владельца. Оперативная очередь 01.4.01–01.4.13 в S1_START. Совместные правки, signed docs, own Undo и неизвестный COMMIT не ослаблять; рабочую БД, release и версию не трогать. Владелец при обкатке СМР не ловит зависаний; после текущего исправления перейти к КС №01.4.11–13 и затем к любым открытым TODO. Рабочие обычные ячейки не переделывать ради унификации.
 
+- 27.12 19:02 — [A1960](docs/S1_ACCEPT_A1000.md#s01-accept-a1960): company exact Same groups supplier, common context menu selection/lookup, 3 N/A BAR rows to existing archive, no new DONE. Live separately.
+
 - 27.12 18:53 — [A1959](docs/S1_ACCEPT_A1000.md#s01-accept-a1959): company mixed supplier explicit KP roots existing+absent one native atomic writer, no markup dependency; 05.1 three exact extra-read cases removed in code. User live acceptance pending.
 
 - 27.12 18:45 — [A1958](docs/S1_ACCEPT_A1000.md#s01-accept-a1958): КС exact accepted note covered transition, ordinary quantity unrelated formula reverse proof + shared editor handoff, DS text narrow CAS; Materials live supplier menu/color first company physical path (mixed/complete group remains). Live отдельно.

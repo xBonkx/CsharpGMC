@@ -89,16 +89,18 @@ public partial class EstimateView
         var document = _estimate;
         var contractId = _contractId;
         var connection = _sqlConnectionString;
+        bool RealRowsPresent() => selection.Length <= 32
+            ? selection.All(row => row.IsVirtual || _rows.Contains(row))
+            : GridRowSequence.MissingReferences(_rows, selection.Where(row => !row.IsVirtual).ToArray()) is null;
         bool SelectionCurrent() => menuVisit == _scopedEstimateVisit && !_detached && IsLoaded && IsEnabled && ReferenceEquals(document, _estimate) &&
             _visibleEstimateMode == "estimate" && contractId == _contractId && connection == _sqlConnectionString &&
             ReferenceEquals(primary, EstimateGrid.SelectedItem) &&
             ContextMenuTarget.MenuScopeCurrent(EstimateGrid, selection, selected) &&
-            selection.All(row => row.IsVirtual || _rows.Contains(row));
+            RealRowsPresent();
         bool CanWrite() => CanAppendImport(revision) && !HasUnsettledCacheWrites;
         var canWrite = CanWrite();
         var realSelected = selected is { IsVirtual: false } && _rows.Contains(selected);
-        var allReal = selection.Length > 0 && selection.All(row =>
-            !row.IsVirtual && _rows.Contains(row));
+        var allReal = selection.Length > 0 && selection.All(row => !row.IsVirtual) && RealRowsPresent();
         var nSel = selection.Count(r => !r.IsVirtual);
         var singleReal = realSelected && allReal && selection.Length == 1;
         var positionsOnly = allReal && selection.All(row => !row.IsSystem && !row.IsAreaSummary && row.Id > 0);

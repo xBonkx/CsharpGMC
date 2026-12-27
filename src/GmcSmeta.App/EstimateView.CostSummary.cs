@@ -2852,7 +2852,7 @@ public partial class EstimateView
         var selectedRows = GridSelectionScope.Rows(SummaryGrid);
         var ids = SummarySelectedIds(selectedRows);
         var selection = selectedRows.OfType<SummaryRow>().ToArray();
-        var supplierIds = _scopedReadNonce is null ? SummarySupplierIds() : Array.Empty<long>();
+        var supplierIds = _scopedReadNonce is null ? SummarySupplierIds(selectedRows) : Array.Empty<long>();
         var supplierBatch = CaptureScopedSummarySupplierSelection(selection);
         var contractId = _contractId;
         var revision = _summaryRevision;
@@ -2884,9 +2884,10 @@ public partial class EstimateView
             return;
         }
         var menu = new ContextMenu();
+        var scopedMarkupReady = nonce is not null && ScopedSummaryMarkupReady(ids, allRows: false, capturedRows: selectedRows);
         // The Python action has no icon.
         var item = new MenuItem { Header = "Наценка на СМР…", IsEnabled = _estimate?.Locked == false &&
-            (nonce is null || ScopedSummaryMarkupReady(ids, allRows: false)) };
+            (nonce is null || scopedMarkupReady) };
         item.Click += (_, _) =>
         {
             if (SummarySnapshotReady && _estimate?.Locked == false &&
@@ -2896,8 +2897,7 @@ public partial class EstimateView
         };
         if (ids.Count > 0) menu.Items.Add(item);
         if (supplierMarkup is not null) menu.Items.Add(supplierMarkup);
-        if (nonce is not null && _scopedSummaryFinancial is { } fillBasis &&
-            ScopedSummaryMarkupReady(ids, allRows: false) &&
+        if (scopedMarkupReady && _scopedSummaryFinancial is { } fillBasis &&
             ScopedSummaryFillEmptyMarkupScope(selection, ids.Count, fillBasis.Original) &&
             EmptySummaryWorkSellTargets(fillBasis.Original, ids).Any())
         {
@@ -2959,8 +2959,8 @@ public partial class EstimateView
         ContextMenuTarget.OpenRowMenu(SummaryGrid, e, menu);
     }
 
-    private long[] SummarySupplierIds() =>
-        SummaryCommandPolicy.SupplierTargetIds(GridSelectionScope.Rows(SummaryGrid)
+    private long[] SummarySupplierIds(IEnumerable<object>? capturedRows=null) =>
+        SummaryCommandPolicy.SupplierTargetIds((capturedRows ?? GridSelectionScope.Rows(SummaryGrid))
             .Select(item => item is SummaryRow row
                 ? (row.Kind, (IReadOnlyList<long>)row.MemberIds)
                 : ("", (IReadOnlyList<long>)Array.Empty<long>())));
@@ -3045,17 +3045,18 @@ public partial class EstimateView
             ids.SetEquals(SummarySelectedIds(current));
     }
 
-    private bool ScopedSummaryMarkupReady(IReadOnlyList<long> ids, bool allRows)
+    private bool ScopedSummaryMarkupReady(IReadOnlyList<long> ids, bool allRows,IEnumerable<object>? capturedRows=null)
     {
         if (_estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
             ids.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
             ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count) return false;
+        var selected=allRows ? null : capturedRows ?? GridSelectionScope.Rows(SummaryGrid);
         var native=OrdinarySummaryMarkupPairsReady(ids,_scopedSummaryNumbers) &&
-            (allRows || _summaryMode=="same" || ExplicitSummaryMarkupRows(GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>()));
+            (allRows || _summaryMode=="same" || ExplicitSummaryMarkupRows(selected!.OfType<SummaryRow>()));
         if(!native && (!FinancialBasisCurrent(_scopedSummaryFinancial,_scopedSummaryCursor) ||
             !ids.All(id => _scopedSummaryFinancial!.Original.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position, id, "work_sell")) &&
                 _scopedSummaryFinancial.Original.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position, id, "work_cost")))))return false;
-        return new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds());
+        return new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds(selected!));
     }
 
     private async Task ApplyScopedSummaryMarkupAsync(List<long> ids, bool allRows, bool onlyEmpty = false)

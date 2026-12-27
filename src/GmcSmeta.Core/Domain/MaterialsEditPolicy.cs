@@ -18,14 +18,16 @@ public static class MaterialsEditPolicy
     public static List<long> SelectedIds(IEnumerable<CostMaterialsPosition> top,
         IEnumerable<MaterialsSelectionRow> selection)
     {
-        var bySystem = top.ToLookup(p => p.SystemId, p => p.Id);
+        // A normal position/group selection already has its physical IDs.
+        // Only a selected system header needs the document-wide expansion.
+        ILookup<long,long>? bySystem = null;
         var result = new List<long>();
         var seen = new HashSet<long>();
         void Add(long id) { if (id > 0 && seen.Add(id)) result.Add(id); }
         foreach (var row in selection)
         {
             if (row.IsSystemHeader && !row.IsGroup)
-                foreach (var id in bySystem[row.SystemId]) Add(id);
+                foreach (var id in (bySystem ??= top.ToLookup(p => p.SystemId, p => p.Id))[row.SystemId]) Add(id);
             else if (row.MemberIds.Count > 0)
                 foreach (var id in row.MemberIds) Add(id);
             else if (row.PositionId > 0 && !row.IsSub)

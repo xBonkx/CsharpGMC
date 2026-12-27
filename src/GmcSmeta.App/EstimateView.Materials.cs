@@ -2655,8 +2655,10 @@ public partial class EstimateView
         new(row.IsSystemHeader, row.IsGroup, row.IsSub, row.IsWork,
             row.SystemId, row.PositionId, row.MemberIds);
 
-    private List<long> MaterialsSelectedIds() => MaterialsEditPolicy.SelectedIds(
-        _materialsTop, GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().Select(SelectionRow));
+    private List<long> MaterialsSelectedIds() => MaterialsSelectedIds(GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>());
+
+    private List<long> MaterialsSelectedIds(IEnumerable<MaterialsRow> rows) => MaterialsEditPolicy.SelectedIds(
+        _materialsTop, rows.Select(SelectionRow));
 
     // A selected KP rectangle may cross decorative system headings. Like the
     // supplier command, color applies to the explicitly selected physical rows,
@@ -2665,12 +2667,13 @@ public partial class EstimateView
         _scopedReadNonce is not null && _materialsMode == "kp" &&
         rows.Any(row => row.IsSystemHeader) && rows.Any(row => !row.IsSystemHeader);
 
-    private long[] MaterialsColorIds()
+    private long[] MaterialsColorIds() => MaterialsColorIds(GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray());
+
+    private long[] MaterialsColorIds(MaterialsRow[] rows,List<long>? selectedIds=null)
     {
-        var rows = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
         if (MaterialsColorRectangle(rows))
             return MaterialsEditPolicy.ClearIds("cost_color", rows.Select(SelectionRow));
-        return MaterialsEditPolicy.SelectedIds(_materialsTop, rows.Select(SelectionRow)).Concat(
+        return (selectedIds ?? MaterialsSelectedIds(rows)).Concat(
                 rows.Where(row => row.IsSub && row.PositionId > 0).Select(row => row.PositionId))
             .Distinct().Order().ToArray();
     }
@@ -3179,7 +3182,8 @@ public partial class EstimateView
     private void MaterialsColor_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button) return;
-        var ids = MaterialsColorIds();
+        var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
+        var ids = MaterialsColorIds(selection);
         var originalPalette = _scopedMaterialsPalette;
         bool Ready() => _scopedReadNonce is null ? MaterialsCellReady :
             ReferenceEquals(originalPalette, _scopedMaterialsPalette) && MaterialsColorSelectionReady(ids);
@@ -3196,7 +3200,6 @@ public partial class EstimateView
         var revision = _materialsRevision;
         var contractId = _contractId;
         var connection = _sqlConnectionString;
-        var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
         var originalCells = _scopedMaterialsCells;
         bool CanExecute() => Ready() && (_scopedReadNonce is null || ReferenceEquals(originalCells, _scopedMaterialsCells)) &&
             !_detached && contractId == _contractId &&
@@ -3222,10 +3225,13 @@ public partial class EstimateView
             return;
         }
         var scoped = _scopedReadNonce is not null;
-        var ids = MaterialsSelectedIds();
+        // All row-based offers below belong to this same exact selection.
+        // Only a column-specific clear needs its own cell rectangle.
+        var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
+        var ids = MaterialsSelectedIds(selection);
         var clearField = cell.IsValid ? MaterialsClearField(cell.Column?.Header?.ToString()) : null;
         var clearIds = clearField is null ? Array.Empty<long>() : MaterialsClearIds(clearField.Value.Field, cell.Column);
-        var colorIds = MaterialsColorIds();
+        var colorIds = MaterialsColorIds(selection,ids);
         var originalPalette = _scopedMaterialsPalette;
         if (scoped)
         {
@@ -3235,14 +3241,13 @@ public partial class EstimateView
                 clearIds = [];
             if (!MaterialsColorSelectionReady(colorIds)) colorIds = [];
         }
-        var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
         // Request is document-wide; a selected component can suggest its supplier
         // without becoming part of the workbook or a procurement write target.
         var componentRequest = selection is [var selected] && ReferenceEquals(hit, selected) &&
             selected is { IsSub: true, IsGroup: false, IsSystemHeader: false, Supplier.Length: > 0,
                 Source.NativeProcurementId: > 0 };
         var scopedRequest = scoped && (ids.Count > 0 || componentRequest) && ScopedMaterialsRequestReady;
-        var scopedMarkup = scoped && ScopedMaterialsMarkupSelection() is not null;
+        var scopedMarkup = scoped && ScopedMaterialsMarkupSelection(selection,ids) is not null;
         var scopedCatalog = scoped && CatalogFillReady;
         var markupView = scopedMarkup ? CaptureMaterialsMarkupView() : null;
         var supplierIds = scoped ? ScopedMaterialsSupplierSelectedIds() : [];
@@ -3644,7 +3649,7 @@ public partial class EstimateView
     }
 
     // Bulk markup consumes only operands captured in the published Materials snapshot.
-    private (MaterialsRow[] Rows, long[] Ids)? ScopedMaterialsMarkupSelection()
+    private (MaterialsRow[] Rows, long[] Ids)? ScopedMaterialsMarkupSelection(MaterialsRow[]? captured=null,List<long>? capturedIds=null)
     {
         if (MaterialsLocked || _scopedReadNonce is null || _scopedMaterialsCursor is not { } cursor || MaterialsGrid is not { } grid ||
             _detached || _visibleEstimateMode != "materials" || !MaterialsPanel.IsVisible ||
@@ -3652,8 +3657,8 @@ public partial class EstimateView
             _materialsViewProjection.IsPending || _materialsSearchProjection.IsPending || _materialsProjection.IsPending ||
             HasGridEdit(grid))
             return null;
-        var selected = GridSelectionScope.Rows(grid).OfType<MaterialsRow>().ToArray();
-        var ids = MaterialsSelectedIds();
+        var selected = captured ?? GridSelectionScope.Rows(grid).OfType<MaterialsRow>().ToArray();
+        var ids = captured is not null && capturedIds is not null ? capturedIds : MaterialsSelectedIds(selected);
         if (_scopedMaterialsMarkup is not { } basis || !ReferenceEquals(basis.Cursor, cursor) ||
             selected.Length == 0 || ids.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
             !ids.All(id => MatchesScopedMaterialsMarkup(id, basis))) return null;

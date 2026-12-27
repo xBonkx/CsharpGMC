@@ -5,7 +5,8 @@ namespace GmcSmeta.Core.Db;
 internal sealed partial class SqlMaterialSupplierCreateCommand
 {
     internal bool IsSummaryMixed => summaryLeaves && rows.Length != 0 && createTargets.Length != 0;
-    private bool IsCompanyMaterialMixed => IsSummaryMixed && original.MaterialCompanyId is > 0 && materialGroup is null;
+    private bool IsCompanyMaterialMixed => IsSummaryMixed && original.MaterialCompanyId is > 0 &&
+        (materialGroup is null or { IsOwnedMaterials: true, Mode: SqlCostGroupMode.Same });
 
     // The existing mixed command changes supplier/procurement rows only.
     // Reuse its VERIFIED generated payload/native transition from this same
@@ -65,9 +66,9 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
     {
         proposedName = RequireName(proposedName);
         var company = current.FirstOrDefault()?.MaterialCompanyId;
-        // The company extension belongs solely to explicit independent Materials
-        // roots. The original Summary/group/workbook admission is unchanged.
-        var companyMaterials = wideMaterials && company is > 0 && groupKey is null && sameGroups is null;
+        // Company Materials roots can use the existing complete same-group
+        // selector; the original Summary/workbook admission is unchanged.
+        var companyMaterials = wideMaterials && company is > 0;
         if (current.Length < 1 || company is not null && !companyMaterials ||
             groupKey.HasValue && (!wideMaterials || sameGroups is not null) ||
             !FitsCreationScope(current.Length, absent.Length, exactFacts is not null, companyMaterials) ||
