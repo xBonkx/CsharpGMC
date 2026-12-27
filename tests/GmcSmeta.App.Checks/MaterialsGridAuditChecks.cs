@@ -174,15 +174,30 @@ internal static class MaterialsGridAuditChecks
                 $"MATERIALS_STAR_PIXEL_PREFLIGHT window={window.ActualWidth:F2} panel={panel.ActualWidth:F2} grid={grid.ActualWidth:F2} viewport={starViewport:F2} viewport_actual={viewport.ActualWidth:F2} extent={starExtent:F2} scrollable={viewer.ScrollableWidth:F2} hbar={viewer.ComputedHorizontalScrollBarVisibility} name={starPixels:F2}/{starWidth.UnitType} column_virtualization={grid.EnableColumnVirtualization} row_virtualization={grid.EnableRowVirtualization} visible_columns={initialWidths.Count} widths={string.Join(",",initialWidths.Select(p=>p.Key.Header+":"+p.Value.ToString("F2",System.Globalization.CultureInfo.InvariantCulture)))}"));
             Require(starWidth.IsStar&&starPixels>0&&starExtent>starViewport+100&&grid.EnableColumnVirtualization&&grid.EnableRowVirtualization,
                 "Experiment requires genuine horizontal overflow with the current star and virtualization enabled.");
-            void Geometry(bool pixels)
+            // Clamp the other columns to the exact measured frame in BOTH
+            // private diagnostic modes. Do not involve profile saves, visibility,
+            // scroll events or automatic fits between the measured gestures.
+            foreach(var pair in initialWidths.Where(p=>!ReferenceEquals(p.Key,name)))
             {
-                Require(ReferenceEquals(grid.ItemsSource,rows)&&ReferenceEquals(viewer,GridViewportOffsets.FindScrollViewer(grid))&&
-                    ReferenceEquals(viewport,GridViewportOffsets.FindViewport(viewer))&&
-                    name.Width.IsStar!=pixels&&Math.Abs(viewer.ViewportWidth-starViewport)<1&&Math.Abs(viewer.ExtentWidth-starExtent)<1&&
-                    initialWidths.All(p=>p.Key.Visibility==Visibility.Visible&&Math.Abs(p.Key.ActualWidth-p.Value)<1)&&
-                    grid.EnableColumnVirtualization&&grid.EnableRowVirtualization,
-                    "Star/pixel experiment changed the source, viewport, extent, column geometry or virtualization.");
+                pair.Key.MinWidth=pair.Value;
+                pair.Key.MaxWidth=pair.Value;
+                pair.Key.Width=new DataGridLength(pair.Value);
             }
+            Pump(window);
+            void Geometry(bool pixels,string stage)
+            {
+                var differences=initialWidths.Where(p=>p.Key.Visibility!=Visibility.Visible||Math.Abs(p.Key.ActualWidth-p.Value)>=1).ToArray();
+                var sameSource=ReferenceEquals(grid.ItemsSource,rows);
+                var sameViewer=ReferenceEquals(viewer,GridViewportOffsets.FindScrollViewer(grid));
+                var sameViewport=ReferenceEquals(viewport,GridViewportOffsets.FindViewport(viewer));
+                var sameGeometry=Math.Abs(viewer.ViewportWidth-starViewport)<1&&Math.Abs(viewer.ExtentWidth-starExtent)<1;
+                var valid=sameSource&&sameViewer&&sameViewport&&name.Width.IsStar!=pixels&&sameGeometry&&differences.Length==0&&
+                    grid.EnableColumnVirtualization&&grid.EnableRowVirtualization;
+                if(!valid)Console.WriteLine(FormattableString.Invariant(
+                    $"MATERIALS_STAR_PIXEL_GEOMETRY_REFUSED mode={(pixels?"pixel":"star")} stage={stage} source={sameSource} viewer={sameViewer} viewport_object={sameViewport} viewport={viewer.ViewportWidth:F2}/{starViewport:F2} viewport_actual={viewport.ActualWidth:F2} extent={viewer.ExtentWidth:F2}/{starExtent:F2} offset={viewer.HorizontalOffset:F2} name={name.ActualWidth:F2}/{starPixels:F2}/{name.Width.UnitType} column_virtualization={grid.EnableColumnVirtualization} row_virtualization={grid.EnableRowVirtualization} different_columns={string.Join(";",differences.Select(p=>FormattableString.Invariant($"{p.Key.Header}:{p.Key.ActualWidth:F2}/{p.Value:F2}/{p.Key.Width.Value:F2}/{p.Key.Width.UnitType}/{p.Key.MinWidth:F2}/{p.Key.MaxWidth:F2}/{p.Key.Visibility}")))}"));
+                Require(valid,"Star/pixel experiment changed the source, viewport, extent, column geometry or virtualization.");
+            }
+            Geometry(false,"pin-baseline");
             var targets=new[]{449,1299,2199,799,2499,124,1799,599,1449,2299,399,1949};
             var samples=new List<StarPixelSample>();
             var heights=new Dictionary<int,double>();
@@ -195,10 +210,10 @@ internal static class MaterialsGridAuditChecks
             void Run(bool pixel,int run)
             {
                 name.Width=pixel?new DataGridLength(starPixels):starWidth;
-                Pump(window);Geometry(pixel);
+                Pump(window);Geometry(pixel,$"run{run}-switch");
                 // Same warm-up and initial target for both modes. No extra
                 // gesture or artificial wait inside the measured sequence.
-                Reset();grid.ScrollIntoView(rows[1200],price);grid.UpdateLayout();Reset();Geometry(pixel);
+                Reset();grid.ScrollIntoView(rows[1200],price);grid.UpdateLayout();Reset();Geometry(pixel,$"run{run}-warmup");
                 foreach(var index in targets)
                 {
                     var target=rows[index];
@@ -209,7 +224,7 @@ internal static class MaterialsGridAuditChecks
                     started=System.Diagnostics.Stopwatch.GetTimestamp();
                     grid.UpdateLayout();
                     double explicitMs=System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                    Geometry(pixel);
+                    Geometry(pixel,$"run{run}-target{index+1}");
                     Require(GridViewportOffsets.VisibleItems(grid).Contains(target)&&ScopedEnterHarness.VisibleCell(grid,target,price) is {}&&
                         Math.Abs(viewer.HorizontalOffset)<1,"Star/pixel exact target cell is not really visible.");
                     var targetRow=(DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(target);
