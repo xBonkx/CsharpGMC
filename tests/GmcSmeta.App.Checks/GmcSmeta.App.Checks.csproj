@@ -12,6 +12,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../Shared/F61NetworkTarget.cs" Link="F61NetworkTarget.cs" />
+    <EmbeddedResource Include="../../tools/local-qa/EstimateOpeningProjection.2b60c23.sql" LogicalName="EstimateOpeningProjection.2b60c23.sql" />
   </ItemGroup>
   <!-- All offline checks compile in both configurations; Program still only
        admits the s01-owned-tab-check mode in the strict diagnostic package. -->

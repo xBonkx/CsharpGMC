@@ -1,3 +1,4 @@
+using System.IO;
 using System.Data;
 using System.Diagnostics;
 using GmcSmeta.Core.Db;
@@ -46,14 +47,21 @@ internal static class RuntimeEstimateOpeningProjectionEquivalenceChecks
             var reviewed=SqlPlainPositionRead.PrepareReviewTargets(conn,tx,nonce,ids.Select(id=>((long)document,id)).ToArray(),token,null);
             Need(ids.SequenceEqual(reviewed.Select(r=>r.PositionId)),"Exact reviewed opening candidate set differs.");
             var sorted=ids.Order().ToArray();
+            // The frozen ninth provider template is independent of changes to the
+            // production builder. Keep the older combined-edge oracle as well.
+            using var fixture=typeof(RuntimeEstimateOpeningProjectionEquivalenceChecks).Assembly
+                .GetManifestResourceStream("EstimateOpeningProjection.2b60c23.sql") ?? throw new InvalidDataException("Pinned estimate projection fixture required.");
+            using var fixtureReader=new StreamReader(fixture);
+            var ninthSql=fixtureReader.ReadToEnd().Trim();
             var newSql=SqlPlainPositionRead.EstimateOpeningProjectionSql;
-            Need(newSql.Split(NewContract,StringSplitOptions.None).Length==2 && newSql.Split(NewPosition,StringSplitOptions.None).Length==2 &&
-                !newSql.Contains(OldContract) && !newSql.Contains(OldPosition),"Expected exact shared split SQL.");
-            var oldSql=newSql.Replace(NewContract,OldContract,StringComparison.Ordinal).Replace(NewPosition,OldPosition,StringComparison.Ordinal);
+            Need(ninthSql.Split(NewContract,StringSplitOptions.None).Length==2 && ninthSql.Split(NewPosition,StringSplitOptions.None).Length==2 &&
+                !ninthSql.Contains(OldContract) && !ninthSql.Contains(OldPosition),"Expected ninth split projection oracle.");
+            var oldSql=ninthSql.Replace(NewContract,OldContract,StringComparison.Ordinal).Replace(NewPosition,OldPosition,StringComparison.Ordinal);
             var watch=Stopwatch.StartNew();var before=ReadRaw(oldSql);double oldMs=watch.Elapsed.TotalMilliseconds;
+            watch.Restart();var ninth=ReadRaw(ninthSql);double ninthMs=watch.Elapsed.TotalMilliseconds;
             watch.Restart();var after=ReadRaw(newSql);double newMs=watch.Elapsed.TotalMilliseconds;
-            Need(before.Count==CandidateCount && after.Count==CandidateCount,"Whole-owner eligibility differs from exact full candidate set.");
-            for(int i=0;i<before.Count;i++) Need(before[i].SequenceEqual(after[i]),"Raw old/new native ordinal differs.");
+            Need(before.Count==CandidateCount && ninth.Count==CandidateCount && after.Count==CandidateCount,"Whole-owner eligibility differs from exact full candidate set.");
+            for(int i=0;i<before.Count;i++) Need(before[i].SequenceEqual(ninth[i]) && ninth[i].SequenceEqual(after[i]),"Raw old/ninth/new native ordinal differs.");
 
             var whole=new ProjectionCapture();var wholeBudget=new SqlFeedProjectionBudget();
             watch.Restart();Need(SqlPositionFeedProjection.TryReadEstimateOpening(conn,tx,document,ids,epoch,wholeBudget,token,whole.Add),"Production whole-owner proof refused.");
@@ -65,7 +73,7 @@ internal static class RuntimeEstimateOpeningProjectionEquivalenceChecks
                     token,keyedBudget,schema32Fixture:true,includeEstimateFields:true,ownedRoots:OwnedRootProjection.Estimate));
             double keyedMs=watch.Elapsed.TotalMilliseconds;
             Need(whole.Notes.Count==CandidateCount && wholeBudget.Bytes==keyedBudget.Bytes && whole.Same(keyed),"Whole and keyed decoded identity, text or numeric proof differs.");
-            Console.WriteLine($"ESTIMATE_OPEN_WHOLE_EQUIVALENCE rows={CandidateCount} raw_columns=25 raw_cells={CandidateCount*25} numeric={whole.Numbers.Count} text={whole.Text.Count} same_snapshot=true same_raw=true same_keyed=true old_ms={oldMs:F1} new_ms={newMs:F1} whole_ms={wholeMs:F1} keyed_ms={keyedMs:F1}");
+            Console.WriteLine($"ESTIMATE_OPEN_WHOLE_EQUIVALENCE rows={CandidateCount} raw_columns=25 raw_cells={CandidateCount*25} numeric={whole.Numbers.Count} text={whole.Text.Count} same_snapshot=true same_raw=true same_keyed=true old_ms={oldMs:F1} ninth_ms={ninthMs:F1} new_ms={newMs:F1} whole_ms={wholeMs:F1} keyed_ms={keyedMs:F1}");
             return 0;
 
             List<SqlWriteValue[]> ReadRaw(string sql)

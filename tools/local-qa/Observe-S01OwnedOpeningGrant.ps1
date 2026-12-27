@@ -9,6 +9,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='LocalDb')][switch]$OwnedLocalDbFixture,
     [Parameter(ParameterSetName='LocalDb')][switch]$ReadGraphPlanCache,
     [Parameter(ParameterSetName='LocalDb')][switch]$CompareEstimatePositions,
+    [Parameter(ParameterSetName='LocalDb')][switch]$CompareEstimateOpeningProjection,
     [Parameter(ParameterSetName='LocalDb')][switch]$CompareSmrRootEvidence,
     [Parameter(ParameterSetName='LocalDb')][switch]$CompareFinancialGraphPositions,
     [Parameter(Mandatory,ParameterSetName='LocalDb')][string]$Instance,
@@ -83,6 +84,23 @@ Register-Template 'smr.roots.ordered' $smrFetch
 Register-Template 'financial.positions.full' $fullGraph
 Register-Template 'financial.positions.small' $smallGraph
 Register-Template 'financial.positions.small.ids' ('INSERT INTO @smallGraphPositions (id) '+$smallIds)
+# Pinned provider template (source code only; never captured from a database).
+# Derive the new whitelist from the same exact blocks; a changed predicate is not accepted.
+$openingOriginalRaw=(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'EstimateOpeningProjection.2b60c23.sql') -Raw).Trim()
+$openingOriginal=Normalize $openingOriginalRaw
+$openingPrefix='(@contract bigint,@mask int,@rootLimit int)'
+$openingDeclare='DECLARE @openingOwner TABLE (id bigint NOT NULL PRIMARY KEY,epoch uniqueidentifier NULL)'
+$openingInsert='INSERT INTO @openingOwner (id,epoch) SELECT c.id,pm.epoch FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id CROSS JOIN dbo.gmc_write_protocol pm '
+$openingEdges='AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id) AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)'
+$rootVisible='AND ISNULL(p.out_of_kp,0)=0'
+$openingFields=$openingOriginal.Substring(0,$openingOriginal.IndexOf(' FROM dbo.positions p JOIN dbo.systems sy'))
+$openingWhere=$openingOriginal.Substring($openingOriginal.IndexOf('WHERE c.id=@contract'))
+$rootIndex=$openingWhere.IndexOf(' AND p.parent_id IS NULL')
+$openingInsert+=$openingWhere.Substring(0,$rootIndex).Replace(' '+$rootVisible,'')+' '+$openingEdges
+$openingRows=$openingFields+' FROM @openingOwner pm JOIN dbo.contracts c ON c.id=pm.id JOIN dbo.systems sy ON sy.contract_id=c.id JOIN dbo.positions p ON p.system_id=sy.id WHERE ISNULL(p.out_of_kp,0)=0'+$openingWhere.Substring($rootIndex).Replace(' '+$openingEdges,'')
+Register-Template 'opening.original' $openingOriginal
+Register-Template 'opening.owner' $openingInsert
+Register-Template 'opening.rows' $openingRows
 $meta='SELECT c.id,c.object_id,c.kind,c.number,c.[date],c.name,c.locked,c.stage_of,c.stage_no,c.stage_rest,c.kp_phase,c.base_contract_id,c.[order],c.company_id'
 $archive=',(SELECT CONVERT(nvarchar(32),m.[value]) FROM dbo.meta m WHERE m.[key]=N''gmc_kp_archived:'' + CONVERT(nvarchar(32),c.id))'
 $suffix=' WHERE c.id=@contract ORDER BY c.object_id,c.[order],c.id'
@@ -181,6 +199,12 @@ if($SelfCheck){
         $expected=($templates.Values|Where-Object {$_.name -eq $name}|Select-Object -First 1).statement
         if((Resolve-Statement ($prefix+$expected+';') ($prefix.Length*2) -1).name -ne $name){throw 'Small financial statement recognition failed'}
     }
+    # Actual ninth Windows provider text: 43-char preamble, 2444 raw, 2407 normalized.
+    $windowsRaw=($openingOriginalRaw -replace '\r?\n',"`r`n")
+    $matched=Resolve-Statement ($openingPrefix+$windowsRaw) 86 4972
+    if($openingPrefix.Length -ne 43 -or $windowsRaw.TrimEnd(';').Length -ne 2444 -or $matched.chars -ne 2407 -or $matched.name -ne 'opening.original'){throw 'Whole owner opening offset recognition failed'}
+    if((Resolve-Statement ($openingRows.Replace('ch.stage_src=p.id','ch.stage_src=0')) 0 -1).name -ne 'unclassified'){throw 'Changed incoming guard was classified'}
+    foreach($part in $openingInsert,$openingRows){if((Resolve-Statement $part 0 -1).name -notin 'opening.owner','opening.rows'){throw 'New owner/root SQL not classified'}}
     $private=Resolve-Statement $batch 0 (($prefix.Length-1)*2)
     if($private.name -ne 'unclassified' -or $null -ne $private.statement){throw 'Unclassified statement was exposed'}
     $xml=@'
@@ -351,10 +375,10 @@ function Write-GraphCacheEvidence([datetime]$Since){
     try{
         $cmd.CommandText=@"
 SELECT TOP(33) chosen.route,qs.statement_start_offset,qs.statement_end_offset,qs.query_hash,qs.query_plan_hash,
- qs.execution_count,qs.last_rows,qs.last_elapsed_time,qs.last_logical_reads,qs.last_grant_kb,qs.last_used_grant_kb,qs.plan_handle
+ qs.execution_count,qs.last_rows,qs.last_elapsed_time,qs.last_logical_reads,qs.last_grant_kb,qs.last_used_grant_kb,qs.plan_handle,qs.last_worker_time
 FROM sys.dm_exec_query_stats qs CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) t
  CROSS APPLY (VALUES (SUBSTRING(t.text COLLATE Latin1_General_100_BIN2,qs.statement_start_offset/2+1,
-   CASE WHEN qs.statement_end_offset>=qs.statement_start_offset AND qs.statement_end_offset-qs.statement_start_offset<2048
+   CASE WHEN qs.statement_end_offset>=qs.statement_start_offset AND qs.statement_end_offset-qs.statement_start_offset<8192
      THEN (qs.statement_end_offset-qs.statement_start_offset)/2+1 ELSE 0 END))) fragment(statement_text)
  CROSS APPLY (VALUES (LTRIM(RTRIM(REPLACE(REPLACE(REPLACE(fragment.statement_text,CHAR(13),' '),CHAR(10),' '),CHAR(9),' '))))) clean(s)
  CROSS APPLY (VALUES (REPLACE(REPLACE(REPLACE(REPLACE(clean.s,'  ',' '),'  ',' '),'  ',' '),'  ',' '))) normal(s)
@@ -365,6 +389,9 @@ FROM sys.dm_exec_query_stats qs CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) 
    WHEN normal.s IN (@smrOld,@smrOld+';') THEN 'smr.roots.original'
    WHEN normal.s IN (@smrKeys,@smrKeys+';') THEN 'smr.roots.keys'
    WHEN normal.s IN (@smrFetch,@smrFetch+';') THEN 'smr.roots.ordered'
+   WHEN normal.s IN (@openingOld,@openingOld+';') THEN 'opening.original'
+   WHEN normal.s IN (@openingOwner,@openingOwner+';') THEN 'opening.owner'
+   WHEN normal.s IN (@openingFetch,@openingFetch+';') THEN 'opening.rows'
    WHEN normal.s IN (@oldNative,@oldNative+';',@oldIdentity,@oldIdentity+';') THEN 'estimate.positions'
    WHEN normal.s IN (@keyed,@keyed+';') THEN 'estimate.positions.keys'
    WHEN normal.s IN (@newNative,@newNative+';',@newIdentity,@newIdentity+';') THEN 'estimate.positions.ordered' END)) chosen(route)
@@ -375,6 +402,8 @@ WHERE qs.last_execution_time>=@since AND chosen.route IS NOT NULL AND qs.stateme
    AND CHARINDEX(N'DECLARE @owners TABLE(id BIGINT PRIMARY KEY);',t.text COLLATE Latin1_General_100_BIN2)>0)
   OR (chosen.route LIKE 'smr.%' AND CHARINDEX(N'SELECT c.smr_mode,c.locked,c.stage_of,c.smr_amount,c.object_id,',t.text COLLATE Latin1_General_100_BIN2)>0
     AND CHARINDEX(N'WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0;',t.text COLLATE Latin1_General_100_BIN2)>0)
+  OR (chosen.route LIKE 'opening.%' AND CHARINDEX(@openingPrefix,t.text COLLATE Latin1_General_100_BIN2)=1
+   AND (chosen.route='opening.original' OR CHARINDEX(@openingDeclare,t.text COLLATE Latin1_General_100_BIN2)>0))
   OR (chosen.route LIKE 'estimate.%' AND CHARINDEX(N'SELECT [key], rules FROM tags;',t.text COLLATE Latin1_General_100_BIN2)>0
    AND CHARINDEX(N'FROM systems WHERE contract_id = @id ORDER BY "order", id;',t.text COLLATE Latin1_General_100_BIN2)>0))
 ORDER BY qs.last_execution_time DESC;
@@ -387,6 +416,11 @@ ORDER BY qs.last_execution_time DESC;
         Add-Parameter $cmd '@smrOld' NVarChar $smrOriginal 512
         Add-Parameter $cmd '@smrKeys' NVarChar $smrKeys 512
         Add-Parameter $cmd '@smrFetch' NVarChar $smrFetch 512
+        Add-Parameter $cmd '@openingOld' NVarChar $openingOriginal 4096
+        Add-Parameter $cmd '@openingOwner' NVarChar $openingInsert 4096
+        Add-Parameter $cmd '@openingFetch' NVarChar $openingRows 4096
+        Add-Parameter $cmd '@openingPrefix' NVarChar $openingPrefix 80
+        Add-Parameter $cmd '@openingDeclare' NVarChar $openingDeclare 200
         Add-Parameter $cmd '@oldNative' NVarChar ($estimateFields+$estimateNative+$estimateOld) 512
         Add-Parameter $cmd '@oldIdentity' NVarChar ($estimateFields+$estimateIdentity+$estimateOld) 512
         Add-Parameter $cmd '@keyed' NVarChar $estimateKeys 512
@@ -401,7 +435,7 @@ ORDER BY qs.last_execution_time DESC;
                 plan_hash='0x'+[BitConverter]::ToString([byte[]]$reader.GetValue(4)).Replace('-','');
                 lifetimeExecutions=$reader.GetInt64(5);lastRows=$reader.GetInt64(6);lastElapsedUs=$reader.GetInt64(7);
                 lastLogicalReads=$reader.GetInt64(8);lastGrantKB=$reader.GetInt64(9);lastUsedGrantKB=$reader.GetInt64(10);
-                handle=[byte[]]$reader.GetValue(11)})
+                lastCpuUs=$reader.GetInt64(12);handle=[byte[]]$reader.GetValue(11)})
         }
         $reader.Close();$reader=$null
         if($hits.Count -gt 32){Write-Record @{kind='cached_statement_status';status='too_many_plans';case=$Case};return}
@@ -416,7 +450,7 @@ ORDER BY qs.last_execution_time DESC;
 # Optional post-window differential on this same guarded LocalDB connection. Compare
 # each typed native cell (including NULL, UTF-16 strings and raw FLOAT bits) by result
 # ordinal, including row order. No native value, SQL text or checksum leaves the process.
-function Compare-NativeRows([ValidateSet('estimate','smr','graph')][string]$Mode,[long]$ExpectedRows){
+function Compare-NativeRows([ValidateSet('estimate','smr','graph','opening')][string]$Mode,[long]$ExpectedRows){
     if(!$local -or $ExpectedRows -lt 0 -or $ExpectedRows -gt 10000){throw 'Unsupported parity fixture size'}
     $tx=$conn.BeginTransaction([System.Data.IsolationLevel]::Snapshot)
     $cmd=$conn.CreateCommand();$cmd.Transaction=$tx;$cmd.CommandTimeout=120;$r=$null
@@ -433,6 +467,19 @@ function Compare-NativeRows([ValidateSet('estimate','smr','graph')][string]$Mode
             Add-Parameter $cmd '@id' BigInt $Document
             if($ExpectedRows -gt 2501){$ExpectedRows=2501}
             $cmd.CommandText=$smrOriginal+';'+$smrDeclare+';'+$smrKeys+';'+$smrFetch
+        }elseif($Mode -eq 'opening'){
+            $kind='estimate_opening_projection_parity'
+            Add-Parameter $cmd '@contract' BigInt $Document
+            Add-Parameter $cmd '@mask' Int 31 # EstimateDraftFields (Note|FormulaNumeric)
+            Add-Parameter $cmd '@rootLimit' Int ([int]$ExpectedRows+1)
+            # Same request / Snapshot / owner. The request deltas include the counter
+            # SELECT overhead, not attributed statement totals. Cache evidence above
+            # is collected BEFORE running this differential and stays uncontaminated.
+            $counter=' FROM sys.dm_exec_requests WHERE session_id=@@SPID AND request_id=CURRENT_REQUEST_ID();'
+            $before='DECLARE @r0 bigint,@c0 bigint,@r1 bigint,@c1 bigint;SELECT @r0=logical_reads,@c0=cpu_time'+$counter
+            $middle='SELECT @r1=logical_reads,@c1=cpu_time'+$counter
+            $after='SELECT @r1-@r0,@c1-@c0,logical_reads-@r1,cpu_time-@c1'+$counter
+            $cmd.CommandText=$before+$openingOriginal+';'+$middle+$openingDeclare+';'+$openingInsert+';'+$openingRows+';'+$after
         }else{
             $kind='financial_graph_position_parity';Add-Parameter $cmd '@id' BigInt $Document
             # Same @owners as SqlLinkedFinancialGraph.BatchSql, including all physical stages.
@@ -451,6 +498,7 @@ function Compare-NativeRows([ValidateSet('estimate','smr','graph')][string]$Mode
         $shape=@(for($i=0;$i -lt $r.FieldCount;$i++){$r.GetName($i)+'|'+$r.GetDataTypeName($i)})
         if(($Mode -eq 'estimate' -and ($shape.Count -ne 20 -or $r.GetName(18) -cne 'stage_src' -or $r.GetName(19) -cne 'identity_catalog_item_id')) -or
            ($Mode -eq 'smr' -and ($shape.Count -ne 8 -or $r.GetName(4) -cne 'id' -or $r.GetDataTypeName(7) -cne 'bit')) -or
+           ($Mode -eq 'opening' -and ($shape.Count -ne 25 -or $r.GetName(0) -cne 'epoch' -or $r.GetName(10) -cne 'id' -or $r.GetName(24) -cne 'id')) -or
            ($Mode -eq 'graph' -and ($shape.Count -ne 14 -or $r.GetName(0) -cne 'id' -or $r.GetName(13) -cne 'work_cost'))){throw 'Invalid native columns'}
         [long]$bytes=0
         while($r.Read()){
@@ -477,9 +525,16 @@ function Compare-NativeRows([ValidateSet('estimate','smr','graph')][string]$Mode
             }
             $index++
         }
+        $deltas=$null
+        if($Mode -eq 'opening'){
+            if(!$r.NextResult() -or $r.FieldCount -ne 4 -or !$r.Read()){throw 'Missing request counter deltas'}
+            $deltas=@([long]$r.GetValue(0),[long]$r.GetValue(1),[long]$r.GetValue(2),[long]$r.GetValue(3))
+            if($r.Read() -or @($deltas|Where-Object {$_ -lt 0}).Count){throw 'Invalid request counter deltas'}
+        }
         if($index -ne $original.Count -or $r.NextResult()){throw 'Native terminal result differs'}
         $r.Close();$r=$null;$tx.Commit()
         $record=@{kind=$kind;case=$Case;rows=$index;columns=$shape.Count;cells=([long]$index*$shape.Count);sameSnapshot=$true;ordered=$true;result='PASS'}
+        if($null -ne $deltas){$record['requestDeltas']=@{oldReads=$deltas[0];oldCpuMs=$deltas[1];newReads=$deltas[2];newCpuMs=$deltas[3]}}
         if($Mode -eq 'graph'){$record['owners']=$ownerCount;$record['boundedKeyPath']=($index -lt 4097)}
         return $record
     }finally{if($null -ne $r){$r.Dispose()};$cmd.Dispose();$tx.Dispose()}
@@ -557,11 +612,12 @@ WHERE r.database_id=DB_ID() AND r.session_id<>@@SPID AND s.is_user_process=1
     $after=Read-Preflight
     $unchanged=($before|ConvertTo-Json -Compress) -ceq ($after|ConvertTo-Json -Compress)
     if($local -and $ReadGraphPlanCache -and $unchanged){if($cacheSince -is [datetime]){Write-GraphCacheEvidence $cacheSince}else{Write-Record @{kind='cached_statement_status';status='clock_unavailable';case=$Case}}}
-    foreach($mode in 'estimate','smr','graph'){
+    foreach($mode in 'estimate','smr','graph','opening'){
         if(!$local -or !$unchanged -or ($mode -eq 'estimate' -and !$CompareEstimatePositions) -or
-            ($mode -eq 'smr' -and !$CompareSmrRootEvidence) -or ($mode -eq 'graph' -and !$CompareFinancialGraphPositions)){continue}
+            ($mode -eq 'smr' -and !$CompareSmrRootEvidence) -or ($mode -eq 'graph' -and !$CompareFinancialGraphPositions) -or
+            ($mode -eq 'opening' -and !$CompareEstimateOpeningProjection)){continue}
         $stageName=$mode+'-native-parity'
-        $count=if($mode -eq 'smr'){$before.visible_roots}else{$before.physical_rows}
+        $count=if($mode -in 'smr','opening'){$before.visible_roots}else{$before.physical_rows}
         $parity=Compare-NativeRows $mode $count
         $after=Read-Preflight
         $unchanged=($before|ConvertTo-Json -Compress) -ceq ($after|ConvertTo-Json -Compress)

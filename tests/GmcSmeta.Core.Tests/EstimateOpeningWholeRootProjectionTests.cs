@@ -116,7 +116,7 @@ public sealed class EstimateOpeningWholeRootProjectionTests
     {
         var sql=SqlPlainPositionRead.EstimateOpeningProjectionSql;
         Assert.Contains("SELECT TOP (@rootLimit) pm.epoch,",sql);
-        Assert.Contains("FROM dbo.positions p",sql);Assert.Contains("WHERE c.id=@contract AND pm.id=1 AND pm.protocol_version=2",sql);
+        Assert.Contains("JOIN dbo.positions p ON p.system_id=sy.id",sql);Assert.Contains("WHERE c.id=@contract AND pm.id=1 AND pm.protocol_version=2",sql);
         Assert.Contains(SqlWriteProtocolAdmission.Fixture32SchemaPredicate,sql);
         Assert.Contains("c.kind=N'kp' AND c.stage_of IS NULL AND c.base_contract_id IS NULL",sql);
         Assert.Contains("c.company_id IS NULL AND c.form IN (N'',N'kp')",sql);
@@ -125,6 +125,25 @@ public sealed class EstimateOpeningWholeRootProjectionTests
         Assert.Contains("gmc_kp_archived:",sql);Assert.Contains("agreement_migration_links",sql);
         Assert.Contains("p.parent_id IS NULL AND p.stage_src IS NULL",sql);
         AssertExactSplit(sql);
+        var parts=sql.Split("SELECT TOP (@rootLimit)",StringSplitOptions.None);
+        Assert.Equal(2,parts.Length);
+        string owner=parts[0],rows=parts[1];
+        Assert.Contains("INSERT INTO @openingOwner (id,epoch)",owner);
+        Assert.Contains("SELECT c.id,pm.epoch FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id",owner);
+        Assert.Contains("FROM @openingOwner pm JOIN dbo.contracts c ON c.id=pm.id",rows);
+        Assert.Contains("JOIN dbo.systems sy ON sy.contract_id=c.id JOIN dbo.positions p ON p.system_id=sy.id",rows);
+        foreach(var invariant in new[]{SqlWriteProtocolAdmission.Fixture32SchemaPredicate,"agreement_migration_links","c.kind=N'kp'",
+            "c.company_id IS NULL","c.form IN (N'',N'kp')","c.locked=0","gmc_kp_archived:","o.archived=0",SplitContractEdges})
+        {
+            Assert.Contains(invariant,owner);
+            Assert.DoesNotContain(invariant,rows);
+        }
+        foreach(var dependency in new[]{"ISNULL(p.out_of_kp,0)=0","p.parent_id IS NULL AND p.stage_src IS NULL",SplitPositionEdges,
+            "dbo.act_lines al","dbo.shipment_lines sl","dbo.movements m","dbo.procurement pr"})
+        {
+            Assert.Contains(dependency,rows);
+            Assert.DoesNotContain(dependency,owner);
+        }
         AssertExactSplit(SqlPlainPositionRead.SummaryRootProofSql);
         AssertExactSplit(SqlPlainPositionRead.MaterialsRootProofSql);
         foreach(var table in new[]{"dbo.procurement pr","dbo.act_lines al","dbo.shipment_lines sl","dbo.movements m"})

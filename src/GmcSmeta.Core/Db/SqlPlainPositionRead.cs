@@ -35,12 +35,13 @@ internal static class SqlPlainPositionRead
           AND c.company_id IS NULL AND c.form IN (N'',N'kp')
           {{lockPredicate}} AND ISNULL(c.stage_rest,0)=0 AND o.archived=0
         """ + " " + ActiveKpArchive;
+    private const string NoIncomingContract = "NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)";
     private const string NoProcurement = "AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)";
     private const string NoShipmentHistory = "NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)";
     private const string NoMovementHistory = "NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)";
     private const string PlainPositionEligibility = $"""
           AND p.parent_id IS NULL AND p.stage_src IS NULL
-          AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
+          AND {NoIncomingContract}
           AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
           AND {NoShipmentHistory}
@@ -53,7 +54,7 @@ internal static class SqlPlainPositionRead
     // existing separate incoming-edge indexes instead of a correlated full
     // scan. Keep the original write/receipt predicates and lock hints intact.
     private static string SplitIndependentIncomingEdges(string predicate) => predicate
-        .Replace("NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)",
+        .Replace(NoIncomingContract,
             "NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id) AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)",StringComparison.Ordinal)
         .Replace("NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)",
             "NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id)",StringComparison.Ordinal);
@@ -1285,15 +1286,30 @@ internal static class SqlPlainPositionRead
                 (includeCostNote ? (includeEstimateFields ? ",p.cost_note" : ",p.cost_note,p.cost_color") : "") +
                 (allowIneligible ? ",p.id" : ""));
 
-    // The existing whole-owner root predicate keeps every ordinary native
-    // relationship and owner check. This mask requires unlocked/in-KP roots
-    // exactly as the keyed Estimate projection does. Stable native ID order
-    // and one sentinel enforce the caller's complete, bounded candidate set.
-    internal static readonly string EstimateOpeningProjectionSql = WholeOwnerRootProof(
-        WithProjectionColumns(CandidateSql,includeEstimateFields:true,includeCostNote:false,includeManualArea:false,
-            allowIneligible:true,literalDisplay:false,literalFinancial:false))
+    // One Snapshot/one result. Materialize only the eligible owner identity and
+    // protocol epoch; all document-level absences were checked against this same
+    // immutable view. Every remaining relationship is still tested per native root.
+    private static readonly string EstimateOpeningOwnerSql = """
+        DECLARE @openingOwner TABLE (id bigint NOT NULL PRIMARY KEY,epoch uniqueidentifier NULL);
+        INSERT INTO @openingOwner (id,epoch)
+        SELECT c.id,pm.epoch FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id
+        CROSS JOIN dbo.gmc_write_protocol pm
+        WHERE c.id=@contract AND pm.id=1 AND pm.protocol_version=2
+        """ + " " + Schema32NoteEligibility + " " +
+        PlainOwnerEligibility.Replace("{{lockPredicate}}","AND ((@mask & 93)=0 OR c.locked=0)",StringComparison.Ordinal) +
+        " AND " + SplitIndependentIncomingEdges(NoIncomingContract) + ";";
+
+    internal static readonly string EstimateOpeningProjectionSql = EstimateOpeningOwnerSql + "\n" +
+        WithProjectionColumns(CandidateColumns,includeEstimateFields:true,includeCostNote:false,includeManualArea:false,
+            allowIneligible:true,literalDisplay:false,literalFinancial:false)
         .Replace("requested.mask","@mask",StringComparison.Ordinal)
-        .Replace("SELECT pm.epoch,","SELECT TOP (@rootLimit) pm.epoch,",StringComparison.Ordinal);
+        .Replace("requested.ordinal","p.id",StringComparison.Ordinal)
+        .Replace("SELECT pm.epoch,","SELECT TOP (@rootLimit) pm.epoch,",StringComparison.Ordinal) + """
+         FROM @openingOwner pm JOIN dbo.contracts c ON c.id=pm.id
+        JOIN dbo.systems sy ON sy.contract_id=c.id JOIN dbo.positions p ON p.system_id=sy.id
+        WHERE ISNULL(p.out_of_kp,0)=0
+        """ + " " + SplitIndependentIncomingEdges(PlainPositionEligibility.Replace("AND "+NoIncomingContract,"",StringComparison.Ordinal)) +
+        " ORDER BY p.id;";
 
     internal static IReadOnlyList<T> ReadProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
