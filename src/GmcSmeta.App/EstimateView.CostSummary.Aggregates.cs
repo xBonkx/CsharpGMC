@@ -388,13 +388,17 @@ public partial class EstimateView
             _visibleEstimateMode=="summary" && StandaloneSummaryGroupWriter(prepared);
         // A search-only partial system already owns its selected and full native
         // membership in this exact command. Retain the mounted edit/filter only
-        // for its read-side leaf labels, never for another write admission.
+        // for leaf labels only. The group lane separately proves admission.
         Func<bool>? filteredCurrent=null;
-        if(awaitingStandalone && groupEdit is {Unfiltered:false,Mode:"kp",Selector:{Kind:"system",SystemId:>0,
+        if((awaitingStandalone || _scopedCellBurst is {SummaryGroupLane:{ } lane} && lane.Owner()) &&
+            groupEdit is {Unfiltered:false,Mode:"kp",Selector:{Kind:"system",SystemId:>0,
             SupplierGroup:null,SupplierMixed:false,IsWork:false,IsFact:false,HasKids:false,IsTransport:false}} edit &&
             _summarySort=="kp" && !_summaryMissingOn && _summarySelectedSystems.Count==0 && !string.IsNullOrWhiteSpace(SummarySearch.Text) &&
             OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && ScopedSummaryInlineAdmissionCurrent(edit) &&
-            prepared.Adapter is SqlPurchasePriceKeyCommand group && group.MatchesOwnedFilteredSummarySystemWorkGroup(edit.Selector.SystemId,edit.MemberIds))
+            prepared.Adapter is SqlPurchasePriceKeyCommand group &&
+            (group.MatchesOwnedFilteredSummarySystemWorkGroup(edit.Selector.SystemId,edit.MemberIds) ||
+                _scopedCellBurst is {SummaryGroupLane:not null} && group.IsOwnedSummarySystemWorkGroup &&
+                group.OwnedSummarySystemWorkId==edit.Selector.SystemId && group.MatchesOwnedGroupComposition(edit.MemberIds)))
         {
             var options=CaptureSummaryProjectionOptions();var rows=SummaryGrid.ItemsSource;var filter=_summaryTransportFilterVersion;
             filteredCurrent=()=>OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && filter==_summaryTransportFilterVersion &&
@@ -822,10 +826,13 @@ public partial class EstimateView
                 (drafts is [{AwaitStandaloneGroup:true}] && ExactGroupDraft(drafts[0]) &&
                     (ScopedSummaryUnfiltered && drafts[0].DisplayWriter?.Adapter is SqlPurchasePriceKeyCommand {IsOwnedSummarySystemWorkGroup:true} ||
                         drafts[0].FilteredSystemDisplayCurrent?.Invoke()==true) ||
-                    ScopedSummaryUnfiltered && _scopedCellBurst is {SummaryGroupLane:not null} groupBurst && groupBurst.Accepted.Count==drafts.Length &&
+                    _scopedCellBurst is {SummaryGroupLane:{ } groupLane} groupBurst && groupLane.Owner() &&
+                    groupBurst.Accepted.Count==drafts.Length &&
                     groupBurst.Accepted.All(a=>GroupWorkAccepted(groupBurst,a) &&
                         _summaryMoneyDrafts.TryGetValue(a.Command.Intent.OperationId,out var own) && ExactGroupDraft(own) &&
-                        ReferenceEquals(own.DisplayWriter,a.Command))) ? drafts : Array.Empty<SummaryMoneyDraft>();
+                        ReferenceEquals(own.DisplayWriter,a.Command) &&
+                        (ScopedSummaryUnfiltered && own.DisplayWriter.Adapter is SqlPurchasePriceKeyCommand {IsOwnedSummarySystemWorkGroup:true} ||
+                            own.FilteredSystemDisplayCurrent?.Invoke()==true))) ? drafts : Array.Empty<SummaryMoneyDraft>();
             var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups,
                 bool SameMembers, ContractTotals? Contract, IReadOnlySet<long>? OutsideFolded,IReadOnlySet<long>? GroupWorkLeaves)>(() =>
             {

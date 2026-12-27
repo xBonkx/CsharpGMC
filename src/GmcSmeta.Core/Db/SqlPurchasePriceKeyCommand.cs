@@ -1473,11 +1473,20 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell &&
         RequiresInEstimate && Intent.AtomicGroupId is not null &&
         displayGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System };
-    // Read-side discriminator only. A filtered selector retains its separate
-    // full membership and cannot join the complete ordinary group receipt lane.
+    // Read-side discriminator only. A filtered selector never becomes a
+    // complete group; its separate full membership must remain in the proof.
     internal bool IsOwnedSummarySystemWorkGroup => RequiresOwnedSummarySaleJournalProof &&
         Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
         !markup && !materialsPriceClear && displayGroup?.IsCompleteOwnedSummarySystem==true;
+    // Read-side system selector discriminator: separate from the complete-group
+    // marker. The FIFO must independently prove its displayed and full groups.
+    internal long? OwnedSummarySystemWorkId => RequiresOwnedSummarySaleJournalProof &&
+        Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
+        !markup && !materialsPriceClear &&
+        displayGroup is {IsOwnedSummary:true,Mode:SqlCostGroupMode.System,IsOwnedSummarySupplierWorkCost:false,SystemId:>0}
+        ?displayGroup.SystemId:null;
+    internal bool MatchesOwnedSummarySystemWorkSelection(long system,IEnumerable<long> displayedIds,IEnumerable<long> fullIds) =>
+        OwnedSummarySystemWorkId==system && displayGroup!.MatchesOwnedSummarySystemSelection(system,displayedIds,fullIds);
     internal bool MatchesOwnedFilteredSummarySystemWorkGroup(long system,IEnumerable<long> displayedIds) =>
         RequiresOwnedSummarySaleJournalProof && Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
         !markup && !materialsPriceClear && displayGroup?.MatchesFilteredOwnedSummarySystem(system,displayedIds)==true;

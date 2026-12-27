@@ -2430,7 +2430,7 @@ public partial class EstimateView
                     ? (loaded.ParentExpenseReadback?.Original ?? loaded.VerifiedMixedRootRead?.Original ?? loaded.VerifiedHeaderSeries ?? (article.RequiresParentSeriesProof ? null : loaded.ArticleOriginal)) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
                     : (cell.Adapter is not SqlPurchasePriceKeyCommand { HasDisplayedGroup: true } ||
                         loaded.EstimatePurchasePairProof == cell.Receipt.OperationId ||
-                        exactSummaryGroups && cell.Adapter is SqlPurchasePriceKeyCommand {IsOwnedSummarySystemWorkGroup:true}) &&
+                        exactSummaryGroups && cell.Adapter is SqlPurchasePriceKeyCommand {OwnedSummarySystemWorkId:not null}) &&
                         (cell.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true }
                             ? ReferenceEquals(loaded.VerifiedBulkGroup,cell.Receipt)
                             : cell.Adapter is SqlSchema32NoteCommand && loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId)==true ||
@@ -2536,7 +2536,7 @@ public partial class EstimateView
                         : number.HasMaterialFactMarkupDependency
                         ? loaded.MaterialFactMarkupReadbackOperation == pending.Receipt.OperationId
                         : loaded.Cells is { } cells && number.MatchesOwnedReadback(pending.Receipt, cells.Numbers) &&
-                            (!pending.HistoryOwnerCurrent || !number.IsOwnedSummarySystemWorkGroup ||
+                            (!pending.HistoryOwnerCurrent || number.OwnedSummarySystemWorkId is null ||
                                 loaded.SummaryGroupProof is {Writes:[var inverse]} groupUndo && CurrentGroupProof(groupUndo) &&
                                 ReferenceEquals(inverse.Adapter,number) && ReferenceEquals(inverse.Receipt,pending.Receipt))
                     : pending.Receipt.Changes.All(Matches)))

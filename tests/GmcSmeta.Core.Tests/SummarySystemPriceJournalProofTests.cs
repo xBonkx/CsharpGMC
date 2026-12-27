@@ -518,12 +518,16 @@ public sealed class SummarySystemPriceJournalProofTests
     }
 
     [Theory]
-    [InlineData(SqlPositionNumericField.WorkCost,SqlPositionNumericField.WorkCost)]
-    [InlineData(SqlPositionNumericField.WorkCost,SqlPositionNumericField.WorkSell)]
-    [InlineData(SqlPositionNumericField.WorkSell,SqlPositionNumericField.WorkCost)]
-    [InlineData(SqlPositionNumericField.WorkSell,SqlPositionNumericField.WorkSell)]
+    [InlineData(SqlPositionNumericField.WorkCost,SqlPositionNumericField.WorkCost,false)]
+    [InlineData(SqlPositionNumericField.WorkCost,SqlPositionNumericField.WorkSell,false)]
+    [InlineData(SqlPositionNumericField.WorkSell,SqlPositionNumericField.WorkCost,false)]
+    [InlineData(SqlPositionNumericField.WorkSell,SqlPositionNumericField.WorkSell,false)]
+    [InlineData(SqlPositionNumericField.WorkCost,SqlPositionNumericField.WorkCost,true)]
+    [InlineData(SqlPositionNumericField.WorkCost,SqlPositionNumericField.WorkSell,true)]
+    [InlineData(SqlPositionNumericField.WorkSell,SqlPositionNumericField.WorkCost,true)]
+    [InlineData(SqlPositionNumericField.WorkSell,SqlPositionNumericField.WorkSell,true)]
     public void DistinctOrdinarySystemWorkGroupsUseTheExactNativeFieldScopes(
-        SqlPositionNumericField firstField,SqlPositionNumericField nextField)
+        SqlPositionNumericField firstField,SqlPositionNumericField nextField,bool filtered)
     {
         const long contract=12,owner=13,systemA=14,systemB=24;
         var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
@@ -538,12 +542,20 @@ public sealed class SummarySystemPriceJournalProofTests
                 return new SqlScopedNumericCell(native.Identity,field,native.Value,SqlWriteValue.From(null));
             }).ToArray();
             Assert.All(cells,c=>Assert.Null(c.FormulaEvidence.Value));
-            var group=SqlCostGroupOriginal.FromOwnedSummary(cells,SqlCostGroupMode.System,systemId:system);
+            long[] full=filtered?[..ids,system+100]:ids;
+            var group=SqlCostGroupOriginal.FromOwnedSummary(cells,SqlCostGroupMode.System,systemId:system,fullGroupIds:full);
             var writer=SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,cells,Guid.NewGuid(),session,
                 cells.ToDictionary(c=>c.PositionId,_=>input),Guid.NewGuid(),group,requireInEstimate:true);
             Assert.True(writer.RequiresOwnedSummarySaleJournalProof);
             Assert.True(writer.MatchesOwnedGroupComposition(ids));
             Assert.Contains(group.Evidence,writer.Intent.Expectations);
+            Assert.Equal(system,writer.OwnedSummarySystemWorkId);
+            Assert.Equal(!filtered,writer.IsOwnedSummarySystemWorkGroup);
+            Assert.True(writer.MatchesOwnedSummarySystemWorkSelection(system,ids,full));
+            Assert.False(writer.MatchesOwnedSummarySystemWorkSelection(system+1,ids,full));
+            Assert.False(writer.MatchesOwnedSummarySystemWorkSelection(system,ids,full.Append(999L)));
+            Assert.False(writer.MatchesOwnedSummarySystemWorkSelection(system,ids.Take(1),full));
+            if(filtered)Assert.False(writer.MatchesOwnedSummarySystemWorkSelection(system,ids,ids));
             return (writer,SqlWriteExecutor.Prepare(writer.Intent,writer),cells);
         }
         var a=Make(systemA,[15,16],firstField,"7");
@@ -663,6 +675,8 @@ public sealed class SummarySystemPriceJournalProofTests
             :SqlCostGroupOriginal.FromOwnedSummary([cell],mode,name:"P",unit:cell.Identity.Unit.Value as string);
         var command=Build(cell,group);
         Assert.Equal(expected,command.IsOwnedSummarySystemWorkGroup);
+        Assert.Equal(expected || filtered && mode==SqlCostGroupMode.System &&
+            field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell)?14L:(long?)null,command.OwnedSummarySystemWorkId);
         var filteredDisplay=filtered && mode==SqlCostGroupMode.System && field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell);
         Assert.Equal(filteredDisplay,command.MatchesOwnedFilteredSummarySystemWorkGroup(14,[15L]));
         Assert.False(command.MatchesOwnedFilteredSummarySystemWorkGroup(99,[15L]));
@@ -670,6 +684,7 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.False(command.MatchesOwnedFilteredSummarySystemWorkGroup(14,[15L,16L]));
         var inverse=command.CreateInverse(command.Intent.ClientSessionId,Confirm(command),Guid.NewGuid());
         Assert.Equal(expected,inverse.IsOwnedSummarySystemWorkGroup);
+        Assert.Equal(command.OwnedSummarySystemWorkId,inverse.OwnedSummarySystemWorkId);
         Assert.Equal(filteredDisplay,inverse.MatchesOwnedFilteredSummarySystemWorkGroup(14,[15L]));
         Assert.Equal(command.HasDisplayedGroup,inverse.HasDisplayedGroup);
     }

@@ -12,13 +12,21 @@ public partial class EstimateView
         CellEditRecoveryLedger.Attempt Recovery)
     {
         internal SqlWritePreparedCommand? Prepared { get; set; }
+        internal bool ExactMembership { get; set; }
     }
     private sealed class SummaryGroupWorkLane(Func<bool> owner)
     {
         internal Func<bool> Owner { get; } = owner;
         internal List<SummaryGroupWorkReservation> Reservations { get; } = new();
         internal HashSet<long> Members { get; } = new();
+        internal HashSet<long> Systems { get; } = new();
+        internal HashSet<long> FullMembers { get; } = new();
     }
+
+    // Search-only selectors may continue on this same group lane. A missing
+    // price filter can change membership on edit; keep it on its existing route.
+    private bool SummaryGroupSearchScope => ScopedSummaryUnfiltered ||
+        !_summaryMissingOn && _summarySelectedSystems.Count==0 && !string.IsNullOrWhiteSpace(SummarySearch.Text);
 
     private bool SummaryGroupWorkAvailable(SummaryRow row,string column)
     {
@@ -26,7 +34,7 @@ public partial class EstimateView
             IsTransport:false,IsFact:false,IsWork:false,HasKids:false,SupplierGroupKey:null,SupplierMixed:false} ||
             !OrdinaryEstimateMoneyOwner || !SummarySupplierSelectionDocument || _doc.CompanyId is not null ||
             _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible || !SummaryDisplayCurrent ||
-            _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered || _summaryReadOnlyShape ||
+            _summaryMode!="kp" || _summarySort!="kp" || !SummaryGroupSearchScope || _summaryReadOnlyShape ||
             _summaryConfirmedOrder is not null || _summarySupplierDialogOpen || _summaryProjection.IsPending ||
             _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
             _estimate is not { } doc || _scopedCursor is not {IsPartial:false} floor ||
@@ -44,7 +52,7 @@ public partial class EstimateView
             if(burst.SummaryGroupLane is not { } lane || !burst.Running || !ScopedCellBurstCurrent(burst,"summary") ||
                 lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands ||
                 row.MemberIds.Length>SqlNoteWriteBaseline.MaxRefreshPositions-lane.Members.Count ||
-                row.MemberIds.Any(lane.Members.Contains))return false;
+                lane.Systems.Contains(row.SystemId) || row.MemberIds.Any(lane.Members.Contains))return false;
         }
         else if(!ScopedSummaryInputReady(doc))return false;
         foreach(var id in row.MemberIds)
@@ -66,7 +74,8 @@ public partial class EstimateView
     private static bool ExactGroupWorkCommand(SummaryGroupWorkReservation reservation,SqlWritePreparedCommand prepared)
     {
         var ids=reservation.Edit.MemberIds;
-        return prepared.Adapter is SqlPurchasePriceKeyCommand {IsOwnedSummarySystemWorkGroup:true} number &&
+        return reservation.ExactMembership && prepared.Adapter is SqlPurchasePriceKeyCommand number &&
+            number.OwnedSummarySystemWorkId==reservation.Edit.Selector.SystemId &&
             !number.IsOwnedSummarySupplierWorkCost && ReferenceEquals(number.Intent,prepared.Intent) &&
             SqlPositionNumericPolicy.Column(number.Field)==reservation.Field &&
             number.MatchesOwnedGroupComposition(ids) && prepared.Intent.AtomicGroupId is not null &&
@@ -101,9 +110,11 @@ public partial class EstimateView
             _scopedSummarySuppliers is not { } suppliers)return false;
         var plan=SummaryRatePlan(edit);var session=_scopedSession;var source=SummaryGrid.ItemsSource;
         var filter=_summaryTransportFilterVersion;var baseline=_summaryAggregateBaseline;
+        var options=CaptureSummaryProjectionOptions();
         bool Owner()=>session==_scopedSession && OrdinaryEstimateMoneyOwner && SummarySupplierSelectionDocument &&
             _visibleEstimateMode=="summary" && SummaryPanel.IsVisible && SummaryDisplayOwnerCurrent &&
-            _summaryMode=="kp" && _summarySort=="kp" && ScopedSummaryUnfiltered && !_summaryReadOnlyShape &&
+            _summaryMode=="kp" && _summarySort=="kp" && SummaryGroupSearchScope && edit.Unfiltered==ScopedSummaryUnfiltered &&
+            SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(),options) && !_summaryReadOnlyShape &&
             !_summarySupplierDialogOpen && !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
             filter==_summaryTransportFilterVersion && ReferenceEquals(source,SummaryGrid.ItemsSource) &&
             edit.Visit==_summaryFeedVisit && edit.LoadVersion==_summaryLoadVersion && ReferenceEquals(data,_costSummaryData) &&
@@ -133,6 +144,7 @@ public partial class EstimateView
         var reservation=new SummaryGroupWorkReservation(edit,field,input,recovery);
         _scopedCellBurst=burst;
         lane.Reservations.Add(reservation);
+        lane.Systems.Add(edit.Selector.SystemId);
         foreach(var id in edit.MemberIds)lane.Members.Add(id);
         burst.Pending.Add((edit.MemberIds[0],field));
         var lookup=SummaryDisplayLookup(data);
@@ -149,9 +161,16 @@ public partial class EstimateView
                 bool Current()=>Owner() && lane.Owner() && ScopedCellBurstCurrent(burst,"summary",reserved:true) &&
                     ScopedSummaryInlineAdmissionCurrent(edit);
                 if(!Current())throw new SqlWriteDependencyException("Summary group input owner changed.");
-                var (prepared,draft,rates,label)=await Task.Run(()=>
+                var (prepared,draft,rates,label,fullMembers)=await Task.Run(()=>
                 {
                     var cmd=PrepareScopedSummaryRateCommand(plan,input,session);
+                    // The worker verifies both the selected physical rows and
+                    // the original full group from the same authoritative
+                    // snapshot. The SQL writer independently rechecks it.
+                    var full=data.Rows.Where(r=>r.SystemId==plan.SystemId).Select(r=>r.Id).ToArray();
+                    if(cmd.Adapter is not SqlPurchasePriceKeyCommand number ||
+                        !number.MatchesOwnedSummarySystemWorkSelection(plan.SystemId,plan.MemberIds,full))
+                        throw new SqlWriteDependencyException("Complete Summary group membership differs.");
                     var rows=SqlServerCostSummary.PreparedMoneyRows(lookup,edit.MemberIds,cmd.Intent.Changes);
                     var frame=EstimateGroups.PreparedRates(edit.MemberIds,field,cmd.Intent.Changes,financialGraph:false);
                     var money=PrepareSummaryMoneyDraft(cmd,rows);
@@ -161,15 +180,21 @@ public partial class EstimateView
                         {Id:>0,Work:false,Kids:false,Fact:false,ProcurementIdentityKnown:true,NativeProcurementId:null,
                             FactPrice:null,ComponentCost:0m,Supplier.Length:0} || r.SystemId!=edit.Selector.SystemId))
                         throw new SqlWriteDependencyException("Exact ordinary group money scope changed.");
-                    return (cmd,money,frame,shown);
+                    return (cmd,money,frame,shown,full);
                 });
+                // Hidden members are never writes, but their selector proof
+                // also must be disjoint before anything reaches the FIFO.
+                if(!Current() || fullMembers.Any(lane.FullMembers.Contains))
+                    throw new SqlWriteDependencyException("Complete Summary group membership overlaps.");
+                lane.FullMembers.UnionWith(fullMembers);
+                reservation.ExactMembership=true;
                 reservation.Prepared=prepared;
                 if(!Current() || !ScopedQueueIntentCurrent(prepared,edit.Connection,edit.Nonce,edit.Owner.ProtocolEpoch) ||
                     !EnqueueScopedBurstInput(burst,edit.MemberIds[0],field,input,edit.Row.Name,prepared,()=>
                     {
                         if(!Current())return null;
                         var cell=BeginAdmittedSummaryGroupRate(edit,rates,label,burst);
-                        return WithSummaryDraft(cell,prepared,draft);
+                        return WithSummaryDraft(cell,prepared,draft,groupEdit:edit);
                     },CaptureScopedSummaryAckIdleRow(doc,edit.Owner,edit.MemberIds),preparedRecovery:recovery))
                     throw new SqlWriteDependencyException("Exact Summary group FIFO admission refused.");
             }

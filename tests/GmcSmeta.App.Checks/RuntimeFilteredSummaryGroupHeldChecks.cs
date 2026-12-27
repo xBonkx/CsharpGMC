@@ -30,8 +30,8 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
     private static string[] Values(decimal mc,decimal ms,decimal wc,decimal ws,decimal oc=0,decimal os=0)=>[Sum(mc),Sum(ms),Sum(wc),Sum(ws),Sum(mc+wc+oc),Sum(ms+ws+os)];
     private static string[] Paint(EstimateView.SummaryRow row)=>[row.ShownMoney.Value.MCostText,row.ShownMoney.Value.MSellText,row.ShownMoney.Value.WCostText,row.ShownMoney.Value.WSellText,row.PreviewTotalCostText,row.PreviewTotalSellText];
     private sealed record Image(SqlWriteFeedCursor Cursor,SqlLinkedFinancialGraph.Snapshot Graph,string Owner,string Systems,string Other,
-        Dictionary<long,SqlWriteValue> Sell,long Journal);
-    private static string Digest(SqlDataReader reader,Action<SqlDataReader>? capture,out int count,string? omit=null)
+        Dictionary<long,SqlWriteValue> Sell,Dictionary<long,SqlWriteValue> Cost,long Journal);
+    private static string Digest(SqlDataReader reader,Action<SqlDataReader>? capture,out int count,params string[] omit)
     {
         int rows=0;var hash=SqlWriteFingerprint.ComputeEvidence(writer=>
         {
@@ -40,7 +40,7 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
             {
                 rows++;writer.Write(true);capture?.Invoke(reader);
                 for(int i=0;i<reader.FieldCount;i++)
-                {var field=reader.GetName(i);writer.Write(field);if(field!=omit)SqlNativeValueWitness.WriteEvidence(writer,reader,i);}
+                {var field=reader.GetName(i);writer.Write(field);if(!omit.Contains(field,StringComparer.Ordinal))SqlNativeValueWitness.WriteEvidence(writer,reader,i);}
             }
             writer.Write(false);
         });count=rows;return hash;
@@ -99,28 +99,39 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
             before.Graph.HasCompleteNativeSnapshot&&!before.Graph.HasOtherContract&&Ids.All(id=>before.Sell[id].Value is null),
             "exact pristine filtered baseline differs; no replay");
         var desired=A.Select(id=>new SqlWriteChange(new(SqlWriteEntity.Position,id,"work_sell"),before.Sell[id],SqlWriteValue.From(7d))).ToArray();
-        var frame=data with {Rows=data.Rows.Select(row=>A.Contains(row.Id)?row with
-            {UWsell=7m,WSell=Money.Amount(row.Qty,7m,MidpointRounding.ToEven),NowSell=false}:row).ToArray()};
+        var desiredB=B.Select(id=>new SqlWriteChange(new(SqlWriteEntity.Position,id,"work_cost"),before.Cost[id],SqlWriteValue.From(8d))).ToArray();
+        Need(desiredB.All(c=>!c.Expected.Equals(c.Desired)),"B fixture must exercise real changes");
+        CostSummaryData Frame(bool a,bool b)=>data with {Rows=data.Rows.Select(row=>a&&A.Contains(row.Id)?row with
+            {UWsell=7m,WSell=Money.Amount(row.Qty,7m,MidpointRounding.ToEven),NowSell=false}:b&&B.Contains(row.Id)?row with
+            {UWcost=8m,WCost=Money.Amount(row.Qty,8m,MidpointRounding.ToEven),NowCost=false}:row).ToArray()};
         var initialUnits=A.ToDictionary(id=>id,id=>Row(id).PreviewWorkSellText);
+        var initialCostUnits=B.ToDictionary(id=>id,id=>Row(id).PreviewWorkCostText);
         var initialGroupUnit=Header(ASystem).PreviewWorkSellText;
+        var initialCostGroupUnit=Header(BSystem).PreviewWorkCostText;
         var original=before.Graph;
-        bool Exact(bool changed,bool report)
+        bool Exact(bool changed,bool nextChanged,bool report)
         {
-            var expected=changed?frame:data;var shown=expected.Rows.Where(r=>visible.Contains(r.Id)).ToArray();
+            var expected=Frame(changed,nextChanged);var shown=expected.Rows.Where(r=>visible.Contains(r.Id)).ToArray();
+            if(!visible.SetEquals(grid.Items.OfType<EstimateView.SummaryRow>().Where(r=>r.IsPositionRow).Select(r=>r.PositionId)))return false;
             bool leaves=A.All(id=>expected.Rows.Single(r=>r.Id==id) is {} e&&Paint(Row(id)).SequenceEqual(Values(e.MCost,e.MSell,e.WCost,e.WSell))&&
-                Row(id).PreviewWorkSellText==(changed?SummaryMoneyDisplay.Unit(7m,false,false).Text:initialUnits[id]));
+                Row(id).PreviewWorkSellText==(changed?SummaryMoneyDisplay.Unit(7m,false,false).Text:initialUnits[id])) &&
+                B.All(id=>expected.Rows.Single(r=>r.Id==id) is {} e&&Paint(Row(id)).SequenceEqual(Values(e.MCost,e.MSell,e.WCost,e.WSell)) &&
+                    Row(id).PreviewWorkCostText==(nextChanged?SummaryMoneyDisplay.Unit(8m,false,false).Text:initialCostUnits[id]));
             var group=expected.Rows.Where(r=>A.Contains(r.Id)).ToArray();
             bool heading=Paint(Header(ASystem)).SequenceEqual(Values(group.Sum(r=>r.MCost),group.Sum(r=>r.MSell),group.Sum(r=>r.WCost),group.Sum(r=>r.WSell)))&&
                 Header(ASystem).PreviewWorkSellText==(changed?Money.Format(7m):initialGroupUnit);
+            var nextGroup=expected.Rows.Where(r=>B.Contains(r.Id)).ToArray();
+            heading=heading&&Paint(Header(BSystem)).SequenceEqual(Values(nextGroup.Sum(r=>r.MCost),nextGroup.Sum(r=>r.MSell),nextGroup.Sum(r=>r.WCost),nextGroup.Sum(r=>r.WSell))) &&
+                Header(BSystem).PreviewWorkCostText==(nextChanged?Money.Format(8m):initialCostGroupUnit);
             decimal mc=shown.Sum(r=>r.MCost),ms=shown.Sum(r=>r.MSell),wc=shown.Sum(r=>r.WCost),ws=shown.Sum(r=>r.WSell);
             bool footer=Paint(grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsTotalRow)).SequenceEqual(Values(mc,ms,wc,ws));
             (string,decimal)[] tiles=[("SummaryTileMatValue",ms),("SummaryTileWorkValue",ws),
                 ("SummaryTileCostValue",mc+wc),("SummaryTileSellValue",ms+ws),("SummaryTileMatMarginValue",ms-mc),("SummaryTileWorkMarginValue",ws-wc)];
             bool tile=tiles.All(t=>panel.FindName(t.Item1) is TextBlock value&&value.IsVisible&&value.Text==Money.Format(t.Item2));
-            if(report)Console.WriteLine($"FILTERED_GROUP_PAINT changed={changed} leaves={leaves} heading={heading} footer={footer} six_tiles={tile}");
+            if(report)Console.WriteLine($"FILTERED_GROUP_PAINT changed={changed} next={nextChanged} leaves={leaves} heading={heading} footer={footer} six_tiles={tile}");
             return leaves&&heading&&footer&&tile;
         }
-        Need(Exact(false,true),"filtered native initial amounts differ");
+        Need(Exact(false,false,true),"filtered native initial amounts differ");
         bool Gate(string method,EstimateView.SummaryRow row,string col)=>
             typeof(EstimateView).GetMethod(method,Members)!.Invoke(page,[row,col]) is true;
         (bool Opened,bool Accepted) Gesture(long system,string key,string text,bool commit)
@@ -148,7 +159,7 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
             return (open,accepted);
         }
         Console.WriteLine($"FILTERED_GROUP_GATE A_standalone={Gate("SummaryCellAllowed",Header(ASystem),"w_usell")} B_standalone={Gate("SummaryCellAllowed",Header(BSystem),"w_ucost")} A_common={Gate("SummaryGroupWorkAvailable",Header(ASystem),"w_usell")} B_common={Gate("SummaryGroupWorkAvailable",Header(BSystem),"w_ucost")}");
-        bool preFrame=false,secondOpen=false,blocked=false;Func<bool>? filteredWitness=null;bool witnessWasCurrent=false;
+        bool preFrame=false,secondOpen=false,secondAccepted=false,blocked=false;Func<bool>[] filteredWitnesses=[];bool witnessWasCurrent=false;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -169,49 +180,71 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
                 Program.PumpUntil(()=>Unsafe()||(blocked=Convert.ToInt32(inspect.ExecuteScalar())>0)||timer.ElapsedMilliseconds>3000,"actual filtered first native lock wait");
                 Need(blocked&&!Unsafe(),"filtered A did not reach actual native held write "+State());
                 Console.WriteLine($"FILTERED_GROUP_B_GATE pending={S("_scopedWritePending")} snapshot={S("SummarySnapshotReady")} standalone={Gate("SummaryCellAllowed",Header(BSystem),"w_ucost")} common={Gate("SummaryGroupWorkAvailable",Header(BSystem),"w_ucost")}");
-                secondOpen=Gesture(BSystem,"w_ucost","8",false).Opened;
-                timer.Restart();Program.PumpUntil(()=>Unsafe()||Exact(true,false)||timer.ElapsedMilliseconds>800,"filtered local group frame");
-                preFrame=Exact(true,true);
+                Need(!Gate("SummaryGroupWorkAvailable",Header(ASystem),"w_ucost"),"overlapping A unexpectedly admitted");
+                var next=Gesture(BSystem,"w_ucost","8",true);
+                secondOpen=next.Opened;secondAccepted=next.Accepted;
+                timer.Restart();Program.PumpUntil(()=>Unsafe()||Exact(true,true,false)||timer.ElapsedMilliseconds>800,"filtered local group frames");
+                preFrame=Exact(true,true,true);
                 var heldDrafts=(System.Collections.IDictionary)S("_summaryMoneyDrafts")!;
-                filteredWitness=heldDrafts.Count==1 ? M(heldDrafts.Values.Cast<object>().Single(),"FilteredSystemDisplayCurrent") as Func<bool>:null;
-                witnessWasCurrent=filteredWitness?.Invoke()==true;
+                filteredWitnesses=heldDrafts.Values.Cast<object>().Select(d=>M(d,"FilteredSystemDisplayCurrent")).OfType<Func<bool>>().ToArray();
+                witnessWasCurrent=filteredWitnesses.Length==2&&filteredWitnesses.All(w=>w());
                 Console.WriteLine($"FILTERED_GROUP_DISPLAY_WITNESS current={witnessWasCurrent}");
                 Need(!Unsafe()&&ReferenceEquals(source,grid.ItemsSource)&&History("_scopedUndo").Length==0&&Read().Journal==0&&ledger.Count==0,
                     "filtered held owner/journal changed before release");
-                Console.WriteLine($"FILTERED_GROUP_PREACK actual_wait={blocked} second_editor={secondOpen} exact_frame={preFrame} journal=0");
+                Console.WriteLine($"FILTERED_GROUP_PREACK actual_wait={blocked} second_editor={secondOpen} second_accepted={secondAccepted} exact_frame={preFrame} journal=0");
             }
             finally{tx.Rollback();}
         }
-        Program.PumpUntil(()=>Unsafe()||Idle()&&History("_scopedUndo").Length==1,"native filtered standalone group and mandatory readback");
-        Need(!Unsafe()&&Idle()&&History("_scopedUndo").Length==1&&ledger.Count==0,"filtered first write/readback did not settle; no replay "+State());
-        var saved=History("_scopedUndo").Single();Verify(saved,false);
-        var after=original;foreach(var change in desired)after=after.ProjectCell(change);
-        Same(Read(saved),after,changed:true,journal:1,"saved filtered group");
-        Need(Current()&&Exact(true,true),"filtered native mounted save differs");
-        bool retired=filteredWitness?.Invoke()==false;
+        Program.PumpUntil(()=>Unsafe()||Idle(),"native filtered FIFO and mandatory readback");
+        Need(!Unsafe()&&Idle()&&ledger.Count==0,"filtered FIFO write/readback did not settle; no replay "+State());
+        var saved=History("_scopedUndo");
+        // Even when the next editor is refused, restore only confirmed own
+        // changes through actual Undo before reporting failure.
+        Need(saved.Length==(secondAccepted?2:1),"unexpected confirmed history count; no replay");
+        Verify(saved[0],false,false);
+        if(secondAccepted)Verify(saved[1],true,false);
+        var afterA=original;foreach(var change in desired)afterA=afterA.ProjectCell(change);
+        var after=afterA;if(secondAccepted)foreach(var change in desiredB)after=after.ProjectCell(change);
+        Same(Read(saved),after,changed:true,nextChanged:secondAccepted,journal:saved.Length,"saved filtered groups");
+        Need(Current()&&Exact(true,secondAccepted,true),"filtered native mounted save differs");
+        bool retired=filteredWitnesses.All(w=>!w());
         Console.WriteLine($"FILTERED_GROUP_SAVE native_exact=true own_receipt=true complete_selector=true old_display_retired={retired}");
-        var undo=(Button)page.FindName("UndoButton");Need(undo.IsEnabled,"actual filtered group Undo unavailable");
-        undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Program.PumpUntil(()=>Unsafe()||Idle()&&History("_scopedUndo").Length==0,"actual filtered group own Undo");
-        Need(!Unsafe()&&Idle()&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==1&&ledger.Count==0,
-            "filtered group own Undo/readback refused; no retry "+State());
-        var inverse=History("_scopedRedo").Single();Verify(inverse,true);
-        Same(Read(inverse),original,changed:false,journal:2,"own filtered group inverse");
-        Need(Current()&&Exact(false,true),"filtered mounted original not restored");
-        Need(preFrame&&witnessWasCurrent&&retired&&filteredWitness?.Invoke()==false&&!secondOpen,
-            "filtered preACK leaf/current witness or former owner retirement differs; native own inverse already restored");
-        Console.WriteLine($"PASS FILTERED_GROUP_EXISTING_NATIVE own_save_undo=2 exact_native_graph=true exact_mounted=true preACK_frame={preFrame} next_editor={secondOpen} retired_display=true; next command was not submitted");
+        var undo=(Button)page.FindName("UndoButton");
+        if(secondAccepted)
+        {
+            Undo(1);
+            var inverseB=History("_scopedRedo").Last();Verify(inverseB,true,true);
+            Same(Read(inverseB),afterA,changed:true,nextChanged:false,journal:3,"own filtered B inverse");
+            Need(Current()&&Exact(true,false,true),"filtered mounted B inverse differs");
+        }
+        Undo(0);
+        var inverse=History("_scopedRedo").Last();Verify(inverse,false,true);
+        Same(Read(inverse),original,changed:false,nextChanged:false,journal:2*saved.Length,"own filtered A inverse");
+        Need(Current()&&Exact(false,false,true),"filtered mounted original not restored");
+        Need(preFrame&&witnessWasCurrent&&retired&&filteredWitnesses.All(w=>!w())&&secondOpen&&secondAccepted,
+            "filtered preACK leaf/current witness, second Enter, or owner retirement differs; confirmed own inverse restored");
+        Console.WriteLine($"PASS FILTERED_GROUP_FIFO_NATIVE own_save_undo=4 exact_native_graph=true exact_mounted=true preACK_frame={preFrame} next_editor={secondOpen} next_accepted={secondAccepted} retired_display=true");
         return 0;
 
-        void Verify((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,bool inverse)
+        void Undo(int remaining)
+        {
+            Need(undo.IsEnabled,"actual filtered group Undo unavailable");
+            undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Program.PumpUntil(()=>Unsafe()||Idle()&&History("_scopedUndo").Length==remaining,"actual filtered group own Undo");
+            Need(!Unsafe()&&Idle()&&History("_scopedUndo").Length==remaining&&History("_scopedRedo").Length==saved.Length-remaining&&ledger.Count==0,
+                "filtered group own Undo/readback refused; no retry "+State());
+        }
+
+        void Verify((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,bool next,bool inverse)
         {
             var (cmd,result)=step;var receipt=result.Receipt;
-            var expected=desired.Select(c=>new SqlWriteAppliedChange(c.Target,inverse?c.Desired:c.Expected,inverse?c.Expected:c.Desired));
+            var expected=(next?desiredB:desired).Select(c=>new SqlWriteAppliedChange(c.Target,inverse?c.Desired:c.Expected,inverse?c.Expected:c.Desired));
             Need(SqlWriteReceipt.IsConfirmed(session,cmd.Intent,result)&&receipt is not null&&receipt.Changes.SequenceEqual(expected)&&
                 cmd.Adapter is SqlPurchasePriceKeyCommand {RequiresOwnedSummarySaleJournalProof:true,IsOwnedSummarySystemWorkGroup:false} number&&
-                number.MatchesOwnedGroupComposition(A)&&M(M(number,"displayGroup"),"summaryFullGroupIds") is IEnumerable<long> full&&full.SequenceEqual(FullA),
+                number.MatchesOwnedSummarySystemWorkSelection(next?BSystem:ASystem,next?B:A,next?FullB:FullA)&&
+                M(M(number,"displayGroup"),"summaryFullGroupIds") is IEnumerable<long> full&&full.SequenceEqual(next?FullB:FullA),
                 "exact native filtered group receipt or full-members witness differs");
-            Console.WriteLine($"FILTERED_GROUP_RECEIPT inverse={inverse} complete_system_marker={((SqlPurchasePriceKeyCommand)cmd.Adapter).IsOwnedSummarySystemWorkGroup}");
+            Console.WriteLine($"FILTERED_GROUP_RECEIPT next={next} inverse={inverse} complete_system_marker={((SqlPurchasePriceKeyCommand)cmd.Adapter).IsOwnedSummarySystemWorkGroup}");
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
             using var sql=new SqlCommand("SELECT request_hash,receipt_version,outcome,receipt FROM dbo.gmc_write_operations WHERE operation_id=@op AND client_session_id=@session",conn);
             sql.Parameters.AddWithValue("@op",cmd.Intent.OperationId);sql.Parameters.AddWithValue("@session",session);
@@ -219,12 +252,15 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
                 r.GetInt32(1)==SqlWriteReceiptCodec.Version&&r.GetByte(2)==1&&!r.IsDBNull(3)&&
                 SqlWriteReceiptCodec.Decode((byte[])r.GetValue(3),cmd.Intent).Changes.SequenceEqual(receipt!.Changes)&&!r.Read(),"durable filtered group receipt differs");
         }
-        void Same(Image image,SqlLinkedFinancialGraph.Snapshot graph,bool changed,int journal,string phase)
+        void Same(Image image,SqlLinkedFinancialGraph.Snapshot graph,bool changed,bool nextChanged,int journal,string phase)
         {
             var want=new Dictionary<long,SqlWriteValue>(before.Sell);
+            var wantCost=new Dictionary<long,SqlWriteValue>(before.Cost);
             if(changed)foreach(var change in desired)want[change.Target.Id]=change.Desired;
+            if(nextChanged)foreach(var change in desiredB)wantCost[change.Target.Id]=change.Desired;
             Need(image.Journal==journal&&image.Owner==before.Owner&&image.Systems==before.Systems&&image.Other==before.Other&&
-                SqlLinkedFinancialGraph.Same(image.Graph,graph)&&image.Sell.Count==want.Count&&want.All(x=>image.Sell.TryGetValue(x.Key,out var value)&&value.Equals(x.Value)),
+                SqlLinkedFinancialGraph.Same(image.Graph,graph)&&image.Sell.Count==want.Count&&want.All(x=>image.Sell.TryGetValue(x.Key,out var value)&&value.Equals(x.Value))&&
+                image.Cost.Count==wantCost.Count&&wantCost.All(x=>image.Cost.TryGetValue(x.Key,out var value)&&value.Equals(x.Value)),
                 phase+": native owner/graph/raw work/unrelated values changed");
         }
         Image Read(params (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] terminal)
@@ -247,13 +283,14 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
                 SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations;
                 """,conn,tx);
             sql.Parameters.Add("@doc",SqlDbType.BigInt).Value=Document;
-            string owner,systems,other;long journal;var sell=new Dictionary<long,SqlWriteValue>();
+            string owner,systems,other;long journal;var sell=new Dictionary<long,SqlWriteValue>();var cost=new Dictionary<long,SqlWriteValue>();
             using(var r=sql.ExecuteReader())
             {
                 owner=Digest(r,null,out var owners);Need(owners==1&&r.NextResult(),"filtered exact standalone owner missing");
                 systems=Digest(r,null,out int numSystems);Need(numSystems==20&&r.NextResult(),"native filtered systems changed");
-                int key=r.GetOrdinal("id"),price=r.GetOrdinal("work_sell");
-                other=Digest(r,row=>sell.Add(row.GetInt64(key),SqlWriteValue.From(row.IsDBNull(price)?null:row.GetValue(price))),out var rows,"work_sell");
+                int key=r.GetOrdinal("id"),price=r.GetOrdinal("work_sell"),buy=r.GetOrdinal("work_cost");
+                other=Digest(r,row=>{sell.Add(row.GetInt64(key),SqlWriteValue.From(row.IsDBNull(price)?null:row.GetValue(price)));
+                    cost.Add(row.GetInt64(key),SqlWriteValue.From(row.IsDBNull(buy)?null:row.GetValue(buy)));},out var rows,"work_sell","work_cost");
                 Need(rows==47&&r.NextResult(),"native filtered row set changed");var members=new Dictionary<long,List<long>>();
                 while(r.Read())
                 {
@@ -263,15 +300,18 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
                 Need(members.Count==2&&members[ASystem].SequenceEqual(FullA)&&members[BSystem].SequenceEqual(FullB)&&r.NextResult()&&r.Read(),"complete filtered group membership changed");
                 journal=r.GetInt64(0);Need(!r.Read()&&!r.NextResult(),"unexpected native result");
             }
-            if(terminal.Length>0)
+            foreach(var t in terminal)
             {
-                var numbers=SqlScopedNumericCell.FromProjection(SqlPurchasePriceOriginal.ReadCurrentSchema32(conn,tx,A.Select(id=>((long)Document,id)).ToArray(),
-                    SqlPositionNumericField.WorkSell,requireInEstimate:true).ToArray(),default).ToDictionary(c=>(c.PositionId,"work_sell"));
-                Need(numbers.Count==A.Length&&numbers.All(x=>x.Value.Value.Equals(sell[x.Key.PositionId]))&&terminal.All(t=>
-                    t.Command.Adapter is SqlPurchasePriceKeyCommand number&&number.MatchesOrdinarySummaryWorkReadback(conn,tx,t.Result.Receipt!,numbers,default)),
+                Need(t.Command.Adapter is SqlPurchasePriceKeyCommand,"expected group command");
+                var number=(SqlPurchasePriceKeyCommand)t.Command.Adapter;bool next=number.Field==SqlPositionNumericField.WorkCost;
+                var members=next?B:A;var raw=next?cost:sell;var field=next?"work_cost":"work_sell";
+                var numbers=SqlScopedNumericCell.FromProjection(SqlPurchasePriceOriginal.ReadCurrentSchema32(conn,tx,members.Select(id=>((long)Document,id)).ToArray(),
+                    number.Field,requireInEstimate:true).ToArray(),default).ToDictionary(c=>(c.PositionId,field));
+                Need(numbers.Count==members.Length&&numbers.All(x=>x.Value.Value.Equals(raw[x.Key.PositionId]))&&
+                    number.MatchesOrdinarySummaryWorkReadback(conn,tx,t.Result.Receipt!,numbers,default),
                     "exact filtered native selector/receipt readback differs");
             }
-            tx.Commit();return new(cursor,graph,owner,systems,other,sell,journal);
+            tx.Commit();return new(cursor,graph,owner,systems,other,sell,cost,journal);
         }
     }
 }

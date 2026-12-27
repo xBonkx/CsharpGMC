@@ -29,11 +29,11 @@ public partial class EstimateView
             oldOwner.ProtocolEpoch!=cursor.ProtocolEpoch || floor.ProtocolEpoch!=cursor.ProtocolEpoch ||
             floor.IsPartial || cursor.IsPartial || !page.Cursor.IsSameCompletedCheckpoint(cursor) || page.MoreInWindow ||
             !page.HasValidContinuationFrom(floor))return null;
-        var ids=new HashSet<long>();var ownEvents=page.Notifications.Where(n=>n.ClientSessionId==session).ToArray();int next=0;long last=0;
+        var ids=new HashSet<long>();var systems=new HashSet<long>();var ownEvents=page.Notifications.Where(n=>n.ClientSessionId==session).ToArray();int next=0;long last=0;
         foreach(var (adapter,receipt) in writes)
         {
             token.ThrowIfCancellationRequested();
-            if(adapter is not SqlPurchasePriceKeyCommand {IsOwnedSummarySystemWorkGroup:true} number ||
+            if(adapter is not SqlPurchasePriceKeyCommand {OwnedSummarySystemWorkId:long system} number || !systems.Add(system) ||
                 number.FixtureNonce!=nonce || number.Intent.ProtocolEpoch!=cursor.ProtocolEpoch || number.Intent.ClientSessionId!=session ||
                 receipt.ClientSessionId!=session || receipt.OperationId!=number.Intent.OperationId || receipt.RequestFingerprint!=number.Intent.RequestFingerprint ||
                 receipt.GeneratedIdentity is not null || !kinds.Contains(number.Kind) ||
@@ -285,7 +285,7 @@ public partial class EstimateView
             bool groupVerified=verifiedGroup is {} group && ReferenceEquals(group.Cursor,terminal.Cursor) && group.Owner==owner &&
                 group.Session==source.Session && group.Nonce==nonce && group.Owns(adapter,receipt,native);
             if(adapter is not SqlPurchasePriceKeyCommand writer || !IsSummaryWorkReadback(writer) ||
-                writes.Length>1 && !writer.RequiresOwnedSummaryWorkJournalProof && !(writer.IsOwnedSummarySystemWorkGroup&&groupVerified) ||
+                writes.Length>1 && !writer.RequiresOwnedSummaryWorkJournalProof && !(writer.OwnedSummarySystemWorkId is not null&&groupVerified) ||
                 writer.FixtureNonce!=nonce || writer.Intent.ProtocolEpoch!=terminal.Cursor.ProtocolEpoch ||
                 writer.Intent.ClientSessionId!=source.Session || receipt.ClientSessionId!=source.Session || receipt.GeneratedIdentity is not null ||
                 !kinds.Contains(writer.Kind) || receipt.OperationId!=writer.Intent.OperationId ||

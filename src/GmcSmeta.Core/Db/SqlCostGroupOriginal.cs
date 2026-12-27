@@ -33,8 +33,14 @@ public sealed class SqlCostGroupOriginal
     internal bool IsOwnedSummary { get; }
     internal bool IsCompleteOwnedSummarySystem => IsOwnedSummary && Mode==SqlCostGroupMode.System &&
         summaryFullGroupIds is null && !IsOwnedSummarySupplierWorkCost;
+    // Filtered members and the full physical group have distinct immutable
+    // meanings. Match both against the same captured selector (never derive
+    // full membership from the displayed subset).
+    internal bool MatchesOwnedSummarySystemSelection(long system,IEnumerable<long> displayedIds,IEnumerable<long> fullIds) =>
+        IsOwnedSummary && Mode==SqlCostGroupMode.System && SystemId==system && !IsOwnedSummarySupplierWorkCost &&
+        displayedIds.Order().SequenceEqual(PositionIds) &&
+        fullIds.Order().SequenceEqual(summaryFullGroupIds??PositionIds);
     // Display-only consumer of the already captured full native selector.
-    // It does not relax the complete-group FIFO or repeat the membership read.
     internal bool MatchesFilteredOwnedSummarySystem(long system,IEnumerable<long> displayedIds) =>
         IsOwnedSummary && Mode==SqlCostGroupMode.System && SystemId==system &&
         summaryFullGroupIds is not null && !IsOwnedSummarySupplierWorkCost &&
