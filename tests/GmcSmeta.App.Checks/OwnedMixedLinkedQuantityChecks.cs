@@ -2,6 +2,7 @@ using System.Data;
 using System.IO;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Windows;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
 using Microsoft.Data.SqlClient;
@@ -81,6 +82,10 @@ internal static class OwnedMixedLinkedQuantityChecks
             EstimateUiSettings.CheckProfileDirectory=output;
             return OwnedS01TabChecks.Run(page=>{
                 GridEditInteraction.Install();
+                // The shared tab harness intentionally shows an inactive read-only shell.
+                // Activate its own isolated window before checking real editor keyboard focus.
+                var window=Window.GetWindow(page)??throw new InvalidOperationException("Mounted WPF owner missing.");
+                window.Activate();window.UpdateLayout();
                 if(RuntimeLinkedHeldInputChecks.RunQuantities(page,cs,nonce,t.Document,true,true,t)!=0)
                     throw new InvalidOperationException("Native mixed held input refused.");
             });
