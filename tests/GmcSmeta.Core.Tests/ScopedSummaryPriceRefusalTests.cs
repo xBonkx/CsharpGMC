@@ -44,8 +44,13 @@ public sealed class ScopedSummaryPriceRefusalTests
         Assert.True(GmcSmeta.Core.Domain.SummaryCommandPolicy.CanEdit("pos","qty",false,false,1,123,false));
         var begin=source[source.IndexOf("internal void SummaryGrid_BeginningEdit",StringComparison.Ordinal)..
             source.IndexOf("internal void SummaryGrid_PreparingCellForEdit",StringComparison.Ordinal)];
-        Assert.Contains("SetStatus(familyReason,true)",begin);
-        Assert.Contains("SetStatus(pendingFamilyReason,true)",begin);
+        Assert.Contains("ShowSummaryFamilyQuantityRefusal(e,familyReason)",begin);
+        Assert.Contains("ShowSummaryFamilyQuantityRefusal(e,pendingFamilyReason)",begin);
+        Assert.Contains("ShowSummaryFamilyQuantityRefusal(e,refusedFamilyReason)",begin);
+        Assert.Contains("PlacementTarget=cell,Placement=PlacementMode.Bottom,Focusable=false,IsHitTestVisible=false",reason);
+        Assert.Contains("tip.IsOpen=true",reason);
+        Assert.Contains("cell.DataContextChanged-=Displaced",reason);
+        Assert.Contains("grid.CurrentCellChanged-=CurrentCellChanged",reason);
         Assert.Contains("SummaryUnavailableEditReason(e.Row.Item as SummaryRow, column)",begin);
         Assert.Contains("SummaryGroupWorkAvailable(quantity,SummaryColumnKey(e.Column))",begin);
     }

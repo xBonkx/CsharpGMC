@@ -2288,6 +2288,55 @@ public partial class EstimateView
             ? "Количество составной позиции в Сводной пока нельзя изменить: требуется проверка дочерних строк."
             : null;
 
+    // The global status text is retained for diagnostics, not rendered in the
+    // workspace. Show this precise refusal on the actual cell without moving
+    // layout, replacing its normal hover tooltip, or taking keyboard focus.
+    private ToolTip? _summaryFamilyQuantityTip;
+    private void ShowSummaryFamilyQuantityRefusal(DataGridBeginningEditEventArgs e,string reason)
+    {
+        SetStatus(reason,true);
+        if(SummaryGrid is not {} grid || e.Column.GetCellContent(e.Row) is not {} content)return;
+        DependencyObject? target=content;
+        while(target is not null && target is not DataGridCell)target=VisualTreeHelper.GetParent(target);
+        if(target is not DataGridCell {IsLoaded:true,IsVisible:true,IsKeyboardFocusWithin:true} cell ||
+            !ReferenceEquals(cell.Column,e.Column) || !ReferenceEquals(cell.DataContext,e.Row.Item) ||
+            !ReferenceEquals(grid.CurrentCell.Item,e.Row.Item) || !ReferenceEquals(grid.CurrentCell.Column,e.Column))return;
+        if(_summaryFamilyQuantityTip is {IsOpen:true} prior && ReferenceEquals(prior.PlacementTarget,cell))return;
+        if(_summaryFamilyQuantityTip is {} previous)previous.IsOpen=false;
+        var tip=new ToolTip
+        {
+            PlacementTarget=cell,Placement=PlacementMode.Bottom,Focusable=false,IsHitTestVisible=false,StaysOpen=true,
+            Content=new TextBlock {Text=reason,TextWrapping=TextWrapping.Wrap,MaxWidth=340}
+        };
+        _summaryFamilyQuantityTip=tip;
+        void Close()=>tip.IsOpen=false;
+        void LostFocus(object sender,KeyboardFocusChangedEventArgs args)=>Close();
+        void Unloaded(object sender,RoutedEventArgs args)=>Close();
+        void Displaced(object sender,DependencyPropertyChangedEventArgs args)=>Close();
+        void CurrentCellChanged(object? sender,EventArgs args)=>Close();
+        void Scrolled(object sender,ScrollChangedEventArgs args)
+        {
+            if(args.HorizontalChange!=0 || args.VerticalChange!=0)Close();
+        }
+        cell.LostKeyboardFocus+=LostFocus;
+        cell.Unloaded+=Unloaded;
+        cell.DataContextChanged+=Displaced;
+        cell.IsVisibleChanged+=Displaced;
+        grid.CurrentCellChanged+=CurrentCellChanged;
+        grid.AddHandler(ScrollViewer.ScrollChangedEvent,(ScrollChangedEventHandler)Scrolled);
+        tip.Closed+=(_,_)=>
+        {
+            cell.LostKeyboardFocus-=LostFocus;
+            cell.Unloaded-=Unloaded;
+            cell.DataContextChanged-=Displaced;
+            cell.IsVisibleChanged-=Displaced;
+            grid.CurrentCellChanged-=CurrentCellChanged;
+            grid.RemoveHandler(ScrollViewer.ScrollChangedEvent,(ScrollChangedEventHandler)Scrolled);
+            if(ReferenceEquals(_summaryFamilyQuantityTip,tip))_summaryFamilyQuantityTip=null;
+        };
+        tip.IsOpen=true;
+    }
+
     private string SummaryUnavailableEditReason(SummaryRow? row, string column)
     {
         if(SummaryFamilyQuantityRefusalReason(row,column) is {} familyReason)return familyReason;
@@ -2333,7 +2382,7 @@ public partial class EstimateView
         {
             e.Cancel=true;
             if(SummaryFamilyQuantityRefusalReason(e.Row.Item as SummaryRow,column) is {} familyReason)
-                SetStatus(familyReason,true);
+                ShowSummaryFamilyQuantityRefusal(e,familyReason);
             return;
         }
         if (_scopedReadNonce is not null && _saveAwaitingReadback && _reloadCancellation is not null &&
@@ -2354,14 +2403,16 @@ public partial class EstimateView
         {
             e.Cancel = true;
             if(SummaryFamilyQuantityRefusalReason(e.Row.Item as SummaryRow,column) is {} pendingFamilyReason)
-                SetStatus(pendingFamilyReason,true);
+                ShowSummaryFamilyQuantityRefusal(e,pendingFamilyReason);
             return;
         }
         if (e.Row.Item is not SummaryRow row || !SummaryCellAllowed(row, column))
         {
             if (_addressedSummaryPurchase is not null) return;
             e.Cancel = true;
-            SetStatus(SummaryUnavailableEditReason(e.Row.Item as SummaryRow, column), true);
+            if(SummaryFamilyQuantityRefusalReason(e.Row.Item as SummaryRow,column) is {} refusedFamilyReason)
+                ShowSummaryFamilyQuantityRefusal(e,refusedFamilyReason);
+            else SetStatus(SummaryUnavailableEditReason(e.Row.Item as SummaryRow, column), true);
             return;
         }
         if (_scopedReadNonce is not { } nonce) return;
