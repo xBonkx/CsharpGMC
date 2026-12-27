@@ -36,23 +36,36 @@ internal sealed partial class SqlFinancialGraphCommand
         change.Target.Field is ("work_cost" or "work_sell") ? change:null;
 
     // A literal plan inverse/redo owns the exact raw map too. No formula
-    // evaluation, markup, quantity or sale history is admitted here.
-    internal SqlWriteAppliedChange? OwnFinancialPlanHistoryValue(SqlWriteReceipt receipt,Guid session)
+    // evaluation, markup or quantity history is admitted here.
+    internal SqlWriteAppliedChange? OwnFinancialPlanHistoryValue(SqlWriteReceipt receipt,Guid session)=>
+        OwnFinancialLiteralHistoryValue(receipt,session,"purchase_price",allowNull:true);
+
+    // Literal sale history is limited to the exact guarded previously
+    // captured existing procurement row with NULL fact and native quantity.
+    // The existing current range/identity checks still reject area/links;
+    // no absence, markup or inferred visible amount is admitted here.
+    internal SqlWriteAppliedChange? OwnFinancialSaleHistoryValue(SqlWriteReceipt receipt,Guid session)=>
+        addressedFinancialRoot is {Row:{ProcurementId:>0,Fact:{Value:null},Quantity:not null,
+            Sale.MarkupCost:null,Plan.MarkupCost:null}}
+            ? OwnFinancialLiteralHistoryValue(receipt,session,"price",allowNull:false):null;
+
+    private SqlWriteAppliedChange? OwnFinancialLiteralHistoryValue(SqlWriteReceipt receipt,Guid session,string field,bool allowNull)
     {
         if(!inverse || addressedFinancialRoot is not {MarkupPercent:null} ||
-            OwnFinancialRootValue(receipt,session) is not {Target.Field:"purchase_price"} change ||
+            OwnFinancialRootValue(receipt,session) is not {} change || change.Target.Field!=field ||
             receipt.Changes.SingleOrDefault(c=>c.Target.Field=="formulas") is not {} map ||
-            !map.Before.Equals(map.After) || !LiteralPlanHistoryScalar(change.Before) ||
-            !LiteralPlanHistoryScalar(change.After))return null;
-        try {return SqlFormulaKeyEvidence.Read(map.Before,"purchase_price").Value is null?change:null;}
+            !map.Before.Equals(map.After) || !LiteralHistoryScalar(change.Before,allowNull) ||
+            !LiteralHistoryScalar(change.After,allowNull))return null;
+        try {return SqlFormulaKeyEvidence.Read(map.Before,field).Value is null?change:null;}
         catch(Exception ex) when(ex is InvalidDataException or ArgumentException or FormatException){return null;}
     }
 
-    private static bool LiteralPlanHistoryScalar(SqlWriteValue value)=>
-        value.Value is null || value.Value is double d && double.IsFinite(d) && d>=0;
+    private static bool LiteralHistoryScalar(SqlWriteValue value,bool allowNull)=>
+        allowNull && value.Value is null || value.Value is double d && double.IsFinite(d) && d>=0;
 
     internal SqlWriteAppliedChange? OwnFinancialSelectedHistoryValue(SqlWriteReceipt receipt,Guid session)=>
-        OwnFinancialWorkHistoryValue(receipt,session) ?? OwnFinancialPlanHistoryValue(receipt,session);
+        OwnFinancialWorkHistoryValue(receipt,session) ?? OwnFinancialPlanHistoryValue(receipt,session) ??
+        OwnFinancialSaleHistoryValue(receipt,session);
 
     internal static SqlFinancialGraphOriginal? AfterOwnFinancialWorkHistory(SqlFinancialGraphOriginal displayed,
         SqlFinancialGraphCommand command,SqlWriteReceipt receipt,SqlMaterialMarkupOriginal actual,
@@ -74,7 +87,8 @@ internal sealed partial class SqlFinancialGraphCommand
             command.OwnFinancialSelectedHistoryValue(receipt,session) is not {} change || actual.PositionId!=change.Target.Id ||
             (AddressedFinancialRoot.IsWorkField(change.Target.Field) ?
                 actual.ProcurementId is not null || actual.WorkCost is null || actual.WorkSell is null :
-                actual.ProcurementId is <=0 || actual.Fact.Value is not null || actual.Quantity is null ||
+                actual.ProcurementId is <=0 || change.Target.Field=="price" && actual.ProcurementId is not >0 ||
+                actual.Fact.Value is not null || actual.Quantity is null ||
                 receipt.Changes.Single(c=>c.Target.Field=="formulas") is not {} map ||
                 !displayed.Graph.Cells.TryGetValue(map.Target,out var raw) || !raw.Equals(map.Before)) ||
             !displayed.Graph.Cells.TryGetValue(change.Target,out var before) || !before.Equals(change.Before))return null;
@@ -97,7 +111,9 @@ internal sealed partial class SqlFinancialGraphCommand
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         return AfterOwnFinancialSelectedHistory(displayed,command,receipt,actual,session,floor,page,cursor,
-            ()=>SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,displayed.Graph,token),
+            ()=>command.OwnFinancialSaleHistoryValue(receipt,session) is not null
+                ? CurrentFinancialRootTerms(conn,tx,displayed.Graph,token)
+                : SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,displayed.Graph,token),
             roots=>RequireCurrentFinancialRootRanges(conn,tx,displayed,
                 new Dictionary<long,SqlMaterialMarkupOriginal>{{actual.PositionId,actual}},roots,token));
     }

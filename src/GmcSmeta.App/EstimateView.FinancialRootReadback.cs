@@ -241,7 +241,8 @@ public partial class EstimateView
             prior.FinancialRoots is not {} retained || displayed.FixtureNonce!=nonce ||
             writer.OwnFinancialSelectedHistoryValue(receipt,source.Session) is not {} change ||
             !retained.Operands.TryGetValue(change.Target.Id,out var priorOperand) ||
-            change.Target.Field!="purchase_price" && source.Summary is null ||
+            IsFinancialPlanningField(change.Target.Field) && source.Summary is null ||
+            change.Target.Field=="price" && source.Materials is null ||
             !cursor.IsSameCompletedCheckpoint(page.Cursor) || !page.ProvesCellWrites(floor,[receipt],exactFifo:true) ||
             CaptureFinancialRootEffects([(writer,receipt)],source.Session,token) is not {} effects)return null;
         try

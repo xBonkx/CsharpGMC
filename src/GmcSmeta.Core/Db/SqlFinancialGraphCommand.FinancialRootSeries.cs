@@ -575,7 +575,10 @@ internal sealed partial class SqlFinancialGraphCommand
                 (AddressedFinancialRoot.IsWorkField(change.Target.Field)?
                     !prior.Work || actual.ProcurementId is not null || prior.Row.ProcurementId is not null ||
                     prior.Row.WorkCost is null || prior.Row.WorkSell is null || actual.WorkCost is null || actual.WorkSell is null :
-                    !prior.Purchase || prior.Row.Quantity is null || actual.Quantity is null) ||
+                    (change.Target.Field=="price" ?
+                        !prior.Sale || prior.Row.ProcurementId is not >0 || actual.ProcurementId!=prior.Row.ProcurementId ||
+                        prior.Row.Fact.Value is not null || actual.Fact.Value is not null : !prior.Purchase) ||
+                    prior.Row.Quantity is null || actual.Quantity is null) ||
                 !AddressedFinancialRoot.MatchesGraph(basis,prior.Row) ||
                 !AddressedFinancialRoot.MatchesGraph(terminal,actual))return null;
             var field=change.Target.Field;
