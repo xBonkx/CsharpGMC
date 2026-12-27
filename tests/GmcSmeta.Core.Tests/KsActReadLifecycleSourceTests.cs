@@ -204,7 +204,8 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.True(captureOwner >= 0 && clearCursor > captureOwner && read > clearCursor &&
             verifyOwner > read && openingRetire > verifyOwner);
         var openingGuard = loader[verifyOwner..openingRetire];
-        Assert.Contains("var checkedOpening = !loaded.FeedHistoryLost && confirmedReadback is null && historyReadback is null", openingGuard);
+        Assert.Contains("!loaded.FeedHistoryLost && confirmedReadback is null && historyReadback is null", openingGuard);
+        Assert.Contains("var checkedOpening = mayCheckOpening && openingMember.CheckedOwner;", openingGuard);
         Assert.Contains("if (checkedOpening && !requiredReadback && prefetched is null && _sheet is not null &&", openingGuard);
         Assert.Contains("loaded.ActId != _publishedActId && LoadOwnerCurrent() && IsLoaded && IsVisible", openingGuard);
         Assert.Contains("!GridEditInteraction.HasLayoutBlockingEdit(ActGrid)", openingGuard);

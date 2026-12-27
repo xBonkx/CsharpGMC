@@ -238,15 +238,28 @@ public partial class ActsEditorView
     // Prefix rendering has no write admission. The read-only and signed
     // sheets can use it too, but the native sheet, detail and exactly one
     // listed act must agree on their owner and signature state.
-    internal static bool HasCheckedActOpeningOwner(int contractId,long actId,SqlServerActs.ActSheetData sheet,
-        SqlServerActs.ActDetails? details,IReadOnlyList<SqlServerActs.ActInfo> acts) =>
-        sheet.NativeOwner==((long)contractId,actId) && HasActOpeningIdentity(contractId, actId, details, acts);
-
-    private static bool HasActOpeningIdentity(int contractId,long actId,SqlServerActs.ActDetails? details,
-        IReadOnlyList<SqlServerActs.ActInfo> acts) => actId>0 &&
-        details is { } detail && detail.Id==actId && detail.ContractId==contractId &&
-        acts.Where(a=>a.Id==actId).Take(2).ToArray() is [var selected] &&
-        selected.ContractId==contractId && selected.Signed==detail.Signed;
+    internal static (SqlServerActs.ActInfo? Selected, bool CheckedOwner) ReadOpeningActMember(
+        int contractId, long actId, SqlServerActs.ActSheetData? sheet, SqlServerActs.ActDetails? details,
+        IReadOnlyList<SqlServerActs.ActInfo> acts, bool schema32, bool requireSelection, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var checkedSheet = actId > 0 && (!schema32 || sheet?.NativeOwner == ((long)contractId, actId)) &&
+            details is { } detail && detail.Id == actId && detail.ContractId == contractId;
+        // A linked first visit must prove the selected member even when no
+        // prefix can be offered. That failure and the ordinary fallback differ.
+        if (!checkedSheet && !requireSelection) return default;
+        SqlServerActs.ActInfo? selected = null;
+        foreach (var act in acts)
+        {
+            token.ThrowIfCancellationRequested();
+            if (act.Id != actId) continue;
+            if (selected is not null) return default;
+            selected = act;
+        }
+        token.ThrowIfCancellationRequested();
+        return (selected, checkedSheet && selected is not null &&
+            selected.ContractId == contractId && selected.Signed == details!.Signed);
+    }
 
     private static Task<ActLoadSnapshot> ReadOwnedActSnapshotAsync(string cs,string nonce,int contractId,
         long requestedId,bool exactRequested,bool editable,CancellationToken token,SqlWriteFeedCursor? displayed=null,
@@ -643,10 +656,20 @@ public partial class ActsEditorView
             // The immutable act list and sheet belong to the same SQL Snapshot,
             // including when the feed prefetched it. Check the original on
             // first publication (and its retries), not on later refreshes.
+            var mayCheckOpening = loaded.PreparedRows is null && loaded.Sheet is not null && loaded.Rules is not null &&
+                !loaded.FeedHistoryLost && confirmedReadback is null && historyReadback is null &&
+                (linked is null || !scopedEditable && _publishedActId == 0) &&
+                // Legacy ReadActSnapshot returns only after its complete revision fence.
+                (scopedNonce is not null || !string.IsNullOrEmpty(loaded.Revision));
+            var requireLinkedMember = linked is not null && _publishedActId == 0;
+            var openingMember = requireLinkedMember || mayCheckOpening
+                ? ReadOpeningActMember(contractId, loaded.ActId, loaded.Sheet, loaded.Details, loaded.Acts,
+                    schema32: scopedNonce is not null, requireSelection: requireLinkedMember, token: token)
+                : default;
             if (linked is not null && _publishedActId == 0)
             {
                 if (loaded.ActId != linked.ExpectedAct.Id ||
-                    loaded.Acts.SingleOrDefault(a => a.Id == linked.ExpectedAct.Id) != linked.ExpectedAct ||
+                    openingMember.Selected != linked.ExpectedAct ||
                     loaded.LinkedGroup != linked.ExpectedGroup ||
                     linked.ExpectedReportLines is not null && !loaded.LinkedReportLinesConfirmed)
                     throw new SqlWriteDependencyException("КС-2 изменилась после выбора. Откройте её заново из актуального списка.");
@@ -657,11 +680,7 @@ public partial class ActsEditorView
                 // already finished. Only presentation may proceed in parallel with formatting.
                 // A linked view can offer its prefix only on the first read-only
                 // publication, after the exact member/group/report proof above.
-                var checkedOpening = !loaded.FeedHistoryLost && confirmedReadback is null && historyReadback is null &&
-                    (linked is null || !scopedEditable && _publishedActId == 0) &&
-                    (scopedNonce is not null ? HasCheckedActOpeningOwner(contractId,loaded.ActId,sheet,loaded.Details,loaded.Acts)
-                        // ReadActSnapshot returns only after its complete legacy revision fence.
-                        : !string.IsNullOrEmpty(loaded.Revision) && HasActOpeningIdentity(contractId,loaded.ActId,loaded.Details,loaded.Acts));
+                var checkedOpening = mayCheckOpening && openingMember.CheckedOwner;
                 var filterState = CaptureActFilter();
                 var words = GridSearchQuery.Words(filterState.Search);
                 _actViewports.TryGetValue(new ViewportKey(connectionString, contractId, loaded.ActId), out var saved);
@@ -704,12 +723,12 @@ public partial class ActsEditorView
                 // have all passed above. Carry this read-only footer with that single snapshot.
                 var openingActs = loaded.Acts;
                 var openingTotals = loaded.Totals;
-                var openingActId = loaded.ActId;
+                var openingAct = openingMember.Selected;
                 ActFooter? linkedFooter = null;
                 var preparation = Task.Run<IReadOnlyList<KsRowVm>>(() =>
                 {
-                    if (limit > 0 && linked is not null && checkedOpening && openingTotals?.Id == contractId)
-                        linkedFooter = ActFooter.For(openingActs, openingActs.First(a => a.Id == openingActId), openingTotals, token);
+                    if (limit > 0 && linked is not null && checkedOpening && openingAct is not null && openingTotals?.Id == contractId)
+                        linkedFooter = ActFooter.For(openingActs, openingAct, openingTotals, token);
                     var all = PrepareActGridRows(sheet, details, roundRows, token, limit,
                         prefix is null ? null : rows => prefix.TrySetResult(rows));
                     return prefix is null && !projected ? new ObservableCollection<KsRowVm>(all) : all;

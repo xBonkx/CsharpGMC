@@ -228,8 +228,11 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("scope.LegalAgreementId != target.AgreementId", gate);
         Assert.Contains("a.ContractId == target.SourceDocumentId && a.Id == target.ActId", gate);
         var readResult = source.IndexOf("loaded = prefetched ??", StringComparison.Ordinal);
-        var exactOriginal = source.IndexOf("loaded.Acts.SingleOrDefault(a => a.Id == linked.ExpectedAct.Id) != linked.ExpectedAct",
-            StringComparison.Ordinal);
+        var exactOriginal = source.IndexOf("openingMember.Selected != linked.ExpectedAct", StringComparison.Ordinal);
+        var select = source.IndexOf("ReadOpeningActMember(contractId, loaded.ActId, loaded.Sheet, loaded.Details, loaded.Acts,",
+            readResult, StringComparison.Ordinal);
+        Assert.True(select > readResult && exactOriginal > select);
+        Assert.Contains("var requireLinkedMember = linked is not null && _publishedActId == 0;", source[readResult..exactOriginal]);
         var publish = source.IndexOf("ApplyActSnapshot(loaded, LoadOwnerCurrent);", StringComparison.Ordinal);
         Assert.True(readResult >= 0 && exactOriginal > readResult && publish > exactOriginal);
         Assert.Contains("if (linked is not null && _publishedActId == 0)", source[readResult..publish]);

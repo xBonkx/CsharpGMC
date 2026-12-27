@@ -62,18 +62,26 @@ public sealed class KsActTransitionSourceTests
     public void CheckedSignedOrDraftActFormatsOnceAndHandsOffOnlyTheSameRealGrid()
     {
         var load = AppResourceSource.ReadSource("ActsEditorView.Loading.cs");
-        var start = load.IndexOf("var checkedOpening = !loaded.FeedHistoryLost", StringComparison.Ordinal);
-        Assert.True(start > load.IndexOf("!loaded.LinkedReportLinesConfirmed", StringComparison.Ordinal));
+        var start = load.IndexOf("var mayCheckOpening = loaded.PreparedRows is null", StringComparison.Ordinal);
+        var linkedProof = load.IndexOf("!loaded.LinkedReportLinesConfirmed", start, StringComparison.Ordinal);
+        var verified = load.IndexOf("var checkedOpening = mayCheckOpening && openingMember.CheckedOwner;", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && linkedProof > start && verified > linkedProof);
         var setup = load[start..load.IndexOf("acceptedCursor = loaded.ScopedCursor", start, StringComparison.Ordinal)];
-        Assert.Contains("HasCheckedActOpeningOwner(contractId,loaded.ActId,sheet,loaded.Details,loaded.Acts)", setup);
+        Assert.Contains("ReadOpeningActMember(contractId, loaded.ActId, loaded.Sheet, loaded.Details, loaded.Acts,", setup);
+        Assert.Contains("schema32: scopedNonce is not null, requireSelection: requireLinkedMember, token: token)", setup);
         Assert.Contains("(linked is null || !scopedEditable && _publishedActId == 0)", setup);
-        Assert.Contains("confirmedReadback is null && historyReadback is null", setup);
-        var owner = load[load.IndexOf("internal static bool HasCheckedActOpeningOwner", StringComparison.Ordinal)..
+        Assert.Contains("!loaded.FeedHistoryLost && confirmedReadback is null && historyReadback is null", setup);
+        Assert.Contains("var openingAct = openingMember.Selected;", setup);
+        Assert.Contains("ActFooter.For(openingActs, openingAct, openingTotals, token);", setup);
+        Assert.DoesNotContain("openingActs.First(", setup);
+        var owner = load[load.IndexOf("internal static (SqlServerActs.ActInfo? Selected, bool CheckedOwner) ReadOpeningActMember", StringComparison.Ordinal)..
             load.IndexOf("private static Task<ActLoadSnapshot> ReadOwnedActSnapshotAsync", StringComparison.Ordinal)];
-        Assert.Contains("sheet.NativeOwner==((long)contractId,actId)", owner);
-        Assert.Contains("details is { } detail && detail.Id==actId && detail.ContractId==contractId", owner);
-        Assert.Contains("acts.Where(a=>a.Id==actId).Take(2).ToArray() is [var selected]", owner);
-        Assert.Contains("selected.ContractId==contractId && selected.Signed==detail.Signed", owner);
+        Assert.Contains("sheet?.NativeOwner == ((long)contractId, actId)", owner);
+        Assert.Contains("details is { } detail && detail.Id == actId && detail.ContractId == contractId", owner);
+        Assert.Contains("if (act.Id != actId) continue;", owner);
+        Assert.Contains("if (selected is not null) return default;", owner);
+        Assert.Contains("selected = act;", owner);
+        Assert.Contains("selected.ContractId == contractId && selected.Signed == details!.Signed", owner);
         Assert.Contains("LoadOwnerCurrent() && IsLoaded && IsVisible && _sheet is null", setup);
         Assert.Contains("attachment == _exportAttachmentGeneration", setup);
         Assert.Contains("EstimateRowViewIndex.OpeningViewportRowBudget(ActualHeight", setup);

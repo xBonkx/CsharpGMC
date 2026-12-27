@@ -26,6 +26,7 @@ internal static class KsActGridOpeningChecks
             new Dictionary<long, string>(), new Dictionary<long, string>(), false, "");
         CheckExtraPresence(positions);
         CheckOpeningOwner(sheet);
+        CheckOpeningMemberPass(sheet);
         CheckSectionLabelFormatting(sheet);
         var all = ActsEditorView.PrepareActGridRows(sheet, null, false, default);
         if (all.Count != 2601 || !all[0].IsSection || all[1].DisplayAmount.Length == 0)
@@ -161,10 +162,11 @@ internal static class KsActGridOpeningChecks
             var details = new SqlServerActs.ActDetails(101, 7, "1.1", date, date, date, signed, false,
                 act.Smr, act.Transport, act.Pnr, mode == "systems", mode is "foreign" or "cancel" ? "sum" : mode);
             var exact = sheet with { NativeOwner = (7, 101) };
-            if (!ActsEditorView.HasCheckedActOpeningOwner(7, 101, exact, details, acts))
+            var opening = ActsEditorView.ReadOpeningActMember(7, 101, exact, details, acts, true, true);
+            if (!opening.CheckedOwner || !ReferenceEquals(opening.Selected, act))
                 throw new Exception("Invalid exact linked act fixture: " + mode);
             var rows = ActsEditorView.PrepareActGridRows(exact, details, true, default);
-            var footer = ActsEditorView.ActFooter.For(acts, act, totals);
+            var footer = ActsEditorView.ActFooter.For(acts, opening.Selected!, totals);
             var owner = new ActsEditorView();
             var host = new Window { Width = 900, Height = 620, Content = owner, ShowInTaskbar = false };
             var type = typeof(ActsEditorView);
@@ -564,8 +566,9 @@ internal static class KsActGridOpeningChecks
     private sealed class CountedRows<T>(IReadOnlyList<T> rows) : IReadOnlyList<T>
     {
         internal int Visits;
+        internal Action<int>? OnVisit;
         public int Count => rows.Count;
-        public T this[int i] { get { Visits++; return rows[i]; } }
+        public T this[int i] { get { Visits++; OnVisit?.Invoke(Visits); return rows[i]; } }
         public IEnumerator<T> GetEnumerator()
         {
             for (var i = 0; i < Count; ++i) yield return this[i];
@@ -582,12 +585,73 @@ internal static class KsActGridOpeningChecks
             var detail=new SqlServerActs.ActDetails(10,2,"1",day,day,day,signed,false,0,0,0,false,"sum");
             var act=new SqlServerActs.ActInfo(10,"1",day,day,day,signed,2600,100m,2);
             bool Offer(SqlServerActs.ActSheetData rows,SqlServerActs.ActDetails? header,params SqlServerActs.ActInfo[] list)=>
-                ActsEditorView.HasCheckedActOpeningOwner(2,10,rows,header,list);
-            if(!Offer(exact,detail,act) || Offer(sheet,detail,act) || Offer(exact,null,act) ||
+                ActsEditorView.ReadOpeningActMember(2,10,rows,header,list,true,false).CheckedOwner;
+            if(!Offer(exact,detail,act) || Offer(sheet,detail,act) || Offer(exact,null,act) || Offer(exact,detail) ||
                 Offer(exact,detail with {Signed=!signed},act) || Offer(exact,detail with {Id=11},act) ||
+                Offer(exact with {NativeOwner=(3,10)},detail,act) || Offer(exact,detail with {ContractId=3},act) ||
                 Offer(exact,detail,act with {ContractId=3}) || Offer(exact,detail,act,act))
                 throw new Exception("КС: a signed or draft prefix must match the exact current act owner and signature.");
         }
+    }
+
+    private static void CheckOpeningMemberPass(SqlServerActs.ActSheetData sheet)
+    {
+        const int count = 2500, id = 2137, contractId = 7;
+        var day = new DateTime(2026, 12, 24);
+        var acts = Enumerable.Range(1, count).Select(i => new SqlServerActs.ActInfo(
+            i, i.ToString(), day, day, day, i % 2 == 0, 2600, 23.45m, contractId,
+            Materials: 19.17m, Smr: 3.28m, Transport: 1m)).ToArray();
+        var act = acts[id - 1];
+        var details = new SqlServerActs.ActDetails(id, contractId, act.Number, day, day, day, act.Signed,
+            false, act.Smr, act.Transport, act.Pnr, false, "sum");
+        var exact = sheet with { NativeOwner = (contractId, id) };
+        var counted = new CountedRows<SqlServerActs.ActInfo>(acts);
+        // Overview's immutable expected record is equal but not the SQL member instance.
+        var expected = act with { };
+        var old = new CountedRows<SqlServerActs.ActInfo>(acts);
+        if (old.SingleOrDefault(a => a.Id == id) != expected ||
+            old.Where(a => a.Id == id).Take(2).ToArray().Length != 1)
+            throw new Exception("Invalid one-member control fixture.");
+        var totals = new ContractTotals(contractId, "dop", "", 0m, 100000m, 10000m, 110000m, 110000m, 0m, 2600);
+        var previous = ActsEditorView.ActFooter.For(old, old.First(a => a.Id == id), totals);
+        var opening = ActsEditorView.ReadOpeningActMember(contractId, id, exact, details, counted, true, true);
+        if (!opening.CheckedOwner || opening.Selected != expected ||
+            !ReferenceEquals(opening.Selected, act) || ReferenceEquals(opening.Selected, expected) || counted.Visits != count)
+            throw new Exception("KS opening: expected one unique member from the loaded snapshot, in one pass.");
+        var footer = ActsEditorView.ActFooter.For(counted, opening.Selected!, totals);
+        if (footer != (previous with { Source = counted }) || counted.Visits != count * 2 ||
+            old.Visits != count * 3 + id)
+            throw new Exception($"KS opening: footer changed or extra member scan ({old.Visits} -> {counted.Visits}).");
+
+        var duplicate = ActsEditorView.ReadOpeningActMember(contractId, id, exact, details,
+            acts.Append(act with { ContractId = 8 }).ToArray(), true, true);
+        var stale = ActsEditorView.ReadOpeningActMember(contractId, id, exact, details,
+            acts.Select(a => a.Id == id ? a with { Total = a.Total + 1m } : a).ToArray(), true, true);
+        var wrongOwner = ActsEditorView.ReadOpeningActMember(contractId, id, sheet, details, counted, true, true);
+        var fallbackOnly = new CountedRows<SqlServerActs.ActInfo>(acts);
+        var fallback = ActsEditorView.ReadOpeningActMember(contractId, id, sheet, details, fallbackOnly, true, false);
+        var legacy = ActsEditorView.ReadOpeningActMember(contractId, id, sheet, details, acts, false, false);
+        if (duplicate.Selected is not null || duplicate.CheckedOwner || stale.Selected == expected ||
+            !stale.CheckedOwner || wrongOwner.CheckedOwner || !ReferenceEquals(wrongOwner.Selected, act) ||
+            fallback.Selected is not null || fallback.CheckedOwner || fallbackOnly.Visits != 0 ||
+            !legacy.CheckedOwner || !ReferenceEquals(legacy.Selected, act))
+            throw new Exception("KS opening: duplicate/stale/foreign member or fallback changed.");
+
+        using var cancellation = new CancellationTokenSource();
+        var cancelling = new CountedRows<SqlServerActs.ActInfo>(acts)
+        {
+            OnVisit = visits => { if (visits == 900) cancellation.Cancel(); },
+        };
+        try
+        {
+            _ = ActsEditorView.ReadOpeningActMember(contractId, id, exact, details, cancelling, true, true, cancellation.Token);
+            throw new Exception("KS opening: cancelled member lookup completed.");
+        }
+        catch (OperationCanceledException ex) when (ex.CancellationToken == cancellation.Token)
+        {
+            if (cancelling.Visits != 900) throw new Exception("KS opening: lookup ignored cancellation.");
+        }
+        Console.WriteLine($"KS opening member and footer: {count} acts, {old.Visits} -> {count * 2} row visits; exact instance, duplicate, stale and cancel checked.");
     }
 
     private static void CheckExtraPresence(SqlServerActs.ActSheetRow[] positions)
