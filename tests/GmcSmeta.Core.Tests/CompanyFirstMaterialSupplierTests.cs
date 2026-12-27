@@ -49,7 +49,7 @@ public sealed class CompanyFirstMaterialSupplierTests
     }
 
     [Fact]
-    public void CompanyCreationCannotBorrowOrdinarySingleGroupedNameOrSummaryCapability()
+    public void CompanyCreationCannotBorrowOrdinarySingleGroupedOrSummaryCapability()
     {
         var epoch = Guid.NewGuid(); var session = Guid.NewGuid(); var op = Guid.NewGuid();
         var a = Root(epoch, 10); var b = Root(epoch, 20); var choice = new SqlSupplierChoice(55, "Supply", epoch);
@@ -71,11 +71,78 @@ public sealed class CompanyFirstMaterialSupplierTests
         Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.CreateBatch(Nonce,
             [a, b], choice, op, session, (a.Name, a.Unit)));
         Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.CreateBatchByName(Nonce,
-            [a, b], choice.Name, op, session));
+            [a, b], choice.Name, op, session, (a.Name, a.Unit)));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.CreateSummaryBatch(Nonce,
+            [(a, null), (b, null)], null, choice.Name, op, session));
         Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.CreateSummaryBatch(Nonce,
             [(a, null), (b, null)], choice, choice.Name, op, session));
         Assert.NotNull(SqlMaterialSupplierCreateCommand.CreateBatch(Nonce,
             [a with { MaterialCompanyId = null }, b with { MaterialCompanyId = null }], choice, op, session));
+    }
+
+    [Fact]
+    public void CompanyTypedNameBatchBindsActualDirectoryIdentityAndAllHistoryToTheFrozenOwner()
+    {
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();var operation=Guid.NewGuid();
+        var a=Root(epoch,10);var b=Root(epoch,20);
+        SqlMaterialSupplierCreateCommand Prepare(params SqlMaterialSupplierAbsence[] roots) =>
+            SqlMaterialSupplierCreateCommand.CreateBatchByName(Nonce,roots,"  New Supply  ",operation,session);
+        var command=Prepare(b,a);
+        Assert.True(command.UnresolvedCompanyBatchForward);
+        Assert.Equal(command.Intent.RequestFingerprint,Prepare(a,b).Intent.RequestFingerprint);
+        Assert.Equal(new long[] {10,20},command.Intent.Changes.Select(c=>c.Target.Id));
+        Assert.All(command.Intent.Changes,c=>{Assert.Null(c.Expected.Value);Assert.Equal("New Supply",c.Desired.Value);});
+        var companyTarget=new SqlWriteTarget(SqlWriteEntity.Contract,1,"company_id");
+        var evidence=Assert.Single(command.Intent.Expectations,e=>e.Target==companyTarget);
+        Assert.Equal(12L,evidence.Expected.Value);
+        Assert.Contains(command.PrepareScope(command.Intent).Requests,
+            r=>r.Key==SqlWriteScopeKey.ForField(companyTarget)&&r.Mode==SqlWriteLockMode.Shared);
+        // Native collation may reuse an existing exact directory spelling.
+        // The protected artifact, rather than a guessed name or ID, owns that result.
+        var supplier=new SqlServerSuppliers.Identity(55,"new supply");
+        SqlMaterialSupplierCreateCommand.CreatedProof[] proofs=
+            [new(100,new DateTime(123456),"operator",supplier),new(200,new DateTime(123457),"operator",supplier)];
+        var payload=command.EncodeBatchProof(proofs);
+        SqlWriteExecutionResult Confirm(SqlMaterialSupplierCreateCommand c,byte[] native) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))) {GeneratedIdentity=native});
+        var result=Confirm(command,payload);
+        var created=command.ConfirmedCreation(result.Receipt!,payload)!;
+        Assert.Equal(proofs,created.Created.Select(x=>x.Proof));
+        Assert.All(created.Created,x=>Assert.Equal(12L,x.Absence.MaterialCompanyId));
+        Assert.Throws<InvalidDataException>(()=>command.EncodeBatchProof([proofs[0],proofs[1] with { Supplier=new(56,"New Supply") }]));
+        var other=Prepare(a with {MaterialCompanyId=13},b with {MaterialCompanyId=13});
+        Assert.Throws<InvalidDataException>(()=>other.DecodeBatchProof(payload,new(other.Intent)));
+        Assert.Throws<InvalidOperationException>(()=>other.CreateInverse(session,result,Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),result,Guid.NewGuid()));
+        var inverse=command.CreateInverse(session,result,Guid.NewGuid());
+        Assert.False(inverse.UnresolvedCompanyBatchForward);
+        Assert.Contains(evidence,inverse.Intent.Expectations);
+        Assert.Equal(proofs,inverse.DecodeBatchProof(payload,new(command.Intent)));
+        Assert.All(inverse.Intent.Changes,c=>{Assert.Equal("New Supply",c.Expected.Value);Assert.Null(c.Desired.Value);});
+        var undone=Confirm(inverse,inverse.EncodeBatchProof(proofs));
+        var redo=inverse.CreateInverse(session,undone,Guid.NewGuid());
+        Assert.False(redo.UnresolvedCompanyBatchForward);
+        Assert.Contains(evidence,redo.Intent.Expectations);
+        Assert.Equal(proofs,redo.DecodeBatchProof(undone.Receipt!.GeneratedIdentity!,new(inverse.Intent)));
+        Assert.All(redo.Intent.Changes,c=>{Assert.Null(c.Expected.Value);Assert.Equal("New Supply",c.Desired.Value);});
+    }
+
+    [Fact]
+    public void CompanyTypedNameBatchRejectsMismatchedOwnerGroupsComponentsAndInvalidName()
+    {
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();var operation=Guid.NewGuid();
+        var a=Root(epoch,10);var b=Root(epoch,20);
+        void Refuse(params SqlMaterialSupplierAbsence[] roots)=>Assert.Throws<SqlWriteDependencyException>(()=>
+            SqlMaterialSupplierCreateCommand.CreateBatchByName(Nonce,roots,"New Supply",operation,session));
+        Refuse(a);Refuse(a,a);Refuse(a,b with {MaterialCompanyId=null});Refuse(a,b with {MaterialCompanyId=13});
+        Refuse(a,b with {ProtocolEpoch=Guid.NewGuid()});Refuse(a,b with {ContractId=2});
+        Refuse(a,b with {ParentId=a.PositionId});Refuse(a,b with {Locked=true});Refuse(a,b with {LockedBy=""});
+        Assert.Throws<ArgumentException>(()=>SqlMaterialSupplierCreateCommand.CreateBatchByName(Nonce,[a,b],"   ",operation,session));
+        Assert.Throws<ArgumentException>(()=>SqlMaterialSupplierCreateCommand.CreateBatchByName(Nonce,[a,b],new string('x',256),operation,session));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlMaterialSupplierCreateCommand.CreateByName(Nonce,a,"New Supply",operation,session));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlMaterialSupplierCreateCommand.CreateComponentByName(Nonce,
+            b with {ParentId=a.PositionId},"New Supply",operation,session));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlMaterialSupplierCreateCommand.CreateBatchByName(Nonce,[a,b],"New Supply",operation,session,(a.Name,a.Unit)));
     }
 
     [Fact]
@@ -98,6 +165,17 @@ public sealed class CompanyFirstMaterialSupplierTests
         Assert.Contains("AND c.company_id=@company", SqlMaterialSupplierCreateCommand.NativeSql(true, true, company:true));
         Assert.DoesNotContain("@company", SqlMaterialSupplierCreateCommand.NativeSql(true, true));
         Assert.Throws<SqlWriteDependencyException>(()=> SqlMaterialSupplierCreateCommand.NativeSql(true, false, company:true));
+        var unresolved=SqlMaterialSupplierCreateCommand.NativeSql(true,false,company:true,unresolvedCompanyPreflight:true);
+        Assert.Contains("LEFT JOIN dbo.suppliers",unresolved);
+        Assert.Contains("AND c.company_id=@company",unresolved);
+        Assert.Contains("UPDLOCK,HOLDLOCK,FORCESEEK",unresolved);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlMaterialSupplierCreateCommand.NativeSql(false,false,company:true,unresolvedCompanyPreflight:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlMaterialSupplierCreateCommand.NativeSql(true,true,company:true,unresolvedCompanyPreflight:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlMaterialSupplierCreateCommand.NativeSql(true,false,company:true,component:true,unresolvedCompanyPreflight:true));
+        Assert.True(Read(null,null,12,supplierKnown:false));
+        Assert.False(Read(null,null,13,supplierKnown:false));
+        Assert.False(Read(null,proof.Id,12,supplierKnown:false));
+        Assert.False(Read(proof,proof.Id,12,supplierKnown:false));
         Assert.True(Read(null, null, 12));
         Assert.True(Read(proof, proof.Id, 12));
         Assert.False(Read(null, proof.Id, 12));
@@ -112,12 +190,13 @@ public sealed class CompanyFirstMaterialSupplierTests
         Assert.False(Read(proof, proof.Id, 12, lockedBy:""));
 
         bool Read(SqlMaterialSupplierCreateCommand.CreatedProof? expected, long? id, long? company,
-            bool touchChanged = false, double? fact = null, string supplierName = "Supply", string stage = "plan", string? lockedBy = null)
+            bool touchChanged = false, double? fact = null, string supplierName = "Supply", string stage = "plan", string? lockedBy = null,
+            bool supplierKnown = true)
         {
             using var owner = new DataTable();
             Add(owner, ("sys",typeof(long)),("obj",typeof(long)),("name",typeof(string)),("unit",typeof(string)),
                 ("form",typeof(string)),("supplier",typeof(string)),("extra_bytes",typeof(long)),("extra_json",typeof(string)),("company",typeof(long)),("locked_by",typeof(string)));
-            owner.Rows.Add(root.SystemId,root.ObjectId,root.Name,root.Unit,"kp",supplierName,DBNull.Value,DBNull.Value,(object?)company??DBNull.Value,(object?)lockedBy??DBNull.Value);
+            owner.Rows.Add(root.SystemId,root.ObjectId,root.Name,root.Unit,"kp",supplierKnown?(object)supplierName:DBNull.Value,DBNull.Value,DBNull.Value,(object?)company??DBNull.Value,(object?)lockedBy??DBNull.Value);
             using var row = new DataTable();
             Add(row,("id",typeof(long)),("supplier_id",typeof(long)),("source",typeof(string)),("stage",typeof(string)),
                 ("order_ref",typeof(long)),("invoice_ref",typeof(long)),("paid",typeof(DateTime)),("due",typeof(DateTime)),
@@ -126,7 +205,7 @@ public sealed class CompanyFirstMaterialSupplierTests
             if (id.HasValue)row.Rows.Add(id,supplier.Id,"buy",stage,0L,0L,DBNull.Value,DBNull.Value,(object?)fact??DBNull.Value,
                 0L,0L,false,0L,root.Name,touchChanged?proof.UpdatedAt.AddTicks(1):proof.UpdatedAt,proof.UpdatedBy);
             using var reader = new DataTableReader([owner,row]);
-            return SqlMaterialSupplierCreateCommand.ReadNativeResults(reader,root,expected,supplier);
+            return SqlMaterialSupplierCreateCommand.ReadNativeResults(reader,root,expected,supplierKnown?supplier:null);
         }
         static void Add(DataTable table, params (string Name, Type Type)[] columns)
         { foreach (var column in columns)table.Columns.Add(column.Name,column.Type); }

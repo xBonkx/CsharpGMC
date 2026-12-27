@@ -131,10 +131,11 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             throw new SqlWriteDependencyException("Недопустимый размер группы первого назначения.");
         var targets = selection.OrderBy(row => row.PositionId).ToArray();
         var first = targets[0];
-        // Company creation is intentionally only the bounded explicit existing-
-        // directory assignment. No grouped, typed-name, Summary or mixed route.
-        var companyBatch = first.MaterialCompanyId is > 0 && choice is not null &&
-            name is null && summaryName is null && summaryCatalogs is null && groupKey is null && sameGroups is null;
+        // Company creation is limited to explicit independent roots, either
+        // a captured directory choice or a validated name, never both. No
+        // grouped, component, Summary or mixed route may borrow this authority.
+        var companyBatch = first.MaterialCompanyId is > 0 && (choice is not null) != (name is not null) &&
+            summaryName is null && summaryCatalogs is null && groupKey is null && sameGroups is null;
         if (targets.Select(row => row.PositionId).Distinct().Count() != targets.Length ||
             targets.Any(row => row.ContractId != first.ContractId || row.ObjectId != first.ObjectId ||
                 row.ProtocolEpoch != first.ProtocolEpoch || choice is not null && choice.ProtocolEpoch != first.ProtocolEpoch ||
@@ -1423,11 +1424,20 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         return ReadNativeResults(reader, expected, proof, supplier) && !reader.NextResult();
     }
 
+    // Only the first forward typed-name company batch may read its absence
+    // before acquiring a physical directory identity. All history requests
+    // and all terminal reads must use the exact supplier from the journal.
+    internal bool UnresolvedCompanyBatchForward => original.MaterialCompanyId is > 0 &&
+        previous is null && !delete && selected is null && requestedName is { Length: > 0 } &&
+        !summaryLeaves && materialGroup is null && !procurementAssignment && rows.Length == 0 && createTargets.Length > 1;
+
     private bool ReadNativeBatch(SqlConnection conn, SqlTransaction tx, CreatedProof[]? proofs, CancellationToken token,
         SqlServerSuppliers.Identity? supplier, bool requireKeyShape = false)
     {
+        var unresolvedCompanyPreflight = UnresolvedCompanyBatchForward && supplier is null && proofs is null && requireKeyShape;
         var template = NativeSql(tx.IsolationLevel == IsolationLevel.ReadCommitted, supplier is not null,
-            summaryFirst: summaryBatchCatalogIds is not null, company: original.MaterialCompanyId is not null);
+            summaryFirst: summaryBatchCatalogIds is not null, company: original.MaterialCompanyId is not null,
+            unresolvedCompanyPreflight: unresolvedCompanyPreflight);
         // Bound each SQL batch (two native result sets per row); all chunks stay
         // inside the same transaction before and after the single journal receipt.
         for (var start = 0; start < createTargets.Length; start += SqlProcurementFieldCommand.MaxPositions)
@@ -1467,10 +1477,11 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     }
 
     internal static string NativeSql(bool writing, bool supplierKnown, bool summaryFirst = false, bool component = false,
-        bool company = false)
+        bool company = false, bool unresolvedCompanyPreflight = false)
     {
-        if (company && (summaryFirst || component || !supplierKnown))
-            throw new SqlWriteDependencyException("Exact company root assignment requires a known supplier.");
+        if (unresolvedCompanyPreflight && (!company || !writing || supplierKnown || summaryFirst || component) ||
+            company && (summaryFirst || component || !supplierKnown && !unresolvedCompanyPreflight))
+            throw new SqlWriteDependencyException("Exact company root assignment requires a known supplier outside its first forward preflight.");
         var ownerLock = writing ? " WITH (HOLDLOCK)" : "";
         var rowLock = writing ? " WITH (UPDLOCK,HOLDLOCK,FORCESEEK)" : "";
         var eligibility = component
@@ -1501,12 +1512,13 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         CreatedProof? proof, SqlServerSuppliers.Identity? supplier)
     {
         bool Exact(int i, string? expected) => !reader.IsDBNull(i) && string.Equals(reader.GetString(i), expected, StringComparison.Ordinal);
+        if (proof is not null && supplier is null) return false;
         if (!reader.Read() || SqlInteger.ReadInt64(reader, 0) != original.SystemId ||
             SqlInteger.ReadInt64(reader, 1) != original.ObjectId ||
             !Exact(2, original.Name) || !Exact(3, original.Unit) || !Exact(4, original.OrdinaryRootForm) ||
             (supplier is { } exactSupplier && !Exact(5, exactSupplier.Name)) ||
             original.MaterialCompanyId is long company && (reader.FieldCount != 10 || reader.IsDBNull(8) ||
-                SqlInteger.ReadInt64(reader, 8) != company ||
+                supplier is null && !reader.IsDBNull(5) || SqlInteger.ReadInt64(reader, 8) != company ||
                 (reader.IsDBNull(9) ? null : reader.GetString(9)) != original.LockedBy) || !reader.IsDBNull(6) &&
                 (reader.IsDBNull(7) || Area.IsSummary(reader.GetString(7))) || reader.Read() || !reader.NextResult())
             return false;
