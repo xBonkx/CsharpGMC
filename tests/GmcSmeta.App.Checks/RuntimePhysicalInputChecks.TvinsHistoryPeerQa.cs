@@ -23,6 +23,8 @@ internal static partial class RuntimePhysicalInputChecks
         "1"=>new("GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryPeer5","9629709564004030ab0542057b246ce4",new("dfa52440-2092-44a5-9779-6e8c43580fca"),new("aa0501da-5061-4582-bfc4-03a8950e8e22")),
         "summary"=>new("GmcSmetaPilot_TxMeasure_20261228SummarySalePeerFixed1","afdfea307a9c4a1584b8f2c148da7a49",new("30943c12-8fc5-4ca9-bf27-a5898972e15e"),new("325f3473-98f3-43a6-a488-762065219aec")),
         "materials-regression"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsSalePeerRegression1","e62065a0e9484068a07687f634e779b5",new("7e0f04c1-19d0-4749-8aed-f8411c1406be"),new("a5d96a9e-f677-498c-826f-9b36eaf5d003")),
+        "materials-plan"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsPlanPeerBaseline1","d8c54346779c405c9518a10225e60773",new("25327822-3ba9-459d-938c-7c095a324348"),new("5c29f266-d697-46b2-b2f2-12019ccb0112")),
+        "materials-qty"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsQtyPeerBaseline1","fbb29ce31ed043e6867f5a9f99c7b7e4",new("b8f005b6-0147-469c-a873-fa3847579ce8"),new("a733cad2-a593-4269-a366-f6841861b05b")),
         _=>null
     };
     private static string HistoryPeerDb=>HistoryPeerFixture()?.Db??"";
@@ -53,7 +55,11 @@ internal static partial class RuntimePhysicalInputChecks
         var role=Env("GMC_ORDINARY_WPF_ROLE");bool first=role=="a";var other=first?"b":"a";
         bool summary=HistoryPeerSummary;string tab=summary?"Summary":"Materials",mode=summary?"summary":"materials";
         string cursorField=summary?"_scopedSummaryCursor":"_scopedMaterialsCursor",basisField=summary?"_summaryFeedBasis":"_materialsFeedBasis",seenField=summary?"_summaryFeedObserved":"_materialsFeedObserved";
-        long own=first?HistoryPeerA:HistoryPeerB;double before=first?152:1716,after=first?153.25:1720;
+        string bField=HistoryPeerMode switch{"materials-plan"=>"purchase_price","materials-qty"=>"qty",_=>"price"};
+        double bBefore=bField switch{"purchase_price"=>858,"qty"=>1,_=>1716},bAfter=bField switch{"purchase_price"=>861,"qty"=>1.25,_=>1720};
+        string Field(long id)=>id==HistoryPeerA?"price":bField;
+        long own=first?HistoryPeerA:HistoryPeerB;string ownField=Field(own);
+        double before=first?152:bBefore,after=first?153.25:bAfter;
         void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("TWIN_HISTORY_PEER "+role+" "+why+" no_replay=true");}
         Need(SqlRuntimeAdmission.Active&&SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"owned admission missing");
         Directory.CreateDirectory(HistoryPeerDir);
@@ -121,7 +127,7 @@ internal static partial class RuntimePhysicalInputChecks
             return File.ReadAllText(path).Trim();
         }
         long[] ids=[HistoryPeerA,HistoryPeerB];
-        SqlWriteTarget Target(long id)=>new(SqlWriteEntity.Position,id,"price");
+        SqlWriteTarget Target(long id)=>new(SqlWriteEntity.Position,id,Field(id));
         (SqlFinancialGraphOriginal Graph,SqlWriteFeedCursor Cursor,long Journal,int Clients) Read()
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
@@ -171,11 +177,11 @@ internal static partial class RuntimePhysicalInputChecks
                 S("_scopedCursor") is SqlWriteFeedCursor parent&&parent.IsSameCompletedCheckpoint(opening.Cursor)&&
                 S(cursorField) is SqlWriteFeedCursor cost&&cost.IsCompletedContinuationOf(parent));
             var grid=(DataGrid)((FrameworkElement)((Border)page.FindName(tab+"Panel")).Child).FindName(tab+"Grid");
-            Console.WriteLine($"TWIN_HISTORY_PEER_GRID role={role} tab={tab} mode={S("_visibleEstimateMode")} ready={Idle()} grid_visible={grid.IsVisible} grid_enabled={grid.IsEnabled} rows={grid.Items.Count} columns={string.Join("|",grid.Columns.Select(c=>$"{c.Header}:{c.SortMemberPath}:{c.Visibility}:ro={c.IsReadOnly}:sort_native={RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)}:header_native={RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")}"))}");
+            Console.WriteLine($"TWIN_HISTORY_PEER_GRID role={role} tab={tab} field={ownField} mode={S("_visibleEstimateMode")} ready={Idle()} grid_visible={grid.IsVisible} grid_enabled={grid.IsEnabled} rows={grid.Items.Count} columns={string.Join("|",grid.Columns.Select(c=>$"{c.Header}:{c.SortMemberPath}:{c.Visibility}:ro={c.IsReadOnly}:sort_native={RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)}:header_native={RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")}"))}");
             var candidates=grid.Columns.Where(c=>c.Visibility==Visibility.Visible&&!c.IsReadOnly&&
-                (RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)=="price"||
-                 RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")=="price")).ToArray();
-            Need(grid.IsLoaded&&grid.IsVisible&&grid.IsEnabled&&candidates.Length==1,"one actual visible editable sale column required");
+                (RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)==ownField||
+                 RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")==ownField)).ToArray();
+            Need(grid.IsLoaded&&grid.IsVisible&&grid.IsEnabled&&candidates.Length==1,"one actual visible editable selected column required");
             var column=candidates.Single();
             object Row(long id)=>grid.Items.Cast<object>().Single(r=>PhysicalId(r)==id);
             string[] Frame(object row)=>row switch
@@ -189,7 +195,7 @@ internal static partial class RuntimePhysicalInputChecks
             var beforeFrames=new Dictionary<long,string[]>();var afterFrames=new Dictionary<long,string[]>();
             foreach(long id in ids)
             {
-                double old=id==HistoryPeerA?152:1716,next=id==HistoryPeerA?153.25:1720;
+                double old=id==HistoryPeerA?152:bBefore,next=id==HistoryPeerA?153.25:bAfter;
                 if(summary)
                 {
                     var data=(CostSummaryData)S("_costSummaryData")!;
@@ -210,10 +216,12 @@ internal static partial class RuntimePhysicalInputChecks
                     Need(native is {ParentId:null,Work:false,IsAreaSummary:false,Fact:null,NativeProcurementId:>0}&&
                         Row(id) is EstimateView.MaterialsRow material&&ReferenceEquals(material.Source,native),"actual Materials source missing");
                     beforeFrames[id]=Frame(MaterialOracle(native));
-                    afterFrames[id]=Frame(MaterialOracle(native with{Price=Money.FromDouble(next)}));
+                    var post=Field(id) switch{"purchase_price"=>native with{Plan=Money.FromDouble(next)},"qty"=>native with{Qty=Money.FromDouble(next)},_=>native with{Price=Money.FromDouble(next)}};
+                    afterFrames[id]=Frame(MaterialOracle(post));
                 }
             }
-            bool Paint(double a,double b)=>ids.All(id=>Frame(Row(id)).SequenceEqual((id==HistoryPeerA?a==153.25:b==1720)?afterFrames[id]:beforeFrames[id]));
+            bool Paint(double a,double b)=>ids.All(id=>Frame(Row(id)).SequenceEqual((id==HistoryPeerA?a==153.25:b==bAfter)?afterFrames[id]:beforeFrames[id])&&
+                MatchesText(Field(id),Displayed(Row(id),Field(id)),(id==HistoryPeerA?a:b).ToString(CultureInfo.InvariantCulture)));
             bool RowsCurrent(double a,double b)
             {
                 decimal Desired(long id)=>Money.FromDouble(id==HistoryPeerA?a:b);
@@ -253,10 +261,10 @@ internal static partial class RuntimePhysicalInputChecks
                 Console.WriteLine($"TWIN_HISTORY_PEER_IMAGE role={role} expected_j={journal} actual_j={now.Journal} expected_clients={clients} actual_clients={now.Clients} journal_ok={journalOk} graph_ok={graphOk} raw_ok={rawOk} procurement_ok={procOk} held_snapshot={journal==2} native_cursor={now.Cursor.Version} parent_cursor={parent?.Version} cost_cursor={cost?.Version} seen={seen?.Version} parent_ok={parentOk} cost_ok={costOk} owner_ok={ownerOk} paint_ok={paintOk} observed={observed}");
                 Need(journalOk&&graphOk&&rawOk&&procOk&&(!observed||parentOk&&costOk&&ownerOk&&paintOk),
                     "exact native graph/peer/receipt/UI frame differs at J"+journal);
-                Console.WriteLine($"TWIN_HISTORY_PEER_NATIVE role={role} journal={journal} clients={clients} A={a} B={b} graph_exact={graph.Cells.Count} observed={observed}");
+                Console.WriteLine($"TWIN_HISTORY_PEER_NATIVE role={role} journal={journal} clients={clients} A={a} B_field={bField} B={b} graph_exact={graph.Cells.Count} observed={observed}");
             }
             Console.WriteLine($"TWIN_HISTORY_PEER_INITIAL_PAINT role={role} A={string.Join("|",Frame(Row(HistoryPeerA)))} B={string.Join("|",Frame(Row(HistoryPeerB)))}");
-            Need(Paint(152,1716),"initial canonical mounted cost-tab price and dependent money frame differs");
+            Need(Paint(152,bBefore),"initial canonical mounted cost-tab price and dependent money frame differs");
             var window=Window.GetWindow(page)!;
             void Observe(double a,double b,string phase)
             {window.Activate();Wait(phase,()=>Idle()&&Paint(a,b));}
@@ -269,8 +277,11 @@ internal static partial class RuntimePhysicalInputChecks
                 Need(SqlWriteReceipt.IsConfirmed(session,cmd.Intent,step.Result)&&!step.Result.AlreadyRecorded&&ownOps.Add(cmd.Intent.OperationId)&&
                     scalar.Expected.Equals(SqlWriteValue.From(old))&&scalar.Desired.Equals(SqlWriteValue.From(target))&&step.Result.Receipt is {} receipt&&
                     receipt.Changes.SequenceEqual(cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))&&
-                    cmd.Adapter is SqlFinancialGraphCommand&&cmd.Intent.Changes.Count==2&&cmd.Intent.Changes.All(c=>c.Target==Target(own)||
-                        c.Target==new SqlWriteTarget(SqlWriteEntity.Position,own,"formulas")&&c.Expected.MatchesNative("{}")&&c.Desired.Equals(c.Expected)),
+                    (cmd.Adapter is SqlFinancialGraphCommand||ownField!="price"&&cmd.Adapter is SqlPurchasePriceKeyCommand)&&
+                    (ownField=="price"?cmd.Intent.Changes.Count==2:cmd.Intent.Changes.Count is 1 or 2)&&cmd.Intent.Changes.All(c=>c.Target==Target(own)||
+                        c.Target==new SqlWriteTarget(SqlWriteEntity.Position,own,"formulas")&&c.Expected.MatchesNative("{}")&&c.Desired.Equals(c.Expected)||
+                        ownField!="price"&&c.Target==new SqlWriteTarget(SqlWriteEntity.Position,own,"formula_"+ownField)&&
+                        c.Expected.Equals(SqlFormulaKeyEvidence.Read(SqlWriteValue.From("{}"),ownField))&&c.Desired.Equals(c.Expected)),
                     "exact own price receipt/inverse missing");
                 using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))RuntimeInlineGroupedStageChecks.VerifyJournal(conn,null,session,cmd.Intent,step.Result);
                 if(!undo)
@@ -301,16 +312,16 @@ internal static partial class RuntimePhysicalInputChecks
             }
             void GestureOwn()
             {
-                window.Activate();var sample=new Sample(new(1,"price",own,true)){Input=after.ToString(CultureInfo.InvariantCulture)};
+                window.Activate();var sample=new Sample(new(1,ownField,own,true)){Input=after.ToString(CultureInfo.InvariantCulture)};
                 bool moved=Gesture(grid,Row(own),column,sample,()=>
                 {
                     var editor=S(summary?"_scopedSummaryInlineEdit":"_scopedMaterialsEditor");
                     object? E(string name)=>editor is null?null:Member(editor,name);
                     Console.WriteLine($"TWIN_HISTORY_PEER_EDITOR role={role} exact_editor={editor?.GetType().Name} root={E("FinancialRoot")?.GetType().Name} financial_sale={E(summary?"SingleSaleBasis":"FinancialSale")?.GetType().Name} financial_plan={E(summary?"SinglePlanOriginal":"FinancialPlan")?.GetType().Name} company_qty={E("CompanyQuantityBasis")?.GetType().Name} owner_cursor={(S("_scopedCursor") as SqlWriteFeedCursor)?.Version} cost_cursor={(S(cursorField) as SqlWriteFeedCursor)?.Version}");
                 },enterStarting:()=>{});
-                Console.WriteLine($"TWIN_HISTORY_PEER_GESTURE role={role} admitted={moved} commits={sample.CommitEvents} enter_ms={sample.EnterMs:F2} immediate={MatchesText("price",Displayed(Row(own),"price"),sample.Input)}");
+                Console.WriteLine($"TWIN_HISTORY_PEER_GESTURE role={role} field={ownField} admitted={moved} commits={sample.CommitEvents} enter_ms={sample.EnterMs:F2} immediate={MatchesText(ownField,Displayed(Row(own),ownField),sample.Input)}");
                 Diagnostic("after_actual_gesture");
-                Need(moved&&sample.CommitEvents==1&&MatchesText("price",Displayed(Row(own),"price"),sample.Input),"one actual native sale gesture refused");
+                Need(moved&&sample.CommitEvents==1&&MatchesText(ownField,Displayed(Row(own),ownField),sample.Input),"one actual native selected field gesture refused");
 
             }
             Guid ConfirmOwnForward()
@@ -364,7 +375,7 @@ internal static partial class RuntimePhysicalInputChecks
             }
             if(first)
             {
-                GestureOwn();var forward=ConfirmOwnForward();Image(1,1,153.25,1716,true);Mark("forward",forward.ToString("N"));_=From("observed");
+                GestureOwn();var forward=ConfirmOwnForward();Image(1,1,153.25,bBefore,true);Mark("forward",forward.ToString("N"));_=From("observed");
                 var start=Counts();
                 using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
                 using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
@@ -380,30 +391,30 @@ internal static partial class RuntimePhysicalInputChecks
                         Mark("held","pending=true native_root="+HistoryPeerA);
                         VerifyPeer("forward");
                         Need(Pending()&&History(false).Length==0,"A inverse settled before held B receipt");
-                        Image(2,2,153.25,1720,false);
+                        Image(2,2,153.25,bAfter,false);
                         Console.WriteLine("TWIN_HISTORY_PEER_HELD A_pending=true B_native_confirmed=true");
                     }
                     finally{tx.Rollback();}
                 }
                 Wait("actual A inverse settled",()=>Idle()&&History().Length==0&&History(false).Length==1);
-                var aInverse=Confirm(true,after,before);Image(3,2,152,1720,true);
+                var aInverse=Confirm(true,after,before);Image(3,2,152,bAfter,true);
                 var end=Counts();var delta=end.Zip(start,(e,s)=>e-s).ToArray();
                 Console.WriteLine($"TWIN_HISTORY_PEER_READBACK role=a sparse_exact={delta[0]} sparse_refused={delta[1]} full_exact={delta[2]}");
                 Need(delta[0]==0&&delta[1]>0&&delta[2]>0,"mixed peer receipt not proved by actual full history fallback");
                 Mark("inverse",aInverse.ToString("N"));VerifyPeer("inverse");
-                Observe(152,1716,"A sees only B own inverse");Image(4,2,152,1716,true);
+                Observe(152,bBefore,"A sees only B own inverse");Image(4,2,152,bBefore,true);
             }
             else
             {
-                VerifyPeer("forward");Observe(153.25,1716,"B sees A own write naturally");Image(1,1,153.25,1716,true);
+                VerifyPeer("forward");Observe(153.25,bBefore,"B sees A own write naturally");Image(1,1,153.25,bBefore,true);
                 Mark("observed",session.ToString("N"));_=From("held");
-                GestureOwn();var durable=WaitDurableOwnForward();Image(2,2,153.25,1720,false);
+                GestureOwn();var durable=WaitDurableOwnForward();Image(2,2,153.25,bAfter,false);
                 Console.WriteLine($"TWIN_HISTORY_PEER_B_DURABLE op={durable:N} pending={Pending()} history={History().Length}");
                 Mark("forward",durable.ToString("N"));
                 VerifyPeer("inverse");var forward=ConfirmOwnForward();Need(forward==durable,"B confirmed own receipt differs from exact durable operation");
-                Observe(152,1720,"B sees A own inverse naturally");Image(3,2,152,1720,true);
+                Observe(152,bAfter,"B sees A own inverse naturally");Image(3,2,152,bAfter,true);
                 UndoSettled();Wait("actual B inverse settled",()=>Idle()&&History().Length==0&&History(false).Length==1);
-                var inverse=Confirm(true,after,before);Image(4,2,152,1716,true);Mark("inverse",inverse.ToString("N"));
+                var inverse=Confirm(true,after,before);Image(4,2,152,bBefore,true);Mark("inverse",inverse.ToString("N"));
             }
             Need(ownOps.Count==2&&History().Length==0&&History(false).Length==1&&!Unsafe(),"own terminal history differs");
             Mark("done","exact native J4");Console.WriteLine($"TWIN_HISTORY_PEER_PASS role={role} own_receipts=2 native_journal=4 exact_restore=true");return 0;
