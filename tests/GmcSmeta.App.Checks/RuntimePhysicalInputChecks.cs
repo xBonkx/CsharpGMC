@@ -29,6 +29,9 @@ internal static partial class RuntimePhysicalInputChecks
     {
         internal bool Numeric=>NumericFields.Contains(Field);
     }
+    private readonly record struct ScrollRow(bool Realized,bool Template,bool MeasureValid,bool ArrangeValid);
+    private sealed record ScrollObservation(double NativeMs,double LayoutMs,ScrollRow BeforeLayout,ScrollRow AfterLayout,
+        bool GridTemplate,bool RowsEnabled,bool ColumnsEnabled,bool Virtualizing,VirtualizationMode Mode,ScrollUnit Unit);
     private sealed class Sample(Slot slot)
     {
         internal readonly Slot Slot=slot;
@@ -40,6 +43,7 @@ internal static partial class RuntimePhysicalInputChecks
         internal int CommitEvents,PreviousEnterIndex;
         internal double QueueMs,ScrollMs,ClickMs=double.NaN,FirstSymbolMs=double.NaN,InputMs=double.NaN,NextMs=double.NaN,EnterMs=double.NaN;
         internal DateTime? AttemptUtc,CommitUtc;
+        internal ScrollObservation? ScrollPhase;
         // Allocated only for the explicit diagnostic run, not the normal budget run.
         internal long[]? WaitTicks;
         internal double WaitCpuMs=double.NaN,EnterCpuMs=double.NaN;
@@ -1235,9 +1239,23 @@ internal static partial class RuntimePhysicalInputChecks
         }
         if(cell is null)
         {
-            var scroll=editorReady is null?null:Stopwatch.StartNew();grid.ScrollIntoView(row,col);grid.UpdateLayout();
+            var scroll=editorReady is null?null:Stopwatch.StartNew();
+            grid.ScrollIntoView(row,col);
+            // Diagnose the actual synchronous WPF bring-into-view separately from
+            // our explicit layout. Only inspect the target container; never realize
+            // another row, apply a template, or add another UpdateLayout.
+            var nativeMs=observe?scroll!.Elapsed.TotalMilliseconds:double.NaN;
+            ScrollRow InspectRow()=>grid.ItemContainerGenerator.ContainerFromItem(row) is DataGridRow r&&ReferenceEquals(r.Item,row)
+                ?new(true,r.Template is not null,r.IsMeasureValid,r.IsArrangeValid):default;
+            var before=observe?InspectRow():default;
+            long layoutStarted=observe?Stopwatch.GetTimestamp():0;
+            grid.UpdateLayout();
+            var layoutMs=observe?Stopwatch.GetElapsedTime(layoutStarted).TotalMilliseconds:double.NaN;
             if(scroll is not null)sample.ScrollMs=scroll.Elapsed.TotalMilliseconds;
             cell=ScopedEnterHarness.VisibleCell(grid,row,col);
+            if(observe)sample.ScrollPhase=new(nativeMs,layoutMs,before,InspectRow(),grid.Template is not null,
+                grid.EnableRowVirtualization,grid.EnableColumnVirtualization,VirtualizingPanel.GetIsVirtualizing(grid),
+                VirtualizingPanel.GetVirtualizationMode(grid),VirtualizingPanel.GetScrollUnit(grid));
         }
         if(observe)sample.LocateEditorMs=Stopwatch.GetElapsedTime(locateStarted).TotalMilliseconds;
         if(cell is null){sample.Reason="not_visible";return false;}
@@ -1511,11 +1529,16 @@ internal static partial class RuntimePhysicalInputChecks
         }
         return result;
     }
-    private static void Log(string tab,Sample s)=>
+    private static void Log(string tab,Sample s)
+    {
         Console.WriteLine($"PHYSICAL_INPUT {tab} index={s.Slot.Index} row={s.Slot.Id} field={s.Slot.Field} numeric={s.Slot.Numeric} "+
             $"clicked={s.Clicked} click_clean={s.ClickClean} initially_visible={s.InitiallyVisible} visible_at_input={s.VisibleAtInput} "+
             $"attempted={s.Attempted} editor_ready={s.Ready} commit_attempted={s.CommitAttempted} commit_events={s.CommitEvents} committed={s.Committed} immediate={s.Immediate} "+
             $"queue_ms={s.QueueMs:F1} scroll_ms={s.ScrollMs:F1} click_ms={s.ClickMs:F1} first_symbol_ms={s.FirstSymbolMs:F1} input_ms={s.InputMs:F1} visible_response_ms={s.QueueMs+s.InputMs:F1} next_ms={s.NextMs:F1} enter_ms={s.EnterMs:F1} attempt_utc={s.AttemptUtc:O} commit_utc={s.CommitUtc:O} reason={s.Reason}");
+        if(s.ScrollPhase is {} phase)
+            Console.WriteLine(FormattableString.Invariant(
+                $"PHYSICAL_SCROLL_PHASE {tab} index={s.Slot.Index} native_ms={phase.NativeMs:F2} explicit_layout_ms={phase.LayoutMs:F2} aggregate_ms={s.ScrollMs:F2} row_after_scroll={phase.BeforeLayout.Realized} row_template_after_scroll={phase.BeforeLayout.Template} row_measure_after_scroll={phase.BeforeLayout.MeasureValid} row_arrange_after_scroll={phase.BeforeLayout.ArrangeValid} row_after_layout={phase.AfterLayout.Realized} row_template_after_layout={phase.AfterLayout.Template} row_measure_after_layout={phase.AfterLayout.MeasureValid} row_arrange_after_layout={phase.AfterLayout.ArrangeValid} grid_template={phase.GridTemplate} rows_enabled={phase.RowsEnabled} columns_enabled={phase.ColumnsEnabled} virtualizing={phase.Virtualizing} mode={phase.Mode} unit={phase.Unit}"));
+    }
     // Distinct from the older visible/numeric-only score. Include cold
     // Enter, text and scrolling. Keep invalid/nonadjacent next times out of
     // the distribution, but make every missing sample fail completeness.
