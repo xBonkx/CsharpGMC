@@ -9,6 +9,8 @@ param(
     [Parameter(Mandatory,ParameterSetName='LocalDb')][switch]$OwnedLocalDbFixture,
     [Parameter(ParameterSetName='LocalDb')][switch]$ReadGraphPlanCache,
     [Parameter(ParameterSetName='LocalDb')][switch]$CompareEstimatePositions,
+    [Parameter(ParameterSetName='LocalDb')][switch]$CompareSmrRootEvidence,
+    [Parameter(ParameterSetName='LocalDb')][switch]$CompareFinancialGraphPositions,
     [Parameter(Mandatory,ParameterSetName='LocalDb')][string]$Instance,
     [Parameter(Mandatory,ParameterSetName='LocalDb')][string]$Nonce,
     [Parameter(Mandatory,ParameterSetName='LocalDb')][guid]$DatabaseGuid,
@@ -65,6 +67,19 @@ $graphColumns='SELECT p.id,p.name,p.unit,p.system_id,p.stage_src,p.parent_id,p.o
 $fullGraph=$graphColumns+' FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id JOIN @owners o ON o.id=s.contract_id ORDER BY p.id'
 $smallGraph=$graphColumns+' FROM @smallGraphPositions k INNER LOOP JOIN dbo.positions p ON p.id=k.id ORDER BY k.id OPTION (FORCE ORDER, MAXDOP 1)'
 $smallIds='SELECT TOP (65) p.id FROM dbo.systems s JOIN dbo.positions p ON p.system_id=s.id WHERE s.contract_id=@id'
+$boundedGraphKeys='INSERT INTO @smallGraphPositions (id) SELECT TOP (4097) p.id FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id JOIN @owners o ON o.id=s.contract_id OPTION (LOOP JOIN, MAXDOP 1)'
+Register-Template 'financial.positions.bounded.ids' $boundedGraphKeys
+# Exact canonical read-side SqlServerSmrMode.RootEvidenceSql projection, never collateral/Undo.
+$smrCols='p.work_price,p.work_sell,CASE WHEN DATALENGTH(p.formulas)>@formulaByteLimit THEN NULL ELSE p.formulas END,p.qty,p.id,p.system_id,p.out_of_kp,CONVERT(bit,CASE WHEN DATALENGTH(p.formulas)>@formulaByteLimit THEN 1 ELSE 0 END)'
+$smrFrom=' FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@id AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0'
+$smrOrder='p.system_id,p.[order],p.id'
+$smrOriginal='SELECT TOP (@rootLimit) '+$smrCols+$smrFrom+' ORDER BY '+$smrOrder
+$smrDeclare='DECLARE @smrRootKeys TABLE (seq bigint NOT NULL PRIMARY KEY CLUSTERED,id bigint NOT NULL)'
+$smrKeys='INSERT INTO @smrRootKeys (seq,id) SELECT TOP (@rootLimit) ROW_NUMBER() OVER (ORDER BY '+$smrOrder+'),p.id'+$smrFrom+' ORDER BY '+$smrOrder
+$smrFetch='SELECT '+$smrCols+' FROM @smrRootKeys k INNER LOOP JOIN dbo.positions p ON p.id=k.id ORDER BY k.seq OPTION (FORCE ORDER, MAXDOP 1)'
+Register-Template 'smr.roots.original' $smrOriginal
+Register-Template 'smr.roots.keys' $smrKeys
+Register-Template 'smr.roots.ordered' $smrFetch
 Register-Template 'financial.positions.full' $fullGraph
 Register-Template 'financial.positions.small' $smallGraph
 Register-Template 'financial.positions.small.ids' ('INSERT INTO @smallGraphPositions (id) '+$smallIds)
@@ -158,7 +173,11 @@ if($SelfCheck){
     $raw=$fullGraph.Replace(' FROM dbo.positions',"`r`nFROM dbo.positions").Replace(' JOIN @owners',"`r`nJOIN @owners")
     $old=(' '*7668)+$raw+';';$matched=Resolve-Statement $old 15336 15864
     if($matched.name -ne 'financial.positions.full' -or $matched.chars -ne 263){throw 'Full financial statement offset recognition failed'}
-    foreach($name in 'financial.positions.small','financial.positions.small.ids','estimate.positions.keys','estimate.positions.ordered'){
+    # Eighth Windows command: 49 parameter prefix + 4370 SmrOwnerSql(false) + LF + 632 header.
+    $oldSmr=(' '*5052)+$smrOriginal+';';$matched=Resolve-Statement $oldSmr 10104 10944
+    if($matched.name -ne 'smr.roots.original' -or $matched.chars -ne 421){throw 'SMR root offset recognition failed'}
+    if((Resolve-Statement ($smrOriginal.Replace('ISNULL(p.out_of_kp,0)=0','p.out_of_kp=0')) 0 -1).name -ne 'unclassified'){throw 'Changed membership was classified'}
+    foreach($name in 'financial.positions.small','financial.positions.small.ids','financial.positions.bounded.ids','smr.roots.keys','smr.roots.ordered','estimate.positions.keys','estimate.positions.ordered'){
         $expected=($templates.Values|Where-Object {$_.name -eq $name}|Select-Object -First 1).statement
         if((Resolve-Statement ($prefix+$expected+';') ($prefix.Length*2) -1).name -ne $name){throw 'Small financial statement recognition failed'}
     }
@@ -342,6 +361,10 @@ FROM sys.dm_exec_query_stats qs CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) 
  CROSS APPLY (VALUES (CASE WHEN normal.s IN (@full,@full+';') THEN 'financial.positions.full'
    WHEN normal.s IN (@small,@small+';') THEN 'financial.positions.small'
    WHEN normal.s IN (@ids,@ids+';') THEN 'financial.positions.small.ids'
+   WHEN normal.s IN (@boundedIds,@boundedIds+';') THEN 'financial.positions.bounded.ids'
+   WHEN normal.s IN (@smrOld,@smrOld+';') THEN 'smr.roots.original'
+   WHEN normal.s IN (@smrKeys,@smrKeys+';') THEN 'smr.roots.keys'
+   WHEN normal.s IN (@smrFetch,@smrFetch+';') THEN 'smr.roots.ordered'
    WHEN normal.s IN (@oldNative,@oldNative+';',@oldIdentity,@oldIdentity+';') THEN 'estimate.positions'
    WHEN normal.s IN (@keyed,@keyed+';') THEN 'estimate.positions.keys'
    WHEN normal.s IN (@newNative,@newNative+';',@newIdentity,@newIdentity+';') THEN 'estimate.positions.ordered' END)) chosen(route)
@@ -350,6 +373,8 @@ WHERE qs.last_execution_time>=@since AND chosen.route IS NOT NULL AND qs.stateme
  AND ((chosen.route LIKE 'financial.%' AND CHARINDEX(@identityMarker,t.text COLLATE Latin1_General_100_BIN2)>0
    AND CHARINDEX(N'DECLARE @owner bigint=@id;',t.text COLLATE Latin1_General_100_BIN2)>0
    AND CHARINDEX(N'DECLARE @owners TABLE(id BIGINT PRIMARY KEY);',t.text COLLATE Latin1_General_100_BIN2)>0)
+  OR (chosen.route LIKE 'smr.%' AND CHARINDEX(N'SELECT c.smr_mode,c.locked,c.stage_of,c.smr_amount,c.object_id,',t.text COLLATE Latin1_General_100_BIN2)>0
+    AND CHARINDEX(N'WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0;',t.text COLLATE Latin1_General_100_BIN2)>0)
   OR (chosen.route LIKE 'estimate.%' AND CHARINDEX(N'SELECT [key], rules FROM tags;',t.text COLLATE Latin1_General_100_BIN2)>0
    AND CHARINDEX(N'FROM systems WHERE contract_id = @id ORDER BY "order", id;',t.text COLLATE Latin1_General_100_BIN2)>0))
 ORDER BY qs.last_execution_time DESC;
@@ -358,6 +383,10 @@ ORDER BY qs.last_execution_time DESC;
         Add-Parameter $cmd '@full' NVarChar $fullGraph 512
         Add-Parameter $cmd '@small' NVarChar $smallGraph 512
         Add-Parameter $cmd '@ids' NVarChar ('INSERT INTO @smallGraphPositions (id) '+$smallIds) 512
+        Add-Parameter $cmd '@boundedIds' NVarChar $boundedGraphKeys 512
+        Add-Parameter $cmd '@smrOld' NVarChar $smrOriginal 512
+        Add-Parameter $cmd '@smrKeys' NVarChar $smrKeys 512
+        Add-Parameter $cmd '@smrFetch' NVarChar $smrFetch 512
         Add-Parameter $cmd '@oldNative' NVarChar ($estimateFields+$estimateNative+$estimateOld) 512
         Add-Parameter $cmd '@oldIdentity' NVarChar ($estimateFields+$estimateIdentity+$estimateOld) 512
         Add-Parameter $cmd '@keyed' NVarChar $estimateKeys 512
@@ -387,18 +416,42 @@ ORDER BY qs.last_execution_time DESC;
 # Optional post-window differential on this same guarded LocalDB connection. Compare
 # each typed native cell (including NULL, UTF-16 strings and raw FLOAT bits) by result
 # ordinal, including row order. No native value, SQL text or checksum leaves the process.
-function Compare-EstimatePositionRows([long]$ExpectedRows){
-    if(!$local -or $ExpectedRows -lt 1 -or $ExpectedRows -gt 10000){throw 'Unsupported parity fixture size'}
+function Compare-NativeRows([ValidateSet('estimate','smr','graph')][string]$Mode,[long]$ExpectedRows){
+    if(!$local -or $ExpectedRows -lt 0 -or $ExpectedRows -gt 10000){throw 'Unsupported parity fixture size'}
     $tx=$conn.BeginTransaction([System.Data.IsolationLevel]::Snapshot)
     $cmd=$conn.CreateCommand();$cmd.Transaction=$tx;$cmd.CommandTimeout=120;$r=$null
     try{
-        $fields=$estimateFields+$estimateIdentity
-        $cmd.CommandText=$fields+$estimateOld+';'+$estimateDeclare+';'+$estimateKeys+';'+$fields+$estimateFetch
-        Add-Parameter $cmd '@id' Int $Document
+        $ownerCount=$null
+        if($Mode -eq 'estimate'){
+            $kind='native_position_parity';$fields=$estimateFields+$estimateIdentity
+            $cmd.CommandText=$fields+$estimateOld+';'+$estimateDeclare+';'+$estimateKeys+';'+$fields+$estimateFetch
+            Add-Parameter $cmd '@id' Int $Document
+        }elseif($Mode -eq 'smr'){
+            $kind='smr_root_parity'
+            # SqlFeedSnapshot.MaxLargeRows+1, SqlWriteBinaryCodec.MaxTextLength*2.
+            Add-Parameter $cmd '@rootLimit' Int 2501;Add-Parameter $cmd '@formulaByteLimit' Int 2000000
+            Add-Parameter $cmd '@id' BigInt $Document
+            if($ExpectedRows -gt 2501){$ExpectedRows=2501}
+            $cmd.CommandText=$smrOriginal+';'+$smrDeclare+';'+$smrKeys+';'+$smrFetch
+        }else{
+            $kind='financial_graph_position_parity';Add-Parameter $cmd '@id' BigInt $Document
+            # Same @owners as SqlLinkedFinancialGraph.BatchSql, including all physical stages.
+            $sources='DECLARE @owner bigint=@id;DECLARE @owners TABLE(id BIGINT PRIMARY KEY);INSERT @owners SELECT id FROM dbo.contracts WHERE id=@owner OR stage_of=@owner;'
+            $size='SELECT COUNT_BIG(*),(SELECT COUNT(*) FROM @owners) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id JOIN @owners o ON o.id=s.contract_id;'
+            $new='DECLARE @smallGraphPositions TABLE (id bigint NOT NULL PRIMARY KEY CLUSTERED);'+$boundedGraphKeys+';IF @@ROWCOUNT<4097 BEGIN '+$smallGraph+';END ELSE BEGIN '+$fullGraph+';END;'
+            $cmd.CommandText=$sources+$size+$fullGraph+';'+$new
+        }
         $r=$cmd.ExecuteReader()
+        if($Mode -eq 'graph'){
+            if(!$r.Read() -or $r.FieldCount -ne 2){throw 'Missing graph membership count'}
+            $ExpectedRows=$r.GetInt64(0);$ownerCount=$r.GetInt32(1)
+            if($ExpectedRows -lt 0 -or $ExpectedRows -gt 10000 -or $ownerCount -lt 1 -or $r.Read() -or !$r.NextResult()){throw 'Unsupported graph parity fixture'}
+        }
         $original=New-Object 'System.Collections.Generic.List[object[]]'
         $shape=@(for($i=0;$i -lt $r.FieldCount;$i++){$r.GetName($i)+'|'+$r.GetDataTypeName($i)})
-        if($shape.Count -ne 20 -or $r.GetName(18) -cne 'stage_src' -or $r.GetName(19) -cne 'identity_catalog_item_id'){throw 'Invalid native columns'}
+        if(($Mode -eq 'estimate' -and ($shape.Count -ne 20 -or $r.GetName(18) -cne 'stage_src' -or $r.GetName(19) -cne 'identity_catalog_item_id')) -or
+           ($Mode -eq 'smr' -and ($shape.Count -ne 8 -or $r.GetName(4) -cne 'id' -or $r.GetDataTypeName(7) -cne 'bit')) -or
+           ($Mode -eq 'graph' -and ($shape.Count -ne 14 -or $r.GetName(0) -cne 'id' -or $r.GetName(13) -cne 'work_cost'))){throw 'Invalid native columns'}
         [long]$bytes=0
         while($r.Read()){
             if($original.Count -ge $ExpectedRows){throw 'Original row count overflow'}
@@ -426,7 +479,9 @@ function Compare-EstimatePositionRows([long]$ExpectedRows){
         }
         if($index -ne $original.Count -or $r.NextResult()){throw 'Native terminal result differs'}
         $r.Close();$r=$null;$tx.Commit()
-        return @{kind='native_position_parity';case=$Case;rows=$index;columns=$shape.Count;cells=([long]$index*$shape.Count);sameSnapshot=$true;ordered=$true;result='PASS'}
+        $record=@{kind=$kind;case=$Case;rows=$index;columns=$shape.Count;cells=([long]$index*$shape.Count);sameSnapshot=$true;ordered=$true;result='PASS'}
+        if($Mode -eq 'graph'){$record['owners']=$ownerCount;$record['boundedKeyPath']=($index -lt 4097)}
+        return $record
     }finally{if($null -ne $r){$r.Dispose()};$cmd.Dispose();$tx.Dispose()}
 }
 $writer=$null;$poll=$null;$stageName='connect'
@@ -502,9 +557,12 @@ WHERE r.database_id=DB_ID() AND r.session_id<>@@SPID AND s.is_user_process=1
     $after=Read-Preflight
     $unchanged=($before|ConvertTo-Json -Compress) -ceq ($after|ConvertTo-Json -Compress)
     if($local -and $ReadGraphPlanCache -and $unchanged){if($cacheSince -is [datetime]){Write-GraphCacheEvidence $cacheSince}else{Write-Record @{kind='cached_statement_status';status='clock_unavailable';case=$Case}}}
-    if($local -and $CompareEstimatePositions -and $unchanged){
-        $stageName='native-position-parity'
-        $parity=Compare-EstimatePositionRows $before.physical_rows
+    foreach($mode in 'estimate','smr','graph'){
+        if(!$local -or !$unchanged -or ($mode -eq 'estimate' -and !$CompareEstimatePositions) -or
+            ($mode -eq 'smr' -and !$CompareSmrRootEvidence) -or ($mode -eq 'graph' -and !$CompareFinancialGraphPositions)){continue}
+        $stageName=$mode+'-native-parity'
+        $count=if($mode -eq 'smr'){$before.visible_roots}else{$before.physical_rows}
+        $parity=Compare-NativeRows $mode $count
         $after=Read-Preflight
         $unchanged=($before|ConvertTo-Json -Compress) -ceq ($after|ConvertTo-Json -Compress)
         if($unchanged){Write-Record $parity}
