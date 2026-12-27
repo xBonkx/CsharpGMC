@@ -35,17 +35,20 @@ internal static class OwnedKsOpeningChecks
     private sealed record Native(List<SqlServerActs.ActInfo> Acts, ContractTotals Totals,
         TagRules Rules, SqlServerActs.ActSheetData Sheet, SqlServerActs.ActDetails Details);
 
-    internal static int Run(string path,bool linked=false)
+    internal static int Run(string path,bool linked=false,bool systems=false)
     {
         Application? app=null;
         var oldProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
+            Need(!systems || linked,"section allocation requires a linked visit");
+            string label=systems?"KS_LINKED_SYSTEMS_OPENING_2500":linked?"KS_LINKED_OPENING_2500":"KS_OPENING_2500";
+            string smrMode=systems?"systems":linked?"percent":"sum";
             using var manifest=JsonDocument.Parse(File.ReadAllText(path));
             var root=manifest.RootElement;
             string Get(string name)=>root.GetProperty(name).GetString()??"";
             var nonce=Get("Nonce"); var instance=Get("Instance"); var epochText=Get("Epoch"); var dg=Guid.Parse(Get("DatabaseGuid"));
-            Need(Get("Status")=="PASS" && Get("FixtureProfile")== (linked ? "strict-ks-linked-opening-v1" : "strict-ks-opening-v1") &&
+            Need(Get("Status")=="PASS" && Get("FixtureProfile")== (systems ? "strict-ks-linked-systems-opening-v1" : linked ? "strict-ks-linked-opening-v1" : "strict-ks-opening-v1") &&
                 Regex.IsMatch(instance,@"\AGmcSqlConcur_[0-9a-f]{8}\z") &&
                 Guid.TryParseExact(nonce,"N",out var ng) && ng!=Guid.Empty && ng.ToString("N")==nonce &&
                 Guid.TryParseExact(epochText,"N",out var eg) && eg!=Guid.Empty && eg.ToString("N")==epochText &&
@@ -120,7 +123,7 @@ internal static class OwnedKsOpeningChecks
                 ExactCheckpoint(conn,tx,ct,lease.Cursor);
                 var scope=SqlServerKsContractScope.Read(conn,overview!.Value,32,ct,tx,requireOverview:true);
                 Need(scope.LegalAgreementId==agreement && scope.Documents.Count==2 &&
-                    scope.Documents.Any(d=>d.Id==document && d.Kind=="dop" && d.BaseContractId==overview && d.SmrMode=="percent") &&
+                    scope.Documents.Any(d=>d.Id==document && d.Kind=="dop" && d.BaseContractId==overview && d.SmrMode==smrMode) &&
                     scope.Acts.Count==2 && scope.Acts.All(a=>a.ContractId==document && a.SourceName.Length>0) &&
                     scope.Acts.Single(a=>a.Id==draft) is {Signed:false,Materials:106875m} &&
                     scope.Acts.Single(a=>a.Id==signed) is {Signed:true,Materials:53437.5m},
@@ -143,8 +146,25 @@ internal static class OwnedKsOpeningChecks
                     sheet.NativeOwner==((long)document,actId) && sheet.Positions.Count==roots && sheet.Systems.Count==2 &&
                     sheet.Form=="" && sheet.Positions.All(r=>!r.OutOfKp && r.LineId is not null &&
                         r.QtyByKp==10m && r.LineQty==(actId==draft?2m:1m)) &&
-                    details.Signed==(actId==signed) && !details.ContractLocked && details.SmrMode==(linked?"percent":"sum"),
+                    details.Signed==(actId==signed) && !details.ContractLocked && details.SmrMode==smrMode,
                     "exact unsigned/signed ordinary roots changed");
+                if(systems)
+                {
+                    Need(totals!.Smr==500m && details.SmrBySystem &&
+                        details.Smr==(details.Signed?30m:120m) && details.Transport==(details.Signed?7m:20m) &&
+                        acts.Single(a=>a.Id==actId) is {SmrBySystem:true} act &&
+                        act.SectionAmountsJson==details.SectionAmountsJson && act.Smr==details.Smr && act.Transport==details.Transport,
+                        "native linked systems header/contract aggregate differs");
+                    var allocation=KsActAllocation.ReadManual(details.SectionAmountsJson,exact:true);
+                    long sectionA=sheet.Systems.Single(s=>s.Label=="KS opening section A").SystemId;
+                    long sectionB=sheet.Systems.Single(s=>s.Label=="KS opening section B").SystemId;
+                    Need(allocation is not null && allocation.Smr.Count==2 && allocation.Transport.Count==2 &&
+                        allocation.Smr.GetValueOrDefault(sectionA)==(details.Signed?19m:75m) &&
+                        allocation.Smr.GetValueOrDefault(sectionB)==(details.Signed?11m:45m) &&
+                        allocation.Transport.GetValueOrDefault(sectionA)==(details.Signed?3m:12m) &&
+                        allocation.Transport.GetValueOrDefault(sectionB)==(details.Signed?4m:8m),
+                        "exact native allocations escaped their act/section owners");
+                }
                 return new Native(acts,totals!,rules,sheet,details);
             },default);
             string? verifiedDraftFooter=null;
@@ -184,7 +204,7 @@ internal static class OwnedKsOpeningChecks
                                 view.ScopedReadCursor is null,
                                 $"first actual mutable-owner viewport: mounted {firstMounted}, visible {visible.Length}, completed={bind?.IsCompleted}");
                             var section=visible.FirstOrDefault(row=>row.IsSection);
-                            Need(section is not null && section.Amount==Money.Format(initial==signed?21875m:43750m),"first visible section sum differs");
+                            Need(section is not null && section.Amount==Money.Format((initial==signed?21875m:43750m)+(systems?(initial==signed?22m:87m):0m)),"first visible section sum differs");
                             var line=(TextBlock)view.FindName("TotLine");
                             earlyFooter=CompactFooter(view);
                             Need(line.IsVisible && !line.IsEnabled && earlyFooter.Length>0 &&
@@ -288,7 +308,7 @@ internal static class OwnedKsOpeningChecks
                             Need(GridEditInteraction.EditingCellContent(grid) is null,"unchanged quantity edit was not canceled");
                         }
                         Need(probe.Error is null,probe.Error??"prefix append evidence");
-                        Console.WriteLine($"{(linked?"KS_LINKED_OPENING_2500":"KS_OPENING_2500")} mode={mode} document={document} overview={overview} actual_first_ms={firstMs:F1} " +
+                        Console.WriteLine($"{label} mode={mode} document={document} overview={overview} actual_first_ms={firstMs:F1} " +
                             $"first_mounted={firstMounted} first_visible={firstRows.Length} appended={probe.Additions} max_dispatcher_portion={probe.MaxPortion} " +
                             $"first_footer_visible={earlyFooter is not null} ready_or_stopped_ms={readyMs:F1} pass=True");
                     }
@@ -308,14 +328,29 @@ internal static class OwnedKsOpeningChecks
                     var grid=(DataGrid)view.FindName("ActGrid");
                     using var probe=new PrefixProbe(grid,()=>view.ScopedReadCursor is null);
                     var selected=members![draft];
-                    var read=BindLinked(view,selected with{Total=selected.Total+1m});
+                    var stale=selected with{Total=selected.Total+1m};
+                    if(systems)
+                    {
+                        // Exchange just the section SMR shares. IDs, signature, aggregate work and
+                        // every displayed total stay valid; only the supplied selection is stale.
+                        var map=System.Text.Json.Nodes.JsonNode.Parse(selected.SectionAmountsJson)!.AsObject();
+                        var shares=map["smr"]!.AsObject();
+                        var ids=shares.Select(p=>p.Key).ToArray();
+                        Need(ids.Length==2,"two section identities required");
+                        decimal first=shares[ids[0]]!.GetValue<decimal>(),second=shares[ids[1]]!.GetValue<decimal>();
+                        Need(first!=second,"distinct native shares required");
+                        shares[ids[0]]=second; shares[ids[1]]=first;
+                        stale=selected with{SectionAmountsJson=map.ToJsonString()};
+                    }
+                    Need(stale!=selected,"stale-member control did not change");
+                    var read=BindLinked(view,stale);
                     Program.PumpUntil(()=>read.IsCompleted,"reject stale native linked member");
                     read.GetAwaiter().GetResult();
                     Need(probe.Source is null && grid.ItemsSource is null && view.ScopedReadCursor is null &&
                         view.FindName("EditorRoot") is UIElement {IsVisible:false} &&
                         view.FindName("RetryActButton") is Button {IsVisible:true},
                         "stale linked overview did not fail closed before presentation");
-                    Console.WriteLine("KS_LINKED_OPENING_2500 mode=stale_member mounted=0 pass=True");
+                    Console.WriteLine($"{label} mode=stale_member mounted=0 pass=True");
                 }
                 finally{host.Close();}
             }
@@ -378,6 +413,16 @@ internal static class OwnedKsOpeningChecks
             ((TextBlock)view.FindName("TotalValue")).Text==Money.Format(act.Total) &&
             ((CheckBox)view.FindName("SignedCheck")).IsChecked==native.Details.Signed &&
             ((TextBox)view.FindName("PnrInput")).IsEnabled==editable,"final footer, signature or charge availability differs");
+        if(native.Details.SmrMode=="systems")
+        {
+            var sections=actual.Where(r=>r.IsSection).ToArray();
+            bool signed=native.Details.Signed;
+            Need(sections.Length==2 && sections.All(r=>r.InAct) &&
+                sections[0].Amount==Money.Format(signed?21897m:43837m) &&
+                sections[1].Amount==Money.Format(signed?31577.5m:63178m) &&
+                ((CheckBox)view.FindName("SmrBySystemCheck")).IsChecked==true,
+                "linked section work/transport did not follow signed/draft allocation on both rows");
+        }
         var otherSmr=native.Acts.Where(peer=>peer.Id!=actId).Sum(peer=>peer.Smr);
         Need(otherSmr>0 && ((TextBlock)view.FindName("SmrHint")).Text.Contains(Money.Format(native.Totals.Smr-otherSmr)),
             "remaining SMR does not include the native peer");

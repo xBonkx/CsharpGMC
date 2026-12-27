@@ -9,11 +9,13 @@ internal static class SqlKsOpeningFixture
 {
     internal const string Profile = "strict-ks-opening-v1";
     internal const string LinkedProfile = "strict-ks-linked-opening-v1";
+    internal const string LinkedSystemsProfile = "strict-ks-linked-systems-opening-v1";
     internal const string DocumentNumber = "S01-KS-OPENING-2500";
     internal sealed record Identity(int Document, long Agreement, long Draft, long Signed, int Roots, int? Overview);
 
-    internal static Identity Seed(SqlConnection connection, SqlTransaction transaction, string nonce, bool linked = false)
+    internal static Identity Seed(SqlConnection connection, SqlTransaction transaction, string nonce, bool linked = false, bool systems = false)
     {
+        if (systems && !linked) throw new ArgumentException("Section allocation profile requires a linked legal owner.");
         SqlWriteClientAdmission.RequireOwnedFixture(connection, transaction, nonce);
         using var seed = new SqlCommand("""
             IF NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32')
@@ -50,7 +52,8 @@ internal static class SqlKsOpeningFixture
                     source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
                     pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number,base_contract_id)
                     SELECT object_id,N'dop',@number+N'-DOP',ks_site_part,@number+N'-DOP',[date],vat_rate,0,transport_amount,
-                        source_file,source_sheet,1,created_at,N'percent',7.5,note,kp_phase,stage_rest,form,m2_mode,
+                        source_file,source_sheet,1,created_at,CASE WHEN @systems=1 THEN N'systems' ELSE N'percent' END,
+                        CASE WHEN @systems=1 THEN 0 ELSE 7.5 END,note,kp_phase,stage_rest,form,m2_mode,
                         pnr_amount,transport_note,locked,locked_by,agreement_id,N'2',@overview
                     FROM dbo.contracts WHERE id=@overview;
                 SET @doc=CONVERT(bigint,SCOPE_IDENTITY());
@@ -79,6 +82,20 @@ internal static class SqlKsOpeningFixture
                 VALUES(@doc,N'2','20261224','20261201','20261224',0,120,20,5);
             DECLARE @draft bigint=CONVERT(bigint,SCOPE_IDENTITY());
 
+            IF @systems=1
+            BEGIN
+                -- Contract-wide SMR comes from the two native section amounts.
+                -- Each act closes its own explicit (non-proportional) allocation.
+                UPDATE dbo.systems SET smr_amount=CASE WHEN id=@a THEN 120.5 ELSE 379.5 END
+                    WHERE contract_id=@doc AND id IN (@a,@b);
+                IF @@ROWCOUNT<>2 THROW 51007,'Missing exact systems-opening sections.',1;
+                UPDATE dbo.acts SET smr_by_system=1,section_amounts_json=CASE WHEN id=@draft
+                    THEN CONCAT(N'{"smr":{"',@a,N'":75,"',@b,N'":45},"transport":{"',@a,N'":12,"',@b,N'":8}}')
+                    ELSE CONCAT(N'{"smr":{"',@a,N'":19,"',@b,N'":11},"transport":{"',@a,N'":3,"',@b,N'":4}}') END
+                    WHERE contract_id=@doc AND id IN (@signed,@draft);
+                IF @@ROWCOUNT<>2 THROW 51007,'Missing exact systems-opening act headers.',1;
+            END;
+
             INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
                 SELECT v.act,p.id,v.qty,p.price,0
                 FROM dbo.positions p CROSS JOIN (VALUES(@signed,1),(@draft,2)) v(act,qty)
@@ -88,6 +105,7 @@ internal static class SqlKsOpeningFixture
             """, connection, transaction);
         seed.Parameters.Add("@number", SqlDbType.NVarChar, 64).Value = DocumentNumber;
         seed.Parameters.Add("@linked", SqlDbType.Bit).Value = linked;
+        seed.Parameters.Add("@systems", SqlDbType.Bit).Value = systems;
         using var result=seed.ExecuteReader();
         if (!result.Read()) throw new InvalidOperationException("Missing KS opening fixture identity.");
         var identity=new Identity(result.GetInt32(0),SqlInteger.ReadInt64(result,1),
