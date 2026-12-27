@@ -2973,6 +2973,16 @@ public partial class EstimateView
     {
         using var routeTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_submit_route_probe");
         if (!CanEditScopedCell(row, field) || _scopedReadNonce is not { } nonce) return false;
+        // Reject malformed physical numeric input while its actual WPF editor
+        // still owns the draft. A failed fast projection must not fall through
+        // to an admitted asynchronous financial writer just to discover this.
+        // The same canonical SQL input rule remains enforced by every writer.
+        if (!row.IsGroup && field is ("qty" or "price" or "purchase_price" or "work_price") &&
+            SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out _) is {} invalid)
+        {
+            SetStatus(invalid,true);
+            return false;
+        }
         if(_scopedCellBurst is {} noteBurst && CrossTabNoteEditor(noteBurst,row,row.Id,field,"estimate") is not null && ownerBeforeAdmission?.Invoke()==false)return false;
         if(_scopedCellBurst is {} group && SameGroupQuantityEditorReady(group,row,field) && _scopedCells is {} groupCells)
         {

@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -70,6 +71,47 @@ public sealed class EstimateEditorPolicyTests
         Assert.True(start >= 0 && guard > start && write > guard);
     }
 
+    [Theory]
+    [InlineData("price","12,,3",false,null)]
+    [InlineData("qty","12x3",false,null)]
+    [InlineData("purchase_price","-1",false,null)]
+    [InlineData("work_price","=1/0",false,null)]
+    [InlineData("qty","12,34",true,"12.34")]
+    [InlineData("price","56.78",true,"56.78")]
+    [InlineData("purchase_price","1 234,56",true,"1234.56")]
+    [InlineData("price","=7777+0",true,"7777")]
+    [InlineData("qty","",true,"0")]
+    [InlineData("purchase_price","",true,null)]
+    public void CanonicalPhysicalNumericValidationRejectsInvalidButRetainsWriterSemantics(
+        string field,string input,bool accepted,string? expected)
+    {
+        var problem=SqlServerDatabase.ValidateCellInput(field,input,out var numeric,out _,out var value);
+        Assert.True(numeric);
+        Assert.Equal(accepted,problem is null);
+        if(accepted)Assert.Equal(expected is null?(decimal?)null:
+            decimal.Parse(expected,System.Globalization.CultureInfo.InvariantCulture),value);
+    }
+
+    [Fact]
+    public void ScopedPhysicalNumericValidationPrecedesEveryEstimateWriterRoute()
+    {
+        var code=Source("EstimateView.ScopedCells.cs");
+        var start=code.IndexOf("private bool TrySubmitScopedCell(",StringComparison.Ordinal);
+        var end=code.IndexOf("private bool ScopedColorReady(",start,StringComparison.Ordinal);
+        Assert.True(start>=0&&end>start);
+        var route=code[start..end];
+        var owner=route.IndexOf("if (!CanEditScopedCell(row, field) || _scopedReadNonce is not { } nonce) return false;",StringComparison.Ordinal);
+        var validation=route.IndexOf("SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out _) is {} invalid",StringComparison.Ordinal);
+        var next=route.IndexOf("CrossTabNoteEditor(",StringComparison.Ordinal);
+        var financial=route.IndexOf("TrySubmitFinancialRoot(",StringComparison.Ordinal);
+        var fallback=route.IndexOf("SubmitFinancialInputAsync(",StringComparison.Ordinal);
+        Assert.True(owner>=0&&validation>owner&&next>validation&&financial>validation&&fallback>financial);
+        Assert.Contains("!row.IsGroup && field is (\"qty\" or \"price\" or \"purchase_price\" or \"work_price\")",route[owner..validation]);
+        Assert.Contains("SetStatus(invalid,true);",route[validation..next]);
+        Assert.Contains("return false;",route[validation..next]);
+        Assert.Contains("EstimateEditorPolicy.IsMixedPricePlaceholder",route);
+        Assert.Contains("e.Cancel = !TrySubmitScopedCell(row, field, input,",Source("EstimateView.Cells.cs"));
+    }
     [Fact]
     public void DirectEstimateTextUsesTheExactOwnerForBurstAndHistoryReadback()
     {
