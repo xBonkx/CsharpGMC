@@ -888,8 +888,10 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.NotNull(next.AdvanceOwnSelectedHistory(terminal,restored,redo,redReceipt,changed[3],session,end,redPage,redEnd));
     }
 
-    [Fact]
-    public void NewerCostRolePreparesOneIndependentSaleAndRetainsOnlyItsOwnReceiptAcrossPeerInverse()
+    [Theory]
+    [InlineData("price")]
+    [InlineData("purchase_price")]
+    public void NewerCostRolePreparesOneIndependentPriceAndRetainsOnlyItsOwnReceiptAcrossPeerInverse(string field)
     {
         var (parent,operands)=Basis();var epoch=parent.Identity.ProtocolEpoch;
         foreach(var id in operands.Keys.ToArray())operands[id]=operands[id] with {Quantity=V(8d)};
@@ -905,9 +907,9 @@ public sealed class SqlFinancialRootSeriesTests
             [3]=Operand(epoch,3,sale:18) with {Quantity=V(8d)}
         };
         var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(cost,costOperands)!;
-        Assert.False(series.TryProject(parent,4,"price","23",null,out _));
-        Assert.False(series.TryProject(cost with {FixtureNonce=Guid.NewGuid().ToString("N")},4,"price","23",null,out _));
-        Assert.False(series.TryProject(cost,4,"price","=23",null,out _));
+        Assert.False(series.TryProject(parent,4,field,"23",null,out _));
+        Assert.False(series.TryProject(cost with {FixtureNonce=Guid.NewGuid().ToString("N")},4,field,"23",null,out _));
+        Assert.False(series.TryProject(cost,4,field,"=23",null,out _));
         Assert.Null(SqlFinancialGraphCommand.FinancialRootSeries.Capture(cost with
             {Identity=cost.Identity with {BaseContractId=99}},costOperands));
         Assert.Null(SqlFinancialGraphCommand.FinancialRootSeries.Capture(cost with
@@ -916,19 +918,19 @@ public sealed class SqlFinancialRootSeriesTests
         familyCells[P(5,"parent_id")]=V(4L);
         var family=cost with {Graph=new(10,familyCells)};
         var familySeries=SqlFinancialGraphCommand.FinancialRootSeries.Capture(family,costOperands)!;
-        Assert.False(familySeries.TryProject(family,4,"price","23",null,out _));
-        const string saleFormula="{\"price\":\"=3*4\"}";
+        Assert.False(familySeries.TryProject(family,4,field,"23",null,out _));
+        var saleFormula="{\""+field+"\":\"=3*4\"}";
         var formulaCells=cost.Graph.Cells.ToDictionary(p=>p.Key,p=>p.Value);formulaCells[P(4,"formulas")]=V(saleFormula);
         var formulaCost=cost with {Graph=new(10,formulaCells)};
         var formulaOperands=new Dictionary<long,SqlMaterialMarkupOriginal>(costOperands)
             {[4]=Operand(epoch,4,formulas:saleFormula) with {Quantity=V(8d)}};
         Assert.False(SqlFinancialGraphCommand.FinancialRootSeries.Capture(formulaCost,formulaOperands)!
-            .TryProject(formulaCost,4,"price","23",null,out _));
+            .TryProject(formulaCost,4,field,"23",null,out _));
         var factOperands=new Dictionary<long,SqlMaterialMarkupOriginal>(costOperands)
             {[4]=costOperands[4] with {Fact=V(0d)}};
         Assert.False(SqlFinancialGraphCommand.FinancialRootSeries.Capture(cost,factOperands)!
-            .TryProject(cost,4,"price","23",null,out _));
-        Assert.True(series.TryProject(cost,4,"price","23",null,out var ticket));
+            .TryProject(cost,4,field,"23",null,out _));
+        Assert.True(series.TryProject(cost,4,field,"23",null,out var ticket));
         var b=series.Prepare(cost,ticket!,Guid.NewGuid(),bSession);
         Assert.True(b.IsAddressedFinancialRoot);
         Assert.Same(cost,b.Original);
@@ -959,7 +961,7 @@ public sealed class SqlFinancialRootSeriesTests
         var inverse=b.CreateInverse(bSession,Confirm(b),Guid.NewGuid());
         Assert.False(inverse.PrepareScope(inverse.Intent).ConflictsWith(aUndo.PrepareScope(aUndo.Intent)));
         Assert.True(SqlLinkedFinancialGraph.Same(parent.Graph,
-            actual.Graph.ProjectCell(inverse.Intent.Changes.Single(c=>c.Target==P(4,"price")))));
+            actual.Graph.ProjectCell(inverse.Intent.Changes.Single(c=>c.Target==P(4,field)))));
     }
 
     [Fact]
