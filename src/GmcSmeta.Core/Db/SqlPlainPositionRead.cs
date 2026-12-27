@@ -263,17 +263,25 @@ internal static class SqlPlainPositionRead
             targets.Select(t => t.PositionId).Distinct().Count() != targets.Count)
             throw new ArgumentException("Exact displayed full-document color Snapshot required.");
         var masks = targets.Select(t => missingNotes.Contains(t.PositionId) ? 1 : 0).ToArray();
-        const int noteOrdinal = EstimateScalarOwnerOrdinal + 15;
         return ReadCore<(SqlNoteWriteBaseline Color, SqlNoteWriteBaseline? Note)>(conn, tx, targets,
-            EstimateScalarSql("(VALUES {{targets}}) requested(contract_id,position_id,ordinal,mask)", "cost_color",
-                ",CASE WHEN requested.mask=1 THEN p.note ELSE NULL END"),
-            (reader, contractId, positionId) =>
-            {
-                var color = ReadEstimateScalarOriginal(reader, contractId, positionId, budget, "cost_color");
-                if (!missingNotes.Contains(positionId)) return (color, null);
-                budget.Charge(reader, noteOrdinal);
-                return (color, color.WithPairedEstimateNote(reader, noteOrdinal));
-            }, masks, token, allowIneligible: true);
+            EstimatePaletteSql("(VALUES {{targets}}) requested(contract_id,position_id,ordinal,mask)"),
+            (reader, contractId, positionId) => DecodeEstimatePaletteRow(reader, contractId, positionId,
+                budget, missingNotes.Contains(positionId)), masks, token, allowIneligible: true);
+    }
+
+    // Keep the paired field layout and decoder shared. The live reader still
+    // uses its original bounded VALUES transport and every native owner guard.
+    internal static string EstimatePaletteSql(string targets) => EstimateScalarSql(targets, "cost_color",
+        ",CASE WHEN requested.mask=1 THEN p.note ELSE NULL END");
+
+    internal static (SqlNoteWriteBaseline Color, SqlNoteWriteBaseline? Note) DecodeEstimatePaletteRow(
+        SqlDataReader reader, long contractId, long positionId, SqlFeedProjectionBudget budget, bool requestNote)
+    {
+        const int noteOrdinal = EstimateScalarOwnerOrdinal + 15;
+        var color = ReadEstimateScalarOriginal(reader, contractId, positionId, budget, "cost_color");
+        if (!requestNote) return (color, null);
+        budget.Charge(reader, noteOrdinal);
+        return (color, color.WithPairedEstimateNote(reader, noteOrdinal));
     }
 
     private const string Schema32NoteEligibility = "AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ") " +

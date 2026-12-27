@@ -277,6 +277,8 @@ internal static partial class RuntimePhysicalInputChecks
         // Only this off-screen fixture window is activated. All input events
         // below are routed to its own WPF cell, never the OS/global input queue.
         Window.GetWindow(page)?.Activate();
+        if(Environment.GetEnvironmentVariable(FinalQaLinkedFlag) is {Length:>0})
+            return RunFinalQaLinkedMixed(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_CLICK_COMMIT_SERIES") is {Length:>0} clickTab)
         {
             if(clickTab is not ("1" or "Estimate" or "Materials" or "Summary"))
