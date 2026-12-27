@@ -13,7 +13,9 @@ public partial class EstimateView
         burst.FinancialRootBasis is not null && burst.FinancialTextReservations?.Keys.Any(k=>k.Field=="cost_color")==true;
 
     private bool CanEditAfterCompanyColor(ScopedCellBurst burst, EditableEstimateRow row,string? field) =>
-        PhysicalRootMoneyView && _visibleEstimateMode=="estimate" && field is ("qty" or "price" or "purchase_price" or "work_price") &&
+        PhysicalRootMoneyView && _visibleEstimateMode=="estimate" &&
+        (field is ("qty" or "price" or "purchase_price" or "work_price") ||
+            field is ("note" or "name" or "unit") && burst.FinancialTextReservations is {Count:1} && burst.CompanyRows?.Contains(row.Id)!=true) &&
         row is { IsVirtual:false, IsSystem:false, IsGroup:false, IsSub:false,
             IsAreaSummary:false, OutOfKp:false, Source.ParentPositionId:null } &&
         ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) &&

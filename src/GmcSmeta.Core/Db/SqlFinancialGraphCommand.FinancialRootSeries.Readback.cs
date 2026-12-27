@@ -188,13 +188,14 @@ internal sealed partial class SqlFinancialGraphCommand
 
     private static bool OwnPage(SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor currentCursor,
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,IReadOnlyList<SqlWriteReceipt>? window=null,IReadOnlyList<SqlWriteReceipt>? materialNotes=null,IReadOnlyList<SqlWriteReceipt>? identityTexts=null,
-        bool sameRootIdentityPair=false)=>
+        bool sameRootIdentityPair=false,IReadOnlyList<SqlWriteReceipt>? estimateColors=null)=>
         currentCursor.Version==page.Cursor.Version && currentCursor.IsCompletedContinuationOf(page.Cursor) &&
         page.ProvesCellWrites(floor,window??writes.Select(w=>w.Receipt).ToArray(),exactFifo:true,
             ownedQtyMaps:writes.Where(w=>w.Command.addressedFinancialRoot?.Field=="qty")
                 .Select(w=>new SqlWriteTarget(SqlWriteEntity.Position,w.Command.addressedFinancialRoot!.Position,"formulas")).ToHashSet(),
             ownedRateFormulaReceipts:writes.Where(w=>w.Command.OwnsFinancialRateKey).Select(w=>(w.Command.Intent,w.Receipt)).ToArray(),
-            ownedMaterialNoteReceipts:materialNotes,ownedIdentityTextReceipts:identityTexts,sameRootIdentityPair:sameRootIdentityPair);
+            ownedMaterialNoteReceipts:materialNotes,ownedIdentityTextReceipts:identityTexts,sameRootIdentityPair:sameRootIdentityPair,
+            ownedEstimateColorReceipts:estimateColors);
 
     internal static SqlFinancialGraphOriginal? AfterOwnFinancialRootSeries(SqlFinancialGraphOriginal displayed,
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
@@ -341,13 +342,14 @@ internal sealed partial class SqlFinancialGraphCommand
 
     internal static Dictionary<long,(SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)>? CaptureFinancialRootNotes(
         SqlFinancialGraphOriginal displayed,FinancialRootSeries series,IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> window,
-        IReadOnlyDictionary<long,SqlNoteWriteBaseline> originals,Guid session,out (SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)[] numbers)=>
-        CaptureFinancialRootNotes(displayed,series,window,originals,session,out numbers,out _);
+        IReadOnlyDictionary<long,SqlNoteWriteBaseline> originals,Guid session,out (SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)[] numbers,
+        bool allowMixedEstimateColor=false)=>
+        CaptureFinancialRootNotes(displayed,series,window,originals,session,out numbers,out _,allowMixedEstimateColor);
 
     private static Dictionary<long,(SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)>? CaptureFinancialRootNotes(
         SqlFinancialGraphOriginal displayed,FinancialRootSeries series,IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> window,
         IReadOnlyDictionary<long,SqlNoteWriteBaseline> originals,Guid session,out (SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)[] numbers,
-        out SqlFinancialGraphCommand? last)
+        out SqlFinancialGraphCommand? last,bool allowMixedEstimateColor=false)
     {
         numbers=[];last=null;
         if(window.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || session==Guid.Empty)return null;
@@ -367,7 +369,11 @@ internal sealed partial class SqlFinancialGraphCommand
             }
             else return null;
         }
-        if(notes.Count==0 || notes.Values.Select(n=>n.Item1.Intent.Changes[0].Target.Field).Distinct().Count()!=1 || financial.Count!=0 && !ExactFinancialRootChain(displayed,financial,session,out last))return null;
+        bool mixedFields=notes.Values.Select(n=>n.Item1.Intent.Changes[0].Target.Field).Distinct().Count()!=1;
+        if(notes.Count==0 || mixedFields && !(allowMixedEstimateColor && notes.Values.Count(n=>n.Item1.IsDirectEstimateColor)==1 &&
+            notes.Values.All(n=>n.Item1.IsDirectEstimateColor || n.Item1.IsDirectEstimateTextReadback &&
+                n.Item1.Intent.Changes[0].Target.Field=="note")) ||
+            financial.Count!=0 && !ExactFinancialRootChain(displayed,financial,session,out last))return null;
         numbers=financial.ToArray();return notes;
     }
 
@@ -504,10 +510,12 @@ internal sealed partial class SqlFinancialGraphCommand
             else return null;
         }
         var materialNotes=notes.Values.Where(w=>w.Command.IsSingleMaterialNote).Select(w=>w.Receipt).ToArray();
-        if(texts.Count==0 || !persistedTextOperations.SetEquals(texts.Select(t=>t.Receipt.OperationId)) ||
+        var estimateColors=notes.Values.Where(w=>w.Command.IsDirectEstimateColor).Select(w=>w.Receipt).ToArray();
+        if(estimateColors.Length>1 || texts.Count==0 || !persistedTextOperations.SetEquals(texts.Select(t=>t.Receipt.OperationId)) ||
             notes.Count!=0 && (originalNotes?.Count!=notes.Count || observedNotes?.Count!=notes.Count) ||
             !OwnPage(floor,page,cursor,numbers,window.Select(w=>w.Receipt).ToArray(),
-                materialNotes:materialNotes.Length==0?null:materialNotes,identityTexts:texts.Select(t=>t.Receipt).ToArray(),sameRootIdentityPair:notePair))return null;
+                materialNotes:materialNotes.Length==0?null:materialNotes,identityTexts:texts.Select(t=>t.Receipt).ToArray(),sameRootIdentityPair:notePair,
+                estimateColors:estimateColors.Length==0?null:estimateColors))return null;
         if(notePair)
         {
             var (id,write)=notes.Single();var before=originalNotes![id];

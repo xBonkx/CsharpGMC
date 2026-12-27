@@ -422,7 +422,11 @@ public partial class EstimateView
         _cellMoneyEdits.Count == 0 && _pendingEstimateInserts.Count == 0 && _bulkInsertPreview is null &&
         _draftDeleteHiddenIds.Count == 0 && _deletePreview is null && !_moveReadbackPending;
     private bool PreparedSaleRowsCurrent => _preparedSaleViewportOnly && !_cellMoneyUnknown &&
-        _temporaryGroupMode == EstimateGroups.Same && _scopedCellBurst is { PurchasePair.Projection.Prepared.Amount: not null } burst &&
+        _temporaryGroupMode == EstimateGroups.Same && _scopedCellBurst is {} burst &&
+        (burst.PurchasePair?.Projection?.Prepared?.Amount is not null ||
+            burst.GroupLane is {Mode:"estimate"} lane && lane.Owner() && lane.Reservations.All(r=>
+                r.Key is {Mode:SqlCostGroupMode.EstimateSame} && r.Field is ("price" or "purchase_price") &&
+                r.Row is EditableEstimateRow {IsGroup:true})) &&
         ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
         !_serverConflict && _saveError is null && !_detached;
 

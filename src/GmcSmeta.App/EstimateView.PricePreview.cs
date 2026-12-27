@@ -51,7 +51,10 @@ public partial class EstimateView
     }
 
     private static bool CostEditorUnchanged(string? literal,string? displayed,string input) =>
-        literal is null ? input==displayed : literal.Length==0 ? string.IsNullOrWhiteSpace(input) : NumberText.SamePlainLiteral(literal,input);
+        literal is null ? input==displayed : literal.Length==0 ? string.IsNullOrWhiteSpace(input) :
+        NumberText.FormulaText(literal) is {} formula && NumberText.Parse(literal) is not null
+            ? NumberText.Parse(input) is not null && string.Equals(formula,NumberText.FormulaText(input),StringComparison.Ordinal)
+            : NumberText.SamePlainLiteral(literal,input);
 
     private static bool IsScopedGroupPreviewPrice(string field) => field is "price" or "purchase_price" or "work_price";
 
@@ -464,6 +467,15 @@ public partial class EstimateView
     }
 
     private Action? _clearPreparedGroupPricePreview;
+    private Action? _promotePreparedGroupPricePreview;
+    private void PromotePreparedEstimateGroupPreview(ScopedCellBurst burst)
+    {
+        if(!ReferenceEquals(burst,_scopedCellBurst) || !_preparedSaleViewportOnly ||
+            burst.GroupLane is not {Mode:"estimate"} lane || lane.Reservations.Count<2 || !lane.Owner() ||
+            lane.Reservations[0] is not {Field:"price",Row:EditableEstimateRow first} ||
+            !ReferenceEquals(first,_scopedGroupPricePreview))return;
+        _promotePreparedGroupPricePreview?.Invoke();
+    }
     private Action<PendingCellOutcome> BeginPreparedGroupPricePreview(EditableEstimateRow header, ScopedCellBurst burst, string field, SqlPurchasePriceKeyCommand.PreparedEstimateGroup witness)
     {
         var pair = burst.PurchasePair!;
@@ -486,6 +498,7 @@ public partial class EstimateView
         var rows = _rows;
         var active = true;
         var confirmed = false;
+        var promoted = false;
         var painted = new Dictionary<DataGridRow,(EditableEstimateRow Item, Action<PendingCellOutcome> Settle)>();
         bool Current() => active && visit == _scopedEstimateVisit && !_detached && !_serverConflict &&
             ReferenceEquals(rows,_rows) && ownerCurrent() && (_temporaryGroupMode is EstimateGroups.Same or EstimateGroups.Type || groupAmount.HasValue) && EstimateTablePanel.IsVisible;
@@ -494,6 +507,18 @@ public partial class EstimateView
             if (!painted.Remove(container,out var old)) return;
             NotifyPendingCellOutcome(old.Settle,PendingCellOutcome.Rejected);
             if (old.Item.IsGroup && groupAmount.HasValue) old.Item.SetEditAmountPreview(false);
+        }
+        void Promote()
+        {
+            if(!Current() || bulk || groupAmount is null || promoted)return;
+            promoted=true;
+            _scopedEstimateGroupPreviewRows.Add(header);
+            if(_scopedGroupPricePreview is {} mounted)_scopedEstimateGroupPreviewRows.Add(mounted);
+            // Passive A markers are old, unchanged amounts. Retain the
+            // digits until ordinary publication, but retire A's ownership:
+            // a later unload must not clear B's independently painted sum.
+            foreach(var container in painted.Where(p=>p.Value.Item.IsGroup && p.Value.Item.GroupKey!=key).Select(p=>p.Key).ToArray())
+                if(painted.Remove(container,out var old))_scopedEstimateGroupPreviewRows.Add(old.Item);
         }
         // Filter/expand can rebuild a header over the same document. Never
         // trust a key or count alone. Prove its immutable member list off the
@@ -515,7 +540,7 @@ public partial class EstimateView
         }
         void Paint(DataGridRow container)
         {
-            if (Current() && _preparedSaleViewportOnly && _temporaryGroupMode != EstimateGroups.Same)
+            if (Current() && _preparedSaleViewportOnly && (_temporaryGroupMode != EstimateGroups.Same || promoted && !PreparedSaleRowsCurrent))
             {
                 // A different grouping may expose sections. Rejoin the normal
                 // complete money projection; never leave their old sums visible.
@@ -531,10 +556,12 @@ public partial class EstimateView
                 {
                     // A filter/expand can rebuild hidden headers with an unknown-amount flag.
                     // Independent tails are singletons: every other group retains its published amount.
-                    if (item.IsAmountPending && groupAmount.HasValue && PreparedSaleRowsCurrent)
+                    if (item.IsAmountPending && groupAmount.HasValue && PreparedSaleRowsCurrent &&
+                        (!promoted || _scopedCellBurst?.GroupLane is {} lane && !lane.Reservations.Any(r=>r.Key?.Name==item.GroupKey)))
                     {
                         item.SetEditAmountPreview(false,item.Source.Amount);
-                        painted[container] = (item,_ => { });
+                        if(promoted)_scopedEstimateGroupPreviewRows.Add(item);
+                        else painted[container] = (item,_ => { });
                     }
                     return;
                 }
@@ -545,6 +572,7 @@ public partial class EstimateView
                 }
                 if (!bulk && !item.GroupMemberIds.SequenceEqual(members)) return;
                 _scopedGroupPricePreview = item;
+                if(promoted)_scopedEstimateGroupPreviewRows.Add(item);
             }
             else if (item.IsVirtual || item.IsSub || item.IsSystem || item.IsAreaSummary || item.OutOfKp ||
                 !contains(item.Id) || !RowViewIndex.ByPositionId.TryGetValue(item.Id,out var own) ||
@@ -574,6 +602,7 @@ public partial class EstimateView
             if (!active) return;
             active = false;
             _clearPreparedGroupPricePreview = null;
+            _promotePreparedGroupPricePreview = null;
             var group = _scopedGroupPricePreview;
             _scopedGroupPricePreview = null;
             EstimateGrid.LoadingRow -= Loading;
@@ -581,6 +610,7 @@ public partial class EstimateView
             foreach (var container in painted.Keys.ToArray()) Remove(container);
             group?.SetEditAmountPreview(false);
         }
+        _promotePreparedGroupPricePreview = Promote;
         _clearPreparedGroupPricePreview = Clear;
         _scopedGroupPricePreview = header;
         EstimateGrid.LoadingRow += Loading;

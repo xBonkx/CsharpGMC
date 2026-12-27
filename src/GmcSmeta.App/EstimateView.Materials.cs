@@ -229,9 +229,8 @@ public partial class EstimateView
             !ReferenceEquals(terminal.Cursor,editor.ParentCursor) || terminal.Nonce!=editor.Nonce || terminal.Connection!=editor.Connection ||
             MaterialsGroupPriceAvailable(editor.Row,editor.Field))return false;
         if(CostEditorUnchanged(editor.NativeLiteral,editor.Input,input))return true;
-        if(NumberText.FormulaText(input) is not null ||
+        if(!SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(editor.Field,input) ||
             MaterialsEditPolicy.Validate(editor.Column.Header?.ToString()??"",input) is not {Handled:true,Allowed:true} ||
-            SqlServerDatabase.ValidateCellInput(editor.Field,input,out _,out _,out _) is not null ||
             !PreserveComplexCostDraft(editor.Ids,editor.Field,input,editor.RecoveryLabel,editor.RecoveredDraft,
                 value=>editor.RecoveredDraft=value,"Правка не отправлена: ожидается сверка предыдущей группы Материалов."))return false;
         SetStatus("Ввод не отправлен; значение сохранено в «Несохранённых правках». Повторите после сверки.",true);
@@ -2955,7 +2954,7 @@ public partial class EstimateView
                 (groupPrice?.Available==true || scopedRow.IsGroup && MaterialsGroupPriceAvailable(scopedRow,field));
             var priorGroup=groupHandoff && groupPrice?.Key is {} groupKey && _scopedCellBurst?.GroupLane is {Mode:"materials"} groupLane
                 ? groupLane.Reservations.LastOrDefault(r=>r.Key==groupKey && ReferenceEquals(r.Row,scopedRow) &&
-                    r.Field==field && r.MemberIds.SequenceEqual(ids) && r.LiteralMaterialRate) : null;
+                    r.Field==field && r.MemberIds.SequenceEqual(ids) && r.OrderedMaterialRate) : null;
             _scopedMaterialsEditor = new(scopedRow, e.Column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
                 ids.ToArray(), ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact,
                 _materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),
@@ -2970,6 +2969,7 @@ public partial class EstimateView
                 CostCurrentQuantity = CostCurrentMaterialsQuantity(scopedRow,field,cursor),
                 FinancialRoot = financialRootOffer, RepeatQuantity=repeatQuantity,
                 NativeLiteral = priorGroup is not null ? CostGroupMaterialEditorLiteral(field,priorGroup.Input) :
+                    groupHandoff && groupPrice?.FormulaEditorText is {} groupFormula ? groupFormula :
                     repeatQuantity?.ProjectedNumber?.InputText ?? PreviousFinancialRootField(financialRootOffer?.Previous,field)?.Input,
                 DiscountNote = MaterialNoteAfterDiscount(scopedRow,field), OpenedSale = field=="cost_note" ? scopedRow.LinkedSaleSource : null };
             if (scopedRow.IsGroup)

@@ -17,6 +17,7 @@ public partial class EstimateView
         internal ScopedFinancialBasis? Financial;
         internal bool UsesPrivateOperands;
         internal ScopedCells? Originals;
+        internal string? FormulaEditorText;
     }
 
     // Header labels ("Поставщик не указан", etc.) are not group keys.
@@ -116,6 +117,9 @@ public partial class EstimateView
         var supplierMembers=key.Mode==SqlCostGroupMode.SupplierSame && probe?.CaptureOperands==true
             ? new Dictionary<long,SqlCostGroupOriginal.SummarySupplierMember>(ids.Length):null;
         bool privateOperands=_doc.CompanyId is >0;
+        List<SqlScopedNumericCell>? storedFormulaCells=null;
+        SqlScopedNumericCell? firstFormula=null;
+        bool uniformFormula=true;
         foreach(var id in ids)
         {
             if(id<=0 || !_materialsById.TryGetValue(id,out var source) || !key.Matches(source.SystemId,source.Name,source.Unit,source.Supplier) ||
@@ -125,11 +129,27 @@ public partial class EstimateView
             if(key.Mode==SqlCostGroupMode.SupplierSame &&
                 (GroupSupplierMember(source,key.Supplier!) is not {} member ||
                  supplierMembers is not null && !supplierMembers.TryAdd(id,member)))return false;
+            if(native.FormulaEvidence.Value is null)
+            {
+                if(!SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialOriginal(native))return false;
+                uniformFormula=false;
+            }
+            else
+            {
+                (storedFormulaCells??=[]).Add(native);
+                if(probe?.CaptureOperands==true)
+                {
+                    if(firstFormula is null)firstFormula=native;
+                    else uniformFormula&=firstFormula.FormulaEvidence.Equals(native.FormulaEvidence);
+                }
+            }
             privateOperands|=native.GroupMaterialPriceOnly;
         }
+        if(storedFormulaCells is not null && !SqlPurchasePriceKeyCommand.AreOrderedSummaryMaterialOriginals(storedFormulaCells))return false;
         if(probe is not null)
         {
             probe.Available=true;
+            probe.FormulaEditorText=uniformFormula?firstFormula?.InputText:null;
             probe.Key=key;
             probe.SupplierMembers=supplierMembers;
             probe.UsesPrivateOperands=privateOperands;
@@ -180,7 +200,7 @@ public partial class EstimateView
             SqlEstimateIdentityOriginal.Summary(row))return null;
         if(_doc.CompanyId is null && !source.Fact.HasValue && !source.NativeProcurementId.HasValue &&
             _scopedMaterialsCells?.Numbers.TryGetValue((id,field),out var cell)==true &&
-            cell.FormulaEvidence.Value is null && SqlEstimateIdentityCommand.SupportsIndependentRootNumber(identity,cell))return cell;
+            SqlEstimateIdentityCommand.SupportsIndependentRootNumber(identity,cell))return cell;
         if(company is null || !SameFinancialRootNativeParent(company,id) ||
             source.NativeSaleValues is not {} sale || source.NativeCostValues is not {} cost)return null;
         try
@@ -197,7 +217,8 @@ public partial class EstimateView
             return cellPrice.ContractId==_contractId && owner.ObjectId==_objectId &&
                 owner.ProtocolEpoch==company.Cursor.ProtocolEpoch && owner.SystemId==source.SystemId &&
                 cellPrice.PositionId==id && owner.NumericOwner==(_doc.CompanyId is null?null:identity.Owner) &&
-                cellPrice.FormulaEvidence.Value is null && (owner.Name.Value as string??"")==source.Name &&
+                (cellPrice.FormulaEvidence.Value is null || SqlFormulaKeyEvidence.Read(row.Formulas,field).Equals(cellPrice.FormulaEvidence)) &&
+                (owner.Name.Value as string??"")==source.Name &&
                 (owner.Unit.Value as string??"")==source.Unit && row.Catalog.Equals(owner.CatalogId) &&
                 sale.MatchesSaleBefore(field,cellPrice.Value) && cost.MatchesBefore(field,cellPrice.Value) &&
                 (field=="price" || cost.MatchesBefore("cost_price",SqlWriteValue.From(null))) ? cellPrice:null;
@@ -208,11 +229,11 @@ public partial class EstimateView
     private bool? TryQueueMaterialsGroupPrice(ScopedMaterialsEditor edit,string input,MaterialsGroupPriceProbe? probe,Action? onReserved=null)
     {
         var row=edit.Row;
-        // A projected singleton remains a physical editor. Unsupported formula
-        // input at idle may still use its unchanged separately guarded writer.
-        if(!row.IsGroup && NumberText.FormulaText(input) is not null && _scopedCellBurst is null)return null;
-        if(probe?.Available!=true && !MaterialsGroupPriceAvailable(row,edit.Field) || NumberText.FormulaText(input) is not null ||
-            SqlServerDatabase.ValidateCellInput(edit.Field,input,out _,out _,out var value) is not null)
+        // A proved same-mode singleton can use the existing group FIFO for
+        // constant arithmetic too. Retain the old idle fallback without such proof.
+        var available=probe?.Available==true || MaterialsGroupPriceAvailable(row,edit.Field);
+        if(!available && !row.IsGroup && NumberText.FormulaText(input) is not null && _scopedCellBurst is null)return null;
+        if(!available || SqlServerDatabase.ValidateCellInput(edit.Field,input,out _,out _,out var value) is not null)
             return _scopedCellBurst?.GroupLane is null && edit.GroupOriginals is null && row.IsGroup &&
                 edit.GroupSelector?.Mode!=SqlCostGroupMode.SupplierSame?null:false;
         if(!MaterialsGroupEditorCurrent(edit) || (edit.GroupOriginals??edit.Originals) is not { } originals ||
@@ -248,10 +269,10 @@ public partial class EstimateView
         var burst=_scopedCellBurst??new ScopedCellBurst(document,parent,edit.Nonce,edit.Connection,null)
             {GroupLane=new("materials",Owner),CostTabOwner=Owner,CanProjectEstimateMoney=false};
         var cellType=field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Cost;
-        var literal=CostGroupMaterialLiteral(field,input);
-        if(burst.GroupLane?.Reservations.Any(r=>r.Key==key)==true && !literal)return false;
+        var ordered=SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input);
+        if(burst.GroupLane?.Reservations.Any(r=>r.Key==key)==true && !ordered)return false;
         var reservation=new CostGroupReservation(key,ids,originals,field,input,row,_cellRecovery.Begin(ids,field,input,row.Name))
-            {LiteralMaterialRate=literal,MaterialDisplayMembers=row.IsGroup?edit.GroupDisplayOrder:ids};
+            {OrderedMaterialRate=ordered,MaterialDisplayMembers=row.IsGroup?edit.GroupDisplayOrder:ids};
         MaterialsGroupDraft? paint=null;
         Action<PendingCellOutcome>? Entered()
         {
@@ -278,7 +299,10 @@ public partial class EstimateView
                 var cohort=prior.Append(command).ToArray();
                 IReadOnlyList<SqlWriteChange>? net=prior.Length==0?prepared.Intent.Changes:SqlPurchasePriceKeyCommand.TryComposeOrderedSummaryPriceChanges(cohort);
                 if(net is null)throw new SqlWriteDependencyException("Exact ordered Materials price projection changed.");
-                var display=ProjectMaterialsMoney(net,field,sources,[labels],prepared,wholePriceGroup:prior.Length!=0).GetValueOrDefault(labels);
+                // A formula-only mutation can retain the exact scalar. Build
+                // its complete money batch too, without making it a no-op write.
+                var whole=prior.Length!=0 || NumberText.FormulaText(input) is not null || native.Any(c=>c.FormulaEvidence.Value is not null);
+                var display=ProjectMaterialsMoney(net,field,sources,[labels],prepared,wholePriceGroup:whole).GetValueOrDefault(labels);
                 if(display?.PreparedMoneyBatch is {} batch)batch.NativeWriter=prepared;
                 var text=MaterialsMerge.PreparedCellText(prepared.Intent.Changes,ids,field);
                 return new(prepared,full,current=>!current() || text is null?null:

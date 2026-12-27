@@ -383,6 +383,7 @@ public partial class EstimateView
         if(old.Numbers is not {} numbers || ExactSummaryPlanningOwner(conn,nonce,source,terminal,document) is not {} owner)return null;
         var changes=new Dictionary<SqlWriteTarget,SqlWriteAppliedChange>();
         var fields=new Dictionary<long,SqlPositionFeedFields>();
+        var supplierGroupRows=new HashSet<long>();var markupRows=new HashSet<long>();bool independent=true;
         foreach(var (adapter,receipt) in writes)
         {
             token.ThrowIfCancellationRequested();
@@ -401,6 +402,10 @@ public partial class EstimateView
             var column=SqlPositionNumericPolicy.Column(writer.Field);var mask=SqlPositionFeedProjection.GroupFor(column);
             var positions=writer.PositionIds.ToHashSet();
             if(positions.Count!=receipt.Changes.Count || positions.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions)return null;
+            bool supplierGroup=writer.IsOwnedSummarySupplierWorkCost && groupVerified;
+            independent &= writer.IsIndependentSummaryWork || supplierGroup;
+            if(supplierGroup)supplierGroupRows.UnionWith(positions);
+            if(writer.HasMarkupCostDependency)markupRows.UnionWith(positions);
             foreach(var delta in receipt.Changes)
             {
                 if(delta.Target.Entity!=SqlWriteEntity.Position || delta.Target.Field!=column ||
@@ -433,19 +438,30 @@ public partial class EstimateView
         var (baseline,cache)=SummaryAckBasis(summary,token);
         var ids=fields.Keys.ToHashSet();
         if(SqlServerCostSummary.SelectUniqueSummaryRows(baseline,ids,token) is not {} rows)return null;
-        var independent=writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryWork:true});
         var procurement=new Dictionary<long,long>();
         var updatedNumbers=new Dictionary<(long,string),SqlScopedNumericCell>(numbers.Numbers);
         foreach(var (target,delta) in changes)
         {
             var id=target.Id;var column=target.Field;var row=rows[id];
-            if(!SqlServerCostSummary.MatchesNativeSummaryWork(row,delta,before:true) ||
-                !independent && (writes.Length>1 || requireNoProcurement) && row.NativeProcurementId is not null ||
+            if(!SqlServerCostSummary.MatchesNativeSummaryWork(row,delta,before:true,allowWorkNamed:supplierGroupRows.Contains(id)) ||
+                (requireNoProcurement || !independent && writes.Length>1) && row.NativeProcurementId is not null ||
                 !numbers.Numbers.TryGetValue((id,column),out var cell) || !cell.Value.Equals(delta.Before) || cell.FormulaEvidence.Value is not null ||
                 !native.TryGetValue((id,column),out var now) || !now.Value.Equals(delta.After) || now.FormulaEvidence.Value is not null ||
                 !SqlPlainPositionRead.SameIdentity(cell.Identity,now.Identity))return null;
             if(row.NativeProcurementId is long key && (key<=0 || !procurement.TryAdd(key,id) && procurement[key]!=id))return null;
             updatedNumbers[(id,column)]=now;
+        }
+        // Markup owns unchanged work_cost, not just its written sell slot.
+        // Retain the actual verified operand from this Snapshot.
+        foreach(var id in markupRows)
+        {
+            if(!numbers.Numbers.TryGetValue((id,"work_cost"),out var oldCost) ||
+                !native.TryGetValue((id,"work_cost"),out var currentCost) ||
+                currentCost.Field!=SqlPositionNumericField.WorkCost || oldCost.Field!=currentCost.Field ||
+                !SqlPlainPositionRead.SameIdentity(oldCost.Identity,currentCost.Identity) ||
+                !oldCost.Value.Equals(currentCost.Value) || oldCost.FormulaEvidence.Value is not null || currentCost.FormulaEvidence.Value is not null ||
+                rows[id].NativeCostValues?.MatchesBefore("work_cost",currentCost.Value)!=true)return null;
+            updatedNumbers[(id,"work_cost")]=currentCost;
         }
         // Existing selected financial-root mapper, one bounded packed command
         // for the entire accepted FIFO (incl. strict native procurement proof).
@@ -462,7 +478,7 @@ public partial class EstimateView
                 (mask & SqlPositionFeedFields.WorkCost)!=0 && !MatchesTerminal("work_cost") ||
                 (mask & SqlPositionFeedFields.WorkSell)!=0 && !MatchesTerminal("work_sell"))return null;
             bool MatchesTerminal(string column)=>changes.TryGetValue(new(SqlWriteEntity.Position,row.Id,column),out var delta) &&
-                SqlServerCostSummary.MatchesNativeSummaryWork(row,delta,before:false);
+                SqlServerCostSummary.MatchesNativeSummaryWork(row,delta,before:false,allowWorkNamed:supplierGroupRows.Contains(row.Id));
         }
         if(SqlServerCostSummary.TryPatchPlanningRows(baseline,fields,observed,out _,token) is not {} projected)return null;
         var financial=source.Tab with {Cursor=terminal.Cursor,Original=tab with {Graph=after.Graph}};

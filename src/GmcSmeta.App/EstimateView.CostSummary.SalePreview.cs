@@ -10,17 +10,31 @@ public partial class EstimateView
     private sealed record SummarySalePreviewOwner(List<Action<PendingCellOutcome>> Cells);
     private SummarySalePreviewOwner? _summarySalePreviewOwner;
 
-    // The WPF template binds the confirmed raw value. A literal repeat must
-    // open its own latest reserved input, not that unchanged opening snapshot.
+    // The WPF template binds the confirmed raw value. A repeat opens its
+    // exact latest reserved input; an opening formula is shown only when
+    // every member owns the same validated native logical key.
     private string? SummaryGroupRepeatLiteral(SummaryRow row,string column)
     {
         if(column is not ("m_uprice" or "m_ucost") || ScopedSummaryNumericField(column) is not {} field ||
-            SummaryGroupKey(row,_summaryMode) is not {} key ||
-            _scopedCellBurst?.SummaryGroupLane is not {} lane || !lane.Owner() ||
-            lane.Reservations.LastOrDefault(r=>r.Key==key && r.Field==field) is not {LiteralMaterialRate:true} prior ||
-            prior.SummaryMarkup || !ReferenceEquals(prior.Row,row) ||
-            !ReferenceEquals(prior.Originals,_scopedSummaryNumbers) || !prior.MemberIds.SequenceEqual(row.MemberIds))return null;
-        return CostGroupMaterialEditorLiteral(field,prior.Input);
+            SummaryGroupKey(row,_summaryMode) is not {} key || _scopedSummaryNumbers is not {} originals)return null;
+        if(_scopedCellBurst?.SummaryGroupLane is {} lane &&
+            lane.Reservations.LastOrDefault(r=>r.Key==key && r.Field==field) is {} prior)
+        {
+            if(!lane.Owner() || !prior.OrderedMaterialRate || prior.SummaryMarkup || !ReferenceEquals(prior.Row,row) ||
+                !ReferenceEquals(prior.Originals,originals) || !prior.MemberIds.SequenceEqual(row.MemberIds))return null;
+            return CostGroupMaterialEditorLiteral(field,prior.Input);
+        }
+        var members=row.MemberIds;
+        if(members.Length==0 || !originals.Numbers.TryGetValue((members[0],field),out var first) ||
+            first.FormulaEvidence.Value is not string || !SummaryGroupWorkAvailable(row,column))return null;
+        bool proved=members.Length==1 ? SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialOriginal(first) :
+            _summaryGroupNative.TryGetValue(originals,out var proof) && proof.Key==key && proof.Field==field &&
+            ReferenceEquals(proof.Data,_costSummaryData) && proof.OrderedMaterialKeys && members.AsSpan().SequenceEqual(proof.Members);
+        if(!proved)return null;
+        foreach(var id in members)
+            if(!originals.Numbers.TryGetValue((id,field),out var cell) ||
+                !cell.FormulaEvidence.Equals(first.FormulaEvidence))return null;
+        return SqlScopedNumericCell.DisplayEvidence(first.Value,first.FormulaEvidence);
     }
 
     private Action<PendingCellOutcome>? BeginScopedSummarySalePreview(ScopedSummaryInlineEdit edit, string input)

@@ -1502,9 +1502,10 @@ public partial class EstimateView
         SqlFormulaKeyEvidence.FromInput(field, input).Value is null &&
         EstimateGroupPriceNativeReady(row,field,ids,cells,allowTwoMemberPlanException:true);
 
-    private bool EstimateGroupPriceNativeReady(EditableEstimateRow row,string field,long[] ids,ScopedCells cells,bool allowTwoMemberPlanException=false) =>
+    private bool EstimateGroupPriceNativeReady(EditableEstimateRow row,string field,long[] ids,ScopedCells cells,bool allowTwoMemberPlanException=false,bool allowPreparedSale=false) =>
         OrdinaryEstimateMoneyOwner && field is ("purchase_price" or "price") && !row.IsAreaSummary &&
-        ids.Length is >= 2 and <= SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers && ids.Distinct().Count() == ids.Length &&
+        ids.Length>=2 && ids.Length<=(allowPreparedSale && field=="price"?SqlPurchasePriceWriteCommand.MaxPositions:SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers) &&
+        ids.Distinct().Count() == ids.Length &&
         ids.All(id => id is > 0 and <= int.MaxValue && cells.Numbers.TryGetValue((id, field), out var n) &&
             n.Identity is { ParentId: null, StageSourceId: null, ComponentNumeric: false } && n.FormulaEvidence.Value is null &&
             (allowTwoMemberPlanException && field == "purchase_price" && ids.Length == 2 || HasPublishedIndependentLeaf(id, _scopedCursor, _scopedReadNonce)) &&

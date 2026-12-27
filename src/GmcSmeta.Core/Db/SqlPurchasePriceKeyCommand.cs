@@ -787,9 +787,16 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             intent.AtomicGroupId is not null && displayGroup is { Mode: SqlCostGroupMode.EstimateSame, IsOwnedEstimateColor: false } &&
             originals.Length >= 2 && originals.All(o => o.Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false }) &&
             !markup && !materialsPriceClear;
-        var smallLiteralEstimateGroup = ownedEstimateFormulaGroup &&
+        // A 9–32 sale is eligible only after the existing prepared-money
+        // worker proved it and selected its terminally journalled adapter.
+        // Ordinary unprepared medium groups are not interactive FIFO inputs.
+        var preparedSeriesSale=preparedGroupMoney && field==SqlPositionNumericField.SalePrice &&
+            originals.Length is >MaxInteractivePurchaseMembers and <=SqlPurchasePriceWriteCommand.MaxPositions &&
+            originals.Select((_,i)=>Changes(i).Price).All(c=>c.Expected.Value is double old && double.IsFinite(old) &&
+                c.Desired.Value is double next && double.IsFinite(next));
+        var literalEstimateGroup = ownedEstimateFormulaGroup &&
             field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) &&
-            originals.Length<=MaxInteractivePurchaseMembers && displayGroup is {IsOwnedSummary:false,IsOwnedMaterials:false} &&
+            (originals.Length<=MaxInteractivePurchaseMembers || preparedSeriesSale) && displayGroup is {IsOwnedSummary:false,IsOwnedMaterials:false} &&
             intent.Expectations.Contains(displayGroup.Evidence) && !directMaterialsPrice && clipboardTargets is null &&
             originals.Select((o,i)=>o.Identity is {EstimateScalarOnly:false,StageSourceId:null,NumericOwner:null,NoteOwner:null} &&
                 Changes(i) is {Formula:{Expected.Value:null,Desired.Value:null},Price:{Expected.Value:null or double,Desired.Value:null or double}}).All(x=>x);
@@ -801,22 +808,18 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                     (field is SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice || EditsFormula(0))) ||
              directOwnedComponentFormula ||
              ownedEstimateFormulaGroup && (preparedGroupMoney || formulaCreationHistory || formulaCreationFromEstimateEditor &&
-                (smallLiteralEstimateGroup || Enumerable.Range(0, originals.Length).Any(EditsFormula))));
-        IsIndependentEstimateNumericGroup=smallLiteralEstimateGroup && RequiresOwnedFormulaCreationJournalProof;
+                (literalEstimateGroup || Enumerable.Range(0, originals.Length).Any(EditsFormula))));
+        IsIndependentEstimateNumericGroup=literalEstimateGroup && RequiresOwnedFormulaCreationJournalProof;
         // Classify only direct commands by their value transition. The inverse
         // of a normal area entry can also look like a clear, but is not ours.
         RequiresOwnedAreaClearJournalProof = (directOwnedRoot || directOwnedComponent) && field == SqlPositionNumericField.ManualArea &&
             RequiresInEstimate && (areaClearJournalHistory ??
                 (Changes(0).Price is { Expected.Value: double, Desired.Value: null }));
-        // The ordinary native editor already maps blank purchase_price to SQL
-        // NULL and blank retail price to double zero. Keep these different
-        // typed postimages; a NULL retail history operand is not a new edit.
+        // The ordinary native editor already owns each price's exact logical
+        // key. A serial group may also carry proved constant arithmetic, not
+        // dependency expressions or an ambiguous/mismatched stored key.
         orderedSummaryMaterialPrice=IsIndependentSummaryMaterialPriceGroup && displayGroup is {IsOwnedSummary:true} &&
-            Intent.Expectations.Contains(displayGroup.Evidence) && originals.Select((_,i)=>Changes(i)).All(c=>
-                c.Formula is {Expected.Value:null,Desired.Value:null} &&
-                (c.Price.Desired.Value is double next && double.IsFinite(next) ||
-                    Field==SqlPositionNumericField.PurchasePrice && c.Price.Desired.Value is null) &&
-                (c.Price.Expected.Value is null || c.Price.Expected.Value is double before && double.IsFinite(before)));
+            Intent.Expectations.Contains(displayGroup.Evidence) && ProvesOrderedSummaryMaterialOperands();
         }
         // The entire physical JSON column still serializes its short read/patch/write.
         // This is a physical lock, NOT an expected whole-map value in the intent.
@@ -1631,8 +1634,68 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         !scope.ConflictsWith(other.scope) && originals.Select((o,i)=>
             SqlPlainPositionRead.SameIdentity(o.Identity,other.originals[i].Identity)).All(x=>x);
 
-    // A provisional literal/clear postimage owns only its native scalar and
-    // logical key. Keep the stronger group-only admission bit on every projected cell;
+    // The existing typed input parser accepts constants and arithmetic only:
+    // NumberText cannot evaluate a row/cell reference, power or foreign text.
+    internal static bool IsOrderedSummaryMaterialInput(string field,string input) =>
+        field is ("price" or "purchase_price") && SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out _) is null;
+
+    internal static bool IsOrderedSummaryMaterialOriginal(SqlScopedNumericCell cell) =>
+        IsOrderedSummaryMaterialOriginal(cell,null);
+
+    internal static bool AreOrderedSummaryMaterialOriginals(IEnumerable<SqlScopedNumericCell> cells)
+    {
+        var constants=new Dictionary<string,decimal?>(StringComparer.Ordinal);
+        return cells.All(cell=>IsOrderedSummaryMaterialOriginal(cell,constants));
+    }
+
+    private static bool IsOrderedSummaryMaterialOriginal(SqlScopedNumericCell cell,Dictionary<string,decimal?>? constants) =>
+        cell.Field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) &&
+        MatchesOrderedSummaryRateOperand(SqlPositionNumericPolicy.Column(cell.Field),cell.Value,cell.FormulaEvidence,constants);
+
+    private bool ProvesOrderedSummaryMaterialOperands()
+    {
+        var field=SqlPositionNumericPolicy.Column(Field);
+        // Group rows commonly share one formula. Parse each distinct native
+        // logical token once, not once for every member or UI admission query.
+        var constants=new Dictionary<string,decimal?>(StringComparer.Ordinal);
+        for(var i=0;i<originals.Length;i++)
+        {
+            var (formula,price)=Changes(i);
+            if(formula is null || Field==SqlPositionNumericField.SalePrice && price.Desired.Value is null ||
+                !MatchesOrderedSummaryRateOperand(field,price.Expected,formula.Expected,constants) ||
+                !MatchesOrderedSummaryRateOperand(field,price.Desired,formula.Desired,constants))return false;
+        }
+        return true;
+    }
+
+    private static bool MatchesOrderedSummaryRateOperand(string field,SqlWriteValue native,SqlWriteValue key,
+        Dictionary<string,decimal?>? constants=null)
+    {
+        if(native.Value is not (null or double) || native.Value is double n && !double.IsFinite(n))return false;
+        if(key.Value is null)return true; // absent key; native NULL and zero remain distinct
+        if(native.Value is not double raw || raw<0d || raw>(double)NumberText.MaxNumber || key.Value is not string token)return false;
+        if(constants is null || !constants.TryGetValue(token,out var evaluated))
+        {
+            evaluated=null;
+            try
+            {
+                var text=System.Text.Json.JsonSerializer.Deserialize<string>(token);
+                if(text is not null && SqlFormulaKeyEvidence.FromInput(field,text).Equals(key) &&
+                    NumberText.Parse(text) is decimal parsed && parsed>=0m)evaluated=parsed;
+            }
+            catch(System.Text.Json.JsonException){return false;}
+            constants?.Add(token,evaluated);
+        }
+        // The existing numeric policy preserves an old FLOAT when its exact
+        // decimal input is unchanged. Otherwise it writes the parsed double.
+        // Accept those two native representations only; never compare display
+        // rounding or normalize the raw logical key itself.
+        return evaluated is decimal value && (native.MatchesNative((double)value) ||
+            Convert.ToDecimal(raw,CultureInfo.InvariantCulture)==value);
+    }
+
+    // A provisional literal/clear/constant-formula postimage owns only its
+    // native scalar and logical key. Keep the stronger group-only admission bit on every projected cell;
     // this is not an ACK, a new full selector, or an ordinary writable KP cell.
     private bool IsOrderedSummaryMaterialPrice => orderedSummaryMaterialPrice;
 
@@ -1642,7 +1705,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     {
         if(!IsOrderedSummaryMaterialPrice || Field!=SqlPositionNumericField.SalePrice)return null;
         var i=MemberIndex(id);
-        return i>=0 && Changes(i) is {Formula:{} formula,Price:{Expected.Value:double}} changes
+        return i>=0 && Changes(i) is {Formula:{Expected.Value:null,Desired.Value:null} formula,Price:{Expected.Value:double}} changes
             ? new(originals[i].Identity,changes.Price,formula):null;
     }
 

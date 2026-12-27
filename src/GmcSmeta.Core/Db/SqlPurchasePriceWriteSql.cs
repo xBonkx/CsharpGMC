@@ -99,8 +99,10 @@ internal static class SqlPurchasePriceWriteSql
             edits.All(edit => edit.Original.Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false });
         if(independentEstimateNumericGroup && (!groupedOwnedEstimateFormula || !recordTerminalGroup || !logicalKey ||
             field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
-            edits.Count>SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers || !intent.Expectations.Contains(terminalGroup!.Evidence)))
-            throw new SqlWriteDependencyException("Exact small literal KP group terminal proof required.");
+            edits.Count>SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers && !(preparedGroupMoney && field==SqlPositionNumericField.SalePrice &&
+                edits.Count<=SqlPurchasePriceWriteCommand.MaxPositions && edits.All(e=>e.Price.Expected.Value is double old && double.IsFinite(old) &&
+                    e.Price.Desired.Value is double next && double.IsFinite(next))) || !intent.Expectations.Contains(terminalGroup!.Evidence)))
+            throw new SqlWriteDependencyException("Exact literal or prepared sale KP group terminal proof required.");
         // A prepared EstimateSame literal uses the existing post-journal
         // group/physical-row read, including for no-ops and its own inverse.
         var preparedSaleGroup = preparedGroupMoney && field == SqlPositionNumericField.SalePrice;

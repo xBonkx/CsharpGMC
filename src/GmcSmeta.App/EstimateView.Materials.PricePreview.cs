@@ -292,17 +292,23 @@ public partial class EstimateView
                 foreach(var slot in cohort)
                 {
                     if(slot.Key!=draft.Reservation.Key || !slot.MemberIds.SequenceEqual(draft.Reservation.MemberIds) ||
-                        slot.Field is not ("price" or "purchase_price"))return null;
+                        !slot.OrderedMaterialRate || slot.Field is not ("price" or "purchase_price"))return null;
                     foreach(var id in slot.MemberIds)
                     {
                         if(!slot.Originals.Numbers.TryGetValue((id,slot.Field),out var native) ||
-                            native.FormulaEvidence.Value is not null)return null;
+                            SqlPositionNumericPolicy.Column(native.Field)!=slot.Field)return null;
                         var target=new SqlWriteTarget(SqlWriteEntity.Position,id,slot.Field);
+                        var formulaTarget=new SqlWriteTarget(SqlWriteEntity.Position,id,SqlPositionNumericPolicy.FormulaTarget(native.Field));
                         var first=changes.GetValueOrDefault(target);
-                        if(first is not null && !first.Expected.Equals(native.Value))return null;
-                        var (next,formula)=SqlPositionNumericPolicy.Prepare(native.Field,first?.Desired??native.Value,native.FormulaEvidence,slot.Input);
-                        if(formula.Value is not null)return null;
+                        var firstKey=changes.GetValueOrDefault(formulaTarget);
+                        if((first is null)!=(firstKey is null) || first is not null &&
+                            (!first.Expected.Equals(native.Value) || !firstKey!.Expected.Equals(native.FormulaEvidence)))return null;
+                        // Same existing native policy as the writer, including
+                        // preserved raw FLOAT and exact formula key mutations.
+                        var (next,formula)=SqlPositionNumericPolicy.Prepare(native.Field,first?.Desired??native.Value,
+                            firstKey?.Desired??native.FormulaEvidence,slot.Input);
                         changes[target]=new(target,native.Value,next);
+                        changes[formulaTarget]=new(formulaTarget,native.FormulaEvidence,formula);
                     }
                 }
                 return ProjectMaterialsMoney(changes.Values.ToArray(),draft.Reservation.Field,sources,[labels],wholePriceGroup:true)
@@ -937,6 +943,7 @@ public partial class EstimateView
         var modified = new HashSet<long>();
         var matched = new HashSet<long>();
         var groupMatched = wholePriceGroup ? new HashSet<(long,string)>() : null;
+        var groupFormulaMatched = wholePriceGroup ? new HashSet<(long,string)>() : null;
         var groupFields = wholePriceGroup ? new HashSet<string>() : null;
         var complete = true;
         Dictionary<long, CostMaterialsPosition>? invoices = null;
@@ -967,6 +974,15 @@ public partial class EstimateView
             }
             else
             {
+                if(groupFormulaMatched is not null)
+                {
+                    // The ordered actual writer net (or the same canonical
+                    // provisional reservation policy) owns both exact keys.
+                    // Require one matching logical key per selected scalar.
+                    if(c.Target.Entity!=SqlWriteEntity.Position || key is not ("formula_price" or "formula_purchase_price") ||
+                        !sources.ContainsKey(c.Target.Id) || !groupFormulaMatched.Add((c.Target.Id,key[8..])))return result;
+                    continue;
+                }
                 // A formula accompanies its numeric postimage. Other changed amounts (transport,
                 // discount, linked positions etc.) are not evidence for the full Materials total.
                 complete &= c.Expected.Equals(c.Desired) || c.Target.Entity == SqlWriteEntity.Position &&
@@ -994,7 +1010,8 @@ public partial class EstimateView
                 rawSale.Source.PositionId==source.Id && !c.Expected.Equals(c.Desired)) modified.Add(source.Id);
         }
         if ((!wholePriceGroup && modified.Count == 0) || sources.Count != matched.Count ||
-            groupMatched is not null && groupMatched.Count != sources.Count * groupFields!.Count) return result;
+            groupMatched is not null && (groupMatched.Count != sources.Count * groupFields!.Count ||
+                !groupMatched.SetEquals(groupFormulaMatched!))) return result;
         // A preview cannot cancel an otherwise valid SQL operation on a rendering overflow.
         try
         {

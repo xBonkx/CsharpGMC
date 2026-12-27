@@ -551,6 +551,14 @@ public partial class EstimateView
                         { Capture(estimate!);total=estimate!.Totals; }
                         else total=SqlServerCostSummary.PreviewMaterialsContract(estimate!,data,rootContract,request.Token,share:Capture);
                     }
+                    else if(groupedDrafts && mixedSlots is {Length:>0} groupSlots)
+                    {
+                        // The net batch is only display. Give the canonical
+                        // parent calculator every actual ordered group writer.
+                        var groupWriters=groupSlots.Select(a=>a.Command).ToArray();
+                        total=SqlServerCostSummary.PreviewMaterialsContract(estimate!,data,
+                            groupWriters.Select(w=>w.Intent.Changes),request.Token,fifo:groupWriters,share:Capture);
+                    }
                     else total = SqlServerCostSummary.PreviewMaterialsContract(estimate!,data,batches.Select(b => b.Inputs!),request.Token,
                         rootWriter:contractWriter,fifo:series,share:Capture,detachedTextOwner:detachedTextOwner);
                 }

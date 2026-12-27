@@ -17,6 +17,7 @@ internal static class EstimateGridRowUpdates
     private const int MaxReplacements = 32;
     private sealed class PublicationVersion { internal long Value; }
     private static readonly ConditionalWeakTable<DataGrid, PublicationVersion> PublicationVersions = new();
+    internal static long PublicationVersionFor(DataGrid grid) => PublicationVersions.GetValue(grid, static _ => new PublicationVersion()).Value;
 
     // A nested refresh can reuse the same collection, so its reference alone
     // is not sufficient. The weak per-grid version has no document lifetime.

@@ -1146,10 +1146,16 @@ public partial class EstimateView
                 try
                 {
                     var page=(ReferenceEquals(summaryPlanning.Parent.Cursor,requiredDisplayed)?mixedSupplierPage:null) ?? checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,summaryPlanning.Parent.Cursor,token:ct);
+                    // A supplier work burst has no standalone pendingReadback.
+                    // Reuse its actual, already verified native group packet
+                    // only for this exact owner, cursor and complete receipt set.
+                    var groupNative=summaryGroupProof is {} group && ReferenceEquals(group.Cursor,planningTerminal.Cursor) &&
+                        group.Owner==planningTerminal.Original.Identity && group.Session==summaryPlanning.Session && group.Nonce==nonce &&
+                        summaryPlanning.Readback.Writes.All(w=>group.Owns(w.Adapter,w.Receipt,group.Numbers))?group.Numbers:null;
                     addressedCost=planningWriter switch
                     {
                         SqlPurchasePriceKeyCommand workWriter=>PrepareConfirmedSummaryWorkRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,
-                            workWriter.IsOwnedSummarySupplierWorkCost?supplierWorkNative:independentWorkReceipt is not null?independentWorkNative:cells?.Numbers,
+                            groupNative??(workWriter.IsOwnedSummarySupplierWorkCost?supplierWorkNative:independentWorkReceipt is not null?independentWorkNative:cells?.Numbers),
                             ct,verifiedGroup:summaryGroupProof,verifiedIndependentWork:independentWorkReceipt),
                         SqlProcurementFieldCommand {IsMaterialInvoiceFact:true} when structural is not null=>
                             PrepareConfirmedSummaryFactRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,summarySupplierNative,ct),
@@ -1348,12 +1354,12 @@ public partial class EstimateView
                             identitySource,currentIdentity,fullRoot.Original,fullRead.Writes,nativeRoots,persistedText,
                             literalSession,fullFloor,fullWindow,cursor,ct,fullRead.FinancialNoteOriginals,
                             fullRead.FinancialNoteOriginals?.Where(n=>cells is not null && (n.Value.Field=="note"?cells.Notes.ContainsKey(n.Key):
-                                cells.AdditionalText.ContainsKey((n.Key,"cost_note")))).ToDictionary(n=>n.Key,n=>n.Value.Field=="note"?
-                                    cells!.Notes[n.Key]:cells!.AdditionalText[(n.Key,"cost_note")]));
+                                cells.AdditionalText.ContainsKey((n.Key,n.Value.Field)))).ToDictionary(n=>n.Key,n=>n.Value.Field=="note"?
+                                    cells!.Notes[n.Key]:cells!.AdditionalText[(n.Key,n.Value.Field)]));
                     else if(fullRead.FinancialNoteSeries is {} noteSeries && fullRead.FinancialNoteOriginals is {} originalNotes &&
                         displayedFinancial is {} held && held.Original.Identity==firstRoot.Identity && held.Original.FixtureNonce==firstRoot.FixtureNonce &&
                         SqlLinkedFinancialGraph.Same(held.Original.Graph,firstRoot.Graph) && cells is not null &&
-                        SqlFinancialGraphCommand.CaptureFinancialRootNotes(firstRoot,noteSeries,fullRead.Writes,originalNotes,literalSession,out var numbers) is {} noteWrites &&
+                        SqlFinancialGraphCommand.CaptureFinancialRootNotes(firstRoot,noteSeries,fullRead.Writes,originalNotes,literalSession,out var numbers,allowMixedEstimateColor:true) is {} noteWrites &&
                         (!noteWrites.Values.Any(w=>w.Command.IsSingleMaterialNote || w.Command.IsDirectEstimateColor) ||
                             fullRoot.FinancialRoots is {} noteRoots &&
                             SqlFinancialGraphCommand.MatchesFinancialRootNoteOperands(firstRoot,noteSeries,noteWrites.Keys,
