@@ -44,6 +44,8 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
     // the hidden dispatcher formatter has published. No SQL hold, edit or DML.
     private static int RunClean(EstimateView page,string connection,string nonce,int document)
     {
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_CLEAN_PREWARM_COMPANY") is {Length:>0} company)
+            return RunCleanCompany(page,connection,nonce,document,company);
         // Two separate exact fixtures: 47 complete native cell originals,
         // or 2,547 native roots with the actual 2,500-root budget refusal.
         // The latter preserves that refusal; it does not invent a cell role.
@@ -167,11 +169,281 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
             catch(Exception ex){failure=ex;}
             finally{done=true;}
         };
-        _=task.ContinueWith(_=>page.Dispatcher.InvokeAsync(exercise,DispatcherPriority.Send),TaskContinuationOptions.ExecuteSynchronously);
-        Program.PumpUntil(()=>done,"clean prewarm real tab navigation");
+        SelectNaturalCompletedPrewarm(page,task,exercise,()=>done);
         if(failure is not null)throw new InvalidOperationException("Clean prewarm scenario failed or was not exercised; no writes",failure);
         return 0;
     }
+
+    // Both clean modes use only the natural task-completed/unpublished gap.
+    private static void SelectNaturalCompletedPrewarm(EstimateView page,Task task,Action exercise,Func<bool> done)
+    {
+        _=task.ContinueWith(_=>page.Dispatcher.InvokeAsync(exercise,DispatcherPriority.Send),TaskContinuationOptions.ExecuteSynchronously);
+        Program.PumpUntil(done,"clean prewarm real tab navigation");
+    }
+
+    private static int RunCleanCompany(EstimateView page,string connection,string nonce,int document,string mode)
+    {
+        const int twin=20066,positionCount=1248;
+        const string database="GmcSmetaPilot_TxMeasure_20261228PaletteProbe1",deployment="c1dfcbed4d6a46c5adcb736c44e8c6bf";
+        var guid=Guid.Parse("e3a3c2ca-e8e4-4dba-b311-98ec5ebfe6f3");
+        var epoch=Guid.Parse("8cdf5b5e-3b73-456e-a31c-2a12541b3f71");
+        bool fixedMode=mode=="fixed";
+        var selectors=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"GMC_INPUT_DISPOSABLE_COPY",
+            "GMC_INPUT_DATABASE_GUID","GMC_INPUT_MATERIALS_ACCEPTED_PREWARM","GMC_INPUT_MATERIALS_CLEAN_PREWARM",
+            "GMC_INPUT_MATERIALS_CLEAN_PREWARM_COMPANY"};
+        Need(mode is "baseline" or "fixed" && document==twin &&
+            Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
+            Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_ACCEPTED_PREWARM")=="1" &&
+            Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_CLEAN_PREWARM")=="1" &&
+            new SqlConnectionStringBuilder(connection).InitialCatalog==database &&
+            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var suppliedGuid)&&suppliedGuid==guid &&
+            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH"),out var suppliedEpoch)&&suppliedEpoch==epoch &&
+            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==deployment &&
+            SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)&&StartupTrace.Enabled &&
+            !Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name=>name.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&
+                !selectors.Contains(name)&&!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))),"exact read-only company prewarm fixture only");
+        var target=new SqlRuntimeInstallTarget(connection,Environment.MachineName,database,guid);
+        object? State(string name)=>Member(page,name);
+        bool Unsafe()=>page.HasUnsettledCacheWrites||State("_scopedUnresolved") is not null||
+            State("_saveError") is not null||State("_serverConflict") is true;
+        var floor=State("_scopedCursor") as SqlWriteFeedCursor;
+        var doc=State("_estimate") as EstimateDocument;
+        var metadata=State("_doc") as DocRow;
+        var native=State("_scopedStructureIdentity") as SqlSectionIdentity;
+        var kinds=State("_scopedFeedKinds") as IReadOnlySet<string>;
+        var revision=page.ServerRevision;
+        Need(floor is {IsPartial:false,Version:0}&&floor.ProtocolEpoch==epoch&&
+            doc is {Locked:false,MoneyFromStages:false}&&doc.Rows.Where(r=>!r.IsSystem&&!r.OutOfKp&&r.Id>0).Select(r=>r.Id).Distinct().Count()==positionCount&&
+            metadata is {Id:twin,CompanyId:2,LegalIdentity:{AgreementId:null,ActiveCard:false,CompanyId:null,AnnexNumber:""}}&&
+            native is {ContractId:twin,CompanyId:2}&&SqlNoteWriteBaseline.IsIndependentNumericOwner(native)&&
+            kinds is not null&&!Unsafe(),"exact fresh displayed/native company owner required");
+        var before=ReadNativeImage();
+        Need(before.Journal==0&&before.Cursor.IsSameCompletedCheckpoint(floor!)&&before.PositionCount==positionCount,
+            "exact pristine native company fixture required");
+        bool Current()=>!Unsafe()&&ReferenceEquals(floor,State("_scopedCursor"))&&ReferenceEquals(doc,State("_estimate"))&&
+            State("_doc") is DocRow shown&&shown.Id==metadata!.Id&&shown.ObjectId==metadata.ObjectId&&
+            shown.CompanyId==metadata.CompanyId&&shown.LegalIdentity==metadata.LegalIdentity&&
+            Equals(native,State("_scopedStructureIdentity"))&&revision==page.ServerRevision;
+        EstimateMaterialsPanel? panel()=>((Border)page.FindName("MaterialsPanel")).Child as EstimateMaterialsPanel;
+        bool Unpublished()=>State("_materialsData") is null&&panel()?.MaterialsGrid.ItemsSource is null;
+        Program.PumpUntil(()=>Unsafe()||State("_materialsAcceptedPrewarm") is not null||!Unpublished(),"actual company hidden native task starts");
+        var prewarm=State("_materialsAcceptedPrewarm");
+        Need(Current()&&prewarm is not null&&Unpublished()&&Member(prewarm,"Read") is Task,"actual hidden company prewarm not exercised");
+        var task=(Task)Member(prewarm,"Read")!;
+        bool done=false;Exception? failure=null;
+        Action exercise=()=>
+        {
+            try
+            {
+                Need(Current()&&task.IsCompletedSuccessfully&&ReferenceEquals(prewarm,State("_materialsAcceptedPrewarm"))&&
+                    Unpublished()&&State("_materialsLoading") is true&&ReferenceEquals(floor,Member(prewarm,"Owner"))&&
+                    Member(prewarm,"AcceptedFormatterOwner") is null,"natural completed-unpublished company packet not exercised");
+                var packet=Member(task,"Result");
+                var data=Member(packet,"Data") as CostMaterialsData;
+                var cursor=Member(packet,"Cursor") as SqlWriteFeedCursor;
+                var checkpoint=(Member(prewarm,"Checkpoint") as Func<SqlFeedSnapshot.OwnedProjectionCheckpoint?>)?.Invoke();
+                var cells=Member(packet,"Cells");var financial=Member(packet,"Financial");var markup=Member(packet,"Markup");
+                var suppliers=Member(packet,"Suppliers");var invoice=Member(suppliers,"InvoiceFact");
+                var palette=Member(packet,"Palette");var articles=Member(packet,"Articles") as SqlTotalsArticleOriginal;
+                var planLeaf=Member(packet,"PlanLeaf") as SqlServerCostSummary.MaterialPlanLeaf;
+                var ordinary=Member(packet,"OrdinarySales");
+                var companyOwner=Member(prewarm,"CompanyOwner") as SqlSectionIdentity;
+                var original=Member(financial,"Original") as SqlFinancialGraphOriginal;
+                bool budget=Member(packet,"CellsRootBudgetExceeded") is true;
+                Console.WriteLine($"COMPANY_CLEAN_PACKET_PREFLIGHT rows={data?.Positions.Count} cursor_ref={ReferenceEquals(cursor,checkpoint?.Cursor)} floor_exact={checkpoint?.MatchesDisplayFloor(floor!,kinds)} cells={cells is not null} root_budget={budget} financial={original is not null} financial_ref={ReferenceEquals(cursor,Member(financial,"Cursor"))} native_owner={original?.Identity==native} own_terms={original is not null&&SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(original.Graph,native!)} other_contract={original?.Graph.HasOtherContract} company_owner_captured={companyOwner is not null} article={articles is not null} article_owner={articles?.LegalOwner==native} markup={markup is not null} supplier={suppliers is not null} palette={palette is not null} ordinary_sales={ordinary is not null}");
+                Need(data is {Locked:false}&&data.Positions.Count==positionCount&&cursor is not null&&checkpoint is not null&&
+                    ReferenceEquals(cursor,checkpoint.Cursor)&&checkpoint.MatchesDisplayFloor(floor!,kinds)&&
+                    Member(packet,"HistoryLost") is false&&cells is not null&&!budget&&financial is not null&&
+                    original is not null&&ReferenceEquals(cursor,Member(financial,"Cursor"))&&
+                    original.Identity==native&&original.FixtureNonce==nonce&&original.SummaryLink is null&&
+                    original.Graph is {HasOtherContract:false}&&original.Graph.OwnerId==twin&&
+                    SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(original.Graph,native!)&&
+                    (fixedMode?companyOwner==native:companyOwner is null),"actual complete company packet or expected owner gate differs");
+                Need(articles is {Schema32Fixture:true,LegalHasActs:false}&&articles.LegalOwner==native&&
+                    articles.ProtocolEpoch==epoch&&markup is not null&&suppliers is not null&&palette is not null&&ordinary is null&&
+                    new[]{markup,suppliers,palette}.All(role=>ReferenceEquals(cursor,Member(role,"Cursor")))&&
+                    (invoice is null||ReferenceEquals(cursor,Member(invoice,"Cursor"))),"actual complete named company roles unavailable");
+                var colors=Map<long,SqlNoteWriteBaseline>(palette,"Originals");
+                Need(colors.Count>0&&colors.All(p=>p.Key==p.Value.PositionId&&p.Value.NoteOwner==native&&
+                    p.Value.IsIndependentCompanyRootColor),"actual exact palette owner missing");
+                var financialFields=SqlPositionFeedProjection.MaterialsDraftFields|SqlPositionFeedFields.Note;
+                financialFields|=SqlPositionFeedFields.Supplier|SqlPositionFeedFields.FactCost;
+                if(kinds!.Contains(SqlTotalsArticleCommand.FixtureKind))financialFields|=SqlPositionFeedFields.ContractTotalsArticles;
+                Console.WriteLine($"COMPANY_CLEAN_PACKET natural_gap=True rows={data.Positions.Count} floor_exact=True company_owner_captured={companyOwner is not null} native_owner=True financial_graph_fields={original.Graph.Cells.Count} cells_notes={Map<long,SqlNoteWriteBaseline>(cells,"Notes").Count} cells_numbers={Map<(long,string),SqlScopedNumericCell>(cells,"Numbers").Count} cells_text={Map<(long,string),SqlNoteWriteBaseline>(cells,"AdditionalText").Count} markup={Map<long,SqlMaterialMarkupOriginal>(markup,"Originals").Count} suppliers={Map<long,SqlProcurementFieldOriginal>(suppliers,"Originals").Count} absent={Map<long,SqlMaterialSupplierAbsence>(suppliers,"Absent").Count} invoice={invoice is not null} palette={colors.Count} articles=True plan_leaf={planLeaf is not null} ordinary_sale=False no_acts=True");
+                var oldLoad=(int)State("_materialsLoadVersion")!;
+                ((RadioButton)page.FindName("SummaryModeTab")).IsChecked=true;
+                bool retained=ReferenceEquals(prewarm,State("_materialsCleanPrewarm"));
+                Need(Current()&&Equals(State("_visibleEstimateMode"),"summary")&&Unpublished()&&
+                    State("_materialsAcceptedPrewarm") is null&&retained==fixedMode,
+                    "actual clean company task retention disagrees with expected baseline/fixed mode");
+                Program.PumpUntil(()=>Unsafe()||State("_summaryLoading") is false&&State("_costSummaryData") is CostSummaryData,
+                    "company Summary publishes independently");
+                Need(Current()&&Unpublished()&&ReferenceEquals(prewarm,State("_materialsCleanPrewarm"))==fixedMode&&
+                    State("_scopedSummaryCursor") is SqlWriteFeedCursor sum&&sum.IsSameCompletedCheckpoint(floor!),
+                    "Summary replaced parent floor or Materials packet");
+                var timer=System.Diagnostics.Stopwatch.StartNew();
+                ((RadioButton)page.FindName("MaterialsModeTab")).IsChecked=true;
+                Need(Current()&&Equals(State("_visibleEstimateMode"),"materials"),"actual first company Materials switch refused");
+                Program.PumpUntil(()=>Unsafe()||State("_materialsLoading") is false&&State("_materialsData") is CostMaterialsData&&
+                    Equals(State("_materialsRevision"),revision),"first authoritative company Materials publication");
+                var ms=timer.Elapsed.TotalMilliseconds;
+                var currentData=State("_materialsData") as CostMaterialsData;
+                var currentCursor=State("_scopedMaterialsCursor") as SqlWriteFeedCursor;
+                var currentFinancial=State("_scopedMaterialsFinancial");
+                var currentOriginal=Member(currentFinancial,"Original") as SqlFinancialGraphOriginal;
+                var currentCells=State("_scopedMaterialsCells");var currentMarkup=State("_scopedMaterialsMarkup");
+                var currentSuppliers=State("_scopedMaterialsSupplier");var currentInvoice=State("_scopedMaterialsInvoiceFact");
+                var currentPalette=State("_scopedMaterialsPalette");var currentArticles=State("_scopedMaterialsArticles") as SqlTotalsArticleOriginal;
+                var currentLeaf=State("_materialsPlanLeaf") as SqlServerCostSummary.MaterialPlanLeaf;
+                Need(Current()&&State("_materialsCleanPrewarm") is null&&currentCursor is not null&&currentCursor.IsSameCompletedCheckpoint(cursor!)&&
+                    currentData is not null&&currentOriginal is not null&&currentOriginal.Identity==native&&
+                    currentOriginal.FixtureNonce==nonce&&SameMap(original.Graph.Cells,currentOriginal.Graph.Cells,(a,b)=>a.Equals(b))&&
+                    SameMaterialData(data,currentData)&&SameCells(cells,currentCells)&&SameMarkup(markup,currentMarkup)&&
+                    SameSuppliers(suppliers,currentSuppliers)&&SameInvoice(invoice,currentInvoice)&&
+                    SameMap(colors,Map<long,SqlNoteWriteBaseline>(currentPalette,"Originals"),SameNote)&&
+                    SameArticles(articles,currentArticles)&&SameLeaf(planLeaf,currentLeaf)&&State("_publishedMaterialsOrdinarySales") is null&&
+                    new[]{currentFinancial,currentMarkup,currentSuppliers,currentPalette}.All(role=>ReferenceEquals(currentCursor,Member(role,"Cursor")))&&
+                    (currentInvoice is null||ReferenceEquals(currentCursor,Member(currentInvoice,"Cursor"))),
+                    "authoritative current company data/typed role differs from original completed packet");
+                bool refs=ReferenceEquals(data,currentData)&&ReferenceEquals(cursor,currentCursor)&&
+                    ReferenceEquals(cells,currentCells)&&ReferenceEquals(financial,currentFinancial)&&ReferenceEquals(markup,currentMarkup)&&
+                    ReferenceEquals(suppliers,currentSuppliers)&&ReferenceEquals(invoice,currentInvoice)&&ReferenceEquals(palette,currentPalette)&&
+                    ReferenceEquals(articles,currentArticles)&&ReferenceEquals(planLeaf,currentLeaf);
+                Need(refs==fixedMode&&(int)State("_materialsLoadVersion")==unchecked(oldLoad+2),"unexpected complete packet retention/replacement");
+                var view=panel()!;var grid=view.MaterialsGrid;var nativeRows=currentData!.Positions.ToDictionary(p=>p.Id);
+                var visible=GridViewportOffsets.VisibleItems(grid).OfType<EstimateView.MaterialsRow>()
+                    .Where(r=>r.Source is not null&&!r.IsSub).ToArray();
+                Need(grid.IsVisible&&visible.Length>0&&visible.All(r=>
+                {
+                    var p=r.Source!;var value=MaterialsProjection.Position(p);
+                    return ReferenceEquals(nativeRows[p.Id],p)&&r.QtyText==NumberText.QtyText(p.Qty)&&
+                        r.PriceText==Money.Format(p.Price)&&r.PendingAmountText==Money.Format(value.Amount)&&
+                        r.PendingPurchaseAmount==(value.CostSum is decimal cost?Money.Format(cost):"");
+                }),"visible company Materials native amounts differ");
+                var totals=MaterialsTileTotals.IncludeTransport(MaterialsTileTotals.Count(currentData.Positions),currentData.TransportAmount,currentData.TransportCost);
+                var margin=view.MatTileMarginValue.Text;
+                Need(view.MatTileRevValue.Text==Money.Format(totals.Rev)&&
+                    view.MatTileCostValue.Text==(totals.Cost==0m?"\u043d\u0435 \u0432\u043d\u0435\u0441\u0435\u043d\u0430":Money.Format(totals.Cost))&&
+                    (totals.Cov==0m?margin=="-":margin.StartsWith(Money.Format(totals.Cov-totals.Cost),StringComparison.Ordinal)&&
+                    margin.EndsWith(((totals.Cov-totals.Cost)/totals.Cov*100m).ToString("0.0",CultureInfo.GetCultureInfo("ru-RU"))+"%",StringComparison.Ordinal)),
+                    "company Materials tiles differ from exact authoritative packet");
+                var traces=System.IO.Directory.GetFiles(Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR")!,$"startup-{Environment.ProcessId}-*.csv")
+                    .SelectMany(System.IO.File.ReadLines).ToArray();
+                int Count(string key)=>traces.Count(s=>s.Contains(","+key+",",StringComparison.Ordinal));
+                int full=Count("materials_scoped_native_full_read"),reused=Count("materials_clean_prewarm_native_reused"),retains=Count("materials_clean_prewarm_retained");
+                var after=ReadNativeImage(original.Graph,financialFields);
+                Need(after.Journal==0&&after.Cursor.IsSameCompletedCheckpoint(before.Cursor)&&after.Digest==before.Digest&&
+                    after.PositionCount==positionCount&&after.WorkerTerms&&
+                    full==(fixedMode?1:2)&&reused==(fixedMode?1:0)&&retains==(fixedMode?1:0),
+                    "native document, current worker terms or exact trace count differs");
+                Console.WriteLine($"COMPANY_CLEAN_PREWARM_RESULT mode={mode} doc={twin} natural_gap=True full_reads={full} retained={retains} guarded_reuse={reused} exact_all_roles=True refs={refs} same_checkpoint=True raw_document_unchanged=True worker_admission_owner_terms=True visible={visible.Length} journal=0 ready_ms={ms:F1} pass=True");
+            }
+            catch(Exception ex){failure=ex;}
+            finally{done=true;}
+        };
+        SelectNaturalCompletedPrewarm(page,task,exercise,()=>done);
+        if(failure is not null)throw new InvalidOperationException("Company clean prewarm scenario failed or was not exercised; no writes",failure);
+        return 0;
+
+        (SqlWriteFeedCursor Cursor,long Journal,int PositionCount,string Digest,bool WorkerTerms) ReadNativeImage(
+            SqlLinkedFinancialGraph.Snapshot? graph=null,SqlPositionFeedFields? fields=null) =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
+            {
+                target.RequireIdentity(conn,tx);
+                var point=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct);
+                Need(!point.HistoryLost&&point.MatchesDisplayFloor(floor!,kinds),"native company checkpoint differs");
+                var owner=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,twin,ct,renameAndOrder:true);
+                Need(owner==native,"native current company identity differs");
+                long journal;
+                using(var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations",conn,tx))
+                    journal=Convert.ToInt64(cmd.ExecuteScalar(),CultureInfo.InvariantCulture);
+                int positions=0;
+                using var read=new SqlCommand("""
+                    SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc ORDER BY p.id;
+                    SELECT pr.* FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc ORDER BY pr.id;
+                    SELECT c.* FROM dbo.contracts c WHERE c.id=@doc;
+                    SELECT s.* FROM dbo.systems s WHERE s.contract_id=@doc ORDER BY s.id;
+                    """,conn,tx);
+                read.Parameters.Add("@doc",SqlDbType.BigInt).Value=twin;
+                string digest;
+                using(var reader=read.ExecuteReader())
+                {
+                    digest=SqlWriteFingerprint.ComputeEvidence(writer=>
+                    {
+                        for(int result=0;result<4;result++)
+                        {
+                            writer.Write(reader.FieldCount);
+                            while(reader.Read())
+                            {
+                                if(result==0)positions++;
+                                writer.Write(true);
+                                for(int i=0;i<reader.FieldCount;i++)
+                                {writer.Write(reader.GetName(i));SqlNativeValueWitness.WriteEvidence(writer,reader,i,ct);}
+                            }
+                            writer.Write(false);
+                            Need(reader.NextResult()==(result<3),"native image result shape differs");
+                        }
+                    });
+                }
+                bool worker=graph is null||fields is {} admitted&&
+                    SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn,tx,admitted,ct)&&
+                    SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,graph,ct);
+                return (point.Cursor,journal,positions,digest,worker);
+            },default).GetAwaiter().GetResult();
+    }
+
+    private static IReadOnlyDictionary<K,V> Map<K,V>(object? owner,string property) where K:notnull =>
+        Member(owner,property) as IReadOnlyDictionary<K,V>??throw new InvalidOperationException("Missing native company role "+property);
+    private static bool SameMap<K,V>(IReadOnlyDictionary<K,V> a,IReadOnlyDictionary<K,V> b,Func<V,V,bool> equal) where K:notnull =>
+        a.Count==b.Count&&a.All(x=>b.TryGetValue(x.Key,out var value)&&equal(x.Value,value));
+    private static bool SameNote(SqlNoteWriteBaseline a,SqlNoteWriteBaseline b)=>SqlPlainPositionRead.SameIdentity(a,b)&&
+        a.Field==b.Field&&a.Name.Equals(b.Name)&&a.Unit.Equals(b.Unit)&&a.OriginalNote.Equals(b.OriginalNote)&&
+        a.ContractName==b.ContractName&&a.SystemName==b.SystemName;
+    private static bool SameNumber(SqlScopedNumericCell a,SqlScopedNumericCell b)=>SameNote(a.Identity,b.Identity)&&a.Field==b.Field&&
+        a.Value.Equals(b.Value)&&a.FormulaEvidence.Equals(b.FormulaEvidence)&&a.GroupMaterialPriceOnly==b.GroupMaterialPriceOnly;
+    private static bool SamePurchase(SqlPurchasePriceOriginal a,SqlPurchasePriceOriginal b)=>SameNote(a.Identity,b.Identity)&&a.Field==b.Field&&
+        a.Price.Equals(b.Price)&&a.Formulas.Equals(b.Formulas)&&Equals(a.MarkupCost,b.MarkupCost);
+    private static bool SameCells(object? a,object? b)=>a is not null&&b is not null&&
+        SameMap(Map<long,SqlNoteWriteBaseline>(a,"Notes"),Map<long,SqlNoteWriteBaseline>(b,"Notes"),SameNote)&&
+        SameMap(Map<(long,string),SqlScopedNumericCell>(a,"Numbers"),Map<(long,string),SqlScopedNumericCell>(b,"Numbers"),SameNumber)&&
+        SameMap(Map<(long,string),SqlNoteWriteBaseline>(a,"AdditionalText"),Map<(long,string),SqlNoteWriteBaseline>(b,"AdditionalText"),SameNote);
+    private static bool SamePosition(CostMaterialsPosition a,CostMaterialsPosition b)=>a.Id==b.Id&&a.SystemId==b.SystemId&&
+        a.ParentId==b.ParentId&&a.Name==b.Name&&a.Unit==b.Unit&&a.Qty==b.Qty&&a.Price==b.Price&&a.Plan==b.Plan&&
+        a.Fact==b.Fact&&a.Supplier==b.Supplier&&a.CostColor==b.CostColor&&a.CostNote==b.CostNote&&a.Work==b.Work&&
+        a.IsAreaSummary==b.IsAreaSummary&&a.NativeProcurementId==b.NativeProcurementId&&a.SameNativeInputs(b);
+    private static bool SameMaterialData(CostMaterialsData a,CostMaterialsData b)=>a.Systems.SequenceEqual(b.Systems)&&
+        a.Positions.Count==b.Positions.Count&&a.Positions.Zip(b.Positions,SamePosition).All(x=>x)&&
+        a.TransportAmount==b.TransportAmount&&a.TransportCost==b.TransportCost&&a.Locked==b.Locked&&
+        a.TransportNoteJson==b.TransportNoteJson&&a.NativeRowRounding==b.NativeRowRounding;
+    private static bool SameMarkup(object? a,object? b)=>a is not null&&b is not null&&
+        Equals(Member(a,"SelectionDigest"),Member(b,"SelectionDigest"))&&
+        (Member(a,"FullRootMembership") as IReadOnlyList<long>)!.SequenceEqual((Member(b,"FullRootMembership") as IReadOnlyList<long>)!)&&
+        SameMap(Map<long,SqlMaterialMarkupOriginal>(a,"Originals"),Map<long,SqlMaterialMarkupOriginal>(b,"Originals"),(x,y)=>
+            SamePurchase(x.Sale,y.Sale)&&SamePurchase(x.Plan,y.Plan)&&x.ProcurementId==y.ProcurementId&&x.Fact.Equals(y.Fact)&&
+            Equals(x.Quantity,y.Quantity)&&Equals(x.WorkCost,y.WorkCost)&&Equals(x.WorkSell,y.WorkSell));
+    private static bool SameSuppliers(object? a,object? b)=>a is not null&&b is not null&&
+        SameMap(Map<long,SqlProcurementFieldOriginal>(a,"Originals"),Map<long,SqlProcurementFieldOriginal>(b,"Originals"),(x,y)=>x.SameEvidence(y))&&
+        SameMap(Map<long,SqlMaterialSupplierAbsence>(a,"Absent"),Map<long,SqlMaterialSupplierAbsence>(b,"Absent"),(x,y)=>x==y)&&
+        Equals(Member(a,"Locked"),Member(b,"Locked"))&&Equals(Member(a,"CanCreateSupplierRow"),Member(b,"CanCreateSupplierRow"))&&
+        Equals(Member(a,"CanReassignByName"),Member(b,"CanReassignByName"))&&
+        (Member(a,"OrdinaryComponentSupplierEligibility") as IReadOnlySet<long>)!.SetEquals((Member(b,"OrdinaryComponentSupplierEligibility") as IReadOnlySet<long>)!)&&
+        SameDirectory(Member(a,"Directory"),Member(b,"Directory"));
+    private static bool SameDirectory(object? a,object? b)=>a is null?b is null:
+        a is IReadOnlyList<SqlSupplierChoice> xs&&b is IReadOnlyList<SqlSupplierChoice> ys&&xs.Count==ys.Count&&
+        xs.Zip(ys,(x,y)=>x.Id==y.Id&&x.ProtocolEpoch==y.ProtocolEpoch&&x.Name==y.Name).All(x=>x);
+    private static bool SameOptionalNumberMap(object? a,object? b)=>a is null?b is null:
+        a is IReadOnlyDictionary<long,SqlScopedNumericCell> xs&&b is IReadOnlyDictionary<long,SqlScopedNumericCell> ys&&SameMap(xs,ys,SameNumber);
+    private static bool SameInvoice(object? a,object? b)=>a is null?b is null:b is not null&&
+        SameMap(Map<long,SqlProcurementFieldOriginal>(a,"Originals"),Map<long,SqlProcurementFieldOriginal>(b,"Originals"),(x,y)=>x.SameEvidence(y))&&
+        SameOptionalNumberMap(Member(a,"MarkupSales"),Member(b,"MarkupSales"))&&SameOptionalNumberMap(Member(a,"MarkupPlans"),Member(b,"MarkupPlans"))&&
+        (Member(a,"DirectRoots") is null?Member(b,"DirectRoots") is null:Member(a,"DirectRoots") is IReadOnlySet<long> roots&&
+            Member(b,"DirectRoots") is IReadOnlySet<long> peers&&roots.SetEquals(peers));
+    private static bool SameArticles(SqlTotalsArticleOriginal? a,SqlTotalsArticleOriginal? b)=>a is not null&&b is not null&&
+        a.SameIdentity(b)&&a.Locked.Equals(b.Locked)&&a.SmrMode.Equals(b.SmrMode)&&Equals(a.TransportNote,b.TransportNote)&&
+        a.LegalHasActs==b.LegalHasActs&&a.StageGroupAllocated==b.StageGroupAllocated&&a.StageHasTarget==b.StageHasTarget&&
+        Enum.GetValues<SqlTotalsArticle>().All(article=>a.Value(article).Equals(b.Value(article)));
+    private static bool SameLeaf(SqlServerCostSummary.MaterialPlanLeaf? a,SqlServerCostSummary.MaterialPlanLeaf? b)=>a is null?b is null:
+        b is not null&&SamePosition(a.Leaf,b.Leaf)&&SamePosition(a.Parent,b.Parent)&&SameNumber(a.Cell,b.Cell);
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
