@@ -15,9 +15,9 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TwinHistoryPeerFlag="GMC_INPUT_TWIN_HISTORY_PEER";
-    private const string HistoryPeerDb="GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryPeer3";
-    private const string HistoryPeerDeployment="90e68e5c40794d9481999c175800b3a7";
-    private static readonly Guid HistoryPeerGuid=new("a57b5849-b1ef-4c2d-957c-bb15d79fe314"),HistoryPeerEpoch=new("d09fe9d7-a38b-4a71-8547-33f9ab8a412c");
+    private const string HistoryPeerDb="GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryPeer4";
+    private const string HistoryPeerDeployment="83a6b37171294bd9828fb5ecdb5ce5a9";
+    private static readonly Guid HistoryPeerGuid=new("e85baf38-dcf3-4e77-a0e5-189b030bc6f4"),HistoryPeerEpoch=new("1fc6d609-11b6-45f8-bc46-e2e467569f41");
     private const long HistoryPeerA=57339,HistoryPeerB=57973;
     private static string HistoryPeerDir=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225","twinSaleHistoryPeer-barriers-"+HistoryPeerGuid.ToString("N"));
     internal static bool TwinHistoryPeerRequested=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag)=="1";
@@ -81,7 +81,14 @@ internal static partial class RuntimePhysicalInputChecks
             var accepted=burst is null?null:Member(burst,"Accepted") as System.Collections.IEnumerable;
             var commands=accepted?.Cast<object>().Select(e=>Member(e,"Command") as SqlWritePreparedCommand).Where(c=>c is not null).ToArray()??[];
             string Describe(SqlWritePreparedCommand? command)=>command is null?"none":
-                $"{command.Adapter.GetType().Name}/{command.Adapter.Kind}/{command.Intent.OperationId:N}/"+string.Join(",",command.Intent.Changes.Select(c=>$"{c.Target.Entity}:{c.Target.Field}"));
+                $"{command.Adapter.GetType().Name}/{command.Adapter.Kind}/{command.Intent.OperationId:N}/"+string.Join(",",command.Intent.Changes.Select(c=>$"{c.Target.Entity}:{c.Target.Field}"))+
+                $"/domain_scope={command.DomainScope.Requests.Count}/execution_scope={command.ExecutionScope.Requests.Count}/exclusive={command.DomainScope.Requests.Count(x=>x.Mode==SqlWriteLockMode.Exclusive)}/"+
+                $"scope_a={ScopeCount(command,HistoryPeerA)}/scope_b={ScopeCount(command,HistoryPeerB)}";
+            int ScopeCount(SqlWritePreparedCommand command,long id)
+            {
+                string address="/Position/"+id.ToString("D20",CultureInfo.InvariantCulture)+"/";
+                return command.DomainScope.Requests.Count(x=>x.Key.Resource.Contains(address,StringComparison.Ordinal));
+            }
             var recovery=(S("_cellRecovery") as CellEditRecoveryLedger)?.Snapshot()??[];
             var status=(Window.GetWindow(page)?.FindName("StatusText") as TextBlock)?.Text;
             Console.WriteLine($"TWIN_HISTORY_PEER_DIAGNOSTIC role={role} phase={phase} server_conflict={S("_serverConflict")} save_error={Category(S("_saveError") as string)} status={Category(status)} pending={Pending()} queue_pending={queue?.PendingCount} queue_blocked={queue?.Blocked} queue_error={Category(queue?.LastError)} queue_saved={failure?.Saved} queue_unknown={failure?.UnknownCommit} queue_isolated={failure?.IsolatedConflict} result_state={result?.State} result_error_type={result?.ErrorType} result_sql_number={result?.SqlErrorNumber} result_has_conflict={result?.Conflict is not null} unresolved_type={unresolved?.GetType().Name} unresolved_command={Describe(pendingCommand)} accepted={string.Join("|",commands.Select(Describe))} recovery={string.Join("|",recovery.Select(x=>$"{x.Edit.Field}:{x.UnknownCommit}:{Category(x.Error)}"))} parent={(S("_scopedCursor") as SqlWriteFeedCursor)?.Version} cost={(S("_scopedMaterialsCursor") as SqlWriteFeedCursor)?.Version}");
