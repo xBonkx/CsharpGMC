@@ -37,9 +37,12 @@ public partial class EstimateView
 
     private static SummaryRawProjection? SummaryRawForecastProjection(CostSummaryData source,CostSummaryData projected,
         OrdinarySalePublication<CostSummaryRow>? publication,SqlWriteFeedCursor cursor,
-        IReadOnlyList<SqlWritePreparedCommand> prepared,CancellationToken token=default)
+        IReadOnlyList<SqlWritePreparedCommand> prepared,CancellationToken token=default,SummaryProjection? opening=null)
     {
         if(publication is null || cursor.IsPartial)return null;
+        // The index only locates the original native row. Raw cents still require
+        // the publication's real source object, completed cursor and exact writer.
+        var originalRows = SummaryFinancialIndex(opening,source)?.Data.Rows ?? source.Rows;
         var forecasts=new Dictionary<CostSummaryRow,OrdinarySaleForecast>(ReferenceEqualityComparer.Instance);
         var touched=new HashSet<long>();
         var byId=prepared.SelectMany(op=>op.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position &&
@@ -48,8 +51,8 @@ public partial class EstimateView
         {
             token.ThrowIfCancellationRequested();
             touched.Add(group.Key);
-            if(!CostRowPreview.TryGetUniqueById(source.Rows,group.Key,SqlServerCostSummary.PreviewRowId,out var before) ||
-                !CostRowPreview.TryGetUniqueById(projected.Rows,group.Key,SqlServerCostSummary.PreviewRowId,out var after) ||
+            if(!CostRowPreview.TryGetUniqueById(originalRows,group.Key,SqlServerCostSummary.PreviewRowId,out var before,token) ||
+                !CostRowPreview.TryGetUniqueById(projected.Rows,group.Key,SqlServerCostSummary.PreviewRowId,out var after,token) ||
                 before is null || after is null || after.SystemId!=before.SystemId || after.Name!=before.Name ||
                 after.Unit!=before.Unit || after.Work || after.Kids || after.Fact || !after.ProcurementIdentityKnown || after.NativeProcurementId is not null ||
                 publication.Forecast(source,cursor,before,group.Distinct<SqlWritePreparedCommand>(ReferenceEqualityComparer.Instance).ToArray()) is not {} forecast ||

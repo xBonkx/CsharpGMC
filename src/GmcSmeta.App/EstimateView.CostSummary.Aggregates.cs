@@ -653,6 +653,16 @@ public partial class EstimateView
         return true;
     }
 
+    // Only the detached overlay and its amount fold may borrow the opening index.
+    // The accepted prefix, when present, is a newer financial image and wins.
+    internal static CostSummaryData? OverlaySummaryDraftRows(CostSummaryData data, SummaryProjection? opening,
+        CostSummaryAmounts.Snapshot? prefix, IReadOnlyList<IReadOnlyDictionary<long,CostSummaryRow>> rows,
+        CostMissingPrice mask, out bool sameMembers, out CostSummaryAmounts.Snapshot? basis, CancellationToken token)
+    {
+        basis = prefix ?? SummaryFinancialIndex(opening, data);
+        return SqlServerCostSummary.OverlaySummaryMoney(basis?.Data ?? data, rows, mask, out sameMembers, token);
+    }
+
     private async void RefreshSummaryMoneyDrafts(SummaryProjection baseline, bool discardPrevious = false)
     {
         var version = ++_summaryDraftGeneration;
@@ -775,7 +785,7 @@ public partial class EstimateView
             var financial=arrival is not null ? tab!.Burst.Accepted.Skip(frozen?.Count ?? 1)
                 .Select(a=>_summaryMoneyDrafts[a.Command.Intent.OperationId]).ToArray() : drafts;
             var touchedWarm=arrival is not null ? tab!.Burst.Accepted.Select(a=>a.Id).ToArray() : null;
-            if(prefixAmounts is not null) cache=cache with {Amounts=prefixAmounts};
+            var opening = SameContractBasis() && ReferenceEquals(cache.Amounts, baseline.AmountSnapshot) ? baseline : null;
             // A confirmed same-root text may replace precisely its own numeric
             // draft's row image. Keep the two original command inputs for
             // contract totals and separate receipts; reject stale draft links.
@@ -844,8 +854,8 @@ public partial class EstimateView
                     if (rows is null) return default;
                     rowImages.Add(rows);
                 }
-                var next = SqlServerCostSummary.OverlaySummaryMoney(projectData, rowImages, options.MissingMask,
-                    out var sameMembers, token);
+                var next = OverlaySummaryDraftRows(data, opening, prefixAmounts, rowImages, options.MissingMask,
+                    out var sameMembers, out var projectionBasis, token);
                 if (next is null) return default;
                 ContractTotals? contract=null;
                 if(projectContract)
@@ -862,7 +872,7 @@ public partial class EstimateView
                 }
                 if (contract is not null)
                     next = next with { DocumentTotals = contract, SmrContract = contract.Smr, Origin = null };
-                var rawDisplay=raw is null?null:SummaryRawForecastProjection(data,next,raw.Publication,raw.Cursor,rawWriters,token);
+                var rawDisplay=raw is null?null:SummaryRawForecastProjection(data,next,raw.Publication,raw.Cursor,rawWriters,token,opening);
                 // Take the actual aggregate labels as the projection emits them; don't walk
                 // its entire formatted position list again after a grouped price change.
                 var touched = rowImages.SelectMany(rows => rows.Keys).ToHashSet();
@@ -886,7 +896,8 @@ public partial class EstimateView
                     }
                     if(exactLeaves && proved.SetEquals(touched))groupWorkLeaves=touched;
                 }
-                var projected = PrepareSummaryProjection(next, options, token, cache, rawSales: rawDisplay, aggregateReady: row =>
+                var projected = PrepareSummaryProjection(next, options, token,
+                    projectionBasis is null ? cache : cache with { Amounts = projectionBasis }, rawSales: rawDisplay, aggregateReady: row =>
                 {
                     if (row.IsTotalRow || row.MemberIds.Any(touched.Contains))
                         groups.Add(SummaryRowSequence.Identity(row), row);
