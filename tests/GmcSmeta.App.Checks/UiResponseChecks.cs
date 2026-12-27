@@ -316,6 +316,7 @@ internal static class UiResponseChecks
 
     internal static void CheckMaterialsExactAggregateSuffix()
     {
+        MaterialsFlatAggregateChecks.Run();
         var rows=Enumerable.Range(1,2501).Select(i=>new CostMaterialsPosition(i,i==2501?9:8,null,
             "A","m",2m,3m,1m,null,"","","",false)).ToArray();
         var data=new CostMaterialsData([(8,"S",false,null),(9,"T",false,null)],rows,0m,null,false);

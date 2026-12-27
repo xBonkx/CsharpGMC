@@ -1683,6 +1683,7 @@ public partial class EstimateView
                 var grouping = _materialsMode;
                 var grouped = ReferenceEquals(materials, _materialsKpPublished) ? _materialsKpCounts : null;
                 var ordered = ReferenceEquals(materials, _materialsOrderedPublished?.Data) ? _materialsOrderedPublished?.Counts : null;
+                var flatRows = _materialsOrderedPublished?.FlatRowsFor(materials, _contractId, grouping, _materialsSort, order, ordered);
                 var baseline = grouped?.Total ?? ordered?.Total;
                 bool MaterialBasis() => _materialsRevision == _serverRevision && !_materialsLoading && !_materialsBusy &&
                     ReferenceEquals(materials, _materialsData) && ReferenceEquals(built, _materialsBuilt) && order == _materialsOrderVersion &&
@@ -1730,7 +1731,7 @@ public partial class EstimateView
                     var before=selected.Before;
                     var after=selected.After;
                     discountBatch=new(before,after);
-                    var aggregate = ProjectMaterialsAggregate(materials, grouping, built, [discountBatch], grouped, ordered, token);
+                    var aggregate = ProjectMaterialsAggregate(materials, grouping, built, [discountBatch], grouped, ordered, token, flatRows:flatRows);
                     if (aggregate is null) return null;
                     foreach (var row in built)
                     {

@@ -6,9 +6,17 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private sealed record MaterialsOrderedPublication(CostMaterialsData Data, int Contract, string Mode,
+    internal sealed record MaterialsOrderedPublication(CostMaterialsData Data, int Contract, string Mode,
         string Sort, long OrderVersion, IReadOnlyList<MaterialsRow> Rows,
-        MaterialsTileTotals.TotalCounts Counts);
+        MaterialsTileTotals.TotalCounts Counts)
+    {
+        // This formatter emits only root leaves in KP mode with a non-KP sort.
+        // Never infer that a partially loaded or filtered list has no headings.
+        internal IReadOnlyList<MaterialsRow>? FlatRowsFor(CostMaterialsData data, int contract,
+            string mode, string sort, long order, MaterialsTileTotals.TotalCounts? totals) =>
+            Mode == "kp" && Sort != "kp" && Mode == mode && Sort == sort && Contract == contract &&
+            OrderVersion == order && ReferenceEquals(Data, data) && ReferenceEquals(Counts, totals) ? Rows : null;
+    }
     private MaterialsOrderedPublication? _materialsOrderedPublished;
     private MaterialsKpRowIndex? _materialsOrderedIndex;
 

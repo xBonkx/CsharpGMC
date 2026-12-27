@@ -136,7 +136,7 @@ public partial class EstimateView
 
     internal static MaterialAggregate? ProjectMaterialsAggregate(CostMaterialsData data, string mode, IReadOnlyList<MaterialsRow> built,
         IReadOnlyList<MaterialMoneyBatch> drafts, MaterialsTileTotals.GroupedCounts? grouped, MaterialsTileTotals.TotalCounts? ordered,
-        CancellationToken token,bool exactOnly=false)
+        CancellationToken token,bool exactOnly=false, IReadOnlyList<MaterialsRow>? flatRows=null)
     {
         var before = new Dictionary<long, CostMaterialsPosition>(); var after = new Dictionary<long, CostMaterialsPosition>();
         var single = new Dictionary<long, MaterialMoneyBatch>();
@@ -179,6 +179,11 @@ public partial class EstimateView
         var headers = new Dictionary<MaterialsRow, MaterialsRow>();
         if (mode == "kp")
         {
+            // No system headers exist in this exact ordered publication. Its total
+            // already includes hidden children; use the shared decimal proof.
+            if (!exactOnly && grouped is null && ordered is not null && ReferenceEquals(built, flatRows) &&
+                MaterialsTileTotals.TryApplyExactTotalDelta(ordered, plan) is {} flat)
+                return new(flat.Total, headers);
             var counts = grouped is null ? null : MaterialsTileTotals.TryApplyExactDelta(grouped, plan);
             if(exactOnly && counts is null)return null;
             counts ??= MaterialsTileTotals.CountBySystem(positions, token);
@@ -303,6 +308,7 @@ public partial class EstimateView
         var grouped = ReferenceEquals(data, _materialsKpPublished) ? _materialsKpCounts : null;
         var ordered = ReferenceEquals(data, _materialsOrderedPublished?.Data) ? _materialsOrderedPublished?.Counts : null;
         if (grouped is null && ordered is null) return;
+        var flatRows = _materialsOrderedPublished?.FlatRowsFor(data, _contractId, mode, sort, order, ordered);
         var baseline = grouped?.Total ?? ordered!.Total;
         var estimate = _estimate; var owner = _scopedCursor;
         var cursor = _scopedMaterialsCursor; var observed = _materialsFeedObserved;
@@ -432,7 +438,7 @@ public partial class EstimateView
             }
             var (projected, contract) = await Task.Run(() =>
             {
-                var aggregate = ProjectMaterialsAggregate(data, mode, built, batches, grouped, ordered, request.Token);
+                var aggregate = ProjectMaterialsAggregate(data, mode, built, batches, grouped, ordered, request.Token, flatRows:flatRows);
                 // Only complete batches with the original immutable rows contribute. Never infer
                 // the contract total from the visible group, formatted cells or Materials tiles.
                 ContractTotals? total = null;
