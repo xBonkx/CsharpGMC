@@ -79,7 +79,7 @@ public partial class EstimateView
             common.Graph is {HasOtherContract:false} paletteGraph && paletteGraph.OwnerId==contract
             ? held:null;
         var snapshot = new ScopedMaterialsSnapshot(cursor, data, cells, articles, enabledKinds,
-            ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token, companyFirstHint), checkpoint.HistoryLost)
+            ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token, companyFirstHint,companyRootExclusion), checkpoint.HistoryLost)
         {
             MinimumValidVersion = checkpoint.MinimumValidVersion,
             PlanLeaf = planLeaf,

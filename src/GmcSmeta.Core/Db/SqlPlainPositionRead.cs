@@ -1378,6 +1378,67 @@ internal static class SqlPlainPositionRead
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Material supplier absence requires active Snapshot.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
+        return ReadCore(conn,tx,positions.Select(id=>(contractId,id)).ToArray(),
+            MaterialSupplierAbsenceSql(projectFirstAssignment,projectFirstComponentAssignment,projectFirstCompanyAssignment,jsonPacket:false),
+            (reader,contract,position)=>DecodeMaterialSupplierAbsence(reader,contract,position,budget,projectFirstAssignment,projectFirstCompanyAssignment),
+            null,token,allowIneligible:true);
+    }
+
+    // Only the explicit full opening may carry the native independent company
+    // proof. It selects a packet size, not a row's creation or supplier role.
+    internal static int MaterialSupplierAbsencePacketSize(System.Data.Common.DbConnection conn,System.Data.Common.DbTransaction tx,
+        Guid? epoch,IReadOnlyList<(long ContractId,long PositionId)> targets,CompanyRootExclusion? company,
+        bool projectFirstAssignment,bool projectFirstCompanyAssignment) =>
+        projectFirstAssignment && projectFirstCompanyAssignment &&
+        targets.Count>SqlNoteWriteBaseline.MaxRefreshPositions && targets.Count<=SqlPositionFeedBootstrap.MaxLargeRows &&
+        ExactPaletteTargets(targets) && company?.ExcludesMaterials(conn,tx,epoch,targets)==true
+            ? EstimatePaletteLargePacket : SqlNoteWriteBaseline.MaxRefreshPositions;
+
+    internal static IEnumerable<SqlMaterialSupplierAbsence> ReadMaterialSupplierAbsenceOpening(SqlConnection conn,SqlTransaction tx,
+        long contractId,IReadOnlyList<long> positions,CancellationToken token,SqlFeedProjectionBudget budget,
+        bool projectFirstAssignment,bool projectFirstComponentAssignment,bool projectFirstCompanyAssignment,
+        CompanyRootExclusion? company,Guid? expectedEpoch)
+    {
+        if(projectFirstCompanyAssignment&&!projectFirstAssignment)
+            throw new ArgumentException("Company first assignment requires explicit creation projection.");
+        var targets=positions.Select(id=>(ContractId:contractId,PositionId:id)).ToArray();
+        if(targets.Length>SqlPositionFeedBootstrap.MaxLargeRows||!ExactPaletteTargets(targets))
+            throw new ArgumentException("Exact bounded full Material supplier absence opening required.");
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        token.ThrowIfCancellationRequested();
+        int packetSize=MaterialSupplierAbsencePacketSize(conn,tx,expectedEpoch,targets,company,projectFirstAssignment,projectFirstCompanyAssignment);
+        foreach(var chunk in targets.Chunk(packetSize))
+        {
+            token.ThrowIfCancellationRequested();
+            if(!EstimatePaletteUsesJson(packetSize,chunk.Length))
+            {
+                foreach(var item in ReadMaterialSupplierAbsence(conn,tx,contractId,chunk.Select(t=>t.PositionId).ToArray(),
+                    token,budget,projectFirstAssignment,projectFirstComponentAssignment,projectFirstCompanyAssignment))yield return item;
+                continue;
+            }
+            SqlWriteClientAdmission.RequireScopedPilot(conn);
+            if(company?.ExcludesMaterials(conn,tx,expectedEpoch,chunk)!=true)
+                throw new SqlWriteDependencyException("Exact native company supplier absence Snapshot changed.");
+            using var command=new SqlCommand(MaterialSupplierAbsenceSql(projectFirstAssignment,projectFirstComponentAssignment,
+                projectFirstCompanyAssignment,jsonPacket:true),conn,tx);
+            // The common bounded JSON ordinal/owner transport needs no mask
+            // for this original; every native predicate remains in the SQL.
+            BindEstimatePaletteJson(command,chunk,new int[chunk.Length]);
+            using var timing=GmcSmeta.Core.StartupTrace.MeasureElapsed("materials_supplier_absence_json_sql");
+            using var cancellation=SqlReadCancellation.Register(command,token);
+            using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(command,token);
+            if(reader.FieldCount!=17)throw new InvalidDataException("Unexpected material supplier absence field count.");
+            var items=DecodeEligibleRows(reader,chunk,(r,contract,id)=>DecodeMaterialSupplierAbsence(r,contract,id,budget,
+                projectFirstAssignment,projectFirstCompanyAssignment),token);
+            foreach(var item in items)yield return item;
+        }
+    }
+
+    // The existing VALUES and full opening JSON transports share this exact
+    // native owner, component, history, absence, and first-creation projection.
+    internal static string MaterialSupplierAbsenceSql(bool projectFirstAssignment,bool projectFirstComponentAssignment,
+        bool projectFirstCompanyAssignment,bool jsonPacket)
+    {
         var createOwner = projectFirstComponentAssignment
             ? MaterialSupplierCreateOwnerWithComponents : MaterialSupplierCreateOwner;
         var companyOwner = projectFirstCompanyAssignment ? MaterialSupplierCompanyCreateOwner : null;
@@ -1397,26 +1458,29 @@ internal static class SqlPlainPositionRead
             .Replace("{{value}}", "CAST(NULL AS nvarchar(max))", StringComparison.Ordinal)
             .Replace("{{extra}}", ",p.parent_id," + creationForm + ",c.locked,c.locked_by,c.locked_at," + companyId, StringComparison.Ordinal)
             .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
-        return ReadCore(conn, tx, positions.Select(id => (contractId, id)).ToArray(), template,
-            (reader, contract, position) =>
+        return jsonPacket ? template.Replace(KeyedPositions,
+            "FROM "+EstimatePaletteJsonSource+" JOIN dbo.positions p ON p.id=requested.position_id",StringComparison.Ordinal) : template;
+    }
+
+    private static SqlMaterialSupplierAbsence DecodeMaterialSupplierAbsence(SqlDataReader reader,long contract,long position,
+        SqlFeedProjectionBudget? budget,bool projectFirstAssignment,bool projectFirstCompanyAssignment)
+    {
+        budget?.ChargeIdentity(reader);
+        if (reader.IsDBNull(3) || reader.IsDBNull(4))
+            throw new InvalidDataException("Material supplier absence identity is incomplete.");
+        return new SqlMaterialSupplierAbsence(contract, position, reader.GetGuid(0),
+            SqlInteger.ReadInt64(reader, 1), SqlInteger.ReadInt64(reader, 2),
+            reader.IsDBNull(11) ? null : SqlInteger.ReadInt64(reader, 11),
+            reader.GetString(3), reader.GetString(4),
+            !reader.IsDBNull(13) && SqlFlag.Read(reader, 13),
+            reader.IsDBNull(14) ? null : reader.GetString(14),
+            reader.IsDBNull(15) ? null : reader.GetDateTime(15))
             {
-                budget?.ChargeIdentity(reader);
-                if (reader.IsDBNull(3) || reader.IsDBNull(4))
-                    throw new InvalidDataException("Material supplier absence identity is incomplete.");
-                return new SqlMaterialSupplierAbsence(contract, position, reader.GetGuid(0),
-                    SqlInteger.ReadInt64(reader, 1), SqlInteger.ReadInt64(reader, 2),
-                    reader.IsDBNull(11) ? null : SqlInteger.ReadInt64(reader, 11),
-                    reader.GetString(3), reader.GetString(4),
-                    !reader.IsDBNull(13) && SqlFlag.Read(reader, 13),
-                    reader.IsDBNull(14) ? null : reader.GetString(14),
-                    reader.IsDBNull(15) ? null : reader.GetDateTime(15))
-                    {
-                        OrdinaryRootForm = !projectFirstAssignment || reader.IsDBNull(12) ? null : reader.GetString(12),
-                        MaterialCompanyId = !projectFirstCompanyAssignment || reader.IsDBNull(16) ? null : SqlInteger.ReadInt64(reader, 16),
-                        CompanyCatalog = !projectFirstCompanyAssignment || reader.IsDBNull(16) ? null :
-                            SqlWriteValue.From(reader.IsDBNull(5) ? (long?)null : SqlInteger.ReadInt64(reader, 5))
-                    };
-            }, null, token, allowIneligible: true);
+                OrdinaryRootForm = !projectFirstAssignment || reader.IsDBNull(12) ? null : reader.GetString(12),
+                MaterialCompanyId = !projectFirstCompanyAssignment || reader.IsDBNull(16) ? null : SqlInteger.ReadInt64(reader, 16),
+                CompanyCatalog = !projectFirstCompanyAssignment || reader.IsDBNull(16) ? null :
+                    SqlWriteValue.From(reader.IsDBNull(5) ? (long?)null : SqlInteger.ReadInt64(reader, 5))
+            };
     }
 
     internal static IReadOnlyList<T> ReadProcurementProjection<T>(SqlConnection conn, SqlTransaction tx,

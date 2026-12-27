@@ -25,7 +25,8 @@ public partial class EstimateView
 
     private static ScopedMaterialsSupplierBasis? ReadScopedMaterialsSuppliers(
         SqlConnection conn, SqlTransaction tx, int contract, CostMaterialsData data,
-        SqlWriteFeedCursor cursor, IReadOnlySet<string> enabledKinds, CancellationToken token, bool companyFirstHint = false)
+        SqlWriteFeedCursor cursor, IReadOnlySet<string> enabledKinds, CancellationToken token, bool companyFirstHint = false,
+        SqlPlainPositionRead.CompanyRootExclusion? companyRootExclusion=null)
     {
         if (!enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)) return null;
         var eligible = data.Positions.Where(p => p.NativeProcurementId is > 0 && !p.Work && !p.IsAreaSummary);
@@ -95,15 +96,21 @@ public partial class EstimateView
                 enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind);
             void ReadAbsence(IEnumerable<long> targets, SqlFeedProjectionBudget readBudget)
             {
-                foreach (var batch in targets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
-                    foreach (var item in SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(
-                        conn, tx, contract, batch, token, readBudget, projectFirstAssignment,
-                        projectFirstComponentAssignment: projectFirstAssignment, projectFirstCompanyAssignment: projectFirstAssignment && companyFirstHint))
-                    {
-                        if (item.ProtocolEpoch != cursor.ProtocolEpoch || item.ContractId != contract ||
-                            !absent.TryAdd(item.PositionId, item))
-                            throw new SqlWriteDependencyException("Изменился исходный состав поставщиков.");
-                    }
+                var complete=targets.ToArray();
+                var items=complete.Length>SqlNoteWriteBaseline.MaxRefreshPositions && projectFirstAssignment &&
+                    companyFirstHint && companyRootExclusion is not null
+                    ? SqlProcurementFieldOriginal.ReadMaterialSupplierAbsenceOpening(conn,tx,contract,complete,token,readBudget,
+                        projectFirstAssignment,projectFirstComponentAssignment:projectFirstAssignment,projectFirstCompanyAssignment:true,
+                        company:companyRootExclusion,expectedEpoch:cursor.ProtocolEpoch)
+                    : complete.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).SelectMany(batch=>
+                        SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(conn,tx,contract,batch,token,readBudget,projectFirstAssignment,
+                            projectFirstComponentAssignment:projectFirstAssignment,projectFirstCompanyAssignment:projectFirstAssignment&&companyFirstHint));
+                foreach(var item in items)
+                {
+                    if (item.ProtocolEpoch != cursor.ProtocolEpoch || item.ContractId != contract ||
+                        !absent.TryAdd(item.PositionId, item))
+                        throw new SqlWriteDependencyException("Изменился исходный состав поставщиков.");
+                }
             }
             if (absentWork.Length == 0) ReadAbsence(absentCandidates, budget);
             else

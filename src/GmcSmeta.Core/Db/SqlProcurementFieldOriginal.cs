@@ -247,6 +247,13 @@ public sealed class SqlProcurementFieldOriginal
         SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn, tx, contractId, positions, token, budget,
             projectFirstAssignment, projectFirstComponentAssignment, projectFirstCompanyAssignment);
 
+    internal static IEnumerable<SqlMaterialSupplierAbsence> ReadMaterialSupplierAbsenceOpening(SqlConnection conn,SqlTransaction tx,
+        long contractId,IReadOnlyList<long> positions,CancellationToken token,SqlFeedProjectionBudget budget,
+        bool projectFirstAssignment,bool projectFirstComponentAssignment,bool projectFirstCompanyAssignment,
+        SqlPlainPositionRead.CompanyRootExclusion? company,Guid? expectedEpoch) =>
+        SqlPlainPositionRead.ReadMaterialSupplierAbsenceOpening(conn,tx,contractId,positions,token,budget,
+            projectFirstAssignment,projectFirstComponentAssignment,projectFirstCompanyAssignment,company,expectedEpoch);
+
     internal bool MatchesUnchangedAbsentMaterialSupplier(SqlProcurementFieldOriginal current) =>
         SameOwnership(current) && Value.Value is null && current.Value.Value is null &&
         Equals(Companion, current.Companion);
