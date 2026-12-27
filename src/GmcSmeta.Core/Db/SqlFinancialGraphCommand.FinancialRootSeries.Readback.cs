@@ -357,6 +357,7 @@ internal sealed partial class SqlFinancialGraphCommand
             if(Number.financialRootReservation is not {} token || token.Label is not {} label ||
                 !ReferenceEquals(label.Source,Source) || !ReferenceEquals(label.Command,Text) || !ReferenceEquals(label.Receipt,TextReceipt) ||
                 !ReferenceEquals(Number.financialRootSeries,Series) || !Series.OwnsCommand(Number,Basis,token.Position,token.Field,token) ||
+                !Series.MatchesIdentityCommandRole(Basis,token.Position,Text) ||
                 !Series.OwnsReceipt(Number,NumberReceipt,Session) ||
                 !ExactFinancialRootChain(label.Original,[(Number,NumberReceipt)],Session,out _) ||
                 Text.CompanyFinancialRootTextAfter(Source,TextReceipt,Session) is not {} after ||
@@ -377,6 +378,7 @@ internal sealed partial class SqlFinancialGraphCommand
         var label=window[textFirst?0:1];var amount=window[textFirst?1:0];
         if(label.Adapter is not SqlEstimateIdentityCommand text || amount.Adapter is not SqlFinancialGraphCommand number ||
             number.financialRootReservation is not {} token || !series.OwnsCommand(number,displayed,token.Position,token.Field,token) ||
+            !series.MatchesIdentityCommandRole(displayed,token.Position,text) ||
             !series.OwnsReceipt(number,amount.Receipt,session) || !operands.TryGetValue(token.Position,out var actual) ||
             !persistedTextOperations.SetEquals([label.Receipt.OperationId]) ||
             !OwnPage(floor,page,cursor,[(number,amount.Receipt)],window.Select(w=>w.Receipt).ToArray(),
@@ -442,7 +444,8 @@ internal sealed partial class SqlFinancialGraphCommand
                 number.OwnFinancialRootValue(receipt,session) is {} scalar && ids.Add(scalar.Target.Id))
                 numbers.Add((number,receipt));
             else if(adapter is SqlEstimateIdentityCommand text && text.CompanyFinancialRootTextAfter(source,receipt,session) is {} terminal &&
-                (ids.Add(terminal.Id) || notePair && noteFirst) && series.MatchesIdentityOriginal(displayed,source,terminal.Id,receipt.Changes[0].Target.Field))
+                (ids.Add(terminal.Id) || notePair && noteFirst) && series.MatchesIdentityCommandRole(displayed,terminal.Id,text) &&
+                series.MatchesIdentityOriginal(displayed,source,terminal.Id,receipt.Changes[0].Target.Field))
                 texts.Add((receipt,terminal));
             else if(adapter is SqlSchema32NoteCommand note && originalNotes?.GetValueOrDefault(receipt.Changes[0].Target.Id) is {} prior &&
                 (ids.Add(prior.PositionId) || notePair && !noteFirst) &&

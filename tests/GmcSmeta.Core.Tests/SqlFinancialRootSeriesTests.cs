@@ -336,10 +336,23 @@ public sealed class SqlFinancialRootSeriesTests
                 operands.ToDictionary(p=>p.Key,p=>p.Key==4?p.Value with{ProcurementId=0}:p.Value))!.MatchesIdentityOriginal(basis,source,4,field));
         }
 
-        var command=SqlEstimateIdentityCommand.CreateCostTabRootText(source,4,field,field=="name"?"new root":"шт",Guid.NewGuid(),session);
+        var input=field=="name"?"new root":"шт";
+        var command=SqlEstimateIdentityCommand.CreateFinancialRootText(source,basis,series,4,field,input,Guid.NewGuid(),session);
+        Assert.Equal(absentProcurement,command.RequiresCompanyAbsentProcurement);
+        Assert.Equal(absentProcurement,command.RequiresCompanyCostTabLeaf);
         Assert.True(command.MatchesCompanyFinancialRootText(source,4,field));
+        Assert.True(series.MatchesIdentityCommandRole(basis,4,command));
         var text=SqlWriteExecutor.Prepare(command.Intent,command);
         Assert.True(series.CanReserveIndependentIdentity(basis,source,4,field,[first,second],text));
+        if(absentProcurement)
+        {
+            Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="cost_tab_company_independent_leaf"&&e.Expected.MatchesNative(true));
+            // Prove the existing actual DML guard takes a native absence
+            // range, not the retained-procurement branch.
+            var guard=SqlFinancialGraphCommand.DirectCompanyQuantitySql(lockAbsence:true,exactPosition:true);
+            Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.procurement pr WITH(HOLDLOCK) WHERE pr.position_id=p.id)",guard);
+            Assert.DoesNotContain("@retainedRootPlan",guard);
+        }
         var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
             {GeneratedIdentity=command.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{4,new(oldCatalog,72)}})};
         var after=command.CompanyFinancialRootTextAfter(source,receipt,session);Assert.NotNull(after);
@@ -369,6 +382,22 @@ public sealed class SqlFinancialRootSeriesTests
         {
             Assert.Null(Read(page,current:terminal with {IndependentCompanyQuantities=null}));
             Assert.Null(Read(page,current:terminal with {IndependentCompanyQuantities=new HashSet<long>{3L}}));
+            Assert.True(command.MatchesRootTextReceipt(receipt,Observed(after),receipt.GeneratedIdentity!,false,terminal));
+            Assert.False(command.MatchesRootTextReceipt(receipt,Observed(after),receipt.GeneratedIdentity!,false,
+                terminal with {IndependentCompanyQuantities=new HashSet<long>()}));
+            Assert.False(command.MatchesRootTextReceipt(receipt,Observed(after),receipt.GeneratedIdentity!,true,terminal));
+            // A bare generic label can produce a valid catalog receipt, but
+            // cannot authorize publication or queue admission of an absent
+            // root whose immutable proof requires the DML absence guard.
+            var bare=SqlEstimateIdentityCommand.CreateCostTabRootText(source,4,field,input,Guid.NewGuid(),session);
+            Assert.False(series.MatchesIdentityCommandRole(basis,4,bare));
+            Assert.False(series.CanReserveIndependentIdentity(basis,source,4,field,[first,second],SqlWriteExecutor.Prepare(bare.Intent,bare)));
+            var bareReceipt=new SqlWriteReceipt(bare.Intent,bare.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+                {GeneratedIdentity=bare.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{4,new(oldCatalog,72)}})};
+            (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[] wrongWindow=textFirst?[((ISqlWriteAdapter)bare,bareReceipt),head,last]:[head,((ISqlWriteAdapter)bare,bareReceipt),last];
+            var wrongPage=new SqlWriteFeedPage(end,wrongWindow.Select((w,i)=>Event(w.Receipt,11+i)).ToArray());
+            Assert.Null(SqlFinancialGraphCommand.MatchFinancialRootIdentitySeries(basis,series,source,Observed(after),terminal,
+                wrongWindow,native,new HashSet<Guid>{bareReceipt.OperationId},session,floor,wrongPage,end));
 
             // The first/only label uses that same native proof, without
             // assuming a predecessor numeric receipt or a procurement row.
@@ -399,6 +428,9 @@ public sealed class SqlFinancialRootSeriesTests
         var inverse=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
         var delta=Assert.Single(inverse.Intent.Changes);Assert.Equal(P(4,field),delta.Target);
         Assert.Equal(command.Intent.Changes[0].Expected,delta.Desired);
+        Assert.Equal(absentProcurement,inverse.RequiresCompanyAbsentProcurement);
+        Assert.Equal(absentProcurement,inverse.RequiresCompanyCostTabLeaf);
+        if(absentProcurement)Assert.Contains(inverse.Intent.Expectations,e=>e.Target.Field=="cost_tab_company_independent_leaf"&&e.Expected.MatchesNative(true));
         Assert.Null(command.CompanyFinancialRootTextAfter(source,receipt,Guid.NewGuid()));
     }
 
@@ -448,7 +480,7 @@ public sealed class SqlFinancialRootSeriesTests
         SqlLinkedFinancialGraph.Snapshot terminalGraph;
         if(textFirst)
         {
-            text=SqlEstimateIdentityCommand.CreateCostTabRootText(source,3,field,input,Guid.NewGuid(),session);
+            text=SqlEstimateIdentityCommand.CreateFinancialRootText(source,basis,series,3,field,input,Guid.NewGuid(),session);
             textWrite=SqlWriteExecutor.Prepare(text.Intent,text);
             labelReceipt=TextReceipt(text);
             var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,labelReceipt);
@@ -480,6 +512,8 @@ public sealed class SqlFinancialRootSeriesTests
             after=text.CompanyFinancialRootTextAfter(source,labelReceipt,session,prior)!;
             terminalGraph=number.ExpectedGraph.ProjectCell(text.Intent.Changes[0]);
         }
+        Assert.Equal(absentProcurement,text.RequiresCompanyAbsentProcurement);
+        Assert.True(series.MatchesIdentityCommandRole(basis,3,text));
         Assert.True(SqlEstimateIdentityCommand.SameRootFinancialIdentityScopes(source,textFirst?textWrite:numberWrite,
             textFirst?numberWrite:textWrite,3,field,textFirst));
         var amountReceipt=Receipt(number);
@@ -509,6 +543,8 @@ public sealed class SqlFinancialRootSeriesTests
             ownedQtyMaps:amountField=="qty"?new HashSet<SqlWriteTarget>{P(3,"formulas")}:null,ownedIdentityTextReceipts:[labelReceipt]));
         var inverse=text.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,labelReceipt),Guid.NewGuid());
         Assert.Equal(P(3,field),Assert.Single(inverse.Intent.Changes).Target);
+        Assert.Equal(absentProcurement,inverse.RequiresCompanyAbsentProcurement);
+        if(absentProcurement)Assert.Contains(inverse.Intent.Expectations,e=>e.Target.Field=="cost_tab_company_independent_leaf"&&e.Expected.MatchesNative(true));
         Assert.True(number.CreateInverse(session,Confirm(number),Guid.NewGuid()).IsAddressedFinancialRoot);
     }
 

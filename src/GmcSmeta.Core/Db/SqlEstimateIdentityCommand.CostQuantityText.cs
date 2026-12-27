@@ -130,7 +130,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             first.Adapter is not SqlFinancialGraphCommand numeric || first.Intent.OperationId==operation ||
             series.ConfirmedIdentityAfterNumber(basis,source,id,numeric,result.Receipt!,session) is not {} detached)
             throw new SqlWriteDependencyException("Exact confirmed financial root required.");
-        var text=CreateCore(source,field,[id],input,operation,session,null,costTabRootText:true,confirmedRoot:detached);
+        var text=CreateCore(source,field,[id],input,operation,session,null,costTabRootText:true,confirmedRoot:detached,
+            companyAbsentProcurement:series.Operands[id].ProcurementId is null);
         if(text.Intent.Changes.Any(c=>!c.Expected.Equals(c.Desired)) && !text.MatchesCompanyFinancialRootText(source,id,field,detached))
             throw new SqlWriteDependencyException("Exact unchanged kind/area required.");
         return text;

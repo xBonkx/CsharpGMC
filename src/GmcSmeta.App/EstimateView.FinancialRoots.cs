@@ -184,6 +184,7 @@ public partial class EstimateView
 
     private bool CompanyLabelCurrent(ScopedCellBurst? burst,ScopedFinancialBasis basis,SqlEstimateIdentityOriginal source,
         long id,string field,SqlEstimateIdentityCommand label) =>
+        basis.FinancialRoots?.MatchesIdentityCommandRole(basis.Original,id,label)==true &&
         label.MatchesCompanyFinancialRootText(source,id,field,CompanyLabelBefore(burst,basis,source,id));
 
     private bool CanReserveCompanyLabel(ScopedCellBurst burst,ScopedFinancialBasis basis,SqlEstimateIdentityOriginal source,
@@ -191,6 +192,7 @@ public partial class EstimateView
     {
         if(burst.CompanyRows?.Contains(id)==true)
             return ConfirmedCompanyRootFirst(burst,id) is {} first && next.Adapter is SqlEstimateIdentityCommand label &&
+                basis.FinancialRoots?.MatchesIdentityCommandRole(basis.Original,id,label)==true &&
                 (first.Command.Adapter is SqlFinancialGraphCommand ? CompanyLabelBefore(burst,basis,source,id) is {} before &&
                     label.MatchesCompanyFinancialRootText(source,id,field,before):first.Command.Adapter is SqlSchema32NoteCommand &&
                     OwnFinancialRootReceipt(burst,first,recorded:true,out var receipt) && OwnFinancialRootText(burst,first,receipt!) &&
@@ -308,7 +310,7 @@ public partial class EstimateView
             var text=first?.Command.Adapter is SqlFinancialGraphCommand?
                 SqlEstimateIdentityCommand.CreateAfterConfirmedCompanyNumber(source,basis.Original,basis.FinancialRoots!,id,field,input,
                     Guid.NewGuid(),_scopedSession,first.Command,first.Completion.Result.ScopedResult!):
-                SqlEstimateIdentityCommand.CreateCostTabRootText(source,id,field,input,Guid.NewGuid(),_scopedSession);
+                SqlEstimateIdentityCommand.CreateFinancialRootText(source,basis.Original,basis.FinancialRoots!,id,field,input,Guid.NewGuid(),_scopedSession);
             if(text.Intent.Changes.All(c=>c.Expected.Equals(c.Desired)))return true;
             if(!CompanyLabelCurrent(_scopedCellBurst,basis,source,id,field,text))return _scopedCellBurst is null?null:false;
             var prepared=SqlWriteExecutor.Prepare(text.Intent,text);
@@ -325,7 +327,7 @@ public partial class EstimateView
         if(a.Command.Adapter is SqlEstimateIdentityCommand text)
             return a.Field is ("name" or "unit") && _scopedEstimateIdentity is {} source &&
                 text.CompanyFinancialRootTextAfter(source,own,_scopedSession,CompanyLabelBefore(burst,basis,source,a.Id))?.Id==a.Id &&
-                series.MatchesIdentityOriginal(basis.Original,source,a.Id,a.Field);
+                series.MatchesIdentityOriginal(basis.Original,source,a.Id,a.Field) && series.MatchesIdentityCommandRole(basis.Original,a.Id,text);
         if(burst.LastFinancialReservation?.ContainsKey(a.Id)==true || a.Command.Adapter is not SqlSchema32NoteCommand note ||
             a.Field is not ("note" or "cost_note" or "cost_color"))return false;
         if(CompanyNoteLabelPrefix(burst,a.Id) is {} first)
@@ -1001,7 +1003,8 @@ public partial class EstimateView
                     !ReferenceEquals(pair.GetValueOrDefault((id,field)).Command,next) ||
                     pair.Values.Count(p=>p.Command.Adapter is SqlEstimateIdentityCommand)!=1 ||
                     pair.Values.First(p=>p.Command.Adapter is SqlEstimateIdentityCommand).Command is not {} identityCommand ||
-                    identityCommand.Adapter is not SqlEstimateIdentityCommand pairIdentity)return false;
+                    identityCommand.Adapter is not SqlEstimateIdentityCommand pairIdentity ||
+                    !series.MatchesIdentityCommandRole(basis.Original,id,pairIdentity))return false;
                 bool pairLabelFirst=textPrior.Command.Adapter is SqlEstimateIdentityCommand;
                 bool exactTextPair=pairLabelFirst?next.Adapter is SqlSchema32NoteCommand nextNote &&
                     pair.GetValueOrDefault((id,field)).Original is {} original &&
@@ -1017,7 +1020,8 @@ public partial class EstimateView
             if(FinancialRootSlotCount(burst)!=2 || burst.Accepted is not [var first] || first.Id!=id ||
                 !OwnFinancialRootReceipt(burst,first,recorded:true,out _) || _scopedEstimateIdentity is not {} identity ||
                 burst.FinancialTextReservations is not {Count:1} labels || labels.Single().Value.Command is not {} pairLabel ||
-                pairLabel.Adapter is not SqlEstimateIdentityCommand text || reservations is not [var ticket])return false;
+                pairLabel.Adapter is not SqlEstimateIdentityCommand text || !series.MatchesIdentityCommandRole(basis.Original,id,text) ||
+                reservations is not [var ticket])return false;
             bool labelFirst=first.Command.Adapter is SqlEstimateIdentityCommand;
             bool exact=labelFirst?
                 ReferenceEquals(first.Command,pairLabel) && next.Adapter is SqlFinancialGraphCommand number &&
@@ -1034,7 +1038,8 @@ public partial class EstimateView
         if(textNext && (latest.ContainsKey(id) || !ReferenceEquals(burst.FinancialTextReservations?.GetValueOrDefault((id,field)).Command,next) ||
             (next.Adapter is SqlEstimateIdentityCommand label?
                 _scopedEstimateIdentity is not {} source || !ReferenceEquals(label.Intent,next.Intent) ||
-                !label.MatchesCompanyFinancialRootText(source,id,field) || !series.MatchesIdentityOriginal(basis.Original,source,id,field):
+                !label.MatchesCompanyFinancialRootText(source,id,field) || !series.MatchesIdentityOriginal(basis.Original,source,id,field) ||
+                !series.MatchesIdentityCommandRole(basis.Original,id,label):
                 next.Adapter is not SqlSchema32NoteCommand note || !ReferenceEquals(next.Intent,note.Intent) ||
                 series.NoteTarget(basis.Original,note,FinancialNoteOriginals(burst))!=id)))return false;
         var prior=new List<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)>(reservations.Count);

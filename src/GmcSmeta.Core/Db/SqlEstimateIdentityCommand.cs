@@ -28,7 +28,11 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     private bool IsCostTabKindChange => IsCostTabRootText && this.field=="name" &&
         EstimateStatistics.IsWorkName(before[selected[0]].Name.Value as string ?? "") !=
         EstimateStatistics.IsWorkName(after[selected[0]].Name.Value as string ?? "");
-    internal bool RequiresCompanyCostTabLeaf => IsCostTabKindChange && !IsCostTabFamilyText &&
+    // The existing independent-company DML/readback guard also owns a typed
+    // same-kind label whose financial Snapshot proved procurement absence.
+    // Do not infer this role from an arbitrary cost-tab text command.
+    internal bool RequiresCompanyAbsentProcurement { get; }
+    internal bool RequiresCompanyCostTabLeaf => (IsCostTabKindChange || RequiresCompanyAbsentProcurement) && !IsCostTabFamilyText &&
         original.Owner.CompanyId is >0 && original.Owner.Form is ("" or "kp");
     internal bool RequiresStandaloneCostTabLeaf => IsCostTabKindChange && !IsCostTabFamilyText &&
         original.Owner.CompanyId is null && original.Owner.Form is ("" or "kp");
@@ -56,7 +60,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         LinkedQuantitySeries? linkedQuantity = null, (string Name, string Unit)? summaryGroupKey = null,
         bool summaryGroupText = false,ExcelReplacementTerms? excelReplacementTerms=null,
         IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies=null,SummaryGroupDraftWitness? summaryGroupDraft=null,
-        bool retainCatalog=false)
+        bool retainCatalog=false,bool companyAbsentProcurement=false)
     {
         this.linkedQuantity=linkedQuantity;
         this.original = original; this.field = field; this.selected = selected;
@@ -69,6 +73,10 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         this.summaryGroupFamilies = summaryGroupFamilies;
         this.summaryGroupDraft=summaryGroupDraft;
         IsCostTabRootText = costTabRootText;
+        RequiresCompanyAbsentProcurement=companyAbsentProcurement;
+        if(companyAbsentProcurement && (!RequiresCompanyCostTabLeaf || !original.EstimateCells || selected.Length!=1 ||
+            !IsCostTabRootText || field is not ("name" or "unit")))
+            throw new SqlWriteDependencyException("Exact independent company label required.");
         selectedIds = selected.ToHashSet();
         summaryParents = selected.Select(id => before[id].Parent).OfType<long>()
             .Where(id => SqlEstimateIdentityOriginal.Summary(before[id])).ToHashSet();
@@ -281,11 +289,24 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         return CreateCore(original, field, [position], input, operation, session, null, costTabRootText: true,retainCatalog:retainCatalog);
     }
 
+    // No absent-procurement capability can be requested by the generic text
+    // writer. Only the exact FinancialRootSeries/native owner issues it.
+    internal static SqlEstimateIdentityCommand CreateFinancialRootText(SqlEstimateIdentityOriginal original,
+        SqlFinancialGraphOriginal graph,SqlFinancialGraphCommand.FinancialRootSeries series,long position,string field,
+        string input,Guid operation,Guid session)
+    {
+        if(!series.MatchesIdentityOriginal(graph,original,position,field))
+            throw new SqlWriteDependencyException("Exact financial root identity required.");
+        var absent=series.Operands[position].ProcurementId is null;
+        return CreateCore(original,field,[position],input,operation,session,null,costTabRootText:true,
+            companyAbsentProcurement:absent);
+    }
+
     private static SqlEstimateIdentityCommand CreateCore(SqlEstimateIdentityOriginal original, string field,
         IEnumerable<long> targets, string input, Guid operation, Guid session, string? groupKey, bool costTabRootText,
         ExcelReplacementFamily? family = null,LinkedQuantitySeries? linkedQuantity = null,Row? confirmedRoot=null,
         (string Name, string Unit)? summaryGroupKey = null,IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies=null,SummaryGroupDraftWitness? summaryGroupDraft=null,
-        bool retainCatalog=false)
+        bool retainCatalog=false,bool companyAbsentProcurement=false)
     {
         var selected = targets.Take(EstimateDragPlan.MaxPositions + 1).Order().ToArray();
         if (selected.Length is < 1 or > EstimateDragPlan.MaxPositions || selected.Distinct().Count() != selected.Length ||
@@ -357,7 +378,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         return new(original, field, selected, rows, next, groupKey, operation, session, costTabRootText: costTabRootText,
             excelReplacementFamily: family,linkedQuantity:linkedQuantity,summaryGroupKey:summaryGroupKey,
             summaryGroupText:summaryGroupKey is not null,summaryGroupFamilies:summaryGroupFamilies,summaryGroupDraft:summaryGroupDraft,
-            retainCatalog:retainCatalog)
+            retainCatalog:retainCatalog,companyAbsentProcurement:companyAbsentProcurement)
             { ForwardQuantityInput = field == "qty" ? input : null };
     }
 
@@ -371,7 +392,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         // new selection or unrelated edits to the section tree.
         return new(original, field, selected, after, before, null, operation, session, new(Intent), IsCostTabRootText, excelQuantity,
             excelReplacementFamily: excelReplacementFamily,linkedQuantity:linkedQuantity,summaryGroupText:IsSummaryGroupText,
-            excelReplacementTerms:excelReplacementTerms?.Reverse(),summaryGroupFamilies:summaryGroupFamilies,summaryGroupDraft:summaryGroupDraft);
+            excelReplacementTerms:excelReplacementTerms?.Reverse(),summaryGroupFamilies:summaryGroupFamilies,summaryGroupDraft:summaryGroupDraft,companyAbsentProcurement:RequiresCompanyAbsentProcurement);
     }
 
     private void Require(SqlWriteIntent intent)

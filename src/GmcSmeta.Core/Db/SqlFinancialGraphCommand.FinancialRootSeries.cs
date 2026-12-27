@@ -198,6 +198,7 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             if(!MatchesNoteNative(original,note.PositionId,note) || own.Changes is not [var delta] ||
                 delta.Target.Id!=note.PositionId || !MatchesIdentityOriginal(original,source,note.PositionId,delta.Target.Field) ||
+                !MatchesIdentityCommandRole(original,note.PositionId,label) ||
                 label.CompanyFinancialRootTextAfter(source,own,session) is not {} after)return null;
             try { return note.WithConfirmedRootIdentity(source.Rows[after.Id],after,companyFinancialRoot:true); }
             catch(SqlWriteDependencyException){return null;}
@@ -269,12 +270,18 @@ internal sealed partial class SqlFinancialGraphCommand
             row.Catalog.Equals(native.CatalogId) && row.Formulas.Equals(root.Row.Plan.Formulas) &&
             (root.Row.Quantity?.Equals(row.Quantity) ?? original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"qty"),out var qty) && qty.Equals(row.Quantity));
 
+        // The absence guard is part of the actual typed command and its
+        // receipt fingerprint, not just eligibility of the mounted row.
+        internal bool MatchesIdentityCommandRole(SqlFinancialGraphOriginal original,long id,SqlEstimateIdentityCommand text) =>
+            ReferenceEquals(basis,original) && roots.TryGetValue(id,out var root) &&
+            text.RequiresCompanyAbsentProcurement==(root.Row.ProcurementId is null);
+
         internal bool CanReserveIndependentIdentity(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,long id,string field,
             IReadOnlyList<Reservation> reservations,SqlWritePreparedCommand? prepared=null)
         {
             if(!MatchesIdentityOriginal(original,source,id,field) || reservations.Count>=SqlWriteQueueMode.MaxPendingCommands)return false;
             if(prepared is not null && (prepared.Adapter is not SqlEstimateIdentityCommand text || !ReferenceEquals(prepared.Intent,text.Intent) ||
-                !text.MatchesCompanyFinancialRootText(source,id,field)))return false;
+                !text.MatchesCompanyFinancialRootText(source,id,field) || !MatchesIdentityCommandRole(original,id,text)))return false;
             try
             {
                 var ids=new HashSet<long>{id};
@@ -305,6 +312,7 @@ internal sealed partial class SqlFinancialGraphCommand
             long id,SqlEstimateIdentityCommand label,SqlWriteReceipt own,Guid session)
         {
             if(!MatchesIdentityOriginal(original,source,id,label.Intent.Changes[0].Target.Field) ||
+                !MatchesIdentityCommandRole(original,id,label) ||
                 label.CompanyFinancialRootTextAfter(source,own,session) is not {} after || after.Id!=id)return null;
             try
             {

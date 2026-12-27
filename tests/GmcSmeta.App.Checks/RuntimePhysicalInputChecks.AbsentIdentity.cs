@@ -21,7 +21,8 @@ internal static partial class RuntimePhysicalInputChecks
 
     // FQA-37: exact ordinary leaf 68663 in real Twin Summary, with no
     // procurement relation. Separate pristine idle/held runs, one gesture
-    // per target. The test never invokes an admission method to submit text.
+    // per target. Idle/held use only real gestures; the separately marked
+    // controlled race below intentionally tests the actual SQL executor.
     private static int RunAbsentIdentity(EstimateView page,string connection,string nonce,int document)
     {
         const long sourceId=57957,targetId=68663;
@@ -32,8 +33,10 @@ internal static partial class RuntimePhysicalInputChecks
         {
             "idle"=>"GmcSmetaPilot_TxMeasure_20261228AbsentIdle1",
             "held" when new SqlConnectionStringBuilder(connection).InitialCatalog=="GmcSmetaPilot_TxMeasure_20261228AbsentHeld2"=>"GmcSmetaPilot_TxMeasure_20261228AbsentHeld2",
+            "held" when new SqlConnectionStringBuilder(connection).InitialCatalog=="GmcSmetaPilot_TxMeasure_20261228AbsentHeld3"=>"GmcSmetaPilot_TxMeasure_20261228AbsentHeld3",
             "held"=>"GmcSmetaPilot_TxMeasure_20261228AbsentHeld1",
-            _=>throw new InvalidOperationException("Absent identity mode must be idle or held.")
+            "race"=>"GmcSmetaPilot_TxMeasure_20261228AbsentRace1",
+            _=>throw new InvalidOperationException("Absent identity mode must be idle, held or controlled race.")
         };
         bool held=mode=="held";
         var manifestPath=Path.GetFullPath(Env(AbsentIdentityManifest));
@@ -55,6 +58,12 @@ internal static partial class RuntimePhysicalInputChecks
             SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)&&
             !Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k=>k.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!allowed.Contains(k)&&Env(k)!=""),
             "Exact dedicated fresh Twin manifest required.");
+        if(expectedDb=="GmcSmetaPilot_TxMeasure_20261228AbsentHeld3")
+            Need(guid==Guid.Parse("1241c485-c601-4e28-a9f7-f8b313db9ab3")&&epoch==Guid.Parse("4d9a794f-6de0-4723-a239-127ca2b4765b")&&
+                M("Deployment")=="cb18fa85c56e40deacff08ee5e5caee8"&&builder.DataSource=="localhost","exact installed hardened held fixture");
+        if(mode=="race")
+            Need(guid==Guid.Parse("bd13f5a1-f9c5-49f4-a505-ce51041b11a9")&&epoch==Guid.Parse("217c5dbc-dd6e-479b-8897-c5b23a53db80")&&
+                M("Deployment")=="bf0ce5fe61a3460889f7709e0860ff51"&&builder.DataSource=="localhost","exact installed controlled peer fixture");
         object? State(string key)=>Member(page,key);
         bool Idle()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress;
         bool Unsafe()=>State("_scopedUnresolved") is not null||State("_saveError") is not null||State("_serverConflict") is true;
@@ -149,6 +158,11 @@ internal static partial class RuntimePhysicalInputChecks
             {
                 using var writer=new StreamWriter(file,leaveOpen:true);writer.WriteLine($"mode={mode} session={session:D} root={targetId}");writer.Flush();file.Flush(true);
             }
+            if(mode=="race")
+            {
+                phase="controlled independent supplier peer versus prepared label";
+                return RunAbsentIdentityPeerRace(connection,nonce,document,session,identity,graph,series,cursor!,ids,before,procurement,unit,JournalCount);
+            }
             bool unitCommitted=false;DataGridBeginningEditEventArgs? unitBegin=null;int unitBegins=0;
             void Observe(object? _,DataGridBeginningEditEventArgs e){if(ReferenceEquals(e.Column,unitCol)&&PhysicalId(e.Row.Item)==targetId){unitBegin=e;unitBegins++;}}
             bool AttemptUnit()
@@ -213,6 +227,10 @@ internal static partial class RuntimePhysicalInputChecks
                 var step=history[^1];Receipt(step,targetId,"unit",unit.NativeBefore,unit.Input);
                 Need(step.Command.Adapter is SqlEstimateIdentityCommand text&&
                     text.CompanyFinancialRootTextAfter(identity,step.Result.Receipt!,session) is {} afterLabel&&afterLabel.Id==targetId,"Exact typed label/catalog proof missing.");
+                if(expectedDb=="GmcSmetaPilot_TxMeasure_20261228AbsentHeld3")
+                    Need(((SqlEstimateIdentityCommand)step.Command.Adapter).RequiresCompanyAbsentProcurement&&
+                        step.Command.Intent.Expectations.Any(e=>e.Target.Field=="cost_tab_company_independent_leaf"&&e.Expected.MatchesNative(true)),
+                        "typed absent procurement in actual forward history required");
                 targetCatalog=((SqlEstimateIdentityCommand)step.Command.Adapter).CompanyFinancialRootTextAfter(identity,step.Result.Receipt!,session)!.Catalog.Value;
             }
             bool Native(bool sourceChanged,bool unitChanged)
@@ -234,7 +252,14 @@ internal static partial class RuntimePhysicalInputChecks
                 Wait(()=>Idle()&&History().Length==i,"Absent identity own Undo terminal");
                 var redo=History("_scopedRedo");Need(redo.Length==history.Length-i,"Exact inverse history missing.");
                 var inverse=redo[^1];
-                if(unitCommitted&&i==history.Length-1)Receipt(inverse,targetId,"unit",unit.Input,unit.NativeBefore);
+                if(unitCommitted&&i==history.Length-1)
+                {
+                    if(expectedDb=="GmcSmetaPilot_TxMeasure_20261228AbsentHeld3")
+                        Need(inverse.Command.Adapter is SqlEstimateIdentityCommand {RequiresCompanyAbsentProcurement:true}&&
+                            inverse.Command.Intent.Expectations.Any(e=>e.Target.Field=="cost_tab_company_independent_leaf"&&e.Expected.MatchesNative(true)),
+                            "typed absent procurement in actual inverse history required");
+                    Receipt(inverse,targetId,"unit",unit.Input,unit.NativeBefore);
+                }
                 else Receipt(inverse,sourceId,"price",newPrice,price.NativeBefore);
                 Need(Native(held&&i>0,false),"Exact inverse native/absence/journal mismatch.");
             }
@@ -243,5 +268,100 @@ internal static partial class RuntimePhysicalInputChecks
             return unitCommitted?0:1;
         }
         catch(Exception ex){Console.WriteLine($"ABSENT_IDENTITY_FAILURE mode={mode} phase={phase} error={ex.GetType().Name} no_replay=True");return 1;}
+    }
+
+    // Controlled SQL writer race (NOT a WPF/latency claim). Prepare the real
+    // typed label at the pristine displayed snapshot, then a different client
+    // creates procurement through the normal guarded supplier writer. Execute
+    // the stale label once. No direct fixture DML and no fabricated result.
+    private static int RunAbsentIdentityPeerRace(string connection,string nonce,int document,Guid labelSession,
+        SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal graph,SqlFinancialGraphCommand.FinancialRootSeries series,
+        SqlWriteFeedCursor floor,long[] ids,Dictionary<(long Id,string Field),object?> before,object?[][] procurementBefore,
+        Sample unit,Func<long> journalCount)
+    {
+        var target=unit.Slot.Id;var source=ids[0];var peerSession=Guid.NewGuid();
+        void Need(bool condition,string message){if(!condition){Console.WriteLine("ABSENT_IDENTITY_RACE_ASSERT "+message);throw new InvalidOperationException(message);}}
+        Need(target==68663&&source==57957&&peerSession!=labelSession&&journalCount()==0&&series.Operands[target].ProcurementId is null,
+            "exact pristine absent procurement race witness");
+        var label=SqlEstimateIdentityCommand.CreateFinancialRootText(identity,graph,series,target,"unit",unit.Input,Guid.NewGuid(),labelSession);
+        var stale=SqlWriteExecutor.Prepare(label.Intent,label);
+        Need(label.RequiresCompanyAbsentProcurement&&label.RequiresCompanyCostTabLeaf&&
+            series.MatchesIdentityCommandRole(graph,target,label)&&label.Intent.Expectations.Any(e=>
+                e.Target.Field=="cost_tab_company_independent_leaf"&&e.Expected.MatchesNative(true)),"typed absence dependency required before peer");
+        SqlMaterialSupplierCreateCommand peer;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            var cp=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,default);
+            Need(cp.Cursor.IsSameCompletedCheckpoint(floor)&&!cp.HistoryLost,"same native pre-peer checkpoint");
+            var absence=SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn,tx,document,[target],default,
+                projectFirstAssignment:true,projectFirstCompanyAssignment:true).Single();
+            Need(absence is {PositionId:68663,MaterialCompanyId:2,ParentId:null,Locked:false,OrdinaryRootForm:"" or "kp"}&&
+                absence.ContractId==document&&absence.ProtocolEpoch==floor.ProtocolEpoch&&absence.CompanyCatalog?.MatchesNative(161L)==true&&
+                absence.Name==(before[(target,"name")] as string??"")&&absence.Unit==(before[(target,"unit")] as string??""),
+                "exact native peer first-assignment absence");
+            var directory=SqlSupplierChoice.ReadDirectory(conn,tx,floor.ProtocolEpoch,default)??throw new InvalidOperationException("Existing supplier directory unavailable.");
+            var choice=directory.Single(c=>c.Id==30);
+            Need(directory.Count(c=>string.Equals(c.Name.Trim(),choice.Name.Trim(),StringComparison.OrdinalIgnoreCase))==1,
+                "exact existing unique supplier choice; no supplier creation");
+            peer=SqlMaterialSupplierCreateCommand.Create(nonce,absence,choice,Guid.NewGuid(),peerSession);
+            tx.Commit();
+        }
+        var preparedPeer=SqlWriteExecutor.Prepare(peer.Intent,peer);
+        // Both actual commands are already prepared; only the distinct peer is
+        // executed first. This deterministic interleaving is the stale window
+        // that an exclusive identity scope alone cannot protect.
+        var peerResult=SqlWriteExecutor.ExecutePrepared(connection,preparedPeer);
+        var receipt=SqlWriteReceipt.RequireConfirmed(peerSession,peer.Intent,peerResult);
+        Need(!peerResult.AlreadyRecorded&&receipt.GeneratedIdentity is byte[]&&peer.ConfirmedCreation(receipt,receipt.GeneratedIdentity) is {Delete:false,Created.Count:1},
+            "peer native generated procurement receipt missing; do not retry");
+        var created=peer.ConfirmedCreation(receipt,receipt.GeneratedIdentity!)!.Created.Single();
+        Need(created.Absence.PositionId==target&&created.Proof.Id>0&&created.Proof.Supplier.Id==30,"peer exact generated identity");
+        void Journal(SqlWritePreparedCommand command,SqlWriteExecutionResult result)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+            RuntimeInlineGroupedStageChecks.VerifyJournal(conn,null,peerSession,command.Intent,result);
+            using var proof=new SqlCommand("SELECT generated_identity FROM dbo.gmc_write_operations WHERE operation_id=@id AND client_session_id=@session",conn);
+            proof.Parameters.Add("@id",SqlDbType.UniqueIdentifier).Value=command.Intent.OperationId;
+            proof.Parameters.Add("@session",SqlDbType.UniqueIdentifier).Value=peerSession;
+            Need(proof.ExecuteScalar() is byte[] bytes&&result.Receipt?.GeneratedIdentity is byte[] owned&&bytes.SequenceEqual(owned),"peer exact stored generated payload");
+        }
+        bool NativeRowsUnchanged()
+        {
+            var actual=ReadNative(connection,nonce,document,ids,includeNotes:true,includeCatalog:true);
+            return actual.Count==before.Count&&before.All(p=>actual.TryGetValue(p.Key,out var value)&&SqlWriteValue.From(p.Value).MatchesNative(value));
+        }
+        Journal(preparedPeer,peerResult);
+        var peerProcurement=ClickCommitProcurement(connection,nonce,document,ids);
+        Need(peerProcurement.Length==2&&SameClickProcurement(procurementBefore,peerProcurement.Where(p=>Convert.ToInt64(p[0],CultureInfo.InvariantCulture)==source).ToArray())&&
+            peerProcurement.Count(p=>Convert.ToInt64(p[0],CultureInfo.InvariantCulture)==target)==1&&NativeRowsUnchanged()&&journalCount()==1&&
+            ChaosJournal(connection,nonce,peerSession).SetEquals([peer.Intent.OperationId])&&ChaosJournal(connection,nonce,labelSession).Count==0,
+            "peer committed exact procurement without changing target label or catalog");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
+        using(var cmd=new SqlCommand("SELECT id,supplier_id,cost_price FROM dbo.procurement WHERE position_id=@id",conn))
+        {
+            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=target;
+            using var r=cmd.ExecuteReader();Need(r.Read()&&SqlInteger.ReadInt64(r,0)==created.Proof.Id&&SqlInteger.ReadInt64(r,1)==30&&r.IsDBNull(2)&&!r.Read(),
+                "peer actual generated procurement with SQL NULL invoice fact");
+        }
+        Console.WriteLine("ABSENT_IDENTITY_RACE_PEER applied=True generated_exact=True journal=1 target_procurement_created=True");
+        var rejected=SqlWriteExecutor.ExecutePrepared(connection,stale);
+        Console.WriteLine($"ABSENT_IDENTITY_RACE_LABEL state={rejected.State} error={rejected.ErrorType} receipt={rejected.Receipt is not null} replay={rejected.AlreadyRecorded}");
+        Need(rejected.State==SqlWriteExecutionState.Rejected&&rejected.ErrorType==nameof(SqlWriteDependencyException)&&rejected.Receipt is null&&!rejected.AlreadyRecorded&&
+            JournalCountExact()&&NativeRowsUnchanged()&&SameClickProcurement(peerProcurement,ClickCommitProcurement(connection,nonce,document,ids)),
+            "stale label must definitely reject before write; preserve peer and original catalog; no retry or cleanup on uncertainty");
+        bool JournalCountExact()=>journalCount()==1&&ChaosJournal(connection,nonce,peerSession).SetEquals([peer.Intent.OperationId])&&
+            ChaosJournal(connection,nonce,labelSession).Count==0;
+        // Clean up ONLY the confirmed peer's own exact generated row. The
+        // rejected label is never resubmitted and has no Undo entry.
+        var inverse=peer.CreateInverse(peerSession,peerResult,Guid.NewGuid());
+        var preparedInverse=SqlWriteExecutor.Prepare(inverse.Intent,inverse);
+        var inverseResult=SqlWriteExecutor.ExecutePrepared(connection,preparedInverse);
+        _=SqlWriteReceipt.RequireConfirmed(peerSession,inverse.Intent,inverseResult);Need(!inverseResult.AlreadyRecorded,"peer inverse must not be replay");Journal(preparedInverse,inverseResult);
+        Need(journalCount()==2&&ChaosJournal(connection,nonce,peerSession).SetEquals([peer.Intent.OperationId,inverse.Intent.OperationId])&&
+            ChaosJournal(connection,nonce,labelSession).Count==0&&NativeRowsUnchanged()&&
+            SameClickProcurement(procurementBefore,ClickCommitProcurement(connection,nonce,document,ids)),"peer own inverse exact absence restoration");
+        Console.WriteLine("ABSENT_IDENTITY_RACE_RESULT pass=True peer_forward_inverse=2 label_receipts=0 label_rejected=True catalog_unchanged=True target_procurement_absent=True no_replay=True");
+        return 0;
     }
 }
