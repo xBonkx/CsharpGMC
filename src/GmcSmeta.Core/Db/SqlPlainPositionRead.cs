@@ -1492,7 +1492,7 @@ internal static class SqlPlainPositionRead
 
     internal static bool CanReadCompanyMaterialsProcurement(System.Data.Common.DbConnection conn,System.Data.Common.DbTransaction tx,
         Guid? epoch,IReadOnlyList<(long ContractId,long PositionId)> targets,SqlPositionFeedFields fields,CompanyRootExclusion? company) =>
-        targets.Count<=SqlPositionFeedBootstrap.MaxLargeRows &&
+        targets.Count<=SqlFeedSnapshot.MaxLargeRows &&
         (fields==SqlPositionFeedFields.Supplier || fields==(SqlPositionFeedFields.Supplier|SqlPositionFeedFields.FactCost)) &&
         CanReadCompanyMaterialNotes(conn,tx,epoch,targets,company);
 
