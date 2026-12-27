@@ -97,20 +97,22 @@ internal static class SqlPurchasePriceWriteSql
             field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.WorkPrice) &&
             intent.AtomicGroupId is not null && edits.Count >= 2 &&
             edits.All(edit => edit.Original.Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false });
-        if(independentEstimateNumericGroup && (!groupedOwnedEstimateFormula || !recordTerminalGroup || !logicalKey ||
-            field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
-            edits.Count>SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers && !(preparedGroupMoney && field==SqlPositionNumericField.SalePrice &&
-                edits.Count<=SqlPurchasePriceWriteCommand.MaxPositions && edits.All(e=>e.Price.Expected.Value is double old && double.IsFinite(old) &&
-                    e.Price.Desired.Value is double next && double.IsFinite(next))) || !intent.Expectations.Contains(terminalGroup!.Evidence)))
-            throw new SqlWriteDependencyException("Exact literal or prepared sale KP group terminal proof required.");
         // A prepared EstimateSame literal uses the existing post-journal
         // group/physical-row read, including for no-ops and its own inverse.
         var preparedSaleGroup = preparedGroupMoney && field == SqlPositionNumericField.SalePrice;
-        var preparedBulkPurchase = preparedGroupMoney && field == SqlPositionNumericField.PurchasePrice &&
-            edits.Count > SqlPurchasePriceWriteCommand.MaxPositions && intent.Expectations.Contains(new SqlWriteExpectation(
-                new(SqlWriteEntity.Contract,edits[0].Original.ContractId,"locked"),SqlWriteValue.From(false)));
+        var preparedPurchaseGroup = preparedGroupMoney && field == SqlPositionNumericField.PurchasePrice &&
+            edits.Count > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers && intent.Expectations.Contains(new SqlWriteExpectation(
+                new(SqlWriteEntity.Contract,edits[0].Original.ContractId,"locked"),SqlWriteValue.From(false))) &&
+            (edits.Count > SqlPurchasePriceWriteCommand.MaxPositions || edits.All(e=>SqlPurchasePriceKeyCommand.NativePlanOperand(e.Price.Expected) &&
+                SqlPurchasePriceKeyCommand.NativePlanOperand(e.Price.Desired)));
+        if(independentEstimateNumericGroup && (!groupedOwnedEstimateFormula || !recordTerminalGroup || !logicalKey ||
+            field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
+            edits.Count>SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers && !(edits.Count<=SqlPurchasePriceWriteCommand.MaxPositions &&
+                (preparedPurchaseGroup || preparedSaleGroup && edits.All(e=>e.Price.Expected.Value is double old && double.IsFinite(old) &&
+                    e.Price.Desired.Value is double next && double.IsFinite(next)))) || !intent.Expectations.Contains(terminalGroup!.Evidence)))
+            throw new SqlWriteDependencyException("Exact literal or prepared KP price group terminal proof required.");
         if (preparedGroupMoney && (!directFormulaJournalProof || !recordTerminalGroup || !logicalKey || markup || componentNumeric ||
-            !preparedBulkPurchase && field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkPrice) ||
+            !preparedPurchaseGroup && field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkPrice) ||
             edits.Count is < 2 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
             preparedSaleGroup && edits.Count <= SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers ||
             terminalGroup is not { Mode: SqlCostGroupMode.EstimateSame, IsOwnedEstimateColor: false } ||
@@ -121,7 +123,7 @@ internal static class SqlPurchasePriceWriteSql
                 (c.Expected.Value is not null || c.Desired.Value is not null))))
             throw new SqlWriteDependencyException("Требуется полная подтверждаемая числовая группа КП.");
         if (terminalGroup is not null && (!logicalKey ||
-            !markup && !estimatePriceLike && !groupedOwnedEstimateFormula && !preparedSaleGroup && !preparedBulkPurchase && !materialsPriceClear && !materialsSaleGroup && !summarySaleGroup &&
+            !markup && !estimatePriceLike && !groupedOwnedEstimateFormula && !preparedSaleGroup && !preparedPurchaseGroup && !materialsPriceClear && !materialsSaleGroup && !summarySaleGroup &&
             !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup.IsOwnedSummarySupplierWorkCost)))
             throw new ArgumentException("Exact grouped numeric membership evidence required.");
@@ -129,7 +131,7 @@ internal static class SqlPurchasePriceWriteSql
             field is (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice) &&
             edits[0].Original.Identity is { Schema32Fixture: true, ParentId: not null, ComponentNumeric: true };
         if (directFormulaJournalProof && (!recordTerminalGroup || !logicalKey || !hasFormula || markup || materialsPriceClear ||
-            !groupedOwnedEstimateFormula && !preparedSaleGroup && !preparedBulkPurchase && (edits.Count != 1 || terminalGroup is not null || intent.AtomicGroupId is not null ||
+            !groupedOwnedEstimateFormula && !preparedSaleGroup && !preparedPurchaseGroup && (edits.Count != 1 || terminalGroup is not null || intent.AtomicGroupId is not null ||
                 !componentFormulaJournalProof &&
                 (componentNumeric || edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null }))))
             throw new ArgumentException("Exact owned estimate formula or component quantity/purchase plan required.");
@@ -371,7 +373,7 @@ internal static class SqlPurchasePriceWriteSql
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.IndependentSummaryWorkReceiptEligibility);
         else if (independentSummaryMarkup || summaryWorkDirect || summarySaleGroup && field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell))
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.IndependentSummaryWorkReceiptEligibility);
-        else if (preparedBulkPurchase || preparedSaleGroup || summarySaleGroup || directEstimateRoot || clipboardPrice || materialsPriceClear && terminalGroup is null)
+        else if (preparedPurchaseGroup || preparedSaleGroup || summarySaleGroup || directEstimateRoot || clipboardPrice || materialsPriceClear && terminalGroup is null)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.PlainOwnedRootReceiptEligibility);
         else if (directMaterialsPrice)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.PlainOwnedRootMarkerReceiptEligibility);

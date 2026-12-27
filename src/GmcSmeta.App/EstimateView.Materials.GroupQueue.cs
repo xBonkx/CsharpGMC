@@ -22,6 +22,133 @@ public partial class EstimateView
         internal SqlProcurementFieldOriginal? PhysicalFact;
     }
 
+    // Retain the actual first direct scalar reservation and its existing paint
+    // until a real, distinct complete group requests promotion. Not a queue.
+    private sealed class MaterialsPhysicalGroupAnchor(CostGroupReservation reservation,MaterialPaintOwner owner,
+        MaterialDisplayCell cell,SqlProcurementFieldOriginal? fact)
+    {
+        internal CostGroupReservation Reservation {get;}=reservation;
+        internal MaterialPaintOwner Owner {get;}=owner;
+        internal MaterialDisplayCell Cell {get;}=cell;
+        internal SqlProcurementFieldOriginal? Fact {get;}=fact;
+        internal MaterialsSalePreview? Paint {get;set;}
+    }
+
+    private bool? TryStartMaterialsPhysicalGroupScalar(ScopedMaterialsEditor editor,SqlWritePreparedCommand prepared,string input)
+    {
+        var row=editor.Row;var field=editor.Field;
+        if(_scopedCellBurst is not null || _doc.CompanyId is not null || _materialsMode is not ("same" or "sup_same") ||
+            !OrdinaryEstimateMoneyOwner || _estimate is not {Locked:false} document || !ScopedEstimateReady(document) ||
+            _scopedCursor is not {IsPartial:false} floor || _scopedEstimateIdentity is not {} identity ||
+            !ReferenceEquals(_scopedIdentityCursor,floor) || _scopedMaterialsCursor is not {} cursor || !ReferenceEquals(editor.Cursor,cursor) ||
+            !cursor.IsSameCompletedCheckpoint(floor) || _materialsFeedObserved?.IsSameCompletedCheckpoint(cursor)!=true ||
+            _materialsData is not {Locked:false} data || !ReferenceEquals(editor.Snapshot,data) ||
+            !ReferenceEquals(editor.Originals,_scopedMaterialsCells) || !ReferenceEquals(editor.InvoiceFactBasis,_scopedMaterialsInvoiceFact) ||
+            MaterialsGrid is not {} grid || !GridSelectionScope.IsCurrentRow(grid,row) || MaterialsGroupKey(row,_materialsMode) is not null ||
+            prepared.Adapter is not SqlPurchasePriceKeyCommand {IsIndependentMaterialsLaneScalar:true} ||
+            editor.Ids is not [var id] || id!=row.PositionId || row.Source is not {} source ||
+            MaterialsGroupPhysicalRate(row,field,cursor,identity) is not {} native ||
+            !StableMaterialsSingletonFilter(field,out var positiveWouldAdd) || positiveWouldAdd?.Invoke(source)==true ||
+            ExportFilter().NoCost && field=="price" && NumberText.Parse(input) is not >0m ||
+            !ScopedQueueIntentCurrent(prepared,editor.Connection,editor.Nonce,floor.ProtocolEpoch))return null;
+        var basis=new ScopedCells(new Dictionary<long,SqlNoteWriteBaseline>(),
+            new Dictionary<(long,string),SqlScopedNumericCell>{{(id,field),native.Cell}},
+            new Dictionary<(long,string),SqlNoteWriteBaseline>());
+        var recovery=_cellRecovery.Begin([id],field,input,row.Name);
+        var reservation=new CostGroupReservation(null,[id],basis,field,input,row,recovery)
+            {Prepared=prepared,FullMembership=[id],ConflictFreePrefix=[]};
+        if(!ExactGroupWorkCommand("materials",reservation,prepared,[id]))return null;
+        var display=ProjectMaterialsMoney(prepared.Intent.Changes,field,new Dictionary<long,CostMaterialsPosition>{{id,source}},[row],
+            prepared,wholePriceGroup:true).GetValueOrDefault(row);
+        if(display?.PreparedMoneyBatch is not {} batch)return null; // original standalone on no optional paint proof
+        var cell=field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Cost;
+        batch.NativeWriter=prepared;batch.Scalar=cell;
+        var paintOwner=new MaterialPaintOwner(editor.Visit,editor.Contract,editor.Nonce,data);
+        var mode=_materialsMode;var order=_materialsOrderVersion;var load=_materialsLoadVersion;var items=grid.ItemsSource;
+        var filter=ExportFilter();var sort=_materialsSort;var seen=_materialsFeedObserved;var kinds=_materialsFeedKinds;
+        bool Owner()=>paintOwner.Current(this) && OrdinaryEstimateMoneyOwner && mode==_materialsMode && sort==_materialsSort && filter==ExportFilter() &&
+            editor.Session==_scopedSession && editor.Connection==_sqlConnectionString && ReferenceEquals(document,_estimate) &&
+            ReferenceEquals(floor,_scopedCursor) && ReferenceEquals(identity,_scopedEstimateIdentity) && ReferenceEquals(floor,_scopedIdentityCursor) &&
+            ReferenceEquals(cursor,_scopedMaterialsCursor) && ReferenceEquals(seen,_materialsFeedObserved) && ReferenceEquals(kinds,_materialsFeedKinds) &&
+            ReferenceEquals(editor.Originals,_scopedMaterialsCells) && ReferenceEquals(editor.InvoiceFactBasis,_scopedMaterialsInvoiceFact) &&
+            _materialsRevision==_serverRevision && !_materialsLoading && !_materialsBusy && !_materialsSearchDirty && !_materialsFilterDeferred &&
+            !_materialsProjection.IsPending && !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending &&
+            order==_materialsOrderVersion && load==_materialsLoadVersion && ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
+            ReferenceEquals(row.Source,source) && GridSelectionScope.IsCurrentRow(grid,row) && MaterialsGroupKey(row,mode) is null &&
+            MaterialsGroupPhysicalRate(row,field,cursor,identity) is {} current && ReferenceEquals(current.Cell,native.Cell) && ReferenceEquals(current.Fact,native.Fact);
+        if(!Owner())return null;
+        var anchor=new MaterialsPhysicalGroupAnchor(reservation,paintOwner,cell,native.Fact);
+        var burst=new ScopedCellBurst(document,floor,editor.Nonce,editor.Connection,null)
+            {CostTabOwner=Owner,CanProjectEstimateMoney=false,MaterialsPhysicalAnchor=anchor};
+        if(EnqueueScopedBurstInput(burst,id,field,input,"Материалы: "+row.Name,prepared,()=>
+        {
+            var settle=BeginMaterialsCellDisplay(editor,cell==MaterialDisplayCell.Sale?display.PriceText:display.CostText,cell,display);
+            if(settle is not null)anchor.Paint=_materialsSalePreviews.GetValueOrDefault((row,cell));
+            return settle;
+        },CaptureCostGridIdleRow(grid,row,Owner),preparedRecovery:recovery))return true;
+        const string failure="Цена Материалов не отправлена; исходные данные изменились.";
+        _cellRecovery.RecordFailure(recovery,false,failure);SetStatus(failure,true);ScheduleCellRecoveryReport();return false;
+    }
+
+    // The exact one actual positive receipt remains valid for mandatory
+    // native readback even if the user has left the Materials tab.
+    private ScopedCellInput? ExactSoleMaterialsPhysicalInput(ScopedCellBurst burst,bool confirmed)
+    {
+        if(burst.MaterialsPhysicalAnchor is not {} anchor || burst is not
+            {GroupLane:null,Arrival:null,CompanyRows:null,StageSnapshot:null,PurchasePair:null,FinancialRootBasis:null,
+                LinkedPriceSeries:null,AddressedPurchaseLane:false,CrossNotesJoined:false,Accepted:[var first],ReadbackFailure:null} ||
+            !ReferenceEquals(burst,_scopedCellBurst) || !ReferenceEquals(burst.Document,_estimate) || !ReferenceEquals(burst.Cursor,_scopedCursor) ||
+            burst.Nonce!=_scopedReadNonce || burst.Connection!=_sqlConnectionString || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null ||
+            _serverConflict || _scopedUnresolved is not null || _saveError is not null || !burst.Preparation.IsCompletedSuccessfully ||
+            !ReferenceEquals(first.Command,anchor.Reservation.Prepared) || !ReferenceEquals(first.Recovery,anchor.Reservation.Recovery) ||
+            first.Command.Adapter is not SqlPurchasePriceKeyCommand {IsIndependentMaterialsLaneScalar:true} ||
+            !ScopedQueueIntentCurrent(first.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) || !PendingOrConfirmedPrice(first) ||
+            (confirmed || first.Completion.IsCompleted) && !OwnCellReceipt(burst,first))return null;
+        if(confirmed && (burst.Running || burst.Next!=1 || burst.Pending.Count!=0 || !_saveAwaitingReadback || _scopedWritePending ||
+            ScopedQueuePending!=0 || System.Threading.Volatile.Read(ref _pendingWrites)!=0 || _scopedConfirmedReadback is not null ||
+            _scopedStageReadbacks.Count!=0 || _scopedCellReadbacks.Count!=1 || _scopedCellReadbackEpoch!=burst.Cursor.ProtocolEpoch))return null;
+        return first;
+    }
+
+    private (SqlWritePreparedCommand Command,SqlWriteReceipt Receipt,bool HistoryOwnerCurrent)? CaptureSoleMaterialsPhysicalReadback()
+    {
+        if(_scopedCellBurst is not {} burst)return null;
+        if(ExactSoleMaterialsPhysicalInput(burst,confirmed:true) is {} first)return (first.Command,first.ConfirmedReceipt!,true);
+        // ReconcileScopedFinancialAsync may have positively recovered the
+        // original journal receipt after an uncertain worker completion.
+        // This is ONLY mandatory native readback, not a promotion authority.
+        if(!_serverConflict || _scopedUnresolved is not null || _saveError is not null || !_saveAwaitingReadback ||
+            _scopedWritePending || ScopedQueuePending!=0 || System.Threading.Volatile.Read(ref _pendingWrites)!=0 ||
+            _scopedConfirmedReadback is not null || _scopedStageReadbacks.Count!=0 || _scopedCellReadbacks.Count!=1 ||
+            _scopedCellReadbackEpoch!=burst.Cursor.ProtocolEpoch || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null ||
+            burst is not {GroupLane:null,Running:false,Accepted:[var recovered],Next:1,MaterialsPhysicalAnchor:{} anchor} ||
+            burst.Pending.Count!=0 || !ReferenceEquals(burst.Document,_estimate) || !ReferenceEquals(burst.Cursor,_scopedCursor) ||
+            burst.Nonce!=_scopedReadNonce || burst.Connection!=_sqlConnectionString || !GroupWorkMatches(anchor.Reservation,recovered) ||
+            recovered.Command.Adapter is not SqlPurchasePriceKeyCommand {IsIndependentMaterialsLaneScalar:true} ||
+            !ScopedQueueIntentCurrent(recovered.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch))return null;
+        var held=_scopedCellReadbacks.Values.Single();var receipt=held.Receipt;var intent=recovered.Command.Intent;
+        return ReferenceEquals(held.Adapter,recovered.Command.Adapter) && receipt.GeneratedIdentity is null &&
+            receipt.ClientSessionId==_scopedSession && receipt.OperationId==intent.OperationId && receipt.RequestFingerprint==intent.RequestFingerprint &&
+            receipt.Changes.SequenceEqual(intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+                ? (recovered.Command,receipt,true):null;
+    }
+
+    private MaterialsPhysicalGroupAnchor? MaterialsGroupScalarPrefix(ScopedCellBurst burst,bool confirmed=false)
+    {
+        if(ExactSoleMaterialsPhysicalInput(burst,confirmed) is not {} first || burst.MaterialsPhysicalAnchor is not {} anchor ||
+            anchor.Reservation.Row is not MaterialsRow row || first.PricePreview is null || anchor.Paint is not {Uncertain:false,Batch:{} batch} paint ||
+            !ReferenceEquals(batch.NativeWriter,first.Command) || !ReferenceEquals(batch.Inputs,first.Command.Intent.Changes) ||
+            !ReferenceEquals(paint,_materialsSalePreviews.GetValueOrDefault((row,anchor.Cell))) || paint.GroupDraft is not null ||
+            !anchor.Owner.Current(this) || burst.CostTabOwner?.Invoke()!=true ||
+            !ExactGroupWorkCommand("materials",anchor.Reservation,first.Command,[first.Id]))return null;
+        return anchor;
+    }
+
+    private bool ExactMaterialsGroupPromotionPrefix(ScopedCellBurst burst)=>MaterialsGroupScalarPrefix(burst,confirmed:true) is not null;
+    private bool CanContinueMaterialsGroupPromotion(ScopedCellBurst burst)=>
+        _inputReadback is {Mode:"materials",Count:1} lease && ReferenceEquals(lease.Burst,burst) && InputVisitCurrent(lease) &&
+        CanContinueInputReadback(lease.Request,lease.Read,burst) && ExactMaterialsGroupPromotionPrefix(burst);
+
     // Header labels ("Поставщик не указан", etc.) are not group keys.
     // The ordinal branch key comes from the mounted supplier header itself.
     private static CostGroupKey? MaterialsGroupKey(MaterialsRow row,string mode)
@@ -114,12 +241,24 @@ public partial class EstimateView
         if(_doc.CompanyId is not null && company is null)return false;
         if(_scopedCellBurst is { } burst)
         {
-            if(burst.GroupLane is not {Mode:"materials"} lane || !CostGroupLaneAvailable(burst,"materials",readingOwn) ||
-                lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands)return false;
-            var cohort=key is null?Array.Empty<CostGroupReservation>():lane.Reservations.Where(r=>r.Key==key).ToArray();
-            if(cohort.Length==0 ? ids.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions-lane.Members.Count || ids.Any(lane.Members.Contains) ||
-                physical is not null && ids.Any(lane.FullMembers.Contains) :
-                !SerialMaterialCohort(cohort,key,ids,row,field,displayOrder:true))return false;
+            if(burst.GroupLane is null)
+            {
+                // Opening A is only an offer; nobody mutates the actual
+                // preceding standalone B slot until this full group reserves.
+                if(!row.IsGroup || key is null || MaterialsGroupScalarPrefix(burst,confirmed:readingOwn || !burst.Running) is not {} prior ||
+                    ids.Contains(prior.Reservation.MemberIds[0]) || ids.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions-1 ||
+                    !(readingOwn?CanContinueMaterialsGroupPromotion(burst):ScopedCellBurstCurrent(burst,"materials") &&
+                        (burst.Running || _saveAwaitingReadback && !_scopedWritePending && ScopedQueuePending==0)))return false;
+            }
+            else
+            {
+                if(burst.GroupLane is not {Mode:"materials"} lane || !CostGroupLaneAvailable(burst,"materials",readingOwn) ||
+                    lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands)return false;
+                var cohort=key is null?Array.Empty<CostGroupReservation>():lane.Reservations.Where(r=>r.Key==key).ToArray();
+                if(cohort.Length==0 ? ids.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions-lane.Members.Count || ids.Any(lane.Members.Contains) ||
+                    physical is not null && ids.Any(lane.FullMembers.Contains) :
+                    !SerialMaterialCohort(cohort,key,ids,row,field,displayOrder:true))return false;
+            }
         }
         else if(!ScopedEstimateReady(document))return false;
         if(physical is {} scalar)
@@ -341,8 +480,27 @@ public partial class EstimateView
             _materialsRevision==_serverRevision && GridSelectionScope.IsCurrentRow(grid,row);
         var burst=_scopedCellBurst??new ScopedCellBurst(document,parent,edit.Nonce,edit.Connection,null)
             {GroupLane=new("materials",Owner),CostTabOwner=Owner,CanProjectEstimateMoney=false};
+        var oldOwner=burst.CostTabOwner;var oldReadOwner=burst.CostTabReadOwner;var oldMoney=burst.CanProjectEstimateMoney;
+        MaterialsPhysicalGroupAnchor? promoted=null;CostGroupLane? promotedLane=null;
+        if(burst.GroupLane is null)
+        {
+            if(physical || !row.IsGroup || key is null || !Owner() ||
+                MaterialsGroupScalarPrefix(burst,confirmed:!burst.Running) is not {} prior ||
+                ids.Contains(prior.Reservation.MemberIds[0]) || prior.Paint is not {} priorPaint)return false;
+            promoted=prior;
+            promotedLane=new("materials",()=>Owner() && oldOwner?.Invoke()==true);
+            promotedLane.Reservations.Add(prior.Reservation);
+            promotedLane.Members.UnionWith(prior.Reservation.MemberIds);promotedLane.FullMembers.UnionWith(prior.Reservation.MemberIds);
+            burst.GroupLane=promotedLane;burst.CostTabOwner=promotedLane.Owner;burst.CostTabReadOwner=null;burst.CanProjectEstimateMoney=false;
+            // Same actual accepted B callback, token, writer and history. Only
+            // its private display membership now belongs to the group lane.
+            priorPaint.GroupDraft=new MaterialsGroupDraft(this,burst,prior.Reservation,(MaterialsRow)prior.Reservation.Row,prior.Cell,prior.Owner,priorPaint)
+                {Admitted=true};
+        }
         var cellType=field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Cost;
         var ordered=SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input);
+        try
+        {
         if(burst.GroupLane?.Reservations.Any(r=>r.Key==key)==true && !ordered)return false;
         var reservation=new CostGroupReservation(key,ids,originals,field,input,row,_cellRecovery.Begin(ids,field,input,row.Name))
             {OrderedMaterialRate=!physical && ordered,MaterialDisplayMembers=row.IsGroup?edit.GroupDisplayOrder:ids};
@@ -391,5 +549,14 @@ public partial class EstimateView
                 return new(prepared,full,current=>!current() || text is null?null:
                     CompleteMaterialsGroupDraft(paint,display,text,prepared,cohort));
             },()=>CaptureCostGridIdleRow(grid,row,Owner),onReserved);
+        }
+        finally
+        {
+            if(promoted is not null && promotedLane is {Reservations.Count:1} && ReferenceEquals(burst.GroupLane,promotedLane))
+            {
+                if(promoted.Paint is {} priorPaint)priorPaint.GroupDraft=null;
+                burst.GroupLane=null;burst.CostTabOwner=oldOwner;burst.CostTabReadOwner=oldReadOwner;burst.CanProjectEstimateMoney=oldMoney;
+            }
+        }
     }
 }

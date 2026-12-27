@@ -2485,6 +2485,12 @@ public partial class EstimateView
                 ShowSummaryFamilyQuantityRefusal(e,familyReason);
             return;
         }
+        if(_inputReadback is not null && _scopedCellBurst is {CrossNotesJoined:true} && column=="m_uprice" &&
+            ReferenceEquals(sender,SummaryGrid) && e.Row.Item is SummaryRow joinedCandidate && _estimate is {Locked:false} &&
+            ReferenceEquals(SummaryGrid.ItemContainerGenerator.ItemFromContainer(e.Row),joinedCandidate) && SummaryRowMounted(joinedCandidate) &&
+            SummaryCommandPolicy.CanEdit(joinedCandidate.Kind,column,joinedCandidate.IsTransport,joinedCandidate.IsWork,
+                joinedCandidate.MemberIds.Length,joinedCandidate.PositionId,false))
+            TryContinueJoinedNoteReadback(joinedCandidate,joinedCandidate.PositionId,"price","summary");
         if (_inputReadback is not null && _scopedCellBurst is not null &&
             ReferenceEquals(sender, SummaryGrid) && e.Row.Item is SummaryRow candidateGroup &&
             ReferenceEquals(SummaryGrid.ItemContainerGenerator.ItemFromContainer(e.Row),candidateGroup) &&

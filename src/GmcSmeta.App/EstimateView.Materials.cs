@@ -227,7 +227,7 @@ public partial class EstimateView
         // that is itself waiting for that readback. Never replay the draft.
         if(!MaterialsEditorRecoveryOwner(editor) || !MaterialsGroupEditorCurrent(editor) ||
             !GridSelectionScope.IsCurrentRow(MaterialsGrid,editor.Row) ||
-            _scopedCellBurst is not {} terminal || !CompleteIdleCostGroupLane(terminal,"materials") ||
+            _scopedCellBurst is not {} terminal || !(CompleteIdleCostGroupLane(terminal,"materials") || ExactSoleMaterialsPhysicalInput(terminal,confirmed:true) is not null) ||
             !ReferenceEquals(terminal.Cursor,editor.ParentCursor) || terminal.Nonce!=editor.Nonce || terminal.Connection!=editor.Connection ||
             MaterialsGroupPriceAvailable(editor.Row,editor.Field))return false;
         if(CostEditorUnchanged(editor.NativeLiteral,editor.Input,input))return true;
@@ -530,7 +530,7 @@ public partial class EstimateView
         var typedGroup=inlineGroupPrice && MaterialsGroupPriceAvailable(row,field,groupPrice);
         if(groupLane is not null && !typedGroup || row.IsGroup && inlineGroupPrice && (_doc.CompanyId is >0 || _materialsMode=="sup_same") && !typedGroup)return null;
         if (_estimate is not { } estimate ||
-            !(groupLane is not null || ScopedEstimateReady(estimate) || field=="supplier" && pendingKnownFirstSupplier &&
+            !(typedGroup || groupLane is not null || ScopedEstimateReady(estimate) || field=="supplier" && pendingKnownFirstSupplier &&
                 PendingFirstMaterialSupplier(row) is not null || inline && (MaterialNoteAfterDiscount(row,field,
                 ReferenceEquals(row,_scopedMaterialsEditor?.Row) ? _scopedMaterialsEditor.DiscountNote : null) is not null ||
                 _scopedCellBurst is {} active && (active.CostTabOwner is not null || field=="price" ||
@@ -1280,6 +1280,7 @@ public partial class EstimateView
                 firstPlanOrigin: field == "purchase_price" &&
                     (MaterialsPlanSeriesOriginReady(row) || WarmOrdinaryMaterialPlanOriginReady(row)) ? _materialsData : null);
             if (editor.DiscountNote is {} prefix) return SubmitDiscountMaterialNote(prefix,editor,input,prepared);
+            if(TryStartMaterialsPhysicalGroupScalar(editor,prepared,input) is bool physicalAnchor)return physicalAnchor;
             if (field=="cost_note" && prepared.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true} &&
                 prepared.Intent.Changes is [{ Target: { Entity:SqlWriteEntity.Position, Field:"cost_note" } noteTarget }] &&
                 noteTarget.Id==row.PositionId && MaterialsBurstScalarReady(row,field))
@@ -2900,7 +2901,7 @@ public partial class EstimateView
                 e.Cancel=_scopedMaterialsEditor is null;
                 return;
             }
-            if(_inputReadback is not null && _scopedCellBurst?.GroupLane is not null &&
+            if(_inputReadback is not null && (_scopedCellBurst?.GroupLane is not null || _scopedCellBurst?.MaterialsPhysicalAnchor is not null) &&
                 e.Row.Item is MaterialsRow candidateGroup &&
                 ScopedMaterialsField(e.Column.Header?.ToString()??"") is {} groupField &&
                 MaterialsGroupPriceAvailable(candidateGroup,groupField,readingOwn:true))

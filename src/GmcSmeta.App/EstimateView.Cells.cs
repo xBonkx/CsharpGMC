@@ -269,6 +269,11 @@ public partial class EstimateView
             return;
         }
         var field=Field(e.Column);
+        if(_refreshing && field=="price" && _scopedCellBurst is {CrossNotesJoined:true} &&
+            ReferenceEquals(sender,EstimateGrid) && ReferenceEquals(EstimateGrid.ItemContainerGenerator.ItemFromContainer(e.Row),row) &&
+            _estimate is {Locked:false} joinedEstimate && EstimateEditorPolicy.CellAllowed(field,row.IsVirtual,row.IsSystem,row.IsSub,row.IsGroup,row.IsAreaSummary,
+                false,joinedEstimate.SmrMode=="pos",joinedEstimate.BasisAllowed,_serverConflict,0))
+            TryContinueJoinedNoteReadback(row,row.Id,field,"estimate");
         if (_refreshing && (row.IsGroup || _scopedCellBurst?.GroupLane is {Mode:"estimate"}))
             TryContinueEstimateGroupFifoReadback(row,field);
         if (_refreshing && _scopedCellBurst is {FinancialRootBasis:not null} && (FinancialRootEditorReady(row,field,out _) ||
@@ -426,6 +431,24 @@ public partial class EstimateView
         }
         if (e.EditAction != DataGridEditAction.Commit)
         {
+            if(e.EditAction==DataGridEditAction.Cancel && directOrigin is {HandedOffInput:null,OtherRoute:false,TrackedNumeric:true} cancelledCross &&
+                _scopedCellBurst is {SupersededOwnRead.JoinedTarget:not null} joinedBurst && e.Row.Item is EditableEstimateRow joinedRow &&
+                ReferenceEquals(cancelledCross.Row,joinedRow) && ReferenceEquals(cancelledCross.Column,e.Column) &&
+                ReferenceEquals(cancelledCross.Editor,endingBox) && Field(e.Column)=="price" &&
+                CrossTabNoteEditor(joinedBurst,joinedRow,joinedRow.Id,"price","estimate") is not null &&
+                endingBox?.GetBindingExpression(TextBox.TextProperty) is {} joinedBinding &&
+                joinedBinding.ParentBinding.UpdateSourceTrigger==System.Windows.Data.UpdateSourceTrigger.Explicit)
+            {
+                // Cancel only the unsubmitted target; the old note receipts
+                // and mandatory readback survive. Retire duplicate native events.
+                cancelledCross.GroupFifoCancelled=true;
+                if(_estimateTabDraft is {} joinedDraft && ReferenceEquals(joinedDraft.Row,joinedRow) && ReferenceEquals(joinedDraft.Column,e.Column) &&
+                    ReferenceEquals(joinedDraft.Element,e.EditingElement))_estimateTabDraft=null;
+                if(ReferenceEquals(cancelledCross,_scopedFormulaEdit))EndEstimateFormulaEdit();
+                joinedBinding.UpdateTarget();
+                _reloadTimer.Start();
+                return;
+            }
             if(e.EditAction==DataGridEditAction.Cancel && directOrigin is {GroupFifo:not null,HandedOffInput:null,OtherRoute:false} cancelledGroup &&
                 EstimateGroupFifoOriginalCurrent(cancelledGroup) &&
                 endingBox?.GetBindingExpression(TextBox.TextProperty) is {} cancelledGroupBinding &&

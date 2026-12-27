@@ -75,13 +75,14 @@ public partial class EstimateView
     // The existing group renderer is also the renderer for each disjoint
     // admitted group. The first legacy pair's own header/token stays intact.
     private Action<PendingCellOutcome>? BeginQueuedEstimateGroupPricePreview(EditableEstimateRow row,string field,string input,
-        long[] ids,decimal price,decimal? groupAmount,SqlPurchasePriceKeyCommand command,Func<bool> current)
+        long[] ids,decimal? price,decimal? groupAmount,SqlPurchasePriceKeyCommand command,Func<bool> current)
     {
         if(!current() || !row.IsGroup || !row.GroupMemberIds.SequenceEqual(ids) ||
             field is not ("price" or "purchase_price") || SqlPositionNumericPolicy.Column(command.Field)!=field ||
             _scopedCellBurst is not {GroupLane:{Mode:"estimate"}} burst ||
             !ReferenceEquals(burst.Accepted.LastOrDefault()?.Command.Adapter,command))return null;
-        if(field=="price" && groupAmount is null)return null;
+        if(field=="price" && (price is null || groupAmount is null) ||
+            price is null && (field!="purchase_price" || !string.IsNullOrWhiteSpace(input)))return null;
         // Register actual native edits with the existing cumulative worker,
         // not an isolated B-only monetary image. Paint B's exact amount after
         // the worker's pending notification; the earlier A token stays intact.
@@ -118,7 +119,7 @@ public partial class EstimateView
                 nativeChange.Desired.Value is not (null or double))return null;
             value=nativeChange.Desired.Value is double desired ? Money.FromDouble(desired) : null;
         }
-        else if(preparedPrice.HasValue)value=preparedPrice;
+        else if(preparedPrice.HasValue || groupFifo is not null)value=preparedPrice;
         else if(SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out value) is not null)return null;
 
         var visit = _scopedEstimateVisit;
@@ -127,7 +128,7 @@ public partial class EstimateView
         var rows = _rows;
         // Freeze the admitted physical models before any property notification
         // can reenter WPF. A rebuilt header may not retarget this group's paint.
-        var groupMembers = preparedPrice.HasValue && row.IsGroup && field is ("purchase_price" or "price")
+        var groupMembers = (preparedPrice.HasValue || groupFifo is not null) && row.IsGroup && field is ("purchase_price" or "price")
             ? (groupFifo?.Members ?? row.GroupMemberIds).Select(id => RowViewIndex.ByPositionId[(int)id]).ToArray()
             : null;
         bool GroupCurrent()=>groupFifo is not {} own || own.Current() && ReferenceEquals(rows,_rows) &&
@@ -144,6 +145,7 @@ public partial class EstimateView
             ? nativeChange is not null ? value ?? 0m : preparedPrice ?? (value.HasValue ? Money.FromDouble((double)value.Value) : null)
             : null;
         var text = field == "qty" ? EstimateVisualPolicy.Quantity(preparedPrice ?? value ?? 0m) :
+            groupFifo is not null ? GroupRateDisplayText(field,preparedPrice) :
             preparedPrice is decimal common ? EstimateVisualPolicy.Money(common)
             : value is > 0m ? EstimateVisualPolicy.Money(value) : "—";
         // The authoritative sale column renders its formatted zero as a dash;
@@ -495,7 +497,8 @@ public partial class EstimateView
             witness.Price, pair.Contains, _ => witness.Price,
             () => ReferenceEquals(burst, _scopedCellBurst) && ReferenceEquals(burst.Document, _estimate) &&
                 ReferenceEquals(burst.Cursor, _scopedCursor),
-            sameQuantity:()=>burst.PurchasePair?.Projection?.MemberQuantity);
+            sameQuantity:()=>burst.PurchasePair?.Projection?.MemberQuantity,
+            exactNullPlan:field=="purchase_price" && witness.Price is null && !witness.IsBulk);
     }
 
     // Both the prepared FIFO group and an exclusively admitted group share
@@ -503,7 +506,7 @@ public partial class EstimateView
     private Action<PendingCellOutcome> BeginAdmittedGroupPricePreview(EditableEstimateRow header, string field,
         IReadOnlyList<long> members, string key, bool bulk, decimal? groupAmount, decimal? uniform,
         Func<long, bool> contains, Func<long, decimal?> rate, Func<bool> ownerCurrent,
-        Func<SqlPurchasePriceKeyCommand.PreparedEstimateGroup.ConfirmedMemberQuantity?>? sameQuantity=null)
+        Func<SqlPurchasePriceKeyCommand.PreparedEstimateGroup.ConfirmedMemberQuantity?>? sameQuantity=null,bool exactNullPlan=false)
     {
         _clearPreparedGroupPricePreview?.Invoke();
         var visit = _scopedEstimateVisit;
@@ -592,7 +595,7 @@ public partial class EstimateView
             var value = item.IsGroup ? uniform : rate(item.Id);
             // Native NULL is still retained in the prepared intent. The zero
             // below is only the existing display number for a cleared amount.
-            var settle = item.BeginNumericPreview(field, GroupRateDisplayText(field,value), item.IsGroup ? null : value ?? 0m);
+            var settle = item.BeginNumericPreview(field, GroupRateDisplayText(field,value), item.IsGroup || exactNullPlan && value is null ? null : value ?? 0m);
             if (item.IsGroup && sameQuantity?.Invoke() is {} member)
             {
                 // Recycled header uses the same admitted native aggregate; its

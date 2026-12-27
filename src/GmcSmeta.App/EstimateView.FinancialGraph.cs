@@ -209,7 +209,9 @@ public partial class EstimateView
         var groupWork = row.IsGroup; // All existing groups use the same admitted group display; writer/receipt unchanged.
         var groupIdentity = ordinaryGroup && (field == "purchase_price" || field is ("price" or "work_price") && PreparedGroupMoneyReady) && OrdinaryEstimateMoneyOwner &&
             _temporaryGroupMode == EstimateGroups.Same && ids.Count is >= 2 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
-            (field == "work_price" ? document?.SmrMode == "pos" : ids.Count > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers) && input.Length is > 0 and <= 32 && !string.IsNullOrWhiteSpace(input) &&
+            (field == "work_price" ? document?.SmrMode == "pos" : ids.Count > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers) &&
+            input.Length<=32 && (!string.IsNullOrWhiteSpace(input) || field=="purchase_price" &&
+                ids.Count is >SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers and <=SqlPurchasePriceWriteCommand.MaxPositions) &&
             ReferenceEquals(cursor,_scopedIdentityCursor) ? _scopedEstimateIdentity : null;
         SqlPurchasePriceKeyCommand.PreparedEstimateGroup? groupProof = null;
         var groupDisplayedAmount = row.Source.Amount;
@@ -318,7 +320,8 @@ public partial class EstimateView
                     if (groupIdentity is not null && groupedCommand.Adapter is SqlPurchasePriceKeyCommand group && document is not null)
                         groupProof = group.IsOwnedFinancialSelection
                             ? SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromBulk(group,groupIdentity,key,document,groupDisplayedAmount,cells!.Numbers)
-                            : field == "purchase_price" ? SqlPurchasePriceKeyCommand.PreparedEstimateGroup.From(group,groupIdentity,key) :
+                            : field == "purchase_price" ? SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromPurchase(group,groupIdentity,key,document,groupDisplayedAmount,cells!.Numbers) ??
+                              SqlPurchasePriceKeyCommand.PreparedEstimateGroup.From(group,groupIdentity,key) :
                               SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromMoney(group,groupIdentity,key,document,groupDisplayedAmount,cells!.Numbers);
                     if (groupProof is not null && !ReferenceEquals(groupProof.Command,groupedCommand.Adapter))
                         return SqlWriteExecutor.Prepare(groupProof.Command.Intent,groupProof.Command);

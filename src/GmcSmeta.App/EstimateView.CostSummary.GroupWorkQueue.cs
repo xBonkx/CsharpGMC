@@ -259,14 +259,18 @@ public partial class EstimateView
             }
             else
             {
-                if(markup || !CostGroupMaterialField(field) && cohort.Count(r=>CostGroupMaterialField(r.Field))>=2 ||
-                    cohort.Any(r=>r.SummaryMarkup || r.SummaryMissingMayChange || !ReferenceEquals(r.Originals,numbers) ||
-                    !r.MemberIds.SequenceEqual(row.MemberIds)))return false;
-                if(cohort.Any(r=>r.Field==field || CostGroupMaterialField(r.Field) && CostGroupMaterialField(field)))
+                if(cohort.Any(r=>r.SummaryMissingMayChange || !ReferenceEquals(r.Originals,numbers) ||
+                    !ReferenceEquals(r.Row,row) || !r.MemberIds.SequenceEqual(row.MemberIds) ||
+                    markup && !r.OrderedMaterialRate || r.SummaryMarkup && !CostGroupMaterialField(field)))return false;
+                if(CostGroupMaterialField(field))
                 {
-                    serialMaterial=SerialMaterialCohort(cohort,key,row.MemberIds,row,field);
-                    if(!serialMaterial)return false;
+                    var material=cohort.Where(r=>CostGroupMaterialField(r.Field)).ToArray();
+                    if(material.Length!=0 && !SerialMaterialCohort(material,key,row.MemberIds,row,field))return false;
+                    // A markup owns unchanged work_cost; only exact ordered
+                    // material keys may accompany that native dependency.
+                    serialMaterial=material.Length!=0 || cohort.Any(r=>r.SummaryMarkup);
                 }
+                else if(cohort.Any(r=>r.Field==field))return false;
             }
             }
         }
@@ -424,7 +428,7 @@ public partial class EstimateView
                 PurchasePair:{} pair,Accepted:[var first],CanProjectEstimateMoney:true} ||
             !burst.Preparation.IsCompletedSuccessfully || pair.IsBulk || pair.Members.Length is <2 or >SqlPurchasePriceWriteCommand.MaxPositions ||
             pair.Projection is {MemberQuantity:not null} || pair.Projection is {} sale && !sale.Following.IsEmpty ||
-            first.Field is not ("price" or "purchase_price") || (first.Field=="price")!=(pair.Projection is not null) ||
+            first.Field is not ("price" or "purchase_price") || first.Field=="price" && pair.Projection is null ||
             first.Command.Adapter is not SqlPurchasePriceKeyCommand {IsIndependentEstimateNumericGroup:true} number ||
             first.Command.Intent.OperationId!=pair.Operation || first.Id!=pair.Members[0] || first.PricePreview is null ||
             !first.Recovery.PositionIds.SequenceEqual(pair.Members) || !number.MatchesOwnedEstimateNumericSelection(pair.Key,pair.Members,pair.Members) ||
@@ -435,15 +439,19 @@ public partial class EstimateView
             _cellMoneyEdits.Any(e=>e.Field!="price" || !pair.Contains(e.PositionId)))return null;
         if(pair.Members.Length>SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers)
         {
-            // The medium sale was prepared by the existing worker. Its exact
-            // quantity/full-selector proof, not the quick pair's empty array,
-            // must still belong to this immutable opening and actual command.
-            if(first.Field!="price" || pair.Projection is not {Prepared:{IsBulk:false,MoneyPreview:not null,Amount:not null} proof} projected ||
+            // Both medium rates were proved by the existing worker. A sale
+            // owns its native quantities and amount; a plan owns its exact
+            // purchase keys, but no monetary image or change to the footer.
+            if(pair.Projection is not {Prepared:{IsBulk:false} proof} projected ||
                 !ReferenceEquals(proof.Command,number) || !ReferenceEquals(projected.Command,number) || projected.Price!=proof.Price ||
-                projected.Amount!=proof.Amount || _scopedCells is not {} native || _scopedEstimateIdentity is not {} identity ||
-                !ReferenceEquals(_scopedIdentityCursor,burst.Cursor) || !proof.MatchesOwner(identity,pair.Key) || !proof.Matches(native.Numbers))return null;
+                SqlPositionNumericPolicy.Column(proof.Command.Field)!=first.Field ||
+                (first.Field=="price" ? proof.Amount is null || proof.MoneyPreview is null || projected.Amount!=proof.Amount :
+                    proof.Amount is not null || proof.MoneyPreview is not null || projected.Amount!=header.Source.Amount) ||
+                _scopedCells is not {} native || _scopedEstimateIdentity is not {} identity ||
+                !ReferenceEquals(_scopedIdentityCursor,burst.Cursor) || !proof.MatchesOwner(identity,pair.Key) ||
+                !(first.Field=="purchase_price"?proof.MatchesPurchaseOpening(native.Numbers):proof.Matches(native.Numbers)))return null;
         }
-        else if(pair.Projection?.Prepared is not null)return null; // retain the established quick route only
+        else if(pair.Projection?.Prepared is not null || (first.Field=="price")!=(pair.Projection is not null))return null; // unchanged quick route
         return (pair,first,header);
     }
 
@@ -494,7 +502,7 @@ public partial class EstimateView
     private bool EstimateGroupFifoEditorReady(EditableEstimateRow row,string? field,bool readingOwn=false)
     {
         if(field is null || row.IsGroup&&(field is not ("price" or "purchase_price") ||
-            row.GroupMemberIds.Count>(field=="price"?SqlPurchasePriceWriteCommand.MaxPositions:SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers)) ||
+            row.GroupMemberIds.Count>SqlPurchasePriceWriteCommand.MaxPositions) ||
             !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null || _temporaryGroupMode!=EstimateGroups.Same ||
             _noPriceTemporaryView || _searchPending || _estimateProjectionPublishing || _cellMoneyUnknown ||
             _visibleEstimateMode!="estimate" || !EstimateTablePanel.IsVisible ||
@@ -507,7 +515,7 @@ public partial class EstimateView
                 scalarLane.Reservations.Count<SqlWriteQueueMode.MaxPendingCommands && scalarLane.Members.Count<SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
                 !scalarLane.Members.Contains(row.Id) && !scalarLane.Reservations.Any(r=>r.Key?.Name==key) &&
                 EstimateGroupSingletonSource(row,field,cells,identity);
-        if(row.IsAreaSummary || row.OutOfKp || !EstimateGroupPriceNativeReady(row,field,row.GroupMemberIds.ToArray(),cells,allowPreparedSale:true))return false;
+        if(row.IsAreaSummary || row.OutOfKp || !EstimateGroupPriceNativeReady(row,field,row.GroupMemberIds.ToArray(),cells,allowPreparedGroup:true))return false;
         if(burst.GroupLane is {} lane)
             return lane.Mode=="estimate" && CostGroupLaneAvailable(burst,"estimate",readingOwn) &&
                 lane.Reservations.Count<SqlWriteQueueMode.MaxPendingCommands &&
@@ -537,14 +545,15 @@ public partial class EstimateView
         EstimatePurchasePair? promotedPair=null;
         try
         {
+            var medium=ids.Length>SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers;
+            var clearPlan=medium && field=="purchase_price" && string.IsNullOrWhiteSpace(input);
             if(!EstimateGroupFifoEditorReady(row,field) || _scopedCellBurst is not {} burst ||
-                input.Length is <1 or >32 || string.IsNullOrWhiteSpace(input) || SqlFormulaKeyEvidence.FromInput(field,input).Value is not null ||
+                input.Length>32 || !clearPlan && string.IsNullOrWhiteSpace(input) || SqlFormulaKeyEvidence.FromInput(field,input).Value is not null ||
                 !ReferenceEquals(originals,_scopedCells) || !row.GroupMemberIds.SequenceEqual(ids) ||
                 _scopedEstimateIdentity is not {} identity || !ReferenceEquals(_scopedIdentityCursor,burst.Cursor) ||
                 ownerBeforeAdmission?.Invoke()==false)return false;
             var key=new CostGroupKey(SqlCostGroupMode.EstimateSame,0,row.GroupKey,"");
-            var medium=ids.Length>SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers;
-            if(medium && field!="price" || SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out var value) is not null || value is null)return false;
+            if(SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out var value) is not null || value is null && !clearPlan)return false;
             SqlWritePreparedCommand? quick=null;decimal rate=0m;decimal? amount=null;
             if(!medium)
             {
@@ -594,7 +603,7 @@ public partial class EstimateView
                 {
                     if(anchor.Input.Command.Adapter is not SqlPurchasePriceKeyCommand first ||
                         !first.MatchesOwnedEstimateNumericSelection(identity,anchor.Pair.Key,anchor.Pair.Members,anchor.Pair.Members) ||
-                        !EstimateGroupPriceNativeReady(anchor.Header,anchor.Input.Field,anchor.Pair.Members,originals,allowPreparedSale:true))return false;
+                        !EstimateGroupPriceNativeReady(anchor.Header,anchor.Input.Field,anchor.Pair.Members,originals,allowPreparedGroup:true))return false;
                     retained=new(new(SqlCostGroupMode.EstimateSame,0,anchor.Pair.Key,""),anchor.Pair.Members,originals,
                         anchor.Input.Field,anchor.Input.Recovery.Input,anchor.Header,anchor.Input.Recovery)
                         {Prepared=anchor.Input.Command,FullMembership=anchor.Pair.Members,ConflictFreePrefix=[]};
@@ -623,18 +632,23 @@ public partial class EstimateView
                     if(quick is {} prepared)
                         return new PreparedCostGroupWork(prepared,ids,current=>BeginQueuedEstimateGroupPricePreview(row,field,input,ids,rate,amount,
                             (SqlPurchasePriceKeyCommand)prepared.Adapter,current));
-                    // The existing full-document prepared sale proof stays
-                    // on the common ordered worker. It guards this actual
-                    // command; its B-only MoneyPreview must never replace A+B.
+                    // Prepare both medium rates in the same ordered worker.
+                    // A purchase proof has no monetary image; a sale's B-only
+                    // image must never replace the cumulative A+B projection.
                     var next=PrepareScopedNumeric(field,ids.ToDictionary(id=>id,_=>input),effective,nonce,session,key.Name,
                         formulaCreationFromEstimateEditor:true);
-                    if(next.Adapter is not SqlPurchasePriceKeyCommand candidate ||
-                        SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromMoney(candidate,identity,key.Name,document,displayedAmount,effective.Numbers) is not
-                            {IsBulk:false,Amount:decimal groupAmount,MoneyPreview:not null} proof ||
+                    if(next.Adapter is not SqlPurchasePriceKeyCommand candidate)
+                        throw new SqlWriteDependencyException("Exact prepared KP group differs from its reservation.");
+                    var proof=field=="purchase_price"?
+                        SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromPurchase(candidate,identity,key.Name,document,displayedAmount,effective.Numbers):
+                        SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromMoney(candidate,identity,key.Name,document,displayedAmount,effective.Numbers);
+                    if(proof is not {IsBulk:false} ||
+                        (field=="price"?proof.Price is null || proof.Amount is null || proof.MoneyPreview is null:
+                            proof.Amount is not null || proof.MoneyPreview is not null || (proof.Price is null)!=clearPlan) ||
                         !proof.Command.MatchesOwnedEstimateNumericSelection(identity,key.Name,ids,ids))
-                        throw new SqlWriteDependencyException("Exact prepared KP sale group differs from its reservation.");
+                        throw new SqlWriteDependencyException("Exact prepared KP group differs from its reservation.");
                     var guarded=SqlWriteExecutor.Prepare(proof.Command.Intent,proof.Command);
-                    return new PreparedCostGroupWork(guarded,ids,current=>BeginQueuedEstimateGroupPricePreview(row,field,input,ids,proof.Price,groupAmount,proof.Command,current));
+                    return new PreparedCostGroupWork(guarded,ids,current=>BeginQueuedEstimateGroupPricePreview(row,field,input,ids,proof.Price,proof.Amount,proof.Command,current));
                 },onReserved:()=>
                 {
                     onReserved?.Invoke();
@@ -700,7 +714,8 @@ public partial class EstimateView
             edit.NumericOriginals is not {} originals || key is null && (string.IsNullOrWhiteSpace(input) || NumberText.Parse(input) is null ||
                 NumberText.FormulaText(input) is not null))return false;
         if(_scopedCellBurst?.SummaryGroupLane is {} active && key is not null && CostGroupMaterialField(field) &&
-            active.Reservations.Any(r=>r.Key==key && CostGroupMaterialField(r.Field)) && !SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input))return false;
+            active.Reservations.Any(r=>r.Key==key && (CostGroupMaterialField(r.Field) || r.SummaryMarkup)) &&
+            !SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input))return false;
         var plan=SummaryRatePlan(edit);var session=_scopedSession;var source=SummaryGrid.ItemsSource;
         var filter=_summaryTransportFilterVersion;var baseline=_summaryAggregateBaseline;
         var options=CaptureSummaryProjectionOptions();
@@ -860,9 +875,13 @@ public partial class EstimateView
                 if(priorCohort.Any(r=>r.Prepared?.Adapter is not SqlPurchasePriceKeyCommand || r.FullMembership is null))
                     throw new SqlWriteDependencyException("Exact preceding cost group is missing.");
                 var priorWriters=priorCohort.Select(r=>(SqlPurchasePriceKeyCommand)r.Prepared!.Adapter).ToArray();
-                var serial=SerialMaterialCohort(priorCohort,key,ids,reservation.Row,field);
+                // Only material writers share the physical formula-map lock.
+                // Work rates remain real FIFO members, never material rebases
+                // or synthetic predecessors of the ordered native key chain.
+                var materialCohort=lane.Mode=="summary"?priorCohort.Where(r=>CostGroupMaterialField(r.Field)).ToArray():priorCohort;
+                var serial=SerialMaterialCohort(materialCohort,key,ids,reservation.Row,field);
                 if(serial && !SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input))throw new SqlWriteDependencyException("Exact independent group rate required.");
-                var lastByField=serial?priorCohort.GroupBy(r=>r.Field).Select(g=>g.Last()).ToHashSet():null;
+                var lastByField=serial?materialCohort.GroupBy(r=>r.Field).Select(g=>g.Last()).ToHashSet():null;
                 var dependencies=serial?burst.Accepted.Where(a=>lastByField!.Any(r=>GroupWorkMatches(r,a))).ToArray():Array.Empty<ScopedCellInput>();
                 if(serial && dependencies.Length!=lastByField!.Count)
                     throw new SqlWriteDependencyException("Exact preceding material group ticket is missing.");
@@ -885,7 +904,7 @@ public partial class EstimateView
                         dependencies.Any(p=>!next.FollowsOwnedSummaryGroup((SqlPurchasePriceKeyCommand)p.Command.Adapter))))
                         throw new SqlWriteDependencyException("Exact serial group predecessor changed.");
                     if(prefix.Any(p=>p.DomainScope.ConflictsWith(result.Command.DomainScope) &&
-                        !(serial && priorWriters.Any(w=>ReferenceEquals(w,p.Adapter)))))
+                        !(serial && materialCohort.Any(r=>ReferenceEquals(r.Prepared,p)))))
                         throw new SqlWriteDependencyException("Exact cost group command conflicts with the accepted FIFO.");
                     return result;
                 });

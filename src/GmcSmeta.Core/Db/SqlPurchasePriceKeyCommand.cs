@@ -73,6 +73,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         return new(originals[0].Identity,price,formula);
     }
 
+    internal static bool NativePlanOperand(SqlWriteValue value) =>
+        value.Value is null || value.Value is double raw && double.IsFinite(raw);
+
     // Only the confirmed mixed text/number lane consumes this broader shape. Formula
     // creation must use its already protected terminal journal writer; generic
     // grouping and the older literal FIFO classification are unchanged.
@@ -207,14 +210,18 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool TryGetInteractiveEstimatePurchase(out decimal price) =>
         TryGetInteractiveEstimatePrice(SqlPositionNumericField.PurchasePrice, out price);
 
-    internal bool TryGetInteractiveEstimatePrice(SqlPositionNumericField field, out decimal price) =>
-        TryGetEstimateGroupPrice(field, MaxInteractivePurchaseMembers, out price);
+    internal bool TryGetInteractiveEstimatePrice(SqlPositionNumericField field, out decimal price)
+    {
+        price=0m;
+        if(!TryGetEstimateGroupPrice(field,MaxInteractivePurchaseMembers,out var uniform) || uniform is not decimal rate)return false;
+        price=rate;return true;
+    }
 
     // Prepared only by the background group editor, against its immutable whole-contract identity.
     // The established direct-adapter budget is distinct from the synchronous editor budget.
     internal sealed class PreparedEstimateGroup
     {
-        private PreparedEstimateGroup(SqlPurchasePriceKeyCommand command, decimal price, SqlScopedNumericCell[] qty,
+        private PreparedEstimateGroup(SqlPurchasePriceKeyCommand command, decimal? price, SqlScopedNumericCell[] qty,
             decimal? amount = null, EstimateDocument? money = null, SqlScopedNumericCell[]? prices = null) =>
             (Command,Price,quantities,Amount,MoneyPreview,materialPrices) = (command,price,qty,amount,money,prices);
         private readonly SqlScopedNumericCell[] quantities;
@@ -225,18 +232,27 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         internal bool IsBulk => bulkSource is not null;
         internal bool Contains(long id) => Command.FindMember(id);
         internal bool CanUseBasis(IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> source) =>
-            IsBulk ? ReferenceEquals(source,bulkSource) : Matches(source);
+            IsBulk ? ReferenceEquals(source,bulkSource) : Command.Field==SqlPositionNumericField.PurchasePrice && materialPrices is not null
+                ? MatchesPurchaseOpening(source) : Matches(source);
         internal SqlPurchasePriceKeyCommand Command { get; }
-        internal decimal Price { get; }
+        internal decimal? Price { get; }
         internal decimal? Amount { get; }
         internal EstimateDocument? MoneyPreview { get; }
+        // Matches is also used after ACK, where the purchase values have
+        // changed and are separately checked against the actual receipt.
         internal bool Matches(IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> current) =>
             Command.Field == SqlPositionNumericField.PurchasePrice ||
             Command.MatchesMoneyGroupQuantities(quantities,current,IsBulk ? MaxOwnedPositions : SqlPurchasePriceWriteCommand.MaxPositions) &&
             (materialPrices is null || materialPrices.Select((p,i) => Command.MatchesAmountDependency(i,p,current)).All(ok => ok));
 
+        internal bool MatchesPurchaseOpening(IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> current) =>
+            Command.Field==SqlPositionNumericField.PurchasePrice && !IsBulk && materialPrices is not null &&
+            materialPrices.Select((p,i) => Command.MatchesPreparedPurchase(i,p,current)).All(ok => ok);
+
         internal bool MatchesOwner(SqlEstimateIdentityOriginal? identity,string key) =>
-            identity is not null && Command.ProvesPreparedPrice(identity,key,Command.Field,out _,bulk:IsBulk);
+            identity is not null && Command.ProvesPreparedPrice(identity,key,Command.Field,out _,bulk:IsBulk,
+                allowPurchaseClear:!IsBulk && materialPrices is not null && Price is null) &&
+            (IsBulk || Command.Field!=SqlPositionNumericField.PurchasePrice || materialPrices is null || Command.MatchesIndependentEstimateGroupOwner(identity,key));
 
         // The prepared journal route has proved the complete selector again at its terminal native read.
         // A later member quantity may borrow that exact confirmed group prefix, never a quick display pair.
@@ -294,7 +310,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 next.Intent.ClientSessionId!=Command.Intent.ClientSessionId || next.Intent.OperationId==Command.Intent.OperationId ||
                 !ConfirmedMemberBasis(identity,key,cells,result,after.PositionId,out var before,out var sale) ||
                 !SqlPlainPositionRead.SameIdentity(before.Identity,after.Identity) || !next.Changes(0).Price.Expected.Equals(before.Value) ||
-                before.Value.Value is not double old || after.Value.Value is not double desired || Amount is not decimal amount ||
+                before.Value.Value is not double old || after.Value.Value is not double desired || Amount is not decimal amount || Price is not decimal price ||
                 !cells.TryGetValue((after.PositionId,"work_price"),out var work) || work.Field!=SqlPositionNumericField.WorkPrice ||
                 work.Value.Value is not null && !(work.Value.Value is double w && w>=0 && w<=(double)NumberText.MaxNumber) ||
                 !cells.TryGetValue((after.PositionId,"area_manual"),out var area) || area.Field!=SqlPositionNumericField.ManualArea || area.Value.Value is not null ||
@@ -305,9 +321,11 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             // Same canonical per-line amount as the existing group projection, never qty*group price.
             return new(this,next,after,new EstimateLeafProof(next,[sale,work,area]),
                 quantities.Sum(n=>Money.FromDouble((double)n.Value.Value!))-prior+q,
-                amount-Money.Amount(prior,Price)+Money.Amount(q,Price));
+                amount-Money.Amount(prior,price)+Money.Amount(q,price));
         }
 
+        // Retain the former standalone witness if the new exact FIFO proof
+        // cannot be captured. It never grants a medium group FIFO marker.
         internal static PreparedEstimateGroup? From(SqlPurchasePriceKeyCommand command, SqlEstimateIdentityOriginal identity, string key) =>
             command.ProvesPreparedPrice(identity,key,SqlPositionNumericField.PurchasePrice,out var price) ? new(command,price,[]) : null;
 
@@ -315,13 +333,23 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             string key, EstimateDocument document, decimal displayed, IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> cells)
         {
             if (!command.IsOwnedFinancialSelection || cells is not System.Collections.ObjectModel.ReadOnlyDictionary<(long,string),SqlScopedNumericCell>) return null;
-            if (command.Field != SqlPositionNumericField.PurchasePrice)
-                return FromMoney(command,identity,key,document,displayed,cells,bulk:true);
+            return command.Field == SqlPositionNumericField.PurchasePrice
+                ? FromPurchase(command,identity,key,document,displayed,cells,bulk:true)
+                : FromMoney(command,identity,key,document,displayed,cells,bulk:true);
+        }
+
+        internal static PreparedEstimateGroup? FromPurchase(SqlPurchasePriceKeyCommand command, SqlEstimateIdentityOriginal identity,
+            string key, EstimateDocument document, decimal displayed, IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> cells,
+            bool bulk = false)
+        {
             if (document.ContractId != identity.Owner.ContractId || document.Locked || document.MoneyFromStages ||
-                !command.ProvesPreparedPrice(identity,key,command.Field,out var price,bulk:true)) return null;
+                !command.ProvesPreparedPrice(identity,key,SqlPositionNumericField.PurchasePrice,out var price,bulk,allowPurchaseClear:!bulk) ||
+                bulk && cells is not System.Collections.ObjectModel.ReadOnlyDictionary<(long,string),SqlScopedNumericCell>) return null;
             var ids = command.PositionIds.ToHashSet();
-            // The purchasing column has no monetary effect. Do not copy the
-            // budget through the money calculator or infer mixed values from its label.
+            // The purchasing column has no monetary effect. Retain the exact
+            // native plan cells for the bounded FIFO, not a second sale image.
+            // The standalone bulk route keeps its existing amount witness.
+            var plans = bulk ? null : new SqlScopedNumericCell[ids.Count];
             var seen = new HashSet<long>();
             decimal amount = 0m;
             foreach (var row in document.PositionsInOrder.Where(r => ids.Contains(r.Id)))
@@ -330,23 +358,24 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 if (!seen.Add(row.Id) || row.SystemId != root.System || row.Name != (root.Name.Value as string) ||
                     row.Unit != (root.Unit.Value as string) || row.IsSub || row.IsAreaSummary || row.OutOfKp || row.ParentPositionId.HasValue ||
                     !cells.TryGetValue((row.Id,"purchase_price"),out var own) || !Displays(own.Value,row.PurchasePrice) ||
-                    own.Field != command.Field || own.FormulaEvidence.Value is not null ||
-                    !command.Changes(i).Price.Expected.Equals(own.Value) || !command.MatchesAmountDependency(i,own,cells) ||
-                    row.Amount != Money.Amount(row.Qty,row.Price)) return null;
+                    !command.MatchesPreparedPurchase(i,own,cells) ||
+                    bulk && row.Amount != Money.Amount(row.Qty,row.Price)) return null;
                 try { if (SqlFormulaKeyEvidence.ReadSelected(root.Formulas,["purchase_price"])["purchase_price"].Value is not null) return null; }
                 catch (InvalidDataException) { return null; }
-                amount += row.Amount;
+                if (plans is not null) plans[i] = own;
+                if (bulk) amount += row.Amount;
             }
-            if (seen.Count != ids.Count || amount != displayed) return null;
-            // Direct purchase is allowed on signed KP; this specific prepared
-            // bulk route is not. Bind that permission into this command and its inverse.
+            if (seen.Count != ids.Count || bulk && amount != displayed) return null;
+            // Direct purchase is allowed on signed KP; the prepared group
+            // routes are not. Bind that permission into this command and its inverse.
             var original = command.Intent;
             var unlocked = new SqlWriteExpectation(new(SqlWriteEntity.Contract,document.ContractId,"locked"),SqlWriteValue.From(false));
             var guardedIntent = new SqlWriteIntent(original.OperationId,original.ClientSessionId,original.Kind,original.Changes,
                 original.Expectations.Append(unlocked),original.AtomicGroupId,original.ProtocolEpoch);
             var guarded = new SqlPurchasePriceKeyCommand(command.originals,guardedIntent,command.Field,command.displayGroup,
                 command.FixtureNonce,preparedGroupMoney:true);
-            return new PreparedEstimateGroup(guarded,price,[]) { bulkSource = cells };
+            if (!bulk && !guarded.MatchesIndependentEstimateGroupOwner(identity,key)) return null;
+            return new PreparedEstimateGroup(guarded,price,[],prices:plans) { bulkSource = bulk ? cells : null };
         }
 
         internal static PreparedEstimateGroup? FromMoney(SqlPurchasePriceKeyCommand command, SqlEstimateIdentityOriginal identity,
@@ -357,7 +386,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             var work = field == SqlPositionNumericField.WorkPrice;
             if (field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkPrice) || work && document.SmrMode != "pos" ||
                 document.ContractId != identity.Owner.ContractId || document.Locked || document.MoneyFromStages || document.RoundRows is null ||
-                !command.ProvesPreparedPrice(identity,key,field,out var price,bulk) || (decimal)(double)price != price) return null;
+                !command.ProvesPreparedPrice(identity,key,field,out var uniform,bulk) || uniform is not decimal price || (decimal)(double)price != price) return null;
             var ids = command.PositionIds.ToArray();
             var wanted = ids.ToHashSet();
             var members = document.PositionsInOrder.Where(r => wanted.Contains(r.Id)).ToArray();
@@ -413,11 +442,12 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             native.Value is double value && value >= 0 && value <= (double)NumberText.MaxNumber && Money.FromDouble(value) == displayed;
     }
 
-    private bool ProvesPreparedPrice(SqlEstimateIdentityOriginal identity, string key, SqlPositionNumericField field, out decimal price, bool bulk = false)
+    private bool ProvesPreparedPrice(SqlEstimateIdentityOriginal identity, string key, SqlPositionNumericField field, out decimal? price,
+        bool bulk = false,bool allowPurchaseClear = false)
     {
-        price = 0m;
+        price = null;
         if (bulk != IsOwnedFinancialSelection || field != SqlPositionNumericField.WorkPrice && originals.Length <= MaxInteractivePurchaseMembers ||
-            !TryGetEstimateGroupPrice(field, bulk ? MaxOwnedPositions : SqlPurchasePriceWriteCommand.MaxPositions, out price) ||
+            !TryGetEstimateGroupPrice(field, bulk ? MaxOwnedPositions : SqlPurchasePriceWriteCommand.MaxPositions, out price,allowPurchaseClear) ||
             !MatchesPreparedOwner(identity,key)) return false;
         var desired = Changes(0).Price.Desired;
         for (var i = 1; i < originals.Length; i++)
@@ -448,9 +478,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         return true;
     }
 
-    private bool TryGetEstimateGroupPrice(SqlPositionNumericField field, int limit, out decimal price)
+    private bool TryGetEstimateGroupPrice(SqlPositionNumericField field, int limit, out decimal? price,bool allowPurchaseClear = false)
     {
-        price = 0m;
+        price = null;
         if (!(field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice ||
                 field == SqlPositionNumericField.WorkPrice && limit != MaxInteractivePurchaseMembers) || Field != field || displayGroup?.Mode != SqlCostGroupMode.EstimateSame ||
             originals.Length < 2 || originals.Length > limit || Intent.AtomicGroupId is null ||
@@ -459,10 +489,11 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         {
             if (originals[i].Identity is not { ParentId: null, StageSourceId: null, ComponentNumeric: false } ||
                 originals[i].Identity.ObjectId != originals[0].Identity.ObjectId ||
-                Changes(i) is not { Formula: { Expected.Value: null, Desired.Value: null }, Price.Desired.Value: double native })
-                return false;
+                Changes(i) is not { Formula: { Expected.Value: null, Desired.Value: null }, Price.Desired.Value: null or double } change ||
+                change.Price.Desired.Value is null && !(allowPurchaseClear && field==SqlPositionNumericField.PurchasePrice)) return false;
             // Group presentation compares the reader's decimals, not the editor text.
-            var displayed = Money.FromDouble(native);
+            // A cleared plan is genuinely NULL, not a projected zero sale rate.
+            decimal? displayed = change.Price.Desired.Value is double native ? Money.FromDouble(native) : null;
             if (i != 0 && displayed != price) return false;
             price = displayed;
         }
@@ -486,6 +517,13 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             if (!MatchesSaleQuantity(i,frozen[i],current)) return false;
         return true;
     }
+
+    private bool MatchesPreparedPurchase(int index, SqlScopedNumericCell plan,
+        IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> current) =>
+        Field==SqlPositionNumericField.PurchasePrice && plan.Field==Field && !plan.GroupMaterialPriceOnly &&
+        Changes(index).Price.Expected.Equals(plan.Value) && Changes(index).Formula!.Expected.Equals(plan.FormulaEvidence) &&
+        current.TryGetValue((plan.PositionId,"purchase_price"),out var observed) && !observed.GroupMaterialPriceOnly &&
+        MatchesAmountDependency(index,plan,current);
 
     private bool MatchesSaleQuantity(int index, SqlScopedNumericCell qty,
         IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> current) =>
@@ -852,16 +890,17 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             intent.AtomicGroupId is not null && displayGroup is { Mode: SqlCostGroupMode.EstimateSame, IsOwnedEstimateColor: false } &&
             originals.Length >= 2 && originals.All(o => o.Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false }) &&
             !markup && !materialsPriceClear;
-        // A 9–32 sale is eligible only after the existing prepared-money
-        // worker proved it and selected its terminally journalled adapter.
-        // Ordinary unprepared medium groups are not interactive FIFO inputs.
-        var preparedSeriesSale=preparedGroupMoney && field==SqlPositionNumericField.SalePrice &&
-            originals.Length is >MaxInteractivePurchaseMembers and <=SqlPurchasePriceWriteCommand.MaxPositions &&
-            originals.Select((_,i)=>Changes(i).Price).All(c=>c.Expected.Value is double old && double.IsFinite(old) &&
-                c.Desired.Value is double next && double.IsFinite(next));
+        // A 9–32 price is eligible only after the worker proved the actual
+        // native group and selected its terminally journalled adapter.
+        var preparedSeriesPrice=preparedGroupMoney && originals.Length is >MaxInteractivePurchaseMembers and <=SqlPurchasePriceWriteCommand.MaxPositions &&
+            (field==SqlPositionNumericField.SalePrice && originals.Select((_,i)=>Changes(i).Price).All(c=>
+                c.Expected.Value is double old && double.IsFinite(old) && c.Desired.Value is double next && double.IsFinite(next)) ||
+             field==SqlPositionNumericField.PurchasePrice && intent.Expectations.Contains(new SqlWriteExpectation(
+                new(SqlWriteEntity.Contract,originals[0].Identity.ContractId,"locked"),SqlWriteValue.From(false))) &&
+                originals.Select((_,i)=>Changes(i).Price).All(c=>NativePlanOperand(c.Expected) && NativePlanOperand(c.Desired)));
         var literalEstimateGroup = ownedEstimateFormulaGroup &&
             field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) &&
-            (originals.Length<=MaxInteractivePurchaseMembers || preparedSeriesSale) && displayGroup is {IsOwnedSummary:false,IsOwnedMaterials:false} &&
+            (originals.Length<=MaxInteractivePurchaseMembers || preparedSeriesPrice) && displayGroup is {IsOwnedSummary:false,IsOwnedMaterials:false} &&
             intent.Expectations.Contains(displayGroup.Evidence) && !directMaterialsPrice && clipboardTargets is null &&
             originals.Select((o,i)=>o.Identity is {EstimateScalarOnly:false,StageSourceId:null,NumericOwner:null,NoteOwner:null} &&
                 Changes(i) is {Formula:{Expected.Value:null,Desired.Value:null},Price:{Expected.Value:null or double,Desired.Value:null or double}}).All(x=>x);
@@ -1696,19 +1735,28 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         IEnumerable<long> displayedIds,IEnumerable<long> fullIds,string? supplier=null) =>
         IsIndependentSummaryNumericGroup && displayGroup!.MatchesOwnedSummaryNumericSelection(mode,system,name,unit,displayedIds,fullIds,supplier);
 
-    // Only independent absolute fields can share one immutable Summary
-    // selector. Opposite planning-work rates own different scalar keys;
-    // two material prices still contend on the physical formulas map.
+    // Only independent native fields can share one immutable Summary selector.
+    // Opposite absolute work rates own different scalar keys; two material
+    // prices still contend on the physical formulas map.
     internal bool CanComposeIndependentSummaryGroupWith(SqlPurchasePriceKeyCommand other) =>
         IsIndependentSummaryNumericGroup && other.IsIndependentSummaryNumericGroup &&
-        // Markup may share the FIFO with a disjoint selector, never the same
-        // cohort: its exact unchanged work_cost is part of the native intent.
-        !HasMarkupCostDependency && !other.HasMarkupCostDependency && Field!=other.Field &&
-        Intent.OperationId!=other.Intent.OperationId && Intent.ClientSessionId==other.Intent.ClientSessionId &&
+        // A markup reads unchanged work_cost. Only a proved ordered material
+        // key may share this cohort, never another work rate or markup.
+        (!HasMarkupCostDependency || other.IsOrderedSummaryMaterialPrice) &&
+        (!other.HasMarkupCostDependency || IsOrderedSummaryMaterialPrice) && Field!=other.Field &&
+        Intent.OperationId!=other.Intent.OperationId && Intent.AtomicGroupId!=other.Intent.AtomicGroupId &&
+        Intent.ClientSessionId==other.Intent.ClientSessionId &&
         Intent.ProtocolEpoch==other.Intent.ProtocolEpoch && FixtureNonce==other.FixtureNonce &&
         displayGroup!.Evidence==other.displayGroup!.Evidence && originals.Length==other.originals.Length &&
         !scope.ConflictsWith(other.scope) && originals.Select((o,i)=>
-            SqlPlainPositionRead.SameIdentity(o.Identity,other.originals[i].Identity)).All(x=>x);
+            SqlPlainPositionRead.SameIdentity(o.Identity,other.originals[i].Identity)).All(x=>x) &&
+        IndependentGroupTargets(other);
+
+    private bool IndependentGroupTargets(SqlPurchasePriceKeyCommand other)
+    {
+        var written=new HashSet<SqlWriteTarget>();var reads=new HashSet<SqlWriteTarget>();
+        return IndexIndependentTargets(Intent,written,reads) && IndexIndependentTargets(other.Intent,written,reads);
+    }
 
     // The existing typed input parser accepts constants and arithmetic only:
     // NumberText cannot evaluate a row/cell reference, power or foreign text.
@@ -1870,12 +1918,15 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             }
             if(cohorts.TryGetValue(writer.displayGroup!.Evidence,out var group))
             {
-                if(includeOrderedMaterialPrices && writer.IsOrderedSummaryMaterialPrice && group.All(prior=>prior.IsOrderedSummaryMaterialPrice))
+                if(includeOrderedMaterialPrices && writer.IsOrderedSummaryMaterialPrice)
                 {
-                    // Each field follows its latest native preimage, not all
-                    // historical values of that field in this exact selector.
-                    if(group.GroupBy(prior=>prior.Field).Any(field=>!writer.FollowsOwnedSummaryGroup(field.Last())) ||
-                        group.Any(prior=>prior.Intent.OperationId==writer.Intent.OperationId || prior.Intent.AtomicGroupId==writer.Intent.AtomicGroupId))return null;
+                    // Chain only the ordered material keys. Every work rate
+                    // remains an actual independently proved FIFO member,
+                    // including markup's unchanged native work_cost witness.
+                    if(group.Where(prior=>prior.IsOrderedSummaryMaterialPrice).GroupBy(prior=>prior.Field)
+                            .Any(field=>!writer.FollowsOwnedSummaryGroup(field.Last())) ||
+                        group.Any(prior=>prior.Intent.OperationId==writer.Intent.OperationId || prior.Intent.AtomicGroupId==writer.Intent.AtomicGroupId ||
+                            !prior.IsOrderedSummaryMaterialPrice && !writer.CanComposeIndependentSummaryGroupWith(prior)))return null;
                 }
                 else if(group.Any(prior=>!writer.CanComposeIndependentSummaryGroupWith(prior)))return null;
                 group.Add(writer);

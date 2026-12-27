@@ -393,13 +393,44 @@ public partial class EstimateView
             (command is null || command.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true}) :
             UnitMaterialNumber(field,number?.Field) && (command is null || UnitMaterialWriter(field,command)));
 
-    private CrossNoteAdmission? CrossTabNoteEditor(ScopedCellBurst burst,object row,long id,string? field,string mode)
+    // Only the already observed warm note-only prefix owns this read lease.
+    private CrossNoteOffer? JoinedNoteReadOwner(ScopedCellBurst burst,bool requireTarget=false) =>
+        NavigableCellTab is {Mode:"materials",CrossNote:{AcceptedPrefix:not null} offer} tab &&
+        ReferenceEquals(tab.Burst,burst) && ReferenceEquals(tab,offer.Tab) &&
+        (requireTarget?_visibleEstimateMode is ("estimate" or "summary"):_visibleEstimateMode is ("materials" or "estimate" or "summary")) &&
+        ReferenceEquals(offer.AcceptedPrefix,CurrentKpMaterialNotePrefix(burst,confirmed:true)) && offer.Owner()?offer:null;
+
+    private bool JoinedNoteReadbackAvailable(ScopedCellBurst burst,CrossNoteOffer offer) =>
+        burst.SupersededOwnRead is null && _inputReadback is {JoinedTarget:null} lease &&
+        ReferenceEquals(lease.JoinedNoteOffer,offer) && ReferenceEquals(lease.Burst,burst) && lease.Count==burst.Accepted.Count &&
+        (lease.Mode==offer.Tab.Mode || lease.Mode==_visibleEstimateMode && lease.Visit==_scopedEstimateVisit) &&
+        ReferenceEquals(lease.Cells,_scopedCells) && ReferenceEquals(lease.Queue,_scopedQueue) && ReferenceEquals(lease.Observed,_scopedFeedCursor) &&
+        CanContinueInputReadback(lease.Request,lease.Read,burst,joinedRead:offer);
+
+    private bool JoinedNoteReadbackRetired(ScopedCellBurst burst,CrossNoteOffer offer,object row,long id,string? field,string mode) =>
+        field=="price" && burst.SupersededOwnRead is {JoinedTarget:{} target} lease &&
+        ReferenceEquals(lease.JoinedNoteOffer,offer) && ReferenceEquals(lease.Burst,burst) && lease.Count==burst.Accepted.Count &&
+        target.Mode==mode && ReferenceEquals(target.Row,row) && target.Position==id && InputVisitCurrent(lease) &&
+        ReferenceEquals(target.Number,MixedRootNumber(mode,id,field)) && ReferenceEquals(offer,JoinedNoteReadOwner(burst,requireTarget:true));
+
+    private bool TryContinueJoinedNoteReadback(object row,long id,string? field,string mode)
     {
-        if(_refreshing || _reloadCancellation is not null || burst.SupersededOwnRead is not null ||
-            NavigableCellTab is not {Navigated:true,CrossNote:{} offer} tab || !ReferenceEquals(tab.Burst,burst) ||
+        if(field!="price" || _scopedCellBurst is not {} burst ||
+            CrossTabNoteEditor(burst,row,id,field,mode,readingOwn:true) is not {Number:{} native} admission ||
+            _inputReadback is not {} lease || !JoinedNoteReadbackAvailable(burst,admission.Offer) || !admission.Current())return false;
+        lease.JoinedTarget=(mode,_scopedEstimateVisit,row,id,native);
+        return RetireScopedInputReadback(lease);
+    }
+
+    private CrossNoteAdmission? CrossTabNoteEditor(ScopedCellBurst burst,object row,long id,string? field,string mode,bool readingOwn=false)
+    {
+        if(NavigableCellTab is not {Navigated:true,CrossNote:{} offer} tab || !ReferenceEquals(tab.Burst,burst) ||
             !ReferenceEquals(offer.Tab,tab) || burst.CrossNotesJoined!=(offer.AcceptedPrefix is not null) ||
             offer.AcceptedPrefix is {} prefix && (field!="price" || prefix.Inputs.Any(p=>p.Position==id)) || tab.Mode==mode || mode!=_visibleEstimateMode || mode is not ("estimate" or "materials" or "summary") ||
             id==offer.First.Id || !offer.FirstCurrent() || field is null || mode=="estimate" && field=="purchase_price")return null;
+        bool ReadState()=>readingOwn ? JoinedNoteReadbackAvailable(burst,offer) :
+            !_refreshing && _reloadCancellation is null && (burst.SupersededOwnRead is null || JoinedNoteReadbackRetired(burst,offer,row,id,field,mode));
+        if(!ReadState())return null;
         var note=field==OrdinaryRootNoteField(mode)?MixedRootNote(mode,id):null;
         var number=field is ("qty" or "price" or "purchase_price")?MixedRootNumber(mode,id,field):null;
         if(offer.Native.Command.Adapter is SqlPurchasePriceKeyCommand && note is null)return null;
@@ -445,7 +476,7 @@ public partial class EstimateView
                 native.Qty==peer.Source.Qty && native.UPrice==peer.Source.Price && native.Plan==peer.Source.PurchasePrice &&
                 summary.CostUnitRaw==SummaryMoneyDisplay.Unit(native.UCost,false,false,forceMissing:native.NoCost).Raw;
         }
-        bool Current()=>!_refreshing && _reloadCancellation is null && mode==_visibleEstimateMode && ReferenceEquals(tab,NavigableCellTab) &&
+        bool Current()=>ReadState() && mode==_visibleEstimateMode && ReferenceEquals(tab,NavigableCellTab) &&
             offer.FirstCurrent() && (note is not null?ReferenceEquals(note,MixedRootNote(mode,id)):ReferenceEquals(number,MixedRootNumber(mode,id,field))) && RowCurrent();
         return Current()?new(offer,id,field,note,number,Current):null;
     }

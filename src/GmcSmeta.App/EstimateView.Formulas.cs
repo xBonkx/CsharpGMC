@@ -126,8 +126,7 @@ public partial class EstimateView
             origin.Nonce!=_scopedReadNonce || origin.Connection!=_sqlConnectionString || origin.Session!=_scopedSession ||
             (origin.GroupFifo is {} owner
                 ? owner.Row.IsGroup
-                    ? origin.Ids.Length<2 || origin.Ids.Length>(Field(origin.Column)=="price"?SqlPurchasePriceWriteCommand.MaxPositions:
-                        SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers) || origin.Ids.Any(memberId=>memberId<=0) ||
+                    ? origin.Ids.Length<2 || origin.Ids.Length>SqlPurchasePriceWriteCommand.MaxPositions || origin.Ids.Any(memberId=>memberId<=0) ||
                         Field(origin.Column) is not ("price" or "purchase_price")
                     : origin.Ids.Length!=1 || origin.Ids[0]<=0 || Field(origin.Column) is not ("qty" or "price" or "purchase_price")
                 : origin.Ids is not [var singleId] || singleId<=0 || Field(origin.Column) is not ("qty" or "price" or "work_price")))return false;

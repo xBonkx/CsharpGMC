@@ -119,7 +119,8 @@ public partial class EstimateView
         SqlWriteFeedCursor? requiredDisplayed = null, SqlWriteFeedCursor? requiredObserved = null,
         SqlWriteFeedCursor? attachFloor = null, CellReadback? sparse = null,
         Action<EstimateDocument, DocRow, SqlWriteFeedCursor>? openingReady = null, Func<CancellationToken,Task>? beforeSnapshot = null,
-        (SqlWritePreparedCommand Command,SqlWriteReceipt Receipt,bool HistoryOwnerCurrent)? isolatedFirstSupplier=null)
+        (SqlWritePreparedCommand Command,SqlWriteReceipt Receipt,bool HistoryOwnerCurrent)? isolatedFirstSupplier=null,
+        (SqlWritePreparedCommand Command,SqlWriteReceipt Receipt,bool HistoryOwnerCurrent)? isolatedMaterialsScalar=null)
     {
         var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,_contractId,_estimate?.MoneyFromStages==true);
         var displayedFinancial = _scopedEstimateFinancial; // capture before entering the Snapshot worker
@@ -148,7 +149,8 @@ public partial class EstimateView
         var literalSession = _scopedSession;
         var confirmedReadback = _scopedConfirmedReadback;
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pendingReadback =
-            confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) : isolatedFirstSupplier;
+            confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) :
+                isolatedFirstSupplier ?? isolatedMaterialsScalar;
         var pending = pendingReadback?.Command;
         var capturedWorkHistory=CaptureConfirmedSelectedHistoryRead(displayedFinancial,requiredDisplayed,pendingReadback);
         var mixedSupplierKinds=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlMaterialSupplierCreateCommand {IsSummaryMixed:true}} &&
@@ -183,7 +185,7 @@ public partial class EstimateView
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
         // The isolated supplier retains a real FIFO receipt and the same
         // single addressed-read policy. No map or history transfer.
-        var hasCellReadbacks = _scopedCellReadbacks.Count != 0 && isolatedFirstSupplier is null;
+        var hasCellReadbacks = _scopedCellReadbacks.Count != 0 && isolatedFirstSupplier is null && isolatedMaterialsScalar is null;
         var sameRowMixed = _scopedCellBurst is {Running:false,SupersededOwnRead:{Count:1} lease,
             Accepted:[var mixHead,var mixTail]} fifo && mixHead.Id==mixTail.Id &&
             (SqlEstimateIdentityCommand.IsPlainTextNumberField(mixHead.Field) && mixTail.Field is ("name" or "unit") ||
@@ -2541,6 +2543,8 @@ public partial class EstimateView
                                   SqlPurchasePriceKeyCommand {IsIndependentEstimateNumericGroup:true}) ||
                               exactSummaryGroups && loaded.SummaryGroupProof?.MaterialsScalars==true &&
                                   cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentMaterialsLaneScalar:true} ||
+                              cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentMaterialsLaneScalar:true,IsDirectExistingMaterialsPrice:true} &&
+                                  loaded.MaterialFactMarkupReadbackOperation==cell.Receipt.OperationId ||
                               loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt)));
             TraceRequiredReadback(matches?"verify_fifo_exact":"verify_fifo_refused",forced:true);
             _scopedCellReadbacks.Clear();
