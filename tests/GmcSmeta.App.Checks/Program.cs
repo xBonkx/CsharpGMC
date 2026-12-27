@@ -33,6 +33,7 @@ internal static class Program
         if (args is ["--s01-owned-fixed-stage-opening-check",var fixedStageManifest,var fixedStageMode]) return OwnedFixedStageOpeningChecks.Run(fixedStageManifest,fixedStageMode);
         if (args is ["--s01-owned-ordinary-mixed-burst-check",var ordinaryBurstManifest]) return RuntimePhysicalInputChecks.RunOwnedOrdinaryMixedBurst(ordinaryBurstManifest);
         if (args is ["--company-supplier-menu-check"]) return CompanySupplierMenuChecks.Run();
+        if (args is ["--runtime-independent-material-price-parity-check"]) return RuntimeIndependentMaterialPriceParityChecks.Run();
         if (args is ["--runtime-finalqa-kp-copy-check"]) return RuntimeFinalQaKpCopyChecks.Run();
         if (args is ["--runtime-finalqa-excel-admission-check"]) return RuntimeFinalQaExcelAdmissionChecks.Run();
         if (args is ["--runtime-finalqa-kp-export-gate-check",var exportManifest]) return RuntimeFinalQaKpExportGateChecks.Run(exportManifest);
