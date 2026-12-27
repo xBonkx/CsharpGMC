@@ -50,6 +50,7 @@ internal static class Program
         if(args is ["--final-qa-ks-filters-check",var ksFiltersManifest]) return RuntimeKsVolumeFinalQaChecks.RunFilters(ksFiltersManifest);
         if(args is ["--final-qa-ks-samegroups-check",var ksSameGroupsManifest]) return RuntimeKsVolumeFinalQaChecks.RunSameGroups(ksSameGroupsManifest);
         if(args is ["--final-qa-ks-history-check",var ksHistoryManifest]) return RuntimeKsVolumeFinalQaChecks.RunHistory(ksHistoryManifest);
+        if(args is ["--final-qa-ks-linked-member-check",var ksLinkedMemberManifest]) return RuntimeKsVolumeFinalQaChecks.RunLinkedMember(ksLinkedMemberManifest);
         if (args is ["--final-qa-document-history-check", var documentHistoryManifest]) return RuntimeFinalQaDocumentHistoryChecks.Run(documentHistoryManifest);
         if (args is ["--final-qa-procurement-read-check", var procurementReadManifest]) return RuntimeFinalQaProcurementReadChecks.Run(procurementReadManifest);
         if (args is ["--final-qa-procurement-request-cancel-check", var requestManifest, var requestMode] && requestMode is ("baseline" or "fixed")) return RuntimeFinalQaProcurementRequestCancelChecks.Run(requestManifest,requestMode=="fixed");

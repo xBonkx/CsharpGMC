@@ -25,9 +25,10 @@ namespace GmcSmeta.App.Checks;
 internal static class RuntimeTvinsSummaryWorkInputChecks
 {
     internal const string Flag="GMC_INPUT_TVINS_SUMMARY_WORK_ONLY";
-    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag) is "1" or "natural" or "filtered";
+    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag) is "1" or "natural" or "filtered" or "filtered-profile";
     private static bool NaturalRequested=>Environment.GetEnvironmentVariable(Flag)=="natural";
-    private static bool FilteredRequested=>Environment.GetEnvironmentVariable(Flag)=="filtered";
+    private static bool FilteredRequested=>Environment.GetEnvironmentVariable(Flag) is "filtered" or "filtered-profile";
+    private static bool FilteredProfileRequested=>Environment.GetEnvironmentVariable(Flag)=="filtered-profile";
     // Two separately pinned single-use fixtures; no caller-supplied identity.
     private sealed record Fixture(string Database,string Deployment,Guid DatabaseGuid,Guid Epoch,string Marker);
     private static readonly Fixture HeldFixture=new("GmcSmetaPilot_Test_Dot_FinalQA_ContextTvinsWork_20261227A","45699ac1ea23435fa21b58792803038f",
@@ -37,7 +38,10 @@ internal static class RuntimeTvinsSummaryWorkInputChecks
     // Separate immutable target: only the reviewed pure-system-filter control.
     private static readonly Fixture FilteredFixture=new("GmcSmetaPilot_Test_Dot_FinalQA_ContextTvinsWorkFiltered_20261227B","3d11291e7db344b7a705f8ac60b9dee4",
         Guid.Parse("c72876ba-4545-4c3a-9572-ed43355b1c1a"),Guid.Parse("6004800c-57b9-4232-8009-708fa2bd1732"),"finalQAContextTvinsWorkFilteredB-attempt.json");
-    private static Fixture Reviewed=>FilteredRequested?FilteredFixture:NaturalRequested?NaturalFixture:HeldFixture;
+    // Separate one-use profiling target, never reuse the verified fixed B.
+    private static readonly Fixture FilteredProfileFixture=new("GmcSmetaPilot_Test_Dot_FinalQA_ContextTvinsWorkFiltered_20261227C","15f9a40129c94adbb46616a9674b185d",
+        Guid.Parse("d6be7026-7f7a-4db9-80b1-9746e8feb38c"),Guid.Parse("649e8b26-9e36-43ca-9ba9-6ba87d525747"),"finalQAContextTvinsWorkFilteredC-attempt.json");
+    private static Fixture Reviewed=>FilteredProfileRequested?FilteredProfileFixture:FilteredRequested?FilteredFixture:NaturalRequested?NaturalFixture:HeldFixture;
     private static string Database=>Reviewed.Database;
     private static string Deployment=>Reviewed.Deployment;
     private static Guid DatabaseGuid=>Reviewed.DatabaseGuid;
@@ -197,33 +201,48 @@ internal static class RuntimeTvinsSummaryWorkInputChecks
             return leaves&&heading&&footer&&painted==6&&filter;
         }
         bool physicalSelection=false,typedAttempt=false;
-        TextBox? TryOpenEditor(long id,string first,DataGridColumn? targetColumn=null)
+        TextBox? TryOpenEditor(long id,string first,DataGridColumn? targetColumn=null,RuntimeLargeSummaryWorkInputChecks.GestureProbe? probe=null)
         {
             var selectedColumn=targetColumn??column;
             physicalSelection=false;typedAttempt=false;
-            var row=Row(id);grid.ScrollIntoView(row,selectedColumn);grid.UpdateLayout();var cell=ScopedEnterHarness.VisibleCell(grid,row,selectedColumn);
+            EstimateView.SummaryRow row;using(probe?.Phase("row_lookup"))row=Row(id);
+            if(probe is not null)probe.TargetVisible(ScopedEnterHarness.VisibleCell(grid,row,selectedColumn) is not null);
+            using(probe?.Phase("scroll_into_view"))grid.ScrollIntoView(row,selectedColumn);
+            using(probe?.Phase("update_layout"))grid.UpdateLayout();
+            DataGridCell? cell;using(probe?.Phase("cell_lookup"))cell=ScopedEnterHarness.VisibleCell(grid,row,selectedColumn);
             if(cell is null){if(FilteredRequested)return null;throw new InvalidOperationException("actual cell not mounted "+id);}
-            GridEditingChecks.Click(cell,1);
+            using(probe?.Phase("click"))GridEditingChecks.Click(cell,1);
             physicalSelection=!cell.IsEditing&&ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,selectedColumn);
             if(!physicalSelection){if(FilteredRequested)return null;Need(false,"single click missed "+id);}
-            typedAttempt=true;var typed=GridEditingChecks.TypeAtCell(cell,first);var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
-            return typed.Handled&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==first?editor:null;
+            typedAttempt=true;
+            using(probe?.Phase("typing_route"))
+            {
+                var typed=GridEditingChecks.TypeAtCell(cell,first);var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
+                return typed.Handled&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==first?editor:null;
+            }
         }
-        TextBox OpenEditor(long id,string first,DataGridColumn? targetColumn=null)=>TryOpenEditor(id,first,targetColumn)??
+        TextBox OpenEditor(long id,string first,DataGridColumn? targetColumn=null,RuntimeLargeSummaryWorkInputChecks.GestureProbe? probe=null)=>TryOpenEditor(id,first,targetColumn,probe)??
             throw new InvalidOperationException("first digit refused "+id+" "+State());
-        double Gesture(long id,string text,out double editorMs,long previousEnter=0,DataGridColumn? targetColumn=null)
+        double Gesture(long id,string text,out double editorMs,long previousEnter=0,DataGridColumn? targetColumn=null,
+            RuntimeLargeSummaryWorkInputChecks.GestureProbe? probe=null,RuntimeSummaryWorkColdProfile? profile=null)
         {
             var selectedColumn=targetColumn??column;
-            var start=Stopwatch.GetTimestamp();var editor=OpenEditor(id,text[..1],selectedColumn);editorMs=Stopwatch.GetElapsedTime(previousEnter==0?start:previousEnter).TotalMilliseconds;
-            var result=FinishEditor(id,text,editor,selectedColumn);
+            var start=Stopwatch.GetTimestamp();var editor=OpenEditor(id,text[..1],selectedColumn,probe);editorMs=Stopwatch.GetElapsedTime(previousEnter==0?start:previousEnter).TotalMilliseconds;
+            var result=FinishEditor(id,text,editor,selectedColumn,probe,profile);
             Need(result.Accepted,"Enter not accepted "+id+" "+State());return result.Elapsed;
         }
-        (double Elapsed,bool Accepted) FinishEditor(long id,string text,TextBox editor,DataGridColumn selectedColumn)
+        (double Elapsed,bool Accepted) FinishEditor(long id,string text,TextBox editor,DataGridColumn selectedColumn,
+            RuntimeLargeSummaryWorkInputChecks.GestureProbe? probe=null,RuntimeSummaryWorkColdProfile? profile=null)
         {
-            if(text.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor,text[1..]));
+            if(text.Length>1)using(probe?.Phase("remaining_composition"))TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor,text[1..]));
             Need(editor.Text==text,"actual editor composition differs");var row=Row(id);int commits=0;bool cancelled=false;
             void End(object? _,DataGridCellEditEndingEventArgs args){if(ReferenceEquals(args.Row.Item,row)&&ReferenceEquals(args.Column,selectedColumn)&&args.EditAction==DataGridEditAction.Commit){commits++;cancelled|=args.Cancel;}}
-            grid.CellEditEnding+=End;var watch=Stopwatch.StartNew();try{ScopedEnterHarness.Enter(grid);}finally{grid.CellEditEnding-=End;}
+            using var coldCommit=profile?.ObserveCommit(grid,row,
+                grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsSystemHeader&&r.SystemId==row.SystemId),
+                grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsTotalRow));
+            grid.CellEditEnding+=End;coldCommit?.Begin();var watch=Stopwatch.StartNew();
+            try{using(probe?.Phase("enter_route"))ScopedEnterHarness.Enter(grid,probe is null?null:probe.RecordPhase);}
+            finally{coldCommit?.Finish();grid.CellEditEnding-=End;}
             return (watch.Elapsed.TotalMilliseconds,commits==1&&!cancelled&&GridEditInteraction.EditingCellContent(grid) is null);
         }
         bool ExactCommand(SqlWritePreparedCommand cmd,int index,bool inverse=false)
@@ -256,6 +275,9 @@ internal static class RuntimeTvinsSummaryWorkInputChecks
         int FilteredPair()
         {
             Need(ExactFrame(0),"initial filtered leaves, heading, footer or tiles differ; no write");
+            // Instantiates only the existing buffered observer/JIT counters.
+            // No app editor, calculator or layout method is warmed here.
+            var profile=FilteredProfileRequested?new RuntimeSummaryWorkColdProfile():null;
             bool bOpened=false,bAccepted=false,aImmediate=false,frameImmediate=false,pendingAtB=false,bSelected=false,bTyped=false,directPairBeforeAck=false;double bEditorMs=0,bEnterMs=0;
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var tx=conn.BeginTransaction(IsolationLevel.Serializable))
             {
@@ -267,15 +289,23 @@ internal static class RuntimeTvinsSummaryWorkInputChecks
                             AND p.work_cost=1300 AND p.work_sell IS NULL;
                         """,conn,tx);hold.Parameters.AddWithValue("@id",A);hold.Parameters.AddWithValue("@doc",Document);hold.Parameters.AddWithValue("@sys",FilterSystem);hold.CommandTimeout=5;
                     Need(Convert.ToInt64(hold.ExecuteScalar(),CultureInfo.InvariantCulture)==A,"exact first filtered raw NULL root lock missing");
-                    var firstRow=Row(A);double aEnterMs=Gesture(A,"123",out var firstEditorMs);long enterReturned=Stopwatch.GetTimestamp();
+                    var firstRow=Row(A);double aEnterMs,firstEditorMs;long enterReturned;
+                    using(var aProbe=profile?.Gesture(grid,A,"work_sell",0))
+                    {
+                        aEnterMs=Gesture(A,"123",out firstEditorMs,probe:aProbe,profile:profile);enterReturned=Stopwatch.GetTimestamp();
+                    }
                     aImmediate=firstRow.PreviewWorkSellText==SummaryMoneyDisplay.Unit(123m,false,false).Text;
                     pendingAtB=S("_scopedWritePending") is true||page.HasUnsettledCacheWrites;
                     // No Dispatcher wait, SQL query or diagnostic gate between A and this one real first digit.
-                    var editor=TryOpenEditor(B,"2",column);bEditorMs=Stopwatch.GetElapsedTime(enterReturned).TotalMilliseconds;
-                    bOpened=editor is not null;bSelected=physicalSelection;bTyped=typedAttempt;
-                    if(editor is not null)
+                    // The optional observer is buffered; no phase logging while SQL is held.
+                    using(var bProbe=profile?.Gesture(grid,B,"work_sell",1))
                     {
-                        var result=FinishEditor(B,"234",editor,column);bEnterMs=result.Elapsed;bAccepted=result.Accepted;
+                        var editor=TryOpenEditor(B,"2",column,bProbe);bEditorMs=Stopwatch.GetElapsedTime(enterReturned).TotalMilliseconds;
+                        bOpened=editor is not null;bSelected=physicalSelection;bTyped=typedAttempt;
+                        if(editor is not null)
+                        {
+                            var result=FinishEditor(B,"234",editor,column,bProbe,profile);bEnterMs=result.Elapsed;bAccepted=result.Accepted;
+                        }
                     }
                     if(!bAccepted&&GridEditInteraction.EditingCellContent(grid) is not null)
                     {
@@ -311,6 +341,14 @@ internal static class RuntimeTvinsSummaryWorkInputChecks
                 Receipt(History(false)[^1],i,true);NativeImage(left,count*2-left);finalFrame&=ExactFrame(left);
             }
             Need(ops.Count==count*2,"exact own native filtered work receipts missing");
+            if(profile is not null)
+            {
+                // Print only at terminal, after native/Undo verification. Phase
+                // scopes are inclusive and diagnostic overhead is not a clean
+                // latency benchmark. The existing StartupTrace records SQL ACK.
+                profile.Report();
+                Console.WriteLine("TVINS_FILTERED_WORK_PROFILE actual_filtered_owner=true phases_buffered=true no_app_prewarm=true native_ack_separate=true");
+            }
             bool pass=pendingAtB&&bSelected&&bTyped&&bAccepted&&directPairBeforeAck&&aImmediate&&frameImmediate&&finalFrame;
             Console.WriteLine($"TVINS_SUMMARY_WORK_FILTERED_RESULT pending_at_B={pendingAtB} exact_direct_pair_before_ack={directPairBeforeAck} B_selected={bSelected} B_typed={bTyped} B_editor={bOpened} B_enter={bAccepted} A_immediate={aImmediate} frame_immediate={frameImmediate} final_frames={finalFrame} native_restore=true procurement_unchanged=true graph_cells={graph.Cells.Count} receipts={ops.Count} pass={pass}");
             return pass?0:1;
