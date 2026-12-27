@@ -44,6 +44,7 @@ internal static class Program
         if(args is ["--final-qa-ks-volume-check", var ksVolumeManifest]) return RuntimeKsVolumeFinalQaChecks.Run(ksVolumeManifest);
         if(args is ["--final-qa-ks-progress-check", var ksProgressManifest]) return RuntimeKsVolumeFinalQaChecks.RunProgress(ksProgressManifest);
         if(args is ["--final-qa-ks-group-requisites-check", var ksGroupManifest]) return RuntimeKsVolumeFinalQaChecks.RunGroupRequisites(ksGroupManifest);
+        if (args is ["--final-qa-document-history-check", var documentHistoryManifest]) return RuntimeFinalQaDocumentHistoryChecks.Run(documentHistoryManifest);
         if (args is ["--runtime-native-del-check"]) return RuntimeNativeDelChecks.Run();
         if (args is ["--runtime-native-del-preflight-check"]) return RuntimeNativeDelChecks.Run(readOnly:true);
         if (args is ["--final-qa-active-attachment-menu-check", var activeAttachmentManifest]) return RuntimeArchivedAttachmentMenuChecks.RunSuppliedActive(activeAttachmentManifest);
