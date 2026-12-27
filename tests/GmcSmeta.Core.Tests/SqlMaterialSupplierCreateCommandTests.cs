@@ -113,7 +113,9 @@ public sealed class SqlMaterialSupplierCreateCommandTests
     public void SingletonComponentFirstAssignmentBindsParentInSnapshotIntentAndTerminalRead()
     {
         var supplier = Source("GmcSmeta.App", "EstimateView.Materials.Supplier.cs");
-        Assert.Contains("projectFirstComponentAssignment: projectFirstAssignment", supplier);
+        Assert.Contains("projectFirstComponentAssignment:projectFirstAssignment", supplier);
+        Assert.Contains("projectFirstComponentAssignment:projectFirstAssignment,projectFirstCompanyAssignment:true", supplier);
+        Assert.Contains("projectFirstCompanyAssignment: projectFirstAssignment && companyFirstHint", supplier);
         Assert.Contains("SqlMaterialSupplierCreateCommand.CreateComponentByName", supplier);
         Assert.Contains("SqlMaterialSupplierCreateCommand.CreateComponent(", supplier);
         Assert.Contains("selection is [{ IsGroup: false }]", supplier);
