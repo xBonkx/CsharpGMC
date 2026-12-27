@@ -1,3 +1,10 @@
+## S-01 - 27.12 - Шестая пачка: скидка, транспорт, реквизиты, узкий SQL и ранний footer
+
+- A1908 accepted: fresh strict unsigned КС-2 2500, first native footer visible=True во всех 3 modes, first visible10+4, tail≤64, exact final/cancel/replace PASS. First real frame 978.1/478.8/482.2ms; linked/other modes отдельно.
+- A1909: System membership TOP100001→5 for exact 4 roots incl hidden, no supplier join or large name payload, native owner/epoch/UTF16 guards preserved. Actual fresh 2500 WPF+SQL A68.82/B4.93ms, second accepted before ACK, direct lock/6 tiles/native graph, own save/Undo four receipts PASS. First Enter over 50ms, grant not captured; don't claim latency solved.
+- A1910–A1912: standalone final-discount shared rounding/payable, ordinary Materials transport shared native article projection + six tiles, КП title/tooltip existing pending header overlay; controlled WPF before ACK and refusal/unknown/owner failure PASS. Full native linked/2500/two-client remain open.
+- Observer actual read-only 3-position KP: first 499.3/ready1103.9ms in fresh no-grant-sample run; another fresh 757.1/27591ms, exact journal/checkpoint 0→0; 115 RESOURCE_SEMAPHORE samples (requested45816KB, blocker0, query hash 0x10847CD69CEA7278, 263-char unclassified statement, compiled Sort+Hash/5015 estimated rows/8177B). Three poll errors; large not reached. Identify source before optimizing; not a full trace or memory-grant resolution.
+- Common Release 0 errors/600 warnings; Core 99/99 after test-only fixture correction (scalar work fields have no formula); strict Pilot 0/1; actual groups & KS PASS. Product +394/-63 lines, no new write lane or release/version. Disk C: exhausted during local merge; 17 own temporary QA copies moved to D:, source/DB retained.
 ## S-01 - 27.12 - Пятая пачка: комплектующие, независимые СМР, native КС-2, общий снимок
 
 - A1905: strict actual WPF/SQL ordinary component pair across two parents, two retained procurement IDs, exact untouched peer, own Save/Undo 5→7, negative selection and linked owner refused. Existing typed writer/captured positive evidence preserved.

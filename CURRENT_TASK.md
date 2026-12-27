@@ -1,5 +1,7 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 14:08 - A1908 accepted native footer; A1909 narrow system SQL + actual two groups/Undo, A1910–A1912 discount/transport/title controlled WPF PASS. Release 0/600, Core 99/99, full 2500+/linked/two clients still open; first Enter 68.82ms. [S1_START](docs/S1_START.md). Релиз не выпускался.
+
 - 27.12 13:44 - A1905–A1908: component batch WPF/SQL Save/Undo, disjoint filtered SMR 2 Enter before ACK 46.32/33.38ms + two own Save/Undo, native unsigned KS-2 2500 viewport+4/64 and cancellation PASS; shared indexed snapshot Core PASS. Release 0/600, Core190/190, StageTrash latest PASS. Остаток: ранний footer, 11.9MB group membership query, arbitrary >2500 witnesses и семь phase audit операций. [S1_START](docs/S1_START.md). Релиз не выпускался.
 
 - 27.12 13:24 - Четвёртый проход A1901–A1904, final Release 0/599, Core 241/241, actual final WPF/SQL new-name Save/Undo/Redo и ordinary mixed Save/Undo PASS. 2508 bounded absence и sparse 10k Core PASS. СМР group FIFO candidate excluded: strict v3 both common gates true, first Enter 44.45ms, physical held SQL wait not reached, journal0, second not proven. [S1_START](docs/S1_START.md). Релиз не выпускался.

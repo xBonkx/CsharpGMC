@@ -3328,6 +3328,18 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 - [ ] **A1907 Итоги → Сводная: один индексированный нативный opening snapshot - CODE READY.** Reuse existing CostSummaryAmounts.TryPrepareIndexedSnapshot with exact same immutable source/checkpoint: 10000 rows 2 indexed copies→1, 1 financial fold, same native row refs and canonical parity. Core exact true/false, changed owner/DB/cursor/version/epoch/history/kinds/lock/cancel refusal PASS; incomplete proof stays canonical fallback. Actual provider memory/SQL counts separate.
 
-<a id="s01-accept-a1908"></a>
+<a id="s01-accept-a1909"></a>
 
-- [ ] **A1908 КС-2: первое реальное отображение unsigned native 2500 - PASS bounded scenario.** Fresh strict LocalDB GmcSqlConcur_29b2c6de, own document/agreement/unsigned act and signed peer, zero journal+exact checkpoint. Complete: first visible11 +4 mounted15, first frame1117.5ms, appended2487 in <=64 Dispatcher portions, final exact native sheet/footer, normal editor after complete. Replace: first577.3ms, 0 tail; cancel first1443.9ms, 0 tail, both exact. Real Rendering and all 3 modes PASS; first_footer_visible=False remains explicitly open; linked/other SMR and physical latency separately.
+- [ ] **A1909 Сводная: узкий native full-system membership вместо общего scan - CODE READY.** Exact owned System only: TOP min(100001, full count+1) (4→5 cap), native full membership incl hidden, epoch/system/owner, UTF16 4096 guard + no supplier JOIN/large name/key payload; old selectors/guards fallback unchanged. Core 21 new cases + retained proofs PASS; fresh strict WPF+SQL GmcSqlConcur_6b52130e 2500 rows, A68.82/B4.93ms, direct LCK_M_U, both admitted and exact leaf/heading/footer/6 tiles preACK, 2 saves +2 own inverse/full native and mounted graph PASS. Exact cached plan stats not captured; grant reduction and broad p95 ≤50ms not proven.
+
+<a id="s01-accept-a1910"></a>
+
+- [ ] **A1910 Итоговая скидка: exact ordinary standalone Сводная - CODE READY.** Warm unfiltered same owner/checkpoint, shared SqlContractDiscountCommand.ProjectStandaloneDiscount and existing discount FIFO/own Undo/Redo; exact payable/discount tooltip only, gross/cost/rows untouched. Controlled WPF held confirm/reject/unknown/zero/displaced all PASS and Core rounding; native 2500+/linked/two-client separate.
+
+<a id="s01-accept-a1911"></a>
+
+- [ ] **A1911 Транспорт: обычные Материалы, шесть видимых сумм до ACK - CODE READY.** Existing typed transport article writer and ScopedMoneyImage/MaterialsProjection/MaterialsFillTiles, no new queue or mutable snapshot. Exact native witness retains rows/systems; controlled WPF confirms six labels, reject/unknown/stale owner rollback, no SQL replay. Real SQL/linked/stage/parent and two clients separately.
+
+<a id="s01-accept-a1912"></a>
+
+- [ ] **A1912 Реквизиты КП: title/tooltip до ACK - CODE READY.** Existing phase label overlay and scoped contract header FIFO, same owner only; new title does not mutate authoritative document/tree/navigation; retain draft on refusal, clear on unknown, checked confirmation. Controlled WPF PASS held/prepare/reject/unknown/confirmed/signed/linked refusal. Real SQL 2500+ and two clients separately.
