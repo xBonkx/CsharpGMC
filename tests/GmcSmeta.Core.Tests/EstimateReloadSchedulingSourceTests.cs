@@ -22,7 +22,19 @@ public sealed class EstimateReloadSchedulingSourceTests
     public void Audit2500ReusesStageRowsRestoresEscapeAndPreparesGroupsOffDispatcher()
     {
         var grid = ReadApp("EstimateView.xaml.cs");
-        Assert.Contains("Reconcile(previousRows, est.Rows, allowReuse: true,\n                    ordinarySale:OrdinarySalePublication<EstimateRow>.OpeningAccessor(est))", grid);
+        Assert.Contains("Reconcile(previousRows, est.Rows, allowReuse: true,\n                    ordinarySale:OrdinarySalePublication<EstimateRow>.OpeningAccessor(est),\n                    retainedPrice:CaptureDeferredPriceOverlay(est,scopedInsert,request))", grid);
+        var deferred=ReadApp("EstimateView.DeferredFinancialCell.cs");
+        Assert.Contains("!ReferenceEquals(handoff.Loaded,read)||!ReferenceEquals(read.Estimate,document)",deferred);
+        Assert.Contains("!ReferenceEquals(read.ScopedCursor,_scopedCursor)||!ReferenceEquals(read.Financial,_scopedEstimateFinancial)",deferred);
+        Assert.Contains("!handoff.Tail.Row.OwnsPendingPriceEdit(token)",deferred);
+        Assert.Contains("!tail.Reservation.MatchesRebase(basis.Original,document,document.Rows[old.SortKey],handoff.Prior)",deferred);
+        var index=ReadApp("EstimateRowViewIndex.cs");
+        Assert.Contains("ReferenceEquals(exact.Row,previous[i])&&ReferenceEquals(exact.Next,sources[i])?exact.Edit:null",index);
+        Assert.Contains("previous[i].TryReuseAuthoritative(sources[i],ordinarySale?.Invoke(sources[i]),price)",index);
+        var row=ReadApp("EditableEstimateRow.cs");
+        Assert.Contains("retainedPrice is not null&&!OwnsPendingPriceEdit(retainedPrice)",row);
+        Assert.Contains("_pricePreview?.OwnsPaint(token,false)==true",row);
+        Assert.Contains("(retainedPrice is null||!OwnsPendingPriceEdit(retainedPrice))&&_pricePreview?.Clear() == true",row);
         Assert.DoesNotContain("_inlineStagesOn && !deleteReadback", grid);
         Assert.Contains("cancelled.TryReuseAuthoritative(cancelled.Source)", ReadApp("EstimateView.Cells.cs"));
         var graph = ReadApp("EstimateView.FinancialGraph.cs");
@@ -155,7 +167,12 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("!TryFinishScopedCostEditorForReadback()", refresh);
         Assert.DoesNotContain("_reloadTimer.Start();", refresh);
         Assert.True(refresh.IndexOf("await ReloadDocumentAsync();", StringComparison.Ordinal) > exit);
-        Assert.Contains("if (acquired) _reloadLock.Release();\n            if (_reloadCancellation is null) _reloadTimer.Wake();", source);
+        Assert.Contains("if (acquired) _reloadLock.Release();\n            FinishDeferredFinancialReadback(request,token);\n            if (_reloadCancellation is null) _reloadTimer.Wake();", source);
+        var continuation=ReadApp("EstimateView.DeferredFinancialCell.cs");
+        Assert.Contains("handoff.Request!=request",continuation);
+        Assert.Contains("if(!handoff.Published)return Refuse(\"not_published\");",continuation);
+        Assert.Contains("if(!Current()||_scopedWritePending||_reloadCancellation is not null||_refreshing)",continuation);
+        Assert.Contains("if(!ScopedIdentityHandoffReady())return Refuse(\"not_own_dispatch\");",continuation);
         Assert.Matches(@"grid\.RowEditEnding \+= \(_, _\) =>\s*\{\s*_reloadTimer\.Wake\(\);", source);
     }
 
