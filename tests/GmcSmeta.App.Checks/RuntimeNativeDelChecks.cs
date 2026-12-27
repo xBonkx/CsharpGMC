@@ -2,6 +2,8 @@ using System.Data;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -9,12 +11,14 @@ using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Demo;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
 
-// Real routed Del and own Undo/Redo on one separately reviewed local test family.
+// Real routed Del and own Undo/Redo on an explicitly reviewed test family or
+// a fresh nonce-owned named bulk fixture handed off by StageTrash Pilot.
 // This diagnostic neither discovers nor seeds candidates, injects a writer, retries
 // a command, or changes any runtime-admission decision. A consumed marker survives
 // every outcome (including failures) so no uncertain gesture can be repeated.
@@ -26,11 +30,19 @@ internal static class RuntimeNativeDelChecks
     private const string Deployment = "949fa3f092154359ae7cc3d5181783cd";
     private const string Evidence = @"D:\GMC-S01-Dot-Cache-20261226\release-native-del-evidence";
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
-    private sealed record Scope(int Document,long Parent,long Target,long Peer,long System,long Procurement)
-    { internal bool Child => Parent!=0; }
+    private sealed record BulkFixture(string Nonce,Guid DatabaseGuid,string Server,SqlWriteFeedCursor Cursor,long JournalRows,
+        long SecondTarget,long MiddlePeer,long FamilyParent,long FamilyChild,long FamilySibling);
+    private sealed record Scope(int Document,long Parent,long Target,long Peer,long System,long Procurement,BulkFixture? Bulk=null)
+    {
+        internal bool Child => Parent!=0;
+        internal Guid ProtocolEpoch=>Bulk?.Cursor.ProtocolEpoch??Epoch;
+        internal long[] Targets=>Bulk is {} b?[Target,b.SecondTarget]:[Target];
+        internal long[] Family=>Bulk is {} b?[b.FamilyParent,b.FamilyChild,b.FamilySibling,Target,b.MiddlePeer,b.SecondTarget,Peer]:
+            Child?[Parent,Target,Peer]:[Target,Peer];
+    }
     private sealed record Journal(byte[] Hash, int Version, byte Outcome, byte[]? Receipt, byte[]? Artifact);
     private sealed record Image(SqlWriteFeedCursor Cursor, Dictionary<long, Dictionary<string, object?>> Rows,
-        Dictionary<long, Dictionary<string, object?>> Procurement, Dictionary<Guid, Journal> Journal);
+        Dictionary<long, Dictionary<string, object?>> Procurement, Dictionary<Guid, Journal> Journal,long? TotalJournal);
 
     private static void Need(bool condition, string phase)
     {
@@ -81,13 +93,49 @@ internal static class RuntimeNativeDelChecks
         return (cs, scope);
     }
 
-    private static string Marker(Scope scope) => Path.Combine(Evidence,$"{DatabaseGuid:N}-{Epoch:N}-{scope.Document}-{scope.Target}.consumed");
+    // Only the fresh StageTrash Pilot can export this handoff. Reconstruct the
+    // canonical LocalDB transport from its exact provenance, not a supplied
+    // connection string. Its initial checkpoint/journal must remain unchanged.
+    private static (string Connection,Scope Scope) VerifyBulkRequest(string path)
+    {
+        Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES" && Env("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1" &&
+            Environment.GetEnvironmentVariable("GMC_NATIVE_DEL")!="1","exclusive_fresh_bulk_fixture");
+        using var manifest=JsonDocument.Parse(File.ReadAllText(path));
+        var m=manifest.RootElement;
+        string Read(string key)=>m.GetProperty(key).GetString()??"";
+        long Number(string key)=>m.GetProperty(key).GetInt64();
+        var nonce=Read("Nonce");var db=Read("Database");var instance=Read("Instance");var server=Read("ServerIdentity");
+        var guid=m.GetProperty("DatabaseGuid").GetGuid();var epoch=Guid.ParseExact(Read("Epoch"),"N");
+        Need(Read("Status")=="PASS" && Read("FixtureProfile")=="named-kp-bulk-del-wpf-v1" &&
+            Regex.IsMatch(instance,@"\AGmcSqlConcur_[0-9a-f]{8}\z",RegexOptions.CultureInvariant) &&
+            SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) && db=="GmcSmetaPilot_SqlConcur_"+nonce[..12] &&
+            guid!=Guid.Empty && epoch!=Guid.Empty && server.Length>0 && Number("JournalRows")>=0,"exact_exported_fixture");
+        var checkpoint=new SqlWriteFeedCursor(epoch,Number("Checkpoint"),Number("TrackingStart"),checked((int)Number("JournalTable")));
+        var scope=new Scope(checked((int)Number("Document")),0,Number("Target"),Number("Peer"),Number("System"),0,
+            new(nonce,guid,server,checkpoint,Number("JournalRows"),Number("SecondTarget"),Number("MiddlePeer"),
+                Number("Parent"),Number("Child"),Number("Sibling")));
+        Need(scope.Document>0 && scope.System is >0 and <=int.MaxValue && scope.Family.Length==7 &&
+            scope.Family.Distinct().Count()==7 && scope.Family.All(id=>id is >0 and <=int.MaxValue) &&
+            !File.Exists(Marker(scope)),"exact_fresh_bulk_selection");
+        var cs=new SqlConnectionStringBuilder{DataSource=@"(localdb)\"+instance,InitialCatalog=db,IntegratedSecurity=true,
+            Encrypt=false,Pooling=false,Enlist=false,ConnectRetryCount=0}.ConnectionString;
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        return (cs,scope);
+    }
+
+    private static string Marker(Scope scope) => scope.Bulk is {} bulk?
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"GMC-Smeta-Demo","CSharp",
+            "owned-s01-reports",bulk.Nonce,$"native-del-{bulk.DatabaseGuid:N}-{bulk.Cursor.ProtocolEpoch:N}-{scope.Document}.consumed"):
+        Path.Combine(Evidence,$"{DatabaseGuid:N}-{Epoch:N}-{scope.Document}-{scope.Target}.consumed");
     private static void Consume(Scope scope, Guid session)
     {
-        Directory.CreateDirectory(Evidence);
-        using var file = new FileStream(Marker(scope), FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        var bytes = System.Text.Encoding.ASCII.GetBytes(FormattableString.Invariant(
-            $"doc={scope.Document} parent={scope.Parent} target={scope.Target} peer={scope.Peer} system={scope.System} procurement={scope.Procurement} session={session:D}\n"));
+        var marker=Marker(scope);
+        Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+        using var file = new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        var record=scope.Bulk is null?FormattableString.Invariant(
+            $"doc={scope.Document} parent={scope.Parent} target={scope.Target} peer={scope.Peer} system={scope.System} procurement={scope.Procurement} session={session:D}\n"):
+            FormattableString.Invariant($"doc={scope.Document} targets={string.Join(",",scope.Targets)} peer={scope.Peer} system={scope.System} session={session:D}\n");
+        var bytes=System.Text.Encoding.ASCII.GetBytes(record);
         file.Write(bytes);
         file.Flush(flushToDisk: true);
     }
@@ -97,14 +145,48 @@ internal static class RuntimeNativeDelChecks
         var previousProfile = EstimateUiSettings.CheckProfileDirectory;
         Application? app = null;
         MainWindow? window = null;
+        SqlStrictMetaRevGuard? guard=null;
         try
         {
-            var (connection, scope) = VerifyRequest(readOnly);
-            var target = new SqlRuntimeInstallTarget(connection,Environment.MachineName,Database,DatabaseGuid);
-            using (var check = new SqlConnection(target.ConnectionString))
-            { check.Open(); target.RequireIdentity(check); }
-            using var lease = SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(connection,Deployment,Epoch,default).GetAwaiter().GetResult();
-            Need(lease.Documents.SingleOrDefault(d => d.Id == scope.Document) is { Kind:"kp", Locked:false, IsStage:false, StageRest:false, IsKpArchived:false, BaseContractId:null },
+            var manifest=Environment.GetEnvironmentVariable("GMC_NATIVE_DEL_BULK_MANIFEST");
+            Need(manifest is null || !readOnly,"bulk_fixture_requires_explicit_gesture_entry");
+            var (connection,scope)=manifest is null?VerifyRequest(readOnly):VerifyBulkRequest(manifest);
+            SqlWorkspaceStartupAdmission.OwnedStartupLease Launch()
+            {
+                if(scope.Bulk is not {} bulk)
+                {
+                    var target=new SqlRuntimeInstallTarget(connection,Environment.MachineName,Database,DatabaseGuid);
+                    using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
+                    return SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(connection,Deployment,Epoch,default).GetAwaiter().GetResult();
+                }
+                Environment.SetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION",connection);
+                Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");
+                Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
+                Environment.SetEnvironmentVariable(SqlStrictMetaRevGuard.Switch,"1");
+                guard=SqlStrictMetaRevGuard.BeginOwned(connection,bulk.Nonce);
+                using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,bulk.Nonce))
+                using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+                {
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,bulk.Nonce);
+                    Need(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default).IsSameCompletedCheckpoint(bulk.Cursor),"exported_checkpoint");
+                    using var cmd=new SqlCommand("""
+                        SELECT CONVERT(nvarchar(128),@@SERVERNAME),database_guid,(SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations)
+                        FROM sys.database_recovery_status WHERE database_id=DB_ID();
+                        """,conn,tx){CommandTimeout=10};
+                    using(var r=cmd.ExecuteReader())
+                        Need(r.Read()&&r.GetString(0)==bulk.Server&&r.GetGuid(1)==bulk.DatabaseGuid&&r.GetInt64(2)==bulk.JournalRows &&
+                            !r.Read()&&!r.NextResult(),"exported_server_database_and_journal");
+                    tx.Commit();
+                }
+                var launch=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForLaunchAsync(connection,bulk.Nonce,scope.ProtocolEpoch,default).GetAwaiter().GetResult();
+                Need(launch.Cursor.IsSameCompletedCheckpoint(bulk.Cursor),"fresh_startup_checkpoint");
+                DemoMode.ConfigureOwnedProcess(launch);
+                return launch;
+            }
+            using var lease=Launch();
+            var doc=lease.Documents.SingleOrDefault(d=>d.Id==scope.Document);
+            Need(doc is {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null} &&
+                (scope.Bulk is null || doc is {CompanyId:null,Positions:7,LegalIdentity:{AgreementId:null,AnnexNumber:""}}),
                 "exact_ordinary_document");
             var profile = Path.Combine(Path.GetTempPath(), "gmc-native-del-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(profile); EstimateUiSettings.CheckProfileDirectory = profile;
@@ -112,6 +194,7 @@ internal static class RuntimeNativeDelChecks
             app = Program.CreateApplication(); GridEditInteraction.Install();
             window = new MainWindow(lease) {WindowState=WindowState.Normal,ShowActivated=false,ShowInTaskbar=false,Left=-10000,Top=-10000,
                 Width=1500,Height=900,WindowStartupLocation=WindowStartupLocation.Manual};
+            if(scope.Bulk is not null){window.Left=0;window.Top=0;window.ShowActivated=true;}
             window.InitializeWorkspaceNavigation(); window.Show();
             var init=window.InitializeWorkspaceAsync(offerRetry:false);
             Program.PumpUntil(()=>init.IsCompleted,"native Del workspace"); Need(init.GetAwaiter().GetResult(),"workspace");
@@ -121,6 +204,8 @@ internal static class RuntimeNativeDelChecks
                 !p.HasUnsettledCacheWrites && !p.NestedCacheAsyncInProgress && p.CacheRowWeight>0 &&
                 typeof(EstimateView).GetField("_initialEstimateOpening",Private)!.GetValue(p) is null,"native Del document");
             RunFamily((EstimateView)host.Content,window,connection,lease.Nonce,scope,readOnly);
+            Need(guard is null || !File.Exists(guard.ReportPath),"strict_meta_rev_blocked");
+            if(scope.Bulk is not null)Console.WriteLine("PASS s1_named_kp_bulk_routed_del_cancel_own_undo_redo_undo_native_exact strict_meta_rev_blocked=0");
             return 0;
         }
         catch (Exception ex)
@@ -133,7 +218,7 @@ internal static class RuntimeNativeDelChecks
         finally
         {
             try { window?.Close(); app?.Shutdown(); }
-            finally { EstimateUiSettings.CheckProfileDirectory = previousProfile; }
+            finally {guard?.Dispose();EstimateUiSettings.CheckProfileDirectory = previousProfile;}
         }
     }
 
@@ -154,20 +239,24 @@ internal static class RuntimeNativeDelChecks
         var floor=Field("_scopedCursor") as SqlWriteFeedCursor;
         ReportPreflight("initial_state");
         Need(session!=Guid.Empty && !Unsafe() && Idle() && Field("_estimate") is EstimateDocument {Locked:false,MoneyFromStages:false,NativePositionOrders:not null} doc && doc.ContractId==scope.Document &&
-            floor is {IsPartial:false} && floor.ProtocolEpoch==Epoch && Field("_scopedEstimateIdentity") is SqlEstimateIdentityOriginal tree &&
-            tree.Nonce==nonce && tree.Owner is {Kind:"kp",Form:"",Locked:false,StageOf:null,AgreementId:null,BaseContractId:null,AnnexNumber:""} && tree.Owner.ContractId==scope.Document &&
+            floor is {IsPartial:false} && floor.ProtocolEpoch==scope.ProtocolEpoch && Field("_scopedEstimateIdentity") is SqlEstimateIdentityOriginal tree &&
+            tree.Nonce==nonce && tree.Owner is {Kind:"kp",Locked:false,StageOf:null,AgreementId:null,BaseContractId:null,AnnexNumber:""} &&
+            tree.Owner.Form==(scope.Bulk is null?"":"kp") && (scope.Bulk is null || tree.Owner.CompanyId is null) && tree.Owner.ContractId==scope.Document &&
             History("_scopedUndo").Length==0 && History("_scopedRedo").Length==0,"clean_mounted_owner");
         var before=ReadImage(connection,nonce,scope,session);
-        Need(floor!.IsSameCompletedCheckpoint(before.Cursor) && before.Journal.Count==0,"exact_initial_checkpoint");
+        Need(floor!.IsSameCompletedCheckpoint(before.Cursor) && before.Journal.Count==0 &&
+            (scope.Bulk is not {} bulk || before.Cursor.IsSameCompletedCheckpoint(bulk.Cursor) && before.TotalJournal==bulk.JournalRows),
+            "exact_initial_checkpoint");
         RequireInitialFamily(before,scope);
-        EditableEstimateRow Selected()=>grid.Items.OfType<EditableEstimateRow>().Single(r=>!r.IsSystem && r.Id==scope.Target);
+        EditableEstimateRow[] SelectedRows()=>scope.Targets.Select(id=>grid.Items.OfType<EditableEstimateRow>().Single(r=>!r.IsSystem&&r.Id==id)).ToArray();
+        EditableEstimateRow Selected()=>SelectedRows()[0];
         bool Visible(long id)=>grid.Items.OfType<EditableEstimateRow>().Any(r=>!r.IsSystem&&r.Id==id);
-        bool RetainedVisible()=>Visible(scope.Peer)&&(!scope.Child||Visible(scope.Parent));
-        var targetRow=Selected();
-        Need(targetRow.IsSub==scope.Child && (scope.Child?targetRow.Source.ParentPositionId==scope.Parent:targetRow.Source.ParentPositionId is null) &&
-            targetRow.Source.SystemId==scope.System && RetainedVisible()&&!GridEditInteraction.HasPendingEdit(grid),"exact_visible_family");
+        bool RetainedVisible()=>Visible(scope.Peer)&&(!scope.Child||Visible(scope.Parent)) &&
+            (scope.Bulk is not {} b || Visible(b.MiddlePeer)&&Visible(b.FamilyParent));
+        Need(SelectedRows().All(row=>row.IsSub==scope.Child && (scope.Child?row.Source.ParentPositionId==scope.Parent:row.Source.ParentPositionId is null) &&
+            row.Source.SystemId==scope.System) && RetainedVisible()&&!GridEditInteraction.HasPendingEdit(grid),"exact_visible_family");
         var exactIdentity=(SqlEstimateIdentityOriginal)Field("_scopedEstimateIdentity")!;
-        foreach(var id in scope.Child?new[]{scope.Parent,scope.Target,scope.Peer}:new[]{scope.Target,scope.Peer})
+        foreach(var id in scope.Family)
         {
             var native=before.Rows[id];
             Need(exactIdentity.Rows.TryGetValue(id,out var selected) && selected.System==scope.System &&
@@ -175,7 +264,8 @@ internal static class RuntimeNativeDelChecks
                 selected.Name.MatchesNative(native["name"]) && selected.Quantity.MatchesNative(native["qty"]) &&
                 selected.Formulas.MatchesNative(native["formulas"]),"exact_native_UI_owner_basis");
         }
-        string name=string.IsNullOrWhiteSpace(targetRow.Source.Name)?"(без названия)":targetRow.Source.Name.Trim();
+        string DisplayName(EditableEstimateRow row)=>string.IsNullOrWhiteSpace(row.Source.Name)?"(без названия)":row.Source.Name.Trim();
+        var expectedNames=SelectedRows().OrderBy(row=>row.Source.SortKey).Select(DisplayName).ToArray();
         window.Activate();
         FocusPosition();
         RequireAdmission();
@@ -189,8 +279,12 @@ internal static class RuntimeNativeDelChecks
             grid.CurrentCell=new DataGridCellInfo(row,number);grid.SelectedItems.Clear();grid.SelectedItem=row;
             var cell=ScopedEnterHarness.VisibleCell(grid,row,number)??throw new InvalidOperationException("Native Del selected cell not realized");
             cell.Focus(); Keyboard.Focus(cell);
+            // Maintain normal extended rows selection with an actual focused
+            // cell anchor. Do not call the writer directly or select by names.
+            foreach(var other in SelectedRows().Skip(1))grid.SelectedItems.Add(other);
             var target=ContextMenuTarget.KeyboardCell(grid);
-            Need(target.IsValid && ReferenceEquals(target.Item,row) && grid.SelectedItems.Count==1 &&
+            Need(target.IsValid && ReferenceEquals(target.Item,row) && grid.SelectedItems.Count==scope.Targets.Length &&
+                grid.SelectedItems.OfType<EditableEstimateRow>().Select(r=>(long)r.Id).ToHashSet().SetEquals(scope.Targets) &&
                 ReferenceEquals(grid.SelectedItem,row) && !GridEditInteraction.HasPendingEdit(grid) && Keyboard.Modifiers==ModifierKeys.None,
                 "actual_keyboard_target");
         }
@@ -320,7 +414,7 @@ internal static class RuntimeNativeDelChecks
                     var cancel=modal.FindName("CancelButton") as Button;
                     var delete=(Button)modal.FindName("DeleteButton");
                     var names=((ItemsControl)modal.FindName("NamesList")).Items.Cast<object>().Select(x=>x as string).ToArray();
-                    Need(names.SequenceEqual(new[]{name}) && cancel is {IsDefault:true,IsCancel:true,IsEnabled:true,IsVisible:true} &&
+                    Need(names.SequenceEqual(expectedNames) && cancel is {IsDefault:true,IsCancel:true,IsEnabled:true,IsVisible:true} &&
                         !delete.IsDefault && delete.IsEnabled && delete.IsVisible,"exact_nondefault_confirmation");
                     answered=true;CostTabToolbarChecks.Click(confirm?delete:cancel!);
                     Console.WriteLine($"NATIVE_DEL_MODAL_ANSWER confirm={confirm}");
@@ -359,7 +453,8 @@ internal static class RuntimeNativeDelChecks
         var canceled=ReadImage(connection,nonce,scope,session);
         Need(before.Cursor.IsSameCompletedCheckpoint(canceled.Cursor) && SameRows(before.Rows,canceled.Rows) &&
             SameRows(before.Procurement,canceled.Procurement) && canceled.Journal.Count==0 && History("_scopedUndo").Length==0 &&
-            History("_scopedRedo").Length==0 && Visible(scope.Target),"cancel_no_write");
+            History("_scopedRedo").Length==0 && scope.Targets.All(Visible) && RetainedVisible() &&
+            canceled.TotalJournal==before.TotalJournal,"cancel_no_write");
         Console.WriteLine("NATIVE_DEL_CANCEL exact_no_write=true nondefault_confirm=true");
 
         var operations=new HashSet<Guid>();
@@ -371,26 +466,27 @@ internal static class RuntimeNativeDelChecks
             var (prepared,result)=steps[0];
             var command=prepared.Intent;
             Need(prepared.Adapter is SqlEstimateIdentityCommand {IsPositionRemoval:true} &&
-                SqlWriteReceipt.IsConfirmed(session,command,result) && !result.AlreadyRecorded && command.ProtocolEpoch==Epoch &&
-                command.Changes.Count==1 && command.Changes[0].Target==new SqlWriteTarget(SqlWriteEntity.Position,scope.Target,"position_deletion") &&
+                SqlWriteReceipt.IsConfirmed(session,command,result) && !result.AlreadyRecorded && command.ProtocolEpoch==scope.ProtocolEpoch &&
+                command.Changes.Select(c=>c.Target).SequenceEqual(scope.Targets.Select(id=>new SqlWriteTarget(SqlWriteEntity.Position,id,"position_deletion"))) &&
                 operations.Add(command.OperationId),"exact_unique_own_receipt");
             var receipt=result.Receipt!;
             var artifact=receipt.GeneratedIdentity;
-            var length=SqlWriteGeneratedIds.PayloadBytes(1);
+            var length=SqlWriteGeneratedIds.PayloadBytes(scope.Targets.Length);
             Need(artifact is not null && artifact.Length==length+33 && artifact[^1]==(deleted?0:1) &&
-                SqlWriteGeneratedIds.Decode(artifact[..length],new SqlWriteGeneratedIds.RequestIdentity(command),nonce,1).SequenceEqual(new[]{scope.Target}),
+                SqlWriteGeneratedIds.Decode(artifact[..length],new SqlWriteGeneratedIds.RequestIdentity(command),nonce,scope.Targets.Length).SequenceEqual(scope.Targets),
                 "receipt_artifact_native_id_and_state");
             var actual=ReadImage(connection,nonce,scope,session);
-            Need(actual.Journal.Count==count && operations.SetEquals(actual.Journal.Keys) &&
+            Need(actual.Journal.Count==count && (before.TotalJournal is null || actual.TotalJournal==before.TotalJournal+count) &&
+                operations.SetEquals(actual.Journal.Keys) &&
                 actual.Journal.TryGetValue(command.OperationId,out var stored) && stored.Version==1 && stored.Outcome==1 &&
                 stored.Hash.SequenceEqual(Convert.FromHexString(command.RequestFingerprint)) && stored.Receipt is not null &&
                 stored.Receipt.SequenceEqual(SqlWriteReceiptCodec.Encode(receipt)) && stored.Artifact is not null && stored.Artifact.SequenceEqual(artifact!),
                 "durable_exact_receipt_and_artifact");
-            var expectedRows=deleted?RemovedRows(before.Rows,scope.Target):before.Rows;
+            var expectedRows=deleted?RemovedRows(before.Rows,scope.Targets):before.Rows;
             var expectedProc=deleted&&scope.Procurement!=0?before.Procurement.Where(p=>p.Key!=scope.Procurement).ToDictionary():before.Procurement;
             Need(Field("_scopedCursor") is SqlWriteFeedCursor afterCursor && afterCursor.IsSameCompletedCheckpoint(actual.Cursor) &&
                 SameRows(expectedRows,actual.Rows)&&SameRows(expectedProc,actual.Procurement) &&
-                RetainedVisible()&&Visible(scope.Target)==!deleted,"native_order_family_procurement_and_UI");
+                RetainedVisible()&&scope.Targets.All(id=>Visible(id)==!deleted),"native_order_family_procurement_and_UI");
             Console.WriteLine($"NATIVE_DEL_TERMINAL pass=true deleted={deleted} own_receipts={count} operation={command.OperationId:D} native_exact=true");
         }
         Gesture(true); Terminal(true,1,"_scopedUndo");
@@ -421,25 +517,31 @@ internal static class RuntimeNativeDelChecks
     {
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+        if(scope.Bulk is not null)SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
         var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);
         using var cmd=new SqlCommand("""
-            SELECT contract_id FROM dbo.systems WHERE id=@system;
-            SELECT TOP(10001) p.* FROM dbo.positions p WHERE p.system_id=@system OR p.id IN(@root,@child,@sibling)
-                OR p.parent_id IN(@root,@child,@sibling) ORDER BY p.system_id,p.[order],p.id;
-            SELECT TOP(10001) q.* FROM dbo.procurement q WHERE q.position_id IN(@root,@child,@sibling) OR q.id=@procurement
+            SELECT contract_id,[order],parent_id,stage_sys_src FROM dbo.systems WHERE id=@system;
+            SELECT TOP(10001) p.* FROM dbo.positions p WHERE p.system_id=@system OR p.id IN(@root,@child,@sibling,@target2,@peer2,@familyParent,@familyChild,@familySibling)
+                OR p.parent_id IN(@root,@child,@sibling,@target2,@peer2,@familyParent,@familyChild,@familySibling) ORDER BY p.system_id,p.[order],p.id;
+            SELECT TOP(10001) q.* FROM dbo.procurement q WHERE q.position_id IN(@root,@child,@sibling,@target2,@peer2,@familyParent,@familyChild,@familySibling) OR q.id=@procurement
                 OR EXISTS(SELECT 1 FROM dbo.positions p WHERE p.id=q.position_id AND p.system_id=@system) ORDER BY q.id;
             SELECT TOP(5) operation_id,request_hash,receipt_version,outcome,
                 CASE WHEN DATALENGTH(receipt) BETWEEN 1 AND @max THEN receipt END,
                 CASE WHEN DATALENGTH(generated_identity)=@artifact THEN generated_identity END
             FROM dbo.gmc_write_operations WHERE client_session_id=@session;
-            """,conn,tx){CommandTimeout=15};
-        foreach(var (name,value) in new[]{("@system",scope.System),("@root",scope.Parent),("@child",scope.Target),("@sibling",scope.Peer),("@procurement",scope.Procurement)})
+            """+(scope.Bulk is null?"":"\nSELECT COUNT_BIG(*) FROM dbo.gmc_write_operations;"),conn,tx){CommandTimeout=15};
+        foreach(var (name,value) in new[]{("@system",scope.System),("@root",scope.Parent),("@child",scope.Target),("@sibling",scope.Peer),("@procurement",scope.Procurement),
+            ("@target2",scope.Bulk?.SecondTarget??scope.Target),("@peer2",scope.Bulk?.MiddlePeer??scope.Peer),
+            ("@familyParent",scope.Bulk?.FamilyParent??scope.Parent),("@familyChild",scope.Bulk?.FamilyChild??scope.Target),
+            ("@familySibling",scope.Bulk?.FamilySibling??scope.Peer)})
             cmd.Parameters.Add(name,SqlDbType.BigInt).Value=value;
         cmd.Parameters.Add("@session",SqlDbType.UniqueIdentifier).Value=session;
         cmd.Parameters.Add("@max",SqlDbType.Int).Value=SqlWriteReceiptCodec.MaxPayloadBytes;
-        cmd.Parameters.Add("@artifact",SqlDbType.Int).Value=SqlWriteGeneratedIds.PayloadBytes(1)+33;
+        cmd.Parameters.Add("@artifact",SqlDbType.Int).Value=SqlWriteGeneratedIds.PayloadBytes(scope.Targets.Length)+33;
         using var r=cmd.ExecuteReader();
-        Need(r.Read()&&Convert.ToInt64(r.GetValue(0))==scope.Document&&!r.Read()&&r.NextResult(),"native_system_owner");
+        Need(r.Read()&&Convert.ToInt64(r.GetValue(0))==scope.Document &&
+            (scope.Bulk is null || Convert.ToInt32(r.GetValue(1))==0 && r.IsDBNull(2) && r.IsDBNull(3)) &&
+            !r.Read()&&r.NextResult(),"native_system_owner");
         Dictionary<long,Dictionary<string,object?>> Rows()
         {
             var result=new Dictionary<long,Dictionary<string,object?>>();
@@ -453,13 +555,35 @@ internal static class RuntimeNativeDelChecks
         var rows=Rows();var procurement=Rows();var journal=new Dictionary<Guid,Journal>();
         while(r.Read())Need(journal.TryAdd(r.GetGuid(0),new((byte[])r.GetValue(1),r.GetInt32(2),r.GetByte(3),
             r.IsDBNull(4)?null:(byte[])r.GetValue(4),r.IsDBNull(5)?null:(byte[])r.GetValue(5)))&&journal.Count<=4,"bounded_session_journal");
-        Need(!r.NextResult(),"exact_results");r.Close();tx.Commit();return new(cursor,rows,procurement,journal);
+        long? total=null;
+        if(scope.Bulk is not null)
+        {
+            Need(r.NextResult()&&r.Read(),"total_journal");
+            total=SqlInteger.ReadInt64(r,0);Need(!r.Read(),"unambiguous_total_journal");
+        }
+        Need(!r.NextResult(),"exact_results");r.Close();tx.Commit();return new(cursor,rows,procurement,journal,total);
     }
 
     private static long Number(Dictionary<string,object?> row,string field)=>Convert.ToInt64(row[field]);
     private static void RequireInitialFamily(Image before,Scope scope)
     {
         var rows=before.Rows;
+        if(scope.Bulk is {} bulk)
+        {
+            Need(rows.Keys.SequenceEqual(scope.Family) && before.Procurement.Count==0 &&
+                rows.Values.All(p=>Number(p,"system_id")==scope.System && p["stage_src"] is null && !Convert.ToBoolean(p["out_of_kp"])) &&
+                rows.Values.Select(p=>Number(p,"order")).SequenceEqual(new long[]{0,1,2,8,10,14,18}),"exact_bulk_native_sparse_orders");
+            Need(new[]{bulk.FamilyParent,scope.Target,bulk.SecondTarget,bulk.MiddlePeer,scope.Peer}.All(id=>rows[id]["parent_id"] is null) &&
+                new[]{bulk.FamilyChild,bulk.FamilySibling}.All(id=>Number(rows[id],"parent_id")==bulk.FamilyParent),"exact_bulk_native_topology");
+            Need(Equals(rows[scope.Target]["name"],"S1 independent root") && Equals(rows[bulk.SecondTarget]["name"],"S1 second independent root") &&
+                Equals(rows[bulk.MiddlePeer]["name"],"S1 interleaved retained root") && Equals(rows[scope.Peer]["name"],"S1 unrelated peer") &&
+                Equals(rows[scope.Target]["note"],"root exact trailing space ") &&
+                Equals(rows[bulk.SecondTarget]["note"],"second exact trailing space ") &&
+                Equals(rows[bulk.MiddlePeer]["note"],"untouched between targets") && Equals(rows[scope.Peer]["note"],"untouched") &&
+                Equals(rows[scope.Target]["formulas"],"""{ "qty":"=11/2" }""") &&
+                Equals(rows[bulk.SecondTarget]["formulas"],"""{"qty":"=15/4"}"""),"reviewed_bulk_native_operand_witness");
+            return;
+        }
         var ids=scope.Child?new[]{scope.Parent,scope.Target,scope.Peer}:new[]{scope.Target,scope.Peer};
         Need(ids.All(rows.ContainsKey)&&rows.Values.All(p=>Number(p,"system_id")==scope.System) &&
             ids.All(id=>rows[id]["stage_src"] is null&&!Convert.ToBoolean(rows[id]["out_of_kp"])) &&
@@ -478,11 +602,11 @@ internal static class RuntimeNativeDelChecks
             "exact_target_procurement_or_explicit_absence");
     }
 
-    private static Dictionary<long,Dictionary<string,object?>> RemovedRows(Dictionary<long,Dictionary<string,object?>> before,long child)
+    private static Dictionary<long,Dictionary<string,object?>> RemovedRows(Dictionary<long,Dictionary<string,object?>> before,IReadOnlyList<long> children)
     {
         var result=new Dictionary<long,Dictionary<string,object?>>();
         int order=0;
-        foreach(var pair in before.Where(p=>p.Key!=child).OrderBy(p=>Number(p.Value,"order")).ThenBy(p=>p.Key))
+        foreach(var pair in before.Where(p=>!children.Contains(p.Key)).OrderBy(p=>Number(p.Value,"order")).ThenBy(p=>p.Key))
         {
             var row=new Dictionary<string,object?>(pair.Value) { ["order"]=order++ }; // actual common native compaction
             result.Add(pair.Key,row);

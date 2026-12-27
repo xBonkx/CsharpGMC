@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -242,6 +243,46 @@ internal static class SqlNamedKpPositionRemovalChecks
             return (checkpoint.Cursor,identity,financial,document,selectedRows,before);
         });
 
+        // Export only the reviewed, still untouched named bulk fixture for
+        // the WPF entry-point check. Never execute the SQL test and the live
+        // gesture on the same fixture or manufacture a successful receipt.
+        if(Environment.GetEnvironmentVariable("GMC_S01_NAMED_KP_DEL_BULK_WPF_EXPORT") is {Length:>0} manifestPath)
+        {
+            Need(seed.BulkRoot.HasValue && seed.BulkPeer.HasValue && seed.SingleRoot.HasValue,"WPF export requires named bulk roots only");
+            var proof=Read((conn,tx,ct)=>
+            {
+                Need(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).IsSameCompletedCheckpoint(basis.Cursor),
+                    "WPF export checkpoint drift");
+                using var q=new SqlCommand("""
+                    SELECT CONVERT(nvarchar(128),@@SERVERNAME),database_guid,
+                        (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations)
+                    FROM sys.database_recovery_status WHERE database_id=DB_ID();
+                    """,conn,tx);
+                using var cancel=SqlReadCancellation.Register(q,ct);
+                using var r=SqlReadCancellation.ExecuteReader(q,ct);
+                Need(r.Read() && !r.IsDBNull(1),"exact WPF fixture identity");
+                var value=(Server:r.GetString(0),Guid:r.GetGuid(1),Journal:SqlInteger.ReadInt64(r,2));
+                Need(value.Guid!=Guid.Empty && !r.Read() && !r.NextResult(),"unambiguous WPF fixture identity");
+                return value;
+            });
+            var target=new SqlConnectionStringBuilder(cs);
+            var manifest=new {
+                Status="PASS",FixtureProfile="named-kp-bulk-del-wpf-v1",
+                Instance=target.DataSource[@"(localdb)\".Length..],Database=target.InitialCatalog,
+                Nonce=nonce,Epoch=epoch.ToString("N"),ServerIdentity=proof.Server,DatabaseGuid=proof.Guid,
+                Checkpoint=basis.Cursor.Version,TrackingStart=basis.Cursor.TrackingStartVersion,
+                JournalTable=basis.Cursor.JournalTableObjectId,JournalRows=proof.Journal,
+                Document=seed.Contract,System=seed.System,Parent=seed.Parent,Child=seed.Child,Sibling=seed.Sibling,
+                Target=seed.SingleRoot.Value,SecondTarget=seed.BulkRoot.Value,Peer=seed.Peer,MiddlePeer=seed.BulkPeer.Value
+            };
+            RequireJournal();
+            using(var file=new FileStream(Path.GetFullPath(manifestPath),FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            {
+                JsonSerializer.Serialize(file,manifest,new JsonSerializerOptions{WriteIndented=true});
+                file.Flush(flushToDisk:true);
+            }
+            return "s1_named_kp_bulk_wpf_fixture_prepared_no_gesture_or_write";
+        }
         if(seed.SingleRoot.HasValue)
         {
             var staleOrders=basis.document.NativeSectionOrders!.ToDictionary(k=>k.Key,k=>k.Value);
