@@ -30,6 +30,8 @@ internal static class Program
         if (args is ["--excel-replacement-progress-check"]) { var app=CreateApplication(); try { ExcelReplacementProgressChecks.Run(); return 0; } finally { app.Shutdown(); } }
         if (args is ["--scoped-smr-mode-footer-check"]) { var app=CreateApplication(); try { ScopedSmrModeFooterChecks.Run(); return 0; } finally { app.Shutdown(); } }
         if (args is ["--materials-request-status-check"]) { var app=CreateApplication(); try { MaterialsRequestStatusChecks.Run(); } finally { app.Shutdown(); } return 0; }
+        if (args is ["--s01-owned-fixed-stage-opening-check",var fixedStageManifest,var fixedStageMode]) return OwnedFixedStageOpeningChecks.Run(fixedStageManifest,fixedStageMode);
+        if (args is ["--s01-owned-ordinary-mixed-burst-check",var ordinaryBurstManifest]) return RuntimePhysicalInputChecks.RunOwnedOrdinaryMixedBurst(ordinaryBurstManifest);
         if (args is ["--company-supplier-menu-check"]) return CompanySupplierMenuChecks.Run();
         if (args is ["--runtime-native-del-check"]) return RuntimeNativeDelChecks.Run();
         if (args is ["--runtime-native-del-preflight-check"]) return RuntimeNativeDelChecks.Run(readOnly:true);
