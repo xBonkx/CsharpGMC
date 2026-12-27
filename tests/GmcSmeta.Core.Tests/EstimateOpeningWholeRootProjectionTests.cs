@@ -144,11 +144,22 @@ public sealed class EstimateOpeningWholeRootProjectionTests
         Assert.Contains("WHERE 1=0 ORDER BY p.id;",empty[1]);
         Assert.DoesNotContain("HASH JOIN",empty[1]);
         Assert.DoesNotContain("INSERT INTO @openingIncoming",empty[1]);
-        var branches=emptyBranch[1].Split("END ELSE BEGIN",StringSplitOptions.None);
-        Assert.Equal(2,branches.Length);
-        var keyed=branches[0].Split("SELECT TOP (@rootLimit) pm.epoch",StringSplitOptions.None);
-        Assert.Equal(2,keyed.Length);
-        string keysAndEdges=empty[0]+keyed[0],rows=keyed[1],fallback=branches[1];
+        var bounded=emptyBranch[1];
+        var capBoundary=bounded.LastIndexOf("END ELSE BEGIN",StringComparison.Ordinal);
+        Assert.True(capBoundary>=0);
+        string fallback=bounded[capBoundary..];
+        var eligible=bounded[..capBoundary].Split("INSERT INTO @openingEligibleKeys (id,system_id)",StringSplitOptions.None);
+        Assert.Equal(2,eligible.Length);
+        var retained=eligible[1].Split("IF @openingEligibleCount>0 BEGIN",StringSplitOptions.None);
+        Assert.Equal(2,retained.Length);
+        var display=retained[1].Split("IF @@ROWCOUNT=@openingEligibleCount BEGIN",StringSplitOptions.None);
+        Assert.Equal(2,display.Length);
+        var fetch=display[1].Split("SELECT TOP (@rootLimit) @openingEpoch AS epoch",StringSplitOptions.None);
+        Assert.Equal(2,fetch.Length);
+        var rowBoundary=fetch[1].IndexOf("END ELSE BEGIN",StringComparison.Ordinal);
+        Assert.True(rowBoundary>=0);
+        string keysAndEdges=empty[0]+eligible[0],guardedKeys=retained[0],ownerFields=fetch[0],
+            rows=fetch[1][..rowBoundary],metadataFallback=fetch[1][rowBoundary..];
         Assert.Contains("INSERT INTO @openingOwner (id,epoch)",owner);
         Assert.Contains("SELECT c.id,pm.epoch FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id",owner);
         Assert.Contains("FROM @openingOwner pm JOIN dbo.contracts c ON c.id=pm.id",fallback);
@@ -161,9 +172,39 @@ public sealed class EstimateOpeningWholeRootProjectionTests
         Assert.Contains("SELECT k.id FROM @openingRootKeys k INNER HASH JOIN dbo.positions ch ON ch.parent_id=k.id",keysAndEdges);
         Assert.Contains("SELECT k.id FROM @openingRootKeys k INNER HASH JOIN dbo.positions ch ON ch.stage_src=k.id",keysAndEdges);
         Assert.Contains("UNION",keysAndEdges);Assert.DoesNotContain("UNION ALL",keysAndEdges);
-        Assert.Contains("FROM @openingRootKeys k JOIN dbo.positions p ON p.id=k.id",rows);
-        Assert.Contains("JOIN @openingOwner pm ON pm.id=c.id",rows);
-        Assert.Contains("NOT EXISTS(SELECT 1 FROM @openingIncoming child WHERE child.id=p.id)",rows);
+        Assert.Contains("DECLARE @openingEligibleKeys TABLE (id bigint NOT NULL PRIMARY KEY CLUSTERED,system_id bigint NOT NULL)",keysAndEdges);
+        Assert.Contains("DECLARE @openingDisplayKeys TABLE (id bigint NOT NULL PRIMARY KEY CLUSTERED,system_name nvarchar(255) NULL)",keysAndEdges);
+        foreach(var type in new[]{
+            "(OBJECT_ID(N'dbo.contracts'),N'object_id',127,NULL)", "(OBJECT_ID(N'dbo.contracts'),N'name',231,NULL)",
+            "(OBJECT_ID(N'dbo.contracts'),N'form',231,NULL)", "(OBJECT_ID(N'dbo.systems'),N'id',127,NULL)",
+            "(OBJECT_ID(N'dbo.systems'),N'name',231,510)", "(OBJECT_ID(N'dbo.tags'),N'rules',231,NULL)"})
+            Assert.Contains(type,keysAndEdges);
+        Assert.Contains("native.system_type_id=required.type_id AND native.user_type_id=required.type_id",keysAndEdges);
+        Assert.Contains("native.max_length BETWEEN 2 AND required.max_bytes",keysAndEdges);
+        Assert.Contains("SELECT p.id,sy.id FROM @openingRootKeys k JOIN dbo.positions p ON p.id=k.id",guardedKeys);
+        Assert.Contains("SET @openingEligibleCount=@@ROWCOUNT;",guardedKeys);
+        Assert.DoesNotContain("sy.name",guardedKeys);Assert.DoesNotContain("system_name",guardedKeys);
+        Assert.Contains("INSERT INTO @openingDisplayKeys (id,system_name)",display[0]);
+        Assert.Contains("SELECT k.id,sy.name FROM @openingEligibleKeys k INNER HASH JOIN dbo.systems sy ON sy.id=k.system_id",display[0]);
+        Assert.Contains("WHERE sy.contract_id=@contract;",display[0]);
+        Assert.DoesNotContain("dbo.positions",display[0]);Assert.DoesNotContain("NOT EXISTS",display[0]);
+        Assert.Contains("JOIN @openingOwner pm ON pm.id=c.id",guardedKeys);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM @openingIncoming child WHERE child.id=p.id)",guardedKeys);
+        Assert.DoesNotContain("p.formulas",guardedKeys);Assert.DoesNotContain("p.extra_json",guardedKeys);
+        Assert.Contains("DECLARE @openingEpoch uniqueidentifier,@openingObject bigint",ownerFields);
+        Assert.Contains("@openingName nvarchar(max),@openingForm nvarchar(max),@openingTagRules nvarchar(max)",ownerFields);
+        Assert.Contains("@openingEpoch=pm.epoch,@openingObject=c.object_id,@openingName=c.name,@openingForm=c.form",ownerFields);
+        Assert.Contains("@openingTagRules=(SELECT t.rules FROM dbo.tags t WHERE t.[key]=c.form)",ownerFields);
+        Assert.Contains("FROM @openingOwner pm JOIN dbo.contracts c ON c.id=pm.id;",ownerFields);
+        Assert.Contains("p.system_id,@openingObject AS object_id,p.name",rows);
+        Assert.Contains("@openingName AS name,k.system_name AS name,@openingForm AS form,p.id",rows);
+        Assert.Contains("p.basis,CAST(@openingTagRules AS nvarchar(max)),p.id",rows);
+        Assert.Contains("FROM @openingDisplayKeys k INNER LOOP JOIN dbo.positions p ON p.id=k.id ORDER BY k.id;",rows);
+        Assert.DoesNotContain("dbo.systems",rows);Assert.DoesNotContain("dbo.contracts",rows);
+        Assert.DoesNotContain("dbo.tags",rows);Assert.DoesNotContain("NOT EXISTS",rows);
+        Assert.Contains("WHERE 1=0 ORDER BY p.id;",metadataFallback);
+        Assert.Contains("FROM @openingRootKeys k JOIN dbo.positions p ON p.id=k.id",metadataFallback);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM @openingIncoming child WHERE child.id=p.id)",metadataFallback);
         foreach(var invariant in new[]{SqlWriteProtocolAdmission.Fixture32SchemaPredicate,"agreement_migration_links","c.kind=N'kp'",
             "c.company_id IS NULL","c.form IN (N'',N'kp')","c.locked=0","gmc_kp_archived:","o.archived=0",SplitContractEdges})
         {
@@ -172,7 +213,9 @@ public sealed class EstimateOpeningWholeRootProjectionTests
         }
         foreach(var dependency in new[]{"dbo.act_lines al","dbo.shipment_lines sl","dbo.movements m","dbo.procurement pr"})
         {
-            Assert.Contains(dependency,rows);
+            Assert.Contains(dependency,guardedKeys);
+            Assert.Contains(dependency,metadataFallback);
+            Assert.DoesNotContain(dependency,rows);
             Assert.Contains(dependency,fallback);
             Assert.DoesNotContain(dependency,owner);
         }
