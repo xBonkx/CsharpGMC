@@ -188,6 +188,7 @@ public partial class EstimateView
         internal SupplierNoteInput? SupplierNote { get; init; }
         internal CostMaterialsPosition? OpenedSale { get; init; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
+        internal CostCurrentMaterialsQuantityRole? CostCurrentQuantity { get; init; }
         internal ScopedFinancialBasis? GroupFinancialBasis { get; init; }
         internal ScopedCells? GroupOriginals { get; init; }
         internal (ScopedFinancialBasis Financial,ScopedMaterialsMarkupBasis Snapshot,SqlMaterialMarkupOriginal Original,
@@ -355,9 +356,11 @@ public partial class EstimateView
         CaptureCostCurrentLiteralPrice(ScopedMaterialsEditor editor,string input)
     {
         var sale=editor.Field=="price";
-        var basis=sale?editor.FinancialSale:editor.FinancialPlan?.Financial;
-        if(editor.Field is not ("price" or "purchase_price") || editor.FinancialRoot is not null ||
-            (sale?editor.FinancialPlan is not null:editor.FinancialSale is not null || editor.FinancialPlan is not {Derived:null}) ||
+        var quantity=editor.Field=="qty";
+        var basis=quantity?editor.CostCurrentQuantity?.Financial:sale?editor.FinancialSale:editor.FinancialPlan?.Financial;
+        if(editor.Field is not ("price" or "purchase_price" or "qty") || editor.FinancialRoot is not null ||
+            (quantity?editor.FinancialSale is not null || editor.FinancialPlan is not null || editor.CompanyQuantityBasis is not null:
+                editor.CostCurrentQuantity is not null || (sale?editor.FinancialPlan is not null:editor.FinancialSale is not null || editor.FinancialPlan is not {Derived:null})) ||
             _materialsSalePreviews.Count!=0 || _materialsLoading || _materialsBusy || _materialsFilterDeferred ||
             _materialsMode!="kp" || _materialsSort!="kp" || ExportFilter() is not {NoCost:false,NoPrice:false,SystemId:null} ||
             _visibleEstimateMode!="materials" || basis is not {} cost ||
@@ -370,7 +373,14 @@ public partial class EstimateView
             !ReferenceEquals(editor.InvoiceFactBasis,_scopedMaterialsInvoiceFact) ||
             _scopedMaterialsMarkup is not {} markup || !ReferenceEquals(markup.Cursor,editor.Cursor) ||
             !markup.Originals.TryGetValue(id,out var operand) || !MatchesScopedMaterialsMarkup(id,markup))return null;
-        if(sale)
+        if(quantity)
+        {
+            if(editor.CostCurrentQuantity is not {} opened ||
+                !opened.Matches(CostCurrentMaterialsQuantity(editor.Row,editor.Field,editor.Cursor)) ||
+                !ReferenceEquals(opened.Snapshot,markup) || !ReferenceEquals(opened.Original,operand))return null;
+            if(string.IsNullOrWhiteSpace(input))input="0";
+        }
+        else if(sale)
         {
             if(!ReferenceEquals(cost,ScopedMaterialsFinancialSale(editor.Row,editor.Field,editor.Cursor)))return null;
         }
@@ -386,6 +396,7 @@ public partial class EstimateView
     {
         var row = editor.Row;
         var plan = editor.FinancialPlan;
+        var quantity = editor.CostCurrentQuantity;
         var source = row.Source;
         var grid = MaterialsGrid;
         var items = grid?.ItemsSource;
@@ -408,7 +419,10 @@ public partial class EstimateView
                     ReferenceEquals(purchase.Derived.Identity,_scopedEstimateIdentity) && ReferenceEquals(_scopedIdentityCursor,owner) &&
                     ReferenceEquals(purchase.Derived.Source,source) && editor.Cursor.IsSameCompletedCheckpoint(owner) &&
                     purchase.Financial.DerivedMaterialsGraph?.Matches(_scopedEstimateFinancial,owner,purchase.Financial,_scopedFeedKinds,_materialsFeedKinds)==true)
-                : ReferenceEquals(editor.FinancialSale, _scopedMaterialsFinancial)) &&
+                : quantity is {} selectedQuantity
+                    ? ReferenceEquals(selectedQuantity.Financial,_scopedMaterialsFinancial) &&
+                      ReferenceEquals(selectedQuantity.Snapshot,_scopedMaterialsMarkup)
+                    : ReferenceEquals(editor.FinancialSale, _scopedMaterialsFinancial)) &&
             ReferenceEquals(source, row.Source) && ReferenceEquals(editor.Snapshot, _materialsData) &&
             ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
             (selected is not {} exact || ReferenceEquals(exact.Markup,_scopedMaterialsMarkup) &&
@@ -431,9 +445,22 @@ public partial class EstimateView
         {
             if (!Current()) throw new SqlWriteDependencyException("Изменился исходный редактор цены материалов.");
             selected=CaptureCostCurrentLiteralPrice(editor,input);
+            if(quantity is not null && selected is null)
+                throw new SqlWriteDependencyException("Current Materials quantity original is no longer admitted.");
             _scopedWritePending = true;
             preparing = true;
-            pricePreview = BeginMaterialsSalePreview(editor, input);
+            if(quantity is not null)
+            {
+                if(selected is not {} exact || source is null ||
+                    ProjectFinancialRootMaterialMoney([exact.Ticket.Change],"qty",source,row) is not {} paint ||
+                    BeginMaterialsCellDisplay(editor,paint.QtyText,MaterialDisplayCell.Quantity,paint) is not {} money)
+                    throw new SqlWriteDependencyException("Current Materials quantity preview is no longer admitted.");
+                pricePreview=money;
+                if(!Current())throw new SqlWriteDependencyException("Current Materials quantity owner is no longer admitted.");
+                var qty=BeginCostTabIdentityPreview(row,"qty",paint.QtyText);
+                pricePreview=outcome=>{qty(outcome);money(outcome);};
+            }
+            else pricePreview = BeginMaterialsSalePreview(editor, input);
             var position = editor.Ids[0];
             var prepared = await Task.Run(() =>
             {
@@ -453,6 +480,7 @@ public partial class EstimateView
                 ownerBeforeAdmission: Current, cellOutcome: outcome => pricePreview?.Invoke(outcome),
                 displayAccepted: () =>
                 {
+                    if(quantity is not null) return; // the selected native ticket already painted both exact tokens
                     if (PreparedMaterialMoneyRow(row, editor.Ids, prepared, editor.Field) is not { } next) return;
                     var sale = editor.Field == "price";
                     pricePreview = BeginMaterialsCellDisplay(editor, sale ? next.PriceText : next.CostText,
@@ -529,6 +557,7 @@ public partial class EstimateView
         if ((inline || probeReadback) && MaterialsFinancialRootOperand(row,field,cursor) is not null) return [row.PositionId];
         // This extra typed original belongs only to a literal single inline price,
         // never the name/unit alias, menu clear, percent or grouped operations.
+        if (inline && CostCurrentMaterialsQuantity(row,field,cursor) is not null) return [row.PositionId];
         if (inline && ScopedMaterialsCompanyQuantityBasis(row, field, cursor) is not null) return [row.PositionId];
         if (inline && ScopedMaterialsFinancialSale(row, field, cursor) is not null) return [row.PositionId];
         if (inline && ScopedMaterialsFinancialPlan(row, field, cursor) is not null) return [row.PositionId];
@@ -1135,6 +1164,12 @@ public partial class EstimateView
         if (editor.FinancialRoot is not null)
         {
             if(TryQueueMaterialsFinancialRoot(editor,input) is bool submitted)return submitted;
+        }
+        if (editor.CostCurrentQuantity is {} currentQuantity)
+        {
+            if(!currentQuantity.Matches(CostCurrentMaterialsQuantity(row,field,editor.Cursor)))return false;
+            _ = SubmitScopedMaterialsFinancialPriceAsync(editor,input);
+            return true;
         }
         if (editor.CompanyQuantityBasis is not null)
         {
@@ -2838,7 +2873,8 @@ public partial class EstimateView
                     ScopedMaterialsFinancialSale(scopedRow, field, financialCursor) is not null ||
                     ScopedMaterialsFinancialPlan(scopedRow, field, financialCursor) is not null ||
                      MaterialsFinancialRootOperand(scopedRow,field,financialCursor) is not null ||
-                    ScopedMaterialsCompanyQuantityBasis(scopedRow, field, financialCursor) is not null))) ||
+                    ScopedMaterialsCompanyQuantityBasis(scopedRow, field, financialCursor) is not null ||
+                    CostCurrentMaterialsQuantity(scopedRow,field,financialCursor) is not null))) ||
                 _scopedMaterialsCursor is not { } cursor)
             {
                 e.Cancel = _addressedMaterialsPurchase is null;
@@ -2864,6 +2900,7 @@ public partial class EstimateView
                 GroupPriceHandoff=groupHandoff,
                 GroupFinancialBasis=groupFinancial,GroupOriginals=groupOriginals,
                 CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
+                CostCurrentQuantity = CostCurrentMaterialsQuantity(scopedRow,field,cursor),
                 FinancialRoot = financialRootOffer, RepeatQuantity=repeatQuantity,
                 NativeLiteral = repeatQuantity?.ProjectedNumber?.InputText ?? PreviousFinancialRootField(financialRootOffer?.Previous,field)?.Input,
                 DiscountNote = MaterialNoteAfterDiscount(scopedRow,field), OpenedSale = field=="cost_note" ? scopedRow.LinkedSaleSource : null };

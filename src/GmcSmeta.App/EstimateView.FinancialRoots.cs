@@ -47,13 +47,15 @@ public partial class EstimateView
         IReadOnlySet<string>? costKinds,string nonce,string connection,Guid session,long id,
         SqlMaterialMarkupOriginal operand,long? procurement,decimal shownQty,string field,string input)
     {
-        if(field is not ("price" or "purchase_price") || _estimate is not {} document || !ScopedEstimateReady(document) || _scopedWritePending ||
+        if(field is not ("price" or "purchase_price" or "qty") || _estimate is not {} document || !ScopedEstimateReady(document) || _scopedWritePending ||
             _scopedConfirmedReadback is not null || _inputReadback is not null || _financialRootPassive is not null ||
             !CostCurrentPriceOwner(cost,cursor,parent,openedObserved,displayedBasis,observed,costKinds,nonce,connection,session) ||
             cost.FinancialRoots is not {} series || !series.Operands.TryGetValue(id,out var native) ||
             !ReferenceEquals(operand,native) || procurement is not >0 || operand.ProcurementId!=procurement || operand.Fact.Value is not null ||
             operand.Quantity?.Value is not double quantity || !double.IsFinite(quantity) || Money.FromDouble(quantity)!=shownQty ||
-            !series.TryProject(cost.Original,id,field,input,null,out var ticket))return null;
+            !series.TryProject(cost.Original,id,field,input,null,out var ticket) ||
+            field=="qty" && (SqlFormulaKeyEvidence.Read(operand.Plan.Formulas,"qty").Value is not null ||
+                !ticket.Before.Plan.Formulas.Equals(ticket.After.Plan.Formulas)))return null;
         return ticket;
     }
 

@@ -104,6 +104,46 @@ public partial class EstimateView
         }
     }
 
+    private sealed record CostCurrentMaterialsQuantityRole(ScopedFinancialBasis Financial,
+        ScopedMaterialsMarkupBasis Snapshot,SqlMaterialMarkupOriginal Original)
+    {
+        internal bool Matches(CostCurrentMaterialsQuantityRole? other) => other is not null &&
+            ReferenceEquals(Financial,other.Financial) && ReferenceEquals(Snapshot,other.Snapshot) &&
+            ReferenceEquals(Original,other.Original);
+    }
+
+    // Only the mounted, newer Materials publication may offer this exclusive
+    // literal. No stale parent series or direct quantity route is opened.
+    private CostCurrentMaterialsQuantityRole? CostCurrentMaterialsQuantity(MaterialsRow row,string field,SqlWriteFeedCursor cursor)
+    {
+        if(field!="qty" || _estimate is not {Locked:false} document || !ScopedEstimateReady(document) ||
+            _scopedWritePending || _scopedConfirmedReadback is not null || _inputReadback is not null ||
+            _financialRootPassive is not null || _scopedReadNonce is not {} nonce ||
+            _materialsSalePreviews.Count!=0 || _materialsLoading || _materialsBusy || _materialsFilterDeferred ||
+            _materialsMode!="kp" || _materialsSort!="kp" || ExportFilter() is not {NoCost:false,NoPrice:false,SystemId:null} ||
+            _visibleEstimateMode!="materials" || _materialsData is not {} data || !ReferenceEquals(data,_materialsKpPublished) ||
+            row is not {IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,HasFact:false,
+                Source:{ParentId:null,Work:false,IsAreaSummary:false,Fact:null,NativeProcurementId:>0} source} ||
+            row.PositionId!=source.Id || !_materialsById.TryGetValue(source.Id,out var shown) || !ReferenceEquals(source,shown) ||
+            _scopedMaterialsCells?.Numbers.ContainsKey((source.Id,field))==true ||
+            _scopedMaterialsFinancial is not {} cost || !ReferenceEquals(cursor,_scopedMaterialsCursor) ||
+            !CostCurrentPriceOwner(cost,cursor,_scopedCursor,_materialsFeedObserved,_materialsFeedBasis,_materialsFeedObserved,
+                _materialsFeedKinds,nonce,_sqlConnectionString,_scopedSession) ||
+            _scopedMaterialsMarkup is not {} markup || !ReferenceEquals(markup.Cursor,cursor) ||
+            !markup.Originals.TryGetValue(source.Id,out var operand) ||
+            cost.FinancialRoots is not {} series || !series.Operands.TryGetValue(source.Id,out var native) ||
+            !ReferenceEquals(operand,native) || !series.CanReserve(cost.Original,source.Id,field) ||
+            operand.ProcurementId!=source.NativeProcurementId || operand.Fact.Value is not null ||
+            operand.Quantity is not {Value: double quantity} raw || !double.IsFinite(quantity) || Money.FromDouble(quantity)!=source.Qty ||
+            source.NativeReadValues?.MatchesSaleBefore("qty",raw)!=true ||
+            SqlFormulaKeyEvidence.Read(operand.Plan.Formulas,"qty").Value is not null ||
+            !MatchesScopedMaterialsMarkup(source.Id,markup) || row.Name!=source.Name || row.Unit!=source.Unit ||
+            row.Plan!=source.Plan || row.UnitCost!=source.Plan || row.Price!=source.Price ||
+            row.CostRaw!=MaterialsPlanInput(source) || row.PriceRaw!=MaterialsSaleInput(source) ||
+            row.QtyRaw!=source.Qty.ToString("0.############################",Ru))return null;
+        return new(cost,markup,operand);
+    }
+
     // One ordinary physical root with the SAME existing procurement row and
     // an actual SQL NULL invoice cost. Actual zero, component/group, signed
     // and linked stage rows retain their established admissions.
