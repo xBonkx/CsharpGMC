@@ -1,0 +1,198 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+/// <summary>One protected native Del and its exact own inverse in the
+/// isolated StageTrash runner. All business setup precedes guard installation.</summary>
+internal static class SqlNamedKpPositionRemovalChecks
+{
+    internal sealed record SeedInfo(long Contract,long System,long Parent,long Child,long Sibling,long Peer);
+    private sealed record NativeRow(long Id,long? Parent,int Order,Dictionary<string,SqlWriteValue> Cells);
+    private static void Need(bool condition,string context)
+    {
+        if(!condition)throw new InvalidOperationException("NAMED_KP_DEL: "+context);
+    }
+
+    internal static SeedInfo Seed(SqlConnection conn,SqlTransaction tx,string nonce,long contract,long parent)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+        // Borrow the fixture's reviewed ordinary object/header/section seed;
+        // define just this independent direct family and one unrelated root.
+        using var cmd=new SqlCommand("""
+            DECLARE @system bigint=(SELECT p.system_id FROM dbo.positions p
+              JOIN dbo.systems s ON s.id=p.system_id WHERE p.id=@parent AND s.contract_id=@doc
+                AND p.parent_id IS NULL);
+            DECLARE @child bigint=(SELECT p.id FROM dbo.positions p WHERE p.parent_id=@parent AND p.system_id=@system);
+            UPDATE dbo.positions SET formulas=N'{"qty":"=5+5"}',area_manual=2.5
+                WHERE id=@parent AND [order]=0 AND qty=10;
+            IF @@ROWCOUNT<>1 THROW 51007,'Missing exact named KP parent seed',1;
+            UPDATE dbo.positions SET qty=6,purchase_price=3.5,work_price=NULL,area_manual=1.25,
+                formulas=N'{ "qty":"=2*3", "purchase_price":"=7/2" }',
+                extra_json=N'{ "imported": true }',note=N'seed exact trailing space ',basis=N'S1-native'
+              WHERE id=@child AND [order]=1 AND parent_id=@parent AND price=0;
+            IF @@ROWCOUNT<>1 THROW 51007,'Missing exact named KP child seed',1;
+            INSERT dbo.positions(system_id,parent_id,name,qty,price,purchase_price,[order],formulas,area_manual,work_price)
+                VALUES(@system,@parent,N'S1 retained sibling',1.5,0,2.25,2,N'{"qty":"=3/2"}',2.125,NULL);
+            DECLARE @sibling bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,qty,price,[order],formulas,note)
+                VALUES(@system,N'S1 unrelated peer',4,20,3,N'{"qty":"=3+1"}',N'untouched');
+            SELECT @system AS system_id,@child AS child_id,@sibling AS sibling_id,
+                CONVERT(bigint,SCOPE_IDENTITY()) AS peer_id;
+            """,conn,tx);
+        cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
+        cmd.Parameters.Add("@parent",SqlDbType.BigInt).Value=parent;
+        using var r=cmd.ExecuteReader();
+        Need(r.Read()&&r.FieldCount==4,"seed identity");
+        var seeded=new SeedInfo(contract,SqlInteger.ReadInt64(r,0),parent,SqlInteger.ReadInt64(r,1),
+            SqlInteger.ReadInt64(r,2),SqlInteger.ReadInt64(r,3));
+        Need(!r.Read()&&!r.NextResult(),"ambiguous seed identity");
+        return seeded;
+    }
+
+    internal static string Run(string cs,string nonce,Guid epoch,SeedInfo seed)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        var session=Guid.NewGuid();
+        T Await<T>(Task<T> task)=>task.WaitAsync(TimeSpan.FromSeconds(90)).GetAwaiter().GetResult();
+        T Read<T>(Func<SqlConnection,SqlTransaction,CancellationToken,T> read)=>
+            Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,read,default));
+
+        // Use the ordinary live SQL estimate reader plus its exact native
+        // identity/financial graph, all from one actual Snapshot checkpoint.
+        var basis=Read((conn,tx,ct)=>
+        {
+            var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct);
+            Need(checkpoint.Cursor.ProtocolEpoch==epoch && !checkpoint.Cursor.IsPartial &&
+                checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind),"current enabled checkpoint");
+            var financial=SqlFinancialGraphOriginal.Capture(conn,tx,seed.Contract,nonce,estimateCells:true,token:ct);
+            var identity=SqlEstimateIdentityOriginal.Capture(conn,tx,nonce,financial.Identity,ct,estimateCells:true);
+            var document=EstimateReader.LoadSqlAsync(conn,checked((int)seed.Contract),ct,tx,
+                includeDiscount:true,captureNativeSectionOrders:true).GetAwaiter().GetResult();
+            var before=ReadNative(conn,tx,seed,ct);
+            Need(financial.Identity is {Form:"kp",Kind:"kp",Locked:false,StageOf:null,AgreementId:null,
+                BaseContractId:null,CompanyId:null} &&
+                financial.Graph is {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false,HasOtherContract:false},
+                "exact independent native named КП graph");
+            Need(document.NativePositionOrders?.Count==4 && document.Positions==4 &&
+                before.Select(r=>r.Id).SequenceEqual(new[]{seed.Parent,seed.Child,seed.Sibling,seed.Peer}),
+                "exact displayed four physical rows");
+            var selected=document.PositionsInOrder.Single(row=>row.Id==seed.Child);
+            Need(selected.IsSub && selected.ParentPositionId==seed.Parent && selected.SystemId==seed.System &&
+                selected.AreaManual==1.25d && selected.Qty==6m &&
+                selected.Formulas=="""{ "qty":"=2*3", "purchase_price":"=7/2" }""" &&
+                before[1].Cells["formulas"].MatchesNative(selected.Formulas) &&
+                before[1].Cells["purchase_price"].MatchesNative(3.5d) &&
+                before[1].Cells["extra_json"].MatchesNative("""{ "imported": true }""") &&
+                before[1].Cells["note"].MatchesNative("seed exact trailing space ") &&
+                SqlEstimateIdentityCommand.SupportsPositionRemoval(identity,financial,[seed.Child]),
+                "direct child with exact local formula and native area must be offered");
+            return (checkpoint.Cursor,identity,financial,document,selected,before);
+        });
+
+        var prepared=Await(SqlEstimateIdentityCommand.PreparePositionRemovalAsync(cs,basis.identity,basis.financial,
+            basis.document,[basis.selected],basis.Cursor,session));
+        Need(prepared.Adapter is SqlEstimateIdentityCommand {IsPositionRemoval:true},"native Del writer");
+        var command=(SqlEstimateIdentityCommand)prepared.Adapter;
+        Need(prepared.Intent.Changes.Count==1 &&
+            prepared.Intent.Changes[0].Target==new SqlWriteTarget(SqlWriteEntity.Position,seed.Child,"position_deletion"),
+            "own only target child");
+
+        // Exactly the common prepared executor. Never retry an unknown
+        // COMMIT or construct an inverse from a missing/foreign receipt.
+        var forward=SqlWriteExecutor.ExecutePrepared(cs,prepared);
+        VerifyReceipt(prepared.Intent,forward,0);
+        RequireJournal(prepared.Intent.OperationId);
+        var expected=basis.before.Where(row=>row.Id!=seed.Child).ToArray();
+        Need(CompareRows(expected,Read((conn,tx,ct)=>ReadNative(conn,tx,seed,ct)),compact:true),
+            "Del did not preserve every surviving native cell and compact only their order");
+
+        var refusedForeign=false;
+        try{_=command.CreateInverse(Guid.NewGuid(),forward,Guid.NewGuid());}
+        catch(InvalidOperationException){refusedForeign=true;}
+        Need(refusedForeign,"foreign history owner must not create inverse");
+        var undo=command.CreateInverse(session,forward,Guid.NewGuid());
+        var inverse=SqlWriteExecutor.Execute(cs,undo.Intent,undo);
+        VerifyReceipt(undo.Intent,inverse,1);
+        RequireJournal(prepared.Intent.OperationId,undo.Intent.OperationId);
+        Need(CompareRows(basis.before,Read((conn,tx,ct)=>ReadNative(conn,tx,seed,ct)),compact:false),
+            "Undo did not reproduce exact native identity, hierarchy, order and all raw cells");
+        return "s1_named_kp_direct_child_native_del_own_undo_exact_receipts";
+
+        void RequireJournal(params Guid[] ids)
+        {
+            var recorded=Read((conn,tx,ct)=>
+            {
+                using var q=new SqlCommand("""
+                    SELECT operation_id,outcome FROM dbo.gmc_write_operations
+                    WHERE client_session_id=@session ORDER BY operation_id;
+                    """,conn,tx);
+                q.Parameters.Add("@session",SqlDbType.UniqueIdentifier).Value=session;
+                using var registration=SqlReadCancellation.Register(q,ct);
+                using var r=SqlReadCancellation.ExecuteReader(q,ct);
+                var operations=new HashSet<Guid>();
+                while(r.Read())
+                    Need(r.GetByte(1)==1 && operations.Add(r.GetGuid(0)),"non-applied or duplicate own journal row");
+                Need(!r.NextResult(),"ambiguous operation journal");
+                return operations;
+            });
+            Need(recorded.SetEquals(ids),"expected exactly one durable receipt per Del/Undo");
+        }
+
+        void VerifyReceipt(SqlWriteIntent intent,SqlWriteExecutionResult result,byte state)
+        {
+            Need(SqlWriteReceipt.IsConfirmed(session,intent,result) && !result.AlreadyRecorded,
+                $"own operation {intent.OperationId:N} did not confirm: {result.State}/{result.ErrorType}/{result.SqlErrorNumber}");
+            var receipt=SqlWriteReceipt.RequireConfirmed(session,intent,result);
+            var length=SqlWriteGeneratedIds.PayloadBytes(1);
+            var payload=receipt.GeneratedIdentity??throw new InvalidDataException("Missing protected removal receipt.");
+            Need(receipt.Changes.Count==1 && payload.Length==length+33 && payload[^1]==state &&
+                SqlWriteGeneratedIds.Decode(payload[..length],intent,nonce,1).SequenceEqual(new[]{seed.Child}),
+                "protected historical child ID/state");
+            var durable=Read((conn,tx,ct)=>SqlWriteGeneratedIds.ReadPayload(conn,tx,intent,length+33,ct));
+            Need(durable is not null && durable.SequenceEqual(payload),"durable operation identity differs from own ACK");
+        }
+    }
+
+    private static NativeRow[] ReadNative(SqlConnection conn,SqlTransaction tx,SeedInfo seed,CancellationToken token)
+    {
+        // The global PK predicate proves the target did not merely move to
+        // another section. All native columns are compared including exact
+        // nullable FLOATs, raw formulas, text/spacing and imported JSON.
+        using var cmd=new SqlCommand("""
+            SELECT p.* FROM dbo.positions p
+            WHERE p.system_id=@system OR p.id IN(@parent,@child,@sibling,@peer)
+            ORDER BY p.[order],p.id;
+            """,conn,tx);
+        foreach(var (name,value) in new[]{("@system",seed.System),("@parent",seed.Parent),
+            ("@child",seed.Child),("@sibling",seed.Sibling),("@peer",seed.Peer)})
+            cmd.Parameters.Add(name,SqlDbType.BigInt).Value=value;
+        using var registration=SqlReadCancellation.Register(cmd,token);
+        using var r=SqlReadCancellation.ExecuteReader(cmd,token);
+        var rows=new List<NativeRow>();
+        while(r.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            var cells=Enumerable.Range(0,r.FieldCount).ToDictionary(r.GetName,index=>
+                SqlWriteValue.From(r.IsDBNull(index)?null:r.GetValue(index)));
+            rows.Add(new(SqlInteger.RequireInt64(cells["id"].Value),
+                cells["parent_id"].Value is null?null:SqlInteger.RequireInt64(cells["parent_id"].Value),
+                SqlInteger.RequireInt32(cells["order"].Value),cells));
+        }
+        Need(!r.NextResult(),"ambiguous native row read");
+        return rows.ToArray();
+    }
+
+    private static bool CompareRows(NativeRow[] expected,NativeRow[] actual,bool compact)
+    {
+        if(expected.Length!=actual.Length)return false;
+        for(var i=0;i<expected.Length;i++)
+        {
+            var before=expected[i];var after=actual[i];
+            if(before.Id!=after.Id || before.Parent!=after.Parent || after.Order!=(compact?i:before.Order) ||
+                before.Cells.Count!=after.Cells.Count || before.Cells.Any(entry=>!after.Cells.TryGetValue(entry.Key,out var value) ||
+                    !(compact && entry.Key=="order") && !entry.Value.Equals(value)))return false;
+        }
+        return true;
+    }
+}

@@ -9,7 +9,8 @@ internal static class SqlSchema32StageTrashChecks
 {
     internal const string Flag="GMC_S01_STAGE_TRASH_FIXTURE";
     internal sealed record Family(long Object,long Full,long? Agreement,long Source);
-    internal sealed record Fixture(Family Forward,Family Backward,Family ChainFamily,long[] ChainStages,long ForgetA,long ForgetB,long ProtectedTrash,long RetainedMetalObject);
+    internal sealed record Fixture(Family Forward,Family Backward,Family ChainFamily,long[] ChainStages,long ForgetA,long ForgetB,
+        long ProtectedTrash,long RetainedMetalObject,SqlNamedKpPositionRemovalChecks.SeedInfo NamedRemoval);
     private static void Check(bool ok,string message){if(!ok)throw new InvalidOperationException("STAGE_TRASH: "+message);}
     private static T Await<T>(Task<T> t)=>t.WaitAsync(TimeSpan.FromSeconds(90)).GetAwaiter().GetResult();
 
@@ -117,6 +118,8 @@ internal static class SqlSchema32StageTrashChecks
             seed.Parameters.Add("@number",SqlDbType.Int).Value=number;
             chainStages.Add(SqlInteger.RequireInt64(seed.ExecuteScalar()));
         }
+        var namedKp=Create("S1 isolated named КП direct child Del",false);
+        var namedRemoval=SqlNamedKpPositionRemovalChecks.Seed(conn,tx,nonce,namedKp.Full,namedKp.Source);
         var forgetA=Create("S1 ordinary discard document",false);
         var forgetB=Create("S1 ordinary discard object",false);
         // Real KeepObject captures two independently owned KP roots, including
@@ -175,7 +178,7 @@ internal static class SqlSchema32StageTrashChecks
                 N'{"contracts":[{"id":900000004,"object_id":900000003,"kind":"kp","locked":false}],"acts":[{"id":1}]}');
             SELECT id FROM @ids;
             """,conn,tx);
-        return new(a,b,chainFamily,chainStages.ToArray(),trashA,trashB,SqlInteger.RequireInt64(rejected.ExecuteScalar()),forgetA.Object);
+        return new(a,b,chainFamily,chainStages.ToArray(),trashA,trashB,SqlInteger.RequireInt64(rejected.ExecuteScalar()),forgetA.Object,namedRemoval);
     }
 
     private static void AdmitDrift(SqlConnection conn,SqlTransaction tx,string nonce,Guid epoch,Guid peer,string kind,long owner)
@@ -204,7 +207,8 @@ internal static class SqlSchema32StageTrashChecks
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
             SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
             foreach(var kind in new[]{SqlStageCreationCommand.FixtureKind,SqlStageAllocationCommand.FixtureKind,
-                SqlStageTargetCommand.FixtureKind,SqlStageDeleteCommand.FixtureKind,SqlStageRestoreCommand.FixtureKind,SqlTrashForgetCommand.FixtureKind})
+                SqlStageTargetCommand.FixtureKind,SqlStageDeleteCommand.FixtureKind,SqlStageRestoreCommand.FixtureKind,
+                SqlTrashForgetCommand.FixtureKind,SqlSchema32NoteCommand.CommandKind})
             {
                 using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2;",conn,tx);
                 enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=kind;
@@ -212,6 +216,7 @@ internal static class SqlSchema32StageTrashChecks
             }
             tx.Commit();
         }
+        Pass(SqlNamedKpPositionRemovalChecks.Run(cs,nonce,epoch,fixture.NamedRemoval));
         SqlWriteExecutionResult Execute(ISqlWriteAdapter adapter,SqlWriteIntent intent)=>SqlWriteExecutor.Execute(cs,intent,adapter);
         SqlWriteExecutionResult Applied(ISqlWriteAdapter adapter,SqlWriteIntent intent)
         {
