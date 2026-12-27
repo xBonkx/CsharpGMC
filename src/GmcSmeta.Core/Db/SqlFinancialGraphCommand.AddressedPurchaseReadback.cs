@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Data.Common;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -197,17 +198,20 @@ internal sealed partial class SqlFinancialGraphCommand
         // Both readers start with the same native root/absence and linked
         // header/tag sets. A fixed sale appends its own native evidence.
         internal static SqlCommand SeriesCommand(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal basis,
-            IReadOnlyList<long> positions)
+            IReadOnlyList<long> positions,bool fixedSaleOperands=false)
         {
-            var cmd=Command(conn,tx,basis.Identity,null,write:false,positions:positions);
+            var cmd=Command(conn,tx,basis.Identity,null,write:false,positions:positions,fixedSaleOperands:fixedSaleOperands);
             cmd.CommandText+="\n"+SqlLinkedFinancialGraph.LiteralTermsSql;
             cmd.Parameters.Add("@owner",System.Data.SqlDbType.BigInt).Value=basis.Identity.ContractId;
             return cmd;
         }
 
-        internal static bool MatchesSeriesTerms(SqlDataReader reader,SqlFinancialGraphOriginal basis,
-            IReadOnlyDictionary<long,AddressedPurchase> expected,CancellationToken token)
+        internal static bool MatchesSeriesTerms(DbDataReader reader,SqlFinancialGraphOriginal basis,
+            IReadOnlyDictionary<long,AddressedPurchase> expected,CancellationToken token,
+            IReadOnlyDictionary<long,AddressedLinkedSale>? fixedSales=null)
         {
+            if(reader.FieldCount!=(fixedSales is null?13:16))return false;
+            var budget=fixedSales is null?null:new SqlFeedProjectionBudget();
             var seen=new HashSet<long>();
             while(reader.Read())
             {
@@ -215,7 +219,9 @@ internal sealed partial class SqlFinancialGraphCommand
                 long id=SqlInteger.ReadInt64(reader,0);
                 if (!expected.TryGetValue(id,out var post) || !seen.Add(id) ||
                     Decode(reader,basis.Identity,id) is not {} native ||
-                    !post.SameNative(new(basis.Identity,basis.FixtureNonce,id,native))) return false;
+                    !post.SameNative(new(basis.Identity,basis.FixtureNonce,id,native)) ||
+                    fixedSales is not null && (!fixedSales.TryGetValue(id,out var sale) ||
+                        !sale.MatchesRootOperands(reader,budget!,13))) return false;
             }
             if (seen.Count!=expected.Count) return false;
             // Under this complete guarded, own-only window no contract or tag member can

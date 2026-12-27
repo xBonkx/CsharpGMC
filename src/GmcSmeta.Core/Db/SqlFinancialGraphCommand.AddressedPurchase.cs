@@ -54,8 +54,10 @@ internal sealed partial class SqlFinancialGraphCommand
             }
             return reader.NextResult()?null:new ReadOnlyDictionary<long,AddressedPurchase>(proofs);
         }
-        private static SqlCommand Command(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,long? position,bool write,IReadOnlyList<long>? positions=null)
+        private static SqlCommand Command(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,long? position,bool write,IReadOnlyList<long>? positions=null,bool fixedSaleOperands=false)
         {
+            if(fixedSaleOperands && (write || positions is null))throw new ArgumentException("Fixed sale operands require addressed Snapshot roots.");
+            var extra=fixedSaleOperands?",p.price,p.qty,p.extra_json":"";
             var hold=write?" WITH(HOLDLOCK,FORCESEEK)":""; var root=write?" WITH(UPDLOCK,HOLDLOCK,FORCESEEK)":"";
             var exact=position.HasValue?" AND p.id=@position":"";
             if(positions is not null)
@@ -65,7 +67,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 exact=" AND p.id IN ("+string.Join(",",Enumerable.Range(0,positions.Count).Select(i=>"@rb"+i))+")";
             }
             var cmd=new SqlCommand($"""
-                SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,p.name,p.unit,p.catalog_item_id,p.purchase_price,p.formulas,s.name,s.contract_id,c.name
+                SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,p.name,p.unit,p.catalog_item_id,p.purchase_price,p.formulas,s.name,s.contract_id,c.name{extra}
                 FROM dbo.positions p{root} JOIN dbo.systems s{hold} ON s.id=p.system_id JOIN dbo.contracts c{hold} ON c.id=s.contract_id
                 WHERE c.id=@contract{exact} AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0
                   AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr{hold} WHERE pr.position_id=p.id)
@@ -87,7 +89,7 @@ internal sealed partial class SqlFinancialGraphCommand
             if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Ambiguous addressed purchase root.");
             return result;
         }
-        private static Dictionary<SqlWriteTarget,SqlWriteValue>? Decode(SqlDataReader reader,SqlSectionIdentity owner,long position)
+        private static Dictionary<SqlWriteTarget,SqlWriteValue>? Decode(IDataRecord reader,SqlSectionIdentity owner,long position)
         {
             long system=SqlInteger.ReadInt64(reader,1);
             if(system<=0 || SqlInteger.ReadInt64(reader,0)!=position || SqlInteger.ReadInt64(reader,11)!=owner.ContractId) return null;
