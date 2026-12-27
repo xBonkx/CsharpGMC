@@ -58,7 +58,12 @@ public partial class EstimateView
         bool Current() => ScopedEstimateReady(estimate) && OwnerCurrent();
 
         _materialsBusy = true;
-        var fileSaved = false;
+        var viewSession = _scopedSession;
+        bool SamePage() => !_detached && IsLoaded && IsVisible && MaterialsPanel.IsVisible &&
+            _visibleEstimateMode == "materials" && _materialsFeedVisit == visit && _contractId == contract &&
+            _scopedSession == viewSession && _scopedReadNonce == nonce && _sqlConnectionString == connection &&
+            ReferenceEquals(window, Window.GetWindow(this));
+        SavedMaterialsRequest? result = null;
         try
         {
             SetStatus("Готовится заявка поставщику…", false);
@@ -94,10 +99,12 @@ public partial class EstimateView
                 return;
             }
             if (dialog.ShowDialog() != true || !dialog.FileSaved) return;
-            fileSaved = true;
+            if (!SamePage()) return; // the file is real, but this page no longer owns the notice
+            result = BeginSavedMaterialsRequest(dialog.RequestNumber, SamePage);
+            SetStatus("Excel сохранён.", false);
             if (dialog.MarkedIds.Count == 0)
             {
-                if (Current()) SetStatus("Заявка Excel сохранена без изменения статусов закупок.", false);
+                result.WithoutMark();
                 return;
             }
             if (!Current() || estimate.Locked || dialog.PreparedMarking is not { } prepared ||
@@ -105,7 +112,7 @@ public partial class EstimateView
                 throw new SqlWriteDependencyException("Изменился контекст заявки или документ заблокирован.");
             if (command.Intent.Changes.All(c => c.Expected.Equals(c.Desired)))
             {
-                SetStatus("Excel сохранён; реквизиты заказа уже совпадают.", false);
+                result.AlreadyMarked();
                 return;
             }
 
@@ -115,17 +122,73 @@ public partial class EstimateView
             await SubmitScopedEstimateAsync(prepared,
                 "Excel сохранён; отметка заявки", "order_ref", dialog.RequestNumber,
                 recoveryPositions: command.PositionIds.ToArray(),
-                ownerBeforeAdmission: () => !estimate.Locked && OwnerCurrent());
+                ownerBeforeAdmission: () => !estimate.Locked && OwnerCurrent(),
+                displayAccepted: result.Admitted, cellOutcome: result.Observe, writeSettled: result.Settled);
         }
         catch (Exception ex)
         {
-            if (!_detached && IsLoaded)
-                SetStatus((fileSaved ? "Excel сохранён; отметка не отправлена: " : "Ошибка заявки: ") + ex.Message, true);
+            result?.Interrupted();
+            if (SamePage())
+                SetStatus((result is not null ? "Excel сохранён. " : "Ошибка заявки: ") + ex.Message, true);
         }
         finally
         {
             _materialsBusy = false;
             UpdateUndoButtons();
+        }
+    }
+    // The exported file and the write are distinct facts. This stamp is display-only:
+    // it has no admission, history, file deletion or SQL retry path.
+    private EstimateOperationStatus? _materialsRequestStamp;
+
+    internal SavedMaterialsRequest BeginSavedMaterialsRequest(string number, Func<bool> owns)
+    {
+        ClearMaterialsRequestNotice();
+        _materialsRequestStamp = new(EstimateOperationNotice, owns);
+        MaterialsPanel.IsVisibleChanged += RequestPanelVisibilityChanged;
+        Unloaded += RequestPageUnloaded;
+        _materialsRequestStamp.Show("Excel сохранён");
+        return new(_materialsRequestStamp, number);
+    }
+
+    private void RequestPanelVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
+    {
+        if (!MaterialsPanel.IsVisible) ClearMaterialsRequestNotice();
+    }
+    private void RequestPageUnloaded(object sender, RoutedEventArgs args) => ClearMaterialsRequestNotice();
+    private void ClearMaterialsRequestNotice()
+    {
+        MaterialsPanel.IsVisibleChanged -= RequestPanelVisibilityChanged;
+        Unloaded -= RequestPageUnloaded;
+        _materialsRequestStamp?.Dispose();
+        _materialsRequestStamp = null;
+    }
+
+    internal sealed class SavedMaterialsRequest(EstimateOperationStatus stamp, string number)
+    {
+        private bool admitted, settled;
+        private void Show(string state) => stamp.Show("Excel сохранён · " + state);
+        internal void WithoutMark() => Show("без отметки в SQL");
+        internal void AlreadyMarked() => Show($"№{number} уже указан");
+        internal void Admitted() { admitted = true; Show($"№{number}: ждём SQL"); }
+        internal void Observe(PendingCellOutcome outcome)
+        {
+            if (!settled && outcome == PendingCellOutcome.Uncertain) Show($"№{number}: идёт сверка SQL");
+        }
+        internal void Settled(PendingCellOutcome outcome)
+        {
+            settled = true;
+            Show(outcome switch
+            {
+                PendingCellOutcome.Confirmed => $"№{number}: SQL подтвердил",
+                PendingCellOutcome.Rejected when admitted => $"№{number}: отметка отклонена",
+                PendingCellOutcome.Rejected => $"№{number}: отметка не отправлена",
+                _ => $"№{number}: исход SQL неизвестен"
+            });
+        }
+        internal void Interrupted()
+        {
+            if (!settled) Settled(admitted ? PendingCellOutcome.Uncertain : PendingCellOutcome.Rejected);
         }
     }
 }

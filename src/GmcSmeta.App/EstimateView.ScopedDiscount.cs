@@ -2093,7 +2093,8 @@ public partial class EstimateView
         string field, string input, int historyDirection = 0, long? recoveryPosition = null,
         IReadOnlyList<long>? recoveryPositions = null, Func<bool>? ownerBeforeAdmission = null,
         Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
-        SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null, SqlFinancialGraphOriginal? checkedInverseBasis = null, HeaderTotalsHistoryInput? headerHistory = null, SystemTransferFrame? systemFrame = null)
+        SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null, SqlFinancialGraphOriginal? checkedInverseBasis = null, HeaderTotalsHistoryInput? headerHistory = null, SystemTransferFrame? systemFrame = null,
+        Action<PendingCellOutcome>? writeSettled = null)
     {
         var trace = IdentityQuantityTrace(prepared);
         using var submission = trace?.Phase("identity_qty_submit");
@@ -2191,6 +2192,9 @@ public partial class EstimateView
             failure = outcome.Failure;
             directConflict = outcome.DirectConflict;
             ownerRefused = outcome.OwnerRefused;
+            // Unlike provisional cell paint, this optional observer also sees an own receipt found by reconciliation.
+            NotifyPendingCellOutcome(writeSettled, unknown ? PendingCellOutcome.Uncertain :
+                confirmed is not null ? PendingCellOutcome.Confirmed : PendingCellOutcome.Rejected);
         }
         finally
         {
