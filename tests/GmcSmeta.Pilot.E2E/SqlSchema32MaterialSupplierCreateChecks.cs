@@ -391,7 +391,7 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
-        var (company,other,doc,system,a,b,_,blockedDoc,blockedSystem,blockedA,blockedB,existingDoc,existingA,existingB,companyHeading,ordinaryHeading,newNameHeading)=seed;
+        var (company,other,doc,system,a,b,_,blockedDoc,blockedSystem,blockedA,blockedB,existingDoc,existingA,existingB,companyHeading,ordinaryHeading,newNameHeading,_)=seed;
         long[] ids=[a,b]; var owner=Guid.NewGuid();
         T Snapshot<T>(Func<SqlConnection,SqlTransaction,CancellationToken,T> action) =>
             SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,action,default).GetAwaiter().GetResult();
