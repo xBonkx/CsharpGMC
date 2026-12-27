@@ -83,18 +83,43 @@ internal static class SqlProcurementFeedProjection
         ReadCore(conn, tx, contractId, positionIds.Select(id => (id, fields)).ToArray(),
             null, token, budget, schema32Fixture: true, allowIneligible: true, materialSupplier: materialSupplier, materialMarkup: materialMarkup);
 
+    // Only the explicit full company Materials opening may request the
+    // bounded JSON packet. Its masks and decoded roles remain the original
+    // supplier/optional invoice-fact projection (including markup evidence).
+    internal static IReadOnlyList<SqlProcurementFieldOriginal> CaptureCompanyMaterialsOpening(SqlConnection conn,SqlTransaction tx,
+        long contractId,IReadOnlyList<long> fullPositionIds,CancellationToken token,SqlFeedProjectionBudget budget,
+        SqlPositionFeedFields fields,SqlPlainPositionRead.CompanyRootExclusion company,Guid? expectedEpoch,
+        (Dictionary<long,SqlScopedNumericCell> Sales,SqlFeedProjectionBudget Budget,Dictionary<long,SqlScopedNumericCell>? Plans,
+            SqlFeedProjectionBudget? PlanBudget,SqlFeedProjectionBudget DirectBudget,HashSet<long> DirectRoots)? materialMarkup=null)
+    {
+        var ids=fullPositionIds.Select(id=>(ContractId:contractId,PositionId:id)).ToArray();
+        if(!SqlPlainPositionRead.CanReadCompanyMaterialsProcurement(conn,tx,expectedEpoch,ids,fields,company))
+            throw new ArgumentException("Exact full company Materials procurement Snapshot required.");
+        token.ThrowIfCancellationRequested();
+        bool large=ids.Length>SqlNoteWriteBaseline.MaxRefreshPositions;
+        int packetSize=large?SqlPlainPositionRead.EstimatePaletteLargePacket:SqlNoteWriteBaseline.MaxRefreshPositions;
+        var originals=new List<SqlProcurementFieldOriginal>();
+        foreach(var chunk in ids.Chunk(packetSize))
+            originals.AddRange(ReadCore(conn,tx,contractId,chunk.Select(id=>(id.PositionId,fields)).ToArray(),null,token,budget,
+                schema32Fixture:true,allowIneligible:true,materialSupplier:true,materialMarkup:materialMarkup,
+                companyOpening:large?company:null,expectedEpoch:expectedEpoch));
+        return originals.AsReadOnly();
+    }
+
     private static IReadOnlyList<SqlProcurementFieldOriginal> ReadCore(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<(long PositionId, SqlPositionFeedFields Fields)> targets,
         IReadOnlyDictionary<long, long>? expectedIds, CancellationToken token, SqlFeedProjectionBudget? budget = null,
         bool schema32Fixture = false, bool allowIneligible = false, bool materialSupplier = false,
-        (Dictionary<long, SqlScopedNumericCell> Sales, SqlFeedProjectionBudget Budget, Dictionary<long, SqlScopedNumericCell>? Plans, SqlFeedProjectionBudget? PlanBudget, SqlFeedProjectionBudget DirectBudget, HashSet<long> DirectRoots)? materialMarkup = null)
+        (Dictionary<long, SqlScopedNumericCell> Sales, SqlFeedProjectionBudget Budget, Dictionary<long, SqlScopedNumericCell>? Plans, SqlFeedProjectionBudget? PlanBudget, SqlFeedProjectionBudget DirectBudget, HashSet<long> DirectRoots)? materialMarkup = null,
+        SqlPlainPositionRead.CompanyRootExclusion? companyOpening=null,Guid? expectedEpoch=null)
     {
         token.ThrowIfCancellationRequested();
         if (targets.Count == 0) return [];
         var originals = new List<SqlProcurementFieldOriginal>();
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         _ = SqlPlainPositionRead.ReadProcurementProjection(conn, tx,
-            targets.Select(t => (contractId, t.PositionId, t.Fields)).ToArray(), Project, token, schema32Fixture, allowIneligible, materialSupplier, materialMarkup: materialMarkup is not null, materialPlanMarkup: materialMarkup?.Plans is not null);
+            targets.Select(t => (contractId, t.PositionId, t.Fields)).ToArray(), Project, token, schema32Fixture, allowIneligible, materialSupplier, materialMarkup: materialMarkup is not null, materialPlanMarkup: materialMarkup?.Plans is not null,
+            companyOpening:companyOpening,expectedEpoch:expectedEpoch);
         return originals.AsReadOnly();
 
         bool Project(SqlDataReader reader, long contract, long position)

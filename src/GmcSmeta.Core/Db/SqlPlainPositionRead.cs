@@ -319,8 +319,15 @@ internal static class SqlPlainPositionRead
     // distinction between a masked note and the native value SQL NULL.
     internal static void BindEstimatePaletteJson(SqlCommand command,IReadOnlyList<(long ContractId,long PositionId)> targets,int[] masks)
     {
-        if(targets.Count>EstimatePaletteLargePacket || !ExactPaletteTargets(targets) || masks.Length!=targets.Count || masks.Any(m=>m is not (0 or 1)))
+        if(masks.Any(m=>m is not (0 or 1)))
             throw new ArgumentException("Exact bounded paired color targets and masks required.");
+        BindPositionMaskJson(command,targets,masks);
+    }
+
+    private static void BindPositionMaskJson(SqlCommand command,IReadOnlyList<(long ContractId,long PositionId)> targets,int[] masks)
+    {
+        if(targets.Count>EstimatePaletteLargePacket || !ExactPaletteTargets(targets) || masks.Length!=targets.Count)
+            throw new ArgumentException("Exact bounded position targets and masks required.");
         command.Parameters.Add("@contract",SqlDbType.BigInt).Value=targets[0].ContractId;
         command.Parameters.Add("@palette",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(targets.Select((t,i)=>new
             {position_id=t.PositionId,ordinal=i,mask=masks[i]}));
@@ -1483,10 +1490,25 @@ internal static class SqlPlainPositionRead
             };
     }
 
+    internal static bool CanReadCompanyMaterialsProcurement(System.Data.Common.DbConnection conn,System.Data.Common.DbTransaction tx,
+        Guid? epoch,IReadOnlyList<(long ContractId,long PositionId)> targets,SqlPositionFeedFields fields,CompanyRootExclusion? company) =>
+        targets.Count<=SqlPositionFeedBootstrap.MaxLargeRows &&
+        (fields==SqlPositionFeedFields.Supplier || fields==(SqlPositionFeedFields.Supplier|SqlPositionFeedFields.FactCost)) &&
+        CanReadCompanyMaterialNotes(conn,tx,epoch,targets,company);
+
+    internal static void BindCompanyMaterialsProcurementJson(SqlCommand command,
+        IReadOnlyList<(long ContractId,long PositionId)> targets,SqlPositionFeedFields fields)
+    {
+        if(fields!=SqlPositionFeedFields.Supplier && fields!=(SqlPositionFeedFields.Supplier|SqlPositionFeedFields.FactCost))
+            throw new ArgumentException("Exact Materials procurement role mask required.");
+        BindPositionMaskJson(command,targets,Enumerable.Repeat((int)fields,targets.Count).ToArray());
+    }
+
     internal static IReadOnlyList<T> ReadProcurementProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
         Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false,
-        bool allowIneligible = false, bool materialSupplier = false, bool materialMarkup = false, bool materialPlanMarkup = false)
+        bool allowIneligible = false, bool materialSupplier = false, bool materialMarkup = false, bool materialPlanMarkup = false,
+        CompanyRootExclusion? companyOpening=null,Guid? expectedEpoch=null)
     {
         token.ThrowIfCancellationRequested();
         const SqlPositionFeedFields supplierWithFact = SqlPositionFeedFields.Supplier | SqlPositionFeedFields.FactCost;
@@ -1500,12 +1522,34 @@ internal static class SqlPlainPositionRead
         if (allowIneligible && !schema32Fixture)
             throw new InvalidOperationException("Only the initial owned procurement view may omit ineligible originals.");
         var allowed = allowIneligible ? SqlPositionFeedFields.ProcurementScreen : SqlPositionFeedFields.ProcurementAll;
-        if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
+        bool jsonPacket=companyOpening is not null;
+        int limit=jsonPacket?EstimatePaletteLargePacket:SqlNoteWriteBaseline.MaxRefreshPositions;
+        if (targets.Count<1 || targets.Count>limit ||
             targets.Any(t => t.Fields == 0 || (t.Fields & ~allowed) != 0))
             throw new ArgumentOutOfRangeException(nameof(targets));
+        var ids=targets.Select(t=>(t.ContractId,t.PositionId)).ToArray();
+        if(jsonPacket && (!materialSupplier || !schema32Fixture || !allowIneligible ||
+            targets.Any(t=>t.Fields!=targets[0].Fields) ||
+            !CanReadCompanyMaterialsProcurement(conn,tx,expectedEpoch,ids,targets[0].Fields,companyOpening)))
+            throw new ArgumentException("Exact company Materials procurement opening required.");
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Procurement projection requires active Snapshot.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
+        var template=ProcurementProjectionSql(schema32Fixture,allowIneligible,materialSupplier,materialMarkup,materialPlanMarkup,materialInvoiceFact,jsonPacket);
+        if(!jsonPacket)return ReadCore(conn,tx,ids,template,project,targets.Select(t=>(int)t.Fields).ToArray(),token,allowIneligible);
+        using var command=new SqlCommand(template,conn,tx);
+        BindCompanyMaterialsProcurementJson(command,ids,targets[0].Fields);
+        using var timing=GmcSmeta.Core.StartupTrace.MeasureElapsed("materials_supplier_existing_json_sql");
+        using var cancellation=SqlReadCancellation.Register(command,token);
+        using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(command,token);
+        int expectedFields=39+(materialMarkup?2:0)+(materialPlanMarkup?1:0)+3+(materialMarkup?1:0);
+        if(reader.FieldCount!=expectedFields)throw new InvalidDataException("Unexpected Materials procurement field count.");
+        return DecodeEligibleRows(reader,ids,project,token);
+    }
+
+    internal static string ProcurementProjectionSql(bool schema32Fixture,bool allowIneligible,bool materialSupplier,
+        bool materialMarkup,bool materialPlanMarkup,bool materialInvoiceFact,bool jsonPacket=false)
+    {
         var template = (materialSupplier ? ExistingMaterialSupplierTemplate :
                 schema32Fixture ? OwnedProcurementTemplate : ProcurementTemplate).Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
             .Replace("{{extra}}", """
@@ -1537,8 +1581,8 @@ internal static class SqlPlainPositionRead
             .Replace("{{lockPredicate}}", materialSupplier ? "AND ISNULL(p.out_of_kp,0)=0" :
                 schema32Fixture ? "AND c.locked=0" : "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         if (materialInvoiceFact) template = WithScopedMaterialInvoiceFactMask(template);
-        return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
-            template, project, targets.Select(t => (int)t.Fields).ToArray(), token, allowIneligible);
+        return jsonPacket ? template.Replace(KeyedPositions,
+            "FROM "+EstimatePaletteJsonSource+" JOIN dbo.positions p ON p.id=requested.position_id",StringComparison.Ordinal) : template;
     }
 
     // The invoice writer still needs its own absence guards even when the
