@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='Observe')][string]$ApprovedTargetJson,
     [Parameter(Mandatory,ParameterSetName='Observe')][string]$Deployment,
     [Parameter(Mandatory,ParameterSetName='LocalDb')][switch]$OwnedLocalDbFixture,
+    [Parameter(ParameterSetName='LocalDb')][switch]$ReadGraphPlanCache,
     [Parameter(Mandatory,ParameterSetName='LocalDb')][string]$Instance,
     [Parameter(Mandatory,ParameterSetName='LocalDb')][string]$Nonce,
     [Parameter(Mandatory,ParameterSetName='LocalDb')][guid]$DatabaseGuid,
@@ -311,11 +312,65 @@ IF EXISTS(SELECT 1 FROM sys.dm_exec_plan_attributes(@plan) WHERE attribute=N'dbi
     }catch{return @{available=$false;reason='exact_plan_lookup_failed'}}
     finally{$cmd.Dispose()}
 }
+# Optional, exact-fixture post-window evidence when a fast query never appeared
+# in the live DMV. Nothing in this probe changes plan/cache/server settings.
+# Return only classifications and metrics: unknown text never leaves SQL Server.
+# These are per-plan *last* statistics, not PID-attributed per-event samples.
+function Write-GraphCacheEvidence([datetime]$Since){
+    $cmd=$conn.CreateCommand();$cmd.CommandTimeout=5;$reader=$null
+    $hits=New-Object 'System.Collections.Generic.List[object]'
+    try{
+        $cmd.CommandText=@"
+SELECT TOP(33) chosen.route,qs.statement_start_offset,qs.statement_end_offset,qs.query_hash,qs.query_plan_hash,
+ qs.execution_count,qs.last_rows,qs.last_elapsed_time,qs.last_logical_reads,qs.last_grant_kb,qs.last_used_grant_kb,qs.plan_handle
+FROM sys.dm_exec_query_stats qs CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) t
+ CROSS APPLY (VALUES (SUBSTRING(t.text COLLATE Latin1_General_100_BIN2,qs.statement_start_offset/2+1,
+   CASE WHEN qs.statement_end_offset>=qs.statement_start_offset AND qs.statement_end_offset-qs.statement_start_offset<2048
+     THEN (qs.statement_end_offset-qs.statement_start_offset)/2+1 ELSE 0 END))) fragment(statement_text)
+ CROSS APPLY (VALUES (LTRIM(RTRIM(REPLACE(REPLACE(REPLACE(fragment.statement_text,CHAR(13),' '),CHAR(10),' '),CHAR(9),' '))))) clean(s)
+ CROSS APPLY (VALUES (REPLACE(REPLACE(REPLACE(REPLACE(clean.s,'  ',' '),'  ',' '),'  ',' '),'  ',' '))) normal(s)
+ CROSS APPLY (VALUES (CASE WHEN normal.s IN (@full,@full+';') THEN 'financial.positions.full'
+   WHEN normal.s IN (@small,@small+';') THEN 'financial.positions.small'
+   WHEN normal.s IN (@ids,@ids+';') THEN 'financial.positions.small.ids' END)) chosen(route)
+WHERE qs.last_execution_time>=@since AND chosen.route IS NOT NULL AND qs.statement_start_offset>=0
+ AND EXISTS(SELECT 1 FROM sys.dm_exec_plan_attributes(qs.plan_handle) WHERE attribute='dbid' AND CONVERT(int,value)=DB_ID())
+ AND CHARINDEX(@identityMarker,t.text COLLATE Latin1_General_100_BIN2)>0
+ AND CHARINDEX(N'DECLARE @owner bigint=@id;',t.text COLLATE Latin1_General_100_BIN2)>0
+ AND CHARINDEX(N'DECLARE @owners TABLE(id BIGINT PRIMARY KEY);',t.text COLLATE Latin1_General_100_BIN2)>0
+ORDER BY qs.last_execution_time DESC;
+"@
+        Add-Parameter $cmd '@since' DateTime $Since
+        Add-Parameter $cmd '@full' NVarChar $fullGraph 512
+        Add-Parameter $cmd '@small' NVarChar $smallGraph 512
+        Add-Parameter $cmd '@ids' NVarChar ('INSERT INTO @smallGraphPositions (id) '+$smallIds) 512
+        # Specific to the Estimate cell identity batch (not SummaryPlan or the ordinary writer).
+        Add-Parameter $cmd '@identityMarker' NVarChar "(r.kind=N'main' AND r.id=c.id AND r.base_contract_id IS NULL AND DATALENGTH(r.annex_number) BETWEEN 2 AND 400)" 200
+        $reader=$cmd.ExecuteReader()
+        while($reader.Read()){
+            $hits.Add(@{kind='cached_statement';case=$Case;route=$reader.GetString(0);start_offset=$reader.GetInt32(1);end_offset=$reader.GetInt32(2);
+                query_hash='0x'+[BitConverter]::ToString([byte[]]$reader.GetValue(3)).Replace('-','');
+                plan_hash='0x'+[BitConverter]::ToString([byte[]]$reader.GetValue(4)).Replace('-','');
+                lifetimeExecutions=$reader.GetInt64(5);lastRows=$reader.GetInt64(6);lastElapsedUs=$reader.GetInt64(7);
+                lastLogicalReads=$reader.GetInt64(8);lastGrantKB=$reader.GetInt64(9);lastUsedGrantKB=$reader.GetInt64(10);
+                handle=[byte[]]$reader.GetValue(11)})
+        }
+        $reader.Close();$reader=$null
+        if($hits.Count -gt 32){Write-Record @{kind='cached_statement_status';status='too_many_plans';case=$Case};return}
+        foreach($hit in $hits){
+            $handle=$hit.handle;$hit.Remove('handle');$hit['evidence']=Fetch-Plan $handle $hit.start_offset $hit.end_offset $hit.query_hash
+            Write-Record $hit
+        }
+        Write-Record @{kind='cached_statement_status';status=if($hits.Count){'observed'}else{'not_found'};count=$hits.Count;case=$Case}
+    }catch{Write-Record @{kind='cached_statement_status';status='unavailable';case=$Case}}
+    finally{if($null -ne $reader){$reader.Dispose()};$cmd.Dispose()}
+}
 $writer=$null;$poll=$null;$stageName='connect'
 try{
     $conn.Open()
     $stageName='preflight'
     $before=Read-Preflight
+    $cacheSince=$null
+    if($local -and $ReadGraphPlanCache){$clock=$conn.CreateCommand();try{$clock.CommandText='SELECT GETDATE()';$clock.CommandTimeout=3;$cacheSince=$clock.ExecuteScalar()}catch{}finally{$clock.Dispose()}}
     $stageName='output'
     # New file only. Never replace prior evidence or emit a connection string.
     $file=[IO.File]::Open($OutFile,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
@@ -381,6 +436,7 @@ WHERE r.database_id=DB_ID() AND r.session_id<>@@SPID AND s.is_user_process=1
     $stageName='final-preflight'
     $after=Read-Preflight
     $unchanged=($before|ConvertTo-Json -Compress) -ceq ($after|ConvertTo-Json -Compress)
+    if($local -and $ReadGraphPlanCache -and $unchanged){if($cacheSince -is [datetime]){Write-GraphCacheEvidence $cacheSince}else{Write-Record @{kind='cached_statement_status';status='clock_unavailable';case=$Case}}}
     Write-Record @{kind='end';utc=[DateTime]::UtcNow.ToString('O');case=$Case;identity=$after;checkpointUnchanged=$unchanged;polls=$polls;grantSamples=$rows;pollErrors=$errors}
     if(!$unchanged){throw 'Fixture checkpoint changed; separate this run from read-only observations'}
     if($rows -eq 0){Write-Host 'NO_GRANT_SAMPLES (not proof of no grants)'}else{Write-Host ('DONE grantSamples='+$rows+' pollErrors='+$errors+' checkpointUnchanged=true')}
