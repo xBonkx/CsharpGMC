@@ -1,9 +1,11 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Data;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -61,6 +63,7 @@ internal static class OwnedFixedStageOpeningChecks
         OwnedKsOpeningChecks.PrefixProbe<EditableEstimateRow>? probe=null;
         string? failure=null;
         var oldProfile=EstimateUiSettings.CheckProfileDirectory;
+        var oldTrace=Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR");
         try
         {
             Need(mode is "complete" or "switch" or "cancel","unknown mode");
@@ -88,6 +91,12 @@ internal static class OwnedFixedStageOpeningChecks
             Environment.SetEnvironmentVariable("GMC_S01_DIAGNOSTIC_CASE_ID",Guid.NewGuid().ToString("N"));
             EstimateUiSettings.CheckProfileDirectory=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),
                 "gmc-fixed-stage-opening-"+Guid.NewGuid().ToString("N"))).FullName;
+            // Existing SQL/worker/publish phase diagnostics; no artificial delay or timer.
+            // Keep each visit separate beside the verified fixture.
+            var trace=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!,
+                "fixed-stage-"+mode+"-"+Guid.NewGuid().ToString("N"));
+            Environment.SetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR",trace);
+            Console.WriteLine($"FIXED_STAGE_TRACE mode={mode} pid={Environment.ProcessId} directory={Path.GetFileName(trace)}");
             using var guard=SqlStrictMetaRevGuard.BeginOwned(cs,nonce);
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(60));
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForLaunchAsync(cs,nonce,epoch,timeout.Token).GetAwaiter().GetResult();
@@ -190,12 +199,23 @@ internal static class OwnedFixedStageOpeningChecks
                     cancelled=((CancellationTokenSource)F(page,"_reloadCancellation")!).Token;
                     grid.CurrentCell=new DataGridCellInfo(screen.First(r=>!r.IsSystem),grid.Columns.Single(c=>c.SortMemberPath=="name"));
                     Need(!grid.BeginEdit() && GridEditInteraction.EditingCellContent(grid) is null,"admitted early stage edit");
+                    Console.WriteLine($"FIXED_STAGE_PREFIX mode={mode} first_visible={visible} first_mounted={mounted} elapsed_ms={firstMs:F1} readonly={grid.IsReadOnly} early_edit_refused=true");
                     if(mode=="switch")nextNode.IsSelected=true;
                     if(mode=="cancel")yearNode.IsSelected=true;
                 }
                 catch(Exception ex){failure=ex is InvalidOperationException?ex.Message:"first rendering observer failed";}
             }
+            // Capture only a bounded set of exceptions on the synthetic visit.
+            // Report type + static method names, not exception messages, query values or file paths.
+            var errors=new ConcurrentQueue<Exception>();
+            void Thrown(object? sender,FirstChanceExceptionEventArgs args)
+            {
+                if(args.Exception is OperationCanceledException)return;
+                errors.Enqueue(args.Exception);
+                if(errors.Count>12)errors.TryDequeue(out _);
+            }
             step="tree_open";
+            AppDomain.CurrentDomain.FirstChanceException+=Thrown;
             descriptor.AddValueChanged(host,PageChanged);CompositionTarget.Rendering+=Render;
             try
             {
@@ -206,13 +226,68 @@ internal static class OwnedFixedStageOpeningChecks
                     failure??"first render was not observed on an incomplete stage");
                 var old=firstPage!;
                 step=mode;
-                if(mode=="complete")
-                    Program.PumpUntil(()=>Failed() || Ready(old,stage,lease.Cursor),"complete stage native ready");
-                else
-                    Program.PumpUntil(()=>Failed() || old.CanReleaseCachedView && (mode=="cancel"
-                        ? host.Content is null && ReferenceEquals(tree.SelectedItem,yearNode)
-                        : host.Content is EstimateView other && ReferenceEquals(tree.SelectedItem,nextNode) && Ready(other,alternate,lease.Cursor)),
-                        "native stage source detached and destination ready");
+                // Observe the terminal state even if the readiness gate times out. This
+                // only reads the pending/settled VM, never forces layout or completion.
+                void Observe(string phase)
+                {
+                    var current=host.Content as EstimateView;
+                    var status=(TextBlock)window.FindName("StatusText");
+                    var statusError=status.Foreground is SolidColorBrush brush && brush.Color==Color.FromRgb(0xC5,0x30,0x30);
+                    var currentDoc=current is null?null:F(current,"_doc") as DocRow;
+                    var oldDoc=F(old,"_doc") as DocRow;
+                    var cursor=old.ScopedCursor;
+                    var observed=F(old,"_scopedFeedCursor") as SqlWriteFeedCursor;
+                    Console.WriteLine($"FIXED_STAGE_STATE mode={mode} phase={phase} elapsed_ms={timer.Elapsed.TotalMilliseconds:F1} "+
+                        $"on_old={ReferenceEquals(current,old)} tree_old={ReferenceEquals(tree.SelectedItem,ownerNode)} tree_next={ReferenceEquals(tree.SelectedItem,nextNode)} "+
+                        $"selected_doc={currentDoc?.Id} old_metadata={old.MatchesDocumentMetadata(stage)} old_identity={old.MatchesDocumentIdentity(stage)} "+
+                        $"ready={Ready(old,stage,lease.Cursor)} loaded={old.IsLoaded} releasing={old.CanReleaseCachedView} read_or_write={old.CacheReadOrWriteInProgress} "+
+                        $"refreshing={F(old,"_refreshing")} reload_token={F(old,"_reloadCancellation") is CancellationTokenSource} unsettled={old.HasUnsettledCacheWrites} "+
+                        $"recovery={old.HasCellRecovery} server_conflict={F(old,"_serverConflict")} "+
+                        $"published_revision={F(old,"_publishedEstimateRevision") is string {Length:>0}} revision_present={old.ServerRevision.Length>0} "+
+                        $"readback_pending={F(old,"_estimateReadbackPublicationPending")} edit_layout_blocked={GridEditInteraction.HasLayoutBlockingEdit(grid!)} "+
+                        $"native_present={F(old,"_estimate") is EstimateDocument} cold_opening={F(old,"_initialEstimateOpening") is not null} nested={old.HasNestedCacheActivity} "+
+                        $"native_cursor={cursor is not null} cursor_exact={cursor?.IsSameCompletedCheckpoint(lease.Cursor)} "+
+                        $"observed_cursor_exact={observed?.IsSameCompletedCheckpoint(lease.Cursor)} source_same={ReferenceEquals(grid!.ItemsSource,source)} "+
+                        $"source_count={source?.Count} grid_count={grid.Items.Count} adds={probe!.Additions} max_background={probe.MaxPortion} "+
+                        $"observer_error={probe.Error is not null} status_error={statusError} ui_error_type={uiError?.GetType().Name ?? "none"}");
+                    if(statusError)
+                    {
+                        // Only the isolated, synthetic owner may reach this harness.
+                        // Report recognized app error categories, never raw provider/SQL values.
+                        string message=status.Text;
+                        string category=message.StartsWith("Ошибка обновления:")?"reload_error":
+                            message.StartsWith("Ошибка записи:")?"write_error":"other";
+                        Console.WriteLine($"FIXED_STAGE_STATUS mode={mode} error={category}");
+                        foreach(var thrown in errors)
+                        {
+                            var frames=new StackTrace(thrown,false).GetFrames()
+                                .Select(f=>f.GetMethod()).Where(m=>m?.DeclaringType?.FullName?.StartsWith("GmcSmeta.",StringComparison.Ordinal)==true)
+                                .Take(4).Select(m=>m!.DeclaringType!.FullName+"."+m.Name);
+                            var number=thrown is SqlException sql?sql.Number.ToString():"none";
+                            Console.WriteLine($"FIXED_STAGE_EXCEPTION type={thrown.GetType().Name} sql_number={number} app_frames={string.Join("|",frames)}");
+                        }
+                    }
+                    if(oldDoc is not null && old.MatchesDocumentIdentity(stage) && !old.MatchesDocumentMetadata(stage))
+                    {
+                        // Field names only. Distinguish stale shell-only metadata from missing publication.
+                        var differs=typeof(DocRow).GetProperties().Where(p=>p.CanRead && p.Name is not
+                            ("Materials" or "Smr" or "Total" or "Positions") &&
+                            !Equals(p.GetValue(oldDoc),p.GetValue(stage))).Select(p=>p.Name);
+                        Console.WriteLine($"FIXED_STAGE_METADATA_DIFFERENCES {string.Join(",",differs)}");
+                    }
+                }
+                Observe("after_prefix");
+                try
+                {
+                    if(mode=="complete")
+                        Program.PumpUntil(()=>Failed() || Ready(old,stage,lease.Cursor),"complete stage native ready");
+                    else
+                        Program.PumpUntil(()=>Failed() || old.CanReleaseCachedView && (mode=="cancel"
+                            ? host.Content is null && ReferenceEquals(tree.SelectedItem,yearNode)
+                            : host.Content is EstimateView other && ReferenceEquals(tree.SelectedItem,nextNode) && Ready(other,alternate,lease.Cursor)),
+                            "native stage source detached and destination ready");
+                }
+                finally{Observe("terminal_wait_end");}
                 timer.Stop();
                 Need(!Failed() && probe!.Error is null,failure??probe?.Error??"stage visit error");
                 var native=NativeRead(id)!;
@@ -250,7 +325,11 @@ internal static class OwnedFixedStageOpeningChecks
                     $"first_mounted={mounted} max_background={probe!.MaxPortion} first_ms={firstMs:F1} ready_or_left_ms={timer.Elapsed.TotalMilliseconds:F1} " +
                     $"journal=0 same_owner_checkpoint=true pass=True");
             }
-            finally{CompositionTarget.Rendering-=Render;descriptor.RemoveValueChanged(host,PageChanged);}
+            finally
+            {
+                AppDomain.CurrentDomain.FirstChanceException-=Thrown;
+                CompositionTarget.Rendering-=Render;descriptor.RemoveValueChanged(host,PageChanged);
+            }
             return 0;
         }
         catch(Exception ex)
@@ -259,6 +338,7 @@ internal static class OwnedFixedStageOpeningChecks
             var reason=ex is InvalidOperationException && ex is not SqlWriteDependencyException?ex.Message:ex.GetType().Name;
             Console.Error.WriteLine($"FIXED_STAGE_OPENING_FAIL mode={mode} step={step} error={reason}");return 1;
         }
-        finally{probe?.Dispose();window?.Close();app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=oldProfile;}
+        finally{probe?.Dispose();window?.Close();app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=oldProfile;
+            Environment.SetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR",oldTrace);}
     }
 }
