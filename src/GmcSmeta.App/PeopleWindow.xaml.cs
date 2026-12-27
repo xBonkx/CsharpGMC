@@ -362,7 +362,7 @@ public partial class PeopleView : UserControl
         var selectedCars = IsAccess ? _cars.Count(x => x.Selected) : 0;
         PeopleCount.Text = IsAccess
             ? $"в списке {selectedPeople} из {_people.Count}"
-            : $"работают {_people.Count(x => x.Active)}, показано {_people.Count}";
+            : $"работают {_people.Count(x => x.Active)}, показано {PeopleGrid.Items.Count}";
         CarsCount.Text = IsAccess
             ? $"в списке {selectedCars} из {_cars.Count}"
             : $"{_cars.Count} авто";

@@ -6,6 +6,22 @@ namespace GmcSmeta.Core.Tests;
 public sealed class DirectorReadLifecycleTests
 {
     [Fact]
+    public void DirectorObjectOpenUsesTheCommonObjectNavigationAndCurrentOwner()
+    {
+        const string file = "src/GmcSmeta.App/MainWindow.xaml.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, file))) root = root.Parent;
+        Assert.NotNull(root);
+        var code = File.ReadAllText(Path.Combine(root!.FullName, file));
+        var callback = code[code.IndexOf("view.ObjectOpenRequested +=", StringComparison.Ordinal)..
+            code.IndexOf("return view;", code.IndexOf("view.ObjectOpenRequested +=", StringComparison.Ordinal), StringComparison.Ordinal)];
+        Assert.Contains("if (!ReferenceEquals(PageHost.Content, view)) return;", callback);
+        Assert.Contains("var obj = _objects.FirstOrDefault(o => o.Id == id);", callback);
+        Assert.Contains("if (obj is not null) SelectObjectFromNavigation(obj);", callback);
+        Assert.DoesNotContain("ShowObject(", callback);
+    }
+
+    [Fact]
     public void DirectorResumesRejectedSameGenerationPublicationOnExistingIdleTimer()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

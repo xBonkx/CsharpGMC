@@ -130,6 +130,30 @@ public sealed class PeopleInitialReadLifecycleTests
     }
 
     [Fact]
+    public void DirectoryShownCounterUsesCurrentFilteredGridWithoutChangingAccessTotals()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "PeopleWindow.xaml.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "PeopleWindow.xaml.cs"));
+        var filter = source[source.IndexOf("private void ApplyFilter", StringComparison.Ordinal)..
+            source.IndexOf("private void UpdateCounts", StringComparison.Ordinal)];
+        var counts = source[source.IndexOf("private void UpdateCounts", StringComparison.Ordinal)..
+            source.IndexOf("private void Search_Changed", StringComparison.Ordinal)];
+        var apply = filter.IndexOf("view.Filter =", StringComparison.Ordinal);
+        var current = filter.LastIndexOf("if (publicationCurrent?.Invoke() == false) return;", StringComparison.Ordinal);
+        Assert.True(apply >= 0 && current > apply && filter.IndexOf("UpdateCounts();", StringComparison.Ordinal) > current);
+        Assert.Contains("if (_loading) return;", counts);
+        Assert.Contains("var selectedPeople = IsAccess ? _people.Count(x => x.Selected) : 0;", counts);
+        Assert.Contains("var selectedCars = IsAccess ? _cars.Count(x => x.Selected) : 0;", counts);
+        Assert.Contains("$\"\u0440\u0430\u0431\u043e\u0442\u0430\u044e\u0442 {_people.Count(x => x.Active)}, \u043f\u043e\u043a\u0430\u0437\u0430\u043d\u043e {PeopleGrid.Items.Count}\"", counts);
+        Assert.Contains("$\"\u0432 \u0441\u043f\u0438\u0441\u043a\u0435 {selectedPeople} \u0438\u0437 {_people.Count}\"", counts);
+        Assert.Contains("$\"\u0432 \u0441\u043f\u0438\u0441\u043a\u0435 {selectedCars} \u0438\u0437 {_cars.Count}\"", counts);
+        Assert.Contains("$\"{_cars.Count} \u0430\u0432\u0442\u043e\"", counts);
+    }
+
+    [Fact]
     public void ReadOnlyRefreshPreservesSelectionAndGuardsWritesUntilReadback()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

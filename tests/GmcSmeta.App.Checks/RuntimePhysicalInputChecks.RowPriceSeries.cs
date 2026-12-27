@@ -17,7 +17,7 @@ internal static partial class RuntimePhysicalInputChecks
 {
     private const string RowPriceSeriesFlag="GMC_INPUT_PHYSICAL_ROW_PRICE_SERIES";
     private sealed record PriceSeriesFixture(string Database,Guid Guid,string Deployment,Guid Epoch,int Document,long ObjectId,
-        long? Company,long System,long[] Roots,long[] Catalogs,string Filter);
+        long? Company,long System,long[] Roots,long[] Catalogs,string Filter,bool Diagnostic=false);
     private sealed record PriceSeriesPlan(int Start,long[] Ids);
     private sealed record PriceSeriesFrame(SqlFinancialGraphOriginal Native,object?[][] Procurement);
     private sealed class PriceSeriesObservation
@@ -27,6 +27,30 @@ internal static partial class RuntimePhysicalInputChecks
         internal double BeforeInputV=double.NaN,BeforeInputH=double.NaN,BeforeEnterV=double.NaN,BeforeEnterH=double.NaN,
             AfterEnterV=double.NaN,AfterEnterH=double.NaN,AfterEnterReturnMs=double.NaN;
     }
+    // Only the explicit diagnostic allocates these dictionaries. Inclusive
+    // observer intervals can nest; do not sum them as exclusive dispatcher time.
+    // The existing DispatcherWaitPhases supplies exclusive priority buckets.
+    private sealed class PriceSeriesPhases
+    {
+        private readonly Dictionary<string,(double Ms,int Count)> queue=new(StringComparer.Ordinal),
+            first=new(StringComparer.Ordinal),enter=new(StringComparer.Ordinal);
+        private static void Record(Dictionary<string,(double Ms,int Count)> target,string name,double ms)
+        {
+            var prior=target.GetValueOrDefault(name);
+            target[name]=(prior.Ms+ms,prior.Count+1);
+        }
+        internal void RecordQueue(string name,double ms)=>Record(queue,name,ms);
+        internal void RecordFirst(string name,double ms)=>Record(first,name,ms);
+        internal void RecordEnter(string name,double ms)=>Record(enter,name,ms);
+        internal void Log(string tab,Sample sample)
+        {
+            string Group(Dictionary<string,(double Ms,int Count)> source)=>string.Join(' ',source.OrderBy(p=>p.Key)
+                .Select(p=>FormattableString.Invariant($"{p.Key}_ms={p.Value.Ms:F2} {p.Key}_count={p.Value.Count}")));
+            Console.WriteLine($"ROW_PRICE_DIAGNOSTIC_QUEUE {tab} index={sample.Slot.Index} inclusive=true {Group(queue)}");
+            Console.WriteLine($"ROW_PRICE_DIAGNOSTIC_FIRST {tab} index={sample.Slot.Index} inclusive=true {Group(first)}");
+            Console.WriteLine($"ROW_PRICE_DIAGNOSTIC_ENTER {tab} index={sample.Slot.Index} inclusive=true {Group(enter)}");
+        }
+    }
     private static void PriceSeriesNeed(bool condition,string cause)
     {if(!condition)throw new InvalidOperationException("ROW_PRICE "+cause);}
     private static PriceSeriesFixture? ReadPriceSeriesFixture(string connection,string nonce,int document)
@@ -35,13 +59,24 @@ internal static partial class RuntimePhysicalInputChecks
         if(Environment.GetEnvironmentVariable(RowPriceSeriesFlag) is null)return null;
         var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase){RowPriceSeriesFlag,
             "GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID","GMC_INPUT_PHYSICAL_MIXED"};
-        PriceSeriesNeed(Env(RowPriceSeriesFlag)=="1"&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Env("GMC_INPUT_PHYSICAL_MIXED")=="1"&&
+        bool diagnostic=Env(RowPriceSeriesFlag)=="2";
+        if(diagnostic)
+        {
+            allowed.Add("GMC_INPUT_PHYSICAL_NATIVE_PHASES");
+            allowed.Add("GMC_INPUT_PHYSICAL_DISPATCHER_PHASES");
+        }
+        PriceSeriesNeed((Env(RowPriceSeriesFlag)=="1"||diagnostic)&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Env("GMC_INPUT_PHYSICAL_MIXED")=="1"&&
+            (!diagnostic||!StartupTrace.Enabled&&Env("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1"&&Env("GMC_INPUT_PHYSICAL_DISPATCHER_PHASES")=="1")&&
             !Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k=>k.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!allowed.Contains(k)&&Env(k)!=""),
             "exclusive routed price-only mode");
         var f=new PriceSeriesFixture("GmcSmetaPilot_Test_Dot_FinalQA_ContextSequentialPrice_20261229A",
             new("1ec9ec1e-73e4-4d28-aecd-f835f9fb91c7"),"10cd300e1a774923ac8ed2cec5283d53",new("4fa1ebcb-038e-406d-839a-92dd7d2cb4ab"),
             37,12,2,1640,Enumerable.Range(15866,31).Select(id=>(long)id).ToArray(),
             [3725,3726,3726,3725,3726,3726,3725,3726,3726,3725,3726,3726,3725,3704,3704,3704,3725,3704,3704,3704,3725,3705,3705,3725,3705,3705,3725,3705,3705,3725,3705],"unfiltered");
+        if(diagnostic)
+            f=f with {Database="GmcSmetaPilot_Test_Dot_FinalQA_ContextSequentialPrice_20261229B",
+                Guid=new("a3063828-4a05-43ce-ab84-112d1e44b633"),Deployment="b1bb442b0d984b46bcf55c6cb605d2a2",
+                Epoch=new("f44c2bf2-46ca-42fc-b903-b4ed08da1659"),Diagnostic=true};
         PriceSeriesNeed(document==f.Document&&Env("GMC_COST_DOCUMENT")==document.ToString(CultureInfo.InvariantCulture)&&
             Env("GMC_COST_DEPLOYMENT")==f.Deployment&&Guid.TryParse(Env("GMC_INPUT_DATABASE_GUID"),out var db)&&db==f.Guid&&
             Guid.TryParse(Env("GMC_COST_EPOCH"),out var epoch)&&epoch==f.Epoch&&new SqlConnectionStringBuilder(connection).InitialCatalog==f.Database&&
@@ -194,7 +229,7 @@ internal static partial class RuntimePhysicalInputChecks
         Console.WriteLine($"ROW_PRICE_NATIVE journal={current.Journal} applied={current.Applied} unique={current.Unique} clients={current.Clients} full_graph_price_only={sameGraph} selected_raw_price_only={sameRaw} procurement_unchanged={proc} sentinel_unchanged={!accepted.ContainsKey(plan.Ids[^1])} exact={exact}");
         return exact;
     }
-    private static bool PriceSeriesResult(string tab,List<Sample> samples,bool settled,bool receipts)
+    private static bool PriceSeriesResult(string tab,List<Sample> samples,bool settled,bool receipts,bool diagnostic=false)
     {
         double P95(IEnumerable<double> source){var a=source.Where(double.IsFinite).Order().ToArray();return a.Length==0?double.NaN:a[(int)Math.Ceiling(a.Length*.95)-1];}
         double Max(IEnumerable<double> source)=>source.Where(double.IsFinite).DefaultIfEmpty(double.NaN).Max();
@@ -209,11 +244,24 @@ internal static partial class RuntimePhysicalInputChecks
             var p=s.RowPrice!;
             Console.WriteLine(FormattableString.Invariant($"ROW_PRICE_NAV {tab} index={s.Slot.Index} row={s.Slot.Id} expected_next={p.ExpectedNext} actual_after_enter={p.CurrentAfterEnter} same_col={p.SameColumnAfterEnter} next_visible={p.NextVisibleAfterEnter} next_focused={p.NextFocusedAfterEnter} auto_at_input={p.AutoAtInput} clicked={s.Clicked} initially_visible={s.InitiallyVisible} scroll_ms={s.ScrollMs:F2} before_input_v={p.BeforeInputV:F2} before_input_h={p.BeforeInputH:F2} before_enter_v={p.BeforeEnterV:F2} before_enter_h={p.BeforeEnterH:F2} after_enter_v={p.AfterEnterV:F2} after_enter_h={p.AfterEnterH:F2} after_enter_return_next_ms={p.AfterEnterReturnMs:F2}"));
         }
+        if(diagnostic)
+        {
+            foreach(var s in samples)
+            {
+                s.RowPricePhases?.Log(tab,s);
+                var p=s.RowPrice;
+                var previous=s.Slot.Index>1?samples[s.Slot.Index-2].RowPrice:null;
+                bool priorAutoScroll=previous is not null&&(Math.Abs(previous.AfterEnterV-previous.BeforeEnterV)>.01||
+                    Math.Abs(previous.AfterEnterH-previous.BeforeEnterH)>.01);
+                double between=p is null?double.NaN:p.AfterEnterReturnMs-s.QueueMs-s.ScrollMs-s.InputMs;
+                Console.WriteLine(FormattableString.Invariant($"ROW_PRICE_DIAGNOSTIC_SPLIT {tab} index={s.Slot.Index} prior_native_auto_scroll={priorAutoScroll} initial_visible={s.InitiallyVisible} queue_ms={s.QueueMs:F2} queue_ui_cpu_ms={s.WaitCpuMs:F2} first_symbol_ms={s.FirstSymbolMs:F2} previous_enter_to_next_ms={s.NextMs:F2} after_return_ms={p?.AfterEnterReturnMs:F2} outside_measured_queue_scroll_input_ms={between:F2} startup_trace_io={StartupTrace.Enabled} budget_credit=False"));
+            }
+        }
         bool complete=settled&&receipts&&samples.Count==NumericQuota&&samples.All(s=>s.Attempted&&s.Ready&&s.Committed&&s.Immediate&&s.Verified&&s.FinancialReceipt)&&
             next.Length==NumericQuota-1;
         bool warmFast=complete&&warm.Length==NumericQuota-1&&near.Length>0&&Max(warm.Select(s=>s.EnterMs))<=Budget&&Max(near.Select(s=>s.NextMs))<=Budget;
         bool fullFast=complete&&samples.All(s=>s.EnterMs<=Budget)&&Max(next.Select(s=>s.NextMs))<=Budget;
-        Console.WriteLine(FormattableString.Invariant($"ROW_PRICE_RESULT {tab} settled={settled} receipts_exact={receipts} planned={NumericQuota} committed={samples.Count(s=>s.Committed)} verified={samples.Count(s=>s.Verified)} next_n={next.Length}/{NumericQuota-1} cold_enter_ms={Cold():F2} warm_enter_p95_ms={P95(warm.Select(s=>s.EnterMs)):F2} warm_enter_max_ms={Max(warm.Select(s=>s.EnterMs)):F2} near_n={near.Length} near_next_p95_ms={P95(near.Select(s=>s.NextMs)):F2} near_next_max_ms={Max(near.Select(s=>s.NextMs)):F2} near_after_return_p95_ms={P95(near.Select(s=>s.RowPrice!.AfterEnterReturnMs)):F2} near_after_return_max_ms={Max(near.Select(s=>s.RowPrice!.AfterEnterReturnMs)):F2} near_auto_n={auto.Length} near_adjacent_click_n={near.Length-auto.Length} boundary_n={boundary.Length} boundary_next_p95_ms={P95(boundary.Select(s=>s.NextMs)):F2} boundary_next_max_ms={Max(boundary.Select(s=>s.NextMs)):F2} boundary_scroll_p95_ms={P95(boundary.Select(s=>s.ScrollMs)):F2} boundary_scroll_max_ms={Max(boundary.Select(s=>s.ScrollMs)):F2} automatic_after_enter={samples.Count(s=>s.RowPrice is {} p&&p.CurrentAfterEnter==p.ExpectedNext&&p.SameColumnAfterEnter)}/{samples.Count} complete={complete} warm_near_budget_pass={warmFast} full_latency_budget_pass={fullFast}"));
-        return warmFast&&fullFast;
+        Console.WriteLine(FormattableString.Invariant($"ROW_PRICE_RESULT {tab} settled={settled} receipts_exact={receipts} planned={NumericQuota} committed={samples.Count(s=>s.Committed)} verified={samples.Count(s=>s.Verified)} next_n={next.Length}/{NumericQuota-1} cold_enter_ms={Cold():F2} warm_enter_p95_ms={P95(warm.Select(s=>s.EnterMs)):F2} warm_enter_max_ms={Max(warm.Select(s=>s.EnterMs)):F2} near_n={near.Length} near_next_p95_ms={P95(near.Select(s=>s.NextMs)):F2} near_next_max_ms={Max(near.Select(s=>s.NextMs)):F2} near_after_return_p95_ms={P95(near.Select(s=>s.RowPrice!.AfterEnterReturnMs)):F2} near_after_return_max_ms={Max(near.Select(s=>s.RowPrice!.AfterEnterReturnMs)):F2} near_auto_n={auto.Length} near_adjacent_click_n={near.Length-auto.Length} boundary_n={boundary.Length} boundary_next_p95_ms={P95(boundary.Select(s=>s.NextMs)):F2} boundary_next_max_ms={Max(boundary.Select(s=>s.NextMs)):F2} boundary_scroll_p95_ms={P95(boundary.Select(s=>s.ScrollMs)):F2} boundary_scroll_max_ms={Max(boundary.Select(s=>s.ScrollMs)):F2} automatic_after_enter={samples.Count(s=>s.RowPrice is {} p&&p.CurrentAfterEnter==p.ExpectedNext&&p.SameColumnAfterEnter)}/{samples.Count} complete={complete} diagnostic={diagnostic} timing_budget_credit={!diagnostic} warm_near_budget_pass={warmFast} full_latency_budget_pass={fullFast}"));
+        return diagnostic?complete:warmFast&&fullFast;
     }
 }
