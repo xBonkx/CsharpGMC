@@ -107,7 +107,7 @@
                     <Button x:Name="RedoButton" Style="{StaticResource PythonToolbarButton}" Content="Вернуть" ContentTemplate="{StaticResource IconLabelRedo}" Click="Redo_Click" ToolTip="Вернуть отменённое (Ctrl+Y)" IsEnabled="False" Margin="{StaticResource LayoutHeaderActionGap}" MinHeight="{StaticResource LayoutHeaderActionMinHeight}" VerticalAlignment="Center"/>
                     <Button x:Name="MoreActionsButton" Style="{StaticResource PythonToolbarButton}" Content="Действия" ContentTemplate="{StaticResource IconLabelMore}" Click="MoreActions_Click"
                             ToolTip="Всё, что делается с документом целиком" Margin="{StaticResource LayoutHeaderActionGap}" MinHeight="{StaticResource LayoutHeaderActionMinHeight}" VerticalAlignment="Center"/>
-                    <Button x:Name="ExportButton" Style="{StaticResource PythonToolbarPrimary}" Content="Сохранить в Excel / PDF" ContentTemplate="{StaticResource IconLabelDownload}" Click="ExportExcelPdf_Click"
+                    <Button x:Name="ExportButton" Style="{StaticResource PythonToolbarPrimary}" Content="Сохранить в Excel / PDF" ContentTemplate="{StaticResource IconLabelDownload}"
                             ToolTip="Выгрузка сметы в Excel и PDF (Ctrl+E)" MinHeight="{StaticResource LayoutHeaderActionMinHeight}" VerticalAlignment="Center"/>
                 </WrapPanel>
         </local:ResponsiveToolbarPanel>

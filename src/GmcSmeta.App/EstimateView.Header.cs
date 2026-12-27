@@ -393,6 +393,40 @@ public partial class EstimateView
     }
 
     // ---------------------------------------------------------------- Сохранить в Excel / PDF (btn_export)
+    private static readonly RoutedCommand KpExportMenuCommand = new();
+
+    // A confirmed legacy transfer changes the mode and financial totals.
+    // Scoped export uses its own consistent, admitted read snapshot.
+    private bool KpExportTransferConfirmed(string? nonce, string revision) =>
+        nonce is null && _summaryDocumentReadbackPending && _summaryTransferredSystemsRevision == revision;
+
+    private bool KpExportMenuCurrent(MainWindow main, EstimateDocument snapshot, DocRow document,
+        string revision, string? nonce, SqlWriteFeedCursor? cursor) =>
+        !_detached && IsLoaded && IsEnabled && !_serverConflict &&
+        CanTransferDocument && ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc) &&
+        nonce == _scopedReadNonce &&
+        (nonce is not null
+            ? cursor is { IsPartial: false } && cursor == _scopedCursor && ScopedEstimateReady(snapshot)
+            : !string.IsNullOrWhiteSpace(revision) && revision == _serverRevision &&
+                (revision == _publishedEstimateRevision || KpExportTransferConfirmed(nonce, revision))) &&
+        main.IsCurrentEstimatePage(_contractId, _objectId, this);
+
+    private bool CanOpenKpExportMenu() =>
+        _estimate is { } snapshot && Window.GetWindow(this) is MainWindow main &&
+        KpExportMenuCurrent(main, snapshot, _doc, _serverRevision, _scopedReadNonce, _scopedCursor);
+
+    private void InitializeKpExportAction()
+    {
+        // Live WPF command requery and the captured popup share the exact
+        // existing read owner; no export is initiated by admission checks.
+        CommandBindings.Add(new CommandBinding(KpExportMenuCommand, ExportExcelPdf_Click, (_, e) =>
+        {
+            e.CanExecute = CanOpenKpExportMenu();
+            e.Handled = true;
+        }));
+        ExportButton.Command = KpExportMenuCommand;
+    }
+
     private void ExportExcelPdf_Click(object sender, RoutedEventArgs e)
     {
         if (_estimate is not { } snapshot || Window.GetWindow(this) is not MainWindow main) return;
@@ -400,24 +434,14 @@ public partial class EstimateView
         var document = _doc;
         var nonce = _scopedReadNonce;
         var cursor = _scopedCursor;
-        // A confirmed legacy transfer changes the mode and financial totals.
-        // Scoped export uses its own consistent, admitted read snapshot.
-        bool TransferConfirmed() => nonce is null && _summaryDocumentReadbackPending &&
-            _summaryTransferredSystemsRevision == revision;
-        bool Current() => !_detached && IsLoaded && IsEnabled && !_serverConflict &&
-            CanTransferDocument && ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc) &&
-            nonce == _scopedReadNonce &&
-            (nonce is not null
-                ? cursor is { IsPartial: false } && cursor == _scopedCursor && ScopedEstimateReady(snapshot)
-                : !string.IsNullOrWhiteSpace(revision) && revision == _serverRevision &&
-                    (revision == _publishedEstimateRevision || TransferConfirmed())) &&
-            main.IsCurrentEstimatePage(_contractId, _objectId, this);
+        bool TransferConfirmed() => KpExportTransferConfirmed(nonce, revision);
+        bool Current() => KpExportMenuCurrent(main, snapshot, document, revision, nonce, cursor);
         if (!Current())
         {
             SetStatus("Дождитесь сохранения и сверки перед экспортом КП.", false);
             return;
         }
-        var menu = new ContextMenu { PlacementTarget = sender as Button, Placement = PlacementMode.Bottom };
+        var menu = new ContextMenu { PlacementTarget = ExportButton, Placement = PlacementMode.Bottom };
         void Item(string header, bool pdf, bool internalPrices = false, bool positional = false, bool vatLine = false)
         {
             var item = new MenuItem { Header = header,

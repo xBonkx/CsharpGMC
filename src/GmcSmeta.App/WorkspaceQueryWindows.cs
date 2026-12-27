@@ -678,11 +678,22 @@ public sealed partial class CatalogWindow : Window
         var generation = _request + 1; // InvalidatePage reserves exactly one generation.
         var pageNumber = _page;
         var search = _filter.Text;
+        var previousSelection = Selected;
+        var previousSource = _items.ItemsSource;
+        // Refresh and the authoritative rename/Undo reload use the same
+        // current management page. Retain only its actual selected row ID;
+        // never reuse the old row, history or editable native basis.
+        long? retainedId = _catalogNonce is not null && _renameButton is not null &&
+            _catalogPage is { } previousPage && previousPage.Query == search && previousPage.Skip == pageNumber * 200 &&
+            previousSelection is { } selected && previousPage.Rows.Take(200).Any(row => ReferenceEquals(row, selected)) &&
+            GridSelectionScope.IsCurrentRow(_items, selected) ? selected.Id : null;
         bool SamePage() => !_closed && !_writing && generation == _request && _catalogRouteCurrent() &&
             _page == pageNumber && _filter.Text == search;
         if (!InvalidatePage() || !SamePage()) return;
+        if (!ReferenceEquals(Selected, previousSelection) || !ReferenceEquals(_items.ItemsSource, previousSource)) retainedId = null;
         _items.ItemsSource = null;
         if (!SamePage()) return;
+        if (Selected is not null) retainedId = null;
         using var request = _pageRequest.Begin();
         var token = request.Token;
         bool IsCurrent() => request.IsCurrent && SamePage();
@@ -715,8 +726,17 @@ public sealed partial class CatalogWindow : Window
                 _revision=result.Revision;
                 rows=result.Rows;
             }
-            _items.ItemsSource = rows.Take(200).ToArray();
+            var visible = rows.Take(200).ToArray();
+            _items.ItemsSource = visible;
             if (!IsCurrent()) return;
+            if (retainedId is long id && Selected is null && ReferenceEquals(_items.ItemsSource, visible) &&
+                _catalogPage is { } currentPage && ReferenceEquals(currentPage.Rows, rows))
+            {
+                var matches = visible.Where(row => row.Id == id).Take(2).ToArray();
+                if (matches.Length == 1 && IsCurrent()) GridSelectionScope.SelectSingleRow(_items, matches[0]);
+                // SelectionChanged owns the fresh history and rename basis.
+                if (!IsCurrent()) return;
+            }
             _prev.IsEnabled = pageNumber > 0;
             if (!IsCurrent()) return;
             _next.IsEnabled = rows.Count > 200;

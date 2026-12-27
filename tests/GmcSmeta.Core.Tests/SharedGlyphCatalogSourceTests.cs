@@ -61,8 +61,12 @@ public sealed class SharedGlyphCatalogSourceTests
     {
         var doc = Load("EstimateView.xaml");
         var buttons = doc.Descendants(W + "Button").Where(e => new[] { "Undo_Click", "Redo_Click",
-            "MoreActions_Click", "ExportExcelPdf_Click" }.Contains((string?)e.Attribute("Click"))).ToArray();
+            "MoreActions_Click" }.Contains((string?)e.Attribute("Click")) ||
+            (string?)e.Attribute(X + "Name") == "ExportButton").ToArray();
         Assert.Equal(4, buttons.Length);
+        // Export now uses the shared routed command, not a second click handler.
+        var export = Assert.Single(buttons, e => (string?)e.Attribute(X + "Name") == "ExportButton");
+        Assert.Null(export.Attribute("Click"));
         Assert.DoesNotContain(doc.Descendants(W + "Button"), e => (string?)e.Attribute("Content") == "Помощь");
         foreach (var button in buttons)
         {

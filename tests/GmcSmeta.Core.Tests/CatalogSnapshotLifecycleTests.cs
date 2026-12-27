@@ -185,8 +185,20 @@ public sealed class CatalogSnapshotLifecycleTests
             source.IndexOf("private async Task LoadHistoryAsync()", StringComparison.Ordinal)];
         Assert.Contains("request.IsCurrent && SamePage()", route);
         Assert.Contains("generation == _request && _catalogRouteCurrent()", route);
-        Assert.Contains("_items.ItemsSource = null;\n        if (!SamePage()) return;\n        using var request", route.Replace("\r\n", "\n"));
-        Assert.Contains("_items.ItemsSource = rows.Take(200).ToArray();\n            if (!IsCurrent()) return;\n            _prev.IsEnabled", route.Replace("\r\n", "\n"));
+        var reload = route.Replace("\r\n", "\n");
+        Assert.Contains("_items.ItemsSource = null;\n        if (!SamePage()) return;\n        if (Selected is not null) retainedId = null;\n        using var request", reload);
+        Assert.Contains("var visible = rows.Take(200).ToArray();\n            _items.ItemsSource = visible;\n            if (!IsCurrent()) return;", reload);
+        Assert.Contains("long? retainedId = _catalogNonce is not null && _renameButton is not null", reload);
+        Assert.Contains("previousPage.Query == search && previousPage.Skip == pageNumber * 200", reload);
+        Assert.Contains("previousPage.Rows.Take(200).Any(row => ReferenceEquals(row, selected))", reload);
+        Assert.Contains("GridSelectionScope.IsCurrentRow(_items, selected) ? selected.Id : null;", reload);
+        Assert.Contains("if (!ReferenceEquals(Selected, previousSelection) || !ReferenceEquals(_items.ItemsSource, previousSource)) retainedId = null;", reload);
+        Assert.Contains("retainedId is long id && Selected is null && ReferenceEquals(_items.ItemsSource, visible)", reload);
+        Assert.Contains("ReferenceEquals(currentPage.Rows, rows)", reload);
+        Assert.Contains("visible.Where(row => row.Id == id).Take(2).ToArray()", reload);
+        Assert.Contains("if (matches.Length == 1 && IsCurrent()) GridSelectionScope.SelectSingleRow(_items, matches[0]);", reload);
+        Assert.Contains("if (!IsCurrent()) return;\n            }\n            _prev.IsEnabled", reload);
+        Assert.DoesNotContain("SetRenameBasis(", reload);
         Assert.Contains("_next.IsEnabled = rows.Count > 200;\n            if (!IsCurrent()) return;\n            _count.Text", route.Replace("\r\n", "\n"));
     }
 

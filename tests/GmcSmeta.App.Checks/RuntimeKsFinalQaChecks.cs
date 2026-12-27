@@ -457,6 +457,41 @@ internal static class RuntimeKsFinalQaChecks
         }
         finally {timer.Stop();}
     }
+    // No export or default-viewer side effect: actual SaveFileDialog, exact
+    // test-owned process/window/title, literal private path, Cancel only.
+    internal static void CancelExactOwnedPicker(Window host,string title,string path,Action open,Func<bool> settled)
+    {
+        var owner=new WindowInteropHelper(host).Handle;
+        var thread=GetCurrentThreadId();var elapsed=Stopwatch.StartNew();
+        bool acted=false;Exception? failure=null;
+        var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+        timer.Tick+=(_,_)=>
+        {
+            var dialogs=OwnedDialogs(thread,owner,title);
+            if(dialogs.Length>1){Console.Error.WriteLine("Ambiguous exact owned picker; stop test process.");Environment.Exit(3);}
+            if(!acted&&dialogs.Length==1)
+            {
+                var dialog=dialogs[0];
+                try
+                {
+                    var edit=FileNameInput(dialog);
+                    Need(edit!=0&&SetWindowText(edit,path),"exact canceled filename edit unavailable");
+                    Need(PostMessage(dialog,0x111,2,0),"owned picker cancel failed");
+                    Console.WriteLine($"FINAL_KS_PICKER title=<{title}> edit_id={GetDlgCtrlID(edit)} cancel=True");
+                }
+                catch(Exception ex){failure=ex;PostMessage(dialog,0x111,2,0);}
+                acted=true;
+            }
+            if(elapsed.Elapsed>TimeSpan.FromSeconds(90))
+            {
+                Console.Error.WriteLine("Exact own picker was not resolved; no actual completion claim.");Environment.Exit(3);
+            }
+        };
+        timer.Start();try{open();Program.PumpUntil(()=>acted&&OwnedDialogs(thread,owner,title).Length==0&&settled(),"actual owned picker Cancel "+title);
+            if(failure is not null)throw new InvalidOperationException("Exact picker Cancel failed",failure);}
+        finally{timer.Stop();}
+    }
+
     private static bool Owned(nint handle,nint owner)
     {for(nint p=GetWindow(handle,4);p!=0;p=GetWindow(p,4))if(p==owner)return true;return false;}
     private static nint[] OwnedDialogs(uint thread,nint owner,string title)

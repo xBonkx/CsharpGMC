@@ -95,10 +95,36 @@ public sealed class ScopedExportSourceTests
     public void ScopedKpEditorExportRetainsExactDisplayedOwnerThroughBothSaveFormats()
     {
         var header = Source("EstimateView.Header.cs");
+        var common = header[header.IndexOf("private bool KpExportTransferConfirmed", StringComparison.Ordinal)..
+            header.IndexOf("private bool CanOpenKpExportMenu", StringComparison.Ordinal)];
+        Assert.Contains("nonce is null && _summaryDocumentReadbackPending && _summaryTransferredSystemsRevision == revision", common);
+        Assert.Contains("!_detached && IsLoaded && IsEnabled && !_serverConflict", common);
+        Assert.Contains("CanTransferDocument && ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc)", common);
+        Assert.Contains("nonce == _scopedReadNonce", common);
+        Assert.Contains("cursor is { IsPartial: false } && cursor == _scopedCursor && ScopedEstimateReady(snapshot)", common);
+        Assert.Contains("!string.IsNullOrWhiteSpace(revision) && revision == _serverRevision", common);
+        Assert.Contains("revision == _publishedEstimateRevision || KpExportTransferConfirmed(nonce, revision)", common);
+        Assert.Contains("main.IsCurrentEstimatePage(_contractId, _objectId, this)", common);
+        Assert.DoesNotContain("Locked", common); // A settled locked document remains exportable.
+
+        var admission = header[header.IndexOf("private bool CanOpenKpExportMenu", StringComparison.Ordinal)..
+            header.IndexOf("private void ExportExcelPdf_Click", StringComparison.Ordinal)];
+        Assert.Contains("KpExportMenuCurrent(main, snapshot, _doc, _serverRevision, _scopedReadNonce, _scopedCursor)", admission);
+        Assert.Contains("new CommandBinding(KpExportMenuCommand, ExportExcelPdf_Click", admission);
+        Assert.Contains("e.CanExecute = CanOpenKpExportMenu();", admission);
+        Assert.Contains("ExportButton.Command = KpExportMenuCommand;", admission);
+        Assert.Contains("InitializeKpExportAction();", Source("EstimateView.xaml.cs"));
+
         var editor = header[header.IndexOf("private void ExportExcelPdf_Click", StringComparison.Ordinal)..
             header.IndexOf("private void CopyContract_Click", StringComparison.Ordinal)];
-        Assert.Contains("ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc)", editor);
-        Assert.Contains("cursor == _scopedCursor && ScopedEstimateReady(snapshot)", editor);
+        Assert.Contains("bool TransferConfirmed() => KpExportTransferConfirmed(nonce, revision);", editor);
+        Assert.Contains("bool Current() => KpExportMenuCurrent(main, snapshot, document, revision, nonce, cursor);", editor);
+        var open = editor.IndexOf("if (!Current())", StringComparison.Ordinal);
+        var menu = editor.IndexOf("var menu = new ContextMenu { PlacementTarget = ExportButton", StringComparison.Ordinal);
+        var click = editor.IndexOf("item.Click +=", StringComparison.Ordinal);
+        var recheck = editor.IndexOf("if (!Current())", click, StringComparison.Ordinal);
+        var export = editor.IndexOf("main.ExportKpDocument(document,", StringComparison.Ordinal);
+        Assert.True(open >= 0 && menu > open && click > menu && recheck > click && export > recheck);
         Assert.Contains("editorOwnerCurrent: nonce is null ? null : Current", editor);
 
         var route = Source("MainWindow.ContractExport.cs");
@@ -138,7 +164,15 @@ public sealed class ScopedExportSourceTests
         Assert.Contains($"""AddKpExport("КП — {format}, с выделением НДС", pdf: {pdf}, vatLine: true);""", tree);
         Assert.Contains("bool internalPrices = false, bool positional = false, bool vatLine = false", editor);
         Assert.Contains("pdf: pdf, vatLine: vatLine, expectedRevision: nonce is null ? revision : null", editor);
-        Assert.Contains("CanTransferDocument && ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc)", editor);
+        var common = header[header.IndexOf("private bool KpExportMenuCurrent", StringComparison.Ordinal)..
+            header.IndexOf("private bool CanOpenKpExportMenu", StringComparison.Ordinal)];
+        Assert.Contains("CanTransferDocument && ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc)", common);
+        Assert.Contains("cursor is { IsPartial: false } && cursor == _scopedCursor && ScopedEstimateReady(snapshot)", common);
+        Assert.Contains("bool Current() => KpExportMenuCurrent(main, snapshot, document, revision, nonce, cursor);", editor);
+        var click = editor.IndexOf("item.Click +=", StringComparison.Ordinal);
+        var recheck = editor.IndexOf("if (!Current())", click, StringComparison.Ordinal);
+        var export = editor.IndexOf("main.ExportKpDocument(document,", StringComparison.Ordinal);
+        Assert.True(click >= 0 && recheck > click && export > recheck);
         Assert.Contains("editorOwnerCurrent: nonce is null ? null : Current", editor);
     }
 

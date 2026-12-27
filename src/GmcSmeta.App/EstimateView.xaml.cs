@@ -189,6 +189,7 @@ public partial class EstimateView : UserControl
         _cellSaveQueue = new ContractCellSaveQueue(WriteCellOnBackgroundAsync);
         using (StartupTrace.Measure("estimate_shell_initialize")) InitializeComponent();
         InitializeRateTransferAction();
+        InitializeKpExportAction();
         // Python kp_table: «Обоснование» is last by default, not fixed.
         BasisColumn.DisplayIndex = EstimateGrid.Columns.Count - 1;
         BasisColumn.CanUserReorder = true;

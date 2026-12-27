@@ -19,7 +19,7 @@ using Microsoft.Data.SqlClient;
 
 // Exact disposable restored source only. Never replay a mutation attempt.
 // The existing native UI admission is authoritative, not the inventory witness.
-internal static class RuntimeKsVolumeFinalQaChecks
+internal static partial class RuntimeKsVolumeFinalQaChecks
 {
     private const string Database="GmcSmetaPilot_Test_Dot_FinalQA_KsVolume_20261227A",Deployment="511d6db71c1541d6908efa7eaa475116";
     private static readonly Guid DatabaseGuid=Guid.Parse("2afa0711-4ca8-4930-82c2-a6c5965d16ca"),Epoch=Guid.Parse("0f47699f-2cb4-44a1-abd2-5e256ae943cc");
