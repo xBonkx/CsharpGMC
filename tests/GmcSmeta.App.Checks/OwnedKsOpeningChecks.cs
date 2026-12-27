@@ -211,7 +211,7 @@ internal static class OwnedKsOpeningChecks
                     var grid=(DataGrid)view.FindName("ActGrid");
                     var quantity=grid.Columns.Single(c=>Equals(c.Header,"В этом акте"));
                     var clock=Stopwatch.StartNew();
-                    using var probe=new PrefixProbe(grid,()=>view.ScopedReadCursor is null);
+                    using var probe=new PrefixProbe<KsRowVm>(grid,()=>view.ScopedReadCursor is null);
                     Task? bind=null,replacementBind=null;
                     ActsEditorView? replacement=null;
                     ObservableCollection<KsRowVm>? firstSource=null;
@@ -356,7 +356,7 @@ internal static class OwnedKsOpeningChecks
                 {
                     host.Show(); view.ShowActSelector(false); view.ShowListToggle(false);
                     var grid=(DataGrid)view.FindName("ActGrid");
-                    using var probe=new PrefixProbe(grid,()=>view.ScopedReadCursor is null);
+                    using var probe=new PrefixProbe<KsRowVm>(grid,()=>view.ScopedReadCursor is null);
                     var selected=members![draft];
                     var stale=selected with{Total=selected.Total+1m};
                     if(staleMode=="stage_as_owner")
@@ -468,7 +468,7 @@ internal static class OwnedKsOpeningChecks
 
     // Count Add notifications inside actual Dispatcher operations, not render
     // deltas (several <=64 batches may fit between two composition frames).
-    private sealed class PrefixProbe : IDisposable
+    internal sealed class PrefixProbe<T> : IDisposable where T : class
     {
         private readonly DataGrid grid;
         private readonly Func<bool> unadmitted;
@@ -476,7 +476,7 @@ internal static class OwnedKsOpeningChecks
         private readonly DispatcherHooks hooks;
         private readonly List<DispatcherOperation> active=new();
         private readonly Dictionary<DispatcherOperation,int> portions=new();
-        internal ObservableCollection<KsRowVm>? Source { get; private set; }
+        internal ObservableCollection<T>? Source { get; private set; }
         internal int Additions { get; private set; }
         internal int MaxPortion { get; private set; }
         internal string? Error { get; private set; }
@@ -498,7 +498,7 @@ internal static class OwnedKsOpeningChecks
         { if(grid.Dispatcher.CheckAccess()) active.Remove(e.Operation); }
         private void SourceChanged(object? sender,EventArgs e)
         {
-            if(Source is null && grid.ItemsSource is ObservableCollection<KsRowVm> source)
+            if(Source is null && grid.ItemsSource is ObservableCollection<T> source)
             {
                 Source=source;
                 source.CollectionChanged+=Changed;
