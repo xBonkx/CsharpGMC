@@ -74,9 +74,12 @@ internal static class SqlPurchasePriceWriteSql
             field == SqlPositionNumericField.PurchasePrice && (terminalGroup is not null || intent.AtomicGroupId is null ||
                 edits.Count <= SqlPurchasePriceWriteCommand.MaxPositions || edits.Count > SqlFeedSnapshot.MaxLargeRows)))
             throw new ArgumentException("Exact owned Materials price clear required.");
-        var groupedOwnedWorkFormula = directFormulaJournalProof &&
+        // All three EstimateSame formula fields use the same physical
+        // group/receipt proof as the command which classified the intent.
+        var groupedOwnedEstimateFormula = directFormulaJournalProof &&
             terminalGroup is { Mode: SqlCostGroupMode.EstimateSame, IsOwnedEstimateColor: false } &&
-            field == SqlPositionNumericField.WorkPrice && intent.AtomicGroupId is not null && edits.Count >= 2 &&
+            field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.WorkPrice) &&
+            intent.AtomicGroupId is not null && edits.Count >= 2 &&
             edits.All(edit => edit.Original.Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false });
         // A prepared EstimateSame literal uses the existing post-journal
         // group/physical-row read, including for no-ops and its own inverse.
@@ -96,7 +99,7 @@ internal static class SqlPurchasePriceWriteSql
                 (c.Expected.Value is not null || c.Desired.Value is not null))))
             throw new SqlWriteDependencyException("Требуется полная подтверждаемая числовая группа КП.");
         if (terminalGroup is not null && (!logicalKey ||
-            !markup && !estimatePriceLike && !groupedOwnedWorkFormula && !preparedSaleGroup && !preparedBulkPurchase && !materialsPriceClear && !materialsSaleGroup && !summarySaleGroup &&
+            !markup && !estimatePriceLike && !groupedOwnedEstimateFormula && !preparedSaleGroup && !preparedBulkPurchase && !materialsPriceClear && !materialsSaleGroup && !summarySaleGroup &&
             !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup.IsOwnedSummarySupplierWorkCost)))
             throw new ArgumentException("Exact grouped numeric membership evidence required.");
@@ -104,7 +107,7 @@ internal static class SqlPurchasePriceWriteSql
             field is (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice) &&
             edits[0].Original.Identity is { Schema32Fixture: true, ParentId: not null, ComponentNumeric: true };
         if (directFormulaJournalProof && (!recordTerminalGroup || !logicalKey || !hasFormula || markup || materialsPriceClear ||
-            !groupedOwnedWorkFormula && !preparedSaleGroup && !preparedBulkPurchase && (edits.Count != 1 || terminalGroup is not null || intent.AtomicGroupId is not null ||
+            !groupedOwnedEstimateFormula && !preparedSaleGroup && !preparedBulkPurchase && (edits.Count != 1 || terminalGroup is not null || intent.AtomicGroupId is not null ||
                 !componentFormulaJournalProof &&
                 (componentNumeric || edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null }))))
             throw new ArgumentException("Exact owned estimate formula or component quantity/purchase plan required.");
@@ -339,7 +342,9 @@ internal static class SqlPurchasePriceWriteSql
         else if (materialPlan is not null)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.MaterialPlanMarkupReceiptEligibility);
         else if (terminalGroup?.IsOwnedSummarySupplierWorkCost == true)
-            sql.Append(" WHERE 1=1 ").Append(terminalGroup.SummarySupplierHasInvoiceFact
+            sql.Append(" WHERE 1=1 ").Append(terminalGroup.IsOwnedSummarySameWork
+                ? SqlPlainPositionRead.SummarySameWorkReceiptEligibility(terminalGroup.SummarySupplierHasInvoiceFact)
+                : terminalGroup.SummarySupplierHasInvoiceFact
                 ? SqlPlainPositionRead.SummarySupplierWorkSellWithFactReceiptEligibility
                 : SqlPlainPositionRead.SummarySupplierWorkCostReceiptEligibility);
         else if (preparedBulkPurchase || preparedSaleGroup || summarySaleGroup || summaryWorkDirect || directEstimateRoot || clipboardPrice || materialsPriceClear && terminalGroup is null)
@@ -348,9 +353,10 @@ internal static class SqlPurchasePriceWriteSql
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.PlainOwnedRootMarkerReceiptEligibility);
         else if (field == SqlPositionNumericField.ManualArea && !componentNumeric)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.ManualAreaReceiptEligibility);
-        else if (groupedOwnedWorkFormula)
-            sql.Append(" WHERE c.smr_mode COLLATE Latin1_General_100_BIN2=N'pos' AND DATALENGTH(c.smr_mode)=DATALENGTH(N'pos') ")
-                .Append(preparedGroupMoney ? SqlPlainPositionRead.PlainOwnedRootReceiptEligibility : SqlPlainPositionRead.CostTextReceiptEligibility);
+        else if (groupedOwnedEstimateFormula)
+            sql.Append(field == SqlPositionNumericField.WorkPrice
+                ? " WHERE c.smr_mode COLLATE Latin1_General_100_BIN2=N'pos' AND DATALENGTH(c.smr_mode)=DATALENGTH(N'pos') "
+                : " WHERE 1=1 ").Append(SqlPlainPositionRead.PlainOwnedRootReceiptEligibility);
         else if (componentNumeric)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.CostTextReceiptEligibility);
         sql.AppendLine(" ORDER BY a.id;");

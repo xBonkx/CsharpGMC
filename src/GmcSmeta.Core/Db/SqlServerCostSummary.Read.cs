@@ -355,6 +355,25 @@ public static partial class SqlServerCostSummary
                 if (factKeys.Length > remaining) factKeys = [];
             }
             else keys=[];
+            // Supplier grouping and same-name grouping share the same native
+            // rate operands. Fill the existing bounded capture with complete
+            // same-key cohorts, even when their suppliers have >32 other rows.
+            var noFact = keys.ToList(); var fact = factKeys.ToList();
+            var selected = keys.Concat(factKeys).Select(k => k.PositionId).ToHashSet();
+            foreach (var same in summary.Rows.GroupBy(r => MaterialsMerge.IdentityKey(r.Name, r.Unit)))
+            {
+                var members = same.Take(limit + 1).ToArray();
+                if (members.Length > limit || members.Any(r => r.Kids || !suppliers.TryGetValue(r.Id, out var witness) ||
+                    !witness.IsProcurementAbsent && witness.SupplierId is not > 0 || witness.NativeInvoiceFact.HasValue != r.Fact)) continue;
+                var additional = members.Where(r => !suppliers[r.Id].IsProcurementAbsent && !selected.Contains(r.Id)).ToArray();
+                if (additional.Length > limit - selected.Count) continue;
+                foreach (var row in additional)
+                {
+                    (row.Fact ? fact : noFact).Add((contract, row.Id));
+                    selected.Add(row.Id);
+                }
+            }
+            keys = noFact.ToArray(); factKeys = fact.ToArray();
         }
         return (keys,factKeys);
     }

@@ -669,9 +669,13 @@ internal static class SqlPlainPositionRead
     // An explicitly selected, unsigned Summary supplier group can edit only
     // position work_cost or work_sell. Procurement identity is verified by its group proof.
     // The global plain eligibility and MaterialFactMarkup remain unchanged.
-    private static string SupplierWorkEligibility(string factGuard) => PlainPositionEligibility.Replace(
-        NoProcurement, "AND EXISTS(SELECT 1 FROM dbo.procurement sg WHERE sg.position_id=p.id" +
-        factGuard + " AND sg.supplier_id IS NOT NULL)", StringComparison.Ordinal);
+    private static string SupplierWorkEligibility(string factGuard, bool allowVacant = false) => PlainPositionEligibility.Replace(
+        NoProcurement, (allowVacant ? "AND (" + NoProcurement[4..] + " OR " : "AND ") +
+        "EXISTS(SELECT 1 FROM dbo.procurement sg WHERE sg.position_id=p.id" +
+        factGuard + " AND sg.supplier_id IS NOT NULL)" + (allowVacant ? ")" : ""), StringComparison.Ordinal);
+
+    internal static string SummarySameWorkReceiptEligibility(bool allowFact) =>
+        SupplierWorkEligibility(allowFact ? "" : " AND sg.cost_price IS NULL", allowVacant: true) + " " + ActiveKpArchive + " " + NoAgreementMapping;
 
     private static readonly string SummarySupplierWorkCostEligibility = SupplierWorkEligibility(" AND sg.cost_price IS NULL");
     private static readonly string SummarySupplierWorkSellWithFactEligibility = SupplierWorkEligibility("");
@@ -709,7 +713,7 @@ internal static class SqlPlainPositionRead
         SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
         CancellationToken token, SqlFeedProjectionBudget budget, SqlPositionNumericField? field = null,
         bool allowIneligible = false, bool includeMarkupCost = false, bool allowProcurementFact = false,
-        int? strictOpeningPrefix = null)
+        int? strictOpeningPrefix = null, bool allowVacant = false)
     {
         if (allowProcurementFact && field == SqlPositionNumericField.WorkCost)
             throw new ArgumentException("Existing invoice fact is allowed only for a supplier work-sell write or its read operands.");
@@ -733,7 +737,7 @@ internal static class SqlPlainPositionRead
             prefix = new(count);
         }
         var primary = field ?? SqlPositionNumericField.WorkCost;
-        var sql = SupplierWorkSql(field,includeMarkupCost,allowProcurementFact,prefix is not null);
+        var sql = SupplierWorkSql(field,includeMarkupCost,allowProcurementFact,prefix is not null,allowVacant:allowVacant);
         var rows = ReadCore(conn, tx, targets, sql, (reader, contract, position) =>
         {
             if (prefix is null) budget.ChargeIdentity(reader);
@@ -749,11 +753,12 @@ internal static class SqlPlainPositionRead
     }
 
     private static string SupplierWorkSql(SqlPositionNumericField? field,bool includeMarkupCost,bool allowProcurementFact,
-        bool mixed,bool borrowedOpening=false)
+        bool mixed,bool borrowedOpening=false,bool allowVacant=false)
     {
         var primary=field??SqlPositionNumericField.WorkCost;
         return WithSchema32Eligibility(CandidateSql)
             .Replace(PlainPositionEligibility,mixed?MixedOpeningSupplierWorkEligibility:
+                allowVacant?SupplierWorkEligibility(allowProcurementFact ? "" : " AND sg.cost_price IS NULL",allowVacant:true):
                 allowProcurementFact?SummarySupplierWorkSellWithFactEligibility:SummarySupplierWorkCostEligibility,StringComparison.Ordinal)
             .Replace("{{value}}",borrowedOpening?"CAST(NULL AS float)":"p."+SqlPositionNumericPolicy.Column(primary),StringComparison.Ordinal)
             .Replace("{{extra}}",borrowedOpening?",CAST(NULL AS float),p.id":

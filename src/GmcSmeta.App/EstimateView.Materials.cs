@@ -494,8 +494,10 @@ public partial class EstimateView
         // Keep legacy full-group semantics, including collapsed/filtered children.
         // The SQL adapter still proves the entire identity group at execution.
         // Supplier-dependent groups need separate supplier ownership evidence.
+        var maxGroupSize = field is ("price" or "purchase_price")
+            ? SqlPurchasePriceKeyCommand.MaxOwnedPositions : SqlPurchasePriceWriteCommand.MaxPositions;
         if (_materialsMode != "same" || field is not ("price" or "purchase_price" or "cost_note" or "cost_color") ||
-            row.MemberIds.Length is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            row.MemberIds.Length < 2 || row.MemberIds.Length > maxGroupSize ||
             !row.MemberIds.All(Eligible))
             return null;
         var key = MaterialsMerge.IdentityKey(row.Name, row.Unit);

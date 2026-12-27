@@ -1270,27 +1270,35 @@ public partial class EstimateView
 
     private static IReadOnlyDictionary<long, SqlCostGroupOriginal.SummarySupplierMember>? BuildSummarySupplierWorkMembers(
         IReadOnlyList<CostSummaryRow> summaryRows, long[] memberIds, string column, ScopedCells originals,
-        IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness> native, string supplier)
+        IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness> native, string supplier,
+        (string Name, string Unit)? same = null)
     {
-        var entries = summaryRows.Where(entry => string.Equals(entry.Supplier, supplier, StringComparison.Ordinal))
-            .Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).ToArray();
-        if (entries.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions) return null;
+        var limit = same is null ? SqlPurchasePriceWriteCommand.MaxPositions : SqlNoteWriteBaseline.MaxRefreshPositions;
+        var entries = summaryRows.Where(entry => same is { } key
+                ? MaterialsMerge.IdentityKey(entry.Name, entry.Unit) == key
+                : string.Equals(entry.Supplier, supplier, StringComparison.Ordinal))
+            .Take(limit + 1).ToArray();
+        if (entries.Length < 1 || entries.Length > limit) return null;
         var full = new Dictionary<long, SqlCostGroupOriginal.SummarySupplierMember>(entries.Length);
         foreach (var entry in entries)
         {
             if (entry.Kids || !originals.Numbers.TryGetValue((entry.Id, ScopedSummaryNumericField(column)!), out var number) ||
-                !native.TryGetValue(entry.Id, out var witness) || witness.ProcurementId <= 0 ||
-                witness.SupplierId is not long supplierId || witness.NativeInvoiceFact.HasValue != entry.Fact ||
+                !native.TryGetValue(entry.Id, out var witness) ||
+                (same is not null && witness.IsProcurementAbsent
+                    ? !VacantSummarySupplier(witness) || witness.Source.Length != 0
+                    : witness.ProcurementId <= 0 || witness.SupplierId is not > 0) ||
+                witness.NativeInvoiceFact.HasValue != entry.Fact ||
                 (column == "w_ucost" && witness.NativeInvoiceFact.HasValue) ||
-                !string.Equals(witness.SupplierName, supplier, StringComparison.Ordinal) ||
+                !string.Equals(witness.SupplierName ?? "", same is null ? supplier : entry.Supplier, StringComparison.Ordinal) ||
                 witness.SystemId != number.Identity.SystemId || witness.ObjectId != number.Identity.ObjectId ||
                 !number.Identity.Name.Equals(SqlWriteValue.From(witness.PositionName)) ||
                 !number.Identity.Unit.Equals(SqlWriteValue.From(witness.Unit)) ||
                 !number.Identity.Form.Equals(SqlWriteValue.From(witness.Form)) ||
                 !number.Identity.CatalogId.Equals(SqlWriteValue.From(witness.CatalogId)) ||
-                !full.TryAdd(entry.Id, new(witness.ProcurementId, supplierId, witness.Source, witness.NativeInvoiceFact))) return null;
+                !full.TryAdd(entry.Id, new(witness.ProcurementId, witness.SupplierId ?? 0, witness.Source, witness.NativeInvoiceFact))) return null;
         }
-        return full.Values.Select(member => member.SupplierId).Distinct().Count() == 1 &&
+        return (same is not null ? full.Values.Any(member => member.ProcurementId > 0) :
+                full.Values.Select(member => member.SupplierId).Distinct().Count() == 1) &&
             memberIds.All(full.ContainsKey) ? full : null;
     }
 
@@ -1695,7 +1703,9 @@ public partial class EstimateView
                 _scopedSummaryFinancial.Original.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position, id, "work_sell")))) return true;
         if (ScopedSummaryNumericField(column) is not { } field ||
             row.Kind is not ("pos" or "system") || row.IsTransport ||
-            row.MemberIds.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            row.MemberIds.Length < 1 || row.MemberIds.Length >
+                (_summaryMode is "same" or "kp" && IsScopedSummaryRate(column)
+                    ? SqlPurchasePriceKeyCommand.MaxOwnedPositions : SqlPurchasePriceWriteCommand.MaxPositions) ||
             row.MemberIds.Any(id => id <= 0) || row.MemberIds.Distinct().Count() != row.MemberIds.Length ||
             !ScopedSummaryInputReady(estimate) ||
             _scopedSummaryCursor is not { } summary || _scopedSummaryNumbers is not { } originals ||
@@ -1705,6 +1715,13 @@ public partial class EstimateView
         // A single supplier-backed row reuses the full membership proof but writes only its displayed ID.
         if (row.SupplierGroupKey is { Length: > 0 } || SingleSummaryWorkSupplier(row, column) is not null)
             return !estimate.Locked && ScopedSummarySupplierWorkMembers(row, column, originals) is not null;
+        // Same rows may span several suppliers; keep the exact full same-key proof
+        // separate from the selected physical targets, including hidden members.
+        if (_summaryMode == "same" && row.Kind == "pos" && column is ("w_ucost" or "w_usell") &&
+            _scopedSummarySuppliers is { } sameSuppliers && row.MemberIds.Any(id =>
+                sameSuppliers.TryGetValue(id, out var source) && !source.IsProcurementAbsent))
+            return !estimate.Locked && BuildSummarySupplierWorkMembers(SummaryRecs, row.MemberIds, column,
+                originals, sameSuppliers, "", MaterialsMerge.IdentityKey(row.Name, row.Unit)) is not null;
         if (column is ("w_ucost" or "w_usell" or "markup") && _scopedSummarySuppliers is { } suppliers &&
             row.MemberIds.Any(id => suppliers.TryGetValue(id, out var witness) && !witness.IsProcurementAbsent)) return false;
         // A merged row, even a singleton in "same" mode, represents a selector.
@@ -1757,7 +1774,15 @@ public partial class EstimateView
         if ((plan.SingleSupplier is not null || supplier is not null && plan.Column is ("w_ucost" or "w_usell")) &&
             supplierMembers is null)
             throw new SqlWriteDependencyException("Изменился состав поставщика выбранной позиции.");
-        SqlCostGroupOriginal? group = supplierMembers is not null
+        var sameMembers = plan.Mode == "same" && plan.Kind == "pos" && plan.Column is ("w_ucost" or "w_usell") &&
+            plan.Suppliers is { } sameSuppliers && plan.MemberIds.Any(id =>
+                sameSuppliers.TryGetValue(id, out var source) && !source.IsProcurementAbsent)
+            ? BuildSummarySupplierWorkMembers(plan.SummaryRows, plan.MemberIds, plan.Column, plan.Originals,
+                sameSuppliers, "", MaterialsMerge.IdentityKey(plan.Name, plan.Unit)) ??
+              throw new SqlWriteDependencyException("Изменился состав закупок одинаковых позиций.") : null;
+        SqlCostGroupOriginal? group = sameMembers is not null
+            ? SqlCostGroupOriginal.FromOwnedSummarySameWork(rows, plan.Name, plan.Unit, sameMembers)
+            : supplierMembers is not null
             ? SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(rows, supplier!, supplierMembers)
             : plan.Kind == "system"
             ? plan.GroupSupplier is { } groupSupplier
@@ -2022,7 +2047,7 @@ public partial class EstimateView
             ReferenceEquals(edit.SinglePlanOriginal, plan)) &&
         string.Equals(edit.SingleWorkSupplier, SingleSummaryWorkSupplier(edit.Row, edit.Field), StringComparison.Ordinal) &&
         (!(IsScopedSummarySupplierMarkup(edit.Row, edit.Field) || edit.Row.SupplierGroupKey is not null && edit.Field is ("w_ucost" or "w_usell") ||
-            edit.SingleWorkSupplier is not null) ||
+            edit.SingleWorkSupplier is not null || edit.Mode == "same" && edit.Field is ("w_ucost" or "w_usell") && edit.SupplierMarkupWitnesses is not null) ||
             (edit.SupplierMarkupWitnesses is not null &&
                 ReferenceEquals(edit.SupplierMarkupWitnesses, _scopedSummarySuppliers))) &&
         ReferenceEquals(edit.Articles, _scopedSummaryArticles) &&
@@ -2246,7 +2271,8 @@ public partial class EstimateView
             _costSummaryData, _scopedSummaryNumbers, _scopedSummaryArticles, ScopedSummaryUnfiltered,
             row.IsTransport || column == "supplier" && _summaryMode == "sup" || groupIdentity ? _summaryTransportFilterVersion : null,
             IsScopedSummarySupplierMarkup(row, column) || row.SupplierGroupKey is not null && column is ("w_ucost" or "w_usell") ||
-                SingleSummaryWorkSupplier(row, column) is not null ? _scopedSummarySuppliers : null,
+                SingleSummaryWorkSupplier(row, column) is not null || _summaryMode == "same" && column is ("w_ucost" or "w_usell")
+                ? _scopedSummarySuppliers : null,
             singlePlan is not null ? _scopedSummaryFinancial :
                 root is not null && column is ("m_uprice" or "w_ucost" or "w_usell") ? root.Basis :
                 _estimate is { } estimate ? ScopedSummarySingleSaleBasis(row, column, estimate) ??

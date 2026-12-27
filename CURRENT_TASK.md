@@ -2,6 +2,8 @@
 
 **Актуальная цель:** закрывать оставшиеся критерии из [S1_START](docs/S1_START.md), приоритет №01/№05. Совместные правки, signed docs, own Undo и неизвестный COMMIT не ослаблять; рабочую БД, release и версию не трогать.
 
+- 27.12 16:19 — групповой ввод цен на всех применимых вкладках [A1947](docs/S1_ACCEPT_A1000.md#s01-accept-a1947): сняты ложные ограничения ordinary numeric и исправлен общий terminal formula/group; СМР одинаковых с exact procurement witness; 9 Core checks, App Release 0 ошибок. Общий групповой ввод ещё открыт (смешанный/связанный состав, серии и live отдельно).
+
 - 27.12 16:07 — только пять пользовательских регрессий [A1946](docs/S1_ACCEPT_A1000.md#s01-accept-a1946): КП qty→Сводная price, КП qty→name readback, договорный итог Материалов, общий этап подготовки, закуп СМР early preview. Кодовый результат не заменяет живую приёмку; остальные проходы на паузе.
 
 - 27.12 16:04 — 13-я пачка: bounded native opening peak grant29→9.4MB, final wide0/no sort, 167668 native values exact; same indexed previous main CPU53ms/ready925 vs candidate935.6ms, reads5614→21185 explicit memory/read tradeoff. Actual bulk WPF Del Cancel/Del/own Undo/Redo/Undo PASS, strict meta.rev0. Ordinary30 exact UI/durable/Undo J60 again, p95 Enter/next36.04/44.38ms but max86.10/99.08; cold qty CPU78.12 pending pure prep/preview. Fixed Materials first559.4/18+4 and tail≤64, footer assertion RED; addressed purchase verifier failed prewrite because startup trace env was cleared after capture (actual linked owner correct), J0, history not run. Release0/600 Core128/128, product +74/−4. A1943/A1944 accepted, A1938/A1939/A1945 open; six parent, 28 numbered+7 phase audit remain.

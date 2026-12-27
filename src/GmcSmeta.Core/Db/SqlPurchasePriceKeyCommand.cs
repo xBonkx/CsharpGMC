@@ -1025,7 +1025,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray(),
             token, new SqlFeedProjectionBudget(), readback && markup ? null : Field,
             includeMarkupCost: markup && !readback,
-            allowProcurementFact: displayGroup?.SummarySupplierHasInvoiceFact == true);
+            allowProcurementFact: displayGroup?.SummarySupplierHasInvoiceFact == true,
+            allowVacant: displayGroup?.IsOwnedSummarySameWork == true);
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedMaterialPlanMarkup(string nonce,
         SqlScopedNumericCell sale, SqlScopedNumericCell plan, Guid operation, Guid session, decimal percent,
