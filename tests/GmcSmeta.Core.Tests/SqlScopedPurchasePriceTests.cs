@@ -501,21 +501,18 @@ public sealed class SqlScopedPurchasePriceTests
         var members = new Dictionary<long, SqlCostGroupOriginal.SummarySupplierMember>
         { [15] = new(101, 200, "buy"), [16] = new(102, 200, "buy"), [17] = new(103, 200, "buy", invoiceFact) };
         var membership = SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost([sell, skippedSell], "Поставщик", members);
-        Assert.Equal(invoiceFact.HasValue, membership.SummarySupplierHasInvoiceFact);
-        Assert.StartsWith(invoiceFact.HasValue ? "summary_supplier_work_sell_fact_v2:" : "summary_supplier_work_cost_v1:",
+        Assert.StartsWith("summary_supplier_work_members_v3:",
             Assert.IsType<string>(membership.Evidence.Expected.Value));
-        Assert.True(members[17].MatchesInvoiceFact(invoiceFact));
-        Assert.False(members[17].MatchesInvoiceFact(invoiceFact is double raw ? Math.BitIncrement(raw) : 0d));
-        if (invoiceFact.HasValue)
-        {
-            Assert.False(members[17].MatchesInvoiceFact(null));
-            Assert.Throws<SqlWriteDependencyException>(() =>
-                SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost([cost], "Поставщик", members));
-        }
         var changedMembers = new Dictionary<long, SqlCostGroupOriginal.SummarySupplierMember>(members)
-        { [17] = members[17] with { InvoiceFact = invoiceFact is double changed ? Math.BitIncrement(changed) : 0d } };
+        { [17] = members[17] with { Source = "changed", InvoiceFact = invoiceFact is double raw ? Math.BitIncrement(raw) : 0d } };
+        Assert.Equal(membership.Evidence, SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(
+            [sell, skippedSell], "Поставщик", changedMembers).Evidence);
+        changedMembers[17] = members[17] with { ProcurementId = 104 };
         Assert.NotEqual(membership.Evidence, SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(
             [sell, skippedSell], "Поставщик", changedMembers).Evidence);
+        changedMembers[17] = members[17] with { SupplierId = 201 };
+        Assert.Throws<SqlWriteDependencyException>(() => SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(
+            [sell, skippedSell], "Поставщик", changedMembers));
         var owner = Guid.NewGuid();
         var write = SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(Guid.NewGuid().ToString("N"),
             [(sell, cost), (skippedSell, skippedCost)], Guid.NewGuid(), owner, 20m, Guid.NewGuid(), membership);
@@ -530,7 +527,7 @@ public sealed class SqlScopedPurchasePriceTests
         Assert.Equal("work_sell", Assert.Single(direct.Intent.Changes).Target.Field);
         Assert.Equal(90d, Assert.Single(directInverse.Intent.Changes).Desired.Value);
         Assert.Contains(directGroup.Evidence, directInverse.Intent.Expectations);
-        foreach (var target in invoiceFact.HasValue ? new[] { sell } : new[] { sell, cost })
+        foreach (var target in new[] { sell, cost })
         {
             var zero = Cell(second, target.Field, 0d);
             var group = SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost([target, zero], "Поставщик", members);
