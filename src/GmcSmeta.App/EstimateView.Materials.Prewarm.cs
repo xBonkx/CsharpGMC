@@ -70,6 +70,12 @@ public partial class EstimateView
         parent.Identity==native && parent.FixtureNonce==nonce && graph.OwnerId==native.ContractId
         ? native:null;
 
+    private SqlFinancialGraphOriginal.UnchangedSummarySource? CaptureDerivedMaterialsParent(EstimateDocument? document,
+        SqlWriteFeedCursor? cursor,string? nonce) =>
+        document is not null && cursor is {IsPartial:false} && nonce is not null &&
+        CleanCompanyMaterialsNativeOwner(document,cursor,nonce) is not null
+            ? CaptureWarmSummarySource(document,cursor):null;
+
     private bool CleanMaterialsPrewarmOwner(MaterialsAcceptedPrewarm held) =>
         _isKp && !_detached && IsLoaded && IsVisible && !_inlineStagesOn &&
         _doc is {Kind:"kp",CompanyId:null or >0,StageOf:null,StageRest:false,IsKpArchived:false,BaseContractId:null} &&

@@ -38,6 +38,36 @@ public sealed class MaterialsSnapshotProjectionSourceTests
     }
 
     [Fact]
+    public void DerivedMaterialsPlanComparesAlreadyReadGraphsOnlyOnNativeWorkerAndPinsTheirReferences()
+    {
+        var app=Read("EstimateView.Materials.cs","GmcSmeta.App");
+        var gate=app[app.IndexOf("ScopedMaterialsFinancialPlan(MaterialsRow",StringComparison.Ordinal)..
+            app.IndexOf("internal static IReadOnlySet<Guid>? ConfirmMaterialNoteSeries",StringComparison.Ordinal)];
+        Assert.Contains("_scopedCellBurst is not null || _inputReadback is not null || _scopedWritePending",gate);
+        Assert.Contains("financial.DerivedMaterialsGraph?.Matches(_scopedEstimateFinancial,owner,financial,_scopedFeedKinds,_materialsFeedKinds)!=true",gate);
+        Assert.DoesNotContain("SqlLinkedFinancialGraph.Same(",gate);
+        Assert.Contains("purchase.Financial.DerivedMaterialsGraph?.Matches(",app);
+        Assert.Contains("var derivedParent=CaptureDerivedMaterialsParent(_estimate,_scopedCursor,readNonce)",app);
+        var feed=Read("EstimateView.ScopedMaterialsFeed.cs","GmcSmeta.App");
+        Assert.Contains("ReferenceEquals(tab.Original.Graph,common.Graph)",feed);
+        Assert.Contains("ProveDerivedMaterialsGraph(derivedParent,tab,checkpoint,nonce,contract,token)",feed);
+        Assert.Contains("SqlFinancialGraphOriginal.MatchesWarmNativeSummary(parent,nonce,contract,checkpoint)",feed);
+        Assert.Contains("parent.Original.Graph.HasLinkedWarmTerms",feed);
+        Assert.Contains("SqlLinkedFinancialGraph.Same(parent.Original.Graph,tab.Original.Graph)",feed);
+        Assert.Contains("new(parent,tab.Original,tab.Cursor)",feed);
+        Assert.Contains("var derivedParent=CaptureDerivedMaterialsParent(document,owner,nonce)",feed);
+        Assert.Contains("derivedParent:derivedParent",feed);
+        var basis=Read("EstimateView.FinancialGraph.cs","GmcSmeta.App");
+        Assert.Contains("ReferenceEquals(Parent.Original,parent.Original)",basis);
+        Assert.Contains("ReferenceEquals(Parent.Cursor,parentCursor)",basis);
+        Assert.Contains("ReferenceEquals(Tab,tab.Original) && ReferenceEquals(TabCursor,tab.Cursor)",basis);
+        Assert.Contains("Parent.EnabledKinds.SetEquals(parentKinds) && Parent.EnabledKinds.SetEquals(tabKinds)",basis);
+        var warm=Read("EstimateView.Materials.Prewarm.cs","GmcSmeta.App");
+        Assert.Contains("CleanCompanyMaterialsNativeOwner(document,cursor,nonce) is not null",warm);
+        Assert.Contains("? CaptureWarmSummarySource(document,cursor):null",warm);
+    }
+
+    [Fact]
     public void StandalonePlannedMarkupReusesDisplayedNumericCellsAndJournalWitness()
     {
         var grid=Read("EstimateView.Materials.cs","GmcSmeta.App");

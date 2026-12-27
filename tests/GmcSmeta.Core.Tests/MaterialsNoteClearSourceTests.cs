@@ -222,7 +222,7 @@ public sealed class MaterialsNoteClearSourceTests
         var materials = Read("src/GmcSmeta.App/EstimateView.Materials.cs");
         Assert.Contains("var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: displayed.MoneyFromStages);", materials);
         Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,", materials);
-        Assert.Contains("ordinaryHint && !omitSale, companyFirstHint, paletteLoan)",materials);
+        Assert.Contains("ordinaryHint && !omitSale, companyFirstHint, paletteLoan,derivedParent)",materials);
         var baseline = Read("src/GmcSmeta.Core/Db/SqlNoteWriteBaseline.cs");
         Assert.Contains("Field == \"cost_note\" && owner.Locked", baseline);
         var adapter = Read("src/GmcSmeta.Core/Db/SqlNoteWriteBatchAdapter.cs");

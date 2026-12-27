@@ -13,8 +13,23 @@ public partial class EstimateView
         internal OrdinarySalePublication<EstimateRow>? EstimateSales { get; init; }
         internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries { get; init; }
         internal SqlFinancialGraphCommand.FinancialRootSeries? FinancialRoots { get; init; }
+        internal DerivedMaterialsGraphWitness? DerivedMaterialsGraph { get; init; }
         internal bool LegalMainSummaryPriceProven { get; init; }
         internal bool LegalAddendumSummaryPlanProven { get; init; }
+    }
+    // A witness on the existing tab basis, not a second cache or a native seal.
+    // Any later graph/cursor replacement retires it without touching either graph.
+    private sealed record DerivedMaterialsGraphWitness(SqlFinancialGraphOriginal.UnchangedSummarySource Parent,
+        SqlFinancialGraphOriginal Tab,SqlWriteFeedCursor TabCursor)
+    {
+        internal bool Matches(ScopedFinancialBasis? parent,SqlWriteFeedCursor? parentCursor,ScopedFinancialBasis tab,
+            IReadOnlySet<string>? parentKinds,IReadOnlySet<string>? tabKinds) =>
+            parent is not null && parentKinds is not null && tabKinds is not null &&
+            Parent.EnabledKinds.SetEquals(parentKinds) && Parent.EnabledKinds.SetEquals(tabKinds) &&
+            ReferenceEquals(Parent.Original,parent.Original) &&
+            ReferenceEquals(Parent.Cursor,parentCursor) && ReferenceEquals(Parent.Cursor,parent.Cursor) &&
+            ReferenceEquals(Tab,tab.Original) && ReferenceEquals(TabCursor,tab.Cursor) &&
+            TabCursor.IsSameCompletedCheckpoint(parentCursor);
     }
     private ScopedFinancialBasis? _scopedEstimateFinancial;
     private LinkedStageClientMoney.ReadSource? _linkedStageOpening;

@@ -37,7 +37,8 @@ public partial class EstimateView
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, string kind, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
         CancellationToken token, (bool IsPhysicalStage, bool MoneyFromStages) stageGroupHint, Action<CostMaterialsData>? displayReady = null,
-        bool ordinaryHint=false, bool companyFirstHint=false, MaterialsPaletteLoan? paletteLoan=null)
+        bool ordinaryHint=false, bool companyFirstHint=false, MaterialsPaletteLoan? paletteLoan=null,
+        SqlFinancialGraphOriginal.UnchangedSummarySource? derivedParent=null)
     {
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
@@ -92,6 +93,13 @@ public partial class EstimateView
         if(snapshot.Financial is {} graph && snapshot.Markup is {} plans &&
             ReferenceEquals(graph.Cursor,plans.Cursor))
             snapshot=snapshot with {Financial=WithFinancialRootSeries(graph,plans.Originals,token)};
+        if(snapshot.Financial is {} tab && snapshot.Markup is {} markup &&
+            ReferenceEquals(markup.Cursor,tab.Cursor) && ReferenceEquals(tab.Original.Graph,common.Graph) &&
+            data.Positions.Any(p=>p is {ParentId:null,IsAreaSummary:true,Work:false,Fact:null,NativeProcurementId:>0}))
+        {
+            var proof=ProveDerivedMaterialsGraph(derivedParent,tab,checkpoint,nonce,contract,token);
+            if(proof is not null)snapshot=snapshot with {Financial=tab with {DerivedMaterialsGraph=proof}};
+        }
         if (OrdinarySalePublication<CostMaterialsPosition>.OpeningPublicationFor(data,cursor) is {} opening)
             return snapshot with { OrdinarySales=opening };
         if (snapshot.HistoryLost || snapshot.Financial is not { } financialBasis ||
@@ -101,6 +109,34 @@ public partial class EstimateView
         var proofs = data.CaptureOrdinarySales(contract, cursor, (system, id, qty, price) =>
             source.Capture(tx, system, id, qty, price), token);
         return snapshot with { OrdinarySales = proofs };
+    }
+
+    // Runs only in the existing native Materials worker. The separate canonical
+    // parent is already held, and the shared graph has just been read. Compare
+    // once (never on editor admission); no extra SQL or inferred native seal.
+    private static DerivedMaterialsGraphWitness? ProveDerivedMaterialsGraph(
+        SqlFinancialGraphOriginal.UnchangedSummarySource? parent,ScopedFinancialBasis tab,
+        SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,string nonce,int contract,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(parent is null || !SqlFinancialGraphOriginal.MatchesWarmNativeSummary(parent,nonce,contract,checkpoint) ||
+            !SqlNoteWriteBaseline.IsIndependentNumericOwner(parent.Original.Identity) ||
+            parent.Original.Graph.HasOtherContract || parent.Original.Graph.HasLinkedWarmTerms ||
+            !ReferenceEquals(tab.Cursor,checkpoint.Cursor) || tab.Original.Identity!=parent.Original.Identity ||
+            tab.Original.FixtureNonce!=nonce || tab.Original.SummaryLink is not null ||
+            tab.Original.Graph.OwnerId!=contract || tab.Original.Graph.HasOtherContract)
+        {
+            StartupTrace.Mark("materials_derived_plan_parent_unavailable");
+            return null;
+        }
+        if(!SqlLinkedFinancialGraph.Same(parent.Original.Graph,tab.Original.Graph))
+        {
+            StartupTrace.Mark("materials_derived_plan_parent_graph_mismatch");
+            return null;
+        }
+        token.ThrowIfCancellationRequested();
+        StartupTrace.Mark("materials_derived_plan_parent_graph_proved");
+        return new(parent,tab.Original,tab.Cursor);
     }
 
     // Only the just-read article owner and complete native graph in THIS
@@ -355,6 +391,7 @@ public partial class EstimateView
         var canProbe = previous is not null && displayed is { IsPartial: false } &&
             ReferenceEquals(basis, displayed) && displayed.IsCompletedContinuationOf(owner) &&
             initialRevision.Length != 0 && initialRevision == revision;
+        var derivedParent=CaptureDerivedMaterialsParent(document,owner,nonce);
         using var cancellation = new CancellationTokenSource();
         BeginScopedEstimatePoll(MaterialsPanel, cancellation);
         var token = cancellation.Token;
@@ -393,7 +430,7 @@ public partial class EstimateView
                     : CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, basis, observed);
                 var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                     checkpoint.Cursor.IsCompletedContinuationOf(probeCursor)
-                    ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,ordinaryHint:ordinaryHint,companyFirstHint:companyFirstHint) : null;
+                    ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,ordinaryHint:ordinaryHint,companyFirstHint:companyFirstHint,derivedParent:derivedParent) : null;
                 return (Checkpoint: checkpoint, Snapshot: snapshot);
             }, token);
             if (!Current()) return;

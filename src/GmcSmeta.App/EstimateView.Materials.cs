@@ -320,7 +320,7 @@ public partial class EstimateView
             !ReferenceEquals(cursor,_materialsFeedBasis) || _materialsFeedObserved?.IsSameCompletedCheckpoint(cursor)!=true ||
             !ReferenceEquals(_scopedIdentityCursor,owner) || _scopedEstimateIdentity is not {} identity ||
             _materialsData is not {} data || !ReferenceEquals(data,_materialsKpPublished) ||
-            !financial.Original.Graph.HasCompleteNativeSnapshot)return null;
+            financial.DerivedMaterialsGraph?.Matches(_scopedEstimateFinancial,owner,financial,_scopedFeedKinds,_materialsFeedKinds)!=true)return null;
         var children=data.Positions.Where(p=>p.ParentId==source.Id).ToArray();
         var derived=new SqlFinancialGraphCommand.DerivedMaterialsPlan(identity,source,children);
         return SqlFinancialGraphCommand.SupportsDerivedMaterialsPlannedPurchase(financial.Original,original,derived)
@@ -370,7 +370,8 @@ public partial class EstimateView
                   ReferenceEquals(purchase.Snapshot, _scopedMaterialsMarkup) &&
                   (purchase.Derived is null || _scopedCellBurst is null && _inputReadback is null &&
                     ReferenceEquals(purchase.Derived.Identity,_scopedEstimateIdentity) && ReferenceEquals(_scopedIdentityCursor,owner) &&
-                    ReferenceEquals(purchase.Derived.Source,source) && editor.Cursor.IsSameCompletedCheckpoint(owner))
+                    ReferenceEquals(purchase.Derived.Source,source) && editor.Cursor.IsSameCompletedCheckpoint(owner) &&
+                    purchase.Financial.DerivedMaterialsGraph?.Matches(_scopedEstimateFinancial,owner,purchase.Financial,_scopedFeedKinds,_materialsFeedKinds)==true)
                 : ReferenceEquals(editor.FinancialSale, _scopedMaterialsFinancial)) &&
             ReferenceEquals(source, row.Source) && ReferenceEquals(editor.Snapshot, _materialsData) &&
             ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
@@ -1594,6 +1595,7 @@ public partial class EstimateView
         var contract = _contractId;
         var connection = _sqlConnectionString;
         var readNonce = _scopedReadNonce;
+        var derivedParent=CaptureDerivedMaterialsParent(_estimate,_scopedCursor,readNonce);
         var retryOwner = supplierRetry is null ? null : _scopedCursor;
         var retryVisit = _materialsFeedVisit;
         // A prewarm may finish after the user opened the tab; it may not start in any other mode.
@@ -1684,7 +1686,7 @@ public partial class EstimateView
                         SqlServerCostSummary.CanOmitOrdinarySaleOpening(openingSource, nonce, contract, checkpoint);
                     if (omitSale) StartupTrace.Mark("materials_ordinary_sale_opening_known_non_sum_skipped");
                     return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,
-                        source is not null && !checkpoint.HistoryLost && checkpoint.Cursor.IsCompletedContinuationOf(owner) ? OfferSource : null, ordinaryHint && !omitSale, companyFirstHint, paletteLoan);
+                        source is not null && !checkpoint.HistoryLost && checkpoint.Cursor.IsCompletedContinuationOf(owner) ? OfferSource : null, ordinaryHint && !omitSale, companyFirstHint, paletteLoan,derivedParent);
                 }, token);
                 if(prewarm && materialsBasis is null && observed is null && _materialsData is null &&
                     _materialsBuilt.Count==0 && MaterialsGrid?.ItemsSource is null && _scopedFeedKinds is {} openingKinds)
