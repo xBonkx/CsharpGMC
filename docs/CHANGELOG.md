@@ -1,3 +1,8 @@
+## S-01 - 27.12 - Company supplier, KS opening, Totals and Del
+
+- A1892: actual strict WPF, fresh indexed schema32 LocalDB; company first assignment through a decorative heading and existing reassignment directly; exact native own Undo journal 3->5 and 5->7. A1893 static required generated-ID receipt; guard unchanged. Existing across heading/new directory/mixed/components/linked and full-server acceptance remain separate.
+- A1894 KS act visits 9637->5000; A1895 mixed totals 14->8, controlled WPF 3/3; A1896 three named ordinary direct-child planner checks. Actual native opening/Del and physical latency separate.
+- Rebased Windows Release 0 errors/599 warnings; targeted Core 188/188; both final company WPF checks and native fixtures PASS. Production +212/-70 lines. Filtered next B withheld (pinned fixture absent); broad legacy fixture raw wide INSERT rejected by guard, not masked. No release/version change.
 ## S-01 — 27.12 — шесть адресных улучшений, частичная регрессия поставщика
 
 - A1886: ordinary first supplier batch через визуальный заголовок, без расширения выбора. Реальный WPF кандидат save/own Undo 2/2, 45 нетронутых; company existing Undo RED, company first/linked/mixed/components отдельно. SQL RESOURCE_SEMAPHORE при повторном открытии только тестовой копии.

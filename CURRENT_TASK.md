@@ -1,5 +1,7 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 - A1892-A1896 CODE READY. Rebased Release 0/599, Core 188/188, final strict WPF company first via heading and existing direct Save/own Undo both PASS. KS and Totals controlled PASS; named direct child Del planner PASS. Existing cross-heading, new-name/mixed/linked and live timing pending. No release. [S1_START](docs/S1_START.md)
+
 - 27.12 11:47 — шесть узких улучшений A1886–A1891 CODE READY, общий Release 0 ошибок, Core 172/172, KS/WPF и Итоги PASS, два fresh LocalDB PASS; Материалы обычный first supplier через заголовок, company Undo/native absence остаются отдельно. [Остаток](docs/S1_START.md). Релиз не выпускался.
 
 - 27.12 · S‑01 №02.4 · [Заливка строк сметы](docs/S1_INPUT_BURST.md#color-024) и [Построчная наценка СМР](docs/S1_INPUT_BURST.md#smr-024) · CODE READY. Остаётся проверка с задержкой SQL. [Сверка после Enter](docs/S1_INPUT_BURST.md#smr-045).

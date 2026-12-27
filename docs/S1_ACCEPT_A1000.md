@@ -3263,3 +3263,23 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1891 — 06.2 — Корзина: подтверждение всей записи Store и общий снимок заголовка — CODE READY (часть)
 
 - [ ] KeepObject берёт имя из точно проверенного native dump, SELECT name 1→0. Общий Store подтверждает один ID и все 7 полей после INSERT в том же SQL-пакете, включая бинарный текст/точный native timestamp. Real LocalDB trigger: неизменённая запись подтверждена, подмена каждого поля отдельно отклонена (8/8), savepoint rollback; интегрированный stage-trash Pilot 11/11 named PASS (5 сценариев продублированы runner). Typed Object→Trash и JSON range/owner/receipt остаются закрыты, меню не включено.
+
+<a id="s01-accept-a1892"></a>
+
+- [ ] **A1892 Materials company supplier batch - CODE READY.** Known directory supplier; 2+ exact standalone unsigned roots, first assignment through decorative heading, existing reassignment directly without heading. Actual strict WPF + fresh indexed schema32 LocalDB PASS twice: first 2 selected / 1 untouched, journal 3->5; existing 2 selected, journal 5->7; exact native own Undo, no strict SQL guard block. Rebased final run instance GmcSqlConcur_36aff8b6. Existing across heading, new directory name, mixed/component/linked and large selection remain separate; full-server/two-client acceptance not run.
+
+<a id="s01-accept-a1893"></a>
+
+- [ ] **A1893 Required generated-ID receipt - CODE READY.** Reuse SqlWriteGeneratedIds required-slot reader with one static guarded SELECT, exact operation/session/hash/version/outcome/size. No dynamic SQL or guard bypass. A1892 actual strict route PASS; optional/mixed endpoints separate.
+
+<a id="s01-accept-a1894"></a>
+
+- [ ] **A1894 KS act opening - CODE READY.** Owned act member visits 9637->5000 for 2500 rows; controlled WPF exact instance, stale/duplicate/cancellation and 2600-row labels/linked footer/prefix PASS. Native opening latency separate.
+
+<a id="s01-accept-a1895"></a>
+
+- [ ] **A1895 Totals mixed queue - CODE READY.** Exact intact/displaced/unproved 3/3 controlled WPF, retained slots 6/6 vs 0/6, canonical rollback; two-step article formatting 14->8. SQL/two-client and physical timing separate.
+
+<a id="s01-accept-a1896"></a>
+
+- [ ] **A1896 Named ordinary KP direct child Del - CODE READY.** Exact local arithmetic/manual area and native terms, existing Resize/receipt/own inverse. Three planner tests PASS. Live SQL/WPF separate.
