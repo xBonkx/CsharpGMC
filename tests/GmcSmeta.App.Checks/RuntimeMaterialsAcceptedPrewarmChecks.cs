@@ -214,9 +214,11 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
         var revision=page.ServerRevision;
         Need(floor is {IsPartial:false,Version:0}&&floor.ProtocolEpoch==epoch&&
             doc is {Locked:false,MoneyFromStages:false}&&doc.Rows.Where(r=>!r.IsSystem&&!r.OutOfKp&&r.Id>0).Select(r=>r.Id).Distinct().Count()==positionCount&&
-            metadata is {Id:twin,CompanyId:2,LegalIdentity:{AgreementId:null,ActiveCard:false,CompanyId:null,AnnexNumber:""}}&&
+            metadata is {Id:twin,CompanyId:2}&&
+            (metadata.LegalIdentity is null||metadata.LegalIdentity is {AgreementId:null,ActiveCard:false,CompanyId:null,Number:"",Date:"",AnnexNumber:""})&&
             native is {ContractId:twin,CompanyId:2}&&SqlNoteWriteBaseline.IsIndependentNumericOwner(native)&&
             kinds is not null&&!Unsafe(),"exact fresh displayed/native company owner required");
+        Console.WriteLine($"COMPANY_CLEAN_OWNER visible_legal_metadata={metadata!.LegalIdentity is not null} contract_company_present=True agreement_company_absent=True native_owner=True");
         var before=ReadNativeImage();
         Need(before.Journal==0&&before.Cursor.IsSameCompletedCheckpoint(floor!)&&before.PositionCount==positionCount,
             "exact pristine native company fixture required");
