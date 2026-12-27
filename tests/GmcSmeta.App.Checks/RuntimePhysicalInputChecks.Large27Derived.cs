@@ -14,8 +14,8 @@ internal static partial class RuntimePhysicalInputChecks
 {
     internal const string Large27DerivedFlag="GMC_INPUT_LARGE27_DERIVED_IDLE";
     private const int Large27Document=27;
-    private const string Large27DerivedDb="GmcSmetaPilot_TxMeasure_20261228Large27Derived2",Large27DerivedDeployment="22f9e3823fac4dbd9c2255a85fc48420";
-    private static readonly Guid Large27DerivedGuid=Guid.Parse("53f347a2-aaaa-4957-9e32-e70bf8a86bd0"),Large27DerivedEpoch=Guid.Parse("44534412-0489-4239-98e7-7de67d069ffc");
+    private const string Large27DerivedDb="GmcSmetaPilot_TxMeasure_20261228Large27Derived3",Large27DerivedDeployment="50690709b02c493aa2dba44736460815";
+    private static readonly Guid Large27DerivedGuid=Guid.Parse("5dc774a1-bf78-4434-8302-a3ff1b369276"),Large27DerivedEpoch=Guid.Parse("ed9e0559-54be-41ba-91f4-a75854365d65");
     private sealed record LargeDerivedCase(string Tab,long Root,long System,long Catalog,double Qty,double Price,double Plan,long Procurement,int Children,string Field);
     private static readonly LargeDerivedCase[] LargeDerivedCases=[
         new("Materials",12664,1249,312,101.2d,410d,160.33d,1666,1,"price"),
@@ -132,12 +132,22 @@ internal static partial class RuntimePhysicalInputChecks
                     baseline.Procurement.Values.Where(r=>Convert.ToInt64(r["position_id"])==item.Root).ToArray() is [var proc]&&
                     Convert.ToInt64(proc["id"])==item.Procurement&&proc["cost_price"] is null,
                     $"exact reviewed derived root/retained operands {item.Root} required");
+                if(item.Field=="purchase_price")
+                {
+                    var child=baseline.Rows.Values.Single(r=>r["parent_id"] is {} parent&&Convert.ToInt64(parent)==item.Root);
+                    LargeDerivedNeed(child["purchase_price"] is null&&child["price"] is double&&child["stage_src"] is null&&
+                        child["out_of_kp"] is false&&Convert.ToInt64(child["system_id"])==item.System&&
+                        !baseline.Procurement.Values.Any(p=>Convert.ToInt64(p["position_id"])==Convert.ToInt64(child["id"]))&&
+                        !baseline.Rows.Values.Any(r=>r["parent_id"] is {} parent&&Convert.ToInt64(parent)==Convert.ToInt64(child["id"])),
+                        "exact single child without plan/procurement/stage/grandchildren required");
+                }
             }
             ClaimChaos(document,Large27Document); // one consumed marker for this exact GUID/epoch
             var journal=new HashSet<Guid>();int admitted=0,refused=0,alternate=0,alternateRefused=0,hints=0;
             bool Attempt(LargeDerivedCase item,string tab,bool fallback)
             {
                 phase=$"{tab}/{item.Root}/{item.Field}";
+                bool derivedMaterialsPlan=!fallback&&tab=="Materials"&&item.Field=="purchase_price";
                 var mode=tab.ToLowerInvariant();
                 ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
                 Settle("exact idle "+tab,()=>Equals(state("_visibleEstimateMode"),mode));
@@ -200,6 +210,16 @@ internal static partial class RuntimePhysicalInputChecks
                         hint=="Плановую цену закупки составной позиции м² меняйте в «Смете» после завершения сохранения."&&
                         (tab=="Summary"?summaryShown:materialShown))hints++;
                     Console.WriteLine($"LARGE27_DERIVED_REFUSAL tab={tab} root={item.Root} field={item.Field} fallback={fallback} native_begin_cancel={begun?.Cancel} cell_readonly={cellReadOnly} displayed_matches_stored={initialStoredDisplay} native_unchanged=True journal_delta=0 hint_visible={shown} hint={System.Text.Json.JsonSerializer.Serialize(hint)} status_visible={statusVisible} status_changed={statusText!=priorStatus} status={System.Text.Json.JsonSerializer.Serialize(statusText)}");
+                    if(derivedMaterialsPlan)
+                    {
+                        var mat=(EstimateView.MaterialsRow)row;var source=mat.Source;
+                        var markup=state("_scopedMaterialsMarkup");var financial=state("_scopedMaterialsFinancial");
+                        var matCursor=state("_scopedMaterialsCursor") as SqlWriteFeedCursor;var owner=state("_scopedCursor") as SqlWriteFeedCursor;
+                        var observed=state("_materialsFeedObserved") as SqlWriteFeedCursor;
+                        bool hasMarkup=markup is not null&&Member(markup,"Originals") is IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> originals&&originals.ContainsKey(item.Root);
+                        Console.WriteLine($"LARGE27_MATERIALS_PLAN_REFUSAL_DIAGNOSTIC root={item.Root} row_children={mat.HasChildren} row_fact={mat.HasFact} source_area={source?.IsAreaSummary} source_plan_present={source?.Plan is not null} source_raw_cost={source?.NativeCostValues is not null} markup_present={markup is not null} markup_root={hasMarkup} financial_present={financial is not null} owner_checkpoint={matCursor?.IsSameCompletedCheckpoint(owner)} observed_checkpoint={observed?.IsSameCompletedCheckpoint(matCursor)} identity_owner={ReferenceEquals(state("_scopedIdentityCursor"),owner)} material_basis={ReferenceEquals(state("_materialsFeedBasis"),matCursor)} data_published={ReferenceEquals(state("_materialsData"),state("_materialsKpPublished"))} ordinary_owner={Member(page,"OrdinaryEstimateMoneyOwner")} pending={state("_scopedWritePending")} burst={state("_scopedCellBurst") is not null} input_readback={state("_inputReadback") is not null} confirmed_readback={state("_scopedConfirmedReadback") is not null} journal_unchanged=True");
+                        LargeDerivedNeed(false,"expected Materials composed plan editor refused; no alternate or retry");
+                    }
                     return false;
                 }
                 LargeDerivedNeed(sample.CommitEvents==1&&history is [var step]&&step.Command.Adapter is SqlFinancialGraphCommand&&History("_scopedRedo").Length==0,
@@ -216,6 +236,7 @@ internal static partial class RuntimePhysicalInputChecks
                     LargeDerivedNeed(journal.Add(entry.Command.Intent.OperationId),"duplicate own operation");
                 }
                 var ownStep=history[0];Receipt(ownStep,false);
+                LargeDerivedNeed(((SqlFinancialGraphCommand)ownStep.Command.Adapter).IsDerivedMaterialsPlan==derivedMaterialsPlan,"exact typed Materials full-graph plan route required");
                 var expectedRows=before.Rows.ToDictionary(p=>p.Key,p=>new Dictionary<string,object?>(p.Value,StringComparer.Ordinal));expectedRows[item.Root][item.Field]=desired;expectedRows[item.Root]["formulas"]=mapAfter.Value;
                 var expectedGraph=before.Graph.ProjectCells([new(amount,SqlWriteValue.From(old),SqlWriteValue.From(desired)),new(formulas,map,mapAfter)]);
                 LargeDerivedNeed(after.Owner==before.Owner&&SqlLinkedFinancialGraph.Same(expectedGraph,after.Graph)&&AreaRowsEqual(expectedRows,after.Rows)&&
@@ -228,19 +249,24 @@ internal static partial class RuntimePhysicalInputChecks
                 Settle("actual own toolbar ready",()=>undo.IsVisible&&undo.IsEnabled&&History("_scopedUndo").Length==1&&ReferenceEquals(History("_scopedUndo")[0].Command,ownStep.Command));
                 CostTabToolbarChecks.Click(undo);
                 Settle("actual derived own Undo",()=>History("_scopedUndo").Length==0&&History("_scopedRedo").Length==1);
-                var inverse=History("_scopedRedo")[0];LargeDerivedNeed(inverse.Command.Adapter is SqlFinancialGraphCommand,"exact own financial inverse required");Receipt(inverse,true);
+                var inverse=History("_scopedRedo")[0];LargeDerivedNeed(inverse.Command.Adapter is SqlFinancialGraphCommand inverseGraph&&inverseGraph.IsDerivedMaterialsPlan==derivedMaterialsPlan,"exact own financial inverse/derived role required");Receipt(inverse,true);
                 var restored=Read();LargeDerivedNeed(SameNative(baseline,restored)&&restored.Own.SetEquals(journal)&&restored.Journal==journal.Count&&
                     state("_estimate") is EstimateDocument restoredDoc&&restoredDoc.Totals==restored.Totals&&Displayed(Row(),item.Field)==initialDisplay,
                     "own inverse must restore every raw native position/procurement/graph and visible value");
                 Console.WriteLine($"LARGE27_DERIVED_UNDO tab={tab} root={item.Root} field={item.Field} fallback={fallback} native_restored=True map_before=EMPTY_OBJECT map_after=EMPTY journal={restored.Journal}");
+                LargeDerivedNeed(!derivedMaterialsPlan||immediate,"actual composed Materials plan did not paint immediately; exact own Undo already restored");
                 return true;
             }
             foreach(var item in LargeDerivedCases)
-                if(!Attempt(item,item.Tab,false))_=Attempt(item,"Estimate",true);
+                if(!Attempt(item,item.Tab,false))
+                {
+                    LargeDerivedNeed(item.Tab=="Summary"&&item.Field=="purchase_price","unexpected primary refusal; no alternate or retry");
+                    _=Attempt(item,"Estimate",true);
+                }
             var final=Read();LargeDerivedNeed(SameNative(baseline,final)&&final.Journal==2*admitted&&final.Own.SetEquals(journal)&&admitted==4-refused+alternate,
                 "exact final classification/restore with no extra operations");
-            LargeDerivedNeed(refused==2&&alternate==2&&alternateRefused==0&&admitted==4&&final.Journal==8&&hints==2,
-                $"expected two real plan refusals with exact visible guidance and two Estimate alternates; refused={refused} alternate={alternate} alternate_refused={alternateRefused} hints={hints} journal={final.Journal}");
+            LargeDerivedNeed(refused==1&&alternate==1&&alternateRefused==0&&admitted==4&&final.Journal==8&&hints==1,
+                $"expected three direct cost-tab inputs, one Summary plan refusal with visible guidance and one Estimate alternate; refused={refused} alternate={alternate} alternate_refused={alternateRefused} hints={hints} journal={final.Journal}");
             Console.WriteLine($"PASS LARGE27_DERIVED_CLASSIFICATION primary=4 admitted={4-refused} refused={refused} alternate_estimate_admitted={alternate} alternate_refused={alternateRefused} visible_hints={hints} own_forward_inverse={journal.Count} native_restored=True no_replay=True");
             return 0;
         }
