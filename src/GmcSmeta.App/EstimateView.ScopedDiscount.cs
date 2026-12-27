@@ -1665,9 +1665,10 @@ public partial class EstimateView
                     steps.Count != 0 && ReferenceEquals(steps[^1].Command, previous.Command) &&
                     ReferenceEquals(steps[^1].Result, previous.Result);
                 var inverse = discount.CreateStandaloneInverse(_scopedSession, previous.Result, basis, Guid.NewGuid());
+                var view=snapshot is not null ? CaptureFinalDiscountSummary(snapshot,inverse) : null;
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(inverse.Intent, inverse), undo ? "Отмена скидки" : "Повтор скидки",
                     "discount_percent", inverse.Intent.Changes[0].Desired.Value?.ToString() ?? "", undo ? -1 : 1,
-                    ownerBeforeAdmission: Current);
+                    ownerBeforeAdmission: Current,cellOutcome:view?.Complete,displayAccepted:view?.Begin);
                 return;
             }
             if (previous.Command.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true } group)
@@ -2036,9 +2037,10 @@ public partial class EstimateView
         {
             var command = SqlContractDiscountCommand.CreateOwnedSchema32(nonce, original,
                 result.Percent, Guid.NewGuid(), _scopedSession);
+            var view=CaptureFinalDiscountSummary(estimate,command);
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), "Скидка",
                 "discount_percent", result.Percent.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ownerBeforeAdmission: ownerCurrent);
+                ownerBeforeAdmission: ownerCurrent,cellOutcome:view?.Complete,displayAccepted:view?.Begin);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
     }

@@ -11,6 +11,11 @@ internal static class SummaryEnterChecks
 {
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_SUMMARY_FINAL_DISCOUNT_CHECK") == "1")
+        {
+            SummaryContractPreviewPublicationChecks.RunFinalDiscount();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_SUMMARY_GROUP_WORK_HELD") is "1" or "sell")
         {
             SummaryGroupedWorkEnterChecks.Run();

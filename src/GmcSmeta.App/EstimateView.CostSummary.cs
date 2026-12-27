@@ -929,13 +929,21 @@ public partial class EstimateView
         SummaryView!.SummaryTileCost.ToolTip = filtered ? "Себестоимость позиций по фильтру" :
             $"Материалы + СМР + отдельные статьи: {Money.Format(amounts.OtherCost)}";
         if (publicationCurrent?.Invoke() == false) return false;
-        if(provisionalContract is null)SummaryView!.SummaryTileSell.ToolTip = filtered ? "Продажа позиций по фильтру" :
-            $"Сумма статей документа до добавления НДС сверху и скидки; отдельные статьи: {Money.Format(amounts.OtherSell)}\n" +
-            $"Общая маржа: {Money.Format(amounts.Margin)}";
+        var finalDiscount=provisionalContract is null ? ConfirmedSummaryFinalDiscount(data,filtered) : null;
+        if(provisionalContract is null)
+        {
+            var tooltip=filtered ? "Продажа позиций по фильтру" :
+                $"Сумма статей документа до добавления НДС сверху и скидки; отдельные статьи: {Money.Format(amounts.OtherSell)}\n" +
+                $"Общая маржа: {Money.Format(amounts.Margin)}";
+            if(finalDiscount is {} payable)
+                tooltip+=$"\nК оплате {Money.Format(payable.Total)} ₽, НДС {Money.Format(payable.Vat)} ₽, скидка {Money.Format(payable.DiscountAmount)} ₽.";
+            SummaryView!.SummaryTileSell.ToolTip=tooltip;
+        }
         if (publicationCurrent?.Invoke() == false) return false;
         SummaryView!.SummaryTileCostDetail.Text = filtered ? "По фильтру, без общих расходов" : "Все статьи, как во вкладке «Итоги»";
         if (publicationCurrent?.Invoke() == false) return false;
-        if(provisionalContract is null)SummaryView.SummaryTileSellDetail.Text = filtered ? "По позициям фильтра" : "Сумма статей, до НДС сверху и скидки";
+        if(provisionalContract is null)SummaryView.SummaryTileSellDetail.Text = finalDiscount is {} payableDetail
+            ? $"К оплате: {Money.Format(payableDetail.Total)} ₽" : filtered ? "По позициям фильтра" : "Сумма статей, до НДС сверху и скидки";
         if (publicationCurrent?.Invoke() == false) return false;
         SummaryTileMatMarginValue.Text = Money.Format(filtered ? mSell - mCost : amounts.MaterialMargin);
         if (publicationCurrent?.Invoke() == false) return false;

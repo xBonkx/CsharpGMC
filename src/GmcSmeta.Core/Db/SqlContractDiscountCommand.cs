@@ -390,6 +390,20 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
             SqlWriteValue.From(change.Target.Entity==SqlWriteEntity.Contract?rate:afterById[change.Target.Id].Rate))));
     }
 
+    private static ContractTotals StandaloneDiscountTotals(ContractTotals before,decimal desired)
+    {
+        var payable=DiscountPolicy.Payable(before.Net,desired);
+        return before with {Total=payable,Vat=Money.VatIncluded(payable,before.VatRate),
+            DiscountAmount=DiscountPolicy.Amount(before.Net,desired),DiscountPercent=desired};
+    }
+
+    // Only the exact prepared standalone scalar may lend its canonical
+    // payable image. This is display evidence, never a native original.
+    internal ContractTotals? PreviewStandaloneTotals(ContractTotals displayed) =>
+        original.Standalone is {} basis && basis.Totals==displayed &&
+        original.ContractId==displayed.Id && original.Rate==(double)displayed.DiscountPercent
+            ? StandaloneDiscountTotals(basis.Totals,percent) : null;
+
     internal static void RequireStandalonePersisted(Original current,decimal desired,Original persisted)
     {
         if (current.Standalone is not { } basis || persisted.Standalone is not { } after ||
@@ -402,11 +416,7 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
         RequirePersistedRates(current,(double)desired,persisted.Rate,persisted.Acts,persisted.Money);
         // Supported standalone forms have VAT included, so net is the exact
         // basis before discount. Compare all remaining totals unchanged.
-        var before=basis.Totals;
-        var payable=DiscountPolicy.Payable(before.Net,desired);
-        if (after.Totals!=(before with
-            { Total=payable,Vat=Money.VatIncluded(payable,before.VatRate),
-                DiscountAmount=DiscountPolicy.Amount(before.Net,desired),DiscountPercent=desired }))
+        if (after.Totals!=StandaloneDiscountTotals(basis.Totals,desired))
             throw new InvalidDataException("Итоги самостоятельного КП после скидки не подтверждены.");
     }
 

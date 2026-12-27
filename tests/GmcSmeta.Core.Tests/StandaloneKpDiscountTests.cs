@@ -25,6 +25,35 @@ public sealed class StandaloneKpDiscountTests
         SqlContractDiscountCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"), basis, value,
             Guid.NewGuid(), Guid.NewGuid());
 
+    [Theory]
+    [InlineData("12.345678901")]
+    [InlineData("0")]
+    public void ExactPreparedStandalonePayableUsesThePersistedRoundingRule(string rateText)
+    {
+        var rate=decimal.Parse(rateText,System.Globalization.CultureInfo.InvariantCulture);
+        var basis=After(Basis());
+        const decimal net=1234.57m;
+        var oldPayable=DiscountPolicy.Payable(net,12.5m);
+        var before=basis.Standalone!.Totals with {Materials=net-100m,Net=net,Total=oldPayable,
+            Vat=Money.VatIncluded(oldPayable,20m),DiscountAmount=DiscountPolicy.Amount(net,12.5m)};
+        basis=basis with {Standalone=basis.Standalone with {Totals=before}};
+        var command=Create(basis,rate);
+        var payable=DiscountPolicy.Payable(before.Net,rate);
+        var expected=before with {Total=payable,Vat=Money.VatIncluded(payable,before.VatRate),
+            DiscountAmount=DiscountPolicy.Amount(before.Net,rate),DiscountPercent=rate};
+        Assert.Equal(expected,command.PreviewStandaloneTotals(before));
+        var persisted=basis with {Rate=(double)rate,Standalone=basis.Standalone with {Totals=expected}};
+        SqlContractDiscountCommand.RequireStandalonePersisted(basis,rate,persisted);
+        Assert.Throws<InvalidDataException>(()=>SqlContractDiscountCommand.RequireStandalonePersisted(basis,rate,
+            persisted with {Standalone=persisted.Standalone! with {Totals=expected with {Total=expected.Total+.01m}}}));
+        Assert.Null(command.PreviewStandaloneTotals(before with {Net=before.Net+1m}));
+        Assert.True(command.Intent.Changes.Single().Desired.MatchesNative((double)rate));
+        var receipt=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new(command.Intent,
+            command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var inverse=command.CreateStandaloneInverse(command.Intent.ClientSessionId,receipt,persisted,Guid.NewGuid());
+        Assert.Equal(before,inverse.PreviewStandaloneTotals(expected));
+    }
+
     [Fact]
     public void StandaloneUsesTheSameWriterWithOneExactTargetWithoutDummyAgreement()
     {

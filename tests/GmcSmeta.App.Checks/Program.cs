@@ -303,6 +303,7 @@ internal static class Program
                 reverse:seriesLayout[0]=='r',twoRoots:seriesLayout.Count(c=>c=='r')==2,oppositeRootField:true,fourWrites:true,fourSequence:seriesLayout);
         if (args is ["--s01-owned-filtered-summary-work-check",var filteredWorkManifest]) return OwnedFilteredSummaryGroupChecks.Run(filteredWorkManifest);
         if (args is ["--ks-opening-native-unsigned-check",var ksOpeningManifest]) return OwnedKsOpeningChecks.Run(ksOpeningManifest);
+        if (args is ["--owned-estimate-opening-grant-check", var grantManifest, var grantDoc, var grantJournal, var grantCheckpoint]) return OwnedEstimateOpeningGrantChecks.Run(grantManifest, grantDoc, grantJournal, grantCheckpoint);
         if (args is ["--s01-owned-tab-check"]) return OwnedS01TabChecks.Run();
         if (args.Length == 1 && args[0] == "--s1-note-owner-check")
         {
