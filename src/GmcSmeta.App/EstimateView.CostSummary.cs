@@ -2295,9 +2295,14 @@ public partial class EstimateView
             _summaryProjection.IsPending || _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
             _costSummaryData is not {Origin:{ } origin} data || origin.ContractId!=_contractId ||
             !CostRowPreview.TryGetUniqueById(SummaryDisplayLookup(data).Rows,member,SqlServerCostSummary.PreviewRowId,out var native) ||
-            native.NativeComponents is not {Complete:true,Count:>0} || native.SystemId!=row.SystemId ||
-            native.Name!=row.Name || native.Unit!=row.Unit || NumberText.QtyText(native.Qty)!=row.QtyRaw ||
+            native.SystemId!=row.SystemId || native.Name!=row.Name || native.Unit!=row.Unit || NumberText.QtyText(native.Qty)!=row.QtyRaw ||
             native.Kids!=row.HasKids || native.Work!=row.IsWork || native.Fact!=row.IsFact)return null;
+        // A collapsed m² row is a calculated quantity, not an ordinary family
+        // awaiting write support. Use the existing native area guard and the
+        // actual child editor route; never offer a direct parent edit.
+        if(SummaryKnownDerivedArea(row,column))
+            return "Площадь м² рассчитывается автоматически. В Смете раскройте строку стрелкой и измените количество или м² за ед. вложенных позиций.";
+        if(native.NativeComponents is not {Complete:true,Count:>0})return null;
         return "Количество составной позиции в Сводной пока нельзя изменить: требуется проверка дочерних строк.";
     }
 

@@ -38,6 +38,9 @@ public sealed class ScopedSummaryPriceRefusalTests
         Assert.Contains("member<=0 || member!=row.PositionId",reason);
         Assert.Contains("!SummaryRowMounted(row) || !SummaryDisplayOwnerCurrent",reason);
         Assert.Contains("native.NativeComponents is not {Complete:true,Count:>0}",reason);
+        var derived=reason.IndexOf("if(SummaryKnownDerivedArea(row,column))",StringComparison.Ordinal);
+        Assert.True(derived>=0&&derived<reason.IndexOf("native.NativeComponents is not {Complete:true,Count:>0}",StringComparison.Ordinal));
+        Assert.Contains("Площадь м² рассчитывается автоматически. В Смете раскройте строку стрелкой и измените количество или м² за ед. вложенных позиций.",reason);
         Assert.Contains("native.Kids!=row.HasKids",reason);
         Assert.DoesNotContain("HasKids:true",reason);
         Assert.Contains("SummaryDisplayLookup(data).Rows",reason);

@@ -56,7 +56,7 @@ internal static partial class RuntimePhysicalInputChecks
     // The visual HasKids flag only describes a cost subtotal. The SQL reader's
     // immutable complete native component count includes unpriced/outside rows.
     private sealed record ChaosQuantityShape(bool DisplayHasKids,bool IsWork,bool IsFact,int Members,bool SupplierGroup,
-        bool NativeComplete,int NativeCount,bool ExactRow,bool SameOwner,bool ProjectionPending,double TitleFrameHeight,double GridHeight);
+        bool NativeComplete,int NativeCount,bool NativeDerivedArea,bool ExactRow,bool SameOwner,bool ProjectionPending,double TitleFrameHeight,double GridHeight);
     private static void ObserveChaosQuantityShape(EstimateView page,EstimateView.SummaryRow row,Sample sample,
         Func<string,object?> state,int document)
     {
@@ -77,14 +77,18 @@ internal static partial class RuntimePhysicalInputChecks
         bool pending=state("_summaryDeferredRows") is not null||
             state("_summaryProjection") is {} projection&&Member(projection,"IsPending") is true||
             state("_summarySearchProjection") is {} search&&Member(search,"IsPending") is true;
+        bool derived=owner is {IsPartial:false}&&ReferenceEquals(state("_scopedIdentityCursor"),owner)&&
+            state("_scopedEstimateIdentity") is SqlEstimateIdentityOriginal identity&&identity.Nonce==state("_scopedReadNonce") as string&&
+            identity.Owner.ContractId==document&&identity.Owner.ProtocolEpoch==owner.ProtocolEpoch&&
+            identity.Rows.TryGetValue(sample.Slot.Id,out var identityRow)&&SqlEstimateIdentityOriginal.Summary(identityRow);
         var view=SummaryHeaderView(page);
         var title=view?.FindName("SummaryTitle") as TextBlock;
         sample.ChaosSummaryQuantityShape=new(row.HasKids,row.IsWork,row.IsFact,row.MemberIds.Length,row.SupplierGroupKey is not null,
-            components?.Complete==true,components?.Count??-1,exact,current,pending,
+            components?.Complete==true,components?.Count??-1,derived,exact,current,pending,
             (title?.Parent as Grid)?.ActualHeight??double.NaN,view?.SummaryGrid.ActualHeight??double.NaN);
         if(!exact||!current||pending||components is not {Complete:true}||row.IsWork||row.IsFact)return;
         sample.ChaosComposedQuantity=components.Value.Count>0;
-        sample.ChaosSimpleQuantity=components.Value.Count==0;
+        sample.ChaosSimpleQuantity=components.Value.Count==0&&!derived;
     }
 
     // Observe the actual existing WPF surfaces immediately after the physical
@@ -137,13 +141,14 @@ internal static partial class RuntimePhysicalInputChecks
         return observed;
     }
     private const string ComposedQuantityReason="Количество составной позиции в Сводной пока нельзя изменить: требуется проверка дочерних строк.";
+    private const string DerivedAreaQuantityReason="Площадь м² рассчитывается автоматически. В Смете раскройте строку стрелкой и измените количество или м² за ед. вложенных позиций.";
     private static bool ChaosDenialEvidence(string tab,int document,int seed,List<Sample> samples,
         Dictionary<(long Id,string Field),object?> before,Dictionary<(long Id,string Field),object?> after)
     {
         foreach(var sample in samples.Where(s=>s.ChaosSummaryQuantityShape is not null))
         {
             var shape=sample.ChaosSummaryQuantityShape!;
-            Console.WriteLine($"CHAOS_QTY_NATIVE_SHAPE {tab} index={sample.Slot.Index} row={sample.Slot.Id} display_has_kids={shape.DisplayHasKids} is_work={shape.IsWork} is_fact={shape.IsFact} members={shape.Members} supplier_group={shape.SupplierGroup} native_complete={shape.NativeComplete} native_count={shape.NativeCount} exact_row={shape.ExactRow} same_owner={shape.SameOwner} projection_pending={shape.ProjectionPending}");
+            Console.WriteLine($"CHAOS_QTY_NATIVE_SHAPE {tab} index={sample.Slot.Index} row={sample.Slot.Id} display_has_kids={shape.DisplayHasKids} is_work={shape.IsWork} is_fact={shape.IsFact} members={shape.Members} supplier_group={shape.SupplierGroup} native_complete={shape.NativeComplete} native_count={shape.NativeCount} native_derived_area={shape.NativeDerivedArea} exact_row={shape.ExactRow} same_owner={shape.SameOwner} projection_pending={shape.ProjectionPending}");
         }
         foreach(var sample in samples.Where(s=>s.ChaosEditorRefusal is not null))
         {
@@ -160,15 +165,17 @@ internal static partial class RuntimePhysicalInputChecks
             checkedRows++;
             bool native=NativeFields.All(field=>before.TryGetValue((sample.Slot.Id,field),out var a)&&
                 after.TryGetValue((sample.Slot.Id,field),out var b)&&SameNative(a,b));
-            bool explained=sample.ChaosEditorRefusal is {} refusal&&refusal.Status==ComposedQuantityReason&&
-                refusal.Hint==ComposedQuantityReason&&refusal.HintShown&&refusal.HintTargetCurrent&&refusal.HintVisible&&refusal.GeometryStable;
+            bool derived=sample.ChaosSummaryQuantityShape?.NativeDerivedArea==true;
+            string expectedReason=derived?DerivedAreaQuantityReason:ComposedQuantityReason;
+            bool explained=sample.ChaosEditorRefusal is {} refusal&&refusal.Status==expectedReason&&
+                refusal.Hint==expectedReason&&refusal.HintShown&&refusal.HintTargetCurrent&&refusal.HintVisible&&refusal.GeometryStable;
             // Deliberately remains a denied edit, not an accepted entry. The
             // final one may still own focus until the next real tab navigation.
             bool denied=!sample.Ready&&!sample.CommitAttempted&&sample.CommitEvents==0&&!sample.Committed;
             bool displaced=samples.Any(s=>s.Slot.Index>sample.Slot.Index&&s.ClickClean);
             bool closed=!displaced||sample.ChaosEditorRefusal?.HintClosed==true;
             bool verified=denied&&native&&sample.ChaosDeniedNoOwnReceipt&&explained&&closed;
-            Console.WriteLine($"CHAOS_FAMILY_REFUSAL row={sample.Slot.Id} checked=True denied={denied} native_all_fields_unchanged={native} no_own_receipt={sample.ChaosDeniedNoOwnReceipt} explained_visible={explained} subsequent_displacement={displaced} hint_closed_on_displacement={closed} pass={verified}");
+            Console.WriteLine($"CHAOS_FAMILY_REFUSAL row={sample.Slot.Id} checked=True derived_area={derived} denied={denied} native_all_fields_unchanged={native} no_own_receipt={sample.ChaosDeniedNoOwnReceipt} explained_visible={explained} subsequent_displacement={displaced} hint_closed_on_displacement={closed} pass={verified}");
             pass&=verified;
         }
         var simple=samples.Where(s=>s.ChaosSimpleQuantity).ToArray();
