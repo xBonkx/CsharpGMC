@@ -53,18 +53,47 @@ internal static partial class RuntimePhysicalInputChecks
         return ids;
     }
     private static bool ChaosReceipts(string tab,List<Sample> samples,string connection,string nonce,
-        Guid session,HashSet<Guid> journalBefore,Func<string,object?> state)
+        Guid session,HashSet<Guid> journalBefore,HashSet<object> bursts,Func<string,object?> state)
     {
         var after=ChaosJournal(connection,nonce,session);after.ExceptWith(journalBefore);
-        var own=state("_scopedUndo") is IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> history?
-            history.Where(x=>after.Contains(x.Command.Intent.OperationId)).ToArray():[];
+        var own=new Dictionary<Guid,(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>();
         var used=new HashSet<Guid>();bool exact=true;
+        int historyCount=0;
+        if(state("_scopedUndo") is IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> history)
+            foreach(var step in history.Where(x=>after.Contains(x.Command.Intent.OperationId)))
+            {
+                historyCount++;
+                exact&=own.TryAdd(step.Command.Intent.OperationId,step);
+            }
+        // Undo is intentionally bounded to a contiguous suffix (30 ordinary
+        // steps). Do not reconstruct evicted intents from journal values. Retain
+        // the actual accepted FIFO and require its exact terminal own receipt.
+        foreach(var burst in bursts)
+        {
+            var accepted=(System.Collections.IEnumerable)(Member(burst,"Accepted")??
+                throw new InvalidOperationException("Lost chaos FIFO entries"));
+            foreach(var entry in accepted.Cast<object>())
+            {
+                if(Member(entry,"Command") is not SqlWritePreparedCommand command){exact=false;continue;}
+                var id=command.Intent.OperationId;
+                if(!after.Contains(id))continue;
+                if(Member(entry,"ConfirmedReceipt") is not SqlWriteReceipt confirmed||
+                    Member(entry,"Completion") is not Task<ContractCellSaveQueue.Receipt> {IsCompletedSuccessfully:true} task||
+                    task.Result.ScopedResult is not {} result||!SqlWriteReceipt.IsConfirmed(session,command.Intent,result)||
+                    !ReferenceEquals(confirmed,result.Receipt))
+                {exact=false;continue;}
+                if(own.TryGetValue(id,out var existing))
+                    exact&=ReferenceEquals(existing.Command,command)&&ReferenceEquals(existing.Result.Receipt,confirmed);
+                else own.Add(id,(command,result));
+            }
+        }
+        Console.WriteLine($"CHAOS_RECEIPT_EVIDENCE {tab} undo_suffix={historyCount} retained_fifo={own.Count-historyCount}");
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
         foreach(var sample in samples.Where(s=>s.Committed))
         {
             var target=new SqlWriteTarget(SqlWriteEntity.Position,sample.Slot.Id,sample.Slot.Field);
             object desired=sample.Slot.Numeric?(object)double.Parse(sample.Input,CultureInfo.InvariantCulture):sample.Input;
-            var matches=own.Where(x=>x.Command.Intent.Changes.Any(c=>c.Target==target&&c.Expected.MatchesNative(sample.NativeBefore)&&
+            var matches=own.Values.Where(x=>x.Command.Intent.Changes.Any(c=>c.Target==target&&c.Expected.MatchesNative(sample.NativeBefore)&&
                 c.Desired.MatchesNative(desired))).Take(2).ToArray();
             bool acknowledged=matches.Length==1;
             if(acknowledged)
@@ -89,7 +118,7 @@ internal static partial class RuntimePhysicalInputChecks
             exact&=acknowledged;
             Console.WriteLine($"CHAOS_RECEIPT {tab} index={sample.Slot.Index} row={sample.Slot.Id} field={sample.Slot.Field} exact={acknowledged}");
         }
-        exact&=used.SetEquals(after)&&own.Length==after.Count&&after.Count==samples.Count(s=>s.Committed);
+        exact&=used.SetEquals(after)&&own.Count==after.Count&&after.Count==samples.Count(s=>s.Committed);
         Console.WriteLine($"CHAOS_RECEIPTS {tab} committed={samples.Count(s=>s.Committed)} journal_delta={after.Count} matched={used.Count} exact={exact}");
         return exact;
     }

@@ -464,6 +464,9 @@ internal static partial class RuntimePhysicalInputChecks
             }
             var financialBursts=new HashSet<object>(ReferenceEqualityComparer.Instance);
             var financialQueues=new HashSet<object>(ReferenceEqualityComparer.Instance);
+            // Keep the actual accepted FIFO references, like the financial proof.
+            // A 39-gesture chaos run intentionally exceeds the bounded Undo stack.
+            var chaosBursts=chaos.HasValue?new HashSet<object>(ReferenceEqualityComparer.Instance):null;
             long previousEnter=0;
             int previousEnterIndex=0;
             bool firstBlockedLogged=false;
@@ -630,6 +633,8 @@ internal static partial class RuntimePhysicalInputChecks
                     if(!sample.Committed){sample.Reason="commit_rejected_or_editor_retained";CancelDraft();return;}
                     sample.Immediate=MatchesText(slot.Field,Displayed(row,slot.Field),sample.Input);
                     sample.Reason=sample.Immediate?"entered":"visible_value_not_immediate";
+                    if(chaosBursts is not null&&State("_scopedCellBurst") is {} chaosBurst)
+                        chaosBursts.Add(chaosBurst);
                     if(financialRoots)
                     {
                         var burst=State("_scopedCellBurst");
@@ -712,7 +717,7 @@ internal static partial class RuntimePhysicalInputChecks
             {
                 bool deniedExact=samples.Where(s=>!s.Committed&&before.ContainsKey((s.Slot.Id,s.Slot.Field))).All(s=>
                     after.TryGetValue((s.Slot.Id,s.Slot.Field),out var value)&&Equals(before[(s.Slot.Id,s.Slot.Field)],value));
-                var exact=Equals(State("_scopedSession"),chaosSession)&&ChaosReceipts(tab,samples,connection,nonce,chaosSession,chaosBefore!,State);
+                var exact=Equals(State("_scopedSession"),chaosSession)&&ChaosReceipts(tab,samples,connection,nonce,chaosSession,chaosBefore!,chaosBursts!,State);
                 Console.WriteLine($"CHAOS_TERMINAL {tab} admitted={samples.Count(s=>s.Committed)} verified={samples.Count(s=>s.Verified)} denied_field_unchanged={deniedExact} receipt_delta_exact={exact}");
                 if(!exact||!deniedExact||samples.Any(s=>s.Committed&&!s.Verified))return 1; // no additional write after mismatched proof
             }
