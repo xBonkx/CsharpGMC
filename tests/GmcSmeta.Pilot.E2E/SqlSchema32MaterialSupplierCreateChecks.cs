@@ -204,7 +204,7 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
     internal sealed record HeadingSeed(long Doc,long A,long B,long Peer);
     internal sealed record CompanySeed(long Company,long Other,long Doc,long System,long A,long B,long Peer,
         long BlockedDoc,long BlockedSystem,long BlockedA,long BlockedB,long ExistingDoc,long ExistingA,long ExistingB,
-        HeadingSeed CompanyHeading,HeadingSeed OrdinaryHeading);
+        HeadingSeed CompanyHeading,HeadingSeed OrdinaryHeading,HeadingSeed? NewNameHeading=null);
 
     // Only the fresh synthetic fixture installer can seed real business rows.
     // All operations after guard installation use the registered typed writer.
@@ -295,6 +295,45 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         var result=new CompanySeed(L(0),L(1),L(2),L(3),L(4),L(5),L(6),L(7),L(8),L(9),L(10),L(11),L(12),L(13),
             new(L(14),L(15),L(16),L(17)),new(L(18),L(19),L(20),L(21)));
         Check(!r.Read()&&!r.NextResult(),"Ambiguous company fixture seed.");
+        r.Close();
+        return Environment.GetEnvironmentVariable("GMC_COMPANY_SUPPLIER_NEW_NAME")=="1"
+            ? result with {NewNameHeading=SeedNewNameHeading(conn,tx,nonce,result)}
+            : result;
+    }
+
+    // Only the typed WPF first-by-name scenario may consume this extra KP.
+    // No earlier company batch, Undo or directory insert uses its three rows.
+    private static HeadingSeed SeedNewNameHeading(SqlConnection conn,SqlTransaction tx,string nonce,CompanySeed seed)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+        using var cmd=new SqlCommand("""
+            DECLARE @object bigint=(SELECT object_id FROM dbo.contracts WHERE id=@source
+                AND company_id=@company AND kind=N'kp' AND locked=0 AND stage_of IS NULL AND base_contract_id IS NULL);
+            IF @object IS NULL THROW 51007,'Missing exact company fixture owner',1;
+            INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                pnr_amount,transport_note,locked,locked_by,company_id,agreement_id,annex_number)
+                VALUES(@object,N'kp',@title,N'',N'',N'',22,0,0,N'',N'',0,SYSUTCDATETIME(),N'sum',0,N'',N'volumes',0,N'kp',N'',0,N'',0,N'',@company,NULL,N'');
+            DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                VALUES(@doc,N'S1 new name material roots',0,N'',N'');
+            DECLARE @system bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            DECLARE @rows TABLE(id bigint NOT NULL,n int NOT NULL);
+            INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order])
+                OUTPUT inserted.id,inserted.[order] INTO @rows
+                SELECT @system,v.name,N'ea',v.qty,v.price,0,v.n
+                FROM (VALUES(N'S1 new-name supplier A',3,20,0),(N'S1 new-name supplier B',4,30,1),
+                    (N'S1 new-name untouched peer',5,40,2)) v(name,qty,price,n);
+            SELECT @doc,(SELECT id FROM @rows WHERE n=0),(SELECT id FROM @rows WHERE n=1),(SELECT id FROM @rows WHERE n=2);
+            """,conn,tx);
+        cmd.Parameters.Add("@source",SqlDbType.BigInt).Value=seed.Doc;
+        cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=seed.Company;
+        cmd.Parameters.Add("@title",SqlDbType.NVarChar,100).Value="S1 company new name supplier KP "+nonce;
+        using var r=cmd.ExecuteReader();
+        Check(r.Read()&&r.FieldCount==4,"New name heading fixture seed missing.");
+        var result=new HeadingSeed(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1),
+            SqlInteger.ReadInt64(r,2),SqlInteger.ReadInt64(r,3));
+        Check(!r.Read()&&!r.NextResult(),"Ambiguous new name heading fixture seed.");
         return result;
     }
 
@@ -302,7 +341,7 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
-        var (company,other,doc,system,a,b,_,blockedDoc,blockedSystem,blockedA,blockedB,existingDoc,existingA,existingB,companyHeading,ordinaryHeading)=seed;
+        var (company,other,doc,system,a,b,_,blockedDoc,blockedSystem,blockedA,blockedB,existingDoc,existingA,existingB,companyHeading,ordinaryHeading,newNameHeading)=seed;
         long[] ids=[a,b]; var owner=Guid.NewGuid();
         T Snapshot<T>(Func<SqlConnection,SqlTransaction,CancellationToken,T> action) =>
             SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,action,default).GetAwaiter().GetResult();
@@ -361,6 +400,14 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         Console.WriteLine($"PASS company existing supplier fixture doc={existingDoc} roots={existingA},{existingB}");
         InitializeHeading(companyHeading,company,"company");
         InitializeHeading(ordinaryHeading,null,"ordinary");
+        if(newNameHeading is { } fresh)
+        {
+            var originals=Snapshot((c,tx,ct)=>SqlPlainPositionRead.ReadMaterialSupplierAbsence(c,tx,fresh.Doc,
+                [fresh.A,fresh.B,fresh.Peer],ct,projectFirstAssignment:true,projectFirstCompanyAssignment:true));
+            Check(originals.Count==3&&originals.All(r=>r.MaterialCompanyId==company&&r.ParentId is null&&r.OrdinaryRootForm=="kp"),
+                "Fresh named supplier fixture must retain all three absent standalone roots.");
+            Console.WriteLine($"PASS company new-name heading supplier fixture doc={fresh.Doc} roots={fresh.A},{fresh.B} peer={fresh.Peer}");
+        }
 
         void InitializeHeading(HeadingSeed heading,long? expectedCompany,string ownerType)
         {
