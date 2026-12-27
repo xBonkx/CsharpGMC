@@ -288,23 +288,36 @@ public partial class EstimateView
                 changedNumber ? dialog.NumberBox.Text : null, basis.Identity.NativeNumber, basis.Card, basis.Row.Name, basis.Row.Note,
                 changedForm ? value.Form : null);
             if (!Current()) throw new SqlWriteDependencyException("Вкладка изменилась. Введённые реквизиты оставлены в черновике.");
-            var prepared = await Task.Run(() =>
+            async Task Save(Action<PendingCellOutcome>? outcome)
             {
-                var command = linkedApplication
-                    ? ContractHeaderCommand.Create(nonce, basis, new ContractProperties(Kind: info.Kind, Number: info.Number, Date: info.Date,
-                        CompanyId: info.CompanyId, BaseContractId: info.BaseContractId, Form: changedForm ? value.Form : info.Form,
-                        Name: info.Kind == "dop" ? info.Name : value.Name, Note: info.Kind == "dop" ? info.Note : value.Note)
-                        { AgreementId = basis.Card!.Id, AnnexNumber = basis.Identity.AnnexNumber }, Guid.NewGuid(), session)
-                    : ContractHeaderCommand.Create(nonce, basis, new(Kind: info.Kind, Number: changedNumber ? value.Number : info.Number, Date: value.Date,
-                    Name: value.Name, CompanyId: value.CompanyId, VatRate: submittedVat,
-                    Note: value.Note, Form: changedForm ? value.Form : info.Form), Guid.NewGuid(), session);
-                return command is null ? null : SqlWriteExecutor.Prepare(command.Intent, command);
-            }, cancellation.Token);
-            if (!Current()) throw new SqlWriteDependencyException("Вкладка изменилась. Введённые реквизиты оставлены в черновике.");
-            if (prepared is null) { _scopedContractHeaderDraft = null; return; }
-            await SubmitScopedEstimateAsync(prepared,
-                linkedApplication ? "Реквизиты документа" : historicalDs ? "Организация и НДС ДС" : "Реквизиты КП", "header", value.Name,
-                ownerBeforeAdmission: OwnerBeforeAdmission);
+                if (!Current()) throw new SqlWriteDependencyException("Вкладка изменилась. Введённые реквизиты оставлены в черновике.");
+                var prepared = await Task.Run(() =>
+                {
+                    var command = linkedApplication
+                        ? ContractHeaderCommand.Create(nonce, basis, new ContractProperties(Kind: info.Kind, Number: info.Number, Date: info.Date,
+                            CompanyId: info.CompanyId, BaseContractId: info.BaseContractId, Form: changedForm ? value.Form : info.Form,
+                            Name: info.Kind == "dop" ? info.Name : value.Name, Note: info.Kind == "dop" ? info.Note : value.Note)
+                            { AgreementId = basis.Card!.Id, AnnexNumber = basis.Identity.AnnexNumber }, Guid.NewGuid(), session)
+                        : ContractHeaderCommand.Create(nonce, basis, new(Kind: info.Kind, Number: changedNumber ? value.Number : info.Number, Date: value.Date,
+                        Name: value.Name, CompanyId: value.CompanyId, VatRate: submittedVat,
+                        Note: value.Note, Form: changedForm ? value.Form : info.Form), Guid.NewGuid(), session);
+                    return command is null ? null : SqlWriteExecutor.Prepare(command.Intent, command);
+                }, cancellation.Token);
+                if (!Current()) throw new SqlWriteDependencyException("Вкладка изменилась. Введённые реквизиты оставлены в черновике.");
+                if (prepared is null) { _scopedContractHeaderDraft = null; return; }
+                await SubmitScopedEstimateAsync(prepared,
+                    linkedApplication ? "Реквизиты документа" : historicalDs ? "Организация и НДС ДС" : "Реквизиты КП", "header", value.Name,
+                    ownerBeforeAdmission: OwnerBeforeAdmission, cellOutcome: outcome);
+            }
+            // NumberEligible is already the native proof of no incoming stages,
+            // supplements or acts. Leave other header combinations on the unchanged route.
+            if (!linkedApplication && basis.NumberEligible && document.Kind == "kp" &&
+                !changedDate && !changedNumber && !changedCompany && !changedVat && !changedForm &&
+                value.Note == info.Note && value.Name.Length <= 255 &&
+                !StringComparer.Ordinal.Equals(basis.Row.Name, SqlServerWorkspace.ResolveOrdinaryContractName(basis.Row.Name, value.Name)))
+                await PreviewKpNameAsync(snapshot, document, value.Name, Save);
+            else
+                await Save(null);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex) { if (!cancellation.IsCancellationRequested && editOwner?.Invoke() != false) ShowScopedHeaderIssue(ex.Message); }

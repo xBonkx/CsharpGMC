@@ -418,19 +418,12 @@ public partial class EstimateView : UserControl
         // Keep the full legal title in the tooltip; use the current snapshot, not the cached navigation row.
         var header = EstimateVisualPolicy.HeaderText(est.Title, est.AnnexDisplayTitle,
             est.ObjectName, est.KindTitle, est.Company);
-        TitleText.Text = metadata.IsStage
-            ? StageMutationPolicy.DisplayTitle(metadata, stageParent)
-            : header.Title;
+        PublishDocumentTitle(est, metadata, stageParent, header);
         SubtitleText.Text = header.Object;
         DocumentKindText.Text = header.Kind;
         CompanyText.Text = header.Company;
         CompanyChip.Visibility = Visibility.Visible;
         LockChip.Visibility = est.Locked ? Visibility.Visible : Visibility.Collapsed;
-        // Python has no separate counter row in the header. Keep the full
-        // title and counts available without expanding or crowding the toolbar.
-        TitleText.ToolTip = $"{(metadata.IsStage ? TitleText.Text : header.FullTitle)}\n" +
-            $"{est.Positions} {CountForm(est.Positions, "позиция", "позиции", "позиций")} · " +
-            $"{est.Systems} {CountForm(est.Systems, "система", "системы", "систем")}";
         EditTitleButton.IsEnabled = !est.Locked && !_doc.StageRest;
         EditTitleButton.ToolTip = _doc.IsStage ? "Изменить название дочернего КП" :
             "Изменить номер, дату и название документа";
@@ -477,6 +470,22 @@ public partial class EstimateView : UserControl
         return true;
     }
 
+
+    private void PublishDocumentTitle(EstimateDocument est, DocRow metadata, DocRow? stageParent,
+        EstimateVisualPolicy.Header header)
+    {
+        if (CurrentHeaderLabelPreview?.Title is { } title && ReferenceEquals(est, _estimate) &&
+            ReferenceEquals(metadata, _doc))
+            header = header with { Title = title, FullTitle = title };
+        TitleText.Text = metadata.IsStage
+            ? StageMutationPolicy.DisplayTitle(metadata, stageParent)
+            : header.Title;
+        // Python has no separate counter row in the header. Keep the full
+        // title and counts available without expanding or crowding the toolbar.
+        TitleText.ToolTip = $"{(metadata.IsStage ? TitleText.Text : header.FullTitle)}\n" +
+            $"{est.Positions} {CountForm(est.Positions, "позиция", "позиции", "позиций")} · " +
+            $"{est.Systems} {CountForm(est.Systems, "система", "системы", "систем")}";
+    }
 
     internal sealed record EstimateMoneyLabels(string Materials,string Total,string Vat,string Caption,string Compact,
         string Discount,bool HasDiscount,bool SourceCheckVisible,string? SourceCheckToolTip);

@@ -115,23 +115,57 @@ public partial class EstimateView
     }
 
     // ---------------------------------------------------------------- фаза подготовки КП (sync_kp_phase)
-    private (EstimateDocument Owner, string Phase)? _phasePreview;
+    // One presentation-only slot for document labels. The real snapshot, metadata,
+    // navigation owner and write admission remain untouched until native readback.
+    private sealed record HeaderLabelPreview(EstimateDocument Owner, DocRow Metadata, long Visit,
+        string Connection, string? Nonce, Guid Session, string? Phase, string? Title);
+    private HeaderLabelPreview? _headerLabelPreview;
+    private HeaderLabelPreview? CurrentHeaderLabelPreview => _headerLabelPreview is { } preview &&
+        ReferenceEquals(preview.Owner, _estimate) && ReferenceEquals(preview.Metadata, _doc) &&
+        preview.Visit == _scopedEstimateVisit && preview.Connection == _sqlConnectionString &&
+        preview.Nonce == _scopedReadNonce && preview.Session == _scopedSession ? preview : null;
 
-    private async Task PreviewKpPhaseAsync(EstimateDocument snapshot, string phase, Func<Task> save)
+    private Task PreviewKpPhaseAsync(EstimateDocument snapshot, string phase, Func<Task> save) =>
+        _headerLabelPreview is not null || !ReferenceEquals(snapshot, _estimate) || phase == (snapshot.KpPhase ?? "")
+            ? Task.CompletedTask : PreviewHeaderLabelAsync(snapshot, phase, null, _ => save());
+
+    private Task PreviewKpNameAsync(EstimateDocument snapshot, DocRow metadata, string name,
+        Func<Action<PendingCellOutcome>, Task> save)
     {
-        if (_phasePreview is not null || !ReferenceEquals(snapshot, _estimate) ||
-            phase == (snapshot.KpPhase ?? "")) return;
-        _phasePreview = (snapshot, phase);
+        if (!ReferenceEquals(metadata, _doc) || metadata.Kind != "kp" || !IsOwnedContractHeaderDocument(metadata) ||
+            snapshot.Locked || snapshot.ContractId != metadata.Id || snapshot.AnnexDisplayTitle is not null)
+            throw new SqlWriteDependencyException("Контекст названия КП изменился.");
+        return PreviewHeaderLabelAsync(snapshot, null,
+            AgreementPresentation.FormatDocumentTitle(metadata.KindTitle, metadata.Number, metadata.Date, name), save);
+    }
+
+    private async Task PreviewHeaderLabelAsync(EstimateDocument snapshot, string? phase, string? title,
+        Func<Action<PendingCellOutcome>, Task> save)
+    {
+        if (_headerLabelPreview is not null || !ReferenceEquals(snapshot, _estimate))
+            throw new SqlWriteDependencyException("Контекст реквизитов изменился.");
+        var preview = _headerLabelPreview = new(snapshot, _doc, _scopedEstimateVisit,
+            _sqlConnectionString, _scopedReadNonce, _scopedSession, phase, title);
+        void Refresh()
+        {
+            if (_detached) return;
+            if (title is null) UpdatePhaseButton();
+            else if (_estimate is { } current && !_doc.IsStage && current.ContractId == _doc.Id)
+                PublishDocumentTitle(current, _doc, null, EstimateVisualPolicy.HeaderText(current.Title,
+                    current.AnnexDisplayTitle, current.ObjectName, current.KindTitle, current.Company));
+        }
+        void Clear()
+        {
+            if (!ReferenceEquals(preview, _headerLabelPreview)) return;
+            _headerLabelPreview = null;
+            Refresh(); // render the current authoritative owner, not the captured old caption
+        }
         try
         {
-            UpdatePhaseButton();
-            await save();
+            Refresh();
+            await save(outcome => { if (outcome != PendingCellOutcome.Confirmed) Clear(); });
         }
-        finally
-        {
-            _phasePreview = null;
-            if (!_detached) UpdatePhaseButton();
-        }
+        finally { Clear(); }
     }
 
     private void UpdatePhaseButton()
@@ -140,9 +174,8 @@ public partial class EstimateView
         var visible = _isKp && !_doc.IsStage && !_doc.StageRest && _estimate is not null;
         PhaseButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         if (!visible) return;
-        var pending = _phasePreview;
-        var key = pending is { } preview && ReferenceEquals(preview.Owner, _estimate)
-            ? preview.Phase : _estimate!.KpPhase;
+        var pending = _headerLabelPreview?.Phase;
+        var key = CurrentHeaderLabelPreview?.Phase ?? _estimate!.KpPhase;
         var (phase, number, color) = PhaseInfo(key);
         PhaseButtonText.Text = $"{number} · {phase.Split(" · ")[0]}";
         PhaseGlyph.Data = (Geometry)FindResource(key == "sent" ? "GlyphCheck" : "GlyphHistory");
