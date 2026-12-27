@@ -218,7 +218,7 @@ internal static partial class RuntimePhysicalInputChecks
                 var areaTarget=new SqlWriteTarget(SqlWriteEntity.Position,f.Root,"price");
                 var areaMap=new SqlWriteTarget(SqlWriteEntity.Position,f.Root,"formulas");
                 object SourceRow()=>grid.Items.Cast<object>().Single(r=>PhysicalId(r)==sourceId);
-                SqlFinancialGraphOriginal NativeGraph()=>
+                (SqlFinancialGraphOriginal Graph,SqlMaterialMarkupOriginal Source,object?[][] Purchases) NativeGraph()=>
                     SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
                     {
                         areaPriceTarget!.RequireIdentity(conn,tx);
@@ -229,9 +229,13 @@ internal static partial class RuntimePhysicalInputChecks
                         AreaNeed(g.Identity is {Kind:"kp",CompanyId:2,Locked:false,StageOf:null,AgreementId:null,BaseContractId:null}&&
                             g.Identity.ContractId==AreaDocument&&g.Identity.ObjectId==10016&&g.Graph.HasCompleteNativeSnapshot&&!g.Graph.HasOtherContract,
                             "exact ordinary full native graph required");
-                        return g;
+                        var selected=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,document,[sourceId],
+                            snapshotRead:true,token:ct,includeQuantity:true,includeWork:true).Single();
+                        SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,g.Identity,sourceId,retainedRootPlan:selected.ProcurementId);
+                        return (g,selected,ClickCommitProcurement(conn,tx,document,[sourceId]));
                     },default).GetAwaiter().GetResult();
-                var graph=NativeGraph();
+                var nativeBefore=NativeGraph();
+                var graph=nativeBefore.Graph;
                 var cells=graph.Graph.Cells;
                 var ownMap=cells.GetValueOrDefault(sourceMap)??throw new InvalidOperationException("Missing exact A formula map");
                 bool Native(long id,string field,object? value)=>cells.TryGetValue(new(SqlWriteEntity.Position,id,field),out var raw)&&raw.MatchesNative(value);
@@ -240,9 +244,18 @@ internal static partial class RuntimePhysicalInputChecks
                     SqlFormulaKeyEvidence.Read(ownMap,"price").Value is null&&
                     cells.TryGetValue(areaMap,out var nativeAreaMap)&&nativeAreaMap.Equals(map)&&
                     !cells.Any(c=>c.Key.Entity==SqlWriteEntity.Position&&c.Key.Field is "parent_id" or "stage_src"&&c.Value.MatchesNative(sourceId))&&
-                    cells.TryGetValue(new(SqlWriteEntity.Procurement,4255,"position_id"),out var procurement)&&procurement.MatchesNative(sourceId)&&
-                    cells.TryGetValue(new(SqlWriteEntity.Procurement,4255,"cost_price"),out var fact)&&fact.Value is null,
+                    nativeBefore.Source is {ProcurementId:4255,Fact.Value:null}&&
+                    nativeBefore.Source.Quantity?.MatchesNative(1d)==true&&nativeBefore.Source.Sale.Price.MatchesNative(sourcePrice)&&
+                    nativeBefore.Source.Plan.Price.MatchesNative(858d)&&nativeBefore.Source.Plan.Formulas.Equals(ownMap)&&
+                    nativeBefore.Source.Sale.Identity.SystemId==32560&&nativeBefore.Source.Sale.Identity.CatalogId.MatchesNative(55188L)&&
+                    nativeBefore.Purchases.Length==1&&Convert.ToInt64(nativeBefore.Purchases[0][0])==sourceId,
                     "exact ordinary source and area proof before pending gesture");
+                var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(graph,
+                    new Dictionary<long,SqlMaterialMarkupOriginal>{{sourceId,nativeBefore.Source}}) ??
+                    throw new InvalidOperationException("Native A reservation cohort unavailable");
+                var literal=sourceNext.ToString("0.##",CultureInfo.InvariantCulture);
+                if(!series.TryProject(graph,sourceId,"price",literal,null,out var ownTicket))
+                    throw new InvalidOperationException("Native A exact price ticket unavailable");
                 // No SQL lock, timer or forced wait: reserve A, then try the
                 // actual independent B immediately. The observer never opens
                 // an editor or changes the displayed collection.
@@ -250,9 +263,11 @@ internal static partial class RuntimePhysicalInputChecks
                 bool ExactGraph(double a,double b)
                 {
                     var current=NativeGraph();
-                    return current.Identity==graph.Identity&&SqlLinkedFinancialGraph.Snapshot.SameMembership(graph.Graph,current.Graph)&&
-                        cells.All(p=>current.Graph.Cells.TryGetValue(p.Key,out var value)&&value.Equals(p.Key==sourceTarget?
-                            SqlWriteValue.From(a):p.Key==areaTarget?SqlWriteValue.From(b):p.Value));
+                    return current.Graph.Identity==graph.Identity&&SqlLinkedFinancialGraph.Snapshot.SameMembership(graph.Graph,current.Graph.Graph)&&
+                        cells.All(p=>current.Graph.Graph.Cells.TryGetValue(p.Key,out var value)&&value.Equals(p.Key==sourceTarget?
+                            SqlWriteValue.From(a):p.Key==areaTarget?SqlWriteValue.From(b):p.Value))&&
+                        SqlFinancialGraphCommand.SameFinancialRootOperands(a==sourcePrice?nativeBefore.Source:ownTicket.After,current.Source)&&
+                        SameClickProcurement(nativeBefore.Purchases,current.Purchases);
                 }
                 (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) ExactReceipt(
                     string stack,SqlWriteTarget target,SqlWriteValue expectedMap,double old,double next,bool addressed,int historyIndex=0)
@@ -294,7 +309,7 @@ internal static partial class RuntimePhysicalInputChecks
                     Settle("pending area own Undo");
                     ExactReceipt("_scopedRedo",target,nativeMap,old,next,addressed);
                 }
-                var a=new Sample(new Slot(1,"price",sourceId,true)){Input=sourceNext.ToString("0.##",CultureInfo.InvariantCulture)};
+                var a=new Sample(new Slot(1,"price",sourceId,true)){Input=literal};
                 AreaNeed(Gesture(grid,SourceRow(),column,a)&&a.Ready&&a.CommitEvents==1&&!Unsafe(),"ordinary A not actually admitted");
                 var burst=state("_scopedCellBurst");
                 bool ExactPendingA()=>burst is not null&&ReferenceEquals(burst,state("_scopedCellBurst"))&&page.HasUnsettledCacheWrites&&!Unsafe()&&
