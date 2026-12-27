@@ -68,7 +68,7 @@ public sealed class MaterialsSupplierActionSourceTests
 
         var owned = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.Materials.Supplier.cs"));
         var feed = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.ScopedMaterialsFeed.cs"));
-        Assert.Contains("ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token)", feed);
+        Assert.Contains("ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token, companyFirstHint)", feed);
         Assert.Contains("_scopedMaterialsSupplier = scoped.Suppliers", feed);
         Assert.Contains("SqlProcurementFeedProjection.CaptureEligibleOwned", owned);
         Assert.Contains("ReferenceEquals(basis.Cursor, cursor)", owned);

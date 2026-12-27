@@ -37,7 +37,7 @@ public partial class EstimateView
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, string kind, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
         CancellationToken token, (bool IsPhysicalStage, bool MoneyFromStages) stageGroupHint, Action<CostMaterialsData>? displayReady = null,
-        bool ordinaryHint=false)
+        bool ordinaryHint=false, bool companyFirstHint=false)
     {
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
@@ -70,7 +70,7 @@ public partial class EstimateView
         var cells = ReadScopedMaterialsCells(conn, tx, nonce, contract, common, cursor, token, materialNoteFallback, out var planLeaf,
             materialRootBudgetExceeded:()=>rootBudgetExceeded=true);
         var snapshot = new ScopedMaterialsSnapshot(cursor, data, cells, articles, enabledKinds,
-            ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token), checkpoint.HistoryLost)
+            ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token, companyFirstHint), checkpoint.HistoryLost)
         {
             MinimumValidVersion = checkpoint.MinimumValidVersion,
             PlanLeaf = planLeaf,
@@ -334,6 +334,9 @@ public partial class EstimateView
         var kind = _doc.Kind;
         var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: _estimate?.MoneyFromStages == true);
         var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,contract,stageGroupHint.MoneyFromStages);
+        // Only a captured company KP can request the additional native first
+        // assignment projection. This is a query hint, not write authority.
+        var companyFirstHint=_doc is { Kind: "kp", CompanyId: > 0, Locked: false, IsStage: false, StageRest: false, BaseContractId: null };
         var version = _materialsLoadVersion;
         var visit = _materialsFeedVisit;
         var viewAtStart = (_materialsMode, _materialsSort, _materialsOrderVersion);
@@ -361,7 +364,7 @@ public partial class EstimateView
                     : CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, basis, observed);
                 var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                     checkpoint.Cursor.IsCompletedContinuationOf(probeCursor)
-                    ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,ordinaryHint:ordinaryHint) : null;
+                    ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,ordinaryHint:ordinaryHint,companyFirstHint:companyFirstHint) : null;
                 return (Checkpoint: checkpoint, Snapshot: snapshot);
             }, token);
             if (!Current()) return;

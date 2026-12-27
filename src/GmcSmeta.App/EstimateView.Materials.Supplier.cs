@@ -23,7 +23,7 @@ public partial class EstimateView
 
     private static ScopedMaterialsSupplierBasis? ReadScopedMaterialsSuppliers(
         SqlConnection conn, SqlTransaction tx, int contract, CostMaterialsData data,
-        SqlWriteFeedCursor cursor, IReadOnlySet<string> enabledKinds, CancellationToken token)
+        SqlWriteFeedCursor cursor, IReadOnlySet<string> enabledKinds, CancellationToken token, bool companyFirstHint = false)
     {
         if (!enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)) return null;
         var eligible = data.Positions.Where(p => p.NativeProcurementId is > 0 && !p.Work && !p.IsAreaSummary);
@@ -82,7 +82,7 @@ public partial class EstimateView
             foreach (var batch in absentCandidates.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                 foreach (var item in SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(
                     conn, tx, contract, batch, token, budget, projectFirstAssignment,
-                    projectFirstComponentAssignment: projectFirstAssignment, projectFirstCompanyAssignment: projectFirstAssignment))
+                    projectFirstComponentAssignment: projectFirstAssignment, projectFirstCompanyAssignment: projectFirstAssignment && companyFirstHint))
                 {
                     if (item.ProtocolEpoch != cursor.ProtocolEpoch || item.ContractId != contract ||
                         !absent.TryAdd(item.PositionId, item))

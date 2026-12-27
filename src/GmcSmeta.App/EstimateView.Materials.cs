@@ -1452,6 +1452,7 @@ public partial class EstimateView
                 if (_scopedReadNonce != nonce || owner is not { IsPartial: false } || displayed is null) return;
                 var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: displayed.MoneyFromStages);
                 var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,contract,stageGroupHint.MoneyFromStages);
+                var companyFirstHint=_doc is { Kind: "kp", CompanyId: > 0, Locked: false, IsStage: false, StageRest: false, BaseContractId: null };
                 // Only a clean first visit (including its passive prewarm) may
                 // borrow the estimate's negative proof. The displayed mode is
                 // just a cheap hint; the SQL worker checks the native mode and floor.
@@ -1491,7 +1492,7 @@ public partial class EstimateView
                         SqlServerCostSummary.CanOmitOrdinarySaleOpening(openingSource, nonce, contract, checkpoint);
                     if (omitSale) StartupTrace.Mark("materials_ordinary_sale_opening_known_non_sum_skipped");
                     return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,
-                        source is not null && !checkpoint.HistoryLost && checkpoint.Cursor.IsCompletedContinuationOf(owner) ? OfferSource : null, ordinaryHint && !omitSale);
+                        source is not null && !checkpoint.HistoryLost && checkpoint.Cursor.IsCompletedContinuationOf(owner) ? OfferSource : null, ordinaryHint && !omitSale, companyFirstHint);
                 }, token);
                 if(prewarm && materialsBasis is null && observed is null && _materialsData is null &&
                     _materialsBuilt.Count==0 && MaterialsGrid?.ItemsSource is null && _scopedFeedKinds is {} openingKinds)

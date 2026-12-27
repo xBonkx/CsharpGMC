@@ -227,7 +227,8 @@ public partial class EstimateView
             // NULL/zero/nonzero changes move formula budgets and optional plan
             // eligibility. Reuse opening's exact role reader and bounded maps
             // in the ACK Snapshot, not the table/graph/calculations.
-            var refreshed=ReadScopedMaterialsSuppliers(conn,tx,checked((int)owner.ContractId),projected,terminal.Cursor,kinds,token);
+            var refreshed=ReadScopedMaterialsSuppliers(conn,tx,checked((int)owner.ContractId),projected,terminal.Cursor,kinds,token,
+                companyFirstHint: owner is { Kind: "kp", CompanyId: > 0, Locked: false, StageOf: null, BaseContractId: null, AgreementId: null });
             if(refreshed is null || (isCreation ? !MatchesMaterialCreationRoles(roles,refreshed,creation!,ids) :
                 !MatchesMaterialSupplierRoles(roles,refreshed)))return null;
             roles=refreshed;
