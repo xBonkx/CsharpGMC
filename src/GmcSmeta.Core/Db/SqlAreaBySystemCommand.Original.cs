@@ -464,8 +464,10 @@ internal sealed partial class SqlAreaBySystemCommand
                 throw new SqlWriteDependencyException(details is { Count: > 0 } ? reason + "\n" + string.Join("\n", details) : reason);
         }
 
+        // ReadOwned has already proved every required leading key. Snapshot does not
+        // need range holds, but must retain seeks for this correlated absence proof.
         internal static string ExternalReferencesCommand(bool write) => write ? ExternalReferencesSql :
-            ExternalReferencesSql.Replace(" WITH (HOLDLOCK, FORCESEEK)", "", StringComparison.Ordinal);
+            ExternalReferencesSql.Replace(" WITH (HOLDLOCK, FORCESEEK)", " WITH (FORCESEEK)", StringComparison.Ordinal);
 
         internal const string ExternalReferencesSql = """
             SELECT CONVERT(bit, CASE WHEN EXISTS(

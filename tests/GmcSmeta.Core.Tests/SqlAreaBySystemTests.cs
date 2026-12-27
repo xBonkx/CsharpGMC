@@ -66,13 +66,45 @@ public sealed class SqlAreaBySystemTests
 
         var snapshot = SqlAreaBySystemCommand.Original.ExternalReferencesCommand(write: false);
         var writer = SqlAreaBySystemCommand.Original.ExternalReferencesCommand(write: true);
-        Assert.Equal(snapshot, writer.Replace(" WITH (HOLDLOCK, FORCESEEK)", "", StringComparison.Ordinal));
+        Assert.Equal(SqlAreaBySystemCommand.Original.ExternalReferencesSql, writer);
+        Assert.Equal(snapshot, writer.Replace(" WITH (HOLDLOCK, FORCESEEK)", " WITH (FORCESEEK)", StringComparison.Ordinal));
+        Assert.Equal(writer, snapshot.Replace(" WITH (FORCESEEK)", " WITH (HOLDLOCK, FORCESEEK)", StringComparison.Ordinal));
+        Assert.Equal(11, System.Text.RegularExpressions.Regex.Matches(snapshot, @"WITH \(FORCESEEK\)").Count);
+        Assert.Equal(11, System.Text.RegularExpressions.Regex.Matches(writer, @"WITH \(HOLDLOCK, FORCESEEK\)").Count);
         Assert.DoesNotContain("HOLDLOCK", snapshot);
-        Assert.Contains("WHERE stage_of=@contract)", writer);
-        Assert.Contains("WHERE base_contract_id=@contract)", writer);
-        Assert.Contains("x.stage_src=p.id)", writer);
-        Assert.Contains("x.parent_id=p.id AND x.system_id<>p.system_id)", writer);
+        foreach (var dependency in new[]
+        {
+            "WHERE stage_of=@contract)", "WHERE base_contract_id=@contract)", "WHERE contract_id=@contract)",
+            "p.stage_src IS NOT NULL", "x.stage_src=p.id)", "x.parent_id=p.id AND x.system_id<>p.system_id)",
+            "act_lines a WITH (FORCESEEK) WHERE a.position_id=p.id)",
+            "procurement q WITH (FORCESEEK) WHERE q.position_id=p.id)",
+            "movements m WITH (FORCESEEK) WHERE m.position_id=p.id)",
+            "shipment_lines s WITH (FORCESEEK) WHERE s.position_id=p.id)"
+        })
+            Assert.Contains(dependency, snapshot);
         Assert.DoesNotContain("stage_of=@contract OR base_contract_id", writer);
+    }
+
+    [Fact]
+    public void SnapshotAreaDependencySeeksRemainBehindTheExactNativePrerequisiteAndOwner()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root != null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var file = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlAreaBySystemCommand.Original.cs"));
+        var start = file.IndexOf("internal static Inspection ReadOwned(", StringComparison.Ordinal);
+        var end = file.IndexOf("private const string MissingIndexSql", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var owned = file[start..end];
+        var prerequisite = owned.IndexOf("RequireReferencePrerequisites(conn, tx, token);", StringComparison.Ordinal);
+        var owner = owned.IndexOf("SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, contractId, token)", StringComparison.Ordinal);
+        var query = owned.IndexOf("ExternalReferencesCommand(write)", StringComparison.Ordinal);
+        Assert.True(prerequisite >= 0 && owner > prerequisite && query > owner);
+        Assert.Contains("!ReferenceEquals(tx.Connection, conn)", owned);
+        Assert.Contains("tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted)", owned);
+        Assert.Contains("var write = tx.IsolationLevel == IsolationLevel.ReadCommitted;", owned);
+        Assert.Contains("using var linked = new SqlCommand(CapturePrincipalSql + sql, conn, tx);", owned);
+        Assert.Contains("if (SqlFlag.Require(SqlReadCancellation.Scalar(linked, token)))", owned);
     }
 
     [Fact]
