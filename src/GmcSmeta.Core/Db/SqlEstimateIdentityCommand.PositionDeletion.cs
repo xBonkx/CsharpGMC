@@ -14,11 +14,31 @@ internal sealed partial class SqlEstimateIdentityCommand
     internal bool IsPositionRemoval => resize?.Removal is not null;
 
     internal static bool SupportsPositionRemoval(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,
-        IReadOnlyList<long> ids) =>
-        PositionRemovalMembers(identity,financial,ids) is not null;
+        IReadOnlyList<long> ids,EstimateDocument? displayed=null)
+    {
+        if(PositionRemovalMembers(identity,financial,ids) is null)return false;
+        if(identity.Owner.Form!="kp" || ids.Count!=2 || identity.Rows[ids[0]].System==identity.Rows[ids[1]].System)return true;
+        try
+        {
+            _=IndependentRemovalSections(identity,displayed,[identity.Rows[ids[0]].System,identity.Rows[ids[1]].System]);
+            return true;
+        }
+        catch(SqlWriteDependencyException){return false;}
+    }
+
+    private static SqlSectionOrderOriginal IndependentRemovalSections(SqlEstimateIdentityOriginal owner,
+        EstimateDocument? document,long[] systems)
+    {
+        if(document is null)throw RemovalChanged();
+        var sections=SqlSectionOrderOriginal.FromDisplayed(owner.Owner,document);
+        if(sections.Entries.Count(entry=>systems.Contains(entry.Id) && entry.ParentId is null && entry.StageSource is null)!=2)
+            throw RemovalChanged();
+        return sections;
+    }
 
     // Named ordinary КП admits explicit direct components under at most two
-    // surviving roots in one section, never the roots themselves.
+    // surviving roots in one section, or one child each in two independent
+    // root sections. The section witness is required for the latter.
     // The common family planner still proves topology, formulas and peers.
     internal static bool SupportsPositionRemovalOwner(SqlEstimateIdentityOriginal identity,IReadOnlyList<long> ids) =>
         identity.Owner is { Schema32Fixture:true,Kind:"kp",Form:"" or "kp",Locked:false,StageOf:null,AgreementId:null,
@@ -33,7 +53,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         long? second=null;
         foreach(var id in ids)
         {
-            if(!identity.Rows.TryGetValue(id,out var row) || row.System!=first.System || row.Parent is not long parent)return false;
+            if(!identity.Rows.TryGetValue(id,out var row) || row.Parent is not long parent)return false;
+            if(row.System!=first.System && (ids.Count!=2 || parent==firstParent))return false;
             if(parent!=firstParent && (second??=parent)!=parent)return false;
         }
         return true;
@@ -157,6 +178,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             var ids=physical.Select(row=>(long)row.Id).ToArray();
             if(ids.Length!=members.Count || !members.SetEquals(ids) || physical.Any(row=>!MatchesShown(row)))throw RemovalChanged();
             var systems=ids.Select(id=>owner.Rows[id].System).Distinct().ToArray();
+            var sections=owner.Owner.Form=="kp" && systems.Length>1?IndependentRemovalSections(owner,document,systems):null;
             var touched=systems.ToHashSet();
             var source=ReadResize(conn,tx,owner,systems,ids,[],ct,retainedIds:selection.Retained);
             var peers=orders.Where(e=>touched.Contains(e.Value.SystemId)).ToArray();
@@ -191,7 +213,8 @@ internal sealed partial class SqlEstimateIdentityCommand
                     exactActChanges:[]),true);
             }
             var cmd=new SqlEstimateIdentityCommand(owner,new ResizePlan(systems,source,[],null,[],removal),
-                Guid.NewGuid(),session,null,null,terms);
+                Guid.NewGuid(),session,null,sections,terms);
+            cmd.RequireExcelReplacementSections(conn,tx,ct);
             return SqlWriteExecutor.Prepare(cmd.Intent,cmd);
         },CancellationToken.None);
 

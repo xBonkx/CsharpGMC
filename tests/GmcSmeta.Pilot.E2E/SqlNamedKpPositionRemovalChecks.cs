@@ -8,7 +8,7 @@ using Microsoft.Data.SqlClient;
 internal static class SqlNamedKpPositionRemovalChecks
 {
     internal sealed record SeedInfo(long Contract,long System,long Parent,long Child,long Sibling,long Peer,long? Second,
-        long? OtherParent,long? OtherSibling);
+        long? OtherParent,long? OtherSibling,long? OtherSystem);
     private sealed record NativeRow(long Id,long? Parent,int Order,Dictionary<string,SqlWriteValue> Cells);
     private static void Need(bool condition,string context)
     {
@@ -62,44 +62,57 @@ internal static class SqlNamedKpPositionRemovalChecks
                 VALUES(@system,@parent,N'S1 retained sibling',1.5,0,2.25,2,N'{"qty":"=3/2"}',2.125,NULL);
             DECLARE @sibling bigint=CONVERT(bigint,SCOPE_IDENTITY());
             DECLARE @second bigint=NULL,@otherRoot bigint=NULL,@otherSibling bigint=NULL,@nextOrder int=3;
+            DECLARE @dest bigint=@system;
+            IF @twoSections=1
+            BEGIN
+                INSERT dbo.systems(contract_id,name,[order],parent_id,smr_amount,stage_sys_src,heading,source_num)
+                    VALUES(@doc,N'S1 second independent section',7,NULL,0,NULL,N'',N'');
+                SET @dest=CONVERT(bigint,SCOPE_IDENTITY());
+                -- Native non-contiguous order must roundtrip, not just displayed indices.
+                SET @nextOrder=11;
+            END;
             IF @twoRoots=1
             BEGIN
                 INSERT dbo.positions(system_id,name,qty,price,work_price,[order],formulas,area_manual)
-                    VALUES(@system,N'S1 second retained root',10,10,4,@nextOrder,N'{"qty":"=5+5"}',2.75);
+                    VALUES(@dest,N'S1 second retained root',10,10,4,@nextOrder,N'{"qty":"=5+5"}',2.75);
                 SET @otherRoot=CONVERT(bigint,SCOPE_IDENTITY());
                 SET @nextOrder+=1;
                 INSERT dbo.positions(system_id,parent_id,name,qty,price,purchase_price,[order],formulas,area_manual,work_price)
-                    VALUES(@system,@otherRoot,N'S1 second retained sibling',1.5,0,2.25,@nextOrder,N'{"qty":"=3/2"}',2.875,NULL);
+                    VALUES(@dest,@otherRoot,N'S1 second retained sibling',1.5,0,2.25,@nextOrder,N'{"qty":"=3/2"}',2.875,NULL);
                 SET @otherSibling=CONVERT(bigint,SCOPE_IDENTITY());
                 SET @nextOrder+=1;
             END;
             IF @multi=1 OR @twoRoots=1
             BEGIN
                 INSERT dbo.positions(system_id,parent_id,name,qty,price,purchase_price,[order],formulas,area_manual,work_price)
-                    VALUES(@system,COALESCE(@otherRoot,@parent),N'S1 second selected component',2.5,0,1.5,@nextOrder,
+                    VALUES(@dest,COALESCE(@otherRoot,@parent),N'S1 second selected component',2.5,0,1.5,@nextOrder,
                         N'{ "qty":"=5/2" }',3.125,NULL);
                 SET @second=CONVERT(bigint,SCOPE_IDENTITY());
                 SET @nextOrder+=1;
             END;
             INSERT dbo.positions(system_id,name,qty,price,[order],formulas,note)
-                VALUES(@system,N'S1 unrelated peer',4,20,@nextOrder,N'{"qty":"=3+1"}',N'untouched');
+                VALUES(@dest,N'S1 unrelated peer',4,20,@nextOrder,N'{"qty":"=3+1"}',N'untouched');
             SELECT @system AS system_id,@child AS child_id,@sibling AS sibling_id,
-                CONVERT(bigint,SCOPE_IDENTITY()) AS peer_id,@second AS second_id,@otherRoot AS other_root,@otherSibling AS other_sibling;
+                CONVERT(bigint,SCOPE_IDENTITY()) AS peer_id,@second AS second_id,@otherRoot AS other_root,@otherSibling AS other_sibling,
+                NULLIF(@dest,@system) AS other_system;
             """,conn,tx);
         cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
         var siblings=Environment.GetEnvironmentVariable("GMC_S01_NAMED_KP_DEL_SIBLINGS")=="1";
         var twoRoots=Environment.GetEnvironmentVariable("GMC_S01_NAMED_KP_DEL_TWO_ROOTS")=="1";
-        Need(!(siblings && twoRoots),"choose exactly one multi-component scenario");
+        var twoSections=Environment.GetEnvironmentVariable("GMC_S01_NAMED_KP_DEL_TWO_SECTIONS")=="1";
+        Need((siblings?1:0)+(twoRoots?1:0)+(twoSections?1:0)<=1,"choose exactly one multi-component scenario");
+        cmd.Parameters.Add("@twoSections",SqlDbType.Bit).Value=twoSections;
         cmd.Parameters.Add("@multi",SqlDbType.Bit).Value=siblings;
-        cmd.Parameters.Add("@twoRoots",SqlDbType.Bit).Value=twoRoots;
+        cmd.Parameters.Add("@twoRoots",SqlDbType.Bit).Value=twoRoots || twoSections;
         cmd.Parameters.Add("@parent",SqlDbType.BigInt).Value=parent;
         using var r=cmd.ExecuteReader();
-        Need(r.Read()&&r.FieldCount==7,"seed identity");
+        Need(r.Read()&&r.FieldCount==8,"seed identity");
         var seeded=new SeedInfo(contract,SqlInteger.ReadInt64(r,0),parent,SqlInteger.ReadInt64(r,1),
             SqlInteger.ReadInt64(r,2),SqlInteger.ReadInt64(r,3),r.IsDBNull(4)?null:SqlInteger.ReadInt64(r,4),
-            r.IsDBNull(5)?null:SqlInteger.ReadInt64(r,5),r.IsDBNull(6)?null:SqlInteger.ReadInt64(r,6));
-        Need(seeded.Second.HasValue==(siblings || twoRoots) && seeded.OtherParent.HasValue==twoRoots &&
-            seeded.OtherSibling.HasValue==twoRoots,"exact opt-in seed shape");
+            r.IsDBNull(5)?null:SqlInteger.ReadInt64(r,5),r.IsDBNull(6)?null:SqlInteger.ReadInt64(r,6),
+            r.IsDBNull(7)?null:SqlInteger.ReadInt64(r,7));
+        Need(seeded.Second.HasValue==(siblings || twoRoots || twoSections) && seeded.OtherParent.HasValue==(twoRoots || twoSections) &&
+            seeded.OtherSibling.HasValue==(twoRoots || twoSections) && seeded.OtherSystem.HasValue==twoSections,"exact opt-in seed shape");
         Need(!r.Read()&&!r.NextResult(),"ambiguous seed identity");
         return seeded;
     }
@@ -138,7 +151,21 @@ internal static class SqlNamedKpPositionRemovalChecks
                 before.Select(r=>r.Id).SequenceEqual(expectedMembers),"exact displayed physical rows");
             var selectedRows=document.PositionsInOrder.Where(row=>targets.Contains(row.Id)).ToArray();
             Need(selectedRows.Select(row=>(long)row.Id).SequenceEqual(targets),"physical selection in displayed order");
+            // A cross-section command cannot borrow its section order from a later SQL read.
+            if(seed.OtherSystem is long dest)
+            {
+                var nested=document with {Rows=document.Rows.Select(row=>row.IsSystem && row.SystemId==dest?
+                    row with {ParentSystemId=checked((int)seed.System)}:row).ToArray()};
+                Need(SqlSectionOrderOriginal.FromDisplayed(identity.Owner,nested).Entries.Any(e=>e.Id==dest && e.ParentId==seed.System) &&
+                    !SqlEstimateIdentityCommand.SupportsPositionRemoval(identity,financial,targets,nested) &&
+                    !SqlEstimateIdentityCommand.SupportsPositionRemoval(identity,financial,targets) &&
+                    !SqlEstimateIdentityCommand.SupportsPositionRemoval(identity,financial,targets,document with {NativeSectionOrders=null}),
+                    "subsection or missing displayed section witness must disable cross-section command");
+            }
             var selected=selectedRows[0];
+            if(seed.OtherSystem is long otherSystem)
+                Need(otherSystem!=seed.System && selectedRows.Length==2 && selectedRows[1].SystemId==otherSystem &&
+                    before[3].Order==11 && before[6].Order==14,"independent second section with sparse native orders");
             if(seed.Second is long secondId)
                 Need(selectedRows[1] is {IsSub:true,Qty:2.5m,AreaManual:3.125d} &&
                     selectedRows[1].Id==secondId && selectedRows[1].ParentPositionId==(seed.OtherParent??seed.Parent) &&
@@ -156,7 +183,7 @@ internal static class SqlNamedKpPositionRemovalChecks
                 before[1].Cells["purchase_price"].MatchesNative(3.5d) &&
                 before[1].Cells["extra_json"].MatchesNative("""{ "imported": true }""") &&
                 before[1].Cells["note"].MatchesNative("seed exact trailing space ") &&
-                SqlEstimateIdentityCommand.SupportsPositionRemoval(identity,financial,targets),
+                SqlEstimateIdentityCommand.SupportsPositionRemoval(identity,financial,targets,document),
                 "direct child with exact local formula and native area must be offered");
             return (checkpoint.Cursor,identity,financial,document,selectedRows,before);
         });
@@ -191,7 +218,8 @@ internal static class SqlNamedKpPositionRemovalChecks
         RequireJournal(prepared.Intent.OperationId,undo.Intent.OperationId);
         Need(CompareRows(basis.before,Read((conn,tx,ct)=>ReadNative(conn,tx,seed,ct)),compact:false),
             "Undo did not reproduce exact native identity, hierarchy, order and all raw cells");
-        return seed.OtherParent.HasValue?"s1_named_kp_two_retained_roots_native_del_own_undo_exact_receipts":
+        return seed.OtherSystem.HasValue?"s1_named_kp_two_sections_native_del_own_undo_exact_receipts":
+            seed.OtherParent.HasValue?"s1_named_kp_two_retained_roots_native_del_own_undo_exact_receipts":
             seed.Second.HasValue?"s1_named_kp_direct_siblings_native_del_own_undo_exact_receipts":
             "s1_named_kp_direct_child_native_del_own_undo_exact_receipts";
 
@@ -237,10 +265,12 @@ internal static class SqlNamedKpPositionRemovalChecks
         // nullable FLOATs, raw formulas, text/spacing and imported JSON.
         using var cmd=new SqlCommand("""
             SELECT p.* FROM dbo.positions p
-            WHERE p.system_id=@system OR p.id IN(@parent,@child,@sibling,@peer,@second,@otherRoot,@otherSibling)
-            ORDER BY p.[order],p.id;
+            WHERE p.system_id IN (@system,@otherSystem) OR p.id IN(@parent,@child,@sibling,@peer,@second,@otherRoot,@otherSibling)
+            ORDER BY CASE WHEN p.system_id=@system THEN 0 ELSE 1 END,p.[order],p.id;
+            SELECT s.id,s.[order],s.parent_id,s.stage_sys_src FROM dbo.systems s
+            WHERE s.contract_id=@doc AND s.id IN (@system,@otherSystem) ORDER BY s.[order],s.id;
             """,conn,tx);
-        foreach(var (name,value) in new[]{("@system",seed.System),("@parent",seed.Parent),
+        foreach(var (name,value) in new[]{("@doc",seed.Contract),("@system",seed.System),("@otherSystem",seed.OtherSystem??seed.System),("@parent",seed.Parent),
             ("@child",seed.Child),("@sibling",seed.Sibling),("@peer",seed.Peer),("@second",seed.Second??seed.Child),
             ("@otherRoot",seed.OtherParent??seed.Parent),("@otherSibling",seed.OtherSibling??seed.Sibling)})
             cmd.Parameters.Add(name,SqlDbType.BigInt).Value=value;
@@ -256,17 +286,26 @@ internal static class SqlNamedKpPositionRemovalChecks
                 cells["parent_id"].Value is null?null:SqlInteger.RequireInt64(cells["parent_id"].Value),
                 SqlInteger.RequireInt32(cells["order"].Value),cells));
         }
-        Need(!r.NextResult(),"ambiguous native row read");
+        Need(r.NextResult() && r.Read() && SqlInteger.ReadInt64(r,0)==seed.System &&
+            SqlInteger.ReadInt32(r,1)==0 && r.IsDBNull(2) && r.IsDBNull(3),"first native root section/order");
+        if(seed.OtherSystem is long otherSystem)
+            Need(r.Read() && SqlInteger.ReadInt64(r,0)==otherSystem && SqlInteger.ReadInt32(r,1)==7 &&
+                r.IsDBNull(2) && r.IsDBNull(3),"second unchanged native root section/order");
+        Need(!r.Read() && !r.NextResult(),"ambiguous native row read");
         return rows.ToArray();
     }
 
     private static bool CompareRows(NativeRow[] expected,NativeRow[] actual,bool compact)
     {
         if(expected.Length!=actual.Length)return false;
+        var next=new Dictionary<long,int>();
         for(var i=0;i<expected.Length;i++)
         {
             var before=expected[i];var after=actual[i];
-            if(before.Id!=after.Id || before.Parent!=after.Parent || after.Order!=(compact?i:before.Order) ||
+            long system=SqlInteger.RequireInt64(before.Cells["system_id"].Value);
+            int index=next.GetValueOrDefault(system);
+            next[system]=index+1;
+            if(before.Id!=after.Id || before.Parent!=after.Parent || after.Order!=(compact?index:before.Order) ||
                 before.Cells.Count!=after.Cells.Count || before.Cells.Any(entry=>!after.Cells.TryGetValue(entry.Key,out var value) ||
                     !(compact && entry.Key=="order") && !entry.Value.Equals(value)))return false;
         }

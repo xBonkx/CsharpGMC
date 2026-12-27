@@ -27,7 +27,7 @@ public partial class EstimateView
         _scopedCursor is { IsPartial:false } cursor && _scopedEstimateIdentity is {} original &&
         _scopedEstimateFinancial is {} money && FinancialBasisCurrent(money,cursor) &&
         _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true &&
-        SqlEstimateIdentityCommand.SupportsPositionRemoval(original,money.Original,selection.Select(row=>(long)row.Id).ToArray());
+        SqlEstimateIdentityCommand.SupportsPositionRemoval(original,money.Original,selection.Select(row=>(long)row.Id).ToArray(),snapshot);
 
     private async Task RemoveScopedPositionAsync(EditableEstimateRow[] selected)
     {

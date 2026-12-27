@@ -115,7 +115,20 @@ public sealed class ScopedNamedKpPositionRemovalTests
         Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(identity,[2,5,8]));
         Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(identity,[2,4,5]));
         var cross=Make(rows.Select(r=>r.Id is 4 or 5 or 6?r with {System=18}:r));
-        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(cross,ids));
+        Assert.True(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(cross,ids));
+        var crossPlan=Assert.IsType<SqlEstimateIdentityCommand.PositionRemovalSelection>(
+            SqlEstimateIdentityCommand.PlanPositionRemovalFamily(cross,Cells(cross),ids));
+        Assert.Equal(new long[]{2,5},crossPlan.Physical.Order().ToArray());
+        Assert.Equal(new long[]{1,3,4,6},crossPlan.Retained);
+        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(cross,[2,3,5]));
+        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(cross,[1,5]));
+        var badParent=Make(cross.Rows.Values.Select(r=>r.Id==5?r with {Parent=1}:r));
+        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemovalOwner(badParent,ids));
+        var mismatched=Make(cross.Rows.Values.Select(r=>r.Id==4?r with {System=17}:r));
+        Assert.Null(SqlEstimateIdentityCommand.PlanPositionRemovalFamily(mismatched,Cells(mismatched),ids));
+        var crossCells=Cells(cross);
+        crossCells[new(SqlWriteEntity.Position,6,"qty")]=SqlWriteValue.From(double.BitIncrement(6d));
+        Assert.Null(SqlEstimateIdentityCommand.PlanPositionRemovalFamily(cross,crossCells,ids));
         foreach(var id in new long[]{1,2,3,4,5,6})
         {
             var key=new SqlWriteTarget(SqlWriteEntity.Position,id,"qty");
