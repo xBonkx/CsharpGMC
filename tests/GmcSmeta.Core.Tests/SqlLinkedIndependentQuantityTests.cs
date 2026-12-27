@@ -199,6 +199,23 @@ public sealed class SqlLinkedIndependentQuantityTests
     }
 
     [Fact]
+    public void CheckedQuantityDisplayStillNeedsExactRowAndBothRawFloatOperands()
+    {
+        foreach(var (rawQty,rawPrice,exact) in new[]{(2d,10d,true),(Math.BitIncrement(2d),10d,false),(2d,Math.BitIncrement(10d),false)})
+        {
+            var (identity,basis,doc,floor,rows,_)=RestFixture();
+            var row=rows[0].CaptureNativeSaleInputs(Totals.NativeClientValues.Read(rawQty,rawPrice,null));
+            var series=Cohort(identity,basis,doc,floor,rows);
+            Assert.True(series.TryLiteral(identity,basis,doc,floor,row,"4",out var qty));
+            Assert.Equal(exact,series.HasDisplayOperands(row,qty!));
+            Assert.Equal(exact,series.MatchesDisplayChange(basis,doc,row,"4",qty!));
+            Assert.False(series.MatchesDisplayChange(basis,doc,row,"5",qty!));
+            Assert.False(series.HasDisplayOperands(row with {},qty!));
+            Assert.False(series.HasDisplayOperands(row,qty! with {Target=new(SqlWriteEntity.Position,row.Id,"price")}));
+        }
+    }
+
+    [Fact]
     public void RestCopyNativeCommandScopesBindOnlyItsOwnRootAndCopyAndDoNotLendWarmReadback()
     {
         var (original,financial,doc,floor,rows,witnesses)=RestFixture();

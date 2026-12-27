@@ -72,6 +72,26 @@ internal static class ScopedLinkedQuantityChecks
         var A=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==31);var B=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==42);
         var C=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==53);
         h.Window.Activate();
+        if(unknown is null)
+        {
+            // Even an equal native identity object is a different opening. Replace it
+            // once during owner admission and once after the tentative overlay.
+            var replacement=new SqlEstimateIdentityOriginal(h.Nonce,owner,tree.Rows.Values){EstimateCells=true};
+            var submit=typeof(EstimateView).GetMethod("TrySubmitLinkedQuantity",Flags)!;
+            foreach(int replaceOn in new[]{1,2})
+            {
+                int calls=0;
+                Func<bool> reenter=()=>{if(++calls==replaceOn)h.Set("_scopedEstimateIdentity",replacement);return true;};
+                object?[] args=[A,"3",reenter,false];
+                try
+                {
+                    Need(submit.Invoke(h.Page,args) is true && args[3] is false && calls==replaceOn &&
+                        h.Get("_scopedCellBurst") is null && h.Submitted.Length==0 && A.DisplayAmount==a.Amount,
+                        "an equal-looking replacement retained the checked input or its overlay");
+                }
+                finally{h.Set("_scopedEstimateIdentity",tree);}
+            }
+        }
         TextBox Edit(EditableEstimateRow row)=>ScopedEnterHarness.Begin(grid,row,column)??throw new InvalidOperationException("Missing linked quantity WPF editor "+row.Id);
         Step("editor A");
         Edit(A).Text="3";ScopedEnterHarness.Enter(grid);

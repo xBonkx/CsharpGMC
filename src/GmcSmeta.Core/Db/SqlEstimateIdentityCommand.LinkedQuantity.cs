@@ -236,9 +236,13 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
 
         internal bool MatchesDisplayChange(SqlFinancialGraphOriginal basis,EstimateDocument shown,EstimateRow row,string input,SqlWriteChange change) =>
-            TryLiteral(identity,basis,shown,floor,row,input,out var checkedChange) && checkedChange==change &&
+            TryLiteral(identity,basis,shown,floor,row,input,out var checkedChange) && checkedChange==change && HasDisplayOperands(row,change);
+
+        // Only a display preimage check, never literal validation or writer admission.
+        internal bool HasDisplayOperands(EstimateRow row,SqlWriteChange change) =>
+            roots.TryGetValue(row.Id,out var confirmed) && ReferenceEquals(confirmed,row) && change.Target==Target(row.Id,"qty") &&
             row.NativeReadValues is {} raw && raw.MatchesSaleBefore("qty",change.Expected) &&
-            basis.Graph.Cells.TryGetValue(Target(row.Id,"price"),out var price) && raw.MatchesSaleBefore("price",price);
+            financial.Graph.Cells.TryGetValue(Target(row.Id,"price"),out var price) && raw.MatchesSaleBefore("price",price);
 
         internal SqlEstimateIdentityCommand Prepare(SqlEstimateIdentityOriginal original,SqlFinancialGraphOriginal basis,
             EstimateDocument displayed,SqlWriteFeedCursor cursor,EstimateRow row,string input,Guid operation,Guid session)

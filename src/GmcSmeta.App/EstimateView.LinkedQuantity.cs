@@ -52,22 +52,27 @@ public partial class EstimateView
     private bool TrySubmitLinkedQuantity(EditableEstimateRow row,string input,Func<bool>? editorCurrent,out bool accepted)
     {
         accepted=false;
+        var source=row.Source;
         if(!LinkedQuantityReady(row,out var basis,out var series) || _scopedEstimateIdentity is not {} identity ||
-            !series!.TryLiteral(identity,basis!.Original,_estimate!,basis.Cursor,row.Source,input,out _))
+            !series!.TryLiteral(identity,basis!.Original,_estimate!,basis.Cursor,source,input,out var amount))
             return _scopedCellBurst?.LinkedQuantities is not null;
+        // Pin the checked native literal before any WPF callback. The queue checks the
+        // same row/series/checkpoint again; the writer still prepares its own command.
+        var literal=new EstimateEditPreview.LinkedPriceMoney(basis.Original,null,source,input,amount){QuantitySeries=series};
         accepted=editorCurrent?.Invoke()!=false &&
-            QueueCompanyRow(row,row.Id,row.Source.Name,input,basis,null,linkedQty:series,financialEditorCurrent:editorCurrent);
+            QueueCompanyRow(row,row.Id,source.Name,input,basis,null,linkedInput:literal,financialEditorCurrent:editorCurrent);
         return true;
     }
 
-    private bool TryTrackLinkedQuantityMoney(EstimateRow row,string input,ScopedFinancialBasis basis,
-        SqlEstimateIdentityCommand.LinkedQuantitySeries series,SqlWriteChange amount)
+    private bool TryTrackLinkedQuantityMoney(ScopedFinancialBasis basis,EstimateEditPreview.LinkedPriceMoney literal)
     {
+        var row=literal.Row;
         if(_estimate is not {MoneyFromStages:true} document || !RootSaleOwner(document) || _scopedCellBurst is not {CompanyRows:{} roots} burst ||
-            !ReferenceEquals(burst.LinkedQuantities,series) || !ReferenceEquals(_scopedEstimateFinancial,basis) ||
+            literal.QuantitySeries is not {} series || !ReferenceEquals(burst.LinkedQuantities,series) || !ReferenceEquals(_scopedEstimateFinancial,basis) ||
             !roots.Contains(row.Id) || roots.Count!=_cellMoneyEdits.Count+1 || _cellMoneyEdits.Count!=0&&!_rootSaleMode ||
-            !series.MatchesDisplayChange(basis.Original,document,row,input,amount))return false;
-        try { return StartLinkedRootMoney(burst,new(row.Id,"qty",input){LinkedPrice=new(basis.Original,null,row,input,amount){QuantitySeries=series}}); }
+            _scopedEstimateIdentity is not {} identity || !series.CanReserve(identity,basis.Original,document,basis.Cursor,row) ||
+            !series.HasDisplayOperands(row,literal.Change))return false;
+        try { return StartLinkedRootMoney(burst,new(row.Id,"qty",literal.Input){LinkedPrice=literal}); }
         catch(Exception){AbandonRootSaleMoney();return false;}
     }
 
