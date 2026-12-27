@@ -25,6 +25,7 @@ internal sealed partial class SqlFinancialGraphCommand
         private sealed record Root(SqlMaterialMarkupOriginal Row,bool Sale,bool Purchase,bool Quantity,bool Work);
         private readonly ImmutableDictionary<long,Root> roots;
         private readonly object reservationSeal=new();
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Reservation,SqlWriteScopePlan> reservationScopes=new();
         internal IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands{get;}
 
         // Pre-ACK preview is an immutable, bounded per-root projection, never
@@ -221,9 +222,19 @@ internal sealed partial class SqlFinancialGraphCommand
         // The sealed display reservation retains precisely the native
         // owner/row/procurement identity used by Prepare. Scope keys depend
         // only on that identity and the two exact writer targets, not on ACK.
-        internal SqlWriteScopePlan? ReservationScope(SqlFinancialGraphOriginal original,Reservation reservation) =>
-            OwnsReservation(original,reservation,reservation.Previous)?
-                new AddressedFinancialRoot(original,reservation.Before,reservation.Field,reservation.MarkupPercent).ReservedScope():null;
+        internal SqlWriteScopePlan? ReservationScope(SqlFinancialGraphOriginal original,Reservation reservation)
+        {
+            // Every query still proves the exact owner and issuing seal. Scope
+            // normalization is a pure function of this immutable ticket and
+            // its pinned native identity; reuse only for that same ticket.
+            // Weak keys retire with the burst, not with the document lifetime.
+            if(!OwnsReservation(original,reservation,reservation.Previous))return null;
+            if(reservationScopes.TryGetValue(reservation,out var scope))return scope;
+            return reservationScopes.GetValue(reservation,CreateReservationScope);
+        }
+
+        private SqlWriteScopePlan CreateReservationScope(Reservation reservation)=>
+            new AddressedFinancialRoot(basis,reservation.Before,reservation.Field,reservation.MarkupPercent).ReservedScope();
 
         internal bool CanReserveIndependentNote(SqlFinancialGraphOriginal original,SqlNoteWriteBaseline note,
             IReadOnlyList<Reservation> reservations,SqlWriteScopePlan? preparedNoteScope=null)

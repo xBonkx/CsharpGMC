@@ -468,6 +468,18 @@ public sealed class SqlFinancialRootSeriesTests
         var foreign=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
         Assert.True(foreign.TryProject(basis,3,field,"19",null,out var detached));
         Assert.False(series.CanReserveIndependentNote(basis,note,[detached]));
+        // Rechecking admission of an already sealed prefix must reuse exactly
+        // the canonical plan, while still rejecting stale or foreign tickets.
+        var firstScope=series.ReservationScope(basis,first)!;
+        var secondScope=series.ReservationScope(basis,second)!;
+        Assert.Same(firstScope,series.ReservationScope(basis,first));
+        Assert.Same(secondScope,series.ReservationScope(basis,second));
+        Assert.NotSame(firstScope,secondScope);
+        Assert.Null(series.ReservationScope(basis with{},first));
+        Assert.Null(foreign.ReservationScope(basis,first));
+        Assert.Null(series.ReservationScope(basis,detached));
+        Assert.True(series.CanReserveIndependentNote(basis,note,[first,second]));
+        Assert.False(series.CanReserveIndependentNote(basis,CompanyNote(basis,3,field:noteField),[first,second]));
 
         var command=SqlSchema32NoteCommand.Create(basis.FixtureNonce!,note,Guid.NewGuid(),session,"new note");
         var preparedNote=SqlWriteExecutor.Prepare(command.Intent,command);
