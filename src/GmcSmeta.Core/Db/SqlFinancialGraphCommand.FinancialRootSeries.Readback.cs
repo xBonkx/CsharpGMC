@@ -35,7 +35,33 @@ internal sealed partial class SqlFinancialGraphCommand
         inverse && OwnFinancialRootValue(receipt,session) is {} change &&
         change.Target.Field is ("work_cost" or "work_sell") ? change:null;
 
+    // A literal plan inverse/redo owns the exact raw map too. No formula
+    // evaluation, markup, quantity or sale history is admitted here.
+    internal SqlWriteAppliedChange? OwnFinancialPlanHistoryValue(SqlWriteReceipt receipt,Guid session)
+    {
+        if(!inverse || addressedFinancialRoot is not {MarkupPercent:null} ||
+            OwnFinancialRootValue(receipt,session) is not {Target.Field:"purchase_price"} change ||
+            receipt.Changes.SingleOrDefault(c=>c.Target.Field=="formulas") is not {} map ||
+            !map.Before.Equals(map.After) || !LiteralPlanHistoryScalar(change.Before) ||
+            !LiteralPlanHistoryScalar(change.After))return null;
+        try {return SqlFormulaKeyEvidence.Read(map.Before,"purchase_price").Value is null?change:null;}
+        catch(Exception ex) when(ex is InvalidDataException or ArgumentException or FormatException){return null;}
+    }
+
+    private static bool LiteralPlanHistoryScalar(SqlWriteValue value)=>
+        value.Value is null || value.Value is double d && double.IsFinite(d) && d>=0;
+
+    internal SqlWriteAppliedChange? OwnFinancialSelectedHistoryValue(SqlWriteReceipt receipt,Guid session)=>
+        OwnFinancialWorkHistoryValue(receipt,session) ?? OwnFinancialPlanHistoryValue(receipt,session);
+
     internal static SqlFinancialGraphOriginal? AfterOwnFinancialWorkHistory(SqlFinancialGraphOriginal displayed,
+        SqlFinancialGraphCommand command,SqlWriteReceipt receipt,SqlMaterialMarkupOriginal actual,
+        Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,
+        Func<bool> termsCurrent,Func<IReadOnlyList<(long Position,long? Procurement)>,bool> currentRoots)=>
+        command.OwnFinancialWorkHistoryValue(receipt,session) is not null?
+            AfterOwnFinancialSelectedHistory(displayed,command,receipt,actual,session,floor,page,cursor,termsCurrent,currentRoots):null;
+
+    internal static SqlFinancialGraphOriginal? AfterOwnFinancialSelectedHistory(SqlFinancialGraphOriginal displayed,
         SqlFinancialGraphCommand command,SqlWriteReceipt receipt,SqlMaterialMarkupOriginal actual,
         Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,
         Func<bool> termsCurrent,Func<IReadOnlyList<(long Position,long? Procurement)>,bool> currentRoots)
@@ -45,8 +71,12 @@ internal sealed partial class SqlFinancialGraphCommand
             command.FixtureNonce!=displayed.FixtureNonce || floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch ||
             command.Intent.ProtocolEpoch!=floor.ProtocolEpoch || !cursor.IsSameCompletedCheckpoint(page.Cursor) ||
             !page.ProvesCellWrites(floor,[receipt],exactFifo:true) ||
-            command.OwnFinancialWorkHistoryValue(receipt,session) is not {} change || actual.PositionId!=change.Target.Id ||
-            actual.ProcurementId is not null || actual.WorkCost is null || actual.WorkSell is null ||
+            command.OwnFinancialSelectedHistoryValue(receipt,session) is not {} change || actual.PositionId!=change.Target.Id ||
+            (AddressedFinancialRoot.IsWorkField(change.Target.Field) ?
+                actual.ProcurementId is not null || actual.WorkCost is null || actual.WorkSell is null :
+                actual.ProcurementId is <=0 || actual.Fact.Value is not null || actual.Quantity is null ||
+                receipt.Changes.Single(c=>c.Target.Field=="formulas") is not {} map ||
+                !displayed.Graph.Cells.TryGetValue(map.Target,out var raw) || !raw.Equals(map.Before)) ||
             !displayed.Graph.Cells.TryGetValue(change.Target,out var before) || !before.Equals(change.Before))return null;
         try
         {
@@ -61,12 +91,12 @@ internal sealed partial class SqlFinancialGraphCommand
         {return null;}
     }
 
-    internal static SqlFinancialGraphOriginal? ReadOwnFinancialWorkHistory(SqlConnection conn,SqlTransaction tx,
+    internal static SqlFinancialGraphOriginal? ReadOwnFinancialSelectedHistory(SqlConnection conn,SqlTransaction tx,
         SqlFinancialGraphOriginal displayed,SqlFinancialGraphCommand command,SqlWriteReceipt receipt,SqlMaterialMarkupOriginal actual,
         Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CancellationToken token)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
-        return AfterOwnFinancialWorkHistory(displayed,command,receipt,actual,session,floor,page,cursor,
+        return AfterOwnFinancialSelectedHistory(displayed,command,receipt,actual,session,floor,page,cursor,
             ()=>SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,displayed.Graph,token),
             roots=>RequireCurrentFinancialRootRanges(conn,tx,displayed,
                 new Dictionary<long,SqlMaterialMarkupOriginal>{{actual.PositionId,actual}},roots,token));

@@ -540,9 +540,15 @@ internal sealed partial class SqlFinancialGraphCommand
         // opposite work field. Preserve the existing candidate roles.
         internal FinancialRootSeries? AdvanceOwnWorkHistory(SqlFinancialGraphOriginal parentBefore,
             SqlFinancialGraphOriginal terminal,SqlFinancialGraphCommand command,SqlWriteReceipt receipt,
+            SqlMaterialMarkupOriginal actual,Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor)=>
+            command.OwnFinancialWorkHistoryValue(receipt,session) is not null?
+                AdvanceOwnSelectedHistory(parentBefore,terminal,command,receipt,actual,session,floor,page,cursor):null;
+
+        internal FinancialRootSeries? AdvanceOwnSelectedHistory(SqlFinancialGraphOriginal parentBefore,
+            SqlFinancialGraphOriginal terminal,SqlFinancialGraphCommand command,SqlWriteReceipt receipt,
             SqlMaterialMarkupOriginal actual,Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor)
         {
-            if(command.OwnFinancialWorkHistoryValue(receipt,session) is not {} change ||
+            if(command.OwnFinancialSelectedHistoryValue(receipt,session) is not {} change ||
                 parentBefore.Identity!=basis.Identity || terminal.Identity!=basis.Identity ||
                 parentBefore.FixtureNonce!=basis.FixtureNonce || terminal.FixtureNonce!=basis.FixtureNonce ||
                 basis.SummaryLink is not null || terminal.SummaryLink is not null ||
@@ -552,17 +558,18 @@ internal sealed partial class SqlFinancialGraphCommand
                 !SqlLinkedFinancialGraph.Same(basis.Graph,parentBefore.Graph) ||
                 !SqlLinkedFinancialGraph.IsExactCellChange(parentBefore.Graph,terminal.Graph,
                     new(change.Target,change.Before,change.After)) ||
-                !roots.TryGetValue(change.Target.Id,out var prior) || !prior.Work ||
-                actual.PositionId!=change.Target.Id || actual.ProcurementId is not null ||
-                prior.Row.ProcurementId is not null || prior.Row.WorkCost is null || prior.Row.WorkSell is null ||
-                actual.WorkCost is null || actual.WorkSell is null ||
+                !roots.TryGetValue(change.Target.Id,out var prior) ||
+                actual.PositionId!=change.Target.Id ||
+                (AddressedFinancialRoot.IsWorkField(change.Target.Field)?
+                    !prior.Work || actual.ProcurementId is not null || prior.Row.ProcurementId is not null ||
+                    prior.Row.WorkCost is null || prior.Row.WorkSell is null || actual.WorkCost is null || actual.WorkSell is null :
+                    !prior.Purchase || prior.Row.Quantity is null || actual.Quantity is null) ||
                 !AddressedFinancialRoot.MatchesGraph(basis,prior.Row) ||
                 !AddressedFinancialRoot.MatchesGraph(terminal,actual))return null;
-            var cost=change.Target.Field=="work_cost";
-            if(!(cost?prior.Row.WorkCost:prior.Row.WorkSell).Equals(change.Before) ||
-                !(cost?actual.WorkCost:actual.WorkSell).Equals(change.After) ||
-                !SameFinancialRootOperands(prior.Row,cost?actual with {WorkCost=prior.Row.WorkCost}:
-                    actual with {WorkSell=prior.Row.WorkSell}))return null;
+            var field=change.Target.Field;
+            var proof=new AddressedFinancialRoot(basis,prior.Row,field);
+            if(!proof.CanApply(basis,terminal.Graph,command.Intent.Changes,inverse:true) ||
+                !SameFinancialRootOperands(proof.Advance(terminal.Graph).Row,actual))return null;
             return new(terminal,roots.SetItem(actual.PositionId,prior with {Row=actual}));
         }
 

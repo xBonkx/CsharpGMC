@@ -149,7 +149,7 @@ public partial class EstimateView
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pendingReadback =
             confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) : null;
         var pending = pendingReadback?.Command;
-        var capturedWorkHistory=CaptureConfirmedSummaryWorkHistoryRead(displayedFinancial,requiredDisplayed,pendingReadback);
+        var capturedWorkHistory=CaptureConfirmedSelectedHistoryRead(displayedFinancial,requiredDisplayed,pendingReadback);
         var mixedSupplierKinds=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlMaterialSupplierCreateCommand {IsSummaryMixed:true}} &&
             requiredDisplayed is not null && ReferenceEquals(displayedFinancial?.Cursor,requiredDisplayed) ? _scopedFeedKinds : null;
         var mixedSupplierDocument=mixedSupplierKinds is null?null:_estimate;
@@ -396,7 +396,7 @@ public partial class EstimateView
                 !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=history.Parent.Cursor.Version &&
                 enabled.SetEquals(history.Kinds) && checkpoint.Window is {} historyPage)
             {
-                var nativeHistory=ReadOwnSummaryWorkHistory(conn,tx,nonce,history,historyPage,cursor,ct);
+                var nativeHistory=ReadOwnSelectedFinancialHistory(conn,tx,nonce,history,historyPage,cursor,ct);
                 if(nativeHistory is {} exact && TryProjectOwnFinancialRootRead(conn,tx,nonce,_contractId,history.Parent.Cursor,cursor,
                     history.Readback,displayedIdentity,history.Parent,exact,ct) is {} projected &&
                     PrepareAddressedCostRead(history,projected.Sparse,enabled,ct,financialRead:exact,conn:conn,tx:tx) is {} selected)
@@ -1300,7 +1300,7 @@ public partial class EstimateView
                 {
                     if(financialRootRead is {} exact && identityBurstProof?.SetEquals(exact.Operations)==true &&
                         displayedFinancial?.FinancialRoots is {} retained)
-                        financialBasis=financialBasis with {FinancialRoots=exact.WorkHistoryPage is not null?exact.Financial.FinancialRoots:
+                        financialBasis=financialBasis with {FinancialRoots=exact.HistoryPage is not null?exact.Financial.FinancialRoots:
                             exact.Writes.Length==0 && exact.MixedNotes is {} noteOnly?retained.RetainAfterOwnNotes(financialBasis.Original,noteOnly):
                             retained.AdvanceOwn(financialBasis.Original,exact.Writes,exact.Operands,literalSession)};
                 }
@@ -1309,7 +1309,7 @@ public partial class EstimateView
             }
             nativeRootSeriesTiming?.Dispose();
             using var nativeHistoryTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_history_reconcile") : null;
-            Guid? financialRootHistoryOperation=financialRootRead is {WorkHistoryPage:not null,Writes:[var selectedHistory]} &&
+            Guid? financialRootHistoryOperation=financialRootRead is {HistoryPage:not null,Writes:[var selectedHistory]} &&
                 addressedCost is not null && companySparse is not null?selectedHistory.Receipt.OperationId:null;
             // Do not preserve an own history suffix merely because the full
             // graph happens to compare equal. The existing procurement row,
