@@ -18,23 +18,27 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("OrdinaryRootForm: not null, MaterialCompanyId: null", supplier);
         Assert.Contains("if (companyFirst && !known)", supplier);
         Assert.Contains("companySupplierBatch: companyBatch", view);
-        Assert.Contains("if (companyBatch) rows = companyRows", view);
+        Assert.Contains("if (companyBatch) rows = physicalRows", view);
         Assert.Contains("MenuSelectionCurrent()", supplier);
     }
 
     [Fact]
-    public void OrdinaryFirstSupplierRangeIgnoresOnlyDecorativeHeadersAndRetainsRawModalScope()
+    public void SupplierRangeIgnoresOnlyDecorativeHeadersAndRetainsRawModalScope()
     {
         var view = AppResourceSource.ReadSource("EstimateView.Materials.cs");
         var supplier = AppResourceSource.ReadSource("EstimateView.Materials.Supplier.cs");
         var selection = view[view.IndexOf("private MaterialsRow[]? ScopedMaterialsSelection", StringComparison.Ordinal)..];
         var guard = selection[..selection.IndexOf("// A merged row keeps its whole-group proof", StringComparison.Ordinal)];
         Assert.Contains("field == \"supplier\" && supplierGroupCreation && _materialsMode == \"kp\"", guard);
-        Assert.Contains("CompanyId: null, IsStage: false, StageRest: false, BaseContractId: null", guard);
-        Assert.Contains("Locked: false, CanCreateSupplierRow: true", guard);
+        Assert.Contains("Kind: \"kp\", Locked: false, IsStage: false, StageRest: false, BaseContractId: null", guard);
+        Assert.Contains("headerBasis.CanCreateSupplierRow && _doc.CompanyId is null", guard);
         Assert.Contains("ids.All(id => headerBasis.Absent.TryGetValue(id, out var missing)", guard);
         Assert.Contains("!row.IsGroup && !row.IsSub && !row.IsWork", guard);
-        Assert.Contains("rows = rows.Where(row => !row.IsSystemHeader).ToArray()", guard);
+        Assert.Contains("physicalRows.Length == ids.Length", guard);
+        Assert.Contains("ids.All(id => headerBasis.Originals.TryGetValue(id, out var existing)", guard);
+        Assert.Contains("NativeParentId: null, LegalOwner: null, LegalBase: null, DocumentLocked: false", guard);
+        Assert.Contains("existing.MaterialCompanyId == _doc.CompanyId", guard);
+        Assert.Contains("rows = physicalRows", guard);
         Assert.Contains("var menuSelection = GridSelectionScope.Rows(MaterialsGrid)", supplier);
         Assert.Contains("GridSelectionScope.MatchesRows(MaterialsGrid, menuSelection)", supplier);
         Assert.Contains("!current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)", supplier);

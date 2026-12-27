@@ -1182,26 +1182,28 @@ public partial class EstimateView
             return null;
         var rows = (column is null ? GridSelectionScope.Rows(MaterialsGrid) :
             GridSelectionScope.Rows(MaterialsGrid, column)).OfType<MaterialsRow>().ToArray();
-        // For a first company assignment, validate only the explicitly selected
-        // physical roots. The original, unfiltered selection stays fenced by
-        // the modal owner guard. The heading never implies hidden members.
-        var companyRows = field == "supplier" && supplierGroupCreation && _materialsMode == "kp" &&
-            rows.Any(row => row.IsSystemHeader) ? rows.Where(row => !row.IsSystemHeader).ToArray() : rows;
+        // A rectangle in the ungrouped KP view can cross a decorative system
+        // heading. Only explicitly selected physical roots can become targets;
+        // the dialog separately fences the entire raw selection. Delete/clear
+        // and all grouped/component/linked selections keep their own scopes.
+        var hasSupplierHeading = field == "supplier" && supplierGroupCreation && _materialsMode == "kp" &&
+            rows.Any(row => row.IsSystemHeader);
+        var physicalRows = hasSupplierHeading ? rows.Where(row => !row.IsSystemHeader).ToArray() : rows;
         var companyBatch = field == "supplier" && supplierGroupCreation && _scopedMaterialsSupplier is { } companyBasis &&
-            ScopedMaterialsCompanyFirstBatch(companyBasis, companyRows, ids);
-        if (companyBatch) rows = companyRows;
-        // In the ungrouped view a rectangle may cross a visual system heading.
-        // Assign only the explicitly selected independent position rows; never
-        // expand that heading into unselected or collapsed positions. Do not
-        // change the scope of Delete/clear, signed, company, existing-procurement or component selections.
-        if (field == "supplier" && supplierGroupCreation && _materialsMode == "kp" &&
-            _doc is { Kind: "kp", CompanyId: null, IsStage: false, StageRest: false, BaseContractId: null } &&
-            _scopedMaterialsSupplier is { Locked: false, CanCreateSupplierRow: true } headerBasis && ids.Length > 1 &&
-            ids.All(id => headerBasis.Absent.TryGetValue(id, out var missing) &&
-                missing is { ParentId: null, OrdinaryRootForm: not null }) &&
-            rows.Any(row => row.IsSystemHeader) &&
-            rows.Where(row => !row.IsSystemHeader).All(row => !row.IsGroup && !row.IsSub && !row.IsWork))
-            rows = rows.Where(row => !row.IsSystemHeader).ToArray();
+            ScopedMaterialsCompanyFirstBatch(companyBasis, physicalRows, ids);
+        if (companyBatch) rows = physicalRows;
+        else if (hasSupplierHeading && _scopedMaterialsSupplier is { Locked: false } headerBasis &&
+            _doc is { Kind: "kp", Locked: false, IsStage: false, StageRest: false, BaseContractId: null } &&
+            ids.Length > 1 && physicalRows.Length == ids.Length &&
+            physicalRows.All(row => !row.IsGroup && !row.IsSub && !row.IsWork) &&
+            (headerBasis.CanCreateSupplierRow && _doc.CompanyId is null &&
+                ids.All(id => headerBasis.Absent.TryGetValue(id, out var missing) &&
+                    missing is { ParentId: null, OrdinaryRootForm: not null }) ||
+             ids.All(id => headerBasis.Originals.TryGetValue(id, out var existing) &&
+                 existing is { NativeParentId: null, LegalOwner: null, LegalBase: null, DocumentLocked: false,
+                     LegalOutOfKp: not true, Identity.StageSourceId: null, Identity.Form.Value: "" or "kp" } &&
+                 existing.MaterialCompanyId == _doc.CompanyId)))
+            rows = physicalRows;
         // A merged row keeps its whole-group proof. An explicit multi-clear never expands groups or headers.
         if (rows.Length == 0 || field == "cost_price" && rows.Length != 1 &&
             (rows.Length != ids.Length || rows.Any(r => r.IsGroup || r.IsSystemHeader || r.IsWork || r.IsSub != rows[0].IsSub) ||
