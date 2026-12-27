@@ -17,15 +17,27 @@ internal sealed partial class SqlEstimateIdentityCommand
         IReadOnlyList<long> ids) =>
         PositionRemovalMembers(identity,financial,ids) is not null;
 
-    // Named ordinary КП requires a surviving native family: one direct
-    // component or several explicit siblings under the same retained root.
+    // Named ordinary КП admits explicit direct components under at most two
+    // surviving roots in one section, never the roots themselves.
     // The common family planner still proves topology, formulas and peers.
     internal static bool SupportsPositionRemovalOwner(SqlEstimateIdentityOriginal identity,IReadOnlyList<long> ids) =>
         identity.Owner is { Schema32Fixture:true,Kind:"kp",Form:"" or "kp",Locked:false,StageOf:null,AgreementId:null,
             BaseContractId:null,AnnexNumber:"" } && identity.EstimateCells &&
         (identity.Owner.Form=="" || identity.Owner.CompanyId is null && SupportsExcelReplacementOwner(identity) &&
-            ids.Count is >0 and <=EstimateDragPlan.MaxPositions && identity.Rows.TryGetValue(ids[0],out var first) &&
-            first.Parent is long parent && ids.All(id=>identity.Rows.TryGetValue(id,out var row) && row.Parent==parent));
+            NamedRemovalComponents(identity,ids));
+
+    private static bool NamedRemovalComponents(SqlEstimateIdentityOriginal identity,IReadOnlyList<long> ids)
+    {
+        if(ids.Count is <1 or >EstimateDragPlan.MaxPositions || !identity.Rows.TryGetValue(ids[0],out var first) ||
+            first.Parent is not long firstParent)return false;
+        long? second=null;
+        foreach(var id in ids)
+        {
+            if(!identity.Rows.TryGetValue(id,out var row) || row.System!=first.System || row.Parent is not long parent)return false;
+            if(parent!=firstParent && (second??=parent)!=parent)return false;
+        }
+        return true;
+    }
 
     // Legacy Del owns an explicit selection and its direct children, never the
     // unselected parent of a selected child. Keep those live relatives in

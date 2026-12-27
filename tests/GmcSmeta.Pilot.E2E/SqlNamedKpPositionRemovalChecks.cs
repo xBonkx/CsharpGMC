@@ -7,7 +7,8 @@ using Microsoft.Data.SqlClient;
 /// isolated StageTrash runner. All business setup precedes guard installation.</summary>
 internal static class SqlNamedKpPositionRemovalChecks
 {
-    internal sealed record SeedInfo(long Contract,long System,long Parent,long Child,long Sibling,long Peer,long? Second);
+    internal sealed record SeedInfo(long Contract,long System,long Parent,long Child,long Sibling,long Peer,long? Second,
+        long? OtherParent,long? OtherSibling);
     private sealed record NativeRow(long Id,long? Parent,int Order,Dictionary<string,SqlWriteValue> Cells);
     private static void Need(bool condition,string context)
     {
@@ -40,7 +41,7 @@ internal static class SqlNamedKpPositionRemovalChecks
     {
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
         // Borrow the fixture's reviewed ordinary object/header/section seed;
-        // define just this independent direct family and one unrelated root.
+        // define only these independent direct families and one unrelated root.
         using var cmd=new SqlCommand("""
             DECLARE @system bigint=(SELECT p.system_id FROM dbo.positions p
               JOIN dbo.systems s ON s.id=p.system_id WHERE p.id=@parent AND s.contract_id=@doc
@@ -60,25 +61,45 @@ internal static class SqlNamedKpPositionRemovalChecks
             INSERT dbo.positions(system_id,parent_id,name,qty,price,purchase_price,[order],formulas,area_manual,work_price)
                 VALUES(@system,@parent,N'S1 retained sibling',1.5,0,2.25,2,N'{"qty":"=3/2"}',2.125,NULL);
             DECLARE @sibling bigint=CONVERT(bigint,SCOPE_IDENTITY());
-            DECLARE @second bigint=NULL;
-            IF @multi=1
+            DECLARE @second bigint=NULL,@otherRoot bigint=NULL,@otherSibling bigint=NULL,@nextOrder int=3;
+            IF @twoRoots=1
+            BEGIN
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order],formulas,area_manual)
+                    VALUES(@system,N'S1 second retained root',10,10,4,@nextOrder,N'{"qty":"=5+5"}',2.75);
+                SET @otherRoot=CONVERT(bigint,SCOPE_IDENTITY());
+                SET @nextOrder+=1;
+                INSERT dbo.positions(system_id,parent_id,name,qty,price,purchase_price,[order],formulas,area_manual,work_price)
+                    VALUES(@system,@otherRoot,N'S1 second retained sibling',1.5,0,2.25,@nextOrder,N'{"qty":"=3/2"}',2.875,NULL);
+                SET @otherSibling=CONVERT(bigint,SCOPE_IDENTITY());
+                SET @nextOrder+=1;
+            END;
+            IF @multi=1 OR @twoRoots=1
             BEGIN
                 INSERT dbo.positions(system_id,parent_id,name,qty,price,purchase_price,[order],formulas,area_manual,work_price)
-                    VALUES(@system,@parent,N'S1 second selected sibling',2.5,0,1.5,3,N'{ "qty":"=5/2" }',3.125,NULL);
+                    VALUES(@system,COALESCE(@otherRoot,@parent),N'S1 second selected component',2.5,0,1.5,@nextOrder,
+                        N'{ "qty":"=5/2" }',3.125,NULL);
                 SET @second=CONVERT(bigint,SCOPE_IDENTITY());
+                SET @nextOrder+=1;
             END;
             INSERT dbo.positions(system_id,name,qty,price,[order],formulas,note)
-                VALUES(@system,N'S1 unrelated peer',4,20,CASE WHEN @multi=1 THEN 4 ELSE 3 END,N'{"qty":"=3+1"}',N'untouched');
+                VALUES(@system,N'S1 unrelated peer',4,20,@nextOrder,N'{"qty":"=3+1"}',N'untouched');
             SELECT @system AS system_id,@child AS child_id,@sibling AS sibling_id,
-                CONVERT(bigint,SCOPE_IDENTITY()) AS peer_id,@second AS second_id;
+                CONVERT(bigint,SCOPE_IDENTITY()) AS peer_id,@second AS second_id,@otherRoot AS other_root,@otherSibling AS other_sibling;
             """,conn,tx);
         cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
-        cmd.Parameters.Add("@multi",SqlDbType.Bit).Value=Environment.GetEnvironmentVariable("GMC_S01_NAMED_KP_DEL_SIBLINGS")=="1";
+        var siblings=Environment.GetEnvironmentVariable("GMC_S01_NAMED_KP_DEL_SIBLINGS")=="1";
+        var twoRoots=Environment.GetEnvironmentVariable("GMC_S01_NAMED_KP_DEL_TWO_ROOTS")=="1";
+        Need(!(siblings && twoRoots),"choose exactly one multi-component scenario");
+        cmd.Parameters.Add("@multi",SqlDbType.Bit).Value=siblings;
+        cmd.Parameters.Add("@twoRoots",SqlDbType.Bit).Value=twoRoots;
         cmd.Parameters.Add("@parent",SqlDbType.BigInt).Value=parent;
         using var r=cmd.ExecuteReader();
-        Need(r.Read()&&r.FieldCount==5,"seed identity");
+        Need(r.Read()&&r.FieldCount==7,"seed identity");
         var seeded=new SeedInfo(contract,SqlInteger.ReadInt64(r,0),parent,SqlInteger.ReadInt64(r,1),
-            SqlInteger.ReadInt64(r,2),SqlInteger.ReadInt64(r,3),r.IsDBNull(4)?null:SqlInteger.ReadInt64(r,4));
+            SqlInteger.ReadInt64(r,2),SqlInteger.ReadInt64(r,3),r.IsDBNull(4)?null:SqlInteger.ReadInt64(r,4),
+            r.IsDBNull(5)?null:SqlInteger.ReadInt64(r,5),r.IsDBNull(6)?null:SqlInteger.ReadInt64(r,6));
+        Need(seeded.Second.HasValue==(siblings || twoRoots) && seeded.OtherParent.HasValue==twoRoots &&
+            seeded.OtherSibling.HasValue==twoRoots,"exact opt-in seed shape");
         Need(!r.Read()&&!r.NextResult(),"ambiguous seed identity");
         return seeded;
     }
@@ -88,7 +109,9 @@ internal static class SqlNamedKpPositionRemovalChecks
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
         var session=Guid.NewGuid();
         long[] targets=seed.Second is long second?[seed.Child,second]:[seed.Child];
-        long[] expectedMembers=seed.Second is long other?[seed.Parent,seed.Child,seed.Sibling,other,seed.Peer]:
+        long[] expectedMembers=seed is {Second:long child,OtherParent:long root,OtherSibling:long sibling}?
+            [seed.Parent,seed.Child,seed.Sibling,root,sibling,child,seed.Peer]:
+            seed.Second is long other?[seed.Parent,seed.Child,seed.Sibling,other,seed.Peer]:
             [seed.Parent,seed.Child,seed.Sibling,seed.Peer];
         T Await<T>(Task<T> task)=>task.WaitAsync(TimeSpan.FromSeconds(90)).GetAwaiter().GetResult();
         var phase="capture";
@@ -118,10 +141,14 @@ internal static class SqlNamedKpPositionRemovalChecks
             var selected=selectedRows[0];
             if(seed.Second is long secondId)
                 Need(selectedRows[1] is {IsSub:true,Qty:2.5m,AreaManual:3.125d} &&
-                    selectedRows[1].Id==secondId && selectedRows[1].ParentPositionId==seed.Parent &&
+                    selectedRows[1].Id==secondId && selectedRows[1].ParentPositionId==(seed.OtherParent??seed.Parent) &&
                     selectedRows[1].Formulas=="""{ "qty":"=5/2" }""" &&
                     before[2].Cells["formulas"].MatchesNative("""{"qty":"=3/2"}""") &&
                     before[2].Cells["area_manual"].MatchesNative(2.125d),"retained and second selected native sibling operands");
+            if(seed.OtherParent is long secondRoot)
+                Need(secondRoot!=seed.Parent && before[3].Parent is null && before[4].Parent==secondRoot &&
+                    before[3].Cells["area_manual"].MatchesNative(2.75d) &&
+                    before[4].Cells["area_manual"].MatchesNative(2.875d),"second surviving root and peer");
             Need(selected.IsSub && selected.ParentPositionId==seed.Parent && selected.SystemId==seed.System &&
                 selected.AreaManual==1.25d && selected.Qty==6m &&
                 selected.Formulas=="""{ "qty":"=2*3", "purchase_price":"=7/2" }""" &&
@@ -164,7 +191,8 @@ internal static class SqlNamedKpPositionRemovalChecks
         RequireJournal(prepared.Intent.OperationId,undo.Intent.OperationId);
         Need(CompareRows(basis.before,Read((conn,tx,ct)=>ReadNative(conn,tx,seed,ct)),compact:false),
             "Undo did not reproduce exact native identity, hierarchy, order and all raw cells");
-        return seed.Second.HasValue?"s1_named_kp_direct_siblings_native_del_own_undo_exact_receipts":
+        return seed.OtherParent.HasValue?"s1_named_kp_two_retained_roots_native_del_own_undo_exact_receipts":
+            seed.Second.HasValue?"s1_named_kp_direct_siblings_native_del_own_undo_exact_receipts":
             "s1_named_kp_direct_child_native_del_own_undo_exact_receipts";
 
         void RequireJournal(params Guid[] ids)
@@ -209,11 +237,12 @@ internal static class SqlNamedKpPositionRemovalChecks
         // nullable FLOATs, raw formulas, text/spacing and imported JSON.
         using var cmd=new SqlCommand("""
             SELECT p.* FROM dbo.positions p
-            WHERE p.system_id=@system OR p.id IN(@parent,@child,@sibling,@peer,@second)
+            WHERE p.system_id=@system OR p.id IN(@parent,@child,@sibling,@peer,@second,@otherRoot,@otherSibling)
             ORDER BY p.[order],p.id;
             """,conn,tx);
         foreach(var (name,value) in new[]{("@system",seed.System),("@parent",seed.Parent),
-            ("@child",seed.Child),("@sibling",seed.Sibling),("@peer",seed.Peer),("@second",seed.Second??seed.Child)})
+            ("@child",seed.Child),("@sibling",seed.Sibling),("@peer",seed.Peer),("@second",seed.Second??seed.Child),
+            ("@otherRoot",seed.OtherParent??seed.Parent),("@otherSibling",seed.OtherSibling??seed.Sibling)})
             cmd.Parameters.Add(name,SqlDbType.BigInt).Value=value;
         using var registration=SqlReadCancellation.Register(cmd,token);
         using var r=SqlReadCancellation.ExecuteReader(cmd,token);
