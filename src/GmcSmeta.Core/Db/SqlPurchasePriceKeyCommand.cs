@@ -686,6 +686,11 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Field = field;
         this.originals = originals;
         Intent = intent;
+        var numericOwner=originals[0].Identity.NumericOwner;
+        if(originals.Any(o=>o.Identity.NumericOwner!=numericOwner) || numericOwner is not null &&
+            (!SqlNoteWriteBaseline.IsIndependentNumericOwner(numericOwner) || materialsPriceClear ||
+             !(IsIndependentSummaryWork || IsOwnedSummarySupplierWorkCost)))
+            throw new SqlWriteDependencyException("Exact company owner is admitted only by the independent Summary work writer.");
         if (clipboardTargets is not null && (fixtureNonce is null || field != SqlPositionNumericField.SalePrice ||
             displayGroup is not null || !RequiresInEstimate || intent.AtomicGroupId is null ||
             !intent.Expectations.Contains(clipboardTargets.Evidence)))
@@ -1048,7 +1053,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             .Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).SelectMany(targets =>
                 SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx, targets, token, budget,
                     readback && markup ? null : Field, includeMarkupCost: markup && !readback,
-                    independentWork: true)).ToArray();
+                    independentWork: true,numericOwner:originals[0].Identity.NumericOwner)).ToArray();
     }
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedMaterialPlanMarkup(string nonce,

@@ -119,7 +119,7 @@ public partial class EstimateView
         internal string Nonce { get; } = nonce;
         internal string Connection { get; } = connection;
         internal List<ScopedCellInput> Accepted { get; } = new();
-        internal PendingIndependentRootProof? PendingRootProof {get;set;}
+        internal AcceptedIndependentRootProof? AcceptedRootProof {get;set;}
         internal HashSet<long>? CompanyRows;
         internal SqlEstimateIdentityCommand.LinkedQuantitySeries? LinkedQuantities;
         internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries;
@@ -340,7 +340,15 @@ public partial class EstimateView
             return new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray());
         if (burst.CompanyRows is {Count:>1}) return null; // no unordered or incomplete company series proof
         if (latest.Any(w => w.Adapter is SqlTotalsArticleCommand or SqlEstimateIdentityCommand)) return null;
-        if (latest.Length == burst.Accepted.Count && !burst.Accepted.Any(a=>a.NumericSuccessor is not null)) return new(document, cells, latest);
+        if (latest.Length == burst.Accepted.Count && !burst.Accepted.Any(a=>a.NumericSuccessor is not null))
+        {
+            // A complete independent prefix already owns one exact receipt per
+            // accepted physical root. Freeze actual submission order instead
+            // of relying on the terminal-target dictionary's enumeration.
+            if(_scopedEstimateIdentity is {} source && CurrentAcceptedRootProof(burst,source,confirmed:true) is not null)
+                return new(document,cells,burst.Accepted.Select(item=>(item.Command.Adapter,item.ConfirmedReceipt!)).ToArray());
+            return new(document, cells, latest);
+        }
         // Final native values cannot prove the intermediate operations. Preserve the
         // complete confirmed FIFO for the feed fence and read only its terminal cells.
         // The adopted warm sale and the КП quantity occupy two different

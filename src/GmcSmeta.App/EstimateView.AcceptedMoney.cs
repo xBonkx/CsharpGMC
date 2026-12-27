@@ -601,7 +601,7 @@ public partial class EstimateView
     private WarmThirdCost? CaptureWarmThirdMaterials(ScopedCellBurst burst,EstimateRow root,Func<bool> owner)
     {
         if(_materialsData is not {Locked:false} data || data.TransportAmount!=burst.Document.Totals.Transport ||
-            !ReferenceEquals(data,_materialsKpPublished) || _materialsKpCounts is not {} counts ||
+            MaterialsWarmNumericPublication(data) is not {} publication ||
             _materialsById.GetValueOrDefault(root.Id) is not {ParentId:null,NativeProcurementId:null,Fact:null,
                 Work:false,IsAreaSummary:false} position || position.SystemId!=root.SystemId ||
             position.Name!=root.Name || position.Unit!=root.Unit || position.Qty!=root.Qty || position.Price!=root.Price ||
@@ -609,13 +609,12 @@ public partial class EstimateView
         var built=_materialsBuilt; var order=_materialsOrderVersion; var sort=_materialsSort;
         var filter=CaptureMaterialsFilter();
         if(filter is not {Query.Length:0,NoCost:false,NoPrice:false,SystemId:null}) return null;
-        bool Owner()=>owner() && _materialsMode=="kp" && _materialsKpContract==_contractId &&
+        bool Owner()=>owner() && _materialsMode=="kp" &&
             !_materialsLoading && !_materialsBusy && !_materialsSearchDirty && !_materialsFilterDeferred &&
             !_materialsViewProjection.IsPending && !_materialsProjection.IsPending && !_materialsSearchProjection.IsPending &&
             !_materialsAggregatePainted && !_materialsAggregateQueued && _materialsSalePreviews.Count==0 &&
             order==_materialsOrderVersion && sort==_materialsSort && filter==CaptureMaterialsFilter() &&
-            ReferenceEquals(data,_materialsData) && ReferenceEquals(data,_materialsKpPublished) &&
-            ReferenceEquals(counts,_materialsKpCounts) && ReferenceEquals(built,_materialsBuilt) &&
+            ReferenceEquals(data,_materialsData) && ReferenceEquals(publication,MaterialsWarmNumericPublication(data)) && ReferenceEquals(built,_materialsBuilt) &&
             ReferenceEquals(position,_materialsById.GetValueOrDefault(root.Id));
         return Owner()?new("materials",Owner):null;
     }
@@ -720,6 +719,7 @@ public partial class EstimateView
         if(!plan && aggregate is null ||
             prior.Row is not MaterialsRow row || row.PositionId!=first.Id || row.IsGroup || row.HasChildren || row.IsSub ||
             _materialsSalePreviews.Count!=1 || _materialsData is not {} data ||
+            MaterialsWarmNumericPublication(data) is not {} publication ||
             _materialsSalePreviews.GetValueOrDefault((row,scalar)) is not {} paint ||
             paint.SettledAfter!=long.MaxValue || paint.Uncertain || paint.SupersededFinancial || !paint.Financial ||
             paint.Batch is not {} batch || !ReferenceEquals(batch.NativeWriter,first.Command) ||
@@ -742,7 +742,7 @@ public partial class EstimateView
         {
             var settled=first.ConfirmedReceipt is not null;
             return owner() && _materialsMode=="kp" && !_materialsBusy && !_materialsLoading && ReferenceEquals(data,_materialsData) &&
-                ReferenceEquals(data,_materialsKpPublished) && ReferenceEquals(data,paint.Snapshot) && ReferenceEquals(built,_materialsBuilt) &&
+                ReferenceEquals(publication,MaterialsWarmNumericPublication(data)) && ReferenceEquals(data,paint.Snapshot) && ReferenceEquals(built,_materialsBuilt) &&
                 order==_materialsOrderVersion && sort==_materialsSort && filter==ExportFilter() && ReferenceEquals(cursor,_scopedMaterialsCursor) &&
                 ReferenceEquals(cursor,_materialsFeedBasis) && same(cursor) && ReferenceEquals(seen,_materialsFeedObserved) && same(seen) &&
                 _materialsRevision==_serverRevision && ReferenceEquals(prior.Grid,MaterialsGrid) &&
@@ -1223,9 +1223,7 @@ public partial class EstimateView
             !source.OwnsRootNumberPreview("work_price",desired))
         { StartupTrace.Mark("warm_work_plan_native_refused_root"); return null; }
 
-        if(_materialsData is not {Locked:false} data || _materialsKpContract!=_contractId ||
-            !ReferenceEquals(data,_materialsKpPublished) || _materialsMode!="kp" || _materialsSort!="kp" ||
-            _materialsKpCounts is not {} counts || !ReferenceEquals(counts.Source,data.Positions) ||
+        if(_materialsData is not {Locked:false} data || MaterialsWarmNumericPublication(data) is not {} publication ||
             _materialsById.Count!=data.Positions.Count || _materialsById.GetValueOrDefault(first.Id) is not
                 {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false,Supplier.Length:0} cost ||
             !SameWarmMaterialPlanNative(burst,source.Source,cost) || MaterialsGrid is not {} grid ||
@@ -1241,7 +1239,7 @@ public partial class EstimateView
         if(_materialsKpRowIndex.Position(first.Id) is not {IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,HasFact:false} row ||
             !ReferenceEquals(row.Source,cost) || !grid.Items.Contains(row))
         { StartupTrace.Mark("warm_work_plan_native_refused_mount"); return null; }
-        var items=grid.ItemsSource; var visit=_materialsFeedVisit; var order=_materialsOrderVersion;
+        var items=grid.ItemsSource; var visit=_materialsFeedVisit; var order=_materialsOrderVersion; var sort=_materialsSort;
         var filter=ExportFilter(); var seen=_materialsFeedObserved; var generation=_cellMoneyGeneration;
         var session=_scopedSession; var queue=_scopedQueue; var original=source.Source;
         bool Basis()=>generation==_cellMoneyGeneration && HasMixedRootDraft(first,allowWaiting:true) &&
@@ -1258,9 +1256,8 @@ public partial class EstimateView
             ReferenceEquals(tab.Grid.ItemsSource,tab.Rows) && _publishedEstimateRevision==_serverRevision &&
             _materialsRevision==_serverRevision && !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
             !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending &&
-            _materialsMode=="kp" && _materialsSort=="kp" && order==_materialsOrderVersion && filter==ExportFilter() &&
-            visit==_materialsFeedVisit && ReferenceEquals(data,_materialsData) && ReferenceEquals(data,_materialsKpPublished) &&
-            ReferenceEquals(counts,_materialsKpCounts) && ReferenceEquals(built,_materialsBuilt) &&
+            _materialsMode=="kp" && sort==_materialsSort && order==_materialsOrderVersion && filter==ExportFilter() &&
+            visit==_materialsFeedVisit && ReferenceEquals(data,_materialsData) && ReferenceEquals(publication,MaterialsWarmNumericPublication(data)) && ReferenceEquals(built,_materialsBuilt) &&
             ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
             ReferenceEquals(matFloor,_scopedMaterialsCursor) && ReferenceEquals(matFloor,_materialsFeedBasis) &&
             ReferenceEquals(seen,_materialsFeedObserved) && (_scopedFeedCursor??floor).IsSameCompletedCheckpoint(floor) &&

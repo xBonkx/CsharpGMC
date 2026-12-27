@@ -43,6 +43,11 @@ internal static class SqlPurchasePriceWriteSql
             throw new ArgumentException("Exact bounded numeric group required.");
         var field = edits[0].Original.Field;
         var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
+        var numericOwner=edits[0].Original.Identity.NumericOwner;
+        if(edits.Any(e=>e.Original.Identity.NumericOwner!=numericOwner) || numericOwner is not null &&
+            (!logicalKey || !recordTerminalGroup || field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) ||
+             !SqlNoteWriteBaseline.IsIndependentNumericOwner(numericOwner)))
+            throw new SqlWriteDependencyException("Exact company work receipt required.");
         var componentNumeric = edits.Any(e => e.Original.Identity.ComponentNumeric);
         if (componentNumeric && (!logicalKey || field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.ManualArea)))
             throw new SqlWriteDependencyException("Component numeric proof requires a reviewed owned logical field.");
@@ -196,6 +201,7 @@ internal static class SqlPurchasePriceWriteSql
             edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null }))
             throw new ArgumentException("Exact owned ordinary Materials root price requires terminal journal proof.");
         using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
+        if(numericOwner is not null)SqlPlainPositionRead.BindCompanyWorkOwner(cmd,numericOwner);
         if (materialFact is not null)
         {
             cmd.Parameters.Add("@mf_id", SqlDbType.BigInt).Value = materialFact.Target.Id;
@@ -338,7 +344,7 @@ internal static class SqlPurchasePriceWriteSql
             intent.Expectations.Any(e => e.Target.Entity == SqlWriteEntity.Contract &&
                 e.Target.Field == "locked" && Equals(e.Expected.Value, false));
         sql.Append(" FROM @actual a ").Append(SqlPlainPositionWriteIdentity.FinalJoin(requireInEstimate,
-            requireUnsigned, edits[0].Original.Identity.Schema32Fixture));
+            requireUnsigned, edits[0].Original.Identity.Schema32Fixture,companyWorkOwner:numericOwner is not null));
         if (materialFact is not null)
             sql.Append(" INNER JOIN dbo.procurement mf WITH (HOLDLOCK) ON mf.id=@mf_id AND mf.position_id=p.id");
         if (materialFact is not null)

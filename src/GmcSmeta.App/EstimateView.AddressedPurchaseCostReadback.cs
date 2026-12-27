@@ -58,8 +58,8 @@ public partial class EstimateView
     }
 
     // The active warm handoff retains the KP as the sole writer. Freeze
-    // this exception only for the two actual confirmed tickets from that
-    // exact source/target visit, never for a passive or predicted cursor.
+    // the whole confirmed reservation prefix from that exact source/target
+    // visit, never a passive or predicted cursor.
     private PassiveFinancialRoot? CaptureConfirmedCrossCostOwner(ScopedCellBurst burst,CellReadback read,
         ScopedFinancialBasis parent,SqlWriteFeedCursor floor)
     {
@@ -70,15 +70,17 @@ public partial class EstimateView
             !ReferenceEquals(parent,burst.FinancialRootBasis) ||
             !ReferenceEquals(parent.Original,read.FinancialRootOriginal) ||
             !ReferenceEquals(burst.Cursor,floor) || !ReferenceEquals(burst.Document,read.Document) ||
-            burst.FinancialReservations is not [var first,var second] || !ReferenceEquals(first,prefix) ||
-            first.Position==second.Position || first.Field is not ("price" or "qty") ||
-            read.Writes.Length!=2 || burst.Accepted is not [var source,var target] ||
-            source.Id!=first.Position || target.Id!=second.Position ||
-            !ReferenceEquals(read.Writes[0].Adapter,source.Command.Adapter) ||
-            !ReferenceEquals(read.Writes[1].Adapter,target.Command.Adapter) ||
-            !ReferenceEquals(read.Writes[0].Receipt,source.ConfirmedReceipt) ||
-            !ReferenceEquals(read.Writes[1].Receipt,target.ConfirmedReceipt) ||
-            !ExactFinancialRootPrefix(burst))return null;
+            !CrossFinancialReservationPrefix(burst,prefix,cross.Target.Mode) ||
+            prefix.Field is not ("price" or "qty") ||
+            burst.FinancialReservations is not {Count:>=2} tickets || read.Writes.Length!=tickets.Count ||
+            burst.Accepted.Count!=tickets.Count || !ExactFinancialRootPrefix(burst))return null;
+        for(int i=0;i<tickets.Count;i++)
+        {
+            var accepted=burst.Accepted[i];var ticket=tickets[i];
+            if(accepted.Id!=ticket.Position || accepted.Field!=ticket.Field ||
+                !ReferenceEquals(read.Writes[i].Adapter,accepted.Command.Adapter) ||
+                !ReferenceEquals(read.Writes[i].Receipt,accepted.ConfirmedReceipt))return null;
+        }
         return cross;
     }
 
@@ -512,7 +514,9 @@ public partial class EstimateView
                     {
                         var operand=planOperands[id];
                         var actual=financialRead!.Operands[id];
-                        if(!SqlPlainPositionRead.SameIdentity(cell.Identity,operand.Plan.Identity))
+                        var expectedIdentity=cell.Identity.NumericOwner is {} numericOwner && IsFinancialPlanningField(field) &&
+                            numericOwner==source.Tab.Original.Identity ? operand.Plan.Identity.WithNumericOwner(numericOwner) : operand.Plan.Identity;
+                        if(!SqlPlainPositionRead.SameIdentity(cell.Identity,expectedIdentity))
                             throw new InvalidDataException("Unproved root numeric owner");
                         if(!IsFinancialPlanningField(field))
                         {

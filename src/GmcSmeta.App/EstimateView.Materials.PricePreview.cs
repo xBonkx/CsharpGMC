@@ -490,8 +490,8 @@ public partial class EstimateView
         OrdinaryEstimateMoneyOwner && _doc.CompanyId is null &&
         !_refreshing && _reloadCancellation is null && !_estimateProjectionPublishing &&
         _publishedEstimateRevision == _serverRevision && _materialsRevision == _serverRevision &&
-        _materialsData is { Locked:false } data && _materialsKpContract == _contractId &&
-        ReferenceEquals(data,_materialsKpPublished) && _materialsById.Count == data.Positions.Count &&
+        _materialsData is { Locked:false } data && MaterialsWarmNumericPublication(data) is not null &&
+        _materialsById.Count == data.Positions.Count &&
         _scopedCursor is { IsPartial:false } owner && _scopedMaterialsCursor is { IsPartial:false } cursor &&
         cursor.IsSameCompletedCheckpoint(owner) && ReferenceEquals(cursor,_materialsFeedBasis) &&
         _materialsFeedObserved?.IsSameCompletedCheckpoint(cursor)==true &&

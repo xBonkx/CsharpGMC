@@ -112,8 +112,15 @@ public partial class EstimateView
         };
     }
 
-    private bool SharedSaleLayout => _temporaryGroupMode == EstimateViewProjection.DocumentOrder &&
-        _temporarySort == EstimateViewProjection.DocumentOrder && !_flatTemporaryView &&
+    // Sorting, search and "Без цены" still display the same physical
+    // models; neither the temporary list nor those projections create groups.
+    private bool UngroupedEstimateLayout =>
+        _temporaryGroupMode == EstimateViewProjection.DocumentOrder && !_flatTemporaryView ||
+        _temporaryGroupMode == "list" && _flatTemporaryView;
+
+    // A cross-tab borrowed display still requires the exact original ordering.
+    private bool SharedSaleLayout => UngroupedEstimateLayout && !_flatTemporaryView &&
+        _temporarySort == EstimateViewProjection.DocumentOrder &&
         !_noPriceTemporaryView && string.IsNullOrWhiteSpace(EstimateSearch.Text);
 
     private SaleCalculation? BeginSaleCalculation(EstimateDocument basis, long id, SqlWritePreparedCommand? command = null) =>

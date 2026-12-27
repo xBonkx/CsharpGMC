@@ -687,6 +687,19 @@ internal static class SqlPlainPositionRead
     internal static readonly string IndependentSummaryWorkReceiptEligibility =
         IndependentRootWithoutProcurement(lockAbsence: false) + " " + ActiveKpArchive + " " + NoAgreementMapping;
 
+    // Same exact owner before/after DML and when opening company work cells.
+    // All existing root/act/stage/archive predicates remain in the caller.
+    internal const string CompanyWorkOwnerPredicate="c.company_id=@workCompany AND c.locked=0 AND sy.stage_sys_src IS NULL AND " +
+        "((c.number COLLATE Latin1_General_100_BIN2=@workNumber COLLATE Latin1_General_100_BIN2 AND DATALENGTH(c.number)=DATALENGTH(@workNumber)) OR " +
+        "(c.number IS NULL AND @workNumber IS NULL))";
+
+    internal static void BindCompanyWorkOwner(SqlCommand command,SqlSectionIdentity owner)
+    {
+        if(!SqlNoteWriteBaseline.IsIndependentNumericOwner(owner))throw new SqlWriteDependencyException("Exact company work owner required.");
+        command.Parameters.Add("@workCompany",SqlDbType.BigInt).Value=owner.CompanyId!.Value;
+        command.Parameters.Add("@workNumber",SqlDbType.NVarChar,-1).Value=(object?)owner.Number??DBNull.Value;
+    }
+
     // ReadCore validates every ordinal, in order, even after an optional overflow.
     // Count actual eligible prefix rows, not requested keys: SQL may omit ineligible rows.
     internal sealed class SupplierOpeningPrefix(int required)
@@ -712,8 +725,10 @@ internal static class SqlPlainPositionRead
         SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
         CancellationToken token, SqlFeedProjectionBudget budget, SqlPositionNumericField? field = null,
         bool allowIneligible = false, bool includeMarkupCost = false, bool allowProcurementFact = false,
-        int? strictOpeningPrefix = null, bool independentWork = false)
+        int? strictOpeningPrefix = null, bool independentWork = false,SqlSectionIdentity? numericOwner=null)
     {
+        if(numericOwner is not null && (!independentWork || !SqlNoteWriteBaseline.IsIndependentNumericOwner(numericOwner) ||
+            targets.Any(t=>t.ContractId!=numericOwner.ContractId)))throw new SqlWriteDependencyException("Exact company work selection required.");
         if (independentWork && strictOpeningPrefix is not null)
             throw new ArgumentException("Independent work price requires its own field and root proof.");
         if (allowProcurementFact && field == SqlPositionNumericField.WorkCost)
@@ -739,17 +754,19 @@ internal static class SqlPlainPositionRead
         }
         var primary = field ?? SqlPositionNumericField.WorkCost;
         var sql = SupplierWorkSql(field,includeMarkupCost,allowProcurementFact,prefix is not null,independentWork:independentWork);
+        if(numericOwner is not null)sql=SplitIndependentIncomingEdges(sql.Replace("c.company_id IS NULL",CompanyWorkOwnerPredicate,StringComparison.Ordinal));
         var rows = ReadCore(conn, tx, targets, sql, (reader, contract, position) =>
         {
             if (prefix is null) budget.ChargeIdentity(reader);
             else if (!prefix.Charge(reader, budget)) return Array.Empty<SqlPurchasePriceOriginal>();
             var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture: true);
+            if(numericOwner is not null)identity=identity.WithNumericOwner(numericOwner);
             SqlWriteValue Native(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal));
             SqlPurchasePriceOriginal Read(int ordinal, SqlPositionNumericField selected, SqlWriteValue? cost = null) =>
                 new(identity, Native(ordinal), SqlWriteValue.From(null), selected, cost);
             return field is null ? SupplierWorkPair(identity,Native(6),Native(11))
                 : new[] { Read(6, primary, includeMarkupCost ? Native(11) : null) };
-        }, prefix is null ? null : Enumerable.Range(0,targets.Count).Select(prefix.Mask).ToArray(), token, allowIneligible);
+        }, prefix is null ? null : Enumerable.Range(0,targets.Count).Select(prefix.Mask).ToArray(), token, allowIneligible,numericOwner:numericOwner);
         return (prefix?.Complete(rows) ?? rows).SelectMany(row => row).ToArray();
     }
 
@@ -1530,12 +1547,13 @@ internal static class SqlPlainPositionRead
     private static IReadOnlyList<T> ReadCore<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, string template,
         Func<SqlDataReader, long, long, T> project, int[]? masks, CancellationToken token = default,
-        bool allowIneligible = false)
+        bool allowIneligible = false,SqlSectionIdentity? numericOwner=null)
     {
         token.ThrowIfCancellationRequested();
         using var command = new SqlCommand { Connection = conn, Transaction = tx };
         command.CommandText = template.Replace("{{targets}}", BindTargets(command, targets, masks))
             .Replace("{{maskColumn}}", masks is null ? "" : ",mask");
+        if(numericOwner is not null)BindCompanyWorkOwner(command,numericOwner);
         token.ThrowIfCancellationRequested();
         using var cancellation = SqlReadCancellation.Register(command, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(command, token);
@@ -1611,7 +1629,7 @@ internal static class SqlPlainPositionRead
         (!before.EstimateScalarOnly || now.Field == before.Field) &&
         now.ComponentNumeric == before.ComponentNumeric &&
         now.ParentId == before.ParentId && now.StageSourceId == before.StageSourceId &&
-        Equals(now.NoteOwner, before.NoteOwner) &&
+        Equals(now.NoteOwner, before.NoteOwner) && Equals(now.NumericOwner,before.NumericOwner) &&
         now.ProtocolEpoch == before.ProtocolEpoch && now.SystemId == before.SystemId && now.ObjectId == before.ObjectId &&
         now.ContractId == before.ContractId && now.PositionId == before.PositionId && now.Form.Equals(before.Form);
 

@@ -20,6 +20,22 @@ public partial class EstimateView
     private MaterialsOrderedPublication? _materialsOrderedPublished;
     private MaterialsKpRowIndex? _materialsOrderedIndex;
 
+    // A literal price loan owns the immutable input rows and totals, not
+    // their presentation order. The exact flat publication (including color
+    // sort) is sufficient when there are no system/group headers to change.
+    // Grouped supplier/same selections do not acquire this scalar witness.
+    private object? MaterialsWarmNumericPublication(CostMaterialsData data)
+    {
+        if (_materialsMode!="kp" || _materialsKpContract!=_contractId ||
+            !ReferenceEquals(data,_materialsData)) return null;
+        if (_materialsSort=="kp")
+            return ReferenceEquals(data,_materialsKpPublished) && _materialsKpCounts is {} grouped &&
+                ReferenceEquals(grouped.Source,data.Positions) ? grouped : null;
+        return _materialsOrderedPublished is {} ordered && ReferenceEquals(ordered.Counts.Source,data.Positions) &&
+            ReferenceEquals(ordered.FlatRowsFor(data,_contractId,_materialsMode,_materialsSort,_materialsOrderVersion,ordered.Counts),
+                _materialsBuilt) ? ordered : null;
+    }
+
     private void RememberMaterialsOrdered(CostMaterialsData? data, MaterialsTileTotals.TotalCounts? counts)
     {
         _materialsOrderedPublished = data is null || counts is null ? null :

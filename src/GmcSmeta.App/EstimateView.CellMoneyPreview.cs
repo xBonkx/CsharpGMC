@@ -55,8 +55,8 @@ public partial class EstimateView
     }
 
     private bool OrdinaryRootSaleCurrent(EstimateDocument snapshot,ScopedCellBurst burst,OrdinaryOpeningRootMoney basis) =>
-        OrdinaryEstimateMoneyOwner && OrdinaryCellMoneyView && _doc.CompanyId is null &&
-        burst is {FinancialRootBasis:null,LinkedPriceSeries:null,CostTabOwner:null,PurchasePair:null} &&
+        OrdinaryEstimateMoneyOwner && PhysicalRootMoneyView && _doc.CompanyId is null &&
+        burst is {FinancialRootBasis:null,LinkedPriceSeries:null,LinkedQuantities:null,CostTabOwner:null,PurchasePair:null} &&
         ReferenceEquals(basis.Projection.Source,snapshot) && ReferenceEquals(basis.Cursor,burst.Cursor) &&
         ReferenceEquals(basis.Cursor,_scopedCursor) && ReferenceEquals(basis.Cells,_scopedCells) &&
         ReferenceEquals(basis.Identity,_scopedEstimateIdentity) && ReferenceEquals(basis.Cursor,_scopedIdentityCursor) &&
@@ -64,7 +64,7 @@ public partial class EstimateView
 
     private bool RootSaleOwner(EstimateDocument snapshot)
     {
-        if(!ReferenceEquals(snapshot,_estimate)||!OrdinaryCellMoneyView||
+        if(!ReferenceEquals(snapshot,_estimate)||!PhysicalRootMoneyView||
             _visibleEstimateMode!="estimate"||!EstimateTablePanel.IsVisible||_detached||
             _serverConflict||_saveError is not null||_scopedUnresolved is not null||
             _scopedCellBurst is not {CostTabOwner:null} burst||
@@ -74,7 +74,7 @@ public partial class EstimateView
             _draftDeleteHiddenIds.Count!=0||_cellMoneyUnknown)return false;
         if(_ordinaryRootSaleBasis is {} plain) return OrdinaryRootSaleCurrent(snapshot,burst,plain);
         if(burst.LinkedQuantities is {} qty)
-            return snapshot.MoneyFromStages && _scopedEstimateFinancial is {} qtyBasis && ReferenceEquals(qtyBasis.LinkedQuantities,qty) &&
+            return OrdinaryCellMoneyView && snapshot.MoneyFromStages && _scopedEstimateFinancial is {} qtyBasis && ReferenceEquals(qtyBasis.LinkedQuantities,qty) &&
                 ReferenceEquals(_scopedIdentityCursor,burst.Cursor) && FinancialBasisCurrent(qtyBasis,burst.Cursor) &&
                 _scopedEstimateIdentity is {} identity && identity.Nonce==burst.Nonce && qtyBasis.Original.Identity==identity.Owner &&
                 _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null} && !snapshot.Locked;
@@ -84,7 +84,8 @@ public partial class EstimateView
         // Only addressed-only linked sales, whose native proof excludes
         // any stage/copy/act DML. Keep the existing linked FIFO and the exact
         // same parent document, financial owner and complete cursor.
-        return _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null} && !snapshot.Locked &&
+        return OrdinaryCellMoneyView &&
+            _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null} && !snapshot.Locked &&
             burst is {FinancialRootBasis:null,LinkedPriceSeries:{RootOnlyPrice:true} series} &&
             (series.IsHistorical?_historicalKpSale:_scopedEstimateFinancial) is {} basis && ReferenceEquals(basis.LinkedPriceSeries,series) &&
             FinancialBasisCurrent(basis,_scopedCursor) && basis.Original.FixtureNonce==_scopedReadNonce;
@@ -277,8 +278,8 @@ public partial class EstimateView
             // prepare their canonical frame on the normal background worker.
             ExactUnchangedMoney? ready=null;
             if(field=="price" && ordinarySale is {} sale && prepared is {PreparedNumber:not null} exact &&
-                snapshot.Rows.Count<=8 && PreparedGroupMoneyReady && OrdinaryCellMoneyView && OrdinaryEstimateMoneyOwner &&
-                _scopedCellBurst is {Accepted:[var accepted],CostTabOwner:null,FinancialRootBasis:null,LinkedPriceSeries:null} burst &&
+                snapshot.Rows.Count<=8 && PreparedGroupMoneyReady && PhysicalRootMoneyView && OrdinaryEstimateMoneyOwner &&
+                _scopedCellBurst is {Accepted:[var accepted],CostTabOwner:null,FinancialRootBasis:null,LinkedPriceSeries:null,LinkedQuantities:null} burst &&
                 ReferenceEquals(snapshot,burst.Document) && ReferenceEquals(burst.Cursor,_scopedCursor) && ScopedCellBurstCurrent(burst) &&
                 accepted.Id==rowId && accepted.Field==field && CurrentMoneyRowIndex?.MountedPosition(rowId)?.Source is {} row &&
                 (uint)row.SortKey<snapshot.Rows.Count && ReferenceEquals(snapshot.Rows[row.SortKey],row) && row.NativeSaleValues?.SalePair is {} raw &&
@@ -585,7 +586,7 @@ public partial class EstimateView
                 if (!PreparedSaleRowsCurrent)
                 {
                     _preparedSaleViewportOnly = false;
-                    var sections = OrdinaryCellMoneyView && draftModels.Length == 0 && deletedDraftIds.Count == 0
+                    var sections = PhysicalRootMoneyView && draftModels.Length == 0 && deletedDraftIds.Count == 0
                         ? CurrentMoneyRowIndex?.CaptureMountedSectionAmounts(snapshot.Rows, result.Rows) : null;
                     if (sections is not null)
                     {
@@ -661,17 +662,20 @@ public partial class EstimateView
     private EstimateRowViewIndex? CurrentMoneyRowIndex => _rowViewIndex is { } index &&
         ReferenceEquals(index.Rows, _rows) ? index : null;
 
-    // ApplyGroupedFilter clears its prepared groups only for the ordinary
-    // document projection. Never infer absence of virtual headers during a
-    // deferred or interrupted projection or a structural preview.
-    private bool OrdinaryCellMoneyView => SharedSaleLayout && _preparedGroups is null &&
+    // In a settled ungrouped view the physical row/section index belongs
+    // to the document, not ItemsSource's order, filter or visible subset.
+    // Never use this for synthetic groups, an interrupted projection or
+    // a structural preview; the linked paths keep their old strict layout.
+    private bool PhysicalRootMoneyView => UngroupedEstimateLayout && _preparedGroups is null &&
         !_searchPending && !_estimateProjectionPublishing && _initialEstimateOpening is null &&
         _deletePreview is null && _movePreview is null && !_inlineStagesOn;
+
+    private bool OrdinaryCellMoneyView => PhysicalRootMoneyView && SharedSaleLayout;
 
     private IEnumerable<EditableEstimateRow> MoneySections() =>
         CurrentMoneyRowIndex?.MountedSections ?? _rows.Where(row => row.IsSystem);
 
-    private IEnumerable<EditableEstimateRow> MoneyVirtualHeaders() => OrdinaryCellMoneyView
+    private IEnumerable<EditableEstimateRow> MoneyVirtualHeaders() => PhysicalRootMoneyView
         ? Enumerable.Empty<EditableEstimateRow>()
         : EstimateGrid.Items.OfType<EditableEstimateRow>().Where(row => row.IsGroup || row.IsTypeHeader);
 

@@ -17,6 +17,9 @@ public sealed class SqlNoteWriteBaseline
     // A native component numeric read is not a customer or cost-text capability.
     internal bool ComponentNumeric { get; }
     internal SqlSectionIdentity? NoteOwner { get; }
+    // Exact company owner of an independent native numeric root. It is not a
+    // text capability, nor the old assumption that company_id is SQL NULL.
+    internal SqlSectionIdentity? NumericOwner { get; }
     internal long? StageSourceId { get; }
     public long ContractId { get; }
     public long PositionId { get; }
@@ -94,13 +97,16 @@ public sealed class SqlNoteWriteBaseline
     }
 
     private SqlNoteWriteBaseline(SqlNoteWriteBaseline original, SqlWriteValue after, string? projectedField = null,
-        bool pairedEstimateNote = false, SqlEstimateIdentityOriginal.Row? confirmedRoot = null)
+        bool pairedEstimateNote = false, SqlEstimateIdentityOriginal.Row? confirmedRoot = null,SqlSectionIdentity? numericOwner=null)
     {
         Schema32Fixture = original.Schema32Fixture;
         EstimateScalarOnly = original.EstimateScalarOnly;
         ComponentNumeric = original.ComponentNumeric;
         NoteOwner = original.NoteOwner; StageSourceId = original.StageSourceId;
+        NumericOwner=numericOwner??original.NumericOwner;
         Field = projectedField is null ? original.Field : RequireTextField(projectedField, Schema32Fixture);
+        if(NumericOwner is not null && (projectedField is not null || confirmedRoot is not null || after.Value is not (null or double)))
+            throw new ArgumentException("Numeric owner cannot authorize a text original.");
         if (ComponentNumeric && (projectedField is not null || after.Value is not null) ||
             pairedEstimateNote && (!EstimateScalarOnly || original.Field != "cost_color" || Field != "note" ||
             original.NoteOwner is not { StageOf: null } || original.StageSourceId is not null) ||
@@ -172,6 +178,7 @@ public sealed class SqlNoteWriteBaseline
 
     internal SqlWriteValue DesiredFromInput(string input)
     {
+        if(NumericOwner is not null)throw new InvalidOperationException("Numeric owner cannot authorize text input.");
         ArgumentNullException.ThrowIfNull(input);
         if (Field is "cost_color" or "cost_note")
         {
@@ -208,6 +215,20 @@ public sealed class SqlNoteWriteBaseline
 
     internal SqlNoteWriteBaseline WithConfirmedValue(SqlWriteValue after) =>
         after.Equals(OriginalNote) ? this : new(this, after);
+
+    internal static bool IsIndependentNumericOwner(SqlSectionIdentity owner)=>owner is
+        {Schema32Fixture:true,Kind:"kp",CompanyId:>0,Locked:false,StageOf:null,
+            AgreementId:null,BaseContractId:null,Form:"" or "kp",AnnexNumber:""};
+
+    internal SqlNoteWriteBaseline WithNumericOwner(SqlSectionIdentity owner)
+    {
+        if(!IsIndependentNumericOwner(owner) || !Schema32Fixture || EstimateScalarOnly || ComponentNumeric ||
+            NoteOwner is not null || NumericOwner is not null && NumericOwner!=owner || Field!="note" ||
+            ParentId is not null || StageSourceId is not null || owner.ContractId!=ContractId || owner.ObjectId!=ObjectId ||
+            owner.ProtocolEpoch!=ProtocolEpoch || !Form.MatchesNative(owner.Form))
+            throw new SqlWriteDependencyException("Exact independent company numeric owner required.");
+        return new(this,SqlWriteValue.From(null),numericOwner:owner);
+    }
 
     // Rebase only the identity values of a confirmed root text receipt.
     // The caller supplies the exact catalog artifact and the checked native rows.
@@ -273,6 +294,12 @@ public sealed class SqlNoteWriteBaseline
 
     internal IEnumerable<SqlWriteExpectation> OwnerDependencies(bool requireUnsigned = true, bool requireUnsignedColor = false)
     {
+        if(NumericOwner is {} numeric)
+        {
+            foreach(var dependency in numeric.Dependencies())yield return dependency;
+            yield return Expected(SqlWriteEntity.Contract,ContractId,"locked",false);
+            yield break;
+        }
         if (NoteOwner is { } owner)
         {
             foreach (var dependency in owner.Dependencies()) yield return dependency;

@@ -99,7 +99,7 @@ public partial class EstimateView
         basis=_scopedEstimateFinancial;
         if(field is not ("price" or "purchase_price" or "qty") || basis is null || _estimate is not {} document ||
             row.IsGroup || row.IsSub || row.IsAreaSummary || row.IsVirtual || row.IsSystem || row.OutOfKp ||
-            row.Source.ParentPositionId is not null || !OrdinaryCellMoneyView || !EstimateTablePanel.IsVisible ||
+            row.Source.ParentPositionId is not null || !PhysicalRootMoneyView || !EstimateTablePanel.IsVisible ||
             !RowViewIndex.ByPositionId.TryGetValue(row.Id,out var displayed) || !ReferenceEquals(displayed,row) ||
             _scopedCells?.Numbers.ContainsKey((row.Id,field))==true ||
             field=="qty" && !NeedsIdentityQuantity(row.Id) ||
@@ -270,7 +270,7 @@ public partial class EstimateView
     {
         basis=_scopedEstimateFinancial;source=_scopedEstimateIdentity;
         return basis is not null && source is not null && !row.IsSystem && !row.IsGroup && !row.IsVirtual && !row.IsSub &&
-            !row.IsAreaSummary && !row.OutOfKp && OrdinaryCellMoneyView && EstimateTablePanel.IsVisible &&
+            !row.IsAreaSummary && !row.OutOfKp && PhysicalRootMoneyView && EstimateTablePanel.IsVisible &&
             RowViewIndex.ByPositionId.TryGetValue(row.Id,out var displayed) && ReferenceEquals(displayed,row) &&
             source.Rows.TryGetValue(row.Id,out var native) && native.System==row.Source.SystemId &&
             row.Source.Name==(native.Name.Value as string??"") && row.Source.Unit==(native.Unit.Value as string??"") &&
@@ -380,9 +380,8 @@ public partial class EstimateView
     private bool DeferHiddenFinancialRootProjection(FinancialReservation ticket)
     {
         if(_financialRootPassive is not {} passive || !passive.Current || _visibleEstimateMode!=passive.Target.Mode ||
-            EstimateTablePanel.IsVisible || passive.Burst.FinancialReservations is not {Count:>=1 and <=2} reservations ||
-            !ReferenceEquals(reservations[0],ticket) || reservations.Count==2 &&
-                (!passive.Active || reservations[1].Position==ticket.Position) ||
+            EstimateTablePanel.IsVisible || !CrossFinancialReservationPrefix(passive.Burst,ticket,passive.Target.Mode) ||
+            passive.Burst.FinancialReservations is not {} reservations || reservations.Count>1 && !passive.Active ||
             TryFinancialRootParentProjection(passive.Burst,ticket) is null)return false;
         passive.Burst.FinancialParentDeferred=true;
         return true;
@@ -536,8 +535,7 @@ public partial class EstimateView
                 session==_scopedSession &&
                 (burst.FinancialReservations?.Count==reservationCount ||
                     state is {Active:true,Prefix:{} prefix,TargetWriterOwner:not null} &&
-                    burst.FinancialReservations is [var first,var second] &&
-                    ReferenceEquals(first,prefix) && first.Position!=second.Position) &&
+                    CrossFinancialReservationPrefix(burst,prefix,target.Mode)) &&
                 ReferenceEquals(identity,_scopedEstimateIdentity) &&
                 ReferenceEquals(rows,EstimateGrid.ItemsSource) &&
                 PassiveFinancialTargetCurrent(burst,target,verifyIdle:state?.PaintAttempted!=true) &&
@@ -568,7 +566,9 @@ public partial class EstimateView
 
     private bool CrossFinancialRootTargetAvailable(ScopedFinancialBasis tab,long id,string field) =>
         CrossFinancialRootOffer(_visibleEstimateMode,tab) is {FinancialRootBasis:{} source,
-            FinancialReservations:[var first]} && first.Position!=id &&
+            FinancialReservations:{Count:>0} tickets,CompanyRows:{} roots} burst &&
+        (_visibleEstimateMode=="materials" || tickets.Count==1) &&
+        CrossFinancialReservationPrefix(burst,tickets[0],_visibleEstimateMode) && !roots.Contains(id) &&
         SameFinancialRootNativeParent(tab,id) &&
         source.FinancialRoots is {} series && series.CanReserve(source.Original,id,field) &&
         series.Operands.TryGetValue(id,out var a) && tab.FinancialRoots!.Operands.TryGetValue(id,out var b) &&
@@ -887,7 +887,7 @@ public partial class EstimateView
     private bool CanAppendFinancialRootInputs(ScopedCellBurst burst,SqlWritePreparedCommand next)
     {
         var roots=next.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position &&
-            c.Target.Field is "price" or "purchase_price" or "qty" or "note" or "cost_note" or "name" or "unit").ToArray();
+            c.Target.Field is "price" or "purchase_price" or "qty" or "work_cost" or "work_sell" or "note" or "cost_note" or "name" or "unit").ToArray();
         return roots is [var root] && CanAppendFinancialRootInputs(burst,next,root.Target.Id,root.Target.Field);
     }
 }

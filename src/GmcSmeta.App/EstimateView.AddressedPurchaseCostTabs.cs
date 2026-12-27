@@ -20,7 +20,7 @@ public partial class EstimateView
     // same incremental proof used by ordinary KP price/quantity previews.
     private sealed record CrossFinancialCostSource(ScopedCellBurst Burst,ScopedFinancialBasis Parent,ScopedFinancialBasis Tab,
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation Ticket,SqlWritePreparedCommand Command,
-        Guid Session,Task<EstimateDeletePreview.RootSaleProjection?> ParentProjection);
+        Guid Session,Task<EstimateDeletePreview.RootSaleProjection?> ParentProjection,string Mode);
 
     private CrossFinancialRootPaint? PrepareCrossFinancialRootPaint(ScopedCellBurst burst,ScopedFinancialBasis tab,string mode)
     {
@@ -36,9 +36,27 @@ public partial class EstimateView
         // One task belongs to the source reservation, not the current tab.
         // Never start a second owner-wide parent fold on warm navigation.
         if(TryFinancialRootParentProjection(burst,ticket) is not {} parentProjection)return null;
-        var source=new CrossFinancialCostSource(burst,parent,tab,ticket,accepted.Command,_scopedSession,parentProjection);
+        var source=new CrossFinancialCostSource(burst,parent,tab,ticket,accepted.Command,_scopedSession,parentProjection,mode);
         if(!CrossFinancialSourceCurrent(source))return null;
         return mode switch {"materials"=>PrepareMaterialsCrossFinancialRootPaint(source),"summary"=>PrepareSummaryCrossFinancialRootPaint(source),_=>null};
+    }
+
+    // The existing FinancialRootSeries owns every actual native reservation.
+    // A displayed warm Materials lane may extend distinct roots, not alter
+    // the same root or acquire an unproved formula/structural writer. The
+    // Summary projection retains its existing bound until its frame is ported.
+    private static bool CrossFinancialReservationPrefix(ScopedCellBurst burst,
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation first,string mode)
+    {
+        if(burst.FinancialRootBasis is not {} parent || parent.FinancialRoots is not {} series ||
+            burst.FinancialReservations is not {Count:>0} tickets ||
+            tickets.Count>(mode=="materials"?SqlWriteQueueMode.MaxPendingCommands:2) ||
+            !ReferenceEquals(tickets[0],first) || burst.CompanyRows is not {} ids ||
+            ids.Count!=tickets.Count || burst.LastFinancialReservation is not {} latest || latest.Count!=tickets.Count)
+            return false;
+        return tickets.All(t=>ids.Contains(t.Position) && ReferenceEquals(latest.GetValueOrDefault(t.Position),t) &&
+            t.Previous is null && series.OwnsReservation(parent.Original,t,null) &&
+            (mode!="materials" || t.Field is ("qty" or "price" or "purchase_price")));
     }
 
     private bool CrossFinancialSourceCurrent(CrossFinancialCostSource source)
@@ -48,11 +66,25 @@ public partial class EstimateView
             !ReferenceEquals(source.Parent,burst.FinancialRootBasis) || !ReferenceEquals(source.Parent,_scopedEstimateFinancial) ||
             !ReferenceEquals(burst.Cursor,_scopedCursor) || source.Session!=_scopedSession ||
             _scopedReadNonce!=burst.Nonce || _serverConflict || _saveError is not null || _scopedUnresolved is not null ||
-            burst.FinancialReservations is not {Count:>=1 and <=2} tickets || !ReferenceEquals(tickets[0],source.Ticket) ||
-            burst.Accepted.Count==0 || !ReferenceEquals(burst.Accepted[0].Command,source.Command))return false;
-        var completion=burst.Accepted[0].Completion;
-        return !completion.IsCompleted || completion.IsCompletedSuccessfully &&
-            SqlWriteReceipt.IsConfirmed(source.Session,source.Command.Intent,completion.Result.ScopedResult);
+            !CrossFinancialReservationPrefix(burst,source.Ticket,source.Mode) ||
+            burst.FinancialReservations is not {} tickets || burst.Accepted.Count==0 || burst.Accepted.Count>tickets.Count ||
+            !ReferenceEquals(burst.Accepted[0].Command,source.Command) || source.Parent.FinancialRoots is not {} series)return false;
+        // Preparation may lag behind the actual Enter reservations. For the
+        // admitted prefix, however, match every typed command to its slot and
+        // every completed SQL operation to its own exact receipt.
+        for(int i=0;i<burst.Accepted.Count;i++)
+        {
+            var accepted=burst.Accepted[i];var ticket=tickets[i];
+            if(accepted.Id!=ticket.Position || accepted.Field!=ticket.Field ||
+                accepted.Command.Adapter is not SqlFinancialGraphCommand graph ||
+                !series.OwnsCommand(graph,source.Parent.Original,ticket.Position,ticket.Field,ticket) ||
+                !PendingOrConfirmedPrice(accepted))return false;
+            if(accepted.Completion.IsCompleted &&
+                (!accepted.Completion.IsCompletedSuccessfully ||
+                 !SqlWriteReceipt.IsConfirmed(source.Session,accepted.Command.Intent,accepted.Completion.Result.ScopedResult) ||
+                 !series.OwnsReceipt(graph,accepted.Completion.Result.ScopedResult!.Receipt!,source.Session)))return false;
+        }
+        return true;
     }
 
     private static bool CrossFinancialAmountMatches(SqlWriteValue? native,decimal? shown,bool nullIsZero) =>
@@ -72,12 +104,25 @@ public partial class EstimateView
     }
 
     private static EstimateDeletePreview.RootSaleProjection? ExtendCrossFinancialParent(CrossFinancialCostSource source,
-        EstimateDeletePreview.RootSaleProjection parent,SqlFinancialGraphCommand.FinancialRootSeries.Reservation ticket)
+        EstimateDeletePreview.RootSaleProjection parent,SqlFinancialGraphCommand.FinancialRootSeries.Reservation ticket,
+        int applied=1,SqlFinancialGraphCommand.FinancialRootSeries.Reservation? appliedLast=null)
     {
-        if(source.Burst.FinancialReservations is not {Count:>=1 and <=2} tickets ||
-            !ReferenceEquals(tickets[0],source.Ticket) || tickets.Count==2 && !ReferenceEquals(tickets[1],ticket) ||
-            ticket.Previous is not null || ticket.Position==source.Ticket.Position || ticket.Position is <=0 or >int.MaxValue ||
-            source.Parent.FinancialRoots?.OwnsReservation(source.Parent.Original,ticket,null)!=true)return null;
+        appliedLast??=source.Ticket;
+        if(!CrossFinancialReservationPrefix(source.Burst,source.Ticket,source.Mode) ||
+            source.Burst.FinancialReservations is not {} tickets || applied<1 || applied>=SqlWriteQueueMode.MaxPendingCommands ||
+            applied>tickets.Count || tickets.Count>applied+1 || !ReferenceEquals(tickets[applied-1],appliedLast) ||
+            tickets.Count==applied+1 && !ReferenceEquals(tickets[applied],ticket) ||
+            tickets.Take(applied).Any(t=>t.Position==ticket.Position) ||
+            ticket.Previous is not null || ticket.Position is <=0 or >int.MaxValue ||
+            !ReferenceEquals(parent.Source,source.Burst.Document) ||
+            parent.Applied!=tickets.Take(applied).Count(t=>t.Field!="purchase_price") ||
+            source.Parent.FinancialRoots is not {} series || !series.OwnsReservation(source.Parent.Original,ticket,null))return null;
+        // Preflight the actual reserved domain footprint before painting an
+        // independent suffix. Its real prepared command is checked again by
+        // CanAppendFinancialRootInputs after the predecessor's own receipt.
+        if(series.ReservationScope(source.Parent.Original,ticket) is not {} scope ||
+            tickets.Take(applied).Any(previous=>series.ReservationScope(source.Parent.Original,previous) is not {} prior ||
+                prior.ConflictsWith(scope)))return null;
         return ticket.Field=="purchase_price"?parent:parent.Append(new EstimateEditPreview.Edit((int)ticket.Position,ticket.Field,ticket.Input)
             {FinancialReservation=ticket});
     }

@@ -45,7 +45,7 @@ internal static class SqlPlainPositionWriteIdentity
     // Final identity witness, not a second admission/read round trip. The existing
     // transaction and domain fences still protect the full dependency graph.
     internal static string FinalJoin(bool requireInEstimate, bool requireUnsigned, bool schema32Fixture,
-        bool compareIdentityText = true) =>
+        bool compareIdentityText = true,bool companyWorkOwner=false) =>
         "JOIN @requested r ON r.id=a.id JOIN dbo.positions p ON p.id=a.id" +
         (requireInEstimate ? " AND ISNULL(p.out_of_kp,0)=0" : "") +
         " AND p.system_id=r.system_id AND p.stage_src IS NULL" +
@@ -56,7 +56,7 @@ internal static class SqlPlainPositionWriteIdentity
         " JOIN dbo.contracts c ON c.id=sy.contract_id AND c.object_id=r.object_id AND " +
         ExactText("form", "after_form", "c") +
         " AND c.kind=N'kp' AND c.stage_of IS NULL AND c.base_contract_id IS NULL" +
-        " AND c.company_id IS NULL AND ISNULL(c.stage_rest,0)=0" +
+        " AND " + (companyWorkOwner?SqlPlainPositionRead.CompanyWorkOwnerPredicate:"c.company_id IS NULL") + " AND ISNULL(c.stage_rest,0)=0" +
         (requireUnsigned ? " AND c.locked=0" : "") +
         (schema32Fixture ? " AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0" : "") +
         " JOIN dbo.objects o ON o.id=c.object_id AND o.archived=0";

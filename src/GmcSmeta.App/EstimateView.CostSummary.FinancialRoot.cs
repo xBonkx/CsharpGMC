@@ -333,7 +333,8 @@ public partial class EstimateView
             _scopedSummaryFinancial is not {} basis || !FinancialBasisCurrent(basis,cursor) ||
             field is null || (label?SummaryCostTabIdentity(row,field) is not {} identity ||
                 !FinancialRootIdentityAvailable(id,"summary",basis,identity,field):
-                _scopedSummaryNumbers?.Numbers.ContainsKey((id,field))==true || !FinancialRootAvailable(id,"summary",basis,field)) ||
+                _scopedSummaryNumbers?.Numbers.GetValueOrDefault((id,field)) is {} held && (!workRate || held.Identity.NumericOwner is null) ||
+                !FinancialRootAvailable(id,"summary",basis,field)) ||
             _scopedSummaryPlans is not {} plans || !plans.TryGetValue(id,out var operand) ||
             basis.FinancialRoots?.Operands.TryGetValue(id,out var proved)!=true || !ReferenceEquals(operand,proved) ||
             _costSummaryData is not {} data || !CostRowPreview.TryGetUniqueById(

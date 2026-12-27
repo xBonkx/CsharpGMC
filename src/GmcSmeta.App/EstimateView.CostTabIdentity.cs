@@ -298,20 +298,18 @@ public partial class EstimateView
             field==OrdinaryRootNoteField(mode)?MixedRootNote(mode,id):null,phase:phase);
     }
 
-    // Private to its original FIFO; staged native proof is never an accepted
-    // edit. The immutable prefix advances only after actual Accepted.Add.
-    private sealed record PendingIndependentRootProof(SqlEstimateIdentityOriginal Source,string Mode,
-        ScopedCells Parent,ScopedCells Local,RootInput.Prefix Prefix)
+    // Owned by the document/cursor and the actual FIFO slots, not the most
+    // recently visited cost tab. The destination proves its own native input;
+    // an already accepted original does not have to exist on that destination.
+    private sealed record AcceptedIndependentRootProof(SqlEstimateIdentityOriginal Source,
+        ScopedCells Parent,RootInput.Prefix Prefix)
     {
-        internal RootInput.Prefix? Offered {get;set;}
+        internal (string Mode,ScopedCells Local,RootInput.Prefix Prefix)? Offered {get;set;}
     }
 
-    private PendingIndependentRootProof? PendingRootProofOwner(ScopedCellBurst burst,SqlEstimateIdentityOriginal source,string mode)
-    {
-        return burst.PendingRootProof is {} proof && burst.CrossNoteSeries is null && burst.SupersededOwnRead is null &&
-            ReferenceEquals(proof.Source,source) && proof.Mode==mode && ReferenceEquals(proof.Parent,_scopedCells) &&
-            ReferenceEquals(proof.Local,PendingRootLocal(mode)) && OrdinaryMixedRootLane(burst,source,mode)?proof:null;
-    }
+    private AcceptedIndependentRootProof? AcceptedRootProofOwner(ScopedCellBurst burst,SqlEstimateIdentityOriginal source) =>
+        burst.AcceptedRootProof is {} proof && ReferenceEquals(proof.Source,source) &&
+        ReferenceEquals(proof.Parent,_scopedCells) && ReferenceEquals(burst.Cursor,_scopedIdentityCursor) ? proof : null;
 
     private ScopedCells? PendingRootLocal(string mode)=>mode switch
     {
@@ -327,18 +325,16 @@ public partial class EstimateView
         return item.ConfirmedReceipt is null;
     }
 
-    private RootInput.Prefix? CurrentPendingRootProof(ScopedCellBurst burst,SqlEstimateIdentityOriginal source,string mode)
+    private RootInput.Prefix? CurrentAcceptedRootProof(ScopedCellBurst burst,SqlEstimateIdentityOriginal source,bool confirmed)
     {
-        if(PendingRootProofOwner(burst,source,mode) is not {} proof || proof.Prefix.Inputs.Count!=burst.Accepted.Count)return null;
+        if(AcceptedRootProofOwner(burst,source) is not {} proof || proof.Prefix.Inputs.Count!=burst.Accepted.Count)return null;
         var index=0;
         foreach(var input in proof.Prefix.Inputs)
         {
-            var item=burst.Accepted[index];
-            // Live state is not memoized: completion, foreign session, stale
-            // receipt or replacement/reordering returns to the full proof.
-            if(item.Completion.IsCompleted || item.ConfirmedReceipt is not null ||
-                !input.MatchesPendingLiteral(source,item.Command,item.Id,MixedRootNumber(mode,item.Id,item.Field)) ||
-                !IndependentRootCurrent(burst,item,input,index++,false))return null;
+            // Every real ticket is still checked, including the exact own
+            // receipt once it finishes. The immutable SQL scope fold is not
+            // rebuilt when a command completes or another tab becomes visible.
+            if(!IndependentRootCurrent(burst,burst.Accepted[index],input,index++,confirmed))return null;
         }
         return proof.Prefix;
     }
@@ -347,31 +343,33 @@ public partial class EstimateView
     {
         using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_retain");
         using var ownerTiming=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_retain_owner");
-        // Only ordinary native distinct literal qty/price, never a loan,
-        // linked/company/group input or any superseded/confirmed read lease.
         if(_scopedEstimateIdentity is not {} source || !OrdinaryMixedRootLane(burst,source,mode) ||
-            burst.CrossNoteSeries is not null || burst.SupersededOwnRead is not null ||
-            item.Field is not ("qty" or "price") || item.Command.Adapter is not SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} ||
-            item.Completion.IsCompleted || item.ConfirmedReceipt is not null || _scopedCells is not {} parent ||
-            PendingRootLocal(mode) is not {} local || MixedRootNumber(mode,item.Id,item.Field) is not {} original)
-        { burst.PendingRootProof=null;return; }
+            _scopedCells is not {} parent || PendingRootLocal(mode) is not {} local)
+        { burst.AcceptedRootProof=null;return; }
         ownerTiming?.Dispose();
+        var preceding=AcceptedRootProofOwner(burst,source);
+        var prior=burst.Accepted.Count==1 ? RootInput.Prefix.Empty :
+            preceding?.Prefix.Inputs.Count==burst.Accepted.Count-1 ? preceding.Prefix : null;
         RootInput.Prefix? next=null;
-        if(burst.Accepted.Count==1)
+        if(prior is not null)
         {
-            // The very first command already owns its real FIFO slot. Capture
-            // the same native evidence used by the full prefix, exactly once.
-            if(IndependentRootInput(source,mode,item.Command,item.Id,item.Field,original) is {} first &&
-                first.MatchesPendingLiteral(source,item.Command,item.Id,original) &&
-                IndependentRootCurrent(burst,item,first,0,false))
-                using(GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_first_scope_fold"))
-                    next=RootInput.Prefix.Empty.Append(first);
+            // Admission still needs the actual command, source and the visible
+            // target's immutable original. Preserve the existing speculative
+            // literal optimization only while that same target owner is held.
+            var original=MixedRootNumber(mode,item.Id,item.Field);
+            if(preceding?.Offered is {} offered && offered.Mode==mode && ReferenceEquals(offered.Local,local) &&
+                offered.Prefix.Inputs.Count==burst.Accepted.Count &&
+                offered.Prefix.Inputs[^1].MatchesPendingLiteral(source,item.Command,item.Id,original))
+                next=offered.Prefix;
+            else if((burst.CrossNoteSeries is {} cross && ReferenceEquals(cross.Origin.Identity,source) &&
+                ReferenceEquals(cross.Target.Command,item.Command) ? cross.Target :
+                IndependentRootInput(source,mode,item.Command,item.Id,item.Field,original)) is {} own)
+                next=prior.Append(own);
         }
-        else if(PendingRootProofOwner(burst,source,mode) is {} previous && previous.Prefix.Inputs.Count+1==burst.Accepted.Count &&
-            previous.Offered is {} offered && offered.Inputs.Count==burst.Accepted.Count &&
-            offered.Inputs[^1].MatchesPendingLiteral(source,item.Command,item.Id,original) &&
-            IndependentRootCurrent(burst,item,offered.Inputs[^1],burst.Accepted.Count-1,false))next=offered;
-        burst.PendingRootProof=next is null?null:new(source,mode,parent,local,next);
+        // Unlike a speculative offer, this proof is installed only after the
+        // actual slot was added to Accepted. SQL may already have completed;
+        // CurrentAcceptedRootProof still requires its positive own receipt.
+        burst.AcceptedRootProof=next is null?null:new(source,parent,next);
     }
 
     // Capture only the current common FIFO's actual commands and originals.
@@ -382,12 +380,14 @@ public partial class EstimateView
         using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_prefix");
         if(_scopedEstimateIdentity is not {} source || !OrdinaryMixedRootLane(burst,source,mode) ||
             burst.SupersededOwnRead is {} lease && (!InputVisitCurrent(lease) || lease.Count<1 || lease.Count>burst.Accepted.Count))return null;
-        if(!confirmed && CurrentPendingRootProof(burst,source,mode) is {} retained)return retained;
+        if(AcceptedRootProofOwner(burst,source) is not null)
+            return CurrentAcceptedRootProof(burst,source,confirmed);
+        // Keep the existing guarded reader for a specialized/older handoff
+        // that did not retain every actual slot. No new permission follows
+        // from the absence of the immutable prefix.
         var inputs=new List<RootInput>(burst.Accepted.Count);
         foreach(var item in burst.Accepted)
         {
-            // The common prefix is source-bound, not destination-bound. A
-            // cross-tab pair retains its actual admitted original for each slot.
             var input=burst.CrossNoteSeries is {} cross
                 ? ReferenceEquals(cross.Origin.Identity,source) && burst.Accepted.Count==2
                     ? ReferenceEquals(cross.Origin.First,item) ? cross.Origin.Native :
@@ -418,19 +418,21 @@ public partial class EstimateView
         using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_can_append");
         if(_scopedEstimateIdentity is not {} source || next.Intent.Changes.LastOrDefault()?.Target is not {Entity:SqlWriteEntity.Position} target ||
             IndependentRootSeries(burst,mode) is not {} prior)return false;
-        var retained=PendingRootProofOwner(burst,source,mode);
+        var retained=AcceptedRootProofOwner(burst,source);
         var owner=ReferenceEquals(retained?.Prefix,prior)?retained:null;
         var original=MixedRootNumber(mode,target.Id,target.Field);
-        if(owner?.Offered is {} offered && offered.Inputs.Count==prior.Inputs.Count+1 &&
-            offered.Inputs[^1].MatchesPendingLiteral(source,next,target.Id,original))return true;
+        var local=PendingRootLocal(mode);
+        if(owner?.Offered is {} offered && offered.Mode==mode && ReferenceEquals(offered.Local,local) &&
+            offered.Prefix.Inputs.Count==prior.Inputs.Count+1 &&
+            offered.Prefix.Inputs[^1].MatchesPendingLiteral(source,next,target.Id,original))return true;
         if(IndependentRootInput(source,mode,next,target.Id,target.Field,original) is not {} input)return false;
         RootInput.Prefix? appended;
         using(GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_suffix_scope_fold"))
             appended=prior.Append(input);
         if(appended is null)return false;
         // Only immutable speculative native proof. The actual slot and current
-        // status are rechecked when it is accepted (or discarded on mismatch).
-        if(owner is not null)owner.Offered=input.MatchesPendingLiteral(source,next,target.Id,original)?appended:null;
+        // destination's original are rechecked when it is accepted.
+        if(owner is not null)owner.Offered=local is not null && input.MatchesPendingLiteral(source,next,target.Id,original)?(mode,local,appended):null;
         return true;
     }
 

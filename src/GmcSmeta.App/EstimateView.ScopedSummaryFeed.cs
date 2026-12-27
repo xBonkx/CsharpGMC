@@ -210,6 +210,14 @@ public partial class EstimateView
         // This is a new, complete graph and native operand set; expired
         // *previous* history cannot disable its own fresh ordinary writer.
         financial = WithFinancialRootSeries(financial, plans, token);
+        if(!locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+            financial is {} company && ReferenceEquals(company.Cursor,cursor) &&
+            SqlNoteWriteBaseline.IsIndependentNumericOwner(company.Original.Identity))
+        {
+            stagedNumbers??=new();
+            AppendCompanySummaryWorkNumbers(conn,tx,nonce,summary,company,stagedNumbers,token);
+            numbers=new(new Dictionary<long,SqlNoteWriteBaseline>(),stagedNumbers,new Dictionary<(long,string),SqlNoteWriteBaseline>());
+        }
         // Native ordinary identity (not only the UI hint) and same completed
         // financial owner are mandatory for the first Totals display loan.
         var displayMetadata=totalsMetadata?.Value is {Locked:false,StageOf:null,FromStages:false,Form:"" or "kp"} metadata &&
@@ -257,6 +265,49 @@ public partial class EstimateView
                 catch (SqlWriteDependencyException) { /* Optional work-only evidence cannot retire the existing Summary snapshot. */ }
             }
         }
+    }
+
+    private static void AppendCompanySummaryWorkNumbers(SqlConnection conn,SqlTransaction tx,string nonce,CostSummaryData summary,
+        ScopedFinancialBasis company,Dictionary<(long,string),SqlScopedNumericCell> numbers,CancellationToken token)
+    {
+        var basis=company.Original;var owner=basis.Identity;
+        if(!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn,tx,SqlPositionFeedFields.WorkCost|SqlPositionFeedFields.WorkSell,token))return;
+        var candidates=summary.Rows.Where(row=>!row.Kids && !numbers.ContainsKey((row.Id,"work_cost")) &&
+            !numbers.ContainsKey((row.Id,"work_sell"))).Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions+1).ToArray();
+        if(candidates.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions)return;
+        SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce,token);
+        var missing=new List<(long ContractId,long PositionId)>();
+        var additional=new Dictionary<(long,string),SqlScopedNumericCell>();
+        try
+        {
+            // Reuse the same Snapshot's existing addressed root proof where
+            // it already owns both native planning values and independent shape.
+            foreach(var row in candidates)
+            {
+                token.ThrowIfCancellationRequested();
+                if(company.FinancialRoots is {} roots && roots.CanReserve(basis,row.Id,"work_cost") &&
+                    roots.CanReserve(basis,row.Id,"work_sell") && roots.Operands.TryGetValue(row.Id,out var operand) &&
+                    operand.WorkCost is {} cost && operand.WorkSell is {} sell && row.NativeCostValues is {} raw &&
+                    raw.MatchesBefore("work_cost",cost) && raw.MatchesBefore("work_sell",sell))
+                {
+                    var identity=operand.Plan.Identity.WithNumericOwner(owner);
+                    additional.Add((row.Id,"work_cost"),new(identity,SqlPositionNumericField.WorkCost,cost,SqlWriteValue.From(null)));
+                    additional.Add((row.Id,"work_sell"),new(identity,SqlPositionNumericField.WorkSell,sell,SqlWriteValue.From(null)));
+                }
+                else missing.Add((owner.ContractId,row.Id));
+            }
+            var budget=new SqlFeedProjectionBudget();
+            // Procurement/fact do not own these cells; only the independent
+            // native owner and link/act/root predicates bound the remaining set.
+            foreach(var chunk in missing.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+            {
+                var native=SqlPlainPositionRead.ReadSummarySupplierWork(conn,tx,chunk,token,budget,allowIneligible:true,
+                    independentWork:true,numericOwner:owner);
+                SqlServerCostSummary.AppendSupplierWorkNumbers(additional,native,owner.ContractId,owner.ProtocolEpoch,token);
+            }
+            foreach(var pair in additional)numbers.Add(pair.Key,pair.Value);
+        }
+        catch(SqlWriteDependencyException) { /* Optional work evidence must not retire the existing Summary. */ }
     }
 
     private static IReadOnlyList<SqlPurchasePriceOriginal> ReadSummarySupplierWorkOpening(SqlConnection conn,SqlTransaction tx,

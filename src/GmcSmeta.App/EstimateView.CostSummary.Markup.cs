@@ -20,9 +20,10 @@ public partial class EstimateView
         original.Graph.Cells[new(SqlWriteEntity.Position, id, "work_sell")].Value is null);
 
     // Both planning scalars were captured by the ordinary native work reader.
-    // Linked/act/company roots lack this admission; keep their graph route.
+    // Linked/act roots lack this admission; keep their graph route. A company
+    // root may carry its own exact native owner instead of a NULL company.
     private bool OrdinarySummaryMarkupPairsReady(IReadOnlyCollection<long> ids,ScopedCells? originals) =>
-        OrdinaryEstimateMoneyOwner && _doc.CompanyId is null &&
+        OrdinaryEstimateMoneyOwner &&
         _scopedSummaryCursor is {IsPartial:false} cursor && originals is not null &&
         _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind)==true &&
         ids.Count is >=1 and <=SqlPurchasePriceKeyCommand.MaxOwnedPositions && ids.Distinct().Count()==ids.Count && ids.All(id=>
@@ -30,6 +31,8 @@ public partial class EstimateView
             originals.Numbers.TryGetValue((id,"work_cost"),out var cost) &&
             sell.ContractId==_contractId && sell.Identity.ObjectId==_objectId && sell.Identity.ProtocolEpoch==cursor.ProtocolEpoch &&
             sell.Identity is {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} &&
+            (_doc.CompanyId is null ? sell.Identity.NumericOwner is null : sell.Identity.NumericOwner is {} owner &&
+                owner.CompanyId==_doc.CompanyId && SqlNoteWriteBaseline.IsIndependentNumericOwner(owner)) &&
             SqlPlainPositionRead.SameIdentity(sell.Identity,cost.Identity));
 
     private static (SqlScopedNumericCell Sell,SqlScopedNumericCell Cost)[] SummaryNativeMarkupPairs(
