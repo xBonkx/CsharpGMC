@@ -62,6 +62,8 @@ try {
     & sqlcmd -S localhost -E -N -b -Q $start; if($LASTEXITCODE){throw 'Extended Events start failed'}; $started=$true
     foreach($name in $variables.Keys){[Environment]::SetEnvironmentVariable($name,$variables[$name],'Process')}
     $proc=Start-Process -FilePath $exe -ArgumentList '--runtime-input-burst-check' -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden -RedirectStandardOutput (Join-Path $path 'runtime.log') -RedirectStandardError (Join-Path $path 'runtime.err') -PassThru
+    # Hold the exact child process handle before it exits (Windows PowerShell can otherwise lose ExitCode).
+    $null=$proc.Handle
     @{Pid=$proc.Id; Database=$db; DatabaseGuid=$guid; Document=$Document; Session=$session; EventFile=$target; PhysicalMixed=($PhysicalMixed -or $env:GMC_INPUT_PHYSICAL_MIXED -eq '1'); PhysicalFinancialRoots=($PhysicalFinancialRoots -or $env:GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS -eq '1'); PhysicalFinancialMixed=($PhysicalFinancialMixed -or $env:GMC_INPUT_PHYSICAL_FINANCIAL_MIXED -eq '1'); PhysicalFinancialSameRoot=($PhysicalFinancialSameRoot -or $env:GMC_INPUT_PHYSICAL_FINANCIAL_SAME_ROOT -eq '1'); PhysicalFinancialActiveCrossNavigation=($PhysicalFinancialActiveCrossNavigation -or $env:GMC_INPUT_FINANCIAL_ACTIVE_CROSS_NAVIGATION -eq '1'); PhysicalFinancialPassiveNavigation=($PhysicalFinancialPassiveNavigation -or $env:GMC_INPUT_FINANCIAL_PASSIVE_NAVIGATION -eq '1'); PhysicalFinancialRepeatField=($PhysicalFinancialRepeatField -or $env:GMC_INPUT_PHYSICAL_FINANCIAL_REPEAT_FIELD -eq '1'); PhysicalDispatcherPhases=($PhysicalDispatcherPhases -or $env:GMC_INPUT_PHYSICAL_DISPATCHER_PHASES -eq '1'); PhysicalNativePhases=($PhysicalNativePhases -or $env:GMC_INPUT_PHYSICAL_NATIVE_PHASES -eq '1'); TimeoutSeconds=$TimeoutSeconds; StartedUtc=[DateTime]::UtcNow.ToString('O')}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $path 'run.json') -Encoding utf8
     if(!$proc.WaitForExit($TimeoutSeconds*1000)){
         $timedOut=$true
@@ -72,7 +74,14 @@ try {
         $proc.WaitForExit()
         "PHYSICAL_TIMEOUT process=$($proc.Id) limit_s=$TimeoutSeconds failure=true" | Add-Content -LiteralPath (Join-Path $path 'runtime.err')
         $exitCode=124
-    }else{$exitCode=$proc.ExitCode}
+    }else{
+        $proc.WaitForExit()
+        $exitCode=$proc.ExitCode
+        if($null -eq $exitCode){
+            $exitCode=125
+            'PHYSICAL_PROCESS_EXIT_UNKNOWN failure=true no_replay=true' | Add-Content -LiteralPath (Join-Path $path 'runtime.err')
+        }
+    }
     @{ExitCode=$exitCode; TimedOut=$timedOut; FinishedUtc=[DateTime]::UtcNow.ToString('O')}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $path 'run-result.json') -Encoding utf8
 } finally {
     foreach($name in $variables.Keys){[Environment]::SetEnvironmentVariable($name,$saved[$name],'Process')}
