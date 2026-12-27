@@ -37,7 +37,7 @@ public partial class EstimateView
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, string kind, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
         CancellationToken token, (bool IsPhysicalStage, bool MoneyFromStages) stageGroupHint, Action<CostMaterialsData>? displayReady = null,
-        bool ordinaryHint=false, bool companyFirstHint=false)
+        bool ordinaryHint=false, bool companyFirstHint=false, MaterialsPaletteLoan? paletteLoan=null)
     {
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
@@ -69,13 +69,20 @@ public partial class EstimateView
         bool rootBudgetExceeded=false;
         var cells = ReadScopedMaterialsCells(conn, tx, nonce, contract, common, cursor, token, materialNoteFallback, out var planLeaf,
             materialRootBudgetExceeded:()=>rootBudgetExceeded=true);
+        // A fresh identical complete checkpoint plus the existing native
+        // article/legal owner and complete material graph fence the loan.
+        // Missing/stale roles simply use the original palette reader.
+        var reusePalette=paletteLoan is {} held && checkpoint.MatchesDisplayFloor(held.Cursor,held.Kinds) &&
+            articles?.LegalOwner==held.Identity && held.Identity.ContractId==contract &&
+            common.Graph is {HasOtherContract:false} paletteGraph && paletteGraph.OwnerId==contract
+            ? held:null;
         var snapshot = new ScopedMaterialsSnapshot(cursor, data, cells, articles, enabledKinds,
             ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token, companyFirstHint), checkpoint.HistoryLost)
         {
             MinimumValidVersion = checkpoint.MinimumValidVersion,
             PlanLeaf = planLeaf,
             CellsRootBudgetExceeded = cells is null && rootBudgetExceeded,
-            Palette = noPaletteCompany ? null : ReadMaterialsPalette(conn, tx, contract, kind, data, cells, cursor, enabledKinds, token, stageGroupHint.IsPhysicalStage),
+            Palette = noPaletteCompany ? null : ReadMaterialsPalette(conn, tx, contract, kind, data, cells, cursor, enabledKinds, token, stageGroupHint.IsPhysicalStage,reusePalette,common.Graph),
             Markup = ReadScopedMaterialsMarkup(common, data, cursor),
             Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, shared: common)
         };

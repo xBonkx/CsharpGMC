@@ -117,7 +117,7 @@ internal static class RuntimeMaterialsPaletteReuseChecks
                         "actual unique Materials palette candidates required");
                     phase="materials_palette";
                     var palette=Measure("materials_palette",()=>Invoke("ReadMaterialsPalette",
-                        conn,tx,Document,"kp",data,materialsCells,cursor,checkpoint.EnabledKinds,ct,false));
+                        conn,tx,Document,"kp",data,materialsCells,cursor,checkpoint.EnabledKinds,ct,false,null,null));
                     Need(palette is not null&&ReferenceEquals(Property<SqlWriteFeedCursor>(palette!,"Cursor"),cursor),
                         "actual palette absent or stale");
                     var fresh=Property<IReadOnlyDictionary<long,SqlNoteWriteBaseline>>(palette!,"Originals");
@@ -164,6 +164,55 @@ internal static class RuntimeMaterialsPaletteReuseChecks
                     });
                     Need(unresolvedRead.Count==unresolvedFresh&&unresolvedRead.All(x=>fresh.TryGetValue(x.Key,out var actual)&&SameField(x.Value,actual))&&
                         fresh.Count==eligible+unresolvedFresh,"missing-only parity differs");
+                    // Exercise the product's exact role matching and budget
+                    // directly against independently read native originals.
+                    phase="product_role";
+                    Need(common.Graph is {HasOtherContract:false},"actual materials graph unavailable");
+                    var graph=common.Graph!;
+                    var nativeBudget=new SqlFeedProjectionBudget();
+                    var borrowedBudget=new SqlFeedProjectionBudget();
+                    int productEligible=0;
+                    foreach(var chunk in candidates.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                        foreach(var pair in SqlPlainPositionRead.ReadSchema32EstimateColors(conn,tx,
+                            chunk.Select(p=>((long)Document,p.Id)).ToArray(),new HashSet<long>(),nativeBudget,ct))
+                        {
+                            var row=candidates.Single(p=>p.Id==pair.Color.PositionId);
+                            if(!estimateColors.TryGetValue(row.Id,out var prior))continue;
+                            bool Fits(SqlNoteWriteBaseline value,SqlSectionIdentity identity,SqlLinkedFinancialGraph.Snapshot basis,CostMaterialsPosition display)=>
+                                (bool)Invoke("MatchesMaterialsPaletteRoot",value,identity,basis,display)!;
+                            if(!Fits(prior,owner,graph,row))continue;
+                            productEligible++;
+                            Invoke("ChargeBorrowedPaletteColor",borrowedBudget,prior);
+                            Need(!Fits(prior,owner with {CompanyId=owner.CompanyId+1},graph,row)&&
+                                !Fits(prior,owner,graph,row with {Name=row.Name+" "})&&
+                                !Fits(prior,owner,graph,row with {Unit=row.Unit+" "})&&
+                                !Fits(prior,owner,graph,row with {CostColor=row.CostColor+" "})&&
+                                !Fits(prior,owner,graph,row with {SystemId=row.SystemId+1})&&
+                                !Fits(prior,owner,graph,row with {IsAreaSummary=true})&&
+                                !Fits(prior,owner,graph,row with {ParentId=row.Id}),"product accepted a wrong owner/root/display");
+                        }
+                    Need(productEligible==eligible&&productEligible==candidates.Length&&borrowedBudget.Bytes==nativeBudget.Bytes,
+                        "product root/raw graph or native budget parity differs");
+                    var sample=candidates[0];var sampleOriginal=estimateColors[sample.Id];
+                    var wrongCells=new Dictionary<SqlWriteTarget,SqlWriteValue>(graph.Cells);
+                    wrongCells[new(SqlWriteEntity.Position,sample.Id,"name")]=SqlWriteValue.From("nonmatching");
+                    var wrongGraph=new SqlLinkedFinancialGraph.Snapshot(graph.OwnerId,wrongCells);
+                    Need(!(bool)Invoke("MatchesMaterialsPaletteRoot",sampleOriginal,owner,wrongGraph,sample)!,
+                        "product accepted wrong raw native name");
+                    phase="product_reader";
+                    var articles=SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,Document,"kp",ct,includeTransportNote:true);
+                    Need(articles.LegalOwner==owner,"actual current Materials article owner differs from exact parent");
+                    var loanType=typeof(EstimateView).GetNestedType("MaterialsPaletteLoan",BindingFlags.NonPublic)
+                        ??throw new InvalidOperationException("Missing product palette loan");
+                    var loan=Activator.CreateInstance(loanType,Members,null,new object?[]{cursor,checkpoint.EnabledKinds,owner,estimateCells},null);
+                    Need(loan is not null&&checkpoint.MatchesDisplayFloor(cursor,checkpoint.EnabledKinds),"complete same checkpoint loan required");
+                    var reused=Measure("materials_palette_product",()=>Invoke("ReadMaterialsPalette",
+                        conn,tx,Document,"kp",data,materialsCells,cursor,checkpoint.EnabledKinds,ct,false,loan,graph));
+                    var reusedOriginals=Property<IReadOnlyDictionary<long,SqlNoteWriteBaseline>>(reused!,"Originals");
+                    Need(reusedOriginals.Count==fresh.Count&&reusedOriginals.All(x=>fresh.TryGetValue(x.Key,out var actual)&&
+                        SameField(x.Value,actual)&&ReferenceEquals(x.Value,estimateColors[x.Key]))&&
+                        ReferenceEquals(Property<SqlWriteFeedCursor>(reused!,"Cursor"),cursor),"product did not retain the exact parent native objects");
+                    Console.WriteLine($"MATERIAL_PALETTE_PRODUCT eligible={productEligible} exact_native_budget={borrowedBudget.Bytes} negative_owner_display_raw=True");
                     phase="terminal";
                     var after=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct);
                     Need(after.Cursor.IsSameCompletedCheckpoint(cursor)&&!after.HistoryLost&&

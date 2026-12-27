@@ -1,4 +1,6 @@
+using System.Windows;
 using System.Windows.Controls;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using Microsoft.Data.SqlClient;
 
@@ -10,12 +12,64 @@ public partial class EstimateView
         IReadOnlyDictionary<long, SqlNoteWriteBaseline> Originals);
     private MaterialsPalette? _scopedMaterialsPalette;
 
+    // One foreground opening/prewarm can borrow the immutable parent map.
+    // No new cache: the normal load/owner publication owns its lifetime.
+    private sealed record MaterialsPaletteLoan(SqlWriteFeedCursor Cursor, IReadOnlySet<string> Kinds,
+        SqlSectionIdentity Identity, ScopedCells Cells);
+
+    private MaterialsPaletteLoan? CaptureMaterialsPaletteLoan()
+    {
+        if (_materialsData is not null || _materialsFeedBasis is not null || _materialsFeedObserved is not null ||
+            _scopedMaterialsPalette is not null || _materialsSupplierPublication is not null ||
+            _scopedReadNonce is not { } nonce || _scopedCursor is not { IsPartial:false } owner ||
+            _scopedFeedKinds is not { } kinds || _estimate is not { } document ||
+            _scopedCells is not { } cells || !ScopedEstimateReady(document) || !CanTransferDocument ||
+            HasScopedCloseBarrier || _reloadAfterAttach || _reloadTimer.IsEnabled ||
+            _scopedWritePending || _scopedCellBurst is not null || _scopedConfirmedReadback is not null ||
+            _scopedUnresolved is not null || HasActiveCostGridEdit() ||
+            Window.GetWindow(this) is not MainWindow main || !main.IsCurrentEstimatePage(_contractId,_objectId,this) ||
+            CleanCompanyMaterialsPrewarmOwner(document,owner,nonce) is not { } identity)
+            return null;
+        return new(owner,kinds,identity,cells);
+    }
+
+    private static bool MatchesMaterialsPaletteRoot(SqlNoteWriteBaseline original, SqlSectionIdentity owner,
+        SqlLinkedFinancialGraph.Snapshot graph, CostMaterialsPosition row)
+    {
+        bool Raw(string field,SqlWriteValue value) =>
+            graph.Cells.TryGetValue(new(SqlWriteEntity.Position,row.Id,field),out var actual) && actual.Equals(value);
+        return row.ParentId is null && !row.IsAreaSummary && original.IsIndependentCompanyRootColor &&
+            original.NoteOwner==owner && original.ProtocolEpoch==owner.ProtocolEpoch &&
+            original.ObjectId==owner.ObjectId && original.ContractId==owner.ContractId &&
+            original.PositionId==row.Id && original.SystemId==row.SystemId &&
+            Raw("name",original.Name) && Raw("unit",original.Unit) &&
+            Raw("system_id",SqlWriteValue.From(row.SystemId)) &&
+            Raw("parent_id",SqlWriteValue.From(null)) && Raw("stage_src",SqlWriteValue.From(null)) &&
+            Raw("out_of_kp",SqlWriteValue.From(false)) &&
+            string.Equals(original.Name.Value as string??"",row.Name,StringComparison.Ordinal) &&
+            string.Equals(original.Unit.Value as string??"",row.Unit,StringComparison.Ordinal) &&
+            string.Equals(original.OriginalNote.Value as string??"",row.CostColor,StringComparison.Ordinal);
+    }
+
+    private static void ChargeBorrowedPaletteColor(SqlFeedProjectionBudget budget,SqlNoteWriteBaseline color)
+    {
+        // Exactly the paired native decoder's identity, color, and owner
+        // text charges; borrowing cannot exceed the optional read's cap.
+        budget.ChargeIdentity(color);
+        budget.Charge(color.OriginalNote);
+        var owner=color.NoteOwner!;
+        foreach(var text in new[]{owner.Form,owner.Kind,owner.AnnexNumber,owner.AgreementVersion,
+            owner.Number,owner.BaseNumber,owner.ParentKind})
+            if(text is not null)budget.Charge(text.Length);
+    }
+
     // Keep the existing Materials palette originals and its signed/group
     // policy untouched. Only missing ordinary unsigned rows use the same
     // owner-aware scalar color read and writer as in the Estimate grid.
     private static MaterialsPalette? ReadMaterialsPalette(SqlConnection conn, SqlTransaction tx,
         int contract, string kind, CostMaterialsData data, ScopedCells? cells, SqlWriteFeedCursor cursor,
-        IReadOnlySet<string> enabledKinds, CancellationToken token, bool isPhysicalStage)
+        IReadOnlySet<string> enabledKinds, CancellationToken token, bool isPhysicalStage,
+        MaterialsPaletteLoan? loan = null, SqlLinkedFinancialGraph.Snapshot? graph = null)
     {
         if (kind != "kp" || isPhysicalStage || data.Locked || cursor.IsPartial ||
             !enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) ||
@@ -28,18 +82,33 @@ public partial class EstimateView
         // Keep the former material-only capability if extra work rows exceed
         // the optional projection budget. Never make an admitted subset look
         // like the complete selection: Capture checks every selected ID.
-        return Read(candidates) ?? (candidates.Any(p => p.Work) ? Read(candidates.Where(p => !p.Work)) : null);
+        return Read(candidates,loan) ??
+            (candidates.Any(p => p.Work) ? Read(candidates.Where(p => !p.Work),loan) : null);
 
-        MaterialsPalette? Read(IEnumerable<CostMaterialsPosition> rows)
+        MaterialsPalette? Read(IEnumerable<CostMaterialsPosition> rows,MaterialsPaletteLoan? reuse)
         {
-            var ids = rows.Select(p => p.Id).Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
-            if (ids.Length is < 1 or > SqlFeedSnapshot.MaxLargeRows) return null;
+            var selection = rows.Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
+            if (selection.Length is < 1 or > SqlFeedSnapshot.MaxLargeRows) return null;
             var budget = new SqlFeedProjectionBudget();
             var originals = new Dictionary<long, SqlNoteWriteBaseline>();
             var missingNotes = new HashSet<long>(); // never fetch customer notes for internal colors
             try
             {
-                foreach (var chunk in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                var unresolved = new List<long>(selection.Length);
+                foreach(var row in selection)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(reuse is not null && graph is not null &&
+                        reuse.Cells.AdditionalText.TryGetValue((row.Id,"cost_color"),out var original) &&
+                        MatchesMaterialsPaletteRoot(original,reuse.Identity,graph,row))
+                    {
+                        ChargeBorrowedPaletteColor(budget,original);
+                        if(!originals.TryAdd(row.Id,original))return null;
+                    }
+                    else unresolved.Add(row.Id);
+                }
+                int borrowed=originals.Count;
+                foreach (var chunk in unresolved.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                     foreach (var pair in SqlPlainPositionRead.ReadSchema32EstimateColors(conn, tx,
                         chunk.Select(id => ((long)contract, id)).ToArray(), missingNotes, budget, token))
                     {
@@ -51,6 +120,7 @@ public partial class EstimateView
                             continue;
                         if (!originals.TryAdd(color.PositionId, color)) return null;
                     }
+                if(borrowed>0)StartupTrace.Sample("materials_palette_parent_reused",borrowed,unresolved.Count);
                 return originals.Count == 0 ? null : new(cursor, originals);
             }
             catch (SqlWriteDependencyException) { return null; }

@@ -1553,6 +1553,7 @@ public partial class EstimateView
         }
         var cleanPrewarm=!force && supplierRetry is null && !prewarm ? TakeCompletedCleanMaterialsPrewarm() : null;
         _materialsCleanPrewarm=null;
+        var paletteLoan=cleanPrewarm is null && !force && supplierRetry is null ? CaptureMaterialsPaletteLoan() : null;
         var expected = _serverRevision;
         var contract = _contractId;
         var connection = _sqlConnectionString;
@@ -1602,6 +1603,7 @@ public partial class EstimateView
                 var displayed = _estimate;
                 var kind = _doc.Kind;
                 var visit = _materialsFeedVisit;
+                var session = _scopedSession;
                 if (_scopedReadNonce != nonce || owner is not { IsPartial: false } || displayed is null) return;
                 var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: displayed.MoneyFromStages);
                 var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,contract,stageGroupHint.MoneyFromStages);
@@ -1616,7 +1618,8 @@ public partial class EstimateView
                 var identityReadback = CaptureCostTabIdentityReadback(materials: true);
                 bool ScopedLoadInvalid() => !CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                     _detached || !OwnerMode() || expected != _serverRevision ||
-                    _scopedReadNonce != nonce ||
+                    _scopedReadNonce != nonce || session != _scopedSession ||
+                    paletteLoan is not null && !ReferenceEquals(paletteLoan.Cells,_scopedCells) ||
                     !MaterialsLoadVisitMatches(visit, _materialsFeedVisit, prewarm,
                         _visibleEstimateMode == "materials" && MaterialsPanel.IsVisible) ||
                     !ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor) ||
@@ -1645,7 +1648,7 @@ public partial class EstimateView
                         SqlServerCostSummary.CanOmitOrdinarySaleOpening(openingSource, nonce, contract, checkpoint);
                     if (omitSale) StartupTrace.Mark("materials_ordinary_sale_opening_known_non_sum_skipped");
                     return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,
-                        source is not null && !checkpoint.HistoryLost && checkpoint.Cursor.IsCompletedContinuationOf(owner) ? OfferSource : null, ordinaryHint && !omitSale, companyFirstHint);
+                        source is not null && !checkpoint.HistoryLost && checkpoint.Cursor.IsCompletedContinuationOf(owner) ? OfferSource : null, ordinaryHint && !omitSale, companyFirstHint, paletteLoan);
                 }, token);
                 if(prewarm && materialsBasis is null && observed is null && _materialsData is null &&
                     _materialsBuilt.Count==0 && MaterialsGrid?.ItemsSource is null && _scopedFeedKinds is {} openingKinds)

@@ -189,6 +189,65 @@ public sealed class MaterialsPrewarmSourceTests
         Assert.Contains("\"The preparation scheduled by a publication must start once the estimate settles\"", check);
     }
 
+    [Fact]
+    public void CompanyPaletteLoanBelongsOnlyToSettledFirstParentPublicationAndExactNativeFloor()
+    {
+        var palette=Source("EstimateView.Materials.Palette.cs");
+        var gate=palette.Split("private MaterialsPaletteLoan? CaptureMaterialsPaletteLoan()")[1]
+            .Split("private static bool MatchesMaterialsPaletteRoot(")[0];
+        foreach(var guard in new[]{"_materialsData is not null","_materialsFeedBasis is not null",
+            "_materialsFeedObserved is not null","_scopedMaterialsPalette is not null",
+            "_materialsSupplierPublication is not null","_scopedCursor is not { IsPartial:false } owner","_scopedFeedKinds",
+            "_scopedCells is not { } cells","!ScopedEstimateReady(document)","!CanTransferDocument",
+            "HasScopedCloseBarrier","_reloadAfterAttach","_reloadTimer.IsEnabled",
+            "_scopedWritePending","_scopedCellBurst is not null","_scopedConfirmedReadback is not null",
+            "_scopedUnresolved is not null","HasActiveCostGridEdit()",
+            "main.IsCurrentEstimatePage(_contractId,_objectId,this)","CleanCompanyMaterialsPrewarmOwner(document,owner,nonce)"})
+            Assert.Contains(guard,gate);
+        Assert.DoesNotContain("ToDictionary",gate);
+        Assert.DoesNotContain("RunOwnedSchema32",gate);
+        var load=Source("EstimateView.Materials.cs");
+        Assert.Contains("cleanPrewarm is null && !force && supplierRetry is null ? CaptureMaterialsPaletteLoan() : null",load);
+        Assert.Contains("_scopedReadNonce != nonce || session != _scopedSession",load);
+        Assert.Contains("!ReferenceEquals(paletteLoan.Cells,_scopedCells)",load);
+        var feed=Source("EstimateView.ScopedMaterialsFeed.cs");
+        Assert.Contains("checkpoint.MatchesDisplayFloor(held.Cursor,held.Kinds)",feed);
+        Assert.Contains("articles?.LegalOwner==held.Identity && held.Identity.ContractId==contract",feed);
+        Assert.Contains("common.Graph is {HasOtherContract:false} paletteGraph && paletteGraph.OwnerId==contract",feed);
+        Assert.Contains("stageGroupHint.IsPhysicalStage,reusePalette,common.Graph)",feed);
+        // Existing poll/readback routes never pass a parent publication.
+        Assert.Contains("companyFirstHint:companyFirstHint) : null",feed);
+        Assert.DoesNotContain("MaterialsPaletteLoan",Source("EstimateView.ScopedMaterialsAckReadback.cs"));
+    }
+
+    [Fact]
+    public void PaletteReuseRetainsRawRootRoleBudgetAndOriginalReaderForEveryUnresolvedCandidate()
+    {
+        var palette=Source("EstimateView.Materials.Palette.cs");
+        var match=palette.Split("private static bool MatchesMaterialsPaletteRoot(")[1]
+            .Split("private static void ChargeBorrowedPaletteColor(")[0];
+        foreach(var guard in new[]{"row.ParentId is null && !row.IsAreaSummary","original.IsIndependentCompanyRootColor",
+            "original.NoteOwner==owner","original.ProtocolEpoch==owner.ProtocolEpoch",
+            "original.ObjectId==owner.ObjectId","original.ContractId==owner.ContractId",
+            "original.PositionId==row.Id","original.SystemId==row.SystemId","Raw(\"name\",original.Name)",
+            "Raw(\"unit\",original.Unit)","Raw(\"system_id\",SqlWriteValue.From(row.SystemId))",
+            "Raw(\"parent_id\",SqlWriteValue.From(null))","Raw(\"stage_src\",SqlWriteValue.From(null))",
+            "Raw(\"out_of_kp\",SqlWriteValue.From(false))","row.CostColor,StringComparison.Ordinal"})
+            Assert.Contains(guard,match);
+        var read=palette.Split("private static MaterialsPalette? ReadMaterialsPalette(")[1]
+            .Split("private bool MaterialsColorSelectionReady(")[0];
+        Assert.Contains("SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Note, token)",read);
+        Assert.Contains("Read(candidates.Where(p => !p.Work),loan)",read);
+        Assert.Contains("rows.Take(SqlFeedSnapshot.MaxLargeRows + 1)",read);
+        Assert.Contains("ChargeBorrowedPaletteColor(budget,original)",read);
+        Assert.Contains("originals.TryAdd(row.Id,original)",read);
+        Assert.Contains("else unresolved.Add(row.Id)",read);
+        Assert.Contains("unresolved.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)",read);
+        Assert.Contains("SqlPlainPositionRead.ReadSchema32EstimateColors(conn, tx,",read);
+        Assert.Equal(1,read.Split("ReadSchema32EstimateColors").Length-1);
+        Assert.Contains("new(cursor, originals)",read);
+    }
+
     private static string File(string path)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
