@@ -115,8 +115,7 @@ public partial class EstimateView
     }
 
     // Current mounted owner only: own work history (Summary), or one
-    // literal independent purchase price history (Materials or Summary)
-    // or a literal sale history (only the exact mounted Materials route).
+    // literal independent purchase or sale price history (Materials or Summary).
     // No forward reservation or historical graph is borrowed.
     private AddressedCostRead? CaptureConfirmedSelectedHistoryRead(ScopedFinancialBasis? parent,SqlWriteFeedCursor? floor,
         (SqlWritePreparedCommand Command,SqlWriteReceipt Receipt,bool HistoryOwnerCurrent)? pending)
@@ -131,7 +130,7 @@ public partial class EstimateView
             _estimate is not {Locked:false} document || document.MoneyFromStages)return null;
         bool summary=_visibleEstimateMode=="summary";
         bool work=IsFinancialPlanningField(change.Target.Field);
-        if(summary ? change.Target.Field=="price" || _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered || !SummaryDisplayOwnerCurrent :
+        if(summary ? _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered || !SummaryDisplayOwnerCurrent :
             work || _visibleEstimateMode!="materials" || _materialsMode!="kp" || _materialsSort!="kp" ||
             ExportFilter() is not {NoCost:false,NoPrice:false,SystemId:null})return null;
         var tab=summary?_scopedSummaryFinancial:_scopedMaterialsFinancial;
