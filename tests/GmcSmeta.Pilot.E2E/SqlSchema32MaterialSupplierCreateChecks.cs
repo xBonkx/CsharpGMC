@@ -311,7 +311,14 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         if(Environment.GetEnvironmentVariable("GMC_COMPANY_SUPPLIER_MIXED")=="1")
             result=result with {MixedHeading=SeedMixedHeading(conn,tx,nonce,result)};
         if(Environment.GetEnvironmentVariable("GMC_MATERIAL_COMPONENT_SUPPLIER_BATCH")=="1")
-            result=result with {ComponentBatch=SeedComponentBatch(conn,tx,nonce,result)};
+        {
+            try { result=result with {ComponentBatch=SeedComponentBatch(conn,tx,nonce,result)}; }
+            catch(SqlException error)
+            {
+                Console.WriteLine($"FAIL component fixture phase=preguard_seed sql_number={error.Number} state={error.State} line={error.LineNumber}");
+                throw;
+            }
+        }
         return result;
     }
 
@@ -402,8 +409,12 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         using var cmd=new SqlCommand("""
             DECLARE @object bigint=(SELECT object_id FROM dbo.contracts WHERE id=@source
                 AND company_id IS NULL AND kind=N'kp' AND locked=0 AND stage_of IS NULL AND base_contract_id IS NULL);
-            DECLARE @supplier bigint=(SELECT id FROM dbo.suppliers WHERE name=N'S1 fixture supplier');
-            IF @object IS NULL OR @supplier IS NULL THROW 51007,'Missing exact component fixture owner or supplier',1;
+            IF @object IS NULL THROW 51007,'Missing exact component fixture owner',1;
+            -- This opt-in seed runs before the surrounding fixture seeds its
+            -- common supplier directory. Create one distinct known original
+            -- supplier now, before all business guards and before WPF.
+            INSERT dbo.suppliers(name) VALUES(@supplierName);
+            DECLARE @supplier bigint=CONVERT(bigint,SCOPE_IDENTITY());
             DECLARE @docs TABLE(id bigint NOT NULL,name nvarchar(255) NOT NULL);
             INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
                 source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
@@ -447,6 +458,7 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
                 FROM @systems s CROSS JOIN @systems l WHERE s.doc=@doc AND l.doc=@linked;
             """,conn,tx);
         cmd.Parameters.Add("@source",SqlDbType.BigInt).Value=seed.OrdinaryHeading.Doc;
+        cmd.Parameters.Add("@supplierName",SqlDbType.NVarChar,255).Value="S1 component fixture supplier "+nonce;
         cmd.Parameters.Add("@title",SqlDbType.NVarChar,100).Value="S1 ordinary component supplier KP "+nonce;
         cmd.Parameters.Add("@baseTitle",SqlDbType.NVarChar,100).Value="S1 linked component base KP "+nonce;
         cmd.Parameters.Add("@linkedTitle",SqlDbType.NVarChar,100).Value="S1 linked component supplier KP "+nonce;
