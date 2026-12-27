@@ -1,0 +1,220 @@
+using System.Collections;
+using System.Data;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using GmcSmeta.App;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App.Checks;
+
+// Exact live-user TVINS company Summary work_sell shape, from a private fresh
+// archive restore. Two genuine direct inputs while the first root is held,
+// then a natural next editor and both own native inverse receipts.
+internal static class RuntimeTvinsSummaryWorkInputChecks
+{
+    internal const string Flag="GMC_INPUT_TVINS_SUMMARY_WORK_ONLY";
+    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1";
+    private const string Database="GmcSmetaPilot_Test_Dot_FinalQA_ContextTvinsWork_20261227A",Deployment="45699ac1ea23435fa21b58792803038f";
+    private static readonly Guid DatabaseGuid=Guid.Parse("cf9e9ca1-86fa-4d15-a707-42c27aa7c26d"),Epoch=Guid.Parse("51a88866-6a12-45c4-954f-8d1c3b56cf49");
+    private const int Document=20066,ObjectId=10016,Positions=1248,Systems=90;
+    private const long A=58123,B=57967,C=57173;
+    private static readonly long[] Targets=[A,B];private static readonly double[] Desired=[123d,234d];
+    private static string AttemptPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        "GMC_S01_Dot_20261225","finalQAContextTvinsWorkA-attempt.json");
+    private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+    private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("TVINS_SUMMARY_WORK: "+why);}
+    internal static void RequireTarget(string catalog,Guid guid,string deployment,Guid epoch,int document)
+    {
+        Need(RunRequested&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&catalog==Database&&guid==DatabaseGuid&&
+            deployment==Deployment&&epoch==Epoch&&document==Document&&!File.Exists(AttemptPath),"exact pristine TVINS archive fixture required; never replay");
+    }
+    private static object? M(object? o,string name)=>o?.GetType().GetField(name,Members)?.GetValue(o)??o?.GetType().GetProperty(name,Members)?.GetValue(o);
+    private static SqlWriteTarget Target(long id,string field="work_sell")=>new(SqlWriteEntity.Position,id,field);
+    private sealed record Native(RuntimeKpPhaseMenuChecks.Native Header,string Procurement,HashSet<long> ExactProcurement);
+    private static Native Read(string cs,string nonce)
+    {
+        var baseline=RuntimeKpPhaseMenuChecks.ReadStandaloneNative(cs,nonce,Database,DatabaseGuid,Epoch,document:Document,objectId:ObjectId,positions:Positions);
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+        var floor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);Need(floor.IsSameCompletedCheckpoint(baseline.Cursor),"graph/procurement snapshot differs");
+        using var cmd=new SqlCommand("""
+            SELECT pr.* FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc ORDER BY pr.position_id,pr.id;
+            SELECT p.id FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id JOIN dbo.procurement pr ON p.id=pr.position_id JOIN dbo.suppliers v ON v.id=pr.supplier_id
+            WHERE s.contract_id=@doc AND p.id IN(@a,@b,@c) AND p.parent_id IS NULL AND p.stage_src IS NULL AND ISNULL(p.out_of_kp,0)=0
+                AND pr.cost_price IS NULL AND NULLIF(v.name,N'') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.positions q WHERE q.parent_id=p.id OR q.stage_src=p.id)
+            ORDER BY p.id;
+            SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations;
+            """,conn,tx);
+        cmd.Parameters.AddWithValue("@doc",Document);cmd.Parameters.AddWithValue("@a",A);cmd.Parameters.AddWithValue("@b",B);cmd.Parameters.AddWithValue("@c",C);
+        using var r=cmd.ExecuteReader();var digest=SqlWriteFingerprint.ComputeEvidence(w=>
+        {
+            w.Write(r.FieldCount);while(r.Read()){w.Write(true);for(int i=0;i<r.FieldCount;i++){w.Write(r.GetName(i));SqlNativeValueWitness.WriteEvidence(w,r,i);}}w.Write(false);
+        });
+        Need(r.NextResult(),"native exact procurement target witness missing");var seen=new HashSet<long>();while(r.Read())Need(seen.Add(r.GetInt64(0)),"duplicate procurement witness");
+        Need(seen.SetEquals([A,B,C])&&r.NextResult()&&r.Read()&&r.GetInt64(0)==baseline.Journal&&!r.Read()&&!r.NextResult(),"exact positive procurement/NULL fact/supplier/independent root proof differs");
+        r.Close();tx.Commit();return new(baseline,digest,seen);
+    }
+    private static string Amount(decimal value)=>Math.Abs(value)>=0.005m?Money.Format(value):"";
+    private static string[] Values(decimal mc,decimal ms,decimal wc,decimal ws,decimal oc=0,decimal os=0)=>
+        [Amount(mc),Amount(ms),Amount(wc),Amount(ws),Amount(mc+wc+oc),Amount(ms+ws+os)];
+    private static string[] Paint(EstimateView.SummaryRow row)=>[row.ShownMoney.Value.MCostText,row.ShownMoney.Value.MSellText,row.ShownMoney.Value.WCostText,
+        row.ShownMoney.Value.WSellText,row.PreviewTotalCostText,row.PreviewTotalSellText];
+    internal static int Run(EstimateView page,string cs,string nonce,int document)
+    {
+        RequireTarget(new SqlConnectionStringBuilder(cs).InitialCatalog,Guid.Parse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID")!),
+            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")!,Guid.Parse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH")!),document);
+        var before=Read(cs,nonce);var graph=before.Header.Graph;
+        Need(before.Header.Journal==0&&graph.Cells[new(SqlWriteEntity.Contract,Document,"smr_mode")].MatchesNative("sum")&&
+            graph.Cells.Keys.Count(k=>k.Entity==SqlWriteEntity.System&&k.Field=="contract_id")==Systems&&graph.Cells[Target(A,"work_cost")].MatchesNative(1300d)&&
+            graph.Cells[Target(B,"work_cost")].MatchesNative(500d)&&new[]{A,B,C}.All(id=>graph.Cells[Target(id)].Value is null),"exact live-user raw NULL originals differ");
+        object? S(string name)=>M(page,name);
+        bool Failed()=>S("_serverConflict") is true||S("_saveError") is not null||S("_scopedUnresolved") is not null||page.HasCellRecovery;
+        bool Ready()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress&&
+            Equals(S("_visibleEstimateMode"),"summary")&&S("SummarySnapshotReady") is true&&S("_scopedCursor") is SqlWriteFeedCursor floor&&
+            S("_scopedSummaryCursor") is SqlWriteFeedCursor summary&&ReferenceEquals(S("_scopedSummaryOwner"),floor)&&summary.IsCompletedContinuationOf(floor);
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(bool undo=true)=>
+            ((IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)S(undo?"_scopedUndo":"_scopedRedo")!).ToArray();
+        string State()=> $"failed={Failed()} ready={Ready()} pending={S("_scopedWritePending")} awaiting={S("_saveAwaitingReadback")} conflict={S("_serverConflict")} undo={History().Length} saveerror={S("_saveError")}";
+        void Wait(string phase,Func<bool> current)
+        {
+            Program.PumpUntil(()=>Failed()||current(),phase);
+            Need(!Failed()&&current(),phase+" "+State()+" no replay");
+        }
+        var session=(Guid)S("_scopedSession")!;Need(!Failed()&&History().Length==0&&History(false).Length==0,"fresh UI history required");
+        ((RadioButton)page.FindName("SummaryModeTab")).IsChecked=true;Wait("open current actual Summary",Ready);
+        var pane=(FrameworkElement)((Border)page.FindName("SummaryPanel")).Child;var grid=(DataGrid)pane.FindName("SummaryGrid");
+        var original=(CostSummaryData)S("_costSummaryData")!;var parent=(EstimateDocument)S("_estimate")!;
+        Need(parent.SmrMode=="sum"&&!parent.MoneyFromStages&&S("_summaryMode") is "kp"&&S("_summarySort") is "kp"&&
+            S("_scopedCursor") is SqlWriteFeedCursor current&&current.IsSameCompletedCheckpoint(before.Header.Cursor)&&
+            new[]{A,B,C}.All(id=>original.Rows.Single(r=>r.Id==id) is {UWsell:null,ProcurementIdentityKnown:true,NativeProcurementId:>0,Fact:false,FactPrice:null,Kids:false,Work:false}),
+            "exact native displayed TVINS work-only rows differ");
+        var frames=new[]{original,SqlServerCostSummary.PreviewCell(original,[A],"w_usell","123"),original};
+        frames[2]=SqlServerCostSummary.PreviewCell(frames[1],[B],"w_usell","234");
+        var column=grid.Columns.Single(c=>c.SortMemberPath=="w_usell");
+        EstimateView.SummaryRow Row(long id)=>grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.Kind=="pos"&&r.PositionId==id&&r.MemberIds.SequenceEqual([id]));
+        bool Gate(long id)=>typeof(EstimateView).GetMethod("SummaryBurstScalarReady",Members)!.Invoke(page,[Row(id),"w_usell",false]) is true;
+        bool NativeGate(long id)=>typeof(EstimateView).GetMethod("CurrentCompanyWorkRoot",Members)?.Invoke(page,[Row(id),"work_sell"]) is CostSummaryRow;
+        Console.WriteLine($"TVINS_WORK_GATE phase=opening A={Gate(A)} B={Gate(B)} C={Gate(C)} proofA={NativeGate(A)} proofB={NativeGate(B)} proofC={NativeGate(C)} {State()}");
+        using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write))JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Document,A,B,C,StartedUtc=DateTime.UtcNow});
+        bool ExactFrame(int count)
+        {
+            var data=frames[count];var amounts=CostSummaryAmounts.Calculate(data);
+            bool rows=Targets.All(id=>{var n=data.Rows.Single(r=>r.Id==id);return Paint(Row(id)).SequenceEqual(Values(n.MCost,n.MSell,n.WCost,n.WSell))&&
+                Row(id).PreviewWorkSellText==SummaryMoneyDisplay.Unit(n.UWsell,false,false).Text;});
+            bool groups=Targets.Select(id=>data.Rows.Single(r=>r.Id==id).SystemId).Distinct().All(sys=>
+            {
+                var group=grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsSystemHeader&&r.SystemId==sys);
+                var members=data.Rows.Where(r=>r.SystemId==sys).ToArray();return Paint(group).SequenceEqual(Values(members.Sum(r=>r.MCost),members.Sum(r=>r.MSell),members.Sum(r=>r.WCost),members.Sum(r=>r.WSell)));
+            });
+            bool total=Paint(grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsTotalRow)).SequenceEqual(Values(amounts.MaterialCost,amounts.MaterialSell,amounts.WorkCost,amounts.WorkSell,amounts.OtherCost,amounts.OtherSell));
+            (string,decimal)[] tiles=[("SummaryTileMatValue",amounts.DocumentMaterialSell),("SummaryTileWorkValue",amounts.WorkSell),("SummaryTileCostValue",amounts.TotalCost),
+                ("SummaryTileSellValue",amounts.DocumentSell),("SummaryTileMatMarginValue",amounts.MaterialMargin),("SummaryTileWorkMarginValue",amounts.WorkMargin)];
+            int painted=tiles.Count(t=>pane.FindName(t.Item1) is TextBlock value&&value.IsVisible&&value.Text==Money.Format(t.Item2));
+            Console.WriteLine($"TVINS_WORK_FRAME count={count} rows={rows} groups={groups} total={total} tiles={painted}/6");return rows&&groups&&total&&painted==6;
+        }
+        TextBox OpenEditor(long id,string first)
+        {
+            var row=Row(id);grid.ScrollIntoView(row,column);grid.UpdateLayout();var cell=ScopedEnterHarness.VisibleCell(grid,row,column)??throw new InvalidOperationException("actual cell not mounted "+id);
+            GridEditingChecks.Click(cell,1);Need(!cell.IsEditing&&ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,column),"single click missed "+id);
+            var typed=GridEditingChecks.TypeAtCell(cell,first);var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
+            Need(typed.Handled&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==first,"first digit refused "+id+" "+State());return editor!;
+        }
+        double Gesture(long id,string text,out double editorMs,long previousEnter=0)
+        {
+            var start=Stopwatch.GetTimestamp();var editor=OpenEditor(id,text[..1]);editorMs=Stopwatch.GetElapsedTime(previousEnter==0?start:previousEnter).TotalMilliseconds;
+            if(text.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor,text[1..]));
+            Need(editor.Text==text,"actual editor composition differs");var row=Row(id);int commits=0;bool cancelled=false;
+            void End(object? _,DataGridCellEditEndingEventArgs args){if(ReferenceEquals(args.Row.Item,row)&&ReferenceEquals(args.Column,column)&&args.EditAction==DataGridEditAction.Commit){commits++;cancelled|=args.Cancel;}}
+            grid.CellEditEnding+=End;var watch=Stopwatch.StartNew();try{ScopedEnterHarness.Enter(grid);}finally{grid.CellEditEnding-=End;}
+            var elapsed=watch.Elapsed.TotalMilliseconds;Need(commits==1&&!cancelled&&GridEditInteraction.EditingCellContent(grid) is null,"Enter not accepted "+id+" "+State());return elapsed;
+        }
+        bool ExactCommand(SqlWritePreparedCommand cmd,int index,bool inverse=false)
+        {
+            return cmd.Adapter is SqlPurchasePriceKeyCommand {RequiresOwnedSummaryWorkJournalProof:true}&&cmd.Intent.Changes is [var change]&&change.Target==Target(Targets[index])&&
+                change.Expected.Equals(SqlWriteValue.From(inverse?Desired[index]:(object?)null))&&change.Desired.Equals(SqlWriteValue.From(inverse?(object?)null:Desired[index]));
+        }
+        SqlWritePreparedCommand[] held=[];
+        bool immediateA=false,immediateBoth=false;
+        try
+        {
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var tx=conn.BeginTransaction(IsolationLevel.Serializable))
+        {
+            try
+            {
+                using var hold=new SqlCommand("""
+                    SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK,ROWLOCK) JOIN dbo.systems s ON s.id=p.system_id
+                    WHERE p.id=@id AND s.contract_id=@doc AND p.parent_id IS NULL AND p.stage_src IS NULL AND ISNULL(p.out_of_kp,0)=0
+                        AND p.work_cost=1300 AND p.work_sell IS NULL;
+                    """,conn,tx);hold.Parameters.AddWithValue("@id",A);hold.Parameters.AddWithValue("@doc",Document);hold.CommandTimeout=5;
+                Need(Convert.ToInt64(hold.ExecuteScalar(),CultureInfo.InvariantCulture)==A,"exact first raw NULL root lock missing");
+                var rowA=Row(A);var enterA=Gesture(A,"123",out var first);long enterReturned=Stopwatch.GetTimestamp();
+                immediateA=rowA.PreviewWorkSellText==SummaryMoneyDisplay.Unit(123m,false,false).Text;
+                var enterB=Gesture(B,"234",out var next,enterReturned); // no Dispatcher pump or native probe between actual A and B
+                immediateBoth=ExactFrame(2);
+                var burst=S("_scopedCellBurst");var accepted=((IEnumerable)M(burst,"Accepted")!).Cast<object>().ToArray();
+                held=accepted.Select(x=>(SqlWritePreparedCommand)M(x,"Command")!).ToArray();
+                Need(held.Length==2&&ExactCommand(held[0],0)&&ExactCommand(held[1],1)&&!held[0].DomainScope.ConflictsWith(held[1].DomainScope)&&
+                    accepted.All(x=>M(x,"Completion") is Task {IsCompleted:false}),"two exact independent native commands not reserved before first ACK");
+                Console.WriteLine($"TVINS_WORK_HELD first_editor_ms={first:F2} enterA_ms={enterA:F2} enterA_to_B_editor_ms={next:F2} enterB_ms={enterB:F2} A_immediate={immediateA} combined_immediate={immediateBoth} pending2=true no_ack=true");
+                // The exact two accepted operations still own their native history;
+                // verify own terminal and both inverses even if immediate paint was red.
+            }
+            finally{tx.Rollback();}
+        }
+        }
+        catch(Exception failure)
+        {
+            // Never repeat a gesture after the marker. Release the holder first,
+            // then allow only an already submitted operation to reach terminal.
+            Console.WriteLine($"TVINS_WORK_GESTURE_REFUSED {failure.Message} {State()}");
+            try
+            {
+                Program.PumpUntil(()=>Failed()||!page.HasUnsettledCacheWrites&&!page.CacheReadOrWriteInProgress,"settle already-submitted operation after refusal; no replay");
+                var terminal=Read(cs,nonce);Console.WriteLine($"TVINS_WORK_REFUSAL_TERMINAL journal={terminal.Header.Journal} rawA={terminal.Header.Graph.Cells[Target(A)].Value} rawB={terminal.Header.Graph.Cells[Target(B)].Value} {State()}");
+            }
+            catch(Exception terminal){Console.WriteLine($"TVINS_WORK_REFUSAL_TERMINAL_UNKNOWN {terminal.Message}; do not replay");}
+            throw;
+        }
+        void NativeImage(int count,long journal)
+        {
+            var actual=Read(cs,nonce);var cells=actual.Header.Graph.Cells;
+            var desired=Targets.Take(count).Select((id,i)=>(Target(id),SqlWriteValue.From(Desired[i]))).ToDictionary(p=>p.Item1,p=>p.Item2);
+            Need(actual.Header.Journal==journal&&actual.Procurement==before.Procurement&&cells.Count==graph.Cells.Count&&
+                graph.Cells.All(p=>cells.TryGetValue(p.Key,out var value)&&value.Equals(desired.TryGetValue(p.Key,out var v)?v:p.Value))&&
+                S("_scopedCursor") is SqlWriteFeedCursor shown&&shown.IsSameCompletedCheckpoint(actual.Header.Cursor),"native work/other graph/procurement or completed cursor differs");
+        }
+        var ops=new HashSet<Guid>();
+        void Receipt((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,int index,bool inverse)
+        {
+            var cmd=step.Command;var receipt=step.Result.Receipt;Need(ExactCommand(cmd,index,inverse)&&ops.Add(cmd.Intent.OperationId)&&
+                SqlWriteReceipt.IsConfirmed(session,cmd.Intent,step.Result)&&receipt is {Changes.Count:1},"exact scalar own work receipt missing");
+            var change=receipt!.Changes.Single();Need(change.Target==Target(Targets[index])&&change.Before.Equals(cmd.Intent.Changes[0].Expected)&&change.After.Equals(cmd.Intent.Changes[0].Desired),"raw NULL/value receipt differs");
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var q=new SqlCommand("SELECT request_hash,receipt_version,outcome,receipt FROM dbo.gmc_write_operations WHERE operation_id=@op AND client_session_id=@session",conn);
+            q.Parameters.AddWithValue("@op",cmd.Intent.OperationId);q.Parameters.AddWithValue("@session",session);using var r=q.ExecuteReader();
+            Need(r.Read()&&((byte[])r.GetValue(0)).SequenceEqual(Convert.FromHexString(cmd.Intent.RequestFingerprint))&&r.GetInt32(1)==SqlWriteReceiptCodec.Version&&r.GetByte(2)==1&&
+                !r.IsDBNull(3)&&SqlWriteReceiptCodec.Decode((byte[])r.GetValue(3),cmd.Intent).Changes.SequenceEqual(receipt.Changes)&&!r.Read(),"durable own work receipt differs");
+        }
+        Wait("both native own work receipts and Summary current",()=>Ready()&&History().Length==2&&History(false).Length==0);
+        for(int i=0;i<2;i++){Need(History()[i].Command.Intent.OperationId==held[i].Intent.OperationId,"actual prepared operation identity changed");Receipt(History()[i],i,false);}
+        NativeImage(2,2);Need(ExactFrame(2),"current settled rows/tiles differ");
+        var nextClock=Stopwatch.StartNew();var draft=OpenEditor(C,"7");double natural=nextClock.Elapsed.TotalMilliseconds;Need(draft.Text=="7"&&grid.CancelEdit(DataGridEditingUnit.Cell),"unsubmitted next editor cancel failed");grid.CancelEdit(DataGridEditingUnit.Row);
+        Wait("natural third editor cancelled with no write",Ready);NativeImage(2,2);
+        Console.WriteLine($"TVINS_WORK_NATURAL_NEXT id={C} first_digit_ms={natural:F2} editor=true no_commit=true");
+        for(int index=1;index>=0;index--)
+        {
+            int left=index;CostTabToolbarChecks.Click((Button)page.FindName("UndoButton"));
+            Wait("actual own work undo",()=>Ready()&&History().Length==left&&History(false).Length==2-left);
+            Receipt(History(false)[^1],index,true);NativeImage(left,4-left);Need(ExactFrame(left),"undo visible frame differs");
+        }
+        Need(ops.Count==4,"exact four durable own forward/inverse operations required");Need(immediateA&&immediateBoth,"row/group/total/six tiles not immediate before held ACK (native own Undo restored)");
+        Console.WriteLine("TVINS_SUMMARY_WORK_RESULT direct2_before_ack=true immediate_dependent_money=true natural_next_editor=true exact_native_NULL_restore=true procurement_unchanged=true receipts=4 pass=True");return 0;
+    }
+}

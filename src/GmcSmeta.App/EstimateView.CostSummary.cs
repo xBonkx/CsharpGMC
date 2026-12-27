@@ -1481,6 +1481,55 @@ public partial class EstimateView
         return matched>0;
     }
 
+    // A company planning rate belongs to the physical root, not its existing
+    // procurement. The work-only native reader already attests independence.
+    // Use this positive exact mounted witness instead of inferring a vacant
+    // purchase-price key (or treating the supplier caption as an owner).
+    private CostSummaryRow? CurrentCompanyWorkRoot(SummaryRow row,string field)
+    {
+        if(field is not ("work_cost" or "work_sell") || _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered ||
+            !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not >0 || _estimate is not {SmrMode:"sum"} ||
+            row is not {Kind:"pos",IsTransport:false,IsWork:false,HasKids:false,IsFact:false,SupplierMixed:false,SupplierGroupKey:null,MemberIds:[var id]} ||
+            row.PositionId!=id || id<=0 || _scopedCursor is not {IsPartial:false} floor ||
+            _scopedSummaryCursor is not {IsPartial:false} cursor || !cursor.IsSameCompletedCheckpoint(floor) ||
+            !ReferenceEquals(_scopedSummaryOwner,floor) || !ReferenceEquals(_summaryFeedBasis,cursor) ||
+            _summaryFeedObserved?.IsCompletedContinuationOf(cursor)!=true ||
+            _scopedSummaryFinancial is not {} financial || !FinancialBasisCurrent(financial,cursor) ||
+            financial.Original.FixtureNonce!=_scopedReadNonce || !ReferenceEquals(_scopedIdentityCursor,floor) ||
+            _scopedEstimateIdentity is not {} identity || identity.Owner!=financial.Original.Identity ||
+            _scopedStructureIdentity!=identity.Owner || identity.Owner.CompanyId!=_doc.CompanyId ||
+            !SqlNoteWriteBaseline.IsIndependentNumericOwner(identity.Owner) ||
+            !identity.Rows.TryGetValue(id,out var root) || root is not {Parent:null,StageSource:null,Outside:false} ||
+            root.Manual.Value is not null || SqlEstimateIdentityOriginal.Summary(root) || identity.HasChildren(id) ||
+            _scopedSummaryNumbers is not {} numbers || !numbers.Numbers.TryGetValue((id,"work_cost"),out var cost) ||
+            !numbers.Numbers.TryGetValue((id,"work_sell"),out var sell) ||
+            cost.Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
+            cost.Identity.NumericOwner!=identity.Owner || !SqlPlainPositionRead.SameIdentity(cost.Identity,sell.Identity) ||
+            cost.Identity.ContractId!=_contractId || cost.Identity.ObjectId!=_objectId || cost.Identity.SystemId!=root.System ||
+            cost.Identity.ProtocolEpoch!=cursor.ProtocolEpoch || !cost.Identity.Name.Equals(root.Name) ||
+            !cost.Identity.Unit.Equals(root.Unit) || !cost.Identity.CatalogId.Equals(root.Catalog) ||
+            cost.FormulaEvidence.Value is not null || sell.FormulaEvidence.Value is not null ||
+            _costSummaryData is not {} data || !CostRowPreview.TryGetUniqueById(SummaryDisplayLookup(data).Rows,id,SqlServerCostSummary.PreviewRowId,out var native) ||
+            native is not {ProcurementIdentityKnown:true,NativeProcurementId:>0,NativeCostValues:{} raw,Fact:false,FactPrice:null,Kids:false,Work:false} ||
+            _scopedSummarySuppliers?.GetValueOrDefault(id) is not {ProcurementId:>0,SupplierId:>0,SupplierName:{Length:>0},NativeInvoiceFact:null} supplier ||
+            !supplier.MatchesPublishedRow(native) || supplier.ObjectId!=_objectId || supplier.SystemId!=root.System ||
+            !cost.Identity.CatalogId.MatchesNative(supplier.CatalogId) || !cost.Identity.Form.MatchesNative(supplier.Form) ||
+            row.SystemId!=native.SystemId || row.Name!=native.Name || row.Unit!=native.Unit || row.SupplierRaw!=native.Supplier ||
+            !raw.MatchesBefore("work_cost",cost.Value) || !raw.MatchesBefore("work_sell",sell.Value) ||
+            row.WorkCostRaw!=SummaryMoneyDisplay.Unit(native.UWcost,false,false).Raw ||
+            row.WorkSellRaw!=SummaryMoneyDisplay.Unit(native.UWsell,false,false).Raw)return null;
+        var graph=financial.Original.Graph.Cells;
+        return graph.TryGetValue(new(SqlWriteEntity.Position,id,"work_cost"),out var graphCost) && graphCost.Equals(cost.Value) &&
+            graph.TryGetValue(new(SqlWriteEntity.Position,id,"work_sell"),out var graphSell) && graphSell.Equals(sell.Value) ? native:null;
+    }
+
+    // Both ordinary and company rows put the same canonical display image on
+    // the existing work-rate prefix. This is display evidence only.
+    private bool SummaryWorkDisplayOwnerCurrent(SummaryRow row,string field,CostSummaryRow post) =>
+        SummarySupplierSelectionDocument ? post.NativeProcurementId is null :
+        CurrentCompanyWorkRoot(row,field) is {} before && post.NativeProcurementId==before.NativeProcurementId &&
+        post.Supplier==before.Supplier && post.Id==before.Id && post.SystemId==before.SystemId;
+
     private bool SummaryBurstScalarReady(SummaryRow row, string column, bool resumingRead = false)
     {
         if(_scopedCellBurst?.CrossNotesJoined==true || _scopedCellBurst?.SummaryGroupLane is not null)return false;
@@ -1522,16 +1571,19 @@ public partial class EstimateView
             _scopedSummaryCursor is not { IsPartial: false } cursor || !cursor.IsCompletedContinuationOf(owner) ||
             _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
             _scopedSummaryNumbers is not { } originals || !originals.Numbers.TryGetValue((id, field), out var source) ||
-            source.GroupMaterialPriceOnly ||
-            _scopedCells is not { } estimateCells ||
-            !estimateCells.Numbers.TryGetValue((id, planning ? "purchase_price" : field), out var basis) ||
+            source.GroupMaterialPriceOnly || _scopedCells is not { } estimateCells ||
+            source.Identity is not { ParentId: null, ComponentNumeric: false } || source.Identity.ProtocolEpoch != cursor.ProtocolEpoch) return false;
+        var companyWork=planning && CurrentCompanyWorkRoot(row,field) is not null;
+        if(!companyWork && (!estimateCells.Numbers.TryGetValue((id, planning ? "purchase_price" : field), out var basis) ||
             planning && (row.SupplierMixed || SingleSummaryWorkSupplier(row, column) is not null ||
                 _scopedSummarySuppliers?.GetValueOrDefault(id) is { IsProcurementAbsent: false }) ||
-            source.Identity is not { ParentId: null, ComponentNumeric: false } || source.Identity.ProtocolEpoch != cursor.ProtocolEpoch ||
             !SqlPlainPositionRead.SameIdentity(source.Identity, basis.Identity) ||
             // КП supplies only the row identity for planning fields; the editable
             // native planning value is the one frozen by this Summary publication.
-            !planning && (!source.Value.Equals(basis.Value) || !source.FormulaEvidence.Equals(basis.FormulaEvidence))) return false;
+            !planning && (!source.Value.Equals(basis.Value) || !source.FormulaEvidence.Equals(basis.FormulaEvidence)))) return false;
+        // A second field on the same procured root needs its own composition
+        // proof. The actual independent next row uses the existing FIFO.
+        if(companyWork && _scopedCellBurst is {} company && company.Accepted.Any(a=>a.Id==id))return false;
         if (_scopedCellBurst is {} transfer && (transfer.CostTabOwner is null || transfer.Arrival is WarmSummaryRoot))
             return field is ("price" or "qty") && WarmSiblingInput(transfer,"summary",resumingRead) is WarmSummaryRoot warm &&
                 WarmSalePeer(transfer,id,source) is {} target && SummarySaleLineMatches(row,target.Source) &&

@@ -208,7 +208,7 @@ public partial class EstimateView
         IReadOnlyList<SqlWritePreparedCommand> series)
     {
         var row=edit.Row;
-        if(!SummarySupplierSelectionDocument || !OrdinaryEstimateMoneyOwner ||
+        if(!OrdinaryEstimateMoneyOwner ||
             _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered || _summaryMissingOn ||
             burst is not {CostTabOwner:not null,Arrival:null,SupersededOwnRead:null,CrossNotesJoined:false} ||
             edit.Data is not {} data || _summaryAggregateBaseline is not {} baseline ||
@@ -220,7 +220,8 @@ public partial class EstimateView
             !IsDirectCostBurstScalarCommand(prepared,id,ScopedSummaryNumericField(edit.Field)!) ||
             series is not [var only] || !ReferenceEquals(only,prepared) ||
             rows.Count!=1 || !rows.TryGetValue(id,out var post) || post.Id!=id ||
-            !post.ProcurementIdentityKnown || post.NativeProcurementId is not null || post.Fact || post.Kids || post.FactPrice is not null ||
+            !post.ProcurementIdentityKnown || post.Fact || post.Kids || post.FactPrice is not null ||
+            !SummaryWorkDisplayOwnerCurrent(row,ScopedSummaryNumericField(edit.Field)!,post) ||
             _summaryMoneyDrafts.Values.Any(d=>ReferenceEquals(d.PriceOwner,row)))return null;
         var grid=SummaryGrid;
         var source=grid.ItemsSource;
@@ -229,7 +230,7 @@ public partial class EstimateView
             ReferenceEquals(burst,_scopedCellBurst)&&ReferenceEquals(burst.Document,_estimate)&&
             ReferenceEquals(burst.Cursor,_scopedCursor)&&ReferenceEquals(data,_costSummaryData)&&
             ReferenceEquals(baseline,_summaryAggregateBaseline)&&ScopedSummaryInlineAdmissionCurrent(edit)&&
-            SummarySupplierSelectionDocument&&OrdinaryEstimateMoneyOwner&&
+            OrdinaryEstimateMoneyOwner&&SummaryWorkDisplayOwnerCurrent(row,ScopedSummaryNumericField(edit.Field)!,post)&&
             !_summaryMissingOn&&_summaryMode=="kp"&&_summarySort=="kp"&&ScopedSummaryUnfiltered&&
             marks.SetEquals(SummaryMissingSelected())&&burst.Accepted.Count(a=>a.Id==id)==1&&
             burst.Accepted.Any(a=>a.Id==id&&ReferenceEquals(a.Command,prepared));
@@ -660,7 +661,7 @@ public partial class EstimateView
     // undo or uncertain result goes through canonical reconciliation instead.
     private bool PaintOrdinaryWorkOnEnter(SummaryProjection baseline,DataGrid grid,SummaryProjectionOptions options,Func<bool> current)
     {
-        if(!OrdinaryEstimateMoneyOwner || !SummarySupplierSelectionDocument || !ScopedSummaryUnfiltered ||
+        if(!OrdinaryEstimateMoneyOwner || !ScopedSummaryUnfiltered ||
             _summaryMode!="kp" || _summarySort!="kp" || _summarySearchDirty || _summaryReadOnlyShape ||
             _summaryConfirmedOrder is not null || _summaryDeferredRows is not null || _summaryLoading || _summaryBusy ||
             _summarySupplierDialogOpen || _summarySearchProjection.IsPending || _summaryProjection.IsPending ||
@@ -679,8 +680,8 @@ public partial class EstimateView
             !ReferenceEquals(draft.Inputs,cmd.Intent.Changes) || draft.Rows.Count!=1 || !draft.Rows.TryGetValue(id,out var post) ||
             row is not {Kind:"pos",IsTransport:false,IsFact:false,HasKids:false,SupplierGroupKey:null,MemberIds:[var member]} ||
             member!=id || row.PositionId!=id || row.SystemId!=post.SystemId || row.IsWork!=post.Work ||
-            !post.ProcurementIdentityKnown || post.NativeProcurementId is not null || post.Fact || post.Kids || post.FactPrice is not null ||
-            !GridSelectionScope.IsCurrentRow(grid,row))return false;
+            !post.ProcurementIdentityKnown || post.Fact || post.Kids || post.FactPrice is not null ||
+            !SummaryWorkDisplayOwnerCurrent(row,last.Field,post) || !GridSelectionScope.IsCurrentRow(grid,row))return false;
         var missing=_summaryMissingIndex;var prior=n==1?null:_ordinaryWorkFrame;
         if(n>1 && (prior is null || !ReferenceEquals(prior.Burst,burst) || !ReferenceEquals(prior.Baseline,baseline) ||
             !ReferenceEquals(prior.Missing,missing) || prior.Prefix.Length!=n-1 ||
