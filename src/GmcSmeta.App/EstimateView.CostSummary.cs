@@ -2008,6 +2008,7 @@ public partial class EstimateView
 
     private bool SummaryCellAllowed(SummaryRow row, string column)
     {
+        using var phase=SummaryGrid is {} grid?GridEditInteraction.MeasureInputPhase(grid,"summary_cell_allowed"):null;
         if (_estimate is not { } estimate || !SummaryRowMounted(row) || SummaryKnownDerivedArea(row,column)) return false;
         if (column == "supplier" && (row.MemberIds.Length == 0 || row.MemberIds.Any(id => id <= 0))) return false;
         if (!SummaryCommandPolicy.CanEdit(row.Kind, column, row.IsTransport, row.IsWork,
@@ -2433,6 +2434,7 @@ public partial class EstimateView
 
     internal void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
+        using var phase=sender is DataGrid grid?GridEditInteraction.MeasureInputPhase(grid,"summary_beginning_edit"):null;
         if (_mixedSummaryDraft is { Suspended: true, Reopening: false } parked) parked.Interrupted=true;
         _scopedSummaryInlineEdit = null;
         var column = SummaryColumnKey(e.Column);
@@ -2509,6 +2511,7 @@ public partial class EstimateView
     private ScopedSummaryInlineEdit? CaptureSummaryEdit(SummaryRow row, DataGridColumn gridColumn,
         string nonce, SqlWriteFeedCursor cursor, SqlWriteFeedCursor owner, SqlWriteFeedCursor observed)
     {
+        using var phase=SummaryGrid is {} grid?GridEditInteraction.MeasureInputPhase(grid,"summary_capture_edit"):null;
         var column = SummaryColumnKey(gridColumn);
         var identityTextField = ScopedSummaryIdentityTextField(column);
         var identityTextOriginal = identityTextField is not null ? ScopedSummaryIdentityTextOriginal(row) : null;

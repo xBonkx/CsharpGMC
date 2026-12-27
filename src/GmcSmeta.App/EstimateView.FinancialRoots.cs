@@ -337,19 +337,29 @@ public partial class EstimateView
         ScopedFinancialBasis basis,SqlEstimateIdentityOriginal source,Func<bool>? owner=null,
         Func<SqlWritePreparedCommand,Action<PendingCellOutcome>?>? paint=null,Func<bool>? editorCurrent=null)
     {
-        if(editorCurrent?.Invoke()==false || owner?.Invoke()==false)return false;
+        var grid=row switch{EditableEstimateRow=>EstimateGrid,MaterialsRow=>MaterialsGrid,SummaryRow=>SummaryGrid,_=>null};
+        IDisposable? Phase(string name)=>grid is null?null:GridEditInteraction.MeasureInputPhase(grid,name);
+        using var total=Phase("financial_identity_submit_total");
+        using(Phase("financial_identity_owner_current"))
+            if(editorCurrent?.Invoke()==false || owner?.Invoke()==false)return false;
         try
         {
-            var first=ConfirmedCompanyRootFirst(_scopedCellBurst,id);
-            var text=first?.Command.Adapter is SqlFinancialGraphCommand?
-                SqlEstimateIdentityCommand.CreateAfterConfirmedCompanyNumber(source,basis.Original,basis.FinancialRoots!,id,field,input,
-                    Guid.NewGuid(),_scopedSession,first.Command,first.Completion.Result.ScopedResult!):
-                SqlEstimateIdentityCommand.CreateFinancialRootText(source,basis.Original,basis.FinancialRoots!,id,field,input,Guid.NewGuid(),_scopedSession);
+            ScopedCellInput? first;
+            using(Phase("financial_identity_first_lookup"))first=ConfirmedCompanyRootFirst(_scopedCellBurst,id);
+            SqlEstimateIdentityCommand text;
+            using(Phase("financial_identity_create_typed"))
+                text=first?.Command.Adapter is SqlFinancialGraphCommand?
+                    SqlEstimateIdentityCommand.CreateAfterConfirmedCompanyNumber(source,basis.Original,basis.FinancialRoots!,id,field,input,
+                        Guid.NewGuid(),_scopedSession,first.Command,first.Completion.Result.ScopedResult!):
+                    SqlEstimateIdentityCommand.CreateFinancialRootText(source,basis.Original,basis.FinancialRoots!,id,field,input,Guid.NewGuid(),_scopedSession);
             if(text.Intent.Changes.All(c=>c.Expected.Equals(c.Desired)))return true;
-            if(!CompanyLabelCurrent(_scopedCellBurst,basis,source,id,field,text))return _scopedCellBurst is null?null:false;
-            var prepared=SqlWriteExecutor.Prepare(text.Intent,text);
-            return QueueCompanyRow(row,id,name,input,basis,null,owner,paint is null?null:()=>paint(prepared),
-                financialField:field,financialEditorCurrent:editorCurrent,financialText:prepared);
+            using(Phase("financial_identity_label_current"))
+                if(!CompanyLabelCurrent(_scopedCellBurst,basis,source,id,field,text))return _scopedCellBurst is null?null:false;
+            SqlWritePreparedCommand prepared;
+            using(Phase("financial_identity_prepare"))prepared=SqlWriteExecutor.Prepare(text.Intent,text);
+            using(Phase("financial_identity_enqueue"))
+                return QueueCompanyRow(row,id,name,input,basis,null,owner,paint is null?null:()=>paint(prepared),
+                    financialField:field,financialEditorCurrent:editorCurrent,financialText:prepared);
         }
         catch(Exception ex){SetStatus(ex.Message,true);return false;}
     }
