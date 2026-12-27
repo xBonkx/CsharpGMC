@@ -93,17 +93,25 @@ internal static class CompanySupplierMenuChecks
                 grid.Dispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
                 return opened?.Items.OfType<MenuItem>().SingleOrDefault(i=>i.Header?.ToString()?.StartsWith("Назначить поставщика",StringComparison.Ordinal)==true);
             }
-            Dictionary<long,NativeRow> Native()
+            // The fixture is tiny, but a sort of all wide native LOB columns
+            // on a large pilot database can demand an unrelated memory grant.
+            // Read ALL document rows under the exact document join; sort the
+            // completed result in memory, never trim the peer or target set.
+            const int ReadTimeoutSeconds=5;
+            Dictionary<long,NativeRow> Native(string phase)
             {
+                Console.WriteLine($"PHASE {phase}: exact native document read start");
                 using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
                 using var cmd=new SqlCommand("""
                     SELECT p.id,pr.id,pr.supplier_id,p.purchase_price,p.qty,p.price,pr.source,p.name,p.unit,
                         pr.cost_price,pr.stage,pr.order_ref,pr.invoice_ref,pr.paid_date,pr.due_date,pr.responsible,
                         pr.replacement,pr.direct_to_site,pr.note,pr.buy_name,pr.updated_at,pr.updated_by,p.catalog_item_id
-                    FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
-                    LEFT JOIN dbo.procurement pr ON pr.position_id=p.id WHERE sy.contract_id=@doc ORDER BY p.id
-                    """,conn);
-                cmd.Parameters.AddWithValue("@doc",document);using var r=cmd.ExecuteReader();
+                    FROM dbo.systems sy JOIN dbo.positions p ON p.system_id=sy.id
+                    LEFT JOIN dbo.procurement pr ON pr.position_id=p.id WHERE sy.contract_id=@doc
+                    OPTION (FORCE ORDER, LOOP JOIN, MAXDOP 1)
+                    """,conn){CommandTimeout=ReadTimeoutSeconds};
+                cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=document;
+                using var r=cmd.ExecuteReader();
                 var result=new Dictionary<long,NativeRow>();
                 while(r.Read()){
                     long? L(int i)=>r.IsDBNull(i)?null:Convert.ToInt64(r.GetValue(i));
@@ -117,40 +125,89 @@ internal static class CompanySupplierMenuChecks
                     result.Add(id,new(L(1),L(2),D(3),D(4),D(5),S(6),S(7),S(8),D(9),S(10),S(11),S(12),T(13),T(14),
                         S(15),S(16),B(17),S(18),S(19),peer?T(20):null,peer?S(21):null,L(22)));
                 }
-                return result;
-            }
-            long Journal()
-            {
-                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
-                using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations",conn);
-                return Convert.ToInt64(cmd.ExecuteScalar());
+                Console.WriteLine($"PHASE {phase}: exact native document read complete rows={result.Count}");
+                return result.OrderBy(p=>p.Key).ToDictionary(p=>p.Key,p=>p.Value);
             }
             var session=(Guid)M(page,"_scopedSession")!;
             Need(session!=Guid.Empty,"exact WPF owner session missing");
-            long OwnAppliedJournal()
+            (long Total,long OwnApplied) Journal()
             {
                 using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
-                using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations WHERE client_session_id=@session AND outcome=1",conn);
-                cmd.Parameters.AddWithValue("@session",session);return Convert.ToInt64(cmd.ExecuteScalar());
+                using var cmd=new SqlCommand("""
+                    SELECT COUNT_BIG(*),COUNT_BIG(CASE WHEN client_session_id=@session AND outcome=1 THEN 1 END)
+                    FROM dbo.gmc_write_operations OPTION (MAXDOP 1)
+                    """,conn){CommandTimeout=ReadTimeoutSeconds};
+                cmd.Parameters.Add("@session",SqlDbType.UniqueIdentifier).Value=session;
+                using var r=cmd.ExecuteReader();Need(r.Read(),"journal counters missing");
+                var result=(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1));
+                Need(!r.Read()&&!r.NextResult(),"ambiguous journal counters");return result;
             }
-            Dictionary<long,string> DirectorySnapshot()
+            Dictionary<long,string> DirectorySnapshot(string phase)
             {
+                Console.WriteLine($"PHASE {phase}: exact directory read start");
                 using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
-                using var cmd=new SqlCommand("SELECT id,name FROM dbo.suppliers ORDER BY id",conn);
+                using var cmd=new SqlCommand("SELECT id,name FROM dbo.suppliers OPTION (MAXDOP 1)",conn){CommandTimeout=ReadTimeoutSeconds};
                 using var r=cmd.ExecuteReader();
                 var result=new Dictionary<long,string>();
                 while(r.Read())result.Add(SqlInteger.ReadInt64(r,0),r.GetString(1));
-                return result;
+                Console.WriteLine($"PHASE {phase}: exact directory read complete rows={result.Count}");
+                return result.OrderBy(p=>p.Key).ToDictionary(p=>p.Key,p=>p.Value);
             }
-            bool RetiredProcurement(long[] keys)
+            bool RetiredProcurement(long[] keys,string phase)
             {
+                Console.WriteLine($"PHASE {phase}: verify retired generated IDs");
                 using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
-                using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.procurement WHERE id IN(@first,@second)",conn);
+                using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.procurement WHERE id IN(@first,@second) OPTION (MAXDOP 1)",conn){CommandTimeout=ReadTimeoutSeconds};
                 cmd.Parameters.Add("@first",SqlDbType.BigInt).Value=keys[0];
                 cmd.Parameters.Add("@second",SqlDbType.BigInt).Value=keys.Length==1?keys[0]:keys[1];
                 return SqlInteger.RequireInt64(cmd.ExecuteScalar())==0;
             }
-            var before=Native();var journal=Journal();var ownJournal=OwnAppliedJournal();
+            bool Idle()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&M(page,"HasNestedCacheActivity") is false;
+            Program.PumpUntil(Idle,"baseline exact idle owner");
+            var before=Native("baseline");
+            Console.WriteLine("PHASE baseline: journal counters read start");
+            var baseline=Journal();
+            Console.WriteLine($"PHASE baseline: journal={baseline.Total} own={baseline.OwnApplied}");
+            var last=baseline;
+            void AwaitOwnReceipt(int step,string phase)
+            {
+                // The Dispatcher ticks only watch local activity and the cheap
+                // journal counters. They never reread the document or directory.
+                // Once the exact two counters are witnessed, a single terminal
+                // native/document read is owed. No write or query retry on error.
+                var elapsed=System.Diagnostics.Stopwatch.StartNew();
+                long nextProbe=0;var expected=(Total:baseline.Total+step,OwnApplied:baseline.OwnApplied+step);
+                Console.WriteLine($"PHASE {phase}: wait own applied journal={expected.Total} own={expected.OwnApplied}");
+                Exception? probeFailure=null;
+                try
+                {
+                    Program.PumpUntil(()=>
+                    {
+                        if(probeFailure is not null)return true;
+                        if(!Idle())return false;
+                        if(last==expected)return true;
+                        // Leave time for the bounded connection and command
+                        // before the enclosing 60-second Dispatcher timeout.
+                        if(elapsed.ElapsedMilliseconds<nextProbe||elapsed.Elapsed>=TimeSpan.FromSeconds(48))return false;
+                        nextProbe=elapsed.ElapsedMilliseconds+250;
+                        try
+                        {
+                            last=Journal();
+                            Need(last.Total<=expected.Total&&last.OwnApplied<=expected.OwnApplied,"unexpected extra journal operation");
+                            return last==expected;
+                        }
+                        catch(Exception ex){probeFailure=ex;return true;}
+                    },"exact own receipt "+phase);
+                    if(probeFailure is not null)throw new InvalidOperationException("Bounded journal probe failed: "+phase,probeFailure);
+                    Need(last==expected,"missing exact applied journal counters");
+                    Console.WriteLine($"PHASE {phase}: confirmed own receipt journal={last.Total} own={last.OwnApplied}");
+                }
+                catch
+                {
+                    Console.WriteLine($"PHASE {phase} STOP: last observed journal={last.Total} own={last.OwnApplied}; status={((TextBlock)window.FindName("StatusText")).Text}; no retry");
+                    throw;
+                }
+            }
             Need(ids.All(id=>before.TryGetValue(id,out var p)&&(mixed|| (existing?p.Procurement is >0:p.Procurement is null))),"exact native before shape");
             if(mixed)Need(before.Count==3&&ids.Count(id=>before[id].Procurement>0)==1&&ids.Count(id=>before[id].Procurement is null)==1&&
                 before.Single(p=>!ids.Contains(p.Key)).Value is {Procurement:>0,Supplier:>0,Name:"S1 mixed untouched peer"} &&
@@ -181,19 +238,12 @@ internal static class CompanySupplierMenuChecks
             var available=((IEnumerable<SqlSupplierChoice>)M(basis,"Directory")!).ToArray();
             var choice=newName?null:available.First(c=>ids.All(id=>before[id].Supplier!=c.Id));
             var requestedName=newName?"S1 new company supplier "+nonce:choice!.Name;
-            var directoryBefore=newName||mixed?DirectorySnapshot():null;
+            var directoryBefore=newName||mixed?DirectorySnapshot("baseline"):null;
             if(newName)Need(directoryBefore!.Values.Concat(available.Select(c=>c.Name)).All(name=>
                 !StringComparer.OrdinalIgnoreCase.Equals(name,requestedName)),"new name must not resolve an existing directory supplier");
-            long? assignedId=choice?.Id;
-            bool Assigned()
-            {
-                if(newName)assignedId=DirectorySnapshot().Where(p=>p.Value==requestedName).Select(p=>(long?)p.Key).SingleOrDefault();
-                return assignedId is >0 && ids.All(id=>Native()[id].Supplier==assignedId);
-            }
-            void VerifyNewDirectory(long supplier)
+            void VerifyNewDirectory(long supplier,Dictionary<long,string> directory)
             {
                 var old=directoryBefore??throw new InvalidOperationException("No new-name directory baseline.");
-                var directory=DirectorySnapshot();
                 Need(directory.Count==old.Count+1&&!old.ContainsKey(supplier) &&
                     directory.TryGetValue(supplier,out var name)&&name==requestedName &&
                     old.All(p=>directory.TryGetValue(p.Key,out var value)&&value==p.Value),
@@ -205,15 +255,17 @@ internal static class CompanySupplierMenuChecks
                 var prompt=Application.Current.Windows.OfType<PromptDialog>().Single();
                 ((TextBox)M(prompt,"Box")!).Text=requestedName;prompt.DialogResult=true;
             }),DispatcherPriority.ApplicationIdle);
+            Console.WriteLine("PHASE save: invoke actual supplier menu once");
             command!.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            Program.PumpUntil(()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&Journal()==journal+1&&Assigned(),"two exact native supplier writes");
-            Need(OwnAppliedJournal()==ownJournal+1,"exact own confirmed assignment missing");
-            var supplierId=assignedId??throw new InvalidOperationException("No confirmed native supplier ID.");
-            var after=Native();
+            AwaitOwnReceipt(1,"save");
+            var after=Native("save");
+            var directoryAfter=newName||mixed?DirectorySnapshot("save"):null;
+            var supplierId=newName?directoryAfter!.Single(p=>p.Value==requestedName).Key:choice!.Id;
+            Need(supplierId>0&&ids.All(id=>after.TryGetValue(id,out var row)&&row.Supplier==supplierId),"exact native supplier assignment missing");
             Need(after.Count==before.Count&&before.All(p=>ids.Contains(p.Key)||after[p.Key]==p.Value),"unselected rows changed");
             Need(ids.All(id=>after[id].Procurement>0&&after[id].Plan==before[id].Plan&&after[id].Qty==before[id].Qty&&after[id].Price==before[id].Price
                 &&(before[id].Procurement is null||after[id]==(before[id] with {Supplier=supplierId}))),"incorrect assigned native row/source or changed retained business fields");
-            long[] VerifyNewRows(Dictionary<long,NativeRow> actual,long[] targets)
+            long[] VerifyNewRows(Dictionary<long,NativeRow> actual,long[] targets,Dictionary<long,string> directory)
             {
                 Need(actual.Count==before.Count&&before.All(p=>ids.Contains(p.Key)||actual[p.Key]==p.Value),
                     "new-name assignment changed unselected peer");
@@ -224,47 +276,49 @@ internal static class CompanySupplierMenuChecks
                     "first assignment must create exact default procurement for each previously absent position");
                 var newIds=targets.Select(id=>actual[id].Procurement!.Value).ToArray();
                 Need(newIds.Distinct().Count()==targets.Length,"first assignment did not create distinct physical procurement rows");
-                if(newName)VerifyNewDirectory(supplierId);
-                else Need(DirectorySnapshot().SequenceEqual(directoryBefore!),"existing directory changed during mixed assignment");
+                if(newName)VerifyNewDirectory(supplierId,directory);
+                else Need(directory.SequenceEqual(directoryBefore!),"existing directory changed during mixed assignment");
                 return newIds;
             }
-            var generated=newName||mixed?VerifyNewRows(after,ids.Where(id=>before[id].Procurement is null).ToArray()):null;
+            var generated=newName||mixed?VerifyNewRows(after,ids.Where(id=>before[id].Procurement is null).ToArray(),directoryAfter!):null;
             if(mixed)Program.PumpUntil(()=>Rows().All(r=>r.Supplier==choice!.Name),"mixed supplier visible confirmation");
             CloseMenu();var undo=(Button)page.FindName("UndoButton");
             Program.PumpUntil(()=>undo.IsEnabled&&!page.HasUnsettledCacheWrites&&M(page,"HasNestedCacheActivity") is false,"exact own history ready");
-            Console.WriteLine($"PRE UNDO journal={Journal()} active={M(page,"HasNestedCacheActivity")} marker={M(page,"_materialsSupplierPublication") is not null} status={((TextBlock)window.FindName("StatusText")).Text}");
+            Console.WriteLine($"PRE UNDO journal={last.Total} active={M(page,"HasNestedCacheActivity")} marker={M(page,"_materialsSupplierPublication") is not null} status={((TextBlock)window.FindName("StatusText")).Text}");
             undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            try{Program.PumpUntil(()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&Journal()==journal+2&&Native().SequenceEqual(before),"company supplier exact own Undo");}
-            catch{Console.WriteLine($"UNDO FAILURE journal={Journal()} status={((TextBlock)window.FindName("StatusText")).Text} marker={M(page,"_materialsSupplierPublication") is not null}");throw;}
-            Need(OwnAppliedJournal()==ownJournal+2,"inverse did not create exactly one own confirmed receipt");
+            AwaitOwnReceipt(2,"undo");
+            var undone=Native("undo");
+            Need(undone.SequenceEqual(before),"exact own Undo did not restore native document preimage");
             if(mixed)
             {
-                Need(generated is {Length:1}&&RetiredProcurement(generated),"mixed Undo failed to retire exactly its newly generated procurement");
-                Need(DirectorySnapshot().SequenceEqual(directoryBefore!),"mixed Undo changed existing directory identities");
+                Need(generated is {Length:1}&&RetiredProcurement(generated,"undo"),"mixed Undo failed to retire exactly its newly generated procurement");
+                Need(DirectorySnapshot("undo").SequenceEqual(directoryBefore!),"mixed Undo changed existing directory identities");
                 Program.PumpUntil(()=>Rows().All(r=>r.Supplier==(before[r.PositionId].Supplier is long id?directoryBefore![id]:"")),
                     "mixed supplier exact visible Undo");
                 Need(!File.Exists(guard.ReportPath),"strict meta.rev blocked");
-                Console.WriteLine($"PASS ordinary mixed supplier WPF heading: existing procurement preserved, new ID={generated![0]} retired by exact own Undo, untouched peer, journal={journal}->{Journal()}");
+                Console.WriteLine($"PASS ordinary mixed supplier WPF heading: existing procurement preserved, new ID={generated![0]} retired by exact own Undo, untouched peer, journal={baseline.Total}->{last.Total}");
                 return 0;
             }
             if(newName)
             {
-                Need(generated is not null&&RetiredProcurement(generated),"Undo left one of its generated procurement IDs live outside this owner");
-                VerifyNewDirectory(supplierId);
+                Need(generated is not null&&RetiredProcurement(generated,"undo"),"Undo left one of its generated procurement IDs live outside this owner");
+                VerifyNewDirectory(supplierId,DirectorySnapshot("undo"));
                 var redo=(Button)page.FindName("RedoButton");
                 Program.PumpUntil(()=>redo.IsEnabled&&!page.HasUnsettledCacheWrites&&M(page,"HasNestedCacheActivity") is false,
                     "exact own redo history ready");
+                Console.WriteLine("PHASE redo: invoke own redo once");
                 redo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Program.PumpUntil(()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&
-                    Journal()==journal+3&&ids.All(id=>Native()[id].Supplier==supplierId),"company supplier exact own Redo existing directory ID");
-                Need(OwnAppliedJournal()==ownJournal+3,"redo did not create exactly one own confirmed receipt");
-                _=VerifyNewRows(Native(),ids);
+                AwaitOwnReceipt(3,"redo");
+                var redone=Native("redo");
+                var redoneIds=VerifyNewRows(redone,ids,DirectorySnapshot("redo"));
+                Need(generated is not null&&!redoneIds.Intersect(generated).Any()&&RetiredProcurement(generated,"redo"),
+                    "redo reused one retired physical procurement ID");
                 Need(!File.Exists(guard.ReportPath),"strict meta.rev blocked");
-                Console.WriteLine($"PASS company supplier WPF first new-name assignment through heading: 2 distinct procurement IDs, untouched={before.Count-2}, exact new supplier ID={supplierId}, own Undo and Redo with same supplier, journal={journal}->{Journal()}");
+                Console.WriteLine($"PASS company supplier WPF first new-name assignment through heading: 2 distinct procurement IDs, untouched={before.Count-2}, exact new supplier ID={supplierId}, own Undo and Redo with same supplier, journal={baseline.Total}->{last.Total}");
                 return 0;
             }
             Need(!File.Exists(guard.ReportPath),"strict meta.rev blocked");
-            Console.WriteLine($"PASS {(ordinary?"ordinary":"company")} supplier WPF {(existing?heading?"existing reassignment through heading":"existing reassignment":"first assignment through heading")}: 2 selected positions, untouched={before.Count-2}, exact native own Undo, journal={journal}->{Journal()}");
+            Console.WriteLine($"PASS {(ordinary?"ordinary":"company")} supplier WPF {(existing?heading?"existing reassignment through heading":"existing reassignment":"first assignment through heading")}: 2 selected positions, untouched={before.Count-2}, exact native own Undo, journal={baseline.Total}->{last.Total}");
             return 0;
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
