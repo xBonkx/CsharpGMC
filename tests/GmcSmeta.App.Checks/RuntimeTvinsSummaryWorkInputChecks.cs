@@ -9,6 +9,7 @@ using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using GmcSmeta.App;
 using GmcSmeta.Core;
@@ -24,21 +25,25 @@ namespace GmcSmeta.App.Checks;
 internal static class RuntimeTvinsSummaryWorkInputChecks
 {
     internal const string Flag="GMC_INPUT_TVINS_SUMMARY_WORK_ONLY";
-    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag) is "1" or "natural";
+    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag) is "1" or "natural" or "filtered";
     private static bool NaturalRequested=>Environment.GetEnvironmentVariable(Flag)=="natural";
+    private static bool FilteredRequested=>Environment.GetEnvironmentVariable(Flag)=="filtered";
     // Two separately pinned single-use fixtures; no caller-supplied identity.
     private sealed record Fixture(string Database,string Deployment,Guid DatabaseGuid,Guid Epoch,string Marker);
     private static readonly Fixture HeldFixture=new("GmcSmetaPilot_Test_Dot_FinalQA_ContextTvinsWork_20261227A","45699ac1ea23435fa21b58792803038f",
         Guid.Parse("cf9e9ca1-86fa-4d15-a707-42c27aa7c26d"),Guid.Parse("51a88866-6a12-45c4-954f-8d1c3b56cf49"),"finalQAContextTvinsWorkA-attempt.json");
     private static readonly Fixture NaturalFixture=new("GmcSmetaPilot_Test_Dot_FinalQA_ContextTvinsWork_20261227B","fa90f1aa07fb4069aa14f2b8e36b97b2",
         Guid.Parse("35acb488-ce3e-4d65-bcee-3115af28e680"),Guid.Parse("412c14b3-3c11-4e8c-8bf9-3dd1c643e8aa"),"finalQAContextTvinsWorkB-attempt.json");
-    private static Fixture Reviewed=>NaturalRequested?NaturalFixture:HeldFixture;
+    // Separate immutable target: only the reviewed pure-system-filter control.
+    private static readonly Fixture FilteredFixture=new("GmcSmetaPilot_Test_Dot_FinalQA_ContextTvinsWorkFiltered_20261227B","3d11291e7db344b7a705f8ac60b9dee4",
+        Guid.Parse("c72876ba-4545-4c3a-9572-ed43355b1c1a"),Guid.Parse("6004800c-57b9-4232-8009-708fa2bd1732"),"finalQAContextTvinsWorkFilteredB-attempt.json");
+    private static Fixture Reviewed=>FilteredRequested?FilteredFixture:NaturalRequested?NaturalFixture:HeldFixture;
     private static string Database=>Reviewed.Database;
     private static string Deployment=>Reviewed.Deployment;
     private static Guid DatabaseGuid=>Reviewed.DatabaseGuid;
     private static Guid Epoch=>Reviewed.Epoch;
     private const int Document=20066,ObjectId=10016,Positions=1248,Systems=90;
-    private const long A=58123,B=57967,C=57173;
+    private const long A=58123,B=57967,C=57173,FilterSystem=32559;
     private static readonly long[] Targets=[A,B];private static readonly double[] Desired=[123d,234d];
     private static string AttemptPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "GMC_S01_Dot_20261225",Reviewed.Marker);
@@ -108,6 +113,39 @@ internal static class RuntimeTvinsSummaryWorkInputChecks
             S("_scopedCursor") is SqlWriteFeedCursor current&&current.IsSameCompletedCheckpoint(before.Header.Cursor)&&
             new[]{A,B,C}.All(id=>original.Rows.Single(r=>r.Id==id) is {UWsell:null,ProcurementIdentityKnown:true,NativeProcurementId:>0,Fact:false,FactPrice:null,Kids:false,Work:false}),
             "exact native displayed TVINS work-only rows differ");
+        if(FilteredRequested)
+        {
+            // Genuine WPF picker/checkbox controls. The system ID is pinned,
+            // the caption is looked up only on this current owner, never logged.
+            Need(S("_summarySelectedSystems") is HashSet<long>{Count:0}&&S("_summaryMissingOn") is false&&
+                pane.FindName("SummarySearch") is TextBox {Text.Length:0},"fresh unfiltered Summary expected");
+            var full=grid.Items.OfType<EstimateView.SummaryRow>().Where(r=>r.Kind=="pos").SelectMany(r=>r.MemberIds).Order().ToArray();
+            Need(full.SequenceEqual(original.Rows.Select(r=>r.Id).Order()),"exact unfiltered full membership differs");
+            var wanted=original.Rows.Where(r=>r.SystemId==FilterSystem).Select(r=>r.Id).Order().ToArray();
+            Need(wanted.SequenceEqual([57173L,57338L,57545L,57958L,57967L,58122L,58123L,81191L])&&new[]{A,B,C}.All(wanted.Contains)&&wanted.Length<full.Length,"exact B1 native membership differs");
+            var options=(List<(long Id,string Label)>)S("_summarySystemOptions")!;
+            var choice=options.Single(o=>o.Id==FilterSystem);
+            Need(!string.IsNullOrWhiteSpace(choice.Label)&&options.Count(o=>o.Label==choice.Label)==1,"exact B1 picker label ambiguous");
+            IEnumerable<T> Popup<T>() where T:FrameworkElement=>PresentationSource.CurrentSources.OfType<PresentationSource>()
+                .Where(x=>x.RootVisual is not Window and not null).SelectMany(x=>CostTabToolbarChecks.Walk<T>(x.RootVisual));
+            void Invoke(Button button)=>((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Invoke((Button)pane.FindName("SummarySystemFilter"));
+            Program.PumpUntil(()=>Popup<TextBox>().Any(t=>Equals(global::System.Windows.Automation.AutomationProperties.GetName(t),"\u041d\u0430\u0439\u0442\u0438 \u0441\u0438\u0441\u0442\u0435\u043c\u0443")),"actual B1 system picker");
+            var search=Popup<TextBox>().Single(t=>Equals(global::System.Windows.Automation.AutomationProperties.GetName(t),"\u041d\u0430\u0439\u0442\u0438 \u0441\u0438\u0441\u0442\u0435\u043c\u0443"));
+            ((IValueProvider)new TextBoxAutomationPeer(search).GetPattern(PatternInterface.Value)!).SetValue(choice.Label);
+            var box=Popup<CheckBox>().Single(b=>Equals(b.ToolTip,choice.Label));
+            Need(box.IsEnabled&&box.IsChecked==false,"actual B1 checkbox not initially available");
+            // ToggleButton.OnClick changes its checked state and raises the
+            // real Click event (not a synthetic IsChecked assignment).
+            typeof(ToggleButton).GetMethod("OnClick",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(box,null);
+            Need(box.IsChecked==true,"actual B1 checkbox did not toggle");
+            Invoke(Popup<Button>().Single(b=>Equals(b.Content,"\u0413\u043e\u0442\u043e\u0432\u043e")));
+            Wait("actual filtered B1 Summary ready",()=>Ready()&&S("_summarySelectedSystems") is HashSet<long> selected&&selected.SetEquals([FilterSystem])&&
+                grid.Items.OfType<EstimateView.SummaryRow>().Where(r=>r.Kind=="pos").SelectMany(r=>r.MemberIds).Order().SequenceEqual(wanted));
+            Need(ReferenceEquals(original,S("_costSummaryData"))&&S("_summaryMissingOn") is false&&
+                pane.FindName("SummarySearch") is TextBox {Text.Length:0},"filter retired exact owner or changed non-system selector");
+            Console.WriteLine($"TVINS_WORK_FILTER system={FilterSystem} full={full.Length} visible={wanted.Length} exact_native_owner=true actual_picker=true");
+        }
         var frames=new[]{original,SqlServerCostSummary.PreviewCell(original,[A],"w_usell","123"),original};
         frames[2]=SqlServerCostSummary.PreviewCell(frames[1],[B],"w_usell","234");
         var column=grid.Columns.Single(c=>c.SortMemberPath=="w_usell");
@@ -118,6 +156,7 @@ internal static class RuntimeTvinsSummaryWorkInputChecks
         using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write))JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Document,A,B,C,StartedUtc=DateTime.UtcNow});
         bool ExactFrame(int count)
         {
+            if(FilteredRequested)return FilteredFrame(count);
             var data=frames[count];var amounts=CostSummaryAmounts.Calculate(data);
             bool rows=Targets.All(id=>{var n=data.Rows.Single(r=>r.Id==id);return Paint(Row(id)).SequenceEqual(Values(n.MCost,n.MSell,n.WCost,n.WSell))&&
                 Row(id).PreviewWorkSellText==SummaryMoneyDisplay.Unit(n.UWsell,false,false).Text;});
@@ -132,28 +171,149 @@ internal static class RuntimeTvinsSummaryWorkInputChecks
             int painted=tiles.Count(t=>pane.FindName(t.Item1) is TextBlock value&&value.IsVisible&&value.Text==Money.Format(t.Item2));
             Console.WriteLine($"TVINS_WORK_FRAME count={count} rows={rows} groups={groups} total={total} tiles={painted}/6");return rows&&groups&&total&&painted==6;
         }
-        TextBox OpenEditor(long id,string first,DataGridColumn? targetColumn=null)
+        bool FilteredFrame(int count)
+        {
+            // Same rule already verified for actual filtered Summary tiles:
+            // six tiles and footer represent the filtered leaves, not full
+            // document extras. PreviewCell provides all canonical amounts.
+            var native=frames[count].Rows.Where(r=>r.SystemId==FilterSystem).ToArray();
+            var actual=grid.Items.OfType<EstimateView.SummaryRow>().ToArray();
+            var shown=actual.Where(r=>r.Kind=="pos").ToArray();
+            var targetRows=shown.Where(r=>r.MemberIds.Length==1&&r.MemberIds[0]==r.PositionId).ToArray();
+            bool filter=native.Length==8&&S("_summarySelectedSystems") is HashSet<long> selected&&selected.SetEquals([FilterSystem])&&
+                targetRows.Length==shown.Length&&shown.SelectMany(r=>r.MemberIds).Order().SequenceEqual(native.Select(r=>r.Id).Order())&&
+                S("_summaryMissingOn") is false&&pane.FindName("SummarySearch") is TextBox{Text.Length:0};
+            bool leaves=filter&&native.All(n=>targetRows.SingleOrDefault(r=>r.PositionId==n.Id) is {} row&&
+                Paint(row).SequenceEqual(Values(n.MCost,n.MSell,n.WCost,n.WSell))&&
+                (!Targets.Contains(n.Id)||row.PreviewWorkSellText==SummaryMoneyDisplay.Unit(n.UWsell,false,false).Text));
+            decimal mc=native.Sum(r=>r.MCost),ms=native.Sum(r=>r.MSell),wc=native.Sum(r=>r.WCost),ws=native.Sum(r=>r.WSell);
+            string[] expected=Values(mc,ms,wc,ws);
+            bool heading=actual.Where(r=>r.IsSystemHeader&&r.SystemId==FilterSystem).ToArray() is [var group]&&Paint(group).SequenceEqual(expected);
+            bool footer=actual.Where(r=>r.IsTotalRow).ToArray() is [var total]&&Paint(total).SequenceEqual(expected);
+            (string,decimal)[] tiles=[("SummaryTileMatValue",ms),("SummaryTileWorkValue",ws),("SummaryTileCostValue",mc+wc),
+                ("SummaryTileSellValue",ms+ws),("SummaryTileMatMarginValue",ms-mc),("SummaryTileWorkMarginValue",ws-wc)];
+            int painted=tiles.Count(t=>pane.FindName(t.Item1) is TextBlock value&&value.IsVisible&&value.Text==Money.Format(t.Item2));
+            Console.WriteLine($"TVINS_FILTERED_WORK_FRAME count={count} leaves={leaves} heading={heading} footer={footer} tiles={painted}/6 exact_filter={filter} all8_visible={shown.Length==8}");
+            return leaves&&heading&&footer&&painted==6&&filter;
+        }
+        bool physicalSelection=false,typedAttempt=false;
+        TextBox? TryOpenEditor(long id,string first,DataGridColumn? targetColumn=null)
         {
             var selectedColumn=targetColumn??column;
-            var row=Row(id);grid.ScrollIntoView(row,selectedColumn);grid.UpdateLayout();var cell=ScopedEnterHarness.VisibleCell(grid,row,selectedColumn)??throw new InvalidOperationException("actual cell not mounted "+id);
-            GridEditingChecks.Click(cell,1);Need(!cell.IsEditing&&ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,selectedColumn),"single click missed "+id);
-            var typed=GridEditingChecks.TypeAtCell(cell,first);var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
-            Need(typed.Handled&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==first,"first digit refused "+id+" "+State());return editor!;
+            physicalSelection=false;typedAttempt=false;
+            var row=Row(id);grid.ScrollIntoView(row,selectedColumn);grid.UpdateLayout();var cell=ScopedEnterHarness.VisibleCell(grid,row,selectedColumn);
+            if(cell is null){if(FilteredRequested)return null;throw new InvalidOperationException("actual cell not mounted "+id);}
+            GridEditingChecks.Click(cell,1);
+            physicalSelection=!cell.IsEditing&&ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,selectedColumn);
+            if(!physicalSelection){if(FilteredRequested)return null;Need(false,"single click missed "+id);}
+            typedAttempt=true;var typed=GridEditingChecks.TypeAtCell(cell,first);var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
+            return typed.Handled&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==first?editor:null;
         }
+        TextBox OpenEditor(long id,string first,DataGridColumn? targetColumn=null)=>TryOpenEditor(id,first,targetColumn)??
+            throw new InvalidOperationException("first digit refused "+id+" "+State());
         double Gesture(long id,string text,out double editorMs,long previousEnter=0,DataGridColumn? targetColumn=null)
         {
             var selectedColumn=targetColumn??column;
             var start=Stopwatch.GetTimestamp();var editor=OpenEditor(id,text[..1],selectedColumn);editorMs=Stopwatch.GetElapsedTime(previousEnter==0?start:previousEnter).TotalMilliseconds;
+            var result=FinishEditor(id,text,editor,selectedColumn);
+            Need(result.Accepted,"Enter not accepted "+id+" "+State());return result.Elapsed;
+        }
+        (double Elapsed,bool Accepted) FinishEditor(long id,string text,TextBox editor,DataGridColumn selectedColumn)
+        {
             if(text.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor,text[1..]));
             Need(editor.Text==text,"actual editor composition differs");var row=Row(id);int commits=0;bool cancelled=false;
             void End(object? _,DataGridCellEditEndingEventArgs args){if(ReferenceEquals(args.Row.Item,row)&&ReferenceEquals(args.Column,selectedColumn)&&args.EditAction==DataGridEditAction.Commit){commits++;cancelled|=args.Cancel;}}
             grid.CellEditEnding+=End;var watch=Stopwatch.StartNew();try{ScopedEnterHarness.Enter(grid);}finally{grid.CellEditEnding-=End;}
-            var elapsed=watch.Elapsed.TotalMilliseconds;Need(commits==1&&!cancelled&&GridEditInteraction.EditingCellContent(grid) is null,"Enter not accepted "+id+" "+State());return elapsed;
+            return (watch.Elapsed.TotalMilliseconds,commits==1&&!cancelled&&GridEditInteraction.EditingCellContent(grid) is null);
         }
         bool ExactCommand(SqlWritePreparedCommand cmd,int index,bool inverse=false)
         {
-            return cmd.Adapter is SqlPurchasePriceKeyCommand {RequiresOwnedSummaryWorkJournalProof:true}&&cmd.Intent.Changes is [var change]&&change.Target==Target(Targets[index])&&
+            return cmd.Adapter is SqlPurchasePriceKeyCommand {Field:SqlPositionNumericField.WorkSell} work&&
+                (work.RequiresOwnedSummaryWorkJournalProof || FilteredRequested&&work.IsOwnedSummarySupplierWorkCost&&cmd.Intent.AtomicGroupId is not null)&&
+                cmd.Intent.Changes is [var change]&&change.Target==Target(Targets[index])&&
                 change.Expected.Equals(SqlWriteValue.From(inverse?Desired[index]:(object?)null))&&change.Desired.Equals(SqlWriteValue.From(inverse?(object?)null:Desired[index]));
+        }
+        void NativeImage(int count,long journal)
+        {
+            var actual=Read(cs,nonce);var cells=actual.Header.Graph.Cells;
+            var desired=Targets.Take(count).Select((id,i)=>(Target(id),SqlWriteValue.From(Desired[i]))).ToDictionary(p=>p.Item1,p=>p.Item2);
+            Need(actual.Header.Journal==journal&&actual.Procurement==before.Procurement&&cells.Count==graph.Cells.Count&&
+                graph.Cells.All(p=>cells.TryGetValue(p.Key,out var value)&&value.Equals(desired.TryGetValue(p.Key,out var v)?v:p.Value))&&
+                S("_scopedCursor") is SqlWriteFeedCursor shown&&shown.IsSameCompletedCheckpoint(actual.Header.Cursor),"native work/other graph/procurement or completed cursor differs");
+        }
+        var ops=new HashSet<Guid>();
+        void Receipt((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,int index,bool inverse)
+        {
+            var cmd=step.Command;var receipt=step.Result.Receipt;Need(ExactCommand(cmd,index,inverse)&&ops.Add(cmd.Intent.OperationId)&&
+                SqlWriteReceipt.IsConfirmed(session,cmd.Intent,step.Result)&&receipt is {Changes.Count:1},"exact scalar own work receipt missing");
+            var change=receipt!.Changes.Single();Need(change.Target==Target(Targets[index])&&change.Before.Equals(cmd.Intent.Changes[0].Expected)&&change.After.Equals(cmd.Intent.Changes[0].Desired),"raw NULL/value receipt differs");
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var q=new SqlCommand("SELECT request_hash,receipt_version,outcome,receipt FROM dbo.gmc_write_operations WHERE operation_id=@op AND client_session_id=@session",conn);
+            q.Parameters.AddWithValue("@op",cmd.Intent.OperationId);q.Parameters.AddWithValue("@session",session);using var r=q.ExecuteReader();
+            Need(r.Read()&&((byte[])r.GetValue(0)).SequenceEqual(Convert.FromHexString(cmd.Intent.RequestFingerprint))&&r.GetInt32(1)==SqlWriteReceiptCodec.Version&&r.GetByte(2)==1&&
+                !r.IsDBNull(3)&&SqlWriteReceiptCodec.Decode((byte[])r.GetValue(3),cmd.Intent).Changes.SequenceEqual(receipt.Changes)&&!r.Read(),"durable own work receipt differs");
+        }
+        if(FilteredRequested)return FilteredPair();
+        int FilteredPair()
+        {
+            Need(ExactFrame(0),"initial filtered leaves, heading, footer or tiles differ; no write");
+            bool bOpened=false,bAccepted=false,aImmediate=false,frameImmediate=false,pendingAtB=false,bSelected=false,bTyped=false,directPairBeforeAck=false;double bEditorMs=0,bEnterMs=0;
+            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var tx=conn.BeginTransaction(IsolationLevel.Serializable))
+            {
+                try
+                {
+                    using var hold=new SqlCommand("""
+                        SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK,ROWLOCK) JOIN dbo.systems s ON s.id=p.system_id
+                        WHERE p.id=@id AND s.contract_id=@doc AND p.system_id=@sys AND p.parent_id IS NULL AND p.stage_src IS NULL AND ISNULL(p.out_of_kp,0)=0
+                            AND p.work_cost=1300 AND p.work_sell IS NULL;
+                        """,conn,tx);hold.Parameters.AddWithValue("@id",A);hold.Parameters.AddWithValue("@doc",Document);hold.Parameters.AddWithValue("@sys",FilterSystem);hold.CommandTimeout=5;
+                    Need(Convert.ToInt64(hold.ExecuteScalar(),CultureInfo.InvariantCulture)==A,"exact first filtered raw NULL root lock missing");
+                    var firstRow=Row(A);double aEnterMs=Gesture(A,"123",out var firstEditorMs);long enterReturned=Stopwatch.GetTimestamp();
+                    aImmediate=firstRow.PreviewWorkSellText==SummaryMoneyDisplay.Unit(123m,false,false).Text;
+                    pendingAtB=S("_scopedWritePending") is true||page.HasUnsettledCacheWrites;
+                    // No Dispatcher wait, SQL query or diagnostic gate between A and this one real first digit.
+                    var editor=TryOpenEditor(B,"2",column);bEditorMs=Stopwatch.GetElapsedTime(enterReturned).TotalMilliseconds;
+                    bOpened=editor is not null;bSelected=physicalSelection;bTyped=typedAttempt;
+                    if(editor is not null)
+                    {
+                        var result=FinishEditor(B,"234",editor,column);bEnterMs=result.Elapsed;bAccepted=result.Accepted;
+                    }
+                    if(!bAccepted&&GridEditInteraction.EditingCellContent(grid) is not null)
+                    {
+                        // Only the actual unsubmitted B editor may be cancelled.
+                        Need(ReferenceEquals(grid.CurrentCell.Item,Row(B)),"unexpected live editor; no retry or cancellation");
+                        grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);
+                    }
+                    if(bAccepted&&M(S("_scopedCellBurst"),"Accepted") is IEnumerable staged)
+                    {
+                        var actual=staged.Cast<object>().ToArray();
+                        var commands=actual.Select(x=>(SqlWritePreparedCommand)M(x,"Command")!).ToArray();
+                        directPairBeforeAck=commands.Length==2&&ExactCommand(commands[0],0)&&ExactCommand(commands[1],1)&&
+                            commands.All(c=>c.Adapter is SqlPurchasePriceKeyCommand{RequiresOwnedSummaryWorkJournalProof:true})&&
+                            !commands[0].DomainScope.ConflictsWith(commands[1].DomainScope)&&actual.All(x=>M(x,"Completion") is Task{IsCompleted:false});
+                    }
+                    frameImmediate=ExactFrame(bAccepted?2:1);
+                    Console.WriteLine($"TVINS_FILTERED_WORK_HELD first_editor_ms={firstEditorMs:F2} enterA_ms={aEnterMs:F2} enterA_to_B_attempt_ms={bEditorMs:F2} B_selected={bSelected} B_typed={bTyped} B_editor={bOpened} B_enter={bAccepted} enterB_ms={bEnterMs:F2} A_immediate={aImmediate} frame_immediate={frameImmediate} pending_at_B={pendingAtB} exact_direct_pair_before_ack={directPairBeforeAck} history_before_release={History().Length} gateB={grid.Items.OfType<EstimateView.SummaryRow>().Any(r=>r.Kind=="pos"&&r.PositionId==B)&&Gate(B)} proofB={grid.Items.OfType<EstimateView.SummaryRow>().Any(r=>r.Kind=="pos"&&r.PositionId==B)&&NativeGate(B)} {State()}");
+                    Need(History().Length==0,"held A unexpectedly reached terminal receipt before release; stop without replay");
+                }
+                finally{tx.Rollback();}
+            }
+            // Refusal is a measured RED, not a thrown synthetic exception. Only
+            // a known owned receipt may be inverted, never replay either gesture.
+            var count=bAccepted?2:1;
+            Wait("settle only the actual filtered A/B submissions",Ready);
+            Need(History().Length==count&&History(false).Length==0,"unexpected owned history; do not invert unknown operation");
+            for(int i=0;i<count;i++)Receipt(History()[i],i,false);
+            NativeImage(count,count);bool finalFrame=ExactFrame(count);
+            for(int i=count-1;i>=0;i--)
+            {
+                int left=i;CostTabToolbarChecks.Click((Button)page.FindName("UndoButton"));
+                Wait("actual own filtered work toolbar Undo",()=>Ready()&&History().Length==left&&History(false).Length==count-left);
+                Receipt(History(false)[^1],i,true);NativeImage(left,count*2-left);finalFrame&=ExactFrame(left);
+            }
+            Need(ops.Count==count*2,"exact own native filtered work receipts missing");
+            bool pass=pendingAtB&&bSelected&&bTyped&&bAccepted&&directPairBeforeAck&&aImmediate&&frameImmediate&&finalFrame;
+            Console.WriteLine($"TVINS_SUMMARY_WORK_FILTERED_RESULT pending_at_B={pendingAtB} exact_direct_pair_before_ack={directPairBeforeAck} B_selected={bSelected} B_typed={bTyped} B_editor={bOpened} B_enter={bAccepted} A_immediate={aImmediate} frame_immediate={frameImmediate} final_frames={finalFrame} native_restore=true procurement_unchanged=true graph_cells={graph.Cells.Count} receipts={ops.Count} pass={pass}");
+            return pass?0:1;
         }
         SqlWritePreparedCommand[] held=[];
         bool immediateA=false,immediateBoth=false,tabsPass=true,noopPass=true,naturalHeld=false;
@@ -232,25 +392,6 @@ internal static class RuntimeTvinsSummaryWorkInputChecks
             }
             catch(Exception terminal){Console.WriteLine($"TVINS_WORK_REFUSAL_TERMINAL_UNKNOWN {terminal.Message}; do not replay");}
             throw;
-        }
-        void NativeImage(int count,long journal)
-        {
-            var actual=Read(cs,nonce);var cells=actual.Header.Graph.Cells;
-            var desired=Targets.Take(count).Select((id,i)=>(Target(id),SqlWriteValue.From(Desired[i]))).ToDictionary(p=>p.Item1,p=>p.Item2);
-            Need(actual.Header.Journal==journal&&actual.Procurement==before.Procurement&&cells.Count==graph.Cells.Count&&
-                graph.Cells.All(p=>cells.TryGetValue(p.Key,out var value)&&value.Equals(desired.TryGetValue(p.Key,out var v)?v:p.Value))&&
-                S("_scopedCursor") is SqlWriteFeedCursor shown&&shown.IsSameCompletedCheckpoint(actual.Header.Cursor),"native work/other graph/procurement or completed cursor differs");
-        }
-        var ops=new HashSet<Guid>();
-        void Receipt((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,int index,bool inverse)
-        {
-            var cmd=step.Command;var receipt=step.Result.Receipt;Need(ExactCommand(cmd,index,inverse)&&ops.Add(cmd.Intent.OperationId)&&
-                SqlWriteReceipt.IsConfirmed(session,cmd.Intent,step.Result)&&receipt is {Changes.Count:1},"exact scalar own work receipt missing");
-            var change=receipt!.Changes.Single();Need(change.Target==Target(Targets[index])&&change.Before.Equals(cmd.Intent.Changes[0].Expected)&&change.After.Equals(cmd.Intent.Changes[0].Desired),"raw NULL/value receipt differs");
-            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var q=new SqlCommand("SELECT request_hash,receipt_version,outcome,receipt FROM dbo.gmc_write_operations WHERE operation_id=@op AND client_session_id=@session",conn);
-            q.Parameters.AddWithValue("@op",cmd.Intent.OperationId);q.Parameters.AddWithValue("@session",session);using var r=q.ExecuteReader();
-            Need(r.Read()&&((byte[])r.GetValue(0)).SequenceEqual(Convert.FromHexString(cmd.Intent.RequestFingerprint))&&r.GetInt32(1)==SqlWriteReceiptCodec.Version&&r.GetByte(2)==1&&
-                !r.IsDBNull(3)&&SqlWriteReceiptCodec.Decode((byte[])r.GetValue(3),cmd.Intent).Changes.SequenceEqual(receipt.Changes)&&!r.Read(),"durable own work receipt differs");
         }
         if(NaturalRequested&&!Equals(S("_visibleEstimateMode"),"summary"))
         {
