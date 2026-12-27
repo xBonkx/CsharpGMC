@@ -35,20 +35,21 @@ internal static class OwnedKsOpeningChecks
     private sealed record Native(List<SqlServerActs.ActInfo> Acts, ContractTotals Totals,
         TagRules Rules, SqlServerActs.ActSheetData Sheet, SqlServerActs.ActDetails Details);
 
-    internal static int Run(string path,bool linked=false,bool systems=false)
+    internal static int Run(string path,bool linked=false,bool systems=false,bool fixedChild=false)
     {
         Application? app=null;
         var oldProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
             Need(!systems || linked,"section allocation requires a linked visit");
-            string label=systems?"KS_LINKED_SYSTEMS_OPENING_2500":linked?"KS_LINKED_OPENING_2500":"KS_OPENING_2500";
+            Need(!fixedChild || linked && !systems,"fixed child requires the linked percent route");
+            string label=fixedChild?"KS_LINKED_FIXED_CHILD_OPENING_2500":systems?"KS_LINKED_SYSTEMS_OPENING_2500":linked?"KS_LINKED_OPENING_2500":"KS_OPENING_2500";
             string smrMode=systems?"systems":linked?"percent":"sum";
             using var manifest=JsonDocument.Parse(File.ReadAllText(path));
             var root=manifest.RootElement;
             string Get(string name)=>root.GetProperty(name).GetString()??"";
             var nonce=Get("Nonce"); var instance=Get("Instance"); var epochText=Get("Epoch"); var dg=Guid.Parse(Get("DatabaseGuid"));
-            Need(Get("Status")=="PASS" && Get("FixtureProfile")== (systems ? "strict-ks-linked-systems-opening-v1" : linked ? "strict-ks-linked-opening-v1" : "strict-ks-opening-v1") &&
+            Need(Get("Status")=="PASS" && Get("FixtureProfile")== (fixedChild ? "strict-ks-linked-fixed-child-opening-v1" : systems ? "strict-ks-linked-systems-opening-v1" : linked ? "strict-ks-linked-opening-v1" : "strict-ks-opening-v1") &&
                 Regex.IsMatch(instance,@"\AGmcSqlConcur_[0-9a-f]{8}\z") &&
                 Guid.TryParseExact(nonce,"N",out var ng) && ng!=Guid.Empty && ng.ToString("N")==nonce &&
                 Guid.TryParseExact(epochText,"N",out var eg) && eg!=Guid.Empty && eg.ToString("N")==epochText &&
@@ -59,6 +60,8 @@ internal static class OwnedKsOpeningChecks
             var document=target.GetProperty("Document").GetInt32();
             int? overview=target.TryGetProperty("Overview",out var ov) && ov.ValueKind==JsonValueKind.Number ? ov.GetInt32() : null;
             Need(linked ? overview is >0 && overview!=document : overview is null,"wrong standalone/linked fixture identity");
+            int? child=target.TryGetProperty("FixedChild",out var ch) && ch.ValueKind==JsonValueKind.Number ? ch.GetInt32() : null;
+            Need(fixedChild ? child is >0 && child!=overview && child!=document : child is null,"wrong fixed stage identity");
             var agreement=target.GetProperty("Agreement").GetInt64();
             var draft=target.GetProperty("Draft").GetInt64();
             var signed=target.GetProperty("Signed").GetInt64();
@@ -85,11 +88,15 @@ internal static class OwnedKsOpeningChecks
             Need(doc.Kind==(linked?"dop":"main") && doc.Number==(linked?"S01-KS-OPENING-2500-DOP":"S01-KS-OPENING-2500") &&
                 doc.Positions==roots && !doc.Locked && !doc.IsStage && !doc.StageRest && doc.BaseContractId==overview &&
                 doc.LegalIdentity?.AgreementId==agreement && lease.Objects.Single(o=>o.Id==doc.ObjectId).Archived==false &&
-                lease.Documents.Count(d=>d.ObjectId==doc.ObjectId)==(linked?2:1) && lease.Cursor.ProtocolEpoch==epoch,
+                lease.Documents.Count(d=>d.ObjectId==doc.ObjectId)==(fixedChild?3:linked?2:1) && lease.Cursor.ProtocolEpoch==epoch,
                 "exact native document and legal owner missing");
             if (linked)
                 Need(lease.Documents.Single(d=>d.Id==overview) is {Kind:"main", Number:"S01-KS-OPENING-2500", BaseContractId:null} main &&
                     main.ObjectId==doc.ObjectId && main.LegalIdentity?.AgreementId==agreement,"wrong legal overview document");
+            if (fixedChild)
+                Need(lease.Documents.Single(d=>d.Id==child) is {Kind:"kp",StageRest:false,StageNo:1,BaseContractId:null} stage &&
+                    stage.StageOf==document && stage.ObjectId==doc.ObjectId && stage.LegalIdentity?.AgreementId==agreement &&
+                    stage.Positions==roots,"expected a real fixed child of the selected act owner");
             DemoMode.ConfigureOwnedProcess(lease);
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
             app=Program.CreateApplication();
@@ -107,6 +114,28 @@ internal static class OwnedKsOpeningChecks
             void CheckHeaders()=>_ = SqlFeedSnapshot.RunOwnedSchema32OnWorker(cs,nonce,(conn,tx,ct)=>
             {
                 ExactCheckpoint(conn,tx,ct,lease.Cursor);
+                if(fixedChild)
+                {
+                    // Verify the exact fixed stage edges and distinct parent roots both before and after the visits.
+                    // Identical row names/prices do not imply identity: only the annex's native rows own the acts.
+                    using var shape=new SqlCommand("""
+                        SELECT (SELECT COUNT(*) FROM dbo.contracts WHERE id=@child AND stage_of=@doc
+                            AND kind=N'kp' AND stage_no=1 AND stage_rest=0 AND stage_sum=53437.50),
+                            (SELECT COUNT(*) FROM dbo.acts WHERE contract_id=@child),
+                            COUNT(*),COUNT(DISTINCT p.stage_src)
+                        FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                        JOIN dbo.positions src ON src.id=p.stage_src
+                        JOIN dbo.systems orig ON orig.id=src.system_id AND orig.id=sy.stage_sys_src
+                        WHERE sy.contract_id=@child AND orig.contract_id=@doc AND p.parent_id IS NULL AND src.parent_id IS NULL
+                            AND p.qty=1 AND src.qty=10 AND p.price=src.price AND p.out_of_kp=0 AND src.out_of_kp=0;
+                        """,conn,tx);
+                    shape.Parameters.Add("@doc",System.Data.SqlDbType.BigInt).Value=document;
+                    shape.Parameters.Add("@child",System.Data.SqlDbType.BigInt).Value=child!.Value;
+                    using var witness=shape.ExecuteReader();
+                    Need(witness.Read() && witness.GetInt32(0)==1 && witness.GetInt32(1)==0 &&
+                        witness.GetInt32(2)==roots && witness.GetInt32(3)==roots && !witness.Read(),
+                        "fixed child copies or act ownership changed");
+                }
                 using var query=new SqlCommand("SELECT id,number,signed FROM dbo.acts WHERE contract_id=@doc ORDER BY id",conn,tx);
                 query.Parameters.Add("@doc",System.Data.SqlDbType.BigInt).Value=document;
                 using var reader=query.ExecuteReader();
@@ -122,7 +151,8 @@ internal static class OwnedKsOpeningChecks
             {
                 ExactCheckpoint(conn,tx,ct,lease.Cursor);
                 var scope=SqlServerKsContractScope.Read(conn,overview!.Value,32,ct,tx,requireOverview:true);
-                Need(scope.LegalAgreementId==agreement && scope.Documents.Count==2 &&
+                Need(scope.LegalAgreementId==agreement && scope.Documents.Count==2 && scope.Documents.Any(d=>d.Id==overview) &&
+                    (!fixedChild || scope.Documents.All(d=>d.Id!=child)) &&
                     scope.Documents.Any(d=>d.Id==document && d.Kind=="dop" && d.BaseContractId==overview && d.SmrMode==smrMode) &&
                     scope.Acts.Count==2 && scope.Acts.All(a=>a.ContractId==document && a.SourceName.Length>0) &&
                     scope.Acts.Single(a=>a.Id==draft) is {Signed:false,Materials:106875m} &&
@@ -316,7 +346,7 @@ internal static class OwnedKsOpeningChecks
                 }
                 finally{host.Close();}
             }
-            if(linked)
+            foreach(var staleMode in !linked ? Array.Empty<string>() : fixedChild ? new[]{"stale_member","stage_as_owner"} : new[]{"stale_member"})
             {
                 // A stale amount under real, still-valid IDs may not leak a
                 // single row or previous owner's totals before the refusal.
@@ -329,7 +359,11 @@ internal static class OwnedKsOpeningChecks
                     using var probe=new PrefixProbe(grid,()=>view.ScopedReadCursor is null);
                     var selected=members![draft];
                     var stale=selected with{Total=selected.Total+1m};
-                    if(systems)
+                    if(staleMode=="stage_as_owner")
+                        // Same act, legal card, checkpoint and amounts; only its selected document is replaced
+                        // with the actual fixed child from the same object. It must not publish the annex act.
+                        stale=selected with{ContractId=child!.Value};
+                    else if(systems)
                     {
                         // Exchange just the section SMR shares. IDs, signature, aggregate work and
                         // every displayed total stay valid; only the supplied selection is stale.
@@ -348,14 +382,17 @@ internal static class OwnedKsOpeningChecks
                     read.GetAwaiter().GetResult();
                     Need(probe.Source is null && grid.ItemsSource is null && view.ScopedReadCursor is null &&
                         view.FindName("EditorRoot") is UIElement {IsVisible:false} &&
+                        !((TextBlock)view.FindName("TotLine")).IsVisible && CompactFooter(view).Length==0 &&
                         view.FindName("RetryActButton") is Button {IsVisible:true},
                         "stale linked overview did not fail closed before presentation");
-                    Console.WriteLine($"{label} mode=stale_member mounted=0 pass=True");
+                    Console.WriteLine($"{label} mode={staleMode} mounted=0 pass=True");
                 }
                 finally{host.Close();}
             }
             CheckHeaders(); // exact completed checkpoint, native headers and zero journal after all visits
             Need(!File.Exists(guard.ReportPath) || !File.ReadLines(guard.ReportPath).Any(),"strict SQL barrier recorded an error");
+            if(fixedChild)
+                Console.WriteLine($"{label} fixed_child={child} distinct_source_roots={roots} act_owner={document} journal=0 pass=True");
             return 0;
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
