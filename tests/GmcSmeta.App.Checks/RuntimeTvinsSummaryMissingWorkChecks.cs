@@ -26,14 +26,14 @@ internal static class RuntimeTvinsSummaryMissingWorkChecks
 {
     internal const string Flag="GMC_INPUT_FINALQA_TVINS_MISSING_WORK_ONLY";
     internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1";
-    private const string Database="GmcSmetaPilot_Test_Dot_FinalQA_TvinsMissingWork_20261229A",Deployment="8860c4ef52244a46a38dc75c56745fd2";
-    private static readonly Guid DatabaseGuid=new("775db60b-4e17-4216-be8b-db54dc1f4e3e"),Epoch=new("501d0496-75de-4dd4-8d5b-ec4897274521");
+    private const string Database="GmcSmetaPilot_Test_Dot_FinalQA_TvinsMissingWork_20261229B",Deployment="d587aadb2cdc4a8c91ea858a05b77145";
+    private static readonly Guid DatabaseGuid=new("2264ac15-1938-4e1f-9d2d-3474cc12ea14"),Epoch=new("855aa8fb-8778-4f02-8a5b-20039bfd1088");
     private const int Document=20066,ObjectId=10016,Positions=1248,Systems=90;
     private const long A=58123,B=57967,C=57173,FilterSystem=32559;
     private static readonly long[] B1=[57173L,57338L,57545L,57958L,57967L,58122L,58123L,81191L];
     private const double Desired=123d;
     private static string AttemptPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        "GMC_S01_Dot_20261225","finalQATvinsMissingWorkA-attempt.json");
+        "GMC_S01_Dot_20261225","finalQATvinsMissingWorkB-attempt.json");
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("TVINS_SUMMARY_MISSING_WORK: "+why);}
     internal static void RequireTarget(string catalog,Guid guid,string deployment,Guid epoch,int document)
@@ -168,8 +168,26 @@ internal static class RuntimeTvinsSummaryMissingWorkChecks
         void Choose(ContextMenu menu,MenuItem item,bool checkedAfter)
         {
             Need(menu.IsOpen&&item.IsEnabled&&item.IsCheckable&&item.IsChecked!=checkedAfter,"actual current missing item unavailable");
-            typeof(MenuItem).GetMethod("OnClick",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(item,null);
-            Need(item.IsChecked==checkedAfter,"actual checkable menu item did not toggle");
+            var key=(string)item.Tag;
+            var after=Marks().ToHashSet(StringComparer.Ordinal);
+            Need(checkedAfter?after.Add(key):after.Remove(key),"actual remembered mask before click differs");
+            // MenuItem.OnClick toggles immediately, but the real Click event is
+            // dispatched at Render priority by InvokeClickAfterRender. Wait for
+            // that exact public routed event, after the production handler.
+            int invoked=0;
+            void Observed(object? sender,RoutedEventArgs e){if(ReferenceEquals(sender,item))invoked++;}
+            item.Click+=Observed;
+            try
+            {
+                typeof(MenuItem).GetMethod("OnClick",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(item,null);
+                Console.WriteLine($"TVINS_MISSING_WORK_MENU key={key} immediate_clicks={invoked} checked={item.IsChecked} mask_count={Marks().Count}");
+                Program.PumpUntil(()=>invoked>0,"actual missing-work menu Click dispatched: "+key);
+            }
+            finally{item.Click-=Observed;}
+            bool inactive=S("_summaryMissingOn") is false;
+            Console.WriteLine($"TVINS_MISSING_WORK_MENU_ACK key={key} clicks={invoked} checked={item.IsChecked} mask_exact={Marks().SetEquals(after)} inactive={inactive} visible={Visible().Length} menu_open={menu.IsOpen}");
+            Need(invoked==1&&item.IsChecked==checkedAfter&&Marks().SetEquals(after),"actual checkable menu callback/mask differs");
+            if(inactive)Need(menu.IsOpen&&Visible().SequenceEqual(B1)&&SystemCurrent(),"actual inactive mask click changed visible rows or system owner");
         }
         void NativeImage(bool applied,long journal)
         {

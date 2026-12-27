@@ -48,6 +48,9 @@ internal static class Program
         if(args is ["--final-qa-spec-history-check",var specHistoryManifest]) return GmcSmeta.App.Checks.RuntimeFinalQaSpecHistoryChecks.Run(specHistoryManifest);
         if (args is ["--final-qa-access-history-check", var accessHistoryManifest]) return RuntimeFinalQaAccessHistoryChecks.Run(accessHistoryManifest);
         if(args is ["--runtime-finalqa-object-archive-gate-check",var objectArchiveManifest]) return RuntimeFinalQaObjectArchiveGateChecks.Run(objectArchiveManifest);
+        if(args is ["--runtime-finalqa-section-rename-noop-check",var sectionRenameManifest]) return RuntimeFinalQaSectionRenameNoOpChecks.Run(sectionRenameManifest);
+        if (args is ["--runtime-finalqa-add-row-search-check",var addRowManifest]) return RuntimeFinalQaAddRowSearchGateChecks.Run(addRowManifest);
+        if (args is ["--final-qa-legal-folder-tag-cancel-check", var folderTagManifest]) return RuntimeFinalQaLegalFolderTagCancelChecks.Run(folderTagManifest);
         if (args is ["--replace-resize-choice-check", var resizeChoiceMode] && resizeChoiceMode is ("baseline" or "fixed")) return ReplaceDialogResizeChoiceChecks.Run(resizeChoiceMode == "fixed");
         if (args is ["--runtime-finalqa-kp-export-gate-check",var exportManifest]) return RuntimeFinalQaKpExportGateChecks.Run(exportManifest);
         if (args is ["--runtime-finalqa-linked-cost-idle-check"]) return RuntimePhysicalInputChecks.RunFinalQaLinkedCostIdle();
