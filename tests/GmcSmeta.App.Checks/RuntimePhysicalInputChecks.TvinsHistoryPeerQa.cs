@@ -15,9 +15,9 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TwinHistoryPeerFlag="GMC_INPUT_TWIN_HISTORY_PEER";
-    private const string HistoryPeerDb="GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryPeer1";
-    private const string HistoryPeerDeployment="a0dea8d0c00b4122b8e99d7c6077177d";
-    private static readonly Guid HistoryPeerGuid=new("616ea90c-02ca-4be5-975f-e9be88f364d9"),HistoryPeerEpoch=new("2387da26-20a9-4dc7-bef7-2465db8b1c26");
+    private const string HistoryPeerDb="GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryPeer2";
+    private const string HistoryPeerDeployment="4d401d4e9c2f4ee09bdd1066f8920104";
+    private static readonly Guid HistoryPeerGuid=new("4b54378a-38e5-47cf-80ed-b90caa93ef3b"),HistoryPeerEpoch=new("08b97b7b-3ee9-4983-b6bb-3025eca010d2");
     private const long HistoryPeerA=57339,HistoryPeerB=57973;
     private static string HistoryPeerDir=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225","twinSaleHistoryPeer-barriers-"+HistoryPeerGuid.ToString("N"));
     internal static bool TwinHistoryPeerRequested=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag)=="1";
@@ -121,7 +121,12 @@ internal static partial class RuntimePhysicalInputChecks
                 Equals(S("_materialsMode"),"kp")&&S("_materialsData") is CostMaterialsData&&S("_scopedCursor") is SqlWriteFeedCursor parent&&parent.IsSameCompletedCheckpoint(opening.Cursor)&&
                 S("_scopedMaterialsCursor") is SqlWriteFeedCursor material&&material.IsCompletedContinuationOf(parent));
             var grid=(DataGrid)((FrameworkElement)((Border)page.FindName("MaterialsPanel")).Child).FindName("MaterialsGrid");
-            var column=grid.Columns.Single(c=>c.Visibility==Visibility.Visible&&!c.IsReadOnly&&RuntimeInputBurstChecks.NativeField("Materials",c.SortMemberPath)=="price");
+            Console.WriteLine($"TWIN_HISTORY_PEER_GRID role={role} mode={S("_visibleEstimateMode")} material_mode={S("_materialsMode")} ready={Idle()} grid_visible={grid.IsVisible} grid_enabled={grid.IsEnabled} rows={grid.Items.Count} columns={string.Join("|",grid.Columns.Select(c=>$"{c.Header}:{c.SortMemberPath}:{c.Visibility}:ro={c.IsReadOnly}:sort_native={RuntimeInputBurstChecks.NativeField("Materials",c.SortMemberPath)}:header_native={RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")}"))}");
+            var candidates=grid.Columns.Where(c=>c.Visibility==Visibility.Visible&&!c.IsReadOnly&&
+                (RuntimeInputBurstChecks.NativeField("Materials",c.SortMemberPath)=="price"||
+                 RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")=="price")).ToArray();
+            Need(grid.IsLoaded&&grid.IsVisible&&grid.IsEnabled&&candidates.Length==1,"one actual visible editable sale column required");
+            var column=candidates.Single();
             EstimateView.MaterialsRow Row(long id)=>(EstimateView.MaterialsRow)grid.Items.Cast<object>().Single(r=>PhysicalId(r)==id);
             var data=(CostMaterialsData)S("_materialsData")!;
             var basis=ids.ToDictionary(id=>id,id=>data.Positions.Single(p=>p.Id==id));
@@ -141,6 +146,8 @@ internal static partial class RuntimePhysicalInputChecks
                     "exact native graph/peer/receipt/UI frame differs at J"+journal);
                 Console.WriteLine($"TWIN_HISTORY_PEER_NATIVE role={role} journal={journal} clients={clients} A={a} B={b} graph_exact={graph.Cells.Count} observed={observed}");
             }
+            Console.WriteLine($"TWIN_HISTORY_PEER_INITIAL_PAINT role={role} A={string.Join("|",Frame(Row(HistoryPeerA)))} B={string.Join("|",Frame(Row(HistoryPeerB)))}");
+            Need(Paint(152,1716),"initial canonical mounted Materials price and dependent money frame differs");
             var window=Window.GetWindow(page)!;
             void Observe(double a,double b,string phase)
             {window.Activate();Wait(phase,()=>Idle()&&Paint(a,b));}
