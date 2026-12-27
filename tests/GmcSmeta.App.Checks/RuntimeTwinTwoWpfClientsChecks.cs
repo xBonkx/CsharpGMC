@@ -15,10 +15,10 @@ internal sealed class RuntimeTwinTwoWpfClientsChecks
     internal const long A=57957,B=57973;
     internal const int Document=20066;
     internal const decimal ABefore=2m,AAfter=3m,AStale=4m,BBefore=1716m,BAfter=1720m;
-    internal static string Database(bool stale)=>"GmcSmetaPilot_TxMeasure_20261228ConcurrentTwin"+(stale?"Stale1":"Independent3");
-    internal static Guid DatabaseGuid(bool stale)=>Guid.Parse(stale?"3aa69afa-da04-4fcc-bd7d-1b75e5531392":"7e6b974a-810e-4aa6-aea7-786f387cab81");
-    internal static string Deployment(bool stale)=>stale?"276a6ebfed284462a1be62e894390c26":"08f2fa1025dd4215a39842a0ae1bae53";
-    internal static Guid Epoch(bool stale)=>Guid.Parse(stale?"aa6a7292-1047-4743-8e1c-f9e0bea9f45a":"66f853fe-0f46-4f13-9872-c71d2b9a60ac");
+    internal static string Database(bool stale)=>"GmcSmetaPilot_TxMeasure_20261228ConcurrentTwin"+(stale?"Stale2":"Independent3");
+    internal static Guid DatabaseGuid(bool stale)=>Guid.Parse(stale?"8c9cc0b4-6619-4f23-8333-0b9910b705e3":"7e6b974a-810e-4aa6-aea7-786f387cab81");
+    internal static string Deployment(bool stale)=>stale?"09d1e0633ac94e46aab51a71eb1587a5":"08f2fa1025dd4215a39842a0ae1bae53";
+    internal static Guid Epoch(bool stale)=>Guid.Parse(stale?"7010598f-a283-43ed-b1dd-7695fdcd8bf6":"66f853fe-0f46-4f13-9872-c71d2b9a60ac");
     internal const string Positions="57957,57973";
     internal const string FreshSql="""
         SELECT CASE WHEN (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations)=0
