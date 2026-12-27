@@ -73,7 +73,7 @@ IF CONVERT(varbinary(512),@@SERVERNAME)<>CONVERT(varbinary(512),@server)
  OR NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE id=@document AND kind=N'kp')
  THROW 51000,'Fixture generation or exact database identity not verified',1;
 SELECT DB_ID() dbid,p.journal_tracking_begin_version tracking_begin,p.journal_table_object_id journal_table,
- CHANGE_TRACKING_CURRENT_VERSION() checkpoint,(SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations) journal_rows
+ CHANGE_TRACKING_CURRENT_VERSION() AS [checkpoint],(SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations) journal_rows
 FROM dbo.gmc_write_protocol p WHERE p.id=1;
 '@
   Add-P $cmd '@server' NVarChar $config.Server 128;Add-P $cmd '@db' NVarChar $db 128
@@ -137,12 +137,12 @@ SELECT r.session_id,r.request_id,r.start_time,r.status,r.command,r.wait_type,r.w
 FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s ON s.session_id=r.session_id
 LEFT JOIN sys.dm_exec_query_memory_grants g ON g.session_id=r.session_id AND g.request_id=r.request_id
 WHERE r.database_id=DB_ID() AND s.is_user_process=1 AND s.host_process_id=@pid AND r.session_id<>@@SPID;
-SELECT st.session_id,st.transaction_id,at.transaction_state,
- DATEDIFF_BIG(ms,at.transaction_begin_time,SYSDATETIME()) age_ms,
+SELECT st.session_id,st.transaction_id,tr.transaction_state,
+ DATEDIFF_BIG(ms,tr.transaction_begin_time,SYSDATETIME()) age_ms,
  dt.database_transaction_log_bytes_used log_bytes,dt.database_transaction_log_record_count log_records
 FROM sys.dm_tran_session_transactions st
 JOIN sys.dm_exec_sessions s ON s.session_id=st.session_id
-JOIN sys.dm_tran_active_transactions at ON at.transaction_id=st.transaction_id
+JOIN sys.dm_tran_active_transactions tr ON tr.transaction_id=st.transaction_id
 JOIN sys.dm_tran_database_transactions dt ON dt.transaction_id=st.transaction_id
 WHERE s.is_user_process=1 AND s.host_process_id=@pid AND dt.database_id=DB_ID() AND st.session_id<>@@SPID;
 SELECT l.request_session_id session_id,l.resource_type,l.request_mode,l.request_status,l.request_owner_type,COUNT_BIG(*) lock_count
