@@ -127,6 +127,7 @@ public sealed class SharedVisualCatalogCompletionTests
                 var fileName = Path.GetFileName(file);
                 if (fileName == "EstimateMaterialsPanel.xaml")
                 {
+                    if (DesignClosureSourceTests.IsExactMaterialsPreviewReserve(file, element)) continue;
                     // A non-movable row keeps the narrow grip gutter aligned;
                     // this is not permission to hide arbitrary material controls.
                     Assert.Equal(W + "Setter", element.Name);

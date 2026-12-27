@@ -158,17 +158,60 @@ public sealed class DesignClosureSourceTests
         Assert.True(violations.Length == 0, string.Join(Environment.NewLine, violations));
     }
 
+    // External 98e7ef98cb deliberately reserves two caption lines. Keep this
+    // exception structural so arbitrary Hidden controls remain prohibited.
+    internal static bool IsExactMaterialsPreviewReserve(string path, XElement reserve)
+    {
+        if (Path.GetFileName(path) != "EstimateMaterialsPanel.xaml" || reserve.Name != W + "TextBlock" ||
+            reserve.Attributes().Count() != 4 || (string?)reserve.Attribute("Visibility") != "Hidden" ||
+            (string?)reserve.Attribute("IsHitTestVisible") != "False" ||
+            (string?)reserve.Attribute("HorizontalAlignment") != "Left" ||
+            (string?)reserve.Attribute("Style") != "{StaticResource PythonTileLabel}" ||
+            reserve.Elements().ToArray() is not [var firstLine, var lineBreak, var secondLine] ||
+            firstLine.Name != W + "Run" || secondLine.Name != W + "Run" || lineBreak.Name != W + "LineBreak" ||
+            firstLine.Attributes().Count() != 1 || secondLine.Attributes().Count() != 1 || lineBreak.HasAttributes ||
+            (string?)firstLine.Attribute("Text") != "0" || (string?)secondLine.Attribute("Text") != "0" ||
+            firstLine.HasElements || secondLine.HasElements || lineBreak.HasElements ||
+            reserve.Parent is not { } grid || grid.Name != W + "Grid" ||
+            grid.Elements().ToArray() is not [var spacer, var slot] || !ReferenceEquals(spacer, reserve) ||
+            slot.Name != W + "Canvas" || slot.Attributes().Count() != 3 ||
+            (string?)slot.Attribute(X + "Name") != "MatContractPreviewSlot" ||
+            (string?)slot.Attribute("Background") != "Transparent" ||
+            (string?)slot.Attribute("ToolTip") != "{Binding ToolTip, ElementName=MatContractPreview}" ||
+            slot.Elements().ToArray() is not [var preview] || preview.Name != W + "TextBlock" ||
+            preview.Attributes().Count() != 8 || preview.HasElements ||
+            (string?)preview.Attribute(X + "Name") != "MatContractPreview" ||
+            (string?)preview.Attribute("Visibility") != "Collapsed" ||
+            (string?)preview.Attribute("Style") != "{StaticResource PythonTileLabel}" ||
+            (string?)preview.Attribute("TextWrapping") != "Wrap" ||
+            (string?)preview.Attribute("TextTrimming") != "CharacterEllipsis" ||
+            (string?)preview.Attribute("Width") != "{Binding ActualWidth, ElementName=MatContractPreviewSlot}" ||
+            (string?)preview.Attribute("Height") != "{Binding ActualHeight, ElementName=MatContractPreviewSlot}" ||
+            (string?)preview.Attribute("AutomationProperties.Name") != "{Binding Text, RelativeSource={RelativeSource Self}}")
+            return false;
+        return grid.Parent is { } panel && panel.Name == W + "StackPanel" &&
+            panel.Elements().ToArray() is [var caption, var value, var footer] && ReferenceEquals(footer, grid) &&
+            caption.Name == W + "TextBlock" && value.Name == W + "TextBlock" &&
+            (string?)caption.Attribute(X + "Name") == "MatTileRevCaption" &&
+            (string?)value.Attribute(X + "Name") == "MatTileRevValue";
+    }
+
     [Fact]
     public void HiddenElementsUseCollapsedInsteadOfReservingSpace()
     {
         var app = App();
         var xaml = Directory.EnumerateFiles(app, "*.xaml", SearchOption.TopDirectoryOnly)
             .Concat(Directory.EnumerateFiles(Path.Combine(app, "Theme"), "*.xaml"));
-        var hiddenInXaml = xaml
+        var hiddenElements = xaml
             .SelectMany(path => XDocument.Load(path).Descendants()
                 .Where(e => (string?)e.Attribute("Visibility") == "Hidden")
-                .Select(e => Path.GetFileName(path) + ": " + e.Name.LocalName))
+                .Select(e => (Path: path, Element: e)))
             .ToArray();
+        // The one two-line Materials footer spacer is measured, not painted:
+        // the adjacent overlay must never resize the cross-tab input viewport.
+        var reserve = Assert.Single(hiddenElements, item => IsExactMaterialsPreviewReserve(item.Path, item.Element));
+        var hiddenInXaml = hiddenElements.Where(item => !ReferenceEquals(item.Element, reserve.Element))
+            .Select(item => Path.GetFileName(item.Path) + ": " + item.Element.Name.LocalName).ToArray();
         Assert.True(hiddenInXaml.Length == 0,
             "Visibility=\"Hidden\" reserves space; use Collapsed unless the reservation is intentional:" +
             Environment.NewLine + string.Join(Environment.NewLine, hiddenInXaml));
@@ -179,6 +222,9 @@ public sealed class DesignClosureSourceTests
                 "if (wasVisible && child.Visibility == Visibility.Hidden) child.SetCurrentValue(VisibilityProperty, Visibility.Visible);",
                 "if (wasVisible) child.SetCurrentValue(VisibilityProperty, Visibility.Hidden);"],
             ["EstimateView.CostSummary.cs"] = ["previewView.SummaryOpeningTiles.Visibility = Visibility.Hidden;"],
+            // Refusal text occupies the already-measured title frame; hiding
+            // the title must not shrink or move the active Summary viewport.
+            ["EstimateSummaryPanel.xaml.cs"] = ["SummaryTitle.Visibility=Visibility.Hidden;"],
             // Hidden is measured by normal WPF layout, unlike Collapsed.
             ["EstimateView.Materials.Prewarm.cs"] = ["panel.Visibility = Visibility.Hidden;"],
             // Pending/rejected reports hide stale content and retain the opening frame.
@@ -207,6 +253,41 @@ public sealed class DesignClosureSourceTests
         Assert.Contains("lease.Undo.Push(() => previewView.SummaryOpeningTiles.Visibility = visibility)",
             File.ReadAllText(Path.Combine(app, "EstimateView.CostSummary.cs")));
         Assert.Contains("opening.Undo.Push", File.ReadAllText(Path.Combine(app, "ActsEditorView.Viewport.cs")));
+        // Present only an exact current-cell refusal, clear it on displacement,
+        // and restore the original title instead of collapsing its reserved frame.
+        var refusal = Regex.Replace(File.ReadAllText(Path.Combine(app, "EstimateSummaryPanel.xaml.cs")), @"\s+", " ");
+        Assert.Contains("internal void ShowQuantityRefusal(DataGridBeginningEditEventArgs e,string reason) { " +
+            "if(!IsVisible || !ReferenceEquals(SummaryGrid.CurrentCell.Item,e.Row.Item) || " +
+            "!ReferenceEquals(SummaryGrid.CurrentCell.Column,e.Column))return; " +
+            "_quantityRefusalItem=e.Row.Item; _quantityRefusalColumn=e.Column; SummaryQuantityRefusal.Text=reason; " +
+            "SummaryTitle.Visibility=Visibility.Hidden; SummaryQuantityRefusal.Visibility=Visibility.Visible; }", refusal);
+        Assert.Contains("private void ClearQuantityRefusal() { if(_quantityRefusalItem is null)return; " +
+            "_quantityRefusalItem=null; _quantityRefusalColumn=null; SummaryTitle.Visibility=Visibility.Visible; " +
+            "SummaryQuantityRefusal.Visibility=Visibility.Collapsed; SummaryQuantityRefusal.Text=\"\"; }", refusal);
+        Assert.Contains("if(!IsVisible)ClearQuantityRefusal();", refusal);
+        Assert.Contains("if(_quantityRefusalItem is not null && (!ReferenceEquals(SummaryGrid.CurrentCell.Item,_quantityRefusalItem) || " +
+            "!ReferenceEquals(SummaryGrid.CurrentCell.Column,_quantityRefusalColumn)))ClearQuantityRefusal();", refusal);
+        Assert.Contains("if(ReferenceEquals(e.Row.Item,_quantityRefusalItem))ClearQuantityRefusal();", refusal);
+        Assert.Contains("if(e.HorizontalChange!=0 || e.VerticalChange!=0)ClearQuantityRefusal();", refusal);
+        Assert.Contains("Unloaded += (_, _) => { ClearQuantityRefusal();", refusal);
+        var summaryXaml = XDocument.Load(Path.Combine(app, "EstimateSummaryPanel.xaml"));
+        var title = Assert.Single(summaryXaml.Descendants(W + "TextBlock"), e => (string?)e.Attribute(X + "Name") == "SummaryTitle");
+        var hint = Assert.Single(summaryXaml.Descendants(W + "TextBlock"), e => (string?)e.Attribute(X + "Name") == "SummaryQuantityRefusal");
+        Assert.Same(title.Parent, hint.Parent);
+        Assert.Equal(W + "Grid", title.Parent!.Name);
+        Assert.Equal("0", (string?)title.Parent.Attribute("Grid.Row"));
+        Assert.Equal("0", (string?)title.Attribute("Grid.Column"));
+        Assert.Equal("0", (string?)hint.Attribute("Grid.Column"));
+        Assert.Equal((string?)title.Attribute("Margin"), (string?)hint.Attribute("Margin"));
+        Assert.Equal("Center", (string?)title.Attribute("VerticalAlignment"));
+        Assert.Equal("Center", (string?)hint.Attribute("VerticalAlignment"));
+        Assert.Null(title.Attribute("Visibility"));
+        Assert.Equal("Collapsed", (string?)hint.Attribute("Visibility"));
+        Assert.Equal("False", (string?)hint.Attribute("IsHitTestVisible"));
+        Assert.Equal("Wrap", (string?)hint.Attribute("TextWrapping"));
+        Assert.Equal("16", (string?)hint.Attribute("LineHeight"));
+        Assert.Equal("34", (string?)hint.Attribute("MaxHeight"));
+        Assert.Equal("CharacterEllipsis", (string?)hint.Attribute("TextTrimming"));
         Assert.Contains("SetInitialProjectionVisibility(Visibility.Visible", File.ReadAllText(Path.Combine(app, "KsGroupReportWindow.xaml.cs")));
         Assert.Contains("ObjectCardsScroll.Visibility = Visibility.Visible;", File.ReadAllText(Path.Combine(app, "MainWindow.CardPositionSearch.cs")));
     }

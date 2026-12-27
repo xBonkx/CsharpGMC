@@ -68,7 +68,7 @@ public partial class EstimateView
 
     // Materials and its parent may be separate Snapshot transactions. A
     // matching watermark alone never substitutes a different native operand.
-    private bool SameFinancialRootNativeParent(ScopedFinancialBasis tab,long id,bool workRates=false)
+    private bool SameFinancialRootNativeParent(ScopedFinancialBasis tab,long id,bool workRates=false,bool exactAbsentProcurement=false)
     {
         if(_scopedEstimateFinancial is not {} parent) return false;
         if(ReferenceEquals(parent,tab)) return true;
@@ -79,6 +79,18 @@ public partial class EstimateView
             var target=new SqlWriteTarget(SqlWriteEntity.Position,id,field);
             if(!left.TryGetValue(target,out var value) || !right.TryGetValue(target,out var other) || !value.Equals(other))
                 return false;
+        }
+        if(exactAbsentProcurement)
+        {
+            // The position graph contains no procurement rows. Equal scalar
+            // values do not prove absence across independently captured tabs.
+            if(parent.Original.IndependentCompanyQuantities?.Contains(id)!=true ||
+                tab.Original.IndependentCompanyQuantities?.Contains(id)!=true ||
+                tab.FinancialRoots?.Operands.TryGetValue(id,out var tabOperand)!=true ||
+                tabOperand.ProcurementId is not null || tabOperand.Fact.Value is not null)return false;
+            if(parent.FinancialRoots?.Operands.TryGetValue(id,out var parentOperand)==true &&
+                (parentOperand.ProcurementId is not null || parentOperand.Fact.Value is not null ||
+                    !SqlFinancialGraphCommand.SameFinancialRootOperands(parentOperand,tabOperand)))return false;
         }
         if(workRates)
         {
@@ -265,7 +277,8 @@ public partial class EstimateView
                 CompanyLabelBefore(held,basis,source,id) is not null || first.Command.Adapter is SqlSchema32NoteCommand &&
                 OwnFinancialRootReceipt(held,first,recorded:true,out var own) && OwnFinancialRootText(held,first,own!)):
                 basis.FinancialRoots!.CanReserveIndependentIdentity(basis.Original,source,id,field,reservations))) &&
-        basis.FinancialRoots!.MatchesIdentityOriginal(basis.Original,source,id,field) && SameFinancialRootNativeParent(basis,id) &&
+        basis.FinancialRoots!.MatchesIdentityOriginal(basis.Original,source,id,field) &&
+        SameFinancialRootNativeParent(basis,id,exactAbsentProcurement:basis.FinancialRoots.Operands[id].ProcurementId is null) &&
         CompanyRowAvailable(id,mode,addressed:false,financialRoot:basis);
 
     private bool FinancialRootIdentityEditorReady(EditableEstimateRow row,string field,out ScopedFinancialBasis? basis,out SqlEstimateIdentityOriginal? source)

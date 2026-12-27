@@ -22,7 +22,7 @@
                    VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
         <!-- The existing heading keeps its measure while the exact edit refusal
              occupies the same title frame. No table height/scroll change. -->
-        <TextBlock x:Name="SummaryQuantityRefusal" Grid.Column="0" Foreground="#C53030" FontSize="12"
+        <TextBlock x:Name="SummaryQuantityRefusal" Grid.Column="0" Foreground="#C53030" FontSize="{StaticResource UiHeaderSize}"
                    FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0"
                    TextWrapping="Wrap" LineHeight="16" MaxHeight="34" TextTrimming="CharacterEllipsis"
                    Visibility="Collapsed" IsHitTestVisible="False"/>
