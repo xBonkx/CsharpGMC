@@ -129,6 +129,29 @@ public static partial class SqlServerWorkspace
               ))
             """;
 
+        // The metadata-only opt-in uses precisely the keys of ShapeSql and
+        // NoIncomingRanges, including the archive marker's native text key.
+        // These are not rate-transfer or whole-folder membership prerequisites.
+        private static readonly string ActivationRangesSql = SqlAdministrativeLeadingRanges.BuildMissingTypedRangeProof(
+            RelatedKeys.Select(key => (key.Table,key.Column,TypeId:127,Unique:false)).Concat(
+                new (string Table,string Column,int TypeId,bool Unique)[]
+                { ("contracts","id",127,true), ("objects","id",127,true), ("meta","key",231,true) }).ToArray(),
+            minimumNvarcharBytes:128);
+
+        internal static void RequireActivationPrerequisites(SqlConnection conn, SqlTransaction tx)
+        {
+            using var schema = new SqlCommand("SELECT CONVERT(bit,CASE WHEN " + SafeIncomingSchemaPredicate +
+                " THEN 1 ELSE 0 END);",conn,tx) { CommandTimeout = 5 };
+            if (schema.ExecuteScalar() is not true)
+                throw new SqlWriteDependencyException("Не подтверждены видимость схемы и безопасные входящие связи КП; манифест не изменён.");
+            using var probe = new SqlCommand(ActivationRangesSql,conn,tx) { CommandTimeout = 5 };
+            var missing = probe.ExecuteScalar();
+            if (missing is not null)
+                throw new SqlWriteDependencyException(missing is string key
+                    ? $"Не подтверждён пригодный ведущий индекс {key}; манифест не изменён."
+                    : "Не подтверждены нативные индексы пустого КП; манифест не изменён.");
+        }
+
         internal static string NoIncomingRanges(string hold, string idExpression = "@id") => string.Concat(RelatedKeys.Select(key =>
             " AND NOT EXISTS(SELECT 1 FROM dbo." + key.Table + hold + " WHERE " + key.Column + "=" + idExpression + ")"));
 

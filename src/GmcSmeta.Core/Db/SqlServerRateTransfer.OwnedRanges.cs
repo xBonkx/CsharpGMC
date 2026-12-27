@@ -15,28 +15,14 @@ public static partial class SqlServerRateTransfer
 
     // FORCESEEK alone does not establish a native leading range. Require the
     // exact business access paths before any locked reads, including absences.
-    internal const string OwnedRateIndexedRangesSql = """
-        SELECT TOP(1) CONCAT(N'dbo.',w.tbl,N'.',w.col) FROM (VALUES
+    internal const string OwnedRateIndexedRangesSql = SqlAdministrativeLeadingRanges.TypedMissingRangeHead + "\n" + """
             (N'contracts',N'id',127,1),(N'objects',N'id',127,1),
             (N'systems',N'id',127,1),(N'systems',N'contract_id',127,0),
             (N'positions',N'id',127,1),(N'positions',N'system_id',127,0),(N'positions',N'stage_src',127,0),
             (N'acts',N'id',127,1),(N'act_lines',N'position_id',127,0),
             (N'procurement',N'position_id',127,1),
             (N'tags',N'key',231,1),(N'meta',N'key',231,1),(N'agreement_migration_links',N'document_id',127,1)
-        ) w(tbl,col,type_id,needs_unique) WHERE NOT EXISTS(
-            SELECT 1 FROM sys.tables t
-            JOIN sys.indexes i ON i.object_id=t.object_id
-            JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id
-            JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
-            WHERE t.object_id=OBJECT_ID(N'dbo.'+w.tbl,N'U') AND t.is_memory_optimized=0
-              AND i.type IN(1,2) AND i.is_disabled=0 AND i.is_hypothetical=0
-              AND i.has_filter=0 AND i.allow_row_locks=1 AND k.key_ordinal=1 AND k.is_included_column=0
-              AND c.name=w.col AND c.is_computed=0 AND c.user_type_id=c.system_type_id AND c.system_type_id=w.type_id
-              AND (w.needs_unique=0 OR (i.is_unique=1 AND i.ignore_dup_key=0 AND c.is_nullable=0 AND NOT EXISTS(
-                  SELECT 1 FROM sys.index_columns x
-                  WHERE x.object_id=i.object_id AND x.index_id=i.index_id AND x.key_ordinal>1)))
-        ) ORDER BY w.tbl,w.col;
-        """;
+        """ + "\n" + SqlAdministrativeLeadingRanges.TypedMissingRangeKeyProof + "\n" + SqlAdministrativeLeadingRanges.TypedMissingRangeTail;
 
     internal static readonly string PurchaseRateIndexedRangesSql = OwnedRateIndexedRangesSql.Replace(
         "(N'procurement',N'position_id',127,1)", "(N'procurement',N'position_id',127,1)," +

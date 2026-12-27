@@ -65,20 +65,20 @@ internal sealed partial class SqlKpCopyCommand
     private SqlWriteReceipt ApplyUndo(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,Inverse undo)
     {
         var id=undo.Map.TargetId;
-        SqlKpCopyUndoSql.RequireSchema(conn,tx);
+        var letters=SqlKpCopyUndoSql.RequireSchema(conn,tx);
         if(!undo.Payload.AsSpan().SequenceEqual(SqlKpCopyReceiptMap.ReadForUndo(conn,tx,undo.Forward)) ||
             !HasExpectedTarget(conn,tx,basis.ObjectId,id,beforeCommit:true,default) ||
             !StringComparer.Ordinal.Equals(undo.Map.DestinationDigest,
                 SqlKpCopyDestinationProof.Read(conn,tx,basis.ObjectId,undo.Map)))
             throw SqlKpCopyDestinationProof.Changed();
-        SqlKpCopyUndoSql.RequireNoIncoming(conn,tx,undo.Map,removed:false);
+        SqlKpCopyUndoSql.RequireNoIncoming(conn,tx,undo.Map,removed:false,letters);
         SqlKpCopyUndoSql.RemoveOnlyMappedRows(conn,tx,basis.ObjectId,undo.Map);
         var audit=SqlServerWorkspace.LogOwnKpCopyUndo(conn,tx,id,basis.ObjectId,intent.OperationId,undo.Forward.OperationId);
         var change=intent.Changes.Single();
         var receipt=new SqlWriteReceipt(intent,[new(change.Target,change.Expected,change.Desired)]);
         SqlWriteReceiptStore.RecordKpCopy(conn,tx,this,receipt);
-        SqlKpCopyUndoSql.RequireSchema(conn,tx);
-        SqlKpCopyUndoSql.RequireNoIncoming(conn,tx,undo.Map,removed:true);
+        if(SqlKpCopyUndoSql.RequireSchema(conn,tx)!=letters) throw SqlKpCopyDestinationProof.Changed();
+        SqlKpCopyUndoSql.RequireNoIncoming(conn,tx,undo.Map,removed:true,letters);
         using var proof=new SqlCommand("""
             SELECT l.id,l.[user],l.entity,l.entity_id,l.action,l.details,l.contract_id,l.object_id
             FROM dbo.change_log l JOIN dbo.objects o ON o.id=l.object_id AND o.archived=0
@@ -130,14 +130,16 @@ internal static partial class SqlKpCopyUndoSql
         N'gmc_write_protocol',N'gmc_write_operations',N'gmc_write_adapters',N'gmc_write_guard_manifest',
         N'gmc_write_runtime',N'gmc_write_runtime_principals'
         """;
+    private const string LetterArchiveTables = "N'gmc_letters',N'gmc_letter_files',N'gmc_letter_history',N'gmc_letter_releases',N'gmc_letter_sending'";
+    private const string LetterArchivePresent = "EXISTS(SELECT 1 FROM sys.tables t WHERE t.schema_id=SCHEMA_ID(N'dbo') AND t.name IN(" + LetterArchiveTables + "))";
 
     // These are the reviewed current SqlServerLetters.Schema and
     // SqlServerMetalWarehouse.Schema tables, not a prefix/name whitelist.
     // Letter payload/history link ObjectId, ContractId and AgreementId only;
     // files/releases/sending refer to a letter GUID. Metal movements bind
     // object-level stock to private material/lot IDs; the register is an
-    // opaque workbook, not an estimate-position graph. Never extend the
-    // full-contract removal proof (letters retain a contract soft link).
+    // opaque workbook, not an estimate-position graph. Full-contract removal
+    // admits only these exact letter shapes and separately proves their soft links.
     // Hash the ordered native columns, defaults, computed/check definitions,
     // primary key and outgoing FK shapes. Names of auto constraints/indexes,
     // business content and current identity counter are intentionally absent.
@@ -202,11 +204,12 @@ internal static partial class SqlKpCopyUndoSql
             // Negative graph proof must see the complete catalog. Reuse the
             // existing optional destructive-route metadata predicate; no DDL
             // or database permission changes, and no global write gate.
-            (systemOnly ? " AND " + SqlServerWorkspace.SqlEmptyKpTrashCommand.IncomingMetadataVisiblePredicate : "") + """
+            " AND " + SqlServerWorkspace.SqlEmptyKpTrashCommand.IncomingMetadataVisiblePredicate + """
             ) AND NOT EXISTS(SELECT 1 FROM sys.tables t WHERE t.is_ms_shipped=0 AND
                 (t.schema_id<>SCHEMA_ID(N'dbo') OR t.is_external=1 OR t.is_memory_optimized=1 OR t.temporal_type<>0 OR t.is_filetable=1
                   OR (t.name NOT IN(
-            """ + KnownTables + ")" + (systemOnly ? " AND NOT (" + SystemOnlyAuxiliaryShapeMatch + ")" : "") + """
+            """ + KnownTables + ") AND NOT (" +
+            (systemOnly ? "" : "t.name IN(" + LetterArchiveTables + ") AND ") + SystemOnlyAuxiliaryShapeMatch + ")" + """
                 )))
             AND NOT EXISTS(SELECT 1 FROM sys.security_policies WHERE is_enabled=1)
             """ + (requireSeekIndexes ? """
@@ -248,22 +251,33 @@ internal static partial class SqlKpCopyUndoSql
     internal static bool IsSnapshotSchemaEligible(SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        return ReadSchemaEligibility(conn, tx, token);
+        return ReadSchemaEligibility(conn, tx, token, out _);
     }
 
-    internal static void RequireSchema(SqlConnection conn,SqlTransaction tx)
+    internal static bool RequireSchema(SqlConnection conn,SqlTransaction tx)
     {
         if(!ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.Serializable)
             throw SqlKpCopyDestinationProof.Changed();
-        if(!ReadSchemaEligibility(conn, tx, default))
+        if(!ReadSchemaEligibility(conn, tx, default, out var letters))
             throw new SqlWriteDependencyException("Отмена КП недоступна: не подтверждены адресные индексы, состав таблиц или входящие FK.");
+        return letters;
     }
 
-    private static bool ReadSchemaEligibility(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    private static bool ReadSchemaEligibility(SqlConnection conn, SqlTransaction tx, CancellationToken token, out bool letters)
     {
-        using var cmd = new SqlCommand(SchemaSql(), conn, tx) { CommandTimeout = 30 };
+        letters = false;
+        using var cmd = new SqlCommand(SchemaSql() + "SELECT CONVERT(bit,CASE WHEN " + LetterArchivePresent +
+            " THEN 1 ELSE 0 END);", conn, tx) { CommandTimeout = 30 };
         using var cancel = SqlReadCancellation.Register(cmd, token);
-        return SqlFlag.Require(SqlReadCancellation.Scalar(cmd, token));
+        using (var reader = SqlReadCancellation.ExecuteReader(cmd, token))
+        {
+            if (!reader.Read() || !SqlFlag.Read(reader, 0) || reader.Read() || !reader.NextResult() || !reader.Read()) return false;
+            letters = SqlFlag.Read(reader, 0);
+            if (reader.Read() || reader.NextResult()) return false;
+        }
+        // A partial archive is not the reviewed five-table shape. Reuse its
+        // native owner and trusted-key proof; do not install or repair here.
+        return !letters || SqlLetterOwnerRanges.ReadStatus(conn,tx,token).Ready;
     }
 
     internal static string DependencySql(bool removed)
@@ -295,13 +309,14 @@ internal static partial class SqlKpCopyUndoSql
         return MapsSql+string.Concat(probes.Select(p=>"IF "+p+" THROW 51007,'Own KP graph has dependent or surviving rows',1;\n"));
     }
 
-    internal static void RequireNoIncoming(SqlConnection conn,SqlTransaction tx,SqlKpCopyReceiptMap map,bool removed)
+    internal static void RequireNoIncoming(SqlConnection conn,SqlTransaction tx,SqlKpCopyReceiptMap map,bool removed,bool letters)
     {
         using var cmd=Bind(conn,tx,map,DependencySql(removed));
         cmd.Parameters.Add("@archive",SqlDbType.NVarChar,64).Value=SqlServerWorkspace.OwnKpArchiveKey(map.TargetId);
         cmd.ExecuteNonQuery();
         RequireSemanticDeletionEdges(conn,tx,map.TargetId,map.Positions.Select(p=>p.Target).ToArray(),
             map.Sections.Select(s=>s.Target).ToArray(),allowOwnedAreaOrigins:!removed,requireSchema:false,default);
+        if(letters) SqlServerTrash.RequireNoIncomingCopyLetterOwners(conn,tx,map.TargetId);
     }
 
     // One NO ACTION delete per table, with explicit mapped rows only. A

@@ -51,6 +51,39 @@ internal static class SqlDocumentLifecycleRanges
 // no DROP, ALTER, implicit UI repair, or newly authorized writer.
 internal static class SqlAdministrativeLeadingRanges
 {
+    // Shared typed native seek proof. Fixed code-owned key lists can ask for
+    // mixed BIGINT/NVARCHAR ranges and for an enforced single-column identity;
+    // the same predicate is used by rate transfer and the empty-KP opt-in.
+    internal const string TypedMissingRangeHead = "SELECT TOP(1) CONCAT(N'dbo.',w.tbl,N'.',w.col) FROM (VALUES";
+    internal const string TypedMissingRangeKeyProof = """
+        ) w(tbl,col,type_id,needs_unique) WHERE NOT EXISTS(
+            SELECT 1 FROM sys.tables t
+            JOIN sys.indexes i ON i.object_id=t.object_id
+            JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id
+            JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+            WHERE t.object_id=OBJECT_ID(N'dbo.'+w.tbl,N'U') AND t.is_memory_optimized=0
+              AND i.type IN(1,2) AND i.is_disabled=0 AND i.is_hypothetical=0
+              AND i.has_filter=0 AND i.allow_row_locks=1 AND k.key_ordinal=1 AND k.is_included_column=0
+              AND c.name=w.col AND c.is_computed=0 AND c.user_type_id=c.system_type_id AND c.system_type_id=w.type_id
+        """;
+    internal const string TypedMissingRangeTail = """
+              AND (w.needs_unique=0 OR (i.is_unique=1 AND i.ignore_dup_key=0 AND c.is_nullable=0 AND NOT EXISTS(
+                  SELECT 1 FROM sys.index_columns x
+                  WHERE x.object_id=i.object_id AND x.index_id=i.index_id AND x.key_ordinal>1)))
+        ) ORDER BY w.tbl,w.col;
+        """;
+
+    internal static string BuildMissingTypedRangeProof(IReadOnlyList<(string Table,string Column,int TypeId,bool Unique)> ranges,
+        int minimumNvarcharBytes = 0)
+    {
+        if(ranges.Count==0 || minimumNvarcharBytes<0 || ranges.Any(r=>r.TypeId is not (127 or 231) ||
+            SqlWriteTarget.Identifier(r.Table)!=r.Table || SqlWriteTarget.Identifier(r.Column)!=r.Column))
+            throw new ArgumentException("Expected exact native BIGINT/NVARCHAR range keys.",nameof(ranges));
+        var values=string.Join(",",ranges.Select(r=>FormattableString.Invariant($"(N'{r.Table}',N'{r.Column}',{r.TypeId},{(r.Unique?1:0)})")));
+        var width=minimumNvarcharBytes==0 ? "" : FormattableString.Invariant($"      AND (w.type_id<>231 OR c.max_length>={minimumNvarcharBytes})\n");
+        return TypedMissingRangeHead+"\n"+values+"\n"+TypedMissingRangeKeyProof+"\n"+width+TypedMissingRangeTail;
+    }
+
     internal static int[] Missing(int count,IEnumerable<int> found)
     {
         var slots=found.ToHashSet();

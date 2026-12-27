@@ -181,29 +181,54 @@ public static partial class SqlServerTrash
             // This native BIGINT is the whole relation: one matching row proves a dependency.
             // Return 0/1 rows, retaining HOLDLOCK; without a leading index SQL may still scan.
             // JSON archives and any nonstandard column shape retain the complete decoder.
-            using var check = new SqlCommand(nativeOwner.HasValue
-                ? $"SELECT TOP(1) object_id FROM dbo.[{table.Name}] WITH (HOLDLOCK) WHERE object_id=@owner"
-                : $"SELECT {table.Projection} FROM dbo.[{table.Name}] WITH (HOLDLOCK)", conn, tx);
-            if (nativeOwner is long ownerId) check.Parameters.Add("@owner", SqlDbType.BigInt).Value = ownerId;
-            using var reader = check.ExecuteReader();
-            while (reader.Read())
-            {
-                long? Id(int index) => index < 0 || reader.IsDBNull(index)
-                    ? null : SqlInteger.ReadInt64(reader, index);
-                bool referenced = scope.MatchesObject(Id(table.ObjectIndex)) ||
-                    scope.MatchesDocument(Id(table.DocumentIndex)) ||
-                    scope.MatchesAgreement(Id(table.AgreementIndex));
-                if (!referenced && table.PayloadIndex >= 0)
-                {
-                    if (reader.IsDBNull(table.PayloadIndex))
-                        throw new InvalidDataException("Отсутствует архивный JSON: " + table.Label);
-                    referenced = scope.MatchesPayload(reader.GetString(table.PayloadIndex));
-                }
-                if (referenced)
-                    throw new InvalidOperationException("Есть связанные записи: " + table.Label +
-                        ". Удаление или восстановление со сменой ID требует отдельной процедуры.");
-            }
+            RequireNoExternalDependencyRows(conn,tx,scope,table,nativeOwner," WITH (HOLDLOCK)");
         }
         return verified;
+    }
+
+    // Only the exact own-copy inverse calls this after its full schema proof.
+    // It owns exclusive Contract.Identity; the admitted letter draft holds
+    // shared Contract.Identity, preserves the owner and only appends history.
+    // Legacy writes are fenced by the runtime. No letter range locks are
+    // needed until COMMIT for unrelated owners; inspect both archives strictly.
+    internal static void RequireNoIncomingCopyLetterOwners(SqlConnection conn,SqlTransaction tx,long contract)
+    {
+        if(!ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.Serializable || contract<=0)
+            throw new InvalidOperationException("Не подтверждён владелец копии КП.");
+        var scope=TrashDependencyScope.FromSnapshot(JsonSerializer.SerializeToElement(new { contracts=new[] { new { id=contract } } }));
+        try
+        {
+            foreach(var table in ExternalDependencyTables.Where(t=>t.Name is "gmc_letters" or "gmc_letter_history"))
+                RequireNoExternalDependencyRows(conn,tx,scope,table,null," WITH (READCOMMITTEDLOCK)", " ORDER BY id");
+        }
+        catch(Exception error) when(error is JsonException or InvalidDataException or InvalidOperationException)
+        { throw new SqlWriteDependencyException("Отмена копии КП: не подтверждено отсутствие связей с письмами. " + error.Message); }
+    }
+
+    private static void RequireNoExternalDependencyRows(SqlConnection conn,SqlTransaction tx,
+        TrashDependencyScope scope,DependencyTable table,long? nativeOwner,string hint,string order="")
+    {
+        using var check = new SqlCommand(nativeOwner.HasValue
+            ? $"SELECT TOP(1) object_id FROM dbo.[{table.Name}]{hint} WHERE object_id=@owner"
+            : $"SELECT {table.Projection} FROM dbo.[{table.Name}]{hint}{order}", conn, tx);
+        if (nativeOwner is long ownerId) check.Parameters.Add("@owner", SqlDbType.BigInt).Value = ownerId;
+        using var reader = check.ExecuteReader();
+        while (reader.Read())
+        {
+            long? Id(int index) => index < 0 || reader.IsDBNull(index)
+                ? null : SqlInteger.ReadInt64(reader, index);
+            bool referenced = scope.MatchesObject(Id(table.ObjectIndex)) ||
+                scope.MatchesDocument(Id(table.DocumentIndex)) ||
+                scope.MatchesAgreement(Id(table.AgreementIndex));
+            if (!referenced && table.PayloadIndex >= 0)
+            {
+                if (reader.IsDBNull(table.PayloadIndex))
+                    throw new InvalidDataException("Отсутствует архивный JSON: " + table.Label);
+                referenced = scope.MatchesPayload(reader.GetString(table.PayloadIndex));
+            }
+            if (referenced)
+                throw new InvalidOperationException("Есть связанные записи: " + table.Label +
+                    ". Удаление или восстановление со сменой ID требует отдельной процедуры.");
+        }
     }
 }

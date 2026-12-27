@@ -51,6 +51,25 @@ internal static class SqlRuntimeObjectCreateUpgrade
                 return true;
             });
 
+    internal static bool EnableEmptyKpTrash(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch) =>
+        EnableKind(conn, tx, target, deployment, epoch, SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind,
+            (c, t) =>
+            {
+                // Never activate a move to trash without its typed and already
+                // enabled inverse. The same protected receipt slot is required
+                // on both sides; no implicit enable or index preparation.
+                if (!HasExactGeneratedIdentitySlot(c, t))
+                    throw new InvalidOperationException("Не подтверждён защищённый ID корзины; манифест не изменён.");
+                using var restore = new SqlCommand { Connection = c, Transaction = t, CommandTimeout = 5 };
+                SqlRuntimeOptionalAdapterStatus.BindTrashRestoreProbe(restore);
+                if (!SqlWriteProtocolAdmission.IsFixture32Kind(SqlStandaloneTrashRestoreCommand.FixtureKind) ||
+                    !Equals(restore.ExecuteScalar(),1))
+                    throw new InvalidOperationException("Нет точного допуска восстановления из корзины; манифест не изменён.");
+                SqlServerWorkspace.SqlEmptyKpTrashCommand.RequireActivationPrerequisites(c,t);
+                return true;
+            });
+
     internal static bool EnablePositionToSection(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch) =>
         EnableKind(conn, tx, target, deployment, epoch, SqlPositionToSectionCommand.FixtureKind, ReviewedSystemShape);
