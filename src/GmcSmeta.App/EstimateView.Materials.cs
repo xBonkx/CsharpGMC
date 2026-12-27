@@ -349,15 +349,18 @@ public partial class EstimateView
 
     // A peer may have advanced Materials while the hidden parent is still at
     // an older cut. The parent FIFO and its sparse projection remain closed.
-    // The exact mounted cost role can still prepare ONE addressed native sale;
+    // The exact mounted cost role can still prepare ONE addressed native price;
     // the existing exclusive submission performs its full authoritative ACK.
-    private (ScopedMaterialsMarkupBasis Markup,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Ticket)?
-        CaptureCostCurrentLiteralSale(ScopedMaterialsEditor editor,string input)
+    private (ScopedFinancialBasis Cost,ScopedMaterialsMarkupBasis Markup,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Ticket)?
+        CaptureCostCurrentLiteralPrice(ScopedMaterialsEditor editor,string input)
     {
-        if(editor.Field!="price" || editor.FinancialRoot is not null || editor.FinancialPlan is not null ||
+        var sale=editor.Field=="price";
+        var basis=sale?editor.FinancialSale:editor.FinancialPlan?.Financial;
+        if(editor.Field is not ("price" or "purchase_price") || editor.FinancialRoot is not null ||
+            (sale?editor.FinancialPlan is not null:editor.FinancialSale is not null || editor.FinancialPlan is not {Derived:null}) ||
             _materialsSalePreviews.Count!=0 || _materialsLoading || _materialsBusy || _materialsFilterDeferred ||
             _materialsMode!="kp" || _materialsSort!="kp" || ExportFilter() is not {NoCost:false,NoPrice:false,SystemId:null} ||
-            _visibleEstimateMode!="materials" || editor.FinancialSale is not {} cost ||
+            _visibleEstimateMode!="materials" || basis is not {} cost ||
             !ReferenceEquals(cost,_scopedMaterialsFinancial) || editor.Ids is not [var id] ||
             editor.Row is not {PositionId:var rowId,IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,HasFact:false,
                 Source:{ParentId:null,Work:false,IsAreaSummary:false,Fact:null,NativeProcurementId:>0} source} ||
@@ -365,12 +368,18 @@ public partial class EstimateView
             !ReferenceEquals(editor.Snapshot,_materialsData) ||
             !ReferenceEquals(editor.Originals,_scopedMaterialsCells) || !ReferenceEquals(editor.SupplierBasis,_scopedMaterialsSupplier) ||
             !ReferenceEquals(editor.InvoiceFactBasis,_scopedMaterialsInvoiceFact) ||
-            !ReferenceEquals(cost,ScopedMaterialsFinancialSale(editor.Row,editor.Field,editor.Cursor)) ||
             _scopedMaterialsMarkup is not {} markup || !ReferenceEquals(markup.Cursor,editor.Cursor) ||
-            !markup.Originals.TryGetValue(id,out var operand) || !MatchesScopedMaterialsMarkup(id,markup) ||
-            CaptureCostCurrentSaleTicket(cost,editor.Cursor,editor.ParentCursor,editor.Observed,_materialsFeedBasis,_materialsFeedObserved,
-                _materialsFeedKinds,editor.Nonce,editor.Connection,editor.Session,id,operand,source.NativeProcurementId,source.Qty,input) is not {} ticket)return null;
-        return (markup,ticket);
+            !markup.Originals.TryGetValue(id,out var operand) || !MatchesScopedMaterialsMarkup(id,markup))return null;
+        if(sale)
+        {
+            if(!ReferenceEquals(cost,ScopedMaterialsFinancialSale(editor.Row,editor.Field,editor.Cursor)))return null;
+        }
+        else if(editor.FinancialPlan is not {} plan || !ReferenceEquals(plan.Snapshot,markup) || !ReferenceEquals(plan.Original,operand) ||
+            ScopedMaterialsFinancialPlan(editor.Row,editor.Field,editor.Cursor) is not {} current || current.Derived is not null ||
+            !ReferenceEquals(current.Financial,cost) || !ReferenceEquals(current.Snapshot,markup) || !ReferenceEquals(current.Original,operand))return null;
+        if(CaptureCostCurrentPriceTicket(cost,editor.Cursor,editor.ParentCursor,editor.Observed,_materialsFeedBasis,_materialsFeedObserved,
+                _materialsFeedKinds,editor.Nonce,editor.Connection,editor.Session,id,operand,source.NativeProcurementId,source.Qty,editor.Field,input) is not {} ticket)return null;
+        return (cost,markup,ticket);
     }
 
     private async Task SubmitScopedMaterialsFinancialPriceAsync(ScopedMaterialsEditor editor, string input)
@@ -387,7 +396,7 @@ public partial class EstimateView
         var load = _materialsLoadVersion;
         var order = _materialsOrderVersion;
         var session = _scopedSession;
-        (ScopedMaterialsMarkupBasis Markup,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Ticket)? selected=null;
+        (ScopedFinancialBasis Cost,ScopedMaterialsMarkupBasis Markup,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Ticket)? selected=null;
         bool Current() => grid is not null && !_detached && _visibleEstimateMode == "materials" && MaterialsPanel.IsVisible &&
             editor.Nonce == _scopedReadNonce && session == _scopedSession && editor.Contract == _contractId &&
             connection == _sqlConnectionString && ReferenceEquals(owner, _scopedCursor) && _materialsRevision == _serverRevision &&
@@ -406,10 +415,11 @@ public partial class EstimateView
                 _materialsMode=="kp" && _materialsSort=="kp" && ExportFilter() is {NoCost:false,NoPrice:false,SystemId:null} &&
                 ReferenceEquals(editor.Originals,_scopedMaterialsCells) && ReferenceEquals(editor.SupplierBasis,_scopedMaterialsSupplier) &&
                 ReferenceEquals(editor.InvoiceFactBasis,_scopedMaterialsInvoiceFact) &&
-                editor.FinancialSale is {} exactSale && CostCurrentSaleOwner(exactSale,editor.Cursor,editor.ParentCursor,editor.Observed,
+                ReferenceEquals(exact.Cost,_scopedMaterialsFinancial) && exact.Ticket.Field==editor.Field &&
+                CostCurrentPriceOwner(exact.Cost,editor.Cursor,editor.ParentCursor,editor.Observed,
                     _materialsFeedBasis,_materialsFeedObserved,_materialsFeedKinds,editor.Nonce,editor.Connection,editor.Session) &&
                 _materialsById.TryGetValue(exact.Ticket.Position,out var shown) &&
-                ReferenceEquals(shown,source) && exactSale.FinancialRoots?.OwnsReservation(exactSale.Original,exact.Ticket,null)==true) &&
+                ReferenceEquals(shown,source) && exact.Cost.FinancialRoots?.OwnsReservation(exact.Cost.Original,exact.Ticket,null)==true) &&
             ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(items, grid.ItemsSource) &&
             GridSelectionScope.IsCurrentRow(grid, row) && row.PositionId == editor.Ids[0] &&
             !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
@@ -420,18 +430,18 @@ public partial class EstimateView
         try
         {
             if (!Current()) throw new SqlWriteDependencyException("Изменился исходный редактор цены материалов.");
-            selected=CaptureCostCurrentLiteralSale(editor,input);
+            selected=CaptureCostCurrentLiteralPrice(editor,input);
             _scopedWritePending = true;
             preparing = true;
             pricePreview = BeginMaterialsSalePreview(editor, input);
             var position = editor.Ids[0];
             var prepared = await Task.Run(() =>
             {
-                var command = plan is { } purchase
-                    ? SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase(purchase.Financial.Original,
-                        purchase.Original, input, Guid.NewGuid(), session, purchase.Derived)
-                    : selected is {} exact
-                        ? editor.FinancialSale!.FinancialRoots!.Prepare(editor.FinancialSale.Original,exact.Ticket,Guid.NewGuid(),session)
+                var command = selected is {} exact
+                    ? exact.Cost.FinancialRoots!.Prepare(exact.Cost.Original,exact.Ticket,Guid.NewGuid(),session)
+                    : plan is { } purchase
+                        ? SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase(purchase.Financial.Original,
+                            purchase.Original, input, Guid.NewGuid(), session, purchase.Derived)
                         : SqlFinancialGraphCommand.CreateCells(editor.FinancialSale!.Original, "price",
                             new Dictionary<long, string> { [position] = input }, Guid.NewGuid(), session);
                 return SqlWriteExecutor.Prepare(command.Intent, command);

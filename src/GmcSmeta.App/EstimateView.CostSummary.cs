@@ -2192,8 +2192,8 @@ public partial class EstimateView
             (operand.Plan.Identity.Unit.Value as string??"")!=row.Unit || SummaryPlanDisplay(operand.Plan.Price)!=row.Plan ||
             row.NativeReadValues?.SalePair is not {} raw || !operand.Sale.Price.MatchesNative(raw.Price) ||
             operand.Quantity?.MatchesNative(raw.Qty)!=true ||
-            CaptureCostCurrentSaleTicket(cost,edit.Cursor,edit.Owner,edit.Observed,_summaryFeedBasis,_summaryFeedObserved,
-                _summaryFeedKinds,edit.Nonce,edit.Connection,edit.Session,id,operand,row.NativeProcurementId,row.Qty,input) is not {} ticket)return null;
+            CaptureCostCurrentPriceTicket(cost,edit.Cursor,edit.Owner,edit.Observed,_summaryFeedBasis,_summaryFeedObserved,
+                _summaryFeedKinds,edit.Nonce,edit.Connection,edit.Session,id,operand,row.NativeProcurementId,row.Qty,"price",input) is not {} ticket)return null;
         return (plans,ticket);
     }
 
@@ -2214,7 +2214,7 @@ public partial class EstimateView
             (native is null || native.Name == edit.Row.Name && native.Unit == edit.Row.Unit) &&
             (selected is not {} exact || ReferenceEquals(exact.Plans,_scopedSummaryPlans) &&
                 _summaryMode=="kp" && _summarySort=="kp" && ScopedSummaryUnfiltered && SummaryDisplayOwnerCurrent &&
-                edit.SingleSaleBasis is {} cost && CostCurrentSaleOwner(cost,edit.Cursor,edit.Owner,edit.Observed,
+                edit.SingleSaleBasis is {} cost && CostCurrentPriceOwner(cost,edit.Cursor,edit.Owner,edit.Observed,
                     _summaryFeedBasis,_summaryFeedObserved,_summaryFeedKinds,edit.Nonce,edit.Connection,edit.Session) &&
                 cost.FinancialRoots?.OwnsReservation(cost.Original,exact.Ticket,null)==true);
         try

@@ -25,9 +25,9 @@ public partial class EstimateView
         {return basis with {FinancialRoots=null};}
     }
 
-    // A newer complete cost publication can own one native literal sale
+    // A newer complete cost publication can own one native literal price
     // while the hidden parent remains old. It is not a parent FIFO lease.
-    private bool CostCurrentSaleOwner(ScopedFinancialBasis cost,SqlWriteFeedCursor cursor,SqlWriteFeedCursor? parent,
+    private bool CostCurrentPriceOwner(ScopedFinancialBasis cost,SqlWriteFeedCursor cursor,SqlWriteFeedCursor? parent,
         SqlWriteFeedCursor? openedObserved,SqlWriteFeedCursor? displayedBasis,SqlWriteFeedCursor? observed,
         IReadOnlySet<string>? costKinds,string nonce,string connection,Guid session) =>
         OrdinaryEstimateMoneyOwner && _doc.CompanyId is >0 && _scopedUnresolved is null && _scopedCellBurst is null &&
@@ -42,18 +42,18 @@ public partial class EstimateView
         cost.Original.Identity.CompanyId==_doc.CompanyId && identity.Nonce==nonce &&
         cost.Original.FixtureNonce==nonce && cost.Original.SummaryLink is null;
 
-    private FinancialReservation? CaptureCostCurrentSaleTicket(ScopedFinancialBasis cost,SqlWriteFeedCursor cursor,SqlWriteFeedCursor? parent,
+    private FinancialReservation? CaptureCostCurrentPriceTicket(ScopedFinancialBasis cost,SqlWriteFeedCursor cursor,SqlWriteFeedCursor? parent,
         SqlWriteFeedCursor? openedObserved,SqlWriteFeedCursor? displayedBasis,SqlWriteFeedCursor? observed,
         IReadOnlySet<string>? costKinds,string nonce,string connection,Guid session,long id,
-        SqlMaterialMarkupOriginal operand,long? procurement,decimal shownQty,string input)
+        SqlMaterialMarkupOriginal operand,long? procurement,decimal shownQty,string field,string input)
     {
-        if(_estimate is not {} document || !ScopedEstimateReady(document) || _scopedWritePending ||
+        if(field is not ("price" or "purchase_price") || _estimate is not {} document || !ScopedEstimateReady(document) || _scopedWritePending ||
             _scopedConfirmedReadback is not null || _inputReadback is not null || _financialRootPassive is not null ||
-            !CostCurrentSaleOwner(cost,cursor,parent,openedObserved,displayedBasis,observed,costKinds,nonce,connection,session) ||
+            !CostCurrentPriceOwner(cost,cursor,parent,openedObserved,displayedBasis,observed,costKinds,nonce,connection,session) ||
             cost.FinancialRoots is not {} series || !series.Operands.TryGetValue(id,out var native) ||
             !ReferenceEquals(operand,native) || procurement is not >0 || operand.ProcurementId!=procurement || operand.Fact.Value is not null ||
             operand.Quantity?.Value is not double quantity || !double.IsFinite(quantity) || Money.FromDouble(quantity)!=shownQty ||
-            !series.TryProject(cost.Original,id,"price",input,null,out var ticket))return null;
+            !series.TryProject(cost.Original,id,field,input,null,out var ticket))return null;
         return ticket;
     }
 
