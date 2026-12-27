@@ -153,7 +153,14 @@ public sealed class StructuralKeyboardScopeSourceTests
         var choose = doc.IndexOf("ScopedInsertedPositionFocus(scopedInsert)", StringComparison.Ordinal);
         var focusId = doc.IndexOf("insertedFocus ?? _focusAfterReload ?? selectedId", StringComparison.Ordinal);
         Assert.True(filter >= 0 && choose > filter && focusId > choose);
-        Assert.Contains("(insertedFocus is null || ScopedInsertEditorMayFocus)", doc);
+        Assert.Contains("(insertedFocus is null && !scopedCreatedSystemFocus || ScopedInsertEditorMayFocus)", doc);
+        Assert.Contains("(!scopedCreatedSystemFocus || ScopedInsertEditorMayFocus)", doc);
+        Assert.Contains("ReferenceEquals(EstimateGrid.SelectedItem,selected) && EstimateGrid.SelectedItems.Count == 1", doc);
+        Assert.Contains("FocusOwnerCurrent() && ScopedInsertEditorMayFocus", doc);
+        Assert.Contains("GridSelectionScope.RestoreCurrentCell(EstimateGrid,selected,NameColumn)", doc);
+        Assert.Contains("EstimateGrid.CurrentCell.Equals(focusCell)", doc);
+        Assert.Contains("ReferenceEquals(EstimateGrid.SelectedItem, selected)", doc);
+        Assert.Contains("EstimateGrid.Items.Contains(selected) && FocusOwnerCurrent()", doc);
     }
 
     [Fact]

@@ -37,6 +37,7 @@ internal static class Program
         if (args is ["--runtime-native-del-check"]) return RuntimeNativeDelChecks.Run();
         if (args is ["--runtime-native-del-preflight-check"]) return RuntimeNativeDelChecks.Run(readOnly:true);
         if (args is ["--final-qa-active-attachment-menu-check", var activeAttachmentManifest]) return RuntimeArchivedAttachmentMenuChecks.RunSuppliedActive(activeAttachmentManifest);
+        if (args is ["--final-qa-legal-card-check", var legalCardManifest]) return RuntimeFinalQaLegalCardChecks.Run(legalCardManifest);
         if (args is ["--archived-attachment-menu-check"])
         {
             var app = CreateApplication();

@@ -74,7 +74,14 @@ public sealed class SharedCostViewPreparationSourceTests
             "Volatile.Read(ref _pendingWrites) == 0", "!HasUnsettledCacheWrites", "!editing" })
             Assert.Contains(check, guard);
         var materials = Read("EstimateView.Materials.Projection.cs");
-        Assert.Equal(2, materials.Split("CanPrepareCostViewInBackground(\"materials\"", StringSplitOptions.None).Length - 1);
+        Assert.Equal(3, materials.Split("CanPrepareCostViewInBackground(\"materials\"", StringSplitOptions.None).Length - 1);
+        var deferred=materials[materials.IndexOf("private bool DeferredMaterialsViewReady(",StringComparison.Ordinal)..
+            materials.IndexOf("private void TryResumeDeferredMaterialsView()",StringComparison.Ordinal)];
+        Assert.Contains("DeferredMaterialsViewCurrent(choice) && CanPrepareCostViewInBackground(\"materials\"", deferred);
+        Assert.Contains("_scopedCellBurst is null && !_scopedWritePending && _scopedConfirmedReadback is null && !_saveAwaitingReadback", deferred);
+        Assert.Contains("_scopedUnresolved is null && _saveError is null", deferred);
+        Assert.Contains("cursor.IsCompletedContinuationOf(owner) && ReferenceEquals(cursor,_materialsFeedBasis)", deferred);
+        Assert.Contains("_materialsFeedObserved?.IsCompletedContinuationOf(cursor)==true", deferred);
         Assert.Contains("CanPrepareCostViewInBackground(\"materials\"", Read("EstimateView.Materials.cs"));
         Assert.Contains("CanPrepareCostViewInBackground(\"summary\"", Read("EstimateView.CostSummary.Projection.cs"));
         var undo = Read("EstimateView.Undo.cs");

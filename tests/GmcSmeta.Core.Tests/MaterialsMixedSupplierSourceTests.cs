@@ -6,13 +6,20 @@ public sealed class MaterialsMixedSupplierSourceTests
     public void MixedExplicitAssignmentCreatesOrReusesSupplierInOneOwnedCommand()
     {
         var route = AppResourceSource.ReadSource("EstimateView.Materials.Supplier.cs");
-        var snapshot = route[route.IndexOf("CaptureMixedMaterialsSupplier(ScopedMaterialsSupplierBasis basis,", StringComparison.Ordinal)..
-            route.IndexOf("private async Task AssignScopedMaterialsSupplierAsync()", StringComparison.Ordinal)];
+        var snapshot = route[route.IndexOf("private (SqlProcurementFieldOriginal[] Existing, (SqlMaterialSupplierAbsence Original, long? CatalogId)[] Missing,", StringComparison.Ordinal)..
+            route.IndexOf("private (string Name, string Unit)? ScopedMaterialsReassignmentGroup(", StringComparison.Ordinal)];
         Assert.Contains("_materialsMode is not (\"kp\" or \"sup\" or \"same\")", snapshot);
         Assert.Contains("HasChildren: false", snapshot);
-        Assert.Contains("CompanyId: null", snapshot);
-        Assert.Contains("original.MaterialCompanyId is null", snapshot);
-        Assert.Contains("MaterialCompanyId: null", snapshot);
+        Assert.Contains("var companyMixed = company is > 0 && (grouped || _materialsMode == \"kp\") &&", snapshot);
+        Assert.Contains("ScopedMaterialsCompanyFirstBatch(basis, selection, ids)", snapshot);
+        Assert.Contains("company is not null && !companyMixed", snapshot);
+        Assert.Contains("var markup = companyMixed ? null : _scopedMaterialsMarkup;", snapshot);
+        Assert.Contains("!companyMixed && (markup is null || !ReferenceEquals(markup.Cursor, basis.Cursor))", snapshot);
+        Assert.Contains("original.MaterialCompanyId == company", snapshot);
+        Assert.Contains("absent.MaterialCompanyId == company", snapshot);
+        Assert.Contains("companyMixed && absent.CompanyCatalog is { Value: null or long } catalog", snapshot);
+        Assert.Contains("MaterialSupplierFacts(basis, previous)", snapshot);
+        Assert.Contains("FitsCreationScope(previous.Length, missing.Count, facts is not null, companyMixed)", snapshot);
         Assert.Contains("!groupBasis.Locked || rows.Any(r => r.IsGroup)", route);
         var selection = AppResourceSource.ReadSource("EstimateView.Materials.cs");
         Assert.Contains("ids.Any(headerBasis.Originals.ContainsKey) && ids.Any(headerBasis.Absent.ContainsKey)", selection);
@@ -20,7 +27,7 @@ public sealed class MaterialsMixedSupplierSourceTests
         Assert.Contains("!ids.Any(basis.Originals.ContainsKey) || !ids.Any(basis.Absent.ContainsKey)", snapshot);
         Assert.Contains("MatchesScopedMaterialsMarkup(source.Id, markup)", snapshot);
         Assert.Contains("native.Sale.Identity.CatalogId.Value", snapshot);
-        Assert.Contains("CanReassign(previous, wideMaterials: true)", snapshot);
+        Assert.Contains("CanReassign(previous, wideMaterials: true, allowWork: true)", snapshot);
 
         var submit = route[route.IndexOf("if (mixed is { } assignment)", StringComparison.Ordinal)..
             route.IndexOf("if (first is not null && dialog.Value", StringComparison.Ordinal)];
@@ -33,7 +40,18 @@ public sealed class MaterialsMixedSupplierSourceTests
         Assert.Contains("AssignSummaryMixed(nonce, assignment.Existing,", submit);
         Assert.Contains("assignment.Missing, choice, name", submit);
         Assert.Contains("wideMaterials: true", submit);
-        Assert.Contains("ReferenceEquals(assignment.Markup, _scopedMaterialsMarkup)", submit);
+        Assert.Contains("assignment.Markup is null ? ScopedMaterialsCompanyFirstBatch(basis, selection, ids) :", submit);
+        Assert.Contains("ReferenceEquals(assignment.Markup, _scopedMaterialsMarkup)) && GroupsCurrent()", submit);
+        Assert.Contains("MenuSelectionCurrent();", submit);
+        Assert.Contains("exactFacts: assignment.Markup is null ? assignment.Facts : MaterialSupplierFacts(basis, assignment.Existing)", submit);
+        var writer = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db", "SqlMaterialSupplierCreateCommand.SummaryMixed.cs"));
+        Assert.Contains("var companyMaterials = wideMaterials && company is > 0;", writer);
+        Assert.Contains("company is not null && !companyMaterials", writer);
+        Assert.Contains("row.MaterialCompanyId != company", writer);
+        Assert.Contains("row.Original.MaterialCompanyId != company", writer);
+        Assert.Contains("row.Original.CompanyCatalog is not { } catalog || !catalog.MatchesNative(row.CatalogId)", writer);
+        Assert.Contains("RequireOriginal(nonce, target, companyBatch: companyMaterials, allowWork: wideMaterials)", writer);
+        Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterialSupplierGroups(missing, sameGroups, existing)", writer);
         Assert.Contains("_materialsRevision == _serverRevision && ReferenceEquals(owner, _scopedCursor)", submit);
         Assert.Contains("ReferenceEquals(basis.Cursor, _scopedMaterialsCursor)", submit);
         Assert.Contains("ownerBeforeAdmission: OwnerCurrent", submit);

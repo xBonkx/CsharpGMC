@@ -243,7 +243,7 @@ public sealed class SqlScopedPurchasePriceTests
     }
 
     [Fact]
-    public void SupplierWorkSellWithInvoiceFactUsesNativeMembersInEveryPhaseWithoutWideningWorkCost()
+    public void SupplierWorkWithInvoiceFactUsesExactNativeMembersButIndependentWorkValuesInEveryPhase()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core")))
@@ -261,17 +261,34 @@ public sealed class SqlScopedPurchasePriceTests
         Assert.Contains("catch (SqlWriteDependencyException) when (factKeys.Length != 0)", feed);
         Assert.Contains("conn, tx, keys, token, new SqlFeedProjectionBudget(), allowIneligible: true);", feed);
         var ui = Read("GmcSmeta.App/EstimateView.CostSummary.cs");
-        Assert.Contains("""column == "w_ucost" && witness.NativeInvoiceFact.HasValue""", ui);
-        Assert.Contains("supplierId, witness.Source, witness.NativeInvoiceFact", ui);
+        // 69c1f63fc preserves the opening fact budget but deliberately detaches
+        // independent Work inputs from cost_price/source. Membership is exact
+        // native procurement/supplier id in both directions, not the fact amount.
+        var members = ui[ui.IndexOf("private static IReadOnlyDictionary<long, SqlCostGroupOriginal.SummarySupplierMember>? BuildSummarySupplierWorkMembers(", StringComparison.Ordinal)..ui.IndexOf("private static bool IsScopedSummarySupplierMarkup", StringComparison.Ordinal)];
+        Assert.Contains("witness.ProcurementId <= 0", members);
+        Assert.Contains("witness.SupplierId is not long supplierId", members);
+        Assert.Contains("witness.SystemId != number.Identity.SystemId || witness.ObjectId != number.Identity.ObjectId", members);
+        Assert.Contains("!full.TryAdd(entry.Id, new(witness.ProcurementId, supplierId))", members);
+        Assert.Contains("memberIds.All(full.ContainsKey)", members);
+        Assert.DoesNotContain("NativeInvoiceFact", members);
         var group = Read("GmcSmeta.Core/Db/SqlCostGroupOriginal.cs");
-        Assert.Contains("summary_supplier_work_sell_fact_v2:", group);
-        Assert.Contains("BitConverter.DoubleToInt64Bits", group);
-        Assert.Contains("member.MatchesInvoiceFact(reader.IsDBNull(9) ? null : reader.GetDouble(9))", group);
+        Assert.Contains("summary_supplier_work_members_v3:", group);
+        Assert.Contains("writer.Write(member.ProcurementId);", group);
+        Assert.Contains("writer.Write(member.SupplierId);", group);
+        Assert.Contains("reader.IsDBNull(6) || SqlInteger.ReadInt64(reader, 6) != member.ProcurementId", group);
+        Assert.Contains("reader.IsDBNull(7) || SqlInteger.ReadInt64(reader, 7) != member.SupplierId", group);
         var writer = Read("GmcSmeta.Core/Db/SqlPurchasePriceKeyCommand.cs");
-        Assert.Contains("allowProcurementFact: displayGroup?.SummarySupplierHasInvoiceFact == true", writer);
+        Assert.Contains("independentWork: true,numericOwner:originals[0].Identity.NumericOwner", writer);
+        Assert.Contains("displayGroup?.RequireCurrent(connection, transaction);", writer);
+        Assert.Contains("IsOwnedSummarySupplierWorkCost || IsIndependentSummaryWork ? ReadCurrentSummaryWork(connection, transaction)", writer);
+        Assert.Contains("displayGroup?.RequireCurrent(conn, tx);", writer);
+        Assert.Contains("MatchesOwnedReadback(receipt,cells)", writer);
         var terminal = Read("GmcSmeta.Core/Db/SqlPurchasePriceWriteSql.cs");
-        Assert.Contains("terminalGroup.SummarySupplierHasInvoiceFact", terminal);
-        Assert.Contains("finalRead + terminalGroup!.BindCurrent(cmd)", terminal);
+        Assert.Contains("terminalGroup?.IsOwnedSummarySupplierWorkCost == true", terminal);
+        Assert.Contains("IndependentSummaryWorkReceiptEligibility", terminal);
+        var journal = terminal.IndexOf("SqlWriteReceiptStore.Record(connection, transaction, intent, receipt)", StringComparison.Ordinal);
+        Assert.True(journal >= 0);
+        Assert.Contains("finalRead + terminalGroup!.BindCurrent(cmd)", terminal[journal..]);
     }
 
     private static (SqlWriteValue Price, SqlWriteValue Formulas) Prepare(object? price, string? map, string input) =>
@@ -320,8 +337,9 @@ public sealed class SqlScopedPurchasePriceTests
         Assert.Contains("clearMaterialsPrice:clearPrice",Read("GmcSmeta.App/EstimateView.CostTabIdentity.cs"));
         var command = Read("GmcSmeta.Core/Db/SqlPurchasePriceKeyCommand.cs");
         Assert.Contains("materialsPriceClear || Field == SqlPositionNumericField.PurchasePrice", command);
-        Assert.Contains("Field, displayGroup, FixtureNonce, materialsPriceClear);", command);
-        Assert.Contains("materialsPriceClear: materialsPriceClear,preparedGroupMoney:preparedGroupMoney);", command);
+        Assert.Contains("Field, displayGroup, FixtureNonce, materialsPriceClear,", command);
+        Assert.Contains("independentMaterialPriceGroup:independentMaterialPriceGroup);", command);
+        Assert.Contains("materialsPriceClear: materialsPriceClear,preparedGroupMoney:preparedGroupMoney,", command);
         var writer = Read("GmcSmeta.Core/Db/SqlPurchasePriceWriteSql.cs");
         Assert.Contains("verifyUnchangedMaterialsPurchase || materialsPriceClear", writer);
         Assert.Contains("materialsPriceClear && terminalGroup is null)", writer);
@@ -365,7 +383,8 @@ public sealed class SqlScopedPurchasePriceTests
         var command = Read("SqlPurchasePriceKeyCommand.cs");
         Assert.Contains("FixtureNonce is not null && (Field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&", command);
         Assert.Contains("displayGroup?.Mode == SqlCostGroupMode.EstimateCatalog", command);
-        Assert.Contains("Field, displayGroup, FixtureNonce, materialsPriceClear);", command);
+        Assert.Contains("Field, displayGroup, FixtureNonce, materialsPriceClear,", command);
+        Assert.Contains("independentMaterialPriceGroup:independentMaterialPriceGroup);", command);
         Assert.Contains("SqlPurchasePriceKeyCommand { RequiresOwnedEstimatePriceLikeJournalProof: true }", Read("SqlWriteExecutor.cs"));
         var writer = Read("SqlPurchasePriceWriteSql.cs");
         Assert.Contains("var estimatePriceLike = (field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&", writer);

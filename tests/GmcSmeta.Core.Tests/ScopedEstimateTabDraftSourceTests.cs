@@ -126,7 +126,10 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("ReferenceEquals(grid, SourceGrid())",h);
         Assert.Contains("ReferenceEquals(actEditor, ContractActsControl?.ActiveActTabEditor)",h);
         Assert.Contains("CancelEstimateTabDraft(Owner) : GridEditInteraction.TryCancelTabEditor(grid, Owner)",h);
-        Assert.Contains("HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null &&",h);
+        Assert.Contains("HasScopedCloseBarrier && (target == ContractActsTab ? PendingContractActsNote is null :",h);
+        Assert.Contains("!(target==ContractEstimateTab && _coveredContractActs is {} covered && CoveredContractActsCurrent(covered))",h);
+        Assert.Contains("(NavigableCellTab is null && CompanySummaryDisplayFor(CompanySummaryMode(target)) is null &&",h);
+        Assert.Contains("|| _coveredContractActs is not null))",h);
         Assert.Contains("!CanNavigateFinancialRootPassive(PassiveFinancialMode(target))",h);
         Assert.Contains("HasDetachedActTabWrite == true",h);
     }
@@ -173,12 +176,22 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("RestorePinnedEditorTab(tab) || tab.IsChecked != true", contract.Split("_contractTabs.SelectCostSection(")[0]);
         Assert.DoesNotContain("CommitEdit", h);
         Assert.DoesNotContain("BeginInvoke", h);
-        var cancel=Read("GridEditInteraction.cs").Split("internal static bool TryCancelTabEditor(")[1].Split("// The collection transaction")[0];
+        var interaction=Read("GridEditInteraction.cs");
+        var cancel=interaction.Split("internal static bool TryCancelTabEditor(")[1].Split("// The application original belongs")[0];
         Assert.Contains("ReferenceEquals(grid.ItemsSource, source)",cancel);
         Assert.Contains("ReferenceEquals(EditingCellContent(grid), editor)",cancel);
         Assert.Contains("!grid.CancelEdit(DataGridEditingUnit.Cell)",cancel);
         Assert.Contains("EditingCellContent(grid) is not null) return false;",cancel);
         Assert.DoesNotContain("CommitEdit",cancel);
+        Assert.Contains("ownerCurrent() && grid.IsLoaded && grid.IsVisible",cancel);
+        Assert.Contains("if (!SameEditor()) return false;",cancel);
+        Assert.Contains("GetBindingExpression(TextBox.TextProperty)?.UpdateTarget()",cancel);
+        Assert.Contains("!SameEditor() || !grid.CancelEdit(DataGridEditingUnit.Cell) || !SameContext()",cancel);
+        Assert.Contains("return FinishIdleRowEdit(grid, SameContext);",cancel);
+        // Only a separately proven, already accepted native editor may be finished.
+        var finish=interaction.Split("private static bool FinishAcceptedCurrentEditor(")[1].Split("private static bool HasTrackedEditingCell")[0];
+        Assert.Contains("if(AcceptedCurrentEditor(grid) is not {} ticket || ownerCurrent?.Invoke()==false)return false;",finish);
+        Assert.Contains("SameCell() && ReferenceEquals(AcceptedCurrentEditor(grid),ticket)",finish);
         var edit=Read("EstimateView.Cells.cs").Split("if (e.EditAction == DataGridEditAction.Cancel && _cancelingEstimateTabDraft")[1].Split("if (_scopedReadNonce is not null")[0];
         Assert.Contains("ReferenceEquals(draft.Element, e.EditingElement)",edit);
         Assert.DoesNotContain("TryReuseAuthoritative",edit);
@@ -442,9 +455,15 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var third=capture.Split("private WarmThirdCost? CaptureWarmThirdSummary(")[1].Split("private void ArmWarmPairVisits(")[0];
         foreach(var guard in new[]{"ReferenceEquals(baseline.AmountSnapshot,amounts)", "data.DocumentTotals!=burst.Document.Totals",
             "SameSummarySalePeer(root,burst,numbers,kp)", "_summaryMoneyDrafts.Count==0", "position.Plan!=root.PurchasePrice",
-            "ReferenceEquals(counts,_materialsKpCounts)", "_materialsSalePreviews.Count==0", "filter==CaptureMaterialsFilter()",
+            "ReferenceEquals(publication,MaterialsWarmNumericPublication(data))", "_materialsSalePreviews.Count==0", "filter==CaptureMaterialsFilter()",
             "!_materialsAggregatePainted", "!_materialsViewProjection.IsPending"})
             Assert.Contains(guard,third);
+        var materialPublication=Read("EstimateView.Materials.KpPatch.cs").Split("private object? MaterialsWarmNumericPublication(")[1].Split("private void RememberMaterialsOrdered")[0];
+        foreach(var guard in new[]{"_materialsMode!=\"kp\" || _materialsKpContract!=_contractId", "!ReferenceEquals(data,_materialsData)",
+            "ReferenceEquals(data,_materialsKpPublished) && _materialsKpCounts is {} grouped", "ReferenceEquals(grouped.Source,data.Positions)",
+            "ReferenceEquals(ordered.Counts.Source,data.Positions)", "ordered.FlatRowsFor(data,_contractId,_materialsMode,_materialsSort,_materialsOrderVersion,ordered.Counts)",
+            "_materialsBuilt) ? ordered : null"})
+            Assert.Contains(guard,materialPublication);
         Assert.Contains("!thirdActive || third?.Owner()==true",capture);
         Assert.DoesNotContain("SqlFeedSnapshot",common+third);
 
@@ -738,7 +757,27 @@ public sealed class ScopedEstimateTabDraftSourceTests
             "_scopedStageReadbacks.Count == 0", "_scopedConfirmedReadback is null", "_scopedUnresolved is null", "!_serverConflict",
             "_saveError is null", "_scopedQueue is { Blocked: false }", "(burst.Running || _saveAwaitingReadback)" })
             Assert.Contains(fence, proof);
-        Assert.Contains("HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null &&", src);
+        Assert.Contains("HasScopedCloseBarrier && (target == ContractActsTab ? PendingContractActsNote is null :",src);
+        Assert.Contains("!(target==ContractEstimateTab && _coveredContractActs is {} covered && CoveredContractActsCurrent(covered))",src);
+        var note=src.Split("private AcceptedCellTab? PendingContractActsNote =>")[1].Split("private bool CoveredContractActsCurrent")[0];
+        foreach(var fence in new[]{"_isContract && _visibleEstimateMode==\"estimate\" && _activeContractWorkspace==\"estimate\"",
+            "CostTabOwner:null,Arrival:null,StageSnapshot:null", "GroupLane:null,CompanyRows:null,PurchasePair:null,LinkedQuantities:null,FinancialRootBasis:null",
+            "CrossNotesJoined:false", "ReferenceEquals(tab.Grid,EstimateGrid) && ReferenceEquals(tab.Rows,EstimateGrid.ItemsSource)",
+            "burst.Preparation.IsCompletedSuccessfully && burst.Accepted.Count>0",
+            "a.Field==\"note\" && a.Command.Adapter is SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true}",
+            "a.Command.Intent.Changes is [{Target:{Entity:SqlWriteEntity.Position,Field:\"note\"} target}] && target.Id==a.Id",
+            "ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch)",
+            "!a.Completion.IsCompleted || OwnCellReceipt(burst,a)"})
+            Assert.Contains(fence,note);
+        var cover=src.Split("private bool CoveredContractActsCurrent(")[1].Split("private void BindContractActsWorkspace")[0];
+        Assert.Contains("ReferenceEquals(source,_coveredContractActs)",cover);
+        Assert.Contains("ReferenceEquals(_financialRootPassiveCoveredPanel,ContractActsPanel)",cover);
+        Assert.Contains("source.DisplaySession==_scopedSession && source.Burst.Document.ContractId==_contractId",cover);
+        Assert.Contains("source.Burst.Nonce==_scopedReadNonce && source.Burst.Connection==_sqlConnectionString",cover);
+        var reveal=src.Split("private void CompleteCoveredContractActs()")[1].Split("private ",2)[0];
+        Assert.Contains("ScopedEstimateReady(document) || HasScopedCloseBarrier",reveal);
+        Assert.Contains("_scopedCellBurst is not null || _estimateReadbackPublicationPending",reveal);
+        Assert.Contains("_scopedCursor?.IsCompletedContinuationOf(source.Burst.Cursor)!=true",reveal);
         Assert.Contains("!CanNavigateFinancialRootPassive(PassiveFinancialMode(target))",src);
         var pin = src.Split("bool SameAcceptedRow()")[1].Split("private bool HasPendingTabWrite")[0];
         Assert.Contains("ReferenceEquals(grid.ItemsSource, accepted.Rows)", pin);

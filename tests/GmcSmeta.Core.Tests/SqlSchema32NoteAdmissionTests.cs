@@ -166,7 +166,8 @@ public sealed class SqlSchema32NoteAdmissionTests
         var recorded = source.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);", apply, StringComparison.Ordinal);
         var done = source.IndexOf("return (SqlWriteJournalResult.Recorded(receipt), false);", recorded, StringComparison.Ordinal);
         var proof = source[recorded..done];
-        Assert.Contains("SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true }", proof);
+        Assert.Contains("if (adapter is SqlSchema32NoteCommand estimateText &&", proof);
+        Assert.Contains("(estimateText.IsDirectEstimateTextReadback || estimateText.IsDirectEstimateColor))", proof);
         Assert.Contains("estimateText.VerifyTerminalEstimateText(conn, tx, receipt);", proof);
         Assert.DoesNotContain("AlreadyRecorded", proof);
     }

@@ -447,12 +447,24 @@ public sealed class SqlScopedFormulaPostJournalTests
         var command = File.ReadAllText(Path.Combine(db, "SqlPurchasePriceKeyCommand.cs"));
         var physical = File.ReadAllText(Path.Combine(db, "SqlPurchasePriceWriteSql.cs"));
         Assert.Contains("RequiresOwnedFormulaCreationJournalProof && displayGroup?.Mode == SqlCostGroupMode.EstimateSame", command);
-        Assert.Contains("var groupedOwnedWorkFormula = directFormulaJournalProof", physical);
-        Assert.Contains("field == SqlPositionNumericField.WorkPrice && intent.AtomicGroupId is not null", physical);
-        var read = physical.IndexOf("else if (groupedOwnedWorkFormula)",StringComparison.Ordinal);
-        Assert.True(read >= 0);
-        Assert.Contains("DATALENGTH(c.smr_mode)=DATALENGTH(N'pos')",physical[read..]);
-        Assert.Contains("SqlPlainPositionRead.CostTextReceiptEligibility",physical[read..]);
+        var groupProofStart = physical.IndexOf("var groupedOwnedEstimateFormula = directFormulaJournalProof",StringComparison.Ordinal);
+        var groupProofEnd = physical.IndexOf("var preparedSaleGroup",groupProofStart,StringComparison.Ordinal);
+        Assert.True(groupProofStart >= 0 && groupProofEnd > groupProofStart);
+        var groupProof = physical[groupProofStart..groupProofEnd];
+        Assert.Contains("terminalGroup is { Mode: SqlCostGroupMode.EstimateSame, IsOwnedEstimateColor: false }",groupProof);
+        Assert.Contains("field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.WorkPrice)",groupProof);
+        Assert.Contains("intent.AtomicGroupId is not null && edits.Count >= 2",groupProof);
+        Assert.Contains("edits.All(edit => edit.Original.Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false })",groupProof);
+        var read = physical.IndexOf("else if (groupedOwnedEstimateFormula)",StringComparison.Ordinal);
+        var componentRead = physical.IndexOf("else if (componentNumeric)",read,StringComparison.Ordinal);
+        Assert.True(read >= 0 && componentRead > read);
+        var groupRead = physical[read..componentRead];
+        Assert.Contains("sql.Append(field == SqlPositionNumericField.WorkPrice",groupRead);
+        Assert.Contains("c.smr_mode COLLATE Latin1_General_100_BIN2=N'pos' AND DATALENGTH(c.smr_mode)=DATALENGTH(N'pos')",groupRead);
+        // The EstimateSame financial group contains roots only, unlike
+        // direct components' separate CostText receipt admission.
+        Assert.Contains("SqlPlainPositionRead.PlainOwnedRootReceiptEligibility",groupRead);
+        Assert.DoesNotContain("CostTextReceiptEligibility",groupRead);
         var journal = physical.IndexOf("SqlWriteReceiptStore.Record(",StringComparison.Ordinal);
         Assert.True(journal >= 0);
         Assert.Contains("replay + finalRead + terminalGroup!.BindCurrent(cmd)",physical[journal..]);
@@ -489,8 +501,12 @@ public sealed class SqlScopedFormulaPostJournalTests
         var journal = physical.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
         var proof = physical.IndexOf("cmd.CommandText = terminalGroup is null ? replay + finalRead", StringComparison.Ordinal);
         Assert.True(journal >= 0 && proof > journal);
-        Assert.Contains("summaryWorkDirect || directEstimateRoot", physical[..journal]);
-        Assert.Contains("SqlPlainPositionRead.PlainOwnedRootReceiptEligibility", physical[..journal]);
+        var summaryWork = physical.IndexOf("else if (independentSummaryMarkup || summaryWorkDirect || summarySaleGroup && field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell))",StringComparison.Ordinal);
+        var directRoot = physical.IndexOf("else if (preparedBulkPurchase || preparedSaleGroup || summarySaleGroup || directEstimateRoot || clipboardPrice || materialsPriceClear && terminalGroup is null)",StringComparison.Ordinal);
+        var directMaterials = physical.IndexOf("else if (directMaterialsPrice)",directRoot,StringComparison.Ordinal);
+        Assert.True(summaryWork >= 0 && directRoot > summaryWork && directMaterials > directRoot && directMaterials < journal);
+        Assert.Contains("SqlPlainPositionRead.IndependentSummaryWorkReceiptEligibility", physical[summaryWork..directRoot]);
+        Assert.Contains("SqlPlainPositionRead.PlainOwnedRootReceiptEligibility", physical[directRoot..directMaterials]);
         Assert.Contains("var exactPreimageFormula = directMaterialsPrice || directEstimateRoot", physical[..journal]);
         Assert.Contains("var verifyAreaRole = preparedGroupMoney || directEstimateRoot ||", physical[..journal]);
         Assert.Contains("|| directFormulaJournalProof)", physical);

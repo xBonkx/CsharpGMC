@@ -149,8 +149,14 @@ public sealed class NavigationMutationFenceSourceTests
         Assert.DoesNotContain("ContextMenuIcons.Create(\"Скопировать расценки…\", \"Copy\", editable)", code);
         var editor = Source("EstimateView.DocumentActions.cs");
         Assert.Contains("TransferRates_Click, \"Download\"", editor);
-        Assert.Contains("() => _scopedReadNonce is null ? Write(false) : Current() && CanOpenScopedRateTransfer(), kp", editor);
+        Assert.Contains("() => Current() && CanOpenRateTransfer(), kp", editor);
+        var header = Source("EstimateView.Header.cs");
+        Assert.Contains("private bool CanOpenRateTransfer() => _estimate is { } snapshot && _isKp && !_doc.IsStage && !_doc.StageRest", header);
+        Assert.Contains("_scopedReadNonce is null ? CanChangeHeader(snapshot, _publishedEstimateRevision, false) : CanOpenScopedRateTransfer()", header);
+        Assert.Contains("e.CanExecute = CanOpenRateTransfer();", header);
+        Assert.Contains("if (!CanOpenRateTransfer() || _estimate is not { } snapshot)", header);
         var scoped = Source("EstimateView.ScopedRateTransfer.cs");
+        Assert.Contains("private bool CanOpenScopedRateTransfer() => !_scopedRateTransferOpen && ScopedRateTransferReady();", scoped);
         Assert.Contains("_estimate is { Locked: false, MoneyFromStages: false } snapshot && ScopedEstimateReady(snapshot)", scoped);
         Assert.Contains("CanTransferDocument && SqlServerRateTransfer.IsOwnedOrdinaryRateKp(_doc)", scoped);
         Assert.Contains("_scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true", scoped);

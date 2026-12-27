@@ -16,7 +16,13 @@ public sealed class EstimateHeaderMutationSourceTests
     {
         var code = Source("GmcSmeta.App", "EstimateView.Header.cs");
         Assert.Contains("!_doc.IsStage && !_doc.StageRest", code);
-        Assert.Contains("OpenKpPhaseMenu(button, snapshot.KpPhase, phase => SaveKpPhaseAsync(snapshot, revision, phase))", code);
+        Assert.Contains("OpenKpPhaseMenu(button, snapshot.KpPhase, phase => PreviewKpPhaseAsync(snapshot, phase,", code);
+        Assert.Contains("() => SaveKpPhaseAsync(snapshot, revision, phase)));", code);
+        var preview = code[code.IndexOf("private Task PreviewKpPhaseAsync", StringComparison.Ordinal)..
+            code.IndexOf("private Task PreviewKpNameAsync", StringComparison.Ordinal)];
+        Assert.Contains("!ReferenceEquals(snapshot, _estimate)", preview);
+        Assert.Contains("phase == (snapshot.KpPhase ?? \"\")", preview);
+        Assert.Contains("PreviewHeaderLabelAsync(snapshot, phase, null, _ => save())", preview);
         Assert.Contains("await save(phaseKey)", code);
         Assert.Contains("await save(\"\")", code);
         Assert.Contains("return SaveHeaderMutationAsync(snapshot, revision, false,", code);

@@ -125,7 +125,17 @@ public sealed class GridEditInteractionSourceTests
     public void FinancialEditorsUseSingleGuardedFocusCallback(string file)
     {
         var code = Source(file);
-        Assert.Contains("GridEditInteraction.FocusTextEditor(grid, e);", code);
+        if (file == "EstimateView.CostSummary.cs")
+        {
+            var preparing = code[code.IndexOf("internal void SummaryGrid_PreparingCellForEdit(", StringComparison.Ordinal)..
+                code.IndexOf("internal void SummaryGrid_CellEditEnding(", StringComparison.Ordinal)];
+            Assert.Contains("var captured=_scopedSummaryInlineEdit;", preparing);
+            Assert.Contains("_mixedSummaryDraft is { Reopening: true } draft && ReferenceEquals(draft.Edit.Row,e.Row.Item)", preparing);
+            Assert.Contains("ReferenceEquals(draft.Edit.Column,e.Column)) {RememberSummaryEditor(captured,e);return;}", preparing);
+            Assert.Contains("GridEditInteraction.FocusTextEditor(grid, e, trackAcceptedEditor: _scopedReadNonce is not null && captured is not null && SummaryColumnKey(e.Column)!=\"supplier\");", preparing);
+            Assert.Single(preparing.Split("GridEditInteraction.FocusTextEditor(", StringSplitOptions.None).Skip(1));
+        }
+        else Assert.Contains("GridEditInteraction.FocusTextEditor(grid, e);", code);
         Assert.DoesNotContain("editor.Loaded += onLoaded", code);
         var shared = Source("GridEditInteraction.cs");
         Assert.Contains("DispatcherPriority.Loaded", shared);
@@ -172,16 +182,33 @@ public sealed class GridEditInteractionSourceTests
         var end = shared.IndexOf("internal static bool IsEditorInput", start, StringComparison.Ordinal);
         var route = shared[start..end];
         var probe = route.IndexOf("EditingCellContent(grid)", StringComparison.Ordinal);
-        var commit = route.IndexOf("grid.CommitEdit(DataGridEditingUnit.Row, true)", StringComparison.Ordinal);
+        var commit = route.IndexOf("grid.CommitEdit(DataGridEditingUnit.Row,true)", StringComparison.Ordinal);
         Assert.True(probe > 0 && commit > probe);
-        Assert.Contains("!HasPendingEdit(grid)", route[..probe]);
+        Assert.Contains("if(!FinishAcceptedCurrentEditor(grid,ownerCurrent))return false;", route[..probe]);
         Assert.Contains("ReferenceEquals(grid.ItemsSource, itemsSource)", route[..probe]);
         Assert.Contains("ReferenceEquals(grid.Items, editView)", route[..probe]);
         Assert.Contains("ReferenceEquals(grid.CurrentCell.Item, cell.Item)", route[..probe]);
-        Assert.Contains("!SameContext()", route[probe..commit]);
+        Assert.Contains("ReferenceEquals(grid.CurrentCell.Column, cell.Column)", route[..probe]);
+        Assert.Contains("EditingCellContent(grid) is not null || HasUnacceptedTrackedEditor(grid)", route[probe..commit]);
+        Assert.Contains("!SameContext() || !editView.IsEditingItem || editView.IsAddingNew", route[probe..commit]);
         Assert.Contains("ReferenceEquals(editView.CurrentEditItem, owner)", route[probe..commit]);
-        Assert.Contains("SameContext()", route[commit..]);
-        Assert.Contains("!HasLayoutBlockingEdit(grid)", route[commit..]);
+        Assert.Contains("!SameContext() || HasPendingEdit(grid)", route[commit..]);
+        Assert.Contains("RetireSettledNativeEditors(grid,SameContext);", route[commit..]);
+        Assert.Contains("!HasLayoutBlockingEdit(grid) && SameContext() && !HasPendingEdit(grid)", route[commit..]);
+        // A realized editor is closed only by its native exact already-accepted ticket.
+        var accepted = shared[shared.IndexOf("private static bool FinishAcceptedCurrentEditor(", StringComparison.Ordinal)..
+            shared.IndexOf("private static bool HasTrackedEditingCell(", StringComparison.Ordinal)];
+        Assert.Contains("if(AcceptedCurrentEditor(grid) is not {} ticket || ownerCurrent?.Invoke()==false)return false;", accepted);
+        Assert.Contains("ReferenceEquals(ticket.Source,grid.ItemsSource)", accepted);
+        Assert.Contains("ReferenceEquals(ticket.Item,grid.CurrentCell.Item)", accepted);
+        Assert.Contains("ReferenceEquals(ticket.Column,grid.CurrentCell.Column)", accepted);
+        Assert.Contains("SameCell() && ReferenceEquals(AcceptedCurrentEditor(grid),ticket)", accepted);
+        Assert.Contains("grid.CommitEdit(DataGridEditingUnit.Cell,true) && SameCell() && EditingCellContent(grid) is null", accepted);
+        var retire = shared[shared.IndexOf("private static void RetireSettledNativeEditors(", StringComparison.Ordinal)..
+            shared.IndexOf("internal static bool HasLayoutBlockingEdit(", StringComparison.Ordinal)];
+        Assert.Contains("HasPendingEdit(grid) ||", retire);
+        Assert.Contains("if(!edit.Mounted(grid) || !edit.Accepted", retire);
+        Assert.Contains("!ReferenceEquals(edit.Column.GetCellContent(edit.Row),edit.Element)", retire);
     }
 
     [Fact]
@@ -310,7 +337,8 @@ public sealed class GridEditInteractionSourceTests
         // e4f7b4d5: проверка редактирования вынесена в общий хелпер HasGridEdit.
         Assert.Contains("if (!force && (HasGridEdit(MaterialsGrid) || _materialsBusy)) return;", materials);
         Assert.Contains("grid is not null && GridEditInteraction.HasLayoutBlockingEdit(grid);", Source("EstimateView.xaml.cs"));
-        Assert.Contains("HasPendingEdit(grid) || EditingCellContent(grid) is not null;", Source("GridEditInteraction.cs"));
+        Assert.Contains("HasPendingEdit(grid) || EditingCellContent(grid) is not null || HasTrackedEditingCell(grid);", Source("GridEditInteraction.cs"));
+        Assert.Contains("HasTrackedEditingCell(DataGrid grid)=>LiveNativeEditors(grid)?.Count>0", Source("GridEditInteraction.cs"));
         Assert.Contains("IEditableCollectionView { IsEditingItem: true }", Source("GridEditInteraction.cs"));
         Assert.Contains("IEditableCollectionView { IsAddingNew: true }", Source("GridEditInteraction.cs"));
         Assert.Contains("MaterialsVisibleRows.SameReferences(existing, result)", materials);
@@ -323,8 +351,26 @@ public sealed class GridEditInteractionSourceTests
         var legacyWrite = summary.IndexOf("_ = SummaryCommitAsync(column, ids, text, _summaryRevision);", summaryEdit, StringComparison.Ordinal);
         Assert.True(guard >= summaryEdit && scopedWrite > guard && legacyWrite > scopedWrite);
         var noOpBranch = summary[(guard + noOp.Length)..summary.IndexOf('}', guard)];
-        Assert.Matches(@"^\s*\{\s*_scopedSummaryInlineEdit = null;\s*return;\s*$", noOpBranch);
+        Assert.Matches(@"^\s*\{\s*HandedOff\(originalEdit,text\);\s*return;\s*$", noOpBranch);
+        var handoff = summary[summary.IndexOf("void ClearEdit(ScopedSummaryInlineEdit? edit)", summaryEdit, StringComparison.Ordinal)..
+            summary.IndexOf("if (_mixedSummaryDraft is {Reopening:true}", summaryEdit, StringComparison.Ordinal)];
+        Assert.Contains("ReferenceEquals(_scopedSummaryInlineEdit,edit))_scopedSummaryInlineEdit=null", handoff);
+        Assert.Contains("endingEditor?.Text==input", handoff);
+        Assert.Contains("GridEditInteraction.MarkAcceptedCellEdit(ownerGrid,e);", handoff);
+        Assert.Contains("if(edit is not null)edit.HandedOffInput=input;", handoff);
+        Assert.Contains("try { ResolvedNativeEditor(input); }", handoff);
+        Assert.Contains("finally { ClearEdit(edit); }", handoff);
+        Assert.DoesNotContain("SubmitScopedCellAsync", handoff);
+        Assert.DoesNotContain("SummaryCommitAsync", handoff);
         Assert.Contains("literal is null ? input==displayed : NumberText.SamePlainLiteral(literal,input);", Source("EstimateView.PricePreview.cs"));
-        Assert.Contains("if (editor.Text == (PendingArticlePredecessor(row,column)?.Recovery.Input ?? (column == \"cost\" ? row.CostRaw : row.SellRaw))) return;", Source("EstimateView.CostTotals.cs"));
+        var totals = Source("EstimateView.CostTotals.cs");
+        var totalsNoOp = totals.IndexOf("if (editor.Text == ((transport is { Standalone: true } ? transport.OpenInput : null) ??", StringComparison.Ordinal);
+        var totalsField = totals.IndexOf("var field = TotalsField(row.Key, column);", totalsNoOp, StringComparison.Ordinal);
+        Assert.True(totalsNoOp >= 0 && totalsField > totalsNoOp);
+        var totalsBranch = totals[totalsNoOp..totalsField];
+        Assert.Contains("PendingArticlePredecessor(row,column)?.Recovery.Input ?? (column == \"cost\" ? row.CostRaw : row.SellRaw)", totalsBranch);
+        Assert.Contains("if (transport is { Standalone: true }) { transport.HandedOffInput = editor.Text; Resolved(editor.Text); }", totalsBranch);
+        Assert.Contains("return;", totalsBranch);
+        Assert.DoesNotContain("Submit", totalsBranch);
     }
 }

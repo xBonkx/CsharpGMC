@@ -119,8 +119,13 @@ public sealed class CostSummaryGroupDeltaTests
         Assert.Contains("CaptureMountedDelta(header)",forward);
         Assert.Contains("delta.TryAdvance(before,after)",forward);
         Assert.Contains("missing.TryAdvance(delta,before,after)",forward);
-        Assert.Contains("scope.SystemId==frame.Row.SystemId && !frame.Projection.Deltas.ContainsKey(scope.SystemId)",forward);
-        Assert.Contains("scope=scope with {Delta=null}",forward);
+        var joint = forward[forward.IndexOf("private CrossSummaryJoint? PrepareCrossSummaryJoint",StringComparison.Ordinal)..
+            forward.IndexOf("private sealed record SummaryFinancialRootOffer",StringComparison.Ordinal)];
+        Assert.Contains("var prior=frame.Prefix;",joint);
+        Assert.Contains("prior.View.Labels.ContainsKey(scope.Header) && !prior.View.Deltas.ContainsKey(scope.SystemId)",joint);
+        Assert.Contains("scope=scope with {Delta=null}",joint);
+        Assert.Contains("prior.Prepare(frame.Source,ticket",joint);
+        Assert.Contains("PrepareCrossSummarySparse(view.Projection,next,scope,view.Labels,view.Missing,view.Deltas,default)",joint);
         Assert.Contains("SummaryRowWithGroupAmounts(scope.DetachedHeader with {},delta.Amounts,delta.Count)",forward);
         var publish=App("EstimateView.AddressedPurchaseCostTabs.cs");
         Assert.Contains("CrossSummaryHeaderCurrent(joint.Scope,SummaryGrid)",publish);
@@ -132,7 +137,8 @@ public sealed class CostSummaryGroupDeltaTests
         Assert.Contains("ReferenceEquals(_summaryPublishedAmounts,baseline.AmountSnapshot)",forward);
         Assert.Contains("ReferenceEquals(groups,member.Groups)",forward);
         Assert.Contains("member.Matches(MakeSummaryProjectionInput(data,_summarySearchIndex,_summaryLabels,options))",forward);
-        Assert.Contains("joint.Parent.Document.Totals,JointOwner)",publish);
-        Assert.Contains("PublishCrossSummaryMoney(joint.Projection,joint.Missing,joint.Labels",publish);
+        Assert.Contains("joint.Frame.Owner() && ReferenceEquals(joint.Frame.Prefix,joint.Before)",publish);
+        Assert.Contains("joint.After.Parent.Document.Totals,JointOwner)",publish);
+        Assert.Contains("PublishCrossSummaryMoney(joint.After.View.Projection,joint.After.View.Missing,joint.After.View.Labels",publish);
     }
 }

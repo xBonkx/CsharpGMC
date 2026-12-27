@@ -6,16 +6,34 @@ namespace GmcSmeta.Core.Tests;
 public sealed class MaterialsSupplierActionSourceTests
 {
     [Fact]
-    public void CompanyFirstSupplierIsExplicitUngroupedTypedDirectoryBatchOnly()
+    public void CompanyFirstSupplierUsesExactOrdinaryRootsOrCompleteSameGroups()
     {
         var supplier = AppResourceSource.ReadSource("EstimateView.Materials.Supplier.cs");
         var view = AppResourceSource.ReadSource("EstimateView.Materials.cs");
-        Assert.Contains("projectFirstCompanyAssignment: projectFirstAssignment", supplier);
-        Assert.Contains("rows.Length > 1 && rows.Length == ids.Length", supplier);
-        Assert.Contains("Directory: not null", supplier);
-        Assert.Contains("absent.MaterialCompanyId == company", supplier);
-        Assert.Contains("HasChildren: false", supplier);
-        Assert.Contains("OrdinaryRootForm: not null, MaterialCompanyId: null", supplier);
+        Assert.Contains("projectFirstCompanyAssignment: projectFirstAssignment && companyFirstHint", supplier);
+        var selector = supplier[supplier.IndexOf("private bool ScopedMaterialsCompanyFirstBatch(", StringComparison.Ordinal)..
+            supplier.IndexOf("private static bool ScopedMaterialsIndependentComponent(", StringComparison.Ordinal)];
+        Assert.Contains("_doc is not { Kind: \"kp\", CompanyId: > 0, Locked: false, IsStage: false, StageRest: false, BaseContractId: null }", selector);
+        Assert.Contains("Directory: not null", selector);
+        Assert.Contains("source is { ParentId: null, IsAreaSummary: false }", selector);
+        Assert.Contains("absent.MaterialCompanyId == company", selector);
+        Assert.Contains("existing.MaterialCompanyId == company", selector);
+        Assert.Contains("rows.Length == ids.Length && rows.All", selector);
+        Assert.Contains("HasChildren: false", selector);
+        Assert.Contains("row.PositionId == source.Id && Eligible(source)", selector);
+        Assert.Contains("if (_materialsMode == \"same\" && rows.All", selector);
+        Assert.Contains("members.Length == ids.Length && selected.SetEquals(members)", selector);
+        Assert.Contains("!_materialsById.Values.Any(p => p.ParentId is long parent && selected.Contains(parent))", selector);
+        Assert.Contains("members.All(id => _materialsById.TryGetValue(id, out var source) && Eligible(source))", selector);
+        Assert.Contains("if (mixed && _materialsMode != \"kp\") return false;", selector);
+        Assert.Contains("FitsCreationScope(0, ids.Length, companyOwner: true)", selector);
+        Assert.Contains("absent.MaterialCompanyId is null || companyBatch && _doc?.CompanyId == absent.MaterialCompanyId", supplier);
+        Assert.Contains("if (companyFirst && !ScopedMaterialsCompanyFirstBatch(basis, selection, ids)) return;", supplier);
+        var writer = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db", "SqlMaterialSupplierCreateCommand.cs"));
+        Assert.Contains("companyBatch && !FitsCreationScope(0, targets.Length, companyOwner: true)", writer);
+        Assert.Contains("row.MaterialCompanyId != first.MaterialCompanyId", writer);
+        Assert.Contains("RequireOriginal(nonce, target, companyBatch: companyBatch,", writer);
+        Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterialSupplierGroups(targets, sameGroups)", writer);
         Assert.Contains("if (companyFirst && !known && basis.Directory!.Any", supplier);
         Assert.Contains("SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, firstBatch", supplier);
         Assert.Contains("companySupplierBatch: companyBatch", view);
@@ -34,7 +52,15 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("Kind: \"kp\", Locked: false, IsStage: false, StageRest: false, BaseContractId: null", guard);
         Assert.Contains("headerBasis.CanCreateSupplierRow && _doc.CompanyId is null", guard);
         Assert.Contains("ids.All(id => headerBasis.Absent.TryGetValue(id, out var missing)", guard);
-        Assert.Contains("!row.IsGroup && !row.IsSub && !row.IsWork", guard);
+        Assert.Contains("var physicalRows = hasSupplierHeading ? rows.Where(row => !row.IsSystemHeader).ToArray() : rows;", guard);
+        Assert.Contains("physicalRows.All(row => !row.IsGroup && !row.IsSub)", guard);
+        Assert.Contains("ScopedMaterialsCompanyFirstBatch(companyBasis, physicalRows, ids)", guard);
+        var targets = selection[..selection.IndexOf("private async Task SubmitScopedMaterialsSelectionAsync", StringComparison.Ordinal)];
+        Assert.Contains("if (ScopedMaterialsTargets(row, field, visibleRows: visible,", targets);
+        Assert.Contains("return targets.SetEquals(ids) ? rows : null;", targets);
+        Assert.Contains("(!source.Work || source.ParentId is null) && !source.IsAreaSummary", supplier);
+        Assert.Contains("original.ProcurementId == source.NativeProcurementId", supplier);
+        Assert.Contains("original.NativeParentId == source.ParentId && original.LegalOutOfKp != true", supplier);
         Assert.Contains("physicalRows.Length == ids.Length", guard);
         Assert.Contains("ids.All(id => headerBasis.Originals.TryGetValue(id, out var existing)", guard);
         Assert.Contains("NativeParentId: null, LegalOwner: null, LegalBase: null, DocumentLocked: false", guard);
@@ -792,7 +818,12 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("SqlMaterialSupplierCreateCommand.CreateComponentByName(", owned);
         Assert.Contains("rows.All(r => r.IsGroup && !r.IsSub && !r.IsSystemHeader)", owned);
         Assert.Contains("rows.Sum(r => r.MemberIds.Length) == ids.Length", owned);
-        Assert.Contains("selection.All(row => ScopedMaterialsSupplierTargets(row, basis.Cursor, firstGroup: true) is not null)", owned);
+        var groups = owned[owned.IndexOf("bool GroupsCurrent()", StringComparison.Ordinal)..];
+        Assert.Contains("var companyGroup = ScopedMaterialsCompanyFirstBatch(basis, selection, ids);", groups);
+        Assert.Contains("MultipleMaterialsSupplierGroups(selection, ids) && ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids)", groups);
+        Assert.Contains("selection.Select(row => (row.Name, row.Unit)).SequenceEqual(groupKeys)", groups);
+        Assert.Contains("selection.All(row => ScopedMaterialsSupplierTargets(row, basis.Cursor, firstGroup: true,", groups);
+        Assert.Contains("companyBatch: companyGroup) is not null)", groups);
         Assert.Contains("CreateBatch(nonce, firstBatch, choice!, operation, _scopedSession, groupKey, groupKeys)", owned);
         Assert.Contains("CreateBatchByName(nonce, firstBatch, dialog.Value, operation, _scopedSession, groupKey, groupKeys)", owned);
         Assert.Contains("var firstBatch = basis.CanCreateSupplierRow && !basis.Locked && basis.Directory is not null &&", owned);

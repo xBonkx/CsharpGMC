@@ -37,10 +37,14 @@ public sealed class ScopedSummaryNumericRoundtripTests
         Assert.Contains("if (rootIds.Contains(parent)) plainProbe.Exclude(parent)", sql);
         var route = Source("GmcSmeta.App", "EstimateView.ScopedSummaryFeed.cs");
         Assert.Contains("source is null && !cursor.IsPartial && !checkpoint.HistoryLost", route);
-        var cap = route.IndexOf("ids.Length is < 1 or > EstimateDragPlan.MaxPositions", StringComparison.Ordinal);
+        var cap = route.IndexOf("if (ids.Length > EstimateDragPlan.MaxPositions) return null;", StringComparison.Ordinal);
         var skip = route.IndexOf("plainProbe?.Remaining(ids, documentKind)", StringComparison.Ordinal);
         Assert.True(cap >= 0 && skip > cap && route.IndexOf("SqlPositionFeedProjection.Read(conn, tx", skip, StringComparison.Ordinal) > skip);
-        Assert.Contains("RequireOwnedFixture(conn, tx, nonce, token)", route[cap..skip]);
+        var owned=route.IndexOf("RequireOwnedFixture(conn, tx, nonce, token)",cap,StringComparison.Ordinal);
+        var empty=route.IndexOf("if (ids.Length == 0) return numbers;",cap,StringComparison.Ordinal);
+        Assert.True(owned>cap&&empty>owned&&skip>empty);
+        Assert.Contains("contract <= 0 || ids.Any(id => id <= 0)",route[cap..owned]);
+        Assert.Contains("SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, token)",route[cap..owned]);
     }
 
     [Fact]

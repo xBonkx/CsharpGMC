@@ -484,9 +484,14 @@ public sealed class SqlLiteralFinancialReadbackTests
         // The separate mixed-supplier receipt is a guarded later fallback,
         // not a replacement for the verified company scalar's exact basis.
         var supplierStart=parent.IndexOf("ScopedFinancialBasis? retainedMixedSupplierFinancial=null;",StringComparison.Ordinal);
-        var basisStart=parent.IndexOf("var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? retainedMixedSupplierFinancial ?? ReadScopedFinancialBasisForMarkupPublication",StringComparison.Ordinal);
+        var basisStart=parent.IndexOf("var financialBasis = passiveRestOpening || historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? retainedMixedSupplierFinancial ?? ReadScopedFinancialBasisForMarkupPublication",StringComparison.Ordinal);
         Assert.True(supplierStart>=0 && basisStart>supplierStart);
         var supplier=parent[supplierStart..basisStart];
+        // Passive remainder opening skips only a negative initial capability
+        // probe. A displayed owner, publication, receipt or sparse read must
+        // still use the existing financial-basis chain below.
+        Assert.Contains("var passiveRestOpening = metadata.StageRest && requiredDisplayed is null && string.IsNullOrEmpty(publishedRevision)",supplier);
+        Assert.Contains("pending is null && !hasCellReadbacks && stageReadbacks.Length==0 && sparse is null",supplier);
         Assert.Contains("HistoryOwnerCurrent:true,Command.Adapter:SqlMaterialSupplierCreateCommand {IsSummaryMixed:true}",supplier);
         Assert.Contains("ReferenceEquals(supplierBefore.Cursor,supplierFloor)",supplier);
         Assert.Contains("identityCells is {EstimateCells:true} supplierIdentity && supplierIdentity.Owner==structureIdentity",supplier);

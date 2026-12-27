@@ -114,7 +114,12 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.DoesNotContain("cost_color", fallback);
         var materials = Read("src/GmcSmeta.App/EstimateView.Materials.cs");
         Assert.Contains("materialNoteIds: materialNoteFallback ? data.Positions.Select(p => p.Id) : null", materials);
-        Assert.Contains("row.IsWork && field != \"cost_note\"", materials);
+        Assert.Contains("row.IsWork && field is not (\"cost_note\" or \"supplier\")", materials);
+        Assert.Contains("if (field == \"supplier\") return ScopedMaterialsSupplierTargets(row, cursor, supplierGroupCreation, companySupplierBatch);", materials);
+        var supplier = Read("src/GmcSmeta.App/EstimateView.Materials.Supplier.cs");
+        Assert.Contains("(!source.Work || source.ParentId is null) && !source.IsAreaSummary", supplier);
+        Assert.Contains("original.ContractId == _contractId && original.ProtocolEpoch == cursor.ProtocolEpoch", supplier);
+        Assert.Contains("original.ProcurementId == source.NativeProcurementId", supplier);
         Assert.Contains("(source.Work || source.IsAreaSummary) && field != \"cost_note\"", materials);
         Assert.Contains("enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind)",
             Read("src/GmcSmeta.App/EstimateView.ScopedMaterialsFeed.cs"));
@@ -135,7 +140,13 @@ public sealed class MaterialsNoteClearSourceTests
 
         var adapter = Read("src/GmcSmeta.Core/Db/SqlNoteWriteBatchAdapter.cs");
         Assert.Contains("receipt.RequestFingerprint != intent.RequestFingerprint", adapter);
-        Assert.Contains("!SqlPlainPositionRead.SameIdentity(original, after)", adapter);
+        Assert.Contains("!SameNoteIdentity(intent, original, after)", adapter);
+        Assert.Contains("atomicGroupId is null && DisplayGroup is null && originals is [{ IsPhysicalMaterialRoot: true }]", adapter);
+        Assert.Contains("now.IsPhysicalMaterialRoot && SqlPlainPositionRead.SameIdentityOwner(before, now)", adapter);
+        Assert.Contains(": SqlPlainPositionRead.SameIdentity(before, now)", adapter);
+        var original=Read("src/GmcSmeta.Core/Db/SqlNoteWriteBaseline.cs");
+        Assert.Contains("Schema32Fixture: true, Field: \"cost_note\",", original);
+        Assert.Contains("EstimateScalarOnly: false, ComponentNumeric: false, ParentId: null, StageSourceId: null, NoteOwner: null", original);
         Assert.Contains("!change.After.Equals(after.OriginalNote)", adapter);
         var terminal = adapter[adapter.IndexOf("internal void VerifyTerminalMaterialNote", StringComparison.Ordinal)..];
         Assert.Contains("SqlPlainPositionRead.ReadSchema32Notes(connection, transaction", terminal);
@@ -199,11 +210,11 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.Contains("!cursor.IsPartial", feed);
         Assert.Contains("includeTransportNote: true, stageGroupHint: stageGroupHint.IsPhysicalStage || stageGroupHint.MoneyFromStages", feed);
         Assert.Contains("var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: _estimate?.MoneyFromStages == true);", feed);
-        Assert.Contains("ct, stageGroupHint,ordinaryHint:ordinaryHint)", feed);
+        Assert.Contains("ct, stageGroupHint,ordinaryHint:ordinaryHint,companyFirstHint:companyFirstHint)", feed);
         var materials = Read("src/GmcSmeta.App/EstimateView.Materials.cs");
         Assert.Contains("var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: displayed.MoneyFromStages);", materials);
         Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,", materials);
-        Assert.Contains("ordinaryHint && !omitSale)",materials);
+        Assert.Contains("ordinaryHint && !omitSale, companyFirstHint)",materials);
         var baseline = Read("src/GmcSmeta.Core/Db/SqlNoteWriteBaseline.cs");
         Assert.Contains("Field == \"cost_note\" && owner.Locked", baseline);
         var adapter = Read("src/GmcSmeta.Core/Db/SqlNoteWriteBatchAdapter.cs");

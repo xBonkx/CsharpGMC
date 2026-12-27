@@ -77,7 +77,11 @@ public sealed class EstimateEditorPolicyTests
         var burst=proof[proof.IndexOf("private bool VerifyScopedFinancialReadback",StringComparison.Ordinal)..];
         var clear=burst.IndexOf("_scopedCellReadbacks.Clear();",StringComparison.Ordinal);
         Assert.Contains("burstCells.MatchesReceipt(cell.Adapter, cell.Receipt)",burst[..clear]);
-        Assert.Contains("IsDirectEstimateTextReadback: true } text => MatchesEstimateTextReceipt(text, receipt)", Source("EstimateView.ScopedCells.cs"));
+        var cells=Source("EstimateView.ScopedCells.cs");
+        Assert.Contains("SqlSchema32NoteCommand text when text.IsDirectEstimateTextReadback || text.IsDirectEstimateColor =>",cells);
+        Assert.Contains("MatchesEstimateTextReceipt(text, receipt)",cells);
+        Assert.Contains("return current is not null && text.MatchesEstimateTextReadback(receipt, current);",cells);
+        Assert.Contains("(text.IsDirectEstimateTextReadback || text.IsDirectEstimateColor)",burst[clear..]);
         Assert.Contains("loaded.Cells?.MatchesEstimateTextReceipt(text, pending.Receipt) == true",burst[clear..]);
         Assert.Contains("loaded.MaterialNoteReadbackOperation == pending.Command.Intent.OperationId",burst);
         Assert.Contains("receipt.Changes.All(Matches)", Source("EstimateView.ScopedCells.cs"));
@@ -248,7 +252,9 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("(!_inlineStagesOn || field is (\"note\" or \"basis\") && ScopedInlineNoteReady)", owner);
         Assert.Contains("ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null)", owner);
         Assert.Contains("ScopedInlineNoteReady && _scopedCells is { } originals", owner);
-        Assert.Contains("prepared.Adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true }) &&", financial);
+        Assert.Contains("prepared.Adapter is SqlSchema32NoteCommand color && (color.IsEstimateColorSelection || color.IsDirectEstimateColor)) &&", financial);
+        Assert.Contains("if (adapter is SqlSchema32NoteCommand color && (color.IsEstimateColorSelection || color.IsDirectEstimateColor) &&",financial);
+        Assert.Contains("!ScopedInlineNoteReady) return false;",financial);
         Assert.Contains("_stageEditSession is null", owner);
         Assert.Contains("_scopedCellBurst is { Running: false, StageSnapshot: not null }", owner);
         var stageMode = Source("EstimateView.InlineStages.cs");

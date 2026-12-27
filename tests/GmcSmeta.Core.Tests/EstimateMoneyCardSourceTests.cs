@@ -98,7 +98,8 @@ public sealed class EstimateMoneyCardSourceTests
         Assert.NotNull(root);
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         var code = File.ReadAllText(Path.Combine(app, "EstimateView.Header.cs"));
-        Assert.Contains("SmrModeCombo.IsEnabled = !est.Locked && !est.MoneyFromStages;", code);
+        Assert.Contains("SmrEdit.IsReadOnly |= pendingMode;", code);
+        Assert.Contains("SmrModeCombo.IsEnabled = !pendingMode && !est.Locked && !est.MoneyFromStages;", code);
         Assert.Contains("TransportEdit.IsReadOnly = est.Locked || est.MoneyFromStages;", code);
         Assert.Contains("PnrEdit.IsReadOnly = est.Locked;", code);
         Assert.Contains("SmrCaption.Text = est.MoneyFromStages ? \"СМР — сумма этапов\" : \"Монтаж · СМР\";", code);

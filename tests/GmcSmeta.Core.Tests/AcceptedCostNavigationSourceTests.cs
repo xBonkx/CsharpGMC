@@ -110,9 +110,21 @@ public sealed class AcceptedCostNavigationSourceTests
         var defer=shared[shared.IndexOf("internal static void FinishRowAfterCellEdit",StringComparison.Ordinal)..
             shared.IndexOf("internal static bool FinishIdleRowEdit",StringComparison.Ordinal)];
         Assert.Contains("if (Current() && !e.Cancel",defer);
-        Assert.Contains("ReferenceEquals(view.CurrentEditItem, row)",defer);
-        Assert.Contains("FinishIdleRowEdit(grid, Current)",defer);
+        Assert.Contains("var ending=EndingNativeEditor(grid,e);",defer);
+        Assert.Contains("current is null || ending is not null && ReferenceEquals(ending,AcceptedCurrentEditor(grid))",defer);
+        Assert.Contains("ReferenceEquals(view.CurrentEditItem,row)",defer);
+        Assert.Contains("FinishIdleRowEdit(grid,Current)",defer);
         var finish=shared[shared.IndexOf("internal static bool FinishIdleRowEdit",StringComparison.Ordinal)..];
-        Assert.Contains("if (EditingCellContent(grid) is not null) return false;",finish);
+        Assert.Contains("if(!FinishAcceptedCurrentEditor(grid,ownerCurrent))return false;",finish);
+        Assert.Contains("if (EditingCellContent(grid) is not null || HasUnacceptedTrackedEditor(grid)) return false;",finish);
+        var accepted=shared[shared.IndexOf("private static NativeEditor? AcceptedCurrentEditor",StringComparison.Ordinal)..
+            shared.IndexOf("private static bool HasTrackedEditingCell",StringComparison.Ordinal)];
+        Assert.Contains("is not {Accepted:true} ticket",accepted);
+        Assert.Contains("!ReferenceEquals(ticket.Element,element) || !ticket.Mounted(grid)",accepted);
+        Assert.Contains("if(AcceptedCurrentEditor(grid) is not {} ticket || ownerCurrent?.Invoke()==false)return false;",accepted);
+        Assert.Contains("ReferenceEquals(ticket.Source,grid.ItemsSource)",accepted);
+        Assert.Contains("ReferenceEquals(ticket.Item,grid.CurrentCell.Item) && ReferenceEquals(ticket.Column,grid.CurrentCell.Column)",accepted);
+        Assert.Contains("SameCell() && ReferenceEquals(AcceptedCurrentEditor(grid),ticket)",accepted);
+        Assert.Contains("grid.CommitEdit(DataGridEditingUnit.Cell,true) && SameCell() && EditingCellContent(grid) is null",accepted);
     }
 }

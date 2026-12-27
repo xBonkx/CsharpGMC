@@ -1038,7 +1038,11 @@ public sealed class SqlEstimateIdentityTests
         Assert.Contains("groupMembers:edit.MemberIds,groupData:edit.Data",summary);
         Assert.Contains("ReferenceEquals(identity, SummaryGroupIdentity(row,edit.Field))",summary);
         Assert.Contains("var groupIdentity = row.IsMerged && costTabIdentity is not null && identityTextField is not null",summary);
-        Assert.Contains("|| groupIdentity ? _summaryTransportFilterVersion : null",summary);
+        Assert.Contains("var groupRate = IsScopedSummaryRate(column) && SummaryGroupKey(row,_summaryMode) is not null",summary);
+        Assert.Contains("|| groupIdentity || groupRate ? _summaryTransportFilterVersion : null",summary);
+        Assert.Contains("edit.TransportFilterVersion is null || edit.TransportFilterVersion == _summaryTransportFilterVersion",summary);
+        Assert.Contains("edit.MemberIds.AsSpan().SequenceEqual(row.MemberIds)",summary);
+        Assert.Contains("edit.Selector == SummaryEditSelector.Capture(row)",summary);
         Assert.Contains("GroupIdentitySort = groupIdentity ? _summarySort : null",summary);
         Assert.Contains("edit.GroupIdentitySort is null || edit.GroupIdentitySort == _summarySort",summary);
         Assert.Contains("edit.GroupIdentitySort is null || ReferenceEquals(edit.CostTabIdentity, SummaryGroupIdentity(edit.Row, edit.Field))",summary);

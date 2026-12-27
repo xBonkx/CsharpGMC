@@ -26,7 +26,10 @@ public sealed class EstimateMutationGateCompletionSourceTests
     {
         var cells = Source("EstimateView.ScopedCells.cs");
         AssertOrdered(cells, "var latest = _scopedCellReadbacks.Values.ToArray();",
-            "if (latest.Length == burst.Accepted.Count && !burst.Accepted.Any(a=>a.NumericSuccessor is not null)) return new(document, cells, latest);",
+            "if (latest.Length == burst.Accepted.Count && !burst.Accepted.Any(a=>a.NumericSuccessor is not null))",
+            "CurrentAcceptedRootProof(burst,source,confirmed:true) is not null",
+            "return new(document,cells,burst.Accepted.Select(item=>(item.Command.Adapter,item.ConfirmedReceipt!)).ToArray());",
+            "return new(document, cells, latest);",
             "if (burst.CostTabOwner is not null");
         AssertOrdered(cells, "burst.HasCrossTabSale |= afterMaterialPurchase || handoff is not null || totalsHandoff is not null;",
             "TrackCellMoneyEdit(estimateRow!.Id, field, composedInput ?? input,directEdit,ordinarySale);",
@@ -61,8 +64,19 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "var planningReceipts = (pendingReadback is null && capturedSummaryPlanning is {} planningSeries",
             "? planningSeries.Readback.Writes.AsEnumerable() : _scopedCellReadbacks.Values)",
             "RequiresOwnedSummaryWorkJournalProof: true", "if (sparseCells is null && cells is not null && planningReceipts.Length != 0)",
-            "new(document, cells, planningReceipts)", "_scopedCellReadbacks.Values.All(cell =>");
+            "ReadSummaryWorkCells(conn,tx,nonce,new(document,cells,planningReceipts),",
+            "cursor.ProtocolEpoch,literalSession,ct,out _,out _) ?? cells;", "_scopedCellReadbacks.Values.All(cell =>");
         var planning = Source("EstimateView.ScopedSummaryAckReadback.cs");
+        var work=planning[planning.IndexOf("private ScopedCells? ReadSummaryWorkCells(",StringComparison.Ordinal)..
+            planning.IndexOf("private (ScopedCells Cells,SummaryGroupReceiptProof Proof)? ReadSummaryGroupReceipts(",StringComparison.Ordinal)];
+        AssertOrdered(work,"adapter is not SqlPurchasePriceKeyCommand {IsIndependentSummaryWork:true} writer",
+            "writer.FixtureNonce!=nonce || writer.Intent.ProtocolEpoch!=epoch || writer.Intent.ClientSessionId!=session",
+            "receipt.GeneratedIdentity is not null", "receipt.Changes.SequenceEqual(writer.Intent.Changes.Select",
+            "writer.MatchesSummaryWorkReadback(conn,tx,receipt,token,out var native)",
+            "target.Entity!=SqlWriteEntity.Position || target.Field!=SqlPositionNumericPolicy.Column(writer.Field)",
+            "native.TryGetValue((target.Id,target.Field),out var cell)", "cell.ContractId!=basis.Document.ContractId",
+            "cell.Identity.ProtocolEpoch!=epoch || !updates.TryAdd((target.Id,target.Field),cell)",
+            "return basis.Cells with {Numbers=numbers};");
         AssertOrdered(planning, "private AddressedCostRead? CaptureConfirmedSummaryPlanningRead(",
             "ReferenceEquals(burst.Document,document) && ReferenceEquals(burst.Cursor,floor) && burst.Nonce==nonce",
             "burst.Next==burst.Accepted.Count && _scopedCellReadbacks.Count==burst.Accepted.Count",
@@ -425,7 +439,11 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.DoesNotContain("Task.Delay(", money);
         Assert.Contains("!ReferenceEquals(snapshot, _estimate)", money);
         Assert.Contains("draft.SetEditAmountPreview(false, row.Amount,", money);
-        Assert.Contains("OrdinaryCellMoneyView && draftModels.Length == 0 && deletedDraftIds.Count == 0", money);
+        Assert.Contains("PhysicalRootMoneyView && draftModels.Length == 0 && deletedDraftIds.Count == 0", money);
+        Assert.Contains("private bool PhysicalRootMoneyView => UngroupedEstimateLayout && _preparedGroups is null",money);
+        Assert.Contains("_deletePreview is null && _movePreview is null && !_inlineStagesOn",money);
+        Assert.Contains("ReferenceEquals(index.Rows, _rows) ? index : null",money);
+        Assert.Contains("private bool OrdinaryCellMoneyView => PhysicalRootMoneyView && SharedSaleLayout",money);
         Assert.Contains("CaptureMountedSectionAmounts(snapshot.Rows, result.Rows)", money);
         Assert.Contains("foreach (var section in result.Rows.Where(r => r.IsSystem))", money);
         Assert.Contains("_preparedGroups is null &&", money);

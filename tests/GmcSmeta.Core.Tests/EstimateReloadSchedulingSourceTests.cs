@@ -13,7 +13,7 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("IsDirectEstimateTextReadback: true", capture);
         Assert.Contains("note.Intent.Changes[0].Target.Field == \"note\"", capture);
         Assert.Contains("single.Command.Intent.ProtocolEpoch == cursor.ProtocolEpoch", capture);
-        Assert.Contains("[(single.Command.Adapter, single.Receipt)]", capture);
+        Assert.Contains("[(single.Command.Adapter,single.Receipt)]", capture);
         Assert.Contains("basis.Cells.Notes.ContainsKey(target.Id)", source);
         Assert.Contains("fresh.MatchesReceipt(w.Adapter, w.Receipt)", source);
     }
@@ -301,8 +301,15 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("ReferenceEquals(display, _deletePreview ?? _movePreview ?? _estimate)", search[guard..publish]);
         Assert.Contains("HasActiveEstimateEdit()", search[guard..publish]);
         Assert.Contains("EstimateSearch.Text", search[guard..publish]);
-        Assert.Contains("UpdateEstimateSearchActivity(active);", editor);
+        // The exact passive financial cover pauses search as well; ordinary
+        // active-tab changes still pass the real mode and clearing the cover
+        // resumes only the actually visible estimate.
+        Assert.Contains("UpdateEstimateSearchActivity(retainedFinancialMode is null?active:\"\");", editor);
+        Assert.Contains("retainedFinancialMode:_financialRootPassive is {Active:true} sourceFinancial", editor);
+        Assert.Contains("(passive || mode==_visibleEstimateMode) ? sourceFinancial.Target.Mode:null", editor);
+        Assert.Contains("UpdateEstimateSearchActivity(_visibleEstimateMode);", editor);
         Assert.Contains("_estimateSearchRequest.Cancel();", editor);
+        Assert.Contains("_estimateSearchRequest.Cancel();", search);
     }
 
     [Fact]

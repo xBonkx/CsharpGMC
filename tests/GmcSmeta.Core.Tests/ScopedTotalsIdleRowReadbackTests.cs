@@ -28,8 +28,14 @@ public sealed class ScopedTotalsIdleRowReadbackTests
         Assert.Contains("ReferenceEquals(grid, TotalsGrid)", handler);
         Assert.Contains("ReferenceEquals(transport, _totalsTransportInput)", handler);
         var shared = AppResourceSource.ReadSource("GridEditInteraction.cs");
-        Assert.Contains("!e.Cancel", shared);
-        Assert.Contains("ReferenceEquals(view.CurrentEditItem, row)", shared);
-        Assert.Contains("FinishIdleRowEdit(grid, Current)", shared);
+        var finish = shared[shared.IndexOf("internal static void FinishRowAfterCellEdit", StringComparison.Ordinal)..
+            shared.IndexOf("internal static bool FinishIdleRowEdit", StringComparison.Ordinal)];
+        Assert.Contains("Current() && !e.Cancel", finish);
+        Assert.Contains("ReferenceEquals(grid.ItemsSource, source) && ReferenceEquals(grid.Items, items)", finish);
+        Assert.Contains("grid.IsLoaded && grid.IsVisible && ownerCurrent()", finish);
+        Assert.Contains("current is null || ending is not null && ReferenceEquals(ending,AcceptedCurrentEditor(grid))", finish);
+        Assert.Contains("ReferenceEquals(view.CurrentEditItem,row)", finish);
+        Assert.Contains("!HasPendingEdit(grid)))FinishIdleRowEdit(grid,Current)", finish);
+        Assert.Contains("RetireSettledNativeEditors(grid,Current)", finish);
     }
 }

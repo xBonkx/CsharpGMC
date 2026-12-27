@@ -201,8 +201,11 @@ public sealed class ScopedStageSourceOwnershipTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
-        var modal = source[source.IndexOf("internal async Task OpenScopedStageTrashAsync", StringComparison.Ordinal)..
-            source.IndexOf("private bool CanReverseScopedStage", StringComparison.Ordinal)];
+        var open = source.IndexOf("internal async Task OpenScopedStageTrashAsync", StringComparison.Ordinal);
+        Assert.True(open >= 0);
+        var end = source.IndexOf("private bool CanReverseScopedConditionalHistory", open, StringComparison.Ordinal);
+        Assert.True(end > open);
+        var modal = source[open..end];
         var track = modal.IndexOf("Unloaded += RetireOwner;", StringComparison.Ordinal);
         var show = modal.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal);
         var untrack = modal.IndexOf("Unloaded -= RetireOwner;", StringComparison.Ordinal);

@@ -50,8 +50,13 @@ public sealed class ScopedDocumentTreeInputSourceTests
         Assert.DoesNotContain("CurrentMode != NavigationMode.Kp", preview);
         Assert.Contains("doc.Kind is \"kp\" or \"main\" or \"dop\"", preview);
         Assert.Contains("IsStage: false, StageRest: false, IsKpArchived: false", preview);
-        Assert.Contains("затем выберите другой документ.", preview);
-        Assert.DoesNotContain("затем выберите другой КП.", preview);
+        Assert.Contains("ShowNavigationRefusal(NavigationInputHint)", preview);
+        Assert.Contains("if (pending || editing.HasCellRecovery) ReportScopedNavigationBlocked(editing);", preview);
+        var navigation = Source("MainWindow.NavigationTree.cs");
+        var hint = navigation[navigation.IndexOf("private const string NavigationInputHint", StringComparison.Ordinal)..
+            navigation.IndexOf("private void ReportScopedNavigationBlocked", StringComparison.Ordinal)];
+        Assert.Contains("затем выберите другой документ.", hint);
+        Assert.DoesNotContain("затем выберите другой КП.", preview + hint);
 
         var editor = Source("EstimateView.xaml.cs");
         var helper = editor.IndexOf("internal bool HasDocumentSwitchInput", StringComparison.Ordinal);

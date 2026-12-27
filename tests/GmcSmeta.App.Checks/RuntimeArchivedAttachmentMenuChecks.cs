@@ -49,13 +49,13 @@ internal static class RuntimeArchivedAttachmentMenuChecks
 
     private static T Await<T>(Task<T> task) => task.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
 
-    private static T Field<T>(object target,string name) =>
+    internal static T Field<T>(object target,string name) =>
         (T)target.GetType().GetField(name,Members)!.GetValue(target)!;
 
-    private static void Set(object target,string name,object? value) =>
+    internal static void Set(object target,string name,object? value) =>
         target.GetType().GetField(name,Members)!.SetValue(target,value);
 
-    private static long Journal(string cs,string nonce)
+    internal static long Journal(string cs,string nonce)
     {
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
@@ -124,7 +124,7 @@ internal static class RuntimeArchivedAttachmentMenuChecks
         return new(cs,nonce,am.Object!,am.Document!,bm.Document!,archive,bm.Cursor);
     }
 
-    private static IEnumerable<TreeViewItem> Expand(ItemCollection items)
+    internal static IEnumerable<TreeViewItem> Expand(ItemCollection items)
     {
         foreach(var node in items.OfType<TreeViewItem>().ToArray())
         {
@@ -133,7 +133,7 @@ internal static class RuntimeArchivedAttachmentMenuChecks
         }
     }
 
-    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T:DependencyObject
+    internal static IEnumerable<T> Descendants<T>(DependencyObject root) where T:DependencyObject
     {
         if(root is T found) yield return found;
         foreach(var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
@@ -273,7 +273,7 @@ internal static class RuntimeArchivedAttachmentMenuChecks
         return (tree,Expand(tree.Items).Single(n=>Equals(n.Tag,archived)),docs);
     }
 
-    private static void CloseShell(MainWindow shell)
+    internal static void CloseShell(MainWindow shell)
     {
         if(_opened is not null)_opened.IsOpen=false;
         _watch=null; _opened=null;
@@ -309,22 +309,17 @@ internal static class RuntimeArchivedAttachmentMenuChecks
     // old generated archive fixture. There are no archived KP/letters in A.
     // Pin the reviewed target/installation and exact existing active file,
     // never synthesize membership or open the stored file/path.
-    internal static int RunSuppliedActive(string manifestPath)
+    internal static SqlWorkspaceStartupAdmission.OwnedStartupLease OpenSuppliedALease(string manifestPath)
     {
         const string database="GmcSmetaPilot_Test_Dot_FinalQA_20261227A",
             server="WIN-PJILKU9M5U1",deployment="f760f0006bf9444e812ea1c1b722ccd9";
         var databaseGuid=Guid.Parse("63ace9f4-fbc5-4a15-8ade-62d47c3def41");
         var epoch=Guid.Parse("a5185f36-9019-4b9d-abf4-1fe79c43e06f");
         const int document=4,objectId=4;
-        const long attachment=1;
         var evidenceRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "GMC_S01_Dot_20261225");
         var exactManifest=Path.Combine(evidenceRoot,"finalQAA-target.json");
         var exactInstall=Path.Combine(evidenceRoot,"finalQAA-install");
-        var previousProfile=EstimateUiSettings.CheckProfileDirectory;
-        Application? app=null;
-        MainWindow? shell=null;
-        try
         {
             Need(Env("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1" && Env("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
                 Path.GetFullPath(manifestPath)==exactManifest && Environment.MachineName==server,
@@ -348,13 +343,32 @@ internal static class RuntimeArchivedAttachmentMenuChecks
             var target=new SqlRuntimeInstallTarget(connection,server,database,databaseGuid);
             using(var verify=new SqlConnection(target.ConnectionString)){verify.Open();target.RequireIdentity(verify);}
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            using var lease=Await(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(
+            var lease=Await(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(
                 connection,deployment,epoch,timeout.Token));
-            Need(lease.Nonce==deployment && lease.Cursor.ProtocolEpoch==epoch && !lease.Cursor.IsPartial &&
-                lease.Objects.Single(o=>o.Id==objectId).Archived==false &&
-                lease.Documents.Single(d=>d.Id==document) is {ObjectId:objectId,Kind:"main",Locked:true,
-                    CompanyId:2,BaseContractId:null,IsStage:false,StageRest:false,IsKpArchived:false,LegalIdentity.AgreementId:2},
-                "native active signed legal owner differs");
+            try
+            {
+                Need(lease.Nonce==deployment && lease.Cursor.ProtocolEpoch==epoch && !lease.Cursor.IsPartial &&
+                    lease.Objects.Single(o=>o.Id==objectId).Archived==false &&
+                    lease.Documents.Single(d=>d.Id==document) is {ObjectId:objectId,Kind:"main",Locked:true,
+                        CompanyId:2,BaseContractId:null,IsStage:false,StageRest:false,IsKpArchived:false,LegalIdentity.AgreementId:2},
+                    "native active signed legal owner differs");
+                return lease;
+            }
+            catch { lease.Dispose(); throw; }
+        }
+    }
+
+    internal static int RunSuppliedActive(string manifestPath)
+    {
+        const int document=4,objectId=4;
+        const long attachment=1;
+        var previousProfile=EstimateUiSettings.CheckProfileDirectory;
+        Application? app=null;
+        MainWindow? shell=null;
+        try
+        {
+            using var lease=OpenSuppliedALease(manifestPath);
+            var connection=lease.ConnectionString;
             using var guard=SqlStrictMetaRevGuard.BeginOwned(connection,lease.Nonce);
             var baseline=Await(SqlServerAttachments.CaptureOwnedSchema32Async(connection,lease.Nonce,document,displayed:lease.Cursor));
             Need(baseline.ContractId==document && baseline.ObjectId==objectId && !baseline.Archived &&

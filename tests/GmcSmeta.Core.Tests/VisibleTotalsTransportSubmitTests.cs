@@ -42,8 +42,17 @@ public sealed class VisibleTotalsTransportSubmitTests
         Assert.Contains("{Binding CostRaw, Mode=OneTime}", view);
         Assert.Contains("{Binding SellRaw, Mode=OneTime}", view);
         Assert.Contains("transport.Original", helper);
-        Assert.Contains("if (!IsOwned() || !transport.Current()) return;", helper);
-        Assert.Contains("await save(IsOwned, Complete);", helper);
+        var pendingRoute = helper[helper.IndexOf("private async Task<bool> ShowTotalsPendingAsync", StringComparison.Ordinal)..
+            helper.IndexOf("// Extended repeats", StringComparison.Ordinal)];
+        const string fence = "if (!IsOwned() || !transport.Current()) return false;";
+        var overlay = pendingRoute.IndexOf("transport.Row.SetPendingDisplay(column, display);", StringComparison.Ordinal);
+        var firstFence = pendingRoute.IndexOf(fence, StringComparison.Ordinal);
+        var preview = pendingRoute.IndexOf("PreviewDirectTotalsTiles(transport, column, value, pending, IsOwned);", StringComparison.Ordinal);
+        var lastFence = pendingRoute.LastIndexOf(fence, StringComparison.Ordinal);
+        var submit = pendingRoute.IndexOf("await save(IsOwned, Complete);", StringComparison.Ordinal);
+        Assert.True(overlay >= 0 && firstFence > overlay && preview > firstFence && lastFence > preview && submit > lastFence);
+        Assert.Equal(2, pendingRoute.Split(fence, StringSplitOptions.None).Length - 1);
+        Assert.Contains("if (!attempted && transport.Standalone) ResolveRetiredTotalsEditor(transport, input", helper);
         Assert.Contains("outcome == PendingCellOutcome.Rejected) ClearTotalsPendingDisplay(pending)", helper);
         Assert.Contains("outcome == PendingCellOutcome.Uncertain", helper);
         Assert.Contains("_totalsPendingDisplay is { Outcome: not null } settled", pane);
@@ -183,7 +192,21 @@ public sealed class VisibleTotalsTransportSubmitTests
             "IsCompletedContinuationOf(_totalsFeedObserved)"}) Assert.Contains(fence,route);
         Assert.Contains("PublishScopedTotals(read.Financial,read.Financial.Cursor,loaded.Revision,pending,parentCurrent)",route);
         Assert.DoesNotContain("CaptureOwnedTotalsAsync",route);
-        Assert.Contains("if (_visibleEstimateMode == \"totals\" && !TryPublishMixedArticleTerminal(FocusOwnerCurrent) &&\n            !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent)) _ = LoadCostTotalsAsync()",doc.ReplaceLineEndings("\n"));
+        Assert.Contains("if (_visibleEstimateMode == \"totals\" && !TryPublishMixedArticleTerminal(FocusOwnerCurrent) &&\n            !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent) && !PassiveFinancialCovered(\"totals\")) _ = LoadCostTotalsAsync()",doc.ReplaceLineEndings("\n"));
+        var cover = doc[doc.IndexOf("private bool PassiveFinancialCovered(string mode)", StringComparison.Ordinal)..
+            doc.IndexOf("private void HideFinancialRootPassiveCover()", StringComparison.Ordinal)];
+        Assert.Contains("_financialRootPassiveCover is not null && _financialRootPassive is not null", cover);
+        Assert.Contains("ReferenceEquals(_financialRootPassiveCoveredPanel,FinancialRootPanel(mode))", cover);
+        Assert.Contains("panel.SetCurrentValue(IsEnabledProperty,false)", cover);
+        var passive = doc[doc.IndexOf("private void CompleteFinancialRootPassiveParent()", StringComparison.Ordinal)..
+            doc.IndexOf("private void PassiveFinancialReadbackFailed()", StringComparison.Ordinal)];
+        Assert.Contains("passive.Burst.Nonce!=_scopedReadNonce || passive.Session!=_scopedSession", passive);
+        Assert.Contains("ReferenceEquals(document,_estimate) && ReferenceEquals(cursor,_scopedCursor)", passive);
+        Assert.Contains("\"totals\"=>ReferenceEquals(_totalsFeedOwner,cursor) && Same(_totalsPublishedCursor) && Same(_totalsFeedObserved)", passive);
+        Assert.Contains("else if(mode==\"totals\")await LoadCostTotalsAsync();", passive);
+        Assert.Contains("bool parent=ParentCurrent(),target=TargetCurrent();", passive);
+        Assert.Contains("if(parent && target)ClearFinancialRootPassive();", passive);
+        Assert.Contains("else PassiveFinancialReadbackFailed();", passive);
         Assert.Contains("expenseReadback = new(sparse.Writes, expense, financial, fresh, confirmedReadback?.TotalsInverse?.Input.Visit)",parent);
     }
 

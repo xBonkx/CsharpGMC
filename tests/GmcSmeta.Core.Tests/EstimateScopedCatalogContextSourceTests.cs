@@ -17,7 +17,22 @@ public sealed class EstimateScopedCatalogContextSourceTests
         Assert.Contains("menuVisit == _scopedEstimateVisit", route);
         Assert.Contains("CanOpenScopedCatalogFromEstimate()", route);
         Assert.Contains("AddFromCatalog_Click", route);
-        Assert.Contains("ordinaryAnchor && CatalogReady()", route);
+        Assert.Contains("var catalogBlockBrowse = catalogNonce is not null && allReal && selection.Length > 1;", route);
+        Assert.Contains("if(catalogBlockBrowse) await OpenScopedCatalogFromEstimateAsync(browseOnly:true);", route);
+        Assert.Contains("(ordinaryAnchor || catalogBlockBrowse || catalogNonce is not null && emptyDocument) && CatalogReady()", route);
+        Assert.Contains("needsAnchor: !emptyDocument && !catalogBlockBrowse", route);
         Assert.Contains("writeGuard: CatalogReady", route);
+        var insert = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedCatalogInsert.cs"));
+        Assert.Contains("SqlRootPositionInsertCommand.Original? section=null;", insert);
+        Assert.Contains("if (!browseOnly && placement is not null && anchor is { IsVirtual:false, IsAreaSummary:false }", insert);
+        Assert.Contains("if (!browseOnly && section is null && firstSection is not null && IsEmptyScopedDocument(estimate, firstSection))", insert);
+        var browse = insert.IndexOf("if(section is null || !SameInsertOwner())", StringComparison.Ordinal);
+        var picker = insert.IndexOf("var picker=new CatalogPickerWindow", StringComparison.Ordinal);
+        Assert.True(browse >= 0 && picker > browse);
+        Assert.Contains("new CatalogWindow(connection,nonce,Current,displayed", insert[browse..picker]);
+        Assert.Contains("readOnlyHint:", insert[browse..picker]);
+        Assert.Contains("return;", insert[browse..picker]);
+        Assert.Contains("EstimateGrid.SelectedItems.Count==1 && CommandSelectionCurrent([anchor]);", insert);
+        Assert.Contains("ownerBeforeAdmission:BeforeAdmission", insert);
     }
 }

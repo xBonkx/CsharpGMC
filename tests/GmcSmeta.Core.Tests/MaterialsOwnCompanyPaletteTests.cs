@@ -10,7 +10,13 @@ public sealed class MaterialsOwnCompanyPaletteTests
     {
         var source = AppResourceSource.ReadSource("EstimateView.Materials.Palette.cs");
         Assert.Contains("if (rows.Length != ids.Length) return null;", source);
-        Assert.Contains("IsGroup: false, IsSub: false, IsSystemHeader: false, IsWork: false", source);
+        Assert.Contains("MaterialsColorRectangle(selection) ? selection.Where(row => !row.IsSystemHeader).ToArray() : selection", source);
+        Assert.Contains("IsGroup: false, IsSub: false, IsSystemHeader: false,", source);
+        Assert.Contains("Source: { ParentId: null, IsAreaSummary: false } source", source);
+        Assert.Contains("row.IsWork != source.Work", source);
+        Assert.Contains("source.Work && (!native.IsIndependentCompanyRootColor || native.NoteOwner?.CompanyId != _doc.CompanyId)", source);
+        Assert.Contains("!ReferenceEquals(source, shown)", source);
+        Assert.Contains("remaining.Count == 0 ? (palette, selection, originals) : null", source);
         Assert.Contains("!remaining.Remove(source.Id)", source);
         Assert.Contains("!palette.Originals.TryGetValue(source.Id, out var native)", source);
         Assert.Contains("native.ProtocolEpoch != palette.Cursor.ProtocolEpoch", source);

@@ -87,7 +87,12 @@ public sealed class EstimateContextSelectionSourceTests
     public void MixedAndVirtualSelectionsCannotSilentlyRunPartialStructuralCommands()
     {
         var menu = Source("EstimateView.TemporaryView.cs");
-        Assert.Contains("!row.IsVirtual && _rows.Contains(row)", menu);
+        Assert.Contains("bool RealRowsPresent() => selection.Length <= 32", menu);
+        Assert.Contains("selection.All(row => row.IsVirtual || _rows.Contains(row))", menu);
+        Assert.Contains("GridRowSequence.MissingReferences(_rows, selection.Where(row => !row.IsVirtual).ToArray()) is null", menu);
+        Assert.Contains("var allReal = selection.Length > 0 && selection.All(row => !row.IsVirtual) && RealRowsPresent();", menu);
+        Assert.Contains("ContextMenuTarget.MenuScopeCurrent(EstimateGrid, selection, selected) &&", menu);
+        Assert.Contains("RealRowsPresent();", menu);
         Assert.Contains("!row.IsSystem && !row.IsAreaSummary && row.Id > 0", menu);
         Assert.Contains("canWrite && positionsOnly", menu);
         Assert.Contains("canWrite && rootsOnly && selection.All", menu);

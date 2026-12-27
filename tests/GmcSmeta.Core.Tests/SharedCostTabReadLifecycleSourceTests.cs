@@ -383,7 +383,11 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("PrepareSummaryProjection(data, options, previewToken, exactCache,",scoped[projection..native]);
         Assert.Contains("borrowedAmounts is null ? cache : cache with { Amounts = borrowedAmounts }",scoped[projection..native]);
         Assert.Contains("offer.TrySetResult((data, checkpoint.Cursor, rows))",scoped[projection..native]);
-        Assert.Contains("formatted.TrySetResult(projection.Result.Rows)",scoped[projection..native]);
+        Assert.Contains("formatted.TrySetResult(projection)",scoped[projection..native]);
+        Assert.Contains("TaskCompletionSource<PreparedSummaryProjection>",summary);
+        Assert.Contains("ReferenceEquals(prepared.Input.Data, lease.Data)",summary);
+        Assert.Contains("ReferenceEquals(prepared.Result.AmountSnapshot.Data, lease.Data)",summary);
+        Assert.Contains("SummaryOptionsStillCurrent(prepared.RequestedOptions)",summary);
         var completed = scoped.IndexOf("}, token);", native, StringComparison.Ordinal);
         var settled = scoped.IndexOf("var scopedPrepared = early is null ?", completed, StringComparison.Ordinal);
         Assert.True(projection >= 0 && completed > projection && settled > completed);
@@ -408,7 +412,10 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("request.IsCurrent && version == currentVersion && contract == _contractId", shared);
         Assert.Contains("connection == _sqlConnectionString;", shared);
         Assert.Contains("if (_materialsBusy || !_materialsLoading) return;", Read("EstimateView.Materials.cs"));
-        Assert.Contains("if (active != \"summary\" && !_summaryBusy) CancelSummaryRead();", Read("EstimateView.xaml.cs"));
+        var editor=Read("EstimateView.xaml.cs");
+        Assert.Contains("if (active != \"summary\" && retainedFinancialMode!=\"summary\" && !_summaryBusy) CancelSummaryRead();", editor);
+        Assert.Contains("retainedFinancialMode:_financialRootPassive is {Active:true} sourceFinancial",editor);
+        Assert.Contains("(passive || mode==_visibleEstimateMode) ? sourceFinancial.Target.Mode:null",editor);
         Assert.Contains("if (_totalsLoading) SupersedeTotalsRead();", Read("EstimateView.CostTotals.cs"));
     }
 }

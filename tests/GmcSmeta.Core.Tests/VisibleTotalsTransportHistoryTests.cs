@@ -60,7 +60,12 @@ public sealed class VisibleTotalsTransportHistoryTests
         Assert.DoesNotContain("(\"smr\", \"sell\") => SqlTotalsArticle.SmrAmount,", helper);
         Assert.Contains("[transport.Article] = value", helper);
         Assert.Contains("PlainTotalsCell(change.Field) is { } cell && PlainTotalsArticle(cell.Key, cell.Column) is not null", helper);
-        Assert.Contains("if (_scopedReadNonce is not null || transport is not null)", view);
+        var ending = view[view.IndexOf("private void TotalsGrid_CellEditEnding", StringComparison.Ordinal)..];
+        Assert.Contains("if (_scopedReadNonce is not null || transport is not null || _totalsEditorOrigins.Contains(editor) ||\n            e.EditingElement.Tag is TotalsTransportInput)", ending.ReplaceLineEndings("\n"));
+        Assert.Contains("transport is null || !ReferenceEquals(transport, _totalsTransportInput)", ending);
+        Assert.Contains("!ReferenceEquals(transport.Row, row) || !ReferenceEquals(transport.Column, e.Column)", ending);
+        Assert.Contains("!ReferenceEquals(e.Column.GetCellContent(row), e.EditingElement) || !transport.Current()", ending);
+        Assert.Contains("e.Cancel = !(RecoverOwnerChange() || RecoverTerminal()); return;", ending);
         Assert.Contains("PlainTotalsArticle(row, column.SortMemberPath) == article", helper);
     }
 
