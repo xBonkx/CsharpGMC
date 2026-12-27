@@ -261,7 +261,7 @@ public partial class EstimateView
     private ScopedFinancialBasis? ScopedMaterialsFinancialSale(MaterialsRow row, string field, SqlWriteFeedCursor cursor)
     {
         if (field != "price" || row.IsGroup || row.IsSub ||
-            row.Source is not { ParentId: null, IsAreaSummary: false, Work: false } source ||
+            row.Source is not { ParentId: null, Work: false } source ||
             row.PositionId <= 0 || source.Id != row.PositionId ||
             (source.NativeProcurementId is > 0
                 ? ScopedExistingMaterialsPrice(row, field, cursor) is not null
@@ -270,6 +270,17 @@ public partial class EstimateView
             basis.Original.Identity is not { Kind: "kp", StageOf: null, Locked: false } ||
             !SqlFinancialGraphCommand.TryGetEditorEvidence(basis.Original, row.PositionId, field, out var native, out _))
             return null;
+        // The area parent price uses the already mounted full financial
+        // graph only when idle; never admit its children into an independent
+        // FIFO, or use this as a quantity/name/unit or repair route.
+        if(source.IsAreaSummary && (_scopedCellBurst is not null || _inputReadback is not null ||
+            _materialsMode!="kp" || !row.HasChildren || _estimate is not {Locked:false,MoneyFromStages:false} document ||
+            !ScopedEstimateReady(document) || !OrdinaryEstimateMoneyOwner ||
+            _scopedCursor is not {IsPartial:false} owner || !cursor.IsSameCompletedCheckpoint(owner) ||
+            !ReferenceEquals(cursor,_materialsFeedBasis) || _materialsFeedObserved?.IsSameCompletedCheckpoint(cursor)!=true ||
+            !ReferenceEquals(_scopedIdentityCursor,owner) || _scopedEstimateIdentity is not {} identity ||
+            !_materialsById.TryGetValue(source.Id,out var retained) || !ReferenceEquals(source,retained) ||
+            !SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(basis.Original,identity,source)))return null;
         bool Match(string name, object? value) =>
             basis.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, row.PositionId, name), out var cell) &&
             cell.MatchesNative(value);

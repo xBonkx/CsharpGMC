@@ -727,6 +727,47 @@ public sealed class SqlFinancialRootSeriesTests
     }
 
     [Fact]
+    public void DerivedMaterialRootSaleUsesStoredNativePriceAndQuantityButNotLeafAdmission()
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;
+        var root=new SqlEstimateIdentityOriginal.Row(3,22,null,null,false,V("root3"),V("m"),V(null),
+            V(8d),V(null),V("""{"m2":"duct"}"""),V(Raw));
+        var child=root with {Id=8,Parent=3,Extra=V("{}")};
+        SqlEstimateIdentityOriginal Identity(params SqlEstimateIdentityOriginal.Row[] rows)=>
+            new(basis.FixtureNonce,basis.Identity,rows){EstimateCells=true};
+        var native=Identity(root,child);
+        CostMaterialsPosition Source(double qty=8d,double price=12d,bool area=true,long? procurement=503L,decimal? fact=null)=>
+            new CostMaterialsPosition(3,22,null,"root3","m",(decimal)qty,(decimal)price,4m,fact,"supplier","","",false)
+                {IsAreaSummary=area,NativeProcurementId=procurement}.CaptureNativeSaleInputs(qty,price);
+        var source=Source();
+        Assert.True(SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(basis,native,source));
+        Assert.False(SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(basis,Identity(root),source));
+        Assert.False(SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(basis,Identity(root with {Quantity=V(9d)},child),source));
+        Assert.False(SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(basis,Identity(root with {Extra=V("{}")},child),source));
+        Assert.False(SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(basis,native,Source(qty:9d)));
+        Assert.False(SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(basis,native,Source(price:13d)));
+        Assert.False(SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(basis,native,Source(area:false)));
+        Assert.False(SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(basis,native,Source(procurement:null)));
+        Assert.False(SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(basis,native,Source(fact:1m)));
+        Assert.False(SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(basis with{FixtureNonce=Guid.NewGuid().ToString("N")},native,source));
+        var cells=basis.Graph.Cells.ToDictionary();
+        foreach(var pair in basis.Graph.Cells.Where(p=>p.Key.Entity==SqlWriteEntity.Position&&p.Key.Id==3))
+            cells[P(8,pair.Key.Field)]=pair.Value;
+        cells[P(8,"parent_id")]=V(3L);
+        var composed=basis with {Graph=new(10,cells)};
+        Assert.True(SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(composed,native,source));
+        Assert.False(SqlFinancialGraphCommand.FinancialRootSeries.Capture(composed,operands)?.CanReserve(composed,3,"price")==true);
+        var session=Guid.NewGuid();
+        var command=SqlFinancialGraphCommand.CreateCells(composed,"price",new Dictionary<long,string>{{3,"13"}},Guid.NewGuid(),session);
+        Assert.False(command.IsAddressedFinancialRoot);
+        Assert.Equal(V(8d),command.ExpectedGraph.Cells[P(3,"qty")]);
+        Assert.Equal(V(3L),command.ExpectedGraph.Cells[P(8,"parent_id")]);
+        Assert.All(command.Intent.Changes,c=>Assert.True(c.Target==P(3,"price")||c.Target==P(3,"formulas")));
+        var inverse=command.CreateInverse(session,Confirm(command),Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(composed.Graph,inverse.ExpectedGraph));
+    }
+
+    [Fact]
     public void LiteralPlanHistoryAdvancesOnlyCurrentSelectedRootAndRefusesUnprovedCuts()
     {
         var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();

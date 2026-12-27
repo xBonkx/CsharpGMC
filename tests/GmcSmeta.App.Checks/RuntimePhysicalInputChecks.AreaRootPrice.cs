@@ -15,7 +15,7 @@ internal static partial class RuntimePhysicalInputChecks
 {
     internal const string AreaRootPriceManifestFlag="GMC_INPUT_AREA_ROOT_PRICE_MANIFEST";
     private const string AreaRootPriceModeFlag="GMC_INPUT_AREA_ROOT_PRICE_MODE";
-    private sealed record AreaPriceFixture(string Mode,string Database,Guid Guid,string Deployment,Guid Epoch,int Root,int Children,double Qty,double Price,decimal ReviewedDerived);
+    private sealed record AreaPriceFixture(string Mode,string Database,Guid Guid,string Deployment,Guid Epoch,int Root,int Children,double Qty,double Price,decimal ReviewedDerived,bool ExpectRefusal=false);
     private static AreaPriceFixture? areaPriceFixture;
     private static SqlRuntimeInstallTarget? areaPriceTarget;
     internal static void ValidateAreaRootPriceSelector()
@@ -37,7 +37,9 @@ internal static partial class RuntimePhysicalInputChecks
             "summary"=>new(mode,"GmcSmetaPilot_TxMeasure_20261228AreaPriceSummary1",Guid.Parse("3c444be0-9108-451e-ac7d-0de8c39b690f"),
                 "4c593c4824fe437795a954538663ff8c",Guid.Parse("2ef3fa76-f3fa-4882-b46d-dc52c7cb6ad9"),58140,341,3558d,1700d,3572.198m),
             "materials"=>new(mode,"GmcSmetaPilot_TxMeasure_20261228AreaPriceMaterials1",Guid.Parse("8e11a2e7-786b-4f9a-abd4-7fd5c642a81a"),
-                "a09f65fd477c4efb967f0e2cc10ac10f",Guid.Parse("5f160324-fda6-4f61-bbd2-4cb421db7dfc"),58141,33,728.1d,610d,756.2m),
+                "a09f65fd477c4efb967f0e2cc10ac10f",Guid.Parse("5f160324-fda6-4f61-bbd2-4cb421db7dfc"),58141,33,728.1d,610d,756.2m,ExpectRefusal:true),
+            "materials-accepted"=>new("materials","GmcSmetaPilot_TxMeasure_20261228AreaPriceMaterials2",Guid.Parse("2aa456f2-63ee-4eed-8aa6-3ff4b347f488"),
+                "2c0199fd89b04d4a8ba23a503de17838",Guid.Parse("582397e7-6e49-4dfa-9f45-52ef69a76b15"),58141,33,728.1d,610d,756.2m),
             _=>throw new InvalidOperationException("Unreviewed area price mode")
         };
         var fixture=areaPriceFixture;
@@ -128,7 +130,8 @@ internal static partial class RuntimePhysicalInputChecks
                 var row=Row();
                 if(row is EditableEstimateRow kp)return kp.Source.Price==Money.FromDouble(price)&&kp.Source.Amount==Money.Amount(kp.Source.Qty,kp.Source.Price);
                 if(row is EstimateView.MaterialsRow mat)return mat.Source is {IsAreaSummary:true} material&&
-                    material.Qty==Money.FromDouble(f.Qty)&&material.Price==Money.FromDouble(price);
+                    material.Qty==Money.FromDouble(f.Qty)&&material.Price==Money.FromDouble(price)&&
+                    mat.AmountText==MaterialOracle(material).AmountText;
                 if(row is not EstimateView.SummaryRow summary||state("_costSummaryData") is not CostSummaryData data||
                     initialSummary is null||data.DocumentTotals!=image.Totals)return false;
                 var canonical=SqlServerCostSummary.PreviewCell(initialSummary,[f.Root],"m_uprice",price.ToString(CultureInfo.InvariantCulture));
@@ -149,7 +152,7 @@ internal static partial class RuntimePhysicalInputChecks
             Program.PumpUntil(()=>Unsafe()||idle(),"own area price terminal");
             AreaNeed(!Unsafe()&&idle(),"unresolved area price; never retry");
             var after=ReadNative();
-            if(f.Mode=="materials")
+            if(f.ExpectRefusal)
             {
                 AreaNeed(!sample.Ready&&sample.CommitEvents==0&&sample.Reason=="first_symbol_not_ready"&&
                     after.Journal==0&&after.SessionOperations.Count==0&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&

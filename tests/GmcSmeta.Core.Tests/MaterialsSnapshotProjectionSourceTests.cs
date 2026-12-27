@@ -22,6 +22,22 @@ public sealed class MaterialsSnapshotProjectionSourceTests
     }
 
     [Fact]
+    public void DerivedMaterialPriceRetainsIdleFullOwnerAndNeverEntersLeafQueue()
+    {
+        var app=Read("EstimateView.Materials.cs","GmcSmeta.App");
+        var gate=app[app.IndexOf("private ScopedFinancialBasis? ScopedMaterialsFinancialSale(",StringComparison.Ordinal)..
+            app.IndexOf("private (ScopedFinancialBasis Financial",StringComparison.Ordinal)];
+        Assert.Contains("if(source.IsAreaSummary && (_scopedCellBurst is not null || _inputReadback is not null",gate);
+        Assert.Contains("!ReferenceEquals(_scopedIdentityCursor,owner)",gate);
+        Assert.Contains("SupportsMaterialsDerivedRootSale(basis.Original,identity,source)",gate);
+        Assert.Contains("""SqlFinancialGraphCommand.CreateCells(editor.FinancialSale!.Original, "price" """.TrimEnd(),app);
+        Assert.Contains("Source is not { ParentId: null, NativeProcurementId: null, Fact: null, Work: false, IsAreaSummary: false }",app);
+        Assert.Contains("""source.IsAreaSummary) && field != "cost_note" """.TrimEnd(),app);
+        var identity=Read("EstimateView.CostTabIdentity.cs","GmcSmeta.App");
+        Assert.Contains("ParentId: null, IsAreaSummary: false, Work: false",identity);
+    }
+
+    [Fact]
     public void StandalonePlannedMarkupReusesDisplayedNumericCellsAndJournalWitness()
     {
         var grid=Read("EstimateView.Materials.cs","GmcSmeta.App");

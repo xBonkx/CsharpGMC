@@ -406,6 +406,31 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             field is "price" or "purchase_price" or "work_price" &&
                 o.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position,position,field)));
 
+    // A composed m² root owns its stored sale rate, not its derived quantity.
+    // This is the existing full financial writer's display proof, NEVER an
+    // independent leaf reservation or permission to recompute historical area.
+    internal static bool SupportsMaterialsDerivedRootSale(SqlFinancialGraphOriginal basis,
+        SqlEstimateIdentityOriginal identity,CostMaterialsPosition source)
+    {
+        if(!IsIndependentCompanyQuantityOwner(basis.Identity) || basis.SummaryLink is not null ||
+            basis.Graph.HasOtherContract || basis.Graph.OwnerId!=basis.Identity.ContractId ||
+            !identity.EstimateCells || identity.Owner!=basis.Identity || identity.Nonce!=basis.FixtureNonce ||
+            source is not {Id:>0,ParentId:null,IsAreaSummary:true,Work:false,NativeProcurementId:>0,Fact:null} ||
+            !identity.HasChildren(source.Id) || !identity.Rows.TryGetValue(source.Id,out var root) ||
+            root is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false} ||
+            !SqlEstimateIdentityOriginal.Summary(root) || root.System!=source.SystemId ||
+            !root.Name.MatchesNative(source.Name) || !root.Unit.MatchesNative(source.Unit) ||
+            source.NativeReadValues is not {} raw || !raw.MatchesSaleDisplay(source.Qty,source.Price) ||
+            !TryGetEditorEvidence(basis,source.Id,"price",out var price,out _) || !raw.MatchesSaleBefore("price",price))
+            return false;
+        bool Exact(string field,SqlWriteValue native)=>
+            basis.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,source.Id,field),out var actual)&&actual.Equals(native);
+        return Exact("qty",root.Quantity)&&raw.MatchesSaleBefore("qty",root.Quantity)&&
+            Exact("formulas",root.Formulas)&&Exact("parent_id",SqlWriteValue.From(null))&&
+            Exact("stage_src",SqlWriteValue.From(null))&&Exact("out_of_kp",SqlWriteValue.From(false))&&
+            Exact("system_id",SqlWriteValue.From(root.System))&&Exact("name",root.Name)&&Exact("unit",root.Unit);
+    }
+
     private static bool SupportsNumberedMainPrice(SqlFinancialGraphOriginal o,long position) =>
         o.Identity is { Locked: false, StageOf: null, BaseContractId: null, AgreementId: > 0, Schema32Fixture: true } &&
         o.Graph.OwnerId == o.Identity.ContractId &&
