@@ -54,6 +54,7 @@ internal static class Program
         if (args is ["--final-qa-document-history-check", var documentHistoryManifest]) return RuntimeFinalQaDocumentHistoryChecks.Run(documentHistoryManifest);
         if (args is ["--final-qa-procurement-read-check", var procurementReadManifest]) return RuntimeFinalQaProcurementReadChecks.Run(procurementReadManifest);
         if (args is ["--final-qa-procurement-request-cancel-check", var requestManifest, var requestMode] && requestMode is ("baseline" or "fixed")) return RuntimeFinalQaProcurementRequestCancelChecks.Run(requestManifest,requestMode=="fixed");
+        if (args is ["--final-qa-orders-history-check", var ordersManifest, var ordersMode] && ordersMode is ("baseline" or "fixed")) return RuntimeFinalQaOrdersHistoryChecks.Run(ordersManifest, ordersMode == "fixed");
         if (args is ["--runtime-native-del-check"]) return RuntimeNativeDelChecks.Run();
         if (args is ["--runtime-native-del-preflight-check"]) return RuntimeNativeDelChecks.Run(readOnly:true);
         if (args is ["--final-qa-active-attachment-menu-check", var activeAttachmentManifest]) return RuntimeArchivedAttachmentMenuChecks.RunSuppliedActive(activeAttachmentManifest);

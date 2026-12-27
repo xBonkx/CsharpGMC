@@ -163,6 +163,7 @@ public partial class OrdersWindow : Window
             _initializing = false;
             UpdateInflection();
             OrderContent.IsEnabled = true;
+            UpdateHistoryAvailability();
             var blocked = OrderAgreementPolicy.BlockReason(_site, _companies);
             MakeButton.IsEnabled = _people.Count > 0 && blocked is null;
             if (blocked is not null) StatusInfo.Text = blocked;
@@ -234,7 +235,28 @@ public partial class OrdersWindow : Window
     {
         OrderHistory.ItemsSource = history.Select(x => new OrderHistoryItem(x,
             $"{x.CreatedAt:dd.MM.yyyy HH:mm} · {x.User}")).ToArray();
+        UpdateHistoryAvailability();
     }
+    private bool HistoryReadOwnerCurrent => !IsScoped || ScopedAdmissionCurrent;
+
+    private bool HistorySelectionBelongs(OrderHistoryItem selected) =>
+        OrderHistory.ItemsSource is OrderHistoryItem[] history &&
+        history.Any(item => ReferenceEquals(item, selected));
+
+    private OrderHistoryItem? HistorySelectionToOpen()
+    {
+        if (_closed || _initializing || _issuing || _folderActionBusy || _historyOpenCancellation is not null ||
+            !HistoryReadOwnerCurrent || OrderHistory?.SelectedItem is not OrderHistoryItem selected ||
+            !HistorySelectionBelongs(selected)) return null;
+        return selected;
+    }
+
+    private void UpdateHistoryAvailability()
+    {
+        if (OpenHistoryButton is not null)
+            OpenHistoryButton.IsEnabled = HistorySelectionToOpen() is not null;
+    }
+
     private void UpdateInflection()
     {
         if (PersonBox.SelectedItem is not PeoplePerson p) { InflectionPreview.Text = ""; return; }
@@ -254,6 +276,7 @@ public partial class OrdersWindow : Window
     {
         if (_closed || _initializing || _issuing || _folderActionBusy || _historyOpenCancellation is not null) return;
         _folderActionBusy = true;
+        UpdateHistoryAvailability();
         var wasMakeEnabled = MakeButton.IsEnabled;
         MakeButton.IsEnabled = false;
         try { await action(); }
@@ -264,7 +287,11 @@ public partial class OrdersWindow : Window
             if (!_closed)
             {
                 if (IsScoped) UpdateScopedControls();
-                else MakeButton.IsEnabled = wasMakeEnabled && !_registrationUncertain;
+                else
+                {
+                    MakeButton.IsEnabled = wasMakeEnabled && !_registrationUncertain;
+                    UpdateHistoryAvailability();
+                }
             }
         }
     }
@@ -306,31 +333,33 @@ public partial class OrdersWindow : Window
     private void History_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         _historyOpenCancellation?.Cancel();
+        UpdateHistoryAvailability();
     }
 
     private async void OpenHistory_Click(object sender, RoutedEventArgs e)
     {
-        if (_closed || _initializing || _issuing || _folderActionBusy || _historyOpenCancellation is not null ||
-            OrderHistory.SelectedItem is not OrderHistoryItem selected) return;
+        if (HistorySelectionToOpen() is not { } selected) return;
         using var cancellation = new CancellationTokenSource();
         _historyOpenCancellation = cancellation;
         var token = cancellation.Token;
         var wasMakeEnabled = MakeButton.IsEnabled;
         var originalLabel = OpenHistoryButton.Content;
-        OpenHistoryButton.IsEnabled = false;
+        UpdateHistoryAvailability();
         OpenHistoryButton.Content = "Поиск файлов…";
         MakeButton.IsEnabled = false;
         try
         {
             var path = await Task.Run(() => OrderHistoryFileResolver.Resolve(selected.History, token), token);
             if (_closed || token.IsCancellationRequested ||
-                !ReferenceEquals(OrderHistory.SelectedItem, selected)) return;
+                !ReferenceEquals(OrderHistory.SelectedItem, selected) || !HistorySelectionBelongs(selected) ||
+                !HistoryReadOwnerCurrent) return;
             Process.Start(new ProcessStartInfo(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path)) { UseShellExecute = true });
         }
         catch (Exception ex)
         {
             if (!_closed && !token.IsCancellationRequested &&
-                ReferenceEquals(OrderHistory.SelectedItem, selected)) Error(ex.Message);
+                ReferenceEquals(OrderHistory.SelectedItem, selected) && HistorySelectionBelongs(selected) &&
+                HistoryReadOwnerCurrent) Error(ex.Message);
         }
         finally
         {
@@ -338,7 +367,7 @@ public partial class OrdersWindow : Window
             if (!_closed)
             {
                 OpenHistoryButton.Content = originalLabel;
-                OpenHistoryButton.IsEnabled = true;
+                UpdateHistoryAvailability();
                 MakeButton.IsEnabled = wasMakeEnabled && !_registrationUncertain;
             }
         }
@@ -375,6 +404,7 @@ public partial class OrdersWindow : Window
         var disabledTemplates = _templates.Where(x => !x.Checked).Select(x => Path.GetFileName(x.Path)).ToArray();
         _issuing = true;
         OrderContent.IsEnabled = false;
+        UpdateHistoryAvailability();
         MakeButton.IsEnabled = false;
         CloseButton.IsEnabled = false;
         StatusInfo.Text = "Формирование приказов и регистрация в SQL Server…";
@@ -417,6 +447,7 @@ public partial class OrdersWindow : Window
         {
             _issuing = false;
             OrderContent.IsEnabled = true;
+            UpdateHistoryAvailability();
             CloseButton.IsEnabled = true;
             MakeButton.IsEnabled = !_registrationUncertain && _revision.Length > 0 && _people.Count > 0 && LegacyAdmissionCurrent;
         }

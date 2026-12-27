@@ -147,7 +147,7 @@
                            Foreground="#475569" Margin="0,14,0,7"/>
                 <ListBox x:Name="OrderHistory" Height="120" DisplayMemberPath="Label"
                          SelectionChanged="History_SelectionChanged"/>
-                <Button x:Name="OpenHistoryButton" Style="{StaticResource PythonToolbarButton}" Content="Открыть ранее созданные" Click="OpenHistory_Click"
+                <Button x:Name="OpenHistoryButton" IsEnabled="False" Style="{StaticResource PythonToolbarButton}" Content="Открыть ранее созданные" Click="OpenHistory_Click"
                         HorizontalAlignment="Left" Padding="10,6" Margin="0,7,0,4"/>
             </StackPanel>
         </ScrollViewer>
