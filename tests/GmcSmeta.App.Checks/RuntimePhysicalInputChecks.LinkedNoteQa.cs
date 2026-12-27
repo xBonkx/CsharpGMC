@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -17,13 +18,14 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimePhysicalInputChecks
 {
     internal const string LinkedNoteQaFlag="GMC_INPUT_LINKED_NOTE_QA";
-    private const int LinkedNoteDocument=13,LinkedNoteA=6863,LinkedNoteB=7060,LinkedNoteCopyA=17414,LinkedNoteCopyB=7261;
+    private const int LinkedNoteDocument=13,LinkedNoteA=6863,LinkedNoteB=7060,LinkedNoteCopyA=17414,LinkedNoteCopyB=7261,LinkedNoteC=6632,LinkedNoteCopyC=8506;
     private const string LinkedNoteProposal="S01 linked note exact diagnostic";
-    private sealed record LinkedNoteFixture(string Database,Guid Guid,string Deployment,Guid Epoch,bool AfterQuantity);
+    private sealed record LinkedNoteFixture(string Database,Guid Guid,string Deployment,Guid Epoch,bool AfterQuantity,bool AfterNotePlan=false);
     private static LinkedNoteFixture LinkedNoteTarget()=>Environment.GetEnvironmentVariable(LinkedNoteQaFlag) switch
     {
         "idle"=>new("GmcSmetaPilot_TxMeasure_20261228LinkedNoteIdle1",new("72d23e31-b272-486c-b834-fef62564dc41"),"d70b5b2a9d724e88aed3e9f663a7f382",new("8bc5f5fd-d8bd-41a0-af03-b73fdfdb0255"),false),
         "after-quantity"=>new("GmcSmetaPilot_TxMeasure_20261228LinkedQtyNote2",new("536edb97-63b4-4cbf-86a9-990444a87c2e"),"c97894f9a9ef4fd68a66b7c4970cd85a",new("dd2e2713-d3b3-4056-a4ea-518bac4a481b"),true),
+        "after-quantity-note-plan"=>new("GmcSmetaPilot_TxMeasure_20261228LinkedQtyNotePlan1",new("b0c39ec0-5553-43b3-87fb-7c8787187f5f"),"36831d1e4b5344339d81a7daa586a594",new("0abcf160-7354-445e-886f-fb85490a666d"),true,true),
         _=>throw new InvalidOperationException("Unknown exact linked note QA mode")
     };
     private static void LinkedNoteNeed(bool condition,string cause)
@@ -100,6 +102,7 @@ internal static partial class RuntimePhysicalInputChecks
         try
         {
             ValidateLinkedNoteQaSelector();var fixture=LinkedNoteTarget();
+            string proposal=fixture.AfterNotePlan?"S01 physical 195437000-31":LinkedNoteProposal;
             LinkedNoteNeed(document==13&&nonce==fixture.Deployment&&state("_scopedSession") is Guid sessionValue&&sessionValue!=Guid.Empty&&
                 state("_doc") is DocRow {Id:13,ObjectId:2,CompanyId:2,Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false}&&idle(),"mounted exact linked owner/session");
             Guid session=(Guid)state("_scopedSession")!;
@@ -125,6 +128,19 @@ internal static partial class RuntimePhysicalInputChecks
                 !initial.Procurement.Values.Any(r=>Convert.ToInt64(r["position_id"]) is LinkedNoteA or LinkedNoteB),"exact selected independent source rows and one protected stage copy each");
             // Stage membership is part of the complete canonical graph, not inferred from stage_src alone.
             LinkedNoteNeed(CopyOwner(initial.Original.Graph,LinkedNoteCopyA,40)&&CopyOwner(initial.Original.Graph,LinkedNoteCopyB,15),"exact native copy owner roles");
+            if(fixture.AfterNotePlan)
+            {
+                var c=initial.Rows[LinkedNoteC];var copy=initial.Rows[LinkedNoteCopyC];
+                LinkedNoteNeed(Root(c,720,2d,4647d,2806d)&&c["note"] is string {Length:0}&&
+                    Convert.ToInt64(copy["system_id"])==960&&Convert.ToInt64(copy["stage_src"])==LinkedNoteC&&
+                    AreaNativeEqual(copy["qty"],2d)&&AreaNativeEqual(copy["price"],4647d)&&AreaNativeEqual(copy["purchase_price"],2806d)&&
+                    copy["formulas"] is string {Length:0}&&copy["note"] is string {Length:0}&&
+                    initial.Rows.Values.Count(r=>r["stage_src"] is {} src&&Convert.ToInt64(src)==LinkedNoteC)==1&&
+                    !initial.Rows.Values.Any(r=>r["parent_id"] is {} parent&&Convert.ToInt64(parent) is LinkedNoteC or LinkedNoteCopyC)&&
+                    !initial.Procurement.Values.Any(r=>Convert.ToInt64(r["position_id"]) is LinkedNoteC or LinkedNoteCopyC)&&
+                    CopyOwner(initial.Original.Graph,LinkedNoteCopyC,17)&&initial.Contracts[17]["stage_rest"] is true,"exact third plan root/rest copy with raw EMPTY operands");
+                var toggle=(CheckBox)page.FindName("PurchaseToggle");LinkedNoteNeed(toggle.IsVisible&&toggle.IsEnabled,"real purchase column toggle unavailable");toggle.IsChecked=true;
+            }
             var grid=(DataGrid)page.FindName("EstimateGrid");
             EditableEstimateRow Row(int id)=>grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==id&&!r.IsSystem&&!r.IsVirtual&&!r.IsGroup&&!r.IsSub&&!r.IsAreaSummary&&!r.OutOfKp);
             DataGridColumn Column(string field)=>grid.Columns.Single(c=>c.Visibility==Visibility.Visible&&c.SortMemberPath==field);
@@ -135,7 +151,7 @@ internal static partial class RuntimePhysicalInputChecks
             var expectedRows=initial.Rows.ToDictionary(p=>p.Key,p=>new Dictionary<string,object?>(p.Value,StringComparer.Ordinal));
             var expectedGraph=initial.Original.Graph;var journal=new HashSet<Guid>();
             var qty=new SqlWriteTarget(SqlWriteEntity.Position,LinkedNoteA,"qty");var qtyKey=new SqlWriteTarget(SqlWriteEntity.Position,LinkedNoteA,"formula_qty");
-            var noteTarget=new SqlWriteTarget(SqlWriteEntity.Position,LinkedNoteB,"note");var beforeNote=SqlWriteValue.From(rawB["note"]);var afterNote=SqlWriteValue.From(LinkedNoteProposal);
+            var noteTarget=new SqlWriteTarget(SqlWriteEntity.Position,LinkedNoteB,"note");var beforeNote=SqlWriteValue.From(rawB["note"]);var afterNote=SqlWriteValue.From(proposal);
             void Verify((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,bool quantity,bool inverse)
             {
                 var receipt=SqlWriteReceipt.RequireConfirmed(session,step.Command.Intent,step.Result);
@@ -161,7 +177,25 @@ internal static partial class RuntimePhysicalInputChecks
                 tx.Commit();
                 LinkedNoteNeed(journal.Add(step.Command.Intent.OperationId),"unique own operation");
             }
-            ClaimChaos(document,fixture.AfterQuantity?131:130);Window.GetWindow(page)?.Activate();
+            var planTarget=new SqlWriteTarget(SqlWriteEntity.Position,LinkedNoteC,"purchase_price");
+            var planMap=new SqlWriteTarget(SqlWriteEntity.Position,LinkedNoteC,"formulas");
+            var planKey=new SqlWriteTarget(SqlWriteEntity.Position,LinkedNoteC,"formula_purchase_price");
+            bool VerifyPlan((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,bool inverse,bool? expectedFull=null)
+            {
+                var receipt=SqlWriteReceipt.RequireConfirmed(session,step.Command.Intent,step.Result);
+                bool full=step.Command.Adapter is SqlFinancialGraphCommand {IsAddressedPurchase:false};
+                Console.WriteLine($"LINKED_NOTE_PLAN_RECEIPT writer={step.Command.Adapter.GetType().Name} inverse={inverse} changes={receipt.Changes.Count} fields={string.Join('|',receipt.Changes.Select(c=>c.Target.Field))}");
+                LinkedNoteNeed(!step.Result.AlreadyRecorded&&receipt.GeneratedIdentity is null&&(expectedFull is null||expectedFull==full)&&
+                    (full||step.Command.Adapter is SqlPurchasePriceKeyCommand)&&receipt.Changes.Count==2&&
+                    receipt.Changes.Select(c=>c.Target).ToHashSet().SetEquals([planTarget,full?planMap:planKey])&&
+                    receipt.Changes.All(c=>c.Target==planTarget?c.Before.MatchesNative(inverse?2807.25d:2806d)&&c.After.MatchesNative(inverse?2806d:2807.25d):
+                    full?c.Before.MatchesNative(inverse?"{}":"")&&c.After.MatchesNative(inverse?"":"{}"):c.Before.Value is null&&c.After.Value is null),
+                    "exact third purchase root-only receipt and expected raw/logical map; no replay");
+                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+                RuntimeInlineGroupedStageChecks.VerifyJournal(conn,null,session,step.Command.Intent,step.Result);
+                LinkedNoteNeed(journal.Add(step.Command.Intent.OperationId),"unique third own operation");return full;
+            }
+            ClaimChaos(document,fixture.AfterNotePlan?132:fixture.AfterQuantity?131:130);Window.GetWindow(page)?.Activate();
             (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)? appliedA=null;
             if(fixture.AfterQuantity)
             {
@@ -190,31 +224,56 @@ internal static partial class RuntimePhysicalInputChecks
                     .Select(m=>m!.DeclaringType!.Name+"."+m.Name).Distinct().Take(8).ToArray()??[];
                 if(methods.Length>0)exceptions.Enqueue(ex.GetType().Name+":"+(ex is SqlException se?se.Number:0)+":"+string.Join('|',methods));
             }
-            var bSample=new Sample(new Slot(2,"note",LinkedNoteB,false)){Input=LinkedNoteProposal};
+            var bSample=new Sample(new Slot(2,"note",LinkedNoteB,false)){Input=proposal};
             var bRow=Row(LinkedNoteB);var bCol=Column("note");DataGridBeginningEditEventArgs? begun=null;
             void Begin(object? _,DataGridBeginningEditEventArgs e){if(ReferenceEquals(e.Row.Item,bRow)&&ReferenceEquals(e.Column,bCol))begun=e;}
-            SqlWritePreparedCommand? bCommand=null;Task<ContractCellSaveQueue.Receipt>? bCompletion=null;
+            SqlWritePreparedCommand? bCommand=null,cCommand=null;Task<ContractCellSaveQueue.Receipt>? bCompletion=null,cCompletion=null;
+            Sample? cSample=null;bool attemptedC=false,acceptedC=false,cPendingAtAttempt=false,cPendingAtEditor=false,cPendingAtEnter=false;
             void CaptureTicket()
             {
                 if(state("_scopedCellBurst") is {} burst&&Member(burst,"Accepted") is IEnumerable entries)
                 foreach(var entry in entries.Cast<object>())
                     if(Equals(Member(entry,"Id"),(long)LinkedNoteB)&&Equals(Member(entry,"Field"),"note"))
                     {bCommand=Member(entry,"Command") as SqlWritePreparedCommand;bCompletion=Member(entry,"Completion") as Task<ContractCellSaveQueue.Receipt>;}
+                    else if(fixture.AfterNotePlan&&Equals(Member(entry,"Id"),(long)LinkedNoteC)&&Equals(Member(entry,"Field"),"purchase_price"))
+                    {cCommand=Member(entry,"Command") as SqlWritePreparedCommand;cCompletion=Member(entry,"Completion") as Task<ContractCellSaveQueue.Receipt>;}
             }
             AppDomain.CurrentDomain.FirstChanceException+=OnException;grid.BeginningEdit+=Begin;bool acceptedB;
             try
             {
                 acceptedB=Gesture(grid,bRow,bCol,bSample,()=>{},enterStarting:()=>{});CaptureTicket();
-                Program.PumpUntil(()=>{CaptureTicket();return Unsafe()&&state("_scopedWritePending") is false&&Equals(state("_pendingWrites"),0)&&(bCompletion is null||bCompletion.IsCompleted)||idle()&&(History("_scopedUndo").Length==(fixture.AfterQuantity?2:1)||!acceptedB);},"actual B note terminal");
+                if(fixture.AfterNotePlan&&acceptedB&&!Unsafe())
+                {
+                    // A normal Input dispatcher turn, exactly as the chaotic loop; no sleep, lock or SQL before C.
+                    grid.Dispatcher.Invoke(DispatcherPriority.Input,new Action(()=>
+                    {
+                        if(Unsafe())return;
+                        CaptureTicket();var burst=state("_scopedCellBurst");
+                        bool BPending()=>!History("_scopedUndo").Any(h=>h.Command.Intent.Changes.Any(d=>d.Target==noteTarget))&&bCompletion?.IsCompleted!=true;
+                        cPendingAtAttempt=BPending();
+                        Console.WriteLine($"LINKED_NOTE_PLAN_BEFORE_C pending_B={cPendingAtAttempt} addressed_lane={ (burst is null?null:Member(burst,"AddressedPurchaseLane"))} company_rows={(burst is not null&&Member(burst,"CompanyRows") is not null)}");
+                        var cRow=Row(LinkedNoteC);var cCol=Column("purchase_price");DataGridBeginningEditEventArgs? cBegin=null;
+                        void ObserveC(object? _,DataGridBeginningEditEventArgs e){if(ReferenceEquals(e.Row.Item,cRow)&&ReferenceEquals(e.Column,cCol))cBegin=e;}
+                        cSample=new Sample(new Slot(35,"purchase_price",LinkedNoteC,true)){Input="2807.25"};attemptedC=true;
+                        grid.BeginningEdit+=ObserveC;
+                        try{acceptedC=Gesture(grid,cRow,cCol,cSample,()=>cPendingAtEditor=BPending(),enterStarting:()=>cPendingAtEnter=BPending());}
+                        finally{grid.BeginningEdit-=ObserveC;}
+                        CaptureTicket();Console.WriteLine(FormattableString.Invariant($"LINKED_NOTE_C ready={cSample.Ready} native_begin_cancel={cBegin?.Cancel} commit_events={cSample.CommitEvents} immediate={acceptedC} enter_ms={cSample.EnterMs:F2} B_pending_at_editor={cPendingAtEditor} B_pending_at_enter={cPendingAtEnter} reason={cSample.Reason}"));
+                    }));
+                }
+                Program.PumpUntil(()=>{CaptureTicket();return Unsafe()&&state("_scopedWritePending") is false&&Equals(state("_pendingWrites"),0)&&
+                    (bCompletion is null||bCompletion.IsCompleted)&&(cCompletion is null||cCompletion.IsCompleted)||idle()&&
+                    (History("_scopedUndo").Length>=(fixture.AfterQuantity?2:1)||!acceptedB);},"actual B and optional C terminal");
             }
             finally{grid.BeginningEdit-=Begin;AppDomain.CurrentDomain.FirstChanceException-=OnException;}
             if(appliedA is {} aStep)Verify(aStep,true,false);
             var history=History("_scopedUndo");var result=bCompletion?.IsCompletedSuccessfully==true?bCompletion.Result:(ContractCellSaveQueue.Receipt?)null;
             var recovery=state("_cellRecovery") is CellEditRecoveryLedger ledger?ledger.Snapshot():[];
-            bool retained=recovery.Any(f=>f.Edit.PositionIds.SequenceEqual([(long)LinkedNoteB])&&f.Edit.Field=="note"&&f.Edit.Input==LinkedNoteProposal&&!f.UnknownCommit);
+            bool retained=recovery.Any(f=>f.Edit.PositionIds.SequenceEqual([(long)LinkedNoteB])&&f.Edit.Field=="note"&&f.Edit.Input==proposal&&!f.UnknownCommit);
             foreach(var error in exceptions.Distinct())Console.WriteLine("LINKED_NOTE_FIRST_CHANCE "+error);
             Console.WriteLine(FormattableString.Invariant($"LINKED_NOTE_B actual_ready={bSample.Ready} native_begin_cancel={begun?.Cancel} commit_events={bSample.CommitEvents} immediate={acceptedB} enter_ms={bSample.EnterMs:F2} writer={bCommand?.Adapter.GetType().Name} completion={result?.ScopedResult?.State} error_type={result?.ScopedResult?.ErrorType} sql_number={result?.ScopedResult?.SqlErrorNumber} unknown={result?.UnknownCommit} recovery_retained={retained} save_error={state("_saveError") is not null} server_conflict={state("_serverConflict")} unresolved={state("_scopedUnresolved") is not null}"));
-            bool ownB=history.Length==(fixture.AfterQuantity?2:1)&&history[^1].Command.Adapter is SqlSchema32NoteCommand&&history[^1].Command.Intent.Changes is [{Target:{Id:LinkedNoteB,Field:"note"}}];
+            int bIndex=fixture.AfterQuantity?1:0;
+            bool ownB=history.Length>bIndex&&history[bIndex].Command.Adapter is SqlSchema32NoteCommand&&history[bIndex].Command.Intent.Changes is [{Target:{Id:LinkedNoteB,Field:"note"}}];
             if(!ownB)
             {
                 var denied=Read(note:true);
@@ -222,10 +281,41 @@ internal static partial class RuntimePhysicalInputChecks
                     (!acceptedB||retained),"unconfirmed B native outcome or recovery; no replay");
                 Console.WriteLine($"RED LINKED_NOTE_QA definite_absent_B=True journal={denied.Journal.Count} native_unchanged_except_A=True actual_recovery={retained} no_more_writes=True");return 1;
             }
-            LinkedNoteNeed(!Unsafe()&&bSample.Ready&&bSample.CommitEvents==1&&idle(),"B own receipt present but UI unresolved; no inverse");
-            Verify(history[^1],false,false);expectedRows[LinkedNoteB]["note"]=LinkedNoteProposal;
-            var after=Read(note:true);LinkedNoteNeed(SameNative(after,expectedGraph,expectedRows,journal)&&Row(LinkedNoteB).Source.Note==LinkedNoteProposal,"actual B exact linked native and visible postimage");
+            LinkedNoteNeed(bSample.Ready&&bSample.CommitEvents==1,"B own receipt but actual gesture not proved");
+            Verify(history[bIndex],false,false);expectedRows[LinkedNoteB]["note"]=proposal;
+            bool ownC=fixture.AfterNotePlan&&history.Length==bIndex+2&&history[^1].Command.Intent.Changes.Any(d=>d.Target==planTarget);
+            bool fullC=false;
+            if(ownC)
+            {
+                LinkedNoteNeed(attemptedC&&cSample is {Ready:true,CommitEvents:1},"C own receipt not tied to actual gesture");
+                fullC=VerifyPlan(history[^1],false);expectedRows[LinkedNoteC]["purchase_price"]=2807.25d;
+                if(fullC)expectedRows[LinkedNoteC]["formulas"]="{}";
+                expectedGraph=fullC?expectedGraph.ProjectCells([new(planTarget,SqlWriteValue.From(2806d),SqlWriteValue.From(2807.25d)),new(planMap,SqlWriteValue.From(""),SqlWriteValue.From("{}"))]):
+                    expectedGraph.ProjectCell(new(planTarget,SqlWriteValue.From(2806d),SqlWriteValue.From(2807.25d)));
+            }
+            if(fixture.AfterNotePlan)
+            {
+                var cResult=cCompletion?.IsCompletedSuccessfully==true?cCompletion.Result:(ContractCellSaveQueue.Receipt?)null;
+                Console.WriteLine($"LINKED_NOTE_C_TERMINAL attempted={attemptedC} own={ownC} B_pending_at_editor={cPendingAtEditor} B_pending_at_enter={cPendingAtEnter} writer={cCommand?.Adapter.GetType().Name} completion={cResult?.ScopedResult?.State} error_type={cResult?.ScopedResult?.ErrorType} unknown={cResult?.UnknownCommit} B_confirmed=True");
+                LinkedNoteNeed(cResult?.UnknownCommit!=true&&state("_scopedUnresolved") is null&&
+                    (ownC||!acceptedC&&cResult?.ScopedResult?.State!=SqlWriteExecutionState.ConfirmedApplied),"C admitted but not definitively terminal; no inverse");
+            }
+            var after=Read(note:true);LinkedNoteNeed(SameNative(after,expectedGraph,expectedRows,journal)&&Row(LinkedNoteB).Source.Note==proposal&&
+                (!fixture.AfterNotePlan||MatchesText("purchase_price",Displayed(Row(LinkedNoteC),"purchase_price"),ownC?"2807.25":"2806")),"actual B exact linked native and visible postimage");
+            LinkedNoteNeed(!Unsafe()&&idle()&&(!fixture.AfterNotePlan||attemptedC),"B native confirmed but unresolved UI or C not attempted; no inverse");
             phase="undo";
+            if(ownC)
+            {
+                int prior=History("_scopedUndo").Length,redo=History("_scopedRedo").Length;
+                var button=(Button)page.FindName("UndoButton");Program.PumpUntil(()=>Unsafe()||idle()&&button.IsVisible&&button.IsEnabled,"linked C own native Undo ready");
+                LinkedNoteNeed(!Unsafe()&&History("_scopedUndo").Length==prior,"third own inverse unavailable");CostTabToolbarChecks.Click(button);
+                Program.PumpUntil(()=>Unsafe()||idle()&&History("_scopedUndo").Length==prior-1&&History("_scopedRedo").Length==redo+1,"actual linked third own inverse");
+                LinkedNoteNeed(!Unsafe()&&History("_scopedRedo").Length==redo+1,"third inverse unresolved; no replay");_=VerifyPlan(History("_scopedRedo")[^1],true,fullC);
+                expectedRows[LinkedNoteC]["purchase_price"]=2806d;expectedRows[LinkedNoteC]["formulas"]="";
+                expectedGraph=fullC?expectedGraph.ProjectCells([new(planTarget,SqlWriteValue.From(2807.25d),SqlWriteValue.From(2806d)),new(planMap,SqlWriteValue.From("{}"),SqlWriteValue.From(""))]):
+                    expectedGraph.ProjectCell(new(planTarget,SqlWriteValue.From(2807.25d),SqlWriteValue.From(2806d)));
+                LinkedNoteNeed(SameNative(Read(),expectedGraph,expectedRows,journal),"third own inverse exact linked native restore");
+            }
             foreach(bool quantity in fixture.AfterQuantity?new[]{false,true}:new[]{false})
             {
                 int prior=History("_scopedUndo").Length,redo=History("_scopedRedo").Length;
@@ -237,9 +327,10 @@ internal static partial class RuntimePhysicalInputChecks
                 else expectedRows[LinkedNoteB]["note"]=rawB["note"];
                 var restored=Read();LinkedNoteNeed(SameNative(restored,expectedGraph,expectedRows,journal),"own inverse exact complete linked native restore");
             }
-            LinkedNoteNeed(journal.Count==(fixture.AfterQuantity?4:2)&&AreaRowsEqual(initial.Rows,expectedRows)&&SqlLinkedFinancialGraph.Same(initial.Original.Graph,expectedGraph)&&
-                Row(LinkedNoteA).Source.Qty==1m&&Row(LinkedNoteB).Source.Note==(rawB["note"] as string),"exact terminal inverse count and restore");
-            Console.WriteLine($"PASS LINKED_NOTE_QA after_quantity={fixture.AfterQuantity} journal={journal.Count} full_native_restored=True locked_copy_unmodified=True no_replay=True");return 0;
+            LinkedNoteNeed(journal.Count==(fixture.AfterQuantity?4:2)+(ownC?2:0)&&AreaRowsEqual(initial.Rows,expectedRows)&&SqlLinkedFinancialGraph.Same(initial.Original.Graph,expectedGraph)&&
+                Row(LinkedNoteA).Source.Qty==1m&&Row(LinkedNoteB).Source.Note==(rawB["note"] as string)&&
+                (!fixture.AfterNotePlan||MatchesText("purchase_price",Displayed(Row(LinkedNoteC),"purchase_price"),"2806")),"exact terminal inverse count and restore");
+            Console.WriteLine($"PASS LINKED_NOTE_QA after_quantity={fixture.AfterQuantity} after_note_plan={fixture.AfterNotePlan} C_owned={ownC} B_pending_at_attempt={cPendingAtAttempt} B_pending_at_enter={cPendingAtEnter} journal={journal.Count} full_native_restored=True locked_copy_unmodified=True no_replay=True");return 0;
         }
         catch(Exception ex){Console.WriteLine($"FAIL LINKED_NOTE_QA phase={phase} type={ex.GetType().Name} reason={(ex is InvalidOperationException&&ex.Message.StartsWith("LINKED_NOTE_QA:",StringComparison.Ordinal)?ex.Message:"bounded failure")} no_replay=True");return 1;}
     }
