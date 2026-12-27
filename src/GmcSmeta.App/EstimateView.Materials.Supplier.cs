@@ -782,6 +782,10 @@ public partial class EstimateView
             SetStatus("Выбор или исходные значения поставщика S-01 недоступны.", true);
             return;
         }
+        // Keep the entire raw selection as a separate modal/owner fence. The
+        // validated command targets may omit decorative system headings.
+        var menuSelection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
+        bool MenuSelectionCurrent() => GridSelectionScope.MatchesRows(MaterialsGrid, menuSelection);
         // An explicitly selected ordinary component uses the singleton path,
         // never the root batch or an aggregate's selection.
         var first = selection is [{ IsGroup: false }]
@@ -846,7 +850,7 @@ public partial class EstimateView
                 var row=selection[0];
                 bool OwnedSelection()=>contextCurrent() && _visibleEstimateMode=="materials" &&
                     ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids) &&
-                    GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().SequenceEqual(selection,ReferenceEqualityComparer.Instance);
+                    MenuSelectionCurrent();
                 void Unsent(string reason)
                 {
                     if(ReferenceEquals(held.Burst.Document,_estimate) && held.Burst.Nonce==_scopedReadNonce)
@@ -877,7 +881,7 @@ public partial class EstimateView
                 },burst.FinishCostRow))Unsent("Поставщик не отправлен; дождитесь сверки.");
                 return;
             }
-            if (!contextCurrent() || !ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids) ||
+            if (!contextCurrent() || !MenuSelectionCurrent() || !ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids) ||
                 ScopedMaterialsSupplierActionSelection(ids) is not { } current ||
                 !current.SequenceEqual(selection, ReferenceEqualityComparer.Instance))
                 throw new SqlWriteDependencyException("Выбор или данные изменились. Повторите действие.");
@@ -902,7 +906,7 @@ public partial class EstimateView
                     ReferenceEquals(basis.Cursor, _scopedMaterialsCursor) &&
                     ReferenceEquals(assignment.Markup, _scopedMaterialsMarkup) && GroupsCurrent() &&
                     (!groupKey.HasValue || ScopedMaterialsReassignmentGroup(basis, selection, ids, firstGroup: true) == groupKey) &&
-                    GridSelectionScope.Rows(MaterialsGrid).SequenceEqual(selection, ReferenceEqualityComparer.Instance);
+                    MenuSelectionCurrent();
                 var command = SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, assignment.Existing,
                     assignment.Missing, choice, name, Guid.NewGuid(), _scopedSession, wideMaterials: true, groupKey: groupKey, sameGroups: groupKeys,
                     exactFacts: MaterialSupplierFacts(basis, assignment.Existing));
@@ -923,8 +927,7 @@ public partial class EstimateView
                 await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
                     "Поставщик материалов", "supplier", dialog.Value,
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
-                        GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
-                            .SequenceEqual(selection, ReferenceEqualityComparer.Instance));
+                        MenuSelectionCurrent());
             }
             else if (firstBatch is not null && dialog.Value.Trim().Length != 0)
             {
@@ -939,8 +942,7 @@ public partial class EstimateView
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
                         GroupsCurrent() &&
                         ScopedMaterialsReassignmentGroup(basis, selection, ids, firstGroup: true) == groupKey &&
-                        GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
-                            .SequenceEqual(selection, ReferenceEqualityComparer.Instance));
+                        MenuSelectionCurrent());
             }
             else if (existingComponent is not null && dialog.Value.Trim().Length != 0 &&
                 !SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out _))
@@ -952,8 +954,7 @@ public partial class EstimateView
                 await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
                     "Поставщик материалов", "supplier", dialog.Value,
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
-                        GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
-                            .SequenceEqual(selection, ReferenceEqualityComparer.Instance));
+                        MenuSelectionCurrent());
             }
             else if (existing is not null && dialog.Value.Trim().Length != 0 &&
                 !SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out _))
@@ -966,10 +967,10 @@ public partial class EstimateView
                     "Поставщик материалов", "supplier", dialog.Value,
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
                         GroupsCurrent() && ScopedMaterialsReassignmentGroup(basis, selection, ids) == groupKey &&
-                        GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
-                            .SequenceEqual(selection, ReferenceEqualityComparer.Instance));
+                        MenuSelectionCurrent());
             }
-            else await SubmitScopedMaterialsSelectionAsync("supplier", ids, dialog.Value, current, "Поставщик материалов");
+            else await SubmitScopedMaterialsSelectionAsync("supplier", ids, dialog.Value, current, "Поставщик материалов",
+                ownerBeforeAdmission: () => contextCurrent() && MenuSelectionCurrent());
         }
         catch (Exception ex) { SetStatus("Поставщик не сохранён: " + ex.Message, true); }
         finally

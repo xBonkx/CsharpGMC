@@ -1182,6 +1182,18 @@ public partial class EstimateView
             return null;
         var rows = (column is null ? GridSelectionScope.Rows(MaterialsGrid) :
             GridSelectionScope.Rows(MaterialsGrid, column)).OfType<MaterialsRow>().ToArray();
+        // In the ungrouped view a rectangle may cross a visual system heading.
+        // Assign only the explicitly selected independent position rows; never
+        // expand that heading into unselected or collapsed positions. Do not
+        // change the scope of Delete/clear, signed, company, existing-procurement or component selections.
+        if (field == "supplier" && supplierGroupCreation && _materialsMode == "kp" &&
+            _doc is { Kind: "kp", CompanyId: null, IsStage: false, StageRest: false, BaseContractId: null } &&
+            _scopedMaterialsSupplier is { Locked: false, CanCreateSupplierRow: true } headerBasis && ids.Length > 1 &&
+            ids.All(id => headerBasis.Absent.TryGetValue(id, out var missing) &&
+                missing is { ParentId: null, OrdinaryRootForm: not null }) &&
+            rows.Any(row => row.IsSystemHeader) &&
+            rows.Where(row => !row.IsSystemHeader).All(row => !row.IsGroup && !row.IsSub && !row.IsWork))
+            rows = rows.Where(row => !row.IsSystemHeader).ToArray();
         // A merged row keeps its whole-group proof. An explicit multi-clear never expands groups or headers.
         if (rows.Length == 0 || field == "cost_price" && rows.Length != 1 &&
             (rows.Length != ids.Length || rows.Any(r => r.IsGroup || r.IsSystemHeader || r.IsWork || r.IsSub != rows[0].IsSub) ||
@@ -3032,7 +3044,7 @@ public partial class EstimateView
             if (scopedMarkup) Add("Наценка для выделенных…", MaterialsMarkup_Click, "List", markupView);
             if (scopedCatalog) Add("Подставить закуп из справочника (где пусто)", MaterialsCatalog_Click, "Book", () => CatalogFillReady);
             if (scopedSupplier) Add(supplierClearOnly ? "Очистить поставщика для выделенных…" :
-                supplierIds.Length > 1 ? $"Поставщик для выделенных… ({supplierIds.Length})" : "Поставщик для выделенных…",
+                supplierIds.Length > 1 ? $"Назначить поставщика ({supplierIds.Length})…" : "Назначить поставщика…",
                 MaterialsSupplier_Click, "Building", supplierCurrent);
             if (scopedRequest) Add(componentRequest ? "Заявка на обычные позиции поставщика…" : "Заявка поставщику…",
                 componentRequest ? async (_, _) => await OpenScopedMaterialsRequestAsync(hit.Supplier, CanExecute)

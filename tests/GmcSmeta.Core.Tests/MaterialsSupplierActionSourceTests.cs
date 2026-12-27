@@ -6,6 +6,24 @@ namespace GmcSmeta.Core.Tests;
 public sealed class MaterialsSupplierActionSourceTests
 {
     [Fact]
+    public void OrdinaryFirstSupplierRangeIgnoresOnlyDecorativeHeadersAndRetainsRawModalScope()
+    {
+        var view = AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        var supplier = AppResourceSource.ReadSource("EstimateView.Materials.Supplier.cs");
+        var selection = view[view.IndexOf("private MaterialsRow[]? ScopedMaterialsSelection", StringComparison.Ordinal)..];
+        var guard = selection[..selection.IndexOf("// A merged row keeps its whole-group proof", StringComparison.Ordinal)];
+        Assert.Contains("field == \"supplier\" && supplierGroupCreation && _materialsMode == \"kp\"", guard);
+        Assert.Contains("CompanyId: null, IsStage: false, StageRest: false, BaseContractId: null", guard);
+        Assert.Contains("Locked: false, CanCreateSupplierRow: true", guard);
+        Assert.Contains("ids.All(id => headerBasis.Absent.TryGetValue(id, out var missing)", guard);
+        Assert.Contains("!row.IsGroup && !row.IsSub && !row.IsWork", guard);
+        Assert.Contains("rows = rows.Where(row => !row.IsSystemHeader).ToArray()", guard);
+        Assert.Contains("var menuSelection = GridSelectionScope.Rows(MaterialsGrid)", supplier);
+        Assert.Contains("GridSelectionScope.MatchesRows(MaterialsGrid, menuSelection)", supplier);
+        Assert.Contains("!current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)", supplier);
+    }
+
+    [Fact]
     public void SupplierDialogRequiresExactDisplayedGroupAfterConfirmation()
     {
         const string relative = "src/GmcSmeta.App/EstimateView.Materials.cs";
