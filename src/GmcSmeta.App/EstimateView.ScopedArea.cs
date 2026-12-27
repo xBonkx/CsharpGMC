@@ -251,9 +251,15 @@ public partial class EstimateView
     private bool CanExpandOwnScopedArea(EstimateDocument snapshot,long? summaryId=null, bool forMenuNavigation = false) =>
         TryGetOwnAreaExpansion(snapshot,summaryId,out _,forMenuNavigation) || TryGetReopenedAreaExpansion(snapshot,summaryId,forMenuNavigation) is not null;
 
-    private SqlAreaBySystemCommand.ReopenedSource? TryGetReopenedAreaExpansion(EstimateDocument snapshot,long? summaryId, bool forMenuNavigation = false)
+    private SqlAreaBySystemCommand.ReopenedSource? TryGetReopenedAreaExpansion(EstimateDocument snapshot,long? summaryId, bool forMenuNavigation = false) =>
+        ScopedEstimateReady(snapshot) ? CurrentReopenedAreaExpansion(snapshot,summaryId,forMenuNavigation) : null;
+
+    // The common writer counts its own pending write before FIFO admission.
+    // Recheck the exact durable owner there, independently of the idle guard
+    // which is still required before preparing/submitting the command.
+    private SqlAreaBySystemCommand.ReopenedSource? CurrentReopenedAreaExpansion(EstimateDocument snapshot,long? summaryId, bool forMenuNavigation = false)
     {
-        if (_scopedPublishedArea is not { Reopened: { } source } area || !ScopedEstimateReady(snapshot) ||
+        if (_scopedPublishedArea is not { Reopened: { } source } area ||
             !ScopedAreaOwnerCurrent(area,snapshot,forMenuNavigation) || !source.CanExpand(_scopedSession,summaryId)) return null;
         if (area.CanExpand is null) return source;
         // Do not bypass an actual retained inverse. Only a selected sibling
@@ -331,12 +337,13 @@ public partial class EstimateView
         var owner = CaptureScopedAreaOwner(area, snapshot);
         bool Handoff() => owner() && selectionCurrent?.Invoke() != false &&
             (retained ? OwnAreaExpansionStepCurrent(previous) :
-                ReferenceEquals(reopened,TryGetReopenedAreaExpansion(snapshot,summaryId)));
-        if (!Handoff() || MessageBox.Show(Window.GetWindow(this),
+                ReferenceEquals(reopened,CurrentReopenedAreaExpansion(snapshot,summaryId)));
+        bool Ready() => ScopedEstimateReady(snapshot) && Handoff();
+        if (!Ready() || MessageBox.Show(Window.GetWindow(this),
             summaryId is null ? "Развернуть все оставшиеся группы м² по исходному снимку? Раздел будет удалён, только если его создала эта свёртка." :
                 "Развернуть только выбранную строку м²? Остальные группы и цены не изменятся.",
             "Развернуть м²", MessageBoxButton.YesNo, MessageBoxImage.Question,
-            MessageBoxResult.No) != MessageBoxResult.Yes || !Handoff()) return;
+            MessageBoxResult.No) != MessageBoxResult.Yes || !Ready()) return;
         try
         {
             if (retained && summaryId is null && previous.Command?.Adapter is SqlAreaBySystemCommand { IsExpansion: false } &&
@@ -355,7 +362,7 @@ public partial class EstimateView
             });
             // An older own area operation is a new explicit command. Do
             // not pop or rewrite a more recent, unrelated Undo entry.
-            if (session != _scopedSession || !Handoff() || !ScopedEstimateReady(snapshot)) return;
+            if (session != _scopedSession || !Ready()) return;
             await SubmitScopedEstimateAsync(prepared,
                 summaryId.HasValue ? "Разворачивание выбранной строки м²" : "Разворачивание оставшихся групп м²", "m2_mode",
                 "Исходные строки", ownerBeforeAdmission: Handoff);

@@ -392,7 +392,7 @@ internal sealed partial class SqlAreaBySystemCommand
                 " ORDER BY x.owner_name,x.item_name,x.reason;";
         }
 
-        private static void RequireReferencePrerequisites(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+        internal static void RequireReferencePrerequisites(SqlConnection conn, SqlTransaction tx, CancellationToken token)
         {
             using var command = new SqlCommand(ReferencePrerequisiteSql, conn, tx) { CommandTimeout = 5 };
             using var cancellation = SqlReadCancellation.Register(command, token);

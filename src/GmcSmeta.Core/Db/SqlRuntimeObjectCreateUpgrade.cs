@@ -36,6 +36,21 @@ internal static class SqlRuntimeObjectCreateUpgrade
                 return true;
             });
 
+    internal static bool EnableAreaBySystem(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch) =>
+        EnableKind(conn, tx, target, deployment, epoch, SqlAreaBySystemCommand.FixtureKind,
+            (c, t) =>
+            {
+                // The shared adapter needs its base native references and
+                // journal. Whole-section creation retains its stricter
+                // SupportsWholeCreation check in the native variant itself;
+                // failure there must not disable safe by-system grouping.
+                if (!HasExactGeneratedIdentitySlot(c, t))
+                    throw new InvalidOperationException("Не подтверждён защищённый журнал свёртки м²; манифест не изменён.");
+                SqlAreaBySystemCommand.Original.RequireReferencePrerequisites(c, t, default);
+                return true;
+            });
+
     internal static bool EnablePositionToSection(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch) =>
         EnableKind(conn, tx, target, deployment, epoch, SqlPositionToSectionCommand.FixtureKind, ReviewedSystemShape);

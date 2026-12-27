@@ -1750,7 +1750,7 @@ public partial class MainWindow : Window
                     () => menu.IsOpen && ValidDocumentTarget());
                 transfer.Click += (_, _) =>
                 {
-                    if (transfer.IsEnabled) RunDocumentCommand(() => _ = RunOwnedEmptyKpTrashAsync(doc));
+                    if (transfer.IsEnabled) RunDocumentCommand(() => _ = RunOwnedEmptyKpTrashAsync(doc, transfer));
                 };
             }
             else if (!doc.IsKpArchived)

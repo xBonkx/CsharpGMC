@@ -33,21 +33,8 @@ public partial class MainWindow
         _objects.Any(o => o.Id == doc.ObjectId && !o.Archived) &&
         DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc);
 
-    internal async Task EnableProbedEmptyKpTrashAsync(MenuItem item, DocRow doc, Func<bool> menuCurrent)
-    {
-        if (!menuCurrent() || !CanOfferOwnedEmptyKpTrash(doc) ||
-            _sqlConnectionString is not { } connection || ScopedShellNonce is not { } nonce ||
-            ScopedShellCursor is not { } shown) return;
-        try
-        {
-            var available = await TrashCommand.ProbeAvailabilityAsync(connection, nonce, shown, doc.Id, doc.ObjectId);
-            if (!menuCurrent() || connection != _sqlConnectionString || nonce != ScopedShellNonce ||
-                !CanOfferOwnedEmptyKpTrash(doc) || available?.IsCompletedContinuationOf(ScopedShellCursor) != true) return;
-            item.ToolTip = null;
-            item.IsEnabled = true;
-        }
-        catch (Exception ex) { LogError(ex); } // no admitted probe, leave the feature disabled
-    }
+    internal Task EnableProbedEmptyKpTrashAsync(MenuItem item, DocRow doc, Func<bool> menuCurrent) =>
+        EnableProbedEmptyTrashAsync(item, doc, dop: false, menuCurrent);
 
     internal static bool IsEmptyKpTrashCandidate(DocRow doc) => doc is
     {
@@ -75,25 +62,31 @@ public partial class MainWindow
 
     // A prepared original belongs to a single menu, never to the shell session.
     // Do not recapture a different family when a stale menu item is clicked.
-    private sealed record DopMenuReview(DocRow Document, object? Page, object Server, string Connection,
-        string Nonce, SqlWriteFeedCursor Shown, long Visit, long Generation, ForwardTrash Command)
+    private sealed record EmptyTrashMenuReview(DocRow Document, object? Page, object Server, string Connection,
+        string Nonce, SqlWriteFeedCursor Shown, long Visit, long Generation, ForwardTrash Command, bool Dop)
     {
         internal bool Current(MainWindow shell, DocRow doc) =>
             ReferenceEquals(Document, doc) && ReferenceEquals(Page, shell.PageHost.Content) &&
             ReferenceEquals(Server, shell._serverConn) && Connection == shell._sqlConnectionString &&
             Nonce == shell.ScopedShellNonce && ReferenceEquals(Shown, shell.ScopedShellCursor) &&
             Visit == shell._estimateOpenGeneration && Generation == shell._navigationDataGeneration &&
-            shell.CurrentMode == NavigationMode.Contracts && shell.DocumentLocallyCurrent(doc) &&
-            shell.EmptyDopParentSettled(doc) && Command.Id == doc.Id && Command.ObjectId == doc.ObjectId &&
-            Command.RetainedMain == doc.BaseContractId && Command.Cursor.IsCompletedContinuationOf(Shown);
+            shell.CurrentMode == (Dop ? NavigationMode.Contracts : NavigationMode.Kp) && shell.DocumentLocallyCurrent(doc) &&
+            (Dop ? Command.Adapter is DopCommand && shell.EmptyDopParentSettled(doc) && Command.RetainedMain == doc.BaseContractId :
+                Command.Adapter is TrashCommand && Command.RetainedMain is null && IsEmptyKpTrashCandidate(doc)) &&
+            Command.Id == doc.Id && Command.ObjectId == doc.ObjectId && Command.Cursor.IsCompletedContinuationOf(Shown);
     }
 
-    internal async Task EnableProbedEmptyDopTrashAsync(MenuItem item, DocRow doc, Func<bool> menuCurrent)
+    internal Task EnableProbedEmptyDopTrashAsync(MenuItem item, DocRow doc, Func<bool> menuCurrent) =>
+        EnableProbedEmptyTrashAsync(item, doc, dop: true, menuCurrent);
+
+    private async Task EnableProbedEmptyTrashAsync(MenuItem item, DocRow doc, bool dop, Func<bool> menuCurrent)
     {
+        if (item.Tag is CancellationTokenSource previous) previous.Cancel();
         item.IsEnabled = false;
         item.Tag = null;
-        item.ToolTip = ScopedDocumentDeleteUnavailable;
-        if (!menuCurrent() || !CanOfferOwnedEmptyDopTrash(doc) ||
+        item.ToolTip = dop ? ScopedDocumentDeleteUnavailable : EmptyKpTrashUnavailable;
+        bool CanOffer() => dop ? CanOfferOwnedEmptyDopTrash(doc) : CanOfferOwnedEmptyKpTrash(doc);
+        if (!menuCurrent() || !CanOffer() ||
             _sqlConnectionString is not { } connection || _serverConn is not { } server ||
             ScopedShellNonce is not { } nonce || ScopedShellCursor is not { } shown) return;
         var page = PageHost.Content;
@@ -105,12 +98,12 @@ public partial class MainWindow
         item.Unloaded += Cancel;
         try
         {
-            // Same Snapshot as on a direct invocation: both adapters, receipt slot,
-            // exact MAIN and retained DS, payload, negative references and legal state. No write.
-            var command = await CaptureEmptyTrashAsync(connection, nonce, shown, doc, dop: true, token: probe.Token);
-            var review = new DopMenuReview(doc, page, server, connection, nonce, shown, visit, generation, command);
+            // Same Snapshot as the actual command, including both adapters,
+            // receipt slot, restorable payload and negative references. No write.
+            var command = await CaptureEmptyTrashAsync(connection, nonce, shown, doc, dop, token: probe.Token);
+            var review = new EmptyTrashMenuReview(doc, page, server, connection, nonce, shown, visit, generation, command, dop);
             if (probe.IsCancellationRequested || !ReferenceEquals(item.Tag, probe) || !menuCurrent() ||
-                !CanOfferOwnedEmptyDopTrash(doc) || !review.Current(this, doc)) return;
+                !CanOffer() || !review.Current(this, doc)) return;
             item.Tag = review;
             item.ToolTip = null;
             item.IsEnabled = true;
@@ -129,16 +122,18 @@ public partial class MainWindow
         pending.Command.Id == documentId && pending.Nonce == ScopedShellNonce &&
         pending.Connection == _sqlConnectionString;
 
-    internal Task RunOwnedEmptyKpTrashAsync(DocRow doc) => RunOwnedEmptyTrashAsync(doc, dop: false);
+    internal Task RunOwnedEmptyKpTrashAsync(DocRow doc, MenuItem? item = null) => RunReviewedEmptyTrashAsync(doc, dop: false, item);
 
-    internal Task RunOwnedEmptyDopTrashAsync(DocRow doc, MenuItem? item = null)
+    internal Task RunOwnedEmptyDopTrashAsync(DocRow doc, MenuItem? item = null) => RunReviewedEmptyTrashAsync(doc, dop: true, item);
+
+    private Task RunReviewedEmptyTrashAsync(DocRow doc, bool dop, MenuItem? item)
     {
-        if (item is null) return RunOwnedEmptyTrashAsync(doc, dop: true);
-        var review = item.Tag as DopMenuReview;
+        if (item is null) return RunOwnedEmptyTrashAsync(doc, dop);
+        var review = item.Tag as EmptyTrashMenuReview;
         item.Tag = null;
         item.IsEnabled = false; // one shot, including cancellation or a known refusal
-        if (review is not null && review.Current(this, doc))
-            return RunOwnedEmptyTrashAsync(doc, dop: true, review: review);
+        if (review is not null && review.Dop == dop && review.Current(this, doc))
+            return RunOwnedEmptyTrashAsync(doc, dop, review: review);
         StatusText.Text = "Документ или состав договора изменились. Откройте меню снова.";
         return Task.CompletedTask;
     }
@@ -154,13 +149,13 @@ public partial class MainWindow
             return new(dopCommand, dopCommand.Intent, dopBasis.Cursor, dopBasis.Evidence.OldId, dopBasis.Evidence.ObjectId,
                 dopBasis.Title, dopBasis.ObjectName, "ДС", dopCommand.ReadConfirmedEntry, dopBasis.Evidence.ParentMainId,dopBasis.Family.RetainedActs?.SelectedContribution?.Totals.Total);
         }
-        var basis = await TrashCommand.CaptureAsync(connection, nonce, shown, doc.Id, doc.ObjectId);
+        var basis = await TrashCommand.CaptureAsync(connection, nonce, shown, doc.Id, doc.ObjectId, token);
         var command = new TrashCommand(nonce, basis, operation, _emptyKpTrashSession);
         return new(command, command.Intent, basis.Cursor, basis.Id, basis.ObjectId, basis.Title, basis.ObjectName,
             "КП", command.ReadConfirmedEntry);
     }
 
-    private async Task RunOwnedEmptyTrashAsync(DocRow doc, bool dop, DopMenuReview? review = null)
+    private async Task RunOwnedEmptyTrashAsync(DocRow doc, bool dop, EmptyTrashMenuReview? review = null)
     {
         if (!(dop ? CanOfferOwnedEmptyDopTrash(doc) : CanOfferOwnedEmptyKpTrash(doc)) ||
             _sqlConnectionString is not { } connection || _serverConn is not { } server ||

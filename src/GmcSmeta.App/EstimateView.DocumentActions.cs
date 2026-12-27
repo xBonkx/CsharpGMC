@@ -274,7 +274,7 @@ public partial class EstimateView
             {
                 if (!transfer.IsEnabled || !Current() || !CanTransferDocument) return;
                 menu.IsOpen = false;
-                _ = main.RunOwnedEmptyKpTrashAsync(document);
+                _ = main.RunOwnedEmptyKpTrashAsync(document, transfer);
             };
         }
         else if (_scopedReadNonce is not null && document.Kind == "dop")
