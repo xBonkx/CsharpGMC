@@ -76,6 +76,17 @@ public sealed class EstimatePaletteTransportTests
         Assert.Equal(new[]{1024,224},full.Chunk(packet).Select(chunk=>chunk.Length));
         Assert.True(SqlPlainPositionRead.EstimatePaletteUsesJson(packet,1024));
         Assert.False(SqlPlainPositionRead.EstimatePaletteUsesJson(packet,224));
+        // A proven large company material-note opening keeps even its small
+        // tail in the same transport; the Estimate palette policy is unchanged.
+        foreach(int count in new[]{1,224,256,257,1024})
+        {
+            Assert.True(SqlPlainPositionRead.CompanyMaterialNoteUsesJson(packet,count));
+            Assert.False(SqlPlainPositionRead.CompanyMaterialNoteUsesJson(256,count));
+        }
+        Assert.False(SqlPlainPositionRead.CompanyMaterialNoteUsesJson(packet,0));
+        Assert.False(SqlPlainPositionRead.CompanyMaterialNoteUsesJson(packet,1025));
+        Assert.False(SqlPlainPositionRead.CompanyMaterialNoteUsesJson(
+            SqlPlainPositionRead.EstimatePalettePacketSize(conn,tx,epoch,full[..1023],exact),224));
     }
 
     private sealed class Transaction(DbConnection connection,IsolationLevel isolation=IsolationLevel.Snapshot) : DbTransaction
