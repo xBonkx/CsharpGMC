@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
@@ -909,6 +910,87 @@ internal static partial class RuntimePhysicalInputChecks
             var rows=grid.Items.Cast<object>().Where(r=>PhysicalId(r)==id).Take(2).ToArray();
             return rows is [var row]?row:null;
         }
+        // Read actual WPF geometry without realizing a container, scrolling,
+        // focusing, applying templates or forcing layout. I/O is deferred until
+        // after the measured held-input callback.
+        string HitGeometry(string tab,DataGrid grid,object item,DataGridColumn column)
+        {
+            static string Bounds(FrameworkElement? element,Visual? ancestor)
+            {
+                if(element is null||ancestor is null||!ancestor.IsAncestorOf(element))return "missing";
+                var rect=element.TransformToAncestor(ancestor).TransformBounds(new Rect(element.RenderSize));
+                return $"{rect.X:F2},{rect.Y:F2},{rect.Width:F2},{rect.Height:F2}";
+            }
+            static DataGridCell? Cell(DependencyObject? node)
+            {
+                for(;node is not null;node=node switch
+                {
+                    Visual visual=>VisualTreeHelper.GetParent(visual),
+                    FrameworkContentElement content=>content.Parent,
+                    ContentElement content=>ContentOperations.GetParent(content),
+                    _=>null
+                })
+                {
+                    if(node is DataGridCell cell)return cell;
+                    if(node is DataGridRow or DataGrid)return null;
+                }
+                return null;
+            }
+            var started=Stopwatch.GetTimestamp();
+            try
+            {
+                var viewer=GridViewportOffsets.FindScrollViewer(grid);
+                var viewport=GridViewportOffsets.FindViewport(viewer);
+                var row=grid.ItemContainerGenerator.ContainerFromItem(item) as DataGridRow;
+                var content=column.GetCellContent(item);
+                var cell=Cell(content);
+                var panel=Panel(tab);
+                var footer=panel is System.Windows.Controls.Grid host?host.Children.OfType<FrameworkElement>()
+                    .FirstOrDefault(x=>System.Windows.Controls.Grid.GetRow(x)==2):null;
+                var preview=panel.FindName("MatContractPreview") as FrameworkElement;
+                string reason="hit";
+                string hitType="none";
+                string clip="missing";
+                var owner=row is not null&&ReferenceEquals(row.Item,item);
+                bool rowIntersect=viewport is not null&&row is not null&&
+                    GridViewportOffsets.RowY(row,viewport,requireIntersection:true) is not null;
+                if(!grid.IsVisible||column.Visibility!=Visibility.Visible)reason="grid_or_column_hidden";
+                else if(!owner||row?.IsVisible!=true)reason="row_container_missing_or_hidden";
+                else if(viewport is null||!rowIntersect)reason="row_outside_viewport";
+                else if(content is not {IsVisible:true,ActualWidth:>0,ActualHeight:>0}||!viewport.IsAncestorOf(content))
+                    reason="content_missing_hidden_or_detached";
+                else if(cell is not {IsVisible:true}||!ReferenceEquals(cell.Column,column)||!ReferenceEquals(cell.DataContext,item)||!row!.IsAncestorOf(cell))
+                    reason="cell_owner_missing_or_stale";
+                else
+                {
+                    var rect=content.TransformToAncestor(viewport).TransformBounds(new Rect(content.RenderSize));
+                    if(!double.IsFinite(rect.X)||!double.IsFinite(rect.Y))reason="nonfinite_content_bounds";
+                    else
+                    {
+                        rect.Intersect(new Rect(viewport.RenderSize));clip=rect.IsEmpty?"empty":$"{rect.X:F2},{rect.Y:F2},{rect.Width:F2},{rect.Height:F2}";
+                        if(rect.IsEmpty||rect.Width<=0||rect.Height<=0)reason="content_clipped";
+                        else
+                        {
+                            var hit=viewport.InputHitTest(new Point(rect.X+rect.Width/2,rect.Y+rect.Height/2)) as DependencyObject;
+                            hitType=hit?.GetType().Name??"none";
+                            if(!ReferenceEquals(Cell(hit),cell))reason="hit_other_visual";
+                        }
+                    }
+                }
+                return $"row={PhysicalId(item)} reason={reason} row_owner={owner} row_visible={row?.IsVisible} row_intersects={rowIntersect} "+
+                    $"grid={Bounds(grid,page)} grid_enabled={grid.IsEnabled} grid_measure_valid={grid.IsMeasureValid} grid_arrange_valid={grid.IsArrangeValid} "+
+                    $"viewport={Bounds(viewport,page)} viewport_size={viewport?.RenderSize.Width:F2},{viewport?.RenderSize.Height:F2} "+
+                    $"row_bounds={Bounds(row,viewport)} content_bounds={Bounds(content,viewport)} cell_bounds={Bounds(cell,viewport)} "+
+                    $"content_clip={clip} hit_visual={hitType} col_visibility={column.Visibility} col_width={column.ActualWidth:F2} "+
+                    $"horizontal={viewer?.HorizontalOffset:F2} vertical={viewer?.VerticalOffset:F2} "+
+                    $"footer={Bounds(footer,page)} preview_visibility={preview?.Visibility} preview_height={preview?.ActualHeight:F2} "+
+                    $"snapshot_ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F2}";
+            }
+            catch(Exception ex)
+            {
+                return $"row={PhysicalId(item)} geometry_error={ex.GetType().Name} snapshot_ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F2}";
+            }
+        }
         bool SameMoney(object? row,string[] expected)=>expected.Length>0&&CrossCostPaint(row).SequenceEqual(expected);
         static string ActualHeaderFlags(EstimateView.SummaryRow row)
         {
@@ -1054,6 +1136,7 @@ internal static partial class RuntimePhysicalInputChecks
                     throw new InvalidOperationException("Exact retained warm target not hit-testable before leaving target tab.");
                 var viewport=GridViewportOffsets.FindScrollViewer(targetGrid);
                 Console.WriteLine($"PHYSICAL_CROSS_WARM_FIXTURE target={target} source={pinned[0]} row={pinned[1]} column={warmPlanColumn.SortMemberPath} initially_visible={initiallyVisible} prepared_visible=true horizontal={viewport?.HorizontalOffset:F2} vertical={viewport?.VerticalOffset:F2}");
+                Console.WriteLine($"PHYSICAL_CROSS_GEOMETRY phase=warm target={target} {HitGeometry(target,targetGrid,warmTarget,warmPlanColumn)}");
             }
             Radio("Estimate").IsChecked=true;
             Program.PumpUntil(()=>idle()&&Equals(state("_visibleEstimateMode"),"estimate"),target+" return warm KP");
@@ -1126,6 +1209,7 @@ internal static partial class RuntimePhysicalInputChecks
             bool selected=false,active=false,jointA=false,jointB=false,retained=false,held=false,sourcePending=false;
             double selectMs=double.NaN,activationMs=double.NaN,nextEditorMs=double.NaN;
             Dictionary<string,string> precommitGroups=new();
+            string? heldGeometry=null;
             // The held native read is exact and read-only; the test copy identity
             // was already pinned by RuntimeInputBurstChecks, before any mutation.
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
@@ -1204,6 +1288,8 @@ internal static partial class RuntimePhysicalInputChecks
                         if(active&&sourcePending&&jointA)
                         {
                             if(diagnostic is null){targetRow=Row(grid,b);targetColumn=Column(grid,target,"purchase_price");}
+                            if(diagnostic is not null&&targetRow is not null&&targetColumn is not null)
+                                heldGeometry=HitGeometry(target,grid,targetRow,targetColumn);
                             if(targetRow is not null&&targetColumn is not null&&
                                 Gesture(grid,targetRow,targetColumn,second,()=>nextEditorMs=clock.Elapsed.TotalMilliseconds,requireVisible:diagnostic is not null))
                             {
@@ -1211,6 +1297,7 @@ internal static partial class RuntimePhysicalInputChecks
                                     Member(burst!,"CompanyRows") is HashSet<long> both&&both.SetEquals([a,b])&&
                                     (Member(burst!,"FinancialReservations") as System.Collections.ICollection)?.Count==2&&
                                     ReferenceEquals(Member(burst!,"FinancialRootBasis"),sourceBasis);
+                                second.FinancialLane=retained;
                                 jointB=SameMoney(targetRow,expectedB)&&SameMoney(diagnostic is null?Row(grid,a):warmA,expectedA)&&HeaderCurrent();
                                 second.FinancialMoney=jointB;
                                 precommitGroups=AggregatePaint(target,grid,groups);
@@ -1232,6 +1319,7 @@ internal static partial class RuntimePhysicalInputChecks
                         activationMs=clock.Elapsed.TotalMilliseconds;
                         AttemptTarget();
                     }
+                    if(heldGeometry is not null)Console.WriteLine($"PHYSICAL_CROSS_GEOMETRY phase=held target={target} {heldGeometry}");
                     Console.WriteLine($"PHYSICAL_CROSS_ACTIVE target={target} source={a} target_row={b} held_native={held} source_pending={sourcePending} selected={selected} active={active} source_joint={jointA} target_committed={second.Committed} target_joint={jointB} joint_aggregate_count={precommitGroups.Count} large_header_members={originalHeaderMembers?.Length} header_current={HeaderCurrent()} target_reason={second.Reason} retained_fifo={retained} select_ms={selectMs:F1} activation_ms={activationMs:F1} next_editor_ms={nextEditorMs:F1} next_initially_visible={second.InitiallyVisible} next_scroll_ms={second.ScrollMs:F1}");
                 }
                 finally{tx.Rollback();}
