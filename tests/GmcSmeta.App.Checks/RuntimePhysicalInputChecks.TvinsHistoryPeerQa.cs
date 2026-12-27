@@ -16,7 +16,7 @@ internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TwinHistoryPeerFlag="GMC_INPUT_TWIN_HISTORY_PEER";
     private static string? HistoryPeerMode=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag);
-    private static bool HistoryPeerSummary=>HistoryPeerMode=="summary";
+    private static bool HistoryPeerSummary=>HistoryPeerMode is "summary" or "summary-plan";
     private sealed record HistoryPeerTarget(string Db,string Deployment,Guid Guid,Guid Epoch);
     private static HistoryPeerTarget? HistoryPeerFixture()=>HistoryPeerMode switch
     {
@@ -25,6 +25,8 @@ internal static partial class RuntimePhysicalInputChecks
         "materials-regression"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsSalePeerRegression1","e62065a0e9484068a07687f634e779b5",new("7e0f04c1-19d0-4749-8aed-f8411c1406be"),new("a5d96a9e-f677-498c-826f-9b36eaf5d003")),
         "materials-plan"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsPlanPeerBaseline1","d8c54346779c405c9518a10225e60773",new("25327822-3ba9-459d-938c-7c095a324348"),new("5c29f266-d697-46b2-b2f2-12019ccb0112")),
         "materials-qty"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsQtyPeerBaseline1","fbb29ce31ed043e6867f5a9f99c7b7e4",new("b8f005b6-0147-469c-a873-fa3847579ce8"),new("a733cad2-a593-4269-a366-f6841861b05b")),
+        "summary-plan"=>new("GmcSmetaPilot_TxMeasure_20261228SummaryPlanPeerBaseline1","a8fe3011bc4d428daee71eb81c093dd4",new("4f1a22e6-3276-4210-9f95-eee5f740ddbb"),new("6d5055c9-5f29-4d09-b0bd-21e65802cb18")),
+        "materials-plan-fixed"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsPlanPeerFixed1","45fe01aabe554574b982d12898e1ff5f",new("a43988f4-78fc-4565-9a4f-ba19226babf3"),new("a35ec845-d846-417c-81b7-5eadca5084f8")),
         _=>null
     };
     private static string HistoryPeerDb=>HistoryPeerFixture()?.Db??"";
@@ -55,7 +57,7 @@ internal static partial class RuntimePhysicalInputChecks
         var role=Env("GMC_ORDINARY_WPF_ROLE");bool first=role=="a";var other=first?"b":"a";
         bool summary=HistoryPeerSummary;string tab=summary?"Summary":"Materials",mode=summary?"summary":"materials";
         string cursorField=summary?"_scopedSummaryCursor":"_scopedMaterialsCursor",basisField=summary?"_summaryFeedBasis":"_materialsFeedBasis",seenField=summary?"_summaryFeedObserved":"_materialsFeedObserved";
-        string bField=HistoryPeerMode switch{"materials-plan"=>"purchase_price","materials-qty"=>"qty",_=>"price"};
+        string bField=HistoryPeerMode switch{"materials-plan" or "materials-plan-fixed" or "summary-plan"=>"purchase_price","materials-qty"=>"qty",_=>"price"};
         double bBefore=bField switch{"purchase_price"=>858,"qty"=>1,_=>1716},bAfter=bField switch{"purchase_price"=>861,"qty"=>1.25,_=>1720};
         string Field(long id)=>id==HistoryPeerA?"price":bField;
         long own=first?HistoryPeerA:HistoryPeerB;string ownField=Field(own);
@@ -201,12 +203,13 @@ internal static partial class RuntimePhysicalInputChecks
                     var data=(CostSummaryData)S("_costSummaryData")!;
                     var native=data.Rows.Single(p=>p.Id==id);
                     Need(native is {Kids:false,Work:false,Fact:false,FactPrice:null,NativeProcurementId:>0}&&
-                        native.Qty==Money.FromDouble((double)raw[(id,"qty")]!)&&native.UPrice==Money.FromDouble(old)&&
+                        native.Qty==Money.FromDouble((double)raw[(id,"qty")]!)&&native.UPrice==Money.FromDouble((double)raw[(id,"price")]!)&&
+                        native.Plan==Money.FromDouble((double)raw[(id,"purchase_price")]!)&&native.UCost==native.Plan&&
                         Row(id) is EstimateView.SummaryRow {Kind:"pos",IsWork:false,IsTransport:false,HasKids:false,MemberIds:[var physical]}&&physical==id,
                         "actual independent Summary root missing");
                     var change=new SqlWriteChange(Target(id),SqlWriteValue.From(old),SqlWriteValue.From(next));
                     var post=SqlServerCostSummary.PreparedMoneyRows(data with{Rows=[native]},[id],[change]).GetValueOrDefault(id);
-                    Need(post is not null,"canonical Summary sale projection refused");
+                    Need(post is not null,"canonical Summary selected scalar money projection refused");
                     beforeFrames[id]=SummaryFrame(native);afterFrames[id]=SummaryFrame(post!);
                 }
                 else
@@ -229,10 +232,13 @@ internal static partial class RuntimePhysicalInputChecks
                 {
                     return S("_costSummaryData") is CostSummaryData {Origin:{ContractId:20066,IntegratedSecurity:true} origin} data&&origin.Database==HistoryPeerDb&&ids.All(id=>
                         data.Rows.SingleOrDefault(p=>p.Id==id) is {Kids:false,Work:false,Fact:false,NativeProcurementId:>0} source&&
-                        source.UPrice==Desired(id)&&Row(id) is EstimateView.SummaryRow {Kind:"pos",IsWork:false,IsTransport:false,HasKids:false,MemberIds:[var physical]} row&&
+                        source.UPrice==(Field(id)=="price"?Desired(id):Money.FromDouble((double)raw[(id,"price")]!))&&
+                        source.Plan==(Field(id)=="purchase_price"?Desired(id):Money.FromDouble((double)raw[(id,"purchase_price")]!))&&source.UCost==source.Plan&&
+                        Row(id) is EstimateView.SummaryRow {Kind:"pos",IsWork:false,IsTransport:false,HasKids:false,MemberIds:[var physical]} row&&
                         physical==id&&row.SystemId==source.SystemId&&row.Name==source.Name&&row.Unit==source.Unit&&
                         MatchesText("qty",row.QtyText,source.Qty.ToString(CultureInfo.InvariantCulture))&&
                         MatchesText("price",row.PriceUnitText,source.UPrice.ToString(CultureInfo.InvariantCulture))&&
+                        MatchesText("purchase_price",row.CostUnitText,source.Plan?.ToString(CultureInfo.InvariantCulture)??"")&&
                         grid.ItemsSource is System.Collections.IEnumerable mounted&&mounted.Cast<object>().Any(item=>ReferenceEquals(item,row)));
                 }
                 return S("_materialsData") is CostMaterialsData {Locked:false} materialData&&ids.All(id=>
