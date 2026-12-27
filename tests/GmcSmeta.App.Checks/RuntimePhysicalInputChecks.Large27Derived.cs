@@ -16,8 +16,8 @@ internal static partial class RuntimePhysicalInputChecks
 {
     internal const string Large27DerivedFlag="GMC_INPUT_LARGE27_DERIVED_IDLE";
     private const int Large27Document=27;
-    private const string Large27DerivedDb="GmcSmetaPilot_TxMeasure_20261228Large27Derived4",Large27DerivedDeployment="cbf8a84f987f41d4b25bf862802b9341";
-    private static readonly Guid Large27DerivedGuid=Guid.Parse("a3c379ea-ac8a-4020-9b20-d00a38f00e55"),Large27DerivedEpoch=Guid.Parse("a675098b-93fa-46f9-82b5-6e47d1e7b094");
+    private const string Large27DerivedDb="GmcSmetaPilot_TxMeasure_20261228Large27Derived5",Large27DerivedDeployment="001aec60654143b8b7b695bd55af2862";
+    private static readonly Guid Large27DerivedGuid=Guid.Parse("32c2f775-579d-4eb9-adf0-6b1ec964b351"),Large27DerivedEpoch=Guid.Parse("b9890a83-512e-42c1-b033-0a2c310ca2dd");
     private sealed record LargeDerivedCase(string Tab,long Root,long System,long Catalog,double Qty,double Price,double Plan,long Procurement,int Children,string Field);
     private static readonly LargeDerivedCase[] LargeDerivedCases=[
         new("Materials",12664,1249,312,101.2d,410d,160.33d,1666,1,"price"),
