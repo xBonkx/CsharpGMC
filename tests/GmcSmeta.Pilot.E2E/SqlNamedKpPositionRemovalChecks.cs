@@ -11,10 +11,32 @@ internal static class SqlNamedKpPositionRemovalChecks
     private sealed record NativeRow(long Id,long? Parent,int Order,Dictionary<string,SqlWriteValue> Cells);
     private static void Need(bool condition,string context)
     {
-        if(!condition)throw new InvalidOperationException("NAMED_KP_DEL: "+context);
+        if(condition)return;
+        // The outer Pilot deliberately reports exception types only. These
+        // fixed check labels contain no database values or credentials.
+        Console.WriteLine("FAIL NAMED_KP_DEL: "+context);
+        throw new InvalidOperationException("NAMED_KP_DEL: "+context);
     }
 
-    internal static SeedInfo Seed(SqlConnection conn,SqlTransaction tx,string nonce,long contract,long parent)
+    private static T Phase<T>(string phase,Func<T> body)
+    {
+        try{return body();}
+        catch(SqlException error)
+        {
+            Console.WriteLine($"FAIL NAMED_KP_DEL phase={phase} sql_number={error.Number} line={error.LineNumber}");
+            throw;
+        }
+        catch(Exception error)
+        {
+            Console.WriteLine($"FAIL NAMED_KP_DEL phase={phase} error_type={error.GetType().Name}");
+            throw;
+        }
+    }
+
+    internal static SeedInfo Seed(SqlConnection conn,SqlTransaction tx,string nonce,long contract,long parent)=>
+        Phase("seed",()=>SeedCore(conn,tx,nonce,contract,parent));
+
+    private static SeedInfo SeedCore(SqlConnection conn,SqlTransaction tx,string nonce,long contract,long parent)
     {
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
         // Borrow the fixture's reviewed ordinary object/header/section seed;
@@ -27,10 +49,13 @@ internal static class SqlNamedKpPositionRemovalChecks
             UPDATE dbo.positions SET formulas=N'{"qty":"=5+5"}',area_manual=2.5
                 WHERE id=@parent AND [order]=0 AND qty=10;
             IF @@ROWCOUNT<>1 THROW 51007,'Missing exact named KP parent seed',1;
-            UPDATE dbo.positions SET qty=6,purchase_price=3.5,work_price=NULL,area_manual=1.25,
+            -- StageTrash.Create seeds a component with qty=2, price=1,
+            -- work_price=0. The reviewed local formula component requires
+            -- zero native sale and NULL work_price instead.
+            UPDATE dbo.positions SET qty=6,price=0,purchase_price=3.5,work_price=NULL,area_manual=1.25,
                 formulas=N'{ "qty":"=2*3", "purchase_price":"=7/2" }',
                 extra_json=N'{ "imported": true }',note=N'seed exact trailing space ',basis=N'S1-native'
-              WHERE id=@child AND [order]=1 AND parent_id=@parent AND price=0;
+              WHERE id=@child AND [order]=1 AND parent_id=@parent AND qty=2 AND price=1 AND work_price=0;
             IF @@ROWCOUNT<>1 THROW 51007,'Missing exact named KP child seed',1;
             INSERT dbo.positions(system_id,parent_id,name,qty,price,purchase_price,[order],formulas,area_manual,work_price)
                 VALUES(@system,@parent,N'S1 retained sibling',1.5,0,2.25,2,N'{"qty":"=3/2"}',2.125,NULL);
@@ -55,8 +80,9 @@ internal static class SqlNamedKpPositionRemovalChecks
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
         var session=Guid.NewGuid();
         T Await<T>(Task<T> task)=>task.WaitAsync(TimeSpan.FromSeconds(90)).GetAwaiter().GetResult();
+        var phase="capture";
         T Read<T>(Func<SqlConnection,SqlTransaction,CancellationToken,T> read)=>
-            Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,read,default));
+            Phase(phase,()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,read,default)));
 
         // Use the ordinary live SQL estimate reader plus its exact native
         // identity/financial graph, all from one actual Snapshot checkpoint.
@@ -90,8 +116,9 @@ internal static class SqlNamedKpPositionRemovalChecks
             return (checkpoint.Cursor,identity,financial,document,selected,before);
         });
 
-        var prepared=Await(SqlEstimateIdentityCommand.PreparePositionRemovalAsync(cs,basis.identity,basis.financial,
-            basis.document,[basis.selected],basis.Cursor,session));
+        phase="prepare";
+        var prepared=Phase(phase,()=>Await(SqlEstimateIdentityCommand.PreparePositionRemovalAsync(cs,basis.identity,basis.financial,
+            basis.document,[basis.selected],basis.Cursor,session)));
         Need(prepared.Adapter is SqlEstimateIdentityCommand {IsPositionRemoval:true},"native Del writer");
         var command=(SqlEstimateIdentityCommand)prepared.Adapter;
         Need(prepared.Intent.Changes.Count==1 &&
@@ -100,7 +127,8 @@ internal static class SqlNamedKpPositionRemovalChecks
 
         // Exactly the common prepared executor. Never retry an unknown
         // COMMIT or construct an inverse from a missing/foreign receipt.
-        var forward=SqlWriteExecutor.ExecutePrepared(cs,prepared);
+        phase="forward";
+        var forward=Phase(phase,()=>SqlWriteExecutor.ExecutePrepared(cs,prepared));
         VerifyReceipt(prepared.Intent,forward,0);
         RequireJournal(prepared.Intent.OperationId);
         var expected=basis.before.Where(row=>row.Id!=seed.Child).ToArray();
@@ -112,7 +140,8 @@ internal static class SqlNamedKpPositionRemovalChecks
         catch(InvalidOperationException){refusedForeign=true;}
         Need(refusedForeign,"foreign history owner must not create inverse");
         var undo=command.CreateInverse(session,forward,Guid.NewGuid());
-        var inverse=SqlWriteExecutor.Execute(cs,undo.Intent,undo);
+        phase="inverse";
+        var inverse=Phase(phase,()=>SqlWriteExecutor.Execute(cs,undo.Intent,undo));
         VerifyReceipt(undo.Intent,inverse,1);
         RequireJournal(prepared.Intent.OperationId,undo.Intent.OperationId);
         Need(CompareRows(basis.before,Read((conn,tx,ct)=>ReadNative(conn,tx,seed,ct)),compact:false),
