@@ -574,7 +574,9 @@ internal sealed partial class SqlEstimateIdentityCommand
     private IReadOnlyDictionary<long, CatalogDelta> ReadProof(SqlConnection conn, SqlTransaction tx,
         SqlWriteGeneratedIds.RequestIdentity identity, CancellationToken token)
     {
-        var payload = SqlWriteGeneratedIds.ReadPayload(conn, tx, identity, ProofBytes, token)
+        // The identity command always owns a mandatory protected catalog artifact.
+        // Reuse the static, native slot-checked reader for forward, inverse and readback.
+        var payload = SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, identity, ProofBytes, token)
             ?? throw new InvalidDataException("Missing estimate catalog artifact.");
         return DecodeProof(payload, identity);
     }

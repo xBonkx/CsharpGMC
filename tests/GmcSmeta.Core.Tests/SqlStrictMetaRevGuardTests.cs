@@ -66,6 +66,17 @@ public sealed class SqlStrictMetaRevGuardTests
     }
 
     [Fact]
+    public void MandatoryIdentityCatalogReceiptUsesTheStaticReaderInAllThreePhases()
+    {
+        var source=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs");
+        Assert.Contains("SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, identity, ProofBytes, token)",source);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.ReadPayload(conn, tx, identity, ProofBytes, token)",source);
+        Assert.Contains("previous is { } history ? ReadProof(conn, tx, history, default)",source);
+        Assert.Contains("var proof = ReadProof(conn, tx, new(intent), default)",source);
+        Assert.Contains("var proof = ReadProof(conn, tx, new(Intent), token)",source);
+    }
+
+    [Fact]
     public async Task ForeignConnectionIsRejectedBeforeSyncAndAsyncOpen()
     {
         const string nonce = "0123456789abcdef0123456789abcdef";
