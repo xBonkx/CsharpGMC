@@ -127,29 +127,53 @@ internal static partial class RuntimePhysicalInputChecks
         }).ToArray();
         var source=grid.ItemsSource;int submitted=0,attempted=0;long lastEnter=0,lastReturn=0;
         var afterReturn=new List<double>();
-        foreach(var s in samples)
+        // Reuse the optional native Enter/first-symbol probe in Gesture and the
+        // exclusive dispatcher wait buckets from the physical input harness.
+        // Wait application spans have a separate prefix; priority identifies an
+        // execution bucket, not the callback or the cause of an unclassified wait.
+        bool diagnostic=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1";
+        using(var dispatch=diagnostic?new DispatcherWaitPhases(grid.Dispatcher,cpu:true):null)
         {
-            int i=s.Slot.Index-1;
-            long requestedAt=Stopwatch.GetTimestamp();bool ok=false;
-            grid.Dispatcher.Invoke(DispatcherPriority.Input,new Action(()=>
+            if(dispatch is not null)
+                foreach(var sample in samples)dispatch.Prepare(sample);
+            foreach(var s in samples)
             {
-                if(Unsafe()||!ReferenceEquals(source,grid.ItemsSource)){s.Reason="owner_or_unknown_prior";return;}
-                attempted++;long start=Stopwatch.GetTimestamp();s.Attempted=s.Clicked=true;
-                s.QueueMs=Stopwatch.GetElapsedTime(requestedAt,start).TotalMilliseconds;
-                ok=Gesture(grid,targets[i],columns[s.Slot.Field],s,editorReady:()=>{
-                    long ready=Stopwatch.GetTimestamp();s.ClickClean=s.VisibleAtInput=true;
-                    s.InputMs=Stopwatch.GetElapsedTime(start,ready).TotalMilliseconds;
-                    if(lastEnter!=0){s.NextMs=Stopwatch.GetElapsedTime(lastEnter,ready).TotalMilliseconds;
-                        afterReturn.Add(Stopwatch.GetElapsedTime(lastReturn,ready).TotalMilliseconds);}
-                },enterStarting:()=>{s.CommitAttempted=true;lastEnter=Stopwatch.GetTimestamp();});
-                lastReturn=Stopwatch.GetTimestamp();
-            }));
-            if(!ok||Unsafe())break;
-            s.Immediate=true;submitted++;
+                int i=s.Slot.Index-1;
+                using var wait=diagnostic?GridEditInteraction.ObserveInputPhases(grid,
+                    (phase,ms)=>s.ColdEditorPhase("wait_"+phase,ms)):null;
+                long requestedAt=Stopwatch.GetTimestamp();bool ok=false;
+                dispatch?.Begin(s,requestedAt);
+                try
+                {
+                    grid.Dispatcher.Invoke(DispatcherPriority.Input,new Action(()=>
+                    {
+                        dispatch?.End();
+                        wait?.Dispose(); // Gesture installs its own observer, never nest or carry wait spans into Enter.
+                        if(Unsafe()||!ReferenceEquals(source,grid.ItemsSource)){s.Reason="owner_or_unknown_prior";return;}
+                        attempted++;long start=Stopwatch.GetTimestamp();s.Attempted=s.Clicked=true;
+                        s.QueueMs=Stopwatch.GetElapsedTime(requestedAt,start).TotalMilliseconds;
+                        ok=Gesture(grid,targets[i],columns[s.Slot.Field],s,editorReady:()=>{
+                            long ready=Stopwatch.GetTimestamp();s.ClickClean=s.VisibleAtInput=true;
+                            s.InputMs=Stopwatch.GetElapsedTime(start,ready).TotalMilliseconds;
+                            if(lastEnter!=0){s.NextMs=Stopwatch.GetElapsedTime(lastEnter,ready).TotalMilliseconds;
+                                afterReturn.Add(Stopwatch.GetElapsedTime(lastReturn,ready).TotalMilliseconds);}
+                        },enterStarting:()=>{s.CommitAttempted=true;lastEnter=Stopwatch.GetTimestamp();});
+                        lastReturn=Stopwatch.GetTimestamp();
+                    }));
+                }
+                finally{dispatch?.End();}
+                if(!ok||Unsafe())break;
+                s.Immediate=true;submitted++;
+            }
         }
         // No observations of SQL, fixed waits, per-edit logging or test retries
         // artificially separate accepted inputs. Begin post-series evidence now.
-        foreach(var s in samples.Take(attempted))Log("Estimate",s);
+        if(diagnostic)Console.WriteLine("ORDINARY_MIXED_PHASES native_diagnostic=true wait_prefix=wait_ inclusive_application_spans=true no_diagnostic_io_between_inputs=true");
+        foreach(var s in samples.Take(attempted))
+        {
+            Log("Estimate",s);
+            if(diagnostic)DispatcherWaitPhases.Log("Estimate",s);
+        }
         static double Quant(double[] values,double frac)=>values.Length==0?double.NaN:values[(int)Math.Ceiling(values.Length*frac)-1];
         var enter=samples.Where(s=>s.CommitAttempted&&double.IsFinite(s.EnterMs)).Select(s=>s.EnterMs).Order().ToArray();
         var next=samples.Where(s=>double.IsFinite(s.NextMs)).Select(s=>s.NextMs).Order().ToArray();
