@@ -306,6 +306,7 @@ internal static class Program
             return OwnedPnrQuantityChecks.Run(seriesManifest,seriesOutcome=="refuse",sale:seriesRoot=="price",
                 reverse:seriesLayout[0]=='r',twoRoots:seriesLayout.Count(c=>c=='r')==2,oppositeRootField:true,fourWrites:true,fourSequence:seriesLayout);
         if (args is ["--s01-owned-filtered-summary-work-check",var filteredWorkManifest]) return OwnedFilteredSummaryGroupChecks.Run(filteredWorkManifest);
+        if (args is ["--s01-owned-mixed-linked-qty-check",var mixedQtyManifest]) return OwnedMixedLinkedQuantityChecks.Run(mixedQtyManifest);
         if (args is ["--ks-opening-native-linked-systems-check",var ksSystemsManifest]) return OwnedKsOpeningChecks.Run(ksSystemsManifest,linked:true,systems:true);
         if (args is ["--ks-opening-native-linked-check",var ksLinkedManifest]) return OwnedKsOpeningChecks.Run(ksLinkedManifest,linked:true);
         if (args is ["--ks-opening-native-unsigned-check",var ksOpeningManifest]) return OwnedKsOpeningChecks.Run(ksOpeningManifest);
