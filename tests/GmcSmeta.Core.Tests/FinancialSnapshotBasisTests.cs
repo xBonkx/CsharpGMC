@@ -114,19 +114,25 @@ public sealed class FinancialSnapshotBasisTests
     [InlineData(65)]
     public void EstimateCellDecoderPreservesEveryNativeValueAcrossSmallBoundary(int count)
     {
-        var grant=Graph();
+        // Unlike DataTableReader, this existing fixture implements SQL provider string GetChars.
+        static (string[] Names,object?[][] Rows) Script(DataTable table) =>
+            (table.Columns.Cast<DataColumn>().Select(c=>c.ColumnName).ToArray(),
+                table.Rows.Cast<DataRow>().Select(r=>r.ItemArray.Select(v=>v is DBNull?null:v).ToArray()).ToArray());
+        var grant=Graph().Select(Script).ToArray();
         const string names="id,name,unit,system_id,stage_src,parent_id,out_of_kp,qty,price,purchase_price,formulas,work_price,work_sell,work_cost";
         var rows=Enumerable.Range(1,count).Select(i=>new object?[]{(long)i,"P"+i,"u",5L,null,
             i%2==0?1L:null,i%2==0,1.25d,Math.BitIncrement((double)i),null,null,0d,1d,null}).ToArray();
-        grant[2]=Table(names.Split(','),rows);
-        using var packet=new DataTableReader([Identity(1),..grant]);
+        grant[2]=(names.Split(','),rows);
+        using var packet=ScriptedReader.Of([Script(Identity(1)),..grant]);
         var (identity,graph)=SqlFinancialGraphOriginal.DecodeSnapshotBasis(packet,Owner,null,default,estimateCells:true);
-        using var oldReader=new DataTableReader(grant);
+        using var oldReader=ScriptedReader.Of(grant);
         var canonical=SqlLinkedFinancialGraph.Read(Owner,oldReader,null)!;
         Assert.Equal(Owner,identity.ContractId);
         Assert.True(SqlLinkedFinancialGraph.Same(canonical,graph));
         for(int i=1;i<=count;i++)
         {
+            Assert.True(graph.Cells[new(SqlWriteEntity.Position,i,"name")].MatchesNative("P"+i));
+            Assert.True(graph.Cells[new(SqlWriteEntity.Position,i,"unit")].MatchesNative("u"));
             Assert.True(graph.Cells[new(SqlWriteEntity.Position,i,"price")].MatchesNative(Math.BitIncrement((double)i)));
             Assert.True(graph.Cells[new(SqlWriteEntity.Position,i,"parent_id")].MatchesNative(i%2==0?1L:null));
             Assert.Null(graph.Cells[new(SqlWriteEntity.Position,i,"formulas")].Value);
