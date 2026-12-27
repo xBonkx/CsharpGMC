@@ -15,14 +15,23 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TwinHistoryPeerFlag="GMC_INPUT_TWIN_HISTORY_PEER";
-    private static bool HistoryPeerSummary=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag)=="summary";
-    private static string HistoryPeerDb=>HistoryPeerSummary?"GmcSmetaPilot_TxMeasure_20261228SummarySalePeerFixed1":"GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryPeer5";
-    private static string HistoryPeerDeployment=>HistoryPeerSummary?"afdfea307a9c4a1584b8f2c148da7a49":"9629709564004030ab0542057b246ce4";
-    private static Guid HistoryPeerGuid=>HistoryPeerSummary?new("30943c12-8fc5-4ca9-bf27-a5898972e15e"):new("dfa52440-2092-44a5-9779-6e8c43580fca");
-    private static Guid HistoryPeerEpoch=>HistoryPeerSummary?new("325f3473-98f3-43a6-a488-762065219aec"):new("aa0501da-5061-4582-bfc4-03a8950e8e22");
+    private static string? HistoryPeerMode=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag);
+    private static bool HistoryPeerSummary=>HistoryPeerMode=="summary";
+    private sealed record HistoryPeerTarget(string Db,string Deployment,Guid Guid,Guid Epoch);
+    private static HistoryPeerTarget? HistoryPeerFixture()=>HistoryPeerMode switch
+    {
+        "1"=>new("GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryPeer5","9629709564004030ab0542057b246ce4",new("dfa52440-2092-44a5-9779-6e8c43580fca"),new("aa0501da-5061-4582-bfc4-03a8950e8e22")),
+        "summary"=>new("GmcSmetaPilot_TxMeasure_20261228SummarySalePeerFixed1","afdfea307a9c4a1584b8f2c148da7a49",new("30943c12-8fc5-4ca9-bf27-a5898972e15e"),new("325f3473-98f3-43a6-a488-762065219aec")),
+        "materials-regression"=>new("GmcSmetaPilot_TxMeasure_20261228MaterialsSalePeerRegression1","e62065a0e9484068a07687f634e779b5",new("7e0f04c1-19d0-4749-8aed-f8411c1406be"),new("a5d96a9e-f677-498c-826f-9b36eaf5d003")),
+        _=>null
+    };
+    private static string HistoryPeerDb=>HistoryPeerFixture()?.Db??"";
+    private static string HistoryPeerDeployment=>HistoryPeerFixture()?.Deployment??"";
+    private static Guid HistoryPeerGuid=>HistoryPeerFixture()?.Guid??Guid.Empty;
+    private static Guid HistoryPeerEpoch=>HistoryPeerFixture()?.Epoch??Guid.Empty;
     private const long HistoryPeerA=57339,HistoryPeerB=57973;
     private static string HistoryPeerDir=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225","twinSaleHistoryPeer-barriers-"+HistoryPeerGuid.ToString("N"));
-    internal static bool TwinHistoryPeerRequested=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag) is "1" or "summary";
+    internal static bool TwinHistoryPeerRequested=>HistoryPeerFixture() is not null;
 
     internal static void RequireTwinHistoryPeerTarget(SqlConnectionStringBuilder target,Guid guid,string deployment,Guid epoch,int document)
     {
