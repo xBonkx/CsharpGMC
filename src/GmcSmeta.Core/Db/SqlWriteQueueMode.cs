@@ -59,6 +59,8 @@ internal sealed class SqlWriteQueueMode
         var unknown = result.State == SqlWriteExecutionState.Unconfirmed;
         return ContractCellSaveQueue.Receipt.Reject(
             unknown ? "Исход SQL COMMIT требует сверки." :
+                result.State == SqlWriteExecutionState.Rejected && result.ErrorType == nameof(SqlNoteWriteBatchAdapter.NoteSeekPlanUnavailable)
+                    ? SqlNoteWriteBatchAdapter.NoteSeekPlanUnavailable.Explanation :
                 result.State == SqlWriteExecutionState.Rejected && result.SqlErrorNumber == 1205
                     ? "SQL Server отменил операцию из-за взаимоблокировки. Обновите данные и повторите ввод."
                     : "SQL Server отклонил операцию.",

@@ -16,7 +16,7 @@ public sealed class GenericSchema32NoteSqlTests
         const string oldDocument="NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)";
         const string newDocument="NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id) AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)";
         const string oldPosition="NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)";
-        const string newPosition="NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id)";
+        const string newPosition="NOT EXISTS(SELECT 1 FROM dbo.positions ch WITH(FORCESEEK) WHERE ch.parent_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WITH(FORCESEEK) WHERE ch.stage_src=p.id)";
         Assert.Contains(oldDocument,snapshot);
         Assert.Contains(oldPosition,snapshot);
         Assert.Contains(newDocument,write);
@@ -24,9 +24,9 @@ public sealed class GenericSchema32NoteSqlTests
         Assert.Contains("JOIN dbo.positions p WITH(FORCESEEK) ON p.id=requested.position_id",write);
         Assert.EndsWith(" OPTION(FORCE ORDER);",write);
         Assert.DoesNotContain("FORCESEEK",snapshot);
-        // Missing optional incoming indexes on an older deployment must never
-        // yield a novel no-plan error caused by a forced non-PK index seek.
-        Assert.Equal(2,write.Split("FORCESEEK",StringSplitOptions.None).Length);
+        // One selected PK seek and one seek per incoming edge, no index names.
+        // On unsupported schemas the pre-DML proof must not silently scan.
+        Assert.Equal(3,write.Split("FORCESEEK",StringSplitOptions.None).Length - 1);
         if(field=="basis") Assert.Contains("dbo.tags t WITH (HOLDLOCK)",write);
         else Assert.DoesNotContain("HOLDLOCK",write);
         var normalized=write.Replace(newDocument,oldDocument,StringComparison.Ordinal)

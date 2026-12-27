@@ -351,12 +351,11 @@ internal static class SqlPlainPositionRead
         if(!writing) return sql;
         // Both validation and the post-journal native proof use this selected
         // root. Never scan peer positions to locate the requested primary ID.
-        // Separate exact incoming edges so the existing runtime indexes can
-        // be used rather than a disjunctive whole-table scan. Older databases
-        // may lack an edge index: do not make FORCESEEK depend on it. The
-        // reviewed position PK exists; all original eligibility predicates and
-        // shared structure/state/membership/field locks remain unchanged.
+        // Never scan another writer's X-locked position for an incoming edge
+        // after DML. Unnamed seeks allow equivalent indexes; an unsupported
+        // plan is refused by the same predicate in validation BEFORE mutation.
         return SplitIndependentIncomingEdges(sql)
+            .Replace("dbo.positions ch WHERE", "dbo.positions ch WITH(FORCESEEK) WHERE", StringComparison.Ordinal)
             .Replace("JOIN dbo.positions p ON p.id=requested.position_id",
                 "JOIN dbo.positions p WITH(FORCESEEK) ON p.id=requested.position_id",StringComparison.Ordinal)
             .TrimEnd().TrimEnd(';')+" OPTION(FORCE ORDER);";

@@ -88,6 +88,12 @@ internal static class SqlSchema32NoteWriterChecks
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
             tx.Rollback();
         }
+        var noEdgeIndexes = Environment.GetEnvironmentVariable("GMC_S01_SCHEMA32_NOTE_NO_EDGE_INDEXES") == "1";
+        if (noEdgeIndexes && (agreementSubjectFixture || objectArchiveFixture || kpArchiveFixture || materialUnitFixture ||
+            firstReceiptFixture || stageTrashFixture || archivedAttachmentReadOnly || stagedWorkbookFixture ||
+            SqlSchema32ContractHeaderChecks.Enabled || SqlSchema32SystemCreateChecks.Enabled || SqlSchema32MaterialSupplierCreateChecks.Enabled ||
+            noteObservationRow is not null || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE"))))
+            throw new InvalidOperationException("Run the isolated note edge-index diagnostic by itself.");
         var filesFixture = SqlSchema32FileChecks.SeedBeforeSchema32(cs,nonce,conn);
         // Database options are fixture-only and must be applied outside a
         // transaction. The exact catalog name was checked above.
@@ -108,8 +114,7 @@ internal static class SqlSchema32NoteWriterChecks
             // these two leading edge indexes. The original pilot schema lacks
             // them; its post-journal eligibility scan can deadlock on an adjacent
             // writer's clustered page (observed SQL Server 1205). Keep a separate
-            // explicit no-index diagnostic; no production DDL/admission changes.
-            var noEdgeIndexes = Environment.GetEnvironmentVariable("GMC_S01_SCHEMA32_NOTE_NO_EDGE_INDEXES") == "1";
+            // explicit no-index diagnostic; it checks refusal, not successful writes on that shape.
             if (!noEdgeIndexes)
                 Exec("CREATE INDEX ix_positions_parent_id ON dbo.positions(parent_id); " +
                     "CREATE INDEX ix_positions_stage_src ON dbo.positions(stage_src);", tx);
@@ -1355,6 +1360,23 @@ internal static class SqlSchema32NoteWriterChecks
             return results.ToArray();
         }
 
+        void EnableFixtureNotes()
+        {
+            using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            Exec("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=N'fixture32_position_note' AND protocol_version=2;",tx);
+            tx.Commit();
+        }
+        if (noEdgeIndexes)
+        {
+            EnableFixtureNotes();
+            try { SqlSchema32NoteEdgeChecks.Run(cs, nonce, contract, row, epoch, conn, Pass); }
+            finally { SqlWriteProtocolFreeze.FreezeOwnedSchema32Fixture(cs, nonce, epoch); }
+            Check(ReadLegacyRevisionWitness() == rev, "Edge diagnostic changed the legacy revision.");
+            return results.ToArray();
+        }
+
         // A form rule used to validate an editable field must remain stable
         // through the write transaction, but not lock out other writers
         // during the ordinary read-only Snapshot capture.
@@ -1513,13 +1535,7 @@ internal static class SqlSchema32NoteWriterChecks
 
         // Explicit enable of the single reviewed test adapter, not an installer
         // feature and never a production route.
-        using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
-        {
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
-            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
-            Exec("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=N'fixture32_position_note' AND protocol_version=2;",tx);
-            tx.Commit();
-        }
+        EnableFixtureNotes();
         // Exercise the full-owner basis receipt and its exact native inverse.
         SqlNoteWriteBaseline CaptureBasis() => SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
             [(basisDocument,basisRow)],field:"basis",estimateScalarOnly:true).Single();

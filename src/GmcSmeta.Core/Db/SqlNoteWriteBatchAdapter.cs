@@ -193,6 +193,31 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             new(SqlWriteEntity.Position, original.PositionId, original.Field), SqlWriteLockMode.Exclusive);
     }
 
+    // Classified only while reading the pre-DML original, never during write,
+    // terminal proof, journal or COMMIT. 8622 does not by itself prove a missing index.
+    internal sealed class NoteSeekPlanUnavailable(Microsoft.Data.SqlClient.SqlException cause)
+        : InvalidOperationException(Explanation, cause)
+    {
+        internal const string Explanation = "SQL Server не смог построить адресную проверку строки. Правка не записана. " +
+            "Проверьте индексы входящих связей dbo.positions по parent_id и stage_src.";
+    }
+
+    private IReadOnlyList<SqlNoteWriteBaseline> ReadValidationTargets(Microsoft.Data.SqlClient.SqlConnection connection,
+        Microsoft.Data.SqlClient.SqlTransaction transaction, (long ContractId, long PositionId)[] targets,
+        SqlFeedProjectionBudget budget)
+    {
+        if (!originals[0].Schema32Fixture)
+            return SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction, targets);
+        try
+        {
+            return SqlPlainPositionRead.ReadSchema32Notes(connection, transaction, targets, budget: budget, field: field,
+                estimateScalarOnly: originals[0].EstimateScalarOnly, requireUnsignedColor: RequireUnsignedColor);
+        }
+        catch (Microsoft.Data.SqlClient.SqlException error) when (error.Number == 8622 && !originals[0].EstimateScalarOnly &&
+            field is ("note" or "name" or "unit" or "basis"))
+        { throw new NoteSeekPlanUnavailable(error); }
+    }
+
     public void Validate(Microsoft.Data.SqlClient.SqlConnection connection, Microsoft.Data.SqlClient.SqlTransaction transaction,
         SqlWriteIntent intent)
     {
@@ -209,10 +234,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         foreach (var chunk in originals.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
         {
             var targets = chunk.Select(o => (o.ContractId, o.PositionId)).ToArray();
-            var current = originals[0].Schema32Fixture
-                ? SqlPlainPositionRead.ReadSchema32Notes(connection, transaction, targets, budget: budget, field: field,
-                    estimateScalarOnly: originals[0].EstimateScalarOnly, requireUnsignedColor: RequireUnsignedColor)
-                : SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction, targets);
+            var current = ReadValidationTargets(connection, transaction, targets, budget);
             if (current.Count != chunk.Length)
                 throw new SqlWriteDependencyException("Incomplete text original validation.");
             for (var index = 0; index < chunk.Length; index++)
