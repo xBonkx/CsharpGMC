@@ -148,7 +148,7 @@ internal static class MaterialsGridAuditChecks
         Directory.CreateDirectory(TableColumnMenu.TestProfileDirectory);
         var panel=new EstimateMaterialsPanel();
         var grid=(DataGrid)panel.FindName("MaterialsGrid");
-        var window=new Window { Width=860,Height=760,Content=panel,ShowActivated=false,ShowInTaskbar=false,
+        var window=new Window { Width=780,Height=760,Content=panel,ShowActivated=false,ShowInTaskbar=false,
             Left=20,Top=20,WindowStartupLocation=WindowStartupLocation.Manual };
         const string wideMoney="123 456 789 012 345 678 901,23";
         var rows=Enumerable.Range(1,2500).Select(i=>new EstimateView.MaterialsRow
