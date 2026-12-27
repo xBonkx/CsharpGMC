@@ -21,30 +21,40 @@ public partial class EstimateView
             !enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) ||
             !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Note, token))
             return null;
-        var ids = data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary &&
-                cells?.AdditionalText.ContainsKey((p.Id, "cost_color")) != true)
-            .Select(p => p.Id).Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
-        if (ids.Length is < 1 or > SqlFeedSnapshot.MaxLargeRows) return null;
-        var budget = new SqlFeedProjectionBudget();
-        var originals = new Dictionary<long, SqlNoteWriteBaseline>();
-        var missingNotes = new HashSet<long>(); // never fetch customer notes for internal colors
-        try
+        // A work row has a physical cost_color just like a material root.
+        // This scalar owner proof authorizes no supplier or money operation.
+        var candidates = data.Positions.Where(p => p.ParentId is null && !p.IsAreaSummary &&
+            cells?.AdditionalText.ContainsKey((p.Id, "cost_color")) != true);
+        // Keep the former material-only capability if extra work rows exceed
+        // the optional projection budget. Never make an admitted subset look
+        // like the complete selection: Capture checks every selected ID.
+        return Read(candidates) ?? (candidates.Any(p => p.Work) ? Read(candidates.Where(p => !p.Work)) : null);
+
+        MaterialsPalette? Read(IEnumerable<CostMaterialsPosition> rows)
         {
-            foreach (var chunk in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
-                foreach (var pair in SqlPlainPositionRead.ReadSchema32EstimateColors(conn, tx,
-                    chunk.Select(id => ((long)contract, id)).ToArray(), missingNotes, budget, token))
-                {
-                    var color = pair.Color;
-                    if (color.ProtocolEpoch != cursor.ProtocolEpoch || color.ContractId != contract ||
-                        color.NoteOwner is not { Kind: "kp", CompanyId: > 0, AgreementId: null,
-                            BaseContractId: null, StageOf: null, Locked: false } ||
-                        color.ParentId is not null || color.StageSourceId is not null)
-                        continue;
-                    if (!originals.TryAdd(color.PositionId, color)) return null;
-                }
-            return originals.Count == 0 ? null : new(cursor, originals);
+            var ids = rows.Select(p => p.Id).Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
+            if (ids.Length is < 1 or > SqlFeedSnapshot.MaxLargeRows) return null;
+            var budget = new SqlFeedProjectionBudget();
+            var originals = new Dictionary<long, SqlNoteWriteBaseline>();
+            var missingNotes = new HashSet<long>(); // never fetch customer notes for internal colors
+            try
+            {
+                foreach (var chunk in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                    foreach (var pair in SqlPlainPositionRead.ReadSchema32EstimateColors(conn, tx,
+                        chunk.Select(id => ((long)contract, id)).ToArray(), missingNotes, budget, token))
+                    {
+                        var color = pair.Color;
+                        if (color.ProtocolEpoch != cursor.ProtocolEpoch || color.ContractId != contract ||
+                            color.NoteOwner is not { Kind: "kp", CompanyId: > 0, AgreementId: null,
+                                BaseContractId: null, StageOf: null, Locked: false } ||
+                            color.ParentId is not null || color.StageSourceId is not null)
+                            continue;
+                        if (!originals.TryAdd(color.PositionId, color)) return null;
+                    }
+                return originals.Count == 0 ? null : new(cursor, originals);
+            }
+            catch (SqlWriteDependencyException) { return null; }
         }
-        catch (SqlWriteDependencyException) { return null; }
     }
 
     private bool MaterialsColorSelectionReady(long[] ids) =>
@@ -69,12 +79,13 @@ public partial class EstimateView
         var originals = new SqlNoteWriteBaseline[rows.Length];
         for (var i = 0; i < rows.Length; i++)
         {
-            if (rows[i] is not { IsGroup: false, IsSub: false, IsSystemHeader: false, IsWork: false,
-                    Source: { ParentId: null, IsAreaSummary: false, Work: false } source } row ||
-                row.PositionId != source.Id || !remaining.Remove(source.Id) ||
+            if (rows[i] is not { IsGroup: false, IsSub: false, IsSystemHeader: false,
+                    Source: { ParentId: null, IsAreaSummary: false } source } row ||
+                row.PositionId != source.Id || row.IsWork != source.Work || !remaining.Remove(source.Id) ||
                 !_materialsById.TryGetValue(source.Id, out var shown) || !ReferenceEquals(source, shown) ||
                 !palette.Originals.TryGetValue(source.Id, out var native) ||
                 native.ContractId != _contractId || native.ProtocolEpoch != palette.Cursor.ProtocolEpoch ||
+                source.Work && (!native.IsIndependentCompanyRootColor || native.NoteOwner?.CompanyId != _doc.CompanyId) ||
                 native.SystemId != source.SystemId ||
                 !string.Equals(native.Name.Value as string ?? "", source.Name, StringComparison.Ordinal) ||
                 !string.Equals(native.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal) ||

@@ -41,7 +41,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     internal static SqlMaterialSupplierCreateCommand Create(string nonce, SqlMaterialSupplierAbsence original,
         SqlSupplierChoice choice, Guid operation, Guid session)
     {
-        RequireOriginal(nonce, original, companyBatch: true);
+        RequireOriginal(nonce, original, companyBatch: true, allowWork: true);
         if (choice.ProtocolEpoch != original.ProtocolEpoch)
             throw new SqlWriteDependencyException("Изменился справочник поставщиков.");
         return new(nonce, original, new SqlServerSuppliers.Identity(choice.Id, choice.Name), null, operation, session, null, false);
@@ -143,7 +143,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
                 row.OrdinaryRootForm != first.OrdinaryRootForm || row.Locked ||
                 row.MaterialCompanyId != first.MaterialCompanyId || companyBatch && row.LockedBy != first.LockedBy))
             throw new SqlWriteDependencyException("Не подтверждён общий владелец, снимок или поставщик.");
-        foreach (var target in targets) RequireOriginal(nonce, target, companyBatch: companyBatch);
+        foreach (var target in targets) RequireOriginal(nonce, target, companyBatch: companyBatch,
+            allowWork: summaryName is null);
         var group = sameGroups is not null ? SqlCostGroupOriginal.FromOwnedMaterialSupplierGroups(targets, sameGroups) :
             groupKey is { } displayedGroup ? SqlCostGroupOriginal.FromOwnedMaterialSupplierRoots(targets, displayedGroup) : null;
         return new(nonce, first, choice is null ? null : new SqlServerSuppliers.Identity(choice.Id, choice.Name), name,
@@ -155,7 +156,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     internal static SqlMaterialSupplierCreateCommand CreateByName(string nonce, SqlMaterialSupplierAbsence original,
         string name, Guid operation, Guid session)
     {
-        RequireOriginal(nonce, original, companyBatch: true);
+        RequireOriginal(nonce, original, companyBatch: true, allowWork: true);
         return new(nonce, original, null, RequireName(name), operation, session, null, false);
     }
 
@@ -184,18 +185,19 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     // locks and reserves the same five shared keys as first assignment.
     internal const int MaxMaterialsReassignmentPositions = (SqlWriteScopeLocks.MaxDomainRequests - 5) / 7;
 
-    internal static bool CanReassign(SqlProcurementFieldOriginal[] rows, bool wideMaterials = false, bool allowLegal = false) =>
+    internal static bool CanReassign(SqlProcurementFieldOriginal[] rows, bool wideMaterials = false, bool allowLegal = false,
+        bool allowWork = false) =>
         rows.Length > 0 && rows.Length <= (wideMaterials ? MaxMaterialsReassignmentPositions : SqlProcurementFieldCommand.MaxPositions) &&
         rows.Select(r => r.PositionId).Distinct().Count() == rows.Length &&
         rows.Select(r => r.ProcurementId).Distinct().Count() == rows.Length &&
         rows.All(r => r.ContractId == rows[0].ContractId && r.ProtocolEpoch == rows[0].ProtocolEpoch &&
             r.Identity.ObjectId == rows[0].Identity.ObjectId && r.Identity.Form.Equals(rows[0].Identity.Form) &&
             r.MaterialCompanyId == rows[0].MaterialCompanyId && r.LegalOwner == rows[0].LegalOwner && Equals(r.LegalBase, rows[0].LegalBase) &&
-            Eligible(r, allowLegal));
+            Eligible(r, allowLegal, allowWork));
 
-    private static bool Eligible(SqlProcurementFieldOriginal row, bool allowLegal) =>
+    private static bool Eligible(SqlProcurementFieldOriginal row, bool allowLegal, bool allowWork) =>
         row.Field == SqlProcurementField.Supplier && row.Identity.Schema32Fixture &&
-        row.PositionId > 0 && row.Identity.SystemId > 0 && !EstimateStatistics.IsWorkName((string)row.Identity.Name.Value!) &&
+        row.PositionId > 0 && row.Identity.SystemId > 0 && (allowWork || !EstimateStatistics.IsWorkName((string)row.Identity.Name.Value!)) &&
         row.Identity.StageSourceId is null && row.NativeParentId is null && !row.DocumentLocked &&
         (row.LegalOwner is null && row.Identity.Form.Value is ("" or "kp") ||
             allowLegal && SqlProcurementFieldCommand.IsLegalSupplierRoot(row)) &&
@@ -243,7 +245,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     {
         if (groupKey.HasValue && sameGroups is not null) throw new SqlWriteDependencyException("Повторный выбор группы.");
         if (component ? selection.Length != 1 || !CanReassignComponent(selection[0]) :
-                !CanReassign(selection, wideMaterials: true, allowLegal: !summaryLeaves) || (summaryLeaves && selection.Any(row => row.Companion?.Value is not string ||
+                !CanReassign(selection, wideMaterials: true, allowLegal: !summaryLeaves, allowWork: !summaryLeaves) || (summaryLeaves && selection.Any(row => row.Companion?.Value is not string ||
                     row.Identity.ParentId is not null || row.LegalBase is not null || row.LegalOutOfKp == true)))
             throw new SqlWriteDependencyException("Нет подтверждённой закупки для назначения поставщика.");
         var rows = selection.OrderBy(r => r.PositionId).ToArray();
@@ -256,7 +258,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             identity.SystemId, identity.ObjectId, row.NativeParentId, (string)identity.Name.Value!,
             (string)identity.Unit.Value!, row.DocumentLocked, row.DocumentLockedBy, row.DocumentLockedAt)
             { OrdinaryRootForm = (string)identity.Form.Value! };
-        RequireOriginal(nonce, owner, component, legalReassignment: row.LegalOwner is not null);
+        RequireOriginal(nonce, owner, component, legalReassignment: row.LegalOwner is not null,
+            allowWork: !summaryLeaves && !component);
         var group = sameGroups is not null ? SqlCostGroupOriginal.FromOwnedMaterialSuppliers(rows, sameGroups) :
             groupKey is { } displayedGroup ? SqlCostGroupOriginal.FromOwnedMaterialSuppliers(rows, [displayedGroup]) : null;
         if (group is not null && rows.Any(target => !group.Matches(target.Identity.SystemId,
@@ -267,7 +270,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     }
 
     private static void RequireOriginal(string nonce, SqlMaterialSupplierAbsence original, bool component = false,
-        bool legalReassignment = false, bool companyBatch = false)
+        bool legalReassignment = false, bool companyBatch = false, bool allowWork = false)
     {
         var shapeMatches = component
             ? original.ParentId is > 0 && original.ParentId != original.PositionId && !original.Locked
@@ -277,7 +280,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
                 original.ParentId is not null || original.Locked || !string.IsNullOrEmpty(original.LockedBy) || original.LockedAt is not null) ||
             !legalReassignment && original.OrdinaryRootForm is not ("" or "kp") || !shapeMatches ||
             original.ContractId <= 0 || original.ObjectId <= 0 || original.SystemId <= 0 || original.PositionId <= 0 ||
-            EstimateStatistics.IsWorkName(original.Name))
+            !allowWork && EstimateStatistics.IsWorkName(original.Name))
             throw new SqlWriteDependencyException("Нет подтверждённого снимка позиции и поставщика.");
     }
 

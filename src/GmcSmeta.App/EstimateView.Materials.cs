@@ -429,7 +429,7 @@ public partial class EstimateView
             _scopedMaterialsCursor is not { } cursor || _scopedCursor is not { } owner ||
             !cursor.IsCompletedContinuationOf(owner) ||
             _materialsFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
-            row.IsSystemHeader || row.IsWork && field != "cost_note" ||
+            row.IsSystemHeader || row.IsWork && field is not ("cost_note" or "supplier") ||
             row.IsSub && field is not ("unit" or "qty" or "purchase_price" or "cost_price" or "cost_note" or "cost_color" or "supplier") ||
             (visibleRows is null ? MaterialsGrid?.Items.Contains(row) != true : !visibleRows.Contains(row)))
             return null;
@@ -1326,7 +1326,7 @@ public partial class EstimateView
         else if (hasSupplierHeading && _scopedMaterialsSupplier is { Locked: false } headerBasis &&
             _doc is { Kind: "kp", Locked: false, IsStage: false, StageRest: false, BaseContractId: null } &&
             ids.Length > 1 && physicalRows.Length == ids.Length &&
-            physicalRows.All(row => !row.IsGroup && !row.IsSub && !row.IsWork) &&
+            physicalRows.All(row => !row.IsGroup && !row.IsSub) &&
             (headerBasis.CanCreateSupplierRow && _doc.CompanyId is null &&
                 ids.All(id => headerBasis.Absent.TryGetValue(id, out var missing) &&
                     missing is { ParentId: null, OrdinaryRootForm: not null }) ||

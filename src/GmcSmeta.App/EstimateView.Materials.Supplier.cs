@@ -35,6 +35,12 @@ public partial class EstimateView
         if (ids.Length > SqlFeedSnapshot.MaxLargeRows)
             ids = eligible.Where(p => p.ParentId is null).Select(p => p.Id).Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
         var existingIds = ids.Length is >= 1 and <= SqlFeedSnapshot.MaxLargeRows ? ids : [];
+        // Work roots have the same supplier metadata, but never borrow the
+        // material invoice/markup admission from the combined projection.
+        var existingWork = !data.Locked && !cursor.IsPartial
+            ? data.Positions.Where(p => p is { ParentId: null, NativeProcurementId: > 0, Work: true, IsAreaSummary: false })
+                .Select(p => p.Id).Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray() : [];
+        if (existingWork.Length + existingIds.Length > SqlFeedSnapshot.MaxLargeRows) existingWork = [];
         var byId = data.Positions.ToDictionary(p => p.Id);
         bool OrdinaryRootOrComponent(CostMaterialsPosition p) =>
             p.ParentId is null || byId.TryGetValue(p.ParentId.Value, out var root) &&
@@ -46,9 +52,15 @@ public partial class EstimateView
             absentIds = absentEligible.Where(p => p.ParentId is null).Select(p => p.Id)
                 .Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
         var absentCandidates = absentIds.Length is >= 1 and <= SqlFeedSnapshot.MaxLargeRows ? absentIds : [];
+        var absentWork = !data.Locked && !cursor.IsPartial
+            ? data.Positions.Where(p => p is { ParentId: null, NativeProcurementId: null, Supplier.Length: 0,
+                    Work: true, IsAreaSummary: false })
+                .Select(p => p.Id).Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray() : [];
+        if (absentWork.Length + absentCandidates.Length > SqlFeedSnapshot.MaxLargeRows) absentWork = [];
         var fields = data.Locked ? SqlPositionFeedFields.Supplier : SqlPositionFeedFields.Supplier | SqlPositionFeedFields.FactCost;
-        if (existingIds.Length == 0 && absentCandidates.Length == 0 ||
-            !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, token)) return null;
+        if (existingIds.Length == 0 && absentCandidates.Length == 0 && existingWork.Length == 0 && absentWork.Length == 0 ||
+            !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx,
+                existingIds.Length == 0 && absentCandidates.Length == 0 ? SqlPositionFeedFields.Supplier : fields, token)) return null;
         try
         {
             var budget = new SqlFeedProjectionBudget();
@@ -81,15 +93,46 @@ public partial class EstimateView
                 }
             var projectFirstAssignment = !cursor.IsPartial &&
                 enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind);
-            foreach (var batch in absentCandidates.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
-                foreach (var item in SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(
-                    conn, tx, contract, batch, token, budget, projectFirstAssignment,
-                    projectFirstComponentAssignment: projectFirstAssignment, projectFirstCompanyAssignment: projectFirstAssignment && companyFirstHint))
+            void ReadAbsence(IEnumerable<long> targets, SqlFeedProjectionBudget readBudget)
+            {
+                foreach (var batch in targets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                    foreach (var item in SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(
+                        conn, tx, contract, batch, token, readBudget, projectFirstAssignment,
+                        projectFirstComponentAssignment: projectFirstAssignment, projectFirstCompanyAssignment: projectFirstAssignment && companyFirstHint))
+                    {
+                        if (item.ProtocolEpoch != cursor.ProtocolEpoch || item.ContractId != contract ||
+                            !absent.TryAdd(item.PositionId, item))
+                            throw new SqlWriteDependencyException("Изменился исходный состав поставщиков.");
+                    }
+            }
+            if (absentWork.Length == 0) ReadAbsence(absentCandidates, budget);
+            else
+            {
+                var combinedBudget = budget.Fork();
+                try { ReadAbsence(absentCandidates.Concat(absentWork), combinedBudget); budget = combinedBudget; }
+                catch (SqlWriteDependencyException)
                 {
-                    if (item.ProtocolEpoch != cursor.ProtocolEpoch || item.ContractId != contract ||
-                        !absent.TryAdd(item.PositionId, item))
-                        throw new SqlWriteDependencyException("Изменился исходный состав поставщиков.");
+                    absent.Clear();
+                    ReadAbsence(absentCandidates, budget);
                 }
+            }
+            if (existingWork.Length != 0)
+            {
+                try
+                {
+                    var workBudget = budget.Fork();
+                    var work = existingWork.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)
+                        .SelectMany(batch => SqlProcurementFeedProjection.CaptureEligibleOwned(
+                            conn, tx, contract, batch, token, workBudget, SqlPositionFeedFields.Supplier, materialSupplier: true))
+                        .ToArray();
+                    if (work.Any(row => row.ProtocolEpoch != cursor.ProtocolEpoch || row.ContractId != contract ||
+                            row.Field != SqlProcurementField.Supplier || row.NativeParentId is not null || originals.ContainsKey(row.PositionId)) ||
+                        work.Select(row => row.PositionId).Distinct().Count() != work.Length)
+                        throw new SqlWriteDependencyException("Изменился исходный состав поставщиков работ.");
+                    foreach (var row in work) originals.Add(row.PositionId, row);
+                }
+                catch (SqlWriteDependencyException) { /* optional work role; preserve existing material originals */ }
+            }
             if (originals.Count == 0 && absent.Count == 0) return null;
             var canCreate = projectFirstAssignment &&
                 absent.Values.Any(item => item.OrdinaryRootForm is not null);
@@ -117,7 +160,7 @@ public partial class EstimateView
         bool Ordinary(CostMaterialsPosition source) =>
             (source.ParentId is null || _materialsById.TryGetValue(source.ParentId.Value, out var root) &&
                 root.ParentId is null && root.SystemId == source.SystemId) &&
-            !source.Work && !source.IsAreaSummary;
+            (!source.Work || source.ParentId is null) && !source.IsAreaSummary;
         bool Eligible(long id) =>
             _materialsById.TryGetValue(id, out var source) && Ordinary(source) &&
             basis.Originals.TryGetValue(id, out var original) &&
@@ -306,7 +349,7 @@ public partial class EstimateView
                 .Take(SqlProcurementFieldCommand.MaxOwnedPositions + 1).Select(p =>
                 {
                     if (!basis.Locked && !targets.Contains(p.Id) && p.NativeProcurementId is null &&
-                        p.Supplier.Length == 0 && !p.Work && !p.IsAreaSummary && p.ParentId is null &&
+                        p.Supplier.Length == 0 && !p.IsAreaSummary && p.ParentId is null &&
                         basis.Absent.TryGetValue(p.Id, out var absent) &&
                         absent.PositionId == p.Id && absent.SystemId == p.SystemId &&
                         absent.Name == p.Name && absent.Unit == p.Unit)
@@ -316,7 +359,7 @@ public partial class EstimateView
                         absentPeers.Add(absent);
                         return null;
                     }
-                    if (p.NativeProcurementId is not > 0 || p.Work || p.IsAreaSummary || p.ParentId is not null ||
+                    if (p.NativeProcurementId is not > 0 || p.IsAreaSummary || p.ParentId is not null ||
                         !basis.Originals.TryGetValue(p.Id, out var original) || original.ProcurementId != p.NativeProcurementId ||
                         original.Identity.SystemId != p.SystemId || original.Identity.Name.Value is not string name ||
                         original.Identity.Unit.Value is not string unit || name != p.Name || unit != p.Unit ||
@@ -378,7 +421,7 @@ public partial class EstimateView
             rows.Length == 0 || !ids.Any(basis.Absent.ContainsKey)) return false;
         var company = _doc.CompanyId;
         var mixed = ids.Any(basis.Originals.ContainsKey);
-        bool Eligible(CostMaterialsPosition source) => source is { ParentId: null, Work: false, IsAreaSummary: false } &&
+        bool Eligible(CostMaterialsPosition source) => source is { ParentId: null, IsAreaSummary: false } &&
             (source is { NativeProcurementId: null, Supplier.Length: 0, Fact: null } &&
                 basis.Absent.TryGetValue(source.Id, out var absent) &&
                 absent is { ParentId: null, Locked: false, OrdinaryRootForm: "" or "kp" } && absent.MaterialCompanyId == company ||
@@ -387,7 +430,7 @@ public partial class EstimateView
                 existing is { NativeParentId: null, LegalOwner: null, LegalBase: null, LegalOutOfKp: not true, DocumentLocked: false,
                     Identity.StageSourceId: null, Identity.Form.Value: "" or "kp" } && existing.MaterialCompanyId == company);
 
-        if (_materialsMode == "same" && rows.All(row => row is { IsGroup: true, IsSub: false, IsSystemHeader: false, IsWork: false }))
+        if (_materialsMode == "same" && rows.All(row => row is { IsGroup: true, IsSub: false, IsSystemHeader: false }))
         {
             // The common group target proof below checks unfiltered membership;
             // this pass only verifies the native role of every actual member.
@@ -400,7 +443,7 @@ public partial class EstimateView
         }
         if (mixed && _materialsMode != "kp") return false;
         return rows.Length == ids.Length && rows.All(row => row is { IsGroup: false, IsSub: false,
-            IsSystemHeader: false, IsWork: false, HasChildren: false, Source: { } source } &&
+            IsSystemHeader: false, HasChildren: false, Source: { } source } &&
             row.PositionId == source.Id && Eligible(source));
     }
 
@@ -611,7 +654,7 @@ public partial class EstimateView
             row.PositionId == source.Id ? source : null);
         foreach (var source in sources)
         {
-            if (source is not { ParentId: null, IsAreaSummary: false, Work: false } || !remaining.Remove(source.Id)) return null;
+            if (source is not { ParentId: null, IsAreaSummary: false } || !remaining.Remove(source.Id)) return null;
             if (basis.Originals.TryGetValue(source.Id, out var original) && original.MaterialCompanyId == company)
                 existing.Add(original);
             else if (basis.Absent.TryGetValue(source.Id, out var absent) &&
@@ -629,7 +672,7 @@ public partial class EstimateView
             else return null;
         }
         var previous = existing.ToArray();
-        if (remaining.Count != 0 || !SqlMaterialSupplierCreateCommand.CanReassign(previous, wideMaterials: true)) return null;
+        if (remaining.Count != 0 || !SqlMaterialSupplierCreateCommand.CanReassign(previous, wideMaterials: true, allowWork: true)) return null;
         SqlProcurementFieldCommand.SummaryFactWitness[]? facts = null;
         if (companyMixed)
         {
@@ -892,7 +935,7 @@ public partial class EstimateView
             ids.Length is > 0 and <= SqlMaterialSupplierCreateCommand.MaxMaterialsReassignmentPositions &&
             ids.All(basis.Originals.ContainsKey)
             ? ids.Select(id => basis.Originals[id]).ToArray() : null;
-        if (existing is not null && !SqlMaterialSupplierCreateCommand.CanReassign(existing, wideMaterials: true, allowLegal: true)) existing = null;
+        if (existing is not null && !SqlMaterialSupplierCreateCommand.CanReassign(existing, wideMaterials: true, allowLegal: true, allowWork: true)) existing = null;
         var existingComponent = basis.CanReassignByName && !basis.Locked && basis.Directory is not null &&
             _materialsMode is "kp" or "same" && selection is [{ IsGroup: false, IsSub: true }] &&
             ids.Length == 1 && ids[0] == selection[0].PositionId && basis.Originals.ContainsKey(ids[0]) &&

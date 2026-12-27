@@ -52,6 +52,7 @@ public partial class EstimateView
         var session = _scopedSession;
         var contract = _contractId;
         var objectId = _objectId;
+        var visit = _scopedEstimateVisit;
         var desired = !snapshot.Locked;
         using var cancellation = new CancellationTokenSource();
         void LostPage(object sender, RoutedEventArgs e) => cancellation.Cancel();
@@ -59,30 +60,43 @@ public partial class EstimateView
         {
             if (e.NewValue is false) cancellation.Cancel();
         }
+        // A peer refresh can replace the reviewed snapshot without leaving
+        // this page. Such a refusal belongs to this visit, not to the retired
+        // snapshot. Only the exact original owner may submit a write.
+        bool SameVisibleVisit() => !cancellation.IsCancellationRequested &&
+            !_detached && IsLoaded && IsVisible && EstimateTablePanel.IsVisible &&
+            _visibleEstimateMode == "estimate" && visit == _scopedEstimateVisit &&
+            ReferenceEquals(main, Window.GetWindow(this)) &&
+            _scopedReadNonce == nonce && _sqlConnectionString == connection && _scopedSession == session &&
+            _contractId == contract && _objectId == objectId && main.IsCurrentEstimatePage(contract, objectId, this);
         // FIFO handoff can synchronously change WPF state while publishing
         // "Saving…". Recheck the reviewed owner there, without reapplying the
         // idle guards (the handoff has already counted this very write).
-        bool OwnerCurrent() => !cancellation.IsCancellationRequested &&
+        bool OwnerCurrent() => SameVisibleVisit() &&
             ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc) &&
-            ReferenceEquals(main, Window.GetWindow(this)) && ReferenceEquals(cursor, _scopedCursor) &&
-            _scopedReadNonce == nonce && _sqlConnectionString == connection && _scopedSession == session &&
-            _contractId == contract && _objectId == objectId && ScopedContractLockLifecycleCurrent(snapshot);
+            ReferenceEquals(cursor, _scopedCursor) && ScopedContractLockLifecycleCurrent(snapshot);
         bool Current() => OwnerCurrent() && ScopedEstimateReady(snapshot) && CanTransferDocument;
+        void RequireReviewCurrent()
+        {
+            if (!Current()) throw new SqlWriteDependencyException(
+                "Команда не отправлена: смета изменилась или занята сохранением. Откройте «Действия» снова.");
+        }
         _scopedLockOpening = true;
         Unloaded += LostPage;
         EstimateTablePanel.IsVisibleChanged += LostEstimate;
         async Task ReviewAndSubmit(Action ask, Action admitted, Action<PendingCellOutcome> outcome)
         {
-            if (!Current()) return; // the visible notice may synchronously displace this owner
+            RequireReviewCurrent(); // the visible notice may synchronously displace this owner
             // Capture before the explicit modal confirmation; the worker
             // verifies the same displayed estimate and native snapshot.
             var basis = SqlFeedSnapshot.RequireRecoveryBasis(cursor, _scopedFeedCursor) ?? cursor;
             var original = await SqlServerWorkspace.SqlContractLockCommand.CaptureReviewedAsync(
                 connection, nonce, snapshot, document, basis, cancellation.Token);
-            if (!Current()) throw new SqlWriteDependencyException("Смета изменилась. Обновите её.");
+            RequireReviewCurrent();
             ask();
-            if (!Current() || !ConfirmContractLock(desired)) return;
-            if (!Current()) throw new SqlWriteDependencyException("Смета изменилась во время подтверждения.");
+            RequireReviewCurrent();
+            if (!ConfirmContractLock(desired)) return;
+            RequireReviewCurrent();
             var command = SqlServerWorkspace.SqlContractLockCommand.Create(nonce, original, desired,
                 Guid.NewGuid(), session, Environment.UserName, DateTime.Now);
             // Signing/unlocking is an explicit lifecycle barrier, not a cell
@@ -93,7 +107,7 @@ public partial class EstimateView
         }
         try { await ShowContractLockProgressAsync(desired, OwnerCurrent, cancellation.Token, ReviewAndSubmit); }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-        catch (Exception ex) { if (OwnerCurrent()) SetStatus(ex.Message, true); }
+        catch (Exception ex) { if (SameVisibleVisit()) SetStatus(ex.Message, true); }
         finally
         {
             Unloaded -= LostPage;

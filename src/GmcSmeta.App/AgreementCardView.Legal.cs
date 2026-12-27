@@ -120,6 +120,7 @@ public partial class AgreementCardView
         if (_scopedNonce is null && HasUnsavedChanges() || HasUnsavedOwnedSubject(snapshot))
         { StatusText.Text = "Сначала сохраните реквизиты и папку документов."; return; }
         var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "PDF (*.pdf)|*.pdf", Title = "Подписанный договор" };
+        DemoFileDialogPolicy.Apply(dialog);
         if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
         if (!CardSnapshotCurrent(visit, snapshot) || _saving || _loadingCard || _pendingPdf is not null || _ownedLegalCreatePending is not null ||
             _ownedLegalCreateDraft || !HasLegalPdfContext(snapshot) ||

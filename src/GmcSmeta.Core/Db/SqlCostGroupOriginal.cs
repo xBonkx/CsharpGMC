@@ -442,7 +442,7 @@ public sealed class SqlCostGroupOriginal
                 token.ThrowIfCancellationRequested();
                 if (row.ParentId is not null || !Includes(row.Name, row.Unit, row.Supplier))
                     continue;
-                if (row.Work || row.IsAreaSummary || !expected.TryGetValue(row.Id, out var member) || !seen.Add(row.Id))
+                if (row.IsAreaSummary || !expected.TryGetValue(row.Id, out var member) || !seen.Add(row.Id))
                     return false;
                 // The exact current supplier original and the displayed native
                 // row must agree, not merely the supplier name. Older projections

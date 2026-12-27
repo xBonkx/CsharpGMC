@@ -712,6 +712,7 @@ public sealed class AttachmentWindow : Window
         var objectFolder = _objectFolder;
         var dlg = new OpenFileDialog { Multiselect = true, Title = "Добавить вложения",
             Filter = _signedOnly ? "PDF (*.pdf)|*.pdf" : "Все файлы (*.*)|*.*" };
+        DemoFileDialogPolicy.Apply(dlg);
         if (dlg.ShowDialog(this) != true) return;
         if (!CanWrite || !ReferenceEquals(original, _scopedBasis) || revision != _revision) return;
         var selected = dlg.FileNames.ToArray();

@@ -212,6 +212,7 @@ public partial class EstimateView
                     }
                     var picker = new OpenFileDialog { Title = caption + ": загрузить изменения (S-01)",
                         Filter = "Excel (*.xlsx)|*.xlsx", CheckFileExists = true, Multiselect = false };
+                    DemoFileDialogPolicy.Apply(picker);
                     if (picker.ShowDialog(window) != true || !Current()) return;
                     var path = picker.FileName;
                     var (prices,sales,preview,prepared,transportCount) = await Task.Run(() =>

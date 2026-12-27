@@ -72,7 +72,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         if (current.Length < 1 || company is not null && !companyMaterials ||
             groupKey.HasValue && (!wideMaterials || sameGroups is not null) ||
             !FitsCreationScope(current.Length, absent.Length, exactFacts is not null, companyMaterials) ||
-            !CanReassign(current, wideMaterials) || current.Any(row => row.Identity.ParentId is not null ||
+            !CanReassign(current, wideMaterials, allowWork: wideMaterials) || current.Any(row => row.Identity.ParentId is not null ||
                 row.MaterialCompanyId != company || row.LegalBase is not null || row.LegalOutOfKp == true || row.Companion?.Value is not string ||
                 companyMaterials && (row.LegalOwner is not null || row.DocumentLockedBy != current[0].DocumentLockedBy ||
                     row.DocumentLockedAt != current[0].DocumentLockedAt)) ||
@@ -87,7 +87,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
             identity.SystemId, identity.ObjectId, null, (string)identity.Name.Value!, (string)identity.Unit.Value!,
             first.DocumentLocked, first.DocumentLockedBy, first.DocumentLockedAt)
             { OrdinaryRootForm = (string)identity.Form.Value!, MaterialCompanyId = company };
-        RequireOriginal(nonce, owner, companyBatch: companyMaterials);
+        RequireOriginal(nonce, owner, companyBatch: companyMaterials, allowWork: wideMaterials);
         if (choice is not null && (choice.ProtocolEpoch != owner.ProtocolEpoch ||
                 !string.Equals(choice.Name, proposedName, StringComparison.Ordinal)) ||
             absent.Any(row => row.CatalogId is <= 0 ||
@@ -98,7 +98,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
                     row.Original.CompanyCatalog is not { } catalog || !catalog.MatchesNative(row.CatalogId))))
             throw new SqlWriteDependencyException("Поставщик или владелец закупок изменились.");
         var missing = absent.Select(row => row.Original).OrderBy(row => row.PositionId).ToArray();
-        foreach (var target in missing) RequireOriginal(nonce, target, companyBatch: companyMaterials);
+        foreach (var target in missing) RequireOriginal(nonce, target, companyBatch: companyMaterials, allowWork: wideMaterials);
         var group = sameGroups is not null ? SqlCostGroupOriginal.FromOwnedMaterialSupplierGroups(missing, sameGroups, existing) :
             groupKey is { } displayedGroup ? SqlCostGroupOriginal.FromOwnedMaterialSupplierRoots(missing, displayedGroup, existing) : null;
 
