@@ -14,8 +14,8 @@ internal static partial class RuntimePhysicalInputChecks
 {
     internal const string Large27DerivedFlag="GMC_INPUT_LARGE27_DERIVED_IDLE";
     private const int Large27Document=27;
-    private const string Large27DerivedDb="GmcSmetaPilot_TxMeasure_20261228Large27Derived1",Large27DerivedDeployment="72c9d105c7cd4732a2d2510c3aa86443";
-    private static readonly Guid Large27DerivedGuid=Guid.Parse("9afe709a-6faf-4081-8980-4243697348b7"),Large27DerivedEpoch=Guid.Parse("b1a4f261-f252-43f0-ab59-53c549b6967a");
+    private const string Large27DerivedDb="GmcSmetaPilot_TxMeasure_20261228Large27Derived2",Large27DerivedDeployment="22f9e3823fac4dbd9c2255a85fc48420";
+    private static readonly Guid Large27DerivedGuid=Guid.Parse("53f347a2-aaaa-4957-9e32-e70bf8a86bd0"),Large27DerivedEpoch=Guid.Parse("44534412-0489-4239-98e7-7de67d069ffc");
     private sealed record LargeDerivedCase(string Tab,long Root,long System,long Catalog,double Qty,double Price,double Plan,long Procurement,int Children,string Field);
     private static readonly LargeDerivedCase[] LargeDerivedCases=[
         new("Materials",12664,1249,312,101.2d,410d,160.33d,1666,1,"price"),
@@ -195,7 +195,10 @@ internal static partial class RuntimePhysicalInputChecks
                     bool canceled=begun is {Cancel:true}||cellReadOnly;
                     LargeDerivedNeed(exactCell&&canceled&&sample.CommitEvents==0&&history.Length==0&&History("_scopedRedo").SequenceEqual(priorRedo)&&
                         SameNative(before,after)&&after.Journal==before.Journal&&after.Own.SetEquals(before.Own),"refused actual editor, J unchanged and native unchanged not proved");
-                    if(fallback)alternateRefused++;else refused++;if(shown)hints++;
+                    if(fallback)alternateRefused++;else refused++;
+                    if(!fallback&&item.Field=="purchase_price"&&shown&&
+                        hint=="Плановую цену закупки составной позиции м² меняйте в «Смете» после завершения сохранения."&&
+                        (tab=="Summary"?summaryShown:materialShown))hints++;
                     Console.WriteLine($"LARGE27_DERIVED_REFUSAL tab={tab} root={item.Root} field={item.Field} fallback={fallback} native_begin_cancel={begun?.Cancel} cell_readonly={cellReadOnly} displayed_matches_stored={initialStoredDisplay} native_unchanged=True journal_delta=0 hint_visible={shown} hint={System.Text.Json.JsonSerializer.Serialize(hint)} status_visible={statusVisible} status_changed={statusText!=priorStatus} status={System.Text.Json.JsonSerializer.Serialize(statusText)}");
                     return false;
                 }
@@ -236,6 +239,8 @@ internal static partial class RuntimePhysicalInputChecks
                 if(!Attempt(item,item.Tab,false))_=Attempt(item,"Estimate",true);
             var final=Read();LargeDerivedNeed(SameNative(baseline,final)&&final.Journal==2*admitted&&final.Own.SetEquals(journal)&&admitted==4-refused+alternate,
                 "exact final classification/restore with no extra operations");
+            LargeDerivedNeed(refused==2&&alternate==2&&alternateRefused==0&&admitted==4&&final.Journal==8&&hints==2,
+                $"expected two real plan refusals with exact visible guidance and two Estimate alternates; refused={refused} alternate={alternate} alternate_refused={alternateRefused} hints={hints} journal={final.Journal}");
             Console.WriteLine($"PASS LARGE27_DERIVED_CLASSIFICATION primary=4 admitted={4-refused} refused={refused} alternate_estimate_admitted={alternate} alternate_refused={alternateRefused} visible_hints={hints} own_forward_inverse={journal.Count} native_restored=True no_replay=True");
             return 0;
         }
