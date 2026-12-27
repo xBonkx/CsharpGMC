@@ -31,12 +31,29 @@ internal static partial class RuntimePhysicalInputChecks
         {
             if(!condition)throw new InvalidOperationException("FINALQA_GROUP_VIEW "+why);
         }
-        Need(Env(FinalQaViewFlag)=="1"&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Env("GMC_INPUT_PHYSICAL_MIXED")=="1"&&
+        // Alternate mode accepts only the caller's explicit verified fresh-copy manifest.
+        // RuntimeInputBurstChecks already verifies the local server and database GUID
+        // with SqlRuntimeInstallTarget before mounting; match the same identity here.
+        bool fresh=Env(FinalQaViewFlag)=="2";
+        var builder=new SqlConnectionStringBuilder(connection);
+        string viewDatabase=ViewDatabase,viewDeployment=ViewDeployment;
+        Guid viewGuid=ViewGuid,viewEpoch=ViewEpoch;
+        if(fresh)
+        {
+            var manifest=Env("GMC_TWIN_GROUP_MANIFEST").Split('|');
+            Need(manifest.Length==5&&manifest[0].StartsWith("GmcSmetaPilot_TxMeasure_20261228",StringComparison.Ordinal)&&
+                manifest[1]==builder.DataSource&&manifest[3].Length==32,"explicit_fresh_Twin_manifest");
+            if(!Guid.TryParse(manifest[2],out viewGuid)||viewGuid==Guid.Empty||
+               !Guid.TryParse(manifest[4],out viewEpoch)||viewEpoch==Guid.Empty)
+                throw new InvalidOperationException("FINALQA_GROUP_VIEW invalid fresh manifest GUID/epoch");
+            viewDatabase=manifest[0];viewDeployment=manifest[3];
+        }
+        Need((Env(FinalQaViewFlag)=="1"||fresh)&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Env("GMC_INPUT_PHYSICAL_MIXED")=="1"&&
             !Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k=>k.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!allowed.Contains(k)&&Env(k)!="")&&
-            document==20066&&Env("GMC_COST_DOCUMENT")=="20066"&&Env("GMC_COST_DEPLOYMENT")==ViewDeployment&&
-            Guid.TryParse(Env("GMC_INPUT_DATABASE_GUID"),out var guid)&&guid==ViewGuid&&
-            Guid.TryParse(Env("GMC_COST_EPOCH"),out var epoch)&&epoch==ViewEpoch&&
-            new SqlConnectionStringBuilder(connection).InitialCatalog==ViewDatabase&&SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)&&SqlRuntimeAdmission.Active,
+            document==20066&&Env("GMC_COST_DOCUMENT")=="20066"&&Env("GMC_COST_DEPLOYMENT")==viewDeployment&&
+            Guid.TryParse(Env("GMC_INPUT_DATABASE_GUID"),out var guid)&&guid==viewGuid&&
+            Guid.TryParse(Env("GMC_COST_EPOCH"),out var epoch)&&epoch==viewEpoch&&
+            builder.InitialCatalog==viewDatabase&&SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)&&SqlRuntimeAdmission.Active,
             "exact_read_only_disposable_fixture");
         object? State(string key)=>Member(page,key);
         bool Idle()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress;
@@ -56,9 +73,9 @@ internal static partial class RuntimePhysicalInputChecks
             using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,default);
             var original=SqlFinancialGraphOriginal.Capture(conn,tx,document,nonce,estimateCells:true);
-            Need(checkpoint.Cursor.ProtocolEpoch==ViewEpoch&&!checkpoint.Cursor.IsPartial&&
+            Need(checkpoint.Cursor.ProtocolEpoch==viewEpoch&&!checkpoint.Cursor.IsPartial&&
                 original.Identity is {ContractId:20066,ObjectId:10016,Kind:"kp",CompanyId:2,StageOf:null,Locked:false,BaseContractId:null,AgreementId:null}&&
-                original.Identity.ProtocolEpoch==ViewEpoch&&!original.Graph.HasOtherContract,"exact_native_view_owner");
+                original.Identity.ProtocolEpoch==viewEpoch&&!original.Graph.HasOtherContract,"exact_native_view_owner");
             using var cmd=new SqlCommand("""
                 SELECT p.id,p.system_id,p.parent_id,p.[order],p.stage_src,p.out_of_kp
                 FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
@@ -262,6 +279,41 @@ internal static partial class RuntimePhysicalInputChecks
             Need(Tool("NoPriceFilterButton").Visibility==Visibility.Collapsed,"no_missing_price_button_not_applicable");
             Console.WriteLine("FINALQA_GROUP_NO_PRICE not_applicable_no_native_missing_roots");
         }
+        if(fresh)
+        {
+            // Search via the real TextChanged/timer/request slot, never call the filter handler.
+            var query=allRealRoots.First(r=>!string.IsNullOrWhiteSpace(r.Name)).Name;
+            var expectedSearch=new EstimateSearchIndex(originalRows).Match(query).Select(Key).ToArray();
+            Need(expectedSearch.Length>0&&expectedSearch.Length<fullOrder.Length,"actual_selective_search_candidate");
+            clock.Restart();search.Text=query;
+            WaitFor(()=>State("_searchPending") is false&&Idle(),"real_estimate_search");
+            Need(Visible().Select(r=>Key(r.Source)).SequenceEqual(expectedSearch)&&Current(),"search_exact_native_hierarchy");
+            Console.WriteLine($"FINALQA_GROUP_SEARCH ms={clock.Elapsed.TotalMilliseconds:F2} rows={expectedSearch.Length}");
+            search.Text="__TWIN_QA_78a018b9_NO_MATCH__";
+            WaitFor(()=>State("_searchPending") is false&&Idle(),"real_empty_search");
+            Need(Visible().Length==0&&Current(),"search_no_match_exact");
+            search.Text="";
+            WaitFor(()=>State("_searchPending") is false&&Idle(),"real_clear_search");
+            Need(Visible().Select(r=>Key(r.Source)).SequenceEqual(fullOrder)&&Current(),"search_clear_preserves_order");
+
+            // The profile is isolated by RuntimeInputBurstChecks. Use the actual
+            // MenuItem.OnClick path so WPF toggles IsChecked before the handler.
+            Need(EstimateUiSettings.CheckProfileDirectory is not null,"private_column_profile_required");
+            var columns=Open(Tool("EstimateColumnsButton"));
+            var optional=columns.Items.OfType<MenuItem>().Single(i=>i.IsEnabled&&i.IsCheckable&&Equals(i.Header,TableColumnMenu.Title(price)));
+            var clickMenu=typeof(MenuItem).GetMethod("OnClick",BindingFlags.Instance|BindingFlags.NonPublic)!;
+            var originalVisibility=price.Visibility;
+            try
+            {
+                clickMenu.Invoke(optional,null);page.UpdateLayout();
+                Need(price.Visibility!=originalVisibility&&Current(),"actual_optional_column_hidden");
+                clickMenu.Invoke(optional,null);page.UpdateLayout();
+                Need(price.Visibility==originalVisibility&&Current(),"actual_optional_column_restored");
+                Need(columns.Items.OfType<MenuItem>().Any(item=>item.IsCheckable&&!item.IsEnabled),"protected_columns_visible_in_menu");
+            }
+            finally{columns.IsOpen=false;}
+            Console.WriteLine("FINALQA_GROUP_COLUMNS real_toggle_restore=true protected_columns=true");
+        }
         var stale=Open(Tool("GroupButton"));
         var staleType=Modes(stale)[2];
         ((RadioButton)page.FindName("MaterialsModeTab")).IsChecked=true;
@@ -272,6 +324,21 @@ internal static partial class RuntimePhysicalInputChecks
         WaitFor(()=>Equals(State("_visibleEstimateMode"),"estimate")&&Idle()&&State("_scopedCursor") is SqlWriteFeedCursor now&&floor!.IsSameCompletedCheckpoint(now)&&State("_scopedEstimateIdentity") is SqlEstimateIdentityOriginal currentIdentity&&currentIdentity.Owner==identity!.Owner&&History()==0,"return_original_estimate");
         Need(Visible().Select(r=>Key(r.Source)).SequenceEqual(fullOrder)&&doc.Totals==((EstimateDocument)State("_estimate")!).Totals,
             "final_exact_order_and_totals");
+        if(fresh)
+        {
+            foreach(var tab in new[]{("MaterialsModeTab","materials","MaterialsPanel"),
+                ("SummaryModeTab","summary","SummaryPanel"),("TotalsModeTab","totals","TotalsPanel")})
+            {
+                clock.Restart();((RadioButton)page.FindName(tab.Item1)).IsChecked=true;
+                WaitFor(()=>Equals(State("_visibleEstimateMode"),tab.Item2)&&
+                    page.FindName(tab.Item3) is FrameworkElement {IsVisible:true}&&Idle(),"actual_tab_"+tab.Item2);
+                Need(State("_scopedCursor") is SqlWriteFeedCursor observed&&floor!.IsSameCompletedCheckpoint(observed)&&History()==0,"tab_exact_owner_"+tab.Item2);
+                Console.WriteLine($"FINALQA_GROUP_TAB mode={tab.Item2} ms={clock.Elapsed.TotalMilliseconds:F2}");
+            }
+            ((RadioButton)page.FindName("EstimateModeTab")).IsChecked=true;
+            WaitFor(()=>Equals(State("_visibleEstimateMode"),"estimate")&&Idle()&&State("_scopedCursor") is SqlWriteFeedCursor current&&floor!.IsSameCompletedCheckpoint(current),"actual_return_to_estimate");
+            Need(Visible().Select(r=>Key(r.Source)).SequenceEqual(fullOrder)&&History()==0,"all_tabs_return_full_native_order");
+        }
         var final=Read();
         bool nativeSame=final.Journal==0&&final.Applied==0&&final.Unique==0&&final.Cursor.IsSameCompletedCheckpoint(opening.Cursor)&&
             SqlLinkedFinancialGraph.Same(final.Original.Graph,opening.Original.Graph)&&positions.SequenceEqual(final.Positions)&&sections.SequenceEqual(final.Sections)&&
