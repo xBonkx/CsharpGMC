@@ -48,7 +48,7 @@ internal sealed partial class SqlFinancialGraphCommand
         private readonly Indexes indexes;
         private readonly Stage[] stages;
         private readonly Copy[] copies;
-        private readonly IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> native;
+        private readonly IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> membership;
         private readonly SqlWriteValue price,qty,map;
         internal long Position=>root.Position;
         internal AddressedPurchase RootProof=>root;
@@ -58,13 +58,16 @@ internal sealed partial class SqlFinancialGraphCommand
         internal bool FixedOnly=>copies.All(c=>c.EligiblePrice is null);
 
         private AddressedLinkedSale(SqlFinancialGraphOriginal basis,AddressedPurchase root,Indexes indexes,
-            Stage[] stages,Copy[] copies,SqlWriteValue price,SqlWriteValue qty,SqlWriteValue map)
+            Stage[] stages,Copy[] copies,SqlWriteValue price,SqlWriteValue qty,SqlWriteValue map,
+            IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? retainedMembership=null)
         {
             (this.basis,this.root,this.indexes,this.stages,this.copies,this.price,this.qty,this.map)=
                 (basis,root,indexes,stages,copies,price,qty,map);
+            // These private stage/copy witnesses are immutable across the proven scalar
+            // price/map edge. The current root operands are bound separately below.
+            if(retainedMembership is not null){membership=retainedMembership;return;}
             var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
             void Add(SqlWriteEntity entity,long id,string field,SqlWriteValue value)=>cells[new(entity,id,field)]=value;
-            Add(SqlWriteEntity.Position,Position,"price",price);Add(SqlWriteEntity.Position,Position,"qty",qty);
             foreach(var s in stages)
             {
                 Add(SqlWriteEntity.Contract,s.Id,"object_id",s.Object);Add(SqlWriteEntity.Contract,s.Id,"kind",s.Kind);
@@ -79,7 +82,14 @@ internal sealed partial class SqlFinancialGraphCommand
                 Add(SqlWriteEntity.Position,p.Id,"stage_src",p.Source);
                 if(p.EligiblePrice is { } amount) Add(SqlWriteEntity.Position,p.Id,"price",amount);
             }
-            native=new ReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>(cells);
+            membership=new ReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>(cells);
+        }
+
+        private IEnumerable<KeyValuePair<SqlWriteTarget,SqlWriteValue>> NativeCells()
+        {
+            yield return new(new(SqlWriteEntity.Position,Position,"price"),price);
+            yield return new(new(SqlWriteEntity.Position,Position,"qty"),qty);
+            foreach(var pair in membership)yield return pair;
         }
 
         // Worker only. The existing display root proof came from CaptureAll in
@@ -199,7 +209,7 @@ internal sealed partial class SqlFinancialGraphCommand
             if(current.Identity!=basis.Identity || current.FixtureNonce!=basis.FixtureNonce ||
                 !root.MatchesPriceSeriesRoot(current,Position) ||
                 current.AddressedPurchases?.TryGetValue(Position,out var observed)!=true || !root.SameNative(observed) ||
-                native.Any(p=>!current.Graph.Cells.TryGetValue(p.Key,out var value) || !value.Equals(p.Value)))return false;
+                NativeCells().Any(p=>!current.Graph.Cells.TryGetValue(p.Key,out var value) || !value.Equals(p.Value)))return false;
             var topology=current.Graph.LinkedTopology();
             return !topology.Parents.Contains(Position) && !topology.ActPositions.Contains(Position) &&
                 topology.StageHeaders.Select(h=>h.Id).ToHashSet().SetEquals(stages.Select(s=>s.Id)) &&
@@ -210,7 +220,7 @@ internal sealed partial class SqlFinancialGraphCommand
         // ACK. Membership index equality is structural, not matching totals.
         internal AddressedLinkedSale? Rebase(SqlFinancialGraphOriginal current)=>
             FixedOnly && ReferenceEquals(basis.Graph.LinkedTopology(),current.Graph.LinkedTopology()) && MatchesPublished(current)
-                ? new(current,root,indexes,stages,copies,price,qty,map):null;
+                ? new(current,root,indexes,stages,copies,price,qty,map,membership):null;
 
         internal bool CanApply(SqlFinancialGraphOriginal original,SqlLinkedFinancialGraph.Snapshot expected,
             IReadOnlyList<SqlWriteChange> changes,bool inverse)
@@ -231,7 +241,7 @@ internal sealed partial class SqlFinancialGraphCommand
         }
 
         internal IEnumerable<SqlWriteExpectation> Dependencies(IReadOnlySet<SqlWriteTarget> writes) =>
-            root.Dependencies(writes).Concat(native.Where(p=>!writes.Contains(p.Key)).Select(p=>new SqlWriteExpectation(p.Key,p.Value)))
+            root.Dependencies(writes).Concat(NativeCells().Where(p=>!writes.Contains(p.Key)).Select(p=>new SqlWriteExpectation(p.Key,p.Value)))
                 // Unique fields plus the exact membership/absence witnesses encode
                 // the scope in the immutable intent, even for an empty range.
                 .Append(new(new(SqlWriteEntity.Position,Position,"linked_sale_complete_membership"),
@@ -251,10 +261,11 @@ internal sealed partial class SqlFinancialGraphCommand
             // Reuse the root's existing owner/membership/identity scopes;
             // the extra shared stage/copy membership blocks only structural
             // changes, while price/formula exclusivity stays on the root.
+            var fields=NativeCells().Select(pair=>pair.Key);
             var requests=root.Scope(writes).Requests
                 .Concat(writes.Select(t=>SqlPlainPositionRead.FieldScope(t,SqlWriteLockMode.Exclusive)))
-                .Concat(native.Keys.Where(t=>!writes.Contains(t)).Select(t=>SqlPlainPositionRead.FieldScope(t,SqlWriteLockMode.Shared)))
-                .Concat(native.Keys.Select(t=>(t.Entity,t.Id)).Distinct().SelectMany(k=>
+                .Concat(fields.Where(t=>!writes.Contains(t)).Select(t=>SqlPlainPositionRead.FieldScope(t,SqlWriteLockMode.Shared)))
+                .Concat(fields.Select(t=>(t.Entity,t.Id)).Distinct().SelectMany(k=>
                     new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Identity,SqlWriteScopeRole.Membership,SqlWriteScopeRole.Structure}
                         .Select(role=>new SqlWriteScopeRequest(new(k.Entity,k.Id,role),SqlWriteLockMode.Shared))));
             var plan=new SqlWriteScopePlan(requests,estimateColorSelection:false,financialSelection:true);
@@ -265,6 +276,6 @@ internal sealed partial class SqlFinancialGraphCommand
         internal AddressedLinkedSale Advance(SqlLinkedFinancialGraph.Snapshot expected)=>
             new(basis with {Graph=expected},root.AdvancePriceSeriesRoot(expected),indexes,stages,copies,
                 expected.Cells[new(SqlWriteEntity.Position,Position,"price")],qty,
-                expected.Cells[new(SqlWriteEntity.Position,Position,"formulas")]);
+                expected.Cells[new(SqlWriteEntity.Position,Position,"formulas")],membership);
     }
 }

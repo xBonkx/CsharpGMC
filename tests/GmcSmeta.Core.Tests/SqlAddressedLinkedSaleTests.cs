@@ -237,6 +237,48 @@ public sealed class SqlAddressedLinkedSaleTests
     }
 
     [Fact]
+    public void FixedSeriesPostimageRebaseAndOwnInverseShareOnlyStructuralWitnesses()
+    {
+        var basis=Basis();var cells=basis.Graph.Cells.ToDictionary();
+        foreach(var key in cells.Keys.Where(k=>k.Entity==SqlWriteEntity.Position && k.Id is 110 or 120).ToArray())
+            cells.Remove(key);
+        // Maximal fixed-only slice: 3 stage headers, 64 copies (two distinct systems).
+        var exemplar=cells.Where(p=>p.Key.Entity==SqlWriteEntity.Position && p.Key.Id==130).ToArray();
+        for(long id=1000;id<1062;id++)
+            foreach(var pair in exemplar)cells[P(id,pair.Key.Field)]=pair.Value;
+        basis=basis with {Graph=new(1,cells)};
+        var session=Guid.NewGuid();
+        var command=SqlFinancialGraphCommand.CreateAddressedLinkedSaleOrFull(basis,Indexes(),10,"8",Guid.NewGuid(),session);
+        var inverse=command.CreateInverse(session,Confirm(command),Guid.NewGuid());
+        var redo=inverse.CreateInverse(session,Confirm(inverse),Guid.NewGuid());
+        static SqlFinancialGraphCommand.AddressedLinkedSale Proof(SqlFinancialGraphCommand c)=>
+            Assert.IsType<SqlFinancialGraphCommand.AddressedLinkedSale>(typeof(SqlFinancialGraphCommand)
+                .GetField("addressedLinkedSale",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(c));
+        static IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> Members(SqlFinancialGraphCommand.AddressedLinkedSale p)=>
+            Assert.IsAssignableFrom<IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>>(p.GetType()
+                .GetField("membership",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(p));
+        var before=Proof(command);var post=Proof(inverse);var restored=Proof(redo);
+        Assert.True(before.FixedOnly);
+        var shared=Members(before);
+        Assert.Equal(276,shared.Count); // 3*6 + 64*4 + 2 system owners
+        Assert.Same(shared,Members(post));Assert.Same(shared,Members(restored));
+        Assert.False(shared.ContainsKey(P(10)));Assert.False(shared.ContainsKey(P(10,"qty")));
+        var published=basis with {Graph=command.ExpectedGraph};
+        Assert.True(before.MatchesPublished(basis));Assert.False(before.MatchesPublished(published));
+        Assert.True(post.MatchesPublished(published));Assert.False(post.MatchesPublished(basis));
+        Assert.True(restored.MatchesPublished(basis));Assert.True(SqlLinkedFinancialGraph.Same(basis.Graph,inverse.ExpectedGraph));
+        var peer=published with {Graph=published.Graph.ProjectCell(new(P(20),V(7d),V(9d)))};
+        var rebased=post.Rebase(peer);
+        Assert.NotNull(rebased);Assert.Same(shared,Members(rebased!));
+        Assert.Null(post.Rebase(published with {Graph=published.Graph.ProjectCell(new(P(10,"qty"),V(2d),V(3d)))}));
+        var stale=published.Graph.Cells.ToDictionary();
+        stale[P(1061,"parent_id")]=V(999L);
+        Assert.False(post.MatchesPublished(published with {Graph=new(1,stale)}));
+        stale=published.Graph.Cells.ToDictionary();stale[new(SqlWriteEntity.Contract,4,"locked")]=V(false);
+        Assert.False(post.MatchesPublished(published with {Graph=new(1,stale)}));
+    }
+
+    [Fact]
     public void LinkedTopologyIsReusedOnlyAcrossExactNumericOrMapEdges()
     {
         var basis=Basis();var graph=basis.Graph;
