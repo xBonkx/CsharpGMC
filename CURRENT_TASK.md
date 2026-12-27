@@ -1,5 +1,7 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 13:24 - Четвёртый проход A1901–A1904, final Release 0/599, Core 241/241, actual final WPF/SQL new-name Save/Undo/Redo и ordinary mixed Save/Undo PASS. 2508 bounded absence и sparse 10k Core PASS. СМР group FIFO candidate excluded: strict v3 both common gates true, first Enter 44.45ms, physical held SQL wait not reached, journal0, second not proven. [S1_START](docs/S1_START.md). Релиз не выпускался.
+
 - 27.12 12:51 - Третий проход A1897–A1900 + native Del A1896. Final Release 0/599, Core 274/274, четыре WPF+SQL supplier Save/Undo PASS, KS/Totals/linked controlled PASS, native Del own receipt/inverse PASS. Broad StageTrash RED (InvalidOperationException, отдельная диагностика); СМР 2508 RED (supplierAbsences cap 2500, A own inverse restored, B refused); исключена из push, следующий exact fixture 2500. [Очередь](docs/S1_START.md). Релиз не выпускался.
 
 - 27.12 12:41 — по поручению владельца только исправление Сводной C01/C03/C10: [A1877](docs/S1_ACCEPT_A1000.md#s01-accept-a1877), непрерывный viewport-fit и ручное предпочтение одновременно; 21 синтетическая проверка. Остальные проходы на паузе, Windows 1920 отдельно.

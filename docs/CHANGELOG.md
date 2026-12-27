@@ -1,3 +1,10 @@
+## S-01 - 27.12 - Четвёртая пачка: новое имя, смешанная выборка, bounded evidence, sparse projection
+
+- A1901: company first new-name через декоративную шапку, existing typed directory creation/receipt/Undo/Redo. Strict WPF+SQL fresh ba4e5fdb 5→8 и final rebased bef74ff0 6→9, exact one directory ID, two generated procurement IDs, untouched peer; own Undo/Redo, no replay after earlier harness read stall.
+- A1902: ordinary mixed existing+absent через шапку, existing capture and atomic mixed writer, exact catalog/retained source and full raw selection. Live strict cd002c9e 6→8 and final bef74ff0 9→11, generated procurement retired on own Undo, peer unchanged. Company mixed explicitly refused. Four previous live scenarios also PASS.
+- A1903: 2508 Core native evidence, unchanged cap 2500, retained exact 2498 after late children, omitted keys never imply absence. A1904: direct accepted Materials row pairs, 20000→0 extra row visits on 10k; 5 targeted parity cases, existing fallback preserved.
+- №02.4 HOLD: v2 2500 fixture lacked supplier-create; v3 exact manifest 48, supplier evidence2500, both common gates true, A accepted 44.45ms; actual held SQL wait not reached in test's 3s window, journal0, B not attempted. Excluded FIFO and v3 test commits from main. Next fresh diagnostic: exact holder/worker wait, statement offsets, prepare/dispatch; no replay. Arbitrary beyond-cap addressed proof separate.
+- Rebased external 243e63cbf phase menu without conflicts. Final Windows Release 0 errors/599 warnings; Core 241/241, final strict WPF both new scenarios PASS; product +112/−42. Broader StageTrash RED separate (Create→Applied failure; provider command ~30.04s, exact SQL number pending). No release/version.
 ## S-01 - 27.12 - Третья пачка: поставщики, КС-2, Итоги, проверки Del/linked text
 
 - A1897: обычный КП и КП компании, существующие поставщики через декоративную шапку. Четыре действительных strict WPF+SQL сценария на двух свежих LocalDB PASS, финальный GmcSqlConcur_82bd895a: журнал 5→7→9→11→13, exact native peers, own Save/Undo и header-only negative.

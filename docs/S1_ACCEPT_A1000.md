@@ -3299,3 +3299,19 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1900"></a>
 
 - [ ] **A1900 Linked КП, независимые name/unit до ACK - controlled WPF PASS.** Тест только существующего no-copy A1809 общего FIFO: 2 независимых Enter до первой квитанции, 2 exact typed receipts/2 own inverses; rejected/unknown хвост не отправлен, ввод сохранён, конфликт/подпись отказаны. SQL delegate controlled, не реальный SQL; wider linked/copy/group shape и физическая скорость отдельно.
+
+<a id="s01-accept-a1901"></a>
+
+- [ ] **A1901 Материалы: первое назначение нового поставщика в КП компании - CODE READY.** Два и более независимых корня, ungrouped, exact owner/lock/absence, существующий CreateBatchByName + protected directory resolution + static generated receipt. Unknown supplier ID допускается только forward before creation; terminal/Undo/Redo точный ID/name. Fresh strict WPF+SQL GmcSqlConcur_ba4e5fdb PASS: две generated procurements, собственные Save/Undo/Redo журнал 5→8, supplier ID3 retained, старые generated IDs retired, untouched peer. Финальный rebased GmcSqlConcur_bef74ff0 6→9 PASS. Предыдущий stalled harness read: confirmed save only, no replay. Mixed company, linked/component и физическое время отдельно.
+
+<a id="s01-accept-a1902"></a>
+
+- [ ] **A1902 Материалы: ordinary mixed selection через декоративную шапку - CODE READY.** Existing + absent физические строки, exact markup/catalog and full raw selection; existing CaptureMixedMaterialsSupplier→AssignSummaryMixed atomic command, company mixed запрещён. Actual strict WPF+SQL GmcSqlConcur_cd002c9e PASS, journal 6→8: existing native fields/source retained except supplier, generated procurement ID398 removed by own Undo, peer unchanged. Старые четыре сценария 8→16 также PASS. Финальный rebased GmcSqlConcur_bef74ff0 9→11 PASS, generated ID402 retired. Large/linked/components отдельно.
+
+<a id="s01-accept-a1903"></a>
+
+- [ ] **A1903 Большая Сводная: не терять уже доказанные supplier absence - CODE READY.** Bounded 2500 exact per-ID witnesses сохраняются при overflow без повышения cap; полный scan roots/systems/components продолжается, late hidden/unpriced/out_of_kp child удаляет parent witness. Omitted key never means absence. Core 2508 raw rows: 2500 retained then two exclusions→2498, 3 child cases, exact covered group allowed, beyond-cap refused. Arbitrary selected group over cap must get addressed native same-checkpoint evidence; live separate.
+
+<a id="s01-accept-a1904"></a>
+
+- [ ] **A1904 Материалы: переиспользовать точные строки из accepted money projection - CODE READY.** Common CostRowPreview.MapSelected returns before/actual refs after equality/native check. Direct image avoids two additional N scans (10000 rows 20000→0 extra visits), keeps untouched native refs; facts/prefix/complex fallback retained. 5 Core cases forward/inverse, equal-display differing native bits, duplicate/refusal/no-op PASS. Actual SQL ACK and physical speed separate.
