@@ -300,7 +300,8 @@ public partial class EstimateView : UserControl
 
     private bool SetDocument(EstimateDocument est, DocRow metadata, DocRow? stageParent,
         long request, long visit, CancellationToken token, List<EditableEstimateRow>? initialRows = null,
-        EstimateLoad? scopedInsert = null, EstimateRowViewIndex.InitialProjection? initialProjection = null)
+        EstimateLoad? scopedInsert = null, EstimateRowViewIndex.InitialProjection? initialProjection = null,
+        bool scopedCreatedSystemFocus = false)
     {
         RetireAcceptedCellTab();
         var focusCursor = _scopedCursor;
@@ -381,11 +382,19 @@ public partial class EstimateView : UserControl
             !token.IsCancellationRequested && visit == _scopedEstimateVisit &&
             ReferenceEquals(est, _estimate) && ReferenceEquals(focusCursor, _scopedCursor) &&
             MeetsScopedEstimateReadFloor(focusCursor));
-        if (selected is not null && EstimateGrid.Items.Contains(selected) && FocusOwnerCurrent() && !HasActiveEstimateEdit())
+        if (selected is not null && EstimateGrid.Items.Contains(selected) && FocusOwnerCurrent() && !HasActiveEstimateEdit() &&
+            (!scopedCreatedSystemFocus || ScopedInsertEditorMayFocus))
         {
             if (!ReferenceEquals(EstimateGrid.SelectedItem, selected) &&
                 (focusSystem is not null || selectedId != focusId || !EstimateGrid.SelectedItems.Contains(selected)))
                 EstimateGrid.SelectedItem = selected;
+            // The verified new heading must be the current cell as well as
+            // the selected row. Insert uses that exact keyboard anchor.
+            if (scopedCreatedSystemFocus && focusSystem is int createdSystem &&
+                scopedInsert?.CreatedSystem?.Id == createdSystem && selected.IsSystem &&
+                ReferenceEquals(EstimateGrid.SelectedItem,selected) && EstimateGrid.SelectedItems.Count == 1 &&
+                FocusOwnerCurrent() && ScopedInsertEditorMayFocus)
+                GridSelectionScope.RestoreCurrentCell(EstimateGrid,selected,NameColumn);
             if (focusSystem is not null || selectedId != focusId)
             {
                 var focusCell = EstimateGrid.CurrentCell;
@@ -395,7 +404,7 @@ public partial class EstimateView : UserControl
                     // A queued focus request must not steal focus or edit a row
                     // after navigation, another reload, or a new cell/editor on the same row.
                     bool FocusCurrent() => !_detached && EstimateGrid.IsVisible && !HasActiveEstimateEdit() &&
-                        (insertedFocus is null || ScopedInsertEditorMayFocus) && EstimateGrid.CurrentCell.Equals(focusCell) &&
+                        (insertedFocus is null && !scopedCreatedSystemFocus || ScopedInsertEditorMayFocus) && EstimateGrid.CurrentCell.Equals(focusCell) &&
                         (!focusCell.IsValid || EstimateGrid.Columns.Contains(focusCell.Column)) &&
                         ReferenceEquals(EstimateGrid.SelectedItem, selected) &&
                         EstimateGrid.Items.Contains(selected) && FocusOwnerCurrent();
@@ -2464,7 +2473,7 @@ public partial class EstimateView : UserControl
                 _serverConflict = identityChanged;
                 if (identityChanged) IsEnabled = false;
                 var firstLoad = _estimate is null;
-                if (loaded.ScopedCursor is not null)
+                var scopedCreatedSystemFocus = loaded.ScopedCursor is not null &&
                     PrepareScopedCreatedSystemSelection(loaded, scopedContinuation);
                 // A rebind can synchronously navigate or start a replacement
                 // reload. The same document's projection may already be bound,
@@ -2497,7 +2506,7 @@ public partial class EstimateView : UserControl
                 using (StartupTrace.Measure("estimate_ui_publish"))
                     rowsPublished = SetDocument(loaded.Estimate, metadata, loaded.StageParent,
                         request, _initialEstimateOpening?.Visit ?? visit, token, firstLoad ? initialRows : null, scopedContinuation ? loaded : null,
-                        useInitialProjection ? initialProjection : null);
+                        useInitialProjection ? initialProjection : null, scopedCreatedSystemFocus);
                 StartupTrace.Mark("estimate_publish_end");
                 if (!rowsPublished)
                 {

@@ -49,6 +49,7 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var window = Window.GetWindow(this);
         var selected = EstimateGrid.SelectedItem as EditableEstimateRow;
+        var selectedColumn = EstimateGrid.CurrentCell.Column;
         var anchorRow = selected ?? (subsection ? ScopedSubsectionFallback() : null);
         var selectedSource = anchorRow?.Source;
         long? anchor = selectedSource?.SystemId;
@@ -107,6 +108,10 @@ public partial class EstimateView
                     false,"",submittedName.Trim(),"",0,0,0,null,false,"") { SystemId = local, ParentSystemId = parent })
                     { IsPendingInsert = true, DisplayNum = "…" };
                 displayedDraft = draft;
+                // Pin the original selection before the collection Add can
+                // synchronously move WPF's current item (especially an empty КП).
+                // This projection only runs after the exact FIFO admission.
+                CaptureScopedInsertFocus(command.Intent.OperationId, visit, draft);
                 return (index, draft);
             });
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
@@ -114,12 +119,44 @@ public partial class EstimateView
                 displayAccepted: () =>
                 {
                     display.Begin();
-                    if (OwnerBeforeAdmission()) CaptureScopedInsertFocus(command.Intent.OperationId, visit, displayedDraft);
+                    if (!OwnerBeforeAdmission()) return;
+                    if (displayedDraft is not { } draft)
+                    {
+                        CaptureScopedInsertFocus(command.Intent.OperationId, visit);
+                        return;
+                    }
+                    var source = EstimateGrid.ItemsSource;
+                    bool FocusOwner() => SameOwner() && visit == _scopedEstimateVisit && !_serverConflict &&
+                        ReferenceEquals(window, Window.GetWindow(this)) && ReferenceEquals(source, EstimateGrid.ItemsSource) &&
+                        _scopedInsertFocus?.Operation == command.Intent.OperationId && ScopedInsertEditorMayFocus &&
+                        GridSelectionScope.IsCurrentRow(EstimateGrid,draft);
+                    // This is a read-only local heading, not a SQL system ID.
+                    // Transfer both selection and keyboard cell only within
+                    // this accepted visit; a later selection owns itself.
+                    if (!FocusOwner() || !GridSelectionScope.SelectSingleRow(EstimateGrid,draft) || !FocusOwner() ||
+                        EstimateGrid.SelectedItems.Count != 1 || !ReferenceEquals(EstimateGrid.SelectedItem,draft) ||
+                        !GridSelectionScope.RestoreCurrentCell(EstimateGrid,draft,NameColumn) || !FocusOwner() ||
+                        !ReferenceEquals(EstimateGrid.CurrentCell.Item,draft) || !ReferenceEquals(EstimateGrid.SelectedItem,draft)) return;
+                    EstimateGrid.ScrollIntoView(draft,NameColumn);
                 }, cellOutcome: outcome =>
                 {
+                    // A rejected heading can restore its original real anchor,
+                    // but only if the user was still on this exact local draft.
+                    var source = EstimateGrid.ItemsSource;
+                    bool RestoreOwner() => SameOwner() && visit == _scopedEstimateVisit &&
+                        ReferenceEquals(window, Window.GetWindow(this)) && ReferenceEquals(source, EstimateGrid.ItemsSource) &&
+                        ScopedInsertEditorMayFocus;
+                    var restore = outcome != PendingCellOutcome.Confirmed && displayedDraft is { } draft &&
+                        selected is not null && RestoreOwner() && EstimateGrid.SelectedItems.Count == 1 &&
+                        ReferenceEquals(EstimateGrid.SelectedItem,draft) && ReferenceEquals(EstimateGrid.CurrentCell.Item,draft);
                     if (outcome != PendingCellOutcome.Confirmed && _scopedInsertFocus?.Operation == command.Intent.OperationId)
                         _scopedInsertFocus = null;
                     display.Settle(outcome);
+                    if (restore && RestoreOwner() && selected is not null &&
+                        (EstimateGrid.SelectedItem is null || ReferenceEquals(EstimateGrid.SelectedItem,selected)) &&
+                        GridSelectionScope.SelectSingleRow(EstimateGrid,selected) && RestoreOwner() &&
+                        ReferenceEquals(EstimateGrid.SelectedItem,selected) && EstimateGrid.SelectedItems.Count == 1)
+                        GridSelectionScope.RestoreCurrentCell(EstimateGrid,selected,selectedColumn);
                 });
         }
         catch (Exception ex)
@@ -142,7 +179,7 @@ public partial class EstimateView
             ReferenceEquals(document, Document) && ReferenceEquals(receipt, Receipt) && Receipt.OperationId == operation;
     }
 
-    private void PrepareScopedCreatedSystemSelection(EstimateLoad loaded, bool continuous)
+    private bool PrepareScopedCreatedSystemSelection(EstimateLoad loaded, bool continuous)
     {
         if (!continuous || _serverConflict || loaded.CreatedSystem is not { } proof ||
             proof.Id is <= 0 or > int.MaxValue ||
@@ -152,9 +189,10 @@ public partial class EstimateView
             command.FixtureNonce != _scopedReadNonce || loaded.ScopedCursor?.ProtocolEpoch != command.Intent.ProtocolEpoch ||
             loaded.Estimate?.ContractId != _contractId || !pending.HistoryOwnerCurrent ||
             !TakeScopedInsertFocus(pending.Command.Intent.OperationId))
-            return;
+            return false;
         _focusSystemAfterReload = (int)proof.Id;
         _focusAfterReload = null;
         _editAfterReload = false;
+        return true;
     }
 }

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
@@ -328,10 +329,27 @@ public partial class ContractDialog : Window
 
         var kind = SelectedKind();
         var copyFrom = _isNew && CopyRadio.IsChecked == true ? SelectedId(SourceCombo) : null;
-        Result = new ContractDialogResult(kind, _preserveLegacyLegalMetadata && kind=="main" && _legacyLegalMetadata is { } original ? original.Number : NumberBox.Text.Trim(),
+        var result = new ContractDialogResult(kind, _preserveLegacyLegalMetadata && kind=="main" && _legacyLegalMetadata is { } original ? original.Number : NumberBox.Text.Trim(),
             _preserveLegacyLegalMetadata && kind=="main" && _legacyLegalMetadata is { } originalDate ? originalDate.Date : date, NameBox.Text.Trim(),
             _preserveLegacyLegalMetadata && kind=="main" && _legacyLegalMetadata is { } originalCompany ? originalCompany.Company : SelectedId(CompanyCombo), kind == "dop" ? SelectedId(BaseCombo) : null,
             vat, NoteBox.Text, (TagCombo.SelectedItem as TagItem)?.Key ?? "", copyFrom) { AgreementId = kind == "main" && LegalAgreementCombo.SelectedValue is long agreementId ? agreementId : null, AnnexNumber = kind == "main" ? LegalAnnexNumberBox.Text.Trim() : "" };
+        if (_isNew)
+        {
+            try
+            {
+                // The actual creation/copy writers use this same pure validation.
+                // A rejected input must not close the dialog and discard its draft.
+                _ = WorkspaceInputPolicy.ValidateContract(new SqlServerWorkspace.NewContractData(result.Kind,
+                    result.Number, result.Date, result.Name, result.CompanyId, result.BaseContractId)
+                    { AgreementId = result.AgreementId, AnnexNumber = result.AnnexNumber });
+            }
+            catch (ArgumentException ex)
+            {
+                MessageBox.Show(this, ex.Message, "Реквизиты", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+        }
+        Result = result;
         DialogResult = true;
     }
 

@@ -55,6 +55,7 @@ public sealed class AttachmentWindow : Window
     private readonly Func<bool>? _legacyAdmission;
     private readonly Func<bool>? _readAdmission;
     private readonly SqlWriteFeedCursor? _scopedLaunchCursor;
+    private readonly Func<SqlWriteFeedCursor?>? _scopedReadFloor;
     private SqlServerAttachments.ScopedSnapshot? _scopedBasis;
     private SqlWriteFeedCursor? _scopedObservedCursor;
     private readonly Guid _writeSession = Guid.NewGuid();
@@ -99,7 +100,8 @@ public sealed class AttachmentWindow : Window
 
     internal AttachmentWindow(string connectionString, long contractId, string contractTitle, bool signedOnly,
         string? ownedSchema32Nonce, long? expectedObjectId = null, SqlWriteFeedCursor? displayed = null,
-        Func<bool>? legacyAdmission = null, bool pinnedReadOnly = false, Func<bool>? readAdmission = null)
+        Func<bool>? legacyAdmission = null, bool pinnedReadOnly = false, Func<bool>? readAdmission = null,
+        Func<SqlWriteFeedCursor?>? scopedReadFloor = null)
     {
         if (ownedSchema32Nonce is not null)
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedSchema32Nonce);
@@ -107,6 +109,7 @@ public sealed class AttachmentWindow : Window
         _legacyAdmission = legacyAdmission;
         _readAdmission = readAdmission;
         _scopedLaunchCursor = displayed;
+        _scopedReadFloor = scopedReadFloor;
         _openedObjectId = expectedObjectId;
         _connectionString = connectionString;
         _contractId = contractId;
@@ -165,7 +168,8 @@ public sealed class AttachmentWindow : Window
             {
                 if (!CanOpenExisting(out var floor)) { if (!_closed) UpdateCommands(); return; }
                 new AttachmentWindow(_connectionString, _contractId, Title, false, _scopedNonce, _openedObjectId,
-                    floor, () => LegacyAdmissionCurrent, pinnedReadOnly: _pinnedReadOnly, readAdmission: () => ReadOwnerCurrent)
+                    floor, () => LegacyAdmissionCurrent, pinnedReadOnly: _pinnedReadOnly, readAdmission: () => ReadOwnerCurrent,
+                    scopedReadFloor: _scopedReadFloor)
                     { Owner = this }.ShowDialog();
                 if (ReadOwnerCurrent) await ReloadAsync(allowClose: true);
                 else if (!_closed) UpdateCommands();
@@ -247,6 +251,21 @@ public sealed class AttachmentWindow : Window
         };
     }
 
+    // The shell's accepted watermark can advance while a modal is reading.
+    // A revoked callback (null) is not permission to fall back to launch evidence.
+    private SqlWriteFeedCursor? LiveReadFloor() =>
+        _scopedReadFloor is null ? _scopedLaunchCursor : _scopedReadFloor();
+
+    private SqlWriteFeedCursor RequireOwnedReadFloor(SqlWriteFeedCursor? basis)
+    {
+        if (!ReadOwnerCurrent || LiveReadFloor() is not { IsPartial: false } live)
+            throw new SqlWriteDependencyException("Контекст вложений изменился. Откройте список заново.");
+        return SqlFeedSnapshot.RequireRecoveryBasis(basis, live)!;
+    }
+
+    private bool CoversLiveReadFloor(SqlWriteFeedCursor? cursor) =>
+        _scopedNonce is null || cursor?.IsCompletedContinuationOf(LiveReadFloor()) == true;
+
     // Reading the full attachment list is independent of permission to
     // change it. Paint and dispatch use the same admitted owner/floor.
     private bool CanOpenExisting(out SqlWriteFeedCursor? floor)
@@ -263,7 +282,8 @@ public sealed class AttachmentWindow : Window
             // observation. Never reopen the child on an older generation.
             floor = SqlFeedSnapshot.RequireRecoveryBasis(_scopedLaunchCursor, _scopedObservedCursor);
             floor = SqlFeedSnapshot.RequireRecoveryBasis(floor, _scopedBasis?.Cursor);
-            return floor is not null;
+            floor = RequireOwnedReadFloor(floor);
+            return true;
         }
         catch (SqlWriteDependencyException)
         {
@@ -305,7 +325,7 @@ public sealed class AttachmentWindow : Window
             // A failed ordinary refresh revokes the writable basis, not the last accepted cursor.
             // Confirmed receipt recovery keeps its existing launch/history classification.
             var readFloor = _scopedNonce is not null && pending is null
-                ? SqlFeedSnapshot.RequireRecoveryBasis(_scopedLaunchCursor, _scopedObservedCursor)
+                ? RequireOwnedReadFloor(SqlFeedSnapshot.RequireRecoveryBasis(_scopedLaunchCursor, _scopedObservedCursor))
                 : _scopedLaunchCursor;
             var snapshot = await Task.Run(async () =>
             {
@@ -368,12 +388,29 @@ public sealed class AttachmentWindow : Window
             }
             var pendingContinuation = relation == AttachmentReadbackOwner.Relation.SameHistory;
             var matches = pending is null || pendingContinuation && RequirePendingReadback(pending, snapshot.Scoped!);
+            bool RejectStalePublication()
+            {
+                if (ReadOwnerCurrent && CoversLiveReadFloor(snapshot.Scoped?.Cursor)) return false;
+                if (pending is null)
+                    throw new SqlWriteDependencyException("Снимок вложений устарел. Откройте список заново.");
+                // A stale display does not revoke a confirmed own operation.
+                // Keep its files and settle its receipt, without painting the old list.
+                SqlWriteReceipt.RequireConfirmed(_writeSession, pending.Command.Intent, pending.Result!);
+                _pendingWrite = null;
+                _rows = Array.Empty<AttachmentRow>();
+                _grid.ItemsSource = _rows;
+                MessageBox.Show(this, "Запись подтверждена SQL. Контекст списка изменился; откройте его заново. Повторная запись не выполнялась." +
+                    RetainedAttachmentPaths(pending), Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                return true;
+            }
+            if (RejectStalePublication()) return;
             var selectionContinuation = _scopedNonce is null ||
                 snapshot.Scoped?.Cursor.IsCompletedContinuationOf(previousCursor) == true;
             var selected = selectionContinuation ? (_grid.SelectedItem as AttachmentRow)?.Id : null;
             _rows = snapshot.Rows;
             _grid.ItemsSource = _rows;
             _grid.SelectedItem = _rows.FirstOrDefault(row => row.Id == selected);
+            if (RejectStalePublication()) return;
             _objectFolder = snapshot.Folder;
             _archived = snapshot.Archived;
             _revision = snapshot.Revision;
@@ -496,7 +533,8 @@ public sealed class AttachmentWindow : Window
                 var readCurrent = modalReadAdmission ?? validTarget;
                 if (!readCurrent()) return;
                 var chooser = new AttachmentWindow(connectionString, contractId, title, signedOnly: true, ownedSchema32Nonce: ownedSchema32Nonce,
-                    expectedObjectId: selection.ObjectId, displayed: selection.Cursor ?? displayed, legacyAdmission: validTarget, readAdmission: readCurrent)
+                    expectedObjectId: selection.ObjectId, displayed: selection.Cursor ?? displayed, legacyAdmission: validTarget, readAdmission: readCurrent,
+                    scopedReadFloor: scopedReadFloor)
                     { Owner = owner };
                 if (!CanPublish() || !readCurrent() || !CoversLiveFloor())
                 {
@@ -940,10 +978,13 @@ public sealed class AttachmentWindow : Window
             if (!CanPublish()) return;
             if (_scopedNonce is { } nonce && original is not null)
             {
+                var floor = RequireOwnedReadFloor(original.Cursor);
                 var expected = original.Entries.Single(entry => entry.Id == row.Id);
                 var fresh = await SqlServerAttachments.CaptureOpenSelectionOwnedSchema32Async(_connectionString, nonce,
-                    _contractId, original, row.Id, _signedOnly, token);
+                    _contractId, original, row.Id, _signedOnly, token, floor);
                 RequireSameOpenEntry(expected, fresh.Entries);
+                if (!fresh.Cursor.IsCompletedContinuationOf(floor) || !CoversLiveReadFloor(fresh.Cursor))
+                    throw new SqlWriteDependencyException("Снимок вложений устарел. Откройте список заново.");
             }
             if (CanPublish()) LaunchFile(row);
         }

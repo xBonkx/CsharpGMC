@@ -117,7 +117,8 @@ public static class SqlServerAttachments
             throw new ArgumentException("Некорректная область открытия вложения.");
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, original?.Cursor ?? displayed);
+            var floor = SqlFeedSnapshot.RequireRecoveryBasis(original?.Cursor, displayed);
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, floor);
             var (context, entries) = ReadProjection(conn, tx, contractId, ct, entryId, signedOnly);
             if (original is not null && original.ObjectId != context.ObjectId)
                 throw new SqlWriteDependencyException("Владелец документа изменился.");

@@ -1069,7 +1069,8 @@ public partial class MainWindow : Window
                 if (route is not null && ValidTarget())
                     new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce,
                         expectedObjectId: doc.ObjectId, displayed: route.Cursor,
-                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc), readAdmission: ReadTarget)
+                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc), readAdmission: ReadTarget,
+                        scopedReadFloor: () => ScopedShellCursor)
                         { Owner = this }.ShowDialog();
             };
             menu.Items.Add(select);
@@ -1091,7 +1092,8 @@ public partial class MainWindow : Window
                 // into a writer. Reopen from the active document to edit files.
                 new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce,
                         expectedObjectId: doc.ObjectId, displayed: floor,
-                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc), pinnedReadOnly: archiveReadOnly, readAdmission: ReadTarget)
+                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc), pinnedReadOnly: archiveReadOnly, readAdmission: ReadTarget,
+                        scopedReadFloor: () => ScopedShellCursor)
                      { Owner = this }.ShowDialog();
             }
         };
@@ -1192,7 +1194,8 @@ public partial class MainWindow : Window
             if (button.IsLoaded && ReadTarget())
                 new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce,
                         expectedObjectId: doc.ObjectId, displayed: route.Cursor,
-                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc), readAdmission: ReadTarget)
+                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc), readAdmission: ReadTarget,
+                        scopedReadFloor: () => ScopedShellCursor)
                     { Owner = this }.ShowDialog();
         };
         menu.Items.Add(select);
@@ -1209,7 +1212,8 @@ public partial class MainWindow : Window
             bool ReadTarget() => AttachmentReadOwnerCurrent(route, doc, mode, cardOwner: true);
             new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce,
                         expectedObjectId: doc.ObjectId, displayed: route.Cursor,
-                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc), readAdmission: ReadTarget)
+                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc), readAdmission: ReadTarget,
+                        scopedReadFloor: () => ScopedShellCursor)
                 { Owner = this }.ShowDialog();
         }
     }
@@ -1541,11 +1545,16 @@ public partial class MainWindow : Window
             if (compactKp && parent is { Archived: false })
             {
                 var archive = ContextMenuIcons.Create(doc.IsKpArchived ? "Вернуть КП в работу…" : "Перенести КП в архив…",
-                    "Check", menuNonce is null ? SqlWritesEnabled : _kpArchivePending is null && !_kpArchiveBusy);
+                    "Check", menuNonce is null ? SqlWritesEnabled : CanOfferOwnedKpArchive(doc, menuNonce));
+                if (menuNonce is not null && !archive.IsEnabled)
+                {
+                    archive.ToolTip = OwnedKpArchiveUnavailable;
+                    ToolTipService.SetShowOnDisabled(archive, true);
+                }
                 archive.Click += (_, _) =>
                 {
                     if (menuNonce is null) RunDocumentWrite(() => ToggleKpArchive(doc));
-                    else if (ValidDocumentTarget() && MenuCurrent()) RunOwnedKpArchive(doc, menuNonce);
+                    else RunDocumentCommand(() => RunOwnedKpArchive(doc, menuNonce));
                 };
                 menu.Items.Add(archive);
             }

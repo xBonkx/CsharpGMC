@@ -19,42 +19,62 @@ public partial class MainWindow
         long Visit, long DataGeneration, object? Page, NavigationMode Mode,
         SqlWriteExecutionResult? Confirmed = null);
 
+    private bool OwnedKpArchiveShellCurrent(string nonce) => !_startupClosed &&
+        nonce == ScopedShellNonce && _sqlConnectionString is not null && _serverConn is not null &&
+        ScopedShellCursor is { IsPartial: false } && !_objectCardTransitionPending &&
+        !ArchiveSharesBusyShell() && !_objectArchiveBusy && _objectArchivePending is null;
+
+    // The tree, archived preview and open estimate share the same displayed
+    // member/busy admission. CaptureAsync still proves native membership and
+    // exact legal/archive state; none of these UI checks replaces that proof.
+    private (DocRow[] Stages, DocRow? RetainedBase)? SelectOwnedKpArchiveMembers(DocRow doc, string nonce)
+    {
+        if (!OwnedKpArchiveShellCurrent(nonce) || doc.Kind != "kp" || doc.IsStage || doc.StageRest ||
+            !_objects.Any(o => o.Id == doc.ObjectId && !o.Archived) ||
+            !DocumentLocallyCurrent(doc) || !CanStartDocumentMutation(doc) ||
+            SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(doc, _docs) is not { } stages ||
+            !stages.All(CanStartDocumentMutation)) return null;
+        DocRow? retainedBase = null;
+        if (SqlServerWorkspace.SqlKpArchiveCommand.IsLinkedHistoricalRestore(doc) && doc.BaseContractId is int baseId)
+        {
+            retainedBase = _docs.FirstOrDefault(d => d.Id == baseId);
+            if (retainedBase is null || !CanStartDocumentMutation(retainedBase)) return null;
+        }
+        return (stages, retainedBase);
+    }
+
+    private const string OwnedKpArchiveUnavailable =
+        "Не подтверждены доступность КП, его этапы или юридические связи. Завершите текущую запись и обновите список (F5).";
+
+    private bool CanOfferOwnedKpArchive(DocRow doc, string nonce) =>
+        !_kpArchiveBusy && _kpArchivePending is null && SelectOwnedKpArchiveMembers(doc, nonce) is not null;
+
     internal bool CanOfferOwnedEstimateKpArchive(DocRow doc, EstimateView estimate, string nonce) =>
-        !_startupClosed && !_kpArchiveBusy && _kpArchivePending is null && !ArchiveSharesBusyShell() &&
         doc is { Kind: "kp", Locked: false, IsStage: false, StageRest: false, IsKpArchived: false, BaseContractId: null } &&
         doc.LegalIdentity?.AgreementId is null &&
-        nonce == ScopedShellNonce && _sqlConnectionString is { } connection &&
+        CanOfferOwnedKpArchive(doc, nonce) && _sqlConnectionString is { } connection &&
         ScopedShellCursor is { IsPartial: false } floor && estimate.OffersOwnedKpArchive(connection, nonce, floor) &&
-        IsCurrentEstimatePage(doc.Id, doc.ObjectId, estimate) && DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc) &&
-        _objects.Any(o => o.Id == doc.ObjectId && !o.Archived) &&
-        SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(doc, _docs) is { } stages &&
-        stages.All(CanStartDocumentMutation) && !_docs.Any(d => d.BaseContractId == doc.Id);
+        IsCurrentEstimatePage(doc.Id, doc.ObjectId, estimate);
 
     internal void ArchiveOwnedKpFromEstimate(DocRow doc, EstimateView estimate, string nonce)
     {
         if (CanOfferOwnedEstimateKpArchive(doc, estimate, nonce))
             RunOwnedKpArchive(doc, nonce);
+        else if (IsCurrentEstimatePage(doc.Id, doc.ObjectId, estimate))
+            StatusText.Text = OwnedKpArchiveUnavailable;
     }
 
     private async void RunOwnedKpArchive(DocRow doc, string nonce)
     {
-        if (_kpArchiveBusy || _kpArchivePending is not null || ArchiveSharesBusyShell() || _startupClosed ||
-            nonce != ScopedShellNonce || _sqlConnectionString is not { } connection ||
-            doc.Kind != "kp" || doc.IsStage || doc.StageRest ||
-            !_objects.Any(o => o.Id == doc.ObjectId && !o.Archived) ||
-            !DocumentLocallyCurrent(doc) || !CanStartDocumentMutation(doc)) return;
-        var stages = SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(doc, _docs);
-        var historicalLink = SqlServerWorkspace.SqlKpArchiveCommand.IsLinkedHistoricalRestore(doc);
-        var retainedBase = historicalLink && doc.BaseContractId is int baseId
-            ? _docs.FirstOrDefault(d => d.Id == baseId) : null;
-        if (stages is null || !stages.All(CanStartDocumentMutation) ||
-            retainedBase is not null && !CanStartDocumentMutation(retainedBase))
+        if (_kpArchiveBusy || _kpArchivePending is not null ||
+            _sqlConnectionString is not { } connection || _serverConn is not { } server ||
+            SelectOwnedKpArchiveMembers(doc, nonce) is not { } membersForArchive)
         {
-            StatusText.Text = historicalLink
-                ? "Не подтверждены исходное КП, юридические связи или готовность связанных документов. Архив не изменён."
-                : "Не подтверждён полный доступный набор этапов КП.";
+            if (!_startupClosed) StatusText.Text = OwnedKpArchiveUnavailable;
             return;
         }
+        var (stages, retainedBase) = membersForArchive;
+        var historicalLink = SqlServerWorkspace.SqlKpArchiveCommand.IsLinkedHistoricalRestore(doc);
         var members = stages.Prepend(doc).ToArray();
         _kpArchiveBusy = true;
         if (!_kpArchiveCloseGuardInstalled)
@@ -71,19 +91,24 @@ public partial class MainWindow
         var generation = _estimateOpenGeneration;
         var dataGeneration = _navigationDataGeneration;
         var page = PageHost.Content;
-        bool CurrentOwner() => !_startupClosed && connection == _sqlConnectionString && nonce == ScopedShellNonce &&
+        var mode = CurrentMode;
+        bool Current() => connection == _sqlConnectionString &&
+            ReferenceEquals(server, _serverConn) && mode == CurrentMode &&
             generation == _estimateOpenGeneration && dataGeneration == _navigationDataGeneration &&
             ReferenceEquals(PageHost.Content, page) && members.All(DocumentLocallyCurrent) &&
-            (retainedBase is null || DocumentLocallyCurrent(retainedBase)) && !ArchiveSharesBusyShell();
-        bool Current() => CurrentOwner() && members.All(CanStartDocumentMutation) &&
-            (retainedBase is null || CanStartDocumentMutation(retainedBase)) &&
-            SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(doc, _docs) is { } currentStages &&
-            currentStages.Select(d => d.Id).SequenceEqual(stages.Select(d => d.Id));
+            (retainedBase is null || DocumentLocallyCurrent(retainedBase)) &&
+            SelectOwnedKpArchiveMembers(doc, nonce) is { } currentMembers &&
+            currentMembers.Stages.Select(d => d.Id).SequenceEqual(stages.Select(d => d.Id)) &&
+            currentMembers.RetainedBase?.Id == retainedBase?.Id;
         try
         {
             var command = await SqlServerWorkspace.SqlKpArchiveCommand.CaptureAsync(connection, nonce,
                 RequireScopedShellCursor(), doc, Guid.NewGuid(), _kpArchiveSession, stages: stages);
-            if (!Current() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
+            if (!Current() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+            {
+                if (!_startupClosed) StatusText.Text = OwnedKpArchiveUnavailable;
+                return;
+            }
             if (MessageBox.Show(this,
                     command.RetainsActiveStages
                         ? $"Вернуть КП «{doc.NavigationName}» в работу? Все его этапы уже активны и останутся без изменений."
@@ -348,18 +373,12 @@ public partial class MainWindow
             FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
         var caption = new TextBlock { Text = "КП в архиве · загрузка…", Margin = LayoutSpacing.Get("LayoutFormStackedFieldGap") };
         header.Children.Add(caption);
+        Button? restore = null;
         if ((nonce is null ? SqlWritesEnabled : !doc.IsStage && !doc.StageRest) &&
             _objects.Any(o => o.Id == doc.ObjectId && !o.Archived))
         {
-            var linked = nonce is not null && SqlServerWorkspace.SqlKpArchiveCommand.IsLinkedHistoricalRestore(doc);
-            var restore = new Button { Content = "Вернуть КП в работу…",
-                IsEnabled = !linked || SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(doc, _docs) is not null,
+            restore = new Button { Content = "Вернуть КП в работу…",
                 Style = (Style)FindResource("PythonToolbarButton"), HorizontalAlignment = HorizontalAlignment.Left };
-            if (!restore.IsEnabled)
-            {
-                restore.ToolTip = "Не подтверждены исходное КП или юридические связи.";
-                ToolTipService.SetShowOnDisabled(restore, true);
-            }
             restore.Click += (_, _) =>
             {
                 if (!ReferenceEquals(PageHost.Content, panel) || _openDocumentId != doc.Id ||
@@ -368,6 +387,13 @@ public partial class MainWindow
                 else RunOwnedKpArchive(doc, nonce);
             };
             header.Children.Add(restore);
+        }
+        void RefreshRestoreAvailability()
+        {
+            if (restore is null || nonce is null) return;
+            restore.IsEnabled = CanOfferOwnedKpArchive(doc, nonce);
+            restore.ToolTip = restore.IsEnabled ? null : OwnedKpArchiveUnavailable;
+            ToolTipService.SetShowOnDisabled(restore, !restore.IsEnabled);
         }
         DockPanel.SetDock(header, Dock.Top);
         panel.Children.Add(header);
@@ -396,6 +422,9 @@ public partial class MainWindow
         ShowPage(panel);
         _openDocumentId = doc.Id;
         SynchronizeNavigation(doc, rebuildTree);
+        // ShowPage clears the previous card's transition flag; avoid leaving
+        // a valid archived KP disabled by that old, already completed visit.
+        RefreshRestoreAvailability();
         var generation = _estimateOpenGeneration;
         bool Current() => !_startupClosed && ScopedShellNonce == nonce && connection == _sqlConnectionString &&
             generation == _estimateOpenGeneration && _openDocumentId == doc.Id &&
@@ -431,6 +460,7 @@ public partial class MainWindow
                 throw new SqlWriteDependencyException("Изменился снимок архива. Нажмите F5.");
             grid.ItemsSource = estimate.Rows;
             caption.Text = $"КП в архиве · только просмотр · итог {Money.Format(estimate.Totals.Total)} ₽";
+            RefreshRestoreAvailability();
         }
         catch (Exception ex)
         {
