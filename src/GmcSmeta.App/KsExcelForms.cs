@@ -393,6 +393,14 @@ public static class KsExcelForms
         return new ActCells(ws.Name,grossRow,vatRow);
     }
 
+    // KsFinancialPolicy's round_rows material term normalizes the product to
+    // nine decimals, then rounds half-up to cents. Normalize in cent units
+    // and round to an integer: ROUND(product,2) (even after a 9-digit ROUND)
+    // can round a binary half cent such as 1.005 down in the XLSX engine.
+    // A half cent is precisely representable after the scaled normalization.
+    internal static string NormalizedMaterialRowFormula(int row) =>
+        "ROUND(ROUND(F"+row+"*G"+row+"*100,7),0)/100";
+
     // Quantities remain numeric and retain their original precision. Excel
     // displays a dangling decimal separator for an integer with "0.###".
     // Derive the number of significant decimal places without rounding the value.

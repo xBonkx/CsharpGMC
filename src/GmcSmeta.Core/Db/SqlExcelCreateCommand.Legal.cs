@@ -61,7 +61,7 @@ internal sealed partial class SqlExcelCreateCommand
             SELECT TOP(101) a.id,a.number,CONVERT(nvarchar(10),a.agreement_date,104),co.id,co.name,co.vat_rate,
               a.agreement_date,a.object_id,a.archived,a.subject,a.works_start,a.works_end,a.customer_address,
               a.contractor_full,a.contractor_post,a.contractor_name,a.customer_full,a.cust_org,a.cust_post,
-              a.cust_name,a.second_role,a.second_org,a.second_post,a.second_name,a.work_title,a.created_at
+              a.cust_name,a.second_role,a.second_org,a.second_post,a.second_name,a.work_title,a.created_utc
             FROM dbo.agreements a
             """ + selection + "JOIN dbo.companies co" + company +
             "ON co.id=a.company_id WHERE a.object_id=@owner AND a.archived=0" +

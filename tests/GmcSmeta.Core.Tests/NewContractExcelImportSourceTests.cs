@@ -86,6 +86,39 @@ public sealed class NewContractExcelImportSourceTests
     }
 
     [Fact]
+    public void OwnedExcelLegalWitnessReadsTheOfficialNativeCreationTimestamp()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string schemaPath = "tools/sql-migrations/proposals/agreements/expand_v32.sql";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, schemaPath)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var schema = File.ReadAllText(Path.Combine(root!.FullName, schemaPath));
+        var db = Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db");
+        var legal = File.ReadAllText(Path.Combine(db, "SqlExcelCreateCommand.Legal.cs"));
+        var entry = File.ReadAllText(Path.Combine(db, "SqlExcelCreateCommand.cs"));
+        var read = legal[legal.IndexOf("internal static LegalChoice[] ReadLegal(", StringComparison.Ordinal)..
+            legal.IndexOf("private static string LegalNativeDigest(", StringComparison.Ordinal)];
+        Assert.Contains("created_utc datetime2 NOT NULL", schema);
+        Assert.Contains("a.work_title,a.created_utc", read);
+        Assert.DoesNotContain("a.created_at", read);
+        Assert.Contains("SELECT TOP(101)", read);
+        Assert.Contains("FORCESEEK(IX_s1_subject_agreement_owner(object_id))", read);
+        Assert.Contains("locked ? \" WITH (HOLDLOCK) \"", read);
+        Assert.Contains("ON co.id=a.company_id WHERE a.object_id=@owner AND a.archived=0", read);
+        Assert.Contains("AND a.id=@agreement", read);
+        Assert.Contains("values[i] = reader.GetValue(i)", read);
+        Assert.Contains("var native = LegalNativeDigest(values);", read);
+        Assert.Contains("rows.Count == 100) return []", read);
+        Assert.Contains("if (reader.NextResult()) throw", read);
+        Assert.Contains("actual.Count == 1 && actual[0] == expected", legal);
+        Assert.Contains("MatchesLegal(legal, ReadLegal(conn, tx, original.ObjectId, legal.Target.Id, locked, token))", legal);
+        Assert.Contains("if (objectId is not long id || !ReviewedLegalShape(conn, tx, token)) return basis;", entry);
+        Assert.Contains("ReadLegal(conn, tx, id, null, locked: false, token)", entry);
+        Assert.Contains("SqlExcelCreateCommand.CaptureAsync(connection, scopedNonce, preferred?.Id,", ReadShellSource("MainWindow.ExcelImport.cs"));
+    }
+
+    [Fact]
     public void WholeGraphProofRechecksNativeLegalBasisAfterFinalDml()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

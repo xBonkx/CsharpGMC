@@ -34,6 +34,8 @@ internal static class Program
         if (args is ["--s01-owned-ordinary-mixed-burst-check",var ordinaryBurstManifest]) return RuntimePhysicalInputChecks.RunOwnedOrdinaryMixedBurst(ordinaryBurstManifest);
         if (args is ["--company-supplier-menu-check"]) return CompanySupplierMenuChecks.Run();
         if (args is ["--runtime-finalqa-kp-copy-check"]) return RuntimeFinalQaKpCopyChecks.Run();
+        if (args is ["--runtime-finalqa-excel-admission-check"]) return RuntimeFinalQaExcelAdmissionChecks.Run();
+        if (args is ["--final-qa-ks-signed-check", var ksManifest, var ksDoc, var ksAct]) return RuntimeKsFinalQaChecks.Run(ksManifest, ksDoc, ksAct);
         if (args is ["--runtime-native-del-check"]) return RuntimeNativeDelChecks.Run();
         if (args is ["--runtime-native-del-preflight-check"]) return RuntimeNativeDelChecks.Run(readOnly:true);
         if (args is ["--final-qa-active-attachment-menu-check", var activeAttachmentManifest]) return RuntimeArchivedAttachmentMenuChecks.RunSuppliedActive(activeAttachmentManifest);

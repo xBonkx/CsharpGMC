@@ -41,6 +41,16 @@ public static class KsFinancialPolicy
         return accumulator.Total;
     }
 
+    // The accepted material operand also drives the matching editable print row.
+    // Keep the 9-digit product normalization before half-up cent rounding.
+    internal static decimal MaterialRowAmount(decimal quantity,decimal price,bool rowsExact,bool roundEachRow)
+    {
+        var product=quantity*price;
+        if(roundEachRow && !rowsExact) product=decimal.Round(product,9,MidpointRounding.ToEven);
+        return rowsExact ? product : decimal.Round(product,2,roundEachRow
+            ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
+    }
+
     // The same rounding path for enumerable reports and streaming SQL reads.
     // One running sum per act, not one retained tuple per material line.
     internal struct MaterialAccumulator(bool rowsExact, bool roundEachRow)
@@ -54,10 +64,7 @@ public static class KsFinancialPolicy
         public void Add(decimal quantity,decimal price) => AddTerm(quantity,price);
         internal decimal AddTerm(decimal quantity,decimal price)
         {
-            var product=quantity*price;
-            if(roundEachRow && !rowsExact) product=decimal.Round(product,9,MidpointRounding.ToEven);
-            var term=rowsExact ? product : decimal.Round(product,2,roundEachRow
-                ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
+            var term=MaterialRowAmount(quantity,price,rowsExact,roundEachRow);
             _total+=term;
             Count=checked(Count+1);
             return term;

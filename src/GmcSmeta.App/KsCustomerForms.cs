@@ -324,9 +324,9 @@ public static class KsCustomerForms
                 ws.Cell(row,6).Value=(double)line.Quantity;
                 ws.Cell(row,6).Style.NumberFormat.Format=KsExcelForms.QuantityNumberFormat(line.Quantity);
                 ws.Cell(row,7).Value=(double)line.Price;
-                ws.Cell(row,8).FormulaA1=(act.RowsExact || !act.RoundRows
-                    ? "F"+row+"*G"+row
-                    : "ROUND(F"+row+"*G"+row+",2)");
+                ws.Cell(row,8).FormulaA1=act.RoundRows && !act.RowsExact
+                    ? KsExcelForms.NormalizedMaterialRowFormula(row)
+                    : "F"+row+"*G"+row;
                 ws.Range(row,7,row,8).Style.NumberFormat.Format=MoneyFormat;
                 rows.Add("H"+row);
                 ws.Row(row).Height=KsExcelForms.DescriptionRowHeight(ws.Cell(row,3), line.Name);
@@ -334,9 +334,9 @@ public static class KsCustomerForms
         }
         // Reconcile rows with the same authoritative SQL Server figures used by the UI.
         // This also captures SMR, transport, PNR, special rounding and gross adjustment.
-        var lineNet=lines.Sum(l=>act.RowsExact || !act.RoundRows
-            ? l.Quantity*l.Price
-            : decimal.Round(l.Quantity*l.Price,2,MidpointRounding.AwayFromZero));
+        var lineNet=lines.Sum(l=>act.RoundRows && !act.RowsExact
+            ? KsFinancialPolicy.MaterialRowAmount(l.Quantity,l.Price,rowsExact:false,roundEachRow:true)
+            : l.Quantity*l.Price);
         var delta=act.Ks3Net-lineNet;
         var nominalVat=decimal.Round(act.Ks3Net*act.VatRate/100m,2,MidpointRounding.AwayFromZero);
         var vatDelta=act.Vat-nominalVat;
