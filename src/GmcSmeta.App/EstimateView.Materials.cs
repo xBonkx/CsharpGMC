@@ -347,6 +347,48 @@ public partial class EstimateView
         return operations;
     }
 
+    // A peer may have advanced Materials while the hidden parent is still at
+    // an older cut. The parent FIFO and its sparse projection remain closed.
+    // The exact mounted cost role can still prepare ONE addressed native sale;
+    // the existing exclusive submission performs its full authoritative ACK.
+    private (ScopedMaterialsMarkupBasis Markup,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Ticket)?
+        CaptureCostCurrentLiteralSale(ScopedMaterialsEditor editor,string input)
+    {
+        if(editor.Field!="price" || editor.FinancialRoot is not null || editor.FinancialPlan is not null ||
+            !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not >0 || _estimate is not {} document || !ScopedEstimateReady(document) ||
+            _scopedWritePending || _scopedConfirmedReadback is not null || _scopedUnresolved is not null ||
+            _scopedCellBurst is not null || _inputReadback is not null || _financialRootPassive is not null ||
+            _materialsSalePreviews.Count!=0 || _materialsLoading || _materialsBusy || _materialsFilterDeferred ||
+            _materialsMode!="kp" || _materialsSort!="kp" || ExportFilter() is not {NoCost:false,NoPrice:false,SystemId:null} ||
+            _visibleEstimateMode!="materials" || editor.Session!=_scopedSession || editor.Connection!=_sqlConnectionString ||
+            _scopedCursor is not {IsPartial:false} owner || !ReferenceEquals(editor.ParentCursor,owner) ||
+            editor.Cursor.Version<=owner.Version || !editor.Cursor.IsCompletedContinuationOf(owner) ||
+            !ReferenceEquals(editor.Cursor,_materialsFeedBasis) || !ReferenceEquals(editor.Observed,_materialsFeedObserved) ||
+            _materialsFeedObserved?.IsSameCompletedCheckpoint(editor.Cursor)!=true ||
+            _scopedFeedKinds is not {} kinds || _materialsFeedKinds?.SetEquals(kinds)!=true ||
+            !kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) ||
+            _scopedEstimateIdentity is not {} identity || !ReferenceEquals(_scopedIdentityCursor,owner) ||
+            editor.FinancialSale is not {} cost || !FinancialBasisCurrent(cost,editor.Cursor) ||
+            !ReferenceEquals(cost,_scopedMaterialsFinancial) || cost.Original.Identity!=identity.Owner ||
+            cost.Original.Identity.CompanyId!=_doc.CompanyId || identity.Nonce!=editor.Nonce ||
+            cost.Original.FixtureNonce!=editor.Nonce || cost.Original.SummaryLink is not null ||
+            cost.FinancialRoots is not {} series || editor.Ids is not [var id] ||
+            editor.Row is not {PositionId:var rowId,IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,HasFact:false,
+                Source:{ParentId:null,Work:false,IsAreaSummary:false,Fact:null,NativeProcurementId:>0} source} ||
+            rowId!=id || source.Id!=id || !_materialsById.TryGetValue(id,out var shown) || !ReferenceEquals(shown,source) ||
+            !ReferenceEquals(editor.Snapshot,_materialsData) ||
+            !ReferenceEquals(editor.Originals,_scopedMaterialsCells) || !ReferenceEquals(editor.SupplierBasis,_scopedMaterialsSupplier) ||
+            !ReferenceEquals(editor.InvoiceFactBasis,_scopedMaterialsInvoiceFact) ||
+            !ReferenceEquals(cost,ScopedMaterialsFinancialSale(editor.Row,editor.Field,editor.Cursor)) ||
+            _scopedMaterialsMarkup is not {} markup || !ReferenceEquals(markup.Cursor,editor.Cursor) ||
+            !markup.Originals.TryGetValue(id,out var operand) || !series.Operands.TryGetValue(id,out var native) ||
+            !ReferenceEquals(operand,native) || operand.ProcurementId!=source.NativeProcurementId || operand.Fact.Value is not null ||
+            operand.Quantity?.Value is not double quantity || !double.IsFinite(quantity) || Money.FromDouble(quantity)!=source.Qty ||
+            !MatchesScopedMaterialsMarkup(id,markup) ||
+            !series.TryProject(cost.Original,id,"price",input,null,out var ticket))return null;
+        return (markup,ticket);
+    }
+
     private async Task SubmitScopedMaterialsFinancialPriceAsync(ScopedMaterialsEditor editor, string input)
     {
         var row = editor.Row;
@@ -361,6 +403,7 @@ public partial class EstimateView
         var load = _materialsLoadVersion;
         var order = _materialsOrderVersion;
         var session = _scopedSession;
+        (ScopedMaterialsMarkupBasis Markup,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Ticket)? selected=null;
         bool Current() => grid is not null && !_detached && _visibleEstimateMode == "materials" && MaterialsPanel.IsVisible &&
             editor.Nonce == _scopedReadNonce && session == _scopedSession && editor.Contract == _contractId &&
             connection == _sqlConnectionString && ReferenceEquals(owner, _scopedCursor) && _materialsRevision == _serverRevision &&
@@ -375,6 +418,16 @@ public partial class EstimateView
                 : ReferenceEquals(editor.FinancialSale, _scopedMaterialsFinancial)) &&
             ReferenceEquals(source, row.Source) && ReferenceEquals(editor.Snapshot, _materialsData) &&
             ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
+            (selected is not {} exact || ReferenceEquals(exact.Markup,_scopedMaterialsMarkup) &&
+                _materialsMode=="kp" && _materialsSort=="kp" && ExportFilter() is {NoCost:false,NoPrice:false,SystemId:null} &&
+                OrdinaryEstimateMoneyOwner && _scopedUnresolved is null && _scopedCellBurst is null &&
+                ReferenceEquals(editor.Cursor,_materialsFeedBasis) && _materialsFeedObserved?.IsSameCompletedCheckpoint(editor.Cursor)==true &&
+                ReferenceEquals(editor.Originals,_scopedMaterialsCells) && ReferenceEquals(editor.SupplierBasis,_scopedMaterialsSupplier) &&
+                ReferenceEquals(editor.InvoiceFactBasis,_scopedMaterialsInvoiceFact) && ReferenceEquals(_scopedIdentityCursor,owner) &&
+                _scopedFeedKinds is {} kinds && _materialsFeedKinds?.SetEquals(kinds)==true &&
+                editor.FinancialSale is {} exactSale && _scopedEstimateIdentity?.Owner==exactSale.Original.Identity &&
+                exactSale.Original.Identity.CompanyId==_doc.CompanyId && _materialsById.TryGetValue(exact.Ticket.Position,out var shown) &&
+                ReferenceEquals(shown,source) && exactSale.FinancialRoots?.OwnsReservation(exactSale.Original,exact.Ticket,null)==true) &&
             ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(items, grid.ItemsSource) &&
             GridSelectionScope.IsCurrentRow(grid, row) && row.PositionId == editor.Ids[0] &&
             !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
@@ -385,6 +438,7 @@ public partial class EstimateView
         try
         {
             if (!Current()) throw new SqlWriteDependencyException("Изменился исходный редактор цены материалов.");
+            selected=CaptureCostCurrentLiteralSale(editor,input);
             _scopedWritePending = true;
             preparing = true;
             pricePreview = BeginMaterialsSalePreview(editor, input);
@@ -394,8 +448,10 @@ public partial class EstimateView
                 var command = plan is { } purchase
                     ? SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase(purchase.Financial.Original,
                         purchase.Original, input, Guid.NewGuid(), session, purchase.Derived)
-                    : SqlFinancialGraphCommand.CreateCells(editor.FinancialSale!.Original, "price",
-                        new Dictionary<long, string> { [position] = input }, Guid.NewGuid(), session);
+                    : selected is {} exact
+                        ? editor.FinancialSale!.FinancialRoots!.Prepare(editor.FinancialSale.Original,exact.Ticket,Guid.NewGuid(),session)
+                        : SqlFinancialGraphCommand.CreateCells(editor.FinancialSale!.Original, "price",
+                            new Dictionary<long, string> { [position] = input }, Guid.NewGuid(), session);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             });
             _scopedWritePending = false;
