@@ -233,10 +233,11 @@ internal static partial class RuntimePhysicalInputChecks
                     },default).GetAwaiter().GetResult();
                 var graph=NativeGraph();
                 var cells=graph.Graph.Cells;
+                var ownMap=cells.GetValueOrDefault(sourceMap)??throw new InvalidOperationException("Missing exact A formula map");
                 bool Native(long id,string field,object? value)=>cells.TryGetValue(new(SqlWriteEntity.Position,id,field),out var raw)&&raw.MatchesNative(value);
                 AreaNeed(Native(sourceId,"price",sourcePrice)&&Native(sourceId,"qty",1d)&&Native(sourceId,"parent_id",null)&&
                     Native(sourceId,"stage_src",null)&&Native(sourceId,"out_of_kp",false)&&
-                    cells.TryGetValue(sourceMap,out var ownMap)&&SqlFormulaKeyEvidence.Read(ownMap,"price").Value is null&&
+                    SqlFormulaKeyEvidence.Read(ownMap,"price").Value is null&&
                     cells.TryGetValue(areaMap,out var nativeAreaMap)&&nativeAreaMap.Equals(map)&&
                     !cells.Any(c=>c.Key.Entity==SqlWriteEntity.Position&&c.Key.Field is "parent_id" or "stage_src"&&c.Value.MatchesNative(sourceId))&&
                     cells.TryGetValue(new(SqlWriteEntity.Procurement,4255,"position_id"),out var procurement)&&procurement.MatchesNative(sourceId)&&
