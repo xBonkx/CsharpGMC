@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='Observe')][string]$Deployment,
     [Parameter(Mandatory,ParameterSetName='LocalDb')][switch]$OwnedLocalDbFixture,
     [Parameter(ParameterSetName='LocalDb')][switch]$ReadGraphPlanCache,
+    [Parameter(ParameterSetName='LocalDb')][switch]$CompareEstimatePositions,
     [Parameter(Mandatory,ParameterSetName='LocalDb')][string]$Instance,
     [Parameter(Mandatory,ParameterSetName='LocalDb')][string]$Nonce,
     [Parameter(Mandatory,ParameterSetName='LocalDb')][guid]$DatabaseGuid,
@@ -46,8 +47,17 @@ Register-Template 'estimate.tags' 'SELECT [key], rules FROM tags'
 foreach($native in @('',', stage_sys_src')){
     Register-Template 'estimate.systems' ('SELECT id, name, parent_id, "order", smr_amount, source_num'+$native+' FROM systems WHERE contract_id = @id ORDER BY "order", id')
 }
-foreach($native in @('',', p.stage_src',', p.stage_src,p.catalog_item_id AS identity_catalog_item_id')){
-    Register-Template 'estimate.positions' ('SELECT p.id, p.system_id, p.parent_id, p.num, p.name, p.unit, p.qty, p.price, p.purchase_price, p.out_of_kp, p.note, p."order", p.work_price, p.area_manual, p.basis, p.extra_json, p.formulas, p.cost_color'+$native+' FROM positions p JOIN systems sy ON sy.id = p.system_id WHERE sy.contract_id = @id ORDER BY p."order", p.id')
+$estimateFields='SELECT p.id, p.system_id, p.parent_id, p.num, p.name, p.unit, p.qty, p.price, p.purchase_price, p.out_of_kp, p.note, p."order", p.work_price, p.area_manual, p.basis, p.extra_json, p.formulas, p.cost_color'
+$estimateFrom=' FROM positions p JOIN systems sy ON sy.id = p.system_id WHERE sy.contract_id = @id'
+$estimateDeclare='DECLARE @estimatePositionKeys TABLE (seq bigint NOT NULL PRIMARY KEY CLUSTERED, id bigint NOT NULL)'
+$estimateKeys='INSERT INTO @estimatePositionKeys (seq,id) SELECT ROW_NUMBER() OVER (ORDER BY p."order", p.id), p.id'+$estimateFrom
+$estimateFetch=' FROM @estimatePositionKeys k INNER LOOP JOIN positions p ON p.id=k.id ORDER BY k.seq OPTION (FORCE ORDER, MAXDOP 1)'
+$estimateNative=', p.stage_src';$estimateIdentity=$estimateNative+',p.catalog_item_id AS identity_catalog_item_id'
+$estimateOld=$estimateFrom+' ORDER BY p."order", p.id'
+Register-Template 'estimate.positions.keys' $estimateKeys
+foreach($native in @('',$estimateNative,$estimateIdentity)){
+    Register-Template 'estimate.positions' ($estimateFields+$native+$estimateOld)
+    if($native){ Register-Template 'estimate.positions.ordered' ($estimateFields+$native+$estimateFetch) }
 }
 # Native graph capture is a later statement in the Estimate cell identity batch,
 # not the estimate DTO positions SELECT. Only these exact code-owned routes.
@@ -148,8 +158,8 @@ if($SelfCheck){
     $raw=$fullGraph.Replace(' FROM dbo.positions',"`r`nFROM dbo.positions").Replace(' JOIN @owners',"`r`nJOIN @owners")
     $old=(' '*7668)+$raw+';';$matched=Resolve-Statement $old 15336 15864
     if($matched.name -ne 'financial.positions.full' -or $matched.chars -ne 263){throw 'Full financial statement offset recognition failed'}
-    foreach($name in 'financial.positions.small','financial.positions.small.ids'){
-        $expected=($templates.Values|Where-Object {$_.name -eq $name}).statement
+    foreach($name in 'financial.positions.small','financial.positions.small.ids','estimate.positions.keys','estimate.positions.ordered'){
+        $expected=($templates.Values|Where-Object {$_.name -eq $name}|Select-Object -First 1).statement
         if((Resolve-Statement ($prefix+$expected+';') ($prefix.Length*2) -1).name -ne $name){throw 'Small financial statement recognition failed'}
     }
     $private=Resolve-Statement $batch 0 (($prefix.Length-1)*2)
@@ -331,18 +341,28 @@ FROM sys.dm_exec_query_stats qs CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) 
  CROSS APPLY (VALUES (REPLACE(REPLACE(REPLACE(REPLACE(clean.s,'  ',' '),'  ',' '),'  ',' '),'  ',' '))) normal(s)
  CROSS APPLY (VALUES (CASE WHEN normal.s IN (@full,@full+';') THEN 'financial.positions.full'
    WHEN normal.s IN (@small,@small+';') THEN 'financial.positions.small'
-   WHEN normal.s IN (@ids,@ids+';') THEN 'financial.positions.small.ids' END)) chosen(route)
+   WHEN normal.s IN (@ids,@ids+';') THEN 'financial.positions.small.ids'
+   WHEN normal.s IN (@oldNative,@oldNative+';',@oldIdentity,@oldIdentity+';') THEN 'estimate.positions'
+   WHEN normal.s IN (@keyed,@keyed+';') THEN 'estimate.positions.keys'
+   WHEN normal.s IN (@newNative,@newNative+';',@newIdentity,@newIdentity+';') THEN 'estimate.positions.ordered' END)) chosen(route)
 WHERE qs.last_execution_time>=@since AND chosen.route IS NOT NULL AND qs.statement_start_offset>=0
  AND EXISTS(SELECT 1 FROM sys.dm_exec_plan_attributes(qs.plan_handle) WHERE attribute='dbid' AND CONVERT(int,value)=DB_ID())
- AND CHARINDEX(@identityMarker,t.text COLLATE Latin1_General_100_BIN2)>0
- AND CHARINDEX(N'DECLARE @owner bigint=@id;',t.text COLLATE Latin1_General_100_BIN2)>0
- AND CHARINDEX(N'DECLARE @owners TABLE(id BIGINT PRIMARY KEY);',t.text COLLATE Latin1_General_100_BIN2)>0
+ AND ((chosen.route LIKE 'financial.%' AND CHARINDEX(@identityMarker,t.text COLLATE Latin1_General_100_BIN2)>0
+   AND CHARINDEX(N'DECLARE @owner bigint=@id;',t.text COLLATE Latin1_General_100_BIN2)>0
+   AND CHARINDEX(N'DECLARE @owners TABLE(id BIGINT PRIMARY KEY);',t.text COLLATE Latin1_General_100_BIN2)>0)
+  OR (chosen.route LIKE 'estimate.%' AND CHARINDEX(N'SELECT [key], rules FROM tags;',t.text COLLATE Latin1_General_100_BIN2)>0
+   AND CHARINDEX(N'FROM systems WHERE contract_id = @id ORDER BY "order", id;',t.text COLLATE Latin1_General_100_BIN2)>0))
 ORDER BY qs.last_execution_time DESC;
 "@
         Add-Parameter $cmd '@since' DateTime $Since
         Add-Parameter $cmd '@full' NVarChar $fullGraph 512
         Add-Parameter $cmd '@small' NVarChar $smallGraph 512
         Add-Parameter $cmd '@ids' NVarChar ('INSERT INTO @smallGraphPositions (id) '+$smallIds) 512
+        Add-Parameter $cmd '@oldNative' NVarChar ($estimateFields+$estimateNative+$estimateOld) 512
+        Add-Parameter $cmd '@oldIdentity' NVarChar ($estimateFields+$estimateIdentity+$estimateOld) 512
+        Add-Parameter $cmd '@keyed' NVarChar $estimateKeys 512
+        Add-Parameter $cmd '@newNative' NVarChar ($estimateFields+$estimateNative+$estimateFetch) 512
+        Add-Parameter $cmd '@newIdentity' NVarChar ($estimateFields+$estimateIdentity+$estimateFetch) 512
         # Specific to the Estimate cell identity batch (not SummaryPlan or the ordinary writer).
         Add-Parameter $cmd '@identityMarker' NVarChar "(r.kind=N'main' AND r.id=c.id AND r.base_contract_id IS NULL AND DATALENGTH(r.annex_number) BETWEEN 2 AND 400)" 200
         $reader=$cmd.ExecuteReader()
@@ -363,6 +383,51 @@ ORDER BY qs.last_execution_time DESC;
         Write-Record @{kind='cached_statement_status';status=if($hits.Count){'observed'}else{'not_found'};count=$hits.Count;case=$Case}
     }catch{Write-Record @{kind='cached_statement_status';status='unavailable';case=$Case}}
     finally{if($null -ne $reader){$reader.Dispose()};$cmd.Dispose()}
+}
+# Optional post-window differential on this same guarded LocalDB connection. Compare
+# each typed native cell (including NULL, UTF-16 strings and raw FLOAT bits) by result
+# ordinal, including row order. No native value, SQL text or checksum leaves the process.
+function Compare-EstimatePositionRows([long]$ExpectedRows){
+    if(!$local -or $ExpectedRows -lt 1 -or $ExpectedRows -gt 10000){throw 'Unsupported parity fixture size'}
+    $tx=$conn.BeginTransaction([System.Data.IsolationLevel]::Snapshot)
+    $cmd=$conn.CreateCommand();$cmd.Transaction=$tx;$cmd.CommandTimeout=120;$r=$null
+    try{
+        $fields=$estimateFields+$estimateIdentity
+        $cmd.CommandText=$fields+$estimateOld+';'+$estimateDeclare+';'+$estimateKeys+';'+$fields+$estimateFetch
+        Add-Parameter $cmd '@id' Int $Document
+        $r=$cmd.ExecuteReader()
+        $original=New-Object 'System.Collections.Generic.List[object[]]'
+        $shape=@(for($i=0;$i -lt $r.FieldCount;$i++){$r.GetName($i)+'|'+$r.GetDataTypeName($i)})
+        if($shape.Count -ne 20 -or $r.GetName(18) -cne 'stage_src' -or $r.GetName(19) -cne 'identity_catalog_item_id'){throw 'Invalid native columns'}
+        [long]$bytes=0
+        while($r.Read()){
+            if($original.Count -ge $ExpectedRows){throw 'Original row count overflow'}
+            $row=New-Object 'object[]' $shape.Count
+            [void]$r.GetValues($row)
+            foreach($v in $row){if($v -is [string]){$bytes+=2L*$v.Length}}
+            if($bytes -gt 64MB){throw 'Parity fixture text budget exceeded'}
+            $original.Add($row)
+        }
+        if($original.Count -ne $ExpectedRows -or !$r.NextResult() -or $r.FieldCount -ne $shape.Count){throw 'Invalid result sets'}
+        for($i=0;$i -lt $shape.Count;$i++){
+            if(![string]::Equals($shape[$i],($r.GetName($i)+'|'+$r.GetDataTypeName($i)),[StringComparison]::Ordinal)){throw 'Native shape differs'}
+        }
+        $index=0
+        while($r.Read()){
+            if($index -ge $original.Count){throw 'Extra native row'}
+            $row=$original[$index]
+            for($i=0;$i -lt $row.Length;$i++){
+                $old=$row[$i];$new=$r.GetValue($i)
+                $same=$old.GetType() -eq $new.GetType() -and $old.Equals($new)
+                if($same -and $old -is [double]){$same=[BitConverter]::DoubleToInt64Bits($old) -eq [BitConverter]::DoubleToInt64Bits($new)}
+                if(!$same){throw 'Native cell or ordinal differs'}
+            }
+            $index++
+        }
+        if($index -ne $original.Count -or $r.NextResult()){throw 'Native terminal result differs'}
+        $r.Close();$r=$null;$tx.Commit()
+        return @{kind='native_position_parity';case=$Case;rows=$index;columns=$shape.Count;cells=([long]$index*$shape.Count);sameSnapshot=$true;ordered=$true;result='PASS'}
+    }finally{if($null -ne $r){$r.Dispose()};$cmd.Dispose();$tx.Dispose()}
 }
 $writer=$null;$poll=$null;$stageName='connect'
 try{
@@ -437,6 +502,13 @@ WHERE r.database_id=DB_ID() AND r.session_id<>@@SPID AND s.is_user_process=1
     $after=Read-Preflight
     $unchanged=($before|ConvertTo-Json -Compress) -ceq ($after|ConvertTo-Json -Compress)
     if($local -and $ReadGraphPlanCache -and $unchanged){if($cacheSince -is [datetime]){Write-GraphCacheEvidence $cacheSince}else{Write-Record @{kind='cached_statement_status';status='clock_unavailable';case=$Case}}}
+    if($local -and $CompareEstimatePositions -and $unchanged){
+        $stageName='native-position-parity'
+        $parity=Compare-EstimatePositionRows $before.physical_rows
+        $after=Read-Preflight
+        $unchanged=($before|ConvertTo-Json -Compress) -ceq ($after|ConvertTo-Json -Compress)
+        if($unchanged){Write-Record $parity}
+    }
     Write-Record @{kind='end';utc=[DateTime]::UtcNow.ToString('O');case=$Case;identity=$after;checkpointUnchanged=$unchanged;polls=$polls;grantSamples=$rows;pollErrors=$errors}
     if(!$unchanged){throw 'Fixture checkpoint changed; separate this run from read-only observations'}
     if($rows -eq 0){Write-Host 'NO_GRANT_SAMPLES (not proof of no grants)'}else{Write-Host ('DONE grantSamples='+$rows+' pollErrors='+$errors+' checkpointUnchanged=true')}

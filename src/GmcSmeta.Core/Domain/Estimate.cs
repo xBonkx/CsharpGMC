@@ -183,15 +183,28 @@ public static partial class EstimateReader
         "FROM contracts c JOIN objects o ON o.id = c.object_id " +
         "LEFT JOIN companies co ON co.id = c.company_id WHERE c.id = @id;";
 
-    private const string BatchSql = HeadSql +
-        "SELECT [key], rules FROM tags;" +
-        "SELECT id, name, parent_id, \"order\", smr_amount, source_num FROM systems " +
-        "WHERE contract_id = @id ORDER BY \"order\", id;" +
+    private const string PositionFields =
         "SELECT p.id, p.system_id, p.parent_id, p.num, p.name, p.unit, p.qty, p.price, " +
-        "       p.purchase_price, p.out_of_kp, p.note, p.\"order\", p.work_price, " +
-        "       p.area_manual, p.basis, p.extra_json, p.formulas, p.cost_color " +
-        "FROM positions p JOIN systems sy ON sy.id = p.system_id " +
-        "WHERE sy.contract_id = @id ORDER BY p.\"order\", p.id";
+        "p.purchase_price, p.out_of_kp, p.note, p.\"order\", p.work_price, " +
+        "p.area_manual, p.basis, p.extra_json, p.formulas, p.cost_color";
+    private const string PositionOwnerFrom =
+        " FROM positions p JOIN systems sy ON sy.id = p.system_id WHERE sy.contract_id = @id";
+    private const string PositionOrder = "p.\"order\", p.id";
+
+    // Only the existing complete Snapshot can split membership from row retrieval.
+    // Rank native (nullable order, unique id) before fetching any wide/LOB fields.
+    // The rank PK streams the same order, even across sections and stage copies.
+    internal static string PositionReadSql(bool native, bool identity, bool metadata, System.Data.IsolationLevel? isolation)
+    {
+        var fields = PositionFields + (native ? ", p.stage_src" + (identity ? SqlEstimateIdentityOriginal.DisplayIdentitySuffix : "") : "");
+        if (!native || !metadata || isolation != System.Data.IsolationLevel.Snapshot)
+            return fields + PositionOwnerFrom + " ORDER BY " + PositionOrder;
+        return "DECLARE @estimatePositionKeys TABLE (seq bigint NOT NULL PRIMARY KEY CLUSTERED, id bigint NOT NULL);" +
+            "INSERT INTO @estimatePositionKeys (seq,id) SELECT ROW_NUMBER() OVER (ORDER BY " + PositionOrder + "), p.id" + PositionOwnerFrom + ";" +
+            fields + " FROM @estimatePositionKeys k INNER LOOP JOIN positions p ON p.id=k.id ORDER BY k.seq OPTION (FORCE ORDER, MAXDOP 1)";
+    }
+
+    private const string BatchHeadSql = HeadSql + "SELECT [key], rules FROM tags;";
 
     private sealed class SystemRow
     {
@@ -273,15 +286,9 @@ public static partial class EstimateReader
         token.ThrowIfCancellationRequested();
         using var sqlTiming = GmcSmeta.Core.StartupTrace.MeasureElapsed("estimate_sql_batch");
         GmcSmeta.Core.StartupTrace.Mark("estimate_sql_batch_begin");
-        using var cmd = CreateLoadCommand(conn, contractId, includeDiscount);
-        if (captureNativeSectionOrders)
-            cmd.CommandText = cmd.CommandText.Replace("smr_amount, source_num FROM systems",
-                "smr_amount, source_num, stage_sys_src FROM systems", StringComparison.Ordinal)
-                .Replace("p.cost_color FROM positions", "p.cost_color, p.stage_src FROM positions", StringComparison.Ordinal);
         bool readIdentity = withMetadata && captureNativeSectionOrders && identityRead?.Begin(conn,transaction,contractId)==true;
-        if (readIdentity)
-            cmd.CommandText = cmd.CommandText.Replace("p.cost_color, p.stage_src FROM positions",
-                "p.cost_color, p.stage_src" + SqlEstimateIdentityOriginal.DisplayIdentitySuffix + " FROM positions", StringComparison.Ordinal);
+        using var cmd = CreateLoadCommand(conn, contractId, includeDiscount, captureNativeSectionOrders,
+            readIdentity, withMetadata, transaction?.IsolationLevel);
         cmd.Transaction = transaction;
         if (withMetadata)
         {
@@ -341,10 +348,13 @@ public static partial class EstimateReader
         return (document, metadata);
     }
 
-    private static DbCommand CreateLoadCommand(DbConnection conn, int contractId, bool? includeDiscount = null)
+    private static DbCommand CreateLoadCommand(DbConnection conn, int contractId, bool? includeDiscount = null,
+        bool native = false, bool identity = false, bool metadata = false, System.Data.IsolationLevel? isolation = null)
     {
         var cmd = conn.CreateCommand();
-        cmd.CommandText = WithDiscountColumn(conn, BatchSql, includeDiscount);
+        cmd.CommandText = WithDiscountColumn(conn, BatchHeadSql, includeDiscount) +
+            "SELECT id, name, parent_id, \"order\", smr_amount, source_num" + (native ? ", stage_sys_src" : "") +
+            " FROM systems WHERE contract_id = @id ORDER BY \"order\", id;" + PositionReadSql(native, identity, metadata, isolation);
         if (conn is Microsoft.Data.SqlClient.SqlConnection)
             cmd.CommandText = cmd.CommandText.Replace("FROM contracts c JOIN objects",
                 ", CASE WHEN c.stage_of IS NULL AND EXISTS (SELECT 1 FROM contracts st " +

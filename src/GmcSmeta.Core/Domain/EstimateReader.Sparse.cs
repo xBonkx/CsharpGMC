@@ -14,16 +14,9 @@ public static partial class EstimateReader
         field is "qty" or "price" or "purchase_price" or "work_price"
             or "name" or "unit" or "note";
 
-    // Те же колонки, что в полном BatchSql: свежая строка сравнима с полной
-    // загрузкой по всем полям, включая formulas/area_manual/basis/extra_json.
-    private const string SparsePositionFields =
-        "SELECT p.id, p.system_id, p.parent_id, p.num, p.name, p.unit, p.qty, p.price, " +
-        "p.purchase_price, p.out_of_kp, p.note, p.\"order\", p.work_price, " +
-        "p.area_manual, p.basis, p.extra_json, p.formulas, p.cost_color";
-    private const string SparsePositionFrom = " FROM positions p JOIN systems sy ON sy.id = p.system_id " +
-        "WHERE sy.contract_id = @id AND p.id IN ({0}) ORDER BY p.\"order\", p.id";
-    private const string SparsePositionsSql = SparsePositionFields + SparsePositionFrom;
-    internal const string SparseNativeIdentitySql = SparsePositionFields + ",p.stage_src" +
+    private const string SparsePositionFrom = PositionOwnerFrom + " AND p.id IN ({0}) ORDER BY " + PositionOrder;
+    private const string SparsePositionsSql = PositionFields + SparsePositionFrom;
+    internal const string SparseNativeIdentitySql = PositionFields + ",p.stage_src" +
         SqlEstimateIdentityOriginal.DisplayIdentitySuffix + SparsePositionFrom;
 
     private const int SparseChunkSize = 100;
