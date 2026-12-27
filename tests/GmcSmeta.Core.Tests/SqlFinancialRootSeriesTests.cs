@@ -751,6 +751,11 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.False(SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(basis,native,Source(fact:1m)));
         Assert.False(SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(basis with{FixtureNonce=Guid.NewGuid().ToString("N")},native,source));
         var cells=basis.Graph.Cells.ToDictionary();
+        // The reused full graph sale plans owner/stage money even when
+        // no stage exists. Supply the actual native ordinary-owner fields,
+        // just as the established complete scalar writer fixture does.
+        cells[new(SqlWriteEntity.Contract,10,"object_id")]=V(19L);
+        cells[new(SqlWriteEntity.Contract,10,"locked")]=V(false);
         foreach(var pair in basis.Graph.Cells.Where(p=>p.Key.Entity==SqlWriteEntity.Position&&p.Key.Id==3))
             cells[P(8,pair.Key.Field)]=pair.Value;
         cells[P(8,"parent_id")]=V(3L);
