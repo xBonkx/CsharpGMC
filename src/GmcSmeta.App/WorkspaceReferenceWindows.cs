@@ -6,6 +6,7 @@ using Microsoft.Win32;
 using System.Windows;
 using System.Windows.Controls;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -811,12 +812,15 @@ public sealed class TagsWindow : Window
         UpdateScopedControls();
     }
 
+    private bool TagDraftTextValid() =>
+        _editingId != 0 || WorkspaceReferencePolicy.HasValidTagText(_name.Text.Trim(), _note.Text);
+
     private void UpdateScopedControls()
     {
         if (_scopedNonce is null || _closed) return;
         var pending = _pendingTag is not null;
         var editable = !pending && _scopedBasis is not null;
-        _saveButton.IsEnabled = editable;
+        _saveButton.IsEnabled = editable && TagDraftTextValid();
         _undoNoteButton.Visibility = _tagNoteUndo?.TagId == _editingId ? Visibility.Visible : Visibility.Collapsed;
         _undoNoteButton.IsEnabled = editable && !_dirty;
         _newButton.IsEnabled = editable;
@@ -874,6 +878,11 @@ public sealed class TagsWindow : Window
 
     private async Task SaveAsync()
     {
+        if (_scopedNonce is not null && !TagDraftTextValid())
+        {
+            UpdateScopedControls();
+            return;
+        }
         using var operation = _operation.TryEnter(this);
         if (operation is null || !RequireRevision()) return;
         var revision = _revision;

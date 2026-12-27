@@ -44,6 +44,9 @@ internal static class Program
         if (args is ["--runtime-finalqa-derived-cost-refusal-check",var derivedAreaManifest]) return RuntimeFinalQaDerivedCostRefusalChecks.Run(derivedAreaManifest);
         if (args is ["--runtime-finalqa-catalog-picker-page-check",var catalogPickerPageManifest]) return RuntimeFinalQaCatalogPickerPageChecks.Run(catalogPickerPageManifest);
         if (args is ["--runtime-finalqa-company-empty-logo-check",var companyLogoManifest]) return RuntimeFinalQaCompanyEmptyLogoChecks.Run(companyLogoManifest);
+        if (args is ["--runtime-finalqa-blank-tag-save-check",var blankTagManifest]) return RuntimeFinalQaBlankTagSaveChecks.Run(blankTagManifest);
+        if(args is ["--final-qa-spec-history-check",var specHistoryManifest]) return GmcSmeta.App.Checks.RuntimeFinalQaSpecHistoryChecks.Run(specHistoryManifest);
+        if (args is ["--final-qa-access-history-check", var accessHistoryManifest]) return RuntimeFinalQaAccessHistoryChecks.Run(accessHistoryManifest);
         if(args is ["--runtime-finalqa-object-archive-gate-check",var objectArchiveManifest]) return RuntimeFinalQaObjectArchiveGateChecks.Run(objectArchiveManifest);
         if (args is ["--replace-resize-choice-check", var resizeChoiceMode] && resizeChoiceMode is ("baseline" or "fixed")) return ReplaceDialogResizeChoiceChecks.Run(resizeChoiceMode == "fixed");
         if (args is ["--runtime-finalqa-kp-export-gate-check",var exportManifest]) return RuntimeFinalQaKpExportGateChecks.Run(exportManifest);
