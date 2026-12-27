@@ -1,0 +1,383 @@
+# Read-only observer of real S-01 SQL requests. It does NOT start the application
+# or run a benchmark; open the exact requested KP in an independent test process
+# only after READY. Repeat small and large at the same returned checkpoint.
+# No XE / Query Store changes, hints, cache flush, DML, credentials or raw SQL/plan logs.
+[CmdletBinding(DefaultParameterSetName='Observe')]
+param(
+    [Parameter(Mandatory,ParameterSetName='Observe')][string]$ApprovedTargetJson,
+    [Parameter(Mandatory,ParameterSetName='Observe')][string]$Deployment,
+    [Parameter(Mandatory,ParameterSetName='LocalDb')][switch]$OwnedLocalDbFixture,
+    [Parameter(Mandatory,ParameterSetName='LocalDb')][string]$Instance,
+    [Parameter(Mandatory,ParameterSetName='LocalDb')][string]$Nonce,
+    [Parameter(Mandatory,ParameterSetName='LocalDb')][guid]$DatabaseGuid,
+    [Parameter(Mandatory,ParameterSetName='LocalDb')][ValidateRange(0,9223372036854775807)][long]$TrackingBeginVersion,
+    [Parameter(Mandatory,ParameterSetName='LocalDb')][ValidateRange(1,2147483647)][int]$JournalTableId,
+    [Parameter(Mandatory,ParameterSetName='LocalDb')][ValidateRange(0,9223372036854775807)][long]$CheckpointFloor,
+    [Parameter(Mandatory,ParameterSetName='Observe')][Parameter(Mandatory,ParameterSetName='LocalDb')][guid]$Epoch,
+    [Parameter(Mandatory,ParameterSetName='Observe')][Parameter(Mandatory,ParameterSetName='LocalDb')][ValidateRange(1,2147483647)][int]$Document,
+    [Parameter(Mandatory,ParameterSetName='Observe')][Parameter(Mandatory,ParameterSetName='LocalDb')][ValidateSet('small','large')][string]$Case,
+    [Parameter(Mandatory,ParameterSetName='Observe')][Parameter(Mandatory,ParameterSetName='LocalDb')][ValidateRange(0,9223372036854775807)][long]$ExpectedJournalRows,
+    [Parameter(Mandatory,ParameterSetName='Observe')][Parameter(Mandatory,ParameterSetName='LocalDb')][string]$OutFile,
+    [Parameter(Mandatory,ParameterSetName='Observe')][Parameter(Mandatory,ParameterSetName='LocalDb')][switch]$DisposableCopy,
+    [ValidateRange(5,180)][int]$Seconds=90,
+    [ValidateRange(100,2000)][int]$PollMilliseconds=250,
+    [ValidateRange(0,2147483647)][int]$AppProcessId=0,
+    [Parameter(Mandatory,ParameterSetName='SelfCheck')][switch]$SelfCheck
+)
+$ErrorActionPreference='Stop'
+function Normalize([string]$Sql) { ($Sql.Trim().TrimEnd(';').Trim() -replace '\s+',' ') }
+# Exact code-owned SELECT templates from EstimateReader.CreateLoadCommand /
+# ReadSqlDocumentAsync / Workspace.AppendDocumentMetadataQuery. Only these
+# known strings may leave the process; unknown statements get offsets, length
+# and SQL Server's structural query hash, never arbitrary literals or names.
+$templates=@{}
+function Register-Template([string]$Name,[string]$Sql) {
+    $text=Normalize $Sql
+    $templates[$text]=@{name=$Name;statement=$text}
+}
+$head='SELECT c.id, c.kind, c.number, c.[date], c.name, o.name, COALESCE(co.name, ''''), c.form, c.smr_mode, c.vat_rate, c.locked, c.locked_by, COALESCE(c.kp_phase, ''''), c.smr_amount, c.smr_percent, c.transport_amount, c.pnr_amount, c.declared_material, c.declared_total FROM contracts c JOIN objects o ON o.id = c.object_id LEFT JOIN companies co ON co.id = c.company_id WHERE c.id = @id'
+$stage=', CASE WHEN c.stage_of IS NULL AND EXISTS (SELECT 1 FROM contracts st WHERE st.stage_of=c.id AND st.stage_sum IS NOT NULL AND ISNULL(st.stage_rest,0)=0) THEN 1 ELSE 0 END AS money_from_stages FROM contracts c JOIN objects'
+foreach($discount in @($false,$true)){
+    $h=if($discount){$head.Replace('c.declared_total ','c.declared_total, c.discount_percent ')}else{$head}
+    Register-Template 'estimate.head' ($h.Replace('FROM contracts c JOIN objects',$stage))
+}
+Register-Template 'estimate.tags' 'SELECT [key], rules FROM tags'
+foreach($native in @('',', stage_sys_src')){
+    Register-Template 'estimate.systems' ('SELECT id, name, parent_id, "order", smr_amount, source_num'+$native+' FROM systems WHERE contract_id = @id ORDER BY "order", id')
+}
+foreach($native in @('',', p.stage_src',', p.stage_src,p.catalog_item_id AS identity_catalog_item_id')){
+    Register-Template 'estimate.positions' ('SELECT p.id, p.system_id, p.parent_id, p.num, p.name, p.unit, p.qty, p.price, p.purchase_price, p.out_of_kp, p.note, p."order", p.work_price, p.area_manual, p.basis, p.extra_json, p.formulas, p.cost_color'+$native+' FROM positions p JOIN systems sy ON sy.id = p.system_id WHERE sy.contract_id = @id ORDER BY p."order", p.id')
+}
+$meta='SELECT c.id,c.object_id,c.kind,c.number,c.[date],c.name,c.locked,c.stage_of,c.stage_no,c.stage_rest,c.kp_phase,c.base_contract_id,c.[order],c.company_id'
+$archive=',(SELECT CONVERT(nvarchar(32),m.[value]) FROM dbo.meta m WHERE m.[key]=N''gmc_kp_archived:'' + CONVERT(nvarchar(32),c.id))'
+$suffix=' WHERE c.id=@contract ORDER BY c.object_id,c.[order],c.id'
+Register-Template 'estimate.metadata' ($meta+$archive+' FROM dbo.contracts c'+$suffix)
+Register-Template 'estimate.metadata.legal' ($meta+',c.agreement_id,a.id,a.number,a.agreement_date,a.company_id,c.annex_number'+$archive+' FROM dbo.contracts c LEFT JOIN dbo.agreements a ON a.id=c.agreement_id AND a.object_id=c.object_id AND a.archived=0'+$suffix)
+function Resolve-Statement([string]$Batch,[int]$Start,[int]$End) {
+    # DMV offsets are UTF-16 bytes. Slice .NET chars, NOT SQL SUBSTRING's
+    # collation-dependent character units. Do not output the batch.
+    if(!$Batch -or $Start -lt 0 -or $Start%2 -ne 0 -or ($End -ne -1 -and ($End -lt $Start -or $End%2 -ne 0))){
+        return @{name='unavailable';statement=$null;chars=0}
+    }
+    $first=[int]($Start/2)
+    if($first -ge $Batch.Length){return @{name='unavailable';statement=$null;chars=0}}
+    $count=if($End -eq -1){$Batch.Length-$first}else{[Math]::Min($Batch.Length-$first,[int](($End-$Start)/2+1))}
+    $active=Normalize ($Batch.Substring($first,$count))
+    if($templates.ContainsKey($active)){
+        return @{name=$templates[$active].name;statement=$templates[$active].statement;chars=$active.Length}
+    }
+    return @{name='unclassified';statement=$null;chars=$active.Length}
+}
+function Number-Attribute($Node,[string]$Name){
+    if($null -eq $Node){return $null}
+    [double]$value=0
+    if([double]::TryParse($Node.GetAttribute($Name),[Globalization.NumberStyles]::Float,
+        [Globalization.CultureInfo]::InvariantCulture,[ref]$value) -and ![double]::IsInfinity($value) -and ![double]::IsNaN($value)){return $value}
+    return $null
+}
+function Same-OwnerParameter([string]$Value,[int]$Owner){
+    if($Value -notmatch '^\(?\s*([0-9]+)\s*\)?$'){return $null}
+    [long]$native=0
+    if(![long]::TryParse($Matches[1],[ref]$native)){return $null}
+    return ($native -eq $Owner)
+}
+function Plan-Evidence([string]$Xml,[string]$QueryHash,[int]$Owner){
+    if(!$Xml){return @{available=$false;reason='plan_evicted_or_unavailable'}}
+    if($Xml -match '<!DOCTYPE|<!ENTITY'){return @{available=$false;reason='unsupported_xml'}}
+    try{
+        $x=New-Object System.Xml.XmlDocument
+        $x.XmlResolver=$null
+        $x.LoadXml($Xml)
+        $ns=New-Object System.Xml.XmlNamespaceManager($x.NameTable)
+        $ns.AddNamespace('p','http://schemas.microsoft.com/sqlserver/2004/07/showplan')
+        $st=@($x.SelectNodes('//p:StmtSimple',$ns)|Where-Object {$_.GetAttribute('QueryHash') -ieq $QueryHash})
+        if($st.Count -ne 1){return @{available=$false;reason='active_statement_not_exactly_identified'}}
+        $s=$st[0]
+        $plan=$s.SelectSingleNode('p:QueryPlan',$ns)
+        $grant=$s.SelectSingleNode('p:QueryPlan/p:MemoryGrantInfo',$ns)
+        $m=[ordered]@{}
+        foreach($attr in 'SerialRequiredMemory','SerialDesiredMemory','RequiredMemory','DesiredMemory','RequestedMemory','GrantedMemory','MaxUsedMemory'){
+            $m[$attr]=Number-Attribute $grant $attr
+        }
+        $operators=@($s.SelectNodes('.//p:RelOp',$ns))
+        $interesting=@($operators|Where-Object {$_.GetAttribute('PhysicalOp') -in @('Sort','Hash Match','Index Scan','Clustered Index Scan','Table Scan','Index Seek','Clustered Index Seek','Nested Loops','Merge Join','Table Spool','Index Spool','Window Aggregate','Stream Aggregate')})
+        $physical=@('Sort','Hash Match','Index Scan','Clustered Index Scan','Table Scan','Index Seek','Clustered Index Seek','Nested Loops','Merge Join','Table Spool','Index Spool','Window Aggregate','Stream Aggregate')
+        $logical=@('Sort','Distinct Sort','Inner Join','Left Outer Join','Right Outer Join','Left Semi Join','Right Semi Join','Left Anti Semi Join','Right Anti Semi Join','Aggregate','Index Scan','Clustered Index Scan','Table Scan','Index Seek','Clustered Index Seek','Lazy Spool','Eager Spool','Window Aggregate')
+        $tables=@('[positions]','[systems]','[contracts]','[objects]','[companies]','[agreements]','[meta]','[tags]','[procurement]','[gmc_write_runtime]','[gmc_write_protocol]','[gmc_write_operations]','[gmc_write_adapters]','[gmc_write_guard_manifest]')
+        $ops=@(foreach($op in ($interesting|Select-Object -First 80)){
+            $object=$op.SelectSingleNode('./*/p:Object',$ns)
+            $table=if($null -eq $object){$null}elseif($object.GetAttribute('Table') -in $tables){$object.GetAttribute('Table')}else{'[other]'}
+            $po=$op.GetAttribute('PhysicalOp');$lo=$op.GetAttribute('LogicalOp')
+            [ordered]@{physical=if($po -in $physical){$po}else{'other'};logical=if($lo -in $logical){$lo}else{'other'};
+                node=Number-Attribute $op 'NodeId';rows=Number-Attribute $op 'EstimateRows';rowsNoGoal=Number-Attribute $op 'EstimateRowsWithoutRowGoal';
+                rowSizeBytes=Number-Attribute $op 'AvgRowSize';cost=Number-Attribute $op 'EstimatedTotalSubtreeCost';table=$table}
+        })
+        $parameters=@(foreach($p in $s.SelectNodes('.//p:ParameterList/p:ColumnReference',$ns)){
+            $parameter=$p.GetAttribute('Column')
+            if($parameter -in @('@id','@contract')){
+                [ordered]@{parameter=$parameter;compiledForExpectedOwner=Same-OwnerParameter ($p.GetAttribute('ParameterCompiledValue')) $Owner;
+                    runtimeOwnerMatchIfPresent=Same-OwnerParameter ($p.GetAttribute('ParameterRuntimeValue')) $Owner}
+            }
+        })
+        return [ordered]@{available=$true;kind='cached_compiled_statement_plan';estimateRows=Number-Attribute $s 'StatementEstRows';
+            degreeOfParallelismIfPresent=Number-Attribute $plan 'DegreeOfParallelism';memoryGrantInfoKB=$m;
+            operatorCount=$operators.Count;sortCount=@($operators|Where-Object {$_.GetAttribute('PhysicalOp') -eq 'Sort'}).Count;
+            hashCount=@($operators|Where-Object {$_.GetAttribute('PhysicalOp') -eq 'Hash Match'}).Count;
+            interestingOperatorCount=$interesting.Count;operators=$ops;parameterOwnerEvidence=$parameters}
+    }catch{return @{available=$false;reason='plan_parse_failed'}}
+}
+if($SelfCheck){
+    $sql=($templates.Values|Where-Object {$_.name -eq 'estimate.positions'}|Select-Object -First 1).statement
+    $prefix="SELECT N'secret-value';"
+    $batch=$prefix+$sql+';'
+    $start=$prefix.Length*2;$end=($batch.Length-1)*2
+    $route=Resolve-Statement $batch $start $end
+    if($route.name -ne 'estimate.positions' -or $route.statement -ne $sql){throw 'Exact position statement parser failed'}
+    $private=Resolve-Statement $batch 0 (($prefix.Length-1)*2)
+    if($private.name -ne 'unclassified' -or $null -ne $private.statement){throw 'Unclassified statement was exposed'}
+    $xml=@'
+<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan"><BatchSequence><Batch><Statements><StmtSimple QueryHash="0x0102" StatementEstRows="47" StatementText="secret-value"><QueryPlan><MemoryGrantInfo SerialRequiredMemory="1000" SerialDesiredMemory="37768" /><RelOp PhysicalOp="Sort" LogicalOp="Sort" NodeId="1" AvgRowSize="999" EstimateRows="47"><Sort><Object Table="[SecretTable]" /></Sort></RelOp><ParameterList><ColumnReference Column="@id" ParameterCompiledValue="(42)" ParameterRuntimeValue="(11)" /></ParameterList></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>
+'@
+    $e=Plan-Evidence $xml '0x0102' 42
+    $json=$e|ConvertTo-Json -Compress -Depth 9
+    if(!$e.available -or $e.sortCount -ne 1 -or $e.memoryGrantInfoKB.SerialDesiredMemory -ne 37768 -or
+       !$e.parameterOwnerEvidence[0].compiledForExpectedOwner -or $e.parameterOwnerEvidence[0].runtimeOwnerMatchIfPresent -ne $false -or
+       $json.Contains('secret-value') -or $json.Contains('SecretTable')){throw 'Plan metric/sanitization self-check failed'}
+    'PASS observer parser/redaction (offline, no SQL or application)'
+    return
+}
+function Is-CanonicalNonce([string]$Value){
+    if($Value -cnotmatch '^[0-9a-f]{32}$'){return $false}
+    return ([guid]::ParseExact($Value,'N') -ne [guid]::Empty)
+}
+if(!$DisposableCopy -or $Epoch -eq [guid]::Empty){throw 'Exact disposable generation required'}
+Add-Type -AssemblyName System.Data
+$local=$PSCmdlet.ParameterSetName -ceq 'LocalDb'
+try{
+    $cs=New-Object System.Data.SqlClient.SqlConnectionStringBuilder
+    if($local){
+        # Same canonical transport/catalog nonce ownership as
+        # SqlWriteClientAdmission.RequireOwnedFixtureTarget. No runtime fallback.
+        if(!$OwnedLocalDbFixture -or $Instance -cnotmatch '^GmcSqlConcur_[0-9a-f]{8}$' -or
+            !(Is-CanonicalNonce $Nonce) -or $DatabaseGuid -eq [guid]::Empty -or
+            $CheckpointFloor -lt $TrackingBeginVersion){throw 'Invalid exact LocalDB fixture input'}
+        $db='GmcSmetaPilot_SqlConcur_'+$Nonce.Substring(0,12)
+        $guid=$DatabaseGuid;$ownerNonce=$Nonce
+        $cs.DataSource='(localdb)\'+$Instance
+        $cs.Encrypt=$false # local named pipe, as in the owned fixture harness
+    }else{
+        if(!(Is-CanonicalNonce $Deployment)){throw 'Invalid runtime deployment'}
+        $config=Get-Content -LiteralPath $ApprovedTargetJson -Raw|ConvertFrom-Json
+        $db=[string]$config.Database;$guid=[guid]$config.DatabaseGuid;$ownerNonce=$Deployment
+        if($config.Server -cne $env:COMPUTERNAME -or $db -cnotmatch '^GmcSmetaPilot_(Test|TxMeasure)_[A-Za-z0-9_]+$' -or $guid -eq [guid]::Empty){throw 'Exact local runtime test database required'}
+        $approved=New-Object System.Data.SqlClient.SqlConnectionStringBuilder ([string]$config.ConnectionString)
+        if($approved.InitialCatalog -cne $db -or $approved.DataSource -cnotin @('localhost','tcp:localhost,1433') -or !$approved.IntegratedSecurity -or
+            $approved.UserID -or $approved.Password -or !$approved.Encrypt -or $approved.TrustServerCertificate -or
+            $approved.AttachDBFilename -or $approved.FailoverPartner -or $approved.UserInstance -or $approved.ContextConnection){throw 'Unapproved runtime transport'}
+        $cs.DataSource=$approved.DataSource;$cs.Encrypt=$true
+    }
+    # Construct only the reviewed local Windows transport. Never inherit
+    # arbitrary connection-string options or credentials from the input file.
+    $cs.InitialCatalog=$db;$cs.IntegratedSecurity=$true;$cs.TrustServerCertificate=$false
+    $cs.MultipleActiveResultSets=$false;$cs.Pooling=$false;$cs.Enlist=$false;$cs.ConnectTimeout=5;$cs.ConnectRetryCount=0
+    $cs.ApplicationName='GMC S01 read-only opening grant observer'
+}catch{throw 'Exact approved local fixture/Windows-authenticated transport unavailable'}
+$conn=New-Object System.Data.SqlClient.SqlConnection ($cs.ConnectionString)
+function Add-Parameter($Command,[string]$Name,[System.Data.SqlDbType]$Type,$Value,[int]$Size=0){
+    $p=if($Size -eq 0){$Command.Parameters.Add($Name,$Type)}else{$Command.Parameters.Add($Name,$Type,$Size)}
+    $p.Value=$Value
+}
+function Read-Preflight {
+    # One short, read-only Snapshot for exact deployment/generation and root
+    # count. No advisory/admission lock and no mutation.
+    $tx=$conn.BeginTransaction([System.Data.IsolationLevel]::Snapshot)
+    $cmd=$conn.CreateCommand();$cmd.Transaction=$tx;$cmd.CommandTimeout=10
+    $reader=$null
+    try{
+        # Branch SQL held separately because a nonce fixture has no runtime
+        # registry. Never treat a failing runtime identity as a fixture.
+        $common=@'
+SET NOCOUNT ON;
+IF CONVERT(varbinary(256),DB_NAME())<>CONVERT(varbinary(256),@db)
+ OR NOT EXISTS(SELECT 1 FROM sys.database_recovery_status WHERE database_id=DB_ID() AND database_guid=@guid)
+ OR NOT EXISTS(SELECT 1 FROM sys.databases WHERE database_id=DB_ID() AND state=0 AND compatibility_level>=130 AND snapshot_isolation_state=1 AND is_read_only=0)
+ OR NOT EXISTS(SELECT 1 FROM dbo.gmc_write_protocol p
+     JOIN sys.change_tracking_tables ct ON ct.object_id=p.journal_table_object_id AND ct.begin_version=p.journal_tracking_begin_version
+     WHERE p.id=1 AND p.protocol_version=2 AND p.epoch=@epoch AND p.journal_table_object_id=OBJECT_ID(N'dbo.gmc_write_operations'))
+ OR NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32'
+      AND DATALENGTH(CONVERT(nvarchar(max),[value]))=DATALENGTH(N'32'))
+ OR NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'agr10_schema_manifest'
+      AND CONVERT(nvarchar(max),[value]) COLLATE Latin1_General_100_BIN2=N'AGR10-expand-1'
+      AND DATALENGTH(CONVERT(nvarchar(max),[value]))=DATALENGTH(N'AGR10-expand-1'))
+ OR NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE id=@document AND kind=N'kp')
+ THROW 51000,'Fixture generation or exact database identity not verified',1;
+'@
+        $identity=if($local){@'
+-- Exact OwnedFixturePredicate / BindOwnedLaunchGeneration (Snapshot).
+IF CONVERT(int,SERVERPROPERTY('IsLocalDB'))<>1
+ OR (SELECT COUNT(*) FROM dbo.__pilot_provenance WHERE token=@nonce
+     AND DATALENGTH(token)=DATALENGTH(@nonce)
+     AND CONVERT(varbinary(80),token)=CONVERT(varbinary(80),@nonce)
+     AND database_name=DB_NAME() AND server_name=@@SERVERNAME
+     AND DATALENGTH(database_name)=DATALENGTH(DB_NAME())
+     AND CONVERT(varbinary(256),database_name)=CONVERT(varbinary(256),DB_NAME())
+     AND DATALENGTH(server_name)=DATALENGTH(@@SERVERNAME)
+     AND CONVERT(varbinary(512),server_name)=CONVERT(varbinary(512),@@SERVERNAME))<>1
+ OR NOT EXISTS(SELECT 1 FROM dbo.gmc_write_protocol p JOIN sys.change_tracking_tables ct
+      ON ct.object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U')
+     WHERE p.id=1 AND p.protocol_version=2 AND p.epoch=@epoch AND ct.begin_version=@begin
+       AND ct.object_id=@table AND p.journal_tracking_begin_version=@begin AND p.journal_table_object_id=@table
+       AND CHANGE_TRACKING_CURRENT_VERSION()>=@floor)
+ THROW 51000,'Exact nonce-owned LocalDB generation or floor mismatch',1;
+'@}else{@'
+IF CONVERT(varbinary(512),@@SERVERNAME)<>CONVERT(varbinary(512),@server)
+ OR CONVERT(int,SERVERPROPERTY('IsLocalDB'))<>0
+ OR NOT EXISTS(SELECT 1 FROM dbo.gmc_write_runtime r JOIN dbo.gmc_write_protocol p ON p.id=r.id AND p.epoch=r.epoch
+   WHERE r.id=1 AND r.contract_version IN (1,2) AND p.protocol_version=2 AND p.epoch=@epoch
+    AND DATALENGTH(r.deployment_id)=64 AND CONVERT(varbinary(64),r.deployment_id)=CONVERT(varbinary(64),@nonce)
+    AND DATALENGTH(r.database_name)=DATALENGTH(DB_NAME())
+    AND CONVERT(varbinary(256),r.database_name)=CONVERT(varbinary(256),DB_NAME())
+    AND DATALENGTH(r.server_name)=DATALENGTH(@@SERVERNAME)
+    AND CONVERT(varbinary(512),r.server_name)=CONVERT(varbinary(512),@@SERVERNAME))
+ THROW 51000,'Exact runtime deployment mismatch',1;
+'@}
+        $counts=@'
+DECLARE @journal bigint=(SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations);
+IF @journal<>@expected THROW 51000,'Fixture journal mismatch',1;
+SELECT DB_ID() AS dbid,p.journal_tracking_begin_version AS tracking_begin,p.journal_table_object_id AS journal_table,
+ CHANGE_TRACKING_CURRENT_VERSION() AS checkpoint,@journal AS journal_rows,counts.physical_rows,counts.visible_roots
+FROM dbo.gmc_write_protocol p CROSS APPLY (
+ SELECT COUNT_BIG(*) AS physical_rows,
+    COALESCE(SUM(CONVERT(bigint,CASE WHEN pos.parent_id IS NULL AND ISNULL(pos.out_of_kp,0)=0 THEN 1 ELSE 0 END)),0) AS visible_roots
+ FROM dbo.positions pos JOIN dbo.systems sy ON sy.id=pos.system_id WHERE sy.contract_id=@document
+) counts WHERE p.id=1;
+'@
+        $cmd.CommandText=$common+"`n"+$identity+"`n"+$counts
+        if($local){
+            Add-Parameter $cmd '@begin' BigInt $TrackingBeginVersion;Add-Parameter $cmd '@table' Int $JournalTableId
+            Add-Parameter $cmd '@floor' BigInt $CheckpointFloor
+        }else{Add-Parameter $cmd '@server' NVarChar $config.Server 128}
+        Add-Parameter $cmd '@db' NVarChar $db 128
+        Add-Parameter $cmd '@guid' UniqueIdentifier $guid;Add-Parameter $cmd '@epoch' UniqueIdentifier $Epoch
+        Add-Parameter $cmd '@nonce' NVarChar $ownerNonce 40;Add-Parameter $cmd '@document' Int $Document;Add-Parameter $cmd '@expected' BigInt $ExpectedJournalRows
+        $reader=$cmd.ExecuteReader()
+        if(!$reader.Read()){throw 'Missing exact preflight'}
+        $entry=[ordered]@{}
+        for($i=0;$i -lt $reader.FieldCount;$i++){
+            if($reader.IsDBNull($i)){throw 'Invalid preflight identity'}
+            $entry[$reader.GetName($i)]=$reader.GetValue($i)
+        }
+        if($reader.Read() -or $reader.NextResult()){throw 'Ambiguous preflight identity'}
+        $reader.Close();$reader=$null
+        if($entry.dbid -lt 5){throw 'System database refused'}
+        $tx.Commit()
+        return $entry
+    }finally{
+        if($null -ne $reader){$reader.Dispose()}
+        $cmd.Dispose();$tx.Dispose()
+    }
+}
+function Write-Record($Record){$writer.WriteLine(($Record|ConvertTo-Json -Compress -Depth 10))}
+function Fetch-Plan([byte[]]$Handle,[int]$Start,[int]$End,[string]$Hash){
+    if($null -eq $Handle -or $Handle.Length -eq 0){return @{available=$false;reason='no_plan_handle'}}
+    $cmd=$conn.CreateCommand();$cmd.CommandTimeout=2
+    try{
+        $cmd.CommandText=@'
+IF EXISTS(SELECT 1 FROM sys.dm_exec_plan_attributes(@plan) WHERE attribute=N'dbid' AND CONVERT(int,value)=DB_ID())
+ SELECT query_plan FROM sys.dm_exec_text_query_plan(@plan,@start,@end);
+'@
+        Add-Parameter $cmd '@plan' VarBinary $Handle 64;Add-Parameter $cmd '@start' Int $Start;Add-Parameter $cmd '@end' Int $End
+        $xml=$cmd.ExecuteScalar()
+        if($xml -isnot [string]){$xml=$null}
+        return Plan-Evidence $xml $Hash $Document
+    }catch{return @{available=$false;reason='exact_plan_lookup_failed'}}
+    finally{$cmd.Dispose()}
+}
+$writer=$null;$poll=$null;$stageName='connect'
+try{
+    $conn.Open()
+    $stageName='preflight'
+    $before=Read-Preflight
+    $stageName='output'
+    # New file only. Never replace prior evidence or emit a connection string.
+    $file=[IO.File]::Open($OutFile,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+    $writer=New-Object IO.StreamWriter($file,(New-Object Text.UTF8Encoding($false)))
+    $writer.AutoFlush=$true
+    Write-Record @{kind='start';case=$Case;fixtureMode=if($local){'owned_localdb'}else{'runtime_copy'};utc=[DateTime]::UtcNow.ToString('O');identity=$before;sampleIntervalMs=$PollMilliseconds;appProcessFilter=$AppProcessId}
+    $poll=$conn.CreateCommand();$poll.CommandTimeout=3
+    $poll.CommandText=@'
+SELECT r.session_id,r.request_id,s.host_process_id AS app_pid,r.wait_type,r.wait_time AS wait_ms,
+ r.total_elapsed_time AS elapsed_ms,r.cpu_time AS cpu_ms,r.logical_reads,r.blocking_session_id AS blocker,
+ r.statement_start_offset AS start_offset,r.statement_end_offset AS end_offset,
+ r.query_hash,r.query_plan_hash,r.plan_handle,
+ g.requested_memory_kb,g.required_memory_kb,g.granted_memory_kb,g.used_memory_kb,g.max_used_memory_kb,g.ideal_memory_kb,
+ q.text AS batch_text
+FROM sys.dm_exec_requests r
+ JOIN sys.dm_exec_sessions s ON s.session_id=r.session_id
+ LEFT JOIN sys.dm_exec_query_memory_grants g ON g.session_id=r.session_id AND g.request_id=r.request_id
+ OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) q
+WHERE r.database_id=DB_ID() AND r.session_id<>@@SPID AND s.is_user_process=1
+ AND (@pid=0 OR s.host_process_id=@pid)
+ AND (g.requested_memory_kb IS NOT NULL OR r.wait_type LIKE N'RESOURCE_SEMAPHORE%');
+'@
+    Add-Parameter $poll '@pid' Int $AppProcessId
+    $stageName='sample'
+    $seen=@{};$polls=0;$rows=0;$errors=0
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    Write-Host ('READY case='+$Case+' checkpoint='+$before.checkpoint+' roots='+$before.visible_roots+' journal='+$before.journal_rows)
+    while($timer.Elapsed.TotalSeconds -lt $Seconds){
+        $packet=New-Object 'System.Collections.Generic.List[object]';$reader=$null
+        try{
+            $reader=$poll.ExecuteReader()
+            while($reader.Read()){
+                $data=[ordered]@{}
+                for($i=0;$i -lt $reader.FieldCount;$i++){
+                    $data[$reader.GetName($i)]=if($reader.IsDBNull($i)){$null}else{$reader.GetValue($i)}
+                }
+                $packet.Add($data)
+            }
+        }catch{$errors++;Write-Record @{kind='poll_error';utc=[DateTime]::UtcNow.ToString('O');error='read_failed'}}
+        finally{if($null -ne $reader){$reader.Dispose()}}
+        foreach($sample in $packet){
+            $rows++
+            $route=Resolve-Statement $sample.batch_text $sample.start_offset $sample.end_offset
+            $hash=if($null -eq $sample.query_hash){'none'}else{'0x'+[BitConverter]::ToString([byte[]]$sample.query_hash).Replace('-','')}
+            $planHash=if($null -eq $sample.query_plan_hash){'none'}else{'0x'+[BitConverter]::ToString([byte[]]$sample.query_plan_hash).Replace('-','')}
+            $handle=$sample.plan_handle
+            $key=if($null -eq $handle){'none'}else{[BitConverter]::ToString([byte[]]$handle)}
+            $key+='/'+$sample.start_offset+'/'+$sample.end_offset+'/'+$hash
+            $sample.Remove('batch_text');$sample.Remove('plan_handle');$sample.Remove('query_hash');$sample.Remove('query_plan_hash')
+            $sample['kind']='sample';$sample['utc']=[DateTime]::UtcNow.ToString('O');$sample['case']=$Case
+            $sample['query_hash']=$hash;$sample['plan_hash']=$planHash;$sample['route']=$route.name;$sample['active_statement_template']=$route.statement;$sample['statement_chars']=$route.chars
+            # Emit the live waiting evidence before a transient plan can vanish.
+            Write-Record $sample
+            if(!$seen.ContainsKey($key) -or $seen[$key] -eq 1){
+                $evidence=Fetch-Plan $handle $sample.start_offset $sample.end_offset $hash
+                $seen[$key]=if($evidence.available){2}elseif(!$seen.ContainsKey($key)){1}else{2}
+                Write-Record @{kind='plan';utc=[DateTime]::UtcNow.ToString('O');case=$Case;query_hash=$hash;plan_hash=$planHash;route=$route.name;
+                    start_offset=$sample.start_offset;end_offset=$sample.end_offset;evidence=$evidence}
+            }
+        }
+        $polls++;Start-Sleep -Milliseconds $PollMilliseconds
+    }
+    $stageName='final-preflight'
+    $after=Read-Preflight
+    $unchanged=($before|ConvertTo-Json -Compress) -ceq ($after|ConvertTo-Json -Compress)
+    Write-Record @{kind='end';utc=[DateTime]::UtcNow.ToString('O');case=$Case;identity=$after;checkpointUnchanged=$unchanged;polls=$polls;grantSamples=$rows;pollErrors=$errors}
+    if(!$unchanged){throw 'Fixture checkpoint changed; separate this run from read-only observations'}
+    if($rows -eq 0){Write-Host 'NO_GRANT_SAMPLES (not proof of no grants)'}else{Write-Host ('DONE grantSamples='+$rows+' pollErrors='+$errors+' checkpointUnchanged=true')}
+}catch{
+    $failure=$_.Exception
+    $sqlNumber=$null
+    while($null -ne $failure){
+        if($failure -is [System.Data.SqlClient.SqlException]){$sqlNumber=$failure.Number;break}
+        $failure=$failure.InnerException
+    }
+    # A provider exception may contain database data or supplied command text.
+    # Report only the bounded stage and SQL error number, not its raw message.
+    throw ('Observer stopped at '+$stageName+'; SQL number='+$sqlNumber+'; no raw SQL retained')
+}finally{
+    if($null -ne $poll){$poll.Dispose()}
+    if($null -ne $writer){$writer.Dispose()}
+    $conn.Dispose()
+}
