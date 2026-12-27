@@ -154,6 +154,7 @@ public partial class EstimateView
         internal bool CrossNotesJoined { get; set; }
         internal CrossNoteSeries? CrossNoteSeries { get; set; }
         internal InputReadback? SupersededOwnRead { get; set; }
+        internal ConfirmedReadbackFailure? ReadbackFailure {get;set;}
     }
 
     private ScopedCellBurst? _scopedCellBurst;
@@ -185,9 +186,10 @@ public partial class EstimateView
 
     // Freeze the displayed owner before leaving the dispatcher. Group edits,
     // paste and cost tabs use the single-command receipt rather than a burst.
-    private CellReadback? CaptureCellReadback()
+    private CellReadback? CaptureCellReadback() => CompleteCellReadback(CollectCellReadback());
+
+    private CellReadback? CompleteCellReadback(CellReadback? read)
     {
-        var read = CollectCellReadback();
         if (read is { Journal: null, Expense: null, Writes: [(SqlPurchasePriceKeyCommand number, var own)] } &&
             _scopedCursor is { IsPartial:false } cursor && ReferenceEquals(cursor,_scopedIdentityCursor) &&
             _scopedEstimateIdentity is { EstimateCells:true } identity && identity.Owner == _scopedStructureIdentity &&
@@ -199,10 +201,13 @@ public partial class EstimateView
         return read;
     }
 
-    private CellReadback? CollectCellReadback()
+    private CellReadback? CollectCellReadback() => CollectCellReadbackCore(null);
+
+    private CellReadback? CollectCellReadbackCore(ConfirmedReadbackFailure? retained)
     {
         if (_inlineStagesOn || _serverConflict || _saveError is not null || _scopedUnresolved is not null ||
-            _publishedEstimateRevision.Length == 0 || _publishedEstimateRevision != _serverRevision ||
+            (_publishedEstimateRevision.Length == 0 || _publishedEstimateRevision != _serverRevision) &&
+                !CanCollectRetainedConfirmedReadback(retained) ||
             _estimate is not { } document || _scopedCells is not { } cells || _scopedCursor is not { } cursor)
             return null;
         if (_scopedConfirmedReadback is { HistoryOwnerCurrent:true, TotalsInverse:{ } inverse } accepted &&

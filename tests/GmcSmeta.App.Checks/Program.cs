@@ -36,12 +36,14 @@ internal static class Program
         if (args is ["--runtime-independent-material-price-parity-check"]) return RuntimeIndependentMaterialPriceParityChecks.Run();
         if (args is ["--runtime-finalqa-kp-copy-check"]) return RuntimeFinalQaKpCopyChecks.Run();
         if (args is ["--runtime-finalqa-excel-admission-check"]) return RuntimeFinalQaExcelAdmissionChecks.Run();
+        if (args is ["--runtime-finalqa-identity-escape-check",var escapeManifest]) return RuntimeFinalQaIdentityEscapeChecks.Run(escapeManifest);
         if (args is ["--runtime-finalqa-kp-export-gate-check",var exportManifest]) return RuntimeFinalQaKpExportGateChecks.Run(exportManifest);
         if (args is ["--runtime-finalqa-linked-cost-idle-check"]) return RuntimePhysicalInputChecks.RunFinalQaLinkedCostIdle();
         if (args is ["--final-qa-ks-signed-check", var ksManifest, var ksDoc, var ksAct]) return RuntimeKsFinalQaChecks.Run(ksManifest, ksDoc, ksAct);
         if (args is ["--final-qa-ks-r4-signed-check", var r4Manifest, var r4Doc, var r4Act]) return RuntimeKsFinalQaChecks.RunR4(r4Manifest, r4Doc, r4Act);
         if(args is ["--final-qa-ks-volume-check", var ksVolumeManifest]) return RuntimeKsVolumeFinalQaChecks.Run(ksVolumeManifest);
         if(args is ["--final-qa-ks-progress-check", var ksProgressManifest]) return RuntimeKsVolumeFinalQaChecks.RunProgress(ksProgressManifest);
+        if(args is ["--final-qa-ks-group-requisites-check", var ksGroupManifest]) return RuntimeKsVolumeFinalQaChecks.RunGroupRequisites(ksGroupManifest);
         if (args is ["--runtime-native-del-check"]) return RuntimeNativeDelChecks.Run();
         if (args is ["--runtime-native-del-preflight-check"]) return RuntimeNativeDelChecks.Run(readOnly:true);
         if (args is ["--final-qa-active-attachment-menu-check", var activeAttachmentManifest]) return RuntimeArchivedAttachmentMenuChecks.RunSuppliedActive(activeAttachmentManifest);

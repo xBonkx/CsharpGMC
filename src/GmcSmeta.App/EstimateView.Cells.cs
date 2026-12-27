@@ -99,6 +99,55 @@ public partial class EstimateView
     }
 
 
+    // Native Escape must restore the exact clean identity draft just like
+    // tab cancellation, not invalidate the entire published estimate.
+    private bool TryRestoreCancelledScopedIdentityDraft(DataGridCellEditEndingEventArgs e)
+    {
+        var field = Field(e.Column);
+        if (e.EditAction != DataGridEditAction.Cancel || field is not ("name" or "unit") ||
+            _inlineStageColumns.Contains(e.Column) ||
+            e.Row.Item is not EditableEstimateRow { IsSystem: false, IsVirtual: false, IsSub: false, IsAreaSummary: false, OutOfKp: false } row ||
+            _estimateTabDraft is not { Restore: { } restore, Document: { Locked: false } document } draft ||
+            _scopedTextEdit is not { } text ||
+            GridEditInteraction.FindTextEditor(e.EditingElement) is not { } editor ||
+            editor.GetBindingExpression(TextBox.TextProperty) is not { } binding ||
+            binding.ParentBinding.Mode != System.Windows.Data.BindingMode.TwoWay ||
+            binding.ParentBinding.Path?.Path != (field == "name" ? nameof(EditableEstimateRow.Name) : nameof(EditableEstimateRow.Unit)))
+            return false;
+
+        var source = row.Source;
+        var originalValue = field == "name" ? source.Name : source.Unit;
+        bool Owner() => ReferenceEquals(_estimateTabDraft, draft) && ReferenceEquals(_scopedTextEdit, text) &&
+            ReferenceEquals(draft.Row, row) && ReferenceEquals(draft.Column, e.Column) &&
+            ReferenceEquals(draft.Element, e.EditingElement) && ReferenceEquals(draft.Document, _estimate) &&
+            ReferenceEquals(draft.Cursor, _scopedCursor) && draft.Nonce == _scopedReadNonce && draft.Visit == _scopedEstimateVisit &&
+            ReferenceEquals(text.Row, row) && ReferenceEquals(text.Column, e.Column) && ReferenceEquals(text.Editor, editor) &&
+            text.Nonce == _scopedReadNonce && text.Connection == _sqlConnectionString &&
+            text.Contract == _contractId && text.Session == _scopedSession && ReferenceEquals(text.Cursor, _scopedCursor) &&
+            ReferenceEquals(_scopedIdentityCursor, _scopedCursor) &&
+            ReferenceEquals(text.Original, DisplayedTextOriginal(row.Id, field)) &&
+            ReferenceEquals(row.Source, source) && RowViewIndex.ByPositionId.TryGetValue(row.Id, out var currentRow) &&
+            ReferenceEquals(currentRow, row) && ReferenceEquals(editor.DataContext, row) &&
+            ReferenceEquals(EstimateGrid.CurrentCell.Item, row) && ReferenceEquals(EstimateGrid.CurrentCell.Column, e.Column) &&
+            ReferenceEquals(GridEditInteraction.EditingCellContent(EstimateGrid), e.EditingElement) &&
+            ReferenceEquals(editor.GetBindingExpression(TextBox.TextProperty), binding);
+        bool Ready() => Owner() && _visibleEstimateMode == "estimate" && EstimateTablePanel.IsLoaded && EstimateTablePanel.IsVisible &&
+            Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId, _objectId, this) &&
+            _publishedEstimateRevision.Length != 0 && ScopedEstimateReady(document) &&
+            !HasUnsettledCacheWrites && _scopedCellBurst is null && _scopedAreaEdit is null && _scopedFormulaEdit is null;
+
+        if (!Ready()) return false;
+        restore(); // Field-only restoration captured before editing; no row-wide reset.
+        if (!Owner()) return true; // A synchronous callback retired this editor; do not touch its replacement.
+        if (!Ready() || (field == "name" ? row.Name : row.Unit) != originalValue) return false;
+        binding.UpdateTarget(); // LostFocus must not write the discarded draft back.
+        if (!Owner()) return true;
+        if (!Ready() || editor.Text != originalValue) return false;
+        _estimateTabDraft = null;
+        EndScopedTextEdit();
+        return true;
+    }
+
     private static bool IsEstimateTextField(string? field) => field is "note" or "basis" or "name" or "unit";
 
     private object? DisplayedTextOriginal(long id, string field)
@@ -332,6 +381,7 @@ public partial class EstimateView
                 }
                 return;
             }
+            if (TryRestoreCancelledScopedIdentityDraft(e)) return;
             _scopedAreaEdit = null;
             EndScopedTextEdit();
             EndEstimateFormulaEdit();

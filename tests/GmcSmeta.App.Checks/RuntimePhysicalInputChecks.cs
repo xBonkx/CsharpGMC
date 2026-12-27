@@ -291,6 +291,8 @@ internal static partial class RuntimePhysicalInputChecks
             return RunFinalQaGroupView(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(FinalQaTvinsChaosFlag) is {Length:>0})
             return RunFinalQaTvinsChaos(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(FinalQaReadbackFailureFlag) is {Length:>0})
+            return RunFinalQaReadbackFailure(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_CLICK_COMMIT_SERIES") is {Length:>0} clickTab)
         {
             if(clickTab is not ("1" or "Estimate" or "Materials" or "Summary"))

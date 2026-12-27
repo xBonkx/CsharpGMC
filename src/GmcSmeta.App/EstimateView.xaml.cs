@@ -2007,6 +2007,8 @@ public partial class EstimateView : UserControl
         var token = cancellation.Token;
         var acquired = false;
         InputReadback? ownInputRead = null;
+        ConfirmedReadbackFailureOwner? confirmedReadbackFailure = null;
+        bool readbackPublicationBegun = false;
         Workspace.ScopedObjectNavigation? restoredNavigation = null;
         var navigationOwner = Window.GetWindow(this) as MainWindow;
         var navigationGeneration = navigationOwner?.ScopedTrashNavigationGeneration;
@@ -2052,6 +2054,24 @@ public partial class EstimateView : UserControl
                 var scopedObserved = _scopedFeedCursor;
                 var cellReadback = scopedNonce is null ? null : CaptureCellReadback();
                 var attachFloor = _scopedAttachFloor;
+                if(_scopedCellBurst?.ReadbackFailure is {} retainedFailure)
+                {
+                    if(prefetchedScoped is not null || ownedMoveReadback || scopedNonce is null ||
+                        cellReadback is not null ||
+                        (cellReadback=CaptureRetainedConfirmedReadback(retainedFailure,request,cancellation)) is null)
+                    {
+                        // Do not publish a generic full read around a known FIFO
+                        // whose receipt-chain owner no longer matches.
+                        TraceRequiredReadback("confirmed_read_failure_retry_owner_refused",forced:traceMandatoryRead);
+                        WarnKpPriceReadback();
+                        return;
+                    }
+                }
+                else if(prefetchedScoped is null && !ownedMoveReadback && scopedNonce is not null &&
+                    cellReadback is not null && scopedDisplayed is not null &&
+                    _scopedCellBurst is {} failureBurst && _scopedQueue is {} failureQueue)
+                    confirmedReadbackFailure=new(cellReadback,failureBurst,failureQueue,scopedDisplayed,scopedObserved,
+                        attachFloor,scopedNonce,_sqlConnectionString,_contractId,_scopedSession,visit,_visibleEstimateMode,localRevisionAtStart);
                 TraceRequiredReadback(cellReadback is null?"capture_no_cells":"capture_cells",forced:traceMandatoryRead);
                 var opening = prepareInitialRows && scopedNonce is not null && prefetchedScoped is null
                     ? new TaskCompletionSource<(EstimateDocument, DocRow, SqlWriteFeedCursor)>(
@@ -2441,6 +2461,7 @@ public partial class EstimateView : UserControl
                     cross.Active=false;
                 }
                 // Keep edit admission closed until the authoritative rows really publish.
+                readbackPublicationBegun = true;
                 _estimateReadbackPublicationPending = true;
                 _publishedEstimateRevision = "";
                 var scopedContinuation = !loaded.FeedHistoryLost &&
@@ -2650,7 +2671,13 @@ public partial class EstimateView : UserControl
                     // failed write. Keep its original and the mandatory check.
                     if (ownInputRead is {} read && ReferenceEquals(read,FinishingQuantityRead))
                         _reloadTimer.Defer(wakeOnProgress:false);
-                    else _publishedEstimateRevision = "";
+                    else
+                    {
+                        if(!readbackPublicationBegun && confirmedReadbackFailure is {} sameOwner &&
+                            ex is not (SqlWriteDependencyException or OperationCanceledException))
+                            TryRetainConfirmedReadbackFailure(sameOwner,request,cancellation);
+                        _publishedEstimateRevision = "";
+                    }
                     WarnKpPriceReadback();
                     SetStatus("Ошибка обновления: " + ex.Message, true);
                 }
