@@ -19,31 +19,41 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TwinLocaleFlag="GMC_INPUT_TWIN_LOCALE";
-    private const string LocaleDb="GmcSmetaPilot_TxMeasure_20261228Locale1",LocaleDeployment="23534d5a6e7d44079166d521b1fa5a59";
-    private static readonly Guid LocaleGuid=new("fdc5600c-3c67-44a8-92cc-e459dfd14e1d"),LocaleEpoch=new("c3ba3117-b571-430e-9e26-b272330400ca");
     private const int LocaleDocument=20066;
     private const long LocaleQty=57957,LocaleSale=57973,LocalePurchase=58123,LocaleControl=81191;
-    private static string LocaleMarker=>Path.Combine(Path.GetTempPath(),"GmcSmeta-Twin-Locale-"+LocaleGuid.ToString("N")+".once");
-    internal static bool TwinLocaleRequested=>Environment.GetEnvironmentVariable(TwinLocaleFlag)=="1";
+    private sealed record LocaleTarget(string Tab,string Db,Guid Guid,string Deployment,Guid Epoch)
+    {
+        internal string Mode=>Tab.ToLowerInvariant();
+        internal string Marker=>Path.Combine(Path.GetTempPath(),"GmcSmeta-Twin-Locale-"+Guid.ToString("N")+".once");
+    }
+    private static LocaleTarget? LocaleFixture()=>Environment.GetEnvironmentVariable(TwinLocaleFlag) switch
+    {
+        "1"=>new("Estimate","GmcSmetaPilot_TxMeasure_20261228Locale1",new("fdc5600c-3c67-44a8-92cc-e459dfd14e1d"),"23534d5a6e7d44079166d521b1fa5a59",new("c3ba3117-b571-430e-9e26-b272330400ca")),
+        "2"=>new("Materials","GmcSmetaPilot_TxMeasure_20261228Locale2",new("4a38f251-542c-4624-afb3-0406b3bdd12d"),"1e195916d46e450ebb6b658da50666dc",new("36489858-cb23-4b81-b0f9-7c9204c601d6")),
+        "3"=>new("Summary","GmcSmetaPilot_TxMeasure_20261228Locale3",new("adb5bfdf-240c-4277-b341-5a43af293018"),"0232d89a0b1e4ba88c8fb1a1e0d0ca82",new("1e011dc6-3f43-4b37-8121-c10dfa8a0223")),
+        _=>null
+    };
+    internal static bool TwinLocaleRequested=>LocaleFixture() is not null;
 
     internal static void RequireTwinLocaleTarget(SqlConnectionStringBuilder target,Guid guid,string deployment,Guid epoch,int document)
     {
         string? Env(string key)=>Environment.GetEnvironmentVariable(key);
         var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID",TwinLocaleFlag,"GMC_INPUT_PHYSICAL_NATIVE_PHASES"};
-        if(!TwinLocaleRequested||Env("GMC_INPUT_DISPOSABLE_COPY")!="YES"||Env("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1"||
-            target.InitialCatalog!=LocaleDb||target.DataSource!="localhost"||!target.IntegratedSecurity||target.TrustServerCertificate||
-            guid!=LocaleGuid||deployment!=LocaleDeployment||epoch!=LocaleEpoch||document!=LocaleDocument||File.Exists(LocaleMarker)||
+        if(LocaleFixture() is not {} fixture||Env("GMC_INPUT_DISPOSABLE_COPY")!="YES"||Env("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1"||
+            target.InitialCatalog!=fixture.Db||target.DataSource!="localhost"||!target.IntegratedSecurity||target.TrustServerCertificate||
+            guid!=fixture.Guid||deployment!=fixture.Deployment||epoch!=fixture.Epoch||document!=LocaleDocument||File.Exists(fixture.Marker)||
             Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k=>k.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!allowed.Contains(k)&&!string.IsNullOrEmpty(Env(k))))
-            throw new InvalidOperationException("TWIN_LOCALE refused: exact fresh isolated Locale1 required; never replay.");
+            throw new InvalidOperationException("TWIN_LOCALE refused: exact fresh isolated Locale1/2/3 for selected tab required; never replay.");
     }
 
     internal static int RunTwinLocale(EstimateView page,string cs,string nonce,int document)
     {
         string Env(string key)=>Environment.GetEnvironmentVariable(key)??"";
         RequireTwinLocaleTarget(new SqlConnectionStringBuilder(cs),Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),document);
-        void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("TWIN_LOCALE "+why+" no_replay=true");}
+        var fixture=LocaleFixture()!;
+        void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("TWIN_LOCALE "+fixture.Tab+" "+why+" no_replay=true");}
         Need(SqlRuntimeAdmission.Active&&SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"owned runtime admission missing");
-        _=RuntimeKpPhaseMenuChecks.ReadStandaloneNative(cs,nonce,LocaleDb,LocaleGuid,LocaleEpoch,document:LocaleDocument,objectId:10016,positions:1248);
+        _=RuntimeKpPhaseMenuChecks.ReadStandaloneNative(cs,nonce,fixture.Db,fixture.Guid,fixture.Epoch,document:LocaleDocument,objectId:10016,positions:1248);
         object? S(string key)=>Member(page,key);
         bool Unsafe()=>S("_serverConflict") is true||S("_saveError") is not null||S("_scopedUnresolved") is not null||S("_scopedQueue") is ContractCellSaveQueue q&&q.Blocked;
         bool Idle()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress;
@@ -62,9 +72,9 @@ internal static partial class RuntimePhysicalInputChecks
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,default);
             var graph=SqlFinancialGraphOriginal.Capture(conn,tx,document,nonce,estimateCells:true);
-            Need(checkpoint.Cursor.ProtocolEpoch==LocaleEpoch&&!checkpoint.Cursor.IsPartial&&
+            Need(checkpoint.Cursor.ProtocolEpoch==fixture.Epoch&&!checkpoint.Cursor.IsPartial&&
                 graph.Identity is {ContractId:20066,ObjectId:10016,Kind:"kp",CompanyId:2,StageOf:null,Locked:false,BaseContractId:null,AgreementId:null}&&
-                graph.Identity.ProtocolEpoch==LocaleEpoch&&!graph.Graph.HasOtherContract,"exact native Twin owner missing");
+                graph.Identity.ProtocolEpoch==fixture.Epoch&&!graph.Graph.HasOtherContract,"exact native Twin owner missing");
             using var count=new SqlCommand("SELECT COUNT_BIG(*),COUNT_BIG(CASE WHEN outcome=1 THEN 1 END),COUNT(DISTINCT operation_id),COUNT(DISTINCT client_session_id) FROM dbo.gmc_write_operations",conn,tx);
             using var r=count.ExecuteReader();Need(r.Read(),"native journal absent");
             long journal=r.GetInt64(0),applied=r.GetInt64(1);int unique=r.GetInt32(2),clients=r.GetInt32(3);r.Close();
@@ -96,15 +106,36 @@ internal static partial class RuntimePhysicalInputChecks
             ids.All(id=>identity.Rows[id] is {Parent:null,StageSource:null,SourceOwner:null,Outside:false}&&!identity.HasChildren(id)&&Equals(raw[(id,"formulas")],"{}")&&raw[(id,"qty")] is double&&raw[(id,"price")] is double)&&
             SqlWriteValue.From(raw[(LocalePurchase,"price")]).MatchesNative(6690d)&&SqlWriteValue.From(raw[(LocaleControl,"price")]).MatchesNative(18180d)&&procurement.Length==ids.Length,
             "exact pristine ordinary root preimages missing");
-        var grid=(DataGrid)page.FindName("EstimateGrid");
-        Need(page.FindName("PurchaseToggle") is CheckBox {IsEnabled:true,IsVisible:true},"ordinary purchase toggle unavailable");
-        var toggle=(CheckBox)page.FindName("PurchaseToggle");
-        if(toggle.IsChecked!=true)
-            ((IToggleProvider)new ToggleButtonAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)).Toggle();
-        Wait("actual purchase column enabled",()=>Idle()&&toggle.IsChecked==true);
+        DataGrid grid;
+        bool TabReady()=>Idle()&&Equals(S("_visibleEstimateMode"),fixture.Mode)&&S("_scopedCursor") is SqlWriteFeedCursor parent&&
+            parent.IsSameCompletedCheckpoint(opening.Cursor)&&(fixture.Tab switch
+            {
+                "Materials"=>S("_scopedMaterialsCursor") is SqlWriteFeedCursor material&&material.IsCompletedContinuationOf(parent)&&
+                    Equals(S("_materialsMode"),"kp")&&S("_materialsData") is CostMaterialsData,
+                "Summary"=>S("_scopedSummaryCursor") is SqlWriteFeedCursor summary&&summary.IsCompletedContinuationOf(parent)&&
+                    Equals(S("_summaryMode"),"kp")&&Equals(S("_summarySort"),"kp")&&S("ScopedSummaryUnfiltered") is true&&S("_costSummaryData") is CostSummaryData,
+                _=>true
+            });
+        if(fixture.Tab=="Estimate")
+        {
+            grid=(DataGrid)page.FindName("EstimateGrid");
+            Need(page.FindName("PurchaseToggle") is CheckBox {IsEnabled:true,IsVisible:true},"ordinary purchase toggle unavailable");
+            var toggle=(CheckBox)page.FindName("PurchaseToggle");
+            if(toggle.IsChecked!=true)
+                ((IToggleProvider)new ToggleButtonAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)).Toggle();
+            Wait("actual purchase column enabled",()=>TabReady()&&toggle.IsChecked==true);
+        }
+        else
+        {
+            Need(page.FindName(fixture.Tab+"ModeTab") is RadioButton {IsVisible:true,IsEnabled:true},"actual target tab unavailable");
+            ((RadioButton)page.FindName(fixture.Tab+"ModeTab")).IsChecked=true;
+            Wait("actual target tab mounted",TabReady);
+            grid=(DataGrid)((FrameworkElement)((Border)page.FindName(fixture.Tab+"Panel")).Child).FindName(fixture.Tab+"Grid");
+        }
+        Need(grid.IsLoaded&&grid.IsVisible&&grid.IsEnabled,"actual grid unavailable");
         DataGridColumn Column(string field)=>grid.Columns.Single(c=>c.Visibility==Visibility.Visible&&!c.IsReadOnly&&
-            (RuntimeInputBurstChecks.NativeField("Estimate",c.SortMemberPath)==field||RuntimeInputBurstChecks.NativeField("Estimate",c.Header?.ToString()??"")==field));
-        EditableEstimateRow Row(long id)=>grid.Items.OfType<EditableEstimateRow>().Single(r=>PhysicalId(r)==id);
+            (RuntimeInputBurstChecks.NativeField(fixture.Tab,c.SortMemberPath)==field||RuntimeInputBurstChecks.NativeField(fixture.Tab,c.Header?.ToString()??"")==field));
+        object Row(long id)=>grid.Items.Cast<object>().Single(r=>PhysicalId(r)==id);
         // Desired values are pinned independently of both product parser and display formatting.
         var plans=new (long Id,string Field,string Input,decimal Desired)[]
             { (LocaleQty,"qty","12,34",12.34m),(LocaleSale,"price","56.78",56.78m),(LocalePurchase,"purchase_price","1 234,56",1234.56m) };
@@ -118,6 +149,45 @@ internal static partial class RuntimePhysicalInputChecks
         SqlWriteValue Desired(int i)=>SqlWriteValue.From((double)plans[i].Desired);
         var selectedTargets=Enumerable.Range(0,plans.Length).Select(Target).ToHashSet();
         var ops=new HashSet<Guid>();
+        // Prepare the canonical tab money expectations once, before timed
+        // physical gestures; do not measure a second calculator or full scan.
+        var moneyBefore=new Dictionary<long,string[]>();var moneyAfter=new Dictionary<long,string[]>();
+        string[] MaterialFrame(EstimateView.MaterialsRow row)=>MaterialPaint(row).Append(row.PendingAmountText).ToArray();
+        string[] SummaryFrame(CostSummaryRow row)=>[SumText(row.MCost),SumText(row.MSell),
+            SumText(row.MCost+row.WCost),SumText(row.MSell+row.WSell),SummaryMoneyDisplay.Margin(row.MCost,row.MSell).Text];
+        if(fixture.Tab=="Materials")
+        {
+            var data=(CostMaterialsData)S("_materialsData")!;
+            foreach(var id in ids)
+            {
+                var native=data.Positions.Single(p=>p.Id==id);
+                Need(native is {ParentId:null,Work:false,IsAreaSummary:false,Fact:null,NativeProcurementId:>0}&&Row(id) is EstimateView.MaterialsRow {Source:{}} view&&
+                    view.Source==native&&native.Qty==Money.FromDouble((double)raw[(id,"qty")]!)&&native.Price==Money.FromDouble((double)raw[(id,"price")]!),"actual material root/quantity/sale basis differs");
+                moneyBefore[id]=MaterialFrame(MaterialOracle(native));
+                int i=Array.FindIndex(plans,p=>p.Id==id);
+                if(i<0)continue;
+                var p=plans[i];
+                var post=p.Field switch {"qty"=>native with{Qty=p.Desired},"price"=>native with{Price=p.Desired},_=>native with{Plan=p.Desired}};
+                moneyAfter[id]=MaterialFrame(MaterialOracle(post));
+            }
+        }
+        else if(fixture.Tab=="Summary")
+        {
+            var data=(CostSummaryData)S("_costSummaryData")!;
+            foreach(var id in ids)
+            {
+                var native=data.Rows.Single(p=>p.Id==id);
+                Need(native is {Kids:false,Work:false,Fact:false,FactPrice:null,NativeProcurementId:>0}&&
+                    native.Qty==Money.FromDouble((double)raw[(id,"qty")]!)&&native.UPrice==Money.FromDouble((double)raw[(id,"price")]!),"actual summary root/quantity/sale basis differs");
+                moneyBefore[id]=SummaryFrame(native);
+                int i=Array.FindIndex(plans,p=>p.Id==id);
+                if(i<0)continue;
+                var change=new SqlWriteChange(Target(i),originalValues[Target(i)],Desired(i));
+                var post=SqlServerCostSummary.PreparedMoneyRows(data with{Rows=[native]},[id],[change]).GetValueOrDefault(id);
+                Need(post is not null,"canonical summary row money projection refused");
+                moneyAfter[id]=SummaryFrame(post!);
+            }
+        }
 
         void NativeImage(long journal)
         {
@@ -128,7 +198,7 @@ internal static partial class RuntimePhysicalInputChecks
                 raw.Count==actual.Count&&raw.All(p=>actual.TryGetValue(p.Key,out var observed)&&values[new(SqlWriteEntity.Position,p.Key.Id,p.Key.Field)].MatchesNative(observed))&&
                 SameClickProcurement(procurement,ClickCommitProcurement(cs,nonce,document,ids))&&S("_scopedCursor") is SqlWriteFeedCursor current&&current.IsSameCompletedCheckpoint(now.Cursor),
                 "native graph/formula/receipt counter or procurement/control changed");
-            Console.WriteLine($"TWIN_LOCALE_NATIVE journal={journal} decimal_exact=true graph_exact={graph.Cells.Count} procurement_exact=true cursor={now.Cursor.Version}");
+            Console.WriteLine($"TWIN_LOCALE_NATIVE tab={fixture.Tab} journal={journal} decimal_exact=true graph_exact={graph.Cells.Count} procurement_exact=true cursor={now.Cursor.Version}");
         }
         void Receipt((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,int index,bool forward)
         {
@@ -157,15 +227,29 @@ internal static partial class RuntimePhysicalInputChecks
                 var row=Row(id);
                 decimal qty=Number(id,"qty"),price=Number(id,"price");
                 if(!MatchesText("qty",Displayed(row,"qty"),qty.ToString(CultureInfo.InvariantCulture))||
-                    !MatchesText("price",Displayed(row,"price"),price.ToString(CultureInfo.InvariantCulture))||
-                    row.DisplayAmountText!=EstimateVisualPolicy.AmountText(Money.Amount(qty,price)))return false;
+                    !MatchesText("price",Displayed(row,"price"),price.ToString(CultureInfo.InvariantCulture)))return false;
                 if(id==LocalePurchase&&!MatchesText("purchase_price",Displayed(row,"purchase_price"),Number(id,"purchase_price").ToString(CultureInfo.InvariantCulture)))return false;
+                if(row is EditableEstimateRow estimate)
+                {
+                    if(estimate.DisplayAmountText!=EstimateVisualPolicy.AmountText(Money.Amount(qty,price)))return false;
+                }
+                else
+                {
+                    int i=Array.FindIndex(plans,p=>p.Id==id);
+                    var expected=i>=0&&changed.Contains(i)?moneyAfter[id]:moneyBefore[id];
+                    var actual=row switch {EstimateView.MaterialsRow material=>MaterialFrame(material),EstimateView.SummaryRow summary=>SummaryPaint(summary),_=>Array.Empty<string>()};
+                    if(!actual.SequenceEqual(expected))
+                    {
+                        Console.WriteLine($"TWIN_LOCALE_MONEY tab={fixture.Tab} row={id} actual={string.Join("|",actual)} expected={string.Join("|",expected)}");
+                        return false;
+                    }
+                }
             }
             return true;
         }
         Need(Paint(new HashSet<int>()),"initial actual displayed root/control values differ");
-        using(var marker=new FileStream(LocaleMarker,FileMode.CreateNew,FileAccess.Write))
-            System.Text.Json.JsonSerializer.Serialize(marker,new{LocaleDb,LocaleGuid,LocaleDeployment,LocaleEpoch,LocaleDocument,ids,StartedUtc=DateTime.UtcNow});
+        using(var marker=new FileStream(fixture.Marker,FileMode.CreateNew,FileAccess.Write))
+            System.Text.Json.JsonSerializer.Serialize(marker,new{Fixture=fixture,LocaleDocument,ids,StartedUtc=DateTime.UtcNow});
         Window.GetWindow(page)!.Activate();
         var gestureAccepted=new HashSet<int>();var observed=new List<(int Index,bool Gesture,bool Immediate,bool PendingOffer,bool PendingEditor,bool BeforeAck)>();
         for(int i=0;i<plans.Length;i++)
@@ -176,12 +260,12 @@ internal static partial class RuntimePhysicalInputChecks
             bool moved=Gesture(grid,Row(p.Id),columns[i],sample,()=>
             {
                 pendingEditor=Pending();beforeAck=History().Length==0;
-                Console.WriteLine($"TWIN_LOCALE_EDITOR row={p.Id} field={p.Field} pending_at_offer={pendingOffer} pending_at_editor={pendingEditor} no_prior_ack={beforeAck} next_ms={clock.Elapsed.TotalMilliseconds:F2} {State()}");
+                Console.WriteLine($"TWIN_LOCALE_EDITOR tab={fixture.Tab} row={p.Id} field={p.Field} pending_at_offer={pendingOffer} pending_at_editor={pendingEditor} no_prior_ack={beforeAck} next_ms={clock.Elapsed.TotalMilliseconds:F2} {State()}");
             },enterStarting:()=>{},normalizedExpected:p.Desired.ToString(CultureInfo.InvariantCulture));
             if(moved)gestureAccepted.Add(i);
             bool immediate=Paint(gestureAccepted);
             observed.Add((i,moved,immediate,pendingOffer,pendingEditor,beforeAck));
-            Console.WriteLine($"TWIN_LOCALE_GESTURE row={p.Id} field={p.Field} raw={p.Input} expected={p.Desired.ToString(CultureInfo.InvariantCulture)} admitted={moved} ready={sample.Ready} commits={sample.CommitEvents} reason={sample.Reason} immediate_pair={immediate} enter_ms={sample.EnterMs:F2} {State()}");
+            Console.WriteLine($"TWIN_LOCALE_GESTURE tab={fixture.Tab} row={p.Id} field={p.Field} raw={p.Input} expected={p.Desired.ToString(CultureInfo.InvariantCulture)} admitted={moved} ready={sample.Ready} commits={sample.CommitEvents} reason={sample.Reason} immediate_pair={immediate} enter_ms={sample.EnterMs:F2} {State()}");
             // No SQL reader, extra dispatcher pump, ACK wait or retry between gestures.
         }
         Wait("settled actual localized series",Idle);
@@ -194,7 +278,7 @@ internal static partial class RuntimePhysicalInputChecks
             Receipt(step,index,true);order.Add(index);
         }
         NativeImage(confirmed.Length);bool forwardPaint=Paint(active);
-        Console.WriteLine($"TWIN_LOCALE_FORWARD attempted={observed.Count} admitted={confirmed.Length} terminal_visible={forwardPaint} recovery={page.HasCellRecovery}");
+        Console.WriteLine($"TWIN_LOCALE_FORWARD tab={fixture.Tab} attempted={observed.Count} admitted={confirmed.Length} terminal_visible={forwardPaint} recovery={page.HasCellRecovery}");
         if(page.HasCellRecovery)return 1;
         int journal=confirmed.Length;bool restored=true;
         for(int i=order.Count-1;i>=0;i--)
@@ -207,7 +291,7 @@ internal static partial class RuntimePhysicalInputChecks
         bool exact=confirmed.Length==plans.Length&&order.SequenceEqual(Enumerable.Range(0,plans.Length));
         bool immediateAll=observed.Count==plans.Length&&observed.All(o=>o.Gesture&&o.Immediate);
         bool pendingNext=observed.Count==plans.Length&&observed.Skip(1).All(o=>o.PendingOffer&&o.PendingEditor&&o.BeforeAck);
-        Console.WriteLine($"TWIN_LOCALE_TERMINAL confirmed={confirmed.Length} own_receipts={ops.Count} exact={exact} immediate={immediateAll} next_pending_before_ack={pendingNext} terminal_visible={forwardPaint} native_restore=true ui_restore={restored} no_replay=true");
+        Console.WriteLine($"TWIN_LOCALE_TERMINAL tab={fixture.Tab} confirmed={confirmed.Length} own_receipts={ops.Count} exact={exact} immediate={immediateAll} next_pending_before_ack={pendingNext} terminal_visible={forwardPaint} native_restore=true ui_restore={restored} no_replay=true");
         return exact&&immediateAll&&pendingNext&&forwardPaint&&restored&&ops.Count==plans.Length*2?0:1;
     }
 }
