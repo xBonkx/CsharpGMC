@@ -110,9 +110,9 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     // Keep every original per-row lock. Reserve five shared owner/directory keys;
     // a created root needs up to four keys, a reassigned root up to seven.
-    internal static bool FitsCreationScope(int existing, int missing,bool exactFacts=false) =>
+    internal static bool FitsCreationScope(int existing, int missing,bool exactFacts=false, bool companyOwner=false) =>
         existing >= 0 && missing > 0 &&
-        (exactFacts?8L:7L) * existing + 4L * missing + 5 <= SqlWriteScopeLocks.MaxDomainRequests;
+        (exactFacts?8L:7L) * existing + 4L * missing + 5 + (companyOwner ? 1 : 0) <= SqlWriteScopeLocks.MaxDomainRequests;
 
     internal static bool FitsFactReassignmentScope(int existing) =>
         existing>0 && 8L*existing+5<=SqlWriteScopeLocks.MaxDomainRequests;
@@ -1433,17 +1433,19 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     // and all terminal reads must use the exact supplier from the journal.
     private bool UnresolvedCompanyForward => original.MaterialCompanyId is > 0 &&
         previous is null && !delete && selected is null && requestedName is { Length: > 0 } &&
-        !summaryLeaves && materialGroup is null && !procurementAssignment && rows.Length == 0;
+        materialGroup is null && !procurementAssignment &&
+        (!summaryLeaves && rows.Length == 0 || IsCompanyMaterialMixed);
 
     internal bool UnresolvedCompanyBatchForward => UnresolvedCompanyForward && createTargets.Length > 1;
 
     private bool ReadNativeBatch(SqlConnection conn, SqlTransaction tx, CreatedProof[]? proofs, CancellationToken token,
         SqlServerSuppliers.Identity? supplier, bool requireKeyShape = false)
     {
-        var unresolvedCompanyPreflight = UnresolvedCompanyBatchForward && supplier is null && proofs is null && requireKeyShape;
+        var unresolvedCompanyPreflight = (UnresolvedCompanyBatchForward || IsCompanyMaterialMixed && UnresolvedCompanyForward) &&
+            supplier is null && proofs is null && requireKeyShape;
         var template = NativeSql(tx.IsolationLevel == IsolationLevel.ReadCommitted, supplier is not null,
             summaryFirst: summaryBatchCatalogIds is not null, company: original.MaterialCompanyId is not null,
-            unresolvedCompanyPreflight: unresolvedCompanyPreflight);
+            unresolvedCompanyPreflight: unresolvedCompanyPreflight, companyMixed: IsCompanyMaterialMixed);
         // Bound each SQL batch (two native result sets per row); all chunks stay
         // inside the same transaction before and after the single journal receipt.
         for (var start = 0; start < createTargets.Length; start += SqlProcurementFieldCommand.MaxPositions)
@@ -1483,10 +1485,11 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     }
 
     internal static string NativeSql(bool writing, bool supplierKnown, bool summaryFirst = false, bool component = false,
-        bool company = false, bool unresolvedCompanyPreflight = false)
+        bool company = false, bool unresolvedCompanyPreflight = false, bool companyMixed = false)
     {
-        if (unresolvedCompanyPreflight && (!company || !writing || supplierKnown || summaryFirst || component) ||
-            company && (summaryFirst || component || !supplierKnown && !unresolvedCompanyPreflight))
+        if (companyMixed && (!company || !summaryFirst || component) ||
+            unresolvedCompanyPreflight && (!company || !writing || supplierKnown || summaryFirst && !companyMixed || component) ||
+            company && (summaryFirst && !companyMixed || component || !supplierKnown && !unresolvedCompanyPreflight))
             throw new SqlWriteDependencyException("Exact company root assignment requires a known supplier outside its first forward preflight.");
         var ownerLock = writing ? " WITH (HOLDLOCK)" : "";
         var rowLock = writing ? " WITH (UPDLOCK,HOLDLOCK,FORCESEEK)" : "";

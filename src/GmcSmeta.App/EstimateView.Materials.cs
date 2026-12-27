@@ -1639,7 +1639,8 @@ public partial class EstimateView
                 if(prewarm && materialsBasis is null && observed is null && _materialsData is null &&
                     _materialsBuilt.Count==0 && MaterialsGrid?.ItemsSource is null && _scopedFeedKinds is {} openingKinds)
                     _materialsAcceptedPrewarm=new(version,visit,displayed,owner,contract,connection,nonce,expected,_scopedSession,
-                        openingKinds,read,()=>capturedCheckpoint);
+                        openingKinds,read,()=>capturedCheckpoint)
+                    {CompanyOwner=CleanCompanyMaterialsPrewarmOwner(displayed,owner,nonce)};
                 if (source is not null) await Task.WhenAny(source.Task, read);
                 var table = source?.Task.IsCompletedSuccessfully == true ? source.Task.Result : null;
                 bool SameTable(ScopedMaterialsSnapshot snapshot) => ReferenceEquals(snapshot.Data, table) &&

@@ -1207,7 +1207,9 @@ internal static class SqlPlainPositionRead
                     reader.IsDBNull(15) ? null : reader.GetDateTime(15))
                     {
                         OrdinaryRootForm = !projectFirstAssignment || reader.IsDBNull(12) ? null : reader.GetString(12),
-                        MaterialCompanyId = !projectFirstCompanyAssignment || reader.IsDBNull(16) ? null : SqlInteger.ReadInt64(reader, 16)
+                        MaterialCompanyId = !projectFirstCompanyAssignment || reader.IsDBNull(16) ? null : SqlInteger.ReadInt64(reader, 16),
+                        CompanyCatalog = !projectFirstCompanyAssignment || reader.IsDBNull(16) ? null :
+                            SqlWriteValue.From(reader.IsDBNull(5) ? (long?)null : SqlInteger.ReadInt64(reader, 5))
                     };
             }, null, token, allowIneligible: true);
     }

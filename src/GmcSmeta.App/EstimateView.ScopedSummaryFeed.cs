@@ -43,10 +43,41 @@ public partial class EstimateView
         internal IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? Plans { get; init; }
     }
 
+    // Display-only negative hint, deliberately separate from ordinary SALE
+    // eligibility. The company's actual native identity is proved below.
+    private static (long ObjectId,long CompanyId)? SummaryCompanyMetadataHint(DocRow? doc,int contract,bool moneyFromStages) =>
+        !moneyFromStages && doc is {Kind:"kp",Locked:false,IsKpArchived:false,IsStage:false,StageRest:false,
+            CompanyId:>0,ObjectId:>0,BaseContractId:null} && doc.Id==contract && contract>0 &&
+        (doc.LegalIdentity is null || doc.LegalIdentity is {AgreementId:null,CompanyId:null,AnnexNumber:""})
+            ? (doc.ObjectId,doc.CompanyId.Value):null;
+
+    private static bool CompanyOpeningMetadataMatches((long ObjectId,long CompanyId)? owner,ScopedFinancialBasis financial,
+        CostSummaryData summary,SqlServerCostTotals.DisplayMetadata metadata,string nonce)
+    {
+        var original=financial.Original;var identity=original.Identity;var graph=original.Graph;
+        // The native decoder sets HasLinkedWarmTerms for ANY act, act line,
+        // foreign document, or stage link. False on a complete native graph
+        // is the exact negative witness, not a rescan of all position cells.
+        if(owner is not {} company || !SqlNoteWriteBaseline.IsIndependentNumericOwner(identity) ||
+            identity.ObjectId!=company.ObjectId || identity.CompanyId!=company.CompanyId || original.FixtureNonce!=nonce ||
+            graph is not {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false,HasOtherContract:false} || graph.OwnerId!=identity.ContractId ||
+            !graph.Cells.TryGetValue(new(SqlWriteEntity.Object,identity.ObjectId,"archived"),out var archived) || !archived.MatchesNative(false) ||
+            summary.DocumentTotals is not {Kind:"kp"} document || document.Id!=identity.ContractId || document.Form!=identity.Form ||
+            document.Form!=metadata.Form || summary.Rows is not SqlServerCostSummary.OpeningRows rows || !rows.IsOwner(summary))return false;
+        bool Term(string field,object? value)=>graph.Cells.TryGetValue(new(SqlWriteEntity.Contract,identity.ContractId,field),out var native) && native.MatchesNative(value);
+        bool Article(string field,decimal? value)=>graph.Cells.TryGetValue(new(SqlWriteEntity.Contract,identity.ContractId,field),out var native) &&
+            (native.Value is null ? value is null : native.Value is double raw && Money.FromDouble(raw)==value);
+        return Term("object_id",identity.ObjectId) && Term("kind","kp") && Term("form",metadata.Form) &&
+            Term("locked",false) && Term("stage_of",null) && Term("stage_rest",false) && Term("smr_mode",metadata.SmrMode) &&
+            Article("transport_amount",metadata.TransportAmount) && Article("pnr_amount",metadata.PnrAmount) &&
+            document.Transport==(metadata.TransportAmount??0m) && document.Pnr==(metadata.PnrAmount??0m);
+    }
+
     private static OwnedSummarySnapshot ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, bool locked, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken token,
         Action<CostSummaryData, CostSummaryAmounts.Snapshot?,SummaryRawProjection?>? displayReady = null, SqlServerCostTotals.OwnedTotals? retained = null,
-        SqlFinancialGraphOriginal.UnchangedSummarySource? retainedFinancial = null,bool ordinaryHint=false)
+        SqlFinancialGraphOriginal.UnchangedSummarySource? retainedFinancial = null,bool ordinaryHint=false,
+        (long ObjectId,long CompanyId)? companyMetadataOwner=null)
     {
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
@@ -69,7 +100,7 @@ public partial class EstimateView
             enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind) ? new GmcSmeta.Core.Domain.Totals.ClientCapture(requireNative:true) : null;
         // Replace the existing native header result set with its canonical
         // Totals metadata+terms equivalent. No second SELECT or client fold.
-        var totalsMetadata=source is null && ordinaryHint && !locked && !cursor.IsPartial && !checkpoint.HistoryLost
+        var totalsMetadata=source is null && (ordinaryHint || companyMetadataOwner is not null) && !locked && !cursor.IsPartial && !checkpoint.HistoryLost
             ? new SqlServerCostTotals.DisplayMetadataCapture() : null;
         bool canReadOpeningSale=source is null && !locked && !cursor.IsPartial && !checkpoint.HistoryLost && plainProbe is not null;
         bool omitOpeningSale=canReadOpeningSale && ordinaryHint &&
@@ -115,7 +146,6 @@ public partial class EstimateView
             stagedNumbers ??= new();
             SqlServerCostSummary.AppendSupplierWorkNumbers(stagedNumbers,native,contract,cursor.ProtocolEpoch,token);
         }
-        AppendIndependentSummaryWorkNumbers(conn,tx,summary,locked,document.Kind,stagedNumbers,contract,cursor.ProtocolEpoch,token);
         ScopedCells? numbers = stagedNumbers is null ? null : new(new Dictionary<long, SqlNoteWriteBaseline>(),
             stagedNumbers, new Dictionary<(long, string), SqlNoteWriteBaseline>());
         var articlesAdmitted = enabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind);
@@ -211,14 +241,23 @@ public partial class EstimateView
         // This is a new, complete graph and native operand set; expired
         // *previous* history cannot disable its own fresh ordinary writer.
         financial = WithFinancialRootSeries(financial, plans, token);
-        if(!locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
-            financial is {} company && ReferenceEquals(company.Cursor,cursor) &&
-            SqlNoteWriteBaseline.IsIndependentNumericOwner(company.Original.Identity))
+        // The missing-work readers have mutually exclusive native owner
+        // predicates. Resolve the same Snapshot's actual owner before choosing
+        // one; a NULL-company probe cannot return a current company root.
+        // Plan candidates above depend only on purchase-price originals.
+        if(financial is {Original.Identity:{CompanyId:not null} nativeOwner} company &&
+            ReferenceEquals(company.Cursor,cursor) && nativeOwner.ContractId==contract && nativeOwner.ProtocolEpoch==cursor.ProtocolEpoch)
         {
-            stagedNumbers??=new();
-            AppendCompanySummaryWorkNumbers(conn,tx,nonce,summary,company,stagedNumbers,workProjectionAdmitted,token);
-            numbers=new(new Dictionary<long,SqlNoteWriteBaseline>(),stagedNumbers,new Dictionary<(long,string),SqlNoteWriteBaseline>());
+            if(!locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+                SqlNoteWriteBaseline.IsIndependentNumericOwner(nativeOwner))
+            {
+                stagedNumbers??=new();
+                AppendCompanySummaryWorkNumbers(conn,tx,nonce,summary,company,stagedNumbers,workProjectionAdmitted,token);
+                numbers=new(new Dictionary<long,SqlNoteWriteBaseline>(),stagedNumbers,new Dictionary<(long,string),SqlNoteWriteBaseline>());
+            }
         }
+        else
+            AppendIndependentSummaryWorkNumbers(conn,tx,summary,locked,document.Kind,stagedNumbers,contract,cursor.ProtocolEpoch,token);
         if(!locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
             financial is {} materialPrices && ReferenceEquals(materialPrices.Cursor,cursor) &&
             materialPrices.Original.Identity is {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,
@@ -231,9 +270,10 @@ public partial class EstimateView
         // Native ordinary identity (not only the UI hint) and same completed
         // financial owner are mandatory for the first Totals display loan.
         var displayMetadata=totalsMetadata?.Value is {Locked:false,StageOf:null,FromStages:false,Form:"" or "kp"} metadata &&
-            financial is {Original.Identity:{Kind:"kp",CompanyId:null,AgreementId:null,BaseContractId:null,StageOf:null,Locked:false,AnnexNumber:""} identity} &&
+            financial is {Original.Identity:{Kind:"kp",CompanyId:null or >0,AgreementId:null,BaseContractId:null,StageOf:null,Locked:false,AnnexNumber:""} identity} &&
             ReferenceEquals(financial.Cursor,cursor) && identity.ContractId==contract && identity.ProtocolEpoch==cursor.ProtocolEpoch &&
-            financial.Original.Graph is {HasOtherContract:false,HasLinkedWarmTerms:false} ? metadata:null;
+            financial.Original.Graph is {HasOtherContract:false,HasLinkedWarmTerms:false} &&
+            (identity.CompanyId is null || CompanyOpeningMetadataMatches(companyMetadataOwner,financial,summary,metadata,nonce)) ? metadata:null;
         if(displayMetadata is not null)StartupTrace.Mark("summary_open_totals_metadata_captured");
         return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers, rules)
         {
@@ -725,6 +765,7 @@ public partial class EstimateView
         var contract = _contractId;
         var locked = document.Locked;
         var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,contract,document.MoneyFromStages);
+        var companyMetadataOwner=SummaryCompanyMetadataHint(_doc,contract,document.MoneyFromStages);
         var visit = _summaryFeedVisit;
         var revision = _serverRevision;
         var initialRevision = _summaryRevision;
@@ -755,7 +796,7 @@ public partial class EstimateView
                     : CaptureSummaryRecoveryCheckpoint(conn, tx, ct, owner, basis, retained);
                 var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                     checkpoint.Cursor.IsCompletedContinuationOf(observed)
-                    ? ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct,ordinaryHint:ordinaryHint) : null;
+                    ? ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct,ordinaryHint:ordinaryHint,companyMetadataOwner:companyMetadataOwner) : null;
                 return (Checkpoint: checkpoint, Snapshot: snapshot);
             }, token);
             if (!OriginalCurrent()) return;

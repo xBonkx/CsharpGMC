@@ -316,6 +316,7 @@ public partial class EstimateView
             _scopedEstimatePollCancellation?.Cancel();
         var locked = _estimate?.Locked != false;
         var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,contract,document?.MoneyFromStages==true);
+        var companyMetadataOwner=SummaryCompanyMetadataHint(_doc,contract,document?.MoneyFromStages==true);
         var publishedBaseline = nonce is null ? CapturePublishedCostBaseline(expected, force) : null;
         var ownRevision = _costSummaryData is not null && _summaryCellBaseline is not null &&
             _summaryCellBaselineRevision == _summaryRevision ? _summaryRevision : "";
@@ -402,7 +403,7 @@ public partial class EstimateView
                                 }, previewToken);
                             }
                             var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct,
-                                canPreview ? StartProjection : null, retainedTotals, retainedFinancial,ordinaryHint);
+                                canPreview ? StartProjection : null, retainedTotals, retainedFinancial,ordinaryHint,companyMetadataOwner);
                             return (owned.Data, Owned: owned, Cursor: checkpoint.Cursor, Kinds: checkpoint.EnabledKinds);
                         }, token);
                     }

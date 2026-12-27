@@ -367,17 +367,29 @@ public partial class EstimateView
     // existing components. System/supplier headers remain inadmissible.
     private long[] ScopedMaterialsSupplierSelectedIds() => MaterialsClearIds("supplier", null);
 
-    // Explicit independent company roots retain their exact native absence in
-    // every presentation; neither row coloring nor ordering changes the owner.
-    private bool ScopedMaterialsCompanyFirstBatch(ScopedMaterialsSupplierBasis basis, MaterialsRow[] rows, long[] ids) =>
-        _materialsMode is "kp" or "same" or "sup" or "sup_same" &&
-        _doc is { Kind: "kp", CompanyId: long company, Locked: false, IsStage: false, StageRest: false, BaseContractId: null } &&
-        company > 0 && basis is { Locked: false, CanCreateSupplierRow: true, Directory: not null } &&
-        rows.Length > 0 && rows.Length == ids.Length &&
-        rows.All(row => row is { IsGroup: false, IsSub: false, IsSystemHeader: false, IsWork: false, HasChildren: false,
-            Source: { ParentId: null, NativeProcurementId: null, Supplier.Length: 0, Fact: null, Work: false, IsAreaSummary: false } }) &&
-        ids.All(id => basis.Absent.TryGetValue(id, out var absent) &&
-            absent is { ParentId: null, Locked: false, OrdinaryRootForm: "" or "kp" } && absent.MaterialCompanyId == company);
+    // Explicit independent company roots retain their exact native supplier
+    // role in every presentation. For a mixed creation/reassignment, only the
+    // KP rectangle is admitted; it owns no supplier-dependent group.
+    private bool ScopedMaterialsCompanyFirstBatch(ScopedMaterialsSupplierBasis basis, MaterialsRow[] rows, long[] ids)
+    {
+        if (_materialsMode is not ("kp" or "same" or "sup" or "sup_same") ||
+            _doc is not { Kind: "kp", CompanyId: > 0, Locked: false, IsStage: false, StageRest: false, BaseContractId: null } ||
+            basis is not { Locked: false, CanCreateSupplierRow: true, Directory: not null } ||
+            rows.Length == 0 || rows.Length != ids.Length || !ids.Any(basis.Absent.ContainsKey)) return false;
+        var company = _doc.CompanyId;
+        var mixed = ids.Any(basis.Originals.ContainsKey);
+        if (mixed && _materialsMode != "kp") return false;
+        return rows.All(row => row is { IsGroup: false, IsSub: false, IsSystemHeader: false, IsWork: false, HasChildren: false,
+                Source: { ParentId: null, Work: false, IsAreaSummary: false } source } &&
+            row.PositionId == source.Id &&
+            (source is { NativeProcurementId: null, Supplier.Length: 0, Fact: null } &&
+                basis.Absent.TryGetValue(source.Id, out var absent) &&
+                absent is { ParentId: null, Locked: false, OrdinaryRootForm: "" or "kp" } && absent.MaterialCompanyId == company ||
+             mixed && source.NativeProcurementId is > 0 &&
+                basis.Originals.TryGetValue(source.Id, out var existing) && existing.ProcurementId == source.NativeProcurementId &&
+                existing is { NativeParentId: null, LegalOwner: null, LegalBase: null, LegalOutOfKp: not true, DocumentLocked: false,
+                    Identity.StageSourceId: null, Identity.Form.Value: "" or "kp" } && existing.MaterialCompanyId == company));
+    }
 
     private static bool ScopedMaterialsIndependentComponent(ScopedMaterialsSupplierBasis basis, long id) =>
         basis.Originals.TryGetValue(id, out var original) &&
@@ -559,17 +571,21 @@ public partial class EstimateView
     }
 
     private (SqlProcurementFieldOriginal[] Existing, (SqlMaterialSupplierAbsence Original, long? CatalogId)[] Missing,
-        ScopedMaterialsMarkupBasis Markup)? CaptureMixedMaterialsSupplier(ScopedMaterialsSupplierBasis basis,
-            long[] ids, MaterialsRow[] selection, (string Name, string Unit)? groupKey)
+        ScopedMaterialsMarkupBasis? Markup, SqlProcurementFieldCommand.SummaryFactWitness[]? Facts)? CaptureMixedMaterialsSupplier(
+        ScopedMaterialsSupplierBasis basis, long[] ids, MaterialsRow[] selection, (string Name, string Unit)? groupKey)
     {
         var grouped = groupKey.HasValue || MultipleMaterialsSupplierGroups(selection, ids);
+        var company = _doc?.CompanyId;
+        var companyMixed = company is > 0 && !grouped && _materialsMode == "kp" &&
+            ScopedMaterialsCompanyFirstBatch(basis, selection, ids);
+        var markup = companyMixed ? null : _scopedMaterialsMarkup;
         if ((!grouped && (_materialsMode is not ("kp" or "sup" or "same") || selection.Length != ids.Length)) ||
             basis is not { Locked: false, CanCreateSupplierRow: true, Directory: not null } ||
-            _doc is not { Kind: "kp", CompanyId: null, IsStage: false, StageRest: false } ||
+            _doc is not { Kind: "kp", IsStage: false, StageRest: false } || company is not null && !companyMixed ||
             _estimate is not { Locked: false, MoneyFromStages: false } ||
             ids.Length < 2 || !SqlMaterialSupplierCreateCommand.FitsCreationScope(0, ids.Length) ||
             !ids.Any(basis.Originals.ContainsKey) || !ids.Any(basis.Absent.ContainsKey) ||
-            _scopedMaterialsMarkup is not { } markup || !ReferenceEquals(markup.Cursor, basis.Cursor))
+            !companyMixed && (markup is null || !ReferenceEquals(markup.Cursor, basis.Cursor)))
             return null;
 
         var existing = new List<SqlProcurementFieldOriginal>();
@@ -583,18 +599,32 @@ public partial class EstimateView
         foreach (var source in sources)
         {
             if (source is not { ParentId: null, IsAreaSummary: false, Work: false } || !remaining.Remove(source.Id)) return null;
-            if (basis.Originals.TryGetValue(source.Id, out var original) && original.MaterialCompanyId is null)
+            if (basis.Originals.TryGetValue(source.Id, out var original) && original.MaterialCompanyId == company)
                 existing.Add(original);
             else if (basis.Absent.TryGetValue(source.Id, out var absent) &&
-                absent is { Locked: false, ParentId: null, OrdinaryRootForm: not null, MaterialCompanyId: null } &&
-                markup.Originals.TryGetValue(source.Id, out var native) && MatchesScopedMaterialsMarkup(source.Id, markup))
-                missing.Add((absent, (long?)native.Sale.Identity.CatalogId.Value));
+                absent is { Locked: false, ParentId: null, OrdinaryRootForm: not null } && absent.MaterialCompanyId == company)
+            {
+                // A supplier assignment does not depend on the displayed price
+                // or markup. The company absence reader owns the native catalog.
+                if (companyMixed && absent.CompanyCatalog is { Value: null or long } catalog)
+                    missing.Add((absent, (long?)catalog.Value));
+                else if (markup is not null && markup.Originals.TryGetValue(source.Id, out var native) &&
+                    MatchesScopedMaterialsMarkup(source.Id, markup))
+                    missing.Add((absent, (long?)native.Sale.Identity.CatalogId.Value));
+                else return null;
+            }
             else return null;
         }
         var previous = existing.ToArray();
-        return remaining.Count == 0 && SqlMaterialSupplierCreateCommand.FitsCreationScope(previous.Length, missing.Count) &&
-            SqlMaterialSupplierCreateCommand.CanReassign(previous, wideMaterials: true)
-            ? (previous, missing.ToArray(), markup) : null;
+        if (remaining.Count != 0 || !SqlMaterialSupplierCreateCommand.CanReassign(previous, wideMaterials: true)) return null;
+        SqlProcurementFieldCommand.SummaryFactWitness[]? facts = null;
+        if (companyMixed)
+        {
+            try { facts = MaterialSupplierFacts(basis, previous); }
+            catch (SqlWriteDependencyException) { return null; }
+        }
+        return SqlMaterialSupplierCreateCommand.FitsCreationScope(previous.Length, missing.Count, facts is not null, companyMixed)
+            ? (previous, missing.ToArray(), markup, facts) : null;
     }
 
     private (string Name, string Unit)? ScopedMaterialsReassignmentGroup(ScopedMaterialsSupplierBasis basis,
@@ -965,12 +995,13 @@ public partial class EstimateView
                 bool OwnerCurrent() => contextCurrent() && _visibleEstimateMode == "materials" &&
                     _materialsRevision == _serverRevision && ReferenceEquals(owner, _scopedCursor) &&
                     ReferenceEquals(basis.Cursor, _scopedMaterialsCursor) &&
-                    ReferenceEquals(assignment.Markup, _scopedMaterialsMarkup) && GroupsCurrent() &&
+                    (assignment.Markup is null ? ScopedMaterialsCompanyFirstBatch(basis, selection, ids) :
+                        ReferenceEquals(assignment.Markup, _scopedMaterialsMarkup)) && GroupsCurrent() &&
                     (!groupKey.HasValue || ScopedMaterialsReassignmentGroup(basis, selection, ids, firstGroup: true) == groupKey) &&
                     MenuSelectionCurrent();
                 var command = SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, assignment.Existing,
                     assignment.Missing, choice, name, Guid.NewGuid(), _scopedSession, wideMaterials: true, groupKey: groupKey, sameGroups: groupKeys,
-                    exactFacts: MaterialSupplierFacts(basis, assignment.Existing));
+                    exactFacts: assignment.Markup is null ? assignment.Facts : MaterialSupplierFacts(basis, assignment.Existing));
                 await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
                     "Поставщик материалов", "supplier", name, ownerBeforeAdmission: OwnerCurrent);
                 return;

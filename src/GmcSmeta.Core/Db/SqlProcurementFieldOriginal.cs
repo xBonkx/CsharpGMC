@@ -14,6 +14,9 @@ internal sealed record SqlMaterialSupplierAbsence(long ContractId, long Position
     internal string? OrdinaryRootForm { get; init; }
     // Present only in the opt-in independent company Materials creation projection.
     internal long? MaterialCompanyId { get; init; }
+    // A SQL NULL catalog is captured as a value, distinct from no witness.
+    // The existing absence SELECT already returns this native column.
+    internal SqlWriteValue? CompanyCatalog { get; init; }
 }
 
 /// <summary>Exact displayed original of one field in an existing procurement row.

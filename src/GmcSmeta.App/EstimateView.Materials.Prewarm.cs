@@ -29,16 +29,37 @@ public partial class EstimateView
         // Dispatcher-owned loan of only the live accepted display. The
         // original reader still owns the native task and its cancellation.
         internal Func<ScopedMaterialsSnapshot,bool>? AcceptedFormatterOwner;
+        // Only a positively proved, unlinked native company owner from the
+        // parent publication. Null is not permission to borrow a company read.
+        internal SqlSectionIdentity? CompanyOwner { get; init; }
     }
     private MaterialsAcceptedPrewarm? _materialsAcceptedPrewarm;
     // One completed, unpublished native packet may survive exactly KP -> Summary ->
     // first Materials. No active reader, formatter or second writer crosses the edge.
     private MaterialsAcceptedPrewarm? _materialsCleanPrewarm;
 
+    // The full canonical parent capture already counted every linked stage
+    // and act. Do not scan its graph on the dispatcher or derive ownership
+    // from the company label. The packet proves its own identity again below.
+    private SqlSectionIdentity? CleanCompanyMaterialsPrewarmOwner(EstimateDocument document,
+        SqlWriteFeedCursor cursor,string nonce) =>
+        ReferenceEquals(document,_estimate) && ReferenceEquals(cursor,_scopedCursor) && _scopedReadNonce==nonce &&
+        OrdinaryEstimateMoneyOwner && _doc is {CompanyId:>0,LegalIdentity:{AgreementId:null,AnnexNumber:""} legal} &&
+        legal.CompanyId==_doc.CompanyId && _scopedStructureIdentity is {} native &&
+        SqlNoteWriteBaseline.IsIndependentNumericOwner(native) && native.CompanyId==_doc.CompanyId &&
+        native.ContractId==_contractId && native.ObjectId==_objectId && native.ProtocolEpoch==cursor.ProtocolEpoch &&
+        native.Form==document.Form && FinancialBasisCurrent(_scopedEstimateFinancial,cursor) &&
+        _scopedEstimateFinancial!.Original is {EstimateCells:true,SummaryLink:null,Graph:
+            {HasCompleteNativeSnapshot:true,HasOtherContract:false,HasLinkedWarmTerms:false} graph} parent &&
+        parent.Identity==native && parent.FixtureNonce==nonce && graph.OwnerId==native.ContractId
+        ? native:null;
+
     private bool CleanMaterialsPrewarmOwner(MaterialsAcceptedPrewarm held) =>
         _isKp && !_detached && IsLoaded && IsVisible && !_inlineStagesOn &&
-        _doc is {Kind:"kp",CompanyId:null,StageOf:null,StageRest:false,IsKpArchived:false,BaseContractId:null} &&
+        _doc is {Kind:"kp",CompanyId:null or >0,StageOf:null,StageRest:false,IsKpArchived:false,BaseContractId:null} &&
         _doc.LegalIdentity is {AgreementId:null,AnnexNumber:""} &&
+        (_doc.CompanyId is null ? held.CompanyOwner is null : held.CompanyOwner is {} company &&
+            company==CleanCompanyMaterialsPrewarmOwner(held.Document,held.Owner,held.Nonce)) &&
         _estimate is {Locked:false,MoneyFromStages:false} document &&
         ReferenceEquals(held.Document,document) && ReferenceEquals(held.Owner,_scopedCursor) &&
         held.Contract==_contractId && held.Connection==_sqlConnectionString && held.Nonce==_scopedReadNonce &&
@@ -49,7 +70,8 @@ public partial class EstimateView
         !HasCellRecovery && !HasUnsettledCacheWrites && !HasActiveEstimateEdit() && !HasActiveCostGridEdit() &&
         !_materialsBusy && _materialsData is null && _materialsBuilt.Count==0 && MaterialsGrid?.ItemsSource is null &&
         _materialsFeedBasis is null && _materialsFeedObserved is null && _scopedMaterialsCursor is null &&
-        _scopedMaterialsCells is null && _scopedMaterialsInvoiceFact is null && _materialsSupplierPublication is null &&
+        _scopedMaterialsCells is null && _scopedMaterialsPalette is null &&
+        _scopedMaterialsInvoiceFact is null && _materialsSupplierPublication is null &&
         _materialsPendingOrder is null && _materialsSalePreviews.Count==0 &&
         Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId,_objectId,this);
 
@@ -90,9 +112,15 @@ public partial class EstimateView
             // new originals, role admission or cursor are inferred from Data.
             (packet.Cells is null ? !packet.CellsRootBudgetExceeded || packet.PlanLeaf is not null : packet.CellsRootBudgetExceeded) ||
             packet.Financial is not {Original:var native} finance || !ReferenceEquals(finance.Cursor,packet.Cursor) ||
-            native.FixtureNonce!=held.Nonce || native.Identity is not {Schema32Fixture:true,Kind:"kp",CompanyId:null,
+            native.FixtureNonce!=held.Nonce || native.SummaryLink is not null ||
+            native.Identity is not {Schema32Fixture:true,Kind:"kp",CompanyId:null or >0,
                 AgreementId:null,BaseContractId:null,StageOf:null,Locked:false,AnnexNumber:"",Form:"" or "kp"} identity ||
+            (held.CompanyOwner is null ? identity.CompanyId is not null : identity!=held.CompanyOwner) ||
             identity.ContractId!=held.Contract || identity.ProtocolEpoch!=packet.Cursor.ProtocolEpoch ||
+            // Preserve the actual captured palette (including absence), never
+            // borrow company color originals from a different owner or cut.
+            (packet.Palette is {} palette && (!ReferenceEquals(palette.Cursor,packet.Cursor) ||
+                palette.Originals.Any(p=>p.Key!=p.Value.PositionId || p.Value.NoteOwner!=identity))) ||
             // The shared Materials reader supplies its graph with the display.
             // Its completed native task is the authority here, not the separate
             // canonical graph-only decoder's HasCompleteNativeSnapshot seal.

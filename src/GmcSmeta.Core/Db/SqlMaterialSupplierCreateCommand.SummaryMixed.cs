@@ -5,6 +5,7 @@ namespace GmcSmeta.Core.Db;
 internal sealed partial class SqlMaterialSupplierCreateCommand
 {
     internal bool IsSummaryMixed => summaryLeaves && rows.Length != 0 && createTargets.Length != 0;
+    private bool IsCompanyMaterialMixed => IsSummaryMixed && original.MaterialCompanyId is > 0 && materialGroup is null;
 
     // The existing mixed command changes supplier/procurement rows only.
     // Reuse its VERIFIED generated payload/native transition from this same
@@ -63,9 +64,17 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         IReadOnlyList<SqlProcurementFieldCommand.SummaryFactWitness>? exactFacts=null)
     {
         proposedName = RequireName(proposedName);
-        if (current.Length < 1 || groupKey.HasValue && (!wideMaterials || sameGroups is not null) || !FitsCreationScope(current.Length, absent.Length,exactFacts is not null) ||
+        var company = current.FirstOrDefault()?.MaterialCompanyId;
+        // The company extension belongs solely to explicit independent Materials
+        // roots. The original Summary/group/workbook admission is unchanged.
+        var companyMaterials = wideMaterials && company is > 0 && groupKey is null && sameGroups is null;
+        if (current.Length < 1 || company is not null && !companyMaterials ||
+            groupKey.HasValue && (!wideMaterials || sameGroups is not null) ||
+            !FitsCreationScope(current.Length, absent.Length, exactFacts is not null, companyMaterials) ||
             !CanReassign(current, wideMaterials) || current.Any(row => row.Identity.ParentId is not null ||
-                row.MaterialCompanyId is not null || row.LegalBase is not null || row.LegalOutOfKp == true || row.Companion?.Value is not string) ||
+                row.MaterialCompanyId != company || row.LegalBase is not null || row.LegalOutOfKp == true || row.Companion?.Value is not string ||
+                companyMaterials && (row.LegalOwner is not null || row.DocumentLockedBy != current[0].DocumentLockedBy ||
+                    row.DocumentLockedAt != current[0].DocumentLockedAt)) ||
             current.Select(row => row.PositionId).Concat(absent.Select(row => row.Original.PositionId)).Distinct().Count()
                 != current.Length + absent.Length)
             throw new SqlWriteDependencyException("Недоступен полный состав закупок выделенных строк.");
@@ -75,17 +84,20 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         var identity = first.Identity;
         var owner = new SqlMaterialSupplierAbsence(first.ContractId, first.PositionId, first.ProtocolEpoch,
             identity.SystemId, identity.ObjectId, null, (string)identity.Name.Value!, (string)identity.Unit.Value!,
-            first.DocumentLocked, first.DocumentLockedBy, first.DocumentLockedAt) { OrdinaryRootForm = (string)identity.Form.Value! };
-        RequireOriginal(nonce, owner);
+            first.DocumentLocked, first.DocumentLockedBy, first.DocumentLockedAt)
+            { OrdinaryRootForm = (string)identity.Form.Value!, MaterialCompanyId = company };
+        RequireOriginal(nonce, owner, companyBatch: companyMaterials);
         if (choice is not null && (choice.ProtocolEpoch != owner.ProtocolEpoch ||
                 !string.Equals(choice.Name, proposedName, StringComparison.Ordinal)) ||
             absent.Any(row => row.CatalogId is <= 0 ||
                 row.Original.ContractId != owner.ContractId || row.Original.ObjectId != owner.ObjectId ||
                 row.Original.ProtocolEpoch != owner.ProtocolEpoch || row.Original.Locked ||
-                row.Original.OrdinaryRootForm != owner.OrdinaryRootForm))
+                row.Original.OrdinaryRootForm != owner.OrdinaryRootForm || row.Original.MaterialCompanyId != company ||
+                companyMaterials && (row.Original.LockedBy != owner.LockedBy || row.Original.LockedAt != owner.LockedAt ||
+                    row.Original.CompanyCatalog is not { } catalog || !catalog.MatchesNative(row.CatalogId))))
             throw new SqlWriteDependencyException("Поставщик или владелец закупок изменились.");
         var missing = absent.Select(row => row.Original).OrderBy(row => row.PositionId).ToArray();
-        foreach (var target in missing) RequireOriginal(nonce, target);
+        foreach (var target in missing) RequireOriginal(nonce, target, companyBatch: companyMaterials);
         var group = sameGroups is not null ? SqlCostGroupOriginal.FromOwnedMaterialSupplierGroups(missing, sameGroups, existing) :
             groupKey is { } displayedGroup ? SqlCostGroupOriginal.FromOwnedMaterialSupplierRoots(missing, displayedGroup, existing) : null;
 
