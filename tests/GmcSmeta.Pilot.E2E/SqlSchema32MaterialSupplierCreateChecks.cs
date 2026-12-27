@@ -50,6 +50,20 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
             enable.Parameters.Add("@fields", SqlDbType.NVarChar, 64).Value = SqlProcurementFieldCommand.FixtureKind;
             Check(enable.ExecuteNonQuery() == 2, "Missing supplier creation or procurement field adapter.");
         }
+        // Standalone company scenario retains two actual WPF pairs. It is
+        // explicitly isolated from unrelated wide Summary fixture cases; the
+        // default complete material-supplier suite still exercises all of them.
+        if (Environment.GetEnvironmentVariable("GMC_S01_MATERIAL_SUPPLIER_COMPANY_ONLY") == "1")
+        {
+            Check(basis.Item1.MaterialCompanyId is null, "Ordinary fixture cannot borrow company authority.");
+            try { CompanyFirstBatchCheck(cs,nonce,basis.Item2); }
+            catch (SqlException error)
+            {
+                Console.WriteLine($"FAIL company fixture SQL number={error.Number} state={error.State} line={error.LineNumber}");
+                throw;
+            }
+            return "s1_company_first_material_supplier_exact_owner_and_own_undo";
+        }
         WideFirstSummaryCheck(cs,nonce,contract,basis.Item1.SystemId,basis.Item2);
         Check(basis.Item1.MaterialCompanyId is null, "Ordinary fixture cannot borrow company authority.");
         CompanyFirstBatchCheck(cs,nonce,basis.Item2);
