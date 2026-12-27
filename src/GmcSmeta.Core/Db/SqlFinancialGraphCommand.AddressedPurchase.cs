@@ -114,7 +114,9 @@ internal sealed partial class SqlFinancialGraphCommand
             try
             {
                 var raw=native[Target("formulas")];var old=native[Target("purchase_price")];
-                var next=SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,input);
+                // This addressed writer owns the scalar plus the unchanged raw
+                // map witness, not a normalization of historical empty JSON.
+                var next=SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,input,preserveLiteralFormulaMap:true);
                 if(old.Equals(next.Price) || !raw.Equals(next.Formulas) || SqlFormulaKeyEvidence.Read(raw,"purchase_price").Value is not null)return false;
                 price=new(Target("purchase_price"),old,next.Price);return true;
             }
@@ -178,6 +180,6 @@ internal sealed partial class SqlFinancialGraphCommand
         ArgumentNullException.ThrowIfNull(proof);
         if(NumberText.FormulaText(input) is not null) throw new SqlWriteDependencyException("Addressed purchase requires a literal.");
         return CreateCellsCore(original,"purchase_price",new Dictionary<long,string>{{proof.Position,input}},operation,session,
-            nullActPriceIsZero:true,addressedPurchase:proof);
+            nullActPriceIsZero:true,preserveLiteralFormulaMap:true,addressedPurchase:proof);
     }
 }
