@@ -2991,9 +2991,11 @@ public partial class EstimateView
         var scopedCatalog = scoped && CatalogFillReady;
         var markupView = scopedMarkup ? CaptureMaterialsMarkupView() : null;
         var supplierIds = scoped ? ScopedMaterialsSupplierSelectedIds() : [];
-        var scopedSupplier = scoped && ScopedMaterialsSupplierActionSelection(supplierIds) is not null;
-        var supplierClearOnly = scopedSupplier && _scopedMaterialsSupplier is { } menuSupplierBasis &&
-            ScopedMaterialsSupplierClearOnly(menuSupplierBasis, supplierIds);
+        var supplierSelection = scoped ? ScopedMaterialsSupplierActionSelection(supplierIds) : null;
+        var scopedSupplier = supplierSelection is not null;
+        var supplierClearOnly = supplierSelection is not null && _scopedMaterialsSupplier is { } menuSupplierBasis &&
+            ScopedMaterialsSupplierClearOnly(menuSupplierBasis, supplierIds) &&
+            !ScopedMaterialsOrdinaryComponentBatch(menuSupplierBasis, supplierIds, supplierSelection);
         var supplierCurrent = scopedSupplier || scoped && clearField?.Field == "supplier"
             ? CaptureScopedMaterialsSupplierContext() : null;
         if ((scoped || ids.Count == 0) && clearIds.Length == 0 && colorIds.Length == 0 && !scopedRequest && !scopedMarkup && !scopedSupplier && !scopedCatalog)

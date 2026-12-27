@@ -19,6 +19,8 @@ public partial class EstimateView
     {
         internal bool CanCreateSupplierRow { get; init; }
         internal bool CanReassignByName { get; init; }
+        // Positive exact component evidence belongs only to this owned Snapshot.
+        internal IReadOnlySet<long> OrdinaryComponentSupplierEligibility { get; init; } = new HashSet<long>();
     }
 
     private static ScopedMaterialsSupplierBasis? ReadScopedMaterialsSuppliers(
@@ -91,10 +93,18 @@ public partial class EstimateView
             if (originals.Count == 0 && absent.Count == 0) return null;
             var canCreate = projectFirstAssignment &&
                 absent.Values.Any(item => item.OrdinaryRootForm is not null);
+            IReadOnlySet<long> ordinaryComponents = new HashSet<long>();
+            if (!data.Locked && !cursor.IsPartial &&
+                originals.Values.Count(row => row.NativeParentId is not null) > 1)
+            {
+                try { ordinaryComponents = SqlProcurementFieldCommand.ReadOrdinaryComponentSupplierEligibility(
+                    conn, tx, originals.Values, token); }
+                catch (SqlWriteDependencyException) { } // optional proof only; previous clear/single routes stay available
+            }
             return new(cursor, originals, absent,
                 originals.Count == 0 && !canCreate ? null : SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token),
                 invoiceFacts.Count == 0 ? null : new(cursor, invoiceFacts) { MarkupSales = markup?.Sales, MarkupPlans = markup?.Plans, DirectRoots = markup?.DirectRoots }, data.Locked)
-                { CanCreateSupplierRow = canCreate, CanReassignByName = projectFirstAssignment };
+                { CanCreateSupplierRow = canCreate, CanReassignByName = projectFirstAssignment, OrdinaryComponentSupplierEligibility = ordinaryComponents };
         }
         catch (SqlWriteDependencyException) { return null; }
     }
@@ -379,6 +389,19 @@ public partial class EstimateView
             ScopedMaterialsIndependentComponent(basis, id) &&
             _materialsById.TryGetValue(id, out var source) && source.ParentId is long parent &&
             basis.Originals[id].NativeParentId == parent);
+
+    private bool ScopedMaterialsOrdinaryComponentBatch(ScopedMaterialsSupplierBasis basis, long[] ids,
+        IReadOnlyList<MaterialsRow> selection) =>
+        _materialsMode is "kp" or "same" && _doc is { Kind: "kp", CompanyId: null, Locked: false,
+            IsStage: false, StageRest: false, BaseContractId: null } &&
+        _estimate is { Locked: false, MoneyFromStages: false } &&
+        ReferenceEquals(basis.Cursor, _scopedMaterialsCursor) && !basis.Cursor.IsPartial &&
+        basis is { Locked: false, Directory.Count: > 0 } &&
+        selection.Count == ids.Length && selection.All(row => row is { IsSub: true, IsGroup: false,
+            IsSystemHeader: false, IsWork: false }) &&
+        ScopedMaterialsIndependentComponentSelection(basis, ids) &&
+        ids.All(basis.OrdinaryComponentSupplierEligibility.Contains) &&
+        SqlProcurementFieldCommand.CanAssignOrdinaryExistingComponentBatch(ids.Select(id => basis.Originals[id]).ToArray());
 
     // Components are always outside the root supplier-group proof: they keep
     // only their exact native original CAS. Legal components are clear-only;
@@ -832,8 +855,9 @@ public partial class EstimateView
             ScopedMaterialsIndependentComponent(basis, ids[0]) &&
             SqlMaterialSupplierCreateCommand.CanReassignComponent(basis.Originals[ids[0]])
             ? basis.Originals[ids[0]] : null;
-        // An admitted legal component still only supports clearing.
-        if (ScopedMaterialsSupplierClearOnly(basis, ids))
+        var ordinaryComponentBatch = ScopedMaterialsOrdinaryComponentBatch(basis, ids, selection);
+        // All other admitted multi-component selections still only support clearing.
+        if (ScopedMaterialsSupplierClearOnly(basis, ids) && !ordinaryComponentBatch)
         {
             await ClearMaterialsAsync("supplier", "поставщика", ids, _materialsRevision, null);
             return;
@@ -843,7 +867,7 @@ public partial class EstimateView
             ? ids.Select(id => basis.Originals.GetValueOrDefault(id)?.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray()
             : Array.Empty<string>();
         var dialog = new PromptDialog("Поставщик",
-            pendingFirst is not null ? "Выберите существующего поставщика из справочника:" :
+            ordinaryComponentBatch ? "Выберите существующего поставщика из справочника (пусто — очистить):" :
             mixed is { } batch ? $"Поставщик для {ids.Length} строк (можно ввести нового). Будет создано закупок: {batch.Missing.Length}." :
             groupKeys is not null && (firstBatch is not null || existing is not null) ? $"Поставщик для {groupKeys.Length} групп ({ids.Length} позиций). Можно ввести новое имя." :
             firstBatch is not null && groupKey.HasValue ? $"Поставщик для всей группы (можно ввести нового). Будет создано закупок: {ids.Length}." :
@@ -905,6 +929,27 @@ public partial class EstimateView
                 ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids) &&
                 selection.Select(row => (row.Name, row.Unit)).SequenceEqual(groupKeys) &&
                 selection.All(row => ScopedMaterialsSupplierTargets(row, basis.Cursor, firstGroup: true) is not null);
+            if (ordinaryComponentBatch)
+            {
+                if (!ScopedMaterialsOrdinaryComponentBatch(basis, ids, current))
+                    throw new SqlWriteDependencyException("Изменился исходный состав комплектующих. Повторите действие.");
+                if (string.IsNullOrWhiteSpace(dialog.Value))
+                {
+                    await ClearMaterialsAsync("supplier", "поставщика", ids, _materialsRevision, null);
+                    return;
+                }
+                if (_scopedReadNonce is not { } nonce ||
+                    !SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var known) || known is null)
+                    throw new SqlWriteDependencyException("Выберите однозначного существующего поставщика из справочника.");
+                var command = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
+                    ids.Select(id => basis.Originals[id]), Guid.NewGuid(), _scopedSession,
+                    known, Guid.NewGuid(), [], ordinaryComponentBatch: true);
+                await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
+                    "Поставщик материалов", "supplier", known.Name,
+                    ownerBeforeAdmission: () => contextCurrent() && MenuSelectionCurrent() &&
+                        ScopedMaterialsOrdinaryComponentBatch(basis, ids, selection));
+                return;
+            }
             if (firstBatch is not null && string.IsNullOrWhiteSpace(dialog.Value)) return;
             if (mixed is { } assignment)
             {

@@ -143,9 +143,14 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("_materialsMode == \"sup_same\" && rows.Any(row => row.IsGroup || !row.IsSub) &&", owned);
         Assert.Contains("ScopedMaterialsClearableComponent(basis, row.PositionId)", owned);
         Assert.Contains("ScopedMaterialsSupplierClearOnly(menuSupplierBasis, supplierIds)", view);
+        Assert.Contains("ReadOrdinaryComponentSupplierEligibility", owned);
+        Assert.Contains("ids.All(basis.OrdinaryComponentSupplierEligibility.Contains)", owned);
+        Assert.Contains("CanAssignOrdinaryExistingComponentBatch", owned);
+        Assert.Contains("!ScopedMaterialsOrdinaryComponentBatch(menuSupplierBasis, supplierIds, supplierSelection)", view);
+        Assert.Contains("ordinaryComponentBatch: true", owned);
         Assert.Contains("MaterialsSupplier_Click, \"Building\", supplierCurrent", view);
         Assert.Contains("await ClearMaterialsAsync(\"supplier\", \"поставщика\", ids, _materialsRevision, null)", owned);
-        var choose = owned.IndexOf("if (ScopedMaterialsSupplierClearOnly(basis, ids))", StringComparison.Ordinal);
+        var choose = owned.IndexOf("if (ScopedMaterialsSupplierClearOnly(basis, ids) && !ordinaryComponentBatch)", StringComparison.Ordinal);
         var prompt = owned.IndexOf("var dialog = new PromptDialog", StringComparison.Ordinal);
         Assert.True(choose >= 0 && choose < prompt);
         Assert.Contains("NativeParentId: not null, LegalOwner: not null", owned[owned.IndexOf("private static bool ScopedMaterialsSupplierClearOnly",
