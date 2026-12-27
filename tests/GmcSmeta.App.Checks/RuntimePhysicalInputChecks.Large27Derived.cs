@@ -1,4 +1,6 @@
 using System.Data;
+using System.Diagnostics;
+using System.IO;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
@@ -14,8 +16,8 @@ internal static partial class RuntimePhysicalInputChecks
 {
     internal const string Large27DerivedFlag="GMC_INPUT_LARGE27_DERIVED_IDLE";
     private const int Large27Document=27;
-    private const string Large27DerivedDb="GmcSmetaPilot_TxMeasure_20261228Large27Derived3",Large27DerivedDeployment="50690709b02c493aa2dba44736460815";
-    private static readonly Guid Large27DerivedGuid=Guid.Parse("5dc774a1-bf78-4434-8302-a3ff1b369276"),Large27DerivedEpoch=Guid.Parse("ed9e0559-54be-41ba-91f4-a75854365d65");
+    private const string Large27DerivedDb="GmcSmetaPilot_TxMeasure_20261228Large27Derived4",Large27DerivedDeployment="cbf8a84f987f41d4b25bf862802b9341";
+    private static readonly Guid Large27DerivedGuid=Guid.Parse("a3c379ea-ac8a-4020-9b20-d00a38f00e55"),Large27DerivedEpoch=Guid.Parse("a675098b-93fa-46f9-82b5-6e47d1e7b094");
     private sealed record LargeDerivedCase(string Tab,long Root,long System,long Catalog,double Qty,double Price,double Plan,long Procurement,int Children,string Field);
     private static readonly LargeDerivedCase[] LargeDerivedCases=[
         new("Materials",12664,1249,312,101.2d,410d,160.33d,1666,1,"price"),
@@ -184,7 +186,9 @@ internal static partial class RuntimePhysicalInputChecks
                 var status=Window.GetWindow(page)?.FindName("StatusText") as TextBlock;
                 string priorStatus=status?.Text??"";
                 grid.BeginningEdit+=Beginning;bool immediate;
-                try{immediate=Gesture(grid,row,column,sample,editorReady:()=>{});}finally{grid.BeginningEdit-=Beginning;}
+                double editorReadyMs=double.NaN;long gestureStart=Stopwatch.GetTimestamp();
+                try{immediate=Gesture(grid,row,column,sample,editorReady:()=>editorReadyMs=Stopwatch.GetElapsedTime(gestureStart).TotalMilliseconds,enterStarting:()=>{});}finally{grid.BeginningEdit-=Beginning;}
+                Console.WriteLine(FormattableString.Invariant($"LARGE27_DERIVED_GESTURE tab={tab} root={item.Root} field={item.Field} ready={sample.Ready} editor_ready_with_scroll_click_ms={editorReadyMs:F2} scroll_ms={sample.ScrollMs:F2} enter_ms={sample.EnterMs:F2} trace={StartupTrace.Enabled} no_speed_credit=True"));
                 var notice=page.FindName("EstimateOperationNotice") as TextBlock;
                 var summaryPanel=tab=="Summary"?(FrameworkElement)((Border)page.FindName("SummaryPanel")).Child:null;
                 var summaryHint=summaryPanel?.FindName("SummaryQuantityRefusal") as TextBlock;
@@ -218,6 +222,32 @@ internal static partial class RuntimePhysicalInputChecks
                         var observed=state("_materialsFeedObserved") as SqlWriteFeedCursor;
                         bool hasMarkup=markup is not null&&Member(markup,"Originals") is IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> originals&&originals.ContainsKey(item.Root);
                         Console.WriteLine($"LARGE27_MATERIALS_PLAN_REFUSAL_DIAGNOSTIC root={item.Root} row_children={mat.HasChildren} row_fact={mat.HasFact} source_area={source?.IsAreaSummary} source_plan_present={source?.Plan is not null} source_raw_cost={source?.NativeCostValues is not null} markup_present={markup is not null} markup_root={hasMarkup} financial_present={financial is not null} owner_checkpoint={matCursor?.IsSameCompletedCheckpoint(owner)} observed_checkpoint={observed?.IsSameCompletedCheckpoint(matCursor)} identity_owner={ReferenceEquals(state("_scopedIdentityCursor"),owner)} material_basis={ReferenceEquals(state("_materialsFeedBasis"),matCursor)} data_published={ReferenceEquals(state("_materialsData"),state("_materialsKpPublished"))} ordinary_owner={Member(page,"OrdinaryEstimateMoneyOwner")} pending={state("_scopedWritePending")} burst={state("_scopedCellBurst") is not null} input_readback={state("_inputReadback") is not null} confirmed_readback={state("_scopedConfirmedReadback") is not null} journal_unchanged=True");
+                        var witness=financial is null?null:Member(financial,"DerivedMaterialsGraph");
+                        var parent=state("_scopedEstimateFinancial");var witnessedParent=witness is null?null:Member(witness,"Parent");
+                        bool ParentRef(string name)=>witnessedParent is not null&&parent is not null&&ReferenceEquals(Member(witnessedParent,name),Member(parent,name));
+                        bool TabRef(string name,string tabName)=>witness is not null&&financial is not null&&ReferenceEquals(Member(witness,name),Member(financial,tabName));
+                        bool parentOwner=witnessedParent is not null&&ReferenceEquals(Member(witnessedParent,"Cursor"),owner);
+                        bool tabMounted=witness is not null&&ReferenceEquals(Member(witness,"TabCursor"),matCursor);
+                        Console.WriteLine($"LARGE27_MATERIALS_PLAN_WITNESS root={item.Root} witness_present={witness is not null} parent_basis={parent is not null} parent_snapshot_complete={parent is not null&&Member(parent,"Original") is SqlFinancialGraphOriginal p&&p.Graph.HasCompleteNativeSnapshot} parent_original_ref={ParentRef("Original")} parent_cursor_ref={ParentRef("Cursor")} parent_owner_ref={parentOwner} tab_original_ref={TabRef("Tab","Original")} tab_cursor_ref={TabRef("TabCursor","Cursor")} tab_mounted_cursor_ref={tabMounted}");
+                        // Read only this process's existing fixed-name trace after its
+                        // actual refusal/native J proof; never write or enable a trace here.
+                        var names=new[]{"materials_derived_plan_parent_graph_proved","materials_derived_plan_parent_unavailable","materials_derived_plan_parent_graph_mismatch"};
+                        var marks=names.ToDictionary(n=>n,_=>0);bool traceRead=false;
+                        try
+                        {
+                            var trace=Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR");
+                            if(StartupTrace.Enabled&&trace is not null)
+                            {
+                                foreach(var file in Directory.EnumerateFiles(trace,$"startup-{Environment.ProcessId}-*.csv"))
+                                foreach(var line in File.ReadLines(file))
+                                {
+                                    var fields=line.Split(',');if(fields.Length>2&&marks.TryGetValue(fields[2],out int count))marks[fields[2]]=count+1;
+                                }
+                                traceRead=true;
+                            }
+                        }
+                        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+                        Console.WriteLine($"LARGE27_MATERIALS_PLAN_GRAPH_TRACE observed={traceRead} "+string.Join(" ",marks.Select(m=>$"{m.Key}={m.Value}")));
                         LargeDerivedNeed(false,"expected Materials composed plan editor refused; no alternate or retry");
                     }
                     return false;
