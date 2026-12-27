@@ -139,9 +139,20 @@ internal static class SqlWriteGeneratedIds
 
     internal static byte[]? ReadPayload(SqlConnection conn, SqlTransaction tx, RequestIdentity identity,
         int payloadBytes, CancellationToken token)
+        => ReadPayloadCore(conn, tx, identity, payloadBytes, token, ReadPayloadSql);
+
+    // Typed creation and its inverse require the versioned journal slot.
+    // Read it directly in the same transaction, rather than executing dynamic
+    // SQL for a column which this route must already have installed.
+    internal static byte[]? ReadRequiredPayload(SqlConnection conn, SqlTransaction tx, RequestIdentity identity,
+        int payloadBytes, CancellationToken token) =>
+        ReadPayloadCore(conn, tx, identity, payloadBytes, token, ReadRequiredPayloadSql);
+
+    private static byte[]? ReadPayloadCore(SqlConnection conn, SqlTransaction tx, RequestIdentity identity,
+        int payloadBytes, CancellationToken token, string sql)
     {
         token.ThrowIfCancellationRequested();
-        using var cmd = new SqlCommand(ReadPayloadSql, conn, tx);
+        using var cmd = new SqlCommand(sql, conn, tx);
         BindPayloadRead(cmd, identity, payloadBytes);
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
@@ -149,6 +160,13 @@ internal static class SqlWriteGeneratedIds
         if (reader.NextResult()) throw new InvalidDataException("Unexpected generated identity result.");
         return payload;
     }
+
+    internal const string ReadRequiredPayloadSql = RequireFixtureColumnSql + """
+        SELECT CASE WHEN DATALENGTH(generated_identity)=@length
+            THEN generated_identity END AS generated_identity FROM dbo.gmc_write_operations
+            WHERE operation_id=@op AND client_session_id=@owner
+              AND request_hash=@fingerprint AND receipt_version=1 AND outcome=1;
+        """;
 
     internal const string ReadPayloadSql = "IF NOT " + FixtureColumnExists + " " + """
                 SELECT CONVERT(varbinary(max),NULL) AS generated_identity;

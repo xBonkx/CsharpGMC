@@ -50,6 +50,22 @@ public sealed class SqlStrictMetaRevGuardTests
     }
 
     [Fact]
+    public void RequiredGeneratedReceiptReadIsStaticAndOptionalDynamicReadRemainsBlocked()
+    {
+        using var exact = new SqlCommand(SqlWriteGeneratedIds.ReadRequiredPayloadSql);
+        var identity = new SqlWriteGeneratedIds.RequestIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), new string('a',64));
+        SqlWriteGeneratedIds.BindPayloadRead(exact, identity, SqlWriteGeneratedIds.PayloadBytes(2));
+        SqlStrictMetaRevGuard.RequireAllowed(exact);
+        Assert.Contains(SqlWriteGeneratedIds.RequireFixtureColumnSql, exact.CommandText);
+        Assert.Contains("operation_id=@op AND client_session_id=@owner", exact.CommandText);
+        Assert.Contains("request_hash=@fingerprint AND receipt_version=1 AND outcome=1", exact.CommandText);
+        Assert.Contains("DATALENGTH(generated_identity)=@length", exact.CommandText);
+        using var optional = new SqlCommand(SqlWriteGeneratedIds.ReadPayloadSql);
+        SqlWriteGeneratedIds.BindPayloadRead(optional, identity, SqlWriteGeneratedIds.PayloadBytes(2));
+        Assert.Throws<InvalidOperationException>(() => SqlStrictMetaRevGuard.RequireAllowed(optional));
+    }
+
+    [Fact]
     public async Task ForeignConnectionIsRejectedBeforeSyncAndAsyncOpen()
     {
         const string nonce = "0123456789abcdef0123456789abcdef";

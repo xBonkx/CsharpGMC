@@ -1306,7 +1306,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     private static byte[] ReadProofPayload(SqlConnection conn, SqlTransaction tx,
         SqlWriteGeneratedIds.RequestIdentity identity, CancellationToken token, int size)
     {
-        return SqlWriteGeneratedIds.ReadPayload(conn, tx, identity, size, token)
+        return SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, identity, size, token)
             ?? throw new InvalidDataException("Отсутствует защищённый ID закупки.");
     }
 
