@@ -543,7 +543,7 @@ internal static partial class RuntimePhysicalInputChecks
                     }
                     if(chaos.HasValue && tab=="Summary" && slot.Field=="qty" &&
                         row is EstimateView.SummaryRow {Kind:"pos",IsTransport:false,IsWork:false,IsFact:false,
-                            SupplierGroupKey:null,MemberIds:[var member]} composedSummaryRow && member==slot.Id && summary.PositionId==slot.Id &&
+                            SupplierGroupKey:null,MemberIds:[var member]} composedSummaryRow && member==slot.Id && composedSummaryRow.PositionId==slot.Id &&
                         Equals(State("_summaryMode"),"kp"))
                     {
                         sample.ChaosComposedQuantity=composedSummaryRow.HasKids;
