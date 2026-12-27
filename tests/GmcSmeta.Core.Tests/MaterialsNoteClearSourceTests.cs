@@ -113,7 +113,9 @@ public sealed class MaterialsNoteClearSourceTests
         var fallback = cells[cells.IndexOf("if (materialNoteAdmitted)", StringComparison.Ordinal)..];
         fallback = fallback[..fallback.IndexOf("return new(notes, numbers, additionalText);", StringComparison.Ordinal)];
         Assert.Contains("materialIds.Where(id => !additionalText.ContainsKey((id, \"cost_note\")))", fallback);
-        Assert.Contains("field: \"cost_note\", allowIneligible: true", fallback);
+        Assert.Contains("field: \"cost_note\", estimateScalarOnly:legalOnly, allowIneligible: true", fallback);
+        Assert.Contains("bool legalOnly=companyMaterials &&", fallback);
+        Assert.Contains("companyRootExclusion?.ExcludesMaterials(conn,tx,expectedEpoch,targets)==true", fallback);
         Assert.Contains("var materialBudget = budget.Fork();", fallback);
         Assert.Contains("note.ProtocolEpoch != expectedEpoch", fallback);
         Assert.DoesNotContain("numbers.Add", fallback);
