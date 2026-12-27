@@ -219,7 +219,7 @@ public static partial class SqlServerDatabase
                     THEN 1 ELSE 0 END
         """;
 
-    private const string SchemaVersionSql =
+    internal const string SchemaVersionSql =
         "SET QUOTED_IDENTIFIER ON; SELECT [value] FROM dbo.meta WHERE [key] = N'schema_version'";
 
     // Read the version and the existing mandatory compatibility checks in

@@ -93,6 +93,15 @@ public partial class EstimateView
         if(snapshot.Financial is {} graph && snapshot.Markup is {} plans &&
             ReferenceEquals(graph.Cursor,plans.Cursor))
             snapshot=snapshot with {Financial=WithFinancialRootSeries(graph,plans.Originals,token)};
+        if(snapshot.Financial is {Original.Identity.CompanyId:>0} prices && financial && !data.Locked)
+        {
+            var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
+            var roots=data.Positions.Where(p=>p is {ParentId:null,Work:false,IsAreaSummary:false})
+                .GroupBy(p=>MaterialsMerge.IdentityKey(p.Name,p.Unit)).Where(g=>g.Count()>1).SelectMany(g=>g);
+            AppendGroupMaterialPrices(conn,tx,nonce,roots.Select(p=>new GroupPriceSource(p.Id,p.SystemId,p.Name,p.Unit,
+                p.Fact.HasValue,true,p.NativeProcurementId,p.NativeSaleValues,p.NativeCostValues)),prices,numbers,false,token);
+            snapshot=snapshot with {Financial=prices with {GroupPrices=numbers}};
+        }
         if(snapshot.Financial is {} tab && snapshot.Markup is {} markup &&
             ReferenceEquals(markup.Cursor,tab.Cursor) && ReferenceEquals(tab.Original.Graph,common.Graph) &&
             data.Positions.Any(p=>p is {ParentId:null,IsAreaSummary:true,Work:false,Fact:null,NativeProcurementId:>0}))

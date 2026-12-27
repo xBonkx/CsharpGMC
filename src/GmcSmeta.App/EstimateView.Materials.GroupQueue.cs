@@ -41,7 +41,7 @@ public partial class EstimateView
         }
         else if(!ScopedEstimateReady(document))return false;
         // Different fields of the same Materials root still share the formula
-        // map; admit only completely distinct, ordinary, invoice-free roots.
+        // map; admit only completely distinct, ordinary roots.
         return row.MemberIds.All(id=>id>0 && _materialsById.TryGetValue(id,out var source) &&
             key.Matches(source.SystemId,source.Name,source.Unit) &&
             MaterialsGroupNativeNumber(identity,company,source,field) is not null);
@@ -55,7 +55,9 @@ public partial class EstimateView
         ScopedFinancialBasis? company,CostMaterialsPosition source,string field)
     {
         var id=source.Id;
-        if(source is not {ParentId:null,Work:false,IsAreaSummary:false,Fact:null,NativeProcurementId:null} ||
+        if(source is not {ParentId:null,Work:false,IsAreaSummary:false} ||
+            (company is null && (source.Fact.HasValue || source.NativeProcurementId.HasValue) ||
+             field=="purchase_price" && source.Fact.HasValue) ||
             identity.HasChildren(id) || !identity.Rows.TryGetValue(id,out var row) ||
             row is not {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} ||
             SqlEstimateIdentityOriginal.Summary(row))return null;
@@ -67,16 +69,22 @@ public partial class EstimateView
             source.NativeSaleValues is not {} sale || source.NativeCostValues is not {} cost)return null;
         try
         {
-            if(VacantCompanyGroupPrices(company,id) is not {} pair)return null;
-            var native=field=="price"?pair.Sale:pair.Plan;
-            return native.ContractId==_contractId && native.Identity.ObjectId==_objectId &&
-                native.Identity.ProtocolEpoch==company.Cursor.ProtocolEpoch && native.Identity.SystemId==source.SystemId &&
-                native.PositionId==id && native.Identity.NumericOwner==identity.Owner &&
-                native.FormulaEvidence.Value is null && (native.Identity.Name.Value as string??"")==source.Name &&
-                (native.Identity.Unit.Value as string??"")==source.Unit && row.Catalog.Equals(native.Identity.CatalogId) &&
-                sale.MatchesSaleBefore(field,native.Price) && cost.MatchesBefore(field,native.Price) &&
-                cost.MatchesBefore("cost_price",SqlWriteValue.From(null))
-                    ?new(native.Identity,native.Field,native.Price,native.FormulaEvidence){GroupMaterialPriceOnly=true}:null;
+            var cellPrice=company.GroupPrices?.GetValueOrDefault((id,field));
+            if(cellPrice is null)
+            {
+                // Older incremental snapshots can still prove vacant roots from the graph.
+                if(source.NativeProcurementId.HasValue || VacantCompanyGroupPrices(company,id) is not {} pair)return null;
+                var native=field=="price"?pair.Sale:pair.Plan;
+                cellPrice=new(native.Identity,native.Field,native.Price,native.FormulaEvidence){GroupMaterialPriceOnly=true};
+            }
+            var owner=cellPrice.Identity;
+            return cellPrice.ContractId==_contractId && owner.ObjectId==_objectId &&
+                owner.ProtocolEpoch==company.Cursor.ProtocolEpoch && owner.SystemId==source.SystemId &&
+                cellPrice.PositionId==id && owner.NumericOwner==identity.Owner &&
+                cellPrice.FormulaEvidence.Value is null && (owner.Name.Value as string??"")==source.Name &&
+                (owner.Unit.Value as string??"")==source.Unit && row.Catalog.Equals(owner.CatalogId) &&
+                sale.MatchesSaleBefore(field,cellPrice.Value) && cost.MatchesBefore(field,cellPrice.Value) &&
+                (field=="price" || cost.MatchesBefore("cost_price",SqlWriteValue.From(null))) ? cellPrice:null;
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException){return null;}
     }

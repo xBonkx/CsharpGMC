@@ -13,6 +13,7 @@ public partial class EstimateView
         internal OrdinarySalePublication<EstimateRow>? EstimateSales { get; init; }
         internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries { get; init; }
         internal SqlFinancialGraphCommand.FinancialRootSeries? FinancialRoots { get; init; }
+        internal IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? GroupPrices { get; init; }
         internal DerivedMaterialsGraphWitness? DerivedMaterialsGraph { get; init; }
         internal bool LegalMainSummaryPriceProven { get; init; }
         internal bool LegalAddendumSummaryPlanProven { get; init; }

@@ -360,17 +360,27 @@ public partial class EstimateView
         catch(SqlWriteDependencyException) { /* Optional work evidence must not retire the existing Summary. */ }
     }
 
+    private sealed record GroupPriceSource(long Id,long SystemId,string Name,string Unit,bool HasFact,
+        bool ProcurementIdentityKnown,long? NativeProcurementId,Totals.NativeClientValues? NativeSaleValues,NativeCostInputs? NativeCostValues);
+
     // Keep existing plain/scalar openings unchanged. Extend only missing
     // material price originals in this already-owned Summary Snapshot.
     private static void AppendSummaryGroupMaterialPrices(SqlConnection conn,SqlTransaction tx,string nonce,CostSummaryData summary,
+        ScopedFinancialBasis financial,Dictionary<(long,string),SqlScopedNumericCell> numbers,bool projectionAdmitted,CancellationToken token)
+        => AppendGroupMaterialPrices(conn,tx,nonce,summary.Rows.Where(r=>!r.Kids && !r.Work)
+            .Select(r=>new GroupPriceSource(r.Id,r.SystemId,r.Name,r.Unit,r.Fact || r.FactPrice.HasValue,
+                r.ProcurementIdentityKnown,r.NativeProcurementId,r.NativeSaleValues,r.NativeCostValues)),
+            financial,numbers,projectionAdmitted,token);
+
+    private static void AppendGroupMaterialPrices(SqlConnection conn,SqlTransaction tx,string nonce,IEnumerable<GroupPriceSource> rows,
         ScopedFinancialBasis financial,Dictionary<(long,string),SqlScopedNumericCell> numbers,bool projectionAdmitted,CancellationToken token)
     {
         var basis=financial.Original;var owner=basis.Identity;
         var numericOwner=owner.CompanyId.HasValue?owner:null;
         if(!projectionAdmitted && !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn,tx,SqlPositionFeedFields.SalePrice|SqlPositionFeedFields.PurchasePrice,token))return;
-        var candidates=summary.Rows.Where(row=>!row.Kids && !row.Work && row.NativeSaleValues is not null &&
+        var candidates=rows.Where(row=>row.NativeSaleValues is not null &&
             row.NativeCostValues is not null && (!numbers.ContainsKey((row.Id,"price")) ||
-                !row.Fact && !row.FactPrice.HasValue && !numbers.ContainsKey((row.Id,"purchase_price"))))
+                !row.HasFact && !numbers.ContainsKey((row.Id,"purchase_price"))))
             .Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions+1).ToArray();
         if(candidates.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions || candidates.Length==0 ||
             candidates.Select(row=>row.Id).Distinct().Count()!=candidates.Length)return;
@@ -403,7 +413,7 @@ public partial class EstimateView
         catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException)
         { /* optional group evidence cannot retire the existing Summary */ }
 
-        void Add(CostSummaryRow row,SqlPurchasePriceOriginal native)
+        void Add(GroupPriceSource row,SqlPurchasePriceOriginal native)
         {
             var field=SqlPositionNumericPolicy.Column(native.Field);
             if(numbers.ContainsKey((row.Id,field)))return;
@@ -414,7 +424,7 @@ public partial class EstimateView
                 (native.Identity.Unit.Value as string??"")!=row.Unit ||
                 row.NativeSaleValues is not {} sale || row.NativeCostValues is not {} cost ||
                 !sale.MatchesSaleBefore(field,native.Price) || !cost.MatchesBefore(field,native.Price) ||
-                native.Field==SqlPositionNumericField.PurchasePrice && (row.Fact || row.FactPrice.HasValue ||
+                native.Field==SqlPositionNumericField.PurchasePrice && (row.HasFact ||
                     !row.ProcurementIdentityKnown || !cost.MatchesBefore("cost_price",SqlWriteValue.From(null))))return;
             additional.Add((row.Id,field),new(native.Identity,native.Field,native.Price,native.FormulaEvidence)
                 {GroupMaterialPriceOnly=true});
