@@ -1328,6 +1328,7 @@ internal static class SqlPlainPositionRead
     private static readonly string EstimateOpeningKeys = """
         DECLARE @openingRootKeys TABLE (id bigint NOT NULL PRIMARY KEY);
         DECLARE @openingIncoming TABLE (id bigint NOT NULL PRIMARY KEY);
+        DECLARE @openingEligibleKeys TABLE (id bigint NOT NULL PRIMARY KEY CLUSTERED,system_name nvarchar(max) NULL);
         DECLARE @openingRootCount int=0;
         IF EXISTS(SELECT 1 FROM @openingOwner) BEGIN
         INSERT INTO @openingRootKeys (id)
@@ -1347,22 +1348,75 @@ internal static class SqlPlainPositionRead
         SELECT k.id FROM @openingRootKeys k INNER HASH JOIN dbo.positions ch ON ch.stage_src=k.id;
         """;
 
-    private static readonly string EstimateOpeningKeyedRows = EstimateOpeningFields + """
+    private static readonly string EstimateOpeningEligibleFrom = """
          FROM @openingRootKeys k JOIN dbo.positions p ON p.id=k.id
         JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id
         JOIN @openingOwner pm ON pm.id=c.id
         WHERE NOT EXISTS(SELECT 1 FROM @openingIncoming child WHERE child.id=p.id)
         """ + " " + EstimateOpeningRootEligibility
             .Replace("AND "+PlainRootShape,"",StringComparison.Ordinal)
-            .Replace("AND "+NoIncomingPosition,"",StringComparison.Ordinal) + " ORDER BY p.id;";
+            .Replace("AND "+NoIncomingPosition,"",StringComparison.Ordinal);
+
+    // Keep the successful bounded guard route for an unreviewed metadata type.
+    // The following materialization needs only these exact native built-in
+    // types (127 = bigint; 231 = nvarchar). MAX text retains every UTF-16
+    // code unit, including NULL, trailing spaces and unbounded values.
+    private const string EstimateOpeningNativeMetadataTypes = """
+        NOT EXISTS(
+          SELECT 1 FROM (VALUES
+            (OBJECT_ID(N'dbo.contracts'),N'object_id',127),
+            (OBJECT_ID(N'dbo.contracts'),N'name',231),
+            (OBJECT_ID(N'dbo.contracts'),N'form',231),
+            (OBJECT_ID(N'dbo.systems'),N'name',231),
+            (OBJECT_ID(N'dbo.tags'),N'rules',231)
+          ) required(object_id,column_name,type_id)
+          WHERE NOT EXISTS(SELECT 1 FROM sys.columns native
+            WHERE native.object_id=required.object_id AND native.name=required.column_name
+              AND native.system_type_id=required.type_id AND native.user_type_id=required.type_id)
+        )
+        """;
+
+    private static readonly string EstimateOpeningKeyedFallback = EstimateOpeningFields +
+        EstimateOpeningEligibleFrom + " ORDER BY p.id;";
+
+    // Capture the system name in the exact guarded key SELECT rather than
+    // joining it to each wide result row. The key set is bounded by rootLimit.
+    private static readonly string EstimateOpeningEligibleKeys =
+        "INSERT INTO @openingEligibleKeys (id,system_name) SELECT p.id,sy.name" +
+        EstimateOpeningEligibleFrom + ";";
+
+    // A single admitted owner supplies these exact native values. In particular
+    // the scalar tags query still uses the original native c.form comparison:
+    // missing tag => NULL, duplicate match => the same SQL scalar refusal.
+    // This SELECT assigns variables only and produces no additional result.
+    private const string EstimateOpeningOwnerFields = """
+        DECLARE @openingEpoch uniqueidentifier,@openingObject bigint,
+          @openingName nvarchar(max),@openingForm nvarchar(max),@openingTagRules nvarchar(max);
+        SELECT @openingEpoch=pm.epoch,@openingObject=c.object_id,@openingName=c.name,@openingForm=c.form,
+          @openingTagRules=(SELECT t.rules FROM dbo.tags t WHERE t.[key]=c.form)
+        FROM @openingOwner pm JOIN dbo.contracts c ON c.id=pm.id;
+        """;
+
+    // The existing ordered key-fetch shape has only two sources: a clustered
+    // exact eligible key set and its native PK row. No sort/merge of wide
+    // formula/JSON values by form or system can be required by another join.
+    private static readonly string EstimateOpeningKeyedRows = EstimateOpeningFields
+        .Replace("pm.epoch,p.system_id,c.object_id,","@openingEpoch AS epoch,p.system_id,@openingObject AS object_id,",StringComparison.Ordinal)
+        .Replace(",c.name,sy.name,c.form,p.id,",",@openingName AS name,k.system_name AS name,@openingForm AS form,p.id,",StringComparison.Ordinal)
+        .Replace("(SELECT t.rules FROM dbo.tags t WHERE t.[key]=c.form)","CAST(@openingTagRules AS nvarchar(max))",StringComparison.Ordinal) +
+        " FROM @openingEligibleKeys k INNER LOOP JOIN dbo.positions p ON p.id=k.id ORDER BY k.id;";
 
     internal static readonly string EstimateOpeningProjectionSql = EstimateOpeningOwnerSql + "\n" +
         // An absent owner cannot produce a root: skip even the bounded probe
         // rather than rely on the optimizer to start the join from an empty map.
         EstimateOpeningKeys + "\nSET @openingRootCount=@@ROWCOUNT;\nEND;\nIF @openingRootCount=0 BEGIN\n" +
         EstimateOpeningEmptyRows + "\nEND ELSE IF @openingRootCount<@rootLimit BEGIN\n" +
-        EstimateOpeningIncoming + "\n" + EstimateOpeningKeyedRows +
-        "\nEND ELSE BEGIN\n"+ EstimateOpeningFallbackRows + "\nEND;";
+        EstimateOpeningIncoming + "\nIF " + EstimateOpeningNativeMetadataTypes + " BEGIN\n" +
+        EstimateOpeningEligibleKeys + "\nIF EXISTS(SELECT 1 FROM @openingEligibleKeys) BEGIN\n" +
+        EstimateOpeningOwnerFields + "\n" + EstimateOpeningKeyedRows +
+        "\nEND ELSE BEGIN\n" + EstimateOpeningEmptyRows + "\nEND;\n" +
+        "END ELSE BEGIN\n" + EstimateOpeningKeyedFallback + "\nEND;\n" +
+        "END ELSE BEGIN\n" + EstimateOpeningFallbackRows + "\nEND;";
 
     internal static IReadOnlyList<T> ReadProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
