@@ -28,6 +28,7 @@ internal static class Program
 #else
         if (args is ["--contract-lock-progress-check"]) { var app=CreateApplication(); try { ContractLockProgressChecks.Run(); } finally { app.Shutdown(); } return 0; }
         if (args is ["--excel-replacement-progress-check"]) { var app=CreateApplication(); try { ExcelReplacementProgressChecks.Run(); return 0; } finally { app.Shutdown(); } }
+        if (args is ["--scoped-smr-mode-footer-check"]) { var app=CreateApplication(); try { ScopedSmrModeFooterChecks.Run(); return 0; } finally { app.Shutdown(); } }
         if (args is ["--company-supplier-menu-check"]) return CompanySupplierMenuChecks.Run();
         if (args is ["--runtime-native-del-check"]) return RuntimeNativeDelChecks.Run();
         if (args is ["--runtime-native-del-preflight-check"]) return RuntimeNativeDelChecks.Run(readOnly:true);
