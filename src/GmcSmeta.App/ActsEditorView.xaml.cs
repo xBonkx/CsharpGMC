@@ -589,17 +589,20 @@ public partial class ActsEditorView : UserControl
             {
                 token.ThrowIfCancellationRequested();
                 var back = section.IsSub ? "#E8F5FC" : "#F1F4F9";
+                // A section label may format both allocations; all child tooltips share it.
+                var sectionName = section.Name;
                 Add(new KsRowVm
                 {
                     IsSection = true, IsSub = section.IsSub, SystemId = section.SystemId,
-                    Name = section.Name, InAct = section.InAct,
+                    Name = sectionName, InAct = section.InAct,
                     Amount = SectionAmountText(section), RowBack = back, NowCellBack = back,
                 });
                 if (section.Unallocated) continue;
+                var sectionTip = sectionName.Length == 0 ? "" : "\nРаздел: " + sectionName;
                 foreach (var position in positionsBySystem.For(section.SystemId, token))
                 {
                     token.ThrowIfCancellationRequested();
-                    Add(PositionRow(position, sheet, roundRows, section.Name));
+                    Add(PositionRow(position, sheet, roundRows, sectionTip));
                 }
             }
         }
@@ -625,10 +628,10 @@ public partial class ActsEditorView : UserControl
         return CurrentGrid();
     }
 
-    private static KsRowVm PositionRow(SqlServerActs.ActSheetRow p, SqlServerActs.ActSheetData sheet, bool roundRows, string sectionName)
+    private static KsRowVm PositionRow(SqlServerActs.ActSheetRow p, SqlServerActs.ActSheetData sheet, bool roundRows, string sectionTip)
     {
         var name = p.Name;
-        var tooltip = p.Name + (sectionName.Length == 0 ? "" : "\nРаздел: " + sectionName);
+        var tooltip = p.Name + sectionTip;
         if (p.OutOfKp)
         {
             name += "   ·   Вне сметы";

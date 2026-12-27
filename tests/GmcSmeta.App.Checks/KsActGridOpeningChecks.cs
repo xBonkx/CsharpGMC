@@ -26,6 +26,7 @@ internal static class KsActGridOpeningChecks
             new Dictionary<long, string>(), new Dictionary<long, string>(), false, "");
         CheckExtraPresence(positions);
         CheckOpeningOwner(sheet);
+        CheckSectionLabelFormatting(sheet);
         var all = ActsEditorView.PrepareActGridRows(sheet, null, false, default);
         if (all.Count != 2601 || !all[0].IsSection || all[1].DisplayAmount.Length == 0)
             throw new Exception("КС: incomplete synthetic sheet.");
@@ -105,6 +106,44 @@ internal static class KsActGridOpeningChecks
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
         Console.WriteLine("КС-2: checked 2601 canonical rows, first viewport +4, selection, cursor and cancellation (no SQL).");
+    }
+
+    private static void CheckSectionLabelFormatting(SqlServerActs.ActSheetData sheet)
+    {
+        const decimal work = 17.01m, transport = 2.45m;
+        var details = new SqlServerActs.ActDetails(11, 7, "1", default, default, default, false, false,
+            work, transport, 0m, true, "sum", SectionAmountsJson: """{"smr":{"1":17.01},"transport":{"1":2.45}}""");
+        var expected = new KsActSheetProjection.SectionDisplay(1, sheet.Systems[0].Label, false, 0m, work, transport).Name;
+        var charged = sheet with { NativeOwner = (7, 11) };
+        // Same displayed strings on all 2600 positions, but the control label is a literal.
+        var literal = charged with { Systems = [sheet.Systems[0] with { Label = expected }] };
+        var plain = details with { Smr = 0m, Transport = 0m, SectionAmountsJson = "{}" };
+        List<KsRowVm> Format(SqlServerActs.ActSheetData src, SqlServerActs.ActDetails header, out long bytes)
+        {
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            var rows = ActsEditorView.PrepareActGridRows(src, header, false, default);
+            bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            return rows;
+        }
+        // Exclude one-off initialization of either allocator/formatter path.
+        var small = sheet.Positions.Take(1).ToArray();
+        Format(charged with { Positions = small }, details, out _);
+        Format(literal with { Positions = small }, plain, out _);
+        var actual = Format(charged, details, out var chargedBytes);
+        var control = Format(literal, plain, out var literalBytes);
+        if (!actual[0].IsSection || actual[0].Name != expected || control[0].Name != expected ||
+            actual[0].Amount != Money.Format(sheet.Positions.Sum(p => p.LineQty * p.LinePrice) + work + transport) ||
+            actual.Count != sheet.Positions.Count + 1 || actual.Count != control.Count)
+            throw new Exception("KS opening: wrong section header or amount.");
+        for (int i = 1; i < actual.Count; i++)
+            if (actual[i].NameToolTip != control[i].NameToolTip ||
+                actual[i].NameToolTip != sheet.Positions[i - 1].Name + "\nРаздел: " + expected)
+                throw new Exception("KS opening: section tooltip does not match canonical allocation at " + i);
+        // An allocated section may prepare one JSON map and header, not one money label
+        // per position. Thread-local allocated bytes exclude dispatcher and SQL work.
+        if (chargedBytes - literalBytes > 64 * 1024)
+            throw new Exception($"KS opening: per-position allocation-label formatting ({chargedBytes} vs {literalBytes} bytes).");
+        Console.WriteLine($"KS section label: {sheet.Positions.Count} exact tooltips; allocated vs literal delta {chargedBytes - literalBytes} bytes.");
     }
 
     private static void CheckLinkedFooter(SqlServerActs.ActSheetData sheet, SqlWriteFeedCursor cursor)
