@@ -91,9 +91,9 @@ public partial class MainWindow : Window
     {
         StartupTrace.Mark("main_initialize_component_begin");
         InitializeComponent();
-        InitializeDeferredDocumentSelection();
         StartupTrace.Mark("main_initialize_component_end");
         StartupTrace.Mark("main_shell_setup_begin");
+        InitializeDeferredDocumentSelection();
         Closing += (_, e) => { if (_peopleWorkspace is { } view && !view.TryLeave()) e.Cancel = true; };
         Closing += GuardShellTrashClose;
         Closing += GuardOwnedObjectHeaderClose;
