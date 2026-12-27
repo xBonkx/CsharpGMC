@@ -543,11 +543,11 @@ internal static partial class RuntimePhysicalInputChecks
                     }
                     if(chaos.HasValue && tab=="Summary" && slot.Field=="qty" &&
                         row is EstimateView.SummaryRow {Kind:"pos",IsTransport:false,IsWork:false,IsFact:false,
-                            SupplierGroupKey:null,MemberIds:[var member]} summary && member==slot.Id && summary.PositionId==slot.Id &&
+                            SupplierGroupKey:null,MemberIds:[var member]} composedSummaryRow && member==slot.Id && summary.PositionId==slot.Id &&
                         Equals(State("_summaryMode"),"kp"))
                     {
-                        sample.ChaosComposedQuantity=summary.HasKids;
-                        sample.ChaosSimpleQuantity=!summary.HasKids;
+                        sample.ChaosComposedQuantity=composedSummaryRow.HasKids;
+                        sample.ChaosSimpleQuantity=!composedSummaryRow.HasKids;
                     }
                     // Route the actual first text composition to the focused
                     // passive cell. No direct BeginEdit and no assignment to Text.
