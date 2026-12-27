@@ -185,7 +185,17 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
             Assert.DoesNotContain("InvalidateMeasurements", scroll);
             Assert.Contains("if (OwnsSummaryFit()) InvalidateSummaryFit();", Source("TableColumnMenu.cs"));
         }
-        else Assert.Contains("CollectionChangedEventManager.AddHandler(grid.Items, (_, _) => " + invalidate + ")", lifecycle);
+        else
+        {
+            var handler = lifecycle.Split("CollectionChangedEventManager.AddHandler(grid.Items, (_, e) =>")[1]
+                .Split("grid.CellEditEnding +=")[0];
+            Assert.Contains("retainViewportFrame?.Invoke()==true", handler);
+            Assert.Contains("e.Action == NotifyCollectionChangedAction.Add", handler);
+            Assert.Contains("e.NewStartingIndex + added.Count == grid.Items.Count) return;", handler);
+            Assert.Contains(invalidate + ";", handler);
+            Assert.Contains("if (retainViewportFrame?.Invoke()!=true) Invalidate();", lifecycle);
+            Assert.Contains("retainViewportFrame: () => key == \"estimate-materials\"", Source("TableColumnMenu.cs"));
+        }
         Assert.Contains("if (e.EditAction == DataGridEditAction.Commit) " + invalidate, lifecycle);
         Assert.Contains("WeakReference<object>", code);
         Assert.Contains("DispatcherPriority.Loaded", lifecycle);

@@ -16,7 +16,7 @@ internal sealed class GridColumnFitSchedule
     internal bool Suspended { get; set; }
 
     internal GridColumnFitSchedule(DataGrid grid, Func<bool>? active, Func<bool> current,
-        Action apply, Action invalidate, bool invalidateOnLoad = false)
+        Action apply, Action invalidate, bool invalidateOnLoad = false, Func<bool>? retainViewportFrame = null)
     {
         _grid = grid;
         _active = active ?? (() => true);
@@ -26,8 +26,20 @@ internal sealed class GridColumnFitSchedule
         grid.Loaded += (_, _) => { if (invalidateOnLoad) Invalidate(); else Request(); };
         grid.Unloaded += (_, _) => Suspended = false;
         grid.IsVisibleChanged += (_, _) => Request();
-        GridViewportOffsets.ObserveVisibleRows(grid, Invalidate);
-        CollectionChangedEventManager.AddHandler(grid.Items, (_, _) => Invalidate());
+        // Materials, like KP/Summary, retains its first fitted visible frame.
+        // Recycling/scrolling changes containers, not the column profile.
+        // Other document grids retain their established per-viewport policy.
+        GridViewportOffsets.ObserveVisibleRows(grid, () =>
+        {
+            if (retainViewportFrame?.Invoke()!=true) Invalidate();
+        });
+        CollectionChangedEventManager.AddHandler(grid.Items, (_, e) =>
+        {
+            if (retainViewportFrame?.Invoke()==true && e.Action == NotifyCollectionChangedAction.Add &&
+                e.NewStartingIndex > 0 && e.NewItems is { } added &&
+                e.NewStartingIndex + added.Count == grid.Items.Count) return;
+            Invalidate();
+        });
         grid.CellEditEnding += (_, e) =>
         {
             if (e.EditAction == DataGridEditAction.Commit) Invalidate();

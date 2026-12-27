@@ -19,6 +19,7 @@ internal sealed class DocumentColumnFit
     private readonly DataGrid _grid;
     private readonly Func<DataGridColumn, double?> _preferred;
     private readonly GridColumnFitSchedule _schedule;
+    private readonly Func<bool> _retainViewportFrame;
     private WeakReference<object>? _source;
     private Input[] _last = [];
     private readonly Dictionary<DataGridColumn, double> _originalMin = new();
@@ -26,12 +27,15 @@ internal sealed class DocumentColumnFit
     private bool _valid;
     internal bool Suspended { get => _schedule.Suspended; set => _schedule.Suspended = value; }
 
-    internal DocumentColumnFit(DataGrid grid, Func<DataGridColumn, double?> preferred, Func<bool>? active = null)
+    internal DocumentColumnFit(DataGrid grid, Func<DataGridColumn, double?> preferred, Func<bool>? active = null,
+        Func<bool>? retainViewportFrame = null)
     {
         _grid = grid;
         _preferred = preferred;
+        _retainViewportFrame = retainViewportFrame ?? (() => false);
         _schedule = new GridColumnFitSchedule(grid, active, Current,
-            () => Apply(Columns().ToArray()), () => _valid = false, invalidateOnLoad: true);
+            () => Apply(Columns().ToArray()), () => _valid = false, invalidateOnLoad: true,
+            retainViewportFrame: _retainViewportFrame);
     }
 
     private (FontFamily Family, double Size, FontStyle Style, FontStretch Stretch, double Pixels) Font() =>
@@ -123,7 +127,7 @@ internal sealed class DocumentColumnFit
         catch (FormatException) { return Convert.ToString(value, culture) ?? ""; }
     }
 
-    internal static double[] ReadWidths(DataGrid grid, Input[] inputs)
+    internal static double[] ReadWidths(DataGrid grid, Input[] inputs, IEnumerable<object>? visibleFrame = null)
     {
         var measure = new GridDisplayWidthMeasure(grid);
         var widths = inputs.Select(c => Math.Max(c.Preferred, measure.Header(c.Header))).ToArray();
@@ -134,7 +138,7 @@ internal sealed class DocumentColumnFit
         // are instance/schema specific, so use the named table field directly.
         var descriptors = new Dictionary<Type, PropertyDescriptor?[]>();
         var tableOrdinals = new Dictionary<DataTable, int[]>();
-        foreach (var item in GridViewportOffsets.VisibleItems(grid))
+        foreach (var item in visibleFrame ?? GridViewportOffsets.VisibleItems(grid))
         {
             if (item is null) continue;
             // DataRowView properties are bound to an individual table schema.
@@ -187,7 +191,12 @@ internal sealed class DocumentColumnFit
 
     private void Apply(Input[] inputs)
     {
-        var widths = ReadWidths(_grid, inputs);
+        using var timing = GridEditInteraction.MeasureInputPhase(_grid, "document_viewport_fit");
+        var frame = _retainViewportFrame() && inputs.Length!=0 ? GridViewportOffsets.VisibleItems(_grid).ToArray() : null;
+        // A Loaded callback can precede realization. Do not retain a header-only
+        // fit as the first frame when there are actual rows still to display.
+        if (frame is {Length:0} && _grid.Items.Count!=0) return;
+        var widths = ReadWidths(_grid, inputs, frame);
         for (int i = 0; i < inputs.Length; i++)
         {
             var column = inputs[i].Column;

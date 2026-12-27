@@ -92,7 +92,7 @@
     <DataGrid local:TableColumnMenu.Key="estimate-materials" x:Name="MaterialsGrid" AutoGenerateColumns="False" IsReadOnly="False"
               CellStyle="{StaticResource CompactCostCell}"
               RowStyle="{StaticResource MaterialsCostRow}"
-              ColumnHeaderStyle="{StaticResource CompactCostHeader}" local:AdaptiveGridRowHeight.Enabled="True"
+              ColumnHeaderStyle="{StaticResource CompactCostHeader}" local:AdaptiveGridRowHeight.Enabled="True" local:AdaptiveGridRowHeight.AutoForWrappedValues="True"
               CanUserAddRows="False" CanUserDeleteRows="False" CanUserSortColumns="False" RowHeaderWidth="0"
               HeadersVisibility="Column" GridLinesVisibility="All"
               HorizontalGridLinesBrush="#E4E8EF" VerticalGridLinesBrush="#E4E8EF" BorderBrush="#E4E8EF" BorderThickness="1" Background="White"
@@ -109,6 +109,16 @@
               ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.IsDeferredScrollingEnabled="False">
         <DataGrid.Resources>
             <Style TargetType="TextBox" BasedOn="{StaticResource CompactCostEditor}"/>
+            <!-- A rare wider value in a later row wraps locally rather than
+                 moving the entire column frame while the user scrolls. -->
+            <Style x:Key="MaterialsMoney" TargetType="TextBlock" BasedOn="{StaticResource CompactCostMoney}">
+                <Setter Property="TextWrapping" Value="Wrap"/>
+                <Setter Property="TextTrimming" Value="None"/>
+            </Style>
+            <Style x:Key="MaterialsScalar" TargetType="TextBlock" BasedOn="{StaticResource CompactCostCenter}">
+                <Setter Property="TextWrapping" Value="Wrap"/>
+                <Setter Property="TextTrimming" Value="None"/>
+            </Style>
             <!-- Python GridDelegate.paint: выделенная строка — ровная светло-голубая
                  заливка с тёмным текстом, а у текущей ячейки — синяя рамка-курсор,
                  нарисованная ПОВЕРХ (текст не двигается). -->
@@ -142,7 +152,7 @@
                                     </Style>
                                 </local:RowDragHandle.Style>
                             </local:RowDragHandle>
-                            <TextBlock Text="{Binding Num}" VerticalAlignment="Center" TextAlignment="Center"/>
+                            <TextBlock Text="{Binding Num}" Style="{StaticResource MaterialsScalar}"/>
                         </DockPanel>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
@@ -196,7 +206,7 @@
             <DataGridTemplateColumn ClipboardContentBinding="{Binding Unit}" local:TableColumnMenu.FitDisplayPath="Unit" Header="Ед." Width="48"
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostHeader}">
                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                    <TextBlock Text="{Binding PreviewIdentityUnit}" Style="{StaticResource CompactCostCenter}"/>
+                    <TextBlock Text="{Binding PreviewIdentityUnit}" Style="{StaticResource MaterialsScalar}"/>
                 </DataTemplate></DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate><DataTemplate>
                     <TextBox Text="{Binding Unit, Mode=OneTime}" TextAlignment="Center" VerticalContentAlignment="Center"/>
@@ -205,7 +215,7 @@
             <DataGridTemplateColumn ClipboardContentBinding="{Binding QtyText}" local:TableColumnMenu.FitDisplayPath="QtyText" Header="Кол-во" Width="64"
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostHeader}">
                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                    <TextBlock Text="{Binding PreviewQtyText}" Style="{StaticResource CompactCostCenter}"/>
+                    <TextBlock Text="{Binding PreviewQtyText}" Style="{StaticResource MaterialsScalar}"/>
                 </DataTemplate></DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate><DataTemplate>
                     <TextBox Text="{Binding QtyRaw, Mode=OneTime}" TextAlignment="Center" VerticalContentAlignment="Center"
@@ -218,7 +228,7 @@
                     <DataTemplate>
                         <DockPanel VerticalAlignment="Center"
                                    ToolTip="{Binding PriceTooltip, Converter={StaticResource NonBlankToolTip}}">
-                            <TextBlock Text="{Binding PendingSaleText}" Style="{StaticResource CompactCostMoney}"/>
+                            <TextBlock Text="{Binding PendingSaleText}" Style="{StaticResource MaterialsMoney}"/>
                         </DockPanel>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
@@ -231,14 +241,14 @@
             </DataGridTemplateColumn>
             <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="AmountText" Header="Сумма клиенту" ClipboardContentBinding="{Binding AmountText}" Binding="{Binding PendingAmountText, Mode=OneWay}" Width="124"
                                 IsReadOnly="True" CellStyle="{StaticResource MaterialsCellBlue}"
-                                ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource CompactCostMoneyHeader}"/>
+                                ElementStyle="{StaticResource MaterialsMoney}" HeaderStyle="{StaticResource CompactCostMoneyHeader}"/>
             <DataGridTemplateColumn ClipboardContentBinding="{Binding CostText}" local:TableColumnMenu.FitDisplayPath="CostText" Header="Закуп за ед." Width="108"
                                     CellStyle="{StaticResource MaterialsCellOrange}" HeaderStyle="{StaticResource CompactCostMoneyHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
                         <TextBlock Text="{Binding PendingCostText}" ToolTip="{Binding PendingCostTooltip, Converter={StaticResource NonBlankToolTip}}">
                             <TextBlock.Style>
-                                <Style TargetType="TextBlock" BasedOn="{StaticResource CompactCostMoney}">
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource MaterialsMoney}">
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding PendingCostMissing}" Value="True">
                                             <Setter Property="Foreground" Value="#DC2626"/>
@@ -263,14 +273,14 @@
             </DataGridTemplateColumn>
             <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="CostSumText" Header="Закуп сумма" ClipboardContentBinding="{Binding CostSumText}" Binding="{Binding PendingPurchaseAmount, Mode=OneWay}" Width="118"
                                 IsReadOnly="True" CellStyle="{StaticResource MaterialsCellOrange}"
-                                ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource CompactCostMoneyHeader}"/>
+                                ElementStyle="{StaticResource MaterialsMoney}" HeaderStyle="{StaticResource CompactCostMoneyHeader}"/>
             <DataGridTemplateColumn ClipboardContentBinding="{Binding MarkupText}" local:TableColumnMenu.FitDisplayPath="MarkupText" Header="Наценка, %" Width="96"
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
                         <TextBlock Text="{Binding PendingMarkupText}" ToolTip="{Binding MarkupTooltip, Converter={StaticResource NonBlankToolTip}}">
                             <TextBlock.Style>
-                                <Style TargetType="TextBlock" BasedOn="{StaticResource CompactCostCenter}">
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource MaterialsScalar}">
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding PendingMarkupWarn}" Value="True">
                                             <Setter Property="Foreground" Value="#B45309"/>
@@ -293,7 +303,7 @@
             <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="MarginText" Header="Маржа" ClipboardContentBinding="{Binding MarginText}" Binding="{Binding PendingMarginText, Mode=OneWay}" Width="108" IsReadOnly="True"
                                 CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostMoneyHeader}">
                 <DataGridTextColumn.ElementStyle>
-                    <Style TargetType="TextBlock" BasedOn="{StaticResource CompactCostMoney}">
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource MaterialsMoney}">
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding PendingMarginNegative}" Value="True">
                                 <Setter Property="Foreground" Value="#DC2626"/>
@@ -307,7 +317,7 @@
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostMoneyHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding PendingFactText}" Style="{StaticResource CompactCostMoney}"
+                        <TextBlock Text="{Binding PendingFactText}" Style="{StaticResource MaterialsMoney}"
                                    ToolTip="Фактическая цена по счёту поставщика — двойной щелчок, чтобы вписать. Когда указана, считается вместо плановой закупочной."/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>

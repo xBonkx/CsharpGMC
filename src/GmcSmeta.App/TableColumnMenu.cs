@@ -511,7 +511,8 @@ public static class TableColumnMenu
             }
             else
             {
-                _documentFit ??= new DocumentColumnFit(grid, DocumentPreferred, OwnsDocumentFit);
+                _documentFit ??= new DocumentColumnFit(grid, DocumentPreferred, OwnsDocumentFit,
+                    retainViewportFrame: () => key == "estimate-materials");
                 _documentFit.Invalidate();
             }
         }
