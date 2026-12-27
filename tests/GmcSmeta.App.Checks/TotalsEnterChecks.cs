@@ -15,6 +15,11 @@ internal static class TotalsEnterChecks
 {
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_TOTALS_ARTICLE_PREFIX_CHECK") == "1")
+        {
+            foreach (var end in new[] { "confirm", "reject", "unknown" }) Scenario(articleFrame:end);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_TAB_DRAFT_CHECK") == "1")
         {
             Scenario(discardDraft:true);
@@ -23,7 +28,7 @@ internal static class TotalsEnterChecks
         Scenario(discardDraft:true); Scenario(failedDraft:true,reject:true);Scenario(failedDraft:true,unknown:true);Scenario(); Scenario(reject:true); Scenario(unknown:true); Scenario(locked:true); Scenario(linked:true); Scenario(headerSource:true);
     }
 
-    private static void Scenario(bool reject=false,bool unknown=false,bool locked=false,bool linked=false,bool headerSource=false,bool discardDraft=false,bool failedDraft=false)
+    private static void Scenario(bool reject=false,bool unknown=false,bool locked=false,bool linked=false,bool headerSource=false,bool discardDraft=false,bool failedDraft=false,string? articleFrame=null)
     {
         const int id=27, obj=14;
         var header=new ContractTotals(id,"kp","kp",0,100,10,117,117,0,1,4,3);
@@ -34,7 +39,7 @@ internal static class TotalsEnterChecks
         using var h=new ScopedEnterHarness(doc);
         var page=h.Page;
         h.Window.Activate();
-        if (discardDraft)
+        if (discardDraft || articleFrame is not null)
         {
             // No published document during initial selection: do not start a DB read.
             h.Set("_estimate",null);
@@ -111,6 +116,59 @@ internal static class TotalsEnterChecks
             cell.RaiseEvent(args); grid.UpdateLayout();
             return args.Handled && cell.IsEditing && GridEditInteraction.FindTextEditor(cell) is { } editor && editor.Text==input;
         }
+        if (articleFrame is not null)
+        {
+            var keys = new[] { "pnr", "trans", "other" };
+            var native = new[] { "pnr_cost", "transport_cost", "other_cost" };
+            var inputs = new[] { 13, 24, 11 };
+            var installed = typeof(EstimateView.TotalsRow).GetField("_pendingFigures",priv)!;
+            var figures = new object?[keys.Length];
+            var baseline = data.ArticleSubtotals();
+            var subtotal = baseline.Cost;
+            var baselineMargin = rows["total"].MarginText;
+            var initialMargin = keys.Select(k=>rows[k].MarginText).ToArray();
+            for (int i=0; i<keys.Length; i++)
+            {
+                Check(Type(Select(keys[i],"cost"),inputs[i].ToString()),"independent cost editor blocked: "+keys[i]);
+                ScopedEnterHarness.Enter(grid);
+                if (i==0) ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"first cost dispatch");
+                subtotal+=inputs[i];
+                figures[i]=installed.GetValue(rows[keys[i]]);
+                Check(figures[i] is not null && rows[keys[i]].CostDisplay==Money.Format(inputs[i]) &&
+                    rows["total"].CostDisplay==Money.Format(subtotal) && view.TotalsTileCostValue.Text==Money.Format(subtotal) &&
+                    view.TotalsTileSellValue.Text==Money.Format(baseline.Sell) && h.Submitted.Length==1 &&
+                    ReferenceEquals(grid.ItemsSource,source),"stale/missing pre-ACK figures or concurrent SQL");
+                for (int j=0; j<i; j++) Check(ReferenceEquals(figures[j],installed.GetValue(rows[keys[j]])),
+                    "reformatted an unchanged prefix article: "+keys[j]);
+            }
+            if (articleFrame=="confirm")
+            {
+                var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+                for (int i=0; i<keys.Length; i++)
+                {
+                    ScopedEnterHarness.Wait(()=>h.Submitted.Length==i+1,"next exact cost receipt");
+                    var command=h.Submitted[i]; var change=command.Intent.Changes.Single();
+                    Check(change.Target.Field==native[i] && change.Expected.MatchesNative(0d) &&
+                        change.Desired.MatchesNative((double)inputs[i]),"wrong native input or FIFO order");
+                    h.AckNext();
+                    ScopedEnterHarness.Wait(()=>history.Any(step=>ReferenceEquals(step.Command,command) &&
+                        SqlWriteReceipt.IsConfirmed(h.Session,command.Intent,step.Result)),"own confirmed cost receipt");
+                }
+            }
+            else
+            {
+                h.RejectNext(articleFrame=="unknown");
+                ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"cost refusal/unknown settled");
+                Check(h.Submitted.Length==1 && ((System.Collections.IList)h.Get("_scopedUndo")!).Count==0 &&
+                    rows["total"].CostDisplay==Money.Format(baseline.Cost) && rows["total"].MarginText==baselineMargin &&
+                    view.TotalsTileCostValue.Text==Money.Format(baseline.Cost) &&
+                    keys.Select(k=>rows[k].MarginText).SequenceEqual(initialMargin) &&
+                    keys.All(k=>installed.GetValue(rows[k]) is null),"stale cost overlay, suffix replay or fabricated Undo");
+            }
+            Console.WriteLine("PASS Totals independent article prefix: "+articleFrame+"; three accepted edits pre-ACK, one distinct article built per step");
+            return;
+        }
+
         Check(Type(Select("pnr","sell"),"13")==(!locked && !linked),"PNR keyboard entry or signed/linked guard");
         if(locked || linked) {Check(h.Submitted.Length==0,"protected amount was dispatched");return;}
         ScopedEnterHarness.Enter(grid);

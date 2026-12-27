@@ -26,12 +26,34 @@ public partial class EstimateView
         // Display-only image of the exact article prefix on this visit. A
         // new visit borrows its root/header snapshot instead of this cache.
         internal (int Visit,int Count,CostTotalsData Paint)? PreparedFigures { get; set; }
+        internal TotalsFigureFrame Figures { get; } = new();
         internal Action? ClearFigures { get; set; }
         internal Action? RestoreTiles { get; set; }
         internal List<TotalsBatchCell>? Batch { get; init; }
         internal ScopedCellBurst? Writer { get; init; }
         internal int Visit { get; set; }
     }
+    // Keep only the latest overlay installed by this display token on each
+    // mounted row. Rollback must still clear older *untouched* article rows.
+    private sealed class TotalsFigureFrame
+    {
+        private readonly Dictionary<TotalsRow,TotalsRow> _painted = new();
+        internal bool StillInstalled => _painted.Count != 0 && _painted.All(pair => pair.Key.ShowsFigures(pair.Value));
+
+        internal void Paint(TotalsRow row, TotalsRow next)
+        {
+            _painted[row] = next; // publish ownership before reentrant WPF notifications
+            row.SetPendingFigures(next);
+        }
+
+        internal void Clear()
+        {
+            var owned = _painted.ToArray();
+            _painted.Clear();
+            foreach (var (row, next) in owned) row.ClearPendingFigures(next);
+        }
+    }
+
     private sealed record TotalsBatchCell(TotalsRow Row, string Column, decimal? Input)
     {
         // Only the optional tile forecast reads this; conversion can overflow for an extreme SQL FLOAT.
@@ -365,23 +387,22 @@ public partial class EstimateView
             var rowsReady = false;
             if (source is ObservableCollection<TotalsRow> rows && rows.Contains(transport.Row))
             {
-                // Include every earlier cell in this pending article series
-                // (two columns may share a row). A mixed root can change any line.
+                // An exact ordinary prefix already owns its earlier row overlays.
+                // Rebuild only this article (both columns) and subtotal/VAT/grand.
+                // On an unproved prefix replay every affected row as before.
                 HashSet<TotalsRow>? touched = includesRoot ? null : [transport.Row];
-                if (touched is not null && pending.Batch is { } cells)
+                if (touched is not null && pending.Batch is { } cells &&
+                    !(alreadyPainted > 0 && alreadyPainted == cells.Count - 1 && pending.Figures.StillInstalled))
                     foreach (var cell in cells) touched.Add(cell.Row);
                 var projected = BuildTotalsRows(preview, cost, sell, rows, touched);
                 if (rows.Select(r => r.Key).SequenceEqual(projected.Select(r => r.Key)))
                 {
                     var changed = rows.Zip(projected).Where(pair => !ReferenceEquals(pair.First,pair.Second)).ToArray();
-                    pending.ClearFigures = () =>
-                    {
-                        foreach (var (row, next) in changed) row.ClearPendingFigures(next);
-                    };
+                    pending.ClearFigures = pending.Figures.Clear;
                     foreach (var (row, next) in changed)
                     {
                         if (!CurrentDisplay()) return;
-                        row.SetPendingFigures(next);
+                        pending.Figures.Paint(row, next);
                     }
                     rowsReady = true;
                 }
@@ -662,6 +683,8 @@ public partial class EstimateView
             if (before.PctText != PctText) PropertyChanged?.Invoke(this, new(nameof(PctText)));
             if (before.MarginNeg != MarginNeg) PropertyChanged?.Invoke(this, new(nameof(MarginNeg)));
         }
+
+        internal bool ShowsFigures(TotalsRow expected) => ReferenceEquals(_pendingFigures, expected);
 
         internal void ClearPendingFigures(TotalsRow expected)
         {
