@@ -421,18 +421,26 @@ internal static class SummaryColumnFitChecks
                 var thumb=Descendants<System.Windows.Controls.Primitives.Thumb>(header)
                     .Single(t=>t.Name=="PART_RightHeaderGripper");
                 var before=column.ActualWidth;
+                var beforeWidth=column.Width;
+                var beforeMin=column.MinWidth;
                 thumb.RaiseEvent(new System.Windows.Controls.Primitives.DragStartedEventArgs(0,0)
                     { RoutedEvent=System.Windows.Controls.Primitives.Thumb.DragStartedEvent });
                 thumb.RaiseEvent(new System.Windows.Controls.Primitives.DragDeltaEventArgs(delta,0)
                     { RoutedEvent=System.Windows.Controls.Primitives.Thumb.DragDeltaEvent });
                 window.UpdateLayout();
                 var gripped=column.ActualWidth;
+                var grippedWidth=column.Width;
+                var grippedMin=column.MinWidth;
                 thumb.RaiseEvent(new System.Windows.Controls.Primitives.DragCompletedEventArgs(delta,0,false)
                     { RoutedEvent=System.Windows.Controls.Primitives.Thumb.DragCompletedEvent });
+                var completed=column.ActualWidth;
+                var completedWidth=column.Width;
                 Layout();
+                var id=Id(column);var saved=Saved();
+                Console.WriteLine(FormattableString.Invariant(
+                    $"SUMMARY_GRIPPER key={key} id={id} delta={delta:F2} viewport={Viewport(grid):F2} before_actual={before:F2} before_width={beforeWidth.Value:F2}/{beforeWidth.UnitType} before_min={beforeMin:F2} gripped_actual={gripped:F2} gripped_width={grippedWidth.Value:F2}/{grippedWidth.UnitType} gripped_min={grippedMin:F2} completed_actual={completed:F2} completed_width={completedWidth.Value:F2}/{completedWidth.UnitType} final_actual={column.ActualWidth:F2} final_width={column.Width.Value:F2}/{column.Width.UnitType} final_min={column.MinWidth:F2} max={column.MaxWidth:F2} expected_prior={System.Text.Json.JsonSerializer.Serialize(manual)} saved={System.Text.Json.JsonSerializer.Serialize(saved)} priority={SavedPriority()}"));
                 Require(delta>0 ? column.ActualWidth>before+2 : column.ActualWidth<before-2,
                     "Native Summary header drag did not change "+key+" in the requested direction.");
-                var id=Id(column);var saved=Saved();
                 Require(saved.Count==manual.Count+(manual.ContainsKey(id)?0:1)&&saved.ContainsKey(id)&&
                     Math.Abs(saved[id]-gripped)<=1&&manual.Where(p=>p.Key!=id).All(p=>saved.TryGetValue(p.Key,out var value)&&value==p.Value),
                     "Summary must save exactly the moved header width, not the redistributed neighbours.");
