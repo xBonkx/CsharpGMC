@@ -2169,14 +2169,15 @@ public partial class EstimateView
     }
 
     private (IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Plans,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Ticket)?
-        CaptureCostCurrentLiteralSale(ScopedSummaryInlineEdit edit,string input)
+        CaptureCostCurrentLiteralPrice(ScopedSummaryInlineEdit edit,string input)
     {
-        if(edit.Field!="m_uprice" || edit.FinancialRoot is not null || edit.SinglePlanOriginal is not null || edit.IsComplexGroup ||
+        var sale=edit.Field=="m_uprice";
+        if(edit.Field is not ("m_uprice" or "m_ucost") || edit.FinancialRoot is not null ||
+            (sale?edit.SinglePlanOriginal is not null:edit.SinglePlanOriginal is null) || edit.IsComplexGroup ||
             _estimate is not {} document || !ScopedSummaryInputReady(document) || !ScopedSummaryInlineAdmissionCurrent(edit) ||
             _summaryMode!="kp" || _summarySort!="kp" || !edit.Unfiltered || !ScopedSummaryUnfiltered ||
             _summarySalePreviewOwner is not null || _summaryMoneyDrafts.Count!=0 || _summaryPaintedGroups.Count!=0 ||
             edit.SingleSaleBasis is not {} cost || !ReferenceEquals(cost,_scopedSummaryFinancial) ||
-            !ReferenceEquals(cost,ScopedSummarySingleSaleBasis(edit.Row,edit.Field,document)) ||
             edit.MemberIds is not [var id] || edit.Row is not {Kind:"pos",PositionId:var rowId,IsTransport:false,IsWork:false,
                 HasKids:false,IsFact:false,SupplierGroupKey:null,SupplierMixed:false,MemberIds:[var member]} || id!=rowId || id!=member ||
             _scopedEstimateIdentity is not {} identity || !identity.Rows.TryGetValue(id,out var parentRow) ||
@@ -2191,9 +2192,18 @@ public partial class EstimateView
             operand.Plan.Identity.SystemId!=row.SystemId || (operand.Plan.Identity.Name.Value as string??"")!=row.Name ||
             (operand.Plan.Identity.Unit.Value as string??"")!=row.Unit || SummaryPlanDisplay(operand.Plan.Price)!=row.Plan ||
             row.NativeReadValues?.SalePair is not {} raw || !operand.Sale.Price.MatchesNative(raw.Price) ||
-            operand.Quantity?.MatchesNative(raw.Qty)!=true ||
-            CaptureCostCurrentPriceTicket(cost,edit.Cursor,edit.Owner,edit.Observed,_summaryFeedBasis,_summaryFeedObserved,
-                _summaryFeedKinds,edit.Nonce,edit.Connection,edit.Session,id,operand,row.NativeProcurementId,row.Qty,"price",input) is not {} ticket)return null;
+            operand.Quantity?.MatchesNative(raw.Qty)!=true)return null;
+        if(sale)
+        {
+            if(!ReferenceEquals(cost,ScopedSummarySingleSaleBasis(edit.Row,edit.Field,document)))return null;
+        }
+        else if(!ReferenceEquals(edit.SinglePlanOriginal,operand) ||
+            !ReferenceEquals(operand,ScopedSummarySinglePlanOriginal(edit.Row,edit.Field,document)) ||
+            row.NativeCostValues is not {SupplierKnown:true} costs || !costs.MatchesBefore("purchase_price",operand.Plan.Price) ||
+            !costs.MatchesBefore("cost_price",operand.Fact))return null;
+        if(CaptureCostCurrentPriceTicket(cost,edit.Cursor,edit.Owner,edit.Observed,_summaryFeedBasis,_summaryFeedObserved,
+                _summaryFeedKinds,edit.Nonce,edit.Connection,edit.Session,id,operand,row.NativeProcurementId,row.Qty,
+                sale?"price":"purchase_price",input) is not {} ticket)return null;
         return (plans,ticket);
     }
 
@@ -2212,7 +2222,7 @@ public partial class EstimateView
         (IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Plans,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Ticket)? selected=null;
         bool Current() => session == _scopedSession && selectionCurrent?.Invoke() != false && ScopedSummaryInlineAdmissionCurrent(edit) &&
             (native is null || native.Name == edit.Row.Name && native.Unit == edit.Row.Unit) &&
-            (selected is not {} exact || ReferenceEquals(exact.Plans,_scopedSummaryPlans) &&
+            (selected is not {} exact || exact.Ticket.Field==field && ReferenceEquals(exact.Plans,_scopedSummaryPlans) &&
                 _summaryMode=="kp" && _summarySort=="kp" && ScopedSummaryUnfiltered && SummaryDisplayOwnerCurrent &&
                 edit.SingleSaleBasis is {} cost && CostCurrentPriceOwner(cost,edit.Cursor,edit.Owner,edit.Observed,
                     _summaryFeedBasis,_summaryFeedObserved,_summaryFeedKinds,edit.Nonce,edit.Connection,edit.Session) &&
@@ -2222,7 +2232,7 @@ public partial class EstimateView
             var basis = edit.SingleSaleBasis;
             if (native is null && basis is null || !Current())
                 throw new SqlWriteDependencyException("Изменился исходный снимок цены Сводной.");
-            if(native is null)selected=CaptureCostCurrentLiteralSale(edit,input);
+            if(native is null)selected=CaptureCostCurrentLiteralPrice(edit,input);
             AttachSaveCloseGuard();
             _scopedWritePending = true;
             preparing = true;
@@ -2235,15 +2245,15 @@ public partial class EstimateView
                 {
                     if (native is not null) return PrepareScopedSummaryRateCommand(native, input, session);
                     var position = ids.Single();
-                    var command = field is "work_cost" or "work_sell"
-                        ? SqlFinancialGraphCommand.CreateSummaryWork(basis!.Original, position, field, input, Guid.NewGuid(), session)
-                        : edit.SinglePlanOriginal is { } operand
-                        ? SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase(basis!.Original, operand,
-                            input, Guid.NewGuid(), session)
-                        : selected is {} exact
-                            ? basis!.FinancialRoots!.Prepare(basis.Original,exact.Ticket,Guid.NewGuid(),session)
-                            : SqlFinancialGraphCommand.CreateCells(basis!.Original, "price",
-                                new Dictionary<long, string> { [position] = input }, Guid.NewGuid(), session);
+                    var command = selected is {} exact
+                        ? basis!.FinancialRoots!.Prepare(basis.Original,exact.Ticket,Guid.NewGuid(),session)
+                        : field is "work_cost" or "work_sell"
+                            ? SqlFinancialGraphCommand.CreateSummaryWork(basis!.Original, position, field, input, Guid.NewGuid(), session)
+                            : edit.SinglePlanOriginal is { } operand
+                                ? SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase(basis!.Original, operand,
+                                    input, Guid.NewGuid(), session)
+                                : SqlFinancialGraphCommand.CreateCells(basis!.Original, "price",
+                                    new Dictionary<long, string> { [position] = input }, Guid.NewGuid(), session);
                     return SqlWriteExecutor.Prepare(command.Intent, command);
                 }
                 var command = Prepare();
