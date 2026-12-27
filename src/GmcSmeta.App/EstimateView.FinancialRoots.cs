@@ -25,6 +25,38 @@ public partial class EstimateView
         {return basis with {FinancialRoots=null};}
     }
 
+    // A newer complete cost publication can own one native literal sale
+    // while the hidden parent remains old. It is not a parent FIFO lease.
+    private bool CostCurrentSaleOwner(ScopedFinancialBasis cost,SqlWriteFeedCursor cursor,SqlWriteFeedCursor? parent,
+        SqlWriteFeedCursor? openedObserved,SqlWriteFeedCursor? displayedBasis,SqlWriteFeedCursor? observed,
+        IReadOnlySet<string>? costKinds,string nonce,string connection,Guid session) =>
+        OrdinaryEstimateMoneyOwner && _doc.CompanyId is >0 && _scopedUnresolved is null && _scopedCellBurst is null &&
+        session==_scopedSession && connection==_sqlConnectionString && nonce==_scopedReadNonce &&
+        _scopedCursor is {IsPartial:false} owner && ReferenceEquals(parent,owner) &&
+        cursor.Version>owner.Version && cursor.IsCompletedContinuationOf(owner) &&
+        ReferenceEquals(cursor,displayedBasis) && ReferenceEquals(openedObserved,observed) &&
+        observed?.IsSameCompletedCheckpoint(cursor)==true &&
+        _scopedFeedKinds is {} kinds && costKinds?.SetEquals(kinds)==true && kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+        _scopedEstimateIdentity is {} identity && ReferenceEquals(_scopedIdentityCursor,owner) &&
+        FinancialBasisCurrent(cost,cursor) && cost.Original.Identity==identity.Owner &&
+        cost.Original.Identity.CompanyId==_doc.CompanyId && identity.Nonce==nonce &&
+        cost.Original.FixtureNonce==nonce && cost.Original.SummaryLink is null;
+
+    private FinancialReservation? CaptureCostCurrentSaleTicket(ScopedFinancialBasis cost,SqlWriteFeedCursor cursor,SqlWriteFeedCursor? parent,
+        SqlWriteFeedCursor? openedObserved,SqlWriteFeedCursor? displayedBasis,SqlWriteFeedCursor? observed,
+        IReadOnlySet<string>? costKinds,string nonce,string connection,Guid session,long id,
+        SqlMaterialMarkupOriginal operand,long? procurement,decimal shownQty,string input)
+    {
+        if(_estimate is not {} document || !ScopedEstimateReady(document) || _scopedWritePending ||
+            _scopedConfirmedReadback is not null || _inputReadback is not null || _financialRootPassive is not null ||
+            !CostCurrentSaleOwner(cost,cursor,parent,openedObserved,displayedBasis,observed,costKinds,nonce,connection,session) ||
+            cost.FinancialRoots is not {} series || !series.Operands.TryGetValue(id,out var native) ||
+            !ReferenceEquals(operand,native) || procurement is not >0 || operand.ProcurementId!=procurement || operand.Fact.Value is not null ||
+            operand.Quantity?.Value is not double quantity || !double.IsFinite(quantity) || Money.FromDouble(quantity)!=shownQty ||
+            !series.TryProject(cost.Original,id,"price",input,null,out var ticket))return null;
+        return ticket;
+    }
+
     private bool FinancialRootBasisCurrent(ScopedFinancialBasis basis,string mode)
     {
         if(mode is not ("estimate" or "materials" or "summary") || !OrdinaryEstimateMoneyOwner ||

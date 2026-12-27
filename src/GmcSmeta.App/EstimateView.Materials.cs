@@ -355,24 +355,10 @@ public partial class EstimateView
         CaptureCostCurrentLiteralSale(ScopedMaterialsEditor editor,string input)
     {
         if(editor.Field!="price" || editor.FinancialRoot is not null || editor.FinancialPlan is not null ||
-            !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not >0 || _estimate is not {} document || !ScopedEstimateReady(document) ||
-            _scopedWritePending || _scopedConfirmedReadback is not null || _scopedUnresolved is not null ||
-            _scopedCellBurst is not null || _inputReadback is not null || _financialRootPassive is not null ||
             _materialsSalePreviews.Count!=0 || _materialsLoading || _materialsBusy || _materialsFilterDeferred ||
             _materialsMode!="kp" || _materialsSort!="kp" || ExportFilter() is not {NoCost:false,NoPrice:false,SystemId:null} ||
-            _visibleEstimateMode!="materials" || editor.Session!=_scopedSession || editor.Connection!=_sqlConnectionString ||
-            _scopedCursor is not {IsPartial:false} owner || !ReferenceEquals(editor.ParentCursor,owner) ||
-            editor.Cursor.Version<=owner.Version || !editor.Cursor.IsCompletedContinuationOf(owner) ||
-            !ReferenceEquals(editor.Cursor,_materialsFeedBasis) || !ReferenceEquals(editor.Observed,_materialsFeedObserved) ||
-            _materialsFeedObserved?.IsSameCompletedCheckpoint(editor.Cursor)!=true ||
-            _scopedFeedKinds is not {} kinds || _materialsFeedKinds?.SetEquals(kinds)!=true ||
-            !kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) ||
-            _scopedEstimateIdentity is not {} identity || !ReferenceEquals(_scopedIdentityCursor,owner) ||
-            editor.FinancialSale is not {} cost || !FinancialBasisCurrent(cost,editor.Cursor) ||
-            !ReferenceEquals(cost,_scopedMaterialsFinancial) || cost.Original.Identity!=identity.Owner ||
-            cost.Original.Identity.CompanyId!=_doc.CompanyId || identity.Nonce!=editor.Nonce ||
-            cost.Original.FixtureNonce!=editor.Nonce || cost.Original.SummaryLink is not null ||
-            cost.FinancialRoots is not {} series || editor.Ids is not [var id] ||
+            _visibleEstimateMode!="materials" || editor.FinancialSale is not {} cost ||
+            !ReferenceEquals(cost,_scopedMaterialsFinancial) || editor.Ids is not [var id] ||
             editor.Row is not {PositionId:var rowId,IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,HasFact:false,
                 Source:{ParentId:null,Work:false,IsAreaSummary:false,Fact:null,NativeProcurementId:>0} source} ||
             rowId!=id || source.Id!=id || !_materialsById.TryGetValue(id,out var shown) || !ReferenceEquals(shown,source) ||
@@ -381,11 +367,9 @@ public partial class EstimateView
             !ReferenceEquals(editor.InvoiceFactBasis,_scopedMaterialsInvoiceFact) ||
             !ReferenceEquals(cost,ScopedMaterialsFinancialSale(editor.Row,editor.Field,editor.Cursor)) ||
             _scopedMaterialsMarkup is not {} markup || !ReferenceEquals(markup.Cursor,editor.Cursor) ||
-            !markup.Originals.TryGetValue(id,out var operand) || !series.Operands.TryGetValue(id,out var native) ||
-            !ReferenceEquals(operand,native) || operand.ProcurementId!=source.NativeProcurementId || operand.Fact.Value is not null ||
-            operand.Quantity?.Value is not double quantity || !double.IsFinite(quantity) || Money.FromDouble(quantity)!=source.Qty ||
-            !MatchesScopedMaterialsMarkup(id,markup) ||
-            !series.TryProject(cost.Original,id,"price",input,null,out var ticket))return null;
+            !markup.Originals.TryGetValue(id,out var operand) || !MatchesScopedMaterialsMarkup(id,markup) ||
+            CaptureCostCurrentSaleTicket(cost,editor.Cursor,editor.ParentCursor,editor.Observed,_materialsFeedBasis,_materialsFeedObserved,
+                _materialsFeedKinds,editor.Nonce,editor.Connection,editor.Session,id,operand,source.NativeProcurementId,source.Qty,input) is not {} ticket)return null;
         return (markup,ticket);
     }
 
@@ -420,13 +404,11 @@ public partial class EstimateView
             ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
             (selected is not {} exact || ReferenceEquals(exact.Markup,_scopedMaterialsMarkup) &&
                 _materialsMode=="kp" && _materialsSort=="kp" && ExportFilter() is {NoCost:false,NoPrice:false,SystemId:null} &&
-                OrdinaryEstimateMoneyOwner && _scopedUnresolved is null && _scopedCellBurst is null &&
-                ReferenceEquals(editor.Cursor,_materialsFeedBasis) && _materialsFeedObserved?.IsSameCompletedCheckpoint(editor.Cursor)==true &&
                 ReferenceEquals(editor.Originals,_scopedMaterialsCells) && ReferenceEquals(editor.SupplierBasis,_scopedMaterialsSupplier) &&
-                ReferenceEquals(editor.InvoiceFactBasis,_scopedMaterialsInvoiceFact) && ReferenceEquals(_scopedIdentityCursor,owner) &&
-                _scopedFeedKinds is {} kinds && _materialsFeedKinds?.SetEquals(kinds)==true &&
-                editor.FinancialSale is {} exactSale && _scopedEstimateIdentity?.Owner==exactSale.Original.Identity &&
-                exactSale.Original.Identity.CompanyId==_doc.CompanyId && _materialsById.TryGetValue(exact.Ticket.Position,out var shown) &&
+                ReferenceEquals(editor.InvoiceFactBasis,_scopedMaterialsInvoiceFact) &&
+                editor.FinancialSale is {} exactSale && CostCurrentSaleOwner(exactSale,editor.Cursor,editor.ParentCursor,editor.Observed,
+                    _materialsFeedBasis,_materialsFeedObserved,_materialsFeedKinds,editor.Nonce,editor.Connection,editor.Session) &&
+                _materialsById.TryGetValue(exact.Ticket.Position,out var shown) &&
                 ReferenceEquals(shown,source) && exactSale.FinancialRoots?.OwnsReservation(exactSale.Original,exact.Ticket,null)==true) &&
             ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(items, grid.ItemsSource) &&
             GridSelectionScope.IsCurrentRow(grid, row) && row.PositionId == editor.Ids[0] &&
