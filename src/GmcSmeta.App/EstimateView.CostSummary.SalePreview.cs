@@ -16,11 +16,19 @@ public partial class EstimateView
         if (!IsScopedSummaryRate(edit.Field) || row.Kind is not ("pos" or "system") || row.IsTransport ||
             edit.MemberIds.Length == 0 ||
             row.Kind == "pos" && edit.Mode == "kp" && (edit.MemberIds is not [var id] || id <= 0 || id != row.PositionId) ||
-            !ScopedSummaryInlineAdmissionCurrent(edit) ||
-            SqlServerDatabase.ValidateCellInput(ScopedSummaryNumericField(edit.Field)!, input, out _, out _, out var value) is not null)
-            return null;
+            !ScopedSummaryInlineAdmissionCurrent(edit)) return null;
 
-        return BeginSummaryDisplay(edit, edit.Field, value is decimal rate ? Money.Format(rate) : "");
+        var planning=edit.Field is "w_ucost" or "w_usell";
+        decimal? value;
+        var problem=planning ? SqlServerCostSummary.ValidatePlanningInput(input,out _,out value) :
+            SqlServerDatabase.ValidateCellInput(ScopedSummaryNumericField(edit.Field)!,input,out _,out _,out value);
+        if(problem is not null)return null;
+        var text=row.Kind=="system" ? SummaryGroupRateText(value) : value is decimal rate ? Money.Format(rate) : "";
+        // Only the entered rate while its immutable native group is prepared.
+        // Leave sibling previews alone; a replacement or rejection consumes
+        // this exact field token, never money or another group's input.
+        return edit.IsComplexGroup ? planning ? row.BeginSalePricePreview(text,edit.Field) : null :
+            BeginSummaryDisplay(edit,edit.Field,text);
     }
 
     private Action<PendingCellOutcome>? BeginAdmittedSummarySingleRate(ScopedSummaryInlineEdit edit,
@@ -179,9 +187,9 @@ public partial class EstimateView
             ? next.Amount:null;
     }
 
-    private string? SummaryExpectedSaleText(CostSummaryData? data,long id,CostSummaryRow post,SqlWritePreparedCommand prepared)
+    private string? SummaryExpectedSaleText(CostSummaryData? data,long id,CostSummaryRow post,params SqlWritePreparedCommand[] prepared)
     {
-        var cents=SummaryDisplayRawCents(data,id,post,[prepared],out var required);
+        var cents=SummaryDisplayRawCents(data,id,post,prepared,out var required);
         return cents is decimal exact?SumText(exact):required?null:SumText(post.MSell);
     }
 

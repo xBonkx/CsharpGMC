@@ -148,8 +148,10 @@ public partial class EstimateView
         foreach(var id in edit.MemberIds)lane.Members.Add(id);
         burst.Pending.Add((edit.MemberIds[0],field));
         var lookup=SummaryDisplayLookup(data);
+        Action<PendingCellOutcome>? entered=null;
         burst.Preparation=Prepare(burst.Preparation);
         if(!burst.Running)StartCellBurst(burst,queue);
+        if(Owner() && lane.Owner())entered=BeginScopedSummarySalePreview(edit,input);
         return true;
 
         async Task Prepare(Task prior)
@@ -206,6 +208,12 @@ public partial class EstimateView
                 _cellRecovery.RecordFailure(recovery,false,ex.Message);
                 InvalidateScopedBurstMoney(burst);
                 ScheduleCellRecoveryReport();
+            }
+            finally
+            {
+                // A successfully admitted group has replaced this tentative
+                // token. Otherwise release exactly its local input on failure.
+                NotifyPendingCellOutcome(entered,PendingCellOutcome.Rejected);
             }
         }
     }

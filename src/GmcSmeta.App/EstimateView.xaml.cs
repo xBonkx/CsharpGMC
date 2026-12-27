@@ -1755,6 +1755,9 @@ public partial class EstimateView : UserControl
     {
         _reloadTimer.Stop();
         if (_detached && !HasUnsettledCacheWrites) { _reloadAfterAttach = true; return; }
+        // The in-flight quantity reader already owns this automatic check.
+        // On completion it either publishes, or schedules the full current FIFO.
+        if (FinishingQuantityRead is {} reading && _reloadGate.IsLatest(reading.Request)) return;
         if (_refreshing || _reloadCancellation is not null || Volatile.Read(ref _pendingWrites) > 0 ||
             _scopedWritePending || DraftDeleteConfirmationOpen || _stageCellConfirmation is not null || _moveOwnedReadback)
         {
@@ -1823,7 +1826,7 @@ public partial class EstimateView : UserControl
         // The constructor may start loading before the first visibility
         // event. Allow that one initial transition, never a later tab visit.
         var startingBeforeFirstAttach = visit == 0 && !IsLoaded && !_detached;
-        var previous = _reloadCancellation;
+        var previous = _reloadCancellation ?? FinishingQuantityRead?.Read;
         // A prefetched idle read remains cancellable after handoff; explicit/mandatory reloads stay independent.
         using var cancellation = prefetchedScoped is null
             ? new CancellationTokenSource()
@@ -2159,8 +2162,24 @@ public partial class EstimateView : UserControl
                     !await PrepareLatestOpeningEstimateSearchAsync(request, changedOpening.Document, changedOpening.Cursor, token))
                     ClearInitialEstimateViewport(request);
 
-                if (ReferenceEquals(_inputReadback,ownInputRead)) _inputReadback=null;
                 token.ThrowIfCancellationRequested();
+                var finishingQuantityRead=FinishingQuantityRead;
+                if (ReferenceEquals(_inputReadback,ownInputRead)) _inputReadback=null;
+                if (ownInputRead is {} quantityRead && ReferenceEquals(quantityRead,finishingQuantityRead))
+                {
+                    if (!_reloadGate.IsLatest(request)) return;
+                    _reloadCancellation=cancellation;
+                    _refreshing=true;
+                    // If the user actually submitted a second edit, only a new
+                    // Snapshot covering BOTH receipts may settle the queue.
+                    if (quantityRead.Count!=quantityRead.Burst.Accepted.Count || !InputVisitCurrent(quantityRead) ||
+                        !CanContinueInputReadback(request,cancellation,quantityRead.Burst) ||
+                        !TryFinishScopedEstimateEditorForReadback())
+                    {
+                        _reloadTimer.Start();
+                        return;
+                    }
+                }
                 if (ownedMoveReadback)
                 {
                     await WaitForMoveReadbackInputAsync(token);
@@ -2435,7 +2454,11 @@ public partial class EstimateView : UserControl
             {
                 if (_reloadGate.IsLatest(request) && !token.IsCancellationRequested)
                 {
-                    _publishedEstimateRevision = "";
+                    // A read failure during a borrowed text editor is not a
+                    // failed write. Keep its original and the mandatory check.
+                    if (ownInputRead is {} read && ReferenceEquals(read,FinishingQuantityRead))
+                        _reloadTimer.Defer(wakeOnProgress:false);
+                    else _publishedEstimateRevision = "";
                     WarnKpPriceReadback();
                     SetStatus("Ошибка обновления: " + ex.Message, true);
                 }

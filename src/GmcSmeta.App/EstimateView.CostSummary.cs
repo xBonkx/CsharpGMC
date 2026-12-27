@@ -1585,7 +1585,9 @@ public partial class EstimateView
                 {
                     if(warm.First.Field=="qty")
                     {
-                        warm.First.PricePreview+=BeginCostTabIdentityPreview(warm.Row,"qty",warm.Money.QtyText,new(()=>warm.Money));
+                        var quantity=BeginCostTabIdentityPreview(warm.Row,"qty",warm.Money.QtyText,new(()=>warm.Money));
+                        warm.First.PricePreview+=quantity;
+                        if(ExactInputReceipt(burst,warm.First))quantity(PendingCellOutcome.Confirmed);
                         warm.RetainQuantity(this);
                     }
                     else
@@ -2060,7 +2062,7 @@ public partial class EstimateView
             _scopedWritePending = true;
             preparing = true;
             Interlocked.Increment(ref _pendingWrites);
-            if (!edit.IsComplexGroup) pricePreview = BeginScopedSummarySalePreview(edit, input);
+            pricePreview = BeginScopedSummarySalePreview(edit, input);
             var lookup = SummaryDisplayLookup(edit.Data!);
             var (prepared, money, rates, groupDraft, groupMoney) = await Task.Run(() =>
             {
@@ -2099,7 +2101,9 @@ public partial class EstimateView
                     cellOutcome: outcome => NotifyPendingCellOutcome(pricePreview, outcome), displayAccepted: () =>
                     {
                         if (!Current()) return;
+                        var tentative=pricePreview;pricePreview=null;
                         var exact = BeginAdmittedSummaryGroupRate(edit,rates,groupMoney);
+                        NotifyPendingCellOutcome(tentative,PendingCellOutcome.Rejected);
                         if (!Current()) { NotifyPendingCellOutcome(exact,PendingCellOutcome.Rejected); return; }
                         pricePreview = WithSummaryDraft(exact,prepared,groupDraft!,groupEdit:edit);
                     });

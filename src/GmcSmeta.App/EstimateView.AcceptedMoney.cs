@@ -1541,7 +1541,8 @@ public partial class EstimateView
             ((ScopedCellInput Input,EditableEstimateRow Source)[] Roots,ScopedCells Cells)? RootSources(bool allowSale,int max=1,bool allowWork=false)
             {
                 if (tab.Mode!="estimate" || tab.StandaloneCurrent is not null || burst.Document.RoundRows!=true ||
-                    burst.Accepted.Count<1 || burst.Accepted.Count>max || burst.Accepted[0].Completion.IsCompleted ||
+                    burst.Accepted.Count<1 || burst.Accepted.Count>max || burst.Accepted[0].Completion.IsCompleted &&
+                        !ConfirmedWarmSummaryQuantity(burst,burst.Accepted[0]) ||
                     delta.Positions.Count!=burst.Accepted.Count || _scopedCells is not {} kp ||
                     burst.Accepted.Select(a=>a.Id).Distinct().Count()!=burst.Accepted.Count) return null;
                 var roots=new (ScopedCellInput Input,EditableEstimateRow Source)[burst.Accepted.Count];

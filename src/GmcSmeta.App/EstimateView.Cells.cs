@@ -201,7 +201,7 @@ public partial class EstimateView
                     ConfirmedRootTextsBeforeNumber(burst,row.Id,field,"estimate") && HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) &&
                     MixedRootNumber("estimate",row.Id,field) is {} purchase && row.Source.PurchasePrice==
                         (purchase.Value.Value is double raw?Money.FromDouble(raw):(decimal?)null))))
-            TryContinueScopedInputReadback("estimate");
+            TryContinueScopedInputReadback("estimate",allowQuantityReadToFinish:field is "name" or "unit");
         e.Cancel = !CanEditEstimateCell(row, field);
     }
 

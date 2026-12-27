@@ -182,8 +182,13 @@ public partial class EstimateView
         var stroke = new SolidColorBrush(Color.FromRgb((byte)(color >> 16), (byte)(color >> 8), (byte)color));
         stroke.Freeze();
         PhaseGlyph.Stroke = stroke;
-        PhaseButton.ToolTip = $"Подготовка КП: {phase}\nНажмите, чтобы выбрать этап подготовки";
-        PhaseButton.IsEnabled = pending is null && !_estimate!.Locked && !_doc.StageRest;
+        var admitted = _scopedReadNonce is null || ScopedContractHeaderAdmitted;
+        PhaseButton.IsEnabled = pending is null && !_estimate!.Locked && admitted;
+        PhaseButton.ToolTip = _estimate!.Locked ? "КП подписано. Изменять этап подготовки нельзя." :
+            !admitted ? ScopedHeaderUnavailableReason() :
+            pending is not null ? "Этап подготовки сохраняется." :
+            $"Подготовка КП: {phase}\nНажмите, чтобы выбрать этап подготовки";
+        ToolTipService.SetShowOnDisabled(PhaseButton, true);
     }
 
     private static (string Title, string Number, int Color) PhaseInfo(string key) => key switch

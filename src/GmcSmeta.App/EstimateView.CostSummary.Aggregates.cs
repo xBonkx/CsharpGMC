@@ -285,11 +285,24 @@ public partial class EstimateView
             owner.SetBurstPriceMoney(display);
             return;
         }
-        var writers=drafts.Select(d=>d.DisplayWriter).OfType<SqlWritePreparedCommand>().ToArray();
+        var writers=SummaryDraftWriters(drafts);
         var raw=SummaryDisplayRawCents(data,id,native,writers,out var required);
         if(required && raw is null){owner.SetBurstPriceMoney(owner);return;}
         using var mapped=GridEditInteraction.MeasureInputPhase(SummaryGrid,"summary_combined_money_map");
         owner.SetBurstPriceMoney(FullSummaryMoneyLabel(owner,native,SummaryMissingSelected(),raw));
+    }
+
+    // A warm KP prefix owns the first quantity/price but not a Summary draft.
+    // Include that actual command when verifying the joint native FLOAT sale;
+    // checking the successor alone would hide 3 × 12 behind the old 3 × 10.
+    private SqlWritePreparedCommand[] SummaryDraftWriters(SummaryMoneyDraft[] drafts)
+    {
+        var writers=drafts.Select(d=>d.DisplayWriter).OfType<SqlWritePreparedCommand>();
+        if (_scopedCellBurst is {Arrival:WarmSummaryRoot warm} burst &&
+            ExactOpposingPrefix(burst) && ReferenceEquals(burst.Accepted[0],warm.First) &&
+            PendingOrConfirmedPrice(warm.First) && drafts.Any(d=>ReferenceEquals(d.DisplayWriter,burst.Accepted[1].Command)))
+            writers=writers.Prepend(warm.First.Command);
+        return writers.ToArray();
     }
 
     private static SummaryMoneyDraft PrepareSummaryMoneyDraft(SqlWritePreparedCommand prepared,
@@ -814,7 +827,7 @@ public partial class EstimateView
                 SqlServerCostSummary.LiteralRootPrice(writer) is { Target.Field: "price" } price && price.Target.Id == id)
                 drafts[0].EstimateSale = (ready = BeginSaleCalculation(estimate!, id,writer))?.Result;
             var raw=CaptureSummaryRawProjection(data);
-            var rawWriters=drafts.Select(d=>d.DisplayWriter).OfType<SqlWritePreparedCommand>().ToArray();
+            var rawWriters=SummaryDraftWriters(drafts);
             var projectData=prefixAmounts?.Data ?? data;
             var projectDocument=frozen?.Image ?? arrival?.Image ?? estimate;
             EstimateDocument? image = null;

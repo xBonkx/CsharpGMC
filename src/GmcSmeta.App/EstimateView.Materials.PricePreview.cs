@@ -426,19 +426,15 @@ public partial class EstimateView
                 preview.SettledAfter = ++_materialsSalePreviewClock;
             }
             row.CompleteSalePreview(token, outcome);
-            if (queueAggregate && preview.Financial)
+            // A receipt confirms the command, not the reloaded contract total.
+            // Keep the already painted, explicitly provisional amount until
+            // native publication retires it together with the material tiles.
+            if (queueAggregate && preview.Financial && outcome!=PendingCellOutcome.Confirmed)
             {
-                if (outcome == PendingCellOutcome.Confirmed)
-                {
-                    if(!_materialsSalePreviews.Values.Any(p=>p.Financial && p.SettledAfter==long.MaxValue)) HideMaterialsContractPreview();
-                }
-                else
-                {
-                    // A dispatcher/background projection is too late here: an
-                    // unknown receipt may wait indefinitely on journal lookup.
-                    if (ReferenceEquals(owner.Snapshot, _materialsData)) ResetMaterialsAggregate(restoreTiles: true);
-                    QueueMaterialsAggregate();
-                }
+                // A dispatcher/background projection is too late here: an
+                // unknown receipt may wait indefinitely on journal lookup.
+                if (ReferenceEquals(owner.Snapshot, _materialsData)) ResetMaterialsAggregate(restoreTiles: true);
+                QueueMaterialsAggregate();
             }
         };
     }

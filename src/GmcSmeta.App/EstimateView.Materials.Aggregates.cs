@@ -386,12 +386,17 @@ public partial class EstimateView
             var series = PendingRootMoneySeries("materials",batches.Select(b=>b.Inputs!).ToArray(),out var seriesCurrent,out var exactMixedMoney);
             var mixedRoot=_scopedCellBurst;
             var mixedSlots=mixedRoot?.Accepted.ToArray();
+            // Preparing a financial writer consumes its predecessor's own receipt.
+            // A numeric-only series therefore has exactly the same settled head
+            // as a series containing a note; a note is not a monetary witness.
             bool OwnMixedMoney()=>exactMixedMoney && seriesCurrent() ||
-                mixedRoot is {FinancialRootBasis:not null,FinancialReservations:{} tickets} held && HasFinancialRootNotes(held) &&
+                mixedRoot is {FinancialRootBasis:not null,FinancialReservations:{Count:>0} tickets} held &&
                 ReferenceEquals(held,_scopedCellBurst) && held.CostTabOwner?.Invoke()==true && ScopedCellBurstCurrent(held,"materials") &&
                 mixedSlots is not null && mixedSlots.Length==FinancialRootSlotCount(held) && mixedSlots.Length==held.Accepted.Count &&
                 mixedSlots.SequenceEqual(held.Accepted,ReferenceEqualityComparer.Instance) &&
-                mixedSlots.All(PendingOrConfirmedPrice) && mixedSlots.Count(a=>a.Command.Adapter is SqlFinancialGraphCommand)==tickets.Count &&
+                mixedSlots.All(a=>PendingOrConfirmedPrice(a) && (!a.Completion.IsCompleted ||
+                    OwnFinancialRootReceipt(held,a,recorded:a.ConfirmedReceipt is not null,out _))) &&
+                mixedSlots.Count(a=>a.Command.Adapter is SqlFinancialGraphCommand)==tickets.Count &&
                 batches.All(b=>b.RootReservation is {} r && b.NativeWriter is {} writer &&
                     tickets.Contains(r) && mixedSlots.Any(a=>ReferenceEquals(a.Command,writer))) &&
                 retained.All(p=>!p.Value.Uncertain && !p.Value.SupersededFinancial && ReferenceEquals(p.Value,_materialsSalePreviews.GetValueOrDefault(p.Key)));
@@ -503,10 +508,11 @@ public partial class EstimateView
             }
             if (!Current() || warm && !Publishable() || prefix is {} held && (!held.Current() || !SameContractBasis() || !AllPending())) return;
             Paint(projected);
-            if (Current() && contract is not null && Publishable() && SameContractBasis() && seriesCurrent() && MaterialsView is not null)
-            {
-                PaintMaterialsContractPreview(contract,estimate!,componentFamily || componentPlan && contract==estimate!.Totals);
-            }
+            bool FooterCurrent()=>Current() && SameContractBasis() && Publishable() && seriesCurrent() &&
+                (prefix is not {} discount || discount.Current() && AllPending());
+            if (contract is not null)
+                PaintMaterialsContractPreview(contract,estimate!,componentFamily || componentPlan && contract==estimate!.Totals,
+                    publicationCurrent:FooterCurrent);
         }
         catch (OperationCanceledException) when (request.Token.IsCancellationRequested) { }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); if (Current() && _materialsAggregatePainted) Paint(null); }
@@ -522,7 +528,7 @@ public partial class EstimateView
             : $"По договору к оплате: {MatMoney(contract.Total)} ₽ · предварительно";
         if(publicationCurrent?.Invoke()==false) return;
         var vatLabel=estimate.VatTop ? "НДС сверху" : "в том числе НДС";
-        label.ToolTip=$"До подтверждения записи: СМР {MatMoney(contract.Smr)} ₽, {vatLabel} {MatMoney(contract.Vat)} ₽, " +
+        label.ToolTip=$"До сверки с SQL Server: СМР {MatMoney(contract.Smr)} ₽, {vatLabel} {MatMoney(contract.Vat)} ₽, " +
             $"скидка {MatMoney(contract.DiscountAmount)} ₽.";
         if(publicationCurrent?.Invoke()!=false) label.Visibility=System.Windows.Visibility.Visible;
     }

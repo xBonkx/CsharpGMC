@@ -659,10 +659,25 @@ public partial class EstimateView
         internal abstract bool ExactCount(EstimateView view,ScopedCellBurst burst);
     }
 
+    // An ACK can arrive while a person is typing the other native field.
+    // The active editor prevents readback from publishing in that window.
+    // Only the very same retained ordinary KP quantity may complete this handoff.
+    private bool ConfirmedWarmSummaryQuantity(ScopedCellBurst burst,ScopedCellInput first) =>
+        _visibleEstimateMode=="summary" && _doc.CompanyId is null && OrdinaryEstimateMoneyOwner &&
+        !_refreshing && _reloadCancellation is null && _inputReadback is null && _saveError is null &&
+        !_serverConflict && _scopedUnresolved is null && _scopedQueue is {Blocked:false} &&
+        burst is {PurchasePair:null,CostTabOwner:null,Arrival:null,SupersededOwnRead:null,Accepted:[var only]} &&
+        ReferenceEquals(only,first) && first.Field=="qty" && first.NumericSuccessor is null &&
+        first.Command.Adapter is SqlPurchasePriceKeyCommand command && command.ProjectLiteralEstimateNumber() is {} post &&
+        burst.Numbers.TryGetValue((first.Id,first.Field),out var actual) && post.Value.Equals(actual.Value) &&
+        post.FormulaEvidence.Equals(actual.FormulaEvidence) && SqlPlainPositionRead.SameIdentity(post.Identity,actual.Identity) &&
+        ExactInputReceipt(burst,first);
+
     private WarmRootArrival? InitialWarmQty(ScopedCellBurst burst,string mode) =>
-        !_refreshing && _reloadCancellation is null && !_saveAwaitingReadback && mode==_visibleEstimateMode &&
-        burst is {Running:true,PurchasePair:null,CostTabOwner:null,Arrival:null,Accepted:[var first]} &&
-        !first.Completion.IsCompleted && NavigableCellTab is {Navigated:true,InputPrefix:WarmRootArrival initial} tab &&
+        !_refreshing && _reloadCancellation is null && mode==_visibleEstimateMode &&
+        burst is {PurchasePair:null,CostTabOwner:null,Arrival:null,Accepted:[var first]} &&
+        (!first.Completion.IsCompleted && burst.Running && !_saveAwaitingReadback || ConfirmedWarmSummaryQuantity(burst,first)) &&
+        NavigableCellTab is {Navigated:true,InputPrefix:WarmRootArrival initial} tab &&
         ReferenceEquals(tab.Burst,burst) && mode==initial.Mode && ReferenceEquals(first,initial.First) && initial.Basis() && initial.Owns() ? initial : null;
 
     private EditableEstimateRow? WarmSalePeer(ScopedCellBurst burst,long id,SqlScopedNumericCell original) =>
@@ -719,7 +734,8 @@ public partial class EstimateView
         (uint)target.Source.SortKey<(uint)image.Rows.Count && image.Rows[target.Source.SortKey]==target.Source;
 
     private bool WarmOtherRootNumber(ScopedCellBurst burst,WarmRootArrival prefix,long id,string? field) =>
-        field is ("qty" or "price") && !ExactWarmPlanTail(burst) && !prefix.Contains(id) && !burst.Accepted.Any(a=>a.Id==id) &&
+        field is ("qty" or "price") && !(burst.Arrival is null && prefix.First.Completion.IsCompleted) &&
+        !ExactWarmPlanTail(burst) && !prefix.Contains(id) && !burst.Accepted.Any(a=>a.Id==id) &&
         (WarmDistinctKpSaleNumber(burst,prefix,id,field) ||
             (burst.Accepted.Count==1 ? field=="price" && prefix.First.Field=="qty" :
                 !ExactWarmSaleQuantityTail(burst) && ExactIndependentRootTail(burst) && (field=="price" || ExactOpposingPrefix(burst))));
@@ -731,7 +747,8 @@ public partial class EstimateView
         return _doc.CompanyId is null && prefix.First.Id==id && prefix.First.Field is ("qty" or "price") &&
             field is ("qty" or "price") && field!=prefix.First.Field &&
             burst.Accepted is [var first] && ReferenceEquals(prefix.First,first) &&
-            first.PricePreview is not null && !first.Completion.IsCompleted && PendingOrConfirmedPrice(first) &&
+            first.PricePreview is not null && (!first.Completion.IsCompleted || ConfirmedWarmSummaryQuantity(burst,first)) &&
+            PendingOrConfirmedPrice(first) &&
             ReferenceEquals(prefix.Source,RowViewIndex.MountedPosition((int)id)) &&
             first.Command.Adapter is SqlPurchasePriceKeyCommand scalar &&
             scalar.CanFollowLiteralEstimateField(other) && prefix.Basis() && prefix.Owns() &&
@@ -774,7 +791,7 @@ public partial class EstimateView
                     !view._summaryMoneyDrafts.TryGetValue(input.Command.Intent.OperationId,out ownDraft) ||
                     !ownDraft.Complete || !ReferenceEquals(ownDraft.RootWriter,input.Command) || !ReferenceEquals(ownDraft.Inputs,input.Command.Intent.Changes) ||
                     !ownDraft.Rows.TryGetValue(input.Id,out var post) || row.ShownMoney.Value is not {} joint ||
-                    joint.MSellText!=SumText(post.MSell) || joint.QtyText!=row.PreviewQtyText ||
+                    joint.MSellText!=view.SummaryExpectedSaleText(view._costSummaryData,input.Id,post,firstRoot?[First.Command,input.Command]:[input.Command]) || joint.QtyText!=row.PreviewQtyText ||
                     joint.PriceUnitText!=(firstRoot?Money.PriceUnitText:row.PriceUnitText)) return;
                 ownMoney=joint;
                 if(firstRoot)_joint=joint;
@@ -799,7 +816,8 @@ public partial class EstimateView
             if(row.DisplayedPrice(true) is {} paint && view._summaryMoneyDrafts.GetValueOrDefault(cmd.Intent.OperationId) is {} draft &&
                 draft.Complete && ReferenceEquals(draft.RootWriter,cmd) && ReferenceEquals(draft.Inputs,cmd.Intent.Changes) &&
                 ReferenceEquals(draft.PriceOwner,row) && draft.Rows.GetValueOrDefault(row.PositionId) is {} post &&
-                row.ShownMoney.Value is {} money && !ReferenceEquals(money,row) && money.MSellText==SumText(post.MSell))
+                row.ShownMoney.Value is {} money && !ReferenceEquals(money,row) && money.MSellText==view.SummaryExpectedSaleText(view._costSummaryData,row.PositionId,post,
+                    row.PositionId==First.Id?[First.Command,cmd]:[cmd]))
             {
                 if (row.PositionId==First.Id)
                 {
@@ -872,11 +890,12 @@ public partial class EstimateView
             ? burst.Arrival : null;
         if (burst.Accepted.Count>=SqlWriteQueueMode.MaxPendingCommands || _refreshing || _reloadCancellation is not null || burst.PurchasePair is not null ||
             NavigableCellTab is not { Navigated:true } tab || mode!=_visibleEstimateMode || !ReferenceEquals(tab.Burst,burst)) return null;
+        if(InitialWarmQty(burst,mode) is {} first)return first;
         if(!burst.Running || _saveAwaitingReadback)
             return !burst.Running && _saveAwaitingReadback && burst.SupersededOwnRead is {WarmTab:{} held} read &&
                 ReferenceEquals(held,tab) && read.Count==burst.Accepted.Count && InputVisitCurrent(read) && CurrentWarmReadImage(held)
                 ? WarmPaintPrefix(tab,mode,read.Count) : null;
-        return InitialWarmQty(burst,mode) ?? RunningWarmPaint(tab,mode);
+        return RunningWarmPaint(tab,mode);
     }
 
     private WarmRootArrival? RunningWarmPaint(AcceptedCellTab tab,string mode)
@@ -998,6 +1017,10 @@ public partial class EstimateView
         internal AcceptedCellTab? WarmTab { get; init; }
     }
     private InputReadback? _inputReadback;
+    // The text editor can own input without cancelling the SELECT for its
+    // preceding quantity. Only this exact paired lease may resume publication.
+    private InputReadback? FinishingQuantityRead => _inputReadback is {} read &&
+        ReferenceEquals(read,read.Burst.SupersededOwnRead) ? read : null;
 
     // Never arm an unknown COMMIT, a move, a group or a publication. Each
     // accepted ticket must have its exact own positive journal ACK retained.
@@ -1083,7 +1106,7 @@ public partial class EstimateView
     // Only BeginningEdit of a candidate with a native original calls this.
     // Invalidate publication first. Preserve the FIFO, all evidence and the
     // mandatory readback even if the new editor escapes without submitting.
-    private bool TryContinueScopedInputReadback(string mode,long? addressedNext=null)
+    private bool TryContinueScopedInputReadback(string mode,long? addressedNext=null,bool allowQuantityReadToFinish=false)
     {
         if (_inputReadback is not { } lease || lease.Mode!=mode || !InputVisitCurrent(lease) ||
             !CanContinueInputReadback(lease.Request,lease.Read,lease.Burst) ||
@@ -1093,11 +1116,15 @@ public partial class EstimateView
             lease.Burst.LinkedPriceSeries is not null && (addressedNext is not long linkedId || !CanBeginLinkedPriceReadback(lease.Burst,linkedId,mode)) ||
             lease.Burst.FinancialRootBasis is not null && (addressedNext is not long financialId ||
                 !CanBeginFinancialRootReadback(lease.Burst,financialId,mode))) return false;
-        _reloadGate.NextRequest();
-        _inputReadback=null;
+        var keepRead = allowQuantityReadToFinish && mode=="estimate" &&
+            lease.Burst is {Arrival:null,CostTabOwner:null,Accepted:[{Field:"qty",Command.Adapter:SqlPurchasePriceKeyCommand} quantity]} &&
+            OwnCellReceipt(lease.Burst,quantity);
         lease.Burst.SupersededOwnRead=lease;
         _reloadCancellation=null;
         _refreshing=false;
+        if (keepRead) return true; // SQL continues; no second SELECT just for BeginningEdit.
+        _reloadGate.NextRequest();
+        _inputReadback=null;
         lease.Cancellation=lease.Read.CancelAsync();
         _reloadTimer.Start();
         return true;
@@ -1539,8 +1566,13 @@ public partial class EstimateView
             SetStatus("Достигнут предел пакета S-01. Дождитесь сверки.", true);
             return false;
         }
+        // Repeat and opposing-field successors have different journal shapes.
+        // Match the exact same pair that the FIFO rechecks against the owner's
+        // real receipt before dispatch, including Summary's direct sale writer.
         if (predecessor is not null && (prepared.Adapter is not SqlPurchasePriceKeyCommand replacement ||
-            replacement.ProjectLiteralEstimateNumber() is null)) return false;
+            (otherFieldOriginal is null ? replacement.ProjectLiteralEstimateNumber() is null :
+                predecessor.Command.Adapter is not SqlPurchasePriceKeyCommand previous ||
+                !replacement.FollowsLiteralEstimateField(previous,otherFieldOriginal)))) return false;
         var pair = burst.PurchasePair;
         var groupPrice = pair?.Operation == prepared.Intent.OperationId;
         EstimatePurchasePair? composed = null;
@@ -1674,7 +1706,13 @@ public partial class EstimateView
         burst.Pending.Add((id, field));
         burst.Bytes += prepared.Intent.EncodedPayloadBytes;
         using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_start_cell_burst"))
-            if (!burst.Running) StartCellBurst(burst, queue, prepared.Adapter is SqlTotalsArticleCommand);
+            if (!burst.Running)
+            {
+                if(handoff?.Prefix is WarmSummaryRoot && otherFieldOriginal is not null &&
+                    predecessor is not null && ExactInputReceipt(burst,predecessor) && _reloadCancellation is null)
+                    _saveAwaitingReadback=false; // both tickets now share the next terminal readback
+                StartCellBurst(burst, queue, prepared.Adapter is SqlTotalsArticleCommand);
+            }
         acceptedTiming?.Dispose();
         using var previewTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_enqueue_preview");
         try

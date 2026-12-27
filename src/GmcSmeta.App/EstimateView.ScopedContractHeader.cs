@@ -33,13 +33,15 @@ public partial class EstimateView
         (doc is { Kind: "kp" or "dop", IsStage: false, StageRest: false,
             BaseContractId: null, LegalIdentity: { AgreementId: null, AnnexNumber: "" } } || IsLinkedApplicationHeader(doc));
 
+    private bool ScopedContractHeaderAdmitted => IsOwnedContractHeaderDocument(_doc) &&
+        _scopedFeedKinds?.Contains(ContractHeaderCommand.FixtureKind) == true;
+
     private bool ScopedContractHeaderLifecycleCurrent(EstimateDocument snapshot) =>
         !_detached && IsLoaded && IsVisible && IsEnabled &&
         _scopedReadNonce is not null && !snapshot.Locked &&
         _scopedCursor is { IsPartial: false } cursor && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
-        _scopedFeedKinds?.Contains(ContractHeaderCommand.FixtureKind) == true &&
+        ScopedContractHeaderAdmitted &&
         DocumentHeaderLayout.IsVisible && ScopedContractHeaderPanel() is { IsVisible: true } &&
-        IsOwnedContractHeaderDocument(_doc) &&
         Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId, _objectId, this);
 
     // A read-only preparation of the hidden Materials tab does not edit the header.
@@ -334,8 +336,9 @@ public partial class EstimateView
         if (_scopedContractHeaderOpening) return;
         // A phase is a header field, not a document transfer. The shared
         // header guard already fences foreground operations and recovery.
-        if (_visibleEstimateMode != "estimate" || !CanStartScopedContractHeader(snapshot) || _scopedReadNonce is not { } nonce ||
-            _scopedCursor is not { } cursor || Window.GetWindow(this) is not MainWindow main)
+        if (!CanStartScopedContractHeader(snapshot) || _scopedReadNonce is not { } nonce ||
+            _scopedCursor is not { } cursor || ScopedContractHeaderPanel() is not { } panel ||
+            Window.GetWindow(this) is not MainWindow main)
         {
             SetStatus("Изменение этапа подготовки недоступно: проверьте, что КП открыто, не подписано и данные обновлены.", true);
             return;
@@ -345,16 +348,18 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var session = _scopedSession;
         var visit = _scopedEstimateVisit;
+        var costVisits = (_materialsFeedVisit, _summaryFeedVisit, _totalsFeedVisit);
         var id = _contractId;
         bool OwnerBeforeAdmission() => document.Kind == "kp" && ReferenceEquals(document, _doc) &&
             ReferenceEquals(snapshot, _estimate) && ReferenceEquals(cursor, _scopedCursor) &&
             ReferenceEquals(main, Window.GetWindow(this)) && _contractId == id &&
-            _scopedEstimateVisit == visit && _sqlConnectionString == connection &&
+            _scopedEstimateVisit == visit && ReferenceEquals(panel, ScopedContractHeaderPanel()) &&
+            costVisits == (_materialsFeedVisit, _summaryFeedVisit, _totalsFeedVisit) && _sqlConnectionString == connection &&
             _scopedReadNonce == nonce && _scopedSession == session && button.IsVisible &&
             ScopedContractHeaderLifecycleCurrent(snapshot);
         bool Current() => OwnerBeforeAdmission() && ScopedContractHeaderCurrent(snapshot);
 
-        OpenKpPhaseMenu(button, snapshot.KpPhase, phase => PreviewKpPhaseAsync(snapshot, phase, async () =>
+        OpenKpPhaseMenu(button, snapshot.KpPhase, phase => !Current() ? Task.CompletedTask : PreviewKpPhaseAsync(snapshot, phase, async () =>
         {
             if (_scopedContractHeaderOpening) return;
             _scopedContractHeaderOpening = true;

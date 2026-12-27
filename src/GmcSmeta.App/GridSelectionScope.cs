@@ -62,8 +62,11 @@ internal static class GridSelectionScope
     // never become the target of a command. Keep the bounded small-selection path.
     internal static bool IsCurrentRow(DataGrid grid, object item)
     {
-        int index = grid.Items.IndexOf(item);
-        return index >= 0 && ReferenceEquals(grid.Items[index], item);
+        var items = grid.Items;
+        int index = items.CurrentPosition;
+        if ((uint)index < (uint)items.Count && ReferenceEquals(items[index], item)) return true;
+        index = items.IndexOf(item);
+        return index >= 0 && ReferenceEquals(items[index], item);
     }
 
     internal static bool IsSelectedRow(DataGrid grid, object item)
