@@ -1390,7 +1390,7 @@ internal static class SqlPlainPositionRead
         Guid? epoch,IReadOnlyList<(long ContractId,long PositionId)> targets,CompanyRootExclusion? company,
         bool projectFirstAssignment,bool projectFirstCompanyAssignment) =>
         projectFirstAssignment && projectFirstCompanyAssignment &&
-        targets.Count>SqlNoteWriteBaseline.MaxRefreshPositions && targets.Count<=SqlPositionFeedBootstrap.MaxLargeRows &&
+        targets.Count>SqlNoteWriteBaseline.MaxRefreshPositions && targets.Count<=SqlFeedSnapshot.MaxLargeRows &&
         ExactPaletteTargets(targets) && company?.ExcludesMaterials(conn,tx,epoch,targets)==true
             ? EstimatePaletteLargePacket : SqlNoteWriteBaseline.MaxRefreshPositions;
 
@@ -1402,7 +1402,7 @@ internal static class SqlPlainPositionRead
         if(projectFirstCompanyAssignment&&!projectFirstAssignment)
             throw new ArgumentException("Company first assignment requires explicit creation projection.");
         var targets=positions.Select(id=>(ContractId:contractId,PositionId:id)).ToArray();
-        if(targets.Length>SqlPositionFeedBootstrap.MaxLargeRows||!ExactPaletteTargets(targets))
+        if(targets.Length>SqlFeedSnapshot.MaxLargeRows||!ExactPaletteTargets(targets))
             throw new ArgumentException("Exact bounded full Material supplier absence opening required.");
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         token.ThrowIfCancellationRequested();
