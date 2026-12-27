@@ -48,6 +48,17 @@ internal static partial class RuntimePhysicalInputChecks
         internal double QueueMs,ScrollMs,ClickMs=double.NaN,FirstSymbolMs=double.NaN,InputMs=double.NaN,NextMs=double.NaN,EnterMs=double.NaN;
         internal DateTime? AttemptUtc,CommitUtc;
         internal ScrollObservation? ScrollPhase;
+        internal bool ViewportFitObserved;
+        internal int QueueViewportFitCount,ScrollViewportFitCount;
+        internal double QueueViewportFitMs,ScrollViewportFitMs;
+        internal void QueueViewportFit(string name,double ms)
+        {
+            if(name=="document_viewport_fit"){QueueViewportFitCount++;QueueViewportFitMs+=ms;}
+        }
+        internal void ScrollViewportFit(string name,double ms)
+        {
+            if(name=="document_viewport_fit"){ScrollViewportFitCount++;ScrollViewportFitMs+=ms;}
+        }
         // Allocated only for the explicit diagnostic run, not the normal budget run.
         internal long[]? WaitTicks;
         internal double WaitCpuMs=double.NaN,EnterCpuMs=double.NaN;
@@ -502,6 +513,10 @@ internal static partial class RuntimePhysicalInputChecks
                 sample.NativeBefore=prior;
                 if(!chaos.HasValue)Console.WriteLine($"PHYSICAL_REQUEST {tab} index={slot.Index} row={slot.Id} field={slot.Field} numeric={slot.Numeric} known_repro={slot.Known} utc={DateTime.UtcNow:O}");
                 dispatchPhases?.Prepare(sample);
+                sample.ViewportFitObserved=nativeDiagnostic&&chaos.HasValue;
+                // The observer runs only during the already existing queued
+                // Input wait, and is disposed before the actual row gesture.
+                using var queueFitObserver=sample.ViewportFitObserved?GridEditInteraction.ObserveInputPhases(grid,sample.QueueViewportFit):null;
                 long requested=Stopwatch.GetTimestamp();
                 dispatchPhases?.Begin(sample,requested);
                 // One normal dispatcher Input turn, allowing queued write/read
@@ -510,6 +525,7 @@ internal static partial class RuntimePhysicalInputChecks
                 grid.Dispatcher.Invoke(DispatcherPriority.Input,new Action(()=>
                 {
                     sample.QueueMs=Stopwatch.GetElapsedTime(requested).TotalMilliseconds;
+                    queueFitObserver?.Dispose();
                     dispatchPhases?.End();
                     if(Unsafe()){sample.Reason="unresolved_before_gesture";return;}
                     var matches=grid.Items.Cast<object>().Where(r=>PhysicalId(r)==slot.Id).Take(2).ToArray();
@@ -518,10 +534,21 @@ internal static partial class RuntimePhysicalInputChecks
                     sample.InitiallyVisible=cell is not null;
                     if(cell is null)
                     {
+                        using var scrollFitObserver=sample.ViewportFitObserved?GridEditInteraction.ObserveInputPhases(grid,sample.ScrollViewportFit):null;
                         var scroll=Stopwatch.StartNew();
-                        grid.ScrollIntoView(row,column);grid.UpdateLayout();
+                        grid.ScrollIntoView(row,column);
+                        var nativeMs=sample.ViewportFitObserved?scroll.Elapsed.TotalMilliseconds:double.NaN;
+                        ScrollRow InspectRow()=>grid.ItemContainerGenerator.ContainerFromItem(row) is DataGridRow r&&ReferenceEquals(r.Item,row)
+                            ?new(true,r.Template is not null,r.IsMeasureValid,r.IsArrangeValid):default;
+                        var before=sample.ViewportFitObserved?InspectRow():default;
+                        long layoutStarted=sample.ViewportFitObserved?Stopwatch.GetTimestamp():0;
+                        grid.UpdateLayout();
+                        var layoutMs=sample.ViewportFitObserved?Stopwatch.GetElapsedTime(layoutStarted).TotalMilliseconds:double.NaN;
                         sample.ScrollMs=scroll.Elapsed.TotalMilliseconds;
                         cell=ScopedEnterHarness.VisibleCell(grid,row,column);
+                        if(sample.ViewportFitObserved)sample.ScrollPhase=new(nativeMs,layoutMs,before,InspectRow(),grid.Template is not null,
+                            grid.EnableRowVirtualization,grid.EnableColumnVirtualization,VirtualizingPanel.GetIsVirtualizing(grid),
+                            VirtualizingPanel.GetVirtualizationMode(grid),VirtualizingPanel.GetScrollUnit(grid));
                     }
                     if(cell is null){sample.Reason="target_not_actually_visible_after_scroll";return;}
                     sample.VisibleAtInput=true;
@@ -1673,6 +1700,9 @@ internal static partial class RuntimePhysicalInputChecks
         if(s.ScrollPhase is {} phase)
             Console.WriteLine(FormattableString.Invariant(
                 $"PHYSICAL_SCROLL_PHASE {tab} index={s.Slot.Index} native_ms={phase.NativeMs:F2} explicit_layout_ms={phase.LayoutMs:F2} aggregate_ms={s.ScrollMs:F2} row_after_scroll={phase.BeforeLayout.Realized} row_template_after_scroll={phase.BeforeLayout.Template} row_measure_after_scroll={phase.BeforeLayout.MeasureValid} row_arrange_after_scroll={phase.BeforeLayout.ArrangeValid} row_after_layout={phase.AfterLayout.Realized} row_template_after_layout={phase.AfterLayout.Template} row_measure_after_layout={phase.AfterLayout.MeasureValid} row_arrange_after_layout={phase.AfterLayout.ArrangeValid} grid_template={phase.GridTemplate} rows_enabled={phase.RowsEnabled} columns_enabled={phase.ColumnsEnabled} virtualizing={phase.Virtualizing} mode={phase.Mode} unit={phase.Unit}"));
+        if(s.ViewportFitObserved)
+            Console.WriteLine(FormattableString.Invariant(
+                $"PHYSICAL_VIEWPORT_FIT {tab} index={s.Slot.Index} queue_fit_count={s.QueueViewportFitCount} queue_fit_ms={s.QueueViewportFitMs:F2} scroll_fit_count={s.ScrollViewportFitCount} scroll_fit_ms={s.ScrollViewportFitMs:F2} inclusive=true"));
     }
     // Distinct from the older visible/numeric-only score. Include cold
     // Enter, text and scrolling. Keep invalid/nonadjacent next times out of
