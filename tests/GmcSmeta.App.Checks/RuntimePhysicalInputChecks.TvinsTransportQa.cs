@@ -16,11 +16,14 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TwinTransportFlag="GMC_INPUT_TWIN_SUMMARY_TRANSPORT";
-    private const string TransportDatabase="GmcSmetaPilot_TxMeasure_20261228Transport1",TransportDeployment="17b926a38dc543fe89b6b7a06a2d6980";
-    private static readonly Guid TransportGuid=new("61e8d26e-8ed6-4eda-85d8-da80871fd54f"),TransportEpoch=new("922ec780-07a8-4fcd-924a-ebf107798f75");
+    private static bool TransportFollowup => Environment.GetEnvironmentVariable(TwinTransportFlag)=="2";
+    private static string TransportDatabase=>TransportFollowup?"GmcSmetaPilot_TxMeasure_20261228Transport2":"GmcSmetaPilot_TxMeasure_20261228Transport1";
+    private static string TransportDeployment=>TransportFollowup?"416d3da35a83408aa066dca62c82c108":"17b926a38dc543fe89b6b7a06a2d6980";
+    private static Guid TransportGuid=>new(TransportFollowup?"1cb7d5d8-5fdf-47e4-8780-f1970dc8f416":"61e8d26e-8ed6-4eda-85d8-da80871fd54f");
+    private static Guid TransportEpoch=>new(TransportFollowup?"a492471d-55bc-49a9-a95d-014bfba4f859":"922ec780-07a8-4fcd-924a-ebf107798f75");
     private const int TransportDocument=20066;
     private static string TransportMarker=>Path.Combine(Path.GetTempPath(),"GmcSmeta-Twin-Summary-Transport-"+TransportGuid.ToString("N")+".once");
-    internal static bool TwinTransportRequested=>Environment.GetEnvironmentVariable(TwinTransportFlag)=="1";
+    internal static bool TwinTransportRequested=>Environment.GetEnvironmentVariable(TwinTransportFlag) is "1" or "2";
     internal static void RequireTwinTransportTarget(SqlConnectionStringBuilder target,Guid guid,string deployment,Guid epoch,int document)
     {
         string? Env(string key)=>Environment.GetEnvironmentVariable(key);
@@ -161,6 +164,6 @@ internal static partial class RuntimePhysicalInputChecks
         }
         bool nativeRestored=values.All(p=>states[0].Values[p.Key].Equals(p.Value));
         Console.WriteLine($"TWIN_TRANSPORT_TERMINAL confirmed_aliases={confirmed}/4 own_receipts={ops.Count} forward_exact={forwardExact} restored_exact={restored} immediate={allImmediate} native_restore={nativeRestored} no_replay=true");
-        return confirmed==4&&forwardExact&&restored&&nativeRestored&&ops.Count==8?0:1;
+        return confirmed==4&&forwardExact&&restored&&nativeRestored&&ops.Count==8&&(!TransportFollowup||allImmediate)?0:1;
     }
 }

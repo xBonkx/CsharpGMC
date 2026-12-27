@@ -28,6 +28,43 @@ public static partial class SqlServerCostSummary
         return equivalent;
     }
 
+    // The admitted single transport scalar owns only the detached article image.
+    // Preserve the completed exact row fold; never recalculate positions on Enter.
+    internal static CostSummaryAmounts.Snapshot? PreviewOwnedTransport(CostSummaryAmounts.Snapshot baseline,
+        long contract, SqlWriteValue cost, SqlWriteValue sell, SqlWriteChange change)
+    {
+        if (!baseline.Exact || contract <= 0 || change.Target.Entity != SqlWriteEntity.Contract || change.Target.Id != contract ||
+            baseline.Data.DocumentTotals is { } totals && totals.Id != contract ||
+            baseline.Data.Extra.Where(e => e.Kind == "trans").Take(2).ToArray() is not [var visible]) return null;
+        bool isCost = change.Target.Field == SqlTotalsArticlePolicy.Column(SqlTotalsArticle.TransportCost);
+        if (!isCost && change.Target.Field != SqlTotalsArticlePolicy.Column(SqlTotalsArticle.TransportAmount) ||
+            !change.Expected.Equals(isCost ? cost : sell)) return null;
+        static decimal? Amount(SqlWriteValue value) => value.Value switch
+        {
+            null => null,
+            double raw when double.IsFinite(raw) => Money.FromDouble(raw),
+            _ => throw new ArgumentException("Unexpected native transport operand.")
+        };
+        try
+        {
+            var beforeCost = Amount(cost); var beforeSell = Amount(sell) ?? 0m;
+            if (visible.Cost != (beforeCost ?? 0m) || visible.Sell != beforeSell ||
+                baseline.Data.DocumentTotals is { } document && document.Transport != beforeSell) return null;
+            var desired = Amount(change.Desired);
+            var next = PreviewCell(baseline.Data, [], isCost ? "t_cost" : "t_sell",
+                desired?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "");
+            if (next.Extra.Where(e => e.Kind == "trans").Take(2).ToArray() is not [var projected] ||
+                projected.Cost != (isCost ? desired ?? 0m : beforeCost ?? 0m) || projected.Sell != (isCost ? beforeSell : desired ?? 0m)) return null;
+            var notes = next.Notes.Where(n => n != CostArticleProjection.MissingTransportNote).ToList();
+            if (CostArticleProjection.HasMissingTransportCost(isCost ? beforeSell : desired ?? 0m, isCost ? desired : beforeCost))
+                notes.Add(CostArticleProjection.MissingTransportNote);
+            if (!notes.SequenceEqual(next.Notes)) next = next with { Notes = notes };
+            return CostSummaryAmounts.TryUpdateSnapshot(baseline, next, default);
+        }
+        catch (Exception ex) when (ex is OverflowException or ArgumentException or InvalidOperationException)
+        { return null; } // A display refusal is not a writer refusal.
+    }
+
     public static CostSummaryData PreviewSmrMarkup(CostSummaryData data, IReadOnlySet<long> ids, decimal percent)
     {
         return MapSummaryPreview(data, ids, row =>

@@ -32,4 +32,19 @@ public sealed class ScopedSummarySalePreviewSourceTests
         Assert.Contains("if (!owner.RetainingAcceptedCellTab && !view.IsVisible) owner.ClearSummarySalePreview(owner._summarySalePreviewOwner);", host);
         Assert.Contains("view.Unloaded +=", host);
     }
+    [Fact]
+    public void TransportAggregateUsesOnlyItsAdmittedTokenAndNeverRestoresOverLaterOwner()
+    {
+        var preview=AppResourceSource.ReadSource("EstimateView.CostSummary.SalePreview.cs");
+        Assert.Contains("SqlServerCostSummary.PreviewOwnedTransport(amount, edit.Contract",preview);
+        Assert.Contains("!ReferenceEquals(baseline.AmountSnapshot, _summaryPublishedAmounts)",preview);
+        Assert.Contains("!ReferenceEquals(baseline.AmountSnapshot.Data, edit.Data)",preview);
+        Assert.Contains("ReferenceEquals(edit.Owner, _scopedCursor)",preview);
+        Assert.Contains("ReferenceEquals(source, grid.ItemsSource)",preview);
+        Assert.Contains("(_summarySalePreviewOwner is null || ReferenceEquals(token, _summarySalePreviewOwner)) && SameDisplay()",preview);
+        Assert.Contains("!ReferenceEquals(shown, label)",preview);
+        Assert.Contains("if (outcome != PendingCellOutcome.Confirmed) Restore()",preview);
+        Assert.Contains("PaintSummaryTileValues(baseline, missing, publicationCurrent: RestoreCurrent)",preview);
+        Assert.Contains("ClearSummarySalePreview(salePreview)",AppResourceSource.ReadSource("EstimateView.ScopedSummaryFeed.cs"));
+    }
 }

@@ -19,8 +19,10 @@ internal static class CostArticleProjection
         if (reserve.GetValueOrDefault() != 0m)
             extra.Add(("Непредвиденные", reserve.GetValueOrDefault(), 0m, "reserve"));
         extra.Add(("Транспорт", transportCost.GetValueOrDefault(), transportSell, "trans"));
-        if (transportSell != 0m && transportCost is null) notes.Add(MissingTransportNote);
+        if (HasMissingTransportCost(transportSell, transportCost)) notes.Add(MissingTransportNote);
     }
+
+    internal static bool HasMissingTransportCost(decimal sell, decimal? cost) => sell != 0m && cost is null;
 
     internal static decimal? DisplayCost(decimal? amount) => amount is null or 0m ? null : amount;
 }

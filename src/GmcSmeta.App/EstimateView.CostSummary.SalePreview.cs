@@ -102,7 +102,79 @@ public partial class EstimateView
             !change.Expected.Equals(articles.Value(article))) return null;
         var cost = article == SqlTotalsArticle.TransportCost;
         if (PreparedSummaryTransportText(edit.Row, data.Extra, cost, change) is not { } text) return null;
-        return BeginSummaryDisplay(edit, cost ? "t_cost" : "t_sell", text);
+        var complete = BeginSummaryDisplay(edit, cost ? "t_cost" : "t_sell", text);
+        if (complete is not null && _summarySalePreviewOwner is { } token)
+            PaintSummaryTransportAggregate(edit, prepared, change, token);
+        return complete;
+    }
+
+    // The existing scalar label owns the exact admitted transport writer. Its
+    // same token can paint the total and tiles from the prepared native article;
+    // no new queue, SQL, position calculation or authoritative source mutation.
+    private void PaintSummaryTransportAggregate(ScopedSummaryInlineEdit edit, SqlWritePreparedCommand prepared,
+        SqlWriteChange change, SummarySalePreviewOwner token)
+    {
+        if (prepared.Adapter is not SqlTotalsArticleCommand || !ScopedSummaryInlineAdmissionCurrent(edit) ||
+            !edit.Unfiltered || !ScopedSummaryUnfiltered || _summaryMoneyDrafts.Count != 0 || _summaryPaintedGroups.Count != 0 ||
+            _summaryAggregateBaseline is not { Filtered: false } baseline ||
+            !ReferenceEquals(baseline.AmountSnapshot, _summaryPublishedAmounts) ||
+            !ReferenceEquals(baseline.AmountSnapshot.Data, edit.Data) ||
+            edit.Articles is not { } articles || SummaryGrid is not { } grid || grid.ItemsSource is not { } source ||
+            grid.Items.Count == 0 || grid.Items[grid.Items.Count - 1] is not SummaryRow { IsTotalRow: true } total ||
+            SummaryAggregateLabels.TryGetValue(total, out _) || _estimate is not { } document) return;
+        var amount = baseline.AmountSnapshot;
+        if (SqlServerCostSummary.PreviewOwnedTransport(amount, edit.Contract, articles.Value(SqlTotalsArticle.TransportCost),
+            articles.Value(SqlTotalsArticle.TransportAmount), change) is not { } next) return;
+        var a = next.Amounts;
+        var label = SetSummaryAmounts(new(), a.MaterialCost, a.MaterialSell, a.WorkCost, a.WorkSell);
+        label.TotalCostText = SumText(a.TotalCost); label.TotalSellText = SumText(a.PositionSell);
+        var projected = baseline with { AmountSnapshot = next, MCost = a.MaterialCost, MSell = a.MaterialSell, WCost = a.WorkCost, WSell = a.WorkSell };
+        var generation = _summaryDraftGeneration; var viewGeneration = _summaryViewRestoreGeneration;
+        var session = _scopedSession;
+        var missing = _summaryMissingIndex; var view = SummaryView; var options = CaptureSummaryProjectionOptions();
+        bool SameDisplay() => !_detached && edit.Visit == _summaryFeedVisit && edit.LoadVersion == _summaryLoadVersion &&
+            edit.Nonce == _scopedReadNonce && session == _scopedSession && edit.Connection == _sqlConnectionString && edit.Contract == _contractId &&
+            edit.TransportFilterVersion == _summaryTransportFilterVersion && SummaryOptionsStillCurrent(options) &&
+            generation == _summaryDraftGeneration && viewGeneration == _summaryViewRestoreGeneration &&
+            ReferenceEquals(edit.Cursor, _scopedSummaryCursor) && ReferenceEquals(edit.Owner, _scopedCursor) &&
+            (ReferenceEquals(edit.Observed, _summaryFeedObserved) || _summaryFeedObserved is { } observed &&
+                observed.Version == edit.Observed.Version && observed.IsCompletedContinuationOf(edit.Observed)) &&
+            ReferenceEquals(document, _estimate) && ReferenceEquals(edit.Articles, _scopedSummaryArticles) &&
+            ReferenceEquals(edit.Data, _costSummaryData) && ReferenceEquals(baseline, _summaryAggregateBaseline) &&
+            ReferenceEquals(amount, _summaryPublishedAmounts) && ReferenceEquals(missing, _summaryMissingIndex) &&
+            ReferenceEquals(view, SummaryView) && ReferenceEquals(grid, SummaryGrid) && ReferenceEquals(source, grid.ItemsSource) &&
+            grid.Items.Count > 0 && ReferenceEquals(total, grid.Items[grid.Items.Count - 1]) && _summaryMoneyDrafts.Count == 0;
+        bool Current() => ReferenceEquals(token, _summarySalePreviewOwner) && SameDisplay();
+        // ClearSummarySalePreview detaches its token BEFORE invoking Rejected.
+        // A later token, new source or new label must never be repainted by it.
+        bool RestoreCurrent() => (_summarySalePreviewOwner is null || ReferenceEquals(token, _summarySalePreviewOwner)) && SameDisplay();
+        void Restore()
+        {
+            if (!RestoreCurrent() || _summaryPaintedGroups.Count != 1 || !ReferenceEquals(_summaryPaintedGroups[0], total) ||
+                !SummaryAggregateLabels.TryGetValue(total, out var shown) || !ReferenceEquals(shown, label)) return;
+            if (PublishSummaryAggregateLabels(SummaryAggregateLabels, _summaryPaintedGroups,
+                new Dictionary<SummaryRow, SummaryRow>(ReferenceEqualityComparer.Instance), RestoreCurrent) && RestoreCurrent())
+                PaintSummaryTileValues(baseline, missing, publicationCurrent: RestoreCurrent);
+        }
+        if (!Current()) return;
+        token.Cells.Add(outcome => { if (outcome != PendingCellOutcome.Confirmed) Restore(); });
+        var labels = new Dictionary<SummaryRow, SummaryRow>(ReferenceEqualityComparer.Instance) { [total] = label };
+        if (!PublishSummaryAggregateLabels(SummaryAggregateLabels, _summaryPaintedGroups, labels, Current)) { Restore(); return; }
+        // Canonical payable is optional. Only the exact native client header
+        // and matching VAT rule permit projecting it before confirmation.
+        ContractTotals? payable = null;
+        if (edit.Data!.DocumentTotals == document.Totals && _summaryClientHeader is { } client &&
+            ReferenceEquals(client.Data, edit.Data) && ReferenceEquals(client.Cursor, edit.Cursor) && client.Nonce == edit.Nonce &&
+            client.Basis.Document == document.Totals && _scopedSummaryTotalsRules is { } rules &&
+            rules.Has(document.Form, "vat_top") == document.VatTop)
+            try
+            {
+                payable = GmcSmeta.Core.Domain.Totals.WithClientArticles(document.Totals, document.VatTop,
+                    next.Data.Extra.Single(e => e.Kind == "trans").Sell, document.Totals.Pnr);
+            }
+            catch (OverflowException) { /* Exact article figures remain useful without a payable forecast. */ }
+        if (!PaintSummaryTileValues(projected, missing, publicationCurrent: Current, provisionalContract: payable)) { Restore(); return; }
+        if (payable is { } exact && Current()) PaintSummaryContractPreview(exact, Current);
     }
 
     internal static string? PreparedSummaryTransportText(SummaryRow row,

@@ -46,6 +46,55 @@ public sealed class CostSummaryPreviewTests
         Assert.Same(absent.Rows, next.Rows);
     }
 
+    [Fact]
+    public void OwnedTransportUsesCompletedFoldAndExactNativeOperandWithoutChangingRows()
+    {
+        var data=Data() with { Extra=[("Прочее",2m,3m,"works"),("Транспорт",5m,10m,"trans")] };
+        var baseline=CostSummaryAmounts.PrepareSnapshot(data);
+        var cost=SqlWriteValue.From(5d);var sell=SqlWriteValue.From(10d);
+        var target=new SqlWriteTarget(SqlWriteEntity.Contract,24,SqlTotalsArticlePolicy.Column(SqlTotalsArticle.TransportCost));
+        var after=Assert.IsType<CostSummaryAmounts.Snapshot>(SqlServerCostSummary.PreviewOwnedTransport(baseline,24,cost,sell,
+            new(target,cost,SqlWriteValue.From(7.25d))));
+        Assert.Same(data.Rows,after.Data.Rows);
+        Assert.Equal(data.Extra[0],after.Data.Extra[0]);
+        Assert.Equal(("Транспорт",7.25m,10m,"trans"),after.Data.Extra[1]);
+        Assert.Equal(CostSummaryAmounts.Calculate(after.Data),after.Amounts);
+        Assert.Equal(baseline.Amounts.TotalCost+2.25m,after.Amounts.TotalCost);
+        Assert.Equal(baseline.Amounts.DocumentSell,after.Amounts.DocumentSell);
+        Assert.Same(data,baseline.Data);Assert.Equal(("Транспорт",5m,10m,"trans"),data.Extra[1]);
+    }
+
+    [Fact]
+    public void OwnedTransportRefusesUnprovedOwnerValueShapeAndFold()
+    {
+        var data=Data();var baseline=CostSummaryAmounts.PrepareSnapshot(data);
+        var cost=SqlWriteValue.From(5d);var sell=SqlWriteValue.From(10d);
+        var target=new SqlWriteTarget(SqlWriteEntity.Contract,24,SqlTotalsArticlePolicy.Column(SqlTotalsArticle.TransportAmount));
+        var change=new SqlWriteChange(target,sell,SqlWriteValue.From(25d));
+        Assert.Null(SqlServerCostSummary.PreviewOwnedTransport(baseline,25,cost,sell,change));
+        Assert.Null(SqlServerCostSummary.PreviewOwnedTransport(baseline,24,cost,SqlWriteValue.From(11d),change));
+        Assert.Null(SqlServerCostSummary.PreviewOwnedTransport(baseline,24,SqlWriteValue.From(6d),sell,change));
+        Assert.Null(SqlServerCostSummary.PreviewOwnedTransport(baseline,24,cost,sell,change with {Desired=SqlWriteValue.From("wrong")}));
+        var duplicate=CostSummaryAmounts.PrepareSnapshot(data with {Extra=[data.Extra[0],data.Extra[0]]});
+        Assert.Null(SqlServerCostSummary.PreviewOwnedTransport(duplicate,24,cost,sell,change));
+        var unproved=new CostSummaryAmounts.Snapshot(data,baseline.Amounts,false,baseline.NoCost);
+        Assert.Null(SqlServerCostSummary.PreviewOwnedTransport(unproved,24,cost,sell,change));
+    }
+
+    [Fact]
+    public void OwnedTransportNullAndZeroRemainDistinctAndRollbackUsesOriginalFold()
+    {
+        var data=Data() with {Extra=[("Транспорт",0m,10m,"trans")],Notes=[CostArticleProjection.MissingTransportNote]};
+        var baseline=CostSummaryAmounts.PrepareSnapshot(data);
+        var rawNull=SqlWriteValue.From(null);var zero=SqlWriteValue.From(0d);var sell=SqlWriteValue.From(10d);
+        var target=new SqlWriteTarget(SqlWriteEntity.Contract,24,SqlTotalsArticlePolicy.Column(SqlTotalsArticle.TransportCost));
+        var after=Assert.IsType<CostSummaryAmounts.Snapshot>(SqlServerCostSummary.PreviewOwnedTransport(baseline,24,rawNull,sell,new(target,rawNull,zero)));
+        Assert.Equal(baseline.Amounts,after.Amounts);Assert.Empty(after.Data.Notes);Assert.Same(data.Rows,after.Data.Rows);
+        var reversed=Assert.IsType<CostSummaryAmounts.Snapshot>(SqlServerCostSummary.PreviewOwnedTransport(after,24,zero,sell,new(target,zero,rawNull)));
+        Assert.Equal(baseline.Amounts,reversed.Amounts);Assert.Equal(data.Notes,reversed.Data.Notes);Assert.Same(data.Rows,reversed.Data.Rows);
+        Assert.Equal(new[]{CostArticleProjection.MissingTransportNote},baseline.Data.Notes);
+    }
+
     [Fact] public void UnchangedPreviewKeepsSnapshotButChangedRowKeepsOtherIdentity()
     {
         var data = Data();
