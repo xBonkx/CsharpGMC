@@ -1,5 +1,7 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 11:47 — шесть узких улучшений A1886–A1891 CODE READY, общий Release 0 ошибок, Core 172/172, KS/WPF и Итоги PASS, два fresh LocalDB PASS; Материалы обычный first supplier через заголовок, company Undo/native absence остаются отдельно. [Остаток](docs/S1_START.md). Релиз не выпускался.
+
 - 27.12 · S‑01 №02.4 · [Построчная наценка СМР](docs/S1_INPUT_BURST.md#smr-024) · CODE READY. Остаётся проверка с задержкой SQL. [Сверка после Enter](docs/S1_INPUT_BURST.md#smr-045).
 
 

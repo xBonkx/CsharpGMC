@@ -3227,3 +3227,39 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1885 — CTX-045.01 — Материалы: наценка, корректное поле коэффициента — CODE READY (узкий набор)
 
 - [ ] Общий MaterialsMarkupDialog (S‑01/старый маршрут): factor 0,01 соответствует −99%, как эталон, допустим; ошибочный или пустой процент/коэффициент не оставляет прежнее значение для применения к группе. Повторный валидный ввод, defaults 1,44/44%, Cancel и owner guards прежние. Windows отдельно.
+
+<a id="s01-accept-a1886"></a>
+
+## A1886 — 04.1 — Материалы: первое групповое назначение через заголовок — CODE READY (узкий набор)
+
+- [ ] Обычный неподписанный КП без организации/этапов, режим «Как в КП», выделены 2+ явно выбранных независимых корня без закупки и декоративный заголовок системы. ПКМ «Назначить поставщика (N)…», точный состав, тот же typed batch create, одна квитанция, собственный Undo; заголовок не расширяет выбор на скрытые/невыбранные позиции. Полный raw WPF selection и owner/cursor остаются modal fence. Прежняя очистка, компоненты, company/existing не расширены. Реальное WPF меню/SQL на кандидате: 2 позиции, остальные 45 неизменны, Undo вернул точное отсутствие, journal 41→43. Финальный допуск дополнительно сужен до ordinary first; повторный native прогон финального main отдельно.
+
+<a id="s01-accept-a1887"></a>
+
+## A1887 — 02.3 — КС-2: одна подпись секции для всех строк — CODE READY
+
+- [ ] Первый кадр и полный хвост используют одно форматирование имени секции СМР/транспорт и суффикс tooltip на снимок, а не заново для каждой строки. 2600 строк: 5202→2 форматирования сумм заголовка; тот же текст, сумма, владелец, курсор, отмена. --ks-opening-grid-check PASS: 2600 точных подсказок, linked footer 4 режима, 2601 canonical rows; live native SQL opening отдельно.
+
+<a id="s01-accept-a1888"></a>
+
+## A1888 — 05.3.2 — Связанный фиксированный КП: один root SELECT при сверке серии — CODE READY
+
+- [ ] ConfirmFixedSeries читает выбранные root ID и price/qty/extra_json в общем guarded SELECT/том же Snapshot: 2→1 SELECT, 6→5 result sets, один ExecuteReader. Точное совпадение ID, native FLOAT/NULL, формы/области, bounded JSON, independent child/copy/header/tag guards и полный fallback прежние. SqlFixedSaleRootReadbackTests (18 cases) и смежные addressed tests PASS. Live provider и зависимые rest copies отдельно.
+
+<a id="s01-accept-a1889"></a>
+
+## A1889 — 05.2.1 — Итоги: повторно не форматировать подтверждённый префикс статей — CODE READY
+
+- [ ] ПНР→транспорт→Прочие до ACK: прежний FIFO и canonical prefix, одна новая статья вместо 1+2+3 форматирований, subtotal/VAT/grand точны. Только принадлежащие этому кадру overlays очищаются при отказе/unknown; неподтверждённый префикс и mixed root — полный прежний путь. GMC_TOTALS_ARTICLE_PREFIX_CHECK=1 --scoped-enter-check totals: confirm/reject/unknown 3/3 PASS, controlled writer, live SQL отдельно.
+
+<a id="s01-accept-a1890"></a>
+
+## A1890 — 01.3 — Независимые заметки: адресные проверки входящих связей — CODE READY (узкий набор)
+
+- [ ] Использовать seeks по parent_id/stage_src с любыми эквивалентными ведущими индексами, прежние exact guards/receipt/Undo. Без обоих или одного подходящего индекса plan 8622 отказывает до DML с понятным сообщением, без записи/квитанции/повтора; это не подтверждение сохранения в no-index схеме. Fresh LocalDB --sql-concurrency-schema32-note-writer с GMC_S01_SCHEMA32_NOTE_NO_EDGE_INDEXES=1: обе независимые очереди, 3 варианта отсутствия индекса (6 отказов), эквивалентные составные индексы, peer commits before first unlock, 2 own Undo, 3/3 named PASS. Решение для сохранения на допустимой старой схеме без индекса отдельно.
+
+<a id="s01-accept-a1891"></a>
+
+## A1891 — 06.2 — Корзина: подтверждение всей записи Store и общий снимок заголовка — CODE READY (часть)
+
+- [ ] KeepObject берёт имя из точно проверенного native dump, SELECT name 1→0. Общий Store подтверждает один ID и все 7 полей после INSERT в том же SQL-пакете, включая бинарный текст/точный native timestamp. Real LocalDB trigger: неизменённая запись подтверждена, подмена каждого поля отдельно отклонена (8/8), savepoint rollback; интегрированный stage-trash Pilot 11/11 named PASS (5 сценариев продублированы runner). Typed Object→Trash и JSON range/owner/receipt остаются закрыты, меню не включено.

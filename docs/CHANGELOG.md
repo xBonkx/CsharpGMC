@@ -1,3 +1,10 @@
+## S-01 — 27.12 — шесть адресных улучшений, частичная регрессия поставщика
+
+- A1886: ordinary first supplier batch через визуальный заголовок, без расширения выбора. Реальный WPF кандидат save/own Undo 2/2, 45 нетронутых; company existing Undo RED, company first/linked/mixed/components отдельно. SQL RESOURCE_SEMAPHORE при повторном открытии только тестовой копии.
+- A1887: КС-2 подпись секции 5202→2 форматирований, --ks-opening-grid-check PASS. A1888 fixed linked root SELECT 2→1, 6→5 result sets; точные проверки остаются. A1889 обычные Итоги ПНР→транспорт→Прочие, 3/3 controlled WPF confirm/reject/unknown.
+- A1890: no-index 6 подтверждённых отказов без DML/receipt, эквивалентные составные индексы — 2 независимых записи / 2 own Undo, 3/3 свежий LocalDB. A1891: Store 8/8 подмена метаданных, stage-trash 11/11 (дубли runner), SELECT name 1→0. Typed forward папки не включён.
+- Общая Windows Release сборка: 0 ошибок / 600 предупреждений, адресный Core 172/172 PASS; нативная приёмка/живые замеры отдельно. Продукт +159/−81 строк. Полностью закрытых родительских пунктов нет; нумерация сохранена. Релиз/версия не изменены.
+
 ## S-01 — пятая пакетная техническая приёмка — 27.12
 
 - 25 новых точных критериев PASS удалены (1155→1130, всего 161); [архив](S1_COMPLETED.md#пятая-пакетная-приёмка--25-сценариев--27122026). Общая сборка 0 errors/590 warnings, адресные Core PASS, 7/7 narrow WPF; широкий Enter runner 5 режимов RED, конкретика в CURRENT_TASK, не разрешено считать их PASS. Actual ordinary standalone КП 2500 roots final grid read-only PASS, journal 11→11; first frame/native packet count separately. Schema32 45 named PASS, Price-like native fault/rollback passed, legacy raw padded fixture blocker remains. Production +0/−0, test-only three files; no release or version change.
