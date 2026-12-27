@@ -1,3 +1,11 @@
+## S-01 — 27.12 — одиннадцатая пачка: cold trace, absent owner, native bulk Del
+
+- A1940: skip absent owner root scan, final fresh small old507→103 reads (prior candidate10266); large real first762.9/ready1379.8ms, old586246 reads/4804ms CPU→796/107ms, exact 167668 native cells four differential modes, journal/CT0→0, poll errors0. Wide split candidate (130168KB grant/26204 reads) reverted before main; final keyed86416KB used3592, memory still open A1930.
+- A1931 real mixed fresh 2 forward/4 own Undo/2 own Redo, full native graph restored, journal8. Separate cold click20.90, first key65.56 (native Begin40.16, insert14.75), Enter109.80ms (native61.42, queue40.40); warm first key19.60/Enter24.67. Nested timings not additive. A1939 purchase/note ACK reuses exact stricter owner proof, 2→1 SQL by code; live separately.
+- A1935 actual native named ordinary bulk Del two noncontiguous roots, two retained peers, stale order zero ops, exact own Undo and foreign peer Redo refusal PASS. A1936 direct fixed stage actual switch/cancel 2/2 first 12+4 same owner and journal0; complete RED TimeoutException (after prefix, A1937).
+- A1938 real ordinary 2500 six-field burst RED: 16/30 UI immediate, 4 durable (read-only exact journal/CT4), Enter max266.54/next297.75ms; pre-DML SQL8622 missing fixture leading parent_id/stage_src indexes. Next fresh indexed fixture and own 30 receipts/30 Undo; no replay.
+- Final common Release 0 errors/599 warnings, Core123/123, strict Pilot0/1; product +36/−22. Three narrow acceptance records moved, six parent, 28 numbered+7 phase audit remain. No release/version.
+
 ## S-01 - 27.12 - Десятая пачка: 586 тыс.→794 чтений, linked native FIFO и fixed-stage КС
 
 - A1930 exact EstimateOpeningProjectionSql old owner/root correlated proof replaced only same Snapshot bounded keys and global independent incoming map; real pretest parity62500 old587666 reads/5283ms CPU→1517/100ms; actual final fresh 2500 WPF first757.6/ready1273.6ms; post-window old586246/4714ms→794/102ms, all four ordered parity modes small/large167668 native cells, checkpoint/journal0→0. Residual new wide `opening.keyed` cached grant86416KB used3592, and linked owner empty proof new10266 reads vs old507; no memory reduction claim for new keyed select, next narrow eligible IDs/skip absent owner before probe.
