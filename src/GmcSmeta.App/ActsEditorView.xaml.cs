@@ -737,18 +737,25 @@ public partial class ActsEditorView : UserControl
     }
 
     internal static Predicate<object> BuildActRowFilter(IReadOnlyList<KsRowVm> rows,
-        IReadOnlyList<SqlServerActs.ActSheetSystem> systems, string[] words, bool onlyAct, bool rest, bool restOutside)
+        IReadOnlyList<SqlServerActs.ActSheetSystem> systems, string[] words, bool onlyAct, bool rest, bool restOutside,
+        Action<int, KsRowVm>? onMatch = null, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (words.Length == 0 && !onlyAct && !rest && !restOutside) return o => o is KsRowVm;
         // A KS sheet is ordered for display, not necessarily in a parent's
         // preorder. Map its real section IDs to the shared search ordinals.
         var bySystem=systems.ToDictionary(s=>s.SystemId);
         var headers=new Dictionary<long,int>();
         for(var i=0;i<rows.Count;i++)
-            if(rows[i].IsSection) headers.Add(rows[i].SystemId,i);
+        {
+            token.ThrowIfCancellationRequested();
+            var row=rows[i];
+            if(row.IsSection) headers.Add(row.SystemId,i);
+        }
         var parents=new int[rows.Count];
         for(var i=0;i<rows.Count;i++)
         {
+            token.ThrowIfCancellationRequested();
             var row=rows[i];
             var parent=row.IsSection ? bySystem.GetValueOrDefault(row.SystemId)?.ParentId ?? 0 : row.SystemId;
             parents[i]=parent>0 && headers.TryGetValue(parent,out var header) && header!=i ? header : -1;
@@ -757,8 +764,16 @@ public partial class ActsEditorView : UserControl
             r=>r.IsSection && bySystem.TryGetValue(r.SystemId,out var system) ? system.Label : r.Name,
             r=>r.IsSection ? !rest && !restOutside && (!onlyAct || r.InAct) :
                 (!onlyAct || r.InAct) && (!rest || r.InAct || r.RestRaw > 0.000001m) &&
-                (!restOutside || !r.InAct && r.RestRaw > 0.000001m));
-        var matched=rows.Where((_,i)=>visible[i]).ToHashSet();
+                (!restOutside || !r.InAct && r.RestRaw > 0.000001m), token);
+        var matched = new HashSet<KsRowVm>();
+        for (var i = 0; i < visible.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!visible[i]) continue;
+            var row = rows[i];
+            matched.Add(row);
+            onMatch?.Invoke(i, row);
+        }
         return o => o is KsRowVm r && matched.Contains(r);
     }
 

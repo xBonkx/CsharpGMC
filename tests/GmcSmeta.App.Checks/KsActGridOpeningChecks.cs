@@ -98,6 +98,7 @@ internal static class KsActGridOpeningChecks
             var outsideRows = ActsEditorView.PrepareActGridRows(outsideSheet,null,false,default);
             CheckFilteredSortedLegacyOpening(outsideSheet, outsideRows, dispatcher, outside:true);
             CheckNaturalOpeningBudget(sheet, all);
+            CheckFilteredSortedPassBudget(sheet, all);
             // Position 151 is visible outside the act; 152 no longer matches the filter.
             foreach (long anchor in new[] {151L,152L})
                 CheckFilteredSortedLegacyOpening(outsideSheet, outsideRows, dispatcher, outside:true, naturalAnchor:anchor);
@@ -239,6 +240,62 @@ internal static class KsActGridOpeningChecks
             if (counted.Visits != visits || !view.Ordinals.SequenceEqual(
                 Enumerable.Range(first, Math.Min(budget, all.Count - first))))
                 throw new Exception($"KS: natural prefix did not respect saved position or visit budget ({anchor}, {counted.Visits}).");
+        }
+    }
+
+    private static void CheckFilteredSortedPassBudget(SqlServerActs.ActSheetData sheet, List<KsRowVm> all)
+    {
+        const int budget = 30;
+        // A selective match, a broad ancestor match with tied WPF sort values,
+        // and a missing saved anchor all use the same canonical membership.
+        foreach (var (query, property, anchor) in new (string Query, string Property, long? Anchor)[]
+            { ("позиция 2", nameof(KsRowVm.Name), 2297),
+              ("Раздел", nameof(KsRowVm.QtyByKp), null),
+              ("позиция 2", nameof(KsRowVm.Price), 999999) })
+        {
+            var words = GridSearchQuery.Words(query);
+            var sort = new[] { new SortDescription(property, ListSortDirection.Descending) };
+            var culture = CultureInfo.CurrentCulture;
+            var old = new CountedRows<KsRowVm>(all);
+            var filter = ActsEditorView.BuildActRowFilter(old, sheet.Systems, words, true, true, false);
+            var hierarchyVisits = old.Visits;
+            var matches = old.Where(row => filter(row)).ToList();
+            var sorted = new System.Windows.Data.ListCollectionView(matches) { Culture = culture };
+            using (sorted.DeferRefresh())
+                foreach (var descriptor in sort) sorted.SortDescriptions.Add(descriptor);
+            var full = sorted.Cast<KsRowVm>().ToList();
+            var first = anchor is long id ? Math.Max(0, full.FindIndex(row => !row.IsSection && row.PositionId == id)) : 0;
+            var expected = full.Skip(first).Take(budget).ToArray();
+            if (expected.Length == 0) throw new Exception("Invalid KS filtered sort fixture.");
+            // Reproduce the former post-sort scan of canonical ordinals.
+            var wanted = expected.ToHashSet();
+            for (var i = 0; wanted.Count != 0; i++) wanted.Remove(old[i]);
+
+            var counted = new CountedRows<KsRowVm>(all);
+            var actual = ActsEditorView.PrepareOpeningActView(counted, sheet, words, true, true, false,
+                sort, culture, budget, anchor is long top ? new ActsEditorView.RowKey(false, top) : null);
+            if (!actual.Ordinals.Select(i => all[i]).SequenceEqual(expected) ||
+                all.Any(row => actual.Filter(row) != filter(row)) ||
+                counted.Visits != hierarchyVisits || old.Visits - counted.Visits < all.Count)
+                throw new Exception($"KS filtered sort: wrong exact page or repeated canonical visits ({old.Visits} -> {counted.Visits}).");
+            Console.WriteLine($"KS filtered sort: {all.Count} rows, {old.Visits} -> {counted.Visits} canonical visits ({property}, anchor {anchor}).");
+        }
+
+        using var cancellation = new CancellationTokenSource();
+        var cancelling = new CountedRows<KsRowVm>(all)
+        {
+            OnVisit = visits => { if (visits == 700) cancellation.Cancel(); },
+        };
+        try
+        {
+            _ = ActsEditorView.PrepareOpeningActView(cancelling, sheet, GridSearchQuery.Words("Раздел"), true, true, false,
+                [new SortDescription(nameof(KsRowVm.Name), ListSortDirection.Descending)],
+                CultureInfo.CurrentCulture, budget, null, cancellation.Token);
+            throw new Exception("KS opening: cancelled filtered projection completed.");
+        }
+        catch (OperationCanceledException ex) when (ex.CancellationToken == cancellation.Token)
+        {
+            if (cancelling.Visits != 700) throw new Exception("KS opening: filtered projection ignored cancellation.");
         }
     }
 

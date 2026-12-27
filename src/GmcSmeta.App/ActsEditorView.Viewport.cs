@@ -68,9 +68,16 @@ public partial class ActsEditorView
 
     internal static OpeningActView PrepareOpeningActView(IReadOnlyList<KsRowVm> rows,
         SqlServerActs.ActSheetData sheet, string[] words, bool onlyAct, bool rest, bool restOutside,
-        SortDescription[] sort, CultureInfo culture, int budget, RowKey? savedTop)
+        SortDescription[] sort, CultureInfo culture, int budget, RowKey? savedTop, CancellationToken token = default)
     {
-        var filter = BuildActRowFilter(rows, sheet.Systems, words, onlyAct, rest, restOutside);
+        // The hierarchical membership pass already has the exact matched row
+        // and its canonical ordinal. A sorted opening must not scan the full
+        // canonical source again to collect or locate those same candidates.
+        var filteredSort = sort.Length != 0 && (words.Length != 0 || onlyAct || rest || restOutside);
+        var matchingRows = filteredSort ? new List<KsRowVm>() : null;
+        var matchingOrdinals = filteredSort ? new List<int>() : null;
+        var filter = BuildActRowFilter(rows, sheet.Systems, words, onlyAct, rest, restOutside,
+            filteredSort ? (ordinal, row) => { matchingRows!.Add(row); matchingOrdinals!.Add(ordinal); } : null, token);
         if (sort.Length == 0)
         {
             // The final source stays canonical. Bind only needs the measured prefix
@@ -79,6 +86,7 @@ public partial class ActsEditorView
             var seeking = savedTop.HasValue;
             for (int i = 0; i < rows.Count; ++i)
             {
+                token.ThrowIfCancellationRequested();
                 var row = rows[i];
                 if (!filter(row)) continue;
                 if (seeking && ViewRowKey(row) == savedTop)
@@ -95,15 +103,20 @@ public partial class ActsEditorView
         }
         // This detached WPF view uses the very same sort semantics as ActGrid.
         // No financial recalculation or parallel sorting implementation.
-        var candidates = words.Length == 0 && !onlyAct && !rest && !restOutside && rows is System.Collections.IList source
-            ? source : rows.Where(row => filter(row)).ToList();
+        System.Collections.IList candidates = matchingRows is not null ? matchingRows :
+            rows is System.Collections.IList source ? source : rows.Where(row => filter(row)).ToList();
+        token.ThrowIfCancellationRequested();
         var view = new ListCollectionView(candidates) { Culture = culture };
         using (view.DeferRefresh())
             foreach (var descriptor in sort) view.SortDescriptions.Add(descriptor);
+        token.ThrowIfCancellationRequested();
         var start = 0;
         if (savedTop is { } top)
             for (var i = 0; i < view.Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
                 if (ViewRowKey(view.GetItemAt(i)) == top) { start = i; break; }
+            }
 
         // Bind needs canonical ordinals for just the first sorted viewport.
         // The tail comes from rows itself, not from this temporary sorted view.
@@ -111,7 +124,11 @@ public partial class ActsEditorView
         var slots = new Dictionary<KsRowVm, int>(page.Length);
         for (var i = 0; i < page.Length; i++) slots.Add((KsRowVm)view.GetItemAt(start + i), i);
         for (var i = 0; slots.Count != 0; i++)
-            if (slots.Remove(rows[i], out var slot)) page[slot] = i;
+        {
+            token.ThrowIfCancellationRequested();
+            var row = matchingRows is not null ? matchingRows[i] : rows[i];
+            if (slots.Remove(row, out var slot)) page[slot] = matchingOrdinals?[i] ?? i;
+        }
         return new(page, filter, sort, culture, budget);
     }
 

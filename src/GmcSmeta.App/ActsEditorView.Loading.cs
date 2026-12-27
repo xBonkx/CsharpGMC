@@ -749,7 +749,7 @@ public partial class ActsEditorView
                 if (projected && limit > 0 && MayShowPrefix())
                 {
                     var view = await Task.Run(() => PrepareOpeningActView(formatted, sheet, words, filterState.OnlyAct, filterState.OnlyRest,
-                        filterState.OnlyRestOutside, sort, culture, limit, savedTop), token);
+                        filterState.OnlyRestOutside, sort, culture, limit, savedTop, token), token);
                     if (MayShowPrefix())
                         mounted = await OfferActGridAsync(generation, sheet, loaded.ScopedCursor, formatted,
                             MayShowPrefix, SameVisit, () => preparation, loaded.Revision, loaded.ActId, view, SameFilter, linkedFooter);
