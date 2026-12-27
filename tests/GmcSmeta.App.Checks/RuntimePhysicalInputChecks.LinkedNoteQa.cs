@@ -25,7 +25,7 @@ internal static partial class RuntimePhysicalInputChecks
     {
         "idle"=>new("GmcSmetaPilot_TxMeasure_20261228LinkedNoteIdle1",new("72d23e31-b272-486c-b834-fef62564dc41"),"d70b5b2a9d724e88aed3e9f663a7f382",new("8bc5f5fd-d8bd-41a0-af03-b73fdfdb0255"),false),
         "after-quantity"=>new("GmcSmetaPilot_TxMeasure_20261228LinkedQtyNote2",new("536edb97-63b4-4cbf-86a9-990444a87c2e"),"c97894f9a9ef4fd68a66b7c4970cd85a",new("dd2e2713-d3b3-4056-a4ea-518bac4a481b"),true),
-        "after-quantity-note-plan"=>new("GmcSmetaPilot_TxMeasure_20261228LinkedQtyNotePlan1",new("b0c39ec0-5553-43b3-87fb-7c8787187f5f"),"36831d1e4b5344339d81a7daa586a594",new("0abcf160-7354-445e-886f-fb85490a666d"),true,true),
+        "after-quantity-note-plan"=>new("GmcSmetaPilot_TxMeasure_20261228LinkedQtyNotePlan2",new("247659d9-bd01-444a-aa6e-80a5e0312d79"),"7c0ed8d77e00412bbb4645a33e684243",new("80e0a858-5869-476b-9176-a1761f1005ed"),true,true),
         _=>throw new InvalidOperationException("Unknown exact linked note QA mode")
     };
     private static void LinkedNoteNeed(bool condition,string cause)
@@ -143,7 +143,20 @@ internal static partial class RuntimePhysicalInputChecks
             }
             var grid=(DataGrid)page.FindName("EstimateGrid");
             EditableEstimateRow Row(int id)=>grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==id&&!r.IsSystem&&!r.IsVirtual&&!r.IsGroup&&!r.IsSub&&!r.IsAreaSummary&&!r.OutOfKp);
-            DataGridColumn Column(string field)=>grid.Columns.Single(c=>c.Visibility==Visibility.Visible&&c.SortMemberPath==field);
+            DataGridColumn Column(string field)
+            {
+                var candidates=grid.Columns.Where(c=>c.Visibility==Visibility.Visible&&RuntimeInputBurstChecks.NativeField("Estimate",c.SortMemberPath)==field).ToArray();
+                LinkedNoteNeed(candidates.Length==1,$"unique visible native field column {field} (found {candidates.Length})");
+                return candidates[0];
+            }
+            if(fixture.AfterNotePlan)
+            {
+                // Actual purchase column uses WPF key "purchase", not SQL field "purchase_price".
+                // Verify both exact row and mapped visible column before consuming the fixture or entering A.
+                var cRow=Row(LinkedNoteC);var cColumn=Column("purchase_price");
+                LinkedNoteNeed(!cColumn.IsReadOnly&&MatchesText("purchase_price",Displayed(cRow,"purchase_price"),"2806"),"exact visible third native plan editor preflight");
+                Console.WriteLine($"LINKED_NOTE_PLAN_PREFLIGHT row={cRow.Id} mapped_field=purchase_price key={cColumn.SortMemberPath} visible=True");
+            }
             SqlNoteWriteBaseline? MountedNote()=>state("_scopedCells") is {} cells&&Member(cells,"Notes") is IReadOnlyDictionary<long,SqlNoteWriteBaseline> notes?notes.GetValueOrDefault(LinkedNoteB):null;
             bool SameNative(LinkedNoteNative native,SqlLinkedFinancialGraph.Snapshot graph,Dictionary<long,Dictionary<string,object?>> rows,HashSet<Guid> journal)=>
                 initial.Original.Identity==native.Original.Identity&&SqlLinkedFinancialGraph.Same(graph,native.Original.Graph)&&AreaRowsEqual(rows,native.Rows)&&
@@ -229,6 +242,7 @@ internal static partial class RuntimePhysicalInputChecks
             void Begin(object? _,DataGridBeginningEditEventArgs e){if(ReferenceEquals(e.Row.Item,bRow)&&ReferenceEquals(e.Column,bCol))begun=e;}
             SqlWritePreparedCommand? bCommand=null,cCommand=null;Task<ContractCellSaveQueue.Receipt>? bCompletion=null,cCompletion=null;
             Sample? cSample=null;bool attemptedC=false,acceptedC=false,cPendingAtAttempt=false,cPendingAtEditor=false,cPendingAtEnter=false;
+            string? cHarnessFailure=null;
             void CaptureTicket()
             {
                 if(state("_scopedCellBurst") is {} burst&&Member(burst,"Accepted") is IEnumerable entries)
@@ -252,16 +266,27 @@ internal static partial class RuntimePhysicalInputChecks
                         bool BPending()=>!History("_scopedUndo").Any(h=>h.Command.Intent.Changes.Any(d=>d.Target==noteTarget))&&bCompletion?.IsCompleted!=true;
                         cPendingAtAttempt=BPending();
                         Console.WriteLine($"LINKED_NOTE_PLAN_BEFORE_C pending_B={cPendingAtAttempt} addressed_lane={ (burst is null?null:Member(burst,"AddressedPurchaseLane"))} company_rows={(burst is not null&&Member(burst,"CompanyRows") is not null)}");
+                        string cPhase="lookup";
+                        try
+                        {
                         var cRow=Row(LinkedNoteC);var cCol=Column("purchase_price");DataGridBeginningEditEventArgs? cBegin=null;
                         void ObserveC(object? _,DataGridBeginningEditEventArgs e){if(ReferenceEquals(e.Row.Item,cRow)&&ReferenceEquals(e.Column,cCol))cBegin=e;}
                         cSample=new Sample(new Slot(35,"purchase_price",LinkedNoteC,true)){Input="2807.25"};attemptedC=true;
-                        grid.BeginningEdit+=ObserveC;
+                        cPhase="gesture";grid.BeginningEdit+=ObserveC;
                         try{acceptedC=Gesture(grid,cRow,cCol,cSample,()=>cPendingAtEditor=BPending(),enterStarting:()=>cPendingAtEnter=BPending());}
                         finally{grid.BeginningEdit-=ObserveC;}
                         CaptureTicket();Console.WriteLine(FormattableString.Invariant($"LINKED_NOTE_C ready={cSample.Ready} native_begin_cancel={cBegin?.Cancel} commit_events={cSample.CommitEvents} immediate={acceptedC} enter_ms={cSample.EnterMs:F2} B_pending_at_editor={cPendingAtEditor} B_pending_at_enter={cPendingAtEnter} reason={cSample.Reason}"));
+                        }
+                        catch(Exception ex)
+                        {
+                            // A failed probe must not exit the application before an already admitted B settles.
+                            // Do not retry C, force an editor or cancel another row in this catch.
+                            cHarnessFailure=cPhase+":"+ex.GetType().Name;
+                            Console.WriteLine($"LINKED_NOTE_C_PROBE_FAILURE phase={cPhase} type={ex.GetType().Name} waiting_B_terminal=True no_retry=True");
+                        }
                     }));
                 }
-                Program.PumpUntil(()=>{CaptureTicket();return Unsafe()&&state("_scopedWritePending") is false&&Equals(state("_pendingWrites"),0)&&
+                Program.PumpUntil(()=>{CaptureTicket();return (Unsafe()||cHarnessFailure is not null)&&state("_scopedWritePending") is false&&Equals(state("_pendingWrites"),0)&&
                     (bCompletion is null||bCompletion.IsCompleted)&&(cCompletion is null||cCompletion.IsCompleted)||idle()&&
                     (History("_scopedUndo").Length>=(fixture.AfterQuantity?2:1)||!acceptedB);},"actual B and optional C terminal");
             }
@@ -300,9 +325,16 @@ internal static partial class RuntimePhysicalInputChecks
                 LinkedNoteNeed(cResult?.UnknownCommit!=true&&state("_scopedUnresolved") is null&&
                     (ownC||!acceptedC&&cResult?.ScopedResult?.State!=SqlWriteExecutionState.ConfirmedApplied),"C admitted but not definitively terminal; no inverse");
             }
+            if(cHarnessFailure is not null)
+            {
+                // The B receipt is already verified from the native journal. Do not claim C or force readback of a retained editor.
+                LinkedNoteNeed(SameNative(Read(),expectedGraph,expectedRows,journal)&&state("_scopedUnresolved") is null,"failed C probe left uncertain native state; no replay");
+                Console.WriteLine($"RED LINKED_NOTE_C_PROBE_FAILURE reason={cHarnessFailure} B_durable=True journal={journal.Count} native_exact=True no_more_writes=True");return 1;
+            }
             var after=Read(note:true);LinkedNoteNeed(SameNative(after,expectedGraph,expectedRows,journal)&&Row(LinkedNoteB).Source.Note==proposal&&
                 (!fixture.AfterNotePlan||MatchesText("purchase_price",Displayed(Row(LinkedNoteC),"purchase_price"),ownC?"2807.25":"2806")),"actual B exact linked native and visible postimage");
-            LinkedNoteNeed(!Unsafe()&&idle()&&(!fixture.AfterNotePlan||attemptedC),"B native confirmed but unresolved UI or C not attempted; no inverse");
+            LinkedNoteNeed(!Unsafe()&&idle()&&cHarnessFailure is null&&(!fixture.AfterNotePlan||attemptedC),
+                $"B native confirmed but unresolved UI or C probe unavailable ({cHarnessFailure??"none"}); no inverse");
             phase="undo";
             if(ownC)
             {
