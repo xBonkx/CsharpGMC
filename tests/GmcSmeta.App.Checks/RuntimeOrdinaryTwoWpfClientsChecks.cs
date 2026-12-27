@@ -563,9 +563,47 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 if(linked)VerifyCopiedSnapshotReceipt(prepared,current:true);
                 return history[0];
             }
+            object? ReadTwinUndoPredicate(string name,params object?[] args)
+            {
+                try
+                {
+                    var method=page.GetType().GetMethods(Members).SingleOrDefault(m=>m.Name==name&&m.GetParameters().Length==args.Length);
+                    return method?.Invoke(page,args)??"missing";
+                }
+                catch(Exception ex){return "diagnostic_"+ex.GetType().Name;}
+            }
+            void DescribeTwinUndo(string phase,(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) own)
+            {
+                if(!twin||!stale)return;
+                var button=(Button)page.FindName("UndoButton");
+                var history=History("_scopedUndo");
+                string Cursor(string name)=>State(name) is SqlWriteFeedCursor c?$"{c.Version}/{c.IsPartial}/{c.ProtocolEpoch:N}":"none";
+                bool feed=State("_scopedCursor") is SqlWriteFeedCursor ownCursor&&State("_scopedFeedCursor") is SqlWriteFeedCursor observed&&observed.IsCompletedContinuationOf(ownCursor);
+                Console.WriteLine($"WPF_TWIN_UNDO_GATE role={role} phase={phase} button={button.IsEnabled} button_visible={button.IsVisible} active={window.IsActive} page_enabled={page.IsEnabled} page_visible={page.IsVisible} idle={Idle()} unsafe={Unsafe()} owner_ready={ReadTwinUndoPredicate("ScopedEstimateReady",State("_estimate"))} history_ready={ReadTwinUndoPredicate("ScopedHistoryReady",true,false)} own_history={history.Length} exact_step={history.Length==1&&ReferenceEquals(history[0].Command,own.Command)} confirmed={SqlWriteReceipt.IsConfirmed(session,own.Command.Intent,own.Result)} redo={History("_scopedRedo").Length} feed_continuation={feed} cursor={Cursor("_scopedCursor")} observed={Cursor("_scopedFeedCursor")}");
+                Console.WriteLine($"WPF_TWIN_UNDO_DETAIL phase={phase} read_write={page.CacheReadOrWriteInProgress} unsettled={page.HasUnsettledCacheWrites} nested_async={page.NestedCacheAsyncInProgress} nested={page.HasNestedCacheActivity} active_editor={ReadTwinUndoPredicate("HasActiveEstimateEdit")} deferred_readback={State("_deferredFinancialReadback") is not null} pending={State("_pendingWrites")} scoped_pending={State("ScopedQueuePending")} scoped_blocked={State("ScopedQueueBlocked")} refreshing={State("_refreshing")} reload_cancel={State("_reloadCancellation") is not null} revision_equal={Equals(State("_publishedEstimateRevision"),State("_serverRevision"))} await_readback={State("_saveAwaitingReadback")} unresolved={State("_scopedUnresolved") is not null} save_error={State("_saveError") is not null} has_recovery={page.HasCellRecovery} focus={Keyboard.FocusedElement?.GetType().Name}");
+            }
             Guid Undo((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) own,long id,string field,double? previous,double? restored,bool cleanup=false)
             {
                 var button=(Button)page.FindName("UndoButton");
+                bool OwnStep()=>History("_scopedUndo") is [var step]&&ReferenceEquals(step.Command,own.Command)&&
+                    SqlWriteReceipt.IsConfirmed(session,own.Command.Intent,step.Result);
+                if(twin&&stale)
+                {
+                    DescribeTwinUndo("before_activation",own);
+                    Need(!Unsafe()&&OwnStep(),"Twin winner lost exact own receipt before Undo; no replay");
+                    // The peer's normal recovery report owned focus. Clicking
+                    // the winner's window naturally reactivates it, allowing
+                    // its ordinary foreground observation/publish gate to run.
+                    // Do not call/force the history predicate's side effects.
+                    bool activated=window.Activate();
+                    Console.WriteLine($"WPF_TWIN_UNDO_ACTIVATE role={role} returned={activated}");
+                    bool Ready()=>Idle()&&button.IsEnabled&&OwnStep()&&!page.HasNestedCacheActivity&&
+                        ReadTwinUndoPredicate("HasActiveEstimateEdit") is false&&ReadTwinUndoPredicate("ScopedHistoryReady",true,false) is true;
+                    try{WaitFor(()=>Unsafe()||!OwnStep()||Ready(),"Twin winner natural exact own Undo readiness",20,cleanup);}
+                    catch{DescribeTwinUndo("natural_ready_timeout",own);throw;}
+                    DescribeTwinUndo("after_natural_ready",own);
+                    Need(!Unsafe()&&Ready(),"Twin winner actual own Undo still gated; no bypass");
+                }
                 Need(Idle()&&!Unsafe()&&button.IsEnabled&&History("_scopedUndo") is [var h]&&ReferenceEquals(h.Command,own.Command),"actual own Undo unavailable");
                 button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 WaitFor(()=>Unsafe()||Idle()&&History("_scopedUndo").Length==0,"actual own WPF inverse",cleanup:cleanup);
@@ -613,6 +651,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                     });
                     Need(staleA is not null&&staleB!=Guid.Empty,"missing actual stale contenders");
                     var winner=Confirm(staleA!,cleanup:true);Observe(aAfter,bBefore,"A won exact native field",cleanup:true);
+                    DescribeTwinUndo("winner_published_before_peer_recovery",winner);
                     Mark("applied",Tag(session,winner.Command.Intent.OperationId));
                     // If B's presentation fails after its *definite* refusal,
                     // own A inverse can still restore this isolated fixture.
