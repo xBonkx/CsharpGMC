@@ -303,12 +303,27 @@ internal static partial class RuntimePhysicalInputChecks
             var optional=columns.Items.OfType<MenuItem>().Single(i=>i.IsEnabled&&i.IsCheckable&&Equals(i.Header,TableColumnMenu.Title(price)));
             var clickMenu=typeof(MenuItem).GetMethod("OnClick",BindingFlags.Instance|BindingFlags.NonPublic)!;
             var originalVisibility=price.Visibility;
+            int invoked=0;
+            // MenuItem.OnClick changes its checkbox and queues the real Click
+            // after rendering. UpdateLayout alone is not a dispatcher pump.
+            // Observe that public routed event, after the production handler.
+            optional.Click+=(_,_)=>invoked++;
+            void ToggleColumn(Visibility desired,string phase)
+            {
+                int target=invoked+1;
+                Need(columns.IsOpen&&optional.IsEnabled&&optional.IsCheckable,"actual_column_menu_open_"+phase);
+                clickMenu.Invoke(optional,null);
+                Console.WriteLine($"FINALQA_GROUP_COLUMN_CLICK phase={phase} immediate_events={invoked} checked={optional.IsChecked} visibility={price.Visibility}");
+                WaitFor(()=>invoked==target,"actual_column_click_dispatched_"+phase);
+                page.UpdateLayout();
+                Console.WriteLine($"FINALQA_GROUP_COLUMN_ACK phase={phase} events={invoked} checked={optional.IsChecked} visibility={price.Visibility} current={Current()} can_change={TableColumnMenu.CanChange(grid)}");
+                Need(optional.IsChecked==(desired==Visibility.Visible)&&price.Visibility==desired&&Current(),"actual_optional_column_"+phase);
+            }
             try
             {
-                clickMenu.Invoke(optional,null);page.UpdateLayout();
-                Need(price.Visibility!=originalVisibility&&Current(),"actual_optional_column_hidden");
-                clickMenu.Invoke(optional,null);page.UpdateLayout();
-                Need(price.Visibility==originalVisibility&&Current(),"actual_optional_column_restored");
+                Need(originalVisibility==Visibility.Visible&&optional.IsChecked,"price_visible_at_menu_open");
+                ToggleColumn(Visibility.Collapsed,"hidden");
+                ToggleColumn(originalVisibility,"restored");
                 Need(columns.Items.OfType<MenuItem>().Any(item=>item.IsCheckable&&!item.IsEnabled),"protected_columns_visible_in_menu");
             }
             finally{columns.IsOpen=false;}
