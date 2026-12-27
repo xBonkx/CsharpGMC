@@ -185,11 +185,16 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
     private static int RunCleanCompany(EstimateView page,string connection,string nonce,int document,string mode)
     {
         const int twin=20066,positionCount=1248;
-        bool historyMode=mode is "history-baseline" or "history-fixed";
-        bool historyFixed=mode=="history-fixed",inputMode=mode=="input"||historyMode;
+        bool summaryHistory=mode is "summary-history-baseline" or "summary-history-fixed";
+        bool historyMode=summaryHistory||mode is "history-baseline" or "history-fixed";
+        bool historyFixed=mode is "history-fixed" or "summary-history-fixed",inputMode=mode=="input"||historyMode;
         bool fixedMode=mode!="baseline";
         var fixture=mode switch
         {
+            "summary-history-baseline"=>("GmcSmetaPilot_TxMeasure_20261228OwnSummarySaleBaseline1","abc7edc0841347a388269bb588dece1a",
+                "340bf80d-a6d3-44d1-a67d-8ccbe51f0c59","de92e80c-abe8-4b67-bd30-fc73c1ae2d03"),
+            "summary-history-fixed"=>("GmcSmetaPilot_TxMeasure_20261228OwnSummarySaleFixed1","b8fd9232ac644b079a48dc66cacfac3a",
+                "afb72c82-d8dd-48b7-a7c1-7488bff69af0","7adde182-5121-4e28-a31a-779c24e2a2df"),
             "history-baseline"=>("GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryBaseline1","6dd22c1165af455d87b0c04b2a61d347",
                 "8b7274af-417c-4f1f-b6cd-4fd47daca74b","4b8da3ec-1b3e-4630-b7d7-e8b926fbf684"),
             "history-fixed"=>("GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryFixed1","e949ba3f67ab4f26a886fc8078cf745a",
@@ -205,7 +210,7 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
         var selectors=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"GMC_INPUT_DISPOSABLE_COPY",
             "GMC_INPUT_DATABASE_GUID","GMC_INPUT_MATERIALS_ACCEPTED_PREWARM","GMC_INPUT_MATERIALS_CLEAN_PREWARM",
             "GMC_INPUT_MATERIALS_CLEAN_PREWARM_COMPANY"};
-        Need(mode is "baseline" or "fixed" or "input" or "history-baseline" or "history-fixed" && document==twin &&
+        Need((summaryHistory||mode is "baseline" or "fixed" or "input" or "history-baseline" or "history-fixed") && document==twin &&
             (!inputMode||Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&!System.IO.File.Exists(AttemptPath()))&&
             Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
             Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_ACCEPTED_PREWARM")=="1" &&
@@ -301,6 +306,22 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
                 Need(Current()&&Unpublished()&&ReferenceEquals(prewarm,State("_materialsCleanPrewarm"))==fixedMode&&
                     State("_scopedSummaryCursor") is SqlWriteFeedCursor sum&&sum.IsSameCompletedCheckpoint(floor!),
                     "Summary replaced parent floor or Materials packet");
+                if(summaryHistory)
+                {
+                    var summaryData=State("_costSummaryData") as CostSummaryData;
+                    var summaryFinancial=State("_scopedSummaryFinancial");
+                    var summaryOriginal=Member(summaryFinancial,"Original") as SqlFinancialGraphOriginal;
+                    var summaryCursor=State("_scopedSummaryCursor") as SqlWriteFeedCursor;
+                    var summaryGrid=(DataGrid)((FrameworkElement)((Border)page.FindName("SummaryPanel")).Child).FindName("SummaryGrid");
+                    Need(summaryData is not null&&summaryOriginal is not null&&summaryOriginal.Identity==native&&
+                        summaryOriginal.FixtureNonce==nonce&&summaryCursor is not null&&
+                        ReferenceEquals(summaryCursor,Member(summaryFinancial,"Cursor"))&&
+                        SameMap(original.Graph.Cells,summaryOriginal.Graph.Cells,(a,b)=>a.Equals(b))&&
+                        summaryCursor.IsSameCompletedCheckpoint(floor!)&&summaryGrid.IsVisible,
+                        "exact native mounted Summary role needed");
+                    ExerciseRetainedPrice(summaryGrid,null,summaryOriginal!.Graph,before.Digest,summaryCursor!,summaryData);
+                    return;
+                }
                 var timer=System.Diagnostics.Stopwatch.StartNew();
                 ((RadioButton)page.FindName("MaterialsModeTab")).IsChecked=true;
                 Need(Current()&&Equals(State("_visibleEstimateMode"),"materials"),"actual first company Materials switch refused");
@@ -369,8 +390,8 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
 
         // A separate fresh fixture only: one real literal sale and its own
         // toolbar inverse after the actual retained complete native packet.
-        void ExerciseRetainedPrice(DataGrid grid,CostMaterialsData source,SqlLinkedFinancialGraph.Snapshot graph,
-            string originalDigest,SqlWriteFeedCursor initialCursor)
+        void ExerciseRetainedPrice(DataGrid grid,CostMaterialsData? source,SqlLinkedFinancialGraph.Snapshot graph,
+            string originalDigest,SqlWriteFeedCursor initialCursor,CostSummaryData? summarySource=null)
         {
             const long root=57339,system=32564;
             const double oldPrice=152d,newPrice=153.25d;
@@ -381,22 +402,46 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
             var session=(Guid)State("_scopedSession")!;
             bool Failed()=>State("_scopedUnresolved") is not null||State("_saveError") is not null||
                 State("_serverConflict") is true||page.HasCellRecovery;
+            var tab=summaryHistory?"Summary":"Materials";
+            var modeName=summaryHistory?"summary":"materials";
+            var cursorField=summaryHistory?"_scopedSummaryCursor":"_scopedMaterialsCursor";
+            var revisionField=summaryHistory?"_summaryRevision":"_materialsRevision";
+            var dataField=summaryHistory?"_costSummaryData":"_materialsData";
             bool Ready()=>!Failed()&&State("_scopedSession") is Guid active&&active==session&&
-                Equals(State("_visibleEstimateMode"),"materials")&&Equals(native,State("_scopedStructureIdentity"))&&
+                Equals(State("_visibleEstimateMode"),modeName)&&Equals(native,State("_scopedStructureIdentity"))&&
                 !page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress&&
-                Equals(State("_materialsRevision"),page.ServerRevision)&&
-                State("_scopedCursor") is SqlWriteFeedCursor owner&&State("_scopedMaterialsCursor") is SqlWriteFeedCursor cost&&
+                Equals(State(revisionField),page.ServerRevision)&&
+                State("_scopedCursor") is SqlWriteFeedCursor owner&&State(cursorField) is SqlWriteFeedCursor cost&&
                 cost.IsSameCompletedCheckpoint(owner);
             (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(string key)=>
                 State(key) is IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> history?history.ToArray():[];
             RuntimeKpPhaseMenuChecks.Native NativeGraph()=>RuntimeKpPhaseMenuChecks.ReadStandaloneNative(connection,nonce,database,guid,epoch,
                 document:twin,objectId:10016,positions:positionCount);
-            EstimateView.MaterialsRow Row()=>grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.PositionId==root&&
+            object Row()=>summaryHistory?grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.PositionId==root&&
+                r is {Kind:"pos",IsTransport:false,IsWork:false,HasKids:false,IsFact:false,MemberIds:[root]}):
+                grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.PositionId==root&&
                 !r.IsSub&&!r.IsSystemHeader&&!r.IsGroup&&!r.IsWork);
+            CostSummaryRow Canonical(double expected)=>SqlServerCostSummary.PreviewCell(summarySource!,[root],"m_uprice",
+                expected.ToString(CultureInfo.InvariantCulture)).Rows.Single(r=>r.Id==root);
+            string SummarySale(CostSummaryRow row)=>SummaryMoneyDisplay.Unit(row.UPrice,false,true).Text;
+            string SummaryAmount(CostSummaryRow row)=>Math.Abs(row.MSell)>=.005m?Money.Format(row.MSell):"";
+            bool SummaryNative(CostSummaryRow p,double expected)=>p is {SystemId:system,Qty:2m,Plan:52m,Fact:false,FactPrice:null,
+                Kids:false,Work:false,ProcurementIdentityKnown:true,NativeProcurementId:4290}&&p.UPrice==Money.FromDouble(expected)&&
+                p.NativeReadValues?.SalePair is {} raw&&SqlWriteValue.From(2d).MatchesNative(raw.Qty)&&
+                SqlWriteValue.From(expected).MatchesNative(raw.Price);
             bool Display(double expected)
             {
-                if(State("_materialsData") is not CostMaterialsData data)return false;
-                var row=Row();var p=data.Positions.Single(n=>n.Id==root);
+                if(summaryHistory)
+                {
+                    if(State(dataField) is not CostSummaryData sum||Row() is not EstimateView.SummaryRow shown)return false;
+                    var actual=sum.Rows.Single(r=>r.Id==root);var want=Canonical(expected);
+                    return SummaryNative(actual,expected)&&actual.MSell==want.MSell&&actual.MCost==want.MCost&&
+                        actual.ComponentCost==want.ComponentCost&&actual.UWcost==want.UWcost&&actual.UWsell==want.UWsell&&
+                        shown.PreviewSalePriceText==SummarySale(want)&&shown.ShownMoney.Value.MSellText==SummaryAmount(want)&&
+                        State("_estimate") is EstimateDocument parent&&sum.DocumentTotals==parent.Totals;
+                }
+                if(State(dataField) is not CostMaterialsData data)return false;
+                var row=(EstimateView.MaterialsRow)Row();var p=data.Positions.Single(n=>n.Id==root);
                 var value=MaterialsProjection.Position(p);
                 return ReferenceEquals(row.Source,p)&&p.Qty==2m&&p.Price==Money.FromDouble(expected)&&
                     p.Plan==52m&&p.Fact is null&&p.NativeProcurementId is >0&&
@@ -405,11 +450,13 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
                     row.PriceText==Money.Format(p.Price)&&row.PendingAmountText==Money.Format(value.Amount)&&
                     row.PendingPurchaseAmount==(value.CostSum is decimal cost?Money.Format(cost):"");
             }
-            var item=source.Positions.Single(p=>p.Id==root);
+            if(summaryHistory)Program.PumpUntil(()=>Failed()||Ready(),"mounted Summary ready for exact physical sale");
+            var item=source?.Positions.Single(p=>p.Id==root);
             bool Raw(string field,object? value)=>graph.Cells.TryGetValue(new(SqlWriteEntity.Position,root,field),out var actual)&&actual.MatchesNative(value);
             Need(Ready()&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&
-                ReferenceEquals(source,State("_materialsData"))&&initialCursor.IsSameCompletedCheckpoint((SqlWriteFeedCursor)State("_scopedCursor")!)&&
-                item is {SystemId:system,ParentId:null,IsAreaSummary:false,Work:false,Qty:2m,Price:152m,Plan:52m,Fact:null,NativeProcurementId:>0}&&
+                ReferenceEquals(summaryHistory?(object?)summarySource:source,State(dataField))&&initialCursor.IsSameCompletedCheckpoint((SqlWriteFeedCursor)State("_scopedCursor")!)&&
+                (summaryHistory?SummaryNative(summarySource!.Rows.Single(r=>r.Id==root),oldPrice):
+                    item is {SystemId:system,ParentId:null,IsAreaSummary:false,Work:false,Qty:2m,Price:152m,Plan:52m,Fact:null,NativeProcurementId:>0})&&
                 Raw("system_id",system)&&Raw("parent_id",null)&&Raw("stage_src",null)&&Raw("out_of_kp",false)&&
                 Raw("qty",2d)&&Raw("price",oldPrice)&&Raw("purchase_price",52d)&&Raw("formulas","{}")&&
                 !graph.Cells.Any(p=>p.Key.Entity==SqlWriteEntity.Position&&p.Key.Field is ("parent_id" or "stage_src")&&p.Value.MatchesNative(root))&&
@@ -422,15 +469,16 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
                 "exact native graph and selected raw price needed before gesture");
             var row=Row();
             var column=grid.Columns.Single(c=>c.Visibility==Visibility.Visible&&!c.IsReadOnly&&
-                (RuntimeInputBurstChecks.NativeField("Materials",c.SortMemberPath)=="price"||
-                 RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")=="price"));
+                (RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)=="price"||
+                 RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")=="price"));
             grid.ScrollIntoView(row,column);grid.UpdateLayout();
             var cell=ScopedEnterHarness.VisibleCell(grid,row,column);
-            Need(cell is not null&&Ready()&&ReferenceEquals(row.Source,item),"actual retained physical price cell unavailable");
+            Need(cell is not null&&Ready()&&(summaryHistory||row is EstimateView.MaterialsRow material&&ReferenceEquals(material.Source,item)),"actual retained physical price cell unavailable");
             using(var marker=new System.IO.FileStream(AttemptPath(),System.IO.FileMode.CreateNew,System.IO.FileAccess.Write,System.IO.FileShare.Read))
             {marker.Write(System.Text.Encoding.UTF8.GetBytes($"{DateTime.UtcNow:O} root={root} exact retained price; no replay"));marker.Flush(true);}
             var traceKeys=new[]{"estimate_scoped_financial_root_series_sparse","estimate_scoped_financial_root_history_sparse_exact",
-                "materials_scoped_financial_root_mixed_sparse","p0_native_full_fallback_enter","materials_scoped_native_full_read",
+                summaryHistory?"summary_scoped_financial_root_mixed_sparse":"materials_scoped_financial_root_mixed_sparse","p0_native_full_fallback_enter",
+                summaryHistory?"summary_open_totals_metadata_captured":"materials_scoped_native_full_read",
                 "estimate_scoped_financial_root_history_full_exact"};
             int[] Counts()
             {
@@ -438,14 +486,16 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
                     .SelectMany(System.IO.File.ReadLines).ToArray();
                 return traceKeys.Select(key=>traces.Count(s=>s.Contains(","+key+",",StringComparison.Ordinal))).ToArray();
             }
+            bool summaryCountersExact=true;
             void Window(string phase,DateTime begin,int[] start,double elapsed,bool forward)
             {
                 if(!historyMode)return;
                 var endUtc=DateTime.UtcNow;
                 var counts=Counts().Zip(start,(now,old)=>now-old).ToArray();
-                Console.WriteLine($"COMPANY_OWN_SALE_HISTORY_WINDOW mode={mode} phase={phase} utc_begin={begin:O} utc_end={endUtc:O} settle_ms={elapsed:F3} forward_sparse={counts[0]} history_sparse={counts[1]} materials_sparse={counts[2]} parent_full={counts[3]} materials_full={counts[4]} history_full={counts[5]}");
+                Console.WriteLine($"COMPANY_OWN_SALE_HISTORY_WINDOW mode={mode} phase={phase} utc_begin={begin:O} utc_end={endUtc:O} settle_ms={elapsed:F3} forward_sparse={counts[0]} history_sparse={counts[1]} {(summaryHistory?"summary_sparse":"materials_sparse")}={counts[2]} parent_full={counts[3]} {(summaryHistory?"summary_full":"materials_full")}={counts[4]} history_full={counts[5]}");
                 int[] expected=forward?[1,0,1,0,0,0]:historyFixed?[0,1,1,0,0,0]:[0,0,0,1,1,1];
-                Need(counts.SequenceEqual(expected),"actual selected history route counters differ; no replay");
+                if(summaryHistory)summaryCountersExact&=counts.SequenceEqual(expected);
+                else Need(counts.SequenceEqual(expected),"actual selected history route counters differ; no replay");
             }
             var traceStart=Counts();var traceUtc=DateTime.UtcNow;
             var settle=System.Diagnostics.Stopwatch.StartNew();
@@ -459,19 +509,27 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
             TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,input[1..]));
             Need(NumberText.Parse(editor!.Text)==Money.FromDouble(newPrice),"actual retained price editor changed input; no retry");
             clock.Restart();ScopedEnterHarness.Enter(grid);double enterMs=clock.Elapsed.TotalMilliseconds;
-            // The real CellTemplate displays PendingSaleText; PriceText is
-            // the clipboard/fit backing value and can remain the old native
-            // value until own receipt publication. Observe the actual bound
-            // sale and dependent sum in this same dispatcher turn.
+            // Observe the actual bound price/sum in the same dispatcher turn:
+            // Materials PendingSaleText/PendingAmountText, Summary
+            // PreviewSalePriceText/ShownMoney.Value.MSellText. The backing
+            // editor or clipboard value can remain old until own publication.
             var painted=Row();
-            var expectedSale=Money.Format(Money.FromDouble(newPrice));
-            var expectedAmount=Money.Format(MaterialsProjection.Position(item with {Price=Money.FromDouble(newPrice)}).Amount);
-            bool immediate=painted.PendingSaleText==expectedSale&&painted.PendingAmountText==expectedAmount;
+            var desiredSummary=summaryHistory?Canonical(newPrice):null;
+            var expectedSale=summaryHistory?SummarySale(desiredSummary!):Money.Format(Money.FromDouble(newPrice));
+            var expectedAmount=summaryHistory?SummaryAmount(desiredSummary!):
+                Money.Format(MaterialsProjection.Position(item! with {Price=Money.FromDouble(newPrice)}).Amount);
+            var (backingSale,visibleSale,visibleAmount)=painted switch
+            {
+                EstimateView.SummaryRow sr=>(sr.PriceUnitText,sr.PreviewSalePriceText,sr.ShownMoney.Value.MSellText),
+                EstimateView.MaterialsRow mr=>(mr.PriceText,mr.PendingSaleText,mr.PendingAmountText),
+                _=>throw new InvalidOperationException("unexpected physical row")
+            };
+            bool immediate=visibleSale==expectedSale&&visibleAmount==expectedAmount;
             var accepted=(Member(State("_scopedCellBurst"),"Accepted") as IEnumerable)?.Cast<object>()
                 .SingleOrDefault(e=>Equals(Member(e,"Id"),root)&&Equals(Member(e,"Field"),"price"));
             bool beforeAck=accepted is not null&&Member(accepted,"Completion") is Task {IsCompleted:false}&&
                 Member(accepted,"ConfirmedReceipt") is null;
-            Console.WriteLine($"COMPANY_CLEAN_INPUT_PAINT backing_sale='{painted.PriceText}' visible_sale='{painted.PendingSaleText}' expected_sale='{expectedSale}' visible_amount='{painted.PendingAmountText}' expected_amount='{expectedAmount}' pending_write={page.HasUnsettledCacheWrites} own_history={History("_scopedUndo").Length} accepted_before_ack={beforeAck} immediate={immediate}");
+            Console.WriteLine($"COMPANY_CLEAN_INPUT_PAINT backing_sale='{backingSale}' visible_sale='{visibleSale}' expected_sale='{expectedSale}' visible_amount='{visibleAmount}' expected_amount='{expectedAmount}' pending_write={page.HasUnsettledCacheWrites} own_history={History("_scopedUndo").Length} accepted_before_ack={beforeAck} immediate={immediate}");
             Program.PumpUntil(()=>Failed()||Ready()&&History("_scopedUndo").Length==1,"retained company own sale terminal");
             Need(Ready()&&History("_scopedUndo").Length==1&&History("_scopedRedo").Length==0,"retained sale unresolved; no retry");
             Window("forward",traceUtc,traceStart,settle.Elapsed.TotalMilliseconds,true);
@@ -520,6 +578,7 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
             }
             HistoryStep(true,2,"undo");
             if(historyMode){HistoryStep(false,3,"redo");HistoryStep(true,4,"undo_final");}
+            Need(summaryCountersExact,"actual Summary selected history route counters differ; exact own native Undo already restored; no replay");
             Need(immediate,"retained price was not painted immediately; exact own native Undo already restored");
             Console.WriteLine($"PASS COMPANY_CLEAN_INPUT real_editor=True immediate=True exact_native_restore=True journal={own.Count}");
         }
