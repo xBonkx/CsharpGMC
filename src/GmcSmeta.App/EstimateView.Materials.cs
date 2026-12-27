@@ -3175,7 +3175,7 @@ public partial class EstimateView
         var contract = _contractId;
         GridSortMenu.ShowGrouping(button, modes, _materialsMode,
             () => !_detached && _contractId == contract && _visibleEstimateMode == "materials",
-            key => MaterialsSetView(key, _checkedMaterialsOpening?.Choice?.Sort ?? _materialsSort),
+            key => MaterialsSetView(key, LatestMaterialsViewChoice().Sort),
             () => MaterialsSetView("kp", "kp"),
             () => MaterialsSetNestedExpanded(false),
             () => MaterialsSetNestedExpanded(true));
@@ -3197,7 +3197,7 @@ public partial class EstimateView
         var contract = _contractId;
         GridSortMenu.Show(button, sorts, _materialsSort, "kp",
             () => !_detached && _contractId == contract && _visibleEstimateMode == "materials",
-            key => MaterialsSetView(_checkedMaterialsOpening?.Choice?.Mode ?? _materialsMode, key), frozenOrder: true);
+            key => MaterialsSetView(LatestMaterialsViewChoice().Mode, key), frozenOrder: true);
     }
 
     private void MaterialsColor_Click(object sender, RoutedEventArgs e)

@@ -209,6 +209,30 @@ public partial class EstimateView
     private MaterialsVisibleRows DisplayedMaterialsIndex => ActiveSupplierMaterialDisplay?.Active?.Index??_materialsVisibleRows;
 
     private readonly GridSearchRequestSlot _materialsViewProjection = new();
+    private sealed record RequestedMaterialsView(MaterialsProjectionOptions Options,Func<bool> Current);
+    private RequestedMaterialsView? _requestedMaterialsView;
+
+    // Grouping and sorting are independent user choices. Compose the other
+    // axis from this owner's still-current desired pair, not from an older
+    // frame that the detached worker has not published yet.
+    private (string Mode,string Sort) LatestMaterialsViewChoice()
+    {
+        if (!_detached && _visibleEstimateMode=="materials")
+        {
+            if (_materialsLoading && _materialsData is null && _materialsBuilt.Count==0 &&
+                _checkedMaterialsOpening is {Source:not null,Choice:{} cold} opening &&
+                opening.Version==_materialsLoadVersion && !opening.Token.IsCancellationRequested &&
+                opening.Current() && ReferenceEquals(MaterialsGrid?.ItemsSource,opening.Source))
+                return (cold.Mode,cold.Sort);
+            if (_deferredMaterialsView is {} deferred && DeferredMaterialsViewCurrent(deferred))
+                return (deferred.Mode,deferred.Sort);
+            if (_requestedMaterialsView is {} requested && requested.Current())
+                return (requested.Options.Mode,requested.Options.Sort);
+        }
+        // The published mode, frozen order and toolbar styling are unchanged
+        // until their existing projection really publishes.
+        return (_materialsMode,_materialsSort);
+    }
 
     // The full canonical hierarchy already exists. Rapid changes while its
     // native read is pending supersede only the cold filter, not the table.
@@ -245,7 +269,11 @@ public partial class EstimateView
     private void CancelMaterialsViewProjection()
     {
         if (!_materialsViewProjection.IsPending) return;
+        var requested=_requestedMaterialsView;
         _materialsViewProjection.Cancel();
+        // Cancel invalidates before invoking callbacks; never erase a newer
+        // choice installed reentrantly by one of those callbacks.
+        if (ReferenceEquals(_requestedMaterialsView,requested)) _requestedMaterialsView=null;
         if (!_detached) UpdateUndoButtons();
     }
 
@@ -345,6 +373,18 @@ public partial class EstimateView
         var regroup = mode is ("same" or "sup_same") && SettledRows();
         using var request = _materialsViewProjection.Begin();
         var token = request.Token;
+        bool Obsolete() => !CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
+            orderVersion != _materialsOrderVersion ||
+            revision != _materialsRevision || serverRevision != _serverRevision ||
+            options.Contract != _contractId || !ReferenceEquals(data, _materialsData) ||
+            !MayPrepare();
+        var visit=_materialsFeedVisit;
+        var session=_scopedSession;
+        var nonce=_scopedReadNonce;
+        var requested=new RequestedMaterialsView(options,()=>!Obsolete() &&
+            !_detached && _visibleEstimateMode=="materials" && visit==_materialsFeedVisit &&
+            session==_scopedSession && nonce==_scopedReadNonce);
+        if (request.IsCurrent) _requestedMaterialsView=requested;
         try
         {
             UpdateUndoButtons();
@@ -356,11 +396,6 @@ public partial class EstimateView
             var (prepared,display) = await Task.Run(() => (
                 PrepareMaterialsProjection(data, options, token,previousCounts:previousCounts,regroupPublished:regroup),
                 supplier is not null && image is not null && displayOptions is not null ? supplier.Prepare(image,displayOptions,token):null),token);
-            bool Obsolete() => !CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
-                orderVersion != _materialsOrderVersion ||
-                revision != _materialsRevision || serverRevision != _serverRevision ||
-                options.Contract != _contractId || !ReferenceEquals(data, _materialsData) ||
-                !MayPrepare();
             if (Obsolete()) return;
             if (regroup && !SettledRows())
             {
@@ -400,6 +435,8 @@ public partial class EstimateView
         }
         finally
         {
+            // A superseded worker can finish after the next request begins.
+            if (ReferenceEquals(_requestedMaterialsView,requested)) _requestedMaterialsView=null;
             if (request.IsCurrent)
             {
                 request.Dispose();

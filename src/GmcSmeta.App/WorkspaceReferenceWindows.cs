@@ -112,7 +112,7 @@ public sealed partial class CompanyWindow : Window
         WorkspaceWindowUi.StyleButton(chooseLogo,icon:"IconLabelUpload");
         var clearLogo=WorkspaceWindowUi.Button("Убрать",(_,_) =>
         {
-            if(_ownedCompanies is not null && !CanEditCompanyLogo()) return;
+            if(!CanClearLogo()) { UpdateContactActions(); return; }
             _logo=null; _logoView.Source=null; _dirty=true; UpdateContactActions();
         });
         WorkspaceWindowUi.StyleButton(clearLogo,icon:"IconLabelX");

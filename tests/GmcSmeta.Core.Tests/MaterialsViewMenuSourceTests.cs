@@ -132,6 +132,51 @@ public sealed class MaterialsViewMenuSourceTests
     }
 
     [Fact]
+    public void IndependentToolbarAxesUseOnlyTheCurrentRequestedPair()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var menu = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.cs"));
+        Assert.Contains("key => MaterialsSetView(key, LatestMaterialsViewChoice().Sort)", menu);
+        Assert.Contains("key => MaterialsSetView(LatestMaterialsViewChoice().Mode, key)", menu);
+        var source = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.Projection.cs"));
+        var chooser = source[source.IndexOf("private (string Mode,string Sort) LatestMaterialsViewChoice()", StringComparison.Ordinal)..
+            source.IndexOf("private async Task<bool> PrepareLatestOpeningMaterialsFilterAsync", StringComparison.Ordinal)];
+        foreach (var guard in new[] {"opening.Version==_materialsLoadVersion", "!opening.Token.IsCancellationRequested",
+            "opening.Current()", "ReferenceEquals(MaterialsGrid?.ItemsSource,opening.Source)",
+            "DeferredMaterialsViewCurrent(deferred)", "requested.Current()", "return (_materialsMode,_materialsSort);"})
+            Assert.Contains(guard, chooser);
+        Assert.DoesNotContain("_materialsMode =", chooser);
+        Assert.DoesNotContain("_materialsSort =", chooser);
+        var start=source.IndexOf("private async Task RequestMaterialsViewProjectionAsync",StringComparison.Ordinal);
+        var end=source.IndexOf("private readonly GridSearchRequestSlot _materialsSearchProjection",start,StringComparison.Ordinal);
+        var worker=source[start..end];
+        var begin=worker.IndexOf("using var request = _materialsViewProjection.Begin();",StringComparison.Ordinal);
+        var desired=worker.IndexOf("if (request.IsCurrent) _requestedMaterialsView=requested;",StringComparison.Ordinal);
+        var awaitWork=worker.IndexOf("await Task.Run",StringComparison.Ordinal);
+        var publish=worker.IndexOf("_materialsMode = options.Mode;",StringComparison.Ordinal);
+        Assert.True(begin>=0&&desired>begin&&awaitWork>desired&&publish>awaitWork);
+        foreach (var guard in new[] {"()=>!Obsolete()", "!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection)",
+            "orderVersion != _materialsOrderVersion", "revision != _materialsRevision", "serverRevision != _serverRevision",
+            "!ReferenceEquals(data, _materialsData)", "!MayPrepare()", "visit==_materialsFeedVisit",
+            "session==_scopedSession", "nonce==_scopedReadNonce"})
+            Assert.Contains(guard, worker);
+        Assert.Contains("if (Obsolete()) return;", worker[..publish]);
+        // Both explicit cancel and only that worker's finally retire its
+        // exact desired options, not a newer request from another click.
+        var retire="if (ReferenceEquals(_requestedMaterialsView,requested)) _requestedMaterialsView=null;";
+        Assert.Contains(retire,worker[worker.IndexOf("finally",StringComparison.Ordinal)..]);
+        var cancelStart=source.IndexOf("private void CancelMaterialsViewProjection()",StringComparison.Ordinal);
+        var cancel=source[cancelStart..source.IndexOf("private sealed record DeferredMaterialsView",cancelStart,StringComparison.Ordinal)];
+        Assert.Contains("var requested=_requestedMaterialsView;",cancel);
+        Assert.Contains("_materialsViewProjection.Cancel();",cancel);
+        Assert.Contains(retire,cancel);
+    }
+
+    [Fact]
     public void MaterialsRefreshDoesNotReviveAnAnchorMissingFromTheOldView()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
