@@ -1164,11 +1164,13 @@ public partial class EstimateView
         lease.Burst.SupersededOwnRead=lease;
         _reloadCancellation=null;
         _refreshing=false;
-        if (keepRead) return true; // SQL continues; no second SELECT just for BeginningEdit.
+        if (keepRead)
+        { TraceRequiredReadback("input_keeps_quantity_read",forced:true); return true; } // SQL continues; no second SELECT just for BeginningEdit.
         _reloadGate.NextRequest();
         _inputReadback=null;
         lease.Cancellation=lease.Read.CancelAsync();
         _reloadTimer.Start();
+        TraceRequiredReadback("input_supersedes_read",forced:true);
         return true;
     }
 
@@ -2046,6 +2048,7 @@ public partial class EstimateView
             _scopedWritePending = false;
             _saveAwaitingReadback = true;
             Interlocked.Decrement(ref _pendingWrites);
+            TraceRequiredReadback("collector_terminal");
             if (QuietTotalsPreview || CurrentHeaderPreview is not null) SyncTotalsEditAvailability();
             else SetStatus(_saveError ?? "Ячейки записаны · ожидается сверка…", _saveError is not null);
             _reloadTimer.Stop();

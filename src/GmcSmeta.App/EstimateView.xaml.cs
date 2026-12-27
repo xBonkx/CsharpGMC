@@ -1922,11 +1922,13 @@ public partial class EstimateView : UserControl
         if (_detached && !HasUnsettledCacheWrites) { _reloadAfterAttach = true; return; }
         // The in-flight quantity reader already owns this automatic check.
         // On completion it either publishes, or schedules the full current FIFO.
-        if (FinishingQuantityRead is {} reading && _reloadGate.IsLatest(reading.Request)) return;
+        if (FinishingQuantityRead is {} reading && _reloadGate.IsLatest(reading.Request))
+        { TraceRequiredReadback("timer_joins_quantity",coalesce:true); return; }
         if (_refreshing || _reloadCancellation is not null || Volatile.Read(ref _pendingWrites) > 0 ||
             _scopedWritePending || DraftDeleteConfirmationOpen || _stageCellConfirmation is not null || _moveOwnedReadback)
         {
             // The request is retained, but do not spin the dispatcher or start a second SQL read.
+            TraceRequiredReadback("timer_busy",coalesce:true);
             _reloadTimer.Defer();
             return;
         }
@@ -1935,9 +1937,11 @@ public partial class EstimateView : UserControl
                 ? !TryFinishScopedEstimateEditorForReadback()
                 : HasActiveEstimateEdit() || Keyboard.FocusedElement is TextBox editor && IsInside(editor, EstimateGrid)))
         {
+            TraceRequiredReadback("timer_editor",coalesce:true);
             _reloadTimer.Defer();
             return;
         }
+        TraceRequiredReadback("timer_dispatch");
         await ReloadDocumentAsync();
     }
 
@@ -1986,6 +1990,8 @@ public partial class EstimateView : UserControl
         }
         using var operation = StartupTrace.BeginOperation();
         var request = _reloadGate.NextRequest();
+        var traceMandatoryRead=RequiredReadbackTraceEnabled;
+        TraceRequiredReadback("reload_start",forced:traceMandatoryRead);
         ClearInitialEstimateViewport();
         var visit = _scopedEstimateVisit;
         // The constructor may start loading before the first visibility
@@ -2018,6 +2024,7 @@ public partial class EstimateView : UserControl
                 (HasActiveEstimateEdit() &&
                     (!ScopedEstimateEditorReadbackPending || !TryFinishScopedEstimateEditorForReadback())))
             {
+                TraceRequiredReadback("reload_preflight_defer",forced:traceMandatoryRead);
                 _reloadTimer.Defer(); // The current editor or writer still owns the data.
                 return;
             }
@@ -2038,12 +2045,14 @@ public partial class EstimateView : UserControl
             {
                 var scopedNonce = _scopedReadNonce;
                 var mayContinueInput = prefetchedScoped is null && !ownedMoveReadback && _scopedUnresolved is null;
-                if (scopedNonce is not null && !await ReconcileScopedFinancialAsync(scopedNonce, visit)) return;
+                if (scopedNonce is not null && !await ReconcileScopedFinancialAsync(scopedNonce, visit))
+                { TraceRequiredReadback("reconcile_refused",forced:traceMandatoryRead); return; }
                 token.ThrowIfCancellationRequested();
                 var scopedDisplayed = _scopedCursor;
                 var scopedObserved = _scopedFeedCursor;
                 var cellReadback = scopedNonce is null ? null : CaptureCellReadback();
                 var attachFloor = _scopedAttachFloor;
+                TraceRequiredReadback(cellReadback is null?"capture_no_cells":"capture_cells",forced:traceMandatoryRead);
                 var opening = prepareInitialRows && scopedNonce is not null && prefetchedScoped is null
                     ? new TaskCompletionSource<(EstimateDocument, DocRow, SqlWriteFeedCursor)>(
                         TaskCreationOptions.RunContinuationsAsynchronously) : null;
@@ -2315,6 +2324,7 @@ public partial class EstimateView : UserControl
                 // Join both branches even on failure. No partial data or cursor enters the live grid.
                 await Task.WhenAll(readTask, PrepareOpeningAsync());
                 var loaded = await readTask;
+                TraceRequiredReadback("worker_ready",forced:traceMandatoryRead);
                 if (!ReferenceEquals(preparedDocument, loaded.Estimate)) (initialRows, initialProjection) = (null, null);
 
                 // Scoped Pilot-only test seam. SQL resources are already released.
@@ -2332,7 +2342,8 @@ public partial class EstimateView : UserControl
                 if (ReferenceEquals(_inputReadback,ownInputRead)) _inputReadback=null;
                 if (ownInputRead is {} quantityRead && ReferenceEquals(quantityRead,finishingQuantityRead))
                 {
-                    if (!_reloadGate.IsLatest(request)) return;
+                    if (!_reloadGate.IsLatest(request))
+                    { TraceRequiredReadback("quantity_owner_superseded",forced:traceMandatoryRead); return; }
                     _reloadCancellation=cancellation;
                     _refreshing=true;
                     // If the user actually submitted a second edit, only a new
@@ -2341,6 +2352,7 @@ public partial class EstimateView : UserControl
                         !CanContinueInputReadback(request,cancellation,quantityRead.Burst) ||
                         !TryFinishScopedEstimateEditorForReadback())
                     {
+                        TraceRequiredReadback("quantity_prefix_changed",forced:traceMandatoryRead);
                         _reloadTimer.Start();
                         return;
                     }
@@ -2358,6 +2370,7 @@ public partial class EstimateView : UserControl
                     HasNestedCacheActivity || HasActiveEstimateEdit() || HasActiveCostGridEdit())) return;
                 if (HasActiveEstimateEdit() || HasActiveCostGridEdit())
                 {
+                    TraceRequiredReadback("publication_editor_active",forced:traceMandatoryRead);
                     if (_reloadGate.IsLatest(request)) _reloadTimer.Start();
                     return;
                 }
@@ -2370,18 +2383,21 @@ public partial class EstimateView : UserControl
                         localRevisionAtStart, _serverRevision, loaded.Revision);
                 if (!canApply)
                 {
+                    TraceRequiredReadback("publication_gate_refused",forced:traceMandatoryRead);
                     // Throttle a refused snapshot; its own read completion is not progress.
                     if (_reloadGate.IsLatest(request))
                         _reloadTimer.Defer(wakeOnProgress: false);
                     return;
                 }
 
-                if (scopedNonce != _scopedReadNonce) return;
+                if (scopedNonce != _scopedReadNonce)
+                { TraceRequiredReadback("publication_nonce_changed",forced:traceMandatoryRead); return; }
                 if (scopedNonce is not null)
                 {
                     if (!ReferenceEquals(scopedDisplayed, _scopedCursor) ||
                         !ReferenceEquals(scopedObserved, _scopedFeedCursor) ||
-                        !ReferenceEquals(attachFloor, _scopedAttachFloor)) return;
+                        !ReferenceEquals(attachFloor, _scopedAttachFloor))
+                    { TraceRequiredReadback("publication_cursor_changed",forced:traceMandatoryRead); return; }
                     if (loaded.ScopedCursor is not { IsPartial: false } candidate ||
                         (attachFloor is not null && !candidate.IsCompletedContinuationOf(attachFloor)) ||
                         (scopedDisplayed is not null && !candidate.IsCompletedContinuationOf(scopedDisplayed)) ||
@@ -2391,6 +2407,7 @@ public partial class EstimateView : UserControl
 
                 if (loaded.Estimate is null)
                 {
+                    TraceRequiredReadback("publication_no_document",forced:traceMandatoryRead);
                     // Recheck local state after await: an edit, pending focus,
                     // nested operation or newer revision may have appeared.
                     if (CanReusePublishedEstimate(loaded.Revision) &&
@@ -2411,6 +2428,7 @@ public partial class EstimateView : UserControl
                 // BeginningEdit, including callbacks before SetDocument binds rows.
                 if (HasActiveEstimateEdit() || HasActiveCostGridEdit())
                 {
+                    TraceRequiredReadback("publication_editor_active",forced:traceMandatoryRead);
                     if (_reloadGate.IsLatest(request)) _reloadTimer.Start();
                     return;
                 }
@@ -2496,6 +2514,7 @@ public partial class EstimateView : UserControl
                         (prefetchedScoped is null || visit == _scopedEstimateVisit)) return true;
                     // If no replacement request owns the gate, preserve the
                     // authoritative reload on this owner, including on reattach.
+                    TraceRequiredReadback("publication_owner_not_current",forced:traceMandatoryRead);
                     if (_reloadGate.IsLatest(request)) RetryEstimatePublication();
                     return false;
                 }
@@ -2518,6 +2537,7 @@ public partial class EstimateView : UserControl
                 StartupTrace.Mark("estimate_publish_end");
                 if (!rowsPublished)
                 {
+                    TraceRequiredReadback("publication_rows_refused",forced:traceMandatoryRead);
                     // The row projection did not publish. Do not clear any
                     // pending receipt, resume the queue or advertise readiness.
                     if (_reloadGate.IsLatest(request)) RetryEstimatePublication();
@@ -2564,6 +2584,7 @@ public partial class EstimateView : UserControl
                 if (!PublicationCurrent()) return;
                 if (loaded.ScopedCursor is not null && !VerifyScopedFinancialReadback(loaded, scopedContinuation))
                 {
+                    TraceRequiredReadback("publication_receipt_refused",forced:traceMandatoryRead);
                     if (_reloadGate.IsLatest(request) && !token.IsCancellationRequested) WarnKpPriceReadback();
                     return;
                 }
@@ -2580,6 +2601,7 @@ public partial class EstimateView : UserControl
                 if (!PublicationCurrent()) return;
                 _saveAwaitingReadback = false;
                 _saveError = null;
+                TraceRequiredReadback("publication_settled",forced:traceMandatoryRead);
                 if (_inlineStagesOn) RefreshInlineStagesSelectionButtons();
                 SelectPositionFromSearch();
                 if (!PublicationCurrent()) return;
@@ -2615,10 +2637,13 @@ public partial class EstimateView : UserControl
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
+                TraceRequiredReadback("worker_canceled",forced:traceMandatoryRead);
                 // Navigation or a newer reload superseded this snapshot.
             }
             catch (Exception ex)
             {
+                TraceRequiredReadback((_reloadGate.IsLatest(request)&&!token.IsCancellationRequested?"worker_exception_current_":"worker_exception_stale_")+ex.GetType().Name,
+                    forced:traceMandatoryRead);
                 if (_reloadGate.IsLatest(request) && !token.IsCancellationRequested)
                 {
                     // A read failure during a borrowed text editor is not a
@@ -2667,6 +2692,7 @@ public partial class EstimateView : UserControl
             if (acquired) _reloadLock.Release();
             FinishDeferredFinancialReadback(request,token);
             if (_reloadCancellation is null) _reloadTimer.Wake();
+            TraceRequiredReadback("reload_finally",forced:traceMandatoryRead);
         }
 
         // Only a fully published, exact own readback can move the shell.

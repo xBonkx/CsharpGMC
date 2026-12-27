@@ -134,6 +134,8 @@ public partial class EstimateView
             ReferenceEquals(displayedHistory?.LinkedPriceSeries,historicalSeries) && ReferenceEquals(historicalBurst.Cursor,requiredDisplayed) &&
             ReferenceEquals(displayedHistory!.Cursor,requiredDisplayed) && _scopedConfirmedReadback is null && CompleteLinkedPriceReceipts(historicalBurst)
             ? historicalBurst.Accepted.Select(a=>((SqlFinancialGraphCommand)a.Command.Adapter,a.ConfirmedReceipt!)).ToArray() : null;
+        var traceRequiredNative=RequiredReadbackTraceEnabled;
+        if(traceRequiredNative)StartupTrace.Mark("p0_native_capture_"+(sparse?.FinancialRootOriginal is not null?"financial_root":sparse is not null?"cells":"full"));
         var capturedCost=CaptureAddressedCostRead(sparse,displayedFinancial,requiredDisplayed);
         if(_scopedCellBurst is {AddressedPurchaseLane:true,CostTabOwner:not null})StartupTrace.Mark(capturedCost is not null?"addressed_cost_capture_exact":"addressed_cost_capture_refused");
         if(_scopedCellBurst is {FinancialRootBasis:not null,CostTabOwner:not null})
@@ -234,6 +236,8 @@ public partial class EstimateView
         }
         Task<EstimateLoad> Snapshot() => SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
         {
+            using var traceRequiredNativeDuration=traceRequiredNative?StartupTrace.MeasureElapsed("p0_native_snapshot_worker"):null;
+            if(traceRequiredNative)StartupTrace.Mark("p0_native_snapshot_enter");
             // Even a confirmed no-op cell has native evidence to reconcile.
             // Never replace that mandatory projection with a cursor-only hit.
             var cachedBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed, requiredObserved) ?? _scopedLaunchCursor;
@@ -260,6 +264,7 @@ public partial class EstimateView
                 probeKinds: checkOrdinaryWork ? capturedOrdinaryWork!.Kinds : checkWorkHistory ? capturedWorkHistory!.Kinds : checkMarkup ? markupReadbackKinds : mayReuse || checkCells ? probeKinds : null,
                 retainedDisplayed: requiredDisplayed,sealLinkedRead:possibleRestCopyRead);
             var cursor = checkpoint.Cursor;
+            if(traceRequiredNative)StartupTrace.Mark("p0_native_checkpoint_ready");
             // A full read (including a fallback after lost feed history) must
             // not regress the last observed cursor merely because reuse is off.
             if (cursor.IsPartial ||
@@ -454,8 +459,10 @@ public partial class EstimateView
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 checkpoint.Window is {} rootPage)
             {
+                if(traceRequiredNative)StartupTrace.Mark("p0_native_root_verify_start");
                 financialRootRead=ReadOwnFinancialRootReadback(conn,tx,nonce,_contractId,rootFloor,rootPage,cursor,
                     rootRead,rootBasis,literalSession,ct);
+                if(traceRequiredNative)StartupTrace.Mark(financialRootRead is null?"p0_native_root_verify_refused":"p0_native_root_verify_exact");
                 if(financialRootRead is {} verified && TryProjectOwnFinancialRootRead(conn,tx,nonce,_contractId,rootFloor,cursor,
                     rootRead,displayedIdentity,rootBasis,verified,ct) is {} projected)
                 {
@@ -466,6 +473,7 @@ public partial class EstimateView
                         addressedCost is not null?"financial_root_cost_prepared_exact":"financial_root_cost_prepared_refused");
                     StartupTrace.Mark("estimate_scoped_financial_root_series_sparse");
                 }
+                else if(traceRequiredNative)StartupTrace.Mark("p0_native_root_projection_refused");
             }
             bool addressedHistory=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsAddressedPurchase:true} historyAdapter} priorHistory &&
                 sparse?.Writes is [(var historyWrite,var historyReceipt)] && ReferenceEquals(historyWrite,historyAdapter) && ReferenceEquals(historyReceipt,priorHistory.Receipt);
@@ -545,6 +553,7 @@ public partial class EstimateView
             }
             if (document is null)
             {
+                if(traceRequiredNative)StartupTrace.Mark("p0_native_full_fallback_enter");
                 var openingSales=!checkpoint.HistoryLost?SqlOrdinarySaleOpening.Begin(tx,_contractId,nonce,cursor,ordinaryHint):null;
                 (document, metadata) = EstimateReader.ReadSqlDocumentAsync(conn, _contractId, ct, tx,
                     includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true, saleRead:saleRead,
@@ -554,6 +563,7 @@ public partial class EstimateView
             }
             else
                 metadata ??= Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx); // sparse rows don't carry a header
+            if(traceRequiredNative)StartupTrace.Mark("p0_native_document_ready");
             if (metadata is null) throw new InvalidOperationException("Документ удалён или недоступен.");
             // Diagnostic only: distinguish the DTO/early frame from the
             // authoritative native editor/receipt capabilities of this first read.
@@ -1409,7 +1419,8 @@ public partial class EstimateView
             if(enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind))
                 CaptureOrdinaryOpeningRootMoney(document,metadata,cursor,cells,identityCells,nonce,ct);
             using var nativeAreaTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_result_area") : null;
-            return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            if(traceRequiredNative)StartupTrace.Mark("p0_native_result_build");
+            var result = new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, stageParent, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
                 PositionInsertOriginals: positionInserts,FirstSectionOriginal: firstSectionOriginal,CreatedPosition: createdPosition,ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
@@ -1438,6 +1449,8 @@ public partial class EstimateView
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
                     ordinaryKp: metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false },
                     pendingReadback, areaUndo, areaRedo, areaExpand, literalSession, ct));
+            if(traceRequiredNative)StartupTrace.Mark("p0_native_result_ready");
+            return result;
         }, token);
     }
 
@@ -2459,6 +2472,7 @@ public partial class EstimateView
 
     private bool VerifyScopedFinancialReadback(EstimateLoad loaded, bool scopedContinuation)
     {
+        TraceRequiredReadback(scopedContinuation?"verify_enter_continuation":"verify_enter_discontinuity");
         PublishScopedAreaReadback(loaded.Area);
         bool CurrentGroupProof(SummaryGroupReceiptProof proof)=>scopedContinuation && ReferenceEquals(proof.Cursor,loaded.ScopedCursor) &&
             proof.Owner==loaded.StructureIdentity && proof.Session==_scopedSession && proof.Nonce==_scopedReadNonce &&
@@ -2492,6 +2506,7 @@ public partial class EstimateView
                               ReferenceEquals(cell.Receipt,loaded.VerifiedNumberBeforeText) || ReferenceEquals(cell.Receipt,loaded.VerifiedNoteBeforeText) ||
                               exactSummaryGroups && cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} ||
                               loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt)));
+            TraceRequiredReadback(matches?"verify_fifo_exact":"verify_fifo_refused",forced:true);
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;
             if (!matches)
@@ -2500,11 +2515,16 @@ public partial class EstimateView
         if (_scopedStageReadbacks.Count != 0)
         {
             var matches = scopedContinuation && loaded.StageBurstReadback == true;
+            TraceRequiredReadback(matches?"verify_stages_exact":"verify_stages_refused",forced:true);
             _scopedStageReadbacks.Clear();
             if (!matches)
                 return RejectScopedHistoryReadback("Записи этапов подтверждены журналом, но текущие данные отличаются. Обновите документ.");
         }
         if (_scopedConfirmedReadback is not { } pending) return true;
+        TraceRequiredReadback("verify_single_"+pending.Command.Adapter.GetType().Name,forced:true);
+        if(pending.Command.Adapter is SqlPurchasePriceKeyCommand {RequiresOwnedSummaryWorkJournalProof:true})
+            TraceRequiredReadback(loaded.SummaryIndependentWorkReadbackOperation==pending.Receipt.OperationId?
+                "verify_summary_work_native_exact":"verify_summary_work_native_missing",forced:true);
         if (pending.Command.Adapter is SqlAreaBySystemCommand)
         {
             _scopedConfirmedReadback = null;
@@ -2624,6 +2644,7 @@ public partial class EstimateView
     {
         // Do not offer an inverse of a superseded or unproved publication.
         // An unrelated peer edit that leaves all our targets intact is not a barrier.
+        TraceRequiredReadback("verify_history_rejected",forced:true);
         if (clearHistory) ClearScopedEstimateHistory();
         _saveError = message;
         _saveAwaitingReadback = true;
