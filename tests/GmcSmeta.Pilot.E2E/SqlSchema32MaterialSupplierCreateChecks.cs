@@ -6,7 +6,7 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
 {
     internal static bool Enabled => Environment.GetEnvironmentVariable("GMC_S01_MATERIAL_SUPPLIER_CREATE_FIXTURE") == "1";
 
-    internal static string Run(string cs, string nonce)
+    internal static string Run(string cs, string nonce, CompanySeed companySeed)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
@@ -56,7 +56,7 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         if (Environment.GetEnvironmentVariable("GMC_S01_MATERIAL_SUPPLIER_COMPANY_ONLY") == "1")
         {
             Check(basis.Item1.MaterialCompanyId is null, "Ordinary fixture cannot borrow company authority.");
-            try { CompanyFirstBatchCheck(cs,nonce,basis.Item2); }
+            try { CompanyFirstBatchCheck(cs,nonce,basis.Item2,companySeed); }
             catch (SqlException error)
             {
                 Console.WriteLine($"FAIL company fixture SQL number={error.Number} state={error.State} line={error.LineNumber}");
@@ -66,7 +66,7 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         }
         WideFirstSummaryCheck(cs,nonce,contract,basis.Item1.SystemId,basis.Item2);
         Check(basis.Item1.MaterialCompanyId is null, "Ordinary fixture cannot borrow company authority.");
-        CompanyFirstBatchCheck(cs,nonce,basis.Item2);
+        CompanyFirstBatchCheck(cs,nonce,basis.Item2,companySeed);
         var newName = "Поставщик S01 " + Guid.NewGuid().ToString("N");
         SqlMaterialSupplierCreateCommand Typed(string name) =>
             SqlMaterialSupplierCreateCommand.CreateByName(nonce, basis.Item1, name, Guid.NewGuid(), owner);
@@ -201,15 +201,15 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
     }
 
     // Dedicated disposable company fixture, not a change to any existing KP.
-    private static void CompanyFirstBatchCheck(string cs, string nonce, SqlSupplierChoice choice)
+    internal sealed record CompanySeed(long Company,long Other,long Doc,long System,long A,long B,long Peer,
+        long BlockedDoc,long BlockedSystem,long BlockedA,long BlockedB,long ExistingDoc,long ExistingA,long ExistingB);
+
+    // Only the fresh synthetic fixture installer can seed real business rows.
+    // All operations after guard installation use the registered typed writer.
+    internal static CompanySeed SeedCompanyBeforeGuards(SqlConnection conn,SqlTransaction tx,string nonce)
     {
-        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
-        using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
-        long company,other,doc,linked,system,a,b,peer,objectId;
-        using (var setup=conn.BeginTransaction())
-        {
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,setup,nonce);
-            using var seed=new SqlCommand("""
+        SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+        using var seed=new SqlCommand("""
                 INSERT dbo.companies(name) VALUES(N'S1 first supplier company');
                 DECLARE @company bigint=CONVERT(bigint,SCOPE_IDENTITY());
                 INSERT dbo.companies(name) VALUES(N'S1 first supplier foreign company');
@@ -234,19 +234,44 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
                 INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
                     source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
                     pnr_amount,transport_note,locked,locked_by,company_id,agreement_id,annex_number)
-                VALUES(@object,N'kp',N'S1 incoming base fixture',N'',N'',N'',22,0,0,N'',N'',0,SYSUTCDATETIME(),N'sum',0,N'',N'volumes',0,N'kp',N'',0,N'',0,N'',@company,NULL,N'');
-                SELECT @company,@other,@doc,CONVERT(bigint,SCOPE_IDENTITY()),@sys,@a,@b,@peer,@object;
-                """,conn,setup);
-            using(var r=seed.ExecuteReader())
-            {
-                Check(r.Read(),"Company fixture seed missing.");
-                company=SqlInteger.ReadInt64(r,0);other=SqlInteger.ReadInt64(r,1);doc=SqlInteger.ReadInt64(r,2);
-                linked=SqlInteger.ReadInt64(r,3);system=SqlInteger.ReadInt64(r,4);a=SqlInteger.ReadInt64(r,5);
-                b=SqlInteger.ReadInt64(r,6);peer=SqlInteger.ReadInt64(r,7);objectId=SqlInteger.ReadInt64(r,8);
-                Check(!r.Read()&&!r.NextResult(),"Ambiguous company fixture seed.");
-            }
-            setup.Commit();
-        }
+                VALUES(@object,N'kp',N'S1 blocked incoming-base KP',N'',N'',N'',22,0,0,N'',N'',0,SYSUTCDATETIME(),N'sum',0,N'',N'volumes',0,N'kp',N'',0,N'',0,N'',@company,NULL,N'');
+                DECLARE @blocked bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num) VALUES(@blocked,N'S1 blocked material roots',0,N'',N'');
+                DECLARE @blockedSys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order]) VALUES(@blockedSys,N'S1 blocked supplier A',N'ea',3,20,0,0);
+                DECLARE @blockedA bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order]) VALUES(@blockedSys,N'S1 blocked supplier B',N'ea',4,30,0,1);
+                DECLARE @blockedB bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,company_id,agreement_id,annex_number,base_contract_id)
+                VALUES(@object,N'kp',N'S1 incoming base edge',N'',N'',N'',22,0,0,N'',N'',0,SYSUTCDATETIME(),N'sum',0,N'',N'volumes',0,N'kp',N'',0,N'',0,N'',@company,NULL,N'',@blocked);
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,company_id,agreement_id,annex_number)
+                VALUES(@object,N'kp',N'S1 existing company supplier KP',N'',N'',N'',22,0,0,N'',N'',0,SYSUTCDATETIME(),N'sum',0,N'',N'volumes',0,N'kp',N'',0,N'',0,N'',@company,NULL,N'');
+                DECLARE @existingDoc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num) VALUES(@existingDoc,N'S1 existing company material roots',0,N'',N'');
+                DECLARE @existingSys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order]) VALUES(@existingSys,N'S1 existing company supplier A',N'ea',3,20,0,0);
+                DECLARE @existingA bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order]) VALUES(@existingSys,N'S1 existing company supplier B',N'ea',4,30,0,1);
+                SELECT @company,@other,@doc,@sys,@a,@b,@peer,@blocked,@blockedSys,@blockedA,@blockedB,
+                    @existingDoc,@existingA,CONVERT(bigint,SCOPE_IDENTITY());
+                """,conn,tx);
+        using var r=seed.ExecuteReader();
+        Check(r.Read(),"Company fixture seed missing.");
+        long L(int i)=>SqlInteger.ReadInt64(r,i);
+        var result=new CompanySeed(L(0),L(1),L(2),L(3),L(4),L(5),L(6),L(7),L(8),L(9),L(10),L(11),L(12),L(13));
+        Check(!r.Read()&&!r.NextResult(),"Ambiguous company fixture seed.");
+        return result;
+    }
+
+    private static void CompanyFirstBatchCheck(string cs, string nonce, SqlSupplierChoice choice,CompanySeed seed)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+        var (company,other,doc,system,a,b,_,blockedDoc,blockedSystem,blockedA,blockedB,existingDoc,existingA,existingB)=seed;
         long[] ids=[a,b]; var owner=Guid.NewGuid();
         T Snapshot<T>(Func<SqlConnection,SqlTransaction,CancellationToken,T> action) =>
             SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,action,default).GetAwaiter().GetResult();
@@ -261,91 +286,40 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
             Check(receipt.Changes.Count==2 && receipt.GeneratedIdentity is not null && Snapshot((c,tx,ct)=>
                 command.ReadReceiptValues(c,tx,doc,ct)?.Count)==2,"Company batch receipt/native terminal proof missing.");
         }
-        (long Position,long? Id,long? Supplier,double Qty,double Price)[] Native()
+        (long Position,long? Id,long? Supplier,double Qty,double Price)[] Native(long? section = null)
         {
             using var read=new SqlCommand("SELECT p.id,pr.id,pr.supplier_id,p.qty,p.price FROM dbo.positions p LEFT JOIN dbo.procurement pr ON pr.position_id=p.id WHERE p.system_id=@sys ORDER BY p.id",conn);
-            read.Parameters.Add("@sys",SqlDbType.BigInt).Value=system;
+            read.Parameters.Add("@sys",SqlDbType.BigInt).Value=section??system;
             using var r=read.ExecuteReader();var result=new List<(long,long?,long?,double,double)>();
             while(r.Read())result.Add((SqlInteger.ReadInt64(r,0),r.IsDBNull(1)?null:SqlInteger.ReadInt64(r,1),
                 r.IsDBNull(2)?null:SqlInteger.ReadInt64(r,2),Convert.ToDouble(r.GetValue(3)),Convert.ToDouble(r.GetValue(4))));
             return result.ToArray();
         }
-        void SetOwner(long id)
-        {
-            using var edit=conn.BeginTransaction();SqlWriteClientAdmission.RequireOwnedFixture(conn,edit,nonce);
-            using var cmd=new SqlCommand("UPDATE dbo.contracts SET company_id=@company WHERE id=@doc",conn,edit);
-            cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=id;cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;
-            Check(cmd.ExecuteNonQuery()==1,"Company owner mutation did not affect exact test document.");edit.Commit();
-        }
         var before=Native();Check(before.Length==3 && before.All(r=>r.Id is null),"Initial company procurement was not absent.");
         Check(Capture(false).All(r=>r.MaterialCompanyId is null && r.OrdinaryRootForm is null),"Ordinary projection exposed company creation.");
         var basis=Capture(true);
         Check(basis.Count==2 && basis.All(r=>r.MaterialCompanyId==company && r.ParentId is null && r.OrdinaryRootForm=="kp"),"Company projection missed independent root evidence.");
-        var stale=Prepare(basis);SetOwner(other);
-        Check(Execute(stale).State==SqlWriteExecutionState.Rejected && Native().SequenceEqual(before),"Changed company owner admitted stale creation.");
-        SetOwner(company);
-        var forward=Prepare(Capture(true));var saved=Execute(forward);Confirm(forward,saved);
+        // A forged stale company expectation cannot authorize any business DML.
+        var stale=Prepare(basis.Select(r=>r with {MaterialCompanyId=other}).ToArray());
+        Check(Execute(stale).State==SqlWriteExecutionState.Rejected && Native().SequenceEqual(before),"Wrong company owner admitted stale creation.");
+        var forward=Prepare(basis);var saved=Execute(forward);Confirm(forward,saved);
         var after=Native();Check(after.Length==3 && after.Take(2).All(r=>r.Id>0 && r.Supplier==choice.Id) &&
             after[0].Id!=after[1].Id && after[2]==before[2] && after.Select(r=>(r.Qty,r.Price)).SequenceEqual(before.Select(r=>(r.Qty,r.Price))),
             "Company batch changed untouched position or failed exact native assignment.");
-        SetOwner(other);
-        var rejected=forward.CreateInverse(owner,saved,Guid.NewGuid());
-        Check(Execute(rejected).State==SqlWriteExecutionState.Rejected && Native().SequenceEqual(after),"Changed company owner admitted inverse.");
-        SetOwner(company);
         var inverse=forward.CreateInverse(owner,saved,Guid.NewGuid());Confirm(inverse,Execute(inverse));
         Check(Native().SequenceEqual(before),"Company inverse failed to restore exact preimage.");
-        // Incoming base edges must invalidate projection and an already frozen batch.
-        var incomingStale=Prepare(Capture(true));
-        using(var setup=conn.BeginTransaction())
-        {
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,setup,nonce);
-            using var edge=new SqlCommand("UPDATE dbo.contracts SET base_contract_id=@doc WHERE id=@linked",conn,setup);
-            edge.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;edge.Parameters.Add("@linked",SqlDbType.BigInt).Value=linked;
-            Check(edge.ExecuteNonQuery()==1,"Incoming base edge fixture missing.");setup.Commit();
-        }
-        Check(Capture(true).All(r=>r.MaterialCompanyId is null || r.OrdinaryRootForm is null) &&
-            Execute(incomingStale).State==SqlWriteExecutionState.Rejected && Native().SequenceEqual(before),"Incoming base edge admitted creation.");
-        // Retain these exact absent roots for the separately admitted real WPF check.
-        // Clear only the synthetic incoming edge and disposable wrong company.
-        using(var cleanup=conn.BeginTransaction())
-        {
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,cleanup,nonce);
-            using var remove=new SqlCommand("DELETE dbo.contracts WHERE id=@linked; DELETE dbo.companies WHERE id=@other;",conn,cleanup);
-            remove.Parameters.Add("@linked",SqlDbType.BigInt).Value=linked;
-            remove.Parameters.Add("@other",SqlDbType.BigInt).Value=other;
-            remove.ExecuteNonQuery();cleanup.Commit();
-        }
+        // Independent, pre-seeded incoming base edge: neither projection nor
+        // a forged frozen absence can authorize creation on its two roots.
+        var blockedBefore=Native(blockedSystem);
+        var blocked=Snapshot((c,tx,ct)=>SqlPlainPositionRead.ReadMaterialSupplierAbsence(c,tx,blockedDoc,[blockedA,blockedB],ct,
+            projectFirstAssignment:true,projectFirstCompanyAssignment:true));
+        var incomingStale=Prepare([basis[0] with {ContractId=blockedDoc,SystemId=blockedSystem,PositionId=blockedA,Name="S1 blocked supplier A"},
+            basis[1] with {ContractId=blockedDoc,SystemId=blockedSystem,PositionId=blockedB,Name="S1 blocked supplier B"}]);
+        Check(blockedBefore.Length==2 && blocked.All(r=>r.MaterialCompanyId is null || r.OrdinaryRootForm is null) &&
+            Execute(incomingStale).State==SqlWriteExecutionState.Rejected && Native(blockedSystem).SequenceEqual(blockedBefore),"Incoming base edge admitted creation.");
         Check(Capture(true).Count==2 && Native().SequenceEqual(before),"Retained company WPF roots not eligible.");
         Console.WriteLine($"PASS company first supplier fixture doc={doc} roots={a},{b}");
-        // Independent existing-procurement company document for WPF history.
-        // This does not reuse either first-creation root or the untouched peer.
-        long existingDoc,existingA,existingB;
-        using(var setup=conn.BeginTransaction())
-        {
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,setup,nonce);
-            using var seed=new SqlCommand("""
-                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
-                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
-                    pnr_amount,transport_note,locked,locked_by,company_id,agreement_id,annex_number)
-                VALUES(@object,N'kp',N'S1 existing company supplier KP',N'',N'',N'',22,0,0,N'',N'',0,SYSUTCDATETIME(),N'sum',0,N'',N'volumes',0,N'kp',N'',0,N'',0,N'',@company,NULL,N'');
-                DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
-                INSERT dbo.systems(contract_id,name,[order],heading,source_num) VALUES(@doc,N'S1 existing company material roots',0,N'',N'');
-                DECLARE @sys bigint=CONVERT(bigint,SCOPE_IDENTITY());
-                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order]) VALUES(@sys,N'S1 existing company supplier A',N'ea',3,20,0,0);
-                DECLARE @a bigint=CONVERT(bigint,SCOPE_IDENTITY());
-                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order]) VALUES(@sys,N'S1 existing company supplier B',N'ea',4,30,0,1);
-                SELECT @doc,@a,CONVERT(bigint,SCOPE_IDENTITY());
-                """,conn,setup);
-            seed.Parameters.Add("@object",SqlDbType.BigInt).Value=objectId;
-            seed.Parameters.Add("@company",SqlDbType.BigInt).Value=company;
-            using(var r=seed.ExecuteReader())
-            {
-                Check(r.Read(),"Existing company fixture seed missing.");
-                existingDoc=SqlInteger.ReadInt64(r,0);existingA=SqlInteger.ReadInt64(r,1);existingB=SqlInteger.ReadInt64(r,2);
-                Check(!r.Read()&&!r.NextResult(),"Ambiguous existing company fixture.");
-            }
-            setup.Commit();
-        }
+        // Separate native existing-procurement company pair for WPF history.
         var retained=Snapshot((c,tx,ct)=>SqlPlainPositionRead.ReadMaterialSupplierAbsence(c,tx,existingDoc,[existingA,existingB],ct,
             projectFirstAssignment:true,projectFirstCompanyAssignment:true));
         Check(retained.Count==2 && retained.All(r=>r.MaterialCompanyId==company),"Missing existing company fixture originals.");

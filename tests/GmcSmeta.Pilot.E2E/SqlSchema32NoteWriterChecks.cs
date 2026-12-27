@@ -50,6 +50,7 @@ internal static class SqlSchema32NoteWriterChecks
             throw new InvalidOperationException("Run the staged Summary workbook fixture profile by itself.");
         SqlSummaryWorkbookStageChecks.Seed? stagedWorkbookSeed = null;
         SqlSchema32FirstReceiptChecks.Seed? firstReceiptSeed = null;
+        SqlSchema32MaterialSupplierCreateChecks.CompanySeed? companySupplierSeed = null;
         SqlSchema32AgreementSubjectChecks.Fixture? objectArchiveSeed = null;
         var stageTrashFixture=Environment.GetEnvironmentVariable(SqlSchema32StageTrashChecks.Flag)=="1";
         if(stageTrashFixture&&(agreementSubjectFixture||objectArchiveFixture||kpArchiveFixture||materialUnitFixture||firstReceiptFixture||
@@ -121,6 +122,8 @@ internal static class SqlSchema32NoteWriterChecks
             Console.WriteLine(noEdgeIndexes ? "NOTE schema32 synthetic no-index diagnostic: incoming position edges unindexed" :
                 "NOTE schema32 synthetic indexed fixture: parent_id and stage_src leading keys");
             if (firstReceiptFixture) firstReceiptSeed = SqlSchema32FirstReceiptChecks.SeedBeforeGuards(conn, tx, nonce);
+            if (SqlSchema32MaterialSupplierCreateChecks.Enabled)
+                companySupplierSeed = SqlSchema32MaterialSupplierCreateChecks.SeedCompanyBeforeGuards(conn, tx, nonce);
             if (agreementSubjectFixture) agreementSubjectObject = SqlSchema32AgreementSubjectChecks.Seed(conn, tx, nonce);
             if (objectArchiveFixture)
             {
@@ -1347,7 +1350,8 @@ internal static class SqlSchema32NoteWriterChecks
 
         if (materialSupplierFixture)
         {
-            Pass(SqlSchema32MaterialSupplierCreateChecks.Run(cs, nonce));
+            Pass(SqlSchema32MaterialSupplierCreateChecks.Run(cs, nonce, companySupplierSeed ??
+                throw new InvalidOperationException("Missing pre-guard company supplier fixture.")));
             return results.ToArray();
         }
 
