@@ -40,10 +40,22 @@ internal static partial class RuntimePhysicalInputChecks
     private sealed record LargeDerivedNative(SqlSectionIdentity Owner,SqlLinkedFinancialGraph.Snapshot Graph,
         Dictionary<long,Dictionary<string,object?>> Rows,Dictionary<long,Dictionary<string,object?>> Procurement,
         ContractTotals Totals,long Journal,HashSet<Guid> Own);
-    private static LargeDerivedNative ReadLargeDerived(string connection,string nonce,Guid session,SqlRuntimeInstallTarget target)=>
+    private static LargeDerivedNative ReadLargeDerived(string connection,string nonce,Guid session)=>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
         {
-            target.RequireIdentity(conn,tx);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce,ct);
+            using(var verify=new SqlCommand("""
+                SELECT CONVERT(bit,CASE WHEN DB_NAME()=@db AND @@SERVERNAME=@server AND
+                  EXISTS(SELECT 1 FROM sys.database_recovery_status WHERE database_id=DB_ID() AND database_guid=@guid)
+                  AND EXISTS(SELECT 1 FROM dbo.gmc_write_runtime WHERE id=1 AND deployment_id=@deployment AND epoch=@epoch)
+                THEN 1 ELSE 0 END);
+                """,conn,tx))
+            {
+                verify.Parameters.AddWithValue("@db",Large27DerivedDb);verify.Parameters.AddWithValue("@server",Environment.MachineName);
+                verify.Parameters.AddWithValue("@guid",Large27DerivedGuid);verify.Parameters.AddWithValue("@deployment",Large27DerivedDeployment);
+                verify.Parameters.AddWithValue("@epoch",Large27DerivedEpoch);
+                LargeDerivedNeed(verify.ExecuteScalar() is true,"wrong native database/deployment");
+            }
             var cp=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct);
             var owner=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,Large27Document,ct,renameAndOrder:true);
             var graph=SqlLinkedFinancialGraph.Read(conn,tx,Large27Document);
@@ -92,7 +104,6 @@ internal static partial class RuntimePhysicalInputChecks
         try
         {
             ValidateLarge27DerivedSelector();
-            var target=new SqlRuntimeInstallTarget(connection,Environment.MachineName,Large27DerivedDb,Large27DerivedGuid);
             LargeDerivedNeed(document==Large27Document&&nonce==Large27DerivedDeployment&&state("_scopedSession") is Guid sessionValue&&sessionValue!=Guid.Empty&&
                 state("_doc") is DocRow {Id:Large27Document,ObjectId:2,CompanyId:2,Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false}&&idle(),"exact mounted owner/session required");
             var session=(Guid)state("_scopedSession")!;
@@ -105,7 +116,7 @@ internal static partial class RuntimePhysicalInputChecks
                 Program.PumpUntil(()=>Unsafe()||idle()&&(condition?.Invoke()??true),title);
                 LargeDerivedNeed(!Unsafe()&&idle()&&(condition?.Invoke()??true),title+" unresolved; no replay");
             }
-            LargeDerivedNative Read()=>ReadLargeDerived(connection,nonce,session,target);
+            LargeDerivedNative Read()=>ReadLargeDerived(connection,nonce,session);
             bool SameNative(LargeDerivedNative a,LargeDerivedNative b)=>a.Owner==b.Owner&&SqlLinkedFinancialGraph.Same(a.Graph,b.Graph)&&
                 AreaRowsEqual(a.Rows,b.Rows)&&AreaRowsEqual(a.Procurement,b.Procurement)&&a.Totals==b.Totals;
             var baseline=Read();LargeDerivedNeed(baseline.Journal==0&&baseline.Own.Count==0&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&!Unsafe(),"fresh J0/local history required");
