@@ -201,8 +201,10 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
     }
 
     // Dedicated disposable company fixture, not a change to any existing KP.
+    internal sealed record HeadingSeed(long Doc,long A,long B,long Peer);
     internal sealed record CompanySeed(long Company,long Other,long Doc,long System,long A,long B,long Peer,
-        long BlockedDoc,long BlockedSystem,long BlockedA,long BlockedB,long ExistingDoc,long ExistingA,long ExistingB);
+        long BlockedDoc,long BlockedSystem,long BlockedA,long BlockedB,long ExistingDoc,long ExistingA,long ExistingB,
+        HeadingSeed CompanyHeading,HeadingSeed OrdinaryHeading);
 
     // Only the fresh synthetic fixture installer can seed real business rows.
     // All operations after guard installation use the registered typed writer.
@@ -256,13 +258,42 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
                 INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order]) VALUES(@existingSys,N'S1 existing company supplier A',N'ea',3,20,0,0);
                 DECLARE @existingA bigint=CONVERT(bigint,SCOPE_IDENTITY());
                 INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order]) VALUES(@existingSys,N'S1 existing company supplier B',N'ea',4,30,0,1);
+                DECLARE @existingB bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                -- Separate heading cases: two selected material roots plus an unselected existing peer.
+                DECLARE @heads TABLE(id bigint NOT NULL, company_id bigint NULL);
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,company_id,agreement_id,annex_number)
+                OUTPUT inserted.id,inserted.company_id INTO @heads
+                VALUES(@object,N'kp',N'S1 existing company heading supplier KP',N'',N'',N'',22,0,0,N'',N'',0,SYSUTCDATETIME(),N'sum',0,N'',N'volumes',0,N'kp',N'',0,N'',0,N'',@company,NULL,N''),
+                    (@object,N'kp',N'S1 existing ordinary heading supplier KP',N'',N'',N'',22,0,0,N'',N'',0,SYSUTCDATETIME(),N'sum',0,N'',N'volumes',0,N'kp',N'',0,N'',0,N'',NULL,NULL,N'');
+                DECLARE @headSystems TABLE(id bigint NOT NULL,doc bigint NOT NULL);
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                OUTPUT inserted.id,inserted.contract_id INTO @headSystems
+                SELECT id,N'S1 independent heading material roots',0,N'',N'' FROM @heads;
+                DECLARE @headRows TABLE(id bigint NOT NULL,sys bigint NOT NULL,n int NOT NULL);
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order])
+                OUTPUT inserted.id,inserted.system_id,inserted.[order] INTO @headRows
+                SELECT hs.id,v.name,N'ea',v.qty,v.price,0,v.n FROM @headSystems hs
+                CROSS JOIN (VALUES(N'S1 heading supplier A',3,20,0),(N'S1 heading supplier B',4,30,1),
+                    (N'S1 untouched heading peer',5,40,2)) v(name,qty,price,n);
                 SELECT @company,@other,@doc,@sys,@a,@b,@peer,@blocked,@blockedSys,@blockedA,@blockedB,
-                    @existingDoc,@existingA,CONVERT(bigint,SCOPE_IDENTITY());
+                    @existingDoc,@existingA,@existingB,
+                    h.id,(SELECT r.id FROM @headRows r WHERE r.sys=hs.id AND r.n=0),
+                    (SELECT r.id FROM @headRows r WHERE r.sys=hs.id AND r.n=1),
+                    (SELECT r.id FROM @headRows r WHERE r.sys=hs.id AND r.n=2),
+                    oh.id,(SELECT r.id FROM @headRows r WHERE r.sys=os.id AND r.n=0),
+                    (SELECT r.id FROM @headRows r WHERE r.sys=os.id AND r.n=1),
+                    (SELECT r.id FROM @headRows r WHERE r.sys=os.id AND r.n=2)
+                FROM @heads h JOIN @headSystems hs ON hs.doc=h.id
+                CROSS JOIN @heads oh JOIN @headSystems os ON os.doc=oh.id
+                WHERE h.company_id=@company AND oh.company_id IS NULL;
                 """,conn,tx);
         using var r=seed.ExecuteReader();
         Check(r.Read(),"Company fixture seed missing.");
         long L(int i)=>SqlInteger.ReadInt64(r,i);
-        var result=new CompanySeed(L(0),L(1),L(2),L(3),L(4),L(5),L(6),L(7),L(8),L(9),L(10),L(11),L(12),L(13));
+        var result=new CompanySeed(L(0),L(1),L(2),L(3),L(4),L(5),L(6),L(7),L(8),L(9),L(10),L(11),L(12),L(13),
+            new(L(14),L(15),L(16),L(17)),new(L(18),L(19),L(20),L(21)));
         Check(!r.Read()&&!r.NextResult(),"Ambiguous company fixture seed.");
         return result;
     }
@@ -271,7 +302,7 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
-        var (company,other,doc,system,a,b,_,blockedDoc,blockedSystem,blockedA,blockedB,existingDoc,existingA,existingB)=seed;
+        var (company,other,doc,system,a,b,_,blockedDoc,blockedSystem,blockedA,blockedB,existingDoc,existingA,existingB,companyHeading,ordinaryHeading)=seed;
         long[] ids=[a,b]; var owner=Guid.NewGuid();
         T Snapshot<T>(Func<SqlConnection,SqlTransaction,CancellationToken,T> action) =>
             SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,action,default).GetAwaiter().GetResult();
@@ -328,6 +359,21 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         Check(initializedReceipt.Changes.Count==2 && initializedReceipt.GeneratedIdentity is not null && Snapshot((c,tx,ct)=>
             initialize.ReadReceiptValues(c,tx,existingDoc,ct)?.Count)==2,"Existing-company fixture initialization not proved.");
         Console.WriteLine($"PASS company existing supplier fixture doc={existingDoc} roots={existingA},{existingB}");
+        InitializeHeading(companyHeading,company,"company");
+        InitializeHeading(ordinaryHeading,null,"ordinary");
+
+        void InitializeHeading(HeadingSeed heading,long? expectedCompany,string ownerType)
+        {
+            var originals=Snapshot((c,tx,ct)=>SqlPlainPositionRead.ReadMaterialSupplierAbsence(c,tx,heading.Doc,
+                [heading.A,heading.B,heading.Peer],ct,projectFirstAssignment:true,projectFirstCompanyAssignment:expectedCompany is not null));
+            Check(originals.Count==3&&originals.All(r=>r.MaterialCompanyId==expectedCompany&&r.OrdinaryRootForm is "" or "kp"),
+                "Heading fixture missing exact standalone roots.");
+            var command=Prepare(originals);var result=Execute(command);
+            var receipt=SqlWriteReceipt.RequireConfirmed(owner,command.Intent,result);
+            Check(receipt.Changes.Count==3&&receipt.GeneratedIdentity is not null&&Snapshot((c,tx,ct)=>
+                command.ReadReceiptValues(c,tx,heading.Doc,ct)?.Count)==3,"Heading fixture initialization not proved.");
+            Console.WriteLine($"PASS {ownerType} existing heading supplier fixture doc={heading.Doc} roots={heading.A},{heading.B} peer={heading.Peer}");
+        }
     }
 
     // Exercise the first real chunk boundary on this disposable owner only.
