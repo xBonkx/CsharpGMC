@@ -416,7 +416,13 @@ public partial class EstimateView
             if (request.IsCurrent)
             {
                 request.Dispose();
-                if (!_detached) UpdateUndoButtons();
+                if (!_detached)
+                {
+                    UpdateUndoButtons();
+                    // The view was published while this search slot was pending.
+                    // Reevaluate the same full-source transfer guard after release.
+                    SummaryUpdateTransferButton();
+                }
             }
         }
     }

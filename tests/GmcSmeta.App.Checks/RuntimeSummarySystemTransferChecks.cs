@@ -1,5 +1,7 @@
 using System.Data;
 using System.Globalization;
+using System.IO;
+using System.Text.Json;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
@@ -18,13 +20,25 @@ namespace GmcSmeta.App.Checks;
 // receipt, native digest, canonical totals and own history checks.
 internal static class RuntimeSummarySystemTransferChecks
 {
-    internal static bool Enabled=>Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_SYSTEM_TRANSFER")=="1";
-    private static bool Company=>Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_SYSTEM_TRANSFER")=="1";
+    internal const string FinalQaFlag="GMC_INPUT_FINALQA_SMR_SYSTEM_TRANSFER";
+    internal static bool FinalQaRequested=>Environment.GetEnvironmentVariable(FinalQaFlag)=="1";
+    internal static bool Enabled=>FinalQaRequested||Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_SYSTEM_TRANSFER")=="1";
+    private static bool Company=>FinalQaRequested||Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_SYSTEM_TRANSFER")=="1";
+    private const string FinalQaDatabase="GmcSmetaPilot_Test_Dot_FinalQA_SmrTransfer_20261227C",FinalQaDeployment="0de8ac9ac06d4dfd939a724c8fd4056c";
+    private static readonly Guid FinalQaGuid=Guid.Parse("cefa5e39-3dd0-4ab4-a6bd-5a9a64c79564"),FinalQaEpoch=Guid.Parse("1f1b70db-aaaa-4eb5-b74a-2e515581b646");
+    private static string AttemptPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        "GMC_S01_Dot_20261225","finalQASmrTransferC-attempt.json");
+    internal static void RequireFinalQaTarget(string catalog,Guid guid,string deployment,Guid epoch,int document)
+    {
+        Need(FinalQaRequested&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
+            catalog==FinalQaDatabase&&guid==FinalQaGuid&&deployment==FinalQaDeployment&&epoch==FinalQaEpoch&&document==27&&!File.Exists(AttemptPath),
+            "exact fresh supplied-backup company transfer target required; never replay");
+    }
     private static bool Reuse=>Company||Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_SYSTEM_TRANSFER_READBACK_REUSE")=="1";
-    private static string Database=>Company?"GmcSmetaPilot_Test_Dot_WorkSummaryCompanySystemsB_20261226":Reuse?"GmcSmetaPilot_Test_Dot_WorkSummarySystemsB_20261226":"GmcSmetaPilot_Test_Dot_WorkSummarySystems_20261226";
-    private static Guid DatabaseGuid=>Guid.Parse(Company?"69c59f0e-df6e-4351-beb6-8152be766816":Reuse?"812066f9-7ffe-4e2d-a045-0e98cb1e1964":"8504aaaf-5633-43df-ad4a-422060758313");
-    private static Guid Epoch=>Guid.Parse(Company?"8a7e7fb1-fa6e-4027-83ce-91864810366e":Reuse?"c5265611-3e7e-4128-9c38-4986488f6d51":"3926ea11-2f31-40b5-b2fe-1298fcfbaf72");
-    private static string Deployment=>Company?"6745f80daa6f49b2bc5986cbfb918a7d":Reuse?"79ca37e4ba7c46dc8e0774071c855cd5":"791df611bf1e485db504c90bc969d452";
+    private static string Database=>FinalQaRequested?FinalQaDatabase:Company?"GmcSmetaPilot_Test_Dot_WorkSummaryCompanySystemsB_20261226":Reuse?"GmcSmetaPilot_Test_Dot_WorkSummarySystemsB_20261226":"GmcSmetaPilot_Test_Dot_WorkSummarySystems_20261226";
+    private static Guid DatabaseGuid=>FinalQaRequested?FinalQaGuid:Guid.Parse(Company?"69c59f0e-df6e-4351-beb6-8152be766816":Reuse?"812066f9-7ffe-4e2d-a045-0e98cb1e1964":"8504aaaf-5633-43df-ad4a-422060758313");
+    private static Guid Epoch=>FinalQaRequested?FinalQaEpoch:Guid.Parse(Company?"8a7e7fb1-fa6e-4027-83ce-91864810366e":Reuse?"c5265611-3e7e-4128-9c38-4986488f6d51":"3926ea11-2f31-40b5-b2fe-1298fcfbaf72");
+    private static string Deployment=>FinalQaRequested?FinalQaDeployment:Company?"6745f80daa6f49b2bc5986cbfb918a7d":Reuse?"79ca37e4ba7c46dc8e0774071c855cd5":"791df611bf1e485db504c90bc969d452";
     private static int Document=>Company?27:30072;
     private static int Systems=>Company?154:20;
     private static int Positions=>Company?2323:47;
@@ -119,20 +133,28 @@ internal static class RuntimeSummarySystemTransferChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        if(FinalQaRequested)RequireFinalQaTarget(new SqlConnectionStringBuilder(connection).InitialCatalog,
+            Guid.Parse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID")!),
+            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")!,Guid.Parse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH")!),document);
         Need(Enabled&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
-            Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST")=="1"&&
+            (FinalQaRequested||Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST")=="1")&&
             new SqlConnectionStringBuilder(connection).InitialCatalog==Database&&document==Document&&
             Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid)&&guid==DatabaseGuid&&
             Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==Deployment&&
             SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"only exact untouched systems fixture");
         object? S(string name)=>State(page,name);
         bool Idle()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress;
-        bool Unsafe()=>S("_scopedUnresolved") is not null||S("_saveError") is not null||S("_serverConflict") is true;
+        bool Unsafe()=>S("_scopedUnresolved") is not null||S("_saveError") is not null||S("_serverConflict") is true||FinalQaRequested&&page.HasCellRecovery;
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(string name)=>
             S(name) is IEnumerable<(SqlWritePreparedCommand,SqlWriteExecutionResult)> h?h.ToArray():[];
         Need(Idle()&&!Unsafe()&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0,"fresh UI history required");
         var before=Read(connection,nonce);
         Need(before.Journal==0,"fixture was already used; no replay");
+        if(FinalQaRequested)
+        {
+            using var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write);
+            JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Document,StartedUtc=DateTime.UtcNow});
+        }
         var calculated=before.Transfer.Entries.ToDictionary(e=>e.Id,e=>SqlWriteValue.From((double)e.Amount));
         var changed=calculated.Where(p=>!p.Value.Equals(before.Systems[p.Key].Amount)).Select(p=>p.Key).Order().ToArray();
         if(Company)
@@ -150,7 +172,8 @@ internal static class RuntimeSummarySystemTransferChecks
         var session=(Guid)S("_scopedSession")!;
         bool SummaryCurrent()=>Idle()&&Equals(S("_visibleEstimateMode"),"summary")&&S("_costSummaryData") is CostSummaryData&&
             S("_scopedCursor") is SqlWriteFeedCursor current&&S("_scopedSummaryCursor") is SqlWriteFeedCursor summary&&
-            current.IsSameCompletedCheckpoint(summary);
+            (FinalQaRequested?S("SummarySnapshotReady") is true&&ReferenceEquals(S("_scopedSummaryOwner"),current)&&
+                summary.IsCompletedContinuationOf(current):current.IsSameCompletedCheckpoint(summary));
         void OpenSummary()
         {
             ((RadioButton)page.FindName("SummaryModeTab")).IsChecked=true;
@@ -184,11 +207,38 @@ internal static class RuntimeSummarySystemTransferChecks
             CheckParent(applied);
             Need(SummaryCurrent()&&S("_costSummaryData") is CostSummaryData data&&data.DocumentTotals==ExpectedTotals(applied)&&
                 data.SmrContract==Sum(applied),"Summary client system amounts not published");
-            var expected=CostSummaryAmounts.Calculate((CostSummaryData)S("_costSummaryData")!);
-            Need(pane.FindName("SummaryTileWorkValue") is TextBlock work&&work.IsVisible&&work.Text==Money.Format(expected.WorkSell)&&
+            var exactData=(CostSummaryData)S("_costSummaryData")!;
+            var expected=CostSummaryAmounts.Calculate(exactData);
+            if(FinalQaRequested&&S("_summarySelectedSystems") is HashSet<long> filter&&filter.Count==1)
+            {
+                // The filter intentionally shows only matched positions on all
+                // six tiles; the detail still shows the full contract SMR. The
+                // transfer itself must use full native source, not these sums.
+                Need(S("_summaryMode") is "kp"&&S("_summaryMissingOn") is false&&
+                    pane.FindName("SummarySearch") is TextBox search&&string.IsNullOrWhiteSpace(search.Text),"exact pure system filter required");
+                var rows=exactData.Rows.Where(r=>filter.Contains(r.SystemId)).ToArray();
+                var filteredGrid=(DataGrid)pane.FindName("SummaryGrid");
+                var visible=filteredGrid.Items.OfType<EstimateView.SummaryRow>().Where(r=>r.Kind=="pos").SelectMany(r=>r.MemberIds).Order().ToArray();
+                Need(rows.Length>0&&rows.Length<exactData.Rows.Count&&rows.Select(r=>r.Id).Order().SequenceEqual(visible),
+                    "actual filtered leaf membership differs from canonical source");
+                decimal mc=rows.Sum(r=>r.MCost),ms=rows.Sum(r=>r.MSell),wc=rows.Sum(r=>r.WCost),ws=rows.Sum(r=>r.WSell);
+                (string Name,decimal Amount)[] tiles=[("SummaryTileMatValue",ms),("SummaryTileWorkValue",ws),
+                    ("SummaryTileCostValue",mc+wc),("SummaryTileSellValue",ms+ws),
+                    ("SummaryTileMatMarginValue",ms-mc),("SummaryTileWorkMarginValue",ws-wc)];
+                foreach(var (name,amount) in tiles)
+                {
+                    var tile=(TextBlock)pane.FindName(name);
+                    Need(tile.IsVisible&&tile.Text==Money.Format(amount),$"filtered tile {name}: actual <{tile.Text}> expected <{Money.Format(amount)}>");
+                }
+                var expectedDetail=$"Закупка: {Money.Format(wc)}\nСМР по смете: {Money.Format(Sum(applied))}\nРазница: {Money.Format(Sum(applied)-ws)}";
+                var filteredDetail=(TextBlock)pane.FindName("SummaryTileWorkDetail");
+                Need(filteredDetail.Text==expectedDetail,"filtered full-SMR detail differs");
+                Console.WriteLine($"FINAL_QA_SMR_TILES applied={applied} filtered_rows={rows.Length} exact_six=true filtered_smr={ws} filtered_sell={ms+ws} full_smr={Sum(applied)}");
+            }
+            else Need(pane.FindName("SummaryTileWorkValue") is TextBlock work&&work.IsVisible&&work.Text==Money.Format(expected.WorkSell)&&
                 pane.FindName("SummaryTileSellValue") is TextBlock sell&&sell.IsVisible&&sell.Text==Money.Format(expected.DocumentSell)&&
                 pane.FindName("SummaryTileWorkDetail") is TextBlock detail&&detail.Text.Contains("СМР по смете: "+Money.Format(Sum(applied)),StringComparison.Ordinal),
-                "real Summary work/total labels differ");
+                "real unfiltered Summary work/total labels differ");
         }
         void CheckNative(bool applied,int journal)
         {
@@ -199,6 +249,60 @@ internal static class RuntimeSummarySystemTransferChecks
                 S("_scopedCursor") is SqlWriteFeedCursor cursor&&cursor.IsSameCompletedCheckpoint(current.Cursor),"native system, unaffected rows or owner terms changed");
         }
         CheckSummary(false);CheckNative(false,0);
+        var fullTransferWitness=S("_scopedSummaryTransfer");
+        void RequireTransferReady(string phase)
+        {
+            var actual=(EstimateDocument)S("_estimate")!;
+            var ready=typeof(EstimateView).GetMethod("ScopedSummaryTransferReady",Members)!.Invoke(page,[actual]) is true;
+            var sameSource=ReferenceEquals(fullTransferWitness,S("_scopedSummaryTransfer"));
+            Console.WriteLine($"FINAL_QA_SMR_GATE phase={phase} current={SummaryCurrent()} exact_predicate={ready} button={button.IsEnabled} source_same={sameSource} tooltip=<{button.ToolTip}>");
+            Need(ready&&button.IsEnabled&&button.IsVisible&&sameSource,"current exact full-source transfer guard/button unavailable: "+phase);
+        }
+        if(FinalQaRequested)RequireTransferReady("unfiltered");
+        // Actual system-picker filter + actual mounted cell click. The transfer
+        // is documented to cover the full source, not the current selection/view.
+        var summaryGrid=(DataGrid)pane.FindName("SummaryGrid");
+        long filterSystem=0;long[] selectedMembers=[];int fullLeafCount=0,filteredLeafCount=0;
+        EstimateView.SummaryRow[] Leaves()=>summaryGrid.Items.OfType<EstimateView.SummaryRow>().Where(r=>r.Kind=="pos").ToArray();
+        IEnumerable<T> Popup<T>() where T:DependencyObject=>PresentationSource.CurrentSources.OfType<PresentationSource>()
+            .Where(s=>s.RootVisual is not Window and not null).SelectMany(s=>Visuals<T>(s.RootVisual));
+        void FilterCheck(bool requireSelection)
+        {
+            Need(SummaryCurrent()&&S("_summarySelectedSystems") is HashSet<long> filter&&filter.SetEquals([filterSystem])&&
+                Leaves().Length==filteredLeafCount&&Leaves().All(r=>r.SystemId==filterSystem)&&
+                changed.Count(id=>id!=filterSystem)>=8,"exact filtered visible membership changed or hidden-system witness absent");
+            if(requireSelection)Need(summaryGrid.CurrentCell.Item is EstimateView.SummaryRow r&&r.Kind=="pos"&&r.SystemId==filterSystem&&
+                r.MemberIds.Order().SequenceEqual(selectedMembers)&&summaryGrid.SelectedCells.Any(c=>ReferenceEquals(c.Item,r)),
+                "Cancel lost the actual selected cell");
+        }
+        if(FinalQaRequested)
+        {
+            var filter=(Button)pane.FindName("SummarySystemFilter");
+            fullLeafCount=Leaves().Length;
+            var leafSystems=Leaves().Select(r=>r.SystemId).ToHashSet();
+            var options=(List<(long Id,string Label)>)S("_summarySystemOptions")!;
+            var choice=options.Where(o=>leafSystems.Contains(o.Id)&&!string.IsNullOrWhiteSpace(o.Label)&&
+                options.Count(x=>x.Label==o.Label)==1).OrderBy(o=>o.Id).First();
+            filterSystem=choice.Id;
+            Click(filter);
+            Program.PumpUntil(()=>Popup<TextBox>().Any(t=>Equals(global::System.Windows.Automation.AutomationProperties.GetName(t),"Найти систему")),"actual Summary system picker");
+            var search=Popup<TextBox>().Single(t=>Equals(global::System.Windows.Automation.AutomationProperties.GetName(t),"Найти систему"));
+            search.Text=choice.Label;
+            var box=Popup<CheckBox>().Single(b=>Equals(b.ToolTip,choice.Label));
+            box.BringIntoView();box.IsChecked=true;CostTabToolbarChecks.Click(box);
+            Click(Popup<Button>().Single(b=>Equals(b.Content,"Готово")));
+            Program.PumpUntil(()=>Unsafe()||SummaryCurrent()&&S("_summarySelectedSystems") is HashSet<long> f&&f.SetEquals([filterSystem])&&
+                Leaves().Length>0&&Leaves().Length<fullLeafCount&&Leaves().All(r=>r.SystemId==filterSystem),"actual filtered Summary projection");
+            Need(!Unsafe(),"system filter failed");filteredLeafCount=Leaves().Length;
+            var leaf=Leaves().First(r=>r.MemberIds.Length>0);
+            var name=summaryGrid.Columns.First(c=>c.Visibility==Visibility.Visible&&c.SortMemberPath=="name");
+            summaryGrid.ScrollIntoView(leaf,name);summaryGrid.UpdateLayout();
+            var selectedCell=ScopedEnterHarness.VisibleCell(summaryGrid,leaf,name);Need(selectedCell is not null,"actual selected Summary cell is not mounted");
+            GridEditingChecks.Click(selectedCell!,1);selectedMembers=leaf.MemberIds.Order().ToArray();
+            FilterCheck(true);CheckSummary(false);CheckNative(false,0);
+            RequireTransferReady("filtered");
+            Console.WriteLine($"FINAL_QA_SMR_FILTER system={filterSystem} full_leaves={fullLeafCount} visible_leaves={filteredLeafCount} selected_members={selectedMembers.Length} hidden_changes={changed.Count(id=>id!=filterSystem)} full_transfer={Transferred} button_enabled={button.IsEnabled}");
+        }
         Need(!Reuse||StartupTrace.Enabled,"exact system readback reuse requires actual opt-in trace");
         string reuseMark=Company?"estimate_scoped_company_system_smr_source_aggregate_reused":"estimate_scoped_system_smr_source_aggregate_reused";
         int Marks()=>Reuse?ShipmentLiveSupport.ShipmentMarks(reuseMark).GetValueOrDefault(reuseMark):0;
@@ -230,7 +334,7 @@ internal static class RuntimeSummarySystemTransferChecks
             }
             Console.WriteLine($"SUMMARY_SYSTEM_TRANSFER_READBACK phase={journal} native_aggregate_reuse={marks} expected={journal}");
         }
-        bool confirmed=false;Exception? dialogError=null;
+        bool confirmed=false,cancelRequested=false,dialogSeen=false;Exception? dialogError=null;
         var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
         timer.Tick+=(_,_)=>
         {
@@ -239,14 +343,30 @@ internal static class RuntimeSummarySystemTransferChecks
             try
             {
                 Need(Visuals<TextBlock>(dialog).Any(t=>t.Text.Contains(Money.Format(Transferred),StringComparison.Ordinal)),"confirmation lacks exact native transfer total");
-                var proceed=Visuals<Button>(dialog).Single(b=>!b.IsCancel);
-                confirmed=true;timer.Stop();Click(proceed);
+                Need(!FinalQaRequested||Visuals<TextBlock>(dialog).Any(t=>t.Text.Contains("включая скрытые фильтром",StringComparison.Ordinal)),
+                    "confirmation does not explain hidden systems");
+                var proceed=Visuals<Button>(dialog).Single(b=>b.IsCancel==cancelRequested);
+                dialogSeen=true;confirmed=!cancelRequested;timer.Stop();Click(proceed);
             }
             catch(Exception e){dialogError=e;timer.Stop();if(dialog.IsVisible)dialog.DialogResult=false;}
         };
-        timer.Start();try{Click(button);}finally{timer.Stop();}
-        if(dialogError is not null)throw new InvalidOperationException("Owned transfer confirmation failed",dialogError);
-        Need(confirmed,"real owned transfer confirmation did not open");
+        void TransferDialog(bool cancel)
+        {
+            cancelRequested=cancel;confirmed=false;dialogSeen=false;dialogError=null;
+            timer.Start();try{Click(button);}finally{timer.Stop();}
+            if(dialogError is not null)throw new InvalidOperationException("Owned transfer confirmation failed",dialogError);
+            Need(dialogSeen&&confirmed!=cancel,"real owned transfer confirmation did not open or choose the requested action");
+        }
+        if(FinalQaRequested)
+        {
+            TransferDialog(true);
+            Program.PumpUntil(()=>Unsafe()||SummaryCurrent(),"actual cancelled transfer");
+            Need(!Unsafe()&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&button.IsEnabled,
+                "Cancel changed history or left the transfer unavailable");
+            FilterCheck(true);CheckNative(false,0);CheckSummary(false);RequireTransferReady("cancelled");
+            Console.WriteLine("FINAL_QA_SMR_CANCEL journal=0 exact_native=true selection_retained=true history_empty=true");
+        }
+        TransferDialog(false);
         var opIds=new HashSet<Guid>();
         void VerifyReceipt((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,bool applied)
         {
@@ -269,6 +389,12 @@ internal static class RuntimeSummarySystemTransferChecks
         Program.PumpUntil(()=>Unsafe()||SummaryCurrent()&&History("_scopedUndo").Length==1,"actual system transfer settled");
         Need(!Unsafe()&&History("_scopedUndo").Length==1&&History("_scopedRedo").Length==0,"transfer own history absent");
         VerifyReceipt(History("_scopedUndo")[^1],true);CheckNative(true,1);CheckSummary(true);CheckReuse(1);
+        if(FinalQaRequested)
+        {
+            FilterCheck(false);
+            Console.WriteLine($"FINAL_QA_SMR_CONFIRM journal=1 hidden_changes={changed.Count(id=>id!=filterSystem)} filter_retained=true "+
+                $"selected_cell_retained={summaryGrid.CurrentCell.Item is EstimateView.SummaryRow selected&&selected.MemberIds.Order().SequenceEqual(selectedMembers)}");
+        }
         // Observe the parent group note through its actual mounted KP cell,
         // not only the retained model, then return to Summary for own history.
         ((RadioButton)page.FindName("EstimateModeTab")).IsChecked=true;
@@ -279,6 +405,7 @@ internal static class RuntimeSummarySystemTransferChecks
         Need(group.DisplayNote==Note(NoteSystem,true)&&ScopedEnterHarness.VisibleCell(grid,group,col) is {} cell&&
             Visuals<TextBlock>(cell).Any(t=>t.IsVisible&&t.Text==Note(NoteSystem,true)),"actual KP parent group note not rendered");
         OpenSummary();CheckSummary(true);
+        if(FinalQaRequested)FilterCheck(false);
         void OwnHistory(bool undo,int journal)
         {
             var from=undo?"_scopedUndo":"_scopedRedo";var to=undo?"_scopedRedo":"_scopedUndo";
@@ -287,9 +414,22 @@ internal static class RuntimeSummarySystemTransferChecks
             Program.PumpUntil(()=>Unsafe()||SummaryCurrent()&&History(from).Length==n-1,"actual transfer own history");
             Need(!Unsafe()&&History(from).Length==0&&History(to).Length==1,"own transfer history did not move exactly once");
             VerifyReceipt(History(to)[^1],!undo);CheckNative(!undo,journal);CheckSummary(!undo);CheckReuse(journal);
+            if(FinalQaRequested)FilterCheck(false);
         }
         OwnHistory(true,2);OwnHistory(false,3);OwnHistory(true,4);
         Need(opIds.Count==4&&button.IsEnabled,"expected complete four independent journal operations and restored button");
+        if(FinalQaRequested)
+        {
+            Click((Button)pane.FindName("SummarySystemFilter"));
+            Program.PumpUntil(()=>Popup<Button>().Any(b=>Equals(b.Content,"Все системы")),"reopen genuine system picker");
+            Click(Popup<Button>().Single(b=>Equals(b.Content,"Все системы")));
+            Click(Popup<Button>().Single(b=>Equals(b.Content,"Готово")));
+            Program.PumpUntil(()=>Unsafe()||SummaryCurrent()&&S("_summarySelectedSystems") is HashSet<long> f&&f.Count==0&&Leaves().Length==fullLeafCount,
+                "all systems restored after actual history");
+            Need(!Unsafe()&&button.IsEnabled,"restored full Summary unavailable");CheckNative(false,4);CheckSummary(false);
+            Console.WriteLine($"FINAL_QA_SMR_FILTER_RESULT cancel=true full_source=true hidden_changes={changed.Count(id=>id!=filterSystem)} "+
+                $"confirmed_own_receipts=4 full_leaves={fullLeafCount} full_restoration=true");
+        }
         if(Reuse)
         {
             // Same packed owner/amount/source command; one native position

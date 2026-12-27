@@ -62,6 +62,26 @@ public sealed class SharedCostViewPreparationSourceTests
     }
 
     [Fact]
+    public void SummaryTransferReadinessIsReevaluatedAfterCurrentSearchRequestReleases()
+    {
+        var worker = Read("EstimateView.CostSummary.Projection.cs").ReplaceLineEndings("\n")
+            .Split("private async void RequestSummarySearchProjection(bool explicitView)")[1]
+            .Split("internal static SummaryProjection BuildSummaryProjection")[0];
+        var cleanup = worker.Split("finally")[1];
+        Assert.Contains("if (request.IsCurrent)\n            {\n                request.Dispose();\n                if (!_detached)", cleanup);
+        Assert.Contains("SummaryUpdateTransferButton();", cleanup.Split("request.Dispose();")[1]);
+        var summary = Read("EstimateView.CostSummary.cs");
+        var ready = summary.Split("private bool ScopedSummaryInputReady(EstimateDocument estimate)")[1]
+            .Split("private bool ScopedSummaryUnfiltered")[0];
+        Assert.Contains("!_summarySearchProjection.IsPending", ready);
+        var transfer = summary.Split("private bool ScopedSummaryTransferReady(EstimateDocument estimate)")[1]
+            .Split("private async Task ApplyScopedSummaryTransferAsync()")[0];
+        Assert.Contains("ScopedSummaryInputReady(estimate)", transfer);
+        Assert.Contains("_summaryFeedKinds?.Contains(SqlSystemSmrTransferCommand.FixtureKind) == true", transfer);
+        Assert.Contains("original.ProtocolEpoch == _scopedSummaryCursor?.ProtocolEpoch", transfer);
+    }
+
+    [Fact]
     public void SharedAdmissionProtectsBothExplicitCostViewWorkers()
     {
         var shared = Read("EstimateView.CostTabQueue.cs");
