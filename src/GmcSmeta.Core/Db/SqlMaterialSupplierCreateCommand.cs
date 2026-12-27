@@ -131,12 +131,17 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             throw new SqlWriteDependencyException("Недопустимый размер группы первого назначения.");
         var targets = selection.OrderBy(row => row.PositionId).ToArray();
         var first = targets[0];
+        // Company creation is intentionally only the bounded explicit existing-
+        // directory assignment. No grouped, typed-name, Summary or mixed route.
+        var companyBatch = first.MaterialCompanyId is > 0 && choice is not null &&
+            name is null && summaryName is null && summaryCatalogs is null && groupKey is null && sameGroups is null;
         if (targets.Select(row => row.PositionId).Distinct().Count() != targets.Length ||
             targets.Any(row => row.ContractId != first.ContractId || row.ObjectId != first.ObjectId ||
                 row.ProtocolEpoch != first.ProtocolEpoch || choice is not null && choice.ProtocolEpoch != first.ProtocolEpoch ||
-                row.OrdinaryRootForm != first.OrdinaryRootForm || row.Locked))
+                row.OrdinaryRootForm != first.OrdinaryRootForm || row.Locked ||
+                row.MaterialCompanyId != first.MaterialCompanyId))
             throw new SqlWriteDependencyException("Не подтверждён общий владелец, снимок или поставщик.");
-        foreach (var target in targets) RequireOriginal(nonce, target);
+        foreach (var target in targets) RequireOriginal(nonce, target, companyBatch: companyBatch);
         var group = sameGroups is not null ? SqlCostGroupOriginal.FromOwnedMaterialSupplierGroups(targets, sameGroups) :
             groupKey is { } displayedGroup ? SqlCostGroupOriginal.FromOwnedMaterialSupplierRoots(targets, displayedGroup) : null;
         return new(nonce, first, choice is null ? null : new SqlServerSuppliers.Identity(choice.Id, choice.Name), name,
@@ -259,12 +264,15 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             summaryLeaves: summaryLeaves, materialGroup: group,summaryFacts:facts);
     }
 
-    private static void RequireOriginal(string nonce, SqlMaterialSupplierAbsence original, bool component = false, bool legalReassignment = false)
+    private static void RequireOriginal(string nonce, SqlMaterialSupplierAbsence original, bool component = false,
+        bool legalReassignment = false, bool companyBatch = false)
     {
         var shapeMatches = component
             ? original.ParentId is > 0 && original.ParentId != original.PositionId && !original.Locked
             : original.ParentId is null;
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) ||
+            original.MaterialCompanyId is not null && (!companyBatch || original.MaterialCompanyId <= 0 ||
+                original.ParentId is not null || original.Locked || original.LockedBy is not null || original.LockedAt is not null) ||
             !legalReassignment && original.OrdinaryRootForm is not ("" or "kp") || !shapeMatches ||
             original.ContractId <= 0 || original.ObjectId <= 0 || original.SystemId <= 0 || original.PositionId <= 0 ||
             EstimateStatistics.IsWorkName(original.Name))
@@ -316,7 +324,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             new(new(SqlWriteEntity.Contract, original.ContractId, "object_id"), SqlWriteValue.From(original.ObjectId)),
             new(new(SqlWriteEntity.Contract, original.ContractId, "form"), SqlWriteValue.From(original.OrdinaryRootForm)),
         };
-        if (rows.FirstOrDefault()?.MaterialCompanyId is long company)
+        if ((original.MaterialCompanyId ?? rows.FirstOrDefault()?.MaterialCompanyId) is long company)
             evidence.Add(new(new(SqlWriteEntity.Contract, original.ContractId, "company_id"), SqlWriteValue.From(company)));
         if (rows.FirstOrDefault()?.LegalOwner is not null)
             evidence.AddRange(rows.SelectMany(r => r.Dependencies()));
@@ -437,7 +445,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             Scope(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Identity),
             Scope(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Membership, SqlWriteLockMode.Exclusive),
         };
-        if (rows.FirstOrDefault()?.MaterialCompanyId is not null)
+        if (original.MaterialCompanyId is not null || rows.FirstOrDefault()?.MaterialCompanyId is not null)
             scopes.Add(SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Contract, original.ContractId, "company_id"), SqlWriteLockMode.Shared));
         if (rows.FirstOrDefault()?.LegalOwner is { } legal)
         {
@@ -688,6 +696,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     private void BindCreateBatch(SqlCommand cmd, SqlServerSuppliers.Identity? supplier, int offset = 0, int? count = null)
     {
         cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = original.ContractId;
+        if (original.MaterialCompanyId is long company)
+            cmd.Parameters.Add("@company", SqlDbType.BigInt).Value = company;
         cmd.Parameters.Add("@supplier", SqlDbType.BigInt).Value = (object?)supplier?.Id ?? DBNull.Value;
         for (var i = 0; i < (count ?? createTargets.Length); i++)
             cmd.Parameters.Add($"@position{i}", SqlDbType.BigInt).Value = createTargets[offset + i].PositionId;
@@ -1411,7 +1421,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         SqlServerSuppliers.Identity? supplier, bool requireKeyShape = false)
     {
         var template = NativeSql(tx.IsolationLevel == IsolationLevel.ReadCommitted, supplier is not null,
-            summaryFirst: summaryBatchCatalogIds is not null);
+            summaryFirst: summaryBatchCatalogIds is not null, company: original.MaterialCompanyId is not null);
         // Bound each SQL batch (two native result sets per row); all chunks stay
         // inside the same transaction before and after the single journal receipt.
         for (var start = 0; start < createTargets.Length; start += SqlProcurementFieldCommand.MaxPositions)
@@ -1450,8 +1460,11 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         return true;
     }
 
-    private static string NativeSql(bool writing, bool supplierKnown, bool summaryFirst = false, bool component = false)
+    internal static string NativeSql(bool writing, bool supplierKnown, bool summaryFirst = false, bool component = false,
+        bool company = false)
     {
+        if (company && (summaryFirst || component || !supplierKnown))
+            throw new SqlWriteDependencyException("Exact company root assignment requires a known supplier.");
         var ownerLock = writing ? " WITH (HOLDLOCK)" : "";
         var rowLock = writing ? " WITH (UPDLOCK,HOLDLOCK,FORCESEEK)" : "";
         var eligibility = component
@@ -1459,10 +1472,12 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
                 ? SqlPlainPositionRead.MaterialSupplierCreateOwnerWithComponents.Replace("dbo.positions cp",
                     "dbo.positions cp WITH (HOLDLOCK,FORCESEEK)", StringComparison.Ordinal)
                 : SqlPlainPositionRead.MaterialSupplierCreateOwnerWithComponents)
-            : SqlPlainPositionRead.MaterialSupplierCreateOwner;
+            : company ? SqlPlainPositionRead.MaterialSupplierCompanyCreateOwner + " AND c.company_id=@company"
+                : SqlPlainPositionRead.MaterialSupplierCreateOwner;
         return
             " SELECT p.system_id,c.object_id,p.name,p.unit,c.form,s.name,DATALENGTH(p.extra_json)," +
-            "CASE WHEN DATALENGTH(p.extra_json)<=@metaBytes THEN p.extra_json END FROM dbo.positions p" + ownerLock +
+            "CASE WHEN DATALENGTH(p.extra_json)<=@metaBytes THEN p.extra_json END" +
+            (company ? ",c.company_id" : "") + " FROM dbo.positions p" + ownerLock +
             " JOIN dbo.systems sy" + ownerLock + " ON sy.id=p.system_id JOIN dbo.contracts c" + ownerLock +
             " ON c.id=sy.contract_id JOIN dbo.objects o" + ownerLock + " ON o.id=c.object_id" +
             (!supplierKnown ? " LEFT JOIN dbo.suppliers s" : " JOIN dbo.suppliers s") + ownerLock + " ON s.id=@supplier" +
@@ -1483,7 +1498,9 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         if (!reader.Read() || SqlInteger.ReadInt64(reader, 0) != original.SystemId ||
             SqlInteger.ReadInt64(reader, 1) != original.ObjectId ||
             !Exact(2, original.Name) || !Exact(3, original.Unit) || !Exact(4, original.OrdinaryRootForm) ||
-            (supplier is { } exactSupplier && !Exact(5, exactSupplier.Name)) || !reader.IsDBNull(6) &&
+            (supplier is { } exactSupplier && !Exact(5, exactSupplier.Name)) ||
+            original.MaterialCompanyId is long company && (reader.FieldCount != 9 || reader.IsDBNull(8) ||
+                SqlInteger.ReadInt64(reader, 8) != company) || !reader.IsDBNull(6) &&
                 (reader.IsDBNull(7) || Area.IsSummary(reader.GetString(7))) || reader.Read() || !reader.NextResult())
             return false;
         if (proof is null) return !reader.Read();

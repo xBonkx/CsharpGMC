@@ -1067,10 +1067,19 @@ internal static class SqlPlainPositionRead
     internal static readonly string MaterialSupplierCreateOwnerWithComponents = MaterialSupplierCreateOwner
         .Replace("p.parent_id IS NULL", PlainComponentOwner, StringComparison.Ordinal);
 
+    // Separate first-creation capability for unsigned independent company roots.
+    // Do not widen ordinary/linked, Summary or component readers by default.
+    internal static readonly string MaterialSupplierCompanyCreateOwner = MaterialSupplierCreateOwner
+        .Replace("c.company_id IS NULL", "c.company_id>0", StringComparison.Ordinal)
+        + " AND c.locked_by IS NULL AND c.locked_at IS NULL AND sy.stage_sys_src IS NULL";
+
     internal static IReadOnlyList<SqlMaterialSupplierAbsence> ReadMaterialSupplierAbsence(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<long> positions, CancellationToken token = default,
-        SqlFeedProjectionBudget? budget = null, bool projectFirstAssignment = false, bool projectFirstComponentAssignment = false)
+        SqlFeedProjectionBudget? budget = null, bool projectFirstAssignment = false, bool projectFirstComponentAssignment = false,
+        bool projectFirstCompanyAssignment = false)
     {
+        if (projectFirstCompanyAssignment && !projectFirstAssignment)
+            throw new ArgumentException("Company first assignment requires explicit creation projection.");
         if (contractId <= 0 || positions.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
             positions.Any(id => id <= 0) || positions.Distinct().Count() != positions.Count)
             throw new ArgumentException("Exact bounded material supplier absence targets required.", nameof(positions));
@@ -1079,11 +1088,22 @@ internal static class SqlPlainPositionRead
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         var createOwner = projectFirstComponentAssignment
             ? MaterialSupplierCreateOwnerWithComponents : MaterialSupplierCreateOwner;
-        var template = OwnedMaterialSupplierAbsenceTemplate
+        var companyOwner = projectFirstCompanyAssignment ? MaterialSupplierCompanyCreateOwner : null;
+        // Expand only the plain-owner branch. Its existing relationship and
+        // history predicates still apply, in addition to the narrower company proof.
+        var absenceTemplate = companyOwner is null ? OwnedMaterialSupplierAbsenceTemplate :
+            OwnedMaterialSupplierAbsenceTemplate.Replace(PlainOwnerEligibility,
+                PlainOwnerEligibility.Replace("c.company_id IS NULL",
+                    "(c.company_id IS NULL OR (1=1 " + companyOwner + "))", StringComparison.Ordinal), StringComparison.Ordinal);
+        var creationForm = projectFirstAssignment
+            ? "CASE WHEN (1=1 " + createOwner + ")" +
+                (companyOwner is null ? "" : " OR (1=1 " + companyOwner + ")") + " THEN c.form ELSE NULL END"
+            : "CAST(NULL AS nvarchar(32))";
+        var companyId = companyOwner is null ? "CAST(NULL AS bigint)" :
+            "CASE WHEN 1=1 " + companyOwner + " THEN c.company_id ELSE NULL END";
+        var template = absenceTemplate
             .Replace("{{value}}", "CAST(NULL AS nvarchar(max))", StringComparison.Ordinal)
-            .Replace("{{extra}}", ",p.parent_id," + (projectFirstAssignment
-                ? "CASE WHEN 1=1 " + createOwner + " THEN c.form ELSE NULL END"
-                : "CAST(NULL AS nvarchar(32))") + ",c.locked,c.locked_by,c.locked_at", StringComparison.Ordinal)
+            .Replace("{{extra}}", ",p.parent_id," + creationForm + ",c.locked,c.locked_by,c.locked_at," + companyId, StringComparison.Ordinal)
             .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
         return ReadCore(conn, tx, positions.Select(id => (contractId, id)).ToArray(), template,
             (reader, contract, position) =>
@@ -1098,7 +1118,10 @@ internal static class SqlPlainPositionRead
                     !reader.IsDBNull(13) && SqlFlag.Read(reader, 13),
                     reader.IsDBNull(14) ? null : reader.GetString(14),
                     reader.IsDBNull(15) ? null : reader.GetDateTime(15))
-                    { OrdinaryRootForm = !projectFirstAssignment || reader.IsDBNull(12) ? null : reader.GetString(12) };
+                    {
+                        OrdinaryRootForm = !projectFirstAssignment || reader.IsDBNull(12) ? null : reader.GetString(12),
+                        MaterialCompanyId = !projectFirstCompanyAssignment || reader.IsDBNull(16) ? null : SqlInteger.ReadInt64(reader, 16)
+                    };
             }, null, token, allowIneligible: true);
     }
 
