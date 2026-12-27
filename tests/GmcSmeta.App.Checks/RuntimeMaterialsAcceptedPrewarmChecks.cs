@@ -185,16 +185,27 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
     private static int RunCleanCompany(EstimateView page,string connection,string nonce,int document,string mode)
     {
         const int twin=20066,positionCount=1248;
-        bool inputMode=mode=="input",fixedMode=mode is "fixed" or "input";
-        string database=inputMode?"GmcSmetaPilot_TxMeasure_20261228CompanyCleanInput2":"GmcSmetaPilot_TxMeasure_20261228PaletteProbe1";
-        string deployment=inputMode?"1a06d088a60843febed9e6302363bce5":"c1dfcbed4d6a46c5adcb736c44e8c6bf";
-        var guid=Guid.Parse(inputMode?"a0fa618d-a67a-4ce9-9b6c-c1a334623324":"e3a3c2ca-e8e4-4dba-b311-98ec5ebfe6f3");
-        var epoch=Guid.Parse(inputMode?"ee4d8abb-5753-4226-8462-dc847f780403":"8cdf5b5e-3b73-456e-a31c-2a12541b3f71");
+        bool historyMode=mode is "history-baseline" or "history-fixed";
+        bool historyFixed=mode=="history-fixed",inputMode=mode=="input"||historyMode;
+        bool fixedMode=mode!="baseline";
+        var fixture=mode switch
+        {
+            "history-baseline"=>("GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryBaseline1","6dd22c1165af455d87b0c04b2a61d347",
+                "8b7274af-417c-4f1f-b6cd-4fd47daca74b","4b8da3ec-1b3e-4630-b7d7-e8b926fbf684"),
+            "history-fixed"=>("GmcSmetaPilot_TxMeasure_20261228OwnSaleHistoryFixed1","e949ba3f67ab4f26a886fc8078cf745a",
+                "73fc00d3-9115-4812-8829-11835d542487","c3e7e783-bd05-4ab4-ab8a-cdd77707220f"),
+            "input"=>("GmcSmetaPilot_TxMeasure_20261228CompanyCleanInput2","1a06d088a60843febed9e6302363bce5",
+                "a0fa618d-a67a-4ce9-9b6c-c1a334623324","ee4d8abb-5753-4226-8462-dc847f780403"),
+            _=>("GmcSmetaPilot_TxMeasure_20261228PaletteProbe1","c1dfcbed4d6a46c5adcb736c44e8c6bf",
+                "e3a3c2ca-e8e4-4dba-b311-98ec5ebfe6f3","8cdf5b5e-3b73-456e-a31c-2a12541b3f71")
+        };
+        var (database,deployment,guidText,epochText)=fixture;
+        var guid=Guid.Parse(guidText);var epoch=Guid.Parse(epochText);
         string AttemptPath()=>System.IO.Path.Combine(System.IO.Path.GetTempPath(),"GmcSmeta-CompanyCleanInput-"+guid.ToString("N")+".once");
         var selectors=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"GMC_INPUT_DISPOSABLE_COPY",
             "GMC_INPUT_DATABASE_GUID","GMC_INPUT_MATERIALS_ACCEPTED_PREWARM","GMC_INPUT_MATERIALS_CLEAN_PREWARM",
             "GMC_INPUT_MATERIALS_CLEAN_PREWARM_COMPANY"};
-        Need(mode is "baseline" or "fixed" or "input" && document==twin &&
+        Need(mode is "baseline" or "fixed" or "input" or "history-baseline" or "history-fixed" && document==twin &&
             (!inputMode||Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&!System.IO.File.Exists(AttemptPath()))&&
             Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
             Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_ACCEPTED_PREWARM")=="1" &&
@@ -418,6 +429,26 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
             Need(cell is not null&&Ready()&&ReferenceEquals(row.Source,item),"actual retained physical price cell unavailable");
             using(var marker=new System.IO.FileStream(AttemptPath(),System.IO.FileMode.CreateNew,System.IO.FileAccess.Write,System.IO.FileShare.Read))
             {marker.Write(System.Text.Encoding.UTF8.GetBytes($"{DateTime.UtcNow:O} root={root} exact retained price; no replay"));marker.Flush(true);}
+            var traceKeys=new[]{"estimate_scoped_financial_root_series_sparse","estimate_scoped_financial_root_history_sparse_exact",
+                "materials_scoped_financial_root_mixed_sparse","p0_native_full_fallback_enter","materials_scoped_native_full_read",
+                "estimate_scoped_financial_root_history_full_exact"};
+            int[] Counts()
+            {
+                var traces=System.IO.Directory.GetFiles(Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR")!,$"startup-{Environment.ProcessId}-*.csv")
+                    .SelectMany(System.IO.File.ReadLines).ToArray();
+                return traceKeys.Select(key=>traces.Count(s=>s.Contains(","+key+",",StringComparison.Ordinal))).ToArray();
+            }
+            void Window(string phase,DateTime begin,int[] start,double elapsed,bool forward)
+            {
+                if(!historyMode)return;
+                var endUtc=DateTime.UtcNow;
+                var counts=Counts().Zip(start,(now,old)=>now-old).ToArray();
+                Console.WriteLine($"COMPANY_OWN_SALE_HISTORY_WINDOW mode={mode} phase={phase} utc_begin={begin:O} utc_end={endUtc:O} settle_ms={elapsed:F3} forward_sparse={counts[0]} history_sparse={counts[1]} materials_sparse={counts[2]} parent_full={counts[3]} materials_full={counts[4]} history_full={counts[5]}");
+                int[] expected=forward?[1,0,1,0,0,0]:historyFixed?[0,1,1,0,0,0]:[0,0,0,1,1,1];
+                Need(counts.SequenceEqual(expected),"actual selected history route counters differ; no replay");
+            }
+            var traceStart=Counts();var traceUtc=DateTime.UtcNow;
+            var settle=System.Diagnostics.Stopwatch.StartNew();
             var clock=System.Diagnostics.Stopwatch.StartNew();
             GridEditingChecks.Click(cell!,1);
             var typed=GridEditingChecks.TypeAtCell(cell!,input[..1]);
@@ -443,6 +474,7 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
             Console.WriteLine($"COMPANY_CLEAN_INPUT_PAINT backing_sale='{painted.PriceText}' visible_sale='{painted.PendingSaleText}' expected_sale='{expectedSale}' visible_amount='{painted.PendingAmountText}' expected_amount='{expectedAmount}' pending_write={page.HasUnsettledCacheWrites} own_history={History("_scopedUndo").Length} accepted_before_ack={beforeAck} immediate={immediate}");
             Program.PumpUntil(()=>Failed()||Ready()&&History("_scopedUndo").Length==1,"retained company own sale terminal");
             Need(Ready()&&History("_scopedUndo").Length==1&&History("_scopedRedo").Length==0,"retained sale unresolved; no retry");
+            Window("forward",traceUtc,traceStart,settle.Elapsed.TotalMilliseconds,true);
             var own=new HashSet<Guid>();
             void Receipt((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,bool inverse)
             {
@@ -465,21 +497,31 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
                 otherAfter.SelectedPrice?.MatchesNative(newPrice)==true&&Display(newPrice),
                 "exact selected sale-only native postimage and display differ; no undo");
             Console.WriteLine($"COMPANY_CLEAN_INPUT_FORWARD root={root} native_graph={after.Graph.Cells.Count} other_fields_and_procurement_unchanged=True own_receipt=True immediate={immediate} first_ms={firstMs:F3} enter_ms={enterMs:F3} journal=1");
-            Need(page.FindName("UndoButton") is Button {IsEnabled:true,IsVisible:true},"actual own toolbar Undo unavailable");
-            CostTabToolbarChecks.Click((Button)page.FindName("UndoButton"));
-            Program.PumpUntil(()=>Failed()||Ready()&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==1,
-                "retained company own sale Undo");
-            Need(Ready()&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==1,"retained own Undo unresolved; no retry");
-            Receipt(History("_scopedRedo").Single(),true);
-            var restored=NativeGraph();var restoredFloor=(SqlWriteFeedCursor)State("_scopedCursor")!;
-            var rawRestored=ReadNativeImage(requiredFloor:restoredFloor);
-            Need(restored.Journal==2&&restored.Cursor.IsSameCompletedCheckpoint(restoredFloor)&&
-                SqlLinkedFinancialGraph.Same(exactBefore.Graph,restored.Graph)&&rawRestored.Journal==2&&
-                rawRestored.Digest==originalDigest&&rawRestored.PositionCount==positionCount&&own.Count==2&&Display(oldPrice),
-                "exact own inverse native document, graph or display differs");
-            Console.WriteLine($"COMPANY_CLEAN_INPUT_UNDO root={root} native_graph={restored.Graph.Cells.Count} exact_full_native_restore=True procurement_unchanged=True own_receipts={own.Count} immediate={immediate} journal=2");
+            void HistoryStep(bool undo,int journal,string phase)
+            {
+                var button=(Button)page.FindName(undo?"UndoButton":"RedoButton");
+                Need(Ready()&&button is {IsEnabled:true,IsVisible:true},"actual own toolbar history unavailable");
+                var startTrace=Counts();var startUtc=DateTime.UtcNow;var timer=System.Diagnostics.Stopwatch.StartNew();
+                CostTabToolbarChecks.Click(button);
+                Program.PumpUntil(()=>Failed()||Ready()&&History("_scopedUndo").Length==(undo?0:1)&&History("_scopedRedo").Length==(undo?1:0),
+                    "retained company own sale "+phase);
+                Need(Ready()&&History("_scopedUndo").Length==(undo?0:1)&&History("_scopedRedo").Length==(undo?1:0),
+                    "retained own history unresolved; no retry");
+                Window(phase,startUtc,startTrace,timer.Elapsed.TotalMilliseconds,false);
+                Receipt(History(undo?"_scopedRedo":"_scopedUndo").Single(),undo);
+                var actual=NativeGraph();var actualFloor=(SqlWriteFeedCursor)State("_scopedCursor")!;
+                var raw=ReadNativeImage(requiredFloor:actualFloor,omitPriceFor:undo?null:root);
+                Need(actual.Journal==journal&&actual.Cursor.IsSameCompletedCheckpoint(actualFloor)&&
+                    SqlLinkedFinancialGraph.Same(undo?exactBefore.Graph:expected,actual.Graph)&&raw.Journal==journal&&
+                    raw.Digest==(undo?originalDigest:otherBefore.Digest)&&raw.PositionCount==positionCount&&
+                    (undo||raw.SelectedPrice?.MatchesNative(newPrice)==true)&&own.Count==journal&&Display(undo?oldPrice:newPrice),
+                    "exact own history native document, graph or display differs");
+                Console.WriteLine($"COMPANY_CLEAN_INPUT_HISTORY phase={phase} root={root} native_graph={actual.Graph.Cells.Count} exact_native_restore={undo} procurement_unchanged=True own_receipts={own.Count} immediate_forward={immediate} journal={journal}");
+            }
+            HistoryStep(true,2,"undo");
+            if(historyMode){HistoryStep(false,3,"redo");HistoryStep(true,4,"undo_final");}
             Need(immediate,"retained price was not painted immediately; exact own native Undo already restored");
-            Console.WriteLine("PASS COMPANY_CLEAN_INPUT real_editor=True immediate=True exact_native_restore=True journal=2");
+            Console.WriteLine($"PASS COMPANY_CLEAN_INPUT real_editor=True immediate=True exact_native_restore=True journal={own.Count}");
         }
 
         (SqlWriteFeedCursor Cursor,long Journal,int PositionCount,string Digest,bool WorkerTerms,SqlWriteValue? SelectedPrice) ReadNativeImage(
