@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 internal static class SqlSchema32MaterialSupplierCreateChecks
@@ -44,11 +45,17 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         }
         Check(Execute(Create()).State == SqlWriteExecutionState.Rejected && CurrentId() is null,
             "The optional adapter was enabled by default.");
-        using (var enable = new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind IN (@kind,@fields)", conn))
+        bool mixedHeading = Environment.GetEnvironmentVariable("GMC_COMPANY_SUPPLIER_MIXED")=="1";
+        using (var enable = new SqlCommand(mixedHeading
+            ? "UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind IN (@kind,@fields,@numeric)"
+            : "UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind IN (@kind,@fields)", conn))
         {
             enable.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = SqlMaterialSupplierCreateCommand.FixtureKind;
             enable.Parameters.Add("@fields", SqlDbType.NVarChar, 64).Value = SqlProcurementFieldCommand.FixtureKind;
-            Check(enable.ExecuteNonQuery() == 2, "Missing supplier creation or procurement field adapter.");
+            // The real combined Materials snapshot requires the registered numeric
+            // adapter to publish markup/catalog operands for the absent root.
+            if(mixedHeading)enable.Parameters.Add("@numeric",SqlDbType.NVarChar,64).Value=SqlPurchasePriceKeyCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery() == (mixedHeading?3:2), "Missing supplier creation, procurement field or mixed markup adapter.");
         }
         // Standalone company scenario retains two actual WPF pairs. It is
         // explicitly isolated from unrelated wide Summary fixture cases; the
@@ -204,7 +211,7 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
     internal sealed record HeadingSeed(long Doc,long A,long B,long Peer);
     internal sealed record CompanySeed(long Company,long Other,long Doc,long System,long A,long B,long Peer,
         long BlockedDoc,long BlockedSystem,long BlockedA,long BlockedB,long ExistingDoc,long ExistingA,long ExistingB,
-        HeadingSeed CompanyHeading,HeadingSeed OrdinaryHeading,HeadingSeed? NewNameHeading=null);
+        HeadingSeed CompanyHeading,HeadingSeed OrdinaryHeading,HeadingSeed? NewNameHeading=null,HeadingSeed? MixedHeading=null);
 
     // Only the fresh synthetic fixture installer can seed real business rows.
     // All operations after guard installation use the registered typed writer.
@@ -296,9 +303,11 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
             new(L(14),L(15),L(16),L(17)),new(L(18),L(19),L(20),L(21)));
         Check(!r.Read()&&!r.NextResult(),"Ambiguous company fixture seed.");
         r.Close();
-        return Environment.GetEnvironmentVariable("GMC_COMPANY_SUPPLIER_NEW_NAME")=="1"
-            ? result with {NewNameHeading=SeedNewNameHeading(conn,tx,nonce,result)}
-            : result;
+        if(Environment.GetEnvironmentVariable("GMC_COMPANY_SUPPLIER_NEW_NAME")=="1")
+            result=result with {NewNameHeading=SeedNewNameHeading(conn,tx,nonce,result)};
+        if(Environment.GetEnvironmentVariable("GMC_COMPANY_SUPPLIER_MIXED")=="1")
+            result=result with {MixedHeading=SeedMixedHeading(conn,tx,nonce,result)};
+        return result;
     }
 
     // Only the typed WPF first-by-name scenario may consume this extra KP.
@@ -334,6 +343,47 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         var result=new HeadingSeed(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1),
             SqlInteger.ReadInt64(r,2),SqlInteger.ReadInt64(r,3));
         Check(!r.Read()&&!r.NextResult(),"Ambiguous new name heading fixture seed.");
+        return result;
+    }
+
+    // Independent ordinary KP with an exact real catalog witness on the
+    // absent root. Seed only before native business guards are installed.
+    private static HeadingSeed SeedMixedHeading(SqlConnection conn,SqlTransaction tx,string nonce,CompanySeed seed)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+        using var cmd=new SqlCommand("""
+            DECLARE @object bigint=(SELECT object_id FROM dbo.contracts WHERE id=@source
+                AND company_id IS NULL AND kind=N'kp' AND locked=0 AND stage_of IS NULL AND base_contract_id IS NULL);
+            IF @object IS NULL THROW 51007,'Missing exact ordinary fixture owner',1;
+            INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                pnr_amount,transport_note,locked,locked_by,company_id,agreement_id,annex_number)
+                VALUES(@object,N'kp',@title,N'',N'',N'',22,0,0,N'',N'',0,SYSUTCDATETIME(),N'sum',0,N'',N'volumes',0,N'kp',N'',0,N'',0,N'',NULL,NULL,N'');
+            DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.systems(contract_id,name,[order],heading,source_num) VALUES(@doc,N'S1 mixed material roots',0,N'',N'');
+            DECLARE @system bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.catalog_items([key],name,unit) VALUES(@catalogKey,@absentName,N'ea');
+            DECLARE @catalog bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,unit,qty,price,purchase_price,work_price,[order])
+                VALUES(@system,N'S1 mixed existing root',N'ea',3,20,7.25,0,0);
+            DECLARE @a bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,unit,qty,price,purchase_price,work_price,[order],catalog_item_id)
+                VALUES(@system,@absentName,N'ea',4,30,8.75,0,1,@catalog);
+            DECLARE @b bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,unit,qty,price,purchase_price,work_price,[order])
+                VALUES(@system,N'S1 mixed untouched peer',N'ea',5,40,9.25,0,2);
+            SELECT @doc,@a,@b,CONVERT(bigint,SCOPE_IDENTITY());
+            """,conn,tx);
+        cmd.Parameters.Add("@source",SqlDbType.BigInt).Value=seed.OrdinaryHeading.Doc;
+        cmd.Parameters.Add("@title",SqlDbType.NVarChar,100).Value="S1 ordinary mixed heading supplier KP "+nonce;
+        const string absentName="S1 mixed absent root";
+        cmd.Parameters.Add("@absentName",SqlDbType.NVarChar,100).Value=absentName;
+        cmd.Parameters.Add("@catalogKey",SqlDbType.NVarChar,600).Value=Catalog.Key(absentName,"ea");
+        using var r=cmd.ExecuteReader();
+        Check(r.Read()&&r.FieldCount==4,"Mixed heading fixture seed missing.");
+        var result=new HeadingSeed(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1),
+            SqlInteger.ReadInt64(r,2),SqlInteger.ReadInt64(r,3));
+        Check(!r.Read()&&!r.NextResult(),"Ambiguous mixed heading fixture seed.");
         return result;
     }
 
@@ -407,6 +457,23 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
             Check(originals.Count==3&&originals.All(r=>r.MaterialCompanyId==company&&r.ParentId is null&&r.OrdinaryRootForm=="kp"),
                 "Fresh named supplier fixture must retain all three absent standalone roots.");
             Console.WriteLine($"PASS company new-name heading supplier fixture doc={fresh.Doc} roots={fresh.A},{fresh.B} peer={fresh.Peer}");
+        }
+
+        if(seed.MixedHeading is {} mixed)
+        {
+            // Initialize the existing target and peer with the admitted batch,
+            // deliberately leaving the catalog-bearing root absent for WPF.
+            var originals=Snapshot((c,tx,ct)=>SqlPlainPositionRead.ReadMaterialSupplierAbsence(c,tx,mixed.Doc,
+                [mixed.A,mixed.B,mixed.Peer],ct,projectFirstAssignment:true));
+            Check(originals.Count==3&&originals.All(r=>r.MaterialCompanyId is null&&(r.OrdinaryRootForm is "" or "kp")),
+                "Mixed heading fixture missing ordinary absent roots.");
+            var command=Prepare(originals.Where(r=>r.PositionId!=mixed.B).ToArray());
+            var result=Execute(command);var receipt=SqlWriteReceipt.RequireConfirmed(owner,command.Intent,result);
+            Check(receipt.Changes.Count==2&&receipt.GeneratedIdentity is not null&&Snapshot((c,tx,ct)=>
+                command.ReadReceiptValues(c,tx,mixed.Doc,ct)?.Count)==2,"Mixed existing pair initialization not proved.");
+            Check(Snapshot((c,tx,ct)=>SqlPlainPositionRead.ReadMaterialSupplierAbsence(c,tx,mixed.Doc,[mixed.B],ct,
+                projectFirstAssignment:true).Count)==1,"Mixed target already has procurement.");
+            Console.WriteLine($"PASS ordinary mixed heading supplier fixture doc={mixed.Doc} roots={mixed.A},{mixed.B} peer={mixed.Peer}");
         }
 
         void InitializeHeading(HeadingSeed heading,long? expectedCompany,string ownerType)
