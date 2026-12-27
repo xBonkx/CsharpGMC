@@ -74,9 +74,23 @@ internal static partial class RuntimePhysicalInputChecks
             decimal derived=AreaCellPresentation.SummaryQuantity(before.Rows.Where(p=>p.Key!=f.Root).OrderBy(p=>p.Key)
                 .Select(p=>(p.Value["name"] as string??"",p.Value["unit"] as string??"",p.Value["qty"] as double? ??0d,p.Value["area_manual"] as double?)));
             bool derivedMatches=root["qty"] is double rawQuantity&&Money.FromDouble(rawQuantity)==derived;
+            decimal? collapsed=null;
+            try
+            {
+                collapsed=AreaCollapsePlan.SumSourceRows(before.Rows.Where(p=>p.Key!=f.Root)
+                    .OrderBy(p=>Convert.ToInt32(p.Value["order"])).ThenBy(p=>p.Key)
+                    .Select(p=>new AreaCollapsePlan.SummaryComponent(p.Value["name"] as string??"",p.Value["unit"] as string??"",
+                        Convert.ToDecimal(p.Value["qty"]??0d,CultureInfo.InvariantCulture),
+                        Convert.ToDecimal(p.Value["price"]??0d,CultureInfo.InvariantCulture),
+                        p.Value["purchase_price"] is null?null:Convert.ToDecimal(p.Value["purchase_price"],CultureInfo.InvariantCulture),
+                        p.Value["area_manual"] as double?)).ToArray()).Qty;
+            }
+            catch(Exception ex) when(ex is InvalidOperationException or OverflowException or FormatException or ArgumentException)
+            { /* Legacy/ineligible collapse shape is a diagnostic only. */ }
+
             string Bits(object? value)=>value is double x?$"{BitConverter.DoubleToInt64Bits(x):X16}":"non_double";
             string Number(object? value)=>value is double x?x.ToString("R",CultureInfo.InvariantCulture):"non_double";
-            Console.WriteLine($"AREA_ROOT_PRICE_PREFLIGHT mode={f.Mode} root={f.Root} pristine={pristine} price_bits={priceBits} qty_bits={qtyBits} system={system} derived_matches_native={derivedMatches} expected_price_bits={Bits(f.Price)} actual_price_bits={Bits(root["price"])} expected_qty_bits={Bits(f.Qty)} actual_qty_bits={Bits(root["qty"])} stored_qty={Number(root["qty"])} derived_qty={derived.ToString(CultureInfo.InvariantCulture)}");
+            Console.WriteLine($"AREA_ROOT_PRICE_PREFLIGHT mode={f.Mode} root={f.Root} pristine={pristine} price_bits={priceBits} qty_bits={qtyBits} system={system} derived_matches_native={derivedMatches} expected_price_bits={Bits(f.Price)} actual_price_bits={Bits(root["price"])} expected_qty_bits={Bits(f.Qty)} actual_qty_bits={Bits(root["qty"])} stored_qty={Number(root["qty"])} derived_qty={derived.ToString(CultureInfo.InvariantCulture)} collapse_qty={collapsed?.ToString(CultureInfo.InvariantCulture)??"unsupported"}");
             AreaNeed(pristine&&priceBits&&qtyBits&&system&&derivedMatches&&Money.FromDouble(f.Qty)==derived,
                 "exact native root price, quantity and derived child sum required");
             var map=SqlWriteValue.From(root["formulas"]);var formula=SqlFormulaKeyEvidence.Read(map,"price");
