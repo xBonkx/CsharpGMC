@@ -67,8 +67,9 @@ public partial class EstimateView
         var materialNoteFallback = !cursor.IsPartial && enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) &&
             MaterialsEditPolicy.AllowsOwnedNoteSnapshot(kind, stageGroupHint.IsPhysicalStage, stageGroupHint.MoneyFromStages);
         bool rootBudgetExceeded=false;
+        var companyRootExclusion=CaptureMaterialsCompanyRootExclusion(tx,contract,kind,checkpoint,common,articles,stageGroupHint);
         var cells = ReadScopedMaterialsCells(conn, tx, nonce, contract, common, cursor, token, materialNoteFallback, out var planLeaf,
-            materialRootBudgetExceeded:()=>rootBudgetExceeded=true);
+            materialRootBudgetExceeded:()=>rootBudgetExceeded=true,companyRootExclusion:companyRootExclusion);
         // A fresh identical complete checkpoint plus the existing native
         // article/legal owner and complete material graph fence the loan.
         // Missing/stale roles simply use the original palette reader.
@@ -100,6 +101,27 @@ public partial class EstimateView
         var proofs = data.CaptureOrdinarySales(contract, cursor, (system, id, qty, price) =>
             source.Capture(tx, system, id, qty, price), token);
         return snapshot with { OrdinarySales = proofs };
+    }
+
+    // Only the just-read article owner and complete native graph in THIS
+    // Snapshot may disprove the ordinary NULL-company cell readers. A cached
+    // UI owner, absent article role, linked stage or incomplete feed is not proof.
+    private static SqlPlainPositionRead.CompanyRootExclusion? CaptureMaterialsCompanyRootExclusion(
+        SqlTransaction tx,int contract,string kind,SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
+        SqlMaterialsSnapshotRead.Result common,SqlTotalsArticleOriginal? articles,
+        (bool IsPhysicalStage,bool MoneyFromStages) stageGroupHint)
+    {
+        var cursor=checkpoint.Cursor;
+        return kind=="kp" && !stageGroupHint.IsPhysicalStage && !stageGroupHint.MoneyFromStages &&
+            !checkpoint.HistoryLost && !cursor.IsPartial && !common.Data.Locked &&
+            checkpoint.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+            checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) &&
+            common.Graph is {HasOtherContract:false} graph && graph.OwnerId==contract &&
+            articles is {Schema32Fixture:true,StageGroup:false,LegalHasActs:false,LegalOwner:{ } owner} &&
+            articles.ContractId==contract && articles.ProtocolEpoch==cursor.ProtocolEpoch &&
+            owner.ContractId==contract && owner.ObjectId==articles.ObjectId && owner.ProtocolEpoch==cursor.ProtocolEpoch &&
+            SqlNoteWriteBaseline.IsIndependentNumericOwner(owner)
+            ? new(tx,owner,cursor):null;
     }
 
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,

@@ -136,7 +136,7 @@ internal static class RuntimeMaterialsPaletteReuseChecks
                     Need(!data.Locked&&data.Positions.Count>0,"current Materials source unavailable");
                     phase="materials_cells";
                     var materialsCells=Measure("materials_cells",()=>Invoke("ReadScopedMaterialsCells",
-                        conn,tx,lease.Nonce,Document,common,cursor,ct,true,null,null));
+                        conn,tx,lease.Nonce,Document,common,cursor,ct,true,null,null,null));
                     var materialsText=materialsCells is null?null:
                         Property<IReadOnlyDictionary<(long Id,string Field),SqlNoteWriteBaseline>>(materialsCells,"AdditionalText");
                     var candidates=data.Positions.Where(p=>p.ParentId is null&&!p.IsAreaSummary&&

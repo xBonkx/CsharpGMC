@@ -78,7 +78,8 @@ internal static class RuntimeMaterialsCompanyExclusionChecks
                         common.Graph is {HasOtherContract:false} graph&&graph.OwnerId==Document,"complete exact current material membership required");
                     phase="actual_cells";
                     var actual=Measure("actual_material_cells",()=>typeof(EstimateView).GetMethod("ReadScopedMaterialsCells",BindingFlags.NonPublic|BindingFlags.Static)!
-                        .Invoke(null,[conn,tx,lease.Nonce,Document,common,cursor,ct,true,null,null]));
+                        .Invoke(null,[conn,tx,lease.Nonce,Document,common,cursor,ct,true,null,null,null]));
+                    long oldTrips=Convert.ToInt64(conn.RetrieveStatistics()["ServerRoundtrips"]);
                     Need(actual is not null,"actual Materials reader missing");
                     var actualText=Property<IReadOnlyDictionary<(long Id,string Field),SqlNoteWriteBaseline>>(actual!,"AdditionalText");
                     var actualNumbers=Property<IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell>>(actual!,"Numbers");
@@ -130,6 +131,22 @@ internal static class RuntimeMaterialsCompanyExclusionChecks
                         old.Select(n=>n.PositionId).Distinct().Count()==old.Length&&actualNumbers.Count==0&&actualNotes.Count==0&&
                         actualText.Count==old.Length&&old.All(n=>actualText.TryGetValue((n.PositionId,n.Field),out var published)&&SameField(n,published)),
                         "actual old/new typed materials note membership, order, native value, budget or owner differs");
+                    phase="product_cells";
+                    common=Common();
+                    var proof=typeof(EstimateView).GetMethod("CaptureMaterialsCompanyRootExclusion",BindingFlags.NonPublic|BindingFlags.Static)!
+                        .Invoke(null,[tx,Document,"kp",checkpoint,common,articles,(false,false)]);
+                    Need(proof is SqlPlainPositionRead.CompanyRootExclusion,"current exact product proof refused");
+                    var optimized=Measure("product_material_cells",()=>typeof(EstimateView).GetMethod("ReadScopedMaterialsCells",BindingFlags.NonPublic|BindingFlags.Static)!
+                        .Invoke(null,[conn,tx,lease.Nonce,Document,common,cursor,ct,true,null,null,proof]));
+                    long optimizedTrips=Convert.ToInt64(conn.RetrieveStatistics()["ServerRoundtrips"]);
+                    Need(optimized is not null,"optimized native Materials cells absent");
+                    var optimizedText=Property<IReadOnlyDictionary<(long Id,string Field),SqlNoteWriteBaseline>>(optimized!,"AdditionalText");
+                    Need(optimizedText.Count==actualText.Count&&optimizedText.Keys.SequenceEqual(actualText.Keys)&&
+                        optimizedText.All(x=>actualText.TryGetValue(x.Key,out var original)&&SameField(x.Value,original))&&
+                        Property<IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell>>(optimized!,"Numbers").Count==actualNumbers.Count&&
+                        Property<IReadOnlyDictionary<long,SqlNoteWriteBaseline>>(optimized!,"Notes").Count==actualNotes.Count&&
+                        oldTrips-optimizedTrips==10,"product native role parity/expected exact roundtrip savings differ");
+                    Console.WriteLine($"MATERIAL_COMPANY_PRODUCT old_roundtrips={oldTrips} optimized_roundtrips={optimizedTrips} exact_typed_ordered_cells=True");
                     phase="terminal";
                     var after=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct);
                     Need(after.Cursor.IsSameCompletedCheckpoint(cursor)&&!after.HistoryLost&&after.EnabledKinds.SetEquals(checkpoint.EnabledKinds)&&Journal()==journal,"native checkpoint/journal changed");

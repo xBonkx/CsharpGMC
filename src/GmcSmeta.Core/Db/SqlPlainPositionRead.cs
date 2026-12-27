@@ -571,6 +571,15 @@ internal static class SqlPlainPositionRead
             !cursor.IsPartial && cursor.ProtocolEpoch!=Guid.Empty && expectedEpoch==cursor.ProtocolEpoch && owner.ProtocolEpoch==cursor.ProtocolEpoch &&
             ReferenceEquals(source,tx) && ReferenceEquals(tx.Connection,conn) && tx.IsolationLevel==IsolationLevel.Snapshot &&
             targets.Count!=0 && targets.All(t=>t.ContractId==owner.ContractId);
+
+        // The Materials scalar fallback is narrower than the plain root
+        // negative. Keep its exact independent company owner and target
+        // validation before omitting any ordinary NULL-company reader.
+        internal bool ExcludesMaterials(System.Data.Common.DbConnection conn,System.Data.Common.DbTransaction tx,
+            Guid? expectedEpoch,IReadOnlyList<(long ContractId,long PositionId)> targets) =>
+            owner is {AgreementId:null,BaseContractId:null,Form:"" or "kp",AnnexNumber:""} &&
+            Excludes(conn,tx,expectedEpoch,targets) && targets.All(t=>t.PositionId>0) &&
+            targets.Select(t=>t.PositionId).Distinct().Count()==targets.Count;
     }
     // Validate the full selection and its provenance even when every row is
     // excluded by same-Snapshot negative evidence. Both reads reuse this gate.

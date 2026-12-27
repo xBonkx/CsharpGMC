@@ -2460,6 +2460,7 @@ public partial class EstimateView
             bool combinedRoots = ownedRoots != OwnedRootProjection.Strict;
             var reviewTargets = ids.Select(id => ((long)contractId, id)).ToArray();
             long[] eligible;
+            bool companyMaterials=false;
             if (combinedRoots)
             {
                 var reviewed = SqlPlainPositionRead.PrepareReviewTargets(conn, tx, nonce, reviewTargets, token, materialRootReview);
@@ -2473,6 +2474,14 @@ public partial class EstimateView
                     token.ThrowIfCancellationRequested();
                     eligible = Array.Empty<long>();
                     StartupTrace.Sample("estimate_combined_company_roots_projection_skipped", reviewed.Count);
+                }
+                else if (ownedRoots==OwnedRootProjection.Materials &&
+                    companyRootExclusion?.ExcludesMaterials(conn,tx,expectedEpoch,reviewTargets)==true)
+                {
+                    token.ThrowIfCancellationRequested();
+                    companyMaterials=true;
+                    eligible=Array.Empty<long>();
+                    StartupTrace.Sample("materials_combined_company_roots_projection_skipped",reviewed.Count);
                 }
                 else eligible = reviewed.Select(t => t.PositionId).ToArray();
             }
@@ -2638,7 +2647,14 @@ public partial class EstimateView
                 }
             // Same bounded component projection and shared text budget.
             // Only explicitly requested child IDs can publish numeric originals.
-            if (costAdmitted)
+            bool excludeCompanyComponents=companyMaterials && costAdmitted &&
+                companyRootExclusion?.ExcludesMaterials(conn,tx,expectedEpoch,costIds.Select(id=>((long)contractId,id)).ToArray())==true;
+            if(excludeCompanyComponents)
+            {
+                token.ThrowIfCancellationRequested();
+                StartupTrace.Sample("materials_company_components_projection_skipped",costIds.Length);
+            }
+            if (costAdmitted && !excludeCompanyComponents)
                 foreach (var chunk in costIds.Where(id => !additionalText.ContainsKey((id, "cost_note")))
                     .Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                 {
@@ -2752,9 +2768,16 @@ public partial class EstimateView
                         .Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                     {
                         token.ThrowIfCancellationRequested();
+                        var targets=chunk.Select(id=>((long)contractId,id)).ToArray();
+                        // The ordinary leg requires CompanyId NULL. Only
+                        // omit that impossible leg; retain the exact existing
+                        // legal scalar reader, eligibility checks and budget.
+                        bool legalOnly=companyMaterials &&
+                            companyRootExclusion?.ExcludesMaterials(conn,tx,expectedEpoch,targets)==true;
+                        if(legalOnly)StartupTrace.Sample("materials_company_note_ordinary_leg_skipped",targets.Length);
                         foreach (var note in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
-                            chunk.Select(id => ((long)contractId, id)).ToArray(), token, materialBudget,
-                            field: "cost_note", allowIneligible: true))
+                            targets, token, materialBudget,
+                            field: "cost_note", estimateScalarOnly:legalOnly, allowIneligible: true))
                         {
                             if (note.ProtocolEpoch != expectedEpoch)
                                 throw new SqlWriteDependencyException("Изменилось поколение исходных пометок Материалов.");

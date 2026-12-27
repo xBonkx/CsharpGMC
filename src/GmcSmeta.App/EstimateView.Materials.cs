@@ -1444,7 +1444,7 @@ public partial class EstimateView
         Microsoft.Data.SqlClient.SqlConnection conn, Microsoft.Data.SqlClient.SqlTransaction tx,
         string nonce, int contract, SqlMaterialsSnapshotRead.Result common, SqlWriteFeedCursor cursor, CancellationToken token,
         bool materialNoteFallback, out SqlServerCostSummary.MaterialPlanLeaf? planLeaf,
-        Action? materialRootBudgetExceeded=null)
+        Action? materialRootBudgetExceeded=null,SqlPlainPositionRead.CompanyRootExclusion? companyRootExclusion=null)
     {
         var data=common.Data;
         // Keep all non-leaf IDs until the native originals have been read. The existing
@@ -1465,7 +1465,8 @@ public partial class EstimateView
             componentNumericIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
                 .Select(p => p.Id),
             materialNoteIds: materialNoteFallback ? data.Positions.Select(p => p.Id) : null, materialRootReview: rootReview,
-            materialOpening:common.NativeRoots,materialRootBudgetExceeded:materialRootBudgetExceeded);
+            materialOpening:common.NativeRoots,materialRootBudgetExceeded:materialRootBudgetExceeded,
+            companyRootExclusion:companyRootExclusion);
         planLeaf = !cursor.IsPartial && !data.Locked && cells is not null && roots.Count > 0
             ? SqlServerCostSummary.FindMaterialPlanLeaf(data, roots, parents, cells.Numbers, contract, cursor.ProtocolEpoch, token) : null;
         return cells;
