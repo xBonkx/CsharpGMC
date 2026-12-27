@@ -288,8 +288,13 @@ public partial class EstimateView
             if(linkedPriceAmount is null || !TryTrackLinkedPriceMoneyEdit(linkedRow!,input,basis!,linkedPrice,linkedPriceAmount))
                 InvalidateCellMoneyPreview();
         }
+        // The reservation and its visible preview already belong to this exact
+        // burst. Don't initialize the cold async writer state machine in Enter,
+        // or post its first continuation ahead of the next independent Input.
+        // Capture the preceding task BEFORE replacing the tail; no extra FIFO.
+        var precedingPreparation=burst.Preparation;
         using(GridEditInteraction.MeasureInputPhase(grid,"company_queue_post_prepare"))
-            burst.Preparation = Prepare(burst.Preparation);
+            burst.Preparation = PostCompanyBurstWork(()=>Prepare(precedingPreparation));
         if (!burst.Running)
             using(GridEditInteraction.MeasureInputPhase(grid,"company_queue_start_burst"))
                 StartCellBurst(burst,queue);
@@ -297,7 +302,7 @@ public partial class EstimateView
 
         async Task Prepare(Task prior)
         {
-            await Task.Yield();
+            // The common Background dispatcher post is already after this Enter.
             try
             {
                 await prior;

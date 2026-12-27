@@ -13,7 +13,7 @@ public sealed class FinancialRootFifoAdmissionTests
         Assert.Contains("ReferenceEquals(burst.FinancialRootBasis,financialRoot)",queue);
         Assert.Contains("!rows.Contains(id)",queue);
         Assert.Contains("burst.CompanyRows!.Add(id)",queue);
-        Assert.Contains("burst.Preparation = Prepare(burst.Preparation)",queue);
+        Assert.Contains("burst.Preparation = PostCompanyBurstWork(()=>Prepare(precedingPreparation))",queue);
         Assert.Contains("await previous.Completion",queue);
         Assert.Contains("commandBasis!.FinancialRoots!.Prepare(original!,financialReservation!",queue);
         Assert.Contains("!CanAppendFinancialRootInputs(burst,prepared,id,field)",queue);
@@ -29,6 +29,55 @@ public sealed class FinancialRootFifoAdmissionTests
         Assert.Contains("a.Id!=id && !IndependentFinancialRootScopes(basis,a.Command,next))return false",roots);
         Assert.Contains("SqlEstimateIdentityCommand.IndependentTextScopes(basis.Original.Identity,a.DomainScope,b.DomainScope)",roots);
         Assert.Contains("!a.DomainScope.ConflictsWith(b.DomainScope)",roots);
+    }
+
+    [Fact]
+    public void CompanyBurstKeepsReservationAndCloseFencesWhileDeferringColdKickoffBehindInput()
+    {
+        // Source ordering only. The mounted two-root SQL/WPF proof separately
+        // checks physical Enter, pending prefix before ACK, and native history.
+        var queue=AppResourceSource.ReadSource("EstimateView.CompanyQuantityQueue.cs");
+        var burst=AppResourceSource.ReadSource("EstimateView.ScopedCells.cs");
+        void Ordered(string text,params string[] steps)
+        {
+            foreach(var step in steps)
+            {
+                var i=text.IndexOf(step,StringComparison.Ordinal);
+                Assert.True(i>=0,"Missing company reservation fence: "+step);
+                text=text[(i+step.Length)..];
+            }
+        }
+        Ordered(queue,
+            "BeginScopedPricePreview(kp,field,input",
+            "var recovery = _cellRecovery.Begin([id],field,input,name);",
+            "_scopedCellBurst = burst;",
+            "burst.CompanyRows!.Add(id);",
+            "var precedingPreparation=burst.Preparation;",
+            "burst.Preparation = PostCompanyBurstWork(()=>Prepare(precedingPreparation));",
+            "StartCellBurst(burst,queue);",
+            "async Task Prepare(Task prior)",
+            "await prior;",
+            "await previous.Completion",
+            "SqlWriteReceipt.IsConfirmed(session,previous.Command.Intent,result)",
+            "var prepared = await Task.Run(",
+            "ScopedQueueIntentCurrent(prepared,burst.Connection,nonce,cursor.ProtocolEpoch)",
+            "EnqueueScopedBurstInput(burst,id,field");
+        Assert.Contains("Dispatcher.InvokeAsync(work,DispatcherPriority.Background).Task.Unwrap()",burst);
+        Assert.DoesNotContain("await Task.Yield();",queue);
+        Assert.Contains("if(!afterInput)await Task.Yield();",burst);
+        var start=burst[burst.IndexOf("private void StartCellBurst(",StringComparison.Ordinal)..];
+        Ordered(start,
+            "AttachSaveCloseGuard();",
+            "burst.Running = true;",
+            "_scopedWritePending = true;",
+            "Interlocked.Increment(ref _pendingWrites);",
+            "InvalidateSparseReadback();",
+            "if (burst.CompanyRows is not null)",
+            "PostCompanyBurstWork(()=>CollectScopedCellReceiptsAsync(burst,queue,afterInput:true))",
+            "await burst.Preparation;",
+            "await queue.WhenIdleAsync();",
+            "burst.Running = false;",
+            "Interlocked.Decrement(ref _pendingWrites);");
     }
 
     [Fact]

@@ -1825,6 +1825,11 @@ public partial class EstimateView
             InvalidateCellMoneyPreview();
     }
 
+    // Only kickoff is deferred. This runs on the same owning Dispatcher; the
+    // company's Preparation task still pins its full native completion.
+    private Task PostCompanyBurstWork(Func<Task> work) =>
+        Dispatcher.InvokeAsync(work,DispatcherPriority.Background).Task.Unwrap();
+
     private void StartCellBurst(ScopedCellBurst burst, ContractCellSaveQueue queue, bool article = false)
     {
         if (article || burst.CompanyRows is not null) _saveAwaitingReadback = false;
@@ -1834,14 +1839,20 @@ public partial class EstimateView
         _scopedWritePending = true;
         Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback();
-        _ = CollectScopedCellReceiptsAsync(burst, queue);
+        // Keep all ownership/close/pending fences above synchronous. The
+        // company's queued preparation and collector start only after Enter;
+        // it does not need another yield at Normal priority.
+        if (burst.CompanyRows is not null)
+            _ = PostCompanyBurstWork(()=>CollectScopedCellReceiptsAsync(burst,queue,afterInput:true));
+        else
+            _ = CollectScopedCellReceiptsAsync(burst, queue);
     }
 
-    private async Task CollectScopedCellReceiptsAsync(ScopedCellBurst burst, ContractCellSaveQueue queue)
+    private async Task CollectScopedCellReceiptsAsync(ScopedCellBurst burst, ContractCellSaveQueue queue,bool afterInput=false)
     {
         try
         {
-            await Task.Yield(); // WPF CellEditEnding must finish before publication/reload.
+            if(!afterInput)await Task.Yield(); // WPF CellEditEnding must finish before publication/reload.
             do
             {
                 while (burst.Next < burst.Accepted.Count)
