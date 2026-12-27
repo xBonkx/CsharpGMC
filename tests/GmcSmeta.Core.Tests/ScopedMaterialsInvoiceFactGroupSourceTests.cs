@@ -90,7 +90,8 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Assert.Contains("captured.SameEvidence(prior)",src);
         Assert.Contains("supplierOriginal.SameEvidence(prior)",src);
         Assert.Contains("rebuildSupplierRoles |= !StableMaterialInvoiceOperands(prior,current)",src);
-        Assert.Contains("ReadScopedMaterialsSuppliers(conn,tx,checked((int)owner.ContractId),projected,terminal.Cursor,kinds,token)",src);
+        Assert.Contains("ReadScopedMaterialsSuppliers(conn,tx,checked((int)owner.ContractId),projected,terminal.Cursor,kinds,token,",src);
+        Assert.Contains("companyFirstHint: owner is { Kind: \"kp\", CompanyId: > 0, Locked: false, StageOf: null, BaseContractId: null, AgreementId: null }",src);
         Assert.Contains("!MatchesMaterialSupplierRoles(roles,refreshed)",src);
         Assert.Contains("roles=refreshed;",src);
         Assert.Contains("SamePeerRoles(expected,actual,static (a,b)=>a.SameEvidence(b),selected)",src);
