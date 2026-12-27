@@ -44,13 +44,13 @@ internal static class OwnedKsOpeningChecks
             using var manifest=JsonDocument.Parse(File.ReadAllText(path));
             var root=manifest.RootElement;
             string Get(string name)=>root.GetProperty(name).GetString()??"";
-            var nonce=Get("Nonce"); var instance=Get("Instance"); var epochText=Get("Epoch");
+            var nonce=Get("Nonce"); var instance=Get("Instance"); var epochText=Get("Epoch"); var dg=Guid.Parse(Get("DatabaseGuid"));
             Need(Get("Status")=="PASS" && Get("FixtureProfile")=="strict-ks-opening-v1" &&
                 Regex.IsMatch(instance,@"\AGmcSqlConcur_[0-9a-f]{8}\z") &&
                 Guid.TryParseExact(nonce,"N",out var ng) && ng!=Guid.Empty && ng.ToString("N")==nonce &&
                 Guid.TryParseExact(epochText,"N",out var eg) && eg!=Guid.Empty && eg.ToString("N")==epochText &&
                 Get("Database")=="GmcSmetaPilot_SqlConcur_"+nonce[..12] && Get("ServerIdentity").Length>0 &&
-                Guid.TryParse(Get("DatabaseGuid"),out var dg) && dg!=Guid.Empty,
+                dg!=Guid.Empty,
                 "fresh dedicated manifest required");
             var target=root.GetProperty("KsOpening");
             var document=target.GetProperty("Document").GetInt32();
