@@ -39,7 +39,7 @@ internal static partial class RuntimePhysicalInputChecks
         internal string Input="",Reason="not_dispatched";
         internal bool InitiallyVisible,VisibleAtInput,Clicked,ClickClean,Attempted,Ready,CommitAttempted,Committed,Immediate,Verified;
         internal bool FinancialLane,FinancialMoney,FinancialReceipt;
-        internal bool ChaosComposedQuantity,ChaosSimpleQuantity,ChaosSimpleQuantityHasTip,ChaosDeniedNoOwnReceipt;
+        internal bool ChaosComposedQuantity,ChaosSimpleQuantity,ChaosSimpleQuantityHasHint,ChaosDeniedNoOwnReceipt;
         internal ChaosRefusal? ChaosEditorRefusal;
         internal ChaosQuantityShape? ChaosSummaryQuantityShape;
         internal Guid OperationId;
@@ -563,11 +563,11 @@ internal static partial class RuntimePhysicalInputChecks
                     sample.PreviousEnterIndex=previousEnterIndex;
                     sample.Ready=firstEvent.Handled && Current() && cell.IsEditing &&
                         editor is {IsKeyboardFocusWithin:true,IsReadOnly:false} && editor.Text==first;
-                    if(sample.ChaosSimpleQuantity)sample.ChaosSimpleQuantityHasTip=State("_summaryFamilyQuantityTip") is ToolTip {IsOpen:true};
+                    if(sample.ChaosSimpleQuantity)sample.ChaosSimpleQuantityHasHint=SummaryQuantityHintDisplayed(page);
                     if(!sample.Ready)
                     {
                         sample.Reason="first_symbol_or_editor_blocked";
-                        if(chaos.HasValue)sample.ChaosEditorRefusal=ObserveChaosRefusal(page,cell,State);
+                        if(chaos.HasValue)sample.ChaosEditorRefusal=ObserveChaosRefusal(page,cell,sample);
                         CancelDraft();return;
                     }
                     if(sample.Input.Length>1)
@@ -751,6 +751,12 @@ internal static partial class RuntimePhysicalInputChecks
                 totalsVisits++;
                 if(!ChaosVisitTotals(page,connection,nonce,chaosSession,State,Idle,Unsafe,out bool safe))failed=true;
                 if(!safe)return 1;
+                if(tab=="Summary"&&document==20066&&chaos.Value==27122026)
+                {
+                    bool titleRestored=SummaryQuantityTitleRestored(page);
+                    Console.WriteLine($"CHAOS_FAMILY_REFUSAL_DISMOUNT title_restored={titleRestored}");
+                    if(!titleRestored)failed=true;
+                }
             }
         }
         if(strict)Console.WriteLine($"PHYSICAL_STRICT_FINISH all_tabs_reported=true scoped_pass={(!failed)} full_acceptance=false");

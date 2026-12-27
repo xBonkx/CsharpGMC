@@ -56,7 +56,7 @@ internal static partial class RuntimePhysicalInputChecks
     // The visual HasKids flag only describes a cost subtotal. The SQL reader's
     // immutable complete native component count includes unpriced/outside rows.
     private sealed record ChaosQuantityShape(bool DisplayHasKids,bool IsWork,bool IsFact,int Members,bool SupplierGroup,
-        bool NativeComplete,int NativeCount,bool ExactRow,bool SameOwner,bool ProjectionPending);
+        bool NativeComplete,int NativeCount,bool ExactRow,bool SameOwner,bool ProjectionPending,double TitleFrameHeight,double GridHeight);
     private static void ObserveChaosQuantityShape(EstimateView page,EstimateView.SummaryRow row,Sample sample,
         Func<string,object?> state,int document)
     {
@@ -77,8 +77,11 @@ internal static partial class RuntimePhysicalInputChecks
         bool pending=state("_summaryDeferredRows") is not null||
             state("_summaryProjection") is {} projection&&Member(projection,"IsPending") is true||
             state("_summarySearchProjection") is {} search&&Member(search,"IsPending") is true;
+        var view=SummaryHeaderView(page);
+        var title=view?.FindName("SummaryTitle") as TextBlock;
         sample.ChaosSummaryQuantityShape=new(row.HasKids,row.IsWork,row.IsFact,row.MemberIds.Length,row.SupplierGroupKey is not null,
-            components?.Complete==true,components?.Count??-1,exact,current,pending);
+            components?.Complete==true,components?.Count??-1,exact,current,pending,
+            (title?.Parent as Grid)?.ActualHeight??double.NaN,view?.SummaryGrid.ActualHeight??double.NaN);
         if(!exact||!current||pending||components is not {Complete:true}||row.IsWork||row.IsFact)return;
         sample.ChaosComposedQuantity=components.Value.Count>0;
         sample.ChaosSimpleQuantity=components.Value.Count==0;
@@ -89,28 +92,48 @@ internal static partial class RuntimePhysicalInputChecks
     private sealed class ChaosRefusal
     {
         internal string Status="",Hint="";
-        internal bool StatusVisible,HintOpen,HintAnchored,HintVisible,HintClosed;
+        internal bool StatusVisible,HintShown,HintTargetCurrent,HintVisible,HintClosed,GeometryStable;
+        internal double HintWidth,HintHeight,TitleFrameHeight,GridHeight;
     }
-    private static ChaosRefusal ObserveChaosRefusal(EstimateView page,DataGridCell cell,Func<string,object?> state)
+    private static EstimateSummaryPanel? SummaryHeaderView(EstimateView page)=>
+        (page.FindName("SummaryPanel") as Border)?.Child as EstimateSummaryPanel;
+    private static bool SummaryQuantityHintDisplayed(EstimateView page)=>
+        SummaryHeaderView(page)?.FindName("SummaryQuantityRefusal") is TextBlock {Visibility:Visibility.Visible};
+    private static bool SummaryQuantityTitleRestored(EstimateView page)=>SummaryHeaderView(page) is {} view&&
+        view.FindName("SummaryTitle") is TextBlock {Visibility:Visibility.Visible}&&
+        view.FindName("SummaryQuantityRefusal") is TextBlock {Visibility:Visibility.Collapsed,Text:""};
+    private static ChaosRefusal ObserveChaosRefusal(EstimateView page,DataGridCell cell,Sample sample)
     {
         var status=Window.GetWindow(page)?.FindName("StatusText") as TextBlock;
         var observed=new ChaosRefusal{Status=status?.Text??"",StatusVisible=status?.IsVisible==true};
-        if(state("_summaryFamilyQuantityTip") is not ToolTip tip || tip.Content is not TextBlock text)return observed;
-        observed.Hint=text.Text;
-        observed.HintOpen=tip.IsOpen;
-        observed.HintAnchored=ReferenceEquals(tip.PlacementTarget,cell);
-        void ActualVisible()=>observed.HintVisible|=observed.HintAnchored&&tip.IsOpen&&tip.IsVisible&&text.IsVisible&&
-            PresentationSource.FromVisual(tip) is not null;
-        ActualVisible();
-        void Opened(object sender,RoutedEventArgs e)=>ActualVisible();
-        void Layout(object? sender,EventArgs e){ActualVisible();if(observed.HintVisible)text.LayoutUpdated-=Layout;}
-        void Closed(object sender,RoutedEventArgs e)
+        if(SummaryHeaderView(page) is not {} view || view.FindName("SummaryQuantityRefusal") is not TextBlock hint ||
+            view.FindName("SummaryTitle") is not TextBlock title || hint.Visibility!=Visibility.Visible)return observed;
+        observed.Hint=hint.Text;
+        observed.HintShown=title.Visibility==Visibility.Hidden;
+        observed.HintTargetCurrent=ReferenceEquals(view.SummaryGrid.CurrentCell.Item,cell.DataContext)&&
+            ReferenceEquals(view.SummaryGrid.CurrentCell.Column,cell.Column);
+        void ActualVisible()
         {
-            observed.HintClosed=!tip.IsOpen;
-            tip.Opened-=Opened;tip.Closed-=Closed;text.LayoutUpdated-=Layout;
+            if(!observed.HintTargetCurrent||!hint.IsVisible||hint.ActualWidth<=0||hint.ActualHeight<=0||
+                title.Visibility!=Visibility.Hidden||PresentationSource.FromVisual(hint) is null)return;
+            observed.HintVisible=true;
+            observed.HintWidth=hint.ActualWidth;observed.HintHeight=hint.ActualHeight;
+            observed.TitleFrameHeight=(title.Parent as Grid)?.ActualHeight??double.NaN;
+            observed.GridHeight=view.SummaryGrid.ActualHeight;
+            if(sample.ChaosSummaryQuantityShape is {} prior)
+                observed.GeometryStable=observed.HintHeight<=34.01&&Math.Abs(observed.TitleFrameHeight-prior.TitleFrameHeight)<0.01&&
+                    Math.Abs(observed.GridHeight-prior.GridHeight)<0.01;
         }
-        if(!observed.HintVisible)text.LayoutUpdated+=Layout;
-        tip.Opened+=Opened;tip.Closed+=Closed;
+        void Layout(object? sender,EventArgs e){ActualVisible();if(observed.HintVisible)hint.LayoutUpdated-=Layout;}
+        void Changed(object sender,DependencyPropertyChangedEventArgs e)
+        {
+            if(hint.Visibility!=Visibility.Collapsed)return;
+            observed.HintClosed=title.Visibility==Visibility.Visible;
+            hint.IsVisibleChanged-=Changed;hint.LayoutUpdated-=Layout;
+        }
+        ActualVisible();
+        if(!observed.HintVisible)hint.LayoutUpdated+=Layout;
+        hint.IsVisibleChanged+=Changed;
         return observed;
     }
     private const string ComposedQuantityReason="Количество составной позиции в Сводной пока нельзя изменить: требуется проверка дочерних строк.";
@@ -125,7 +148,7 @@ internal static partial class RuntimePhysicalInputChecks
         foreach(var sample in samples.Where(s=>s.ChaosEditorRefusal is not null))
         {
             var refusal=sample.ChaosEditorRefusal!;
-            Console.WriteLine($"CHAOS_EDITOR_REFUSAL {tab} index={sample.Slot.Index} row={sample.Slot.Id} field={sample.Slot.Field} composed={sample.ChaosComposedQuantity} status_visible={refusal.StatusVisible} status_text={System.Text.Json.JsonSerializer.Serialize(refusal.Status)} hint_open={refusal.HintOpen} hint_anchored={refusal.HintAnchored} hint_visible={refusal.HintVisible} hint_closed={refusal.HintClosed} hint_text={System.Text.Json.JsonSerializer.Serialize(refusal.Hint)}");
+            Console.WriteLine($"CHAOS_EDITOR_REFUSAL {tab} index={sample.Slot.Index} row={sample.Slot.Id} field={sample.Slot.Field} composed={sample.ChaosComposedQuantity} status_visible={refusal.StatusVisible} status_text={System.Text.Json.JsonSerializer.Serialize(refusal.Status)} hint_surface=summary_title hint_shown={refusal.HintShown} hint_target_current={refusal.HintTargetCurrent} hint_visible={refusal.HintVisible} hint_closed={refusal.HintClosed} geometry_stable={refusal.GeometryStable} hint_width={refusal.HintWidth:F1} hint_height={refusal.HintHeight:F1} title_height={refusal.TitleFrameHeight:F1} grid_height={refusal.GridHeight:F1} hint_text={System.Text.Json.JsonSerializer.Serialize(refusal.Hint)}");
         }
         if(tab!="Summary"||document!=20066||seed!=27122026)return true;
         bool pass=true;int checkedRows=0;
@@ -138,7 +161,7 @@ internal static partial class RuntimePhysicalInputChecks
             bool native=NativeFields.All(field=>before.TryGetValue((sample.Slot.Id,field),out var a)&&
                 after.TryGetValue((sample.Slot.Id,field),out var b)&&SameNative(a,b));
             bool explained=sample.ChaosEditorRefusal is {} refusal&&refusal.Status==ComposedQuantityReason&&
-                refusal.Hint==ComposedQuantityReason&&refusal.HintOpen&&refusal.HintAnchored&&refusal.HintVisible;
+                refusal.Hint==ComposedQuantityReason&&refusal.HintShown&&refusal.HintTargetCurrent&&refusal.HintVisible&&refusal.GeometryStable;
             // Deliberately remains a denied edit, not an accepted entry. The
             // final one may still own focus until the next real tab navigation.
             bool denied=!sample.Ready&&!sample.CommitAttempted&&sample.CommitEvents==0&&!sample.Committed;
@@ -149,7 +172,7 @@ internal static partial class RuntimePhysicalInputChecks
             pass&=verified;
         }
         var simple=samples.Where(s=>s.ChaosSimpleQuantity).ToArray();
-        bool ordinary=simple.Length>0&&simple.All(s=>s.Ready&&s.Committed&&s.Verified&&s.FinancialReceipt&&!s.ChaosSimpleQuantityHasTip&&s.ChaosEditorRefusal is null);
+        bool ordinary=simple.Length>0&&simple.All(s=>s.Ready&&s.Committed&&s.Verified&&s.FinancialReceipt&&!s.ChaosSimpleQuantityHasHint&&s.ChaosEditorRefusal is null);
         Console.WriteLine($"CHAOS_FAMILY_REFUSAL_SUMMARY checked={checkedRows} ordinary_qty={simple.Length} ordinary_accepted={simple.Count(s=>s.Committed)} ordinary_exact={ordinary} pass={pass&&ordinary}");
         return pass&&ordinary;
         static bool SameNative(object? a,object? b)=>a is double d?b is double e&&BitConverter.DoubleToInt64Bits(d)==BitConverter.DoubleToInt64Bits(e):Equals(a,b);
