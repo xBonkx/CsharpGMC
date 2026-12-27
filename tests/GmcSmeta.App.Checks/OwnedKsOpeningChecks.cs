@@ -472,6 +472,7 @@ internal static class OwnedKsOpeningChecks
     {
         private readonly DataGrid grid;
         private readonly Func<bool> unadmitted;
+        private readonly bool requireGridReadOnly;
         private readonly DependencyPropertyDescriptor descriptor;
         private readonly DispatcherHooks hooks;
         private readonly List<DispatcherOperation> active=new();
@@ -481,10 +482,11 @@ internal static class OwnedKsOpeningChecks
         internal int MaxPortion { get; private set; }
         internal string? Error { get; private set; }
 
-        internal PrefixProbe(DataGrid grid,Func<bool> unadmitted)
+        internal PrefixProbe(DataGrid grid,Func<bool> unadmitted,bool requireGridReadOnly=true)
         {
             this.grid=grid;
             this.unadmitted=unadmitted;
+            this.requireGridReadOnly=requireGridReadOnly;
             descriptor=DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty,typeof(DataGrid))!;
             descriptor.AddValueChanged(grid,SourceChanged);
             hooks=grid.Dispatcher.Hooks;
@@ -509,7 +511,7 @@ internal static class OwnedKsOpeningChecks
             if(e.Action!=NotifyCollectionChangedAction.Add) return; // measured viewport may trim its first candidate prefix
             int added=e.NewItems?.Count??0;
             Additions+=added;
-            if(!ReferenceEquals(grid.ItemsSource,Source) || !grid.IsReadOnly || grid.CanUserSortColumns || !unadmitted() || added<=0 ||
+            if(!ReferenceEquals(grid.ItemsSource,Source) || requireGridReadOnly && !grid.IsReadOnly || grid.CanUserSortColumns || !unadmitted() || added<=0 ||
                 active.LastOrDefault() is not { Priority:DispatcherPriority.Background } operation)
             {
                 Error??="tail joined foreign/unprotected source or was not a background operation";

@@ -66,7 +66,8 @@ internal static class OwnedFixedStageOpeningChecks
         var oldTrace=Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR");
         try
         {
-            Need(mode is "complete" or "switch" or "cancel","unknown mode");
+            Need(mode is "complete" or "switch" or "cancel" or "materials","unknown mode");
+            bool completeMode=mode is "complete" or "materials";
             using var manifest=JsonDocument.Parse(File.ReadAllText(path));
             var root=manifest.RootElement;
             string S(string key)=>root.GetProperty(key).GetString()??"";
@@ -279,7 +280,7 @@ internal static class OwnedFixedStageOpeningChecks
                 Observe("after_prefix");
                 try
                 {
-                    if(mode=="complete")
+                    if(completeMode)
                         Program.PumpUntil(()=>Failed() || Ready(old,stage,lease.Cursor),"complete stage native ready");
                     else
                         Program.PumpUntil(()=>Failed() || old.CanReleaseCachedView && (mode=="cancel"
@@ -296,7 +297,7 @@ internal static class OwnedFixedStageOpeningChecks
                     native.NativePositionOrders?.Count==Roots && native.NativePositionOrders.Values.All(p=>p.StageSource is >0),
                     "incomplete independent native stage");
                 SameRows(firstRows,native.Rows.Take(mounted));VerifyFooter(firstFooter,native,true);
-                if(mode=="complete")
+                if(completeMode)
                 {
                     var full=(EstimateDocument)F(old,"_estimate")!;
                     Need(ReferenceEquals(host.Content,old) && ReferenceEquals(tree.SelectedItem,ownerNode) &&
@@ -321,6 +322,20 @@ internal static class OwnedFixedStageOpeningChecks
                 }
                 NativeRead(null);
                 Need(!File.Exists(guard.ReportPath),"strict guard blocked forbidden operation");
+                if(mode=="materials")
+                {
+                    step="materials";
+                    OwnedFixedStageMaterialsChecks.Run(old,stage,lease.Cursor,()=>uiError is not null,
+                        ()=>SqlFeedSnapshot.RunOwnedSchema32OnWorker(cs,nonce,(conn,tx,ct)=>
+                        {
+                            var current=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:lease.Cursor);
+                            Need(!current.HistoryLost && current.Cursor.IsSameCompletedCheckpoint(lease.Cursor),
+                                "native Materials oracle moved from the exact stage checkpoint");
+                            return SqlServerCostSummary.MaterialsDataInSnapshot(conn,tx,id,ct,captureProcurementIdentity:true);
+                        },default));
+                    NativeRead(null);
+                    Need(!File.Exists(guard.ReportPath),"strict guard blocked a Materials operation");
+                }
                 Console.WriteLine($"FIXED_STAGE_OPENING mode={mode} child={id} parent={parent} rows={Roots} first_visible={visible} " +
                     $"first_mounted={mounted} max_background={probe!.MaxPortion} first_ms={firstMs:F1} ready_or_left_ms={timer.Elapsed.TotalMilliseconds:F1} " +
                     $"journal=0 same_owner_checkpoint=true pass=True");
