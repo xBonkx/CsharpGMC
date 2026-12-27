@@ -25,6 +25,28 @@ internal static class RuntimeInputBurstChecks
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
+            // The owned path is deliberately separate from the real-instance
+            // runtime identity gate. A strict fresh manifest, not an arbitrary
+            // connection string or an exception to that gate, admits LocalDB.
+            if(Environment.GetEnvironmentVariable("GMC_INPUT_OWNED_ADDRESSED_MANIFEST") is {Length:>0} ownedManifest)
+            {
+                var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_OWNED_ADDRESSED_MANIFEST","GMC_INPUT_ADDRESSED_PURCHASE_ONLY",
+                    "GMC_INPUT_ADDRESSED_NOTE_MIX","GMC_INPUT_ADDRESSED_OWN_UNDO"};
+                bool note=Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_NOTE_MIX")=="1";
+                bool undo=Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_OWN_UNDO")=="1";
+                if(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" ||
+                    Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1" ||
+                    Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_PURCHASE_ONLY")!="1" ||
+                    note==undo || new[]{"GMC_INPUT_ADDRESSED_NOTE_MIX","GMC_INPUT_ADDRESSED_OWN_UNDO"}.Any(key=>
+                        Environment.GetEnvironmentVariable(key) is {Length:>0} value&&value!="1") || !GmcSmeta.Core.StartupTrace.Enabled ||
+                    Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name=>
+                        name.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!allowed.Contains(name)&&
+                        !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))))
+                    throw new InvalidOperationException("Owned addressed run requires a clean isolated manifest, trace and exactly one mixed/history mode.");
+                return OwnedMixedLinkedQuantityChecks.Run(ownedManifest,
+                    (mounted,connection,nonce)=>RunMountedBurst(mounted,connection,nonce,true));
+            }
             string Env(string n)=>Environment.GetEnvironmentVariable(n)??throw new InvalidOperationException("Missing "+n);
             if(Env("GMC_INPUT_DISPOSABLE_COPY")!="YES") throw new InvalidOperationException("Explicit disposable test copy required");
             bool strict=RuntimePhysicalInputChecks.StrictBurst;
@@ -312,6 +334,21 @@ internal static class RuntimeInputBurstChecks
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_QTY_HELD_ONLY")=="1") return RuntimeLinkedHeldInputChecks.RunQuantities(page,cs,lease.Nonce,document);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_HELD_INPUT_ONLY")=="1") return RuntimeLinkedHeldInputChecks.Run(page,cs,lease.Nonce,document);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_COMPANY_TEXT_ONLY")=="1") return RuntimeLinkedCompanyTextChecks.Run(page,cs,lease.Nonce);
+            return RunMountedBurst(page,cs,lease.Nonce,false);
+        }
+        catch(Exception ex) when(RuntimePhysicalInputChecks.LinkedTraceRequested)
+        {
+            // Provider details can contain host names, connection or test data.
+            Console.Error.WriteLine("LINKED_FIRST_TRACE stopped="+ex.GetType().Name+" no_replay=true");return 1;
+        }
+        catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+        finally
+        {
+            try {window?.Close();app?.Shutdown();}
+            finally {EstimateUiSettings.CheckProfileDirectory=previousProfile;}
+        }
+        static int RunMountedBurst(EstimateView page,string cs,string nonce,bool owned)
+        {
             object? Field(string n)=>typeof(EstimateView).GetField(n,Private)!.GetValue(page);
             bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
             // Collect only transitions in actual admission/publication state. No re-invocation
@@ -332,12 +369,13 @@ internal static class RuntimeInputBurstChecks
                 if(!force && identity==lastTrace)return;lastTrace=identity;
                 Console.WriteLine($"GATE utc={DateTime.UtcNow:O} tab={tab} field={key} row={id} phase={phase} {state}");
             }
-            bool failed=false;
+            bool failed=false,ownedLatencyPassed=true;
             bool addressedOnly=Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_PURCHASE_ONLY")=="1";
             bool waitOwnReadback=addressedOnly && Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_OWN_READBACK")=="1";
             bool verifyOwnUndo=addressedOnly && Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_OWN_UNDO")=="1";
             bool mixedNote=addressedOnly && Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_NOTE_MIX")=="1";
             if(mixedNote && verifyOwnUndo)throw new InvalidOperationException("Run mixed note and clear history independently");
+            var ownedEvidence=owned?new OwnedAddressedPurchaseEvidence(page,cs,nonce,mixedNote):null;
             foreach(var tab in addressedOnly?new[]{"Estimate"}:new[]{"Estimate","Materials","Summary"})
             {
                 var t0=DateTime.UtcNow; var timer=Stopwatch.StartNew(); ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
@@ -407,6 +445,7 @@ internal static class RuntimeInputBurstChecks
                 object? heldLease=null;
                 for(int i=0;i<30;i++)
                 {
+                    if(ownedEvidence?.Unsafe()==true)break;
                     var col=mixedNote?allowed.Single(c=>c.SortMemberPath==(i%2==0?"note":"purchase")):allowed[i%allowed.Length]; var id=ids[addressedOnly?i:i+10]; var key=Key(col);
                     var targetVisibility="unknown";
                     var begin=Stopwatch.StartNew(); int attempts=0; TextBox? editor=null;
@@ -414,14 +453,14 @@ internal static class RuntimeInputBurstChecks
                     {
                         Trace(tab,key,id,"before_begin"); attempts++; editor=ScopedEnterHarness.Begin(grid,Row(id),col,addressedOnly?(name,ms)=>{phases.Add((name,ms)); if(name is "target_visible" or "target_scroll")targetVisibility=name;}:null);
                         Trace(tab,key,id,editor is null?"after_denied":"after_admitted",editor is not null);
-                        if(editor!=null) break;
+                        if(editor!=null || owned) break; // an owned acceptance run never retries admission
                         if(GridEditInteraction.EditingCellContent(grid) is not null){grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);Trace(tab,key,id,"cancel_non_text_editor",true);}
                         // Real message-pump turn allows outstanding SQL and readback to progress;
                         // no fixed sleep is inserted into the measured successful path.
                         var frame=new DispatcherFrame(); var retry=new DispatcherTimer(DispatcherPriority.Input){Interval=TimeSpan.FromMilliseconds(10)}; retry.Tick+=(_,_)=>{retry.Stop();frame.Continue=false;};retry.Start();Dispatcher.PushFrame(frame);
                     }while(begin.ElapsedMilliseconds<2000 && !Idle());
                     double beginMs=begin.Elapsed.TotalMilliseconds; double nextMs=previousEnter?.Elapsed.TotalMilliseconds??beginMs;
-                    if(editor is null){ Emit($"BLOCKED {tab} field={key} row={id} ms={nextMs:F1} attempts={attempts} idle={Idle()}"); failed=true; previousEnter=null; continue; }
+                    if(editor is null){ Emit($"BLOCKED {tab} field={key} row={id} ms={nextMs:F1} attempts={attempts} idle={Idle()}"); failed=true; previousEnter=null; if(owned)break; continue; }
                     var old=editor.Text; var field=NativeField(tab,key); var text=addressedOnly?inputById[id]:TextFor(tab,key,field,old,i);
                     editor.Text=text;
                     Trace(tab,key,id,"before_enter",true); var enter=Stopwatch.StartNew(); previousEnter=enter; var utc=DateTime.UtcNow;
@@ -445,7 +484,7 @@ internal static class RuntimeInputBurstChecks
                         var candidate=Field("_scopedCellBurst");
                         if(candidate?.GetType().GetField("AddressedPurchaseLane",BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)?.GetValue(candidate) is not true)
                         {
-                            Program.PumpUntil(Idle,"refused addressed lane cleanup");
+                            Program.PumpUntil(()=>Idle()||ownedEvidence?.Unsafe()==true,"refused addressed lane cleanup");
                             throw new InvalidOperationException("Addressed input fell through to another writer; no replay");
                         }
                     }
@@ -466,7 +505,8 @@ internal static class RuntimeInputBurstChecks
                         if(attempts!=1 || !ReferenceEquals(heldLease,superseded))throw new InvalidOperationException("Independent editor did not consume owned readback lease");
                         Console.WriteLine("OWN_READBACK independent next editor consumed actual lease");
                     }
-                    if(nextMs>Budget||enterMs>Budget) failed=true;
+                    if(nextMs>Budget||enterMs>Budget){if(owned)ownedLatencyPassed=false;else failed=true;}
+                    if(owned&&failed)break;
                 }
                 foreach(var line in buffered)Console.WriteLine(line);
                 foreach(var group in phases.GroupBy(x=>x.Name))
@@ -480,9 +520,11 @@ internal static class RuntimeInputBurstChecks
                     Console.WriteLine($"TARGET {tab} {group.Key} n={next.Length} next_p95_ms={next[(int)Math.Ceiling(next.Length*.95)-1]:F1} next_max_ms={next[^1]:F1} enter_max_ms={group.Max(x=>x.Enter):F1}");
                 }
                 if(Environment.GetEnvironmentVariable("GMC_INPUT_GRID_CACHE_TEST")=="1")RuntimeViewportCacheOption.Report(grid,"after_series");
-                var settle=Stopwatch.StartNew(); Program.PumpUntil(()=>{Trace(tab,"settle",0,"settle");return Idle();},tab+" SQL/readback settle");
+                var settle=Stopwatch.StartNew(); Program.PumpUntil(()=>{Trace(tab,"settle",0,"settle");return Idle()||ownedEvidence?.Unsafe()==true;},tab+" SQL/readback settle");
+                if(ownedEvidence?.Unsafe()==true)throw new InvalidOperationException("Owned addressed SQL/readback refused; no replay");
+                ownedEvidence?.Forward(edits.Select(e=>new OwnedAddressedPurchaseEvidence.Edit(e.Id,e.NativeField??"",e.Text)).ToArray(),mixedNote);
                 Console.WriteLine($"SETTLE {tab} utc={DateTime.UtcNow:O} ms={settle.Elapsed.TotalMilliseconds:F1} submitted={edits.Count}");
-                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
+                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
                 foreach(var e in edits)
                 {
                     if(e.NativeField is null){Console.WriteLine($"UNVERIFIED {tab} field={e.Field} row={e.Id} (non-position storage)");failed=true;continue;}
@@ -509,7 +551,8 @@ internal static class RuntimeInputBurstChecks
                         if(page.FindName(undo?"UndoButton":"RedoButton") is not Button {IsEnabled:true} button || priorHistory<1)
                             throw new InvalidOperationException("Actual history button disabled after own ACK");
                         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                        Program.PumpUntil(()=>Idle() && History(undo?"_scopedUndo":"_scopedRedo")==priorHistory-1,undo?"actual own Undo":"actual own Redo");
+                        Program.PumpUntil(()=>ownedEvidence?.Unsafe()==true||Idle() && History(undo?"_scopedUndo":"_scopedRedo")==priorHistory-1,undo?"actual own Undo":"actual own Redo");
+                        ownedEvidence?.HistoryStep(new(last.Id,last.NativeField??"",last.Text),undo);
                         bool exact=edits.All(e=>NativeMatch(e,undo));
                         Console.WriteLine($"HISTORY {(undo?"UNDO":"REDO")} exact_native={exact} all_30_peers_unchanged={exact}");
                         if(!exact || Field("_serverConflict") is true || Field("_saveError") is not null)throw new InvalidOperationException("Own history did not preserve the other accepted cells");
@@ -518,18 +561,8 @@ internal static class RuntimeInputBurstChecks
                 var lat=edits.Skip(1).Select(e=>e.NextMs).Order().ToArray();
                 if(lat.Length>0) Console.WriteLine($"RESULT {tab} edits={edits.Count}/30 p95_ms={lat[(int)Math.Ceiling(lat.Length*.95)-1]:F1} max_ms={lat[^1]:F1} enter_max_ms={edits.Max(e=>e.EnterMs):F1}");
             }
+            if(owned)Console.WriteLine($"OWNED_ADDRESSED_LATENCY budget_ms={Budget} budget_pass={ownedLatencyPassed}; readback_pass={!failed}");
             return failed?1:0;
-        }
-        catch(Exception ex) when(RuntimePhysicalInputChecks.LinkedTraceRequested)
-        {
-            // Provider details can contain host names, connection or test data.
-            Console.Error.WriteLine("LINKED_FIRST_TRACE stopped="+ex.GetType().Name+" no_replay=true");return 1;
-        }
-        catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
-        finally
-        {
-            try {window?.Close();app?.Shutdown();}
-            finally {EstimateUiSettings.CheckProfileDirectory=previousProfile;}
         }
     }
     static bool GsNumericMatches(string shown,string input)

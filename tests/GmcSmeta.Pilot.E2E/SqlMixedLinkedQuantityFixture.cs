@@ -6,8 +6,9 @@ using Microsoft.Data.SqlClient;
 internal static class SqlMixedLinkedQuantityFixture
 {
     internal const string Profile="strict-mixed-linked-quantity-v1";
+    internal const string AddressedPurchaseProfile="strict-linked-addressed-purchase-v1";
     internal sealed record Identity(int Document,int FixedStage,int RestStage,int CopiedRoot,int PlainRoot,int RestCopy);
-    internal static Identity Seed(SqlConnection conn,SqlTransaction tx,string nonce)
+    internal static Identity Seed(SqlConnection conn,SqlTransaction tx,string nonce,bool addressedPurchase=false)
     {
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
         using var cmd=new SqlCommand("""
@@ -56,6 +57,21 @@ internal static class SqlMixedLinkedQuantityFixture
             if(!reader.Read())throw new InvalidDataException("Mixed fixture identity missing.");
             result=new(reader.GetInt32(0),reader.GetInt32(1),reader.GetInt32(2),reader.GetInt32(3),reader.GetInt32(4),reader.GetInt32(5));
             if(reader.Read()||reader.NextResult())throw new InvalidDataException("Ambiguous fixture identity.");
+        }
+        // Only this distinct profile has a populated independent price for the
+        // actual clear/Undo/Redo gesture. Never seed after admission or reuse a consumed DB.
+        if(addressedPurchase)
+        {
+            using var seed=new SqlCommand("""
+                UPDATE p SET purchase_price=7.25 FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+                WHERE s.contract_id=@doc AND p.[order]=31 AND p.name=N'Row 31' AND p.purchase_price IS NULL
+                    AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0
+                    AND NOT EXISTS(SELECT 1 FROM dbo.positions c WHERE c.parent_id=p.id OR c.stage_src=p.id)
+                    AND NOT EXISTS(SELECT 1 FROM dbo.procurement z WHERE z.position_id=p.id);
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing pristine addressed price for own clear/undo',1;
+                """,conn,tx);
+            seed.Parameters.Add("@doc",SqlDbType.BigInt).Value=result.Document;
+            seed.ExecuteNonQuery();
         }
         // Identical lookup-key support to the reviewed native installation. Never add keys after launch.
         SqlCatalogPurchaseIndexes.Ensure(conn,tx);

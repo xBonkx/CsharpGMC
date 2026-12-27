@@ -12,7 +12,7 @@ namespace GmcSmeta.App.Checks;
 internal static class OwnedMixedLinkedQuantityChecks
 {
     internal sealed record Target(Guid Epoch,int Document,int FixedStage,int RestStage,int CopiedRoot,int PlainRoot,int RestCopy);
-    internal static int Run(string path)
+    internal static int Run(string path,Func<EstimateView,string,string,int>? addressedPurchase=null)
     {
         using var manifest=JsonDocument.Parse(File.ReadAllText(path));
         var m=manifest.RootElement;
@@ -20,7 +20,7 @@ internal static class OwnedMixedLinkedQuantityChecks
         var section=m.GetProperty("MixedQuantity");
         int I(string name)=>section.GetProperty(name).GetInt32();
         var nonce=S("Nonce");var epoch=S("Epoch");var instance=S("Instance");var server=S("ServerIdentity");var database=S("Database");
-        if(S("FixtureProfile")!="strict-mixed-linked-quantity-v1"||S("Status")!="PASS"||
+        if(S("FixtureProfile")!=(addressedPurchase is null?"strict-mixed-linked-quantity-v1":"strict-linked-addressed-purchase-v1")||S("Status")!="PASS"||
             !Regex.IsMatch(instance,@"\AGmcSqlConcur_[0-9a-f]{8}\z")||!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)||
             database!="GmcSmetaPilot_SqlConcur_"+nonce[..12]||string.IsNullOrWhiteSpace(server)||
             !Guid.TryParseExact(epoch,"N",out var eg)||eg==Guid.Empty||eg.ToString("N")!=epoch||
@@ -65,12 +65,28 @@ internal static class OwnedMixedLinkedQuantityChecks
                 check.Parameters.Add(key,SqlDbType.BigInt).Value=id;
             check.Parameters.Add("@server",SqlDbType.NVarChar,128).Value=server;check.Parameters.Add("@guid",SqlDbType.UniqueIdentifier).Value=dg;
             if(!Equals(check.ExecuteScalar(),1L))throw new InvalidOperationException("Manifest/physical DB identity or topology mismatch.");
+            if(addressedPurchase is not null)
+            {
+                if(!SqlCatalogPurchaseSource.CanSeek(conn,tx,default))
+                    throw new InvalidOperationException("Reviewed native position ranges required; no writes.");
+                using var price=new SqlCommand("""
+                    SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+                    WHERE s.contract_id=@doc AND p.[order]=31 AND p.name=N'Row 31' AND p.purchase_price=7.25
+                        AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0 AND p.catalog_item_id IS NULL
+                        AND NOT EXISTS(SELECT 1 FROM dbo.positions c WHERE c.parent_id=p.id OR c.stage_src=p.id)
+                        AND NOT EXISTS(SELECT 1 FROM dbo.procurement z WHERE z.position_id=p.id)
+                        AND (SELECT COUNT(*) FROM dbo.positions z WHERE z.system_id=s.id)=2500
+                        AND (SELECT COUNT(*) FROM dbo.positions z WHERE z.system_id=s.id AND z.purchase_price IS NOT NULL)=1;
+                    """,conn,tx);
+                price.Parameters.Add("@doc",SqlDbType.BigInt).Value=t.Document;
+                if(!Equals(price.ExecuteScalar(),1L))throw new InvalidOperationException("Missing pristine addressed fixture price.");
+            }
             tx.Commit();
         }
         var dir=Path.GetDirectoryName(Path.GetFullPath(path))!;
-        using var marker=new FileStream(Path.Combine(dir,"mixed-qty-"+nonce+".consumed"),FileMode.CreateNew,FileAccess.Write,FileShare.None);
+        using var marker=new FileStream(Path.Combine(dir,(addressedPurchase is null?"mixed-qty-":"addressed-purchase-")+nonce+".consumed"),FileMode.CreateNew,FileAccess.Write,FileShare.None);
         marker.Flush(true); // even an unknown outcome is never replayed
-        var output=Directory.CreateDirectory(Path.Combine(dir,"mixed-qty-wpf-"+Guid.NewGuid().ToString("N"))).FullName;
+        var output=Directory.CreateDirectory(Path.Combine(dir,(addressedPurchase is null?"mixed-qty-wpf-":"addressed-purchase-wpf-")+Guid.NewGuid().ToString("N"))).FullName;
         void Set(string key,string value)=>Environment.SetEnvironmentVariable(key,value);
         Set("GMC_SMETA_SQL_CONNECTION",cs);Set("GMC_S01_TAB_NONCE",nonce);Set("GMC_S01_TAB_EPOCH",epoch);
         Set("GMC_S01_TAB_OUTPUT",output);Set("GMC_S01_TAB_ONLY","Estimate");Set("GMC_S01_TAB_DOCUMENT_INDEX","0");
@@ -86,7 +102,11 @@ internal static class OwnedMixedLinkedQuantityChecks
                 // Activate its own isolated window before checking real editor keyboard focus.
                 var window=Window.GetWindow(page)??throw new InvalidOperationException("Mounted WPF owner missing.");
                 window.Activate();window.UpdateLayout();
-                if(RuntimeLinkedHeldInputChecks.RunQuantities(page,cs,nonce,t.Document,true,true,t)!=0)
+                if(addressedPurchase is not null)
+                {
+                    if(addressedPurchase(page,cs,nonce)!=0)throw new InvalidOperationException("Native addressed purchase run incomplete.");
+                }
+                else if(RuntimeLinkedHeldInputChecks.RunQuantities(page,cs,nonce,t.Document,true,true,t)!=0)
                     throw new InvalidOperationException("Native mixed held input refused.");
             });
         }

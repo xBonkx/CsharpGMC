@@ -128,14 +128,15 @@ internal static class SqlConcurrencyBaselineChecks
                 var profile=Environment.GetEnvironmentVariable("GMC_S01_MIXED_FIXTURE");
                 var expenseClear=strictFixtureOnly && profile=="EXPENSE_CLEAR";
                 var filteredGroup=strictFixtureOnly && profile=="SUMMARY_FILTERED_WORK_GROUP";
-                var mixedLinked=strictFixtureOnly && profile=="LINKED_MIXED_QTY";
+                var addressedPurchase=strictFixtureOnly && profile=="LINKED_ADDRESSED_PURCHASE";
+                var mixedLinked=strictFixtureOnly && (profile=="LINKED_MIXED_QTY" || addressedPurchase);
                 var mode=profile switch {"PERCENT_QTY"=>"percent","POS_QTY"=>"pos","SYSTEMS_QTY"=>"systems",_=>"sum"};
                 var mixed = strictFixtureOnly && (profile=="PNR_QTY" || expenseClear || mode!="sum");
                 SqlKsOpeningFixture.Identity? ksOpening=null;
                 SqlMixedLinkedQuantityFixture.Identity? mixedQuantity=null;
                 var targets = SqlR66OwnedPairedNote.PrepareTargets(cs, nonce, seed, scoped: true, out var epoch, strictFullAccess: true,
                     prepareExtra: strictFixtureOnly && profile is ("KS_OPENING_2500" or "KS_LINKED_OPENING_2500" or "KS_LINKED_SYSTEMS_OPENING_2500" or "KS_LINKED_FIXED_CHILD_OPENING_2500") ? (connection,tx)=>{ksOpening=SqlKsOpeningFixture.Seed(connection,tx,nonce,linked:profile!="KS_OPENING_2500",systems:profile=="KS_LINKED_SYSTEMS_OPENING_2500",fixedChild:profile=="KS_LINKED_FIXED_CHILD_OPENING_2500");}
-                        : mixedLinked ? (connection,tx)=>{mixedQuantity=SqlMixedLinkedQuantityFixture.Seed(connection,tx,nonce);}
+                        : mixedLinked ? (connection,tx)=>{mixedQuantity=SqlMixedLinkedQuantityFixture.Seed(connection,tx,nonce,addressedPurchase:addressedPurchase);}
                         : mixed ? (connection,tx)=>SeedMixedPnrQuantity(connection,tx,expenseClear,mode)
                         : filteredGroup ? SqlFilteredSummaryGroupFixture.Seed
                         : financialGraphOnly ? SqlR11FinancialGraphChecks.Seed : null,
@@ -153,7 +154,7 @@ internal static class SqlConcurrencyBaselineChecks
                 var manifest = new { Status = "PASS", Instance = admin.DataSource[@"(localdb)\".Length..],
                     Database = database, Nonce = nonce, Epoch = epoch.ToString("N"), ServerIdentity = identity,
                     DatabaseGuid=databaseGuid, KsOpening=ksOpening, MixedQuantity=mixedQuantity,
-                    FixtureProfile = mixedLinked ? SqlMixedLinkedQuantityFixture.Profile : profile=="KS_LINKED_FIXED_CHILD_OPENING_2500" && ksOpening?.FixedChild is not null ? SqlKsOpeningFixture.LinkedFixedChildProfile : profile=="KS_LINKED_SYSTEMS_OPENING_2500" && ksOpening?.Overview is not null ? SqlKsOpeningFixture.LinkedSystemsProfile : ksOpening?.Overview is not null ? SqlKsOpeningFixture.LinkedProfile : ksOpening is not null ? SqlKsOpeningFixture.Profile : filteredGroup ? SqlFilteredSummaryGroupFixture.Profile : expenseClear ? "strict-expense-clear-v1" : mixed && mode!="sum" ? $"strict-{mode}-root-v1" : mixed ? "strict-pnr-quantity-v1" : "strict-full-v2" };
+                    FixtureProfile = addressedPurchase ? SqlMixedLinkedQuantityFixture.AddressedPurchaseProfile : mixedLinked ? SqlMixedLinkedQuantityFixture.Profile : profile=="KS_LINKED_FIXED_CHILD_OPENING_2500" && ksOpening?.FixedChild is not null ? SqlKsOpeningFixture.LinkedFixedChildProfile : profile=="KS_LINKED_SYSTEMS_OPENING_2500" && ksOpening?.Overview is not null ? SqlKsOpeningFixture.LinkedSystemsProfile : ksOpening?.Overview is not null ? SqlKsOpeningFixture.LinkedProfile : ksOpening is not null ? SqlKsOpeningFixture.Profile : filteredGroup ? SqlFilteredSummaryGroupFixture.Profile : expenseClear ? "strict-expense-clear-v1" : mixed && mode!="sum" ? $"strict-{mode}-root-v1" : mixed ? "strict-pnr-quantity-v1" : "strict-full-v2" };
                 File.WriteAllText(Path.Combine(output, "fixture.json"), JsonSerializer.Serialize(manifest,
                     new JsonSerializerOptions { WriteIndented = true }));
                 if (financialGraphOnly)
