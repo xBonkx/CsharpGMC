@@ -6,11 +6,21 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    // One synchronous BeginningEdit or CellEditEnding call only. Never reuse
+    // this probe after dispatch, across edits, or for a different group.
+    private sealed class MaterialsGroupPriceProbe(bool captureOperands=false)
+    {
+        internal readonly bool CaptureOperands=captureOperands;
+        internal bool Available;
+        internal ScopedFinancialBasis? Company;
+        internal ScopedCells? Originals;
+    }
+
     // The Materials selector owns a whole equal-name/unit root group, not
     // just the visible children. System and supplier headers are not numeric
     // editors. Independent company roots use the same group writer and
     // exact owner-aware native operands already admitted in Summary.
-    private bool MaterialsGroupPriceAvailable(MaterialsRow row,string field)
+    private bool MaterialsGroupPriceAvailable(MaterialsRow row,string field,MaterialsGroupPriceProbe? probe=null)
     {
         if(field is not ("price" or "purchase_price") || _materialsMode!="same" ||
             row is not {IsGroup:true,IsSystemHeader:false,IsSub:false,IsWork:false} ||
@@ -42,9 +52,20 @@ public partial class EstimateView
         else if(!ScopedEstimateReady(document))return false;
         // Different fields of the same Materials root still share the formula
         // map; admit only completely distinct, ordinary roots.
-        return row.MemberIds.All(id=>id>0 && _materialsById.TryGetValue(id,out var source) &&
-            key.Matches(source.SystemId,source.Name,source.Unit) &&
-            MaterialsGroupNativeNumber(identity,company,source,field) is not null);
+        var numbers=company is not null && probe?.CaptureOperands==true
+            ? new Dictionary<(long,string),SqlScopedNumericCell>(row.MemberIds.Length) : null;
+        foreach(var id in row.MemberIds)
+            if(id<=0 || !_materialsById.TryGetValue(id,out var source) || !key.Matches(source.SystemId,source.Name,source.Unit) ||
+                MaterialsGroupNativeNumber(identity,company,source,field) is not {} native ||
+                numbers is not null && !numbers.TryAdd((id,field),native))return false;
+        if(probe is not null)
+        {
+            probe.Available=true;
+            probe.Company=company;
+            if(numbers is not null)probe.Originals=new(new Dictionary<long,SqlNoteWriteBaseline>(),numbers,
+                new Dictionary<(long,string),SqlNoteWriteBaseline>());
+        }
+        return true;
     }
 
     private ScopedFinancialBasis? MaterialsGroupCompanyBasis() =>
@@ -89,22 +110,10 @@ public partial class EstimateView
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException){return null;}
     }
 
-    private ScopedCells? CaptureCompanyMaterialsGroupCells(MaterialsRow row,string field,ScopedFinancialBasis? company)
-    {
-        if(company is null || _scopedEstimateIdentity is not {} identity)return null;
-        var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
-        foreach(var id in row.MemberIds)
-            if(!_materialsById.TryGetValue(id,out var source) ||
-                MaterialsGroupNativeNumber(identity,company,source,field) is not {} number ||
-                !numbers.TryAdd((id,field),number))return null;
-        return new(new Dictionary<long,SqlNoteWriteBaseline>(),numbers,
-            new Dictionary<(long,string),SqlNoteWriteBaseline>());
-    }
-
-    private bool? TryQueueMaterialsGroupPrice(ScopedMaterialsEditor edit,string input, Action? onReserved=null)
+    private bool? TryQueueMaterialsGroupPrice(ScopedMaterialsEditor edit,string input,MaterialsGroupPriceProbe? probe,Action? onReserved=null)
     {
         var row=edit.Row;
-        if(!MaterialsGroupPriceAvailable(row,edit.Field) || NumberText.FormulaText(input) is not null ||
+        if(probe?.Available!=true && !MaterialsGroupPriceAvailable(row,edit.Field) || NumberText.FormulaText(input) is not null ||
             SqlServerDatabase.ValidateCellInput(edit.Field,input,out _,out _,out var value) is not null)
             return _scopedCellBurst?.GroupLane is null && edit.GroupOriginals is null?null:false;
         if(!MaterialsGroupEditorCurrent(edit) || (edit.GroupOriginals??edit.Originals) is not { } originals ||

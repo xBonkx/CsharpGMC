@@ -28,8 +28,10 @@ public partial class EstimateView
         internal bool Committing,OtherRoute,NativeFinishQueued;
     }
     private readonly GridEditInteraction.EditorOrigins<ScopedFormulaEdit> _directFormulaOrigins=new();
-    private readonly record struct ScopedFormulaOriginal(object Owner, string InputText)
+    private readonly record struct ScopedFormulaOriginal(object Owner, SqlWriteValue Value, SqlWriteValue Formula)
     {
+        // A group pins every native operand, but never displays an individual member's text.
+        internal string InputText => SqlScopedNumericCell.DisplayEvidence(Value, Formula);
         internal bool SameOwner(ScopedFormulaOriginal current) => ReferenceEquals(Owner, current.Owner);
     }
     private ScopedFormulaEdit? _scopedFormulaEdit;
@@ -76,27 +78,23 @@ public partial class EstimateView
         if(financial is not null &&
             TryFinancialRootProjection(financial,id,field,out var value,out var map,out var latest) && latest is not null)
         {
-            original=new(latest,SqlScopedNumericCell.DisplayEvidence(value,SqlFormulaKeyEvidence.Read(map,field)));
+            original=new(latest,value,SqlFormulaKeyEvidence.Read(map,field));
             return true;
         }
         if (field == "qty" && NeedsIdentityQuantity(id) && _scopedEstimateIdentity is { } identity &&
             identity.Rows.TryGetValue(id, out var identityRow))
         {
             var formula = SqlFormulaKeyEvidence.Read(identityRow.Formulas, field);
-            original = new(identity, SqlScopedNumericCell.DisplayEvidence(identityRow.Quantity, formula));
+            original = new(identity, identityRow.Quantity, formula);
             return true;
         }
         if (financial is not null)
-        {
-            if (!TryGetFinancialFormulaOriginal(financial, id, field, out var text)) return false;
-            original = new(financial, text);
-            return true;
-        }
+            return TryGetFinancialFormulaOriginal(financial, id, field, out original);
         // A pending literal belongs to its own editor only, never to a numbered formula pick.
         if (_scopedCellBurst is { } burst && RepeatEstimateNumber(burst,id,field)?.ProjectedNumber is { } projected)
-        { original = new(projected, projected.InputText); return true; }
+        { original = new(projected, projected.Value, projected.FormulaEvidence); return true; }
         if (!TryGetDisplayedFormulaNumber(id, field, out var number)) return false;
-        original = new(number, number.InputText);
+        original = new(number, number.Value, number.FormulaEvidence);
         return true;
     }
 

@@ -176,13 +176,13 @@ public partial class EstimateView
         _scopedEstimateFinancial is {} basis && FinancialBasisCurrent(basis,_scopedCursor) &&
         basis.FinancialRoots?.CanReserve(basis.Original,ids[0],field)==true ? basis : null;
 
-    private bool TryGetFinancialFormulaOriginal(ScopedFinancialBasis? basis, long id, string field, out string text)
+    private bool TryGetFinancialFormulaOriginal(ScopedFinancialBasis? basis, long id, string field, out ScopedFormulaOriginal original)
     {
-        text = "";
+        original = default;
         if (basis is null || !FinancialBasisCurrent(basis, _scopedCursor) ||
             !SqlFinancialGraphCommand.TryGetEditorEvidence(basis.Original, id, field, out var native, out var formula))
             return false;
-        text = SqlScopedNumericCell.DisplayEvidence(native, formula);
+        original = new(basis, native, formula);
         return true;
     }
 
@@ -204,6 +204,7 @@ public partial class EstimateView
         var recovery = preparedRecovery??_cellRecovery.Begin(ids, field, input, source.Name);
         var preparing = false;
         Action<PendingCellOutcome>? pricePreview = null;
+        Action<PendingCellOutcome>? enteredGroupPreview = null;
         var pendingPriceEdit=deferredPriceEdit;
         var groupWork = row.IsGroup; // All existing groups use the same admitted group display; writer/receipt unchanged.
         var groupIdentity = ordinaryGroup && (field == "purchase_price" || field is ("price" or "work_price") && PreparedGroupMoneyReady) && OrdinaryEstimateMoneyOwner &&
@@ -261,7 +262,15 @@ public partial class EstimateView
                     else pricePreview = BeginScopedPricePreview(row, field, input);
                 }
             }
-            else SyncTotalsEditAvailability();
+            else
+            {
+                // Pin the original header; do not forecast a formula or a
+                // different membership before preparation proves the command.
+                if(OwnerCurrent() && ReferenceEquals(row.GroupMemberIds,displayedMembers) &&
+                    (ReferenceEquals(ids,displayedMembers) || displayedMembers.SequenceEqual(ids)))
+                    enteredGroupPreview=BeginEnteredGroupPricePreview(row,field,input);
+                SyncTotalsEditAvailability();
+            }
             var prepared = await Task.Run(() =>
             {
                 SqlWritePreparedCommand WithFinancialDisplay(SqlWritePreparedCommand command)
@@ -387,7 +396,11 @@ public partial class EstimateView
             SetStatus(ex.Message, true);
             ScheduleCellRecoveryReport();
         }
-        finally { if (preparing) _scopedWritePending = false; }
+        finally
+        {
+            NotifyPendingCellOutcome(enteredGroupPreview,PendingCellOutcome.Rejected);
+            if (preparing) _scopedWritePending = false;
+        }
     }
 
 

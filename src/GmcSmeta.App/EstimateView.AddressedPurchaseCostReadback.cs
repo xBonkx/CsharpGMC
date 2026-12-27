@@ -454,13 +454,16 @@ public partial class EstimateView
                 return Totals.NativeClientValues.ReadConfirmedSale(before.Graph,after.Graph,id,values) ??
                     throw new InvalidDataException("Unproved native sale operands");
             }
+            CostMaterialsPosition? singlePlanRow=null;
             CostMaterialsPosition ConfirmMaterial(CostMaterialsPosition original,CostMaterialsPosition next)
             {
                 var raw=SalePairs(original.Id);
                 var plan=source.Readback.Writes.Length==1 && values.Count==1
                     ? values.GetValueOrDefault(new(SqlWriteEntity.Position,original.Id,"purchase_price")):null;
-                return next.ConfirmSaleReadback(original,raw.Before,raw.After,plan) ??
+                var confirmed=next.ConfirmSaleReadback(original,raw.Before,raw.After,plan) ??
                     throw new InvalidDataException("Stale native Materials sale operands");
+                if(plan is not null)singlePlanRow=confirmed;
+                return confirmed;
             }
             CostSummaryRow? ConfirmSummary(CostSummaryRow original,CostSummaryRow next)
             {
@@ -508,41 +511,45 @@ public partial class EstimateView
                 return updated??old;
             }
             // These cells retain only their own field and formula token.
+            SqlScopedNumericCell AdvanceNumber(SqlScopedNumericCell cell, SqlWriteAppliedChange delta)
+            {
+                var id=delta.Target.Id;var field=delta.Target.Field;
+                var numericField=field switch {"qty"=>SqlPositionNumericField.Quantity,
+                    "price"=>SqlPositionNumericField.SalePrice,"purchase_price"=>SqlPositionNumericField.PurchasePrice,
+                    "work_cost"=>SqlPositionNumericField.WorkCost,"work_sell"=>SqlPositionNumericField.WorkSell,
+                    _=>throw new InvalidDataException("Unknown cost field")};
+                var expected=SqlWriteValue.From(null);var desired=expected;
+                if(cell.GroupMaterialPriceOnly && (!financialPlanSeries || field is not ("price" or "purchase_price") ||
+                    cell.Identity.NumericOwner is null))throw new InvalidDataException("Unproved group material numeric owner");
+                if(financialPlanSeries)
+                {
+                    var operand=planOperands[id];
+                    var actual=financialRead!.Operands[id];
+                    var expectedIdentity=cell.Identity.NumericOwner is {} numericOwner &&
+                        (IsFinancialPlanningField(field) || cell.GroupMaterialPriceOnly) && numericOwner==source.Tab.Original.Identity ? operand.Plan.Identity.WithNumericOwner(numericOwner) : operand.Plan.Identity;
+                    if(!SqlPlainPositionRead.SameIdentity(cell.Identity,expectedIdentity))
+                        throw new InvalidDataException("Unproved root numeric owner");
+                    if(!IsFinancialPlanningField(field))
+                    {
+                        expected=SqlFormulaKeyEvidence.Read(operand.Plan.Formulas,field);
+                        desired=SqlFormulaKeyEvidence.Read(actual.Plan.Formulas,field);
+                    }
+                }
+                if(cell.ContractId!=before.Identity.ContractId || cell.PositionId!=id ||
+                    cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch || cell.Field!=numericField ||
+                    !cell.FormulaEvidence.Equals(expected) || !cell.Value.Equals(delta.Before))
+                    throw new InvalidDataException("Unproved cost cell");
+                return new(cell.Identity,cell.Field,delta.After,desired){GroupMaterialPriceOnly=cell.GroupMaterialPriceOnly};
+            }
             ScopedCells? AdvanceNumbers(ScopedCells? old)
             {
                 if(old is null)return null;
                 Dictionary<(long Id,string Field),SqlScopedNumericCell>? numbers=null;
                 foreach(var delta in values.Values)
                 {
-                    var id=delta.Target.Id;var field=delta.Target.Field;
-                    if(!old.Numbers.TryGetValue((id,field),out var cell))continue;
-                    var numericField=field switch {"qty"=>SqlPositionNumericField.Quantity,
-                        "price"=>SqlPositionNumericField.SalePrice,"purchase_price"=>SqlPositionNumericField.PurchasePrice,
-                        "work_cost"=>SqlPositionNumericField.WorkCost,"work_sell"=>SqlPositionNumericField.WorkSell,
-                        _=>throw new InvalidDataException("Unknown cost field")};
-                    var expected=SqlWriteValue.From(null);var desired=expected;
-                    if(cell.GroupMaterialPriceOnly && (!financialPlanSeries || field is not ("price" or "purchase_price") ||
-                        cell.Identity.NumericOwner is null))throw new InvalidDataException("Unproved group material numeric owner");
-                    if(financialPlanSeries)
-                    {
-                        var operand=planOperands[id];
-                        var actual=financialRead!.Operands[id];
-                        var expectedIdentity=cell.Identity.NumericOwner is {} numericOwner &&
-                            (IsFinancialPlanningField(field) || cell.GroupMaterialPriceOnly) && numericOwner==source.Tab.Original.Identity ? operand.Plan.Identity.WithNumericOwner(numericOwner) : operand.Plan.Identity;
-                        if(!SqlPlainPositionRead.SameIdentity(cell.Identity,expectedIdentity))
-                            throw new InvalidDataException("Unproved root numeric owner");
-                        if(!IsFinancialPlanningField(field))
-                        {
-                            expected=SqlFormulaKeyEvidence.Read(operand.Plan.Formulas,field);
-                            desired=SqlFormulaKeyEvidence.Read(actual.Plan.Formulas,field);
-                        }
-                    }
-                    if(cell.ContractId!=before.Identity.ContractId || cell.PositionId!=id ||
-                        cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch || cell.Field!=numericField ||
-                        !cell.FormulaEvidence.Equals(expected) || !cell.Value.Equals(delta.Before))
-                        throw new InvalidDataException("Unproved cost cell");
-                    (numbers??=new(old.Numbers))[(id,field)]=new(cell.Identity,cell.Field,delta.After,desired)
-                    {GroupMaterialPriceOnly=cell.GroupMaterialPriceOnly};
+                    var key=(delta.Target.Id,delta.Target.Field);
+                    if(old.Numbers.TryGetValue(key,out var cell))
+                        (numbers??=new(old.Numbers))[key]=AdvanceNumber(cell,delta);
                 }
                 Dictionary<(long,string),SqlNoteWriteBaseline>? notes=null;
                 if(noteValues is not null)
@@ -656,6 +663,30 @@ public partial class EstimateView
                 if(old.PlanLeaf is {} leaf && (displayIds.Contains(leaf.Leaf.Id)||displayIds.Contains(leaf.Parent.Id)))return null;
                 var markup=old.Markup is {} m?m with {Cursor=cursor,Originals=AdvancePlans(m.Originals)!}:null;
                 if(!financialPlanSeries)financial=WithFinancialRootSeries(financial,markup?.Originals,token)!;
+                // Group-only operands live outside the scalar map. Advance only
+                // the single plan whose exact DTO cost bits ConfirmMaterial retained.
+                // A missing optional proof retires that changed operand alone;
+                // it never promotes scalar access or forces a full tab reread.
+                if(financial.GroupPrices is {Count:>0} grouped)
+                {
+                    Dictionary<(long,string),SqlScopedNumericCell>? changed=null;
+                    foreach(var delta in values.Values)
+                    {
+                        var key=(delta.Target.Id,delta.Target.Field);
+                        if(!grouped.TryGetValue(key,out var cell))continue;
+                        changed??=new(grouped);
+                        if(financialPlanSeries && singlePlanRow is {NativeCostValues:{} costs} confirmed && confirmed.Id==key.Id &&
+                            key.Field=="purchase_price" && costs.MatchesBefore(key.Field,delta.After) && cell.GroupMaterialPriceOnly &&
+                            cell.Identity.NumericOwner==source.Tab.Original.Identity)
+                        {
+                            try { changed[key]=AdvanceNumber(cell,delta);continue; }
+                            catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or FormatException or ArgumentException or OverflowException)
+                            { /* optional predecessor not owned: retire only this key below */ }
+                        }
+                        changed.Remove(key);
+                    }
+                    if(changed is not null)financial=financial with {GroupPrices=changed};
+                }
                 var snapshot=old with
                 {
                     Cursor=cursor,Data=projected,Cells=AdvanceNumbers(old.Cells),Suppliers=supplier,Financial=financial,

@@ -2777,12 +2777,12 @@ public partial class EstimateView
                 break;
             case "m_ucost":
             case "m_uprice":
-                // These ordinary physical rates have the same native price
-                // validation as Estimate/Materials, not the work or
-                // transport planning semantics below.
+                // Validate material prices before reserving a group as well as a
+                // physical row. Invalid input stays in the editor, not in the FIFO.
                 if (_scopedReadNonce is not null && OrdinaryEstimateMoneyOwner &&
-                    row is { Kind:"pos", IsWork:false, IsTransport:false, HasKids:false, MemberIds:[var physical] } &&
-                    physical==row.PositionId && ScopedSummaryNumericField(column) is {} ordinaryField)
+                    (SummaryGroupKey(row,_summaryMode) is not null ||
+                     row is { Kind:"pos", IsWork:false, IsTransport:false, HasKids:false, MemberIds:[var physical] } &&
+                     physical==row.PositionId) && ScopedSummaryNumericField(column) is {} ordinaryField)
                 {
                     if (SqlServerDatabase.ValidateCellInput(ordinaryField,text,out _,out _,out _) is {} invalid)
                     {

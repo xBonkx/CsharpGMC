@@ -54,6 +54,20 @@ public partial class EstimateView
 
     private static bool IsScopedGroupPreviewPrice(string field) => field is "price" or "purchase_price" or "work_price";
 
+    private static string GroupRateDisplayText(string field,decimal? value) =>
+        field is ("price" or "work_price") && value == 0m ? "—" : EstimateVisualPolicy.Money(value);
+
+    // Like the cost-tab reservation, paint only the entered literal on the
+    // group header while the existing native writer prepares in the worker.
+    // No member/amount/frame or admitted group pointer exists at this point.
+    private Action<PendingCellOutcome>? BeginEnteredGroupPricePreview(EditableEstimateRow row,string field,string input)
+    {
+        if(!row.IsGroup || !IsScopedGroupPreviewPrice(field) || NumberText.FormulaText(input) is not null ||
+            !EstimateGrid.Items.Contains(row) || SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out var value) is not null)
+            return null;
+        return row.BeginNumericPreview(field,GroupRateDisplayText(field,value));
+    }
+
     private Action<PendingCellOutcome>? BeginScopedPricePreview(EditableEstimateRow row, string field, string input,
         decimal? preparedPrice = null, decimal? groupAmount = null, SqlWriteChange? nativeChange=null, OrdinarySaleForecast? ordinarySale=null,
         Action<PendingCellDisplay.Edit>? capturePriceEdit=null)
@@ -430,11 +444,6 @@ public partial class EstimateView
         _clearPreparedGroupPricePreview?.Invoke();
         var visit = _scopedEstimateVisit;
         var rows = _rows;
-        string Text(decimal? value)
-        {
-            var text = EstimateVisualPolicy.Money(value);
-            return field is ("price" or "work_price") && value == 0m ? "—" : text;
-        }
         var active = true;
         var confirmed = false;
         var painted = new Dictionary<DataGridRow,(EditableEstimateRow Item, Action<PendingCellOutcome> Settle)>();
@@ -503,7 +512,7 @@ public partial class EstimateView
             var value = item.IsGroup ? uniform : rate(item.Id);
             // Native NULL is still retained in the prepared intent. The zero
             // below is only the existing display number for a cleared amount.
-            var settle = item.BeginNumericPreview(field, Text(value), item.IsGroup ? null : value ?? 0m);
+            var settle = item.BeginNumericPreview(field, GroupRateDisplayText(field,value), item.IsGroup ? null : value ?? 0m);
             if (item.IsGroup && sameQuantity?.Invoke() is {} member)
             {
                 // Recycled header uses the same admitted native aggregate; its

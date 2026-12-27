@@ -1,6 +1,7 @@
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+using System.Runtime.CompilerServices;
 
 namespace GmcSmeta.App;
 
@@ -68,6 +69,12 @@ public partial class EstimateView
 
     private bool SummaryGroupOrderScope => _summaryMode is "kp" or "same";
 
+    // WPF queries availability several times per keypress. Reuse only the
+    // immutable native part, never the current editor, view or FIFO admission.
+    private sealed record SummaryGroupNativeProof(CostGroupKey Key,string Field,long Contract,long Object,
+        Guid Epoch,SqlSectionIdentity? Owner,long[] Members);
+    private readonly ConditionalWeakTable<ScopedCells,SummaryGroupNativeProof> _summaryGroupNative=new();
+
     private bool SummaryGroupWorkAvailable(SummaryRow row,string column)
     {
         if(!IsScopedSummaryRate(column) || SummaryGroupKey(row,_summaryMode) is not {} key ||
@@ -86,7 +93,6 @@ public partial class EstimateView
             _doc.CompanyId is not null && !SqlNoteWriteBaseline.IsIndependentNumericOwner(nativeOwner) ||
             _summaryAggregateBaseline is not { } baseline || !ReferenceEquals(baseline.AmountSnapshot.Data,data) ||
             !SummaryRowMounted(row) || row.MemberIds.Length is <1 or >SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
-            row.MemberIds.Distinct().Count()!=row.MemberIds.Length ||
             ScopedSummaryNumericField(column) is not { } field)return false;
         if(_scopedCellBurst is { } burst)
         {
@@ -103,15 +109,24 @@ public partial class EstimateView
                 r.Field is ("price" or "purchase_price") && field is ("price" or "purchase_price")))return false;
         }
         else if(!ScopedSummaryInputReady(doc))return false;
-        foreach(var id in row.MemberIds)
+        var members=row.MemberIds;
+        var owner=_doc.CompanyId is null?null:nativeOwner;
+        if(members.Length>1 && _summaryGroupNative.TryGetValue(numbers,out var cached) &&
+            cached.Key==key && cached.Field==field && cached.Contract==_contractId && cached.Object==_objectId &&
+            cached.Epoch==cursor.ProtocolEpoch && cached.Owner==owner && members.AsSpan().SequenceEqual(cached.Members))return true;
+        var seen=members.Length>1?new HashSet<long>(members.Length):null;
+        foreach(var id in members)
         {
-            if(id<=0 || !numbers.Numbers.TryGetValue((id,field),out var cell) ||
+            if(id<=0 || seen is not null && !seen.Add(id) || !numbers.Numbers.TryGetValue((id,field),out var cell) ||
                 cell.Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
                 cell.Identity.ContractId!=_contractId || cell.Identity.ObjectId!=_objectId ||
-                cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch ||
-                cell.Identity.NumericOwner!=(_doc.CompanyId is null?null:nativeOwner) ||
+                cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch || cell.Identity.NumericOwner!=owner ||
                 !key.Matches(cell.Identity.SystemId,cell.Identity.Name.Value as string,cell.Identity.Unit.Value as string))return false;
         }
+        // The live row exposes a mutable array. Retain one private copy per
+        // publication, so an in-place replacement/reorder cannot pass by reference.
+        if(seen is not null)_summaryGroupNative.AddOrUpdate(numbers,new(key,field,_contractId,_objectId,
+            cursor.ProtocolEpoch,owner,members.ToArray()));
         return true;
     }
 
