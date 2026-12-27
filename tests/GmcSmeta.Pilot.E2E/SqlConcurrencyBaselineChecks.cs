@@ -130,8 +130,10 @@ internal static class SqlConcurrencyBaselineChecks
                 var filteredGroup=strictFixtureOnly && profile=="SUMMARY_FILTERED_WORK_GROUP";
                 var mode=profile switch {"PERCENT_QTY"=>"percent","POS_QTY"=>"pos","SYSTEMS_QTY"=>"systems",_=>"sum"};
                 var mixed = strictFixtureOnly && (profile=="PNR_QTY" || expenseClear || mode!="sum");
+                SqlKsOpeningFixture.Identity? ksOpening=null;
                 var targets = SqlR66OwnedPairedNote.PrepareTargets(cs, nonce, seed, scoped: true, out var epoch, strictFullAccess: true,
-                    prepareExtra: mixed ? (connection,tx)=>SeedMixedPnrQuantity(connection,tx,expenseClear,mode)
+                    prepareExtra: strictFixtureOnly && profile=="KS_OPENING_2500" ? (connection,tx)=>{ksOpening=SqlKsOpeningFixture.Seed(connection,tx,nonce);}
+                        : mixed ? (connection,tx)=>SeedMixedPnrQuantity(connection,tx,expenseClear,mode)
                         : filteredGroup ? SqlFilteredSummaryGroupFixture.Seed
                         : financialGraphOnly ? SqlR11FinancialGraphChecks.Seed : null,
                     filteredGroupSupplierAbsences: filteredGroup);
@@ -140,15 +142,15 @@ internal static class SqlConcurrencyBaselineChecks
                 if (epoch == Guid.Empty || string.IsNullOrWhiteSpace(identity))
                     throw new InvalidOperationException("Incomplete synthetic fixture proof.");
                 Guid? databaseGuid=null;
-                if(filteredGroup)
+                if(filteredGroup || ksOpening is not null)
                 {
                     using var guid=new SqlCommand("SELECT database_guid FROM sys.database_recovery_status WHERE database_id=DB_ID()",seed);
                     databaseGuid=guid.ExecuteScalar() is Guid id&&id!=Guid.Empty?id:throw new InvalidOperationException("Missing filtered fixture database GUID.");
                 }
                 var manifest = new { Status = "PASS", Instance = admin.DataSource[@"(localdb)\".Length..],
                     Database = database, Nonce = nonce, Epoch = epoch.ToString("N"), ServerIdentity = identity,
-                    DatabaseGuid=databaseGuid,
-                    FixtureProfile = filteredGroup ? SqlFilteredSummaryGroupFixture.Profile : expenseClear ? "strict-expense-clear-v1" : mixed && mode!="sum" ? $"strict-{mode}-root-v1" : mixed ? "strict-pnr-quantity-v1" : "strict-full-v2" };
+                    DatabaseGuid=databaseGuid, KsOpening=ksOpening,
+                    FixtureProfile = ksOpening is not null ? SqlKsOpeningFixture.Profile : filteredGroup ? SqlFilteredSummaryGroupFixture.Profile : expenseClear ? "strict-expense-clear-v1" : mixed && mode!="sum" ? $"strict-{mode}-root-v1" : mixed ? "strict-pnr-quantity-v1" : "strict-full-v2" };
                 File.WriteAllText(Path.Combine(output, "fixture.json"), JsonSerializer.Serialize(manifest,
                     new JsonSerializerOptions { WriteIndented = true }));
                 if (financialGraphOnly)

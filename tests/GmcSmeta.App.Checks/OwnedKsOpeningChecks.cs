@@ -49,7 +49,8 @@ internal static class OwnedKsOpeningChecks
                 Regex.IsMatch(instance,@"\AGmcSqlConcur_[0-9a-f]{8}\z") &&
                 Guid.TryParseExact(nonce,"N",out var ng) && ng!=Guid.Empty && ng.ToString("N")==nonce &&
                 Guid.TryParseExact(epochText,"N",out var eg) && eg!=Guid.Empty && eg.ToString("N")==epochText &&
-                Get("Database")=="GmcSmetaPilot_SqlConcur_"+nonce[..12] && Get("ServerIdentity").Length>0,
+                Get("Database")=="GmcSmetaPilot_SqlConcur_"+nonce[..12] && Get("ServerIdentity").Length>0 &&
+                Guid.TryParse(Get("DatabaseGuid"),out var dg) && dg!=Guid.Empty,
                 "fresh dedicated manifest required");
             var target=root.GetProperty("KsOpening");
             var document=target.GetProperty("Document").GetInt32();
@@ -90,9 +91,9 @@ internal static class OwnedKsOpeningChecks
             {
                 var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:floor);
                 Need(checkpoint.Cursor.IsSameCompletedCheckpoint(floor) && !checkpoint.HistoryLost,"oracle checkpoint changed");
-                using var identity=new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME), (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations)",conn,tx);
+                using var identity=new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME), (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations), database_guid FROM sys.database_recovery_status WHERE database_id=DB_ID()",conn,tx);
                 using var reader=identity.ExecuteReader();
-                Need(reader.Read() && reader.GetString(0)==Get("ServerIdentity") && reader.GetInt64(1)==0 && !reader.Read(),
+                Need(reader.Read() && reader.GetString(0)==Get("ServerIdentity") && reader.GetInt64(1)==0 && reader.GetGuid(2)==dg && !reader.Read(),
                     "separate fixture identity or zero-write journal changed");
             }
             void CheckHeaders()=>_ = SqlFeedSnapshot.RunOwnedSchema32OnWorker(cs,nonce,(conn,tx,ct)=>
