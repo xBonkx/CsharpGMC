@@ -73,7 +73,17 @@ internal static partial class RuntimePhysicalInputChecks
                 acknowledged=used.Add(intent.OperationId)&&SqlWriteReceipt.IsConfirmed(session,intent,step.Result)&&
                     step.Result.Receipt!.Changes.Count(c=>c.Target==target&&c.Before.MatchesNative(sample.NativeBefore)&&
                         c.After.MatchesNative(desired))==1;
-                if(acknowledged)RuntimeInlineGroupedStageChecks.VerifyJournal(conn,null,session,intent,step.Result);
+                if(acknowledged)
+                {
+                    RuntimeInlineGroupedStageChecks.VerifyJournal(conn,null,session,intent,step.Result);
+                    // The generated catalog/identity artifact belongs to this same
+                    // exact receipt. Do not equate an omitted payload to empty bytes.
+                    using var artifact=new SqlCommand("SELECT generated_identity FROM dbo.gmc_write_operations WHERE operation_id=@id AND client_session_id=@session",conn);
+                    artifact.Parameters.AddWithValue("@id",intent.OperationId);
+                    artifact.Parameters.AddWithValue("@session",session);
+                    var stored=artifact.ExecuteScalar();var payload=step.Result.Receipt!.GeneratedIdentity;
+                    acknowledged=payload is null?stored is DBNull:stored is byte[] bytes&&bytes.SequenceEqual(payload);
+                }
             }
             sample.FinancialReceipt=acknowledged;
             exact&=acknowledged;
