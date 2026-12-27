@@ -182,10 +182,13 @@ internal static partial class SqlLinkedFinancialGraph
         ActsSql + "\n" + ActLinesSql + "\n" + (materialSystems ? "" : ObjectsSql + "\n" + TagsSql) + appended;
 
     private const string PositionGraphColumns = "SELECT p.id,p.name,p.unit,p.system_id,p.stage_src,p.parent_id,p.out_of_kp,p.qty,p.price,p.purchase_price,p.formulas,p.work_price,p.work_sell,p.work_cost";
-    private const string PositionGraphSql = $$"""
-        {{PositionGraphColumns}}
+    private const string PositionGraphFrom = """
         FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
         JOIN @owners o ON o.id=s.contract_id
+        """;
+    private const string PositionGraphSql = $$"""
+        {{PositionGraphColumns}}
+        {{PositionGraphFrom}}
         """;
     private const string FullPositionGraph = PositionGraphSql + " ORDER BY p.id;";
     internal static readonly string Sql = BatchSql(FullPositionGraph);
@@ -193,20 +196,15 @@ internal static partial class SqlLinkedFinancialGraph
     // Only the read-side Estimate cell packet uses this split. The ordinary
     // graph, writer/Undo checks, Summary/Materials projections and all other
     // result sets keep their existing statements and ownership predicates.
-    // In the same Snapshot, singleton membership makes s.contract_id=@id
-    // equivalent to the full @owners join. TOP only probes the cutoff: never
-    // publish a prefix. 65 rows, or *any* other owner, uses the full graph.
-    // Do not filter children, out-of-KP, nulls or stage copies in either arm.
+    // Bound the probe to 4097 bigint keys, not display rows. At <=4096, the
+    // canonical join proves complete membership for every owner in the same
+    // Snapshot. Read native cells by clustered key order without sorting LOBs.
+    // On overflow discard the prefix and use the unchanged full statement.
     private const string EstimatePositionGraph = $$"""
         DECLARE @smallGraphPositions TABLE (id bigint NOT NULL PRIMARY KEY CLUSTERED);
-        DECLARE @readSmallGraph bit=0;
-        IF EXISTS(SELECT 1 FROM @owners WHERE id=@id) AND NOT EXISTS(SELECT 1 FROM @owners WHERE id<>@id)
-        BEGIN
-            INSERT INTO @smallGraphPositions (id)
-                SELECT TOP (65) p.id FROM dbo.systems s JOIN dbo.positions p ON p.system_id=s.id WHERE s.contract_id=@id;
-            IF @@ROWCOUNT<65 SET @readSmallGraph=1;
-        END;
-        IF @readSmallGraph=1
+        INSERT INTO @smallGraphPositions (id)
+            SELECT TOP (4097) p.id {{PositionGraphFrom}} OPTION (LOOP JOIN, MAXDOP 1);
+        IF @@ROWCOUNT<4097
         BEGIN
             {{PositionGraphColumns}}
             FROM @smallGraphPositions k INNER LOOP JOIN dbo.positions p ON p.id=k.id
