@@ -22,7 +22,7 @@ public sealed class ScopedHeaderPropertiesCostTabTests
         Assert.Contains("ReferenceEquals(propertiesPanel, ScopedContractHeaderPanel())", menu);
         Assert.Contains("await Task.Run(() =>", header);
 
-        var phase = header[header.IndexOf("private async Task OpenScopedKpPhaseAsync", StringComparison.Ordinal)..];
+        var phase = header[header.IndexOf("private void OpenScopedKpPhase", StringComparison.Ordinal)..];
         Assert.Contains("_visibleEstimateMode != \"estimate\"", phase);
         Assert.Contains("!CanStartScopedContractHeader(snapshot)", phase);
         Assert.Contains("bool Current() => OwnerBeforeAdmission() && ScopedContractHeaderCurrent(snapshot);", phase);

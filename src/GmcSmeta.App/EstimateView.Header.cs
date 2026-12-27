@@ -115,13 +115,34 @@ public partial class EstimateView
     }
 
     // ---------------------------------------------------------------- фаза подготовки КП (sync_kp_phase)
+    private (EstimateDocument Owner, string Phase)? _phasePreview;
+
+    private async Task PreviewKpPhaseAsync(EstimateDocument snapshot, string phase, Func<Task> save)
+    {
+        if (_phasePreview is not null || !ReferenceEquals(snapshot, _estimate) ||
+            phase == (snapshot.KpPhase ?? "")) return;
+        _phasePreview = (snapshot, phase);
+        try
+        {
+            UpdatePhaseButton();
+            await save();
+        }
+        finally
+        {
+            _phasePreview = null;
+            if (!_detached) UpdatePhaseButton();
+        }
+    }
+
     private void UpdatePhaseButton()
     {
         if (PhaseButton is null) return;
         var visible = _isKp && !_doc.IsStage && !_doc.StageRest && _estimate is not null;
         PhaseButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         if (!visible) return;
-        var key = _estimate!.KpPhase;
+        var pending = _phasePreview;
+        var key = pending is { } preview && ReferenceEquals(preview.Owner, _estimate)
+            ? preview.Phase : _estimate!.KpPhase;
         var (phase, number, color) = PhaseInfo(key);
         PhaseButtonText.Text = $"{number} · {phase.Split(" · ")[0]}";
         PhaseGlyph.Data = (Geometry)FindResource(key == "sent" ? "GlyphCheck" : "GlyphHistory");
@@ -129,7 +150,7 @@ public partial class EstimateView
         stroke.Freeze();
         PhaseGlyph.Stroke = stroke;
         PhaseButton.ToolTip = $"Подготовка КП: {phase}\nНажмите, чтобы выбрать этап подготовки";
-        PhaseButton.IsEnabled = !_estimate.Locked && !_doc.StageRest;
+        PhaseButton.IsEnabled = pending is null && !_estimate!.Locked && !_doc.StageRest;
     }
 
     private static (string Title, string Number, int Color) PhaseInfo(string key) => key switch
@@ -142,18 +163,19 @@ public partial class EstimateView
         _ => ("Этап подготовки не указан", "?", 0x94A3B8),
     };
 
-    private async void Phase_Click(object sender, RoutedEventArgs e)
+    private void Phase_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button || _estimate is not { } snapshot || !_isKp ||
             _doc.IsStage || _doc.StageRest) return;
         if (_scopedReadNonce is not null)
         {
-            await OpenScopedKpPhaseAsync(button, snapshot);
+            OpenScopedKpPhase(button, snapshot);
             return;
         }
         var revision = _serverRevision;
         if (!CanChangeHeader(snapshot, revision, allowLocked: false)) return;
-        OpenKpPhaseMenu(button, snapshot.KpPhase, phase => SaveKpPhaseAsync(snapshot, revision, phase));
+        OpenKpPhaseMenu(button, snapshot.KpPhase, phase => PreviewKpPhaseAsync(snapshot, phase,
+            () => SaveKpPhaseAsync(snapshot, revision, phase)));
     }
 
     private static void OpenKpPhaseMenu(Button button, string displayed, Func<string, Task> save)

@@ -8,7 +8,7 @@
 
 - 27.12 11:47 — шесть узких улучшений A1886–A1891 CODE READY, общий Release 0 ошибок, Core 172/172, KS/WPF и Итоги PASS, два fresh LocalDB PASS; Материалы обычный first supplier через заголовок, company Undo/native absence остаются отдельно. [Остаток](docs/S1_START.md). Релиз не выпускался.
 
-- 27.12 · S‑01 №02.4 · [Заливка строк сметы](docs/S1_INPUT_BURST.md#color-024) и [Построчная наценка СМР](docs/S1_INPUT_BURST.md#smr-024) · CODE READY. Остаётся проверка с задержкой SQL. [Сверка после Enter](docs/S1_INPUT_BURST.md#smr-045).
+- 27.12 · S‑01 №02.4 · [Этапы КП 1–5 и аудит ожидания SQL](docs/S1_INPUT_BURST.md#phase-024) · CODE READY. Осталась проверка на двух клиентах с задержкой SQL. [Заливка](docs/S1_INPUT_BURST.md#color-024) · [Наценка](docs/S1_INPUT_BURST.md#smr-024) · [Enter](docs/S1_INPUT_BURST.md#smr-045).
 
 
 - 27.12 06:29 - Wave 28: filtered SMR preACK leaves/heading/all6 exact, Enter16.49ms, 2 own receipts/full restore; next B denied separate. Real reorder diagnostic reselection132.435ms vs Reset33.027ms (239ms total), no speed claim. Compare native read-only PASS, common Company default existing NULL retained, extra parser and GRAND source hash. Core243/243 relevant, broader88/89 old stale oracle documented; Release0/572 prod+92/-41. [Details](docs/NIGHT_GMC_20261227.md#wave-28---filtered-smr-immediate-leaves-and-precise-reorder-profile).

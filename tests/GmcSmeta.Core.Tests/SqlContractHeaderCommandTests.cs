@@ -558,7 +558,7 @@ public sealed class SqlContractHeaderCommandTests
         Assert.Contains("IsSettledForRead(allowHiddenMaterialsPrewarm: true) && !HasCellRecovery", scoped);
         Assert.Contains("ownerBeforeAdmission: OwnerBeforeAdmission", scoped);
         Assert.Contains("ContractHeaderCommand.FixtureKind", scoped);
-        Assert.DoesNotContain("if (!Current()) return;", scoped[..scoped.IndexOf("private async Task OpenScopedKpPhaseAsync", StringComparison.Ordinal)]);
+        Assert.DoesNotContain("if (!Current()) return;", scoped[..scoped.IndexOf("private void OpenScopedKpPhase", StringComparison.Ordinal)]);
     }
 
     private static string FindApp()
@@ -595,7 +595,7 @@ public sealed class SqlContractHeaderCommandTests
         Assert.Contains("main.IsCurrentEstimatePage(_contractId, _objectId, this)", lifecycle);
         foreach (var notDuringOwnPending in new[] { "ScopedEstimateReady", "CanTransferDocument", "_pendingWrites", "_scopedWritePending" })
             Assert.DoesNotContain(notDuringOwnPending, guard + lifecycle);
-        var phase = source[source.IndexOf("private async Task OpenScopedKpPhaseAsync", StringComparison.Ordinal)..];
+        var phase = source[source.IndexOf("private void OpenScopedKpPhase", StringComparison.Ordinal)..];
         Assert.Contains("OwnerBeforeAdmission() && ScopedContractHeaderCurrent(snapshot)", phase);
         var shared = source[source.IndexOf("private bool ScopedContractHeaderCurrent(", StringComparison.Ordinal)
             ..source.IndexOf("private string ScopedHeaderUnavailableReason(", StringComparison.Ordinal)];
@@ -888,12 +888,14 @@ public sealed class SqlContractHeaderCommandTests
         var app = AppResourceSource.AppDirectory();
         var header = File.ReadAllText(Path.Combine(app, "EstimateView.Header.cs"));
         var scoped = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedContractHeader.cs"));
-        var click = header[header.IndexOf("private async void Phase_Click", StringComparison.Ordinal)..
+        var click = header[header.IndexOf("private void Phase_Click", StringComparison.Ordinal)..
             header.IndexOf("private static void OpenKpPhaseMenu", StringComparison.Ordinal)];
-        Assert.True(click.IndexOf("await OpenScopedKpPhaseAsync", StringComparison.Ordinal) <
+        Assert.True(click.IndexOf("OpenScopedKpPhase", StringComparison.Ordinal) <
             click.IndexOf("CanChangeHeader(snapshot", StringComparison.Ordinal));
-        var owned = scoped[scoped.IndexOf("private async Task OpenScopedKpPhaseAsync", StringComparison.Ordinal)..];
-        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", owned);
+        var owned = scoped[scoped.IndexOf("private void OpenScopedKpPhase", StringComparison.Ordinal)..];
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", owned);
+        Assert.True(owned.IndexOf("OpenKpPhaseMenu(", StringComparison.Ordinal) < owned.IndexOf("RunScopedPalettePreparationAsync(", StringComparison.Ordinal));
+        Assert.Contains("PreviewKpPhaseAsync(snapshot, phase", owned);
         Assert.Contains("HeaderOnly(fresh) != HeaderOnly(document)", owned);
         Assert.Contains("basis.Controls?.KpPhase", owned);
         Assert.Contains("ContractHeaderCommand.CreateKpPhase", owned);

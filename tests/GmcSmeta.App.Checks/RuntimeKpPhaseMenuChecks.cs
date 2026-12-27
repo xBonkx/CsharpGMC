@@ -237,6 +237,9 @@ internal static class RuntimeKpPhaseMenuChecks
         void Set(string before,string after,int item,int history,long journal)
         {
             Choose(Open(before),item);
+            Need(label.Text==(after==""?"? · Этап подготовки не указан":"2 · Цены") &&
+                F("_estimate") is EstimateDocument pending && pending.KpPhase==before && !button.IsEnabled,
+                "phase should be visible before SQL without changing the displayed baseline");
             Wait("phase command and authoritative UI",()=>Ready()&&History().Length==history&&
                 F("_estimate") is EstimateDocument d&&d.KpPhase==after);
             Frame(after,journal);Verify(History()[^1],before,after);

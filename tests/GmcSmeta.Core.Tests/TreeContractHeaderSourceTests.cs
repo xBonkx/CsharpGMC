@@ -33,7 +33,7 @@ public sealed class TreeContractHeaderSourceTests
         Assert.Contains("RunAfterOwnedEstimateRead(target, connection, nonce,", request);
         Assert.Contains("editOwner?.Invoke() == false", request);
         var editor = source.Split("private async Task EditScopedContractHeaderAsync(", StringSplitOptions.None)[1]
-            .Split("private async Task OpenScopedKpPhaseAsync", StringSplitOptions.None)[0];
+            .Split("private void OpenScopedKpPhase", StringSplitOptions.None)[0];
         Assert.Contains("bool OwnerBeforeAdmission() => editOwner?.Invoke() != false", editor);
         Assert.Contains("bool Current() => OwnerBeforeAdmission() && ScopedContractHeaderCurrent(snapshot)", editor);
         Assert.Contains("ownerBeforeAdmission: OwnerBeforeAdmission", editor);

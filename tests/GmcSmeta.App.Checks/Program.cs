@@ -342,6 +342,13 @@ internal static class Program
                 journalApp.Shutdown();
                 return 0;
             }
+            if (args is ["--estimate-phase-check"])
+            {
+                var phaseApp = CreateApplication();
+                try { EstimatePhaseChecks.Run(); }
+                finally { phaseApp.Shutdown(); }
+                return 0;
+            }
             if (args is ["--estimate-color-check"])
             {
                 var colorApp = CreateApplication();

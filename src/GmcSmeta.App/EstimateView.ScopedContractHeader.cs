@@ -316,7 +316,7 @@ public partial class EstimateView
         }
     }
 
-    private async Task OpenScopedKpPhaseAsync(Button button, EstimateDocument snapshot)
+    private void OpenScopedKpPhase(Button button, EstimateDocument snapshot)
     {
         if (_scopedContractHeaderOpening) return;
         // A phase is a header field, not a document transfer. The shared
@@ -341,42 +341,38 @@ public partial class EstimateView
             ScopedContractHeaderLifecycleCurrent(snapshot);
         bool Current() => OwnerBeforeAdmission() && ScopedContractHeaderCurrent(snapshot);
 
-        _scopedContractHeaderOpening = true;
-        try
+        OpenKpPhaseMenu(button, snapshot.KpPhase, phase => PreviewKpPhaseAsync(snapshot, phase, async () =>
         {
-            var floor = SqlFeedSnapshot.RequireRecoveryBasis(cursor, _scopedFeedCursor) ?? cursor;
-            var basis = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, token) =>
+            if (_scopedContractHeaderOpening) return;
+            _scopedContractHeaderOpening = true;
+            try
             {
-                var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, token, displayed: floor);
-                if (checkpoint.Cursor.IsPartial || !checkpoint.Cursor.IsCompletedContinuationOf(floor) ||
-                    !checkpoint.EnabledKinds.Contains(ContractHeaderCommand.FixtureKind) ||
-                    Workspace.ReadDocumentMetadata(conn, id, token, tx) is not { } fresh ||
-                    HeaderOnly(fresh) != HeaderOnly(document))
-                    throw new SqlWriteDependencyException("КП изменилось. Обновите вкладку и выберите этап заново.");
-                return ContractHeaderCommand.ReadInSnapshot(conn, tx, id, document.ObjectId,
-                    checkpoint.Cursor.ProtocolEpoch, token);
-            }, CancellationToken.None);
-            if (!Current()) return;
-            if ((basis.Controls?.KpPhase ?? "") != snapshot.KpPhase)
-                throw new SqlWriteDependencyException("Этап подготовки уже изменился. Обновите КП.");
-            OpenKpPhaseMenu(button, snapshot.KpPhase, async phase =>
-            {
-                if (_scopedContractHeaderOpening) return;
-                _scopedContractHeaderOpening = true;
-                try
+                var floor = SqlFeedSnapshot.RequireRecoveryBasis(cursor, _scopedFeedCursor) ?? cursor;
+                await RunScopedPalettePreparationAsync(() =>
                 {
-                    if (!Current()) throw new SqlWriteDependencyException("КП изменилось. Откройте меню этапа заново.");
-                    var command = ContractHeaderCommand.CreateKpPhase(nonce, basis, phase, Guid.NewGuid(), session);
-                    if (command is null) return;
-                    await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                        "Этап подготовки", "kp_phase", phase, ownerBeforeAdmission: OwnerBeforeAdmission);
-                }
-                catch (Exception ex) { if (OwnerBeforeAdmission()) SetStatus(ex.Message, true); }
-                finally { _scopedContractHeaderOpening = false; }
-            });
-        }
-        catch (Exception ex) { if (OwnerBeforeAdmission()) SetStatus(ex.Message, true); }
-        finally { _scopedContractHeaderOpening = false; }
+                    var basis = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, token) =>
+                    {
+                        var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, token, displayed: floor);
+                        if (checkpoint.Cursor.IsPartial || !checkpoint.Cursor.IsCompletedContinuationOf(floor) ||
+                            !checkpoint.EnabledKinds.Contains(ContractHeaderCommand.FixtureKind) ||
+                            Workspace.ReadDocumentMetadata(conn, id, token, tx) is not { } fresh ||
+                            HeaderOnly(fresh) != HeaderOnly(document))
+                            throw new SqlWriteDependencyException("КП изменилось. Обновите вкладку и выберите этап заново.");
+                        return ContractHeaderCommand.ReadInSnapshot(conn, tx, id, document.ObjectId,
+                            checkpoint.Cursor.ProtocolEpoch, token);
+                    }, CancellationToken.None);
+                    if ((basis.Controls?.KpPhase ?? "") != snapshot.KpPhase)
+                        throw new SqlWriteDependencyException("Этап подготовки уже изменился. Обновите КП.");
+                    var command = ContractHeaderCommand.CreateKpPhase(nonce, basis, phase, Guid.NewGuid(), session)
+                        ?? throw new SqlWriteDependencyException("Этап подготовки уже назначен.");
+                    return SqlWriteExecutor.Prepare(command.Intent, command);
+                }, Current, prepared => SubmitScopedEstimateAsync(prepared,
+                    "Этап подготовки", "kp_phase", phase, ownerBeforeAdmission: OwnerBeforeAdmission),
+                    progress: "Сохранение этапа подготовки…");
+            }
+            catch (Exception ex) { if (OwnerBeforeAdmission()) SetStatus(ex.Message, true); }
+            finally { _scopedContractHeaderOpening = false; }
+        }));
     }
 
     private static DocRow HeaderOnly(DocRow row) =>
