@@ -56,7 +56,7 @@ public sealed class FinancialRootCrossReadbackSourceTests
     }
 
     [Fact]
-    public void LiteralSaleHistoryUsesOnlyTheExistingMountedMaterialsSelectedReader()
+    public void LiteralSaleHistoryUsesTheSameExactMountedCostSelectedReader()
     {
         var cost=AppResourceSource.ReadSource("EstimateView.AddressedPurchaseCostReadback.cs");
         var gate=cost.Split("private AddressedCostRead? CaptureConfirmedSelectedHistoryRead(")[1]
@@ -64,14 +64,25 @@ public sealed class FinancialRootCrossReadbackSourceTests
         foreach(var guard in new[]{"HistoryOwnerCurrent:true","writer.OwnFinancialSelectedHistoryValue(own.Receipt,_scopedSession)",
             "_scopedCellBurst is not null","_scopedCellReadbacks.Count!=0","_scopedStageReadbacks.Count!=0",
             "OrdinaryEstimateMoneyOwner","ReferenceEquals(floor,_scopedCursor)","ReferenceEquals(parent.Cursor,floor)",
-            "IsFinancialPlanningField(change.Target.Field)","summary ? change.Target.Field==\"price\"",
+            "IsFinancialPlanningField(change.Target.Field)","summary ? _summaryMode!=\"kp\" || _summarySort!=\"kp\"",
+            "!ScopedSummaryUnfiltered","!SummaryDisplayOwnerCurrent","work || _visibleEstimateMode!=\"materials\"",
+            "_materialsMode!=\"kp\" || _materialsSort!=\"kp\"","ExportFilter() is not {NoCost:false,NoPrice:false,SystemId:null}",
             "cursor.IsSameCompletedCheckpoint(floor)","observed?.IsSameCompletedCheckpoint(floor)",
             "tabKinds?.SetEquals(kinds)","writer.FixtureNonce!=parent.Original.FixtureNonce",
-            "CaptureAddressedMaterialsRead(parent,read,session,Owner)"}) Assert.Contains(guard,gate);
+            "CaptureAddressedMaterialsRead(parent,read,session,Owner)",
+            "CaptureAddressedSummaryRead(parent,read,floor,session,Owner,financialWork:work)"}) Assert.Contains(guard,gate);
+        Assert.DoesNotContain("change.Target.Field==\"price\"",gate);
         var parent=AppResourceSource.ReadSource("EstimateView.FinancialRootReadback.cs");
         var reader=parent.Split("private static OwnFinancialRootRead? ReadOwnSelectedFinancialHistory(")[1]
             .Split("private static OwnFinancialRootRead? ReadOwnFinancialRootReadback(")[0];
-        Assert.Contains("change.Target.Field==\"price\" && source.Materials is null",reader);
+        Assert.Contains("source.Summary is null && source.Materials is null",reader);
+        Assert.Contains("IsFinancialPlanningField(change.Target.Field) && source.Summary is null",reader);
+        Assert.DoesNotContain("change.Target.Field==\"price\" && source.Materials is null",reader);
+        foreach(var guard in new[]{"oldSeries!.AdvanceOwnSelectedHistory(source.Parent.Original,advanced.Original",
+            "SqlServerCostSummary.PreparedMoneyRows(old.Data,ids,changes,confirmedReadback:ConfirmSummary)",
+            "SqlServerCostSummary.OverlaySummaryMoney(old.Data,[money]", "AdvanceOrdinarySummaryPlanRole(ownPlan,source.Tab,verified.Financial)",
+            "sameTotals || !sameSmr || !sameRounding || !sameTerms","MatchesRootDisplay(p.Key,p.Value.Qty,p.Value.UPrice,p.Value.Plan,terminal:true)",
+            "summary_scoped_financial_root_mixed_sparse"}) Assert.Contains(guard,cost);
         Assert.Contains("page.ProvesCellWrites(floor,[receipt],exactFifo:true)",reader);
         Assert.Contains("ReadCurrent(conn,tx,displayed.Identity.ContractId,[change.Target.Id]",reader);
         Assert.Contains("ReadOwnFinancialSelectedHistory(conn,tx,displayed,writer,receipt,actual",reader);
