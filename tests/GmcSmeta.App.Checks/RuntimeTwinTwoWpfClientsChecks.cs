@@ -50,6 +50,9 @@ internal sealed class RuntimeTwinTwoWpfClientsChecks
         if(series.ReservationScope(original,quantity) is not {} aScope||series.ReservationScope(original,sale) is not {} bScope||
             aScope.ConflictsWith(bScope)||series.ReservationScope(original,staleQuantity) is not {} staleScope||!aScope.ConflictsWith(staleScope))
             throw new InvalidOperationException("Twin native root reservations must be disjoint for different rows and exclusive for same quantity");
+        // Prove all finite oracle states before either role can submit a write.
+        foreach(var (a,b) in new[]{(ABefore,BBefore),(AAfter,BBefore),(ABefore,BAfter),(AAfter,BAfter),(AStale,BBefore)})
+            _=Expected(a,b);
     }
     private Series.Reservation Reserve(long id,string field,decimal value)=>
         series.TryProject(original,id,field,value.ToString(CultureInfo.InvariantCulture),null,out var ticket)?ticket:
@@ -81,7 +84,15 @@ internal sealed class RuntimeTwinTwoWpfClientsChecks
         if(b!=BBefore)yield return b==BAfter?sale:throw new InvalidOperationException("Unexpected Twin sale proposal");
     }
     private static SqlWriteChange Map(Series.Reservation ticket)=>new(Target(ticket.Position,"formulas"),ticket.Before.Plan.Formulas,ticket.After.Plan.Formulas);
-    internal SqlLinkedFinancialGraph.Snapshot Expected(decimal? a,decimal? b)=>Graph.ProjectCells(Changes(a,b).SelectMany(r=>new[]{r.Change,Map(r)}).ToArray());
+    internal SqlLinkedFinancialGraph.Snapshot Expected(decimal? a,decimal? b)
+    {
+        var graph=Graph;
+        // Each protected financial operation owns its exact two-cell edge.
+        // Two independent roots commute, but must not be submitted as one
+        // four-cell edge; pristine restoration has no edge at all.
+        foreach(var change in Changes(a,b))graph=graph.ProjectCells([change.Change,Map(change)]);
+        return graph;
+    }
     internal bool NativeExact(SqlConnection conn,SqlTransaction tx,decimal? a,decimal? b)
     {
         var rows=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,Document,Ids,snapshotRead:true,includeQuantity:true,includeWork:true).ToDictionary(r=>r.PositionId);
