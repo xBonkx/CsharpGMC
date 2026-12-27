@@ -51,7 +51,13 @@ public sealed class MaterialsNoteClearSourceTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
-        var begin = source.Split("private void MaterialsGrid_BeginningEdit", StringSplitOptions.None)[1]
+        var wrapper = source.Split("private void MaterialsGrid_BeginningEdit(", StringSplitOptions.None)[1]
+            .Split("private void MaterialsGrid_BeginningEditCore(", StringSplitOptions.None)[0];
+        Assert.Contains("MaterialsGrid_BeginningEditCore(sender, e);", wrapper);
+        Assert.Contains("if (e.Cancel) ExplainDerivedCostRefusal(sender, e);", wrapper);
+        Assert.True(wrapper.IndexOf("MaterialsGrid_BeginningEditCore(sender, e);", StringComparison.Ordinal) <
+            wrapper.IndexOf("if (e.Cancel) ExplainDerivedCostRefusal(sender, e);", StringComparison.Ordinal));
+        var begin = source.Split("private void MaterialsGrid_BeginningEditCore(", StringSplitOptions.None)[1]
             .Split("if (!MaterialsCellReady", StringSplitOptions.None)[0];
         var commit = source.Split("private bool TrySubmitScopedMaterialsCell", StringSplitOptions.None)[1]
             .Split("if (CostEditorUnchanged(editor.NativeLiteral,editor.Input,input)", StringSplitOptions.None)[0];
