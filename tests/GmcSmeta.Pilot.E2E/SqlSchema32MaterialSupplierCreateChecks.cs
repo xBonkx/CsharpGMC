@@ -303,6 +303,43 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         }
         Check(Capture(true).Count==2 && Native().SequenceEqual(before),"Retained company WPF roots not eligible.");
         Console.WriteLine($"PASS company first supplier fixture doc={doc} roots={a},{b}");
+        // Independent existing-procurement company document for WPF history.
+        // This does not reuse either first-creation root or the untouched peer.
+        long existingDoc,existingA,existingB;
+        using(var setup=conn.BeginTransaction())
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,setup,nonce);
+            using var seed=new SqlCommand("""
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,company_id,agreement_id,annex_number)
+                VALUES(@object,N'kp',N'S1 existing company supplier KP',N'',N'',N'',22,0,0,N'',N'',0,SYSUTCDATETIME(),N'sum',0,N'',N'volumes',0,N'kp',N'',0,N'',0,N'',@company,NULL,N'');
+                DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num) VALUES(@doc,N'S1 existing company material roots',0,N'',N'');
+                DECLARE @sys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order]) VALUES(@sys,N'S1 existing company supplier A',N'ea',3,20,0,0);
+                DECLARE @a bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order]) VALUES(@sys,N'S1 existing company supplier B',N'ea',4,30,0,1);
+                SELECT @doc,@a,CONVERT(bigint,SCOPE_IDENTITY());
+                """,conn,setup);
+            seed.Parameters.Add("@object",SqlDbType.BigInt).Value=objectId;
+            seed.Parameters.Add("@company",SqlDbType.BigInt).Value=company;
+            using(var r=seed.ExecuteReader())
+            {
+                Check(r.Read(),"Existing company fixture seed missing.");
+                existingDoc=SqlInteger.ReadInt64(r,0);existingA=SqlInteger.ReadInt64(r,1);existingB=SqlInteger.ReadInt64(r,2);
+                Check(!r.Read()&&!r.NextResult(),"Ambiguous existing company fixture.");
+            }
+            setup.Commit();
+        }
+        var retained=Snapshot((c,tx,ct)=>SqlPlainPositionRead.ReadMaterialSupplierAbsence(c,tx,existingDoc,[existingA,existingB],ct,
+            projectFirstAssignment:true,projectFirstCompanyAssignment:true));
+        Check(retained.Count==2 && retained.All(r=>r.MaterialCompanyId==company),"Missing existing company fixture originals.");
+        var initialize=Prepare(retained);var initialized=Execute(initialize);
+        var initializedReceipt=SqlWriteReceipt.RequireConfirmed(owner,initialize.Intent,initialized);
+        Check(initializedReceipt.Changes.Count==2 && initializedReceipt.GeneratedIdentity is not null && Snapshot((c,tx,ct)=>
+            initialize.ReadReceiptValues(c,tx,existingDoc,ct)?.Count)==2,"Existing-company fixture initialization not proved.");
+        Console.WriteLine($"PASS company existing supplier fixture doc={existingDoc} roots={existingA},{existingB}");
     }
 
     // Exercise the first real chunk boundary on this disposable owner only.
