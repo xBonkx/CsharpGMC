@@ -1337,11 +1337,11 @@ internal static partial class RuntimePhysicalInputChecks
     private static object? Member(object value,string name)=>
         value.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)?.GetValue(value) ??
         value.GetType().GetProperty(name,BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)?.GetValue(value);
-    // The fifth argument is the optional presentation-only ordinary sale evidence.
+    // The fifth/sixth arguments are optional ordinary sale evidence/forecast.
     // The oracle renders the independently computed postimage without a pending stamp.
     private static EstimateView.MaterialsRow MaterialOracle(CostMaterialsPosition position)=>
         (EstimateView.MaterialsRow)typeof(EstimateView).GetMethod("MaterialsPositionRow",BindingFlags.Static|BindingFlags.NonPublic)!
-            .Invoke(null,[position,"",null,null,null])!;
+            .Invoke(null,[position,"",null,null,null,null])!;
 
     private static string[] MaterialPaint(EstimateView.MaterialsRow row)=>
         [row.PendingCostText,row.PendingPurchaseAmount,row.PendingMarginText,row.PendingSaleText];
