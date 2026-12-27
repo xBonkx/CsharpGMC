@@ -29,8 +29,8 @@ internal static partial class RuntimePhysicalInputChecks
     private static InvalidTarget? InvalidFixture()=>Environment.GetEnvironmentVariable(TwinInvalidFlag) switch
     {
         "1"=>new("Estimate","GmcSmetaPilot_TxMeasure_20261228InvalidInput2",new("0e618918-f90b-475d-89c1-9d88bb6a2f01"),"9114f2254ee4440f9d26eb017198426e",new("a03bcf80-104f-4ca5-a30f-9c6ebc020c88")),
-        "2"=>new("Materials","GmcSmetaPilot_TxMeasure_20261228InvalidMaterials1",new("4d231eaf-63f1-4811-aee3-b902d4d3b276"),"bbdca1b68f9245fba69a399781f95d9a",new("1146dd8c-93a0-47b4-93f6-70958951f383")),
-        "3"=>new("Summary","GmcSmetaPilot_TxMeasure_20261228InvalidSummary1",new("1562952e-cecc-45ec-a199-067dc0cd4755"),"9dae284fdb6842ea9a0904e92ea4ee07",new("85efefae-b8b7-42e0-944c-db2622311d0a")),
+        "2"=>new("Materials","GmcSmetaPilot_TxMeasure_20261228InvalidMaterials2",new("35559eae-d3ef-4586-9850-c2b59c84e6e9"),"1b794f2ec68f4ac1ad576ca3da9925ed",new("221591e2-0e71-4e64-a163-0c3af5546a8b")),
+        "3"=>new("Summary","GmcSmetaPilot_TxMeasure_20261228InvalidSummary2",new("1e118c84-cac3-4c36-ba3a-61b38e50d1d3"),"2dfbb698f8f949d1845e09a8bc6c997c",new("c5a6d6c5-b748-4881-8786-78c14fbf8bef")),
         _=>null
     };
     internal static bool TwinInvalidRequested=>InvalidFixture() is not null;
