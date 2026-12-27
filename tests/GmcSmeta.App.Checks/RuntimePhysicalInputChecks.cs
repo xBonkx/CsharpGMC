@@ -308,6 +308,7 @@ internal static partial class RuntimePhysicalInputChecks
         // Only this off-screen fixture window is activated. All input events
         // below are routed to its own WPF cell, never the OS/global input queue.
         Window.GetWindow(page)?.Activate();
+        if(Environment.GetEnvironmentVariable(AreaChildManifestFlag) is not null)return RunAreaChildQuantity(page,connection,nonce,document,State,Idle);
         if(Environment.GetEnvironmentVariable(FinalQaLinkedFlag) is {Length:>0})
             return RunFinalQaLinkedMixed(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(FinalQaLinkedSequentialFlag) is {Length:>0})
