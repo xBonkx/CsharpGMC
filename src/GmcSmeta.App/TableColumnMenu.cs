@@ -345,6 +345,15 @@ public static class TableColumnMenu
                 double.IsFinite(manual) && manual is >= 36 and <= 2000 ? null : entry.Width.Value;
         }
 
+        private bool DocumentAutoFlex(DataGridColumn column)
+        {
+            if (!_initialized || key != "estimate-materials") return false;
+            var entry = _entries.FirstOrDefault(e => e.Column == column);
+            return entry is not null && !entry.Excluded && entry.Width.IsStar &&
+                !(_prefs.Widths.TryGetValue(entry.Id, out var manual) &&
+                    double.IsFinite(manual) && manual is >= 36 and <= 2000);
+        }
+
         private double? SummaryPreferred(DataGridColumn column)
         {
             var entry = _entries.FirstOrDefault(e => e.Column == column);
@@ -512,7 +521,7 @@ public static class TableColumnMenu
             else
             {
                 _documentFit ??= new DocumentColumnFit(grid, DocumentPreferred, OwnsDocumentFit,
-                    retainViewportFrame: () => key == "estimate-materials");
+                    retainViewportFrame: () => key == "estimate-materials", autoFlex: DocumentAutoFlex);
                 _documentFit.Invalidate();
             }
         }

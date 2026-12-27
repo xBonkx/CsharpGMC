@@ -10,7 +10,7 @@ namespace GmcSmeta.App;
 
 /// <summary>Opt-in display measurement for document DTO columns. Only explicitly
 /// annotated simple properties of visible rows are read; no SQL or edit writes.
-/// Manual widths and flex columns remain the user's responsibility.</summary>
+/// Manual widths remain the user's responsibility; an opted-in automatic flex column fills the viewport in pixels.</summary>
 internal sealed class DocumentColumnFit
 {
     internal readonly record struct Input(DataGridColumn Column, string Path, string Header,
@@ -20,6 +20,7 @@ internal sealed class DocumentColumnFit
     private readonly Func<DataGridColumn, double?> _preferred;
     private readonly GridColumnFitSchedule _schedule;
     private readonly Func<bool> _retainViewportFrame;
+    private readonly Func<DataGridColumn, bool> _autoFlex;
     private WeakReference<object>? _source;
     private Input[] _last = [];
     private readonly Dictionary<DataGridColumn, double> _originalMin = new();
@@ -28,11 +29,12 @@ internal sealed class DocumentColumnFit
     internal bool Suspended { get => _schedule.Suspended; set => _schedule.Suspended = value; }
 
     internal DocumentColumnFit(DataGrid grid, Func<DataGridColumn, double?> preferred, Func<bool>? active = null,
-        Func<bool>? retainViewportFrame = null)
+        Func<bool>? retainViewportFrame = null, Func<DataGridColumn, bool>? autoFlex = null)
     {
         _grid = grid;
         _preferred = preferred;
         _retainViewportFrame = retainViewportFrame ?? (() => false);
+        _autoFlex = autoFlex ?? (_ => false);
         _schedule = new GridColumnFitSchedule(grid, active, Current,
             () => Apply(Columns().ToArray()), () => _valid = false, invalidateOnLoad: true,
             retainViewportFrame: _retainViewportFrame);
@@ -107,9 +109,50 @@ internal sealed class DocumentColumnFit
 
     internal void Invalidate() => _schedule.Invalidate();
 
-    private bool Current() => _valid && _font.Equals(Font()) &&
+    private bool ScalarCurrent(IEnumerable<Input> inputs) => _valid && _font.Equals(Font()) &&
         (_grid.ItemsSource is { } source ? _source is not null && _source.TryGetTarget(out var prior) &&
-            ReferenceEquals(prior, source) : _source is null) && _last.SequenceEqual(Columns());
+            ReferenceEquals(prior, source) : _source is null) && _last.SequenceEqual(inputs);
+
+    // WPF's DataGridCellsPanel realizes all columns in each realized row when
+    // even one visible column remains Star. Opt in only for a single automatic
+    // flex column with fixed neighbours; manual preferences stay authoritative.
+    private (DataGridColumn Column, double Width)? FlexTarget()
+    {
+        if (!_retainViewportFrame() || GridViewportOffsets.FindScrollViewer(_grid) is not { ViewportWidth: > 0 } scroll ||
+            !double.IsFinite(scroll.ViewportWidth)) return null;
+        DataGridColumn? flex = null;
+        double fixedWidth = 0;
+        foreach (var column in _grid.Columns)
+        {
+            if (column.Visibility != Visibility.Visible) continue;
+            if (_autoFlex(column))
+            {
+                if (flex is not null) return null;
+                flex = column;
+                continue;
+            }
+            // Never estimate competing flex/auto neighbours or use realized
+            // containers as geometry input. Fixed preferred widths are stable
+            // across recycling, including columns currently offscreen.
+            if (!column.Width.IsAbsolute) return null;
+            fixedWidth += Math.Clamp(column.Width.Value, column.MinWidth, column.MaxWidth);
+        }
+        if (flex is null) return null;
+        var scale = VisualTreeHelper.GetDpi(_grid).DpiScaleX;
+        var remaining = Math.Floor((scroll.ViewportWidth - fixedWidth) * scale) / scale;
+        return (flex, Math.Clamp(remaining, flex.MinWidth, flex.MaxWidth));
+    }
+
+    private static bool AtFlexTarget((DataGridColumn Column, double Width) target) =>
+        target.Column.Width.IsAbsolute && Math.Abs(target.Column.Width.Value - target.Width) < .01;
+
+    private bool Current() => ScalarCurrent(Columns()) && (FlexTarget() is not { } target || AtFlexTarget(target));
+
+    private void ApplyFlex()
+    {
+        if (FlexTarget() is { } target && !AtFlexTarget(target))
+            target.Column.Width = new DataGridLength(target.Width);
+    }
 
     internal void Request() => _schedule.Request();
 
@@ -192,6 +235,7 @@ internal sealed class DocumentColumnFit
     private void Apply(Input[] inputs)
     {
         using var timing = GridEditInteraction.MeasureInputPhase(_grid, "document_viewport_fit");
+        if (ScalarCurrent(inputs)) { ApplyFlex(); return; }
         var frame = _retainViewportFrame() && inputs.Length!=0 ? GridViewportOffsets.VisibleItems(_grid).ToArray() : null;
         // A Loaded callback can precede realization. Do not retain a header-only
         // fit as the first frame when there are actual rows still to display.
@@ -216,6 +260,7 @@ internal sealed class DocumentColumnFit
         _last = inputs;
         _font = Font();
         _valid = true;
+        ApplyFlex();
     }
 
     /// <summary>Manual column resizing must be allowed to shrink below the

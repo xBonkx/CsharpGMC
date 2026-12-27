@@ -91,6 +91,7 @@ internal static class MaterialsGridAuditChecks
         Pump(window);
         Require(fits>0&&GridViewportOffsets.VisibleItems(grid).Contains(rows[0])&&
             GridViewportOffsets.RealizedRows(grid).Count()<100,"Materials first fit must be a bounded realized frame");
+        CheckAutoFlex(window,grid,profile,rows,price);
         var frame=grid.Columns.Where(c=>c.Visibility==Visibility.Visible).Select(c=>(c,c.Width,c.ActualWidth,c.MinWidth)).ToArray();
         var costBefore=cost.Width.Value;
         fits=loads=0;
@@ -136,6 +137,76 @@ internal static class MaterialsGridAuditChecks
         Console.WriteLine("PASS MATERIALS_STABLE_SCROLL rows=2500 scrolls=3 realized=true fits=0 width_and_minimum_stationary=true long_value_wrapped=true manual_resize=true new_source_refit=true no_sql=true");
     }
 
+    private static void CheckAutoFlex(Window window,DataGrid grid,string profile,EstimateView.MaterialsRow[] rows,DataGridColumn price)
+    {
+        var name=grid.Columns.Single(c=>c.ClipboardContentBinding is System.Windows.Data.Binding {Path.Path:"Name"});
+        var viewer=GridViewportOffsets.FindScrollViewer(grid)??throw new InvalidOperationException("Materials flex viewer absent.");
+        var beforeWidth=window.Width;
+        var path=Path.Combine(profile,"estimate-materials.json");
+        var nameId=TableColumnMenu.Title(name)+"#0";
+        Dictionary<string,double> SavedWidths()
+        {
+            if(!File.Exists(path))return new();
+            using var json=System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+            return json.RootElement.GetProperty("Widths").EnumerateObject().ToDictionary(p=>p.Name,p=>p.Value.GetDouble());
+        }
+        void AutoGeometry()
+        {
+            var others=grid.Columns.Where(c=>!ReferenceEquals(c,name)&&c.Visibility==Visibility.Visible).ToArray();
+            var fixedWidth=others.Sum(c=>c.ActualWidth);
+            var expected=Math.Clamp(viewer.ViewportWidth-fixedWidth,name.MinWidth,name.MaxWidth);
+            Require(name.Width.IsAbsolute&&others.All(c=>c.Width.IsAbsolute)&&Math.Abs(name.ActualWidth-expected)<1.5&&
+                Math.Abs(name.Width.Value-name.ActualWidth)<1.1&&!SavedWidths().ContainsKey(nameId),
+                $"Materials auto name no longer matches the real viewport: name={name.ActualWidth}, expected={expected}, fixed={fixedWidth}, viewport={viewer.ViewportWidth}.");
+        }
+        MenuItem[] Menu()
+        {
+            var outer=new ContextMenu();TableColumnMenu.AppendDynamicMenu(grid,outer);
+            return outer.Items.OfType<MenuItem>().Single().Items.OfType<MenuItem>().ToArray();
+        }
+        void Visible(DataGridColumn column,bool visible)
+        {
+            var item=Menu().Single(m=>m.IsCheckable&&Equals(m.Header,TableColumnMenu.Title(column)));
+            item.IsChecked=visible;item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));Pump(window);
+            Require((column.Visibility==Visibility.Visible)==visible,"Materials visibility command did not apply.");
+        }
+        AutoGeometry();
+        var wideName=name.ActualWidth;
+        Require(wideName>name.MinWidth+50,"Wide Materials viewport must fill spare width with the automatic name.");
+        Visible(price,false);AutoGeometry();
+        Require(name.ActualWidth>wideName+2,"Hiding a fixed column must expand the automatic name.");
+        Visible(price,true);AutoGeometry();
+        Require(Math.Abs(name.ActualWidth-wideName)<1.5,"Showing the fixed column must restore the automatic name frame.");
+        window.Width=780;Pump(window);AutoGeometry();
+        Require(Math.Abs(name.ActualWidth-name.MinWidth)<1.1&&viewer.ScrollableWidth>100&&
+            viewer.ComputedHorizontalScrollBarVisibility==Visibility.Visible,"Narrow Materials viewport must expose real overflow without squeezing the name below its minimum.");
+        viewer.ScrollToHorizontalOffset(0);grid.ScrollIntoView(rows[449],price);Pump(window);
+        var row=(DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(rows[449]);
+        int visible=grid.Columns.Count(c=>c.Visibility==Visibility.Visible);
+        int realized=Descendants<DataGridCell>(row).Count();
+        Require(GridViewportOffsets.VisibleItems(grid).Contains(rows[449])&&ScopedEnterHarness.VisibleCell(grid,rows[449],price) is {}&&
+            grid.EnableColumnVirtualization&&realized>0&&realized<visible,"Automatic pixel name must retain actual target visibility and virtualize some horizontal cells.");
+        AutoGeometry();
+        // Real named manual preference survives viewport changes and reset
+        // returns to automatic filling, without persisting an automatic width.
+        var header=Descendants<DataGridColumnHeader>(grid).Single(h=>ReferenceEquals(h.Column,name));header.ApplyTemplate();
+        var thumb=Descendants<Thumb>(header).Single(t=>t.Name=="PART_RightHeaderGripper");
+        thumb.RaiseEvent(new DragStartedEventArgs(0,0){RoutedEvent=Thumb.DragStartedEvent});
+        thumb.RaiseEvent(new DragDeltaEventArgs(40,0){RoutedEvent=Thumb.DragDeltaEvent});window.UpdateLayout();
+        thumb.RaiseEvent(new DragCompletedEventArgs(40,0,false){RoutedEvent=Thumb.DragCompletedEvent});Pump(window);
+        var manual=name.ActualWidth;
+        Require(manual>name.MinWidth+2&&SavedWidths().TryGetValue(nameId,out var stored)&&Math.Abs(stored-manual)<1,
+            "Materials named header resize did not persist its exact manual target.");
+        window.Width=beforeWidth;Pump(window);
+        Require(Math.Abs(name.ActualWidth-manual)<1&&Math.Abs(SavedWidths()[nameId]-manual)<1,
+            "Materials manual name must not be overwritten by viewport resizing.");
+        var reset=Menu().Single(m=>Equals(m.Header,"Вернуть ширину столбцов по умолчанию"));
+        reset.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));Pump(window);AutoGeometry();
+        Require(Math.Abs(name.ActualWidth-wideName)<1.5&&SavedWidths().Count==0,"Reset must restore automatic viewport fill without a manual width entry.");
+        grid.ScrollIntoView(rows[0],price);Pump(window);
+        Console.WriteLine($"PASS MATERIALS_AUTO_FLEX wide_fill=true narrow_overflow=true actual_cells={realized}/{visible} named_manual=true reset=true visibility=true no_sql=true");
+    }
+
     private sealed record StarPixelSample(bool Pixel,int Run,int Target,double NativeMs,double ExplicitLayoutMs,
         int RealizedRows,int RealizedCells,int HorizontallyOffscreenCells,double TargetHeight);
 
@@ -148,6 +219,9 @@ internal static class MaterialsGridAuditChecks
         Directory.CreateDirectory(TableColumnMenu.TestProfileDirectory);
         var panel=new EstimateMaterialsPanel();
         var grid=(DataGrid)panel.FindName("MaterialsGrid");
+        // Separate private baseline profile keeps the declared XAML Star. The real
+        // Materials opt-in is verified above; this mode only isolates WPF star vs pixel.
+        TableColumnMenu.SetKey(grid,"materials-star-pixel-diagnostic");
         var window=new Window { Width=780,Height=760,Content=panel,ShowActivated=false,ShowInTaskbar=false,
             Left=20,Top=20,WindowStartupLocation=WindowStartupLocation.Manual };
         const string wideMoney="123 456 789 012 345 678 901,23";
