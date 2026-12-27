@@ -81,6 +81,34 @@ internal static class RuntimeMaterialsPaletteReuseChecks
                     Need(metadata is {Kind:"kp",CompanyId:2,IsStage:false,StageRest:false,Locked:false,BaseContractId:null}&&
                         metadata.Id==Document&&document.ContractId==Document&&!document.Locked&&!document.MoneyFromStages,
                         "exact native Estimate document required");
+                    // Workspace's legal company comes from the joined agreement,
+                    // not the current contract. Prove the actual native fixture
+                    // has a positive contract company and no active legal card.
+                    phase="workspace_legal_owner";
+                    var workspace=Workspace.ReadDocumentMetadata(conn,Document,ct,tx);
+                    Need(workspace is not null&&workspace.Id==metadata!.Id&&workspace.ObjectId==metadata.ObjectId&&
+                        workspace.CompanyId==metadata.CompanyId&&workspace.LegalIdentity==metadata.LegalIdentity,
+                        "Workspace and Estimate metadata roles differ");
+                    var card=workspace!.LegalIdentity;
+                    bool FitsLegal(DocRow doc)=>(bool)Invoke("PaletteCompanyLegalMetadataMatches",doc)!;
+                    Need(workspace.CompanyId==owner.CompanyId&&owner.AgreementId is null&&owner.BaseContractId is null&&owner.StageOf is null&&
+                        (card is null||card is {AgreementId:null,ActiveCard:false,Number:"",Date:"",CompanyId:null,AnnexNumber:""})&&
+                        FitsLegal(workspace)&&FitsLegal(workspace with {LegalIdentity=null}),"actual Workspace unlinked agreement metadata differs");
+                    var emptyCard=card??new DocumentLegalIdentity(null,false,"","",null,"");
+                    Need(FitsLegal(workspace with {LegalIdentity=emptyCard})&&
+                        !FitsLegal(workspace with {LegalIdentity=emptyCard with {AgreementId=1}})&&
+                        !FitsLegal(workspace with {LegalIdentity=emptyCard with {ActiveCard=true}})&&
+                        !FitsLegal(workspace with {LegalIdentity=emptyCard with {CompanyId=owner.CompanyId}})&&
+                        !FitsLegal(workspace with {LegalIdentity=emptyCard with {CompanyId=owner.CompanyId+1}})&&
+                        !FitsLegal(workspace with {LegalIdentity=emptyCard with {AnnexNumber="1"}})&&
+                        !FitsLegal(workspace with {LegalIdentity=emptyCard with {Number="1"}})&&
+                        !FitsLegal(workspace with {LegalIdentity=emptyCard with {Date="1"}})&&
+                        !FitsLegal(workspace with {Locked=true})&&!FitsLegal(workspace with {BaseContractId=1})&&
+                        !FitsLegal(workspace with {StageOf=1})&&!FitsLegal(workspace with {StageRest=true})&&
+                        !FitsLegal(workspace with {CompanyId=null})&&!FitsLegal(workspace with {CompanyId=0})&&
+                        !FitsLegal(workspace with {Kind="main"})&&!FitsLegal(workspace with {KpArchivedOn="1"}),
+                        "conflicting visible legal owner was admitted");
+                    Console.WriteLine($"MATERIAL_PALETTE_WORKSPACE_LEGAL metadata_present={card is not null} contract_company_present=True agreement_company_absent=True inactive_unlinked=True conflicting_legal_rejected=True");
                     var estimateIds=document.Rows.Where(r=>!r.IsSystem&&!r.OutOfKp&&r.Id>0).Select(r=>(long)r.Id).Distinct().ToArray();
                     Need(estimateIds.Length==1248&&document.NativePositionOrders?.Count==1248,"exact native Estimate membership required");
                     phase="estimate_cells";

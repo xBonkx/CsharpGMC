@@ -202,7 +202,8 @@ public sealed class MaterialsPrewarmSourceTests
             "HasScopedCloseBarrier","_reloadAfterAttach","_reloadTimer.IsEnabled",
             "_scopedWritePending","_scopedCellBurst is not null","_scopedConfirmedReadback is not null",
             "_scopedUnresolved is not null","HasActiveCostGridEdit()",
-            "main.IsCurrentEstimatePage(_contractId,_objectId,this)","CleanCompanyMaterialsPrewarmOwner(document,owner,nonce)"})
+            "main.IsCurrentEstimatePage(_contractId,_objectId,this)","!PaletteCompanyLegalMetadataMatches(_doc)",
+            "_doc.Id!=_contractId || _doc.ObjectId!=_objectId","CleanCompanyMaterialsNativeOwner(document,owner,nonce)"})
             Assert.Contains(guard,gate);
         Assert.DoesNotContain("ToDictionary",gate);
         Assert.DoesNotContain("RunOwnedSchema32",gate);
@@ -246,6 +247,37 @@ public sealed class MaterialsPrewarmSourceTests
         Assert.Contains("SqlPlainPositionRead.ReadSchema32EstimateColors(conn, tx,",read);
         Assert.Equal(1,read.Split("ReadSchema32EstimateColors").Length-1);
         Assert.Contains("new(cursor, originals)",read);
+    }
+
+    [Fact]
+    public void PaletteUsesUnlinkedAgreementMetadataWhileExistingCompletePrewarmRetainsItsGate()
+    {
+        var palette=Source("EstimateView.Materials.Palette.cs");
+        var legal=palette.Split("private static bool PaletteCompanyLegalMetadataMatches(DocRow doc)")[1]
+            .Split("private MaterialsPaletteLoan? CaptureMaterialsPaletteLoan()")[0];
+        foreach(var guard in new[]{"CompanyId:>0,Locked:false,IsKpArchived:false,StageOf:null",
+            "StageRest:false,BaseContractId:null","doc.LegalIdentity is null","AgreementId:null,ActiveCard:false",
+            "Number:\"\",Date:\"\",CompanyId:null,AnnexNumber:\"\""})
+            Assert.Contains(guard,legal);
+        var prewarm=Source("EstimateView.Materials.Prewarm.cs");
+        var prior=prewarm.Split("private SqlSectionIdentity? CleanCompanyMaterialsPrewarmOwner(")[1]
+            .Split("private SqlSectionIdentity? CleanCompanyMaterialsNativeOwner(")[0];
+        Assert.Contains("legal.CompanyId==_doc.CompanyId ? CleanCompanyMaterialsNativeOwner(document,cursor,nonce):null",prior);
+        var native=prewarm.Split("private SqlSectionIdentity? CleanCompanyMaterialsNativeOwner(")[1]
+            .Split("private bool CleanMaterialsPrewarmOwner(")[0];
+        foreach(var guard in new[]{"ReferenceEquals(document,_estimate)","ReferenceEquals(cursor,_scopedCursor)",
+            "_scopedReadNonce==nonce","OrdinaryEstimateMoneyOwner","_doc.CompanyId is >0",
+            "SqlNoteWriteBaseline.IsIndependentNumericOwner(native)","native.CompanyId==_doc.CompanyId",
+            "native.ContractId==_contractId","native.ObjectId==_objectId","native.ProtocolEpoch==cursor.ProtocolEpoch",
+            "FinancialBasisCurrent(_scopedEstimateFinancial,cursor)","EstimateCells:true,SummaryLink:null",
+            "HasCompleteNativeSnapshot:true,HasOtherContract:false,HasLinkedWarmTerms:false",
+            "parent.Identity==native","parent.FixtureNonce==nonce","graph.OwnerId==native.ContractId"})
+            Assert.Contains(guard,native);
+        var workspace=File("src/GmcSmeta.Core/Domain/Workspace.cs");
+        Assert.Contains("a.agreement_date,a.company_id,c.annex_number",workspace);
+        Assert.Contains("LEFT JOIN dbo.agreements a ON a.id=c.agreement_id",workspace);
+        Assert.Contains("CompanyId = reader.IsDBNull(13) ? null : SqlInteger.ReadInt64(reader, 13)",workspace);
+        Assert.Contains("reader.IsDBNull(18) ? null : SqlInteger.ReadInt64(reader, 18)",workspace);
     }
 
     private static string File(string path)

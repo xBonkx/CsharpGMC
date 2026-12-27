@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App;
@@ -17,6 +18,15 @@ public partial class EstimateView
     private sealed record MaterialsPaletteLoan(SqlWriteFeedCursor Cursor, IReadOnlySet<string> Kinds,
         SqlSectionIdentity Identity, ScopedCells Cells);
 
+    // Workspace projects LegalIdentity.CompanyId from the LEFT JOIN to
+    // agreements, not from c.company_id. An ordinary unlinked company KP
+    // has no agreement card; a present conflicting card is never a loan.
+    private static bool PaletteCompanyLegalMetadataMatches(DocRow doc) =>
+        doc is {Kind:"kp",CompanyId:>0,Locked:false,IsKpArchived:false,StageOf:null,
+            StageRest:false,BaseContractId:null} &&
+        (doc.LegalIdentity is null || doc.LegalIdentity is {AgreementId:null,ActiveCard:false,
+            Number:"",Date:"",CompanyId:null,AnnexNumber:""});
+
     private MaterialsPaletteLoan? CaptureMaterialsPaletteLoan()
     {
         if (_materialsData is not null || _materialsFeedBasis is not null || _materialsFeedObserved is not null ||
@@ -28,7 +38,8 @@ public partial class EstimateView
             _scopedWritePending || _scopedCellBurst is not null || _scopedConfirmedReadback is not null ||
             _scopedUnresolved is not null || HasActiveCostGridEdit() ||
             Window.GetWindow(this) is not MainWindow main || !main.IsCurrentEstimatePage(_contractId,_objectId,this) ||
-            CleanCompanyMaterialsPrewarmOwner(document,owner,nonce) is not { } identity)
+            !PaletteCompanyLegalMetadataMatches(_doc) || _doc.Id!=_contractId || _doc.ObjectId!=_objectId ||
+            CleanCompanyMaterialsNativeOwner(document,owner,nonce) is not { } identity)
             return null;
         return new(owner,kinds,identity,cells);
     }

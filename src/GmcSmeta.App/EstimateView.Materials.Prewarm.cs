@@ -43,9 +43,15 @@ public partial class EstimateView
     // from the company label. The packet proves its own identity again below.
     private SqlSectionIdentity? CleanCompanyMaterialsPrewarmOwner(EstimateDocument document,
         SqlWriteFeedCursor cursor,string nonce) =>
+        _doc is {CompanyId:>0,LegalIdentity:{AgreementId:null,AnnexNumber:""} legal} &&
+        legal.CompanyId==_doc.CompanyId ? CleanCompanyMaterialsNativeOwner(document,cursor,nonce):null;
+
+    // One typed native owner proof, shared by the existing complete prewarm
+    // policy and the independently fenced scalar palette loan.
+    private SqlSectionIdentity? CleanCompanyMaterialsNativeOwner(EstimateDocument document,
+        SqlWriteFeedCursor cursor,string nonce) =>
         ReferenceEquals(document,_estimate) && ReferenceEquals(cursor,_scopedCursor) && _scopedReadNonce==nonce &&
-        OrdinaryEstimateMoneyOwner && _doc is {CompanyId:>0,LegalIdentity:{AgreementId:null,AnnexNumber:""} legal} &&
-        legal.CompanyId==_doc.CompanyId && _scopedStructureIdentity is {} native &&
+        OrdinaryEstimateMoneyOwner && _doc.CompanyId is >0 && _scopedStructureIdentity is {} native &&
         SqlNoteWriteBaseline.IsIndependentNumericOwner(native) && native.CompanyId==_doc.CompanyId &&
         native.ContractId==_contractId && native.ObjectId==_objectId && native.ProtocolEpoch==cursor.ProtocolEpoch &&
         native.Form==document.Form && FinancialBasisCurrent(_scopedEstimateFinancial,cursor) &&
