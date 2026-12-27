@@ -26,6 +26,31 @@ public sealed class ScopedSummaryPriceRefusalTests
         Assert.Contains("SummaryUnavailableEditReason(e.Row.Item as SummaryRow, column)", begin);
     }
     [Fact]
+    public void ProtectedComposedQuantityExplainsRefusalWithoutChangingSingleRootAdmission()
+    {
+        var source = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "EstimateView.CostSummary.cs"));
+        var start=source.IndexOf("private string? SummaryFamilyQuantityRefusalReason",StringComparison.Ordinal);
+        var reason=source[start..source.IndexOf("private string SummaryUnavailableEditReason",start,StringComparison.Ordinal)];
+        Assert.Contains("_scopedReadNonce is not null && column==\"qty\"",reason);
+        Assert.Contains("_summaryMode==\"kp\"",reason);
+        Assert.Contains("_isKp && !_doc.IsStage && _estimate is { Locked:false }",reason);
+        Assert.Contains("Kind:\"pos\", HasKids:true, MemberIds:[var member]",reason);
+        Assert.Contains("member>0 && member==row.PositionId",reason);
+        Assert.Contains("Количество составной позиции в Сводной пока нельзя изменить: требуется проверка дочерних строк.",reason);
+        var admission=source[source.IndexOf("private bool SummaryCellAllowed",StringComparison.Ordinal)..
+            source.IndexOf("internal readonly record struct SummaryEditSelector",StringComparison.Ordinal)];
+        Assert.DoesNotContain("SummaryFamilyQuantityRefusalReason",admission);
+        Assert.Contains("ScopedSummaryNumericReady(row, column, estimate)",admission);
+        Assert.True(GmcSmeta.Core.Domain.SummaryCommandPolicy.CanEdit("pos","qty",false,false,1,123,false));
+        var begin=source[source.IndexOf("internal void SummaryGrid_BeginningEdit",StringComparison.Ordinal)..
+            source.IndexOf("internal void SummaryGrid_PreparingCellForEdit",StringComparison.Ordinal)];
+        Assert.Contains("SetStatus(familyReason,true)",begin);
+        Assert.Contains("SetStatus(pendingFamilyReason,true)",begin);
+        Assert.Contains("SummaryUnavailableEditReason(e.Row.Item as SummaryRow, column)",begin);
+        Assert.Contains("SummaryGroupWorkAvailable(quantity,SummaryColumnKey(e.Column))",begin);
+    }
+
+    [Fact]
     public void SinglePlanUsesTheSameSnapshotPinnedNativeEvidenceAndSharedCommandOffDispatcher()
     {
         var grid = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "EstimateView.CostSummary.cs"));

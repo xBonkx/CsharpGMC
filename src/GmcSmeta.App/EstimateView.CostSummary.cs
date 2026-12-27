@@ -2278,8 +2278,19 @@ public partial class EstimateView
         _ => null
     };
 
+    // A composed physical row has a protected family, not the independent
+    // quantity witness. Explain the refusal even while a prior edit is saving.
+    // This is a status only; it never broadens or changes edit admission.
+    private string? SummaryFamilyQuantityRefusalReason(SummaryRow? row,string column) =>
+        _scopedReadNonce is not null && column=="qty" && _summaryMode=="kp" &&
+        _isKp && !_doc.IsStage && _estimate is { Locked:false } &&
+        row is { Kind:"pos", HasKids:true, MemberIds:[var member] } && member>0 && member==row.PositionId
+            ? "Количество составной позиции в Сводной пока нельзя изменить: требуется проверка дочерних строк."
+            : null;
+
     private string SummaryUnavailableEditReason(SummaryRow? row, string column)
     {
+        if(SummaryFamilyQuantityRefusalReason(row,column) is {} familyReason)return familyReason;
         if (_scopedReadNonce is not null && row is { Kind: "pos", HasKids: false } &&
             column is ("m_ucost" or "w_ucost" or "w_usell") && _estimate is { } estimate &&
             ScopedSummaryInputReady(estimate))
@@ -2319,7 +2330,12 @@ public partial class EstimateView
         }
         // Unproved fields or rows cannot consume the native purchase read lease.
         if (_inputReadback is not null && _scopedCellBurst is {AddressedPurchaseLane:true})
-        { e.Cancel=true; return; }
+        {
+            e.Cancel=true;
+            if(SummaryFamilyQuantityRefusalReason(e.Row.Item as SummaryRow,column) is {} familyReason)
+                SetStatus(familyReason,true);
+            return;
+        }
         if (_scopedReadNonce is not null && _saveAwaitingReadback && _reloadCancellation is not null &&
             ReferenceEquals(sender, SummaryGrid) && e.Row.Item is SummaryRow candidate && _estimate is { Locked: false } &&
             ReferenceEquals(SummaryGrid.ItemContainerGenerator.ItemFromContainer(e.Row), candidate) &&
@@ -2337,6 +2353,8 @@ public partial class EstimateView
                 !SummaryGroupWorkAvailable(quantity,SummaryColumnKey(e.Column))))
         {
             e.Cancel = true;
+            if(SummaryFamilyQuantityRefusalReason(e.Row.Item as SummaryRow,column) is {} pendingFamilyReason)
+                SetStatus(pendingFamilyReason,true);
             return;
         }
         if (e.Row.Item is not SummaryRow row || !SummaryCellAllowed(row, column))
