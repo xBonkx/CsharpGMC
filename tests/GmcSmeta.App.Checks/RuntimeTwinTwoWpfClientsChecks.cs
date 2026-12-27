@@ -37,15 +37,18 @@ internal sealed class RuntimeTwinTwoWpfClientsChecks
               AND NOT EXISTS(SELECT 1 FROM dbo.movements r WHERE r.position_id=p.id))=2
         THEN 1 ELSE 0 END;
         """;
-    private static readonly long[] Ids=[A,B];
+    private static readonly long[] PairIds=[A,B];
+    private static readonly long[] TripleIds=[A,B,RuntimeTwinThreeWpfClientsChecks.C];
+    private readonly long[] ids;
     private static SqlWriteTarget Target(long id,string field)=>new(SqlWriteEntity.Position,id,field);
     private readonly SqlFinancialGraphOriginal original;
     private readonly Series series;
     private readonly Series.Reservation quantity,staleQuantity,sale;
+    private readonly Series.Reservation? purchase;
     private readonly object?[][] procurement;
-    private RuntimeTwinTwoWpfClientsChecks(SqlFinancialGraphOriginal original,Series series,object?[][] procurement)
+    private RuntimeTwinTwoWpfClientsChecks(SqlFinancialGraphOriginal original,Series series,object?[][] procurement,bool triple)
     {
-        this.original=original;this.series=series;this.procurement=procurement;
+        this.original=original;this.series=series;this.procurement=procurement;ids=triple?TripleIds:PairIds;
         quantity=Reserve(A,"qty",AAfter);staleQuantity=Reserve(A,"qty",AStale);sale=Reserve(B,"price",BAfter);
         if(series.ReservationScope(original,quantity) is not {} aScope||series.ReservationScope(original,sale) is not {} bScope||
             aScope.ConflictsWith(bScope)||series.ReservationScope(original,staleQuantity) is not {} staleScope||!aScope.ConflictsWith(staleScope))
@@ -53,59 +56,75 @@ internal sealed class RuntimeTwinTwoWpfClientsChecks
         // Prove all finite oracle states before either role can submit a write.
         foreach(var (a,b) in new[]{(ABefore,BBefore),(AAfter,BBefore),(ABefore,BAfter),(AAfter,BAfter),(AStale,BBefore)})
             _=Expected(a,b);
+        if(triple)
+        {
+            purchase=Reserve(RuntimeTwinThreeWpfClientsChecks.C,"purchase_price",RuntimeTwinThreeWpfClientsChecks.CAfter);
+            if(series.ReservationScope(original,purchase) is not {} cScope||aScope.ConflictsWith(cScope)||bScope.ConflictsWith(cScope))
+                throw new InvalidOperationException("Twin third retained root must have an independently reserved native purchase scope");
+            // Every legal combination of the three exact receipts is checked
+            // before starting any input, including all partial inverses.
+            foreach(var a in new[]{ABefore,AAfter})foreach(var b in new[]{BBefore,BAfter})
+                foreach(var c in new[]{RuntimeTwinThreeWpfClientsChecks.CBefore,RuntimeTwinThreeWpfClientsChecks.CAfter})_=Expected(a,b,c);
+        }
     }
     private Series.Reservation Reserve(long id,string field,decimal value)=>
         series.TryProject(original,id,field,value.ToString(CultureInfo.InvariantCulture),null,out var ticket)?ticket:
             throw new InvalidOperationException("Twin native literal not admitted by the same financial root series");
     internal SqlLinkedFinancialGraph.Snapshot Graph=>original.Graph;
-    internal static RuntimeTwinTwoWpfClientsChecks Capture(SqlConnection conn,SqlTransaction tx,string nonce,Guid epoch)
+    internal static RuntimeTwinTwoWpfClientsChecks Capture(SqlConnection conn,SqlTransaction tx,string nonce,Guid epoch,bool triple=false)
     {
+        var ids=triple?TripleIds:PairIds;
         var original=SqlFinancialGraphOriginal.Capture(conn,tx,Document,nonce,estimateCells:true);
-        var rows=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,Document,Ids,snapshotRead:true,includeQuantity:true,includeWork:true).ToDictionary(r=>r.PositionId);
+        var rows=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,Document,ids,snapshotRead:true,includeQuantity:true,includeWork:true).ToDictionary(r=>r.PositionId);
         if(original.Identity.ProtocolEpoch!=epoch||original.Identity.ContractId!=Document||original.Identity.CompanyId is not >0||
-            original.Identity.Locked||original.Graph.HasOtherContract||rows.Count!=2||
-            !Exact(rows[A],34791,2d,115059d,69035.4d)||!Exact(rows[B],55188,1d,1716d,858d)||
+            original.Identity.Locked||original.Graph.HasOtherContract||rows.Count!=ids.Length||
+            !Exact(rows[A],32560,34791,2d,115059d,69035.4d)||!Exact(rows[B],32560,55188,1d,1716d,858d)||
+            triple&&(!Exact(rows[RuntimeTwinThreeWpfClientsChecks.C],32559,685,2d,6690d,3990d)||rows[RuntimeTwinThreeWpfClientsChecks.C].ProcurementId!=4231)||
             Series.Capture(original,rows) is not {} series)
             throw new InvalidOperationException("Twin exact ordinary retained native roots required");
         foreach(var row in rows.Values)
             SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,original.Identity,row.PositionId,retainedRootPlan:row.ProcurementId);
-        var procurement=ReadProcurement(conn,tx);
-        if(procurement.Length!=2||Convert.ToInt64(procurement[0][0])!=A||Convert.ToInt64(procurement[1][0])!=B)
-            throw new InvalidOperationException("Twin exact two retained procurement rows required");
-        return new(original,series,procurement);
-        static bool Exact(SqlMaterialMarkupOriginal r,long catalog,double qty,double price,double plan)=>
+        var procurement=ReadProcurement(conn,tx,ids);
+        if(procurement.Length!=ids.Length||!procurement.Select(p=>Convert.ToInt64(p[0])).SequenceEqual(ids.Order()))
+            throw new InvalidOperationException("Twin exact selected retained procurement rows required");
+        return new(original,series,procurement,triple);
+        static bool Exact(SqlMaterialMarkupOriginal r,long system,long catalog,double qty,double price,double plan)=>
             r.ProcurementId is >0&&r.Fact.Value is null&&r.Quantity?.MatchesNative(qty)==true&&r.Sale.Price.MatchesNative(price)&&
-            r.Plan.Price.MatchesNative(plan)&&r.Sale.Identity.SystemId==32560&&r.Sale.Identity.CatalogId.MatchesNative(catalog)&&
+            r.Plan.Price.MatchesNative(plan)&&r.Sale.Identity.SystemId==system&&r.Sale.Identity.CatalogId.MatchesNative(catalog)&&
             r.Plan.Formulas.MatchesNative("{}");
     }
-    private IEnumerable<Series.Reservation> Changes(decimal? a,decimal? b)
+    private IEnumerable<Series.Reservation> Changes(decimal? a,decimal? b,decimal? c=null)
     {
         if(a!=ABefore)yield return a==AAfter?quantity:a==AStale?staleQuantity:throw new InvalidOperationException("Unexpected Twin qty proposal");
         if(b!=BBefore)yield return b==BAfter?sale:throw new InvalidOperationException("Unexpected Twin sale proposal");
+        if(c is not null&&c!=RuntimeTwinThreeWpfClientsChecks.CBefore)
+            yield return c==RuntimeTwinThreeWpfClientsChecks.CAfter&&purchase is not null?purchase:throw new InvalidOperationException("Unexpected Twin purchase proposal");
     }
     private static SqlWriteChange Map(Series.Reservation ticket)=>new(Target(ticket.Position,"formulas"),ticket.Before.Plan.Formulas,ticket.After.Plan.Formulas);
-    internal SqlLinkedFinancialGraph.Snapshot Expected(decimal? a,decimal? b)
+    internal SqlLinkedFinancialGraph.Snapshot Expected(decimal? a,decimal? b,decimal? c=null)
     {
         var graph=Graph;
         // Each protected financial operation owns its exact two-cell edge.
         // Two independent roots commute, but must not be submitted as one
         // four-cell edge; pristine restoration has no edge at all.
-        foreach(var change in Changes(a,b))graph=graph.ProjectCells([change.Change,Map(change)]);
+        foreach(var change in Changes(a,b,c))graph=graph.ProjectCells([change.Change,Map(change)]);
         return graph;
     }
-    internal bool NativeExact(SqlConnection conn,SqlTransaction tx,decimal? a,decimal? b)
+    internal bool NativeExact(SqlConnection conn,SqlTransaction tx,decimal? a,decimal? b,decimal? c=null)
     {
-        var rows=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,Document,Ids,snapshotRead:true,includeQuantity:true,includeWork:true).ToDictionary(r=>r.PositionId);
-        var changed=Changes(a,b).ToDictionary(r=>r.Position,r=>r.After);
+        if((purchase is null)!=(c is null))return false;
+        var rows=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,Document,ids,snapshotRead:true,includeQuantity:true,includeWork:true).ToDictionary(r=>r.PositionId);
+        var changed=Changes(a,b,c).ToDictionary(r=>r.Position,r=>r.After);
         var current=SqlFinancialGraphOriginal.Capture(conn,tx,Document,original.FixtureNonce,estimateCells:true);
-        return current.Identity==original.Identity&&SqlLinkedFinancialGraph.Same(Expected(a,b),current.Graph)&&
-            rows.Count==2&&Ids.All(id=>rows.TryGetValue(id,out var actual)&&SqlFinancialGraphCommand.SameFinancialRootOperands(changed.GetValueOrDefault(id)??series.Operands[id],actual))&&
-            RuntimePhysicalInputChecks.SameClickProcurement(procurement,ReadProcurement(conn,tx));
+        return current.Identity==original.Identity&&SqlLinkedFinancialGraph.Same(Expected(a,b,c),current.Graph)&&
+            rows.Count==ids.Length&&ids.All(id=>rows.TryGetValue(id,out var actual)&&SqlFinancialGraphCommand.SameFinancialRootOperands(changed.GetValueOrDefault(id)??series.Operands[id],actual))&&
+            RuntimePhysicalInputChecks.SameClickProcurement(procurement,ReadProcurement(conn,tx,ids));
     }
-    private static object?[][] ReadProcurement(SqlConnection conn,SqlTransaction tx)=>RuntimePhysicalInputChecks.ClickCommitProcurement(conn,tx,Document,Ids);
+    private static object?[][] ReadProcurement(SqlConnection conn,SqlTransaction tx,long[] ids)=>RuntimePhysicalInputChecks.ClickCommitProcurement(conn,tx,Document,ids);
     internal bool Intent(SqlWritePreparedCommand cmd,long id,string field,decimal value)
     {
-        var proposal=id==A&&field=="qty"?(value==AAfter?quantity:value==AStale?staleQuantity:null):id==B&&field=="price"&&value==BAfter?sale:null;
+        var proposal=id==A&&field=="qty"?(value==AAfter?quantity:value==AStale?staleQuantity:null):id==B&&field=="price"&&value==BAfter?sale:
+            id==RuntimeTwinThreeWpfClientsChecks.C&&field=="purchase_price"&&value==RuntimeTwinThreeWpfClientsChecks.CAfter?purchase:null;
         return proposal is not null&&cmd.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true}&&cmd.Intent.Changes.Count==2&&
             cmd.Intent.Changes.Contains(proposal.Change)&&cmd.Intent.Changes.Contains(Map(proposal));
     }

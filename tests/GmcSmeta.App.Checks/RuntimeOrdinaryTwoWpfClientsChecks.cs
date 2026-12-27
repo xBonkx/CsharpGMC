@@ -17,7 +17,7 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
 
-// Run exactly two independent processes (role a/b), each with its own actual
+// Run exactly two independent processes (a/b), or exact Twin three (a/b/c), each with its own actual
 // runtime startup lease, WPF owner, session and displayed checkpoint. File
 // barriers coordinate this isolated fixture only; no private submit or fake ACK.
 internal static class RuntimeOrdinaryTwoWpfClientsChecks
@@ -39,12 +39,15 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
         var role=Environment.GetEnvironmentVariable("GMC_ORDINARY_WPF_ROLE");
         bool stale=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_STALE")=="1";
         bool company=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_COMPANY")=="1";
-        bool twin=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN")=="1";
+        bool three=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN3")=="1";
+        bool twinPair=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN")=="1";
+        bool twin=twinPair||three;
         bool grouped=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_GROUP_WORK")=="1";
         bool sameRoot=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_COMPANY_SAME_ROOT")=="1";
         bool companyStale=stale&&company;
         bool linked=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_LINKED_REST")=="1";
         bool linkedStale=linked&&stale;
+        Need(!three||!twinPair&&!stale,"choose only the exact fresh independent three-window mode");
         Need(!twin||!company&&!grouped&&!linked&&!sameRoot&&new SqlConnectionStringBuilder(cs).DataSource=="localhost",
             "choose exact Twin local retained-root independent or same-cell stale mode only");
         Need(!grouped||!company&&!linked&&!stale&&!sameRoot,"choose only the exact grouped work peer mode");
@@ -58,17 +61,18 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
             bBefore=twin?RuntimeTwinTwoWpfClientsChecks.BBefore:linked?2m:company||grouped?null:1m;
         decimal aAfter=twin?RuntimeTwinTwoWpfClientsChecks.AAfter:company||grouped?7m:2m,
             bAfter=twin?RuntimeTwinTwoWpfClientsChecks.BAfter:linked?3m:company||grouped?8m:4m;
-        var expectedDb=twin?RuntimeTwinTwoWpfClientsChecks.Database(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Database:linkedStale?"GmcSmetaPilot_Test_Dot_LinkedRestStaleNight_20261227":linked?"GmcSmetaPilot_Test_Dot_LinkedRestPeerSnapNight_20261227":companyStale?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfStaleD_20261226":sameRoot?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfSameB_20261226":company?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfC_20261226":stale?"GmcSmetaPilot_Test_Dot_PosPairPeerStaleWpf_20261226":Db;
-        var expectedGuid=twin?RuntimeTwinTwoWpfClientsChecks.DatabaseGuid(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.DatabaseGuid:linkedStale?Guid.Parse("3478f36d-7be4-4129-a9a7-617a8eff2d89"):linked?Guid.Parse("6848dc5b-7c89-4e8d-a2c5-80e2c3c0b357"):companyStale?Guid.Parse("cc36eb2e-8639-4b0f-81af-ac35a5bf9d1c"):sameRoot?Guid.Parse("06daf583-bb6e-48dc-ae2b-ce628d5f1323"):company?Guid.Parse("6d42e01a-bb5b-4826-afb3-5a4c7c68eb28"):stale?Guid.Parse("e42c53ff-8597-4733-afd2-b41105a67bdd"):DbGuid;
-        var expectedDeployment=twin?RuntimeTwinTwoWpfClientsChecks.Deployment(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Deployment:linkedStale?"2b7209c02fbe493f9101c427d01b8980":linked?"decfee9f95084f309e429128d102c63d":companyStale?"b4d92d29c09241a7a767806d6aea14bd":sameRoot?"733b0fba4557461ca0ad2b13865cbc13":company?"89de17e946154b08875cd11946e5ba1e":stale?"bf98a4fe8b7141c9a213eb2705f20879":"4f1642f69da34cb7817f76b8801569af";
-        var expectedEpoch=twin?RuntimeTwinTwoWpfClientsChecks.Epoch(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Epoch:linkedStale?Guid.Parse("80f7b7b2-842f-4a91-9cea-43dbcc123692"):linked?Guid.Parse("f905e25d-e6ad-472c-909d-55894b46f6ec"):companyStale?Guid.Parse("095398c8-5c93-4b09-9e99-eeda1f2dbec3"):sameRoot?Guid.Parse("d5f40349-5b73-4579-a231-79dd98a38f37"):company?Guid.Parse("b4a40206-55b9-46bd-889c-616732d2c00e"):stale?Guid.Parse("2c3f7de4-c227-4811-9d8e-7ae781810e66"):Guid.Parse("2c3ef3f8-d266-4c07-9c8c-6ffbe8fcc021");
-        Need(role is "a" or "b" && target.Database==expectedDb && target.DatabaseGuid==expectedGuid &&
+        var expectedDb=three?RuntimeTwinThreeWpfClientsChecks.Database:twin?RuntimeTwinTwoWpfClientsChecks.Database(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Database:linkedStale?"GmcSmetaPilot_Test_Dot_LinkedRestStaleNight_20261227":linked?"GmcSmetaPilot_Test_Dot_LinkedRestPeerSnapNight_20261227":companyStale?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfStaleD_20261226":sameRoot?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfSameB_20261226":company?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfC_20261226":stale?"GmcSmetaPilot_Test_Dot_PosPairPeerStaleWpf_20261226":Db;
+        var expectedGuid=three?RuntimeTwinThreeWpfClientsChecks.DatabaseGuid:twin?RuntimeTwinTwoWpfClientsChecks.DatabaseGuid(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.DatabaseGuid:linkedStale?Guid.Parse("3478f36d-7be4-4129-a9a7-617a8eff2d89"):linked?Guid.Parse("6848dc5b-7c89-4e8d-a2c5-80e2c3c0b357"):companyStale?Guid.Parse("cc36eb2e-8639-4b0f-81af-ac35a5bf9d1c"):sameRoot?Guid.Parse("06daf583-bb6e-48dc-ae2b-ce628d5f1323"):company?Guid.Parse("6d42e01a-bb5b-4826-afb3-5a4c7c68eb28"):stale?Guid.Parse("e42c53ff-8597-4733-afd2-b41105a67bdd"):DbGuid;
+        var expectedDeployment=three?RuntimeTwinThreeWpfClientsChecks.Deployment:twin?RuntimeTwinTwoWpfClientsChecks.Deployment(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Deployment:linkedStale?"2b7209c02fbe493f9101c427d01b8980":linked?"decfee9f95084f309e429128d102c63d":companyStale?"b4d92d29c09241a7a767806d6aea14bd":sameRoot?"733b0fba4557461ca0ad2b13865cbc13":company?"89de17e946154b08875cd11946e5ba1e":stale?"bf98a4fe8b7141c9a213eb2705f20879":"4f1642f69da34cb7817f76b8801569af";
+        var expectedEpoch=three?RuntimeTwinThreeWpfClientsChecks.Epoch:twin?RuntimeTwinTwoWpfClientsChecks.Epoch(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Epoch:linkedStale?Guid.Parse("80f7b7b2-842f-4a91-9cea-43dbcc123692"):linked?Guid.Parse("f905e25d-e6ad-472c-909d-55894b46f6ec"):companyStale?Guid.Parse("095398c8-5c93-4b09-9e99-eeda1f2dbec3"):sameRoot?Guid.Parse("d5f40349-5b73-4579-a231-79dd98a38f37"):company?Guid.Parse("b4a40206-55b9-46bd-889c-616732d2c00e"):stale?Guid.Parse("2c3f7de4-c227-4811-9d8e-7ae781810e66"):Guid.Parse("2c3ef3f8-d266-4c07-9c8c-6ffbe8fcc021");
+        Need((role is "a" or "b" || three&&role=="c") && target.Database==expectedDb && target.DatabaseGuid==expectedGuid &&
             deployment==expectedDeployment && epoch==expectedEpoch &&
-            document==(twin?RuntimeTwinTwoWpfClientsChecks.Document:linked?13:company?37:30072) && Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_POSITIONS")== (twin?RuntimeTwinTwoWpfClientsChecks.Positions:grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Positions:linked?"4496,4489":sameRoot||companyStale?"15866,15866":company?"15866,15867":"71128,71130"),
+            document==(twin?RuntimeTwinTwoWpfClientsChecks.Document:linked?13:company?37:30072) && Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_POSITIONS")== (three?RuntimeTwinThreeWpfClientsChecks.Positions:twin?RuntimeTwinTwoWpfClientsChecks.Positions:grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Positions:linked?"4496,4489":sameRoot||companyStale?"15866,15866":company?"15866,15867":"71128,71130"),
             "require exact fresh two-process disposable fixture and role");
         bool first=role=="a";string peer=first?"b":"a";
+        string[] peers=three?RuntimeTwinThreeWpfClientsChecks.Roles.Where(x=>x!=role).ToArray():[peer];
         var barriers=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "GMC_S01_Dot_20261225",(twin?"twinPeerWpf-barriers-":grouped?"groupWorkPeerWpf-barriers-":linkedStale?"linkedRestStaleWpf-barriers-":linked?"linkedRestPeerWpf-barriers-":companyStale?"workcompanyPeerWpfStaleD-barriers-":sameRoot?"workcompanyPeerWpfSameB-barriers-":company?"workcompanyPeerWpfC-barriers-":stale?"pospairPeerStaleWpf-barriers-":"pospairPeerWpf-barriers-")+expectedGuid.ToString("N"));
+            "GMC_S01_Dot_20261225",(three?"twinTripleWpf-barriers-":twin?"twinPeerWpf-barriers-":grouped?"groupWorkPeerWpf-barriers-":linkedStale?"linkedRestStaleWpf-barriers-":linked?"linkedRestPeerWpf-barriers-":companyStale?"workcompanyPeerWpfStaleD-barriers-":sameRoot?"workcompanyPeerWpfSameB-barriers-":company?"workcompanyPeerWpfC-barriers-":stale?"pospairPeerStaleWpf-barriers-":"pospairPeerWpf-barriers-")+expectedGuid.ToString("N"));
         Directory.CreateDirectory(barriers);
         string Marker(string owner,string phase)=>Path.Combine(barriers,owner+"-"+phase);
         // Preflight before either role submits. A stale role cannot reuse this
@@ -84,14 +88,15 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
         void WaitFor(Func<bool> condition,string phase,int seconds=15,bool cleanup=false)
         {
             var clock=Stopwatch.StartNew();
-            bool PeerFailed()=>!cleanup&&File.Exists(Marker(peer,"failed"));
+            bool PeerFailed()=>!cleanup&&peers.Any(owner=>File.Exists(Marker(owner,"failed")));
             Program.PumpUntil(()=>condition()||PeerFailed()||clock.Elapsed>TimeSpan.FromSeconds(seconds),phase);
             Need(condition()&&!PeerFailed(),phase+" refused, failed or timed out; do not replay");
         }
-        string Wait(string phase,int seconds=15,bool cleanup=false)
+        string WaitFrom(string owner,string phase,int seconds=15,bool cleanup=false)
         {
-            var marker=Marker(peer,phase);
-            WaitFor(()=>File.Exists(marker),"peer "+phase,seconds,cleanup);
+            Need(peers.Contains(owner),"exact other role required");
+            var marker=Marker(owner,phase);
+            WaitFor(()=>File.Exists(marker),"peer "+owner+" "+phase,seconds,cleanup);
             return File.ReadAllText(marker).Trim();
         }
 
@@ -167,7 +172,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
             {
                 using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
                 using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
-                twinFixture=RuntimeTwinTwoWpfClientsChecks.Capture(conn,tx,lease.Nonce,epoch);
+                twinFixture=RuntimeTwinTwoWpfClientsChecks.Capture(conn,tx,lease.Nonce,epoch,three);
                 tx.Commit();
             }
             var baseline=twinFixture?.Graph??Native();
@@ -191,15 +196,15 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                     graph=graph.ProjectCell(new(Target(id,bField),baseline.Cells[Target(id,bField)],SqlWriteValue.From(b)));
                 return graph;
             }
-            bool NativeExact(double? a,double? b)
+            bool NativeExact(double? a,double? b,decimal? c=null)
             {
                 if(twinFixture is null)return SqlLinkedFinancialGraph.Same(Expected(a,b),Native());
                 using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
                 using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
-                bool exact=twinFixture.NativeExact(conn,tx,(decimal?)a,(decimal?)b);
+                bool exact=twinFixture.NativeExact(conn,tx,(decimal?)a,(decimal?)b,c);
                 tx.Commit();return exact;
             }
-            bool NativePair(decimal? a,decimal? b)=>NativeExact((double?)a,(double?)b);
+            bool NativePair(decimal? a,decimal? b,decimal? c=null)=>NativeExact((double?)a,(double?)b,c);
             long Applied()
             {
                 using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
@@ -255,7 +260,15 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
             var opening=(SqlWriteFeedCursor)State("_scopedCursor")!;
             Need(opening.ProtocolEpoch==epoch&&session!=Guid.Empty,"exact opening owner/checkpoint");
             EditableEstimateRow Row(long id)=>grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==id&&!r.IsSystem);
-            Need(company||grouped||(linked?new[]{Row(aId),Row(bId),Row(LinkedDraft)}:new[]{Row(aId),Row(bId)}).All(r=>!r.IsSub&&!r.IsGroup&&!r.OutOfKp&&!r.IsAreaSummary),"exact independent mounted physical roots");
+            if(three)
+            {
+                var purchase=(CheckBox)page.FindName("PurchaseToggle");
+                Need(purchase.IsVisible&&purchase.IsEnabled,"real Estimate purchase toolbar toggle available");
+                purchase.IsChecked=true;
+                Need(grid.Columns.Single(c=>c.SortMemberPath=="purchase").Visibility==Visibility.Visible&&page.FindName("UndoButton") is Button {IsEnabled:false},
+                    "third purchase column visible and initially no foreign Undo");
+            }
+            Need(company||grouped||(three?new[]{Row(aId),Row(bId),Row(RuntimeTwinThreeWpfClientsChecks.C)}:linked?new[]{Row(aId),Row(bId),Row(LinkedDraft)}:new[]{Row(aId),Row(bId)}).All(r=>!r.IsSub&&!r.IsGroup&&!r.OutOfKp&&!r.IsAreaSummary),"exact independent mounted physical roots");
             var linkedBasis=linked?Member(State("_scopedEstimateFinancial"),"Original") as SqlFinancialGraphOriginal:null;
             var linkedSeries=linked?Member(State("_scopedEstimateFinancial"),"LinkedQuantities") as SqlEstimateIdentityCommand.LinkedQuantitySeries:null;
             var linkedIdentity=linked?State("_scopedEstimateIdentity") as SqlEstimateIdentityOriginal:null;
@@ -309,11 +322,19 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
             var twinModels=twinFixture is null?null:(stale?new[]{(aBefore!.Value,bBefore!.Value),(aAfter,bBefore.Value),(RuntimeTwinTwoWpfClientsChecks.AStale,bBefore.Value)}:
                 new[]{(aBefore!.Value,bBefore!.Value),(aAfter,bBefore.Value),(aBefore.Value,bAfter),(aAfter,bAfter)})
                 .ToDictionary(x=>x,x=>twinFixture.Model(source,x.Item1,x.Item2));
-            bool TwinExact(decimal? a,decimal? b,bool pending)
+            bool TwinExact(decimal? a,decimal? b,bool pending,decimal? c=null)
             {
                 if(a is not decimal qty||b is not decimal price||twinModels is null||!twinModels.TryGetValue((qty,price),out var model)||!grid.IsVisible)return false;
                 if(Row(aId).PreviewQtyText!=EstimateVisualPolicy.Quantity(qty)||Row(bId).PreviewPriceText!=EstimateVisualPolicy.Money(price)||
                     Row(aId).DisplayAmount!=Money.Amount(qty,115059m)||Row(bId).DisplayAmount!=Money.Amount(1m,price))return false;
+                if(three)
+                {
+                    if(c is not decimal plan)return false;
+                    var purchase=Row(RuntimeTwinThreeWpfClientsChecks.C);
+                    var purchaseSection=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.IsSystem&&r.Source.SystemId==32559);
+                    if(purchase.PreviewPurchaseText!=EstimateVisualPolicy.Money(plan)||purchase.DisplayAmount!=Money.Amount(2m,6690m)||
+                        purchaseSection.DisplayAmountText!=EstimateVisualPolicy.AmountText(model.Rows.Single(r=>r.IsSystem&&r.SystemId==32559).Amount))return false;
+                }
                 var labels=EstimateView.FormatEstimateMoneyLabels(model,provisional:pending);
                 var section=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.IsSystem&&r.Source.SystemId==32560);
                 return footer.Text==labels.Total&&((TextBlock)page.FindName("MaterialsText")).Text==labels.Materials&&
@@ -329,7 +350,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 ReferenceEquals(State("_scopedSummaryOwner"),parent)&&ReferenceEquals(State("_summaryFeedBasis"),summary)&&
                 summary.IsCompletedContinuationOf(parent)&&summary.IsSameCompletedCheckpoint(observed)&&
                 parent.ProtocolEpoch==epoch&&summary.ProtocolEpoch==epoch&&summary.Version==expectedVersion;
-            bool Exact(decimal? a,decimal? b,bool pending=false,long groupedVersion=0)=>twin?TwinExact(a,b,pending):groupView is {} groups?
+            bool Exact(decimal? a,decimal? b,bool pending=false,long groupedVersion=0,decimal? c=null)=>twin?TwinExact(a,b,pending,c):groupView is {} groups?
                 groups.Exact(a,b,pending,State("_costSummaryData") as CostSummaryData)&&(pending||GroupCheckpoint(groupedVersion)):
                 summaryView is {} view?
                 view.Exact(a,b,pending,first?aId:bId)&&State("_estimate") is EstimateDocument parent&&parent.Totals==source.Totals:
@@ -345,12 +366,12 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 var dto=groupView.PublishedExact(a,b,published);
                 Console.WriteLine($"WPF_GROUP_PEER_OBSERVE role={role} phase={phase} expected_version={expectedVersion} paint={paint} dto={dto} checkpoint={GroupCheckpoint(expectedVersion)} parent={Cursor("_scopedCursor")} summary={Cursor("_scopedSummaryCursor")} observed={Cursor("_summaryFeedObserved")} parent_owner_ref={ReferenceEquals(State("_scopedSummaryOwner"),State("_scopedCursor"))} summary_basis_ref={ReferenceEquals(State("_summaryFeedBasis"),State("_scopedSummaryCursor"))} summary_ready={State("SummarySnapshotReady")} idle={Idle()} unsafe={Unsafe()} active={window.IsActive} history={History("_scopedUndo").Length} saveError={State("_saveError")} conflict={State("_serverConflict")} unresolved={State("_scopedUnresolved") is not null}");
             }
-            void Observe(decimal? a,decimal? b,string phase,bool cleanup=false,long groupedVersion=0)
+            void Observe(decimal? a,decimal? b,string phase,bool cleanup=false,long groupedVersion=0,decimal? c=null)
             {
                 // A foreground peer poll uses the existing real Window.IsActive
                 // guard. Both processes take turns; never change that guard.
-                if(!Exact(a,b,groupedVersion:groupedVersion)||!Idle())window.Activate();
-                try{WaitFor(()=>Unsafe()||Idle()&&Exact(a,b,groupedVersion:groupedVersion),phase,20,cleanup);}
+                if(!Exact(a,b,groupedVersion:groupedVersion,c:c)||!Idle())window.Activate();
+                try{WaitFor(()=>Unsafe()||Idle()&&Exact(a,b,groupedVersion:groupedVersion,c:c),phase,20,cleanup);}
                 catch
                 {
                     if(linked)DescribeLinkedObservation(a,b,phase);
@@ -360,7 +381,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 if(linked)DescribeLinkedObservation(a,b,phase);
                 if(grouped)DescribeGroupedObservation(a,b,phase,groupedVersion);
                 if(company&&(!Exact(a,b)||Unsafe()||!Idle()))Console.WriteLine($"WPF_COMPANY_PEER_OBSERVE phase={phase} exact={Exact(a,b)} idle={Idle()} serverConflict={State("_serverConflict")} saveError={State("_saveError")} unresolved={State("_scopedUnresolved") is not null} history={History("_scopedUndo").Length}");
-                Need(!Unsafe()&&Exact(a,b,groupedVersion:groupedVersion)&&Idle(),phase+" local authoritative peer values differ");
+                Need(!Unsafe()&&Exact(a,b,groupedVersion:groupedVersion,c:c)&&Idle(),phase+" local authoritative peer values differ");
             }
             void DescribeLinkedObservation(decimal? a,decimal? b,string phase)
             {
@@ -377,20 +398,28 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 Need(groupView!.Exact(aBefore,bBefore,false,State("_costSummaryData") as CostSummaryData,report:true)&&GroupCheckpoint(0),"exact pristine grouped projection differs");
                 Console.WriteLine($"WPF_GROUP_OPEN role={role} graph_cells={baseline.Cells.Count} full_groups=2 members=8 raw_digest={groupedRawDigest}");
             }
-            Need(Exact(aBefore,bBefore),"opening canonical UI differs");
+            Need(Exact(aBefore,bBefore,c:three?RuntimeTwinThreeWpfClientsChecks.CBefore:null),"opening canonical UI differs");
             Mark("ready",session.ToString("N")+"|"+Environment.ProcessId+"|"+opening.Version);
-            var peerReady=Wait("ready").Split('|');
-            Need(peerReady.Length==3&&Guid.TryParseExact(peerReady[0],"N",out var peerSession)&&peerSession!=session&&
-                int.TryParse(peerReady[1],out var pid)&&pid!=Environment.ProcessId&&
-                peerReady[2]==opening.Version.ToString(CultureInfo.InvariantCulture),"two independent WPF process sessions and opening checkpoints");
-            string Tag(Guid owner,Guid op)=>owner.ToString("N")+"|"+op.ToString("N");
-            Guid PeerOperation(string phase,bool cleanup=false,int seconds=15)
+            var peerReadies=peers.ToDictionary(owner=>owner,owner=>WaitFrom(owner,"ready").Split('|'));
+            var peerSessions=new Dictionary<string,Guid>();var pids=new HashSet<int>{Environment.ProcessId};
+            foreach(var (owner,ready) in peerReadies)
             {
-                var marker=Wait(phase,seconds,cleanup).Split('|');
-                if(marker.Length!=2||marker[0]!=peerReady[0]||!Guid.TryParseExact(marker[1],"N",out var op)||op==Guid.Empty)
-                    throw new InvalidOperationException("Missing exact peer operation identity for "+phase);
+                Need(ready.Length==3&&Guid.TryParseExact(ready[0],"N",out var peerSession)&&peerSession!=session&&
+                    int.TryParse(ready[1],out var pid)&&pids.Add(pid)&&!peerSessions.ContainsValue(peerSession)&&
+                    ready[2]==opening.Version.ToString(CultureInfo.InvariantCulture),"independent WPF process sessions and opening checkpoints");
+                peerSessions.Add(owner,Guid.ParseExact(ready[0],"N"));
+            }
+            var peerReady=peerReadies[peer];
+            string Tag(Guid owner,Guid op)=>owner.ToString("N")+"|"+op.ToString("N");
+            Guid OperationFrom(string owner,string phase,bool cleanup=false,int seconds=15)
+            {
+                var marker=WaitFrom(owner,phase,seconds,cleanup).Split('|');
+                if(marker.Length!=2||marker[0]!=peerReadies[owner][0]||!Guid.TryParseExact(marker[1],"N",out var op)||op==Guid.Empty)
+                    throw new InvalidOperationException("Missing exact peer operation identity for "+owner+" "+phase);
+                if(three&&(phase is "applied" or "inverse"))VerifyJournal(op,peerSessions[owner]);
                 return op;
             }
+            Guid PeerOperation(string phase,bool cleanup=false,int seconds=15)=>OperationFrom(peer,phase,cleanup,seconds);
             void VerifyJournal(Guid op,Guid owner)
             {
                 using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
@@ -436,7 +465,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
             SqlWritePreparedCommand Enter(long id,string field,string input)
             {
                 window.Activate();object row=groupView is {} group?group.Header(id):summaryView is {} costView?costView.Row(id):Row(id);
-                var key=company||grouped?RuntimeCompanySummaryTwoWpfClientsChecks.Column(field):field;
+                var key=company||grouped?RuntimeCompanySummaryTwoWpfClientsChecks.Column(field):three&&field=="purchase_price"?"purchase":field;
                 var col=grid.Columns.Single(c=>c.SortMemberPath==key&&c.Visibility==Visibility.Visible&&!c.IsReadOnly);
                 grid.ScrollIntoView(row,col);grid.UpdateLayout();
                 var cell=ScopedEnterHarness.VisibleCell(grid,row,col)??throw new InvalidOperationException("Physical cell not visible");
@@ -469,7 +498,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                         prepared.Intent.Changes.Contains(reservation.Change):
                         prepared.Adapter is SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} writer&&writer.PositionIds.SequenceEqual([id])&&prepared.Intent.Changes.Count==2)&&
                     (grouped||prepared.Intent.Changes.Any(c=>c.Target==Target(id,field)&&
-                        c.Expected.MatchesNative(twin?(double?)(id==aId?aBefore:bBefore):company?null:linked?(id==aId?(double)aBefore!.Value:(double)bBefore!.Value):1d)&&c.Desired.MatchesNative(double.Parse(input,CultureInfo.InvariantCulture)))),"actual Enter did not create exact common native writer");
+                        c.Expected.MatchesNative(twin?(double?)(three&&id==RuntimeTwinThreeWpfClientsChecks.C?RuntimeTwinThreeWpfClientsChecks.CBefore:id==aId?aBefore:bBefore):company?null:linked?(id==aId?(double)aBefore!.Value:(double)bBefore!.Value):1d)&&c.Desired.MatchesNative(double.Parse(input,CultureInfo.InvariantCulture)))),"actual Enter did not create exact common native writer");
                 if(companyStale||twin&&stale)Need(prepared!.DomainScope.TryGetMode(SqlWriteScopeKey.ForField(Target(id,field)),out var staleMode)&&
                     staleMode==SqlWriteLockMode.Exclusive,"same-target company command lacks exclusive native field scope");
                 if(sameRoot)
@@ -494,7 +523,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
                 using var lockRow=new SqlCommand(twin?"""
                     SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK,ROWLOCK,FORCESEEK)
-                    WHERE p.id=@id AND p.system_id=32560 AND p.parent_id IS NULL AND p.stage_src IS NULL;
+                    WHERE p.id=@id AND p.system_id=@system AND p.parent_id IS NULL AND p.stage_src IS NULL;
                     """:grouped?"""
                     SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK,ROWLOCK,FORCESEEK)
                     WHERE p.id=@id AND p.system_id=@system AND p.parent_id IS NULL AND p.stage_src IS NULL
@@ -506,6 +535,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                     """,conn,tx){CommandTimeout=5};
                 var key=lockRow.Parameters.Add("@id",SqlDbType.BigInt);
                 if(grouped)lockRow.Parameters.Add("@system",SqlDbType.BigInt).Value=id;
+                else if(twin)lockRow.Parameters.Add("@system",SqlDbType.BigInt).Value=three&&id==RuntimeTwinThreeWpfClientsChecks.C?32559L:32560L;
                 else if(!twin)lockRow.Parameters.Add("@doc",SqlDbType.BigInt).Value=document;
                 foreach(var physical in grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Members(id):new[]{id})
                 {
@@ -513,12 +543,12 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 }
                 try{work(conn,tx);}finally{tx.Rollback();}
             }
-            void Held(SqlConnection conn,SqlTransaction tx,SqlWritePreparedCommand command,decimal? a,decimal? b)
+            void Held(SqlConnection conn,SqlTransaction tx,SqlWritePreparedCommand command,decimal? a,decimal? b,decimal? c=null)
             {
                 using var inspect=new SqlCommand("SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id=@@SPID AND session_id<>@@SPID AND database_id=DB_ID()",conn,tx){CommandTimeout=2};
                 bool blocked=false;
-                WaitFor(()=>{if(!blocked)blocked=Convert.ToInt32(inspect.ExecuteScalar())>0;return blocked&&Exact(a,b,pending:true)||!Pending(command);},"actual held local canonical UI",5);
-                Need(blocked&&Pending(command)&&Exact(a,b,pending:true),"pending SQL lock and exact visible own amount/total not simultaneously proved");
+                WaitFor(()=>{if(!blocked)blocked=Convert.ToInt32(inspect.ExecuteScalar())>0;return blocked&&Exact(a,b,pending:true,c:c)||!Pending(command);},"actual held local canonical UI",5);
+                Need(blocked&&Pending(command)&&Exact(a,b,pending:true,c:c),"pending SQL lock and exact visible own amount/total not simultaneously proved");
                 Console.WriteLine($"WPF_PEER_HELD role={role} native_blocked=True own_visible=True ack=False");
             }
             (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) Confirm(SqlWritePreparedCommand prepared,bool cleanup=false)
@@ -535,10 +565,14 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                     LinkedLiteralIntent(prepared,qty.Target.Id,first?(double)aBefore!.Value:(double)bBefore!.Value,first?(double)aAfter:(double)bAfter)&&
                     linkedSeries!.OwnReceipt(writer,history[0].Result.Receipt!,session,linkedIdentity!) is {} change&&change.Target==qty.Target&&
                     change.Before.Equals(qty.Expected)&&change.After.Equals(qty.Desired),"exact copied-root own receipt and unchanged formula missing");
-                if(twin)Need(prepared.Adapter is SqlFinancialGraphCommand twinWriter&&twinWriter.OwnFinancialRootValue(history[0].Result.Receipt!,session) is {} twinValue&&
-                    twinValue.Target==Target(first?aId:stale?aId:bId,first||stale?aField:bField)&&
-                    twinValue.Before.MatchesNative((double)(first||stale?aBefore!.Value:bBefore!.Value))&&twinValue.After.MatchesNative((double)(first||stale?aAfter:bAfter)),
-                    "Twin actual own exact numeric/formula receipt missing");
+                if(twin)
+                {
+                    var cell=three?RuntimeTwinThreeWpfClientsChecks.Target(role!):new RuntimeTwinThreeWpfClientsChecks.Cell(first||stale?aId:bId,
+                        first||stale?aField:bField,first||stale?aBefore!.Value:bBefore!.Value,first||stale?aAfter:bAfter);
+                    Need(prepared.Adapter is SqlFinancialGraphCommand twinWriter&&twinWriter.OwnFinancialRootValue(history[0].Result.Receipt!,session) is {} twinValue&&
+                        twinValue.Target==Target(cell.Id,cell.Field)&&twinValue.Before.MatchesNative((double)cell.Before)&&twinValue.After.MatchesNative((double)cell.After),
+                        "Twin actual own exact numeric/formula receipt missing");
+                }
                 if(company)Need(prepared.Adapter is SqlFinancialGraphCommand graph&&graph.OwnFinancialRootValue(history[0].Result.Receipt!,session) is {} scalar&&
                     scalar.Before.Value is null&&scalar.Target==prepared.Intent.Changes.Single().Target&&scalar.After.Equals(prepared.Intent.Changes.Single().Desired),
                     "company exact native addressed work receipt missing");
@@ -553,7 +587,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                     else if(prepared.Adapter is SqlEstimateIdentityCommand identityCommand)_=identityCommand.CreateInverse(owner,result,Guid.NewGuid());
                     else _=((SqlPurchasePriceKeyCommand)prepared.Adapter).CreateInverse(owner,result,Guid.NewGuid());
                 }
-                Denied(()=>TryInverse(Guid.ParseExact(peerReady[0],"N"),history[0].Result),"Foreign owner inverse");
+                foreach(var other in peerSessions.Values)Denied(()=>TryInverse(other,history[0].Result),"Foreign owner inverse");
                 Denied(()=>TryInverse(session,new SqlWriteExecutionResult(SqlWriteExecutionState.Unconfirmed)),"Unknown own inverse");
                 // Simulate lost ACK only by reading an already confirmed exact
                 // fingerprint. Do not retry the original operation.
@@ -574,7 +608,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
             }
             void DescribeTwinUndo(string phase,(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) own)
             {
-                if(!twin||!stale)return;
+                if(!twin||!stale&&!three)return;
                 var button=(Button)page.FindName("UndoButton");
                 var history=History("_scopedUndo");
                 string Cursor(string name)=>State(name) is SqlWriteFeedCursor c?$"{c.Version}/{c.IsPartial}/{c.ProtocolEpoch:N}":"none";
@@ -587,7 +621,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 var button=(Button)page.FindName("UndoButton");
                 bool OwnStep()=>History("_scopedUndo") is [var step]&&ReferenceEquals(step.Command,own.Command)&&
                     SqlWriteReceipt.IsConfirmed(session,own.Command.Intent,step.Result);
-                if(twin&&stale)
+                if(twin&&(stale||three))
                 {
                     DescribeTwinUndo("before_activation",own);
                     Need(!Unsafe()&&OwnStep(),"Twin winner lost exact own receipt before Undo; no replay");
@@ -629,6 +663,29 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 return redo[0].Command.Intent.OperationId;
             }
 
+
+            if(three)
+            {
+                void VerifyFinal(IReadOnlyDictionary<string,(Guid Forward,Guid Inverse)> receipts)
+                {
+                    Need(!Unsafe()&&Idle()&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==1&&page.FindName("UndoButton") is Button {IsEnabled:false},
+                        "Triple own history contains no other client's Undo");
+                    var sessions=peerSessions.Append(KeyValuePair.Create(role!,session)).ToDictionary(x=>x.Key,x=>x.Value);
+                    Need(receipts.Count==3&&sessions.Values.Distinct().Count()==3,"exact three native client sessions");
+                    foreach(var (owner,ops) in receipts){VerifyJournal(ops.Forward,sessions[owner]);VerifyJournal(ops.Inverse,sessions[owner]);}
+                    using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
+                    using var count=new SqlCommand("SELECT COUNT_BIG(*),COUNT_BIG(CASE WHEN outcome=1 THEN 1 END),COUNT(DISTINCT client_session_id),COUNT(DISTINCT operation_id) FROM dbo.gmc_write_operations",conn);
+                    using var row=count.ExecuteReader();
+                    Need(row.Read()&&row.GetInt64(0)==6&&row.GetInt64(1)==6&&row.GetInt32(2)==3&&row.GetInt32(3)==6,
+                        "Triple exact six unique own/peer durable operations, no extras or replay");
+                }
+                RuntimeTwinThreeWpfClientsChecks.Run(role!,session,new(
+                    Mark,(owner,phase)=>OperationFrom(owner,phase,seconds:phase is "observed" or "inverse" or "restored"?45:20),Hold,Enter,
+                    (conn,tx,cmd,a,b,c)=>Held(conn,tx,cmd,a,b,c),Pending,cmd=>Confirm(cmd),
+                    (a,b,c)=>NativePair(a,b,c),Applied,(a,b,c,phase)=>Observe(a,b,phase,c:c),
+                    (own,id,field,previous,restored)=>Undo(own,id,field,previous,restored),VerifyFinal));
+                return 0;
+            }
 
             if(stale)
             {
