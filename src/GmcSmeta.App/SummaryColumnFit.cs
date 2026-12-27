@@ -9,12 +9,13 @@ using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
-/// <summary>Fits the embedded summary to its scroll viewport in automatic mode.
-/// The layout owner restores manual widths and resumes fitting only on reset.</summary>
+/// <summary>Fits the embedded summary to its scroll viewport. Width preferences
+/// never disable the fit; the most recently adjusted column gets priority.</summary>
 internal sealed class SummaryColumnFit
 {
     private readonly DataGrid _grid;
-    private readonly Func<DataGridColumn, double> _preferred;
+    private readonly Func<DataGridColumn, double?> _preferred;
+    private readonly Func<string?> _priorityKey;
     private readonly Func<bool> _active;
     private bool _queued, _running, _requestDuringFit, _requestAfterEdit;
     private long _measurementVersion;
@@ -41,11 +42,12 @@ internal sealed class SummaryColumnFit
         }
     }
 
-    internal SummaryColumnFit(DataGrid grid, Func<DataGridColumn, double> preferred,
-        Func<bool>? active = null)
+    internal SummaryColumnFit(DataGrid grid, Func<DataGridColumn, double?> preferred,
+        Func<bool>? active = null, Func<string?>? priorityKey = null)
     {
         _grid = grid;
         _preferred = preferred;
+        _priorityKey = priorityKey ?? (() => null);
         _active = active ?? (() => true);
         grid.Loaded += (_, _) => Request();
         // The first realized frame may arrive after Loaded or after a source reset.
@@ -58,6 +60,13 @@ internal sealed class SummaryColumnFit
             Request();
         };
         grid.SizeChanged += (_, e) => { if (e.WidthChanged) Request(); };
+        grid.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) =>
+        {
+            // When the vertical scrollbar appears, the available width changes
+            // without a SizeChanged on the DataGrid. Do not refit on row scroll.
+            if (Math.Abs(e.ViewportWidthChange) > .1 && ReferenceEquals(e.OriginalSource, Viewer()))
+                Request();
+        }), true);
         grid.Columns.CollectionChanged += (_, _) => Request();
         // Tail hydration is the same source. Keep its first-frame widths.
         // Other structural edits/replacements must discard the previous measurements.
@@ -154,7 +163,7 @@ internal sealed class SummaryColumnFit
                 var version = _measurementVersion;
                 bool Current() => CanFit() && version == _measurementVersion && InputStillCurrent(input);
                 // Keep exactly this bounded first frame throughout the sliced scan.
-                var visible = GridViewportOffsets.VisibleItems(_grid).OfType<EstimateView.SummaryRow>().ToArray();
+                var visible = CaptureFrame(_grid);
                 if (visible.Length == 0 && _grid.Items.Count != 0 && _grid.Items[0] is EstimateView.SummaryRow) return;
                 var minimums = await ReadMinimumsInSlicesAsync(_grid, input.PixelsPerDip, Current, visible);
                 if (minimums is null || !Current())
@@ -209,8 +218,20 @@ internal sealed class SummaryColumnFit
         _ => ""
     };
 
-    // Only the visible formatted values, including visible group/total rows.
-    // Automatic fit samples a single frame per source/change, never another page on scroll.
+    // The total often contains the largest money values. Include it without
+    // walking the document or realizing the bottom row.
+    private static EstimateView.SummaryRow[] CaptureFrame(DataGrid grid)
+    {
+        var visible = GridViewportOffsets.VisibleItems(grid).OfType<EstimateView.SummaryRow>().ToArray();
+        if (visible.Length != 0 && grid.Items.Count > 0 &&
+            grid.Items[grid.Items.Count - 1] is EstimateView.SummaryRow { IsTotalRow: true } total &&
+            !visible.Any(row => ReferenceEquals(row, total)))
+            return [..visible, total];
+        return visible;
+    }
+
+    // Only the visible formatted values and the total. Sample a single frame
+    // per source/change, never another page on scroll.
     private sealed class MinimumScan : IDisposable
     {
         private readonly GridDisplayWidthMeasure _measure;
@@ -229,10 +250,10 @@ internal sealed class SummaryColumnFit
                 foreach (var line in HeaderText(column).Split('\n'))
                     _result[column] = Math.Max(_result[column], Math.Ceiling(_measure.Text(line.TrimEnd('\r')) + 10));
             }
-            _columns = columns.Where(c => c.SortMemberPath != "name")
+            _columns = columns.Where(c => c.SortMemberPath is not ("name" or "supplier"))
                 .Select(c => (Column: c, Key: c.SortMemberPath)).ToArray();
             _maximums = _columns.Select(c => _result[c.Column]).ToArray();
-            _rows = (visible ?? GridViewportOffsets.VisibleItems(grid).OfType<EstimateView.SummaryRow>()).GetEnumerator();
+            _rows = (visible ?? CaptureFrame(grid)).GetEnumerator();
         }
 
         // Every slice uses the same text cache and exact maximum accumulator.
@@ -293,14 +314,14 @@ internal sealed class SummaryColumnFit
     // cannot add a fraction of a DIP per column and bring the scrollbar back.
     // Keep one physical pixel of slack for grid chrome.
     internal static IReadOnlyDictionary<string, double> Calculate(
-        IReadOnlyList<EstimateColumnLayout.Column> inputs, double viewport, double dpi)
+        IReadOnlyList<EstimateColumnLayout.Column> inputs, double viewport, double dpi, string? priorityKey = null)
     {
         var pixels = inputs.Select(c => c with
         {
             Preferred = Math.Round(c.Preferred * dpi),
             Minimum = Math.Ceiling(c.Minimum * dpi)
         }).ToArray();
-        var result = EstimateColumnLayout.Fit(pixels, Math.Max(0, Math.Floor(viewport * dpi) - 1));
+        var result = EstimateColumnLayout.Fit(pixels, Math.Max(0, Math.Floor(viewport * dpi) - 1), priorityKey: priorityKey);
         return result.ToDictionary(p => p.Key, p => p.Value / dpi);
     }
 
@@ -373,16 +394,17 @@ internal sealed class SummaryColumnFit
         var inputs = visible.Select(c =>
         {
             var key = c.SortMemberPath;
-            // Qt ResizeToContents for values, Stretch for the name.
             var preferred = _preferred(c);
-            return new EstimateColumnLayout.Column(key, preferred, minimums[c],
-                key == "name" ? EstimateColumnLayout.Role.Name : EstimateColumnLayout.Role.Fixed);
+            return new EstimateColumnLayout.Column(key, preferred ?? DefaultPreferred(key), minimums[c],
+                key == "name" ? EstimateColumnLayout.Role.Name : EstimateColumnLayout.Role.Fixed,
+                UserPreferred: preferred.HasValue);
         }).ToArray();
-        var fitted = Calculate(inputs, viewport, dpi);
+        var fitted = Calculate(inputs, viewport, dpi, _priorityKey());
         foreach (var column in visible)
         {
-            // Content measurements guide automatic sizing, not the mouse gripper.
-            var minimum = BaseMinimum(column.SortMemberPath);
+            // The gripper may change a column's desired width, but must never
+            // shrink a visible number below the measured readable width.
+            var minimum = minimums[column];
             if (Math.Abs(column.MinWidth - minimum) > .001) column.MinWidth = minimum;
             var width = fitted[column.SortMemberPath];
             if (!column.Width.IsAbsolute || Math.Abs(column.Width.Value - width) > .001)

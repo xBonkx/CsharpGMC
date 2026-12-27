@@ -303,6 +303,7 @@ public static class TableColumnMenu
         public List<string> Hidden { get; set; } = new();
         public List<string> Shown { get; set; } = new();
         public Dictionary<string, double> Widths { get; set; } = new();
+        public string? SummaryWidthPriority { get; set; }
         public List<string> Order { get; set; } = new();
     }
 
@@ -343,6 +344,16 @@ public static class TableColumnMenu
             return _prefs.Widths.TryGetValue(entry.Id, out var manual) &&
                 double.IsFinite(manual) && manual is >= 36 and <= 2000 ? null : entry.Width.Value;
         }
+
+        private double? SummaryPreferred(DataGridColumn column)
+        {
+            var entry = _entries.FirstOrDefault(e => e.Column == column);
+            return entry is not null && _prefs.Widths.TryGetValue(entry.Id, out var width) &&
+                double.IsFinite(width) && width is >= 36 and <= 2000 ? width : null;
+        }
+
+        private string? SummaryWidthPriority() => _entries.FirstOrDefault(e =>
+            e.Id == _prefs.SummaryWidthPriority && e.Column.Visibility == Visibility.Visible)?.Column.SortMemberPath;
 
         internal void Rebuild(string newKey)
         {
@@ -495,10 +506,7 @@ public static class TableColumnMenu
             ApplyProfile(Read(), restoreDefaults: retained is { Length: > 0 });
             if (key == "estimate-summary")
             {
-                // A manual drag saves the entire visible layout, as in КП. Do not
-                // let a queued fit or a later refresh redistribute those widths.
-                _summaryFit ??= new SummaryColumnFit(grid, c => SummaryColumnFit.DefaultPreferred(c.SortMemberPath),
-                    () => OwnsSummaryFit() && _prefs.Widths.Count == 0);
+                _summaryFit ??= new SummaryColumnFit(grid, SummaryPreferred, OwnsSummaryFit, SummaryWidthPriority);
                 RequestSummaryFit();
             }
             else
@@ -562,6 +570,9 @@ public static class TableColumnMenu
                 foreach (var entry in entries)
                 {
                     if (!Current()) return;
+                    // Summary preferences are inputs to the viewport solver,
+                    // not fixed widths that could overflow before a fit.
+                    if (OwnsSummaryFit()) continue;
                     if (latest.Widths.TryGetValue(entry.Id, out var width) &&
                         double.IsFinite(width) && width is >= 36 and <= 2000)
                         ApplySavedWidth(entry.Column, width);
@@ -671,7 +682,7 @@ public static class TableColumnMenu
                 }
                 // A width setter may synchronously replace the column profile.
                 if (!Current()) return;
-                Save(prefs => prefs.Widths.Clear());
+                Save(prefs => { prefs.Widths.Clear(); prefs.SummaryWidthPriority = null; });
                 _documentFit?.Invalidate();
                 if (OwnsSummaryFit()) InvalidateSummaryFit();
                 else RequestSummaryFit();
@@ -808,23 +819,19 @@ public static class TableColumnMenu
                 target.ActualWidth is < 36 or > 2000 || !double.IsFinite(target.ActualWidth)) return;
             var entries = _entries;
             var generation = _profileGeneration;
-            // Summary freezes its complete visible layout. Other tables pin only
-            // the actual gripper target and keep their flexible neighbours.
-            var captured = (key == "estimate-summary" ? entries : new[] { before.Entry })
-                .Where(e => !e.Excluded && e.Column.Visibility == Visibility.Visible)
-                .Select(e => (Entry: e, Width: e.Column.ActualWidth))
-                .Where(x => double.IsFinite(x.Width) && x.Width >= 36)
-                .Select(x => (x.Entry, Width: Math.Min(x.Width, 2000))).ToArray();
-            // Capture before setting widths: fixing an Auto/Star column can
-            // redistribute other columns. Use the same rule now as on reopen.
-            foreach (var (entry, width) in captured)
+            var width = target.ActualWidth;
+            // Only persist the real gripper target; WPF may have redistributed
+            // its neighbours during the drag. Summary will fit these preferences
+            // back to the viewport, keeping this target where minima permit.
+            if (!OwnsSummaryFit())
             {
-                ApplySavedWidth(entry.Column, width);
+                ApplySavedWidth(target, width);
                 if (!ProfileStillBound(entries, generation)) return;
             }
             Save(prefs =>
             {
-                foreach (var (entry, width) in captured) prefs.Widths[entry.Id] = width;
+                prefs.Widths[before.Entry.Id] = width;
+                if (OwnsSummaryFit()) prefs.SummaryWidthPriority = before.Entry.Id;
             });
         }
     }
