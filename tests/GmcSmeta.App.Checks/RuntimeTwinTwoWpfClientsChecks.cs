@@ -25,9 +25,9 @@ internal sealed class RuntimeTwinTwoWpfClientsChecks
           AND EXISTS(SELECT 1 FROM dbo.contracts WHERE id=20066 AND company_id>0 AND locked=0 AND stage_of IS NULL
             AND agreement_id IS NULL AND base_contract_id IS NULL AND kind=N'kp')
           AND (SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
-            JOIN (VALUES(57957,34791,2.0,115059.0,69035.4),(57973,55188,1.0,1716.0,858.0)) q(id,catalog,qty,price,plan) ON p.id=q.id
+            JOIN (VALUES(57957,34791,2.0,115059.0,69035.4),(57973,55188,1.0,1716.0,858.0)) q(id,catalog,qty,price,planned_price) ON p.id=q.id
             WHERE p.system_id=32560 AND s.contract_id=20066 AND p.catalog_item_id=q.catalog
-              AND p.qty=q.qty AND p.price=q.price AND p.purchase_price=q.plan AND p.parent_id IS NULL
+              AND p.qty=q.qty AND p.price=q.price AND p.purchase_price=q.planned_price AND p.parent_id IS NULL
               AND p.stage_src IS NULL AND p.area_manual IS NULL AND p.out_of_kp=0 AND p.formulas=N'{}'
               AND (SELECT COUNT_BIG(*) FROM dbo.procurement r WHERE r.position_id=p.id)=1
               AND NOT EXISTS(SELECT 1 FROM dbo.procurement r WHERE r.position_id=p.id AND r.cost_price IS NOT NULL)
