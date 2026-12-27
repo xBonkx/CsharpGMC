@@ -1032,6 +1032,32 @@ internal static partial class RuntimePhysicalInputChecks
             var warmPlanColumn=Column(targetGrid,target,"purchase_price");
             var warmVisible=absent && warmPlanColumn is not null?targetGrid.Items.Cast<object>().Where(row=>PhysicalId(row)>0 &&
                 ScopedEnterHarness.VisibleCell(targetGrid,row,warmPlanColumn) is not null).Select(PhysicalId).ToHashSet():new HashSet<long>();
+            // Retained Twin candidates were selected from native ItemsSource, not
+            // from physically hit-testable cells. Establish the exact second cell
+            // while its normal tab is active, before leaving or holding any SQL;
+            // this preparation is deliberately outside the measured interval.
+            long[]? preparedWarmPair=null;
+            if(!absent&&Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1")
+            {
+                var pinned=new[]{57957L,57973L,58124L}.Where(id=>targetIds.Contains(id)&&preferred!.Contains(id)).ToArray();
+                if(pinned.Length<2||warmPlanColumn is null||Row(targetGrid,pinned[1]) is not {} warmTarget)
+                    throw new InvalidOperationException("Exact retained warm target unavailable before source write.");
+                preparedWarmPair=pinned.Take(2).ToArray();
+                bool initiallyVisible=ScopedEnterHarness.VisibleCell(targetGrid,warmTarget,warmPlanColumn) is not null;
+                if(!initiallyVisible)
+                {
+                    targetGrid.ScrollIntoView(warmTarget,warmPlanColumn);
+                    targetGrid.UpdateLayout();
+                    Program.PumpUntil(()=>unsafeState()||ScopedEnterHarness.VisibleCell(targetGrid,warmTarget,warmPlanColumn) is not null,
+                        target+" exact retained warm target visible before source write");
+                }
+                if(unsafeState()||!idle()||!ReferenceEquals(targetGrid.ItemsSource,warmItems)||
+                    !ReferenceEquals(warmBasis,state(target=="Materials"?"_scopedMaterialsFinancial":"_scopedSummaryFinancial"))||
+                    ScopedEnterHarness.VisibleCell(targetGrid,warmTarget,warmPlanColumn) is null)
+                    throw new InvalidOperationException("Exact retained warm target not hit-testable before leaving target tab.");
+                var viewport=GridViewportOffsets.FindScrollViewer(targetGrid);
+                Console.WriteLine($"PHYSICAL_CROSS_WARM_FIXTURE target={target} source={pinned[0]} row={pinned[1]} column={warmPlanColumn.SortMemberPath} initially_visible={initiallyVisible} prepared_visible=true horizontal={viewport?.HorizontalOffset:F2} vertical={viewport?.VerticalOffset:F2}");
+            }
             Radio("Estimate").IsChecked=true;
             Program.PumpUntil(()=>idle()&&Equals(state("_visibleEstimateMode"),"estimate"),target+" return warm KP");
             page.UpdateLayout();
@@ -1071,6 +1097,8 @@ internal static partial class RuntimePhysicalInputChecks
             else candidates=new[]{57957L,57973L,58124L}.Where(id=>targetIds.Contains(id)&&preferred!.Contains(id)&&Row(source,id) is not null).ToArray();
             if(candidates.Length<2||sourceColumn is null||Row(source,candidates[0]) is not EditableEstimateRow sourceRow)
                 throw new InvalidOperationException("Two reviewed warm physical roots not available");
+            if(preparedWarmPair is not null&&!candidates.Take(2).SequenceEqual(preparedWarmPair))
+                throw new InvalidOperationException("Exact hit-testable warm target differs from source-native pair; no substitution.");
             long a=candidates[0],b=candidates[1];
             var prior=ReadNative(connection,nonce,document,[a,b]);
             var first=new Sample(new(1,sourceField,a,true)){NativeBefore=prior[(a,sourceField)]};
