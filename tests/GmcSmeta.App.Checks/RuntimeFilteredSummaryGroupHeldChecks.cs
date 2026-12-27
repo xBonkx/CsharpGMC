@@ -16,13 +16,12 @@ namespace GmcSmeta.App.Checks;
 // existing editor, next editor while SQL waits, and own inverse independently.
 internal static class RuntimeFilteredSummaryGroupHeldChecks
 {
-    private const int Document=30072;
-    private const long ASystem=42949,BSystem=42950;
+    private const int LegacyDocument=30072;
+    private const long LegacyASystem=42949,LegacyBSystem=42950;
     private const string Database="GmcSmetaPilot_Test_Dot_GroupWorkFilteredB_20261227",Deployment="8437176c114e45c1bb6ebd978e00d9d4";
-    private static readonly Guid DatabaseGuid=Guid.Parse("7427b3fc-f262-485d-8059-1969e9055fa0"),Epoch=Guid.Parse("015c3636-1ccb-439a-a10d-45a29cfc2112");
-    private static readonly long[] A=[71124,71125,71126],B=[71129,71131];
-    private static readonly long[] FullA=[71124,71125,71126,71127],FullB=[71128,71129,71130,71131];
-    private static readonly long[] Ids=[..FullA,..FullB];
+    private static readonly Guid DatabaseGuid=Guid.Parse("7427b3fc-f262-485d-8059-1969e9055fa0"),LegacyEpoch=Guid.Parse("015c3636-1ccb-439a-a10d-45a29cfc2112");
+    private sealed record Scope(int Document,Guid Epoch,long ASystem,long BSystem,long[] A,long[] B,long[] FullA,long[] FullB,
+        string Search,int Rows,int Systems);
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static object? M(object? o,string n)=>o?.GetType().GetField(n,Members)?.GetValue(o)??o?.GetType().GetProperty(n,Members)?.GetValue(o);
     private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("FILTERED_GROUP_HELD: "+why);}
@@ -50,12 +49,79 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
     {
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_SAVE")=="1"&&
-            Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_FILTERED_GROUP_HELD")=="1"&&document==Document&&
+            Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_FILTERED_GROUP_HELD")=="1"&&document==LegacyDocument&&
             new SqlConnectionStringBuilder(connection).InitialCatalog==Database&&
             Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid)&&guid==DatabaseGuid&&
             Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==Deployment&&
-            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH"),out var epoch)&&epoch==Epoch&&
+            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH"),out var epoch)&&epoch==LegacyEpoch&&
             SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"only exact pristine private filtered fixture");
+        return RunCore(page,connection,nonce,new(LegacyDocument,LegacyEpoch,LegacyASystem,LegacyBSystem,
+            [71124,71125,71126],[71129,71131],[71124,71125,71126,71127],[71128,71129,71130,71131],"123",47,20));
+    }
+
+    // Only the strictly owned LocalDB startup path may call this entry. The
+    // existing restored-runtime selector above keeps its original exact pins.
+    internal static int RunOwned(EstimateView page,string connection,string nonce,Guid epoch,Guid databaseGuid,string server)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection,nonce);
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+        using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+        SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+        var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);
+        Need(cursor.ProtocolEpoch==epoch&&!cursor.IsPartial&&M(page,"_scopedCursor") is SqlWriteFeedCursor floor&&floor.IsSameCompletedCheckpoint(cursor),
+            "fresh owned fixture owner/checkpoint differs");
+        using var cmd=new SqlCommand("""
+            SELECT CONVERT(int,SERVERPROPERTY('IsLocalDB')),CONVERT(nvarchar(128),@@SERVERNAME),r.database_guid
+                FROM sys.database_recovery_status r WHERE database_id=DB_ID();
+            SELECT c.id FROM dbo.contracts c WHERE c.number=N'R66 isolated draft 0' AND c.kind=N'kp' AND c.locked=0
+                AND c.company_id IS NULL AND c.agreement_id IS NULL AND c.base_contract_id IS NULL AND c.stage_of IS NULL
+                AND c.stage_sum IS NULL AND c.smr_mode=N'pos' AND c.form=N'kp'
+                AND (SELECT COUNT(*) FROM dbo.systems WHERE contract_id=c.id)=3
+                AND (SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=c.id)=2508
+                AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
+                AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id);
+            SELECT s.contract_id,s.id,s.name,p.id,p.[order],p.name,p.unit,p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost
+                FROM dbo.systems s JOIN dbo.contracts c ON c.id=s.contract_id JOIN dbo.positions p ON p.system_id=s.id
+                WHERE c.number=N'R66 isolated draft 0' AND s.name IN(N'S01 filtered A',N'S01 filtered B')
+                AND s.parent_id IS NULL AND s.stage_sys_src IS NULL AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0
+                AND NOT EXISTS(SELECT 1 FROM dbo.procurement z WHERE z.position_id=p.id)
+                AND NOT EXISTS(SELECT 1 FROM dbo.positions z WHERE z.parent_id=p.id)
+                ORDER BY s.name,p.[order];
+            SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations;
+            """,conn,tx);
+        int doc;long aSystem=0,bSystem=0;var a=new long[4];var b=new long[4];
+        using(var reader=cmd.ExecuteReader())
+        {
+            Need(reader.Read()&&reader.GetInt32(0)==1&&reader.GetString(1)==server&&reader.GetGuid(2)==databaseGuid&&!reader.Read()&&
+                reader.NextResult()&&reader.Read(),"owned fixture database identity differs");
+            doc=checked((int)reader.GetInt64(0));
+            Need(M(page,"_estimate") is EstimateDocument display&&display.ContractId==doc&&!reader.Read()&&reader.NextResult(),
+                "exact ordinary owned target missing");
+            var all=new HashSet<long>();
+            for(int i=0;i<8;i++)
+            {
+                var j=i%4;bool first=i<4;bool match=first?j<3:j%2==1;
+                Need(reader.Read()&&reader.GetInt64(0)==doc&&reader.GetInt64(1)>0&&reader.GetString(2)==(first?"S01 filtered A":"S01 filtered B")&&
+                    reader.GetInt64(3)>0&&all.Add(reader.GetInt64(3))&&reader.GetInt32(4)==j&&
+                    reader.GetString(5)==(match?"S01G123 ":"S01 hidden ")+(first?"A ":"B ")+(j+1)&&reader.GetString(6)=="pcs"&&
+                    reader.GetDouble(7)==j+1&&reader.GetDouble(8)==(first?5:8)+j&&reader.GetDouble(9)==(first?2:4)+j&&
+                    reader.GetDouble(10)==(first?1:2)+j&&reader.IsDBNull(11)&&reader.IsDBNull(12),"exact preguard root values changed");
+                var system=reader.GetInt64(1);
+                if(first){if(j==0)aSystem=system;Need(aSystem==system,"A system differs");a[j]=reader.GetInt64(3);}
+                else {if(j==0)bSystem=system;Need(bSystem==system&&bSystem!=aSystem,"B system differs");b[j]=reader.GetInt64(3);}
+            }
+            Need(!reader.Read()&&reader.NextResult()&&reader.Read()&&reader.GetInt64(0)==0&&!reader.Read()&&!reader.NextResult(),
+                "fixture already used, no replay");
+        }
+        tx.Commit();
+        Console.WriteLine($"FILTERED_GROUP_OWNED_SEED document={doc} native_rows=2508 systems=3 pristine_journal=0");
+        return RunCore(page,connection,nonce,new(doc,epoch,aSystem,bSystem,a[..3],[b[1],b[3]],a,b,"S01G123",2508,3));
+    }
+
+    private static int RunCore(EstimateView page,string connection,string nonce,Scope scope)
+    {
+        var (Document,Epoch,ASystem,BSystem,A,B,FullA,FullB,search,expectedRows,expectedSystems)=scope;
+        long[] Ids=[..FullA,..FullB];
         object? S(string n)=>M(page,n);
         bool Idle()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress;
         bool Unsafe()=>S("_serverConflict") is true||S("_saveError") is not null||S("_scopedUnresolved") is not null;
@@ -79,10 +145,10 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
         EstimateView.SummaryRow Header(long system)=>grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsSystemHeader&&r.SystemId==system);
         EstimateView.SummaryRow Row(long id)=>grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsPositionRow&&r.PositionId==id);
         DataGridColumn Column(string key)=>grid.Columns.Single(c=>c.SortMemberPath==key&&c.Visibility==Visibility.Visible);
-        Need(data.Rows.Count==47&&Header(ASystem).MemberIds.SequenceEqual(FullA)&&Header(BSystem).MemberIds.SequenceEqual(FullB)&&
+        Need(data.Rows.Count==expectedRows&&Header(ASystem).MemberIds.SequenceEqual(FullA)&&Header(BSystem).MemberIds.SequenceEqual(FullB)&&
             Ids.All(id=>Row(id) is {Kind:"pos",IsFact:false,IsWork:false,HasKids:false,IsTransport:false,SupplierGroupKey:null,MemberIds:[var physical]}&&id==physical),
             "exact complete native groups not mounted before search");
-        ((TextBox)panel.FindName("SummarySearch")).Text="123";
+        ((TextBox)panel.FindName("SummarySearch")).Text=search;
         Program.PumpUntil(()=>Unsafe()||Current()&&S("ScopedSummaryUnfiltered") is false&&S("_summarySearchDirty") is false&&
             M(S("_summarySearchProjection"),"IsPending") is false&&S("_summaryDeferredRows") is null,"actual search selector settled");
         Need(!Unsafe()&&Current()&&S("ScopedSummaryUnfiltered") is false&&Header(ASystem).MemberIds.SequenceEqual(A)&&
@@ -90,9 +156,9 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
         var visible=grid.Items.OfType<EstimateView.SummaryRow>().Where(r=>r.IsPositionRow).Select(r=>r.PositionId).ToHashSet();
         Need(A.Concat(B).All(visible.Contains)&&Ids.Except(A.Concat(B)).All(id=>!visible.Contains(id))&&
             S("_summaryLabels") is IReadOnlyDictionary<long,string> labels&&
-            visible.SetEquals(data.Rows.Where(r=>GridSearchQuery.MatchesAll(GridSearchQuery.Words("123"),r.Name,labels.GetValueOrDefault(r.SystemId,""),r.Supplier)).Select(r=>r.Id)),
+            visible.SetEquals(data.Rows.Where(r=>GridSearchQuery.MatchesAll(GridSearchQuery.Words(search),r.Name,labels.GetValueOrDefault(r.SystemId,""),r.Supplier)).Select(r=>r.Id)),
             "mounted filtered subset differs from exact search matches");
-        Console.WriteLine($"FILTERED_GROUP_SELECTION search=123 visible_total={visible.Count} A={string.Join(',',A)} fullA={string.Join(',',FullA)} B={string.Join(',',B)} fullB={string.Join(',',FullB)}");
+        Console.WriteLine($"FILTERED_GROUP_SELECTION search={search} visible_total={visible.Count} A={string.Join(',',A)} fullA={string.Join(',',FullA)} B={string.Join(',',B)} fullB={string.Join(',',FullB)}");
         source=grid.ItemsSource;
         var before=Read();
         Need(before.Journal==0&&S("_scopedCursor") is SqlWriteFeedCursor floor&&floor.IsSameCompletedCheckpoint(before.Cursor)&&
@@ -267,6 +333,7 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
             using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);Need(cursor.ProtocolEpoch==Epoch&&!cursor.IsPartial,"native epoch changed");
             var graph=SqlLinkedFinancialGraph.Read(conn,tx,Document);
             using var sql=new SqlCommand("""
@@ -279,19 +346,21 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
                 SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,s.parent_id,
                     CASE WHEN EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id) THEN 1 ELSE 0 END,
                     CASE WHEN EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id) THEN 1 ELSE 0 END
-                FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc AND s.id IN(42949,42950) ORDER BY p.id;
+                FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc AND s.id IN(@systemA,@systemB) ORDER BY p.id;
                 SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations;
                 """,conn,tx);
             sql.Parameters.Add("@doc",SqlDbType.BigInt).Value=Document;
+            sql.Parameters.Add("@systemA",SqlDbType.BigInt).Value=ASystem;
+            sql.Parameters.Add("@systemB",SqlDbType.BigInt).Value=BSystem;
             string owner,systems,other;long journal;var sell=new Dictionary<long,SqlWriteValue>();var cost=new Dictionary<long,SqlWriteValue>();
             using(var r=sql.ExecuteReader())
             {
                 owner=Digest(r,null,out var owners);Need(owners==1&&r.NextResult(),"filtered exact standalone owner missing");
-                systems=Digest(r,null,out int numSystems);Need(numSystems==20&&r.NextResult(),"native filtered systems changed");
+                systems=Digest(r,null,out int numSystems);Need(numSystems==expectedSystems&&r.NextResult(),"native filtered systems changed");
                 int key=r.GetOrdinal("id"),price=r.GetOrdinal("work_sell"),buy=r.GetOrdinal("work_cost");
                 other=Digest(r,row=>{sell.Add(row.GetInt64(key),SqlWriteValue.From(row.IsDBNull(price)?null:row.GetValue(price)));
                     cost.Add(row.GetInt64(key),SqlWriteValue.From(row.IsDBNull(buy)?null:row.GetValue(buy)));},out var rows,"work_sell","work_cost");
-                Need(rows==47&&r.NextResult(),"native filtered row set changed");var members=new Dictionary<long,List<long>>();
+                Need(rows==expectedRows&&r.NextResult(),"native filtered row set changed");var members=new Dictionary<long,List<long>>();
                 while(r.Read())
                 {
                     Need(r.IsDBNull(2)&&r.IsDBNull(3)&&!r.GetBoolean(4)&&r.GetInt32(6)==0&&r.GetInt32(7)==0,"group linked/child/procurement/hidden row changed");
