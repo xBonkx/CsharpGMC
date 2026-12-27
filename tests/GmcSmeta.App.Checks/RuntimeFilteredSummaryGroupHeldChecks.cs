@@ -248,6 +248,22 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
         AdmissionEvidence(ASystem,"work_sell");AdmissionEvidence(BSystem,"work_cost");
         Console.WriteLine($"FILTERED_GROUP_GATE A_standalone={Gate("SummaryCellAllowed",Header(ASystem),"w_usell")} B_standalone={Gate("SummaryCellAllowed",Header(BSystem),"w_ucost")} A_common={Gate("SummaryGroupWorkAvailable",Header(ASystem),"w_usell")} B_common={Gate("SummaryGroupWorkAvailable",Header(BSystem),"w_ucost")}");
         bool preFrame=false,secondOpen=false,secondAccepted=false,blocked=false;Func<bool>[] filteredWitnesses=[];bool witnessWasCurrent=false;
+        string DispatcherState(out bool exact,bool afterB=false)
+        {
+            var burst=S("_scopedCellBurst");var lane=M(burst,"SummaryGroupLane");
+            var reserved=(M(lane,"Reservations") as System.Collections.IEnumerable)?.Cast<object>().ToArray()??[];
+            var accepted=(M(burst,"Accepted") as System.Collections.IEnumerable)?.Cast<object>().ToArray()??[];
+            var preparation=M(burst,"Preparation") as Task;
+            var first=accepted.FirstOrDefault();
+            var cmd=M(first,"Command") as SqlWritePreparedCommand;
+            exact=(afterB?(reserved.Length is 1 or 2)&&(accepted.Length is 1 or 2):reserved.Length==1&&accepted.Length==1)&&cmd is not null&&
+                ReferenceEquals(M(reserved[0],"Prepared"),cmd)&&M(reserved[0],"ExactMembership") is true&&
+                M(first,"Completion") is Task {IsCompleted:false}&&cmd.Adapter is SqlPurchasePriceKeyCommand number&&
+                number.Field==SqlPositionNumericField.WorkSell&&number.MatchesOwnedSummarySystemWorkSelection(ASystem,A,FullA)&&
+                cmd.Intent.ClientSessionId==session&&cmd.Intent.ProtocolEpoch==before.Cursor.ProtocolEpoch&&
+                cmd.Intent.Changes.SequenceEqual(desired.OrderBy(c=>c.Target.Id));
+            return $"prepare={preparation?.Status} reserved={reserved.Length} prepared={reserved.Count(r=>M(r,"Prepared") is SqlWritePreparedCommand)} accepted={accepted.Length} next={M(burst,"Next")} queue={S("ScopedQueuePending")} first_operation={cmd?.Intent.OperationId} {State()}";
+        }
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -257,27 +273,71 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
                 var idParam=hold.Parameters.Add("@id",SqlDbType.BigInt);
                 hold.Parameters.Add("@system",SqlDbType.BigInt).Value=ASystem;
                 foreach(var id in A){idParam.Value=id;Need(Convert.ToInt64(hold.ExecuteScalar())==id,"hold complete exact A system");}
+                using var holderId=new SqlCommand("SELECT @@SPID",conn,tx){CommandTimeout=2};
+                int holder=Convert.ToInt32(holderId.ExecuteScalar());
+                Need(holder>0,"invalid held session");
+                using var observer=new FilteredSummaryHeldObserver(connection,nonce,before.Cursor,holder);
+                observer.HolderLocks();
+                Need(observer.JournalEmpty(),"held fixture journal is not pristine");
                 var result=Gesture(ASystem,"w_usell","7",true);
                 if(!result.Accepted)
                 {
                     Need(Read().Journal==0&&History("_scopedUndo").Length==0,"refused editor unexpectedly changed journal");
                     Console.WriteLine("FILTERED_GROUP_UNAVAILABLE actual A refused; no native write");return 1;
                 }
-                using var inspect=new SqlCommand("SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id=@@SPID AND session_id<>@@SPID AND database_id=DB_ID()",conn,tx){CommandTimeout=2};
                 var timer=Stopwatch.StartNew();
-                Program.PumpUntil(()=>Unsafe()||(blocked=Convert.ToInt32(inspect.ExecuteScalar())>0)||timer.ElapsedMilliseconds>3000,"actual filtered first native lock wait");
-                Need(blocked&&!Unsafe(),"filtered A did not reach actual native held write "+State());
-                Console.WriteLine($"FILTERED_GROUP_B_GATE pending={S("_scopedWritePending")} snapshot={S("SummarySnapshotReady")} standalone={Gate("SummaryCellAllowed",Header(BSystem),"w_ucost")} common={Gate("SummaryGroupWorkAvailable",Header(BSystem),"w_ucost")}");
-                Need(!Gate("SummaryGroupWorkAvailable",Header(ASystem),"w_ucost"),"overlapping A unexpectedly admitted");
-                var next=Gesture(BSystem,"w_ucost","8",true);
-                secondOpen=next.Opened;secondAccepted=next.Accepted;
-                timer.Restart();Program.PumpUntil(()=>Unsafe()||Exact(true,true,false)||timer.ElapsedMilliseconds>800,"filtered local group frames");
-                preFrame=Exact(true,true,true);
-                var heldDrafts=(System.Collections.IDictionary)S("_summaryMoneyDrafts")!;
-                filteredWitnesses=heldDrafts.Values.Cast<object>().Select(d=>M(d,"FilteredSystemDisplayCurrent")).OfType<Func<bool>>().ToArray();
-                witnessWasCurrent=filteredWitnesses.Length==2&&filteredWitnesses.All(w=>w());
-                Console.WriteLine($"FILTERED_GROUP_DISPLAY_WITNESS current={witnessWasCurrent}");
-                Need(!Unsafe()&&ReferenceEquals(source,grid.ItemsSource)&&History("_scopedUndo").Length==0&&Read().Journal==0&&ledger.Count==0,
+                long lastPoll=-150;
+                FilteredSummaryHeldObserver.Request? direct=null;
+                bool Waiting()
+                {
+                    if(Unsafe() || direct is not null || timer.ElapsedMilliseconds>=15000)return true;
+                    if(timer.ElapsedMilliseconds-lastPoll<150)return false;
+                    lastPoll=timer.ElapsedMilliseconds;
+                    var state=DispatcherState(out var exact);
+                    direct=observer.Sample(lastPoll,state,exact);
+                    return direct is not null;
+                }
+                FilteredSummaryHeldObserver.Request? heldNow=null;
+                try
+                {
+                    Program.PumpUntil(Waiting,"actual filtered first native lock wait");
+                    var dispatch=DispatcherState(out var firstExact);
+                    heldNow=observer.Sample(timer.ElapsedMilliseconds,dispatch,firstExact,forceLog:true);
+                    if(!Unsafe()&&direct is not null&&heldNow is not null&&
+                        heldNow.Session==direct.Session&&heldNow.RequestId==direct.RequestId&&observer.JournalEmpty()&&
+                        timer.ElapsedMilliseconds<15000)
+                    {
+                        // The journal query has returned; prove the SAME
+                        // physical request still waits before allowing B.
+                        heldNow=observer.Sample(timer.ElapsedMilliseconds,DispatcherState(out var beforeB),beforeB,forceLog:true);
+                        blocked=heldNow is not null&&heldNow.Session==direct.Session&&heldNow.RequestId==direct.RequestId&&
+                            timer.ElapsedMilliseconds<15000&&!Unsafe();
+                    }
+                }
+                catch(Exception ex) when(ex is SqlException or TimeoutException or InvalidOperationException or InvalidCastException)
+                {
+                    blocked=false;
+                    Console.WriteLine($"FILTERED_GROUP_WAIT_OBSERVER_REFUSED {ex.GetType().Name}: {ex.Message}");
+                }
+                Console.WriteLine($"FILTERED_GROUP_WAIT_PROOF elapsed_ms={timer.ElapsedMilliseconds} exact={blocked} holder={holder} writer={heldNow?.Session} path={heldNow?.Path}");
+                if(blocked)
+                {
+                    Console.WriteLine($"FILTERED_GROUP_B_GATE pending={S("_scopedWritePending")} snapshot={S("SummarySnapshotReady")} standalone={Gate("SummaryCellAllowed",Header(BSystem),"w_ucost")} common={Gate("SummaryGroupWorkAvailable",Header(BSystem),"w_ucost")}");
+                    Need(!Gate("SummaryGroupWorkAvailable",Header(ASystem),"w_ucost"),"overlapping A unexpectedly admitted");
+                    var next=Gesture(BSystem,"w_ucost","8",true);
+                    secondOpen=next.Opened;secondAccepted=next.Accepted;
+                    var frameTimer=Stopwatch.StartNew();
+                    Program.PumpUntil(()=>Unsafe()||Exact(true,true,false)||frameTimer.ElapsedMilliseconds>800,"filtered local group frames");
+                    preFrame=Exact(true,true,true);
+                    var heldDrafts=(System.Collections.IDictionary)S("_summaryMoneyDrafts")!;
+                    filteredWitnesses=heldDrafts.Values.Cast<object>().Select(d=>M(d,"FilteredSystemDisplayCurrent")).OfType<Func<bool>>().ToArray();
+                    witnessWasCurrent=filteredWitnesses.Length==2&&filteredWitnesses.All(w=>w());
+                    Console.WriteLine($"FILTERED_GROUP_DISPLAY_WITNESS current={witnessWasCurrent}");
+                    var retained=observer.Sample(timer.ElapsedMilliseconds,DispatcherState(out var retainedExact,afterB:true),retainedExact,forceLog:true);
+                    blocked=retained is not null&&retained.Session==heldNow!.Session&&retained.RequestId==heldNow.RequestId;
+                }
+                else Console.WriteLine("FILTERED_GROUP_HELD_NOT_PROVED; B not attempted; settle only already accepted A after unlock");
+                Need(!Unsafe()&&ReferenceEquals(source,grid.ItemsSource)&&History("_scopedUndo").Length==0&&observer.JournalEmpty()&&ledger.Count==0,
                     "filtered held owner/journal changed before release");
                 Console.WriteLine($"FILTERED_GROUP_PREACK actual_wait={blocked} second_editor={secondOpen} second_accepted={secondAccepted} exact_frame={preFrame} journal=0");
             }
@@ -309,7 +369,7 @@ internal static class RuntimeFilteredSummaryGroupHeldChecks
         var inverse=History("_scopedRedo").Last();Verify(inverse,false,true);
         Same(Read(inverse),original,changed:false,nextChanged:false,journal:2*saved.Length,"own filtered A inverse");
         Need(Current()&&Exact(false,false,true),"filtered mounted original not restored");
-        Need(preFrame&&witnessWasCurrent&&retired&&filteredWitnesses.All(w=>!w())&&secondOpen&&secondAccepted,
+        Need(blocked&&preFrame&&witnessWasCurrent&&retired&&filteredWitnesses.All(w=>!w())&&secondOpen&&secondAccepted,
             "filtered preACK leaf/current witness, second Enter, or owner retirement differs; confirmed own inverse restored");
         Console.WriteLine($"PASS FILTERED_GROUP_FIFO_NATIVE own_save_undo=4 exact_native_graph=true exact_mounted=true preACK_frame={preFrame} next_editor={secondOpen} next_accepted={secondAccepted} retired_display=true");
         return 0;
