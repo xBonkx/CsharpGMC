@@ -456,6 +456,31 @@ public static partial class SqlServerCostSummary
         return true;
     }
 
+    // Optional bounded, per-ID evidence, NOT the membership of a document or
+    // a system. A missing key says "not captured", never "no procurement".
+    // Retain already-proven roots when a large opening exhausts the budget.
+    // The full root and component scans still run independently of this cap.
+    internal static void CaptureSupplierAbsence(IDataRecord r,CostSummaryRow row,
+        Dictionary<long,SummarySupplierWitness> absences)
+    {
+        if (absences.Count >= SqlFeedSnapshot.MaxLargeRows || row.Work || r.GetInt32(22)!=1 ||
+            !r.IsDBNull(16) || !r.IsDBNull(17) || !r.IsDBNull(18) || !r.IsDBNull(12) ||
+            r.IsDBNull(2) || r.IsDBNull(3) || r.IsDBNull(20) || r.GetString(20) is not ("" or "kp")) return;
+        absences.Add(row.Id,new(0,null,"",null,row.SystemId,SqlInteger.ReadInt64(r,19),
+            r.GetString(2),r.GetString(3),r.GetString(20),r.IsDBNull(21)?null:SqlInteger.ReadInt64(r,21)));
+    }
+
+    // Always consume every component, including hidden/unpriced/outside-KP.
+    // Its parent's exact absence evidence must not survive the full scan.
+    internal static void RemoveSupplierWitnessForComponent(IDataRecord component,
+        Dictionary<long,SummarySupplierWitness> witnesses,Dictionary<long,SummarySupplierWitness>? supplierAbsences)
+    {
+        if (component.IsDBNull(0)) return;
+        var parent=SqlInteger.ReadInt64(component,0);
+        witnesses.Remove(parent);
+        supplierAbsences?.Remove(parent);
+    }
+
     internal static CostSummaryRow MapSummaryPosition(IDataRecord r, PlainProbeExclusions? plainProbe = null, bool saleOperands = false, int supplierIdOrdinal = -1)
     {
         string Text(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
@@ -714,15 +739,8 @@ public static partial class SqlServerCostSummary
                 }
                 if (supplierWitnesses is not null && !supplierBudgetExceeded)
                     supplierBudgetExceeded=!CaptureExistingSupplierWitness(r,row,supplierWitnesses,supplierBudget!);
-                if (supplierAbsences is not null && !row.Work && r.GetInt32(22) == 1 &&
-                    r.IsDBNull(16) && r.IsDBNull(17) && r.IsDBNull(18) && r.IsDBNull(12) &&
-                    !r.IsDBNull(2) && !r.IsDBNull(3) && !r.IsDBNull(20) && r.GetString(20) is "" or "kp")
-                {
-                    if (supplierAbsences.Count == SqlFeedSnapshot.MaxLargeRows) supplierAbsences = null;
-                    else supplierAbsences.Add(row.Id, new(0, null, "", null,
-                        row.SystemId, SqlInteger.ReadInt64(r, 19), r.GetString(2), r.GetString(3), r.GetString(20),
-                        r.IsDBNull(21) ? null : SqlInteger.ReadInt64(r, 21)));
-                }
+                if (supplierAbsences is not null)
+                    CaptureSupplierAbsence(r,row,supplierAbsences);
                 if (!rootIds.Add(row.Id)) throw new ArgumentException($"Повторяющийся ID строки Сводной: {row.Id}.");
                 client?.Root(row, Totals.ReadClientAmount(r, 13), openingCapture is not null && rows.Count < SqlFeedSnapshot.MaxLargeRows
                     ? Totals.NativeClientValues.Read(r.GetValue(4),r.GetValue(5),r.GetValue(13)) : null);
@@ -752,12 +770,8 @@ public static partial class SqlServerCostSummary
                         SqlInteger.ReadInt64(r, 1), r.IsDBNull(7) ? null : SqlInteger.ReadInt64(r, 7), !r.IsDBNull(6)));
                 // Even a component without money (or one marked outside KP)
                 // keeps its root out of the first independent supplier route.
-                if (supplierWitnesses is not null && !r.IsDBNull(0))
-                {
-                    var parent = SqlInteger.ReadInt64(r, 0);
-                    supplierWitnesses.Remove(parent);
-                    supplierAbsences?.Remove(parent);
-                }
+                if (supplierWitnesses is not null)
+                    RemoveSupplierWitnessForComponent(r,supplierWitnesses,supplierAbsences);
                 var cost = CostOf(r, 6, 4);
                 var qty = r.IsDBNull(2) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(2), CultureInfo.InvariantCulture));
                 // A priced in-KP child already marks its root as Kids. An outside or
