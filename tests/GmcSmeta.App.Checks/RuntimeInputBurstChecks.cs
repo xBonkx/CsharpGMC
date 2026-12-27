@@ -583,7 +583,12 @@ internal static class RuntimeInputBurstChecks
                 try{TableColumnMenu.TestProfileDirectory=EstimateUiSettings.CheckProfileDirectory;return RuntimePhysicalInputChecks.RunTwinLocale(page,cs,lease.Nonce,document);}
                 finally{TableColumnMenu.TestProfileDirectory=previousColumnProfile;}
             }
-            if(twinInvalid)return RuntimePhysicalInputChecks.RunTwinInvalid(page,cs,lease.Nonce,document);
+            if(twinInvalid)
+            {
+                var previousColumnProfile=TableColumnMenu.TestProfileDirectory;
+                try{TableColumnMenu.TestProfileDirectory=EstimateUiSettings.CheckProfileDirectory;return RuntimePhysicalInputChecks.RunTwinInvalid(page,cs,lease.Nonce,document);}
+                finally{TableColumnMenu.TestProfileDirectory=previousColumnProfile;}
+            }
             if(finalQaTvinsSupplier)return RuntimeTvinsMaterialsSupplierChecks.Run(page,cs,lease.Nonce,document);
             if(finalQaMaterialsColor)return RuntimeFinalQaMaterialsColorChecks.Run(page,cs,lease.Nonce,document);
             if(finalQaMaterialsPlanClear)return RuntimeFinalQaMaterialsPlanClearChecks.Run(page,cs,lease.Nonce,document);
