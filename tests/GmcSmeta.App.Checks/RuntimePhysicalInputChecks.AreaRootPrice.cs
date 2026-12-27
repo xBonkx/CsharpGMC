@@ -41,8 +41,8 @@ internal static partial class RuntimePhysicalInputChecks
                 "a09f65fd477c4efb967f0e2cc10ac10f",Guid.Parse("5f160324-fda6-4f61-bbd2-4cb421db7dfc"),58141,33,728.1d,610d,756.2m,ExpectRefusal:true),
             "materials-accepted"=>new("materials","GmcSmetaPilot_TxMeasure_20261228AreaPriceMaterials2",Guid.Parse("2aa456f2-63ee-4eed-8aa6-3ff4b347f488"),
                 "2c0199fd89b04d4a8ba23a503de17838",Guid.Parse("582397e7-6e49-4dfa-9f45-52ef69a76b15"),58141,33,728.1d,610d,756.2m),
-            "materials-pending"=>new("materials","GmcSmetaPilot_TxMeasure_20261228TwinAreaPendingMat1",Guid.Parse("b06156b9-2926-4675-8bc5-fafb451b0b98"),
-                "c3de67d217e1420caca0531958118a0b",Guid.Parse("383e27a0-45cd-4e4f-9bfc-e8d6b597c2ec"),58141,33,728.1d,610d,756.2m,Pending:true),
+            "materials-pending"=>new("materials","GmcSmetaPilot_TxMeasure_20261228TwinAreaPendingMat2",Guid.Parse("451490c0-012f-4d36-80c6-3836f0dc77ed"),
+                "a25561c124534debbd5fd2cfbd91e0da",Guid.Parse("49291deb-7331-4af4-8c5f-d722d6de7a6d"),58141,33,728.1d,610d,756.2m,Pending:true),
             "summary-pending"=>new("summary","GmcSmetaPilot_TxMeasure_20261228TwinAreaPendingSum1",Guid.Parse("426ec543-4f07-4f6d-9e7b-f24fef67e4ad"),
                 "b314966ec4054fa199e88d697c4c775d",Guid.Parse("6967f5e8-9650-4e08-bd46-ec8dbda1b7d8"),58140,341,3558d,1700d,3572.198m,Pending:true),
             _=>throw new InvalidOperationException("Unreviewed area price mode")
