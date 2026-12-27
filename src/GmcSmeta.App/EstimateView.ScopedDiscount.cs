@@ -1323,16 +1323,19 @@ public partial class EstimateView
                         displayedFinancial is {} held && held.Original.Identity==firstRoot.Identity && held.Original.FixtureNonce==firstRoot.FixtureNonce &&
                         SqlLinkedFinancialGraph.Same(held.Original.Graph,firstRoot.Graph) && cells is not null &&
                         SqlFinancialGraphCommand.CaptureFinancialRootNotes(firstRoot,noteSeries,fullRead.Writes,originalNotes,literalSession,out var numbers) is {} noteWrites &&
-                        (!noteWrites.Values.Any(w=>w.Command.IsSingleMaterialNote) || fullRoot.FinancialRoots is {} noteRoots &&
+                        (!noteWrites.Values.Any(w=>w.Command.IsSingleMaterialNote || w.Command.IsDirectEstimateColor) ||
+                            fullRoot.FinancialRoots is {} noteRoots &&
                             SqlFinancialGraphCommand.MatchesFinancialRootNoteOperands(firstRoot,noteSeries,noteWrites.Keys,
                                 SqlFinancialGraphCommand.SelectFinancialRootOperands(noteRoots.Operands,noteWrites.Keys))) &&
                         SqlFinancialGraphCommand.MatchesFinancialRootNotes(firstRoot,noteSeries,noteWrites,noteWrites.Keys.Where(id=>
-                            originalNotes[id].Field=="note"?cells.Notes.ContainsKey(id):cells.AdditionalText.ContainsKey((id,"cost_note")))
-                            .ToDictionary(id=>id,id=>originalNotes[id].Field=="note"?cells.Notes[id]:cells.AdditionalText[(id,"cost_note")])))
+                            originalNotes[id].Field=="note"?cells.Notes.ContainsKey(id):cells.AdditionalText.ContainsKey((id,originalNotes[id].Field)))
+                            .ToDictionary(id=>id,id=>originalNotes[id].Field=="note"?cells.Notes[id]:cells.AdditionalText[(id,originalNotes[id].Field)])))
                         identityBurstProof=ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,fullWindow,numbers,literalSession,ct,firstRoot,
                             fullRead.Writes.Select(w=>w.Receipt).ToArray(),noteWrites.Keys.ToHashSet(),
                             noteWrites.Values.Any(w=>w.Command.IsSingleMaterialNote)?
-                                noteWrites.Values.Where(w=>w.Command.IsSingleMaterialNote).Select(w=>w.Receipt).ToArray():null);
+                                noteWrites.Values.Where(w=>w.Command.IsSingleMaterialNote).Select(w=>w.Receipt).ToArray():null,
+                            colorReceipts:noteWrites.Values.Any(w=>w.Command.IsDirectEstimateColor)?
+                                noteWrites.Values.Where(w=>w.Command.IsDirectEstimateColor).Select(w=>w.Receipt).ToArray():null);
                     if(identityBurstProof is not null)StartupTrace.Mark("estimate_scoped_financial_root_series_full_exact");
                 }
                 if(identityBurstProof is null && (sparse is null || checkpoint.Window is null) &&

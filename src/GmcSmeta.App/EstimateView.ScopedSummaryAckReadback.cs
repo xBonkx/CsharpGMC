@@ -68,7 +68,9 @@ public partial class EstimateView
             oldOwner.ProtocolEpoch!=cursor.ProtocolEpoch || floor.ProtocolEpoch!=cursor.ProtocolEpoch ||
             floor.IsPartial || cursor.IsPartial || !page.Cursor.IsSameCompletedCheckpoint(cursor) || page.MoreInWindow ||
             !page.HasValidContinuationFrom(floor))return null;
-        var ids=new HashSet<long>();var ownEvents=page.Notifications.Where(n=>n.ClientSessionId==session).ToArray();int next=0;long last=0;
+        var ids=new HashSet<long>();var allTargets=new HashSet<SqlWriteTarget>();
+        var commands=new List<SqlPurchasePriceKeyCommand>(writes.Length);
+        var ownEvents=page.Notifications.Where(n=>n.ClientSessionId==session).ToArray();int next=0;long last=0;
         foreach(var (adapter,receipt) in writes)
         {
             token.ThrowIfCancellationRequested();
@@ -83,8 +85,9 @@ public partial class EstimateView
             var formula=SqlPositionNumericPolicy.HasFormula(number.Field);var targetsSeen=new HashSet<SqlWriteTarget>();
             if(positions.Count==0 || receipt.Changes.Count!=positions.Count*(formula?2:1) ||
                 receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position || !positions.Contains(c.Target.Id) ||
-                    !targetsSeen.Add(c.Target) || c.Target.Field!=column && (!formula || c.Target.Field!=SqlPositionNumericPolicy.FormulaTarget(number.Field))) ||
-                positions.Any(id=>!ids.Add(id)))return null;
+                    !targetsSeen.Add(c.Target) || !allTargets.Add(c.Target) ||
+                    c.Target.Field!=column && (!formula || c.Target.Field!=SqlPositionNumericPolicy.FormulaTarget(number.Field))))return null;
+            ids.UnionWith(positions);commands.Add(number);
             var targets=receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray();
             // A confirmed no-op has no notification; still require the real
             // complete journal continuation and the exact native membership/value.
@@ -94,7 +97,8 @@ public partial class EstimateView
                 !targets.SequenceEqual(notice.Targets))return null;
             last=notice.CommitVersion;
         }
-        if(next!=ownEvents.Length || ids.Count is <1 or >SqlPurchasePriceKeyCommand.MaxOwnedPositions)return null;
+        if(next!=ownEvents.Length || ids.Count is <1 or >SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
+            SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(commands) is null)return null;
         // The entire fresh parent has already been read, including any peer
         // changes. Reuse its native selected-cell transport once, then verify
         // every full native selector in this same Snapshot. Never claim an
@@ -360,7 +364,7 @@ public partial class EstimateView
                     !positions.Contains(delta.Target.Id) || !before.Graph.Cells.ContainsKey(delta.Target) ||
                     !changes.TryAdd(delta.Target,delta))return null;
                 var previous=fields.GetValueOrDefault(delta.Target.Id);
-                if((previous & mask)!=0 || previous!=0 && !writer.RequiresOwnedSummaryWorkJournalProof)return null;
+                if((previous & mask)!=0 || previous!=0 && !writer.RequiresOwnedSummaryWorkJournalProof && !groupVerified)return null;
                 fields[delta.Target.Id]=previous|mask;
             }
         }
@@ -397,7 +401,7 @@ public partial class EstimateView
                 !numbers.Numbers.TryGetValue((id,column),out var cell) || !cell.Value.Equals(delta.Before) || cell.FormulaEvidence.Value is not null ||
                 !native.TryGetValue((id,column),out var now) || !now.Value.Equals(delta.After) || now.FormulaEvidence.Value is not null ||
                 !SqlPlainPositionRead.SameIdentity(cell.Identity,now.Identity))return null;
-            if(row.NativeProcurementId is long key && (key<=0 || !procurement.TryAdd(key,id)))return null;
+            if(row.NativeProcurementId is long key && (key<=0 || !procurement.TryAdd(key,id) && procurement[key]!=id))return null;
             updatedNumbers[(id,column)]=now;
         }
         // Existing selected financial-root mapper, one bounded packed command

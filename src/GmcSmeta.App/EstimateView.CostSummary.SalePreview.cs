@@ -277,7 +277,7 @@ public partial class EstimateView
         private string PreviewText(string field, string fallback) => Prices?.GetValueOrDefault(field)?.Display.ForecastText ?? fallback;
         internal decimal? MarkupUnitCost { get; init; }
         public string PreviewMarkupText => VisibleBurst?.MarkupText ??
-            Prices?.Values.FirstOrDefault(k => k.Display.HasForecast && k.Markup is not null)?.Markup ??
+            Prices?.Values.LastOrDefault(k => k.Display.HasForecast && k.Markup is not null)?.Markup ??
             AggregateLeafRates?.MarkupText ?? MarkupText;
         public string PreviewSupplierText => PreviewText("supplier", SupplierText);
         // Inspect the retained originating token's own projection independently of the

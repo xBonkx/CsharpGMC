@@ -167,6 +167,91 @@ public partial class EstimateView
         return true;
     }
 
+    // Re-mount the already calculated canonical parent after an observed
+    // cost-tab visit. Borrow its exact changed row values; no second fold or
+    // write token. Subsequent distinct KP edits extend the SAME accumulator.
+    private bool TryPublishReturnedFinancialParent()
+    {
+        if(_financialRootPassive is not {Active:true,Sealed:true,ReturningParent:{} image,Prefix:{} first} cross ||
+            _visibleEstimateMode!="estimate" || !EstimateTablePanel.IsVisible || !cross.Current ||
+            !RootSaleOwner(cross.Burst.Document) || CurrentMoneyRowIndex is not {} index ||
+            !CrossFinancialReservationPrefix(cross.Burst,first,cross.Target.Mode) ||
+            cross.Burst.FinancialReservations is not {} tickets || tickets.Count!=image.Count ||
+            !ReferenceEquals(image.Last,tickets[^1]) || !ReferenceEquals(image.Parent.Source,cross.Burst.Document) ||
+            _cellMoneyEdits is not [{FinancialReservation:{} initial}] || !ReferenceEquals(initial,first))return false;
+        var rows=new List<(EditableEstimateRow Row,EstimateRow Before,EstimateRow After)>();
+        foreach(var ticket in tickets)
+        {
+            if(IsFinancialPlanningField(ticket.Field))continue; // internal work rates are not KP contractual work_price
+            if(ticket.Position is <=0 or >int.MaxValue ||
+                !image.Parent.TryPosition((int)ticket.Position,out var before,out var after) ||
+                index.MountedPosition((int)ticket.Position) is not {} row || !ReferenceEquals(row.Source,before) ||
+                row.IsVirtual || row.IsGroup || row.IsSub || row.IsSystem || row.IsAreaSummary || row.OutOfKp ||
+                !CrossFinancialAmountMatches(ticket.Before.Quantity,before.Qty,true) ||
+                !CrossFinancialAmountMatches(ticket.Before.Sale.Price,before.Price,true))return false;
+            if(ReferenceEquals(ticket,first))
+            {
+                if(ticket.Change.Desired.Value is not double desired || !row.OwnsRootNumberPreview(ticket.Field,Money.FromDouble(desired)))
+                    return false;
+                continue;
+            }
+            if(!row.UneditedRootMoney)return false;
+            if(ticket.Field=="purchase_price")
+            {
+                if(!CrossFinancialAmountMatches(ticket.Before.Plan.Price,before.PurchasePrice,false) ||
+                    !ticket.Change.Expected.Equals(ticket.Before.Plan.Price) ||
+                    !ticket.Change.Desired.Equals(ticket.After.Plan.Price) ||
+                    ticket.Change.Desired.Value is not (null or double))return false;
+                after=after with {PurchasePrice=ticket.Change.Desired.Value is double native?Money.FromDouble(native):null};
+            }
+            else if(!CrossFinancialAmountMatches(ticket.After.Quantity,after.Qty,true) ||
+                !CrossFinancialAmountMatches(ticket.After.Sale.Price,after.Price,true))return false;
+            rows.Add((row,before,after));
+        }
+        var burst=cross.Burst;
+        // The per-row borrowed paint keeps only the exact active owner and
+        // prefix boundary. Later distinct KP inputs cannot touch these IDs.
+        bool Current()=>ReferenceEquals(cross,_financialRootPassive) && cross.Active && cross.Sealed && cross.Visits.Current &&
+            (ReferenceEquals(cross.ReturningParent,image) || ReferenceEquals(cross.ReturnedParent,image)) &&
+            ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.Document,_estimate) &&
+            ReferenceEquals(burst.Cursor,_scopedCursor) && burst.Nonce==_scopedReadNonce && cross.Session==_scopedSession &&
+            _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && !_detached && !_serverConflict &&
+            _saveError is null && _scopedUnresolved is null &&
+            tickets.Count>=image.Count && ReferenceEquals(tickets[image.Count-1],image.Last);
+        try
+        {
+            foreach(var (row,before,after) in rows)
+            {
+                if(!Current() || !ReferenceEquals(row.Source,before))return false;
+                cross.ReturnedRows.Add(row.ShareCostPrice(null,()=>Current() && ReferenceEquals(row.Source,before),after));
+            }
+            if(!Current() || tickets.Count!=image.Count)return false;
+            // Keep the worker's immutable prefix and cancel any older hidden
+            // first-only generation. The publish path touches only affected
+            // sections and the existing contract footer.
+            ++_cellMoneyGeneration;
+            _cellMoneyCalculation.Cancel();
+            _cellMoneyReady=null;
+            _rootSaleMode=true;_rootSaleBurst=burst;_rootSaleMoney=image.Parent;_rootSalePublished=0;
+            _cellMoneyPreviewActive=true;
+            _cellMoneyEdits.AddRange(tickets.Skip(1).Where(t=>CrossFinancialAffectsParent(t.Field))
+                .Select(t=>new EstimateEditPreview.Edit((int)t.Position,t.Field,t.Input){FinancialReservation=t}));
+            burst.FinancialParentDeferred=false;
+            long generation=_cellMoneyGeneration;
+            if(!PublishRootSaleSections(image.Parent,generation) || generation!=_cellMoneyGeneration ||
+                _rootSalePublished!=image.Parent.Applied || !Current())return false;
+            cross.ReturnedParent=cross.ReturnedWriterParent=image;
+            StartupTrace.Mark("financial_root_cross_return_complete_parent");
+            return true;
+        }
+        catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);return false;}
+        finally
+        {
+            cross.ReturningParent=null;
+            if(!ReferenceEquals(cross.ReturnedParent,image))RetireReturnedFinancialParent(cross);
+        }
+    }
+
     private EstimateEditPreview.Edit? CaptureRootMoneyEdit(EstimateDocument snapshot,int rowId,string field,string input)
     {
         if(field is not ("qty" or "price")||!RootSaleOwner(snapshot)||

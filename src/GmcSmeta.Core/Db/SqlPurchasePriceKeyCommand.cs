@@ -1532,6 +1532,40 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         IEnumerable<long> displayedIds,IEnumerable<long> fullIds) =>
         IsIndependentSummaryNumericGroup && displayGroup!.MatchesOwnedSummaryNumericSelection(mode,system,name,unit,displayedIds,fullIds);
 
+    // Only independent absolute fields can share one immutable Summary
+    // selector. Opposite planning-work rates own different scalar keys;
+    // two material prices still contend on the physical formulas map.
+    internal bool CanComposeIndependentSummaryGroupWith(SqlPurchasePriceKeyCommand other) =>
+        IsIndependentSummaryNumericGroup && other.IsIndependentSummaryNumericGroup && Field!=other.Field &&
+        Intent.OperationId!=other.Intent.OperationId && Intent.ClientSessionId==other.Intent.ClientSessionId &&
+        Intent.ProtocolEpoch==other.Intent.ProtocolEpoch && FixtureNonce==other.FixtureNonce &&
+        displayGroup!.Evidence==other.displayGroup!.Evidence && originals.Length==other.originals.Length &&
+        !scope.ConflictsWith(other.scope) && originals.Select((o,i)=>
+            SqlPlainPositionRead.SameIdentity(o.Identity,other.originals[i].Identity)).All(x=>x);
+
+    // Reuse the exact same native cohort proof for projection and ordered
+    // readback. Different selectors may not silently overlap physical IDs.
+    internal static SqlPurchasePriceKeyCommand[][]? IndependentSummaryGroupCohorts(IEnumerable<SqlPurchasePriceKeyCommand> writers)
+    {
+        var cohorts=new Dictionary<SqlWriteExpectation,List<SqlPurchasePriceKeyCommand>>();
+        var ids=new HashSet<long>();
+        foreach(var writer in writers)
+        {
+            if(!writer.IsIndependentSummaryNumericGroup)return null;
+            if(cohorts.TryGetValue(writer.displayGroup!.Evidence,out var group))
+            {
+                if(group.Any(prior=>!writer.CanComposeIndependentSummaryGroupWith(prior)))return null;
+                group.Add(writer);
+            }
+            else
+            {
+                if(writer.PositionIds.Any(id=>!ids.Add(id)))return null;
+                cohorts.Add(writer.displayGroup.Evidence,[writer]);
+            }
+        }
+        return cohorts.Values.Select(g=>g.ToArray()).ToArray();
+    }
+
     // Group-only material originals are not writable KP cells. Verify their
     // native price/key and full selector without adding them to the KP map.
     internal bool MatchesSummaryMaterialPriceReadback(SqlConnection conn,SqlTransaction tx,SqlWriteReceipt receipt,

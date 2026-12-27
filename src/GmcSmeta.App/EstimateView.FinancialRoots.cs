@@ -51,7 +51,8 @@ public partial class EstimateView
     // joint postimage and its own exact native operand, never by tab selection.
     private bool FinancialRootAvailable(long id,string mode,ScopedFinancialBasis basis,string field) =>
         _visibleEstimateMode==mode && FinancialRootBasisCurrent(basis,mode) &&
-        (_financialRootPassive is null || CrossFinancialRootTargetAvailable(basis,id,field)) &&
+        (_financialRootPassive is null || CrossFinancialRootTargetAvailable(basis,id,field) ||
+            mode=="estimate" && ReturnedFinancialRootTargetAvailable(basis,id,field)) &&
         (_scopedCellBurst is not {} mixed || !HasFinancialRootNotes(mixed) ||
             mixed.CompanyRows!.SetEquals(mixed.LastFinancialReservation!.Keys.Concat(mixed.FinancialTextReservations!.Keys.Select(k=>k.Id))) &&
             (mixed.CompanyRows.Contains(id)!=true || ConfirmedCompanyRootFirst(mixed,id)?.Command.Adapter is SqlEstimateIdentityCommand)) &&
@@ -224,7 +225,8 @@ public partial class EstimateView
     private bool FinancialRootNoteAvailable(long id,string mode,ScopedFinancialBasis basis,SqlNoteWriteBaseline note) =>
         _visibleEstimateMode==mode && FinancialRootBasisCurrent(basis,mode) && _financialRootPassive is null &&
         _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true &&
-        (mode=="estimate" && note.Field=="note" || mode=="materials" && note.Field=="cost_note" &&
+        (mode=="estimate" && (note.Field=="note" || note.IsIndependentCompanyRootColor) ||
+            mode=="materials" && note.Field=="cost_note" &&
             _materialsFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true) &&
         (_scopedCellBurst is not {} held || (mode=="estimate"?held.CostTabOwner is null:held.CostTabOwner?.Invoke()==true) &&
             ReferenceEquals(held.FinancialRootBasis,basis) &&
@@ -312,7 +314,7 @@ public partial class EstimateView
                 text.CompanyFinancialRootTextAfter(source,own,_scopedSession,CompanyLabelBefore(burst,basis,source,a.Id))?.Id==a.Id &&
                 series.MatchesIdentityOriginal(basis.Original,source,a.Id,a.Field);
         if(burst.LastFinancialReservation?.ContainsKey(a.Id)==true || a.Command.Adapter is not SqlSchema32NoteCommand note ||
-            a.Field is not ("note" or "cost_note"))return false;
+            a.Field is not ("note" or "cost_note" or "cost_color"))return false;
         if(CompanyNoteLabelPrefix(burst,a.Id) is {} first)
             return _scopedEstimateIdentity is {} identity && FinancialNoteOriginals(burst).GetValueOrDefault(a.Id) is {} prior &&
                 series.OwnNoteAfterLabel(basis.Original,identity,note,own,prior,(SqlEstimateIdentityCommand)first.Command.Adapter,
@@ -417,6 +419,11 @@ public partial class EstimateView
         // An observed move retires editor/paint admission, NOT the already
         // accepted native reservations. Source grid/basis remains pinned.
         internal bool Sealed;
+        internal CrossFinancialParentImage? ReturningParent,ReturnedParent;
+        // A successful parent publication may authorize new KP reservations.
+        // Keep its exact prefix boundary even after the visible paint retires.
+        internal CrossFinancialParentImage? ReturnedWriterParent;
+        internal List<Action> ReturnedRows {get;}=new();
         internal FinancialReservation? Prefix;
         internal Func<bool>? TargetWriterOwner;
     }
@@ -549,7 +556,11 @@ public partial class EstimateView
             bool Owner()=>PassiveFinancialWriterCurrent(burst) && ReferenceEquals(metadata,_doc) &&
                 session==_scopedSession &&
                 (burst.FinancialReservations?.Count==reservationCount ||
-                    state is {Active:true,Prefix:{} prefix,TargetWriterOwner:not null} &&
+                    state is {Active:true,Prefix:{} prefix} &&
+                    (state.TargetWriterOwner is not null ||
+                        state is {Sealed:true,ReturnedWriterParent:{} returned} &&
+                        burst.FinancialReservations is {} actual && actual.Count>=returned.Count &&
+                        ReferenceEquals(actual[returned.Count-1],returned.Last)) &&
                     CrossFinancialReservationPrefix(burst,prefix,target.Mode)) &&
                 ReferenceEquals(identity,_scopedEstimateIdentity) &&
                 ReferenceEquals(rows,EstimateGrid.ItemsSource) &&
@@ -566,7 +577,12 @@ public partial class EstimateView
         // AcceptedCostVisits will fence any unobserved/foreign transition.
         // Freeze the old editor before hiding it; its native source, receipt
         // prefix and every individual writer still have the same owner.
-        if(state.Active)state.Sealed=true;
+        if(state.Active)
+        {
+            if(mode=="estimate" && !state.Sealed)state.ReturningParent=CaptureReturnedFinancialParent(state);
+            if(_visibleEstimateMode=="estimate")RetireReturnedFinancialParent(state);
+            state.Sealed=true;
+        }
         _financialRootPassive=state;
         return finish;
     }
@@ -600,6 +616,50 @@ public partial class EstimateView
     private bool CrossFinancialRootModeCurrent(ScopedCellBurst burst,string mode) =>
         _financialRootPassive is {Active:true} cross && ReferenceEquals(cross.Burst,burst) &&
         ReferenceEquals(CrossFinancialRootOffer(mode,cross.Target.Basis),burst);
+
+    private CrossFinancialParentImage? CaptureReturnedFinancialParent(PassiveFinancialRoot cross)
+    {
+        if(cross.Paint?.Current()!=true || !cross.Current || cross.Prefix is not {} first ||
+            !CrossFinancialReservationPrefix(cross.Burst,first,cross.Target.Mode) ||
+            cross.Burst.FinancialReservations is not {} reservations)return null;
+        var image=cross.Burst.FinancialAcceptedParent;
+        if(reservations.Count==1 && TryFinancialRootParentProjection(cross.Burst,first) is {IsCompletedSuccessfully:true} task &&
+            task.Result is {} parent)image=new(parent,1,first);
+        return image is not null && image.Count==reservations.Count &&
+            ReferenceEquals(image.Last,reservations[^1]) && ReferenceEquals(image.Parent.Source,cross.Burst.Document) &&
+            image.Parent.Applied==reservations.Count(r=>CrossFinancialAffectsParent(r.Field))?image:null;
+    }
+
+    private bool ReturnedFinancialRootCurrent(PassiveFinancialRoot cross) =>
+        ReferenceEquals(cross,_financialRootPassive) && cross is {Active:true,Sealed:true,ReturnedParent:{ } image,Prefix:{} first} &&
+        _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && cross.Current && RootSaleOwner(cross.Burst.Document) &&
+        CrossFinancialReservationPrefix(cross.Burst,first,cross.Target.Mode) &&
+        cross.Burst.FinancialReservations is {} reservations && reservations.Count>=image.Count &&
+        ReferenceEquals(image.Last,reservations[image.Count-1]);
+
+    private bool ReturnedFinancialRootTargetAvailable(ScopedFinancialBasis tab,long id,string field) =>
+        _financialRootPassive is {} cross && ReturnedFinancialRootCurrent(cross) &&
+        ReferenceEquals(tab,cross.Burst.FinancialRootBasis) && cross.Burst.CompanyRows?.Contains(id)==false &&
+        field is ("qty" or "price" or "purchase_price");
+
+    private bool ReturnedFinancialRootScopeCurrent(ScopedFinancialBasis source,FinancialReservation ticket)
+    {
+        if(_visibleEstimateMode!="estimate" || _financialRootPassive?.ReturnedParent is null)return true;
+        return _financialRootPassive is {} cross && ReturnedFinancialRootTargetAvailable(source,ticket.Position,ticket.Field) &&
+            ticket.Previous is null && source.FinancialRoots is {} series &&
+            series.ReservationScope(source.Original,ticket) is {} scope &&
+            cross.Burst.FinancialReservations!.All(previous=>
+                series.ReservationScope(source.Original,previous) is {} prior && !prior.ConflictsWith(scope));
+    }
+
+    private static void RetireReturnedFinancialParent(PassiveFinancialRoot cross)
+    {
+        cross.ReturnedParent=null;
+        var rows=cross.ReturnedRows.ToArray();
+        cross.ReturnedRows.Clear();
+        foreach(var clear in rows)
+            try {clear();} catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
+    }
 
     private bool CrossFinancialSealedModeCurrent(ScopedCellBurst burst,string mode) =>
         _financialRootPassive is {Active:true,Sealed:true,Prefix:{} prefix} cross &&
@@ -669,6 +729,8 @@ public partial class EstimateView
         // Never keep a predicted joint image on screen after rejection or
         // unknown COMMIT. The ordinary authoritative reload owns recovery.
         cross.Active=false;
+        RetireReturnedFinancialParent(cross);
+        cross.ReturningParent=null;
         if(cross.Sealed || _visibleEstimateMode==cross.Target.Mode)
             if(FinancialRootPanel(_visibleEstimateMode) is {} panel)ShowFinancialRootPassiveCover(panel);
         var paint=cross.Paint;cross.Paint=null;
@@ -729,7 +791,8 @@ public partial class EstimateView
             _scopedEstimateIdentity is {} identity)
             return source.FinancialRoots!.TryProjectAfterConfirmedLabel(source.Original,identity,id,field,input,
                 first.Command,first.Completion.Result.ScopedResult,_scopedSession,out reservation);
-        return source.FinancialRoots!.TryProject(source.Original,id,field,input,prior,out reservation);
+        return source.FinancialRoots!.TryProject(source.Original,id,field,input,prior,out reservation) &&
+            reservation is not null && ReturnedFinancialRootScopeCurrent(source,reservation);
     }
 
     private bool FinancialRootReservationCurrent(ScopedFinancialBasis basis,long id,string field,string input,
@@ -738,6 +801,7 @@ public partial class EstimateView
         TryFinancialRootLatest(basis,id,out var prior) &&
         FinancialRootCommandBasis(basis) is {} source &&
         source.FinancialRoots?.OwnsReservation(source.Original,reservation,prior)==true &&
+        ReturnedFinancialRootScopeCurrent(source,reservation) &&
         (reservation.Label is null ? ConfirmedCompanyRootFirst(_scopedCellBurst,id)?.Command.Adapter is not SqlEstimateIdentityCommand :
             ConfirmedCompanyRootFirst(_scopedCellBurst,id) is {} first && _scopedEstimateIdentity is {} identity &&
             source.FinancialRoots.OwnsConfirmedLabel(reservation,source.Original,identity,first.Command,first.Completion.Result.ScopedResult,_scopedSession));
@@ -888,7 +952,7 @@ public partial class EstimateView
             return exact && SqlEstimateIdentityCommand.SameRootFinancialIdentityScopes(identity,first.Command,next,id,
                 pairLabel.Intent.Changes[0].Target.Field,labelFirst) && FinancialRootReadLeaseCurrent(burst);
         }
-        var textNext=field is "note" or "cost_note" or "name" or "unit";
+        var textNext=field is "note" or "cost_note" or "cost_color" or "name" or "unit";
         if(textNext && (latest.ContainsKey(id) || !ReferenceEquals(burst.FinancialTextReservations?.GetValueOrDefault((id,field)).Command,next) ||
             (next.Adapter is SqlEstimateIdentityCommand label?
                 _scopedEstimateIdentity is not {} source || !ReferenceEquals(label.Intent,next.Intent) ||

@@ -128,6 +128,7 @@ public partial class EstimateView
         internal object? FinancialRootOriginRows;
         internal long? FinancialRootOriginVisit;
         internal FinancialRootParentProof? FinancialParentProof;
+        internal CrossFinancialParentImage? FinancialAcceptedParent;
         internal bool FinancialParentDeferred;
         internal PassiveFinancialOffer? FinancialWarmOffer;
         // Exact immutable input evidence, NOT another worker/writer queue.
@@ -1045,8 +1046,9 @@ public partial class EstimateView
 
     private bool CanContinueInputReadback(long request,CancellationTokenSource read,ScopedCellBurst burst) =>
         burst.SummaryGroupLane is null && (_financialRootPassive is null || !ReferenceEquals(_financialRootPassive.Burst,burst) ||
-            _financialRootPassive is {Active:true} cross && burst.FinancialReservations is {Count:1} &&
-            CrossFinancialRootModeCurrent(burst,cross.Target.Mode)) &&
+            _financialRootPassive is {Active:true} cross &&
+            (burst.FinancialReservations is {Count:1} && CrossFinancialRootModeCurrent(burst,cross.Target.Mode) ||
+                ReturnedFinancialRootCurrent(cross))) &&
         _refreshing && ReferenceEquals(read,_reloadCancellation) && !read.IsCancellationRequested && _reloadGate.IsLatest(request) &&
         _saveAwaitingReadback && !_scopedWritePending && _scopedQueue is { Blocked:false } && ScopedQueuePending==0 &&
         !_estimateReadbackPublicationPending && !_reloadAfterAttach && _ownedDocumentActionAfterRead is null &&
@@ -2626,8 +2628,9 @@ public partial class EstimateView
     {
         if (_scopedCellBurst?.CrossNotesJoined==true) return false;
         if (_scopedCellBurst?.PurchasePair?.Projection?.MemberQuantity is not null) return false;
-        if (_scopedCellBurst is {} colorPrefix && HasDirectColorPrefix(colorPrefix) &&
-            !CanEditAfterDirectColor(colorPrefix,row,field)) return false;
+        if (_scopedCellBurst is {} colorPrefix &&
+            (HasDirectColorPrefix(colorPrefix) && !CanEditAfterDirectColor(colorPrefix,row,field) ||
+             HasCompanyColorReservation(colorPrefix) && !CanEditAfterCompanyColor(colorPrefix,row,field))) return false;
         // A worker still proving its group has no FIFO ticket: don't let another
         // cell reserve ahead of it. Once admitted, the normal burst gate below applies.
         if (FinancialRootEditorReady(row,field,out _) || field=="note" && FinancialRootNoteEditorReady(row,out _,out _) ||

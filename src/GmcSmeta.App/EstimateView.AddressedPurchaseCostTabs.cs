@@ -133,6 +133,9 @@ public partial class EstimateView
             {FinancialReservation=ticket});
     }
 
+    private sealed record CrossFinancialParentImage(EstimateDeletePreview.RootSaleProjection Parent,int Count,
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation Last);
+
     // Both cost tables advance the same display-only prefix. The view payload
     // contains their respective native projected sums, never writer originals.
     private sealed record CrossFinancialProjectionPrefix<TView>(TView View,
@@ -156,6 +159,9 @@ public partial class EstimateView
                 source.Burst.FinancialReservations is not {} tickets || tickets.Count!=after.Count ||
                 !ReferenceEquals(tickets[before.Count-1],before.Last) || !ReferenceEquals(tickets[^1],after.Last))return false;
             current=after;
+            // Keep the accepted canonical KP image, not another projection
+            // worker. A return can borrow it even while SQL preparation lags.
+            source.Burst.FinancialAcceptedParent=new(after.Parent,after.Count,after.Last);
             return true;
         }
     }

@@ -39,12 +39,13 @@ public sealed class SqlNoteWriteBaseline
     // KP root. It is not a quantity/price/cost-note admission.
     internal bool IsIndependentCompanyRootNote => Field=="note" && IsIndependentCompanyRootText;
     internal bool IsIndependentCompanyRootMaterialNote => Field=="cost_note" && IsIndependentCompanyRootText;
+    internal bool IsIndependentCompanyRootColor => Field=="cost_color" && IsIndependentCompanyRootText;
     // A direct ordinary Materials note belongs to its physical root ID,
     // not to the current label/catalog used for a displayed group selector.
     internal bool IsPhysicalMaterialRoot => this is { Schema32Fixture: true, Field: "cost_note",
         EstimateScalarOnly: false, ComponentNumeric: false, ParentId: null, StageSourceId: null, NoteOwner: null };
     private bool IsIndependentCompanyRootText => this is { Schema32Fixture: true, EstimateScalarOnly: true,
-        Field: "note" or "cost_note", ParentId: null, StageSourceId: null, ComponentNumeric: false,
+        Field: "note" or "cost_note" or "cost_color", ParentId: null, StageSourceId: null, ComponentNumeric: false,
         NoteOwner: { Schema32Fixture: true, Kind: "kp", CompanyId: > 0, Locked: false, StageOf: null,
             AgreementId: null, BaseContractId: null, Form: "" or "kp", AnnexNumber: "" } };
 

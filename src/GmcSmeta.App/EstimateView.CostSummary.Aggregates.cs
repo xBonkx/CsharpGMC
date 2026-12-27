@@ -27,6 +27,7 @@ public partial class EstimateView
         internal bool AwaitStandaloneGroup { get; init; }
         internal SqlWritePreparedCommand? DisplayWriter { get; init; }
         internal Func<bool>? FilteredSystemDisplayCurrent { get; init; }
+        internal (SqlPurchasePriceKeyCommand[] Writers,IReadOnlyDictionary<long,CostSummaryRow> Rows)? GroupCombined { get; init; }
         internal Task<SharedSaleFrame?>? EstimateSale { get; set; }
     }
     private static SummaryMoneyDraft DeferredSummaryText(Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?> resolve,
@@ -466,22 +467,28 @@ public partial class EstimateView
         foreach(var (row,label) in labels)
         {
             if(!current() || mounted?.Invoke(row)==false)return false;
-            cache.TryGetValue(row,out var previous);
-            if(!painted.Any(p=>ReferenceEquals(p,row)))painted.Add(row);
-            if(ReferenceEquals(previous,label))continue;
-            cache.Remove(row);
-            cache.Add(row,label);
-            // The same exact projected amounts may arrive first through the
-            // sparse editor and then through its background worker. Detached
-            // headers have separately cloned MemberIds; reference/record
-            // equality does not describe the money actually bound by XAML.
-            if(row.IsTotalRow || row.IsSystemHeader && row.SupplierGroupKey is null)
-            {
-                if(previous is null || !SameAggregateMoneyValues(previous,label))row.NotifyAggregateMoney();
-            }
-            else if(previous!=label)row.NotifyAggregateMoney();
+            ReplaceSummaryAggregateLabel(cache,painted,row,label);
         }
         return current();
+    }
+
+    private static void ReplaceSummaryAggregateLabel(ConditionalWeakTable<SummaryRow,SummaryRow> cache,
+        List<SummaryRow> painted,SummaryRow row,SummaryRow label)
+    {
+        cache.TryGetValue(row,out var previous);
+        if(!painted.Any(p=>ReferenceEquals(p,row)))painted.Add(row);
+        if(ReferenceEquals(previous,label))return;
+        cache.Remove(row);
+        cache.Add(row,label);
+        // The same exact projected amounts may arrive first through the
+        // sparse editor and then through its background worker. Detached
+        // headers have separately cloned MemberIds; reference/record
+        // equality does not describe the money actually bound by XAML.
+        if(row.IsTotalRow || row.IsSystemHeader && row.SupplierGroupKey is null)
+        {
+            if(previous is null || !SameAggregateMoneyValues(previous,label))row.NotifyAggregateMoney();
+        }
+        else if(previous!=label)row.NotifyAggregateMoney();
     }
 
     // These are exactly the source fields read by ShownMoney's XAML bindings
@@ -858,6 +865,7 @@ public partial class EstimateView
             if(groupWorkDrafts.Length!=0 && _scopedCellBurst is {SummaryGroupLane:{ } acceptedLane} acceptedGroups)
             {
                 var heldGroupCommands=acceptedGroups.Accepted.Select(a=>a.Command).ToArray();
+                groupWorkDrafts=heldGroupCommands.Select(w=>_summaryMoneyDrafts[w.Intent.OperationId]).ToArray();
                 series=heldGroupCommands;
                 seriesCurrent=()=>ReferenceEquals(acceptedGroups,_scopedCellBurst) && acceptedLane.Owner() &&
                     acceptedGroups.Accepted.Count==heldGroupCommands.Length && heldGroupCommands.Select((w,i)=>ReferenceEquals(w,acceptedGroups.Accepted[i].Command)).All(x=>x);
@@ -866,7 +874,21 @@ public partial class EstimateView
                 bool SameMembers, ContractTotals? Contract, IReadOnlySet<long>? OutsideFolded,IReadOnlySet<long>? GroupWorkLeaves)>(() =>
             {
                 var rowImages = new List<IReadOnlyDictionary<long, CostSummaryRow>>(combined);
-                foreach (var draft in singles)
+                if(groupWorkDrafts.Length!=0 && groupWorkDrafts.Length==singles.Length && combined.Length==0)
+                {
+                    var byWriter=groupWorkDrafts.ToDictionary(d=>(SqlPurchasePriceKeyCommand)d.DisplayWriter!.Adapter);
+                    if(SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(groupWorkDrafts.Select(d=>
+                        (SqlPurchasePriceKeyCommand)d.DisplayWriter!.Adapter)) is not {} cohorts)return default;
+                    foreach(var cohort in cohorts)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var last=byWriter[cohort[^1]];
+                        if(cohort.Length==1)rowImages.Add(last.Rows);
+                        else if(last.GroupCombined is {} joint && joint.Writers.SequenceEqual(cohort))rowImages.Add(joint.Rows);
+                        else return default; // a rejected/retired predecessor cannot survive in another draft's amounts
+                    }
+                }
+                else foreach (var draft in singles)
                 {
                     token.ThrowIfCancellationRequested();
                     var rows = draft.TextRows is null ? draft.Rows : draft.TextRows(token);
@@ -909,7 +931,8 @@ public partial class EstimateView
                                 !SqlServerCostSummary.UnsignedMaterialOwner(exactWriter,groupWorkContract))
                         {exactLeaves=false;break;}
                         if(!exact.Rows.Values.All(r=>r is {Id:>0,SystemId:>0,Kids:false,
-                            ProcurementIdentityKnown:true,ComponentCost:0m} && proved.Add(r.Id))) {exactLeaves=false;break;}
+                            ProcurementIdentityKnown:true,ComponentCost:0m})) {exactLeaves=false;break;}
+                        proved.UnionWith(exact.Rows.Keys);
                     }
                     if(exactLeaves && proved.SetEquals(touched))groupWorkLeaves=touched;
                 }

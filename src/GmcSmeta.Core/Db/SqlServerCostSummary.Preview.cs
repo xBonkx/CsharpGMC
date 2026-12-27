@@ -175,6 +175,20 @@ public static partial class SqlServerCostSummary
         return rows.ContainsKey(id) ? rows : null;
     }
 
+    // Group counterpart of the literal scalar composition. All edits own
+    // exactly the same selector and distinct native fields. Evaluate each
+    // physical row once from its frozen preimage, never sum rounded drafts.
+    internal static IReadOnlyDictionary<long,CostSummaryRow>? ComposeSummaryPriceInputs(CostSummaryData data,
+        IReadOnlyList<SqlPurchasePriceKeyCommand> writers)
+    {
+        if(writers.Count<2 || SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(writers) is not [var cohort])return null;
+        var ids=cohort[0].PositionIds.ToHashSet();
+        var plan=cohort.Any(w=>w.Field==SqlPositionNumericField.PurchasePrice);
+        var rows=PreparedMoneyRows(data,ids,cohort.SelectMany(w=>w.Intent.Changes).ToArray(),matchesSource:r=>
+            r is {Kids:false,ProcurementIdentityKnown:true,ComponentCost:0m} && (!plan || !r.Fact && r.FactPrice is null));
+        return rows.Count==ids.Count?rows:null;
+    }
+
     // Display evidence only. A work row has no supplier-picker witness. Its Summary
     // quantity comes from the plain-root query excluding purchases, children, stages and acts.
     private readonly record struct RenameLeaf(long System, long Object, string? Name, string? Unit, string? Form, long? Catalog);

@@ -15,8 +15,9 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     internal bool RequireUnsignedColor { get; }
     // A standalone explicitly addressed root is not the palette's group selector.
     internal bool IsDirectOrdinaryColor => RequireUnsignedColor && !IsEstimateColorSelection && DisplayGroup is null &&
-        originals is [{ Schema32Fixture: true, EstimateScalarOnly: false, ComponentNumeric: false,
-            ParentId: null, StageSourceId: null, Field: "cost_color" }];
+        originals is [{ Schema32Fixture: true, ComponentNumeric: false,
+            ParentId: null, StageSourceId: null, Field: "cost_color" } color] &&
+        (!color.EstimateScalarOnly || color.IsIndependentCompanyRootColor);
     public const string CommandKind = "position_notes";
     private readonly SqlNoteWriteBaseline[] originals;
     public string Kind { get; }
@@ -187,8 +188,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     // intent, synthetic operation ID or receipt just to open the next editor.
     internal static SqlWriteScopePlan IndependentCompanyNoteScope(SqlNoteWriteBaseline original)
     {
-        if(!original.IsIndependentCompanyRootNote && !original.IsIndependentCompanyRootMaterialNote)
-            throw new SqlWriteDependencyException("Exact independent company note required.");
+        if(!original.IsIndependentCompanyRootNote && !original.IsIndependentCompanyRootMaterialNote && !original.IsIndependentCompanyRootColor)
+            throw new SqlWriteDependencyException("Exact independent company text required.");
         return new(DomainScopes(original).Concat(original.Dependencies(requireInEstimate:true).Select(ReadScope)));
     }
 

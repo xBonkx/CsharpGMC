@@ -102,19 +102,29 @@ public partial class EstimateView
     {
         var linkedQty=linkedInput?.QuantitySeries;
         var mode = _visibleEstimateMode;
-        bool financialNote=financialField is "note" or "cost_note";
+        bool financialColor=financialField=="cost_color";
+        bool financialNote=financialField is "note" or "cost_note" || financialColor;
         bool financialLabel=financialField is "name" or "unit";
         bool nonMoney=financialNote || financialLabel;
         bool addressedLane=!nonMoney && (addressed is not null || addressedNote is not null);
         bool financialRoot=financialField is not null;
         var field=financialField ?? (linkedPrice is not null ? "price" : addressedNote is not null ? "note" : addressed is null ? "qty" : "purchase_price");
-        bool NoteReady()=>addressedNote is not null && basis is not null && !_refreshing &&
-            (mode=="estimate" ? row is EditableEstimateRow noteRow &&
-                FinancialRootNoteEditorReady(noteRow,out var noteBasis,out var noteOriginal) && ReferenceEquals(noteBasis,basis) &&
-                ReferenceEquals(noteOriginal,addressedNote) :
-                mode=="materials" && field=="cost_note" && row is MaterialsRow && costOwner?.Invoke()==true && costPreview is not null &&
+        bool NoteReady()
+        {
+            if(addressedNote is null || basis is null || _refreshing)return false;
+            if(mode=="estimate")
+            {
+                if(row is not EditableEstimateRow noteRow)return false;
+                ScopedFinancialBasis? noteBasis;
+                SqlNoteWriteBaseline? noteOriginal;
+                var ready=financialColor?FinancialRootColorEditorReady(noteRow,out noteBasis,out noteOriginal):
+                    FinancialRootNoteEditorReady(noteRow,out noteBasis,out noteOriginal);
+                return ready && ReferenceEquals(noteBasis,basis) && ReferenceEquals(noteOriginal,addressedNote);
+            }
+            return mode=="materials" && field=="cost_note" && row is MaterialsRow && costOwner?.Invoke()==true && costPreview is not null &&
                 _scopedMaterialsCells?.AdditionalText.TryGetValue((id,field),out var materialNote)==true &&
-                ReferenceEquals(materialNote,addressedNote) && FinancialRootNoteAvailable(id,mode,basis,addressedNote));
+                ReferenceEquals(materialNote,addressedNote) && FinancialRootNoteAvailable(id,mode,basis,addressedNote);
+        }
         bool LabelReady()=>financialText?.Adapter is SqlEstimateIdentityCommand text && basis is not null &&
             !_refreshing && _scopedEstimateIdentity is {} source && CompanyLabelCurrent(_scopedCellBurst,basis,source,id,field,text) &&
             (mode=="estimate"?row is EditableEstimateRow label &&
@@ -195,7 +205,8 @@ public partial class EstimateView
         Action<PendingCellOutcome>? preview;
         using(GridEditInteraction.MeasureInputPhase(grid,"company_queue_begin_preview"))
         preview = row is EditableEstimateRow kp
-            ? addressedNote is not null || financialLabel ? outcome =>
+            ? financialColor ? BeginScopedColorPreview(new HashSet<long>{id},input,kp) :
+              addressedNote is not null || financialLabel ? outcome =>
             {
                 if(outcome!=PendingCellOutcome.Rejected || !ReferenceEquals(doc,_estimate) || !Owner() || !_rows.Contains(kp))return;
                 if(addressedNote is not null && kp.Note==input)kp.Note=addressedNote.OriginalNote.Value as string??"";
@@ -245,7 +256,7 @@ public partial class EstimateView
             try
             {
                 var currentNote=CompanyNoteBefore(burst,commandBasis!,addressedNote!)??throw new SqlWriteDependencyException("Exact confirmed note identity required.");
-                var note=SqlSchema32NoteCommand.Create(nonce,currentNote,Guid.NewGuid(),session,input);
+                var note=SqlSchema32NoteCommand.Create(nonce,currentNote,Guid.NewGuid(),session,input,requireUnsignedColor:financialColor);
                 reservedNote=SqlWriteExecutor.Prepare(note.Intent,note);
                 if(!CanReserveCompanyNote(burst,commandBasis!,addressedNote!,reservedNote))
                     throw new SqlWriteDependencyException("Примечание больше не владеет исходной строкой.");

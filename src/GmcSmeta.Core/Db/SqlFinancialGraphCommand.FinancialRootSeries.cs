@@ -173,17 +173,21 @@ internal sealed partial class SqlFinancialGraphCommand
         // A note is intentionally absent from the graph. The separate scalar
         // writer keeps its actual owner-aware native identity, including catalog.
         internal bool MatchesNoteNative(SqlFinancialGraphOriginal original,long id,SqlNoteWriteBaseline note) =>
-            ReferenceEquals(basis,original) && (note.IsIndependentCompanyRootNote || note.IsIndependentCompanyRootMaterialNote) && note.NoteOwner==original.Identity &&
+            ReferenceEquals(basis,original) && (note.IsIndependentCompanyRootNote || note.IsIndependentCompanyRootMaterialNote ||
+                note.IsIndependentCompanyRootColor) && note.NoteOwner==original.Identity &&
             !original.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position,id,note.Field)) && roots.TryGetValue(id,out var root) &&
-            root.Row.ProcurementId is >0 && root.Row.Sale.Identity is {} native && note.PositionId==id && note.ContractId==native.ContractId &&
+            (root.Row.ProcurementId is >0 || note.IsIndependentCompanyRootColor) &&
+            root.Row.Sale.Identity is {} native && note.PositionId==id && note.ContractId==native.ContractId &&
             note.ObjectId==native.ObjectId && note.ProtocolEpoch==native.ProtocolEpoch && note.SystemId==native.SystemId &&
             note.Name.Equals(native.Name) && note.Unit.Equals(native.Unit) && note.CatalogId.Equals(native.CatalogId) && note.Form.Equals(native.Form);
 
         internal long? NoteTarget(SqlFinancialGraphOriginal original,SqlSchema32NoteCommand note,
-            IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes)=>SqlFinancialGraphCommand.NoteTarget(original,note,notes,MatchesNoteNative,note.IsSingleMaterialNote?"cost_note":"note");
+            IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes)=>SqlFinancialGraphCommand.NoteTarget(original,note,notes,MatchesNoteNative,
+                note.IsDirectEstimateColor?"cost_color":note.IsSingleMaterialNote?"cost_note":"note");
 
         internal SqlWriteAppliedChange? OwnNote(SqlFinancialGraphOriginal original,SqlSchema32NoteCommand note,SqlWriteReceipt own,
-            Guid session,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes)=>SqlFinancialGraphCommand.OwnNote(original,note,own,session,notes,MatchesNoteNative,note.IsSingleMaterialNote?"cost_note":"note");
+            Guid session,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes)=>SqlFinancialGraphCommand.OwnNote(original,note,own,session,notes,MatchesNoteNative,
+                note.IsDirectEstimateColor?"cost_color":note.IsSingleMaterialNote?"cost_note":"note");
 
         // A confirmed company label can advance ONLY the note's original
         // identity. The numeric/raw-map/procurement proof remains the original

@@ -192,6 +192,13 @@ public static partial class EstimateDeletePreview
             }
         }
 
+        internal bool TryPosition(int id,out EstimateRow original,out EstimateRow current)
+        {
+            original=current=null!;
+            if(!positions.TryGetValue(id,out var slot))return false;
+            original=Source.Rows[slot.Row];current=rows[slot.Row];return true;
+        }
+
         internal bool TrySection(int id,out EstimateRow original,out EstimateRow current)
         {
             original=current=null!;

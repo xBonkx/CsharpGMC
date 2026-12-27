@@ -378,6 +378,10 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             NotifySharedPrice(display);
         };
     }
+    internal bool UneditedRootMoney => _dirtyText==DirtyText.None && _sharedPrice is null &&
+        _pricePreview?.Current is null && _numericPreviews?.Values.Any(v=>v.Current is not null)!=true &&
+        !IsAmountPending && !_editAmountPending && !_editSectionAmount.HasValue;
+
     internal bool OwnsBorrowedPurchaseToken(PendingCellDisplay.Edit token) =>
         Borrowed is {Sale:null,Token:{} owned} && ReferenceEquals(token,owned);
 

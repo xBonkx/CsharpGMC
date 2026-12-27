@@ -86,7 +86,7 @@ public sealed record SqlWriteFeedPage
         bool singleMaterialNote = false, IReadOnlyList<SqlTotalsArticle>? articles = null, bool percentHeader = false,
         bool exactFifo = false,IReadOnlySet<SqlWriteTarget>? ownedQtyMaps=null,IReadOnlySet<SqlWriteTarget>? ownedPriceMaps=null,
         IReadOnlyList<SqlWriteReceipt>? ownedMaterialNoteReceipts=null,IReadOnlyList<SqlWriteReceipt>? ownedIdentityTextReceipts=null,
-        bool sameRootIdentityPair=false)
+        bool sameRootIdentityPair=false,IReadOnlyList<SqlWriteReceipt>? ownedEstimateColorReceipts=null)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count ||
@@ -105,13 +105,13 @@ public sealed record SqlWriteFeedPage
         var costNote = singleMaterialNote && receipts is [{ Changes: [{ Target: { Entity: SqlWriteEntity.Position, Field: "cost_note" } }] }];
         // A mixed material-note slot requires a typed singleton receipt from
         // the exact FIFO, not just a recognized field name in the journal.
-        if(sameRootIdentityPair && ownedIdentityTextReceipts is not {Count:1})return false;
+        if(sameRootIdentityPair && (ownedIdentityTextReceipts is not {Count:1} || ownedEstimateColorReceipts is not null))return false;
         HashSet<SqlWriteReceipt>? typedText=null;
-        if(ownedMaterialNoteReceipts is not null || ownedIdentityTextReceipts is not null)
+        if(ownedMaterialNoteReceipts is not null || ownedIdentityTextReceipts is not null || ownedEstimateColorReceipts is not null)
         {
             if(!exactFifo || articles is not null || singleMaterialNote)return false;
             typedText=new();var textRoots=new HashSet<long>();
-            bool AddTyped(IReadOnlyList<SqlWriteReceipt>? values,bool identity)
+            bool AddTyped(IReadOnlyList<SqlWriteReceipt>? values,bool identity,string? scalar=null)
             {
                 if(values is null)return true;
                 if(values.Count==0)return false;
@@ -119,13 +119,16 @@ public sealed record SqlWriteFeedPage
                 {
                     if((text.GeneratedIdentity is not null)!=identity || text.Changes is not [var delta] ||
                         delta.Target.Entity!=SqlWriteEntity.Position ||
-                        (identity?delta.Target.Field is not ("name" or "unit"):delta.Target.Field!="cost_note") ||
+                        (identity?delta.Target.Field is not ("name" or "unit"):delta.Target.Field!=scalar) ||
                         delta.Before.Equals(delta.After) || !typedText!.Add(text) || !receipts.Contains(text) ||
                         !textRoots.Add(delta.Target.Id) && !sameRootIdentityPair)return false;
                 }
                 return true;
             }
-            if(!AddTyped(ownedIdentityTextReceipts,true) || !AddTyped(ownedMaterialNoteReceipts,false))return false;
+            // The caller supplies only the already verified singleton
+            // company color receipt; no general palette/identity feed grant.
+            if(!AddTyped(ownedIdentityTextReceipts,true) || !AddTyped(ownedMaterialNoteReceipts,false,"cost_note") ||
+                !AddTyped(ownedEstimateColorReceipts,false,"cost_color"))return false;
             if(sameRootIdentityPair)
             {
                 // A verified, isolated two-receipt pair, never arbitrary

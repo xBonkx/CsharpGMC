@@ -6,7 +6,31 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private static bool HasDirectColorPrefix(ScopedCellBurst burst) =>
+        burst.FinancialRootBasis is null &&
         burst.Accepted.FirstOrDefault()?.Command.Adapter is SqlSchema32NoteCommand { IsDirectEstimateColor: true };
+
+    private static bool HasCompanyColorReservation(ScopedCellBurst burst) =>
+        burst.FinancialRootBasis is not null && burst.FinancialTextReservations?.Keys.Any(k=>k.Field=="cost_color")==true;
+
+    private bool CanEditAfterCompanyColor(ScopedCellBurst burst, EditableEstimateRow row,string? field) =>
+        PhysicalRootMoneyView && _visibleEstimateMode=="estimate" && field is ("qty" or "price") &&
+        row is { IsVirtual:false, IsSystem:false, IsGroup:false, IsSub:false,
+            IsAreaSummary:false, OutOfKp:false, Source.ParentPositionId:null } &&
+        ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) &&
+        burst.FinancialTextReservations?.ContainsKey(((long)row.Id,"cost_color"))!=true;
+
+    private bool FinancialRootColorEditorReady(EditableEstimateRow row,out ScopedFinancialBasis? basis,out SqlNoteWriteBaseline? color)
+    {
+        basis=_scopedEstimateFinancial;color=null;
+        return basis is not null && PhysicalRootMoneyView && EstimateTablePanel.IsVisible &&
+            row is {IsVirtual:false,IsSystem:false,IsGroup:false,IsSub:false,IsAreaSummary:false,OutOfKp:false,
+                Source.ParentPositionId:null} &&
+            ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) &&
+            _scopedCells?.AdditionalText.TryGetValue((row.Id,"cost_color"),out color)==true &&
+            color.IsIndependentCompanyRootColor && color.NoteOwner==basis.Original.Identity &&
+            RowColorPalette.Normalize(row.Source.CostColor)==RowColorPalette.Normalize(color.OriginalNote.Value as string) &&
+            FinancialRootNoteAvailable(row.Id,"estimate",basis,color);
+    }
 
     private bool CanEditAfterDirectColor(ScopedCellBurst burst, EditableEstimateRow row, string? field) =>
         PhysicalRootMoneyView && _visibleEstimateMode=="estimate" &&
@@ -15,24 +39,36 @@ public partial class EstimateView
         ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) &&
         IndependentRootCandidate(burst,row.Id,field,"estimate");
 
-    // A one-row plain palette click can reserve its own existing text ticket
-    // immediately. Larger selections, synthetic groups, legal/link owners
-    // and unsupported native colors retain the exclusive palette path.
+    // A one-row palette click reserves its actual independent owner.
+    // Company roots share the financial text lane; larger selections,
+    // groups, linked and unsupported roots keep the exclusive palette.
     private bool TryQueueOrdinaryPhysicalColor(EstimateDocument snapshot, SqlNoteWriteBaseline[] rows, string color,
         IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds, Func<bool> current, Func<bool> targetsCurrent)
     {
         if (rows is not [var prior] || groupKeys.Count!=0 || systemIds.Count!=0 ||
-            !PhysicalRootMoneyView || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null ||
+            !PhysicalRootMoneyView || !OrdinaryEstimateMoneyOwner ||
             !ReferenceEquals(snapshot,_estimate) || _scopedCursor is not { IsPartial:false } cursor ||
             _scopedReadNonce is not {} nonce || _scopedEstimateIdentity is not {} identity ||
             !ReferenceEquals(cursor,_scopedIdentityCursor) || _scopedCellBurst is not null ||
-            prior is not { Schema32Fixture:true, EstimateScalarOnly:false, ParentId:null, StageSourceId:null, Field:"cost_color" } ||
+            prior is not { Schema32Fixture:true, ParentId:null, StageSourceId:null, Field:"cost_color" } ||
             prior.PositionId is <=0 or >int.MaxValue ||
             RowViewIndex.MountedPosition((int)prior.PositionId) is not { IsVirtual:false, IsSystem:false, IsSub:false,
                 IsAreaSummary:false, OutOfKp:false, Source.ParentPositionId:null } row ||
-            !SqlEstimateIdentityCommand.MatchesPlainRootNote(identity,prior,allowDirectColor:true) ||
             prior.DesiredFromInput(color).Equals(prior.OriginalNote))
             return false;
+
+        if (_doc.CompanyId is >0)
+        {
+            if (!FinancialRootColorEditorReady(row,out var basis,out var companyColor) ||
+                !ReferenceEquals(prior,companyColor))return false;
+            if (!current() || !targetsCurrent() ||
+                !QueueCompanyRow(row,prior.PositionId,row.Source.Name,color,basis,null,
+                    addressedNote:prior,financialField:"cost_color",financialEditorCurrent:targetsCurrent))
+                throw new SqlWriteDependencyException("Изменился исходный цвет позиции организации. Запись не отправлена.");
+            return true;
+        }
+        if (_doc.CompanyId is not null || prior.EstimateScalarOnly ||
+            !SqlEstimateIdentityCommand.MatchesPlainRootNote(identity,prior,allowDirectColor:true))return false;
         var command=SqlSchema32NoteCommand.Create(nonce,prior,Guid.NewGuid(),_scopedSession,color,requireUnsignedColor:true);
         var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
         if (!command.IsDirectEstimateColor || !current() || !targetsCurrent() ||

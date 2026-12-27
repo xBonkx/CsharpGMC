@@ -1152,13 +1152,26 @@ public partial class EstimateView : UserControl
         }
         if(passive)
         {
-            if(mode=="estimate" && !coverFinancial)
+            if(mode=="estimate")
             {
-                HideFinancialRootPassiveCover();
-                ResumeHiddenFinancialRootProjection();
+                if(TryPublishReturnedFinancialParent())
+                {
+                    HideFinancialRootPassiveCover();
+                    TotalsFooterPanel.Visibility=_isContract?Visibility.Collapsed:Visibility.Visible;
+                }
+                else
+                {
+                    if(_financialRootPassive is {} cross)cross.ReturningParent=null;
+                    if(!coverFinancial)
+                    {
+                        HideFinancialRootPassiveCover();
+                        ResumeHiddenFinancialRootProjection();
+                    }
+                    else TotalsFooterPanel.Visibility=Visibility.Collapsed;
+                }
             }
             else if(_financialRootPassive?.Sealed!=true)TryStartFinancialRootCrossPaint();
-            return; // covered until the existing target projection proves the exact source image
+            return; // unproved destination stays covered until authoritative publication
         }
         if(PassiveFinancialCovered(mode))return;
         if (accepted is not null)
@@ -1244,6 +1257,7 @@ public partial class EstimateView : UserControl
         _financialRootPassive=null;
         HideFinancialRootPassiveCover();
         if(cross?.Paint is {} paint) NotifyPendingCellOutcome(paint.Complete,PendingCellOutcome.Confirmed);
+        if(cross is not null)RetireReturnedFinancialParent(cross);
         if(cross?.Sealed==true)
         {
             if(_visibleEstimateMode=="estimate" && !_isContract)TotalsFooterPanel.Visibility=Visibility.Visible;

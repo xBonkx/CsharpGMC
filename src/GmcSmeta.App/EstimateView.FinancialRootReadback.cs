@@ -82,7 +82,8 @@ public partial class EstimateView
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
         Guid session,CancellationToken token,SqlFinancialGraphOriginal? forwardBasis=null,
         IReadOnlyList<SqlWriteReceipt>? verifiedWindow=null,IReadOnlySet<long>? noteRoots=null,
-        IReadOnlyList<SqlWriteReceipt>? materialNotes=null,SqlFinancialGraphOriginal? retainedWorkHistoryBasis=null)
+        IReadOnlyList<SqlWriteReceipt>? materialNotes=null,SqlFinancialGraphOriginal? retainedWorkHistoryBasis=null,
+        IReadOnlyList<SqlWriteReceipt>? colorReceipts=null)
     {
         var receiptWindow=verifiedWindow??writes.Select(w=>w.Receipt).ToArray();
         if(receiptWindow.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || writes.Count==0 && verifiedWindow is null || session==Guid.Empty ||
@@ -113,7 +114,8 @@ public partial class EstimateView
         // actual own receipt order, fingerprints, targets and disjointness.
         var qtyMaps=values.Values.Where(v=>v.Target.Field=="qty")
             .Select(v=>new SqlWriteTarget(SqlWriteEntity.Position,v.Target.Id,"formulas")).ToHashSet();
-        if(!page.ProvesCellWrites(floor,receiptWindow,exactFifo:true,ownedQtyMaps:qtyMaps,ownedMaterialNoteReceipts:materialNotes))
+        if(!page.ProvesCellWrites(floor,receiptWindow,exactFifo:true,ownedQtyMaps:qtyMaps,
+            ownedMaterialNoteReceipts:materialNotes,ownedEstimateColorReceipts:colorReceipts))
         {
             if(page.Notifications.Count<=receiptWindow.Count)return null;
             int own=0;long previous=floor.Version;
@@ -265,7 +267,11 @@ public partial class EstimateView
         if(prior is null || !ReferenceEquals(prior.Cursor,floor) || !ReferenceEquals(page.Cursor,cursor) ||
             !cursor.IsCompletedContinuationOf(floor) ||
             sparse is not {FinancialRootOriginal:{} first,Journal:null,Expense:null,HeaderOriginal:null,MixedTotals:null,LinkedPriceSeries:null} ||
-            sparse.Writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands || sparse.Writes.Any(w=>w.Adapter is not (SqlFinancialGraphCommand or SqlSchema32NoteCommand)) ||
+            sparse.Writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+            // The sparse numeric/note projector does not replace CostColor.
+            // Verify and publish a complete native Snapshot for color FIFO.
+            sparse.Writes.Any(w=>w.Adapter is SqlSchema32NoteCommand {IsDirectEstimateColor:true} ||
+                w.Adapter is not (SqlFinancialGraphCommand or SqlSchema32NoteCommand)) ||
             prior.Original is not {EstimateCells:true,SummaryLink:null} displayed ||
             displayed.Identity!=first.Identity || displayed.FixtureNonce!=nonce || first.FixtureNonce!=nonce ||
             displayed.Identity.ContractId!=contract || sparse.Document.ContractId!=contract || sparse.Document.Locked ||

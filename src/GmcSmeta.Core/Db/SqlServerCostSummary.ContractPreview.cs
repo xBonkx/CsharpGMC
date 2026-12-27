@@ -437,7 +437,7 @@ public static partial class SqlServerCostSummary
         var groupSeries=summary is not null && fifo is {Count:>=1 and <=SqlWriteQueueMode.MaxPendingCommands} && fifo.All(w=>
             w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} n && ReferenceEquals(w.Intent,n.Intent)) &&
             DisjointMaterialScopes(fifo,new(new(SqlWriteEntity.Contract,estimate.ContractId,"kind"),SqlWriteValue.From("kp"))) &&
-            fifo.SelectMany(w=>((SqlPurchasePriceKeyCommand)w.Adapter).PositionIds).GroupBy(id=>id).All(g=>g.Count()==1)
+            SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(fifo.Select(w=>(SqlPurchasePriceKeyCommand)w.Adapter)) is not null
             ? fifo.ToDictionary<SqlWritePreparedCommand,IReadOnlyList<SqlWriteChange>,SqlWritePreparedCommand>(
                 w=>w.Intent.Changes,w=>w,ReferenceEqualityComparer.Instance):null;
         var formulas = new Dictionary<long,(SqlWritePreparedCommand Writer, SqlWriteChange Key, string Field)>();
