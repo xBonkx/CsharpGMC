@@ -31,6 +31,7 @@ internal static partial class RuntimePhysicalInputChecks
         var expectedDb=mode switch
         {
             "idle"=>"GmcSmetaPilot_TxMeasure_20261228AbsentIdle1",
+            "held" when new SqlConnectionStringBuilder(connection).InitialCatalog=="GmcSmetaPilot_TxMeasure_20261228AbsentHeld2"=>"GmcSmetaPilot_TxMeasure_20261228AbsentHeld2",
             "held"=>"GmcSmetaPilot_TxMeasure_20261228AbsentHeld1",
             _=>throw new InvalidOperationException("Absent identity mode must be idle or held.")
         };
