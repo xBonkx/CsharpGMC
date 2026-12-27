@@ -148,8 +148,8 @@ internal static class MaterialsGridAuditChecks
         Directory.CreateDirectory(TableColumnMenu.TestProfileDirectory);
         var panel=new EstimateMaterialsPanel();
         var grid=(DataGrid)panel.FindName("MaterialsGrid");
-        var window=new Window { Width=1140,Height=760,Content=panel,ShowActivated=false,ShowInTaskbar=false,
-            Left=-10000,Top=-10000,WindowStartupLocation=WindowStartupLocation.Manual };
+        var window=new Window { Width=860,Height=760,Content=panel,ShowActivated=false,ShowInTaskbar=false,
+            Left=20,Top=20,WindowStartupLocation=WindowStartupLocation.Manual };
         const string wideMoney="123 456 789 012 345 678 901,23";
         var rows=Enumerable.Range(1,2500).Select(i=>new EstimateView.MaterialsRow
         {
@@ -170,6 +170,8 @@ internal static class MaterialsGridAuditChecks
             var starViewport=viewer.ViewportWidth;
             var starExtent=viewer.ExtentWidth;
             var initialWidths=grid.Columns.Where(c=>c.Visibility==Visibility.Visible).ToDictionary(c=>c,c=>c.ActualWidth);
+            Console.WriteLine(FormattableString.Invariant(
+                $"MATERIALS_STAR_PIXEL_PREFLIGHT window={window.ActualWidth:F2} panel={panel.ActualWidth:F2} grid={grid.ActualWidth:F2} viewport={starViewport:F2} viewport_actual={viewport.ActualWidth:F2} extent={starExtent:F2} scrollable={viewer.ScrollableWidth:F2} hbar={viewer.ComputedHorizontalScrollBarVisibility} name={starPixels:F2}/{starWidth.UnitType} column_virtualization={grid.EnableColumnVirtualization} row_virtualization={grid.EnableRowVirtualization} visible_columns={initialWidths.Count} widths={string.Join(",",initialWidths.Select(p=>p.Key.Header+":"+p.Value.ToString("F2",System.Globalization.CultureInfo.InvariantCulture)))}"));
             Require(starWidth.IsStar&&starPixels>0&&starExtent>starViewport+100&&grid.EnableColumnVirtualization&&grid.EnableRowVirtualization,
                 "Experiment requires genuine horizontal overflow with the current star and virtualization enabled.");
             void Geometry(bool pixels)
