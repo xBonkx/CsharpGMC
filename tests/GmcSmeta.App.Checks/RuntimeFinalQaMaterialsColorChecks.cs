@@ -22,8 +22,9 @@ namespace GmcSmeta.App.Checks;
 internal static class RuntimeFinalQaMaterialsColorChecks
 {
     internal const string Flag="GMC_INPUT_FINALQA_MATERIALS_COLOR_ONLY";
-    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag) is "diagnostic" or "fixed";
+    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag) is "diagnostic" or "fixed" or "palette";
     private static bool FixedRequested=>Environment.GetEnvironmentVariable(Flag)=="fixed";
+    private static bool TwinRequested=>Environment.GetEnvironmentVariable(Flag)=="palette";
     // Distinct immutable, single-use baseline and fix fixtures. A/B were
     // consumed/retired and cannot be selected by this reviewed harness.
     private sealed record Fixture(string Database,string Deployment,Guid DatabaseGuid,Guid Epoch,string Marker);
@@ -31,20 +32,28 @@ internal static class RuntimeFinalQaMaterialsColorChecks
         Guid.Parse("54e37a6c-c44a-48bd-bae4-8bb7e6e1742b"),Guid.Parse("676e2400-a05d-475d-894c-1f07bf6c184f"),"finalQAMaterialsColorC-attempt.json");
     private static readonly Fixture FixedFixture=new("GmcSmetaPilot_Test_Dot_FinalQA_MaterialsColor_20261227D","a313ddaa9fcd44ecbb8736f5a7e00935",
         Guid.Parse("ee5075c5-0438-47ad-b317-ae5df81a2f11"),Guid.Parse("aeea6abe-f2f6-4f0b-a0cb-a951b4a04aa0"),"finalQAMaterialsColorD-attempt.json");
-    private static Fixture Reviewed=>FixedRequested?FixedFixture:DiagnosticFixture;
+    private static readonly Fixture PaletteFixture=new("GmcSmetaPilot_TxMeasure_20261228PaletteColor1","56e3011dff324be5b73f69a83976d6c5",
+        Guid.Parse("37fcd5d2-0595-4680-a9f8-841dea3e3a58"),Guid.Parse("3cffee80-9db8-43aa-9006-7aa0815d11e3"),"paletteColor1-attempt.json");
+    private static Fixture Reviewed=>TwinRequested?PaletteFixture:FixedRequested?FixedFixture:DiagnosticFixture;
     private static string Database=>Reviewed.Database;
     private static string Deployment=>Reviewed.Deployment;
     private static Guid DatabaseGuid=>Reviewed.DatabaseGuid;
     private static Guid Epoch=>Reviewed.Epoch;
-    private const int Document=27,ObjectId=2,Positions=2323,FilterSystem=1194;
-    private static string AttemptPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+    private static int Document=>TwinRequested?20066:27;
+    private static int ObjectId=>TwinRequested?10016:2;
+    private static int Positions=>TwinRequested?1248:2323;
+    private static int FilterSystem=>TwinRequested?32560:1194;
+    private const long TwinA=57957,TwinB=57973;
+    private static string AttemptPath=>TwinRequested?Path.Combine(Path.GetTempPath(),"GmcSmeta-Twin-Palette-"+DatabaseGuid.ToString("N")+".once"):
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "GMC_S01_Dot_20261225",Reviewed.Marker);
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("FINAL_QA_MATERIALS_COLOR: "+why);}
     internal static void RequireTarget(string catalog,Guid guid,string deployment,Guid epoch,int document)
     {
         Need(RunRequested&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&catalog==Database&&
-            guid==DatabaseGuid&&deployment==Deployment&&epoch==Epoch&&document==Document&&!File.Exists(AttemptPath),
+            guid==DatabaseGuid&&deployment==Deployment&&epoch==Epoch&&document==Document&&!File.Exists(AttemptPath)&&
+            (!TwinRequested||DatabaseGuid!=Guid.Empty&&Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"),
             "exact fresh supplied-backup company fixture required; never replay");
     }
     private static object? M(object? o,string name)=>o?.GetType().GetField(name,Members)?.GetValue(o)??o?.GetType().GetProperty(name,Members)?.GetValue(o);
@@ -85,14 +94,17 @@ internal static class RuntimeFinalQaMaterialsColorChecks
             writer.Write(false);
         });
         Need(colors.Count==Positions&&colors.Values.All(v=>v.Value is null or string)&&r.NextResult()&&r.Read()&&r.GetInt64(0)==baseline.Journal&&
-            !r.Read()&&!r.NextResult()&&roots.Count==848,"exact raw palette membership/journal differs");r.Close();tx.Commit();return new(baseline,colors,roots,digest);
+            !r.Read()&&!r.NextResult()&&roots.Count==(TwinRequested?431:848),"exact raw palette membership/journal differs");r.Close();tx.Commit();return new(baseline,colors,roots,digest);
     }
     internal static int Run(EstimateView page,string cs,string nonce,int document)
     {
         RequireTarget(new SqlConnectionStringBuilder(cs).InitialCatalog,Guid.Parse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID")!),
             Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")!,Guid.Parse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH")!),document);
+        var transport=new SqlConnectionStringBuilder(cs);
+        Need(!TwinRequested||transport.DataSource=="localhost"&&transport.IntegratedSecurity&&!transport.TrustServerCertificate&&SqlRuntimeAdmission.Active&&
+            SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"exact isolated Twin palette transport required");
         var before=Read(cs,nonce);var graph=before.Header.Graph;
-        Need(before.Header.Journal==0&&graph.Cells.Count==30830,"exact pristine native graph required");
+        Need(before.Header.Journal==0&&graph.Cells.Count==(TwinRequested?16599:30830),"exact pristine native graph required");
         object? S(string name)=>M(page,name);
         bool Failed()=>S("_serverConflict") is true||S("_saveError") is not null||S("_scopedUnresolved") is not null||page.HasCellRecovery;
         bool Ready()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress&&
@@ -104,16 +116,31 @@ internal static class RuntimeFinalQaMaterialsColorChecks
             ((IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)S(undo?"_scopedUndo":"_scopedRedo")!).ToArray();
         var session=(Guid)S("_scopedSession")!;
         Need(History().Length==0&&History(false).Length==0&&!Failed(),"fresh mounted history expected");
+        if(TwinRequested)
+        {
+            Wait("exact mounted Estimate opening",()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress&&
+                Equals(S("_visibleEstimateMode"),"estimate")&&S("_scopedCursor") is SqlWriteFeedCursor floor&&floor.IsSameCompletedCheckpoint(before.Header.Cursor)&&
+                S("_scopedEstimateIdentity") is SqlEstimateIdentityOriginal identity&&identity.Owner.ContractId==Document&&identity.Owner.ObjectId==ObjectId&&
+                identity.Owner.CompanyId==2&&identity.Nonce==nonce&&identity.Rows.Count==Positions);
+            Console.WriteLine($"FINAL_QA_MAT_COLOR_OWNER phase=estimate owner={Document} positions={Positions} checkpoint={before.Header.Cursor.Version} journal={before.Header.Journal}");
+        }
         ((RadioButton)page.FindName("MaterialsModeTab")).IsChecked=true;
         Wait("open current actual Materials",Ready);
         var panel=(FrameworkElement)((Border)page.FindName("MaterialsPanel")).Child;var grid=(DataGrid)panel.FindName("MaterialsGrid");
         var palette=(Button)panel.FindName("MaterialsColorButton");var filter=(ComboBox)panel.FindName("MaterialsSystemFilter");
         var orig=(CostMaterialsData)S("_materialsData")!;
+        if(TwinRequested)
+        {
+            Need(S("_scopedCursor") is SqlWriteFeedCursor floor&&floor.IsSameCompletedCheckpoint(before.Header.Cursor)&&
+                S("_scopedMaterialsCursor") is SqlWriteFeedCursor material&&material.IsSameCompletedCheckpoint(floor),"same exact Estimate/Materials opening checkpoint required");
+            Console.WriteLine($"FINAL_QA_MAT_COLOR_OWNER phase=materials owner={Document} checkpoint={before.Header.Cursor.Version} journal=0 same_owner_checkpoint=true");
+        }
         var nativeRoots=graph.Cells.Where(p=>p.Key.Entity==SqlWriteEntity.Position&&p.Key.Field=="parent_id"&&p.Value.Value is null).Select(p=>p.Key.Id).ToHashSet();
-        Need(nativeRoots.Count==848&&nativeRoots.SetEquals(before.Roots.Keys)&&nativeRoots.Count(id=>before.Colors[id].Value is null)==0&&
+        Need(nativeRoots.SetEquals(before.Roots.Keys),"raw root membership differs from entire graph");
+        if(!TwinRequested)Need(nativeRoots.Count==848&&nativeRoots.SetEquals(before.Roots.Keys)&&nativeRoots.Count(id=>before.Colors[id].Value is null)==0&&
             nativeRoots.Count(id=>before.Colors[id].Value is "")==843&&nativeRoots.Count(id=>before.Colors[id].Value is string {Length:>0})==5,"exact original raw root color distribution differs");
         var expectedNative=before.Roots.Values.Where(r=>r.SystemId==FilterSystem).OrderBy(r=>r.Id).ToArray();
-        Need(expectedNative.Select(n=>n.Id).SequenceEqual(Enumerable.Range(11822,7).Select(id=>(long)id))&&
+        if(!TwinRequested)Need(expectedNative.Select(n=>n.Id).SequenceEqual(Enumerable.Range(11822,7).Select(id=>(long)id))&&
             expectedNative.All(n=>!n.Work&&n.AreaSummary==(n.Id==11828)&&
             graph.Cells.Count(p=>p.Key.Entity==SqlWriteEntity.Position&&p.Key.Field=="parent_id"&&p.Value.MatchesNative(n.Id))==(n.Id==11828?4:0)&&
             before.Colors[n.Id].Value is ""&&n.StageSourceId is null&&n.Outside.MatchesNative(false)&&
@@ -123,6 +150,14 @@ internal static class RuntimeFinalQaMaterialsColorChecks
             graph.Cells[new(SqlWriteEntity.Position,n.Id,"out_of_kp")].Equals(n.Outside)&&
             n.Work==EstimateStatistics.IsWorkName(graph.Cells[new(SqlWriteEntity.Position,n.Id,"name")].Value as string??"")),
             "exact seven original native empty-color physical roots differ");
+        if(TwinRequested)
+            Need(new[]{TwinA,TwinB}.All(id=>before.Roots.TryGetValue(id,out var native)&&native is {Work:false,AreaSummary:false,StageSourceId:null}&&
+                native.SystemId==FilterSystem&&native.Outside.MatchesNative(false)&&before.Colors[id].Value is ""&&
+                graph.Cells[new(SqlWriteEntity.Position,id,"parent_id")].Value is null&&
+                graph.Cells[new(SqlWriteEntity.Position,id,"stage_src")].Value is null&&
+                graph.Cells[new(SqlWriteEntity.Position,id,"out_of_kp")].MatchesNative(false)&&
+                !graph.Cells.Any(p=>p.Key.Entity==SqlWriteEntity.Position&&p.Key.Field is ("parent_id" or "stage_src")&&p.Value.MatchesNative(id))),
+                "exact selected Twin native physical roots differ");
         var expectedPure=expectedNative.Where(n=>!n.Work&&!n.AreaSummary).Select(n=>n.Id).ToArray();
         Console.WriteLine($"FINAL_QA_MAT_COLOR_NATIVE filter={FilterSystem} roots={expectedNative.Length} pure={expectedPure.Length} shape=[{string.Join(",",expectedNative.Select(n=>$"{n.Id}:work={n.Work}:area={n.AreaSummary}"))}]");
         var selectedOption=filter.Items.Cast<object>().Single(o=>Equals(M(o,"Id"),(long)FilterSystem));
@@ -142,7 +177,7 @@ internal static class RuntimeFinalQaMaterialsColorChecks
             Equals(M(filter.SelectedItem,"Id"),(long)FilterSystem)&&((TextBox)panel.FindName("MaterialsSearch")).Text.Length==0&&
             ((ToggleButton)panel.FindName("MaterialsNoCostToggle")).IsChecked!=true&&((ToggleButton)panel.FindName("MaterialsNoPriceToggle")).IsChecked!=true,
             "unexpected additional Materials filter/mode or source changed; no action");
-        Need(dto.Select(p=>p.Id).SequenceEqual(expectedNative.Select(n=>n.Id))&&dto.Zip(expectedNative).All(pair=>
+        if(!TwinRequested)Need(dto.Select(p=>p.Id).SequenceEqual(expectedNative.Select(n=>n.Id))&&dto.Zip(expectedNative).All(pair=>
             pair.First.Work==pair.Second.Work&&pair.First.IsAreaSummary==pair.Second.AreaSummary&&pair.First.CostColor==""),
             "native/DTO root identity or canonical Work/Area flags differ; no action");
         // Kp build includes every native root, including the area parent;
@@ -151,13 +186,18 @@ internal static class RuntimeFinalQaMaterialsColorChecks
         var visibility=(MaterialsVisibleRows)S("_materialsVisibleRows")!;
         var canonical=visibility.CaptureFilterWork("",false,false,FilterSystem)(default).Rows;
         Need(MaterialsVisibleRows.SameReferences(actual,canonical),"actual filter differs from current canonical selector; no action");
-        Need(mounted.Select(p=>p.PositionId).SequenceEqual(expectedNative.Select(n=>n.Id))&&mounted.Zip(dto).All(pair=>
+        if(!TwinRequested)Need(mounted.Select(p=>p.PositionId).SequenceEqual(expectedNative.Select(n=>n.Id))&&mounted.Zip(dto).All(pair=>
             ReferenceEquals(pair.First.Source,pair.Second)&&pair.First.SystemId==FilterSystem&&pair.First.IsWork==pair.Second.Work&&
             pair.First.Source?.IsAreaSummary==pair.Second.IsAreaSummary),"canonical DTO/actual mounted root identity or type differs; no action");
-        Need(expectedPure.SequenceEqual(Enumerable.Range(11822,6).Select(id=>(long)id))&&roots.SequenceEqual(expectedPure)&&
+        if(!TwinRequested)Need(expectedPure.SequenceEqual(Enumerable.Range(11822,6).Select(id=>(long)id))&&roots.SequenceEqual(expectedPure)&&
             roots.Distinct().Count()==roots.Length&&roots.All(id=>before.Colors[id].Value is ""),
             "exact pure eligible native/DTO/actual root membership differs; no action");
-        long a=roots[0],b=roots[1];var colorA=before.Colors[a];var colorB=before.Colors[b];
+        if(TwinRequested)
+            Need(roots.Distinct().Count()==roots.Length&&new[]{TwinA,TwinB}.All(id=>roots.Contains(id)&&
+                mounted.SingleOrDefault(p=>p.PositionId==id) is {} view&&dto.SingleOrDefault(p=>p.Id==id) is {} native&&
+                ReferenceEquals(view.Source,native)&&native is {ParentId:null,Work:false,IsAreaSummary:false}&&
+                native.CostColor==(before.Colors[id].Value as string??"")),"selected Twin native/DTO/actual physical root membership differs");
+        long a=TwinRequested?TwinA:roots[0],b=TwinRequested?TwinB:roots[1];var colorA=before.Colors[a];var colorB=before.Colors[b];
         var swatch=RowColorPalette.Colors.First(c=>RowColorPalette.Normalize(colorA.Value as string)!=c.Hex);
         var desired=SqlWriteValue.From(swatch.Hex);
         // A/B are exact independent physical roots with all native and displayed
