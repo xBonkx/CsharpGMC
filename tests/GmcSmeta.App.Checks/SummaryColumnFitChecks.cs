@@ -402,7 +402,7 @@ internal static class SummaryColumnFitChecks
             }
             // dc9b052e9 intentionally persists only the named gripper target
             // (and priority), not the automatic widths redistributed by WPF.
-            string Identity(DataGridColumn c) => TableColumnMenu.GetStableId(target,c) is { Length: >0 } stable ? stable : c.SortMemberPath;
+            string Identity(DataGridColumn c) => TableColumnMenu.GetStableId(c) is { Length: >0 } stable ? stable : c.SortMemberPath;
             // TableColumnMenu.Initialize reserves occurrence suffixes in collection order.
             // Summary has a stable, named SortMemberPath for every persisted column.
             string Id(DataGrid target,DataGridColumn c)
