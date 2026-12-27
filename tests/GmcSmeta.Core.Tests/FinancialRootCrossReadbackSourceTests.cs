@@ -98,7 +98,7 @@ public sealed class FinancialRootCrossReadbackSourceTests
         var summary=AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
         var sumGate=summary.Split("CaptureCostCurrentLiteralPrice(ScopedSummaryInlineEdit edit,string input)")[1]
             .Split("private async Task SubmitScopedSummarySinglePriceAsync(")[0];
-        foreach(var guard in new[]{"edit.Field is not (\"m_uprice\" or \"m_ucost\")","edit.FinancialRoot is not null","edit.IsComplexGroup",
+        foreach(var guard in new[]{"edit.Field is not (\"m_uprice\" or \"m_ucost\" or \"qty\")","edit.FinancialRoot is not null","edit.IsComplexGroup",
             "!ScopedSummaryInlineAdmissionCurrent(edit)","!ScopedSummaryUnfiltered","_summarySalePreviewOwner is not null",
             "_summaryMoneyDrafts.Count!=0","_summaryPaintedGroups.Count!=0","!ReferenceEquals(cost,_scopedSummaryFinancial)",
             "ScopedSummarySingleSaleBasis(edit.Row,edit.Field,document)","ReferenceEquals(edit.SinglePlanOriginal,operand)",
