@@ -889,6 +889,60 @@ public sealed class SqlFinancialRootSeriesTests
     }
 
     [Fact]
+    public void NewerCostRolePreparesOneIndependentSaleAndRetainsOnlyItsOwnReceiptAcrossPeerInverse()
+    {
+        var (parent,operands)=Basis();var epoch=parent.Identity.ProtocolEpoch;
+        foreach(var id in operands.Keys.ToArray())operands[id]=operands[id] with {Quantity=V(8d)};
+        var aSession=Guid.NewGuid();var bSession=Guid.NewGuid();
+        var parentSeries=SqlFinancialGraphCommand.FinancialRootSeries.Capture(parent,operands)!;
+        var a=parentSeries.Prepare(parent,3,"price","18",Guid.NewGuid(),aSession);
+        var aUndo=a.CreateInverse(aSession,Confirm(a),Guid.NewGuid());
+        // Model a separate, complete cost Snapshot after A's own commit, not
+        // a graph advanced from B's stale parent by a display reservation.
+        var cost=parent with {EstimateCells=false,Graph=new(10,a.ExpectedGraph.Cells.ToDictionary(p=>p.Key,p=>p.Value))};
+        var costOperands=new Dictionary<long,SqlMaterialMarkupOriginal>(operands)
+        {
+            [3]=Operand(epoch,3,sale:18) with {Quantity=V(8d)}
+        };
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(cost,costOperands)!;
+        Assert.False(series.TryProject(parent,4,"price","23",null,out _));
+        Assert.False(series.TryProject(cost with {FixtureNonce=Guid.NewGuid().ToString("N")},4,"price","23",null,out _));
+        Assert.False(series.TryProject(cost,4,"price","=23",null,out _));
+        Assert.True(series.TryProject(cost,4,"price","23",null,out var ticket));
+        var b=series.Prepare(cost,ticket!,Guid.NewGuid(),bSession);
+        Assert.True(b.IsAddressedFinancialRoot);
+        Assert.Same(cost,b.Original);
+        Assert.False(b.PrepareScope(b.Intent).ConflictsWith(aUndo.PrepareScope(aUndo.Intent)));
+        Assert.DoesNotContain(b.PrepareScope(b.Intent).Requests,r=>r.Key==SqlWriteScopeKey.ForField(P(3,"price"))||
+            r.Key==new SqlWriteScopeKey(SqlWriteEntity.Position,3,SqlWriteScopeRole.Membership));
+        Assert.Throws<InvalidOperationException>(()=>b.CreateInverse(aSession,Confirm(b),Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(()=>b.CreateInverse(bSession,new SqlWriteExecutionResult(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+        // Full parent read includes the unrelated A inverse. Only B's own
+        // exact receipt/typed operand and range may establish B's postimage.
+        var actual=parent with {Graph=b.ExpectedGraph.ProjectCell(aUndo.Intent.Changes.Single(c=>c.Target==P(3,"price")))};
+        var last=new Dictionary<long,(SqlFinancialGraphCommand,SqlWriteReceipt)>{{4,(b,Receipt(b))}};
+        var native=new Dictionary<long,SqlMaterialMarkupOriginal>(costOperands);
+        native[3]=operands[3];native[4]=ticket!.After;
+        bool Verify(SqlFinancialGraphOriginal graph,SqlMaterialMarkupOriginal row,Guid session,bool ranges=true)
+        {
+            var current=new Dictionary<long,SqlMaterialMarkupOriginal>(native) {[4]=row};
+            return SqlFinancialGraphCommand.VerifyAddressedFinancialRootReceipts(graph,current,last,session,
+                roots=>ranges&&roots.SequenceEqual(new[]{(4L,(long?)504L)}));
+        }
+        Assert.True(Verify(actual,native[4],bSession));
+        Assert.False(Verify(actual,native[4],aSession));
+        Assert.False(Verify(actual,native[4],bSession,ranges:false));
+        Assert.False(Verify(actual,native[4] with {Fact=V(0d)},bSession));
+        Assert.False(Verify(actual,native[4] with {ProcurementId=999L},bSession));
+        Assert.False(Verify(actual,native[4] with {Quantity=V(9d)},bSession));
+        Assert.False(Verify(actual with {Identity=actual.Identity with {Locked=true}},native[4],bSession));
+        var inverse=b.CreateInverse(bSession,Confirm(b),Guid.NewGuid());
+        Assert.False(inverse.PrepareScope(inverse.Intent).ConflictsWith(aUndo.PrepareScope(aUndo.Intent)));
+        Assert.True(SqlLinkedFinancialGraph.Same(parent.Graph,
+            actual.Graph.ProjectCell(inverse.Intent.Changes.Single(c=>c.Target==P(4,"price")))));
+    }
+
+    [Fact]
     public void LiteralSaleHistoryAdvancesOnlyCurrentSelectedRootAndRefusesUnprovedCuts()
     {
         var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();

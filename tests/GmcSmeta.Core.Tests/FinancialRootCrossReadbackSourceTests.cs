@@ -56,6 +56,36 @@ public sealed class FinancialRootCrossReadbackSourceTests
     }
 
     [Fact]
+    public void NewerMountedMaterialsCutUsesOnlyExistingExclusiveSelectedSaleWriter()
+    {
+        var materials=AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        var gate=materials.Split("CaptureCostCurrentLiteralSale(ScopedMaterialsEditor editor,string input)")[1]
+            .Split("private async Task SubmitScopedMaterialsFinancialPriceAsync(")[0];
+        foreach(var guard in new[]{"editor.Field!=\"price\"","editor.FinancialRoot is not null","!ScopedEstimateReady(document)",
+            "_scopedWritePending","_scopedConfirmedReadback is not null","_scopedUnresolved is not null","_scopedCellBurst is not null",
+            "_inputReadback is not null","_materialsSalePreviews.Count!=0","editor.Session!=_scopedSession",
+            "editor.Cursor.Version<=owner.Version","!editor.Cursor.IsCompletedContinuationOf(owner)",
+            "ReferenceEquals(editor.ParentCursor,owner)","ReferenceEquals(editor.Cursor,_materialsFeedBasis)",
+            "_materialsFeedObserved?.IsSameCompletedCheckpoint(editor.Cursor)!=true","_materialsFeedKinds?.SetEquals(kinds)!=true",
+            "ReferenceEquals(_scopedIdentityCursor,owner)","cost.Original.Identity!=identity.Owner","cost.Original.SummaryLink is not null",
+            "HasChildren:false,HasFact:false","IsAreaSummary:false,Fact:null,NativeProcurementId:>0",
+            "ReferenceEquals(shown,source)","ReferenceEquals(markup.Cursor,editor.Cursor)","ReferenceEquals(operand,native)",
+            "operand.Fact.Value is not null","!MatchesScopedMaterialsMarkup(id,markup)",
+            "series.TryProject(cost.Original,id,\"price\",input,null,out var ticket)"}) Assert.Contains(guard,gate);
+        var submit=materials.Split("private async Task SubmitScopedMaterialsFinancialPriceAsync(")[1]
+            .Split("// One admission/target planner")[0];
+        Assert.Contains("selected=CaptureCostCurrentLiteralSale(editor,input)",submit);
+        Assert.Contains("ReferenceEquals(exact.Markup,_scopedMaterialsMarkup)",submit);
+        Assert.Contains("OwnsReservation(exactSale.Original,exact.Ticket,null)",submit);
+        Assert.Contains("FinancialRoots!.Prepare(editor.FinancialSale.Original,exact.Ticket,Guid.NewGuid(),session)",submit);
+        Assert.Contains("await SubmitScopedCellAsync(prepared",submit);
+        Assert.DoesNotContain("QueueFinancialRoot(",submit);
+        var reader=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("InvalidateSparseReadback(); // structural financial edit: full reload",reader);
+        Assert.Contains("ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,historyWindow",reader);
+    }
+
+    [Fact]
     public void LiteralSaleHistoryUsesTheSameExactMountedCostSelectedReader()
     {
         var cost=AppResourceSource.ReadSource("EstimateView.AddressedPurchaseCostReadback.cs");
