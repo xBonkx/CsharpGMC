@@ -148,7 +148,9 @@ public sealed class EstimateOpeningWholeRootProjectionTests
         Assert.Equal(2,branches.Length);
         var keyed=branches[0].Split("SELECT TOP (@rootLimit) pm.epoch",StringSplitOptions.None);
         Assert.Equal(2,keyed.Length);
-        string keysAndEdges=empty[0]+keyed[0],rows=keyed[1],fallback=branches[1];
+        var eligible=keyed[0].Split("INSERT INTO @openingEligibleKeys (id)",StringSplitOptions.None);
+        Assert.Equal(2,eligible.Length);
+        string keysAndEdges=empty[0]+eligible[0],guardedKeys=eligible[1],rows=keyed[1],fallback=branches[1];
         Assert.Contains("INSERT INTO @openingOwner (id,epoch)",owner);
         Assert.Contains("SELECT c.id,pm.epoch FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id",owner);
         Assert.Contains("FROM @openingOwner pm JOIN dbo.contracts c ON c.id=pm.id",fallback);
@@ -161,9 +163,16 @@ public sealed class EstimateOpeningWholeRootProjectionTests
         Assert.Contains("SELECT k.id FROM @openingRootKeys k INNER HASH JOIN dbo.positions ch ON ch.parent_id=k.id",keysAndEdges);
         Assert.Contains("SELECT k.id FROM @openingRootKeys k INNER HASH JOIN dbo.positions ch ON ch.stage_src=k.id",keysAndEdges);
         Assert.Contains("UNION",keysAndEdges);Assert.DoesNotContain("UNION ALL",keysAndEdges);
-        Assert.Contains("FROM @openingRootKeys k JOIN dbo.positions p ON p.id=k.id",rows);
-        Assert.Contains("JOIN @openingOwner pm ON pm.id=c.id",rows);
-        Assert.Contains("NOT EXISTS(SELECT 1 FROM @openingIncoming child WHERE child.id=p.id)",rows);
+        Assert.Contains("DECLARE @openingEligibleKeys TABLE (id bigint NOT NULL PRIMARY KEY CLUSTERED)",keysAndEdges);
+        Assert.Contains("SELECT p.id FROM @openingRootKeys k JOIN dbo.positions p ON p.id=k.id",guardedKeys);
+        Assert.Contains("JOIN @openingOwner pm ON pm.id=c.id",guardedKeys);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM @openingIncoming child WHERE child.id=p.id)",guardedKeys);
+        Assert.Contains("FROM @openingEligibleKeys k INNER LOOP JOIN dbo.positions p ON p.id=k.id",rows);
+        Assert.Contains("INNER LOOP JOIN dbo.systems sy ON sy.id=p.system_id",rows);
+        Assert.Contains("INNER LOOP JOIN dbo.contracts c ON c.id=sy.contract_id",rows);
+        Assert.Contains("INNER LOOP JOIN @openingOwner pm ON pm.id=c.id ORDER BY k.id;",rows);
+        Assert.DoesNotContain("p.formulas",guardedKeys);Assert.DoesNotContain("p.extra_json",guardedKeys);
+        Assert.DoesNotContain("NOT EXISTS",rows);Assert.DoesNotContain("HASH JOIN",rows);
         foreach(var invariant in new[]{SqlWriteProtocolAdmission.Fixture32SchemaPredicate,"agreement_migration_links","c.kind=N'kp'",
             "c.company_id IS NULL","c.form IN (N'',N'kp')","c.locked=0","gmc_kp_archived:","o.archived=0",SplitContractEdges})
         {
@@ -172,7 +181,8 @@ public sealed class EstimateOpeningWholeRootProjectionTests
         }
         foreach(var dependency in new[]{"dbo.act_lines al","dbo.shipment_lines sl","dbo.movements m","dbo.procurement pr"})
         {
-            Assert.Contains(dependency,rows);
+            Assert.Contains(dependency,guardedKeys);
+            Assert.DoesNotContain(dependency,rows);
             Assert.Contains(dependency,fallback);
             Assert.DoesNotContain(dependency,owner);
         }
