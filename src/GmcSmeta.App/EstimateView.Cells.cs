@@ -150,6 +150,52 @@ public partial class EstimateView
 
     private static bool IsEstimateTextField(string? field) => field is "note" or "basis" or "name" or "unit";
 
+    // An addressed note/plan reservation can exist before its immutable FIFO
+    // command is prepared. Cancelling a DIFFERENT, unsubmitted purchase draft
+    // must not invalidate that authoritative revision or discard its reservation.
+    private bool TryRestoreCancelledAddressedPurchaseDraft(DataGridCellEditEndingEventArgs e)
+    {
+        if(e.EditAction!=DataGridEditAction.Cancel || !ReferenceEquals(e.Column,PurchaseColumn) || _inlineStageColumns.Contains(e.Column) ||
+            e.Row.Item is not EditableEstimateRow {IsPendingInsert:false,IsTypeHeader:false,IsSystem:false,IsVirtual:false,IsGroup:false,
+                IsSub:false,IsAreaSummary:false,OutOfKp:false,UneditedRootMoney:true} row ||
+            _estimateTabDraft is not {Restore:null,Document:{Locked:false} document} draft ||
+            _scopedCellBurst is not {AddressedPurchaseLane:true,CompanyRows:{} roots} burst || roots.Count==0 ||
+            roots.Contains(row.Id) || burst.Pending.Any(p=>p.Id==row.Id) || burst.Accepted.Any(a=>a.Id==row.Id) ||
+            !AddressedPurchaseEditorReady(row,out var basis,out var proof) || basis is null || proof is null ||
+            GridEditInteraction.FindTextEditor(e.EditingElement) is not {} editor || editor.GetBindingExpression(TextBox.TextProperty) is not {} binding ||
+            binding.ParentBinding.Mode!=System.Windows.Data.BindingMode.TwoWay ||
+            binding.ParentBinding.UpdateSourceTrigger!=System.Windows.Data.UpdateSourceTrigger.Explicit ||
+            binding.ParentBinding.Path?.Path!=nameof(EditableEstimateRow.PurchaseText))return false;
+
+        var source=row.Source;
+        var original=EstimateVisualPolicy.Money(source.PurchasePrice);
+        var gridSource=EstimateGrid.ItemsSource;
+        bool Owner()=>ReferenceEquals(_estimateTabDraft,draft) && ReferenceEquals(draft.Row,row) && ReferenceEquals(draft.Column,e.Column) &&
+            ReferenceEquals(draft.Element,e.EditingElement) && ReferenceEquals(document,_estimate) && ReferenceEquals(draft.Cursor,_scopedCursor) &&
+            draft.Nonce==_scopedReadNonce && draft.Visit==_scopedEstimateVisit && ReferenceEquals(row.Source,source) &&
+            ReferenceEquals(gridSource,EstimateGrid.ItemsSource) && ReferenceEquals(EstimateGrid.ItemContainerGenerator.ItemFromContainer(e.Row),row) &&
+            ReferenceEquals(EstimateGrid.CurrentCell.Item,row) && ReferenceEquals(EstimateGrid.CurrentCell.Column,e.Column) &&
+            ReferenceEquals(GridEditInteraction.EditingCellContent(EstimateGrid),e.EditingElement) && ReferenceEquals(editor.DataContext,row) &&
+            ReferenceEquals(editor.GetBindingExpression(TextBox.TextProperty),binding);
+        bool Ready()=>Owner() && _visibleEstimateMode=="estimate" && EstimateTablePanel.IsLoaded && EstimateTablePanel.IsVisible &&
+            Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId,_objectId,this) &&
+            ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(roots,burst.CompanyRows) && !roots.Contains(row.Id) &&
+            !burst.Pending.Any(p=>p.Id==row.Id) && !burst.Accepted.Any(a=>a.Id==row.Id) && ScopedCellBurstCurrent(burst) &&
+            AddressedPurchaseEditorReady(row,out var currentBasis,out var currentProof) && ReferenceEquals(currentBasis,basis) &&
+            ReferenceEquals(currentProof,proof) && row.UneditedRootMoney && row.PurchaseText==original;
+
+        if(!Ready())return false;
+        binding.UpdateTarget(); // The Explicit source was never submitted. Restore this field only.
+        if(!Owner())return true; // Synchronous binding callbacks retired this exact editor; do not touch a replacement.
+        if(!Ready() || editor.Text!=original)return false;
+        _estimateTabDraft=null;
+        _scopedAreaEdit=null;
+        EndScopedTextEdit();
+        EndEstimateFormulaEdit();
+        StartupTrace.Mark("addressed_purchase_cancel_local_restored");
+        return true;
+    }
+
     private object? DisplayedTextOriginal(long id, string field)
     {
         if (field is "name" or "unit") return _scopedEstimateIdentity;
@@ -382,6 +428,7 @@ public partial class EstimateView
                 return;
             }
             if (TryRestoreCancelledScopedIdentityDraft(e)) return;
+            if (TryRestoreCancelledAddressedPurchaseDraft(e)) return;
             _scopedAreaEdit = null;
             EndScopedTextEdit();
             EndEstimateFormulaEdit();
