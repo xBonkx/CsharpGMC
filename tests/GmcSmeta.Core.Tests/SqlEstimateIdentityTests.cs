@@ -1057,7 +1057,7 @@ public sealed class SqlEstimateIdentityTests
         Assert.Contains("retainedRootFact:family.RetainedRootFact)!=family.Digest",family);
         Assert.Contains("SqlServerCostSummary.PreviewCell(data,selected,\"name\"",family);
         var identity=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.cs");
-        Assert.Contains("summaryGroupFamilies:summaryGroupFamilies,summaryGroupDraft:summaryGroupDraft);",identity);
+        Assert.Contains("summaryGroupFamilies:summaryGroupFamilies,summaryGroupDraft:summaryGroupDraft,companyAbsentProcurement:RequiresCompanyAbsentProcurement);",identity);
         Assert.Contains("RequireCostTabLeafReferences(conn, tx, writing, token)",sql);
         Assert.Contains("parent_id IN ({ids})",sql);
         Assert.Contains("stage_src IN ({ids})",sql);
