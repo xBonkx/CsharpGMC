@@ -15,7 +15,7 @@ internal static partial class RuntimePhysicalInputChecks
 {
     internal const string AreaRootPriceManifestFlag="GMC_INPUT_AREA_ROOT_PRICE_MANIFEST";
     private const string AreaRootPriceModeFlag="GMC_INPUT_AREA_ROOT_PRICE_MODE";
-    private sealed record AreaPriceFixture(string Mode,string Database,Guid Guid,string Deployment,Guid Epoch,int Root,int Children,double Qty,double Price);
+    private sealed record AreaPriceFixture(string Mode,string Database,Guid Guid,string Deployment,Guid Epoch,int Root,int Children,double Qty,double Price,decimal ReviewedDerived);
     private static AreaPriceFixture? areaPriceFixture;
     private static SqlRuntimeInstallTarget? areaPriceTarget;
     internal static void ValidateAreaRootPriceSelector()
@@ -33,11 +33,11 @@ internal static partial class RuntimePhysicalInputChecks
         areaPriceFixture=mode switch
         {
             "estimate"=>new(mode,"GmcSmetaPilot_TxMeasure_20261228AreaPriceEstimate1",Guid.Parse("4ed0f867-2d68-43a5-8806-d88ae90238bb"),
-                "56ec920c8d7c432099072113b0440f8f",Guid.Parse("d32e512a-2b5e-427f-b337-2a5d3d856493"),58141,33,728.1d,610d),
+                "56ec920c8d7c432099072113b0440f8f",Guid.Parse("d32e512a-2b5e-427f-b337-2a5d3d856493"),58141,33,728.1d,610d,756.2m),
             "summary"=>new(mode,"GmcSmetaPilot_TxMeasure_20261228AreaPriceSummary1",Guid.Parse("3c444be0-9108-451e-ac7d-0de8c39b690f"),
-                "4c593c4824fe437795a954538663ff8c",Guid.Parse("2ef3fa76-f3fa-4882-b46d-dc52c7cb6ad9"),58140,341,3558d,1700d),
+                "4c593c4824fe437795a954538663ff8c",Guid.Parse("2ef3fa76-f3fa-4882-b46d-dc52c7cb6ad9"),58140,341,3558d,1700d,3572.198m),
             "materials"=>new(mode,"GmcSmetaPilot_TxMeasure_20261228AreaPriceMaterials1",Guid.Parse("8e11a2e7-786b-4f9a-abd4-7fd5c642a81a"),
-                "a09f65fd477c4efb967f0e2cc10ac10f",Guid.Parse("5f160324-fda6-4f61-bbd2-4cb421db7dfc"),58141,33,728.1d,610d),
+                "a09f65fd477c4efb967f0e2cc10ac10f",Guid.Parse("5f160324-fda6-4f61-bbd2-4cb421db7dfc"),58141,33,728.1d,610d,756.2m),
             _=>throw new InvalidOperationException("Unreviewed area price mode")
         };
         var fixture=areaPriceFixture;
@@ -71,28 +71,36 @@ internal static partial class RuntimePhysicalInputChecks
             bool pristine=before.Journal==0&&before.SessionOperations.Count==0;
             bool priceBits=AreaNativeEqual(root["price"],f.Price),qtyBits=AreaNativeEqual(root["qty"],f.Qty);
             bool system=Convert.ToInt64(root["system_id"])==32647;
-            decimal derived=AreaCellPresentation.SummaryQuantity(before.Rows.Where(p=>p.Key!=f.Root).OrderBy(p=>p.Key)
+            decimal Derived(AreaImage image)=>AreaCellPresentation.SummaryQuantity(image.Rows.Where(p=>p.Key!=f.Root).OrderBy(p=>p.Key)
                 .Select(p=>(p.Value["name"] as string??"",p.Value["unit"] as string??"",p.Value["qty"] as double? ??0d,p.Value["area_manual"] as double?)));
-            bool derivedMatches=root["qty"] is double rawQuantity&&Money.FromDouble(rawQuantity)==derived;
-            decimal? collapsed=null;
-            try
+            decimal? Collapsed(AreaImage image)
             {
-                collapsed=AreaCollapsePlan.SumSourceRows(before.Rows.Where(p=>p.Key!=f.Root)
-                    .OrderBy(p=>Convert.ToInt32(p.Value["order"])).ThenBy(p=>p.Key)
-                    .Select(p=>new AreaCollapsePlan.SummaryComponent(p.Value["name"] as string??"",p.Value["unit"] as string??"",
-                        Convert.ToDecimal(p.Value["qty"]??0d,CultureInfo.InvariantCulture),
-                        Convert.ToDecimal(p.Value["price"]??0d,CultureInfo.InvariantCulture),
-                        p.Value["purchase_price"] is null?null:Convert.ToDecimal(p.Value["purchase_price"],CultureInfo.InvariantCulture),
-                        p.Value["area_manual"] as double?)).ToArray()).Qty;
+                try
+                {
+                    return AreaCollapsePlan.SumSourceRows(image.Rows.Where(p=>p.Key!=f.Root)
+                        .OrderBy(p=>Convert.ToInt32(p.Value["order"])).ThenBy(p=>p.Key)
+                        .Select(p=>new AreaCollapsePlan.SummaryComponent(p.Value["name"] as string??"",p.Value["unit"] as string??"",
+                            Convert.ToDecimal(p.Value["qty"]??0d,CultureInfo.InvariantCulture),
+                            Convert.ToDecimal(p.Value["price"]??0d,CultureInfo.InvariantCulture),
+                            p.Value["purchase_price"] is null?null:Convert.ToDecimal(p.Value["purchase_price"],CultureInfo.InvariantCulture),
+                            p.Value["area_manual"] as double?)).ToArray()).Qty;
+                }
+                catch(Exception ex) when(ex is InvalidOperationException or OverflowException or FormatException or ArgumentException)
+                { return null; }
             }
-            catch(Exception ex) when(ex is InvalidOperationException or OverflowException or FormatException or ArgumentException)
-            { /* Legacy/ineligible collapse shape is a diagnostic only. */ }
-
+            // These three specific historical copies have a known discrepancy
+            // in the stored parent area. A price-only edit must neither repair
+            // nor compound it. Every other shape still refuses before input.
+            bool ReviewedArea(AreaImage image)=>AreaNativeEqual(image.Rows[f.Root]["qty"],f.Qty)&&
+                Derived(image)==f.ReviewedDerived&&Collapsed(image)==f.ReviewedDerived&&
+                Money.FromDouble(f.Qty)!=f.ReviewedDerived;
+            decimal derived=Derived(before);decimal? collapsed=Collapsed(before);
+            bool derivedMatches=root["qty"] is double rawQuantity&&Money.FromDouble(rawQuantity)==derived;
             string Bits(object? value)=>value is double x?$"{BitConverter.DoubleToInt64Bits(x):X16}":"non_double";
             string Number(object? value)=>value is double x?x.ToString("R",CultureInfo.InvariantCulture):"non_double";
-            Console.WriteLine($"AREA_ROOT_PRICE_PREFLIGHT mode={f.Mode} root={f.Root} pristine={pristine} price_bits={priceBits} qty_bits={qtyBits} system={system} derived_matches_native={derivedMatches} expected_price_bits={Bits(f.Price)} actual_price_bits={Bits(root["price"])} expected_qty_bits={Bits(f.Qty)} actual_qty_bits={Bits(root["qty"])} stored_qty={Number(root["qty"])} derived_qty={derived.ToString(CultureInfo.InvariantCulture)} collapse_qty={collapsed?.ToString(CultureInfo.InvariantCulture)??"unsupported"}");
-            AreaNeed(pristine&&priceBits&&qtyBits&&system&&derivedMatches&&Money.FromDouble(f.Qty)==derived,
-                "exact native root price, quantity and derived child sum required");
+            Console.WriteLine($"AREA_ROOT_PRICE_PREFLIGHT mode={f.Mode} root={f.Root} pristine={pristine} price_bits={priceBits} qty_bits={qtyBits} system={system} derived_matches_native={derivedMatches} expected_price_bits={Bits(f.Price)} actual_price_bits={Bits(root["price"])} expected_qty_bits={Bits(f.Qty)} actual_qty_bits={Bits(root["qty"])} stored_qty={Number(root["qty"])} derived_qty={derived.ToString(CultureInfo.InvariantCulture)} collapse_qty={collapsed?.ToString(CultureInfo.InvariantCulture)??"unsupported"} historical_area_mismatch={ReviewedArea(before)}");
+            AreaNeed(pristine&&priceBits&&qtyBits&&system&&ReviewedArea(before),
+                "exact reviewed historical stored and independently recomputed area mismatch required");
             var map=SqlWriteValue.From(root["formulas"]);var formula=SqlFormulaKeyEvidence.Read(map,"price");
             AreaNeed(formula.Value is null,"root price formula must be absent");
             string input=(f.Price+1.25d).ToString("0.##",CultureInfo.InvariantCulture);
@@ -145,9 +153,9 @@ internal static partial class RuntimePhysicalInputChecks
             {
                 AreaNeed(!sample.Ready&&sample.CommitEvents==0&&sample.Reason=="first_symbol_not_ready"&&
                     after.Journal==0&&after.SessionOperations.Count==0&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&
-                    AreaRowsEqual(before.Rows,after.Rows)&&AreaRowsEqual(before.Purchases,after.Purchases)&&Display(after,f.Price),
+                    AreaRowsEqual(before.Rows,after.Rows)&&AreaRowsEqual(before.Purchases,after.Purchases)&&ReviewedArea(after)&&Display(after,f.Price),
                     "actual idle Materials refusal and zero native writes not proved");
-                Console.WriteLine($"PASS AREA_ROOT_PRICE_REFUSAL mode={f.Mode} root={f.Root} rows={f.Children+1} native_unchanged=True journal=0");
+                Console.WriteLine($"PASS AREA_ROOT_PRICE_REFUSAL mode={f.Mode} root={f.Root} rows={f.Children+1} native_unchanged=True historical_area_mismatch=True journal=0");
                 return 0;
             }
             phase="forward proof";
@@ -171,9 +179,9 @@ internal static partial class RuntimePhysicalInputChecks
             var expectedRows=before.Rows.ToDictionary(p=>p.Key,p=>new Dictionary<string,object?>(p.Value,StringComparer.Ordinal));
             expectedRows[f.Root]["price"]=nextPrice;
             AreaNeed(after.Journal==1&&after.SessionOperations.SetEquals([step.Command.Intent.OperationId])&&
-                AreaRowsEqual(expectedRows,after.Rows)&&AreaRowsEqual(before.Purchases,after.Purchases)&&Display(after,nextPrice)&&
+                AreaRowsEqual(expectedRows,after.Rows)&&AreaRowsEqual(before.Purchases,after.Purchases)&&ReviewedArea(after)&&Display(after,nextPrice)&&
                 after.Totals!=before.Totals,"exact root-only native postimage and dependent totals required; do not undo");
-            Console.WriteLine($"PASS AREA_ROOT_PRICE_FORWARD mode={f.Mode} root={f.Root} native_rows={f.Children+1} purchase_unchanged=True display_exact=True immediate={accepted} journal=1");
+            Console.WriteLine($"PASS AREA_ROOT_PRICE_FORWARD mode={f.Mode} root={f.Root} native_rows={f.Children+1} purchase_unchanged=True historical_area_mismatch_preserved=True display_exact=True immediate={accepted} journal=1");
             phase="own Undo";
             AreaNeed(page.FindName("UndoButton") is Button {IsVisible:true,IsEnabled:true},"own Undo unavailable");
             CostTabToolbarChecks.Click((Button)page.FindName("UndoButton"));
@@ -183,9 +191,9 @@ internal static partial class RuntimePhysicalInputChecks
             AreaNeed(History("_scopedUndo").Length==0&&redo.Length==1&&redo[0].Command.Adapter is SqlFinancialGraphCommand,"exact inverse missing");
             Receipt(redo[0],true);
             AreaNeed(restored.Journal==2&&restored.SessionOperations.SetEquals([step.Command.Intent.OperationId,redo[0].Command.Intent.OperationId])&&
-                AreaRowsEqual(before.Rows,restored.Rows)&&AreaRowsEqual(before.Purchases,restored.Purchases)&&
+                AreaRowsEqual(before.Rows,restored.Rows)&&AreaRowsEqual(before.Purchases,restored.Purchases)&&ReviewedArea(restored)&&
                 restored.Totals==before.Totals&&Display(restored,f.Price),"inverse native and display image differs");
-            Console.WriteLine($"PASS AREA_ROOT_PRICE_UNDO mode={f.Mode} root={f.Root} native_rows={f.Children+1} restored=True journal=2");
+            Console.WriteLine($"PASS AREA_ROOT_PRICE_UNDO mode={f.Mode} root={f.Root} native_rows={f.Children+1} restored=True historical_area_mismatch_preserved=True journal=2");
             return 0;
         }
         catch(Exception ex){Console.WriteLine($"FAIL AREA_ROOT_PRICE phase={phase} error={ex.GetType().Name} reason={(ex is InvalidOperationException&&ex.Message.StartsWith("AREA_CHILD_QTY:",StringComparison.Ordinal)?ex.Message:"bounded failure")} no_replay=True");return 1;}
