@@ -1,3 +1,10 @@
+## S-01 - 27.12 - Пятая пачка: комплектующие, независимые СМР, native КС-2, общий снимок
+
+- A1905: strict actual WPF/SQL ordinary component pair across two parents, two retained procurement IDs, exact untouched peer, own Save/Undo 5→7, negative selection and linked owner refused. Existing typed writer/captured positive evidence preserved.
+- A1906: actual 2500-row filtered group FIFO, holder direct native SQL LCK_M_U at 548ms; two Enter 46.32/33.38ms before first ACK, exact visible frame/journal0, two saved and two own inverse, exact native graph/mounted PASS. Provider group membership SELECT 11936KB RESOURCE_SEMAPHORE after unlock; optimize separately.
+- A1907: Totals→Summary same exact indexed opening snapshot, 10000 rows 2 copies→1, one fold, Core parity and stale owner refusal. A1908: fresh native unsigned KS-2 2500 rows, 11 visible+4, ≤64 tail, complete/replace/cancel PASS, first footer still hidden, first complete frame 1117.5ms.
+- Default StageTrash fresh e7f8dc18 PASS 6 named/11 lines; prior probable 30s timeout not reproduced, no claim of fix. Observer offline parser/redaction PASS, no live plan yet.
+- Common Windows Release 0 errors/600 warnings; Core 190/190; all three real scenarios PASS. Product +277/-52 lines. Merged docs-only external 325443a29 (seven phase audit operations retained). No release/version.
 ## S-01 - 27.12 - Четвёртая пачка: новое имя, смешанная выборка, bounded evidence, sparse projection
 
 - A1901: company first new-name через декоративную шапку, existing typed directory creation/receipt/Undo/Redo. Strict WPF+SQL fresh ba4e5fdb 5→8 и final rebased bef74ff0 6→9, exact one directory ID, two generated procurement IDs, untouched peer; own Undo/Redo, no replay after earlier harness read stall.

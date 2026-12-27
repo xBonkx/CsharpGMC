@@ -3315,3 +3315,19 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1904"></a>
 
 - [ ] **A1904 Материалы: переиспользовать точные строки из accepted money projection - CODE READY.** Common CostRowPreview.MapSelected returns before/actual refs after equality/native check. Direct image avoids two additional N scans (10000 rows 20000→0 extra visits), keeps untouched native refs; facts/prefix/complex fallback retained. 5 Core cases forward/inverse, equal-display differing native bits, duplicate/refusal/no-op PASS. Actual SQL ACK and physical speed separate.
+
+<a id="s01-accept-a1905"></a>
+
+- [ ] **A1905 Материалы: назначение поставщика нескольким независимым комплектующим - CODE READY.** 2–32 explicitly selected existing direct components of ordinary unsigned standalone KP, known directory supplier only; same Snapshot bounded exact per-ID read proof and shared typed supplier/source CAS, exact parent/owner/range/retained fields, terminal/own inverse. Live strict WPF+SQL GmcSqlConcur_9dc67417 PASS: two different parents, two retained procurement IDs, untouched peer, own Save/Undo journal 5→7. Heading/root/absent/group/linked negative not admitted; legacy clear/single unchanged. New name, absent/mixed/company/large/outside-captured IDs separately.
+
+<a id="s01-accept-a1906"></a>
+
+- [ ] **A1906 Сводная: две независимые фильтрованные группы СМР до ACK - CODE READY, native WPF+SQL PASS.** Fresh strict v3 GmcSqlConcur_ffca5516, 2500 rows, exact full selector 3/4 A & 2/4 B, 2500 supplier witnesses, two physical distinct systems. Observer verified direct LCK_M_U on current own work_sell UPDATE (holder53/writer57) at 548ms. Enter A46.32/B33.38ms; both reserve/prepare/accept while A held, exact visible leaves/heading/footer/all six sums before ACK, journal0. After unlock two exact native own saves and two own inverse receipts, mounted/native graph restored, old display retired. Other filters/modes, full two-client, 2501+ addressed witnesses, p95/physical burst separately. Observed provider group membership SELECT RESOURCE_SEMAPHORE 11936 KB during readback; latency remains a separate optimization.
+
+<a id="s01-accept-a1907"></a>
+
+- [ ] **A1907 Итоги → Сводная: один индексированный нативный opening snapshot - CODE READY.** Reuse existing CostSummaryAmounts.TryPrepareIndexedSnapshot with exact same immutable source/checkpoint: 10000 rows 2 indexed copies→1, 1 financial fold, same native row refs and canonical parity. Core exact true/false, changed owner/DB/cursor/version/epoch/history/kinds/lock/cancel refusal PASS; incomplete proof stays canonical fallback. Actual provider memory/SQL counts separate.
+
+<a id="s01-accept-a1908"></a>
+
+- [ ] **A1908 КС-2: первое реальное отображение unsigned native 2500 - PASS bounded scenario.** Fresh strict LocalDB GmcSqlConcur_29b2c6de, own document/agreement/unsigned act and signed peer, zero journal+exact checkpoint. Complete: first visible11 +4 mounted15, first frame1117.5ms, appended2487 in <=64 Dispatcher portions, final exact native sheet/footer, normal editor after complete. Replace: first577.3ms, 0 tail; cancel first1443.9ms, 0 tail, both exact. Real Rendering and all 3 modes PASS; first_footer_visible=False remains explicitly open; linked/other SMR and physical latency separately.
