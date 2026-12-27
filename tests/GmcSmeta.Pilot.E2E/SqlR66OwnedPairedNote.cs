@@ -181,12 +181,13 @@ internal static class SqlR66OwnedPairedNote
                 SqlWriteClientAdmission.RequireOwnedFixture(seed,tx,nonce);
                 using var shape=new SqlCommand(SqlSchema32ReviewChecks.SyntheticShapeDdl,seed,tx);
                 shape.ExecuteNonQuery();
-                // The two native note probes must represent the ordinary runtime's
-                // reviewed access paths. Old synthetic PilotSchema omitted these
-                // indexes, creating a different lock/scan surface. Reuse the
-                // existing installer prerequisites only on these new owned fixtures;
-                // no live upgrade, no guard changes and no other strict profiles.
-                if (!strictFullAccess)
+                // The native note probes and the strict filtered-group fixture
+                // (also used for mixed ordinary input) need the reviewed runtime
+                // access paths. PilotSchema lacks both incoming position indexes:
+                // the strict ordinary text writer must refuse without them, before DML.
+                // Reuse the installer prerequisites on these fresh owned fixtures
+                // only; no live upgrade, guard change or other strict profile.
+                if (!strictFullAccess || filteredGroupSupplierAbsences)
                 {
                     SqlCatalogPurchaseIndexes.Ensure(seed,tx);
                     using var ownerIndexes=new SqlCommand(SqlRuntimeInstaller.LegalIndexDdl,seed,tx);
