@@ -287,6 +287,8 @@ internal static partial class RuntimePhysicalInputChecks
             return RunFinalQaLinkedDeferred(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(FinalQaSearchNoteFlag) is {Length:>0})
             return RunFinalQaSearchNote(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(FinalQaViewFlag) is {Length:>0})
+            return RunFinalQaGroupView(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_CLICK_COMMIT_SERIES") is {Length:>0} clickTab)
         {
             if(clickTab is not ("1" or "Estimate" or "Materials" or "Summary"))
