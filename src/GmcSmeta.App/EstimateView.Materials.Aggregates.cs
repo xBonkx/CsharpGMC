@@ -82,8 +82,8 @@ public partial class EstimateView
         bool SameTickets()=>ScopedCellBurstCurrent(burst,mode) && burst.Accepted.Count==accepted.Length &&
             accepted.Select((a,i)=>ReferenceEquals(a,burst.Accepted[i])).All(own=>own);
         bool OwnMixed()=>SameTickets() && (IndependentRootPrefix(burst,mode) is not null ||
-            mode=="materials" && accepted is [_,_,var suffix] &&
-            KnownFirstMaterialPriceLane(burst,suffix.Id,suffix.Field,suffix.Command,accepted:true)) &&
+            accepted.LastOrDefault() is {} suffix &&
+            KnownFirstSupplierPriceLane(burst,suffix.Id,suffix.Field,mode,suffix.Command,accepted:true)) &&
             accepted.Count(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand)==writers.Length;
         bool StillPending()=>SameTickets() && accepted.Length==writers.Length &&
             accepted.All(a=>!a.Completion.IsCompleted && a.Command.Intent.ClientSessionId==_scopedSession);

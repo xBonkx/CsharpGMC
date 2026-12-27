@@ -254,7 +254,7 @@ public partial class EstimateView
 
     private EstimateEditPreview.Edit? CaptureRootMoneyEdit(EstimateDocument snapshot,int rowId,string field,string input)
     {
-        if(field is not ("qty" or "price")||!RootSaleOwner(snapshot)||
+        if(field is not ("qty" or "price" or "work_price")||!RootSaleOwner(snapshot)||
             _scopedCellBurst is not {FinancialRootBasis: {FinancialRoots: {} series} basis,
                 FinancialReservations: {Count: >0} reservations,LastFinancialReservation: {} latest} ||
             reservations[^1] is not {} reserved || reserved.Position!=rowId || reserved.Field!=field || reserved.Input!=input ||
@@ -421,7 +421,7 @@ public partial class EstimateView
         ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
         !_serverConflict && _saveError is null && !_detached;
 
-    private void TrackGroupMoneyEdit(IReadOnlyCollection<long> ids, string field, string input, EstimateDocument? preparedMoney = null, bool bulk = false, SqlPurchasePriceKeyCommand? command=null)
+    private void TrackGroupMoneyEdit(IReadOnlyCollection<long> ids, string field, string input, EstimateDocument? preparedMoney = null, bool bulk = false, SqlPurchasePriceKeyCommand? command=null,bool strictPrepared=false)
     {
         if (_estimate is null || !EstimateEditPreview.AffectsMoney(field)) return;
         try
@@ -435,7 +435,8 @@ public partial class EstimateView
                     if(edits.Select(e=>(long)e.PositionId).Order().SequenceEqual(ids.Order()))_cellMoneyEdits.AddRange(edits);
                     else _cellMoneyUnknown=true;
                 }
-                else _cellMoneyEdits.AddRange(ids.Select(id => new EstimateEditPreview.Edit(checked((int)id), field, input)));
+                else if(!strictPrepared)_cellMoneyEdits.AddRange(ids.Select(id => new EstimateEditPreview.Edit(checked((int)id), field, input)));
+                else _cellMoneyUnknown=true;
             }
             else
                 _cellMoneyUnknown = true;
@@ -527,6 +528,8 @@ public partial class EstimateView
             _cellMoneyWaiting = true;
             PublishCellMoneyWaiting();
         }
+        else if(!_rootSaleMode && _cellMoneyWaiting)
+            KeepQueuedEstimateGroupFooter();
         if (_cellMoneyUnknown)
         {
             // An unsupported/failed operation invalidates all draft amounts;
@@ -766,14 +769,46 @@ public partial class EstimateView
         ? Enumerable.Empty<EditableEstimateRow>()
         : EstimateGrid.Items.OfType<EditableEstimateRow>().Where(row => row.IsGroup || row.IsTypeHeader);
 
+    // A previous exact frame is useful while a disjoint group's aggregate is
+    // calculated. Preserve those numbers with an explicit old-frame caption,
+    // never claim that they already include its newly accepted price.
+    private bool KeepQueuedEstimateGroupFooter()
+    {
+        if(_scopedCellBurst is not {GroupLane:{Mode:"estimate"} lane} burst || _estimate is not {} snapshot)return false;
+        var generation=_cellMoneyGeneration;
+        bool Current()=>generation==_cellMoneyGeneration && !_cellMoneyUnknown && !_serverConflict &&
+            _saveError is null && _scopedUnresolved is null && _scopedQueue?.Blocked!=true &&
+            ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.Document,snapshot) &&
+            ReferenceEquals(snapshot,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) && lane.Owner();
+        if(!Current())return false;
+        // The first legacy pair may already have blanked its footer. Recover
+        // the authoritative opening amounts, not a guessed partial projection.
+        if(MaterialsText.Text=="…" || TotalText.Text=="…" || VatText.Text=="…" ||
+            SmrEdit.IsReadOnly && SmrEdit.Text=="…" || TransportEdit.IsReadOnly && TransportEdit.Text=="…")
+            PublishEstimateMoney(snapshot,preserveEditor:true,preserveLayout:true,provisional:true);
+        if(!Current())return true; // a reentrant publication now owns the labels
+        SmrHintText.Text="До пересчёта";
+        SmrHintText.Visibility=Visibility.Visible;
+        TotalCaption.Text="ИТОГО · ДО ПЕРЕСЧЁТА";
+        TotalsSummary.Text="Предыдущие суммы · пересчёт";
+        SourceCheckChip.Visibility=Visibility.Collapsed;
+        return true;
+    }
+
     private void PublishCellMoneyWaiting(bool skipSections=false)
     {
         if (!skipSections && !PreparedSaleRowsCurrent)
         {
             _preparedSaleViewportOnly = false;
             foreach (var row in MoneySections()) row.SetEditAmountPreview(true);
-            foreach (var row in MoneyVirtualHeaders()) row.SetEditAmountPreview(true);
+            // The disjoint ordinary groups have exact prepared amounts of
+            // their own. Keep those mounted labels while the common canonical
+            // totals worker folds the accumulated accepted commands.
+            bool keepGroups=!_cellMoneyUnknown && _scopedCellBurst is {GroupLane:{Mode:"estimate"} lane} && lane.Owner();
+            foreach (var row in MoneyVirtualHeaders())
+                if(!keepGroups || !_scopedEstimateGroupPreviewRows.Contains(row))row.SetEditAmountPreview(true);
         }
+        if(KeepQueuedEstimateGroupFooter())return;
         MaterialsText.Text = TotalText.Text = VatText.Text = "…";
         // Keep user-editable header inputs intact. Derived read-only values
         // must not masquerade as current amounts while the preview is unknown.

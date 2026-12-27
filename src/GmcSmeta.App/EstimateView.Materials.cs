@@ -707,48 +707,71 @@ public partial class EstimateView
         return ids;
     }
 
-    // The existing first-supplier command may sit between two completely
-    // independent ordinary roots. The supplier's generated receipt belongs
-    // exclusively to its original vacant position. Use the same disjoint
-    // intent proof in both directions, including after an own positive ACK.
-    private bool KnownFirstMaterialPriceLane(ScopedCellBurst burst,long id,string field,
+    // One typed known first-supplier ticket may share its FIFO with unrelated
+    // literal roots. Supplier creation owns its generated receipt, never the
+    // incoming price. Both cost tabs use the same exact independent-prefix
+    // proof, whether the supplier was the first or an intervening operation.
+    private bool KnownFirstSupplierPriceLane(ScopedCellBurst burst,long id,string? field,string mode,
         SqlWritePreparedCommand? prepared=null,bool accepted=false)
     {
-        if (field is not ("price" or "purchase_price") || _scopedEstimateIdentity is not {} identity ||
-            !OrdinaryMixedRootLane(burst,identity,"materials") || !ScopedCellBurstCurrent(burst,"materials") ||
+        var count=burst.Accepted.Count-(accepted?1:0);
+        if(field is not ("price" or "purchase_price") || mode is not ("materials" or "summary") ||
+            _scopedEstimateIdentity is not {} identity ||
+            !OrdinaryMixedRootLane(burst,identity,mode) || !ScopedCellBurstCurrent(burst,mode) ||
             burst is {SupersededOwnRead:not null} || burst.CrossNoteSeries is not null ||
-            burst.Accepted.Count!=(accepted?3:2) ||
+            count<1 || count>=SqlWriteQueueMode.MaxPendingCommands ||
             !accepted && (_inputReadback is not null ||
                 (burst.Running ? _saveAwaitingReadback :
                     !_saveAwaitingReadback || burst.Next!=burst.Accepted.Count || burst.Pending.Count!=0 ||
-                    !burst.Accepted.All(a=>OwnCellReceipt(burst,a)))) ||
-            burst.Accepted[0] is not {} first || burst.Accepted[1] is not {Field:"supplier"} supplier ||
-            first.Field is not ("cost_note" or "qty" or "price" or "purchase_price") ||
-            id==first.Id || id==supplier.Id || first.Id==supplier.Id ||
-            !DirectInput(first.Command) || supplier.Command.Adapter is not SqlMaterialSupplierCreateCommand ||
-            _scopedMaterialsSupplier is not {Locked:false,CanCreateSupplierRow:true} basis ||
-            !ReferenceEquals(basis.Cursor,_scopedMaterialsCursor) ||
-            !basis.Cursor.IsSameCompletedCheckpoint(burst.Cursor) ||
-            _materialsFeedObserved?.IsSameCompletedCheckpoint(basis.Cursor)!=true ||
-            !basis.Absent.TryGetValue(supplier.Id,out var absence) ||
-            IndependentRootInput(identity,"materials",first.Command,first.Id,first.Field) is not {} firstProof ||
-            !firstProof.CanPrecedeFirstMaterialSupplier(supplier.Command,absence) ||
-            !CurrentReceipt(first) || first.Completion.IsCompleted &&
-                !firstProof.Confirmed(first.Completion.Result.ScopedResult,_scopedSession) ||
-            !CurrentReceipt(supplier,generated:true) ||
-            MixedRootNumber("materials",id,field) is not {FormulaEvidence.Value:null} number ||
-            !SqlEstimateIdentityCommand.SupportsIndependentRootNumber(identity,number))
-            return false;
-        if (accepted && (burst.Accepted[2] is not {} last || last.Id!=id || last.Field!=field ||
-            !ReferenceEquals(last.Command,prepared) || !CurrentReceipt(last))) return false;
-        if (prepared is null) return !accepted; // editor offer, not admission
-        if (!DirectInput(prepared) || !IsDirectCostBurstScalarCommand(prepared,id,field) ||
+                    !burst.Accepted.All(a=>OwnCellReceipt(burst,a)))))return false;
+        var suppliers=burst.Accepted.Take(count).Where(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand).ToArray();
+        if(suppliers is not [var supplier] || supplier.Field!="supplier" || supplier.Id==id ||
+            supplier.Command.Adapter is not SqlMaterialSupplierCreateCommand creation || !CurrentReceipt(supplier,generated:true))return false;
+        SqlMaterialSupplierAbsence? absence=null;
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? summary=null;
+        if(mode=="materials")
+        {
+            if(_scopedMaterialsSupplier is not {Locked:false,CanCreateSupplierRow:true} basis ||
+                !ReferenceEquals(basis.Cursor,_scopedMaterialsCursor) || !basis.Cursor.IsSameCompletedCheckpoint(burst.Cursor) ||
+                _materialsFeedObserved?.IsSameCompletedCheckpoint(basis.Cursor)!=true ||
+                !basis.Absent.TryGetValue(supplier.Id,out absence) ||
+                !creation.MatchesFrozenIndependentFirstMaterial(identity,absence))return false;
+        }
+        else
+        {
+            var display=burst.SummaryPrices??(_firstSupplierPeers.TryGetValue(burst,out var peers)?peers.Display:null);
+            if(display is null || !ReferenceEquals(display,_summarySalePreviewOwner) ||
+                !creation.IsKnownFirstSummaryRoot || _scopedSummaryCursor is not {} cursor ||
+                !cursor.IsSameCompletedCheckpoint(burst.Cursor) || _summaryFeedObserved?.IsSameCompletedCheckpoint(cursor)!=true ||
+                _scopedSummarySuppliers?.TryGetValue(supplier.Id,out var witness)!=true)return false;
+            summary=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>{{supplier.Id,witness}};
+            if(!creation.MatchesIndependentFirstSummary(identity,summary,id))return false;
+        }
+        bool Compatible(SqlEstimateIdentityCommand.IndependentRootInput proof)=>
+            absence is not null?proof.CanPrecedeFirstMaterialSupplier(supplier.Command,absence):
+                summary is not null && proof.CanPrecedeFirstSummarySupplier(supplier.Command,summary);
+        var prefix=SqlEstimateIdentityCommand.IndependentRootInput.Prefix.Empty;
+        foreach(var entry in burst.Accepted.Take(count))
+        {
+            if(ReferenceEquals(entry,supplier))continue;
+            if(entry.Id==id || entry.Id==supplier.Id || !DirectInput(entry.Command) || !CurrentReceipt(entry) ||
+                !(entry.Field is "qty" or "price" or "purchase_price" || mode=="materials" && entry.Field=="cost_note") ||
+                IndependentRootInput(identity,mode,entry.Command,entry.Id,entry.Field) is not {} proof ||
+                !Compatible(proof) || prefix.Append(proof) is not {} advanced ||
+                entry.Completion.IsCompleted && !proof.Confirmed(entry.Completion.Result.ScopedResult,_scopedSession))return false;
+            prefix=advanced;
+        }
+        if(MixedRootNumber(mode,id,field) is not {FormulaEvidence.Value:null} number ||
+            !SqlEstimateIdentityCommand.SupportsIndependentRootNumber(identity,number))return false;
+        if(accepted && (burst.Accepted[^1] is not {} last || last.Id!=id || last.Field!=field ||
+            !ReferenceEquals(last.Command,prepared) || !CurrentReceipt(last)))return false;
+        if(prepared is null)return !accepted; // editor offer, not admission
+        if(!DirectInput(prepared) || !IsDirectCostBurstScalarCommand(prepared,id,field) ||
             !ScopedQueueIntentCurrent(prepared,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
-            IndependentRootInput(identity,"materials",prepared,id,field,number) is not {} next ||
-            !next.CanPrecedeFirstMaterialSupplier(supplier.Command,absence) || !firstProof.CanPrecede(next))
-            return false;
-        return !accepted || !burst.Accepted[2].Completion.IsCompleted ||
-            next.Confirmed(burst.Accepted[2].Completion.Result.ScopedResult,_scopedSession);
+            IndependentRootInput(identity,mode,prepared,id,field,number) is not {} next ||
+            !Compatible(next) || prefix.Append(next) is null)return false;
+        return !accepted || !burst.Accepted[^1].Completion.IsCompleted ||
+            next.Confirmed(burst.Accepted[^1].Completion.Result.ScopedResult,_scopedSession);
 
         bool CurrentReceipt(ScopedCellInput entry,bool generated=false) =>
             ScopedQueueIntentCurrent(entry.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
@@ -767,7 +790,7 @@ public partial class EstimateView
         // now-obsolete vacant procurement witness or an unpublished readback.
         if (_scopedCellBurst is {} supplierBurst &&
             supplierBurst.Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand) &&
-            (probeReadback || !KnownFirstMaterialPriceLane(supplierBurst,row.PositionId,field))) return false;
+            (probeReadback || !KnownFirstSupplierPriceLane(supplierBurst,row.PositionId,field,"materials"))) return false;
         var noteProbe=field=="cost_note";
         bool MixedNote(ScopedCellBurst burst)=>ConfirmedMixedNoteEditor(burst,row.PositionId,noteProbe?"cost_note":field,"materials") ||
             IndependentRootCandidate(burst,row.PositionId,noteProbe?"cost_note":field,"materials",confirmed:probeReadback);
@@ -883,7 +906,7 @@ public partial class EstimateView
              row.Source is not { } native || !SqlServerCostSummary.MatchesRootPriceSnapshot(prepared,native))) return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
         var afterFirstSupplier=burst.Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand);
-        if(afterFirstSupplier && !KnownFirstMaterialPriceLane(burst,id,editor.Field,prepared)) return false;
+        if(afterFirstSupplier && !KnownFirstSupplierPriceLane(burst,id,editor.Field,"materials",prepared)) return false;
         if (CrossTabNoteEditor(burst,row,id,editor.Field,"materials") is {} noteArrival)
             return EnqueueScopedBurstInput(burst,id,editor.Field,input,"Материалы: "+row.Name,prepared,
                 ()=>

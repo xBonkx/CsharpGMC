@@ -74,7 +74,9 @@ public partial class EstimateView
 
     private bool EstimateGroupDraftCurrent(EstimateTabDraft draft) => ReferenceEquals(draft.Document, _estimate) &&
         ReferenceEquals(draft.Cursor, _scopedCursor) && draft.Nonce == _scopedReadNonce && draft.Visit == _scopedEstimateVisit &&
-        draft.GroupIds is { } ids && ids.SequenceEqual(draft.Row.GroupMemberIds) && Field(draft.Column) == draft.GroupField;
+        draft.GroupIds is { } ids && ids.SequenceEqual(draft.Row.GroupMemberIds) && Field(draft.Column) == draft.GroupField &&
+        (_scopedFormulaEdit is not {GroupFifo:not null} group || !ReferenceEquals(group.Row,draft.Row) ||
+            !ReferenceEquals(group.Column,draft.Column) || EstimateGroupFifoOriginalCurrent(group));
 
     private bool PreserveEstimateGroupDraft(EstimateTabDraft draft, string input)
     {
@@ -249,6 +251,7 @@ public partial class EstimateView
     private void EstimateGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         using var admissionTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_beginning_edit");
+        _estimateGroupFifoOpening=null;
         if (_estimateProjectionPublishing || _estimateReadbackPublicationPending)
         {
             e.Cancel = true;
@@ -266,6 +269,8 @@ public partial class EstimateView
             return;
         }
         var field=Field(e.Column);
+        if (_refreshing && row.IsGroup)
+            TryContinueEstimateGroupFifoReadback(row,field);
         if (_refreshing && _scopedCellBurst is {FinancialRootBasis:not null} && (FinancialRootEditorReady(row,field,out _) ||
             field=="note" && FinancialRootNoteEditorReady(row,out _,out _) ||
             field is ("name" or "unit") && FinancialRootIdentityEditorReady(row,field,out _,out _)))
@@ -298,6 +303,7 @@ public partial class EstimateView
                         (purchase.Value.Value is double raw?Money.FromDouble(raw):(decimal?)null))))
             TryContinueScopedInputReadback("estimate",allowQuantityReadToFinish:field is "name" or "unit");
         e.Cancel = !CanEditEstimateCell(row, field);
+        if(!e.Cancel && CaptureEstimateGroupFifoOpening(row,e.Column,field)==false)e.Cancel=true;
     }
 
     private bool CanEditEstimateCell(EditableEstimateRow row, string? field)
@@ -365,6 +371,7 @@ public partial class EstimateView
         if(sender is DataGrid acceptedGrid && GridEditInteraction.TryFinishAcceptedCellEdit(acceptedGrid,e))return;
         var endingBox=GridEditInteraction.FindTextEditor(e.EditingElement);
         var directOrigin=_directFormulaOrigins.Original(e,endingBox);
+        if(directOrigin?.GroupFifoCancelled==true)return;
         void ResolveNativeDirectEditor(string raw)
         {
             e.Cancel=false;
@@ -396,6 +403,13 @@ public partial class EstimateView
             // Reentrant WPF callbacks before actual reservation must not
             // submit a second ticket. The outer event retains the input.
             if(old.Committing){e.Cancel=true;return;}
+            if(old.GroupFifo is not null && !EstimateGroupFifoOriginalCurrent(old))
+            {
+                if(!PreserveRetiredDirectFormula(old,endingBox.Text)){e.Cancel=true;return;}
+                if(e.EditAction==DataGridEditAction.Commit)ResolveNativeDirectEditor(endingBox.Text);
+                if(ReferenceEquals(old,_scopedFormulaEdit))EndEstimateFormulaEdit();
+                return;
+            }
         }
         if (_estimateTabDraft is { GroupIds.Length: > 1 } group && ReferenceEquals(group.Row, e.Row.Item) &&
             ReferenceEquals(group.Column, e.Column) && ReferenceEquals(group.Element, e.EditingElement) &&
@@ -412,6 +426,21 @@ public partial class EstimateView
         }
         if (e.EditAction != DataGridEditAction.Commit)
         {
+            if(e.EditAction==DataGridEditAction.Cancel && directOrigin is {GroupFifo:not null,HandedOffInput:null,OtherRoute:false} cancelledGroup &&
+                EstimateGroupFifoOriginalCurrent(cancelledGroup) &&
+                endingBox?.GetBindingExpression(TextBox.TextProperty) is {} cancelledGroupBinding &&
+                cancelledGroupBinding.ParentBinding.UpdateSourceTrigger==System.Windows.Data.UpdateSourceTrigger.Explicit)
+            {
+                // Escape discards only this unsubmitted group. The previous
+                // group still owns its accepted preview and pending readback.
+                cancelledGroup.GroupFifoCancelled=true;
+                if(_estimateTabDraft is {} currentDraft && ReferenceEquals(currentDraft.Row,cancelledGroup.Row) &&
+                    ReferenceEquals(currentDraft.Column,e.Column) && ReferenceEquals(currentDraft.Element,e.EditingElement))
+                    _estimateTabDraft=null;
+                if(ReferenceEquals(cancelledGroup,_scopedFormulaEdit))EndEstimateFormulaEdit();
+                cancelledGroupBinding.UpdateTarget();
+                return;
+            }
             if (e.EditAction == DataGridEditAction.Cancel && _cancelingEstimateTabDraft is { } draft &&
                 ReferenceEquals(draft.Row, e.Row.Item) && ReferenceEquals(draft.Column, e.Column) &&
                 ReferenceEquals(draft.Element, e.EditingElement))
@@ -523,6 +552,8 @@ public partial class EstimateView
         }
         if (row is null || row.IsSystem) return;
         var formulaCommit = _scopedFormulaEdit;
+        if(formulaCommit?.GroupFifo is not null && !ReferenceEquals(directOrigin,formulaCommit))
+        { e.Cancel=true;return; }
         var textCommit = _scopedTextEdit;
         bool TextCommitCurrent() => textCommit is null ||
             (ReferenceEquals(textCommit, _scopedTextEdit) && ReferenceEquals(textCommit.Editor, editor) &&
@@ -535,7 +566,8 @@ public partial class EstimateView
             (ReferenceEquals(formulaCommit, _scopedFormulaEdit) &&
              formulaCommit.Nonce == _scopedReadNonce && formulaCommit.Connection == _sqlConnectionString &&
              formulaCommit.Contract == _contractId && formulaCommit.Session == _scopedSession &&
-             ReferenceEquals(formulaCommit.Cursor, _scopedCursor));
+             ReferenceEquals(formulaCommit.Cursor, _scopedCursor) &&
+             (formulaCommit.GroupFifo is null || EstimateGroupFifoOriginalCurrent(formulaCommit)));
         ownerTiming?.Dispose();
         bool resolved,formulaUnchanged;
         string? scopedFormulaInput;
@@ -629,7 +661,7 @@ public partial class EstimateView
                 }
                 else
                     e.Cancel = !TrySubmitScopedCell(row, field, input,
-                        (CanEditIdentityCell(row, field) || field=="note" && AddressedNoteEditorReady(row,out _,out _))
+                        (directOrigin?.GroupFifo is not null || CanEditIdentityCell(row, field) || field=="note" && AddressedNoteEditorReady(row,out _,out _))
                         ? () => TextCommitCurrent() && FormulaCommitCurrent() &&
                             (field != "area_manual" || AreaCommitCurrent()) : null,
                         financialEditorCurrent:() => TextCommitCurrent() && FormulaCommitCurrent(),

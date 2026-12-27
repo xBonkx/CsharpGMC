@@ -281,7 +281,7 @@ public partial class EstimateView
         read.Document==parent.Totals && read.HasOwnHeaderBasis(burst.Nonce) &&
         _totalsPendingDisplay is {} pending && CanRetainTotalsDisplay(pending) ? read : null;
 
-    // Company PNR/transport are legal-owner articles, not generic independent
+    // Company articles are legal-owner articles, not generic independent
     // cells. Only the same mounted Totals frame and its complete direct ACK
     // ledger may relinquish their in-flight parent read.
     private bool ExactOwnCompanyTotalsArticlePrefix(ScopedCellBurst burst) =>
@@ -294,17 +294,38 @@ public partial class EstimateView
         ReferenceEquals(own,expense) && fifo.Length==burst.Accepted.Count &&
         burst.Accepted.All(a=>OwnCellReceipt(burst,a));
 
-    // The resumed editor can submit only the other exact native article. Its
-    // actual prepared write must remain disjoint; no owner or field is rebased.
+    // Further distinct articles may follow while the first resumed write is
+    // pending. The cancelled reader's complete ACK prefix must still belong
+    // to the current native ledger; later pending cells are not readback proof.
+    private bool OwnCompanyTotalsContinuationPrefix(ScopedCellBurst burst,InputReadback lease,SqlTotalsArticleOriginal original)
+    {
+        if (lease.Count==burst.Accepted.Count) return ExactOwnCompanyTotalsArticlePrefix(burst);
+        if (lease.Count<1 || lease.Count>burst.Accepted.Count || ExactTotalsArticleHeader(original) is not {} read ||
+            burst.TotalsEvidence is not {} own || !ReferenceEquals(own.Before,original) ||
+            !ReferenceEquals(own.Published,read.Cursor) || !ReferenceEquals(own.Data,read.Totals) ||
+            !ReferenceEquals(own.DerivedBasis,read.HeaderBasis) ||
+            own.Session!=_scopedSession || own.Command.FixtureNonce!=burst.Nonce ||
+            own.ReceiptCount<lease.Count || own.ReceiptCount>burst.Accepted.Count) return false;
+        var confirmed=burst.Accepted.Take(own.ReceiptCount).ToArray();
+        return confirmed.All(a=>OwnCellReceipt(burst,a)) &&
+            own.CanRetainParent(burst.Document,burst.Cursor,burst.Nonce,
+                confirmed.Select(a=>(a.Command.Adapter,a.ConfirmedReceipt!)).ToArray());
+    }
+
+    // The resumed editor can submit only a distinct exact native article.
+    // Its actual prepared write must remain disjoint; no owner or field is rebased.
     private bool CanAppendOwnCompanyTotalsArticle(ScopedCellBurst burst,SqlWritePreparedCommand next) =>
-        burst.SupersededOwnRead is {} lease && lease.Mode=="totals" && lease.Count==burst.Accepted.Count &&
-        InputVisitCurrent(lease) && ExactOwnCompanyTotalsArticlePrefix(burst) &&
-        _scopedTotalsGridOriginal is {} original && next.Adapter is SqlTotalsArticleCommand article &&
+        burst.SupersededOwnRead is {} lease && lease.Mode=="totals" && InputVisitCurrent(lease) &&
+        _scopedTotalsGridOriginal is {} original && SqlTotalsArticleCommand.CompanyClientReadback(original) &&
+        OwnCompanyTotalsContinuationPrefix(burst,lease,original) && next.Adapter is SqlTotalsArticleCommand article &&
         ReferenceEquals(article.Intent,next.Intent) && !article.RequiresParentSeriesProof &&
         next.Intent.Changes is [var change] && article.CanReadOwnArticle(change.Target.Field) &&
         article.MatchesOwnReadbackOwner(original) && SqlTotalsArticlePolicy.TryFind(change.Target.Field,out var kind) &&
         change.Target==original.Target(kind) && change.Expected.Equals(original.Value(kind)) &&
         burst.Accepted.All(a=>a.Field!=change.Target.Field && a.Command.Intent.OperationId!=next.Intent.OperationId &&
+            PendingOrConfirmedPrice(a) && a.Command.Adapter is SqlTotalsArticleCommand prior &&
+            ReferenceEquals(prior.Intent,a.Command.Intent) && !prior.RequiresParentSeriesProof &&
+            prior.CanReadOwnArticle(a.Field) && prior.MatchesOwnReadbackOwner(original) &&
             !a.Command.DomainScope.ConflictsWith(next.DomainScope));
 
     // Repeat from the last input TO THIS CELL. Retain all intervening FIFO receipts;
@@ -376,6 +397,16 @@ public partial class EstimateView
         var basis = _totalsPublishedRead is { } read && ReferenceEquals(read.Cursor,_totalsPublishedCursor) &&
             ReferenceEquals(read.Original,transport.Original) && ReferenceEquals(read.Totals,_costTotalsData) &&
             _totalsFeedKinds is { } kinds && read.EnabledKinds.SetEquals(kinds) ? read : null;
+        // New company article peers require the same exact native client
+        // header as their own receipt reader; otherwise keep the old single
+        // write/readback route. Existing PNR/transport admission is unchanged.
+        if (transport.Original.LegalOwner is not null &&
+            transport.Article is not (SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount) &&
+            (!SqlTotalsArticleCommand.CompanyClientReadback(transport.Original) ||
+             basis is null || !basis.HasOwnHeaderBasis(nonce) || basis.Document!=document.Totals ||
+             !basis.Cursor.IsSameCompletedCheckpoint(cursor) ||
+             _totalsFeedObserved?.IsSameCompletedCheckpoint(cursor)!=true ||
+             !(_scopedFeedCursor??cursor).IsSameCompletedCheckpoint(cursor))) return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString, null)
             { CostTabOwner = transport.OwnerCurrent, CostTabReadOwner = transport.ReadOwnerCurrent, ParentTotalsCells = _scopedCells, TotalsBasis = basis };
         var firstRoot=WarmTotalsInput(burst);
@@ -469,6 +500,31 @@ public partial class EstimateView
     // Only the edited document is on this grid. Group writers change its selected
     // scalar as entered; shares and parent reconciliation belong to OTHER document IDs.
     // Never project those from this table, or change which writer/Undo is used.
+    private CostTotalsData? ExactCompanyTotalsHeaderPreview(TotalsTransportInput transport,TotalsPendingDisplay pending,
+        CostTotalsData preview)
+    {
+        if (pending is not {Writer:{TotalsBasis:{} read} writer,Batch:{} batch} ||
+            !ReferenceEquals(read.Original,transport.Original) || !read.HasOwnHeaderBasis(transport.Nonce) ||
+            writer.Accepted.Count!=batch.Count || !CanRetainTotalsDisplay(pending)) return null;
+        try
+        {
+            var projected=transport.Original;
+            foreach(var input in writer.Accepted)
+            {
+                if (!PendingOrConfirmedPrice(input) || input.Command.Adapter is not SqlTotalsArticleCommand article ||
+                    !ReferenceEquals(article.Intent,input.Command.Intent) || !article.CanReadOwnArticle(input.Field) ||
+                    !article.MatchesOwnReadbackOwner(transport.Original)) return null;
+                projected=projected.ProjectExpected(input.Command.Intent);
+            }
+            if (read.HeaderBasis!.ProjectOwnHeader(projected)?.Document is not {} document) return null;
+            return preview.WithClientLines(k=>k switch
+            {
+                "pnr" => document.Pnr, "trans" => document.Transport, "smr" => document.Smr, _=> null
+            }) with { Vat=SqlServerCostTotals.DisplayVat(document,preview.VatTop),Total=document.Total };
+        }
+        catch(Exception ex) when(ex is OverflowException or InvalidOperationException or ArgumentException) { return null; }
+    }
+
     private void PreviewDirectTotalsTiles(TotalsTransportInput transport, string column, decimal? amount,
         TotalsPendingDisplay pending, Func<bool> isOwned,CostTotalsData? prefix=null,int alreadyPainted=0,
         bool includesRoot=false,bool priorExactFrame=false,TotalsArticleProof? proof=null)
@@ -488,17 +544,36 @@ public partial class EstimateView
             if (!transport.Direct && (transport.Original.LegalOwner is null ||
                 PlainTotalsArticle(transport.Row.Key, column) != transport.Article ||
                 !data.MatchesShownArticle(transport.Row.Key, column, transport.Original.Value(transport.Article)))) return;
+            // If a newly admitted company article fell back to the single
+            // protected writer, retain its entered label only. Its complete
+            // dependent amounts need the exact native header or SQL readback.
+            if (transport.Original.LegalOwner is not null &&
+                transport.Article is not (SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount) &&
+                pending.Writer?.TotalsBasis?.HasOwnHeaderBasis(transport.Nonce)!=true) return;
             // Round-trip the native SQL FLOAT using the same conversion as the reader.
             var value = amount is decimal input ? GmcSmeta.Core.Money.FromDouble((double)input) : (decimal?)null;
             var preview = prefix ?? data;
+            bool exactCompany=transport.Direct && SqlTotalsArticleCommand.CompanyClientReadback(transport.Original) &&
+                pending.Writer?.TotalsBasis?.HasOwnHeaderBasis(transport.Nonce)==true;
             if (pending.Batch is { } batch)
                 for (var i = alreadyPainted; i < batch.Count; i++)
                 {
                     var item = batch[i];
                     if (i + 1 < batch.Count && ReferenceEquals(batch[i+1].Row, item.Row) && batch[i+1].Column == item.Column) continue;
+                    if (exactCompany && item.Column=="sell") continue;
                     preview = preview.PreviewLine(item.Row.Key, item.Column, item.NativeDisplay);
                 }
             else preview = data.PreviewLine(transport.Row.Key, column, value);
+            if (exactCompany)
+            {
+                if (ExactCompanyTotalsHeaderPreview(transport,pending,preview) is not {} exact)
+                {
+                    if (isOwned()) pending.ClearFigures?.Invoke();
+                    if (isOwned()) pending.RestoreTiles?.Invoke();
+                    return;
+                }
+                preview=exact;
+            }
             var (cost, sell) = preview.ArticleSubtotals();
             // The input path needs only the new amounts. Defer rollback work and
             // never calculate or repaint the retired source after a rebind.

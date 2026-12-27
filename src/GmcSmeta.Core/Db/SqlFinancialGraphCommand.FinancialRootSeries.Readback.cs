@@ -24,7 +24,7 @@ internal sealed partial class SqlFinancialGraphCommand
         if(AddressedFinancialRoot.IsWorkField(proof.Field))return amount is not null && !amount.Before.Equals(amount.After)?amount:null;
         var formula=receipt.Changes.SingleOrDefault(c=>c.Target==map);
         return amount is not null && formula is not null &&
-            (proof.Field=="qty" ? !amount.Before.Equals(amount.After) || !formula.Before.Equals(formula.After) :
+            (proof.Field is "qty" or "work_price" ? !amount.Before.Equals(amount.After) || !formula.Before.Equals(formula.After) :
                 !amount.Before.Equals(amount.After) && formula.Before.Equals(formula.After)) ? amount:null;
     }
 
@@ -172,8 +172,16 @@ internal sealed partial class SqlFinancialGraphCommand
         foreach(var (id,reservation) in latest)
             if(!currentOperands.TryGetValue(id,out var row) ||
                 !SameFinancialRootOperands(reservation.After,row,allowAdditionalQuantity:true,allowAdditionalWork:true) ||
-                !AddressedFinancialRoot.MatchesGraph(terminal,row,allowSaleFact:reservation.Field=="price"))return false;
+                !AddressedFinancialRoot.MatchesGraph(terminal,row,allowSaleFact:reservation.Field is "price" or "work_price") ||
+                !WorkPriceChainCurrent(reservation,row))return false;
         return true;
+
+        static bool WorkPriceChainCurrent(FinancialRootSeries.Reservation reservation,SqlMaterialMarkupOriginal row)
+        {
+            for(var prior=reservation;prior is not null;prior=prior.Previous)
+                if(prior.Field=="work_price")return reservation.After.WorkPrice is {} work && work.Equals(row.WorkPrice);
+            return true;
+        }
     }
 
     private static bool OwnPage(SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor currentCursor,
@@ -182,6 +190,8 @@ internal sealed partial class SqlFinancialGraphCommand
         currentCursor.Version==page.Cursor.Version && currentCursor.IsCompletedContinuationOf(page.Cursor) &&
         page.ProvesCellWrites(floor,window??writes.Select(w=>w.Receipt).ToArray(),exactFifo:true,
             ownedQtyMaps:writes.Where(w=>w.Command.addressedFinancialRoot?.Field=="qty")
+                .Select(w=>new SqlWriteTarget(SqlWriteEntity.Position,w.Command.addressedFinancialRoot!.Position,"formulas")).ToHashSet(),
+            ownedWorkPriceMaps:writes.Where(w=>w.Command.addressedFinancialRoot?.Field=="work_price")
                 .Select(w=>new SqlWriteTarget(SqlWriteEntity.Position,w.Command.addressedFinancialRoot!.Position,"formulas")).ToHashSet(),
             ownedMaterialNoteReceipts:materialNotes,ownedIdentityTextReceipts:identityTexts,sameRootIdentityPair:sameRootIdentityPair);
 
@@ -226,6 +236,10 @@ internal sealed partial class SqlFinancialGraphCommand
     internal static bool FinancialRootHasSystemTerms(SqlLinkedFinancialGraph.Snapshot graph) =>
         graph.Cells.TryGetValue(new(SqlWriteEntity.Contract,graph.OwnerId,"smr_mode"),out var mode) && mode.MatchesNative("systems");
 
+    internal static bool FinancialRootHasPositionWorkPrices(SqlFinancialGraphOriginal original) =>
+        original.EstimateCells && original.Graph.Cells.TryGetValue(
+            new(SqlWriteEntity.Contract,original.Identity.ContractId,"smr_mode"),out var mode) && mode.MatchesNative("pos");
+
     // Same transaction as the receipt and addressed row proofs. Section-based
     // SMR needs the complete native section membership and exact amount bits,
     // not equal rounded totals, but no second financial graph/position scan.
@@ -261,7 +275,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 operand.ProcurementId!=root.Procurement)return false;
             if(operand.Fact.Value is not null)
             {
-                // Only sale can reach the terminal checks with a non-NULL
+                // Only a contractual sale/rate can reach the terminal checks with a non-NULL
                 // fact. Its receipt already compared that exact native fact.
                 // Verify the same retained procurement and all root ranges,
                 // without the unrelated NULL-fact requirement of plan clear.
@@ -618,7 +632,8 @@ internal sealed partial class SqlFinancialGraphCommand
                 current.Identity!=command.original.Identity || current.FixtureNonce!=command.FixtureNonce ||
                 !operands.TryGetValue(id,out var operand) || operand.ProcurementId is <=0 ||
                 !proof.Advance(command.expected).MatchesNative(operand) ||
-                !AddressedFinancialRoot.MatchesGraph(current,operand,allowSaleFact:proof.Field=="price"))return false;
+                !AddressedFinancialRoot.MatchesGraph(current,operand,allowSaleFact:proof.Field is "price" or "work_price") ||
+                proof.Field=="work_price" && !AddressedFinancialRoot.SupportsWorkPrice(current,operand))return false;
             roots.Add((id,operand.ProcurementId));
         }
         return currentRoots(roots);

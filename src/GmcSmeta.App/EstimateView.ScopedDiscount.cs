@@ -848,7 +848,7 @@ public partial class EstimateView
                 var groupPage=checkpoint.Window is {} window && window.HasValidContinuationFrom(groupFloor)
                     ?window:SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,groupFloor,token:ct);
                 if(ReadSummaryGroupReceipts(conn,tx,nonce,groupRead,cells,document,displayedIdentity?.Owner,structureIdentity,
-                    groupFloor,cursor,groupPage,enabled,literalSession,ct) is {} verifiedGroup)
+                    groupFloor,cursor,groupPage,enabled,literalSession,ct,identityCells) is {} verifiedGroup)
                 {cells=verifiedGroup.Cells;summaryGroupProof=verifiedGroup.Proof;}
                 StartupTrace.Mark(summaryGroupProof is not null?"ordinary_summary_group_native_readback_exact":"ordinary_summary_group_native_readback_refused");
             }
@@ -2510,12 +2510,14 @@ public partial class EstimateView
                     ? (loaded.ParentExpenseReadback?.Original ?? loaded.VerifiedMixedRootRead?.Original ?? loaded.VerifiedHeaderSeries ?? (article.RequiresParentSeriesProof ? null : loaded.ArticleOriginal)) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
                     : (cell.Adapter is not SqlPurchasePriceKeyCommand { HasDisplayedGroup: true } ||
                         loaded.EstimatePurchasePairProof == cell.Receipt.OperationId ||
-                        exactSummaryGroups && cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true}) &&
+                        exactSummaryGroups && (cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} or
+                            SqlPurchasePriceKeyCommand {IsIndependentEstimateNumericGroup:true})) &&
                         (cell.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true }
                             ? ReferenceEquals(loaded.VerifiedBulkGroup,cell.Receipt)
                             : cell.Adapter is SqlSchema32NoteCommand && loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId)==true ||
                               ReferenceEquals(cell.Receipt,loaded.VerifiedNumberBeforeText) || ReferenceEquals(cell.Receipt,loaded.VerifiedNoteBeforeText) ||
-                              exactSummaryGroups && cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} ||
+                              exactSummaryGroups && (cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} or
+                                  SqlPurchasePriceKeyCommand {IsIndependentEstimateNumericGroup:true}) ||
                               loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt)));
             TraceRequiredReadback(matches?"verify_fifo_exact":"verify_fifo_refused",forced:true);
             _scopedCellReadbacks.Clear();
@@ -2623,7 +2625,7 @@ public partial class EstimateView
                         ? loaded.SummarySupplierWorkCostReadbackOperation == pending.Receipt.OperationId
                         : number.IsIndependentSummaryWork
                         ? loaded.SummaryIndependentWorkReadbackOperation == pending.Receipt.OperationId
-                        : number.IsIndependentSummaryMaterialPriceGroup && pending.HistoryOwnerCurrent && OrdinaryEstimateMoneyOwner
+                        : (number.IsIndependentSummaryMaterialPriceGroup || number.IsIndependentEstimateNumericGroup) && pending.HistoryOwnerCurrent && OrdinaryEstimateMoneyOwner
                         ? loaded.SummaryGroupProof is {Writes:[var materialGroup]} materialProof && CurrentGroupProof(materialProof) &&
                             ReferenceEquals(materialGroup.Adapter,number) && ReferenceEquals(materialGroup.Receipt,pending.Receipt)
                         : number.HasMaterialFactMarkupDependency

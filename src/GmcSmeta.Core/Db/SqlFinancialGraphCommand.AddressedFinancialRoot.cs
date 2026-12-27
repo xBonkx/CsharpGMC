@@ -16,10 +16,11 @@ internal sealed partial class SqlFinancialGraphCommand
         internal SqlMaterialMarkupOriginal Row=>row;
         internal static bool IsWorkField(string field)=>field is "work_cost" or "work_sell";
         private bool Work=>IsWorkField(rootField);
+        private bool WorkPrice=>rootField=="work_price";
         internal static SqlWriteValue? Operand(SqlMaterialMarkupOriginal operand,string field)=>field switch
         {
             "qty"=>operand.Quantity,"price"=>operand.Sale.Price,"purchase_price"=>operand.Plan.Price,
-            "work_cost"=>operand.WorkCost,"work_sell"=>operand.WorkSell,_=>null
+            "work_cost"=>operand.WorkCost,"work_sell"=>operand.WorkSell,"work_price"=>operand.WorkPrice,_=>null
         };
         private SqlWriteValue? Amount=>Operand(row,rootField);
         private SqlWriteTarget ValueTarget=>new(SqlWriteEntity.Position,Position,rootField);
@@ -33,11 +34,23 @@ internal sealed partial class SqlFinancialGraphCommand
         // logical keys and exact raw bytes when the quantity key is unchanged.
         internal static (SqlWriteValue Price,SqlWriteValue Formulas) PrepareQuantity(
             SqlWriteValue original,SqlWriteValue raw,string input)
+            =>PrepareFormulaNumber(SqlPositionNumericField.Quantity,original,raw,input);
+
+        internal static (SqlWriteValue Price,SqlWriteValue Formulas) PrepareWorkPrice(
+            SqlWriteValue original,SqlWriteValue raw,string input)
+            =>PrepareFormulaNumber(SqlPositionNumericField.WorkPrice,original,raw,input);
+
+        private static (SqlWriteValue Price,SqlWriteValue Formulas) PrepareFormulaNumber(
+            SqlPositionNumericField field,SqlWriteValue original,SqlWriteValue raw,string input)
         {
-            var key=SqlFormulaKeyEvidence.Read(raw,"qty");
-            var desired=SqlPositionNumericPolicy.Prepare(SqlPositionNumericField.Quantity,original,key,input);
-            return (desired.Value,SqlFormulaKeyEvidence.Patch(raw,"qty",key,desired.Formula));
+            var column=SqlPositionNumericPolicy.Column(field);
+            var key=SqlFormulaKeyEvidence.Read(raw,column);
+            var desired=SqlPositionNumericPolicy.Prepare(field,original,key,input);
+            return (desired.Value,SqlFormulaKeyEvidence.Patch(raw,column,key,desired.Formula));
         }
+
+        internal static bool SupportsWorkPrice(SqlFinancialGraphOriginal original,SqlMaterialMarkupOriginal row) =>
+            row.WorkPrice is not null && FinancialRootHasPositionWorkPrices(original);
 
         // A sale may retain an actual procurement cost, including native zero.
         // The procurement row and its exact fact remain guarded operands, not
@@ -67,6 +80,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 P("system_id",identity.SystemId) && P("name",identity.Name.Value) && P("unit",identity.Unit.Value) &&
                 P("price",row.Sale.Price.Value) && P("purchase_price",row.Plan.Price.Value) &&
                 (row.Quantity is null || P("qty",row.Quantity.Value)) &&
+                (row.WorkPrice is null || P("work_price",row.WorkPrice.Value)) &&
                 (row.WorkCost is null || P("work_cost",row.WorkCost.Value) && P("work_sell",row.WorkSell!.Value)) &&
                 P("formulas",row.Plan.Formulas.Value) &&
                 Is(SqlWriteEntity.System,identity.SystemId,"contract_id",owner.ContractId) &&
@@ -87,7 +101,8 @@ internal sealed partial class SqlFinancialGraphCommand
             IReadOnlyList<SqlWriteChange> changes,bool inverse)
         {
             if(!ReferenceEquals(basis.Graph,original.Graph) || original.Identity!=basis.Identity || original.FixtureNonce!=basis.FixtureNonce ||
-                changes.Count!=(Work?1:2) || !MatchesGraph(original,row,allowSaleFact:rootField=="price"))return false;
+                changes.Count!=(Work?1:2) || !MatchesGraph(original,row,allowSaleFact:rootField is "price" or "work_price") ||
+                WorkPrice && !SupportsWorkPrice(original,row))return false;
             var amount=changes.SingleOrDefault(c=>c.Target==ValueTarget);
             if(Work)
                 return row.ProcurementId is null && SupportsSummaryWork(original,Position,rootField) &&
@@ -97,6 +112,11 @@ internal sealed partial class SqlFinancialGraphCommand
             var formula=changes.SingleOrDefault(c=>c.Target==FormulaTarget);
             if(amount is null || formula is null || Amount is not { } native || !amount.Expected.Equals(native) ||
                 !formula.Expected.Equals(row.Plan.Formulas))return false;
+            if(WorkPrice)
+                return SqlLinkedFinancialGraph.IsExactCellChanges(original.Graph,expected,changes) &&
+                    (inverse || amount.Desired.Value is double && formula.Desired.Equals(SqlFormulaKeyEvidence.Patch(
+                        formula.Expected,"work_price",SqlFormulaKeyEvidence.Read(formula.Expected,"work_price"),
+                        SqlFormulaKeyEvidence.Read(formula.Desired,"work_price"))));
             if(rootField!="qty")
                 return formula.Desired.Equals(row.Plan.Formulas) && SqlLinkedFinancialGraph.IsExactCellChange(original.Graph,expected,amount);
             // Exact inverse is constructed only from the confirmed previous
@@ -126,6 +146,7 @@ internal sealed partial class SqlFinancialGraphCommand
             if(row.ProcurementId is long plan)
                 native=native.Append(new(new(SqlWriteEntity.Procurement,plan,"cost_price"),row.Fact));
             if(Work)native=native.Append(P("formulas",row.Plan.Formulas.Value));
+            if(WorkPrice)native=native.Append(new(new(SqlWriteEntity.Contract,id.ContractId,"smr_mode"),SqlWriteValue.From("pos")));
             // Only a calculated sale consumes the opposite work field.
             if(markupPercent.HasValue)native=native.Append(P("work_cost",row.WorkCost!.Value));
             return (rootField=="qty"?native.Append(P("area_summary",false)):native).Where(e=>!writes.Contains(e.Target));
@@ -150,7 +171,7 @@ internal sealed partial class SqlFinancialGraphCommand
         internal bool MatchesNative(SqlMaterialMarkupOriginal actual)=>SameOperands(row,actual) &&
             (!markupPercent.HasValue || row.WorkCost is not null && row.WorkCost.Equals(actual.WorkCost)) &&
             (row.Quantity is null ? rootField!="qty" : row.Quantity.Equals(actual.Quantity)) &&
-            (!Work || Amount is {} expected && Operand(actual,rootField) is {} observed && expected.Equals(observed));
+            (!(Work || WorkPrice) || Amount is {} expected && Operand(actual,rootField) is {} observed && expected.Equals(observed));
 
         // The existing independent-company guard locks the root and absence
         // ranges (including procurement), allowing only the exact retained
@@ -159,7 +180,7 @@ internal sealed partial class SqlFinancialGraphCommand
         // quantity remains a peer CAS witness even in a later sale/plan edit.
         internal void RequireCurrent(SqlConnection conn,SqlTransaction tx)
         {
-            var actual=RequireAddressedFinancialRootCurrent(conn,tx,basis,Position,row.ProcurementId,includeQuantity:row.Quantity is not null,includeWork:Work);
+            var actual=RequireAddressedFinancialRootCurrent(conn,tx,basis,Position,row.ProcurementId,includeQuantity:row.Quantity is not null,includeWork:Work,includeWorkPrice:WorkPrice);
             if(!MatchesNative(actual))throw InvalidRoot();
         }
 
@@ -172,22 +193,23 @@ internal sealed partial class SqlFinancialGraphCommand
             var before=Operand(row,field);
             if(amount.Target.Entity!=SqlWriteEntity.Position || amount.Target.Id!=row.PositionId ||
                 before is null || !before.Equals(amount.Expected) || amount.Desired.Value is not double ||
-                !row.Sale.Formulas.Equals(row.Plan.Formulas) || field!="qty" && !row.Plan.Formulas.Equals(map))throw InvalidRoot();
+                !row.Sale.Formulas.Equals(row.Plan.Formulas) || field is not ("qty" or "work_price") && !row.Plan.Formulas.Equals(map))throw InvalidRoot();
             return WithNativeScalars(row,field=="price"?amount.Desired:row.Sale.Price,
                 field=="purchase_price"?amount.Desired:row.Plan.Price,map,field=="qty"?amount.Desired:row.Quantity,
-                field=="work_cost"?amount.Desired:row.WorkCost,field=="work_sell"?amount.Desired:row.WorkSell);
+                field=="work_cost"?amount.Desired:row.WorkCost,field=="work_sell"?amount.Desired:row.WorkSell,
+                field=="work_price"?amount.Desired:row.WorkPrice);
         }
 
         // Both optimistic native rows and actual verified graph postimages use
         // the same operand construction. Never fabricate an uncaptured qty.
         private static SqlMaterialMarkupOriginal WithNativeScalars(SqlMaterialMarkupOriginal source,SqlWriteValue price,
-            SqlWriteValue plan,SqlWriteValue map,SqlWriteValue? qty,SqlWriteValue? workCost,SqlWriteValue? workSell) => source with
+            SqlWriteValue plan,SqlWriteValue map,SqlWriteValue? qty,SqlWriteValue? workCost,SqlWriteValue? workSell,SqlWriteValue? workPrice) => source with
         {
             Sale=source.Sale.Price.Equals(price) && source.Sale.Formulas.Equals(map)?source.Sale:
                 new SqlPurchasePriceOriginal(source.Sale.Identity,price,map,SqlPositionNumericField.SalePrice),
             Plan=source.Plan.Price.Equals(plan) && source.Plan.Formulas.Equals(map)?source.Plan:
                 new SqlPurchasePriceOriginal(source.Plan.Identity,plan,map,SqlPositionNumericField.PurchasePrice),
-            Quantity=qty,WorkCost=workCost,WorkSell=workSell
+            Quantity=qty,WorkCost=workCost,WorkSell=workSell,WorkPrice=workPrice
         };
 
         internal AddressedFinancialRoot Advance(SqlLinkedFinancialGraph.Snapshot expected)
@@ -198,7 +220,8 @@ internal sealed partial class SqlFinancialGraphCommand
             return new(basis with {Graph=expected},WithNativeScalars(row,price,plan,map,
                 row.Quantity is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"qty")],
                 row.WorkCost is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"work_cost")],
-                row.WorkSell is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"work_sell")]),rootField,markupPercent);
+                row.WorkSell is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"work_sell")],
+                row.WorkPrice is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"work_price")]),rootField,markupPercent);
         }
     }
 }

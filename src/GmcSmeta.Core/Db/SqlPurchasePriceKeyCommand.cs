@@ -90,6 +90,54 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // Larger selections still use the existing background financial preparation.
     internal const int MaxInteractivePurchaseMembers = 8;
 
+    // Readback eligibility also covers the exact inverse (old prices may be
+    // heterogeneous or NULL). The forward editor still proves one literal
+    // through TryGetInteractiveEstimatePrice before reserving its display.
+    internal bool IsIndependentEstimateNumericGroup { get; }
+    internal bool MatchesOwnedEstimateNumericSelection(string key,IEnumerable<long> displayedIds,IEnumerable<long> fullIds) =>
+        IsIndependentEstimateNumericGroup && displayGroup!.MatchesOwnedEstimateNumericSelection(key,displayedIds,fullIds);
+    internal bool MatchesOwnedEstimateNumericSelection(SqlEstimateIdentityOriginal identity,string key,
+        IEnumerable<long> displayedIds,IEnumerable<long> fullIds) =>
+        MatchesOwnedEstimateNumericSelection(key,displayedIds,fullIds) && MatchesIndependentEstimateGroupOwner(identity,key);
+    internal bool MatchesIndependentEstimateGroupReadback(SqlEstimateIdentityOriginal? identity,SqlWriteReceipt receipt,
+        IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> numbers) =>
+        identity is not null && displayGroup is not null &&
+        MatchesIndependentEstimateGroupOwner(identity,EstimateGroups.Key(displayGroup.Name,displayGroup.Unit)) &&
+        MatchesOwnedReadback(receipt,numbers);
+
+    private bool MatchesIndependentEstimateGroupOwner(SqlEstimateIdentityOriginal identity,string key)
+    {
+        if(!IsIndependentEstimateNumericGroup || !identity.EstimateCells || identity.Owner is not
+            {Schema32Fixture:true,CompanyId:null,AgreementId:null,AnnexNumber:"",Form:"" or "kp"} ||
+            !MatchesOwnedEstimateNumericSelection(key,PositionIds,PositionIds) ||
+            !MatchesPreparedOwner(identity,key))return false;
+        try
+        {
+            return originals.All(o=>identity.Rows[o.Identity.PositionId] is {SourceOwner:null} row &&
+                SqlFormulaKeyEvidence.Read(row.Formulas,SqlPositionNumericPolicy.Column(Field)).Value is null);
+        }
+        catch(InvalidDataException){return false;}
+    }
+
+    // An ordered group FIFO owns disjoint physical positions, not merely
+    // different captions or operation IDs. Retain the actual domain scopes.
+    internal static bool IndependentEstimateGroupSeries(IEnumerable<SqlPurchasePriceKeyCommand> writers)
+    {
+        var prefix=new List<SqlPurchasePriceKeyCommand>();var ids=new HashSet<long>();var operations=new HashSet<Guid>();
+        foreach(var writer in writers)
+        {
+            if(!writer.IsIndependentEstimateNumericGroup || prefix.Count>=SqlWriteQueueMode.MaxPendingCommands ||
+                !operations.Add(writer.Intent.OperationId) || writer.PositionIds.Any(id=>!ids.Add(id)))return false;
+            if(prefix.FirstOrDefault() is {} first && (writer.FixtureNonce!=first.FixtureNonce ||
+                writer.Intent.ClientSessionId!=first.Intent.ClientSessionId || writer.Intent.ProtocolEpoch!=first.Intent.ProtocolEpoch ||
+                writer.originals[0].Identity.ContractId!=first.originals[0].Identity.ContractId ||
+                writer.originals[0].Identity.ObjectId!=first.originals[0].Identity.ObjectId ||
+                prefix.Any(prior=>prior.scope.ConflictsWith(writer.scope))))return false;
+            prefix.Add(writer);
+        }
+        return prefix.Count>0;
+    }
+
     internal bool TryGetInteractiveEstimatePurchase(out decimal price) =>
         TryGetInteractiveEstimatePrice(SqlPositionNumericField.PurchasePrice, out price);
 
@@ -738,6 +786,12 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             intent.AtomicGroupId is not null && displayGroup is { Mode: SqlCostGroupMode.EstimateSame, IsOwnedEstimateColor: false } &&
             originals.Length >= 2 && originals.All(o => o.Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false }) &&
             !markup && !materialsPriceClear;
+        var smallLiteralEstimateGroup = ownedEstimateFormulaGroup &&
+            field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) &&
+            originals.Length<=MaxInteractivePurchaseMembers && displayGroup is {IsOwnedSummary:false,IsOwnedMaterials:false} &&
+            intent.Expectations.Contains(displayGroup.Evidence) && !directMaterialsPrice && clipboardTargets is null &&
+            originals.Select((o,i)=>o.Identity is {EstimateScalarOnly:false,StageSourceId:null,NumericOwner:null,NoteOwner:null} &&
+                Changes(i) is {Formula:{Expected.Value:null,Desired.Value:null},Price:{Expected.Value:null or double,Desired.Value:null or double}}).All(x=>x);
         bool EditsFormula(int i) => Changes(i).Formula is { } formula &&
             (formula.Expected.Value is not null || formula.Desired.Value is string and not "null");
         RequiresOwnedFormulaCreationJournalProof = RequiresInEstimate &&
@@ -746,7 +800,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                     (field is SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice || EditsFormula(0))) ||
              directOwnedComponentFormula ||
              ownedEstimateFormulaGroup && (preparedGroupMoney || formulaCreationHistory || formulaCreationFromEstimateEditor &&
-                Enumerable.Range(0, originals.Length).Any(EditsFormula)));
+                (smallLiteralEstimateGroup || Enumerable.Range(0, originals.Length).Any(EditsFormula))));
+        IsIndependentEstimateNumericGroup=smallLiteralEstimateGroup && RequiresOwnedFormulaCreationJournalProof;
         // Classify only direct commands by their value transition. The inverse
         // of a normal area entry can also look like a clear, but is not ours.
         RequiresOwnedAreaClearJournalProof = (directOwnedRoot || directOwnedComponent) && field == SqlPositionNumericField.ManualArea &&
@@ -1717,6 +1772,6 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             directFormulaJournalProof: RequiresOwnedFormulaCreationJournalProof,
             directAreaClearJournalProof: RequiresOwnedAreaClearJournalProof, directMaterialsPrice: directMaterialsPrice,
             clipboardTargets: clipboardTargets, materialsPriceClear: materialsPriceClear,preparedGroupMoney:preparedGroupMoney,
-            independentMaterialPriceGroup:independentMaterialPriceGroup);
+            independentMaterialPriceGroup:independentMaterialPriceGroup,independentEstimateNumericGroup:IsIndependentEstimateNumericGroup);
     }
 }

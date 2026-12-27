@@ -49,7 +49,7 @@ public partial class EstimateView
     // The displayed "Без цены" flag depends only on retail, so planning
     // cost is independent. "Без закупа" also depends on retail being nonzero:
     // a strictly positive retail must not reveal a previously hidden member.
-    private bool StableMaterialsGroupFilter(string field,out Predicate<CostMaterialsPosition>? positiveWouldAdd)
+    private bool StableMaterialsSingletonFilter(string field,out Predicate<CostMaterialsPosition>? positiveWouldAdd)
     {
         positiveWouldAdd=null;
         var filter=ExportFilter();
@@ -66,12 +66,18 @@ public partial class EstimateView
     // A regular same-name/unit group still edits prices across suppliers.
     private bool MaterialsGroupPriceAvailable(MaterialsRow row,string field,MaterialsGroupPriceProbe? probe=null,bool readingOwn=false)
     {
+        // A collapsed Materials aggregate represents ALL its native members,
+        // including hidden children. Price-induced visibility is not selector
+        // membership. Keep the mounted confirmed filter/index during the FIFO
+        // preview; PublishMaterialsRows reapplies it to the actual SQL snapshot.
+        // Physical singleton admission retains its existing narrower filter rule.
+        Predicate<CostMaterialsPosition>? positiveWouldAdd=null;
         if(field is not ("price" or "purchase_price") || MaterialsGroupKey(row,_materialsMode) is not {} key ||
             !OrdinaryEstimateMoneyOwner ||
             _visibleEstimateMode!="materials" || !MaterialsPanel.IsVisible ||
             _materialsLoading || _materialsBusy || _materialsSearchDirty || _materialsFilterDeferred ||
             _materialsViewProjection.IsPending || _materialsSearchProjection.IsPending || _materialsProjection.IsPending ||
-            !StableMaterialsGroupFilter(field,out var positiveWouldAdd) ||
+            !row.IsGroup && !StableMaterialsSingletonFilter(field,out positiveWouldAdd) ||
             _estimate is not { } document || _materialsData is not {Locked:false} data ||
             _materialsRevision!=_serverRevision || _scopedMaterialsCursor is not {IsPartial:false} cursor ||
             _scopedCursor is not {IsPartial:false} parent || _scopedCells is null || !cursor.IsSameCompletedCheckpoint(parent) ||
@@ -215,14 +221,13 @@ public partial class EstimateView
         var mode=_materialsMode;
         if(MaterialsGroupKey(row,mode) is not {} key || key!=edit.GroupSelector ||
             key.Mode==SqlCostGroupMode.SupplierSame && edit.GroupSupplierMembers is null)return false;
-        // A nonzero six-decimal native display was proved stable for every
-        // physical member above. Zero/rounded-zero changes the active filter:
-        // do not reserve it on this lane. Keep any already existing idle
-        // ordinary standalone route (but never the wrong global SupplierSame selector).
-        if(filter.NoCost && edit.Field=="price" && (value is not decimal retail || Money.FromDouble((double)retail)==0m))
+        // The singleton route still requires a positive stable value under
+        // the missing-cost filter. A true group owns its full selector and can
+        // change visibility; its forecast never mutates the confirmed flags.
+        if(!row.IsGroup && filter.NoCost && edit.Field=="price" &&
+            (value is not decimal retail || Money.FromDouble((double)retail)==0m))
         {
-            if(_scopedCellBurst is null && (!row.IsGroup || edit.GroupOriginals is null &&
-                key.Mode==SqlCostGroupMode.Same))return null;
+            if(_scopedCellBurst is null)return null;
             SetStatus("Чтобы обнулить цену, снимите фильтр «Без закупочных цен».",true);
             return false;
         }

@@ -22,7 +22,7 @@ internal sealed partial class SqlFinancialGraphCommand
     internal sealed class FinancialRootSeries
     {
         private readonly SqlFinancialGraphOriginal basis;
-        private sealed record Root(SqlMaterialMarkupOriginal Row,bool Sale,bool Purchase,bool Quantity,bool Work);
+        private sealed record Root(SqlMaterialMarkupOriginal Row,bool Sale,bool Purchase,bool Quantity,bool Work,bool WorkPrice);
         private readonly ImmutableDictionary<long,Root> roots;
         private readonly object reservationSeal=new();
         private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Reservation,SqlWriteScopePlan> reservationScopes=new();
@@ -127,8 +127,9 @@ internal sealed partial class SqlFinancialGraphCommand
             if(candidate.Count is <1 or >SqlPurchasePriceKeyCommand.MaxOwnedPositions)return null;
             try
             {
+                bool workPrice=FinancialRootHasPositionWorkPrices(original);
                 var operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,original.Identity.ContractId,candidate.Order().ToArray(),
-                    snapshotRead:true,token:token,includeQuantity:true,includeWork:true).ToDictionary(r=>r.PositionId);
+                    snapshotRead:true,token:token,includeQuantity:true,includeWork:true,includeWorkPrice:workPrice).ToDictionary(r=>r.PositionId);
                 // Only the native parent editor owns the purchased sale
                 // role. The cost-tab Capture retains its existing capabilities.
                 return Capture(original,operands,candidate,token,allowSaleFact:true);
@@ -167,7 +168,11 @@ internal sealed partial class SqlFinancialGraphCommand
                     // and the quantity must be captured, even when SQL NULL.
                     bool work=row.ProcurementId is null && quantity && row is {WorkCost:{Value:null or double},WorkSell:{Value:null or double}} &&
                         SupportsSummaryWork(original,id,"work_cost") && SupportsSummaryWork(original,id,"work_sell");
-                    if(sale||purchase||quantity||work)roots.Add(id,new(row,sale,purchase,quantity,work));
+                    bool workPrice=allowSaleFact && AddressedFinancialRoot.SupportsWorkPrice(original,row);
+                    if(workPrice)
+                        try {SqlFormulaKeyEvidence.Read(row.Plan.Formulas,"work_price");}
+                        catch(Exception ex) when(ex is InvalidDataException or ArgumentException) {workPrice=false;}
+                    if(sale||purchase||quantity||work||workPrice)roots.Add(id,new(row,sale,purchase,quantity,work,workPrice));
                 }
                 catch(Exception ex) when(ex is InvalidDataException or ArgumentException) { }
             }
@@ -303,7 +308,7 @@ internal sealed partial class SqlFinancialGraphCommand
         internal SqlEstimateIdentityOriginal.Row? ConfirmedIdentityAfterNumber(SqlFinancialGraphOriginal original,
             SqlEstimateIdentityOriginal source,long id,SqlFinancialGraphCommand number,SqlWriteReceipt own,Guid session)
         {
-            if(!MatchesIdentityOriginal(original,source,id,"name") || number.financialRootReservation is not {} ticket ||
+            if(!MatchesIdentityOriginal(original,source,id,"name") || number.financialRootReservation is not {} ticket || ticket.Field=="work_price" ||
                 ticket.Previous is not null || ticket.Label is not null || !OwnsCommand(number,original,id,ticket.Field,ticket) ||
                 !OwnsReceipt(number,own,session) || !ReferenceEquals(number.Original.Graph,original.Graph) ||
                 !SameFinancialRootOperands(ticket.Before,roots[id].Row))return null;
@@ -333,7 +338,7 @@ internal sealed partial class SqlFinancialGraphCommand
             [NotNullWhen(true)] out Reservation? reservation)
         {
             reservation=null;
-            return first.Adapter is SqlEstimateIdentityCommand text && SqlWriteReceipt.IsConfirmed(session,first.Intent,result) &&
+            return field!="work_price" && first.Adapter is SqlEstimateIdentityCommand text && SqlWriteReceipt.IsConfirmed(session,first.Intent,result) &&
                 ReferenceEquals(text.Intent,first.Intent) &&
                 RebaseConfirmedLabel(original,source,position,text,result.Receipt!,session) is {} label &&
                 TryProjectCore(original,position,field,input,null,label,out reservation);
@@ -348,7 +353,7 @@ internal sealed partial class SqlFinancialGraphCommand
         internal bool CanReserve(SqlFinancialGraphOriginal original,long position,string field)=>
             ReferenceEquals(basis,original) && roots.TryGetValue(position,out var root) &&
             (field switch {"price"=>root.Sale,"purchase_price"=>root.Purchase,"qty"=>root.Quantity,
-                 "work_cost" or "work_sell"=>root.Work,_=>false});
+                 "work_cost" or "work_sell"=>root.Work,"work_price"=>root.WorkPrice,_=>false});
 
         internal bool TryLiteral(SqlFinancialGraphOriginal original,long position,string field,string input,
             [NotNullWhen(true)] out SqlWriteChange? change)
@@ -371,8 +376,10 @@ internal sealed partial class SqlFinancialGraphCommand
             ConfirmedLabel? label,[NotNullWhen(true)] out Reservation? reservation,decimal? markupPercent=null)
         {
             reservation=null;
-            if(!CanReserve(original,position,field) || string.IsNullOrWhiteSpace(input) || input.Length>32 ||
-                input.TrimStart().StartsWith('=') || NumberText.FormulaText(input) is not null ||
+            if(!CanReserve(original,position,field) ||
+                (field=="work_price"?input.Length>SqlWriteBinaryCodec.MaxTextLength:
+                    string.IsNullOrWhiteSpace(input) || input.Length>32 ||
+                    input.TrimStart().StartsWith('=') || NumberText.FormulaText(input) is not null) ||
                 prior is not null && (!prior.IssuedBy(reservationSeal) || prior.Position!=position ||
                     prior.Depth>=SqlWriteQueueMode.MaxPendingCommands))return false;
             // Capture/RebaseConfirmedLabel verified the original graph and
@@ -396,9 +403,10 @@ internal sealed partial class SqlFinancialGraphCommand
                 }
                 var next=field=="qty"?AddressedFinancialRoot.PrepareQuantity(old,raw,input):AddressedFinancialRoot.IsWorkField(field)
                     ? (Price:PrepareSummaryWorkInput(input).Native,Formulas:raw)
+                    : field=="work_price"?AddressedFinancialRoot.PrepareWorkPrice(old,raw,input)
                     : SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,input,field,preserveLiteralFormulaMap:true);
                 if(next.Price.Value is not double || old.Equals(next.Price) && next.Formulas.Equals(raw) ||
-                    field!="qty" && !next.Formulas.Equals(raw))return false;
+                    field is not ("qty" or "work_price") && !next.Formulas.Equals(raw))return false;
                 var amount=new SqlWriteChange(new(SqlWriteEntity.Position,position,field),old,next.Price);
                 var after=AddressedFinancialRoot.ProjectOperand(row,amount,next.Formulas);
                 reservation=new(reservationSeal,position,field,input,row,after,amount,prior,label,markupPercent);
@@ -457,14 +465,15 @@ internal sealed partial class SqlFinancialGraphCommand
             // predecessor. The exact native catalog/identity/procurement/fact
             // are retained from capture. Never rebase from displayed text.
             var row=reservation.Label?.Operand??new AddressedFinancialRoot(original,roots[position].Row,field).Advance(current.Graph).Row;
-            if(!AddressedFinancialRoot.MatchesGraph(current,row,allowSaleFact:field=="price") || !SameFinancialRootOperands(row,reservation.Before) ||
+            if(!AddressedFinancialRoot.MatchesGraph(current,row,allowSaleFact:field is "price" or "work_price") ||
+                !SameFinancialRootOperands(row,reservation.Before,requireWorkPrice:field=="work_price") ||
                 !current.Graph.Cells[reservation.Change.Target].Equals(reservation.Change.Expected))throw InvalidRoot();
             var proof=new AddressedFinancialRoot(current,row,field,reservation.MarkupPercent);
             var command=field=="qty"?CreateGraphRootQuantity(current,position,reservation.Input,operation,session,addressedFinancialRoot:proof):
                 AddressedFinancialRoot.IsWorkField(field)?CreateSummaryWorkCore(current,position,field,reservation.Input,operation,session,proof):
                 CreateCellsCore(current,field,new Dictionary<long,string>{{position,reservation.Input}},operation,session,
                     nullActPriceIsZero:true,preserveLiteralFormulaMap:true,addressedFinancialRoot:proof);
-            if(!SameFinancialRootOperands(proof.Advance(command.ExpectedGraph).Row,reservation.After) ||
+            if(!SameFinancialRootOperands(proof.Advance(command.ExpectedGraph).Row,reservation.After,requireWorkPrice:field=="work_price") ||
                 !command.Intent.Changes.Contains(reservation.Change))throw InvalidRoot();
             command.financialRootSeries=this;command.financialRootReservation=reservation;
             command.financialRootLatest=latest.SetItem(position,reservation);
@@ -607,9 +616,11 @@ internal sealed partial class SqlFinancialGraphCommand
             foreach(var (id,operand) in changed)
             {
                 if(!actual.roots.TryGetValue(id,out var prior) || !next.TryGetValue(id,out var previous) ||
-                    !SameFinancialRootOperands(previous.Row,prior.Row))return null;
+                    !SameFinancialRootOperands(previous.Row,prior.Row,requireWorkPrice:previous.WorkPrice && prior.WorkPrice) ||
+                    previous.WorkPrice && operand.WorkPrice is null)return null;
                 next=next.SetItem(id,previous with {Row=operand,Quantity=previous.Quantity && operand.Quantity is not null,
-                    Work=previous.Work && operand is {WorkCost:not null,WorkSell:not null}});
+                    Work=previous.Work && operand is {WorkCost:not null,WorkSell:not null},
+                    WorkPrice=previous.WorkPrice && operand.WorkPrice is not null});
             }
             return new(terminal,next);
         }
@@ -621,10 +632,12 @@ internal sealed partial class SqlFinancialGraphCommand
             Plan=new(prior.Plan.Identity.WithConfirmedRootIdentity(before,after),prior.Plan.Price,prior.Plan.Formulas,prior.Plan.Field)};
 
     internal static bool SameFinancialRootOperands(SqlMaterialMarkupOriginal left,SqlMaterialMarkupOriginal right,
-        bool allowAdditionalQuantity=false,bool allowAdditionalWork=false)=>
+        bool allowAdditionalQuantity=false,bool allowAdditionalWork=false,bool requireWorkPrice=false)=>
         AddressedFinancialRoot.SameOperands(left,right) && (allowAdditionalQuantity && left.Quantity is null ||
             Equals(left.Quantity,right.Quantity)) && (allowAdditionalWork && left is {WorkCost:null,WorkSell:null} ||
-            Equals(left.WorkCost,right.WorkCost) && Equals(left.WorkSell,right.WorkSell));
+            Equals(left.WorkCost,right.WorkCost) && Equals(left.WorkSell,right.WorkSell)) &&
+            (requireWorkPrice ? left.WorkPrice is not null && left.WorkPrice.Equals(right.WorkPrice) :
+                left.WorkPrice is null || right.WorkPrice is null || left.WorkPrice.Equals(right.WorkPrice));
 
     private static SqlWriteDependencyException InvalidRoot()=>new("Exact financial root or own receipt changed.");
 }

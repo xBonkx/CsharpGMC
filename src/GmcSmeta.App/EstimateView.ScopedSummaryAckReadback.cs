@@ -59,7 +59,8 @@ public partial class EstimateView
 
     private (ScopedCells Cells,SummaryGroupReceiptProof Proof)? ReadSummaryGroupReceipts(SqlConnection conn,SqlTransaction tx,string nonce,
         CellReadback read,ScopedCells cells,EstimateDocument document,SqlSectionIdentity? oldOwner,SqlSectionIdentity? currentOwner,
-        SqlWriteFeedCursor floor,SqlWriteFeedCursor cursor,SqlWriteFeedPage page,IReadOnlySet<string> kinds,Guid session,CancellationToken token)
+        SqlWriteFeedCursor floor,SqlWriteFeedCursor cursor,SqlWriteFeedPage page,IReadOnlySet<string> kinds,Guid session,CancellationToken token,
+        SqlEstimateIdentityOriginal? currentIdentity=null)
     {
         var writes=read.Writes;
         if(!read.SummaryGroupWork || writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
@@ -68,13 +69,17 @@ public partial class EstimateView
             oldOwner.ProtocolEpoch!=cursor.ProtocolEpoch || floor.ProtocolEpoch!=cursor.ProtocolEpoch ||
             floor.IsPartial || cursor.IsPartial || !page.Cursor.IsSameCompletedCheckpoint(cursor) || page.MoreInWindow ||
             !page.HasValidContinuationFrom(floor))return null;
+        var estimateGroups=writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentEstimateNumericGroup:true});
+        if(estimateGroups && (oldOwner.CompanyId is not null || currentIdentity is not {} nativeIdentity ||
+            nativeIdentity.Owner!=currentOwner || nativeIdentity.Nonce!=nonce))return null;
         var ids=new HashSet<long>();var allTargets=new HashSet<SqlWriteTarget>();
         var commands=new List<SqlPurchasePriceKeyCommand>(writes.Length);
         var ownEvents=page.Notifications.Where(n=>n.ClientSessionId==session).ToArray();int next=0;long last=0;
         foreach(var (adapter,receipt) in writes)
         {
             token.ThrowIfCancellationRequested();
-            if(adapter is not SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} number ||
+            if(adapter is not SqlPurchasePriceKeyCommand number ||
+                !(estimateGroups?number.IsIndependentEstimateNumericGroup:number.IsIndependentSummaryNumericGroup) ||
                 number.IndependentGroupOwner!=(oldOwner.CompanyId is null?null:oldOwner) ||
                 number.FixtureNonce!=nonce || number.Intent.ProtocolEpoch!=cursor.ProtocolEpoch || number.Intent.ClientSessionId!=session ||
                 receipt.ClientSessionId!=session || receipt.OperationId!=number.Intent.OperationId || receipt.RequestFingerprint!=number.Intent.RequestFingerprint ||
@@ -98,13 +103,18 @@ public partial class EstimateView
             last=notice.CommitVersion;
         }
         if(next!=ownEvents.Length || ids.Count is <1 or >SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
-            SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(commands) is null)return null;
+            (estimateGroups?!SqlPurchasePriceKeyCommand.IndependentEstimateGroupSeries(commands):
+                SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(commands) is null))return null;
         // The entire fresh parent has already been read, including any peer
         // changes. Reuse its native selected-cell transport once, then verify
         // every full native selector in this same Snapshot. Never claim an
         // own-only feed when an unrelated peer notification is present.
         try
         {
+            if(estimateGroups)
+                return writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand number &&
+                    number.MatchesIndependentEstimateGroupReadback(currentIdentity,w.Receipt,cells.Numbers))
+                    ? (cells,new(cursor,oldOwner,session,nonce,writes,cells.Numbers)):null;
             var work=writes.Where(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryWorkGroup:true}).ToArray();
             var updated=cells;
             if(work.Length!=0)

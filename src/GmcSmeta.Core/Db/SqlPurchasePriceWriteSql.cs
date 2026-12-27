@@ -36,7 +36,8 @@ internal static class SqlPurchasePriceWriteSql
         SqlWriteIntent intent, IReadOnlyList<SqlPurchasePricePhysicalEdit> edits, bool logicalKey,
         SqlCostGroupOriginal? terminalGroup = null, bool recordTerminalGroup = false, bool materialsPriceClear = false,
         bool directFormulaJournalProof = false, bool directAreaClearJournalProof = false, bool directMaterialsPrice = false,
-        SqlClipboardPriceTargets? clipboardTargets = null, bool preparedGroupMoney = false,bool independentMaterialPriceGroup=false)
+        SqlClipboardPriceTargets? clipboardTargets = null, bool preparedGroupMoney = false,bool independentMaterialPriceGroup=false,
+        bool independentEstimateNumericGroup=false)
     {
         if (edits.Count < 1 || edits.Count > (edits[0].Original.Identity.Schema32Fixture
                 ? SqlPurchasePriceKeyCommand.MaxOwnedPositions : SqlPurchasePriceWriteCommand.MaxPositions))
@@ -96,6 +97,10 @@ internal static class SqlPurchasePriceWriteSql
             field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.WorkPrice) &&
             intent.AtomicGroupId is not null && edits.Count >= 2 &&
             edits.All(edit => edit.Original.Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false });
+        if(independentEstimateNumericGroup && (!groupedOwnedEstimateFormula || !recordTerminalGroup || !logicalKey ||
+            field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
+            edits.Count>SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers || !intent.Expectations.Contains(terminalGroup!.Evidence)))
+            throw new SqlWriteDependencyException("Exact small literal KP group terminal proof required.");
         // A prepared EstimateSame literal uses the existing post-journal
         // group/physical-row read, including for no-ops and its own inverse.
         var preparedSaleGroup = preparedGroupMoney && field == SqlPositionNumericField.SalePrice;
@@ -137,7 +142,7 @@ internal static class SqlPurchasePriceWriteSql
             !intent.Expectations.Contains(clipboardTargets!.Evidence) ||
             edits.Any(e => e.Original.Identity is not { Schema32Fixture: true, ParentId: null, ComponentNumeric: false })))
             throw new ArgumentException("Exact owned estimate clipboard price package required.");
-        var verifyAreaRole = preparedGroupMoney || directEstimateRoot || clipboardPrice || componentNumeric || independentMaterialPriceGroup ||
+        var verifyAreaRole = preparedGroupMoney || directEstimateRoot || clipboardPrice || componentNumeric || independentMaterialPriceGroup || independentEstimateNumericGroup ||
             field == SqlPositionNumericField.ManualArea;
         if (directAreaClearJournalProof && (!recordTerminalGroup || !logicalKey || field != SqlPositionNumericField.ManualArea ||
             edits.Count != 1 || terminalGroup is not null || markup || materialsPriceClear ||
@@ -476,7 +481,7 @@ internal static class SqlPurchasePriceWriteSql
                 if ((materialFact is not null || materialPlan is not null) && !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 6, areaBudget!))
                     throw new InvalidDataException("Material markup no longer targets a standalone material.");
                 if (areaBudget is not null &&
-                    (preparedGroupMoney || directEstimateRoot || clipboardPrice || independentMaterialPriceGroup || field == SqlPositionNumericField.ManualArea || edit.Original.Identity.ComponentNumeric) &&
+                    (preparedGroupMoney || directEstimateRoot || clipboardPrice || independentMaterialPriceGroup || independentEstimateNumericGroup || field == SqlPositionNumericField.ManualArea || edit.Original.Identity.ComponentNumeric) &&
                     (!SqlPurchasePriceOriginal.IsPlainManualArea(reader, 5, areaBudget) ||
                      edit.Original.Identity.ComponentNumeric &&
                      (field is SqlPositionNumericField.Quantity or SqlPositionNumericField.ManualArea) &&

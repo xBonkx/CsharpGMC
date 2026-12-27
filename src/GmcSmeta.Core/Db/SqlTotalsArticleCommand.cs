@@ -754,15 +754,18 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         original.SameIdentity(observed);
 
     internal static bool CompanyArticle(SqlTotalsArticleOriginal owner, SqlTotalsArticle article) =>
-        article is SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount &&
         owner is { Schema32Fixture:true, StageGroup:false, Locked.Value:false,
             LegalOwner:{ Kind:"kp", CompanyId:>0, StageOf:null, AgreementId:null, BaseContractId:null, Locked:false } } &&
+        (article is SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount ||
+         !owner.LegalHasActs && !owner.StageGroupAllocated && !owner.StageHasTarget &&
+            (SqlTotalsArticlePolicy.ExpenseLine(article) is not null ||
+             article == SqlTotalsArticle.SmrAmount && owner.SmrMode.Value is "sum")) &&
         !owner.CanUseParentMoneyArticle(article) && !owner.CanUseStageMoneyArticle(article);
 
     internal bool IsIndependentArticle(string field) => original.LegalOwner is null && CanQueueArticle(field);
 
-    // Receipt/readback only. The existing company PNR/transport writer is
-    // already admitted; never turn its legal owner into an independent writer.
+    // Receipt/readback only. Direct unlinked company articles retain their
+    // actual legal owner; never turn it into a generic independent writer.
     internal static bool CompanyClientReadback(SqlTotalsArticleOriginal owner) =>
         CompanyArticle(owner,SqlTotalsArticle.PnrAmount) && !owner.LegalHasActs &&
         !owner.StageGroupAllocated && !owner.StageHasTarget;

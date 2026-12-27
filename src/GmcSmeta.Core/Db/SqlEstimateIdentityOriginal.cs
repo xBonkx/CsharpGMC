@@ -113,6 +113,46 @@ internal sealed class SqlEstimateIdentityOriginal
         return new(this,changes.Select(c=>c.Native));
     }
 
+    // The contractual rate is outside this identity map, but its exact
+    // logical formula key (and any own quantity predecessor) is not.
+    // Accept only the native row after the verified financial receipt chain.
+    internal SqlEstimateIdentityOriginal? AfterOwnFinancialRootWorkPrices(string nonce,SqlSectionIdentity owner,
+        IReadOnlyList<(Row Native,SqlWriteAppliedChange? Quantity,SqlWriteValue NativeWork,
+            SqlWriteAppliedChange WorkPrice,SqlWriteAppliedChange Formulas)> changes)
+    {
+        if(changes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+            changes.Select(c=>c.Native.Id).Distinct().Count()!=changes.Count)return null;
+        foreach(var (native,quantity,nativeWork,work,formulas) in changes)
+        {
+            if(!OwnCompanyLeaf(nonce,owner,native) || native.Manual.Value is not null || Summary(native) ||
+                work.Target!=new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"work_price") ||
+                formulas.Target!=new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"formulas") ||
+                work.Before.Value is not (null or double) || work.After.Value is not double workAfter || !double.IsFinite(workAfter) ||
+                !nativeWork.Equals(work.After) || !Rows.TryGetValue(native.Id,out var prior) ||
+                !prior.Formulas.Equals(formulas.Before) || !native.Formulas.Equals(formulas.After) ||
+                quantity is not null && (quantity.Target!=new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"qty") ||
+                    quantity.Before.Value is not (null or double) || quantity.After.Value is not double qtyAfter || !double.IsFinite(qtyAfter) ||
+                    !prior.Quantity.Equals(quantity.Before) || !native.Quantity.Equals(quantity.After)) ||
+                !Equals(prior with {Quantity=quantity?.After??prior.Quantity,Formulas=formulas.After},native))return null;
+            try
+            {
+                var map=prior.Formulas;
+                if(quantity is not null)
+                    map=SqlFormulaKeyEvidence.Patch(map,"qty",SqlFormulaKeyEvidence.Read(map,"qty"),
+                        SqlWriteValue.From(null));
+                map=SqlFormulaKeyEvidence.Patch(map,"work_price",SqlFormulaKeyEvidence.Read(map,"work_price"),
+                    SqlFormulaKeyEvidence.Read(formulas.After,"work_price"));
+                // Mixed same-row edits may reorder JSON object keys. The
+                // actual raw bytes are already pinned by the exact receipt.
+                if(!map.Equals(formulas.After) &&
+                    !SqlServerDatabase.JsonEquivalent(map.Value as string,formulas.After.Value as string))return null;
+            }
+            catch(Exception ex) when(ex is System.IO.InvalidDataException or InvalidOperationException or ArgumentException)
+            {return null;}
+        }
+        return changes.All(c=>Rows[c.Native.Id]==c.Native)?this:new(this,changes.Select(c=>c.Native));
+    }
+
     // The addressed linked sale verifier has already proved the exact native
     // price and raw-map receipt (including its own inverse). Advance only that
     // map in the retained identity; every other physical row field must agree
@@ -344,6 +384,15 @@ internal sealed class SqlEstimateIdentityOriginal
         return true;
     }
 
-    internal long[] Group(string key) => Rows.Values.Where(r => r.Parent is null && r.Outside != true &&
-        EstimateGroups.Key(r.Name.Value as string, r.Unit.Value as string) == key).Select(r => r.Id).Order().ToArray();
+    // A native publication is immutable. Build its Same lookup on first
+    // demand (group preparation is on the worker) instead of rescanning all
+    // names for each accepted/acknowledged group. Never expose cached arrays.
+    private IReadOnlyDictionary<string,long[]>? sameGroups;
+    internal long[] Group(string key)
+    {
+        var groups=LazyInitializer.EnsureInitialized(ref sameGroups,()=>Rows.Values.Where(r=>r.Parent is null && r.Outside!=true)
+            .GroupBy(r=>EstimateGroups.Key(r.Name.Value as string,r.Unit.Value as string),StringComparer.Ordinal)
+            .ToDictionary(g=>g.Key,g=>g.Select(r=>r.Id).Order().ToArray(),StringComparer.Ordinal));
+        return groups.TryGetValue(key,out var members)?members.ToArray():[];
+    }
 }

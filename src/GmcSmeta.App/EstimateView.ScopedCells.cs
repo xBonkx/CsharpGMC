@@ -114,7 +114,7 @@ public partial class EstimateView
         internal EstimatePurchasePair? PurchasePair { get; set; }
         internal Action? FinishCostRow { get; set; }
         internal SummarySalePreviewOwner? SummaryPrices { get; set; }
-        internal CostGroupLane? GroupLane { get; init; }
+        internal CostGroupLane? GroupLane { get; set; }
         internal CostGroupLane? SummaryGroupLane => GroupLane is { Mode:"summary" } lane ? lane : null;
         internal EstimateDocument Document { get; } = document;
         internal SqlWriteFeedCursor Cursor { get; } = cursor;
@@ -245,7 +245,8 @@ public partial class EstimateView
                 ReferenceEquals(_scopedIdentityCursor,cursor) && _scopedEstimateIdentity is { } historyIdentity &&
                 identityHistory.OwnLiteralCompanyQuantity(single.Receipt,_scopedSession,historyIdentity) is not null))
             return new(document,cells,[(single.Command.Adapter,single.Receipt)],SummaryGroupWork:single.HistoryOwnerCurrent &&
-                single.Command.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} &&
+                (single.Command.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} or
+                    SqlPurchasePriceKeyCommand {IsIndependentEstimateNumericGroup:true}) &&
                 OrdinaryEstimateMoneyOwner);
         if (_scopedCellBurst is not { Running: false } burst || _scopedConfirmedReadback is not null ||
             _scopedCellReadbacks.Count == 0 ||
@@ -1089,7 +1090,8 @@ public partial class EstimateView
         _saveAwaitingReadback && !_scopedWritePending && _scopedQueue is { Blocked:false } && ScopedQueuePending==0 &&
         !_estimateReadbackPublicationPending && !_reloadAfterAttach && _ownedDocumentActionAfterRead is null &&
         _scopedConfirmedReadback is null && _scopedStageReadbacks.Count==0 && !_stageReadbackRequired && !_inlineStagesOn &&
-        _scopedCells is not null && _estimate is { Locked:false } && burst is { Running:false } && (burst.PurchasePair is null || ExactPreparedGroupPricePrefix(burst)) &&
+        _scopedCells is not null && _estimate is { Locked:false } && burst is { Running:false } &&
+        (burst.PurchasePair is null || ExactPreparedGroupPricePrefix(burst) || ExactEstimateGroupPromotionPrefix(burst)) &&
         burst.Next==burst.Accepted.Count && burst.Pending.Count==0 && burst.Accepted.Count is >0 and <SqlWriteQueueMode.MaxPendingCommands &&
         _scopedCellReadbackEpoch==burst.Cursor.ProtocolEpoch &&
         (burst.FinancialRootBasis is not null || _scopedCellReadbacks.Count==burst.Accepted.Count || ExactDirectCostQuantityReceipts(burst)) &&
@@ -1100,7 +1102,8 @@ public partial class EstimateView
          burst.Arrival is null ? (burst.FinancialRootBasis is not null ? ExactFinancialRootPrefix(burst) :
              burst.AddressedPurchaseLane ? ExactAddressedInputPrefix(burst) :
              burst.LinkedPriceSeries is not null ? ExactLinkedPriceReadbackPrefix(burst) :
-            ExactPreparedGroupPricePrefix(burst) || burst.Accepted.All(a=>ExactInputReceipt(burst,a)) || ExactDirectCostQuantityReceipts(burst) ||
+            ExactPreparedGroupPricePrefix(burst) || ExactEstimateGroupPromotionPrefix(burst) ||
+            burst.Accepted.All(a=>ExactInputReceipt(burst,a)) || ExactDirectCostQuantityReceipts(burst) ||
             ExactOwnCompanyTotalsArticlePrefix(burst) ||
             IndependentRootPrefix(burst,_visibleEstimateMode,confirmed:true) is not null ||
             OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>OwnCellReceipt(burst,a))) :
@@ -1160,10 +1163,12 @@ public partial class EstimateView
     private bool TryContinueScopedInputReadback(string mode,long? addressedNext=null,bool allowQuantityReadToFinish=false,bool costGroupReadback=false)
     {
         if (_inputReadback is not { } lease || lease.Mode!=mode || !InputVisitCurrent(lease) ||
-            !CanContinueInputReadback(lease.Request,lease.Read,lease.Burst) ||
-            costGroupReadback!=(lease.Burst.GroupLane is not null) ||
-            costGroupReadback && (!CostGroupReadOwnerCurrent(lease,mode) || allowQuantityReadToFinish) ||
-            lease.Burst.PurchasePair is not null && (addressedNext is not long groupId || groupId is <=0 or >int.MaxValue ||
+            !CanContinueInputReadback(lease.Request,lease.Read,lease.Burst))return false;
+        var estimateGroupPromotion=costGroupReadback && mode=="estimate" && lease.Burst.GroupLane is null &&
+            lease.Count==lease.Burst.Accepted.Count && ExactEstimateGroupPromotionPrefix(lease.Burst);
+        if (!estimateGroupPromotion && costGroupReadback!=(lease.Burst.GroupLane is not null) ||
+            costGroupReadback && (allowQuantityReadToFinish || !estimateGroupPromotion && !CostGroupReadOwnerCurrent(lease,mode)) ||
+            lease.Burst.PurchasePair is not null && !estimateGroupPromotion && (addressedNext is not long groupId || groupId is <=0 or >int.MaxValue ||
                 RowViewIndex.MountedPosition((int)groupId) is not {} groupMember || !SameGroupQuantityEditorReady(lease.Burst,groupMember,"qty",readingOwn:true)) ||
             lease.Burst.AddressedPurchaseLane && (addressedNext is not long id || !CanBeginAddressedPurchaseReadback(lease.Burst,id,mode)) ||
             lease.Burst.LinkedPriceSeries is not null && (addressedNext is not long linkedId || !CanBeginLinkedPriceReadback(lease.Burst,linkedId,mode)) ||
@@ -1486,13 +1491,17 @@ public partial class EstimateView
 
     private bool IsOrdinaryEstimatePriceGroup(EditableEstimateRow row, string field, string input,
         long[] ids, ScopedCells cells) =>
-        _scopedCellBurst is null && !_scopedWritePending && OrdinaryEstimateMoneyOwner && field is ("purchase_price" or "price") &&
-        ids.Length is >= 2 and <= SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers && ids.Distinct().Count() == ids.Length &&
+        _scopedCellBurst is null && !_scopedWritePending && field is ("purchase_price" or "price") &&
         input.Length is > 0 and <= 32 && !string.IsNullOrWhiteSpace(input) &&
-        SqlFormulaKeyEvidence.FromInput(field, input).Value is null && !row.IsAreaSummary &&
+        SqlFormulaKeyEvidence.FromInput(field, input).Value is null &&
+        EstimateGroupPriceNativeReady(row,field,ids,cells,allowTwoMemberPlanException:true);
+
+    private bool EstimateGroupPriceNativeReady(EditableEstimateRow row,string field,long[] ids,ScopedCells cells,bool allowTwoMemberPlanException=false) =>
+        OrdinaryEstimateMoneyOwner && field is ("purchase_price" or "price") && !row.IsAreaSummary &&
+        ids.Length is >= 2 and <= SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers && ids.Distinct().Count() == ids.Length &&
         ids.All(id => id is > 0 and <= int.MaxValue && cells.Numbers.TryGetValue((id, field), out var n) &&
             n.Identity is { ParentId: null, StageSourceId: null, ComponentNumeric: false } && n.FormulaEvidence.Value is null &&
-            (field == "purchase_price" && ids.Length == 2 || HasPublishedIndependentLeaf(id, _scopedCursor, _scopedReadNonce)) &&
+            (allowTwoMemberPlanException && field == "purchase_price" && ids.Length == 2 || HasPublishedIndependentLeaf(id, _scopedCursor, _scopedReadNonce)) &&
             RowViewIndex.ByPositionId.TryGetValue((int)id, out var member) &&
             !member.IsVirtual && !member.IsSystem && !member.IsSub && !member.IsAreaSummary && !member.OutOfKp &&
             (field != "price" || n.Value.Value is double && cells.Numbers.TryGetValue((id,"qty"), out var qty) &&
@@ -1534,8 +1543,14 @@ public partial class EstimateView
         }
         var burst = new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString, null)
             { PurchasePair = new(prepared.Intent.OperationId, key, ids, sale) };
-        return EnqueueScopedBurstInput(burst, ids[0], field, input, row.Source.Name, prepared,
+        var accepted=EnqueueScopedBurstInput(burst, ids[0], field, input, row.Source.Name, prepared,
             () => BeginScopedPricePreview(row, field, input, preparedPrice: price, groupAmount: sale?.Amount));
+        // Warm the already immutable native grouping on a worker for a
+        // possible second group. No reader, writer or publication is started.
+        if(accepted && group.IsIndependentEstimateNumericGroup && _scopedEstimateIdentity is {} identity &&
+            ReferenceEquals(_scopedIdentityCursor,cursor))
+            _=Task.Run(()=>{try{_ = identity.Group(key);}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}});
+        return accepted;
     }
 
     private bool AcceptPreparedGroupPrice(EditableEstimateRow row, long[] ids, string field, string input, string nonce,
@@ -1822,7 +1837,7 @@ public partial class EstimateView
             witnessTiming?.Dispose();
             // The financial-root reservation published its immediate row and
             // canonical accumulated money draft BEFORE CPU preparation.
-            if (burst.FinancialRootBasis is null && burst.LinkedPriceSeries?.RootOnlyPrice!=true && burst.LinkedQuantities is null &&
+            if (!groupWork && burst.FinancialRootBasis is null && burst.LinkedPriceSeries?.RootOnlyPrice!=true && burst.LinkedQuantities is null &&
                 (burst.CostTabOwner is null || afterMaterialPurchase) && EstimateEditPreview.AffectsMoney(field))
             {
                 burst.CanProjectEstimateMoney &= (ScopedCellBurstCurrent(burst) || afterMaterialPurchase) && OrdinaryEstimateMoneyOwner &&
@@ -2824,6 +2839,8 @@ public partial class EstimateView
     private bool CanEditScopedCell(EditableEstimateRow row, string? field)
     {
         if (DeferredFinancialPending) return false;
+        if(_scopedCellBurst?.GroupLane is {Mode:"estimate"})return EstimateGroupFifoEditorReady(row,field);
+        if(row.IsGroup && EstimateGroupFifoEditorReady(row,field))return true;
         if (_scopedCellBurst?.CrossNotesJoined==true) return false;
         if (_scopedCellBurst?.PurchasePair?.Projection?.MemberQuantity is not null) return false;
         if (_scopedCellBurst is {} colorPrefix &&
@@ -3000,6 +3017,11 @@ public partial class EstimateView
     {
         using var routeTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_submit_route_probe");
         if (!CanEditScopedCell(row, field) || _scopedReadNonce is not { } nonce) return false;
+        if(row.IsGroup && _scopedCellBurst is not null && EstimateGroupFifoEditorReady(row,field) && _scopedCells is {} groupFifoCells)
+        {
+            if(EstimateEditorPolicy.IsMixedPricePlaceholder(true,field,input))return true;
+            return TryQueueEstimateGroupFifo(row,field,input,row.GroupMemberIds.ToArray(),groupFifoCells,nonce,ownerBeforeAdmission,directEditorAccepted);
+        }
         // Reject malformed physical numeric input while its actual WPF editor
         // still owns the draft. A failed fast projection must not fall through
         // to an admitted asynchronous financial writer just to discover this.
@@ -3023,7 +3045,7 @@ public partial class EstimateView
             catch(Exception ex){SetStatus(ex.Message,true);return false;}
         }
         using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_submit_financial_probe"))
-        if(field is ("price" or "purchase_price" or "qty") &&
+        if(field is ("price" or "purchase_price" or "qty" or "work_price") &&
             TrySubmitFinancialRoot(row,field,input,() => ownerBeforeAdmission?.Invoke()!=false &&
                 financialEditorCurrent?.Invoke()!=false,out var rootAccepted,directEditorAccepted)) return rootAccepted;
         if(field=="note" && FinancialRootNoteEditorReady(row,out var rootNoteBasis,out var rootNote))

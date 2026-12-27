@@ -8,6 +8,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private EditableEstimateRow? _scopedGroupPricePreview;
+    private readonly HashSet<EditableEstimateRow> _scopedEstimateGroupPreviewRows = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<EditableEstimateRow> _scopedColorPreviewRows = new(ReferenceEqualityComparer.Instance);
 
     // A formatted row is not the original SQL FLOAT. Only open a native literal for an
@@ -68,9 +69,26 @@ public partial class EstimateView
         return row.BeginNumericPreview(field,GroupRateDisplayText(field,value));
     }
 
+    // The existing group renderer is also the renderer for each disjoint
+    // admitted group. The first legacy pair's own header/token stays intact.
+    private Action<PendingCellOutcome>? BeginQueuedEstimateGroupPricePreview(EditableEstimateRow row,string field,string input,
+        long[] ids,decimal price,decimal? groupAmount,SqlPurchasePriceKeyCommand command,Func<bool> current)
+    {
+        if(!current() || !row.IsGroup || !row.GroupMemberIds.SequenceEqual(ids) ||
+            field is not ("price" or "purchase_price") || SqlPositionNumericPolicy.Column(command.Field)!=field ||
+            _scopedCellBurst is not {GroupLane:{Mode:"estimate"}} burst ||
+            !ReferenceEquals(burst.Accepted.LastOrDefault()?.Command.Adapter,command))return null;
+        if(field=="price" && groupAmount is null)return null;
+        // Register actual native edits with the existing cumulative worker,
+        // not an isolated B-only monetary image. Paint B's exact amount after
+        // the worker's pending notification; the earlier A token stays intact.
+        TrackGroupMoneyEdit(ids,field,input,command:command,strictPrepared:true);
+        return current()?BeginScopedPricePreview(row,field,input,preparedPrice:price,groupAmount:groupAmount,groupFifo:(ids,current)):null;
+    }
+
     private Action<PendingCellOutcome>? BeginScopedPricePreview(EditableEstimateRow row, string field, string input,
         decimal? preparedPrice = null, decimal? groupAmount = null, SqlWriteChange? nativeChange=null, OrdinarySaleForecast? ordinarySale=null,
-        Action<PendingCellDisplay.Edit>? capturePriceEdit=null)
+        Action<PendingCellDisplay.Edit>? capturePriceEdit=null,(IReadOnlyList<long> Members,Func<bool> Current)? groupFifo=null)
     {
         using var overlayTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_scoped_row_overlay");
         bool RowCurrent() => row.IsGroup ? EstimateGrid.Items.Contains(row) : _rows.Contains(row);
@@ -91,7 +109,20 @@ public partial class EstimateView
         var visit = _scopedEstimateVisit;
         var document = _estimate;
         var source=row.Source;
-        if (row.IsGroup) _scopedGroupPricePreview = row;
+        var rows = _rows;
+        // Freeze the admitted physical models before any property notification
+        // can reenter WPF. A rebuilt header may not retarget this group's paint.
+        var groupMembers = preparedPrice.HasValue && row.IsGroup && field is ("purchase_price" or "price")
+            ? (groupFifo?.Members ?? row.GroupMemberIds).Select(id => RowViewIndex.ByPositionId[(int)id]).ToArray()
+            : null;
+        bool GroupCurrent()=>groupFifo is not {} own || own.Current() && ReferenceEquals(rows,_rows) &&
+            row.GroupMemberIds.SequenceEqual(own.Members);
+        if(!GroupCurrent())return null;
+        if (row.IsGroup)
+        {
+            _scopedEstimateGroupPreviewRows.Add(row);
+            if(groupFifo is null)_scopedGroupPricePreview = row;
+        }
         // The SQL writer uses FLOAT; project the same native round trip as
         // the reader only for an ordinary root with independent quantities.
         decimal? native = !row.IsGroup && !row.IsAreaSummary
@@ -106,10 +137,19 @@ public partial class EstimateView
         var complete = row.BeginNumericPreview(field, text, native, ordinarySale,capturePriceEdit);
         // Expanded members bind their own rows. Mark those same bounded originals
         // too, without enumerating the grid or treating a preview as a receipt.
-        var rows = _rows;
-        var members = preparedPrice.HasValue && row.IsGroup && field is ("purchase_price" or "price")
-            ? row.GroupMemberIds.Select(id => RowViewIndex.ByPositionId[(int)id].BeginNumericPreview(field, text, preparedPrice)).ToArray()
-            : null;
+        var members = groupMembers is null ? null : new List<Action<PendingCellOutcome>>(groupMembers.Length);
+        if(groupMembers is not null)
+            foreach(var member in groupMembers)
+            {
+                if(!GroupCurrent())break;
+                members!.Add(member.BeginNumericPreview(field,text,preparedPrice));
+            }
+        if(!GroupCurrent())
+        {
+            NotifyPendingCellOutcome(complete,PendingCellOutcome.Rejected);
+            if(members is not null)foreach(var settle in members)NotifyPendingCellOutcome(settle,PendingCellOutcome.Rejected);
+            return null;
+        }
         if (groupAmount.HasValue) row.SetEditAmountPreview(false, groupAmount);
         return outcome =>
         {
@@ -652,10 +692,18 @@ public partial class EstimateView
         _clearPreparedGroupPricePreview?.Invoke();
         var group = _scopedGroupPricePreview;
         _scopedGroupPricePreview = null;
-        group?.ClearPricePreview();
-        group?.SetEditAmountPreview(false);
+        var groups=_scopedEstimateGroupPreviewRows.ToArray();
+        _scopedEstimateGroupPreviewRows.Clear();
+        if(group is not null && !groups.Contains(group,ReferenceEqualityComparer.Instance))ClearGroup(group);
+        foreach(var header in groups) ClearGroup(header);
         foreach (var row in _rows) row.ClearPricePreview();
         ClearScopedColorPreviews();
+
+        static void ClearGroup(EditableEstimateRow header)
+        {
+            header.ClearPricePreview();
+            header.SetEditAmountPreview(false);
+        }
     }
 
     private void ClearScopedColorPreviews()

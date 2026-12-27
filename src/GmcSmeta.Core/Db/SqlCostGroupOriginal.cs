@@ -248,6 +248,13 @@ public sealed class SqlCostGroupOriginal
             throw new SqlWriteDependencyException("Numeric originals do not exactly cover the displayed KP group.");
     }
 
+    // A Same group never owns a filtered subset or a catalog/color selector.
+    // Use the exact persisted selector and its entire original membership.
+    internal bool MatchesOwnedEstimateNumericSelection(string key,IEnumerable<long> displayedIds,IEnumerable<long> fullIds) =>
+        Mode==SqlCostGroupMode.EstimateSame && !IsOwnedEstimateColor && !IsOwnedSummary && !IsOwnedMaterials &&
+        ProtocolEpoch!=Guid.Empty && string.Equals(estimateKey,key,StringComparison.Ordinal) &&
+        displayedIds.Order().SequenceEqual(PositionIds) && fullIds.Order().SequenceEqual(PositionIds);
+
     // Full unfiltered "same" group, using MaterialsMerge rather than the KP
     // normalizer. Displayed IDs and values are frozen before input is admitted;
     // RequireCurrent rechecks the full membership under the shared contract fence.

@@ -27,7 +27,7 @@ public partial class EstimateView
         {
             token.ThrowIfCancellationRequested();
             if(!command.IsAddressedFinancialRoot || command.OwnFinancialRootValue(receipt,session) is not {} delta ||
-                delta.Target.Field is not ("price" or "purchase_price" or "qty" or "work_cost" or "work_sell") ||
+                delta.Target.Field is not ("price" or "purchase_price" or "qty" or "work_price" or "work_cost" or "work_sell") ||
                 !operations.Add(receipt.OperationId) || !Fold(values,delta.Target,delta))return null;
             if(IsFinancialPlanningField(delta.Target.Field))
             {
@@ -57,7 +57,7 @@ public partial class EstimateView
     private static SqlWriteValue? FinancialRootOperand(SqlMaterialMarkupOriginal operand,string field)=>field switch
     {
         "qty"=>operand.Quantity,"price"=>operand.Sale.Price,"purchase_price"=>operand.Plan.Price,
-        "work_cost"=>operand.WorkCost,"work_sell"=>operand.WorkSell,"formulas"=>operand.Plan.Formulas,_=>null
+        "work_cost"=>operand.WorkCost,"work_sell"=>operand.WorkSell,"work_price"=>operand.WorkPrice,"formulas"=>operand.Plan.Formulas,_=>null
     };
 
     // The collector holds only the latest receipt for each target's first
@@ -114,7 +114,9 @@ public partial class EstimateView
         // actual own receipt order, fingerprints, targets and disjointness.
         var qtyMaps=values.Values.Where(v=>v.Target.Field=="qty")
             .Select(v=>new SqlWriteTarget(SqlWriteEntity.Position,v.Target.Id,"formulas")).ToHashSet();
-        if(!page.ProvesCellWrites(floor,receiptWindow,exactFifo:true,ownedQtyMaps:qtyMaps,
+        var workPriceMaps=values.Values.Where(v=>v.Target.Field=="work_price")
+            .Select(v=>new SqlWriteTarget(SqlWriteEntity.Position,v.Target.Id,"formulas")).ToHashSet();
+        if(!page.ProvesCellWrites(floor,receiptWindow,exactFifo:true,ownedQtyMaps:qtyMaps,ownedWorkPriceMaps:workPriceMaps,
             ownedMaterialNoteReceipts:materialNotes,ownedEstimateColorReceipts:colorReceipts))
         {
             if(page.Notifications.Count<=receiptWindow.Count)return null;
@@ -176,14 +178,16 @@ public partial class EstimateView
             var operands=current.FinancialRoots?.Operands;
             var includeWork=values.Keys.Any(t=>IsFinancialPlanningField(t.Field)) ||
                 operands?.Values.Any(o=>o.WorkCost is not null || o.WorkSell is not null)==true;
+            var includeWorkPrice=SqlFinancialGraphCommand.FinancialRootHasPositionWorkPrices(current.Original);
             // The one distinct peer root, when present, belongs to this same
             // selected native packet and range proof, not another full read.
             IEnumerable<long> nativeIds=distinctPeerWork is null || ids.Contains(distinctPeerWork[0].Targets[0].Id)?
                 ids:ids.Append(distinctPeerWork[0].Targets[0].Id);
             if(operands is null || nativeIds.Any(id=>!operands.TryGetValue(id,out var operand) ||
-                includeWork && (operand.WorkCost is null || operand.WorkSell is null)))
+                includeWork && (operand.WorkCost is null || operand.WorkSell is null) ||
+                includeWorkPrice && operand.WorkPrice is null))
                 operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,current.Original.Identity.ContractId,nativeIds.ToArray(),
-                    snapshotRead:true,token:token,includeQuantity:true,includeWork:includeWork).ToDictionary(o=>o.PositionId);
+                    snapshotRead:true,token:token,includeQuantity:true,includeWork:includeWork,includeWorkPrice:includeWorkPrice).ToDictionary(o=>o.PositionId);
             // Earlier receipts may have changed another field of this same
             // root; the complete current root must match every net terminal
             // operand and its exact last receipt. Do not compare intermediate
@@ -250,7 +254,8 @@ public partial class EstimateView
             // sale/plan and procurement absence. The old command's graph is
             // not a readback source; only its own receipt/typed range is used.
             var operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,displayed.Identity.ContractId,[change.Target.Id],
-                snapshotRead:true,token:token,includeQuantity:true,includeWork:priorOperand.WorkCost is not null && priorOperand.WorkSell is not null).ToDictionary(o=>o.PositionId);
+                snapshotRead:true,token:token,includeQuantity:true,includeWork:priorOperand.WorkCost is not null && priorOperand.WorkSell is not null,
+                includeWorkPrice:priorOperand.WorkPrice is not null).ToDictionary(o=>o.PositionId);
             if(operands.Count!=1 || !operands.TryGetValue(change.Target.Id,out var actual) ||
                 SqlFinancialGraphCommand.ReadOwnFinancialSelectedHistory(conn,tx,displayed,writer,receipt,actual,
                     source.Session,floor,page,cursor,token) is not {} terminal ||
@@ -296,7 +301,8 @@ public partial class EstimateView
             var includeWork=effects.Values.Keys.Any(t=>IsFinancialPlanningField(t.Field)) ||
                 prior.FinancialRoots?.Operands.Values.Any(o=>o.WorkCost is not null || o.WorkSell is not null)==true;
             var allOperands=ids.Length==0?new Dictionary<long,SqlMaterialMarkupOriginal>():SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,contract,ids,
-                snapshotRead:true,token:token,includeQuantity:true,includeWork:includeWork).ToDictionary(o=>o.PositionId);
+                snapshotRead:true,token:token,includeQuantity:true,includeWork:includeWork,
+                includeWorkPrice:SqlFinancialGraphCommand.FinancialRootHasPositionWorkPrices(displayed)).ToDictionary(o=>o.PositionId);
             var operands=allOperands.Where(p=>effects.Last.ContainsKey(p.Key)).ToDictionary(p=>p.Key,p=>p.Value);
             if(writes.Length!=sparse.Writes.Length)
             {
@@ -476,7 +482,9 @@ public partial class EstimateView
                     row.Name!=(native.Name.Value as string??"") || row.Unit!=(native.Unit.Value as string??"") ||
                     row.Formulas!=(native.Formulas.Value as string??"") ||
                     row.Qty!=(native.Quantity.Value is double quantity?Money.FromDouble(quantity):0m) ||
-                    row.Price!=(operand.Sale.Price.Value is double sale?Money.FromDouble(sale):0m))return false;
+                    row.Price!=(operand.Sale.Price.Value is double sale?Money.FromDouble(sale):0m) ||
+                    operand.WorkPrice is {} work && (!row.MatchesNativeNumber("work_price",work) ||
+                        row.WorkPrice!=(work.Value is double rate?Money.FromDouble(rate):(decimal?)null)))return false;
                 return true;
             }
 
@@ -568,6 +576,8 @@ public partial class EstimateView
             // material operand batch; no inferred JSON or per-row clone.
             var formulaMaps=verified.FormulaMaps;
             var quantities=new List<(SqlEstimateIdentityOriginal.Row Native,SqlWriteAppliedChange Quantity,SqlWriteAppliedChange Formulas)>();
+            var workPrices=new List<(SqlEstimateIdentityOriginal.Row Native,SqlWriteAppliedChange? Quantity,
+                SqlWriteValue NativeWork,SqlWriteAppliedChange WorkPrice,SqlWriteAppliedChange Formulas)>();
             foreach(var id in numericIds)
             {
                 token.ThrowIfCancellationRequested();
@@ -578,12 +588,20 @@ public partial class EstimateView
                     !native.Sale.Equals(operand.Sale.Price) ||
                     !operand.Plan.Formulas.Equals(native.Row.Formulas) || !formulaMaps.TryGetValue(id,out var rawMap) ||
                     !old.Formulas.Equals(rawMap.Before) || !native.Row.Formulas.Equals(rawMap.After))return null;
-                if(verified.Values.TryGetValue(new(SqlWriteEntity.Position,id,"qty"),out var qty) &&
+                verified.Values.TryGetValue(new(SqlWriteEntity.Position,id,"qty"),out var qty);
+                if(verified.Values.TryGetValue(new(SqlWriteEntity.Position,id,"work_price"),out var workPrice))
+                {
+                    if(operand.WorkPrice is not {} work || !work.Equals(workPrice.After))return null;
+                    workPrices.Add((native.Row,qty,work,workPrice,rawMap));
+                }
+                else if(qty is not null &&
                     (!qty.Before.Equals(qty.After) || !rawMap.Before.Equals(rawMap.After)))
                     quantities.Add((native.Row,qty,rawMap));
                 else if(old!=native.Row || !rawMap.Before.Equals(rawMap.After))return null;
             }
             var advancedIdentity=quantities.Count==0?identity:identity.AfterOwnFinancialRootQuantities(nonce,identity.Owner,quantities);
+            if(advancedIdentity is not null && workPrices.Count!=0)
+                advancedIdentity=advancedIdentity.AfterOwnFinancialRootWorkPrices(nonce,identity.Owner,workPrices);
             if(advancedIdentity is null)return null;
             // The projected rows are still based on the exact retained layout.
             // Compare the visible postimage to the same native price operands.
@@ -610,14 +628,15 @@ public partial class EstimateView
                 var id=value.Target.Id;
                 if(!sparse.Cells.Numbers.TryGetValue((id,value.Target.Field),out var cell))continue;
                 var field=value.Target.Field switch {
-                    "price"=>SqlPositionNumericField.SalePrice,"qty"=>SqlPositionNumericField.Quantity,_=>SqlPositionNumericField.PurchasePrice};
+                    "price"=>SqlPositionNumericField.SalePrice,"qty"=>SqlPositionNumericField.Quantity,
+                    "work_price"=>SqlPositionNumericField.WorkPrice,_=>SqlPositionNumericField.PurchasePrice};
                 var priorToken=SqlWriteValue.From(null);var nextToken=priorToken;
-                if(field==SqlPositionNumericField.Quantity)
+                if(field is SqlPositionNumericField.Quantity or SqlPositionNumericField.WorkPrice)
                 {
                     if(!formulaMaps.TryGetValue(id,out var rawMap))return null;
-                    priorToken=SqlFormulaKeyEvidence.Read(rawMap.Before,"qty");
-                    nextToken=SqlFormulaKeyEvidence.Read(rawMap.After,"qty");
-                    if(nextToken.Value is not null)return null;
+                    priorToken=SqlFormulaKeyEvidence.Read(rawMap.Before,value.Target.Field);
+                    nextToken=SqlFormulaKeyEvidence.Read(rawMap.After,value.Target.Field);
+                    if(field==SqlPositionNumericField.Quantity && nextToken.Value is not null)return null;
                 }
                 if(cell.ContractId!=contract || cell.PositionId!=id || cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch ||
                     cell.Field!=field || !cell.FormulaEvidence.Equals(priorToken) || !cell.Value.Equals(value.Before))return null;

@@ -1552,7 +1552,8 @@ public partial class EstimateView
             !ConfirmedRootTextsBeforeNumber(previous,row.PositionId,ScopedSummaryNumericField(column),"summary"))) return false;
         var displayCurrent = resumingRead ? SummaryDisplayOwnerCurrent : SummaryDisplayCurrent;
         if (_scopedCellBurst is { } held && (_firstSupplierPeers.TryGetValue(held, out _) ||
-            held.Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand))) return false;
+            held.Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand)) &&
+            (resumingRead || !KnownFirstSupplierPriceLane(held,row.PositionId,ScopedSummaryNumericField(column),"summary")))return false;
         if (_summaryReadOnlyShape && (_scopedCellBurst?.CostTabOwner is null ||
             _summaryConfirmedOrder?.Any(original => ReferenceEquals(row, original)) != true)) return false;
         if (_scopedCellBurst is {} textBurst && (resumingRead || textBurst.SupersededOwnRead is not null) &&
@@ -1648,6 +1649,15 @@ public partial class EstimateView
                     ReferenceEquals(tab.Burst, origin) && ReferenceEquals(tab.Grid, SummaryGrid) && ReferenceEquals(tab.Rows, source) &&
                     returnOwner());
             burst = origin;
+        }
+        if(burst.Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand))
+        {
+            if(!KnownFirstSupplierPriceLane(burst,id,field,"summary",prepared))return false;
+            // Do not let a numeric label replace the supplier's already
+            // pending text/draft. Reuse its exact mounted display owner.
+            if(burst.SummaryPrices is null && _firstSupplierPeers.TryGetValue(burst,out var firstSupplier))
+                burst.SummaryPrices=firstSupplier.Display;
+            if(burst.SummaryPrices is null || !ReferenceEquals(burst.SummaryPrices,_summarySalePreviewOwner))return false;
         }
         if(CrossTabNoteEditor(burst,edit.Row,id,field,"summary") is {} noteArrival)
         {

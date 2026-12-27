@@ -160,12 +160,13 @@ public static class EstimateEditPreview
         while(previous is {Field:"purchase_price"})previous=previous.Previous;
         return ReferenceEquals(previous,latest) && (previous is null ||
             Equals(previous.After.Quantity,reservation.Before.Quantity) &&
-            previous.After.Sale.Price.Equals(reservation.Before.Sale.Price));
+            previous.After.Sale.Price.Equals(reservation.Before.Sale.Price) &&
+            Equals(previous.After.WorkPrice,reservation.Before.WorkPrice));
     }
 
     internal static EstimateRow? LiteralRootMoney(EstimateDocument source,EstimateRow row,Edit edit)
     {
-        if(edit.PositionId!=row.Id||edit.Field is not ("qty" or "price")||row.Id<=0||row.IsSystem||row.IsSub||
+        if(edit.PositionId!=row.Id||edit.Field is not ("qty" or "price" or "work_price")||row.Id<=0||row.IsSystem||row.IsSub||
             row.ParentPositionId is not null||row.OutOfKp||row.IsAreaSummary)return null;
         if(edit.LinkedPrice is {} linked)
         {
@@ -211,6 +212,16 @@ public static class EstimateEditPreview
                 row.Qty!=oldQty||row.Price!=oldPrice)return null;
             if(row.NativeReadValues is {} raw && (!raw.MatchesSaleBefore("qty",before.Quantity!) ||
                 !raw.MatchesSaleBefore("price",before.Sale.Price)))return null;
+            if(edit.Field=="work_price")
+            {
+                if(source.SmrMode!="pos" || before.WorkPrice is not {} oldWork || after.WorkPrice is not {} newWork ||
+                    !ReaderNumber(oldWork,out var oldRate) || !ReaderNumber(newWork,out var rate) ||
+                    row.WorkPrice!=(oldWork.Value is null?(decimal?)null:oldRate) ||
+                    !row.MatchesNativeNumber("work_price",oldWork) ||
+                    !reservation.Change.Expected.Equals(oldWork) || !reservation.Change.Desired.Equals(newWork) ||
+                    !Equals(before.Quantity,after.Quantity) || !before.Sale.Price.Equals(after.Sale.Price))return null;
+                return row with {WorkPrice=newWork.Value is null?null:rate,Formulas=after.Plan.Formulas.Value as string??""};
+            }
             var oldAmount=edit.Field=="qty"?before.Quantity:before.Sale.Price;
             var newAmount=edit.Field=="qty"?after.Quantity:after.Sale.Price;
             if(!reservation.Change.Expected.Equals(oldAmount)||!reservation.Change.Desired.Equals(newAmount)||
@@ -219,7 +230,7 @@ public static class EstimateEditPreview
         }
         // The pure literal route uses the existing checked reader normalization.
         // App financial-root projections supply the actual reservation instead.
-        if(string.IsNullOrWhiteSpace(edit.Input)||edit.Input.TrimStart().StartsWith('=')||
+        if(edit.Field=="work_price"||string.IsNullOrWhiteSpace(edit.Input)||edit.Input.TrimStart().StartsWith('=')||
             NumberText.FormulaText(edit.Input) is not null||
             SqlServerDatabase.ValidateCellInput(edit.Field,edit.Input,out _,out _,out var value) is not null||
             value is not decimal parsed||parsed<0m)return null;

@@ -85,6 +85,7 @@ public partial class EstimateView
     // joint postimage and its own exact native operand, never by tab selection.
     private bool FinancialRootAvailable(long id,string mode,ScopedFinancialBasis basis,string field) =>
         _visibleEstimateMode==mode && FinancialRootBasisCurrent(basis,mode) &&
+        (field!="work_price" || mode=="estimate" && _financialRootPassive is null) &&
         (_financialRootPassive is null || CrossFinancialRootTargetAvailable(basis,id,field) ||
             mode=="estimate" && ReturnedFinancialRootTargetAvailable(basis,id,field)) &&
         (_scopedCellBurst is not {} mixed || !HasFinancialRootNotes(mixed) ||
@@ -144,7 +145,8 @@ public partial class EstimateView
     private bool FinancialRootEditorReady(EditableEstimateRow row,string? field,out ScopedFinancialBasis? basis)
     {
         basis=_scopedEstimateFinancial;
-        if(field is not ("price" or "purchase_price" or "qty") || basis is null || _estimate is not {} document ||
+        if(field is not ("price" or "purchase_price" or "qty" or "work_price") || basis is null || _estimate is not {} document ||
+            field=="work_price" && document.SmrMode!="pos" ||
             row.IsGroup || row.IsSub || row.IsAreaSummary || row.IsVirtual || row.IsSystem || row.OutOfKp ||
             row.Source.ParentPositionId is not null || !PhysicalRootMoneyView || !EstimateTablePanel.IsVisible ||
             !RowViewIndex.ByPositionId.TryGetValue(row.Id,out var displayed) || !ReferenceEquals(displayed,row) ||
@@ -159,8 +161,11 @@ public partial class EstimateView
         bool Match(string name,object? value)=>graph.TryGetValue(new(SqlWriteEntity.Position,id,name),out var cell) && cell.MatchesNative(value);
         if (!(Match("unit",row.Source.Unit) || row.Source.Unit.Length==0 && Match("unit",null)) ||
             !Match("name",row.Source.Name) || !Match("system_id",(long)row.Source.SystemId) ||
-            !MatchesNumber(field, field=="qty" ? row.Source.Qty : field=="price" ? row.Source.Price : row.Source.PurchasePrice,
-                nullIsZero:field!="purchase_price")) return false;
+            !MatchesNumber(field, field=="qty" ? row.Source.Qty : field=="price" ? row.Source.Price :
+                field=="work_price"?row.Source.WorkPrice:row.Source.PurchasePrice,
+                nullIsZero:field is "qty" or "price")) return false;
+        if(field=="work_price" && (basis.FinancialRoots?.Operands.GetValueOrDefault(id)?.WorkPrice is not {} nativeWork ||
+            !row.Source.MatchesNativeNumber(field,nativeWork)))return false;
         if(field!="qty")return true;
 
         // The established quantity editor pinned the complete identity original
@@ -397,7 +402,7 @@ public partial class EstimateView
     {
         if(burst.FinancialParentProof is not null || !ReferenceEquals(burst,_scopedCellBurst) ||
             burst.FinancialReservations is not [var first] || !ReferenceEquals(first,ticket) ||
-            ticket.Previous is not null || ticket.Position is <=0 or >int.MaxValue || ticket.Field is not ("qty" or "price") ||
+            ticket.Previous is not null || ticket.Position is <=0 or >int.MaxValue || ticket.Field is not ("qty" or "price" or "work_price") ||
             burst.Document.MoneyFromStages || !RootSaleOwner(burst.Document) ||
             burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
             !series.OwnsReservation(basis.Original,ticket,null)) return;
@@ -566,7 +571,8 @@ public partial class EstimateView
         bool verifyIdle=true)
     {
         if(burst.FinancialRootBasis is not {} parent || parent.FinancialRoots is not {} parentSeries ||
-            burst.CompanyRows is not {} ids || mode is not ("materials" or "summary"))return null;
+            burst.CompanyRows is not {} ids || mode is not ("materials" or "summary") ||
+            burst.FinancialReservations?.Any(r=>r.Field=="work_price")==true)return null;
         var basis=mode=="materials" ? _scopedMaterialsFinancial : _scopedSummaryFinancial;
         if(basis is null || basis.FinancialRoots is not {} costSeries || !FinancialRootBasisCurrent(basis,mode))return null;
         // A warm sibling is not a writable arrival: require its exact native
@@ -895,6 +901,7 @@ public partial class EstimateView
             "purchase_price"=>row.Plan.Price,
             "work_cost"=>row.WorkCost,
             "work_sell"=>row.WorkSell,
+            "work_price"=>row.WorkPrice,
             _=>null
         };
         if(amount is null)return false;
@@ -1027,6 +1034,7 @@ public partial class EstimateView
         FinancialRootReservationSlot(burst,id) &&
         (basis.FinancialRoots!.CanReserve(basis.Original,id,"price") ||
             basis.FinancialRoots.CanReserve(basis.Original,id,"purchase_price") || basis.FinancialRoots.CanReserve(basis.Original,id,"qty") ||
+            mode=="estimate" && basis.FinancialRoots.CanReserve(basis.Original,id,"work_price") ||
             mode=="summary" && (basis.FinancialRoots.CanReserve(basis.Original,id,"work_cost") ||
                 basis.FinancialRoots.CanReserve(basis.Original,id,"work_sell"))) &&
         _inputReadback is {} lease && lease.Mode==mode && ReferenceEquals(lease.Burst,burst) &&
