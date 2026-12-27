@@ -308,6 +308,7 @@ internal static class Program
         if (args is ["--s01-owned-filtered-summary-work-check",var filteredWorkManifest]) return OwnedFilteredSummaryGroupChecks.Run(filteredWorkManifest);
         if (args is ["--s01-owned-mixed-linked-qty-check",var mixedQtyManifest]) return OwnedMixedLinkedQuantityChecks.Run(mixedQtyManifest);
         if (args is ["--ks-opening-native-linked-systems-check",var ksSystemsManifest]) return OwnedKsOpeningChecks.Run(ksSystemsManifest,linked:true,systems:true);
+        if (args is ["--s01-owned-ks-linked-fixed-child-opening-2500-check",var ksFixedManifest]) return OwnedKsOpeningChecks.Run(ksFixedManifest,linked:true,fixedChild:true);
         if (args is ["--ks-opening-native-linked-check",var ksLinkedManifest]) return OwnedKsOpeningChecks.Run(ksLinkedManifest,linked:true);
         if (args is ["--ks-opening-native-unsigned-check",var ksOpeningManifest]) return OwnedKsOpeningChecks.Run(ksOpeningManifest);
         if (args is ["--owned-estimate-opening-grant-check", var grantManifest, var grantDoc, var grantJournal, var grantCheckpoint]) return OwnedEstimateOpeningGrantChecks.Run(grantManifest, grantDoc, grantJournal, grantCheckpoint);
