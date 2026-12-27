@@ -1,3 +1,11 @@
+## S-01 — 27.12 — тринадцатая пачка: bounded opening grant, live bulk Del, ordinary phase trace
+
+- A1944 actual candidate indexed native opening all 167668 values exact, CT/journal0, first607.9/native935.6ms. Exact same indexed deterministic control previous main first606.3/925.0, CPU53ms both. Peak grant old29016→max9408KB, final wide0/no Sort, one owner/tag; logical reads5614→21185, deliberate memory/read tradeoff, no global speed claim. Prior two failed wider candidates remain reverted.
+- A1943 real native routed group Del + Cancel zero write + own Undo/Redo/Undo exact four receipts, full restored native/order/peer, strict meta.rev0; fixture now includes reviewed financial kind, product guards remain.
+- A1938 actual ordinary30 repeat exact durable30/Undo30/J60; traced Enter p95/max36.04/86.10, next44.38/99.08, cold qty UI CPU78.12 and native commit71.04, nested prep22.25/preview17.57ms; maxima still RED. Prior large dispatcher wait not seen on same named row.
+- A1945 direct fixed→Materials first559.4ms 18+4, tail2480≤64, actual native and cursor exact; footer assertion RED (Cov0 dash mismatch oracle), exact CT/J0. A1939 linked purchase mixed verifier refused before edits, CT/J0; actual linked manifest doc1 correct, trace env intentionally cleared by owned startup but verifier read it afterwards. Fix test trace capture; history not repeated.
+- Common Release0/600, Core128/128, strict Pilot0/1; product +74/−4. Two narrow acceptance criteria moved; six parent, 28 numbered+7 phase audit remain. No release/version.
+
 ## S-01 — 27.12 — двенадцатая пачка: cold FIFO, 30/30 native, fixed stage complete
 
 - Common company FIFO kickoff via existing Dispatcher.Background only after immediate native reservation/visible overlay/close fences; actual fresh mixed 2 forward/4 own Undo/2 own Redo, full graph32566, journal8 PASS. Direct cold Enter33.23/warm6.71ms, next editor8.98, projection18.26 before ACK; bounded A1942 accepted. Prior separate cold trace 109.80ms, not a global timing claim.
