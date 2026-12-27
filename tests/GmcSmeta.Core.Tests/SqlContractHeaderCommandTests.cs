@@ -888,10 +888,36 @@ public sealed class SqlContractHeaderCommandTests
         var app = AppResourceSource.AppDirectory();
         var header = File.ReadAllText(Path.Combine(app, "EstimateView.Header.cs"));
         var scoped = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedContractHeader.cs"));
+        var admission = header[header.IndexOf("private bool PhasePresentationReady", StringComparison.Ordinal)..
+            header.IndexOf("private void Phase_Click", StringComparison.Ordinal)];
+        Assert.Contains("_isKp && !_doc.IsStage && !_doc.StageRest && !snapshot.Locked", admission);
+        Assert.Contains("_headerLabelPreview?.Phase is null", admission);
+        Assert.Contains("_scopedReadNonce is null || ScopedContractHeaderAdmitted", admission);
+        Assert.Contains("PhasePresentationReady(snapshot) &&", admission);
+        Assert.Contains("CanStartScopedContractHeader(snapshot)", admission);
+        Assert.Contains("CanChangeHeader(snapshot, _serverRevision, allowLocked: false)", admission);
+        var init = header[header.IndexOf("private void InitializeHeaderMenuActions", StringComparison.Ordinal)..
+            header.IndexOf("private void ExportExcelPdf_Click", StringComparison.Ordinal)];
+        Assert.Contains("new CommandBinding(KpPhaseMenuCommand, Phase_Click", init);
+        Assert.Contains("e.CanExecute = _estimate is { } snapshot && CanOpenKpPhase(snapshot);", init);
+        Assert.Contains("PhaseButton.Command = KpPhaseMenuCommand;", init);
+        Assert.Contains("InitializeHeaderMenuActions();", File.ReadAllText(Path.Combine(app, "EstimateView.xaml.cs")));
+        var phaseXaml = System.Xml.Linq.XDocument.Load(Path.Combine(app, "EstimateView.xaml"));
+        System.Xml.Linq.XNamespace names = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var button = Assert.Single(phaseXaml.Descendants(), element =>
+            element.Name.LocalName == "Button" && (string?)element.Attribute(names + "Name") == "PhaseButton");
+        Assert.Null(button.Attribute("Click"));
+        var update = header[header.IndexOf("private void UpdatePhaseButton", StringComparison.Ordinal)..
+            header.IndexOf("private static (string Title, string Number, int Color) PhaseInfo", StringComparison.Ordinal)];
+        Assert.Contains("CommandManager.InvalidateRequerySuggested();", update);
+        Assert.Contains("PhaseButton.IsEnabled = PhasePresentationReady(_estimate!);", update);
         var click = header[header.IndexOf("private void Phase_Click", StringComparison.Ordinal)..
             header.IndexOf("private static void OpenKpPhaseMenu", StringComparison.Ordinal)];
-        Assert.True(click.IndexOf("OpenScopedKpPhase", StringComparison.Ordinal) <
-            click.IndexOf("CanChangeHeader(snapshot", StringComparison.Ordinal));
+        var guarded = click.IndexOf("!CanOpenKpPhase(snapshot)", StringComparison.Ordinal);
+        var ownedClick = click.IndexOf("OpenScopedKpPhase(button, snapshot)", StringComparison.Ordinal);
+        var legacyClick = click.IndexOf("CanChangeHeader(snapshot", StringComparison.Ordinal);
+        Assert.Contains("var button = PhaseButton;", click);
+        Assert.True(guarded >= 0 && ownedClick > guarded && legacyClick > ownedClick);
         var owned = scoped[scoped.IndexOf("private void OpenScopedKpPhase", StringComparison.Ordinal)..];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", owned);
         Assert.True(owned.IndexOf("OpenKpPhaseMenu(", StringComparison.Ordinal) < owned.IndexOf("RunScopedPalettePreparationAsync(", StringComparison.Ordinal));

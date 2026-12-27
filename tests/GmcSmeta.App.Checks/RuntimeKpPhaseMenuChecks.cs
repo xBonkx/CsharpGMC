@@ -3,7 +3,10 @@ using System.IO;
 using System.Reflection;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
@@ -20,7 +23,10 @@ internal static class RuntimeKpPhaseMenuChecks
 {
     internal const string Flag="GMC_INPUT_KP_PHASE_MENU_ONLY";
     internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1";
-    private sealed record Fixture(string Database,string Deployment,Guid DatabaseGuid,Guid Epoch,string Attempt);
+    private const int DefaultDocument=24,DefaultObjectId=1,DefaultPositions=47;
+    private sealed record Fixture(string Database,string Deployment,Guid DatabaseGuid,Guid Epoch,string Attempt,
+        int Document=DefaultDocument,int ObjectId=DefaultObjectId,int Positions=DefaultPositions,
+        string InitialPhase="",string AlternatePhase="prices",bool SingleRoundtrip=false,long? ExpectedIncomingBase=null);
     private static readonly Fixture FixtureA=new("GmcSmetaPilot_Test_Dot_KpPhase_20261227A",
         "b0e8e251de4b4115b4c69e298b2df551",Guid.Parse("ea7ac9b0-0e39-4402-a7ce-7b08b88a8e60"),
         Guid.Parse("0543e5e6-fb8e-40fd-9728-63d83229e484"),"kpPhaseA-attempt.json");
@@ -30,13 +36,24 @@ internal static class RuntimeKpPhaseMenuChecks
     private static readonly Fixture FixtureC=new("GmcSmetaPilot_Test_Dot_KpPhase_20261227C",
         "ad1788c1cc7e438b875225e5e437916d",Guid.Parse("ba6e398b-35c7-4ce5-9208-11ed685aa5ed"),
         Guid.Parse("12d30ce5-3da5-493d-ae13-b3f1ad9d60ec"),"kpPhaseC-attempt.json");
+    private static readonly Fixture FixtureGateA=new("GmcSmetaPilot_Test_Dot_FinalQA_KpPhaseGate_20261227A",
+        "269f4b0559cf44eeb4bf1f75760690e5",Guid.Parse("554b3f25-6eea-4eb8-a188-2188b1ac814d"),
+        Guid.Parse("844c6085-e312-4d67-bff8-287d2d61cb54"),"finalQAKpPhaseGateA-attempt.json",
+        Document:39,ObjectId:13,Positions:16,InitialPhase:"prices",AlternatePhase:"review",
+        SingleRoundtrip:true,ExpectedIncomingBase:0);
+    private static readonly Fixture FixtureGateB=new("GmcSmetaPilot_Test_Dot_FinalQA_KpPhaseGate_20261227B",
+        "01ec6e9bd41c42f08cd8ee487a6e039a",Guid.Parse("792bba73-bc87-405f-bd24-f342c33f042c"),
+        Guid.Parse("6265725d-39ed-417e-9351-f9cefb4172f5"),"finalQAKpPhaseGateB-attempt.json",
+        Document:39,ObjectId:13,Positions:16,InitialPhase:"prices",AlternatePhase:"review",
+        SingleRoundtrip:true,ExpectedIncomingBase:0);
     private static Fixture? _fixture;
     private static Fixture CurrentFixture=>_fixture??throw new InvalidOperationException("Exact KP phase fixture not selected");
     private static string Database=>CurrentFixture.Database;
     private static string Deployment=>CurrentFixture.Deployment;
     private static Guid DatabaseGuid=>CurrentFixture.DatabaseGuid;
     private static Guid Epoch=>CurrentFixture.Epoch;
-    private const int Document=24,ObjectId=1;
+    private static int Document=>CurrentFixture.Document;
+    private static int ObjectId=>CurrentFixture.ObjectId;
     private static string AttemptPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "GMC_S01_Dot_20261225",CurrentFixture.Attempt);
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
@@ -44,11 +61,11 @@ internal static class RuntimeKpPhaseMenuChecks
     private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("KP_PHASE_MENU: "+why);}
     internal static void RequireTarget(string catalog,Guid databaseGuid,string deployment,Guid epoch,int document)
     {
-        var selected=new[]{FixtureA,FixtureB,FixtureC}.SingleOrDefault(f=>f.Database==catalog&&f.DatabaseGuid==databaseGuid&&
+        var selected=new[]{FixtureA,FixtureB,FixtureC,FixtureGateA,FixtureGateB}.SingleOrDefault(f=>f.Database==catalog&&f.DatabaseGuid==databaseGuid&&
             f.Deployment==deployment&&f.Epoch==epoch)
             ??throw new InvalidOperationException("Exact reviewed KP phase fixture required");
         Need(RunRequested&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
-            document==Document&&(_fixture is null||ReferenceEquals(_fixture,selected)),
+            document==selected.Document&&(_fixture is null||ReferenceEquals(_fixture,selected)),
             "exact fresh reviewed test identity required; never replay");
         _fixture=selected;
         Need(!File.Exists(AttemptPath),"phase fixture attempt already consumed; never replay");
@@ -56,11 +73,22 @@ internal static class RuntimeKpPhaseMenuChecks
     internal sealed record Native(Command.Basis Basis,DocRow Metadata,SqlLinkedFinancialGraph.Snapshot Graph,
         SqlWriteFeedCursor Cursor,long Journal,long? IncomingBase=null);
 
-    private static Native Read(string cs,string nonce,bool pristine=false)=>
-        ReadStandaloneNative(cs,nonce,Database,DatabaseGuid,Epoch,pristine);
+    private static Native Read(string cs,string nonce,bool pristine=false)
+    {
+        var fixture=CurrentFixture;
+        var native=ReadStandaloneNative(cs,nonce,Database,DatabaseGuid,Epoch,
+            pristine:pristine&&fixture.InitialPhase.Length==0,
+            includeNumberAdmission:fixture.ExpectedIncomingBase.HasValue,
+            document:fixture.Document,objectId:fixture.ObjectId,positions:fixture.Positions);
+        if(pristine)Need(native.Journal==0&&native.Basis.Controls!.KpPhase==fixture.InitialPhase,
+            "fixture consumed or exact original native phase differs");
+        if(fixture.ExpectedIncomingBase is { } incoming)
+            Need(native.IncomingBase==incoming,"exact incoming base count differs");
+        return native;
+    }
 
     // Shared exact reviewed standalone native oracle; defaults retain doc24, after the caller's target guard.
-    internal static Native ReadStandaloneNative(string cs,string nonce,string database,Guid databaseGuid,Guid epoch,bool pristine=false,bool includeNumberAdmission=false, int document=Document,int objectId=ObjectId,int positions=47)
+    internal static Native ReadStandaloneNative(string cs,string nonce,string database,Guid databaseGuid,Guid epoch,bool pristine=false,bool includeNumberAdmission=false, int document=DefaultDocument,int objectId=DefaultObjectId,int positions=DefaultPositions)
     {
         SqlRuntimeAdmission.RequireEpoch(epoch);
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
@@ -127,8 +155,48 @@ internal static class RuntimeKpPhaseMenuChecks
         var session=(Guid)F("_scopedSession")!;
         var button=(Button)page.FindName("PhaseButton");
         var label=(TextBlock)page.FindName("PhaseButtonText");
+        var keys=SqlServerWorkspace.KpWorkflowPhases.Keys.ToArray();
+        int ItemIndex(string phase)
+        {
+            if(phase=="")return keys.Length;
+            int index=Array.IndexOf(keys,phase);
+            Need(index>=0,"unknown exact reviewed phase");
+            return index;
+        }
+        string Label(string phase)
+        {
+            var number=phase==""?"?":(ItemIndex(phase)+1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return $"{number} · {SqlServerWorkspace.PhaseTitle(phase).Split(" · ")[0]}";
+        }
+        bool HeaderStartReady()=>F("_estimate") is EstimateDocument snapshot &&
+            (bool)typeof(EstimateView).GetMethod("CanStartScopedContractHeader",Members)!.Invoke(page,[snapshot])!;
+        bool? ActualCanExecute()=>button.Command is RoutedCommand command
+            ? command.CanExecute(button.CommandParameter,button.CommandTarget??button) : null;
+        void ObserveFrame(string transition,string phase)
+        {
+            Console.WriteLine($"KP_PHASE_FRAME_STATE transition={transition} phase=<{phase}> visible={button.IsVisible} enabled={button.IsEnabled} actual_label=<{label.Text}> expected_label=<{Label(phase)}> command_can={ActualCanExecute()} header_start={HeaderStartReady()} actual_ready={Ready()}");
+        }
+        void WaitActualPhaseReady(string transition,string phase)
+        {
+            ObserveFrame(transition+"_before",phase);
+            try
+            {
+                // A settled native document can precede WPF's already queued
+                // command requery. Pump that real route; never force IsEnabled,
+                // invoke a private action, or manipulate the captured owner.
+                Wait("actual naturally ready phase "+transition,()=>Ready()&&HeaderStartReady()&&
+                    button.IsVisible&&button.IsEnabled&&ActualCanExecute()==true);
+            }
+            finally{ObserveFrame(transition+"_after",phase);}
+            Need(button.IsVisible,"actual phase button not visible");
+            Need(button.IsEnabled,"actual phase button not enabled");
+            Need(ActualCanExecute()==true,"actual phase routed command unavailable");
+            Need(HeaderStartReady(),"actual current scoped phase header not ready");
+            Need(label.Text==Label(phase),"actual phase button text differs from exact native phase");
+        }
         void Frame(string phase,long journal)
         {
+            WaitActualPhaseReady("frame",phase);
             var a=Read(cs,nonce);
             Need(a.Journal==journal&&a.Basis.Controls!.KpPhase==phase&&
                 a.Basis.Controls==(baseline.Basis.Controls! with {KpPhase=phase})&&a.Basis.Identity.SameNative(baseline.Basis.Identity)&&
@@ -138,14 +206,16 @@ internal static class RuntimeKpPhaseMenuChecks
                 F("_doc") is DocRow m&&m.Id==Document&&m.KpPhase==phase&&
                 F("_scopedCursor") is SqlWriteFeedCursor displayed&&displayed.IsSameCompletedCheckpoint(a.Cursor),
                 "displayed phase/owner/checkpoint differs");
-            string expected=phase==""?"? · Этап подготовки не указан":"2 · Цены";
-            Need(button.IsVisible&&button.IsEnabled&&label.Text==expected,"actual phase button caption differs");
+            ObserveFrame("after_native_frame",phase);
+            Need(button.IsVisible,"actual phase button lost visibility");
+            Need(button.IsEnabled,"actual phase button lost availability");
+            Need(ActualCanExecute()==true&&HeaderStartReady(),"actual phase command owner changed");
+            Need(label.Text==Label(phase),"actual phase button text differs");
         }
         bool menuFoundWhileHiddenPrewarm=false;
         ContextMenu Open(string current)
         {
-            Wait("header naturally ready",Ready);
-            Need(button.IsVisible&&button.IsEnabled,"actual phase button inaccessible");
+            WaitActualPhaseReady("open",current);
             var visit=F("_scopedEstimateVisit");var shown=F("_estimate");var doc=F("_doc");var cursor=F("_scopedCursor");
             var nonceBefore=F("_scopedReadNonce");var sessionBefore=F("_scopedSession");
             var main=Window.GetWindow(page) as MainWindow??throw new InvalidOperationException("phase main owner missing");
@@ -179,7 +249,7 @@ internal static class RuntimeKpPhaseMenuChecks
             {
                 menu=CostTabToolbarChecks.OpenMenu(button,()=>
                 {
-                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
                     Observe("after_click_return");
                 });
                 Observe("menu_found");
@@ -208,13 +278,16 @@ internal static class RuntimeKpPhaseMenuChecks
         }
         Wait("initial header owner",Ready);
         Need(History().Length==0&&History(false).Length==0,"history not fresh");
-        Frame("",0);
-        Open("").IsOpen=false; // actual dismissal, no click
-        Wait("phase dismissal",Ready);Frame("",0);
-        Choose(Open(""),5); // same visible no-phase, do not create a write
-        Wait("same phase no-op",Ready);Frame("",0);
+        var initial=CurrentFixture.InitialPhase;
+        var alternate=CurrentFixture.AlternatePhase;
+        Need(initial!=alternate,"reviewed alternate phase must differ");
+        Frame(initial,0);
+        Open(initial).IsOpen=false; // actual dismissal, no click
+        Wait("phase dismissal",Ready);Frame(initial,0);
+        Choose(Open(initial),ItemIndex(initial)); // same visible phase, no write
+        Wait("same phase no-op",Ready);Frame(initial,0);
         Need(History().Length==0&&History(false).Length==0,"no-op created own history");
-        Console.WriteLine("KP_PHASE_MENU_OPEN choices=5+clear checked_empty=true dismiss_no_write=true same_no_write=true");
+        Console.WriteLine($"KP_PHASE_MENU_OPEN choices=5+clear checked_empty={initial.Length==0} checked_original=true dismiss_no_write=true same_no_write=true");
 
         var operations=new HashSet<Guid>();
         void Verify((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,string before,string after)
@@ -237,15 +310,13 @@ internal static class RuntimeKpPhaseMenuChecks
         void Set(string before,string after,int item,int history,long journal)
         {
             Choose(Open(before),item);
-            Need(label.Text==(after==""?"? · Этап подготовки не указан":"2 · Цены") &&
+            Need(label.Text==Label(after) &&
                 F("_estimate") is EstimateDocument pending && pending.KpPhase==before && !button.IsEnabled,
                 "phase should be visible before SQL without changing the displayed baseline");
             Wait("phase command and authoritative UI",()=>Ready()&&History().Length==history&&
                 F("_estimate") is EstimateDocument d&&d.KpPhase==after);
             Frame(after,journal);Verify(History()[^1],before,after);
         }
-        Set("","prices",1,1,1);
-        Set("prices","",5,2,2);
         void Undo(string before,string after,int prior,long journal)
         {
             var undo=(Button)page.FindName("UndoButton");
@@ -257,12 +328,24 @@ internal static class RuntimeKpPhaseMenuChecks
             Open(after).IsOpen=false; // checked current after each exact native inverse
             Wait("phase reopened",Ready);
         }
-        Undo("","prices",2,3);
-        Undo("prices","",1,4);
-        Need(operations.Count==4&&History().Length==0&&History(false).Length==2,"wrong phase receipt/own history count");
-        Frame("",4);
+        Set(initial,alternate,ItemIndex(alternate),1,1);
+        if(CurrentFixture.SingleRoundtrip)
+        {
+            Undo(alternate,initial,1,2);
+            Need(operations.Count==2&&History().Length==0&&History(false).Length==1,"wrong phase receipt/own history count");
+            Frame(initial,2);
+            Console.WriteLine($"KP_PHASE_MENU PASS: actual phase {initial}->{alternate}, synchronous preview/disabled, own inverse, exact two receipts, native original and full other graph restored.");
+        }
+        else
+        {
+            Set(alternate,initial,ItemIndex(initial),2,2);
+            Undo(initial,alternate,2,3);
+            Undo(alternate,initial,1,4);
+            Need(operations.Count==4&&History().Length==0&&History(false).Length==2,"wrong phase receipt/own history count");
+            Frame(initial,4);
+            Console.WriteLine("KP_PHASE_MENU PASS: five phases and clear, current selection, no-op/dismiss journal0, select/clear/Undo/Undo exact four receipts, native original NONNULL empty and full other graph restored.");
+        }
         Console.WriteLine($"KP_PHASE_MENU_OVERLAP actual_menu_found_while_hidden_materials_prewarm={menuFoundWhileHiddenPrewarm}");
-        Console.WriteLine("KP_PHASE_MENU PASS: five phases and clear, current selection, no-op/dismiss journal0, select/clear/Undo/Undo exact four receipts, native original NONNULL empty and full other graph restored.");
         return 0;
     }
 }

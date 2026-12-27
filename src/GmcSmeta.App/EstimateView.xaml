@@ -139,7 +139,7 @@
                     <!-- Python kp_editor: phase selector «1 · Объёмы ▾» (kp_workflow.PHASES)
                          and «Скопировать расценки» sit right after the tabs for a plain KP. -->
                     <Button x:Name="PhaseButton" Style="{StaticResource DocumentPhaseTool}"
-                            Click="Phase_Click" Visibility="Collapsed" Margin="8,0,6,6" MinWidth="0"
+                            Visibility="Collapsed" Margin="8,0,6,6" MinWidth="0"
                             ToolTip="Подготовка КП. Нажмите, чтобы передать на следующий этап">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path x:Name="PhaseGlyph" Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphHistory}"/></Canvas></Viewbox>

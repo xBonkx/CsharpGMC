@@ -183,12 +183,13 @@ public partial class EstimateView
         stroke.Freeze();
         PhaseGlyph.Stroke = stroke;
         var admitted = _scopedReadNonce is null || ScopedContractHeaderAdmitted;
-        PhaseButton.IsEnabled = pending is null && !_estimate!.Locked && admitted;
+        PhaseButton.IsEnabled = PhasePresentationReady(_estimate!);
         PhaseButton.ToolTip = _estimate!.Locked ? "КП подписано. Изменять этап подготовки нельзя." :
             !admitted ? ScopedHeaderUnavailableReason() :
             pending is not null ? "Этап подготовки сохраняется." :
             $"Подготовка КП: {phase}\nНажмите, чтобы выбрать этап подготовки";
         ToolTipService.SetShowOnDisabled(PhaseButton, true);
+        CommandManager.InvalidateRequerySuggested();
     }
 
     private static (string Title, string Number, int Color) PhaseInfo(string key) => key switch
@@ -201,10 +202,25 @@ public partial class EstimateView
         _ => ("Этап подготовки не указан", "?", 0x94A3B8),
     };
 
+    private static readonly RoutedCommand KpPhaseMenuCommand = new();
+
+    // Keep the existing immediate pending/locked presentation gate. WPF
+    // combines the local IsEnabled value with full command admission.
+    private bool PhasePresentationReady(EstimateDocument snapshot) =>
+        _isKp && !_doc.IsStage && !_doc.StageRest && !snapshot.Locked &&
+        _headerLabelPreview?.Phase is null &&
+        (_scopedReadNonce is null || ScopedContractHeaderAdmitted);
+
+    private bool CanOpenKpPhase(EstimateDocument snapshot) =>
+        PhasePresentationReady(snapshot) &&
+        (_scopedReadNonce is not null
+            ? CanStartScopedContractHeader(snapshot)
+            : CanChangeHeader(snapshot, _serverRevision, allowLocked: false));
+
     private void Phase_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button button || _estimate is not { } snapshot || !_isKp ||
-            _doc.IsStage || _doc.StageRest) return;
+        if (_estimate is not { } snapshot || !CanOpenKpPhase(snapshot)) return;
+        var button = PhaseButton;
         if (_scopedReadNonce is not null)
         {
             OpenScopedKpPhase(button, snapshot);
@@ -415,7 +431,7 @@ public partial class EstimateView
         _estimate is { } snapshot && Window.GetWindow(this) is MainWindow main &&
         KpExportMenuCurrent(main, snapshot, _doc, _serverRevision, _scopedReadNonce, _scopedCursor);
 
-    private void InitializeKpExportAction()
+    private void InitializeHeaderMenuActions()
     {
         // Live WPF command requery and the captured popup share the exact
         // existing read owner; no export is initiated by admission checks.
@@ -425,6 +441,12 @@ public partial class EstimateView
             e.Handled = true;
         }));
         ExportButton.Command = KpExportMenuCommand;
+        CommandBindings.Add(new CommandBinding(KpPhaseMenuCommand, Phase_Click, (_, e) =>
+        {
+            e.CanExecute = _estimate is { } snapshot && CanOpenKpPhase(snapshot);
+            e.Handled = true;
+        }));
+        PhaseButton.Command = KpPhaseMenuCommand;
     }
 
     private void ExportExcelPdf_Click(object sender, RoutedEventArgs e)

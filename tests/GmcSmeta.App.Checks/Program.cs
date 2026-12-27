@@ -37,6 +37,7 @@ internal static class Program
         if (args is ["--runtime-finalqa-kp-copy-check"]) return RuntimeFinalQaKpCopyChecks.Run();
         if (args is ["--runtime-finalqa-excel-admission-check"]) return RuntimeFinalQaExcelAdmissionChecks.Run();
         if (args is ["--runtime-finalqa-identity-escape-check",var escapeManifest]) return RuntimeFinalQaIdentityEscapeChecks.Run(escapeManifest);
+        if (args is ["--runtime-finalqa-kp-phase-gate-check",var phaseManifest]) return RuntimeFinalQaKpPhaseGateChecks.Run(phaseManifest);
         if (args is ["--runtime-finalqa-kp-export-gate-check",var exportManifest]) return RuntimeFinalQaKpExportGateChecks.Run(exportManifest);
         if (args is ["--runtime-finalqa-linked-cost-idle-check"]) return RuntimePhysicalInputChecks.RunFinalQaLinkedCostIdle();
         if (args is ["--final-qa-ks-signed-check", var ksManifest, var ksDoc, var ksAct]) return RuntimeKsFinalQaChecks.Run(ksManifest, ksDoc, ksAct);

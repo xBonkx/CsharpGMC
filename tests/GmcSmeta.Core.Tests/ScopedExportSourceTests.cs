@@ -113,7 +113,7 @@ public sealed class ScopedExportSourceTests
         Assert.Contains("new CommandBinding(KpExportMenuCommand, ExportExcelPdf_Click", admission);
         Assert.Contains("e.CanExecute = CanOpenKpExportMenu();", admission);
         Assert.Contains("ExportButton.Command = KpExportMenuCommand;", admission);
-        Assert.Contains("InitializeKpExportAction();", Source("EstimateView.xaml.cs"));
+        Assert.Contains("InitializeHeaderMenuActions();", Source("EstimateView.xaml.cs"));
 
         var editor = header[header.IndexOf("private void ExportExcelPdf_Click", StringComparison.Ordinal)..
             header.IndexOf("private void CopyContract_Click", StringComparison.Ordinal)];
