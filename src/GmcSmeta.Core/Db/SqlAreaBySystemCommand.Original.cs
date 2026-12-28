@@ -66,11 +66,15 @@ internal sealed partial class SqlAreaBySystemCommand
             foreach (var row in rows)
             {
                 var json = (string?)row["extra_json"];
-                // Grouping changes the visible root order. Positional formula
-                // references and pre-existing groups require a remap.
-                if (row["formulas"] is not (null or "" or "{}") ||
-                    Area.IsSummary(json) || AreaCollapsePlan.OriginalLocation(json) is not null)
-                    throw new SqlWriteDependencyException("Формулы или готовые группы м² пока не поддерживаются в этой операции S-01.");
+                // A moved row keeps its native fields and becomes a component.
+                // Only self-contained qty/planned-cost expressions valid in both
+                // roles may cross this boundary; never remap references or rewrite JSON.
+                if (row["formulas"] is not (null or "" or "{}") &&
+                    (row["formulas"] is not string map || !SqlSystemCopyCommand.CopyFormulaValuesMatch(
+                        map, true, row["qty"] as double?, null, row["purchase_price"] as double?)))
+                    throw new SqlWriteDependencyException($"Позиция {row["id"]}: для свёртки м² допустимы только формулы количества и закупочной цены без ссылок, совпадающие с сохранённым значением.");
+                if (Area.IsSummary(json) || AreaCollapsePlan.OriginalLocation(json) is not null)
+                    throw new SqlWriteDependencyException("Сначала разверните существующие группы м².");
                 var id = SqlInteger.RequireInt64(row["id"]);
                 var system = SqlInteger.RequireInt64(row["system_id"]);
                 if (row["parent_id"] is not null) continue;

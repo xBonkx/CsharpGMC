@@ -295,6 +295,48 @@ public sealed class SqlAreaBySystemTests
     }
 
     [Fact]
+    public void ExactComponentArithmeticSurvivesCollapseReopenExpandAndOwnUndo()
+    {
+        const string sid = "0105000020";
+        const string raw = """{ "qty": "=1+1", "purchase_price": "=6/2" }""";
+        var seed = Basis();
+        var row = seed.Image.Snapshot.Rows("positions").Single(r => Equals(r["id"], 17L));
+        row["formulas"] = raw;
+        row["purchase_price"] = 3d;
+        var basis = new SqlAreaBySystemCommand.Original(seed.Identity, seed.Image, principal: sid);
+        var owner = Guid.NewGuid(); var visit = Guid.NewGuid();
+        var collapse = SqlAreaBySystemCommand.Prepare(Nonce, basis, Guid.NewGuid(), owner);
+        long[] ids = [30, 31];
+        var bytes = collapse.EncodeProtectedIds(ids);
+        var locator = SqlAreaBySystemCommand.AreaLocator.From(collapse.Intent, bytes.Length);
+        var observed = new SqlAreaBySystemCommand.Inspection(basis.Identity, basis.WithMarker(locator.ToString()).ProjectCollapsed(ids), sid);
+        var moved = observed.Image.Snapshot.Rows("positions").Single(r => Equals(r["id"], 17L));
+        Assert.Contains((long)moved["parent_id"]!, ids);
+        Assert.Equal(raw, moved["formulas"]);
+        Assert.Equal(2d, moved["qty"]);
+        Assert.Equal(3d, moved["purchase_price"]);
+        SqlAreaBySystemCommand.ReopenedSource? Reopen() =>
+            SqlAreaBySystemCommand.ResolveCommittedArea(Nonce, observed, visit, (key, size) =>
+                key == new SqlWriteGeneratedIds.RequestIdentity(collapse.Intent) && size == bytes.Length ? bytes : null);
+        var expand = Assert.IsType<SqlAreaBySystemCommand.ReopenedSource>(Reopen()).Prepare(Guid.NewGuid(), visit, null);
+        var ack = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(expand.Intent,
+            expand.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired))));
+        Assert.True(expand.MatchesReadback(new(basis.Identity, basis.Image, sid), ack));
+        Assert.False(expand.PrepareOwnRedo(ack, Guid.NewGuid(), visit).IsExpansion);
+        Assert.Throws<InvalidOperationException>(() => expand.PrepareOwnRedo(ack, Guid.NewGuid(), owner));
+        moved["formulas"] = """{"qty":"=4/2","purchase_price":"=6/2"}""";
+        Assert.Null(Reopen()); // Same evaluated numbers are not the same native source.
+    }
+
+    [Theory]
+    [InlineData("""{"qty":"=[1]+1"}""")]
+    [InlineData("""{"qty":"=1+1","qty":"=1+1"}""")]
+    [InlineData("""{"price":"=3*5"}""")] // This price formula is not a component formula.
+    [InlineData("""{"purchase_price":"=1+1"}""")] // Native NULL is not a cached value.
+    public void AreaCollapseDoesNotAssumeEveryFormulaCanMoveWithAComponent(string raw) =>
+        Assert.Throws<SqlWriteDependencyException>(() => Basis(formula: raw));
+
+    [Fact]
     public void ProtectedReceiptPreservesNullEmptyObjectAndWhitespaceAsDifferentNativeOriginals()
     {
         var seed = Basis();
