@@ -2923,7 +2923,7 @@ public partial class EstimateView
     {
         if (DeferredFinancialPending) return false;
         if(_scopedCellBurst?.GroupLane is {Mode:"estimate"})return EstimateGroupFifoEditorReady(row,field);
-        if(row.IsGroup && EstimateGroupFifoEditorReady(row,field))return true;
+        if((row.IsGroup || row.DisplayIndentLevel==1) && EstimateGroupFifoEditorReady(row,field))return true;
         if (_scopedCellBurst is {CrossNotesJoined:true} joined && CrossTabNoteEditor(joined,row,row.Id,field,"estimate") is null) return false;
         if (_scopedCellBurst?.PurchasePair?.Projection?.MemberQuantity is not null) return false;
         if (_scopedCellBurst is {} areaPrefix && HasManualAreaPrefix(areaPrefix) &&
@@ -3107,7 +3107,8 @@ public partial class EstimateView
             if(EstimateEditorPolicy.IsMixedPricePlaceholder(true,field,input))return true;
             return TryQueueEstimateGroupFifo(row,field,input,row.GroupMemberIds.ToArray(),groupFifoCells,nonce,ownerBeforeAdmission,directEditorAccepted);
         }
-        if(!row.IsGroup && _scopedCellBurst?.GroupLane is {Mode:"estimate"} && _scopedCells is {} scalarFifoCells)
+        if(!row.IsGroup && (_scopedCellBurst?.GroupLane is {Mode:"estimate"} ||
+            row.DisplayIndentLevel==1 && EstimateGroupFifoEditorReady(row,field)) && _scopedCells is {} scalarFifoCells)
             return TryQueueEstimateGroupScalar(row,field,input,scalarFifoCells,nonce,ownerBeforeAdmission,directEditorAccepted);
         // Reject malformed physical numeric input while its actual WPF editor
         // still owns the draft. A failed fast projection must not fall through

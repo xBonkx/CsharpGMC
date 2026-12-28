@@ -156,8 +156,7 @@ public partial class EstimateView
         ReferenceEquals(owner.Cursor,_scopedCursor) && owner.Key==EstimateGroupFifoKey(owner.Row) &&
         owner.ProjectionVersion==EstimateGridRowUpdates.PublicationVersionFor(EstimateGrid) &&
         Field(owner.Column)==owner.Field && (owner.Row.IsGroup?owner.Row.GroupMemberIds.SequenceEqual(owner.Ids):
-            owner.Ids is [var physical] && owner.Row.Id==physical && owner.Row.DisplayIndentLevel==0 &&
-            ReferenceEquals(RowViewIndex.MountedPosition(owner.Row.Id),owner.Row)) &&
+            owner.Ids is [var physical] && owner.Row.Id==physical && EstimateGroupPhysicalMounted(owner.Row)) &&
         GridSelectionScope.IsCurrentRow(EstimateGrid,owner.Row);
 
     private bool EstimateGroupFifoOriginalCurrent(ScopedFormulaEdit edit) =>
@@ -214,10 +213,7 @@ public partial class EstimateView
             if (preserveUntouched && !row.IsGroup)
             {
                 // Text and selection callbacks can close or replace this edit.
-                editor.SetCurrentValue(TextBox.TextProperty, originals[0].InputText);
-                if (!ScopedActivationCurrent()) return;
-                editor.SelectAll();
-                if (!ScopedActivationCurrent()) return;
+                if(!OpenNativeNumericEditor(e,editor,originals[0].InputText,ScopedActivationCurrent))return;
             }
             _scopedFormulaEdit = new(row, e.Column, editor, nonce, connection, contract,
                 session, cursor, ids, originals, financial, editor.Text, displayInput, preserveUntouched)
@@ -511,7 +507,9 @@ public partial class EstimateView
             // opening a native value (including explicit JSON null) is not.
             unchanged = pinned.PreserveUntouched &&
                 (string.Equals(pinned.Editor.Text, pinned.InitialInput, StringComparison.Ordinal) ||
-                 SameScopedPlainNumber(pinned));
+                 SameScopedPlainNumber(pinned) ||
+                 Field(pinned.Column)=="price" && pinned.DirectNumeric && pinned.Originals is [var sale] &&
+                    NativeSaleEditorUnchanged(sale,pinned.Editor.Text));
             if (unchanged)
             {
                 // CellEditEnding precedes WPF's binding commit. Restore the

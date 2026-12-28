@@ -137,16 +137,16 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         (Field==SqlPositionNumericField.PurchasePrice && price.Desired.Value is null ||
             price.Desired.Value is double next && double.IsFinite(next) && next>=0d && next<=(double)NumberText.MaxNumber);
 
-    // The projected Same-mode singleton must still be a physical singleton
-    // in the complete native selector. A hidden or newly expanded member
-    // cannot borrow the independent scalar lane. The group index stays on
-    // the same immutable owner; the caller checks the actual mounted row.
+    // The Same-mode scalar owns a real physical row, not its header. A
+    // mounted expanded member of an unrelated group has the same exact
+    // native scalar owner. The FIFO separately excludes every group selector
+    // that owns this member. It cannot turn the rest of that group into writes.
     internal bool MatchesOwnedEstimateLaneScalarSelection(SqlEstimateIdentityOriginal? identity,string key,long id)
     {
         if(!IsIndependentEstimateLaneScalar || identity is not {EstimateCells:true,Owner:
                 {Schema32Fixture:true,CompanyId:null,AgreementId:null,AnnexNumber:"",Form:"" or "kp"}} ||
             id!=originals[0].Identity.PositionId || key!=EstimateGroups.Key(originals[0].Identity.Name.Value as string,
-                originals[0].Identity.Unit.Value as string) || identity.Group(key) is not [var member] || member!=id ||
+                originals[0].Identity.Unit.Value as string) || Array.BinarySearch(identity.Group(key),id)<0 ||
             !MatchesPreparedOwner(identity,key) || identity.Rows[id] is not {SourceOwner:null} row)return false;
         try
         {
@@ -487,7 +487,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     {
         if (identity.Nonce != FixtureNonce || identity.Owner is not { Locked: false, Kind: "kp", BaseContractId: null, StageOf: null } owner ||
             owner.ContractId != originals[0].Identity.ContractId || owner.ObjectId != originals[0].Identity.ObjectId ||
-            owner.ProtocolEpoch != Intent.ProtocolEpoch || !MatchesOwnedGroupComposition(identity.Group(key))) return false;
+            owner.ProtocolEpoch != Intent.ProtocolEpoch || displayGroup is not null && !MatchesOwnedGroupComposition(identity.Group(key))) return false;
         for (var i = 0; i < originals.Length; i++)
         {
             var n = originals[i].Identity;

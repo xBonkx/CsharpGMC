@@ -8,11 +8,20 @@ public static partial class SqlServerTrash
 {
     // One ordinary reviewed envelope, possibly a whole object containing
     // many standalone estimates. A directory/company ID is not a retired ID.
-    internal sealed record RetiredTrashRows(long? Object, long[] Documents, long[] Systems, long[] Positions);
+    internal sealed record RetiredTrashRows(long? Object, long[] Documents, long[] Systems, long[] Positions)
+    {
+        internal long[] Procurement { get; init; } = [];
+    }
 
     internal static RetiredTrashRows ReadOrdinaryForgetRows(JsonElement root, string kind, long shownRows)
     {
         TrashRestoreSafety.ValidateForget(root,kind);
+        return ReadRetiredRows(root,kind,shownRows);
+    }
+
+    private static RetiredTrashRows ReadRetiredRows(JsonElement root, string kind, long shownRows,
+        bool withProcurement = false)
+    {
         static void RequireSections(JsonElement value, params string[] names)
         {
             foreach(var name in names)
@@ -25,16 +34,20 @@ public static partial class SqlServerTrash
         if(kind=="object")
             RequireSections(root,"objects","agreements","agreement_files","access_lists","shipments","metal_links");
         long[] Keys(string table)=>root.GetProperty(table).EnumerateArray().Select(row=>row.GetProperty("id").GetInt64()).Order().ToArray();
-        var rows=new RetiredTrashRows(kind=="object"?Keys("objects").Single():null,Keys("contracts"),Keys("systems"),Keys("positions"));
-        if(rows.Positions.LongLength!=shownRows || rows.Documents.LongLength+rows.Systems.LongLength+rows.Positions.LongLength>SqlWriteGeneratedIds.MaxCount)
+        var rows=new RetiredTrashRows(kind=="object"?Keys("objects").Single():null,Keys("contracts"),Keys("systems"),Keys("positions"))
+        { Procurement = withProcurement ? Keys("procurement") : [] };
+        if(rows.Positions.LongLength!=shownRows || rows.Documents.LongLength+rows.Systems.LongLength+
+            rows.Positions.LongLength+rows.Procurement.LongLength>SqlWriteGeneratedIds.MaxCount)
             throw new SqlWriteDependencyException("Состав снимка не соответствует проверяемому объёму. Снимок оставлен в корзине.");
         return rows;
     }
 
-    internal static void RequireOrdinaryForgetColumns(SqlConnection conn,SqlTransaction tx,JsonElement root)
+    internal static void RequireOrdinaryForgetColumns(SqlConnection conn,SqlTransaction tx,JsonElement root,
+        bool withProcurement = false)
     {
         ValidateCurrentKpSourceLinks(conn,tx,root,restoring:false);
-        var tables=new[]{"objects","contracts","systems","positions"};
+        var tables=withProcurement ? new[]{"objects","contracts","systems","positions","procurement"} :
+            new[]{"objects","contracts","systems","positions"};
         var columns=LoadColumns(conn,tx,tables);
         foreach(var table in tables)
             RequireCompleteSnapshotColumns(columns[table], SnapshotRows(root,table,columns[table]));

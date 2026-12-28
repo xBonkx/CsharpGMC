@@ -352,6 +352,11 @@ public partial class EstimateView
         { burst.AcceptedRootProof=null;return; }
         ownerTiming?.Dispose();
         var preceding=AcceptedRootProofOwner(burst,source);
+        // The exact explicit palette opening was already prepared off-thread.
+        // Never rebuild its full native set on the Dispatcher after reservation.
+        if(mode=="estimate" && burst.Accepted.Count==1 && preceding?.Prefix.Inputs is [var palette] &&
+            palette.IsPalette && palette.Position==item.Id && item.Field=="cost_color" &&
+            ReferenceEquals(palette.Command,item.Command))return;
         var prior=burst.Accepted.Count==1 ? RootInput.Prefix.Empty :
             preceding?.Prefix.Inputs.Count==burst.Accepted.Count-1 ? preceding.Prefix : null;
         RootInput.Prefix? next=null;

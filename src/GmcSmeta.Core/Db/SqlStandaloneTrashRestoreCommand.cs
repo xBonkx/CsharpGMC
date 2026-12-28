@@ -18,6 +18,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
         bool RequiresProtectedIdentity = false, SqlServerTrash.SavedFolderMode? FolderMode = null)
     {
         internal SqlServerTrash.EmptyFolderRestoreProof? EmptyFolder { get; init; }
+        internal int ProcurementCount { get; init; }
     }
 
     private readonly Original original;
@@ -29,7 +30,8 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || original.Epoch == Guid.Empty ||
             original.Entry.Id <= 0 || original.Entry.Kind is not ("object" or "contract") ||
-            original.ObjectId <= 0 || original.RootId <= 0 || string.IsNullOrWhiteSpace(original.Digest))
+            original.ObjectId <= 0 || original.RootId <= 0 || original.ProcurementCount<0 ||
+            original.ProcurementCount>0 && !original.RequiresProtectedIdentity || string.IsNullOrWhiteSpace(original.Digest))
             throw new ArgumentException("Exact owned standalone restoration original required.");
         FixtureNonce = nonce;
         this.original = original with { Contracts = original.Contracts.ToArray(), Agreements = original.Agreements.ToArray(),
@@ -68,17 +70,25 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
             value.Entry.Id, value.Digest, value.Epoch, value.ObjectId, value.RootId,
             value.DestinationExists, value.Contracts, value.Agreements, value.LinkedContracts
         });
+        if (value.ProcurementCount>0)
+            return SqlActSignatureCommand.Digest(new { Ordinary=ordinary,ProtectedRestorePair=true,value.ProcurementCount });
         return value.RequiresProtectedIdentity
             ? SqlActSignatureCommand.Digest(new { Ordinary = ordinary, ProtectedRestorePair = true })
             : ordinary;
     }
 
     private static Original Read(SqlConnection conn, SqlTransaction tx, SqlServerTrash.StageRestoreRecord record,
-        Guid epoch, bool forWrite, CancellationToken token)
+        Guid epoch, string nonce, bool forWrite, CancellationToken token)
     {
         var entry = record.Entry;
         var root = record.Document.RootElement;
-        TrashRestoreSafety.ValidateSnapshot(root, entry.Kind);
+        var procurementCount=0;
+        if (root.TryGetProperty(TrashRestoreSafety.ProcurementKpMarker,out _))
+        {
+            var proof=SqlServerTrash.RequireProcurementKpTrashReceipt(conn,tx,record,nonce,epoch,forWrite,token);
+            procurementCount=proof.Procurement.Length;
+        }
+        else TrashRestoreSafety.ValidateSnapshot(root, entry.Kind);
         long[] Ids(string section) => root.TryGetProperty(section, out var rows)
             ? rows.EnumerateArray().Select(row => row.GetProperty("id").GetInt64()).OrderBy(id => id).ToArray() : [];
         var contracts = Ids("contracts");
@@ -105,7 +115,8 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
         return new(entry, record.Digest, epoch, objectId, rootId, destinationExists, contracts, agreements, links,
             FolderMode: mode)
         {
-            EmptyFolder = mode is null ? null : SqlServerTrash.EmptyFolderRestoreProof.FromSnapshot(conn, tx, root)
+            EmptyFolder = mode is null ? null : SqlServerTrash.EmptyFolderRestoreProof.FromSnapshot(conn, tx, root),
+            ProcurementCount=procurementCount
         };
     }
 
@@ -118,7 +129,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
             using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, displayed.Id, token: ct, allowObject: true);
             if (!SqlServerTrash.SameTrashMetadata(record.Entry, displayed))
                 throw new SqlWriteDependencyException("Запись корзины изменилась. Обновите список.");
-            return Read(conn, tx, record, epoch, false, ct) with
+            return Read(conn, tx, record, epoch, nonce, false, ct) with
             { RequiresProtectedIdentity = SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct) };
         }, token);
 
@@ -300,7 +311,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
     {
         RequireIntent(intent);
         using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, original.Entry.Id, forWrite: true, allowObject: true);
-        var current = Read(conn, tx, record, original.Epoch, true, default) with
+        var current = Read(conn, tx, record, original.Epoch, FixtureNonce, true, default) with
             { RequiresProtectedIdentity = original.RequiresProtectedIdentity };
         if (Fingerprint(current) != Fingerprint(original) || current.FolderMode != original.FolderMode ||
             (current.EmptyFolder is null) != (original.EmptyFolder is null))
@@ -317,7 +328,9 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
                     GeneratedIdentity = original.RequiresProtectedIdentity ? expected.Encode(intent, FixtureNonce) : null
                 };
                 SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-            });
+            },procurementRestore:original.ProcurementCount>0);
+        if (original.ProcurementCount>0)
+            _=SqlServerTrash.RequireProcurementKpTrashReceipt(conn,tx,record,FixtureNonce,original.Epoch,true,default);
         if (receipt is null || restored.Kind != original.Entry.Kind || restored.Id != expected.RootId ||
             ReadRestoredIdentity(conn, tx, default, receipt.GeneratedIdentity, expected) != expected)
             throw new InvalidDataException("Не подтверждён восстановленный документ.");

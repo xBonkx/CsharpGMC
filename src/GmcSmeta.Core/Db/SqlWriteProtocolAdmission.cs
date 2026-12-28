@@ -246,7 +246,8 @@ internal static class SqlWriteProtocolAdmission
     internal static bool IsStandardGeneratedIdentityKind(string kind) =>
         kind is SqlCompanyCreateCommand.FixtureKind or SqlKpCopyCommand.FixtureKind or SqlSystemCopyCommand.FixtureKind or SqlAreaBySystemCommand.FixtureKind or
             SqlPositionToSectionCommand.FixtureKind or
-            SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind or SqlServerProcurement.OwnedFirstReceipt.FixtureKind or
+            SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind or
+            SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind or SqlServerProcurement.OwnedFirstReceipt.FixtureKind or
             SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind or SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind or
             SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind or SqlServerShipments.OwnedShipmentCreate.FixtureKind or SqlServerLetters.DraftCommand.FixtureKind;
 
@@ -357,6 +358,7 @@ internal static class SqlWriteProtocolAdmission
             var areaBySystem = BindExtension("@manifestAreaBySystemKind", SqlAreaBySystemCommand.FixtureKind);
             var emptyKpTrash = BindExtension("@manifestEmptyKpTrashKind", SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind);
             var populatedKpTrash = BindExtension("@manifestPopulatedKpTrashKind", SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind);
+            var procurementKpTrash = BindExtension("@manifestProcurementKpTrashKind", SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind);
             var firstReceipt = BindExtension("@manifestFirstReceiptKind", SqlServerProcurement.OwnedFirstReceipt.FixtureKind);
             var emptyLegalTransfer = BindExtension("@manifestEmptyLegalTransferKind", SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind);
             var emptyDopTrash = BindExtension("@manifestEmptyDopTrashKind", SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind);
@@ -386,6 +388,7 @@ internal static class SqlWriteProtocolAdmission
                 " + CASE WHEN " + areaBySystem + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + emptyKpTrash + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + populatedKpTrash + " THEN 1 ELSE 0 END" +
+                " + CASE WHEN " + procurementKpTrash + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + firstReceipt + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + ksCustomerSigner + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + emptyLegalTransfer + " THEN 1 ELSE 0 END" +
@@ -430,7 +433,8 @@ internal static class SqlWriteProtocolAdmission
                 SqlSystemCopyCommand.FixtureKind => (adapter as SqlSystemCopyCommand)?.FixtureNonce,
                 SqlPositionToSectionCommand.FixtureKind => (adapter as SqlPositionToSectionCommand)?.FixtureNonce,
                 SqlAreaBySystemCommand.FixtureKind => (adapter as SqlAreaBySystemCommand)?.FixtureNonce,
-                SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind =>
+                SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind or
+                    SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind =>
                     adapter is SqlServerWorkspace.SqlEmptyKpTrashCommand trash && trash.Kind==kind ? trash.FixtureNonce : null,
                 SqlServerProcurement.OwnedFirstReceipt.FixtureKind =>
                     (adapter as SqlServerProcurement.OwnedFirstReceipt)?.FixtureNonce,

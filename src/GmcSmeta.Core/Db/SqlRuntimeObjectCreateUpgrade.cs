@@ -71,11 +71,34 @@ internal static class SqlRuntimeObjectCreateUpgrade
                 return true;
             });
 
+    internal static bool IsReviewedKpTrashKind(string kind) => kind is SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind
+        or SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind
+        or SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind;
+
+    // Activation and metadata-only status use the same reviewed native shape.
+    internal static void RequireKpTrashNativePrerequisites(SqlConnection conn, SqlTransaction tx, string kind)
+    {
+        switch (kind)
+        {
+            case SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind:
+                SqlServerWorkspace.SqlEmptyKpTrashCommand.RequireProcurementActivationPrerequisites(conn, tx);
+                break;
+            case SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind:
+                SqlServerWorkspace.SqlEmptyKpTrashCommand.RequirePopulatedActivationPrerequisites(conn, tx);
+                break;
+            case SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind:
+                SqlServerWorkspace.SqlEmptyKpTrashCommand.RequireActivationPrerequisites(conn, tx);
+                break;
+            default: throw new ArgumentException("Expected a reviewed KP trash kind.", nameof(kind));
+        }
+    }
+
     internal static bool EnableKpTrash(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
-        string deployment, Guid epoch, bool populated) =>
-        EnableKind(conn, tx, target, deployment, epoch, populated
-            ? SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind
-            : SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind, (c, t) =>
+        string deployment, Guid epoch, string kind)
+    {
+        if (!IsReviewedKpTrashKind(kind))
+            throw new ArgumentException("Expected a reviewed KP trash kind.", nameof(kind));
+        return EnableKind(conn, tx, target, deployment, epoch, kind, (c, t) =>
             {
                 // Never activate a move to trash without its typed and already
                 // enabled inverse. The same protected receipt slot is required
@@ -87,11 +110,10 @@ internal static class SqlRuntimeObjectCreateUpgrade
                 if (!SqlWriteProtocolAdmission.IsFixture32Kind(SqlStandaloneTrashRestoreCommand.FixtureKind) ||
                     !Equals(restore.ExecuteScalar(),1))
                     throw new InvalidOperationException("Нет точного допуска восстановления из корзины; манифест не изменён.");
-                if (populated)
-                    SqlServerWorkspace.SqlEmptyKpTrashCommand.RequirePopulatedActivationPrerequisites(c,t);
-                else SqlServerWorkspace.SqlEmptyKpTrashCommand.RequireActivationPrerequisites(c,t);
+                RequireKpTrashNativePrerequisites(c, t, kind);
                 return true;
             });
+    }
 
     internal static bool EnablePositionToSection(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch) =>

@@ -539,17 +539,47 @@ public partial class EstimateView
         return (pair,first,header);
     }
 
-    // The complete Same-mode projection shows physical singletons at depth
-    // zero; expanded members of a different (or the same edited) group are
-    // not admitted here. The worker also proves the full native singleton.
+    // Same grouping uses the mounted physical root even when it is a member
+    // of an expanded group. The edited group itself stays excluded by its
+    // native key/membership; neither hidden rows nor component rows can enter.
     private static string EstimateGroupFifoKey(EditableEstimateRow row) => row.IsGroup?row.GroupKey:EstimateGroups.Key(row.Source.Name,row.Source.Unit);
+    private bool EstimateGroupPhysicalMounted(EditableEstimateRow row) =>
+        (row.DisplayIndentLevel==0 || row.DisplayIndentLevel==1 && _expandedGroupKeys.Contains(EstimateGroupFifoKey(row))) &&
+        ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) && GridSelectionScope.IsCurrentRow(EstimateGrid,row);
 
-    private bool EstimateGroupSingletonSource(EditableEstimateRow row,string field,ScopedCells cells,SqlEstimateIdentityOriginal identity)
+    private Func<bool> CaptureEstimateGroupFifoOwner(ScopedCellBurst burst,ScopedCells originals,SqlEstimateIdentityOriginal identity)
+    {
+        var items=EstimateGrid.ItemsSource;var viewRows=_rows;var groups=_preparedGroups;var visit=_scopedEstimateVisit;var session=_scopedSession;
+        var publication=EstimateGridRowUpdates.PublicationVersionFor(EstimateGrid);
+        return ()=>session==_scopedSession && visit==_scopedEstimateVisit && OrdinaryEstimateMoneyOwner &&
+            _doc.CompanyId is null && _temporaryGroupMode==EstimateGroups.Same && !_noPriceTemporaryView && !_searchPending &&
+            !_estimateProjectionPublishing && _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible &&
+            ReferenceEquals(groups,_preparedGroups) && ReferenceEquals(groups?.Rows,burst.Document.Rows) &&
+            ReferenceEquals(viewRows,_rows) && ReferenceEquals(items,EstimateGrid.ItemsSource) &&
+            publication==EstimateGridRowUpdates.PublicationVersionFor(EstimateGrid) &&
+            ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) && ReferenceEquals(originals,_scopedCells) &&
+            ReferenceEquals(identity,_scopedEstimateIdentity) && ReferenceEquals(burst.Cursor,_scopedIdentityCursor) &&
+            burst.Nonce==_scopedReadNonce && burst.Connection==_sqlConnectionString;
+    }
+
+    private CostGroupReservation? RetainEstimateGroupPair(
+        (EstimatePurchasePair Pair,ScopedCellInput Input,EditableEstimateRow Header) anchor,ScopedCells originals,SqlEstimateIdentityOriginal identity)
+    {
+        if(anchor.Input.Command.Adapter is not SqlPurchasePriceKeyCommand first ||
+            (anchor.Pair.IsBulk ? anchor.Pair.Projection?.Prepared?.HoldsIndependentBulk(identity,anchor.Pair.Key,originals.Numbers)!=true :
+                !first.MatchesOwnedEstimateNumericSelection(identity,anchor.Pair.Key,anchor.Pair.Members,anchor.Pair.Members) ||
+                !EstimateGroupPriceNativeReady(anchor.Header,anchor.Input.Field,anchor.Pair.Members,originals,allowPreparedGroup:true)))return null;
+        var retained=new CostGroupReservation(new(SqlCostGroupMode.EstimateSame,0,anchor.Pair.Key,""),anchor.Pair.Members,originals,
+            anchor.Input.Field,anchor.Input.Recovery.Input,anchor.Header,anchor.Input.Recovery)
+            {Prepared=anchor.Input.Command,FullMembership=anchor.Pair.Members,ConflictFreePrefix=[]};
+        return anchor.Pair.IsBulk || ExactGroupWorkCommand("estimate",retained,anchor.Input.Command,anchor.Pair.Members)?retained:null;
+    }
+
+    private bool EstimateGroupPhysicalSource(EditableEstimateRow row,string field,ScopedCells cells,SqlEstimateIdentityOriginal identity)
     {
         if(field is not ("qty" or "price" or "purchase_price") || row is not
-            {IsGroup:false,IsVirtual:false,IsSystem:false,IsSub:false,IsAreaSummary:false,OutOfKp:false,DisplayIndentLevel:0,Source.ParentPositionId:null} ||
-            row.Id<=0 || !ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) ||
-            !GridSelectionScope.IsCurrentRow(EstimateGrid,row) || !identity.Rows.TryGetValue(row.Id,out var root) || root.SourceOwner is not null ||
+            {IsGroup:false,IsVirtual:false,IsSystem:false,IsSub:false,IsAreaSummary:false,OutOfKp:false,Source.ParentPositionId:null} ||
+            row.Id<=0 || !EstimateGroupPhysicalMounted(row) || !identity.Rows.TryGetValue(row.Id,out var root) || root.SourceOwner is not null ||
             !HasPublishedIndependentLeaf(row.Id,_scopedCursor,_scopedReadNonce) || !cells.Numbers.TryGetValue((row.Id,field),out var native) ||
             native is {GroupMaterialPriceOnly:true} || native.FormulaEvidence.Value is not null ||
             native.Identity is not {NumericOwner:null,NoteOwner:null,Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
@@ -572,7 +602,7 @@ public partial class EstimateView
             first.Id is <=0 or >int.MaxValue || first.Command.Adapter is not SqlPurchasePriceKeyCommand {IsIndependentEstimateLaneScalar:true} ||
             first.PricePreview is null || !PendingOrConfirmedPrice(first) || (confirmed || first.Completion.IsCompleted) && !OwnCellReceipt(burst,first) ||
             !ScopedQueueIntentCurrent(first.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
-            RowViewIndex.MountedPosition((int)first.Id) is not {} row || !EstimateGroupSingletonSource(row,first.Field,native,identity) ||
+            RowViewIndex.MountedPosition((int)first.Id) is not {} row || !EstimateGroupPhysicalSource(row,first.Field,native,identity) ||
             !(first.Field=="purchase_price"?_cellMoneyEdits.Count==0:HasMixedRootDraft(first,allowWaiting:true)))return null;
         var retained=new CostGroupReservation(null,[first.Id],native,first.Field,first.Recovery.Input,row,first.Recovery)
             {Prepared=first.Command,FullMembership=[first.Id],ConflictFreePrefix=[]};
@@ -595,12 +625,22 @@ public partial class EstimateView
             !ReferenceEquals(_scopedIdentityCursor,burst.Cursor))return false;
         var key=EstimateGroupFifoKey(row);
         if(!row.IsGroup)
-            return burst.GroupLane is {Mode:"estimate",InitialFallback:null} scalarLane &&
-                (!scalarLane.StartsPreparedEstimate || scalarLane.Reservations.Count>1 || burst.Accepted.Count>0) &&
-                CostGroupLaneAvailable(burst,"estimate",readingOwn) &&
-                scalarLane.Reservations.Count<SqlWriteQueueMode.MaxPendingCommands && scalarLane.Members.Count<SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
-                !scalarLane.Members.Contains(row.Id) && !scalarLane.Reservations.Any(r=>r.Key?.Name==key) &&
-                EstimateGroupSingletonSource(row,field,cells,identity);
+        {
+            if(!EstimateGroupPhysicalSource(row,field,cells,identity))return false;
+            if(burst.GroupLane is {} scalarLane)
+                return scalarLane is {Mode:"estimate",InitialFallback:null} &&
+                    (!scalarLane.StartsPreparedEstimate || scalarLane.Reservations.Count>1 || burst.Accepted.Count>0) &&
+                    CostGroupLaneAvailable(burst,"estimate",readingOwn) &&
+                    scalarLane.Reservations.Count<SqlWriteQueueMode.MaxPendingCommands && scalarLane.Members.Count<SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
+                    !scalarLane.Members.Contains(row.Id) && !scalarLane.Reservations.Any(r=>r.Key?.Name==key);
+            // The old solitary pair's singleton routes remain unchanged.
+            // An expanded physical member must promote the exact first group
+            // into the same shared lane, not append a special second pair.
+            if(row.DisplayIndentLevel!=1 || EstimateGroupFifoAnchor(burst) is not {} first ||
+                first.Pair.Key==key || first.Pair.Contains(row.Id) ||
+                first.Pair.Members.Length>=SqlPurchasePriceKeyCommand.MaxOwnedPositions)return false;
+            return EstimateGroupPromotionReady(burst,readingOwn);
+        }
         if(row.IsAreaSummary || row.OutOfKp || !EstimateGroupPriceNativeReady(row,field,row.GroupMemberIds.ToArray(),cells,allowPreparedGroup:true))return false;
         if(burst.GroupLane is {} lane)
             return lane.Mode=="estimate" && lane.InitialFallback is null && CostGroupLaneAvailable(burst,"estimate",readingOwn) &&
@@ -614,11 +654,14 @@ public partial class EstimateView
         }
         else if(EstimateGroupScalarAnchor(burst,confirmed:readingOwn || !burst.Running) is not {} retained ||
             retained.Row is not EditableEstimateRow physical || EstimateGroupFifoKey(physical)==key || row.GroupMemberIds.Contains(retained.MemberIds[0]))return false;
-        return readingOwn ? _inputReadback is {} lease && lease.Mode=="estimate" && ReferenceEquals(lease.Burst,burst) &&
+        return EstimateGroupPromotionReady(burst,readingOwn);
+    }
+
+    private bool EstimateGroupPromotionReady(ScopedCellBurst burst,bool readingOwn) =>
+        readingOwn ? _inputReadback is {} lease && lease.Mode=="estimate" && ReferenceEquals(lease.Burst,burst) &&
             InputVisitCurrent(lease) && CanContinueInputReadback(lease.Request,lease.Read,burst) && ExactEstimateGroupPromotionPrefix(burst) :
             ScopedCellBurstCurrent(burst) && (burst.Running || _saveAwaitingReadback && !_scopedWritePending &&
                 ScopedQueuePending==0 && ExactEstimateGroupPromotionPrefix(burst));
-    }
 
     private bool TryContinueEstimateGroupFifoReadback(EditableEstimateRow row,string? field) =>
         EstimateGroupFifoEditorReady(row,field,readingOwn:true) && TryContinueScopedInputReadback("estimate",costGroupReadback:true);
@@ -687,9 +730,8 @@ public partial class EstimateView
             var key=new CostGroupKey(SqlCostGroupMode.EstimateSame,0,row.GroupKey,"");
             if(SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out var value) is not null || value is null && !clearPlan)return false;
             // Hold the original mounted group view, not the retiring textbox.
-            var items=EstimateGrid.ItemsSource;var viewRows=_rows;var groups=_preparedGroups;var visit=_scopedEstimateVisit;var session=_scopedSession;
-            var publication=EstimateGridRowUpdates.PublicationVersionFor(EstimateGrid);
-            var displayedMembers=row.GroupMemberIds;var document=burst.Document;var cursor=burst.Cursor;var displayedAmount=row.Source.Amount;
+            var Owner=CaptureEstimateGroupFifoOwner(burst,originals,identity);var session=_scopedSession;
+            var displayedMembers=row.GroupMemberIds;var document=burst.Document;var displayedAmount=row.Source.Amount;
             var quickMembers=!medium && field=="price"?ids.Select(id=>RowViewIndex.ByPositionId[(int)id].Source).ToArray():null;
             PreparedCostGroupWork? PrepareQuick(ScopedCells effective)
             {
@@ -718,15 +760,6 @@ public partial class EstimateView
                     quick.Command.Intent.EncodedPayloadBytes>SqlWriteBinaryCodec.MaxPayloadBytes-burst.Bytes ||
                     burst.Accepted.Any(a=>a.Command.DomainScope.ConflictsWith(quick.Command.DomainScope)))return false;
             }
-            bool Owner()=>session==_scopedSession && visit==_scopedEstimateVisit && OrdinaryEstimateMoneyOwner &&
-                _doc.CompanyId is null && _temporaryGroupMode==EstimateGroups.Same && !_noPriceTemporaryView && !_searchPending &&
-                !_estimateProjectionPublishing && _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible &&
-                ReferenceEquals(groups,_preparedGroups) && ReferenceEquals(groups?.Rows,document.Rows) &&
-                ReferenceEquals(viewRows,_rows) && ReferenceEquals(items,EstimateGrid.ItemsSource) &&
-                publication==EstimateGridRowUpdates.PublicationVersionFor(EstimateGrid) &&
-                ReferenceEquals(document,_estimate) && ReferenceEquals(cursor,_scopedCursor) && ReferenceEquals(originals,_scopedCells) &&
-                ReferenceEquals(identity,_scopedEstimateIdentity) && ReferenceEquals(cursor,_scopedIdentityCursor) &&
-                nonce==_scopedReadNonce && burst.Connection==_sqlConnectionString;
             bool CurrentRow()=>Owner() && row.GroupKey==key.Name && ReferenceEquals(displayedMembers,row.GroupMemberIds) &&
                 row.GroupMemberIds.SequenceEqual(ids) && GridSelectionScope.IsCurrentRow(EstimateGrid,row);
             if(!CurrentRow() || !EditorReady() || ownerBeforeAdmission?.Invoke()==false)return false;
@@ -741,15 +774,9 @@ public partial class EstimateView
                 CostGroupReservation retained;
                 if(promoted is {} anchor)
                 {
-                    if(anchor.Input.Command.Adapter is not SqlPurchasePriceKeyCommand first ||
-                        (anchor.Pair.IsBulk ? anchor.Pair.Projection?.Prepared?.HoldsIndependentBulk(identity,anchor.Pair.Key,originals.Numbers)!=true :
-                            !first.MatchesOwnedEstimateNumericSelection(identity,anchor.Pair.Key,anchor.Pair.Members,anchor.Pair.Members) ||
-                            !EstimateGroupPriceNativeReady(anchor.Header,anchor.Input.Field,anchor.Pair.Members,originals,allowPreparedGroup:true)))return false;
-                    retained=new(new(SqlCostGroupMode.EstimateSame,0,anchor.Pair.Key,""),anchor.Pair.Members,originals,
-                        anchor.Input.Field,anchor.Input.Recovery.Input,anchor.Header,anchor.Input.Recovery)
-                        {Prepared=anchor.Input.Command,FullMembership=anchor.Pair.Members,ConflictFreePrefix=[]};
+                    if(RetainEstimateGroupPair(anchor,originals,identity) is not {} held)return false;
+                    retained=held;
                     if(anchor.Pair.IsBulk)retainedBulk=retained;
-                    else if(!ExactGroupWorkCommand("estimate",retained,anchor.Input.Command,anchor.Pair.Members))return false;
                 }
                 else
                 {
@@ -825,7 +852,7 @@ public partial class EstimateView
     private bool TryQueueEstimateGroupScalar(EditableEstimateRow row,string field,string input,ScopedCells originals,string nonce,
         Func<bool>? ownerBeforeAdmission,Action? onReserved)
     {
-        if(row.IsGroup || !EstimateGroupFifoEditorReady(row,field) || _scopedCellBurst is not {GroupLane:{Mode:"estimate"} lane} burst ||
+        if(row.IsGroup || !EstimateGroupFifoEditorReady(row,field) || _scopedCellBurst is not {} burst ||
             _scopedEstimateIdentity is not {} identity || !ReferenceEquals(originals,_scopedCells) ||
             !ReferenceEquals(_scopedIdentityCursor,burst.Cursor) || input.Length>32 ||
             SqlFormulaKeyEvidence.FromInput(field,input).Value is not null ||
@@ -833,26 +860,49 @@ public partial class EstimateView
             ownerBeforeAdmission?.Invoke()==false)return false;
         long id=row.Id;
         var source=row.Source;var key=EstimateGroupFifoKey(row);var session=_scopedSession;
-        var publication=EstimateGridRowUpdates.PublicationVersionFor(EstimateGrid);
-        bool Owner()=>lane.Owner() && session==_scopedSession && ReferenceEquals(identity,_scopedEstimateIdentity) &&
-            ReferenceEquals(originals,_scopedCells) && ReferenceEquals(burst.Cursor,_scopedIdentityCursor) &&
-            publication==EstimateGridRowUpdates.PublicationVersionFor(EstimateGrid);
+        var sourceOwner=CaptureEstimateGroupFifoOwner(burst,originals,identity);
+        var lane=burst.GroupLane;
+        EstimatePurchasePair? promotedPair=null;
+        CostGroupReservation? retainedBulk=null;
+        bool Owner()=>sourceOwner() && (lane?.Owner()??true);
         bool CurrentRow()=>Owner() && ReferenceEquals(row.Source,source) && EstimateGroupFifoKey(row)==key &&
-            EstimateGroupSingletonSource(row,field,originals,identity);
+            EstimateGroupPhysicalSource(row,field,originals,identity);
         if(!CurrentRow() || !EstimateGroupFifoEditorReady(row,field) || ownerBeforeAdmission?.Invoke()==false)return false;
         var reservation=new CostGroupReservation(null,[id],originals,field,input,row,_cellRecovery.Begin([id],field,input,source.Name));
-        return QueueCostGroup(burst,reservation,source.Name,Owner,CurrentRow,
-            ()=>row.BeginNumericPreview(field,field=="qty"?EstimateVisualPolicy.Quantity(value??0m):GroupRateDisplayText(field,value)),(_,effective)=>
-            {
-                var prepared=PrepareScopedNumeric(field,new Dictionary<long,string>{{id,input}},effective,nonce,session,
-                    formulaCreationFromEstimateEditor:true);
-                if(prepared.Adapter is not SqlPurchasePriceKeyCommand command ||
-                    !command.MatchesIndependentEstimateLaneScalarOriginal(identity,effective.Numbers[(id,field)]) ||
-                    !command.MatchesOwnedEstimateLaneScalarSelection(identity,key,id) ||
-                    command.PreparedEstimatePreviewEdit(id,field,input)?.PreparedNumber is not {} native)
-                    throw new SqlWriteDependencyException("Exact KP singleton differs from its reservation.");
-                return new PreparedCostGroupWork(prepared,[id],current=>BeginQueuedEstimateGroupScalarPreview(row,field,input,command,native.Change,current));
-            },onReserved:onReserved);
+        if(lane is null)
+        {
+            if(EstimateGroupFifoAnchor(burst) is not {} first || RetainEstimateGroupPair(first,originals,identity) is not {} retained)return false;
+            lane=new CostGroupLane("estimate",sourceOwner);
+            lane.Reservations.Add(retained);lane.Members.UnionWith(retained.MemberIds);lane.FullMembers.UnionWith(retained.MemberIds);
+            promotedPair=first.Pair;if(first.Pair.IsBulk)retainedBulk=retained;
+            burst.GroupLane=lane;burst.PurchasePair=null;
+        }
+        try
+        {
+            return QueueCostGroup(burst,reservation,source.Name,Owner,CurrentRow,
+                ()=>row.BeginNumericPreview(field,field=="qty"?EstimateVisualPolicy.Quantity(value??0m):GroupRateDisplayText(field,value)),(_,effective)=>
+                {
+                    if(retainedBulk is {} first && !ExactGroupWorkCommand("estimate",first,first.Prepared!,first.MemberIds))
+                        throw new SqlWriteDependencyException("Complete preceding bulk KP group differs from its reservation.");
+                    var prepared=PrepareScopedNumeric(field,new Dictionary<long,string>{{id,input}},effective,nonce,session,
+                        formulaCreationFromEstimateEditor:true);
+                    if(prepared.Adapter is not SqlPurchasePriceKeyCommand command ||
+                        !command.MatchesIndependentEstimateLaneScalarOriginal(identity,effective.Numbers[(id,field)]) ||
+                        !command.MatchesOwnedEstimateLaneScalarSelection(identity,key,id) ||
+                        command.PreparedEstimatePreviewEdit(id,field,input)?.PreparedNumber is not {} native)
+                        throw new SqlWriteDependencyException("Exact KP physical row differs from its reservation.");
+                    return new PreparedCostGroupWork(prepared,[id],current=>BeginQueuedEstimateGroupScalarPreview(row,field,input,command,native.Change,current));
+                },onReserved:()=>
+                {
+                    onReserved?.Invoke();
+                    if(promotedPair?.Projection?.Prepared is not null)PromotePreparedEstimateGroupPreview(burst);
+                });
+        }
+        finally
+        {
+            if(promotedPair is not null && lane.Reservations.Count==1 && ReferenceEquals(burst.GroupLane,lane))
+            {burst.GroupLane=null;burst.PurchasePair=promotedPair;}
+        }
     }
 
     private bool? TryQueueSummaryGroupWork(ScopedSummaryInlineEdit edit,string input,Action? onReserved=null)

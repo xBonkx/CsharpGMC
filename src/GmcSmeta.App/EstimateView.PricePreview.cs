@@ -41,13 +41,33 @@ public partial class EstimateView
                 cell.PositionId!=id || cell.Identity.ProtocolEpoch!=floor.ProtocolEpoch || cell.Field!=field) return;
             literal=cell.ExactEditorLiteral(_scopedCells?.Numbers.GetValueOrDefault(key),shown,display);
         }
-        if(literal is null || GridEditInteraction.FindTextEditor(e.EditingElement) is not {} box) return;
+        if(literal is null || GridEditInteraction.FindTextEditor(e.EditingElement) is not {} box)return;
         remember(literal); // pin the exact comparison BEFORE a TextChanged callback can commit.
-        if (e.EditingEventArgs is not System.Windows.Input.TextCompositionEventArgs)
-        {
-            box.SetCurrentValue(TextBox.TextProperty,literal);
-            if (ReferenceEquals(GridEditInteraction.FindTextEditor(e.EditingElement),box)) box.SelectAll();
-        }
+        OpenNativeNumericEditor(e,box,literal);
+    }
+
+    // One raw editor-opening gesture for all cost pages and КП. Typed
+    // activation is the user's replacement, not a request for the old text.
+    private static bool OpenNativeNumericEditor(DataGridPreparingCellForEditEventArgs e,TextBox box,
+        string literal,Func<bool>? current=null)
+    {
+        bool Owns()=>ReferenceEquals(GridEditInteraction.FindTextEditor(e.EditingElement),box) && (current?.Invoke()??true);
+        if(!Owns())return false;
+        if(e.EditingEventArgs is System.Windows.Input.TextCompositionEventArgs)return true;
+        box.SetCurrentValue(TextBox.TextProperty,literal);
+        if(!Owns())return false;
+        box.SelectAll();
+        return Owns();
+    }
+
+    // Same exact native sale text in КП and Materials. Reformatting a plain
+    // FLOAT is not an edit; replacing a formula's value with a number IS.
+    private static bool NativeSaleEditorUnchanged(ScopedFormulaOriginal original,string input)
+    {
+        var native=original.InputText;
+        return string.Equals(native,input,StringComparison.Ordinal) ||
+            original.Formula.Value is null && original.Value.Value is double value &&
+            value>=0d && value<=(double)NumberText.MaxNumber && NumberText.SamePlainLiteral(native,input);
     }
 
     private static bool CostEditorUnchanged(string? literal,string? displayed,string input) =>

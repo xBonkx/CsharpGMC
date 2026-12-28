@@ -27,6 +27,8 @@ public static partial class SqlServerTrash
         internal bool IsEmptyRestSnapshot { get; init; }
         internal bool IsPairedEmptyDop { get; init; }
         internal bool PairedEmptyDopRestoreAvailable { get; init; }
+        internal bool IsProcurementKpSnapshot { get; init; }
+        internal bool ProcurementSnapshotRestoreAvailable { get; init; }
         public int DaysLeft => DeletedAt is DateTime deleted
             ? Math.Max(0, Days - (DateTime.Now - deleted).Days)
             : Days;
@@ -166,7 +168,10 @@ public static partial class SqlServerTrash
                         AND CHARINDEX(N' | S1:',l.details)>0 AND RIGHT(l.details,LEN(N':trash:'+CONVERT(nvarchar(32),t.id)))
                             COLLATE Latin1_General_100_BIN2=N':trash:'+CONVERT(nvarchar(32),t.id)) THEN 1 ELSE 0 END)
                 """ + ",CONVERT(bit,CASE WHEN JSON_VALUE(checked_data.payload,'$." + TrashRestoreSafety.EmptyRestMarker +
-                "') IS NOT NULL THEN 1 ELSE 0 END)" : "") + " FROM dbo.trash t " +
+                "') IS NOT NULL THEN 1 ELSE 0 END)" +
+                ",CONVERT(bit,CASE WHEN kind=N'contract' AND EXISTS(SELECT 1 FROM OPENJSON(checked_data.payload) marker " +
+                "WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'"+TrashRestoreSafety.ProcurementKpMarker+"' " +
+                "AND DATALENGTH(marker.[key])=DATALENGTH(N'"+TrashRestoreSafety.ProcurementKpMarker+"')) THEN 1 ELSE 0 END)" : "") + " FROM dbo.trash t " +
             (scoped ? """
                 CROSS APPLY (VALUES(CASE WHEN ISJSON(data)=1 THEN data ELSE N'{}' END)) checked_data(payload)
                 CROSS APPLY (VALUES(TRY_CONVERT(bigint,JSON_VALUE(checked_data.payload,'$.contracts[0].stage_of')))) stage(parent_id)
@@ -190,7 +195,8 @@ public static partial class SqlServerTrash
                 StageOf = scoped && !r.IsDBNull(7) ? SqlInteger.ReadInt64(r, 7) : null,
                 IsPairedEmptyDop = scoped && SqlFlag.Read(r, 8),
                 StageForgetCandidate = scoped && SqlFlag.Read(r, 9),
-                IsEmptyRestSnapshot = scoped && SqlFlag.Read(r, 10)
+                IsEmptyRestSnapshot = scoped && SqlFlag.Read(r, 10),
+                IsProcurementKpSnapshot = scoped && SqlFlag.Read(r, 11)
             });
         }
         if (tx is not null && entries.Any(entry => entry.IsPairedEmptyDop))
@@ -207,6 +213,19 @@ public static partial class SqlServerTrash
             }
             catch (Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException)
             { /* an unavailable pair cannot disable ordinary trash entries */ }
+        }
+        if (tx is not null && entries.Any(entry=>entry.IsProcurementKpSnapshot))
+        {
+            r.Close();
+            try
+            {
+                SqlServerWorkspace.SqlEmptyKpTrashCommand.RequireProcurementPairAvailable(conn,tx,forWrite:false,token);
+                for (var i=0;i<entries.Count;i++)
+                    if (entries[i].IsProcurementKpSnapshot)
+                        entries[i]=entries[i] with { ProcurementSnapshotRestoreAvailable=true };
+            }
+            catch (Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException)
+            { /* Exact source receipt and current native rows are validated on opening the picker. */ }
         }
         token.ThrowIfCancellationRequested();
         return entries;
@@ -340,18 +359,18 @@ public static partial class SqlServerTrash
 
     internal static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, StageRestoreRecord record,
         long? intoObjectId, Guid scopedStageOperation, Action<long, long, long>? recordStandalone = null,
-        Action<long,long,long>? recordStage = null, string? emptyRestSource = null) =>
+        Action<long,long,long>? recordStage = null, string? emptyRestSource = null, bool procurementRestore=false) =>
         RestoreCore(conn, tx, record.Entry.Id, record.Entry.Kind, record.Entry.Title, record.Entry.ObjectName,
-            record.Entry.Rows, record.Document.RootElement, intoObjectId, scopedStageOperation, recordStandalone, recordStage, emptyRestSource);
+            record.Entry.Rows, record.Document.RootElement, intoObjectId, scopedStageOperation, recordStandalone, recordStage, emptyRestSource, procurementRestore);
 
     private static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, long trashId,
         string kind, string title, string objectName, long rowCount, JsonElement root,
         long? intoObjectId, Guid? scopedStageOperation, Action<long, long, long>? recordStandalone = null,
-        Action<long,long,long>? recordStage = null, string? emptyRestSource = null)
+        Action<long,long,long>? recordStage = null, string? emptyRestSource = null, bool procurementRestore=false)
     {
         var scoped = scopedStageOperation is not null;
         var remapped=InsertRemappedSnapshot(conn,tx,kind,objectName,rowCount,root,intoObjectId,scoped,
-            recordStandalone is not null,recordStage is not null,emptyRestSource);
+            recordStandalone is not null,recordStage is not null,emptyRestSource,procurementRestore);
         var (restoredId,stageParent,decoded,columns)=
             (remapped.RootId,remapped.StageParent,remapped.Decoded,remapped.Columns);
         long auditId = 0;
@@ -394,7 +413,7 @@ public static partial class SqlServerTrash
         if (recordStandalone is not null)
             recordStandalone(restoredId, RestoredObjectId(), auditId);
         if (scoped)
-            VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns);
+            VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns, procurementRestore);
         return new RestoredItem(kind, restoredId) { FolderMode = remapped.FolderMode };
 
         void CompleteRestore()
@@ -416,7 +435,7 @@ public static partial class SqlServerTrash
 
     private static RemappedSnapshot InsertRemappedSnapshot(SqlConnection conn,SqlTransaction tx,string kind,
         string objectName,long rowCount,JsonElement root,long? intoObjectId,bool scoped,
-        bool standaloneReceipt,bool stageReceipt,string? emptyRestSource = null)
+        bool standaloneReceipt,bool stageReceipt,string? emptyRestSource = null,bool procurementRestore=false)
     {
         if (kind is not ("object" or "contract"))
             throw new InvalidOperationException($"Неизвестный тип записи корзины: {kind}");
@@ -428,7 +447,13 @@ public static partial class SqlServerTrash
         // P1 #67: no partial restoration that silently drops protected history or FK.
         // Runs before INSERT under either the legacy SERIALIZABLE transaction
         // or the admitted scoped lifecycle transaction.
-        if (emptyRestSource is not null)
+        if (procurementRestore)
+        {
+            if (!scoped || !standaloneReceipt || stageReceipt || emptyRestSource is not null || kind!="contract")
+                throw new SqlWriteDependencyException("Восстановление закупок требует точной самостоятельной квитанции КП.");
+            TrashRestoreSafety.ValidatePopulatedKpCapture(root,withProcurement:true,marked:true);
+        }
+        else if (emptyRestSource is not null)
         {
             if (!scoped || !stageReceipt || standaloneReceipt || kind != "contract" || rowCount != 0)
                 throw new SqlWriteDependencyException("Неверный режим восстановления пустого остатка.");
@@ -559,6 +584,8 @@ public static partial class SqlServerTrash
                     row["qty_formula"] = ActQuantityFormulas.RemapIds(text, maps["positions"]);
 
                 maps[table][oldId] = InsertRow(conn, tx, table, columns[table], row);
+                if (procurementRestore && copied[table].Contains(maps[table][oldId]))
+                    throw new DBConcurrencyException("Повторно использован исходный ID КП или закупки.");
                 if (scoped)
                 {
                     if (delayed.Count != 0)
@@ -675,7 +702,7 @@ public static partial class SqlServerTrash
     // restoration DML, including remainder refresh and audit. Object restore also verifies legal cards.
     private static void VerifyRestoredRows(SqlConnection conn, SqlTransaction tx, string kind, long restoredId,
         Dictionary<string, List<Dictionary<string, object?>>> decoded,
-        Dictionary<string, List<ColumnMeta>> columns)
+        Dictionary<string, List<ColumnMeta>> columns,bool procurementRestore=false)
     {
         if (kind == "object")
         {
@@ -687,8 +714,11 @@ public static partial class SqlServerTrash
         Verify("contracts", contracts);
         var systems = DumpRows(conn, tx, "systems", contracts.Select(row => RequiredId(row, "id")).ToArray(), "contract_id");
         Verify("systems", systems);
-        Verify("positions", DumpRows(conn, tx, "positions",
-            systems.Select(row => RequiredId(row, "id")).ToArray(), "system_id"));
+        var positions=DumpRows(conn, tx, "positions",
+            systems.Select(row => RequiredId(row, "id")).ToArray(), "system_id");
+        Verify("positions", positions);
+        if (procurementRestore)
+            Verify("procurement",DumpRows(conn,tx,"procurement",positions.Select(row=>RequiredId(row,"id")).ToArray(),"position_id"));
 
         void Verify(string table, List<Dictionary<string, object?>> actual) =>
             VerifyRestoredTable(table, actual, decoded[table], columns[table]);

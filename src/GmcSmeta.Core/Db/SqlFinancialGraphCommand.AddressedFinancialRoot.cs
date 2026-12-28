@@ -9,7 +9,7 @@ internal sealed partial class SqlFinancialGraphCommand
     // or one existing unpriced procurement row. The same canonical material/sale DML and full raw map receipt are
     // reused; only the irrelevant graph-wide dependencies are removed.
     private sealed class AddressedFinancialRoot(SqlFinancialGraphOriginal basis,SqlMaterialMarkupOriginal row,string rootField,
-        decimal? markupPercent=null,bool priceFormulaKey=false)
+        decimal? markupPercent=null,bool priceFormulaKey=false,bool materialsRetailFormula=false)
     {
         internal decimal? MarkupPercent=>markupPercent;
         internal long Position=>row.PositionId;
@@ -19,6 +19,7 @@ internal sealed partial class SqlFinancialGraphCommand
         private bool Work=>IsWorkField(rootField);
         private bool WorkPrice=>rootField=="work_price";
         internal bool ExactRateKey=>WorkPrice || priceFormulaKey;
+        internal bool MaterialsRetailFormula=>materialsRetailFormula;
         internal static SqlWriteValue? Operand(SqlMaterialMarkupOriginal operand,string field)=>field switch
         {
             "qty"=>operand.Quantity,"price"=>operand.Sale.Price,"purchase_price"=>operand.Plan.Price,
@@ -108,7 +109,9 @@ internal sealed partial class SqlFinancialGraphCommand
             if(!ReferenceEquals(basis.Graph,original.Graph) || original.Identity!=basis.Identity || original.FixtureNonce!=basis.FixtureNonce ||
                 changes.Count!=(Work?1:2) || !MatchesGraph(original,row,allowSaleFact:rootField is "price" or "work_price") ||
                 WorkPrice && !SupportsWorkPrice(original,row) ||
-                priceFormulaKey && (!original.EstimateCells || rootField is not ("price" or "purchase_price")))return false;
+                materialsRetailFormula && (original.EstimateCells || rootField!="price" || !priceFormulaKey) ||
+                priceFormulaKey && (rootField is not ("price" or "purchase_price") ||
+                    !original.EstimateCells && !materialsRetailFormula))return false;
             var amount=changes.SingleOrDefault(c=>c.Target==ValueTarget);
             if(Work)
                 return row.ProcurementId is null && SupportsSummaryWork(original,Position,rootField) &&
@@ -229,7 +232,8 @@ internal sealed partial class SqlFinancialGraphCommand
                 row.Quantity is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"qty")],
                 row.WorkCost is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"work_cost")],
                 row.WorkSell is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"work_sell")],
-                row.WorkPrice is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"work_price")]),rootField,markupPercent,priceFormulaKey);
+                row.WorkPrice is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"work_price")]),rootField,markupPercent,
+                priceFormulaKey,materialsRetailFormula);
         }
     }
 }

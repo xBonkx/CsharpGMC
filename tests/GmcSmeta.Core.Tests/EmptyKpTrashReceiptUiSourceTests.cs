@@ -28,6 +28,19 @@ public sealed class EmptyKpTrashReceiptUiSourceTests
     }
 
     [Fact]
+    public void ProcurementSnapshotSupportsOnlyAdmittedRestoreAndNeverPermanentDelete()
+    {
+        var window = Source("TrashWindow.xaml.cs");
+        Assert.Contains("if (row.Entry.IsProcurementKpSnapshot)", window);
+        Assert.Contains("return !forget && row.Entry.ProcurementSnapshotRestoreAvailable && row.Entry.StageOf is null;", window);
+        Assert.DoesNotContain("return !forget && row.Entry.ProcurementSnapshotRestoreAvailable && row.Entry.StageOf is null && row.Entry.DaysLeft", window);
+        Assert.Contains("!rows.Any(row=>row.Entry.IsProcurementKpSnapshot)", window);
+        Assert.Contains("!row.Entry.IsProcurementKpSnapshot&&row.Entry.StageOf==full", window);
+        Assert.Contains("standalone is { ProcurementCount: > 0 } withProcurement", window);
+        Assert.Contains("Закупочных записей: {withProcurement.ProcurementCount}", window);
+    }
+
+    [Fact]
     public void RecoveryUsesOwnerStateCapturedBeforeTheUnknownWrite()
     {
         var move = Source("MainWindow.EmptyKpTrash.cs").ReplaceLineEndings("\n");

@@ -22,7 +22,7 @@ public static class TrashRestoreSafety
     // names for fields used by the preflight, and reject ambiguous duplicates.
     private static readonly HashSet<string> GuardedColumns = new(StringComparer.OrdinalIgnoreCase)
     {
-        "id", "archived", "locked", "kind", "object_id", "contract_id", "system_id",
+        "id", "archived", "locked", "kind", "object_id", "contract_id", "system_id", "position_id",
         "parent_id", "stage_of", "stage_rest", "stage_sys_src", "stage_src",
         "agreement_id", "annex_number", "company_id", "base_contract_id",
         "catalog_item_id", "supplier_id"
@@ -39,19 +39,26 @@ public static class TrashRestoreSafety
     internal static void ValidateEmptyRestSnapshot(JsonElement root, string source) =>
         ValidateSnapshotCore(root, "contract", allowStage: true, allowStageAgreement: true, emptyRestSource: source);
 
-    internal static void ValidatePopulatedKpCapture(JsonElement root) =>
+    internal const string ProcurementKpMarker = "s1_kp_procurement_v1";
+
+    internal static void ValidatePopulatedKpCapture(JsonElement root, bool withProcurement = false,
+        bool marked = false) =>
         ValidateSnapshotCore(root, "contract", allowStage: false, allowStageAgreement: false,
-            emptyRestSource: null, typedDependency: true);
+            emptyRestSource: null, typedDependency: true, withProcurement: withProcurement, markedProcurement: marked);
 
     private static void ValidateSnapshotCore(JsonElement root, string kind, bool allowStage, bool allowStageAgreement,
-        string? emptyRestSource, bool typedDependency = false)
+        string? emptyRestSource, bool typedDependency = false, bool withProcurement = false, bool markedProcurement = false)
     {
         InvalidOperationException Dependency(string message) => typedDependency ?
             new SqlWriteDependencyException(message) : new InvalidOperationException(message);
         if (root.ValueKind != JsonValueKind.Object || kind is not ("object" or "contract"))
             throw new InvalidDataException("Недопустимый снимок корзины.");
 
-        var protectedRows = ProtectedSections.Select(section => (Section: section, Count: Rows(root, section).Count))
+        if (withProcurement && (kind != "contract" || allowStage || emptyRestSource is not null ||
+            root.TryGetProperty(ProcurementKpMarker, out _) != markedProcurement))
+            throw new InvalidDataException("Некорректный проверяемый снимок КП с закупками.");
+        var protectedRows = ProtectedSections.Where(section => !withProcurement || section != "procurement")
+            .Select(section => (Section: section, Count: Rows(root, section).Count))
             .Where(item => item.Count > 0).ToArray();
         if (protectedRows.Length > 0)
             throw Dependency("Нельзя восстановить связанные данные: " +
@@ -75,6 +82,7 @@ public static class TrashRestoreSafety
                 continue;
             }
             if (emptyRestSource is not null && field.Name == EmptyRestMarker) continue;
+            if (withProcurement && markedProcurement && field.Name == ProcurementKpMarker) continue;
             if (allowed.Contains(field.Name) || ProtectedSections.Contains(field.Name, StringComparer.Ordinal))
                 continue;
             // Reject even empty unknown groups: a schema change requires a reviewed
@@ -182,6 +190,20 @@ public static class TrashRestoreSafety
                 if (HasReference(position, field)) RequirePositiveReference(position, field);
             if (!linkedStage && HasReference(position, "stage_src"))
                 throw Dependency("Внешние ссылки позиции требуют проверки.");
+        }
+        if (withProcurement)
+        {
+            var procurement = Rows(root, "procurement");
+            _ = Ids(procurement);
+            var owners = new HashSet<long>();
+            if (procurement.Count == 0) throw new InvalidDataException("В проверяемом снимке отсутствуют закупки КП.");
+            foreach (var row in procurement)
+            {
+                MustReference(row, "position_id", positionIds);
+                if (!owners.Add(row.GetProperty("position_id").GetInt64()))
+                    throw new InvalidDataException("Повтор закупки позиции КП.");
+                if (HasReference(row, "supplier_id")) RequirePositiveReference(row, "supplier_id");
+            }
         }
         // A parent inside the dump is not necessarily owned by the same
         // estimate. Cross-document hierarchy must never be recreated.

@@ -290,7 +290,7 @@ internal static partial class SqlKpCopyUndoSql
         return !letters || SqlLetterOwnerRanges.ReadStatus(conn,tx,token).Ready;
     }
 
-    internal static string DependencySql(bool removed,bool snapshotPreview=false)
+    internal static string DependencySql(bool removed,bool snapshotPreview=false,bool withProcurement=false)
     {
         var hint=snapshotPreview?" WITH (FORCESEEK)":" WITH (HOLDLOCK,FORCESEEK)";
         var probes=Incoming.Select(edge=>
@@ -299,10 +299,16 @@ internal static partial class SqlKpCopyUndoSql
             var target= edge.Target==Side.Contract ? " WHERE d.["+edge.Column+"]=@target" :
                 " JOIN @"+Table(edge.Target)+" m ON d.["+edge.Column+"]=m.id";
             var own=edge.AllowOwnChildren && !removed ?
-                " AND NOT EXISTS(SELECT 1 FROM @"+Table(edge.Target)+" own WHERE own.id=d.id)" : "";
+                " AND NOT EXISTS(SELECT 1 FROM @"+Table(edge.Target)+" own WHERE own.id=d.id)" :
+                withProcurement && !removed && edge.Table == "procurement" ?
+                " AND NOT EXISTS(SELECT 1 FROM @procurement own WHERE own.id=d.id)" : "";
             return "EXISTS(SELECT 1 FROM "+table+target+own+")";
         }).ToList();
         probes.Add("EXISTS(SELECT 1 FROM dbo.meta"+hint+" WHERE [key]=@archive)");
+        if (withProcurement)
+            probes.Add(removed ? "EXISTS(SELECT 1 FROM @procurement m JOIN dbo.procurement d"+hint+" ON d.id=m.id)" :
+                "EXISTS(SELECT 1 FROM @procurement m WHERE NOT EXISTS(SELECT 1 FROM dbo.procurement d"+hint+
+                " JOIN @positions own ON own.id=d.position_id WHERE d.id=m.id))");
         if(removed)
         {
             // Search by the former PK, not just original membership: a
@@ -316,7 +322,8 @@ internal static partial class SqlKpCopyUndoSql
             ]);
         }
         // No per-edge probe may choose a scan fallback.
-        return MapsSql+string.Concat(probes.Select(p=>"IF "+p+" THROW 51007,'Own KP graph has dependent or surviving rows',1;\n"));
+        return MapsSql+(withProcurement ? ProcurementMapSql : "")+
+            string.Concat(probes.Select(p=>"IF "+p+" THROW 51007,'Own KP graph has dependent or surviving rows',1;\n"));
     }
 
     internal static void RequireNoIncoming(SqlConnection conn,SqlTransaction tx,SqlKpCopyReceiptMap map,bool removed,bool letters)
@@ -327,13 +334,16 @@ internal static partial class SqlKpCopyUndoSql
     }
 
     internal static void RequireTreeEdges(SqlConnection conn,SqlTransaction tx,long document,long[] systems,
-        long[] positions,bool removed,CancellationToken token)
+        long[] positions,bool removed,CancellationToken token,long[]? procurement=null)
     {
         var preview=tx.IsolationLevel==IsolationLevel.Snapshot;
-        using var cmd=BindTargets(conn,tx,document,systems,positions,DependencySql(removed,preview));
+        using var cmd=BindTargets(conn,tx,document,systems,positions,DependencySql(removed,preview,procurement is not null));
         cmd.Parameters.Add("@archive",SqlDbType.NVarChar,64).Value=SqlServerWorkspace.OwnKpArchiveKey(document);
+        if (procurement is not null) BindProcurement(cmd, procurement);
         using var cancel=SqlReadCancellation.Register(cmd,token);
-        cmd.ExecuteNonQuery();
+        try { cmd.ExecuteNonQuery(); }
+        catch (SqlException ex) when (procurement is not null && ex.Number==51007)
+        { throw new SqlWriteDependencyException("Не подтверждены точные закупки и входящие связи удаляемого КП."); }
         RequireSemanticDeletionEdges(conn,tx,document,positions,systems,allowOwnedAreaOrigins:!removed,
             requireSchema:false,token:token,snapshotPreview:preview);
     }
@@ -387,6 +397,42 @@ internal static partial class SqlKpCopyUndoSql
         cmd.Parameters.Add("@positionCount",SqlDbType.Int).Value=positions.Length;
         cmd.Parameters.Add("@systemCount",SqlDbType.Int).Value=systems.Length;
         cmd.ExecuteNonQuery();
+    }
+
+    private const string ProcurementMapSql="""
+        DECLARE @procurement TABLE(id bigint PRIMARY KEY);
+        INSERT @procurement SELECT id FROM OPENJSON(@procurementJson) WITH(id bigint '$');
+        """;
+
+    private static void BindProcurement(SqlCommand cmd,long[] procurement) =>
+        cmd.Parameters.Add("@procurementJson",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(procurement);
+
+    // Before the existing position deletion, remove exactly the owned
+    // procurement rows, then re-prove the remaining tree (now without them).
+    internal static void RemoveOwnedProcurement(SqlConnection conn,SqlTransaction tx,long document,
+        long[] systems,long[] positions,long[] procurement)
+    {
+        using var cmd=BindTargets(conn,tx,document,systems,positions,MapsSql+ProcurementMapSql+"""
+            DELETE d FROM @procurement m JOIN dbo.procurement d ON d.id=m.id
+                JOIN @positions own ON own.id=d.position_id OPTION(FORCE ORDER,LOOP JOIN);
+            IF @@ROWCOUNT<>@count THROW 51007,'Own KP procurement deletion mismatch',1;
+            """);
+        BindProcurement(cmd,procurement);
+        cmd.Parameters.Add("@count",SqlDbType.Int).Value=procurement.Length;
+        cmd.ExecuteNonQuery();
+        RequireTreeEdges(conn,tx,document,systems,positions,removed:false,default);
+        RequireRetiredProcurement(conn,tx,procurement,forWrite:true,default);
+    }
+
+    internal static void RequireRetiredProcurement(SqlConnection conn,SqlTransaction tx,long[] procurement,
+        bool forWrite,CancellationToken token)
+    {
+        var hint=forWrite?" WITH(HOLDLOCK,FORCESEEK)":" WITH(FORCESEEK)";
+        using var cmd=new SqlCommand(ProcurementMapSql+"SELECT CONVERT(bit,CASE WHEN NOT EXISTS("+
+            "SELECT 1 FROM @procurement m JOIN dbo.procurement d"+hint+" ON d.id=m.id) THEN 1 ELSE 0 END);",conn,tx);
+        BindProcurement(cmd,procurement);
+        if (SqlReadCancellation.Scalar(cmd,token) is not true)
+            throw new SqlWriteDependencyException("Исходная закупка КП сохранилась или используется повторно.");
     }
 
     private static string Table(Side side)=>side switch

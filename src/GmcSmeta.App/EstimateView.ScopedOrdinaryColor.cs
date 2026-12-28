@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using RootInput = GmcSmeta.Core.Db.SqlEstimateIdentityCommand.IndependentRootInput;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
@@ -85,21 +86,34 @@ public partial class EstimateView
         var targets=ids.ToHashSet();
         if(targets.Count!=ids.Length)return false;
         var connection=_sqlConnectionString;var session=_scopedSession;var operation=Guid.NewGuid();var group=Guid.NewGuid();
+        RootInput.Prefix? openingProof=null;
         SqlWritePreparedCommand PreparePalette()
         {
             var command=SqlSchema32NoteCommand.CreateEstimateColor(nonce,rows,operation,session,color,group,
                 [],[],independentEstimatePalette:true);
             if(!command.Intent.Changes.Select(c=>c.Target.Id).SequenceEqual(ids))
                 throw new SqlWriteDependencyException("Изменился состав цвета позиций. Запись не отправлена.");
-            return SqlWriteExecutor.Prepare(command.Intent,command);
+            var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+            if(RootInput.CapturePalette(identity,prepared,cells.AdditionalText) is not {} native ||
+                (openingProof=RootInput.Prefix.Empty.Append(native)) is null)
+                throw new SqlWriteDependencyException("Изменился исходный состав цвета позиций. Запись не отправлена.");
+            return prepared;
         }
         void Accept(SqlWritePreparedCommand prepared,Action<PendingCellOutcome>? preview=null)
         {
             var id=ids[0];
             if(!ScopedQueueIntentCurrent(prepared,connection,nonce,cursor.ProtocolEpoch) ||
-                IndependentRootInput(identity,"estimate",prepared,id,"cost_color") is null)
+                openingProof is not {Inputs:[var first]} proof || first.Position!=id ||
+                !ReferenceEquals(first.Command,prepared) || !ReferenceEquals(identity,_scopedEstimateIdentity) ||
+                !ReferenceEquals(cells,_scopedCells) || !ReferenceEquals(cursor,_scopedIdentityCursor) ||
+                rows.Any(o=>!ReferenceEquals(o,cells.AdditionalText.GetValueOrDefault((o.PositionId,"cost_color")))))
                 throw new SqlWriteDependencyException("Изменился исходный состав цвета позиций. Запись не отправлена.");
-            var burst=new ScopedCellBurst(snapshot,cursor,nonce,connection,null);
+            // Reuse the complete native opening proof from the worker.
+            // Admission of every later slot still uses the shared immutable prefix.
+            var burst=new ScopedCellBurst(snapshot,cursor,nonce,connection,null)
+            {
+                AcceptedRootProof=new(identity,cells,proof)
+            };
             if(!EnqueueScopedBurstInput(burst,id,"cost_color",color,"Цвет строк",prepared,
                 ()=>preview??BeginScopedColorPreview(targets,color,physicalRows:mounted),
                 preparedRecovery:_cellRecovery.Begin(ids,"cost_color",color,"Цвет строк")))
@@ -149,8 +163,8 @@ public partial class EstimateView
     }
 
     // One-row and bounded explicit palettes share the ordinary input owner.
-    // Company roots share the financial text lane; larger selections,
-    // selectors, linked and unsupported roots keep the exclusive palette.
+    // Company roots share the financial text lane; selectors,
+    // linked and unsupported roots keep the exclusive palette.
     private async Task<bool> TryQueueOrdinaryPhysicalColorAsync(EstimateDocument snapshot, SqlNoteWriteBaseline[] rows, string color,
         IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds, Func<bool> current, Func<bool> targetsCurrent)
     {

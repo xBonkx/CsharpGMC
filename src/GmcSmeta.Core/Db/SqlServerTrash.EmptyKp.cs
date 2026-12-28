@@ -53,21 +53,27 @@ public static partial class SqlServerTrash
     // The existing restore joins all three native tables and checks every
     // remapped value after recording its receipt.
     internal static Dictionary<string, object?> CapturePopulatedKpPayload(SqlConnection conn, SqlTransaction tx,
-        long document, long owner, out RetiredTrashRows rows)
+        long document, long owner, out RetiredTrashRows rows, bool withProcurement = false)
     {
-        var dump = BuildContractDump(conn, tx, document, allowStage: false, expectedObjectId: owner, populatedCapture: true);
+        var dump = BuildContractDump(conn, tx, document, allowStage: false, expectedObjectId: owner,
+            populatedCapture: true, procurementCapture: withProcurement);
         var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
-        rows = RequirePopulatedKpPayload(snapshot, document, owner);
-        RequireOrdinaryForgetColumns(conn, tx, snapshot);
+        rows = RequirePopulatedKpPayload(snapshot, document, owner, withProcurement);
+        RequireOrdinaryForgetColumns(conn, tx, snapshot, withProcurement);
         return dump;
     }
 
-    internal static RetiredTrashRows RequirePopulatedKpPayload(JsonElement snapshot, long document, long owner)
+    internal static RetiredTrashRows RequirePopulatedKpPayload(JsonElement snapshot, long document, long owner,
+        bool withProcurement = false, bool marked = false)
     {
-        var rows = ReadOrdinaryForgetRows(snapshot, "contract", snapshot.GetProperty("positions").GetArrayLength());
+        if (withProcurement) TrashRestoreSafety.ValidatePopulatedKpCapture(snapshot, true, marked);
+        var count = snapshot.GetProperty("positions").GetArrayLength();
+        var rows = withProcurement ? ReadRetiredRows(snapshot, "contract", count, true) :
+            ReadOrdinaryForgetRows(snapshot, "contract", count);
         if (rows.Documents.Length != 1 || rows.Documents[0] != document || rows.Systems.Length == 0 ||
             snapshot.GetProperty("contracts")[0].GetProperty("object_id").GetInt64() != owner ||
             snapshot.EnumerateObject().Any(s => s.Name is not ("contracts" or "systems" or "positions") &&
+                !(withProcurement && (s.Name == "procurement" || marked && s.Name == TrashRestoreSafety.ProcurementKpMarker)) &&
                 s.Value.GetArrayLength() != 0))
             throw new SqlWriteDependencyException("Доступно только самостоятельное неподписанное КП без зависимых документов.");
         // A reopened S-01 area group carries an operation and original native
@@ -85,6 +91,61 @@ public static partial class SqlServerTrash
                     metadata.RootElement.EnumerateObject().Any(p=>p.Name is "m2_source" or "m2_sys" or "m2_order" or "m2"))
                     throw new SqlWriteDependencyException("В КП есть свёрнутая позиция м². Сначала разверните её.");
             }
+        return rows;
+    }
+
+    private sealed record ProcurementKpReceiptMarker(Guid Operation, Guid Session, Guid Epoch,
+        long Version, long TrackingStartVersion, int JournalTableObjectId);
+
+    internal static Dictionary<string,object?> MarkProcurementKpPayload(Dictionary<string,object?> dump,
+        SqlServerWorkspace.SqlEmptyKpTrashCommand command)
+    {
+        if (!command.Basis.HasProcurement || command.Basis.Digest!=EmptyKpPayloadDigest(dump))
+            throw new InvalidDataException("Не подтверждён снимок закупок перед записью корзины.");
+        var cursor=command.Basis.Cursor;
+        return new(dump) { [TrashRestoreSafety.ProcurementKpMarker] = new ProcurementKpReceiptMarker(
+            command.Intent.OperationId,command.Intent.ClientSessionId,cursor.ProtocolEpoch,cursor.Version,
+            cursor.TrackingStartVersion,cursor.JournalTableObjectId) };
+    }
+
+    // A marker merely names the original immutable typed delete receipt. The
+    // exact raw pre-marker snapshot must reconstruct that request fingerprint;
+    // a generic or changed trash row never authorizes procurement restoration.
+    internal static (SqlServerWorkspace.SqlEmptyKpTrashCommand Command,RetiredTrashRows Rows)
+        DecodeProcurementKpPayload(JsonElement snapshot,TrashEntry entry,string nonce,Guid epoch)
+    {
+        if (entry.Kind!="contract" || entry.Id<=0 || !snapshot.TryGetProperty(TrashRestoreSafety.ProcurementKpMarker,out var markerJson))
+            throw new InvalidDataException("Не найдено точное основание восстановления закупок КП.");
+        var marker=markerJson.Deserialize<ProcurementKpReceiptMarker>(JsonOptions);
+        if (marker is null || marker.Operation==Guid.Empty || marker.Session==Guid.Empty || marker.Epoch!=epoch ||
+            markerJson.GetRawText()!=JsonSerializer.Serialize(marker,JsonOptions))
+            throw new SqlWriteDependencyException("Изменилось основание или поколение переноса КП с закупками.");
+        var root=snapshot.GetProperty("contracts")[0];
+        long document=root.GetProperty("id").GetInt64(), owner=root.GetProperty("object_id").GetInt64();
+        var rows=RequirePopulatedKpPayload(snapshot,document,owner,withProcurement:true,marked:true);
+        if (entry.Rows!=rows.Positions.LongLength) throw new InvalidDataException("Изменилось число позиций корзины.");
+        string raw=snapshot.GetRawText(), suffix=",\""+TrashRestoreSafety.ProcurementKpMarker+"\":"+markerJson.GetRawText()+"}";
+        if (!raw.EndsWith(suffix,StringComparison.Ordinal))
+            throw new InvalidDataException("Нарушена точная форма квитанции КП с закупками.");
+        var digest=Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes(raw[..^suffix.Length]+"}")));
+        var cursor=new SqlWriteFeedCursor(marker.Epoch,marker.Version,marker.TrackingStartVersion,marker.JournalTableObjectId);
+        var original=new SqlServerWorkspace.SqlEmptyKpTrashCommand.Original(cursor,document,owner,entry.Title,entry.ObjectName,digest)
+        { Sections=rows.Systems.Length,Positions=rows.Positions.Length,ProcurementCount=rows.Procurement.Length };
+        return (new(nonce,original,marker.Operation,marker.Session),rows);
+    }
+
+    internal static RetiredTrashRows RequireProcurementKpTrashReceipt(SqlConnection conn,SqlTransaction tx,
+        StageRestoreRecord record,string nonce,Guid epoch,bool forWrite,CancellationToken token,SqlWriteIntent? expected=null)
+    {
+        var (command,rows)=DecodeProcurementKpPayload(record.Document.RootElement,record.Entry,nonce,epoch);
+        if (expected is not null && (expected.OperationId!=command.Intent.OperationId ||
+            expected.ClientSessionId!=command.Intent.ClientSessionId || expected.RequestFingerprint!=command.Intent.RequestFingerprint))
+            throw new SqlWriteDependencyException("Изменилась собственная квитанция переноса КП с закупками.");
+        SqlServerWorkspace.SqlEmptyKpTrashCommand.RequireProcurementPairAvailable(conn,tx,forWrite,token);
+        if (command.DecodeTrashId(SqlWriteGeneratedIds.Read(conn,tx,command.Intent,1,token),null)!=record.Entry.Id)
+            throw new SqlWriteDependencyException("Не подтверждён собственный перенос КП с закупками в корзину.");
+        RequireOrdinaryRowsRetired(conn,tx,rows,forWrite,token);
+        SqlKpCopyUndoSql.RequireRetiredProcurement(conn,tx,rows.Procurement,forWrite,token);
         return rows;
     }
 

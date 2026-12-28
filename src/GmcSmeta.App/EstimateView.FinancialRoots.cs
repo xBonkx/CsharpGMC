@@ -922,16 +922,22 @@ public partial class EstimateView
             return source.FinancialRoots!.TryProjectAfterConfirmedLabel(source.Original,identity,id,field,input,
                 first.Command,first.Completion.Result.ScopedResult,_scopedSession,out reservation);
         return source.FinancialRoots!.TryProject(source.Original,id,field,input,prior,out reservation) &&
-            reservation is not null && (!reservation.PriceFormulaKey || _visibleEstimateMode=="estimate" && _financialRootPassive is null) &&
+            reservation is not null && FinancialRootRateModeCurrent(source,reservation) &&
             ReturnedFinancialRootScopeCurrent(source,reservation);
     }
+
+    // A native formula reservation is issued only by its sealed estimate/Materials-retail series.
+    // Do not admit a formula through a borrowed/passive tab basis.
+    private bool FinancialRootRateModeCurrent(ScopedFinancialBasis source,FinancialReservation reservation) =>
+        !reservation.PriceFormulaKey || _financialRootPassive is null &&
+        (_visibleEstimateMode=="estimate" && source.Original.EstimateCells ||
+         _visibleEstimateMode=="materials" && !source.Original.EstimateCells && reservation.Field=="price");
 
     private bool FinancialRootReservationCurrent(ScopedFinancialBasis basis,long id,string field,string input,
         FinancialReservation reservation) =>
         reservation.Position==id && reservation.Field==field && reservation.Input==input &&
-        (!reservation.PriceFormulaKey || _visibleEstimateMode=="estimate" && _financialRootPassive is null) &&
         TryFinancialRootLatest(basis,id,out var prior) &&
-        FinancialRootCommandBasis(basis) is {} source &&
+        FinancialRootCommandBasis(basis) is {} source && FinancialRootRateModeCurrent(source,reservation) &&
         source.FinancialRoots?.OwnsReservation(source.Original,reservation,prior)==true &&
         ReturnedFinancialRootScopeCurrent(source,reservation) &&
         (reservation.Label is null ? ConfirmedCompanyRootFirst(_scopedCellBurst,id)?.Command.Adapter is not SqlEstimateIdentityCommand :

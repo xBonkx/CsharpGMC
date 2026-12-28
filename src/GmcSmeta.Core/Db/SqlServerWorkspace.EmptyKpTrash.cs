@@ -11,6 +11,7 @@ public static partial class SqlServerWorkspace
     {
         internal const string FixtureKind = "fixture32_empty_kp_to_trash";
         internal const string PopulatedFixtureKind = "fixture32_populated_kp_to_trash";
+        internal const string ProcurementFixtureKind = "fixture32_populated_kp_procurement_to_trash";
         internal const string NotRegistered = "Перенос пустого КП в корзину не допущен в этой установке S-01.";
         internal sealed record Original(SqlWriteFeedCursor Cursor, long Id, long ObjectId,
             string Title, string ObjectName, string Digest)
@@ -19,12 +20,14 @@ public static partial class SqlServerWorkspace
             // populated kind is distinct and the digest binds both counts and all rows.
             [System.Text.Json.Serialization.JsonIgnore] internal int Sections { get; init; }
             [System.Text.Json.Serialization.JsonIgnore] internal int Positions { get; init; }
+            [System.Text.Json.Serialization.JsonIgnore] internal int ProcurementCount { get; init; }
             internal bool IsPopulated => Sections > 0;
+            internal bool HasProcurement => ProcurementCount > 0;
         }
 
         internal string FixtureNonce { get; }
         internal SqlWriteIntent Intent { get; }
-        public string Kind => original.IsPopulated ? PopulatedFixtureKind : FixtureKind;
+        public string Kind => original.HasProcurement ? ProcurementFixtureKind : original.IsPopulated ? PopulatedFixtureKind : FixtureKind;
         private readonly Original original;
         internal Original Basis => original;
         internal static bool ClientCanPrepare => SqlWriteProtocolAdmission.IsFixture32Kind(FixtureKind);
@@ -33,6 +36,7 @@ public static partial class SqlServerWorkspace
         {
             if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || original.Cursor.IsPartial ||
                 original.Id <= 0 || original.ObjectId <= 0 || original.Sections < 0 || original.Positions < 0 ||
+                original.ProcurementCount < 0 || original.ProcurementCount > original.Positions ||
                 original.Sections == 0 && original.Positions != 0 || string.IsNullOrWhiteSpace(original.Digest))
                 throw new ArgumentException("Exact ordinary empty KP snapshot required.");
             FixtureNonce = nonce;
@@ -89,32 +93,41 @@ public static partial class SqlServerWorkspace
                     !enabled.Contains(SqlStandaloneTrashRestoreCommand.FixtureKind) ||
                     !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct))
                     throw new SqlWriteDependencyException("Не подтверждён допуск восстановления КП.");
-                using var members = new SqlCommand("SELECT CONVERT(bit,CASE WHEN EXISTS(" +
-                    "SELECT 1 FROM dbo.systems WHERE contract_id=@id) THEN 1 ELSE 0 END);",conn,tx);
+                using var members = new SqlCommand("""
+                    SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.systems s JOIN dbo.positions p ON p.system_id=s.id
+                        JOIN dbo.procurement pr ON pr.position_id=p.id WHERE s.contract_id=@id) THEN 2
+                        WHEN EXISTS(SELECT 1 FROM dbo.systems WHERE contract_id=@id) THEN 1 ELSE 0 END;
+                    """,conn,tx);
                 members.Parameters.Add("@id",SqlDbType.BigInt).Value=document;
-                var populated=SqlReadCancellation.Scalar(members,ct) is true;
-                if (!enabled.Contains(populated ? PopulatedFixtureKind : FixtureKind))
-                    throw new SqlWriteDependencyException(populated ?
+                var shape=SqlInteger.RequireInt64(SqlReadCancellation.Scalar(members,ct));
+                var populated=shape>0;
+                var procurement=shape==2;
+                if (!enabled.Contains(procurement ? ProcurementFixtureKind : populated ? PopulatedFixtureKind : FixtureKind))
+                    throw new SqlWriteDependencyException(procurement ?
+                        "Перенос КП с закупками в корзину не включён в этой установке S-01." : populated ?
                         "Перенос заполненного КП в корзину не включён в этой установке S-01." : NotRegistered);
-                return Capture(conn,tx,checkpoint.Cursor,document,owner,forWrite:false,ct,populated).Original;
+                return Capture(conn,tx,checkpoint.Cursor,document,owner,forWrite:false,ct,populated,procurement).Original;
             },token);
 
         private static (Original Original, Dictionary<string, object?> Dump) Capture(SqlConnection conn,
             SqlTransaction tx, SqlWriteFeedCursor cursor, long document, long owner, bool forWrite,
-            CancellationToken token, bool populated = false)
+            CancellationToken token, bool populated = false, bool procurement = false)
         {
             RequireShape(conn, tx, document, owner, forWrite, present: true, token, populated);
             SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, document);
             var info = DescribeContractForDelete(conn, tx, document);
             SqlServerTrash.RetiredTrashRows? tree = null;
-            if (populated) RequirePopulatedActivationPrerequisites(conn,tx,token);
-            var dump = populated ? SqlServerTrash.CapturePopulatedKpPayload(conn,tx,document,owner,out tree) :
+            if (procurement) RequireProcurementActivationPrerequisites(conn,tx,token);
+            else if (populated) RequirePopulatedActivationPrerequisites(conn,tx,token);
+            var dump = populated ? SqlServerTrash.CapturePopulatedKpPayload(conn,tx,document,owner,out tree,procurement) :
                 SqlServerTrash.CaptureEmptyKpPayload(conn, tx, document, owner);
             if (tree is not null)
-                SqlKpCopyUndoSql.RequireTreeEdges(conn,tx,document,tree.Systems,tree.Positions,removed:false,token);
+                SqlKpCopyUndoSql.RequireTreeEdges(conn,tx,document,tree.Systems,tree.Positions,removed:false,token,
+                    procurement ? tree.Procurement : null);
             token.ThrowIfCancellationRequested();
             return (new(cursor, document, owner, info.Title, info.ObjectName, SqlServerTrash.EmptyKpPayloadDigest(dump))
-                { Sections=tree?.Systems.Length??0, Positions=tree?.Positions.Length??0 }, dump);
+                { Sections=tree?.Systems.Length??0, Positions=tree?.Positions.Length??0,
+                  ProcurementCount=tree?.Procurement.Length??0 }, dump);
         }
 
         // A permitted native cascade is safe only when this very same
@@ -209,6 +222,70 @@ public static partial class SqlServerWorkspace
                 """,conn,tx);
             if (SqlInteger.RequireInt64(SqlReadCancellation.Scalar(columns,token))!=3)
                 throw new SqlWriteDependencyException("Не подтверждено восстановление полей заполненного КП.");
+        }
+
+        private static readonly string ProcurementRangesSql=SqlAdministrativeLeadingRanges.BuildMissingTypedRangeProof(
+            [("procurement","id",127,true),("procurement","position_id",127,true),("suppliers","id",127,true)],
+            minimumNvarcharBytes:128);
+
+        // The procurement table has only position and directory supplier
+        // relationships. Do not silently restore a future FK/soft owner or
+        // a native field for which the shared decoder cannot preserve values.
+        internal const string ProcurementSchemaSql="""
+            SELECT CONVERT(bit,CASE WHEN
+                EXISTS(SELECT 1 FROM sys.identity_columns c WHERE c.object_id=OBJECT_ID(N'dbo.procurement',N'U')
+                    AND c.name=N'id' AND c.user_type_id=c.system_type_id AND c.system_type_id=TYPE_ID(N'bigint')
+                    AND c.increment_value=CONVERT(bigint,1))
+                AND (SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.procurement',N'U'))=17
+                AND NOT EXISTS(SELECT 1 FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'dbo.procurement',N'U')
+                    AND (c.is_computed=1 OR c.generated_always_type<>0 OR c.is_hidden=1 OR c.user_type_id<>c.system_type_id
+                    OR NOT ((c.name IN(N'id',N'position_id',N'supplier_id') AND c.system_type_id=TYPE_ID(N'bigint'))
+                        OR (c.name=N'cost_price' AND c.system_type_id=TYPE_ID(N'float'))
+                        OR (c.name IN(N'paid_date',N'due_date') AND c.system_type_id=TYPE_ID(N'date'))
+                        OR (c.name=N'updated_at' AND c.system_type_id=TYPE_ID(N'datetime2'))
+                        OR (c.name=N'direct_to_site' AND c.system_type_id=TYPE_ID(N'bit'))
+                        OR (c.name IN(N'source',N'stage',N'order_ref',N'invoice_ref',N'responsible',N'replacement',N'note',N'buy_name',N'updated_by')
+                            AND c.system_type_id=TYPE_ID(N'nvarchar')))))
+                AND NOT EXISTS(SELECT 1 FROM sys.columns c JOIN sys.tables t ON t.object_id=c.object_id
+                    WHERE c.name=N'procurement_id' AND c.object_id<>OBJECT_ID(N'dbo.procurement',N'U'))
+                AND NOT EXISTS(SELECT 1 FROM sys.foreign_keys f WHERE f.referenced_object_id=OBJECT_ID(N'dbo.procurement',N'U'))
+                AND NOT EXISTS(SELECT 1 FROM sys.foreign_keys f WHERE f.parent_object_id=OBJECT_ID(N'dbo.procurement',N'U')
+                    AND (f.is_disabled=1 OR f.is_not_trusted=1 OR f.is_not_for_replication=1
+                    OR (SELECT COUNT(*) FROM sys.foreign_key_columns n WHERE n.constraint_object_id=f.object_id)<>1
+                    OR NOT EXISTS(SELECT 1 FROM sys.foreign_key_columns n
+                        JOIN sys.columns p ON p.object_id=n.parent_object_id AND p.column_id=n.parent_column_id
+                        JOIN sys.columns r ON r.object_id=n.referenced_object_id AND r.column_id=n.referenced_column_id
+                        WHERE n.constraint_object_id=f.object_id AND r.name=N'id' AND
+                        ((p.name=N'position_id' AND f.referenced_object_id=OBJECT_ID(N'dbo.positions',N'U')) OR
+                         (p.name=N'supplier_id' AND f.referenced_object_id=OBJECT_ID(N'dbo.suppliers',N'U'))))))
+                THEN 1 ELSE 0 END);
+            """;
+
+        internal static void RequireProcurementActivationPrerequisites(SqlConnection conn,SqlTransaction tx,
+            CancellationToken token=default)
+        {
+            RequirePopulatedActivationPrerequisites(conn,tx,token);
+            using var schema=new SqlCommand(ProcurementSchemaSql,conn,tx) { CommandTimeout=5 };
+            if (SqlReadCancellation.Scalar(schema,token) is not true)
+                throw new SqlWriteDependencyException("Не подтверждены нативные поля и связи закупок КП; манифест не изменён.");
+            using var indexes=new SqlCommand(ProcurementRangesSql,conn,tx) { CommandTimeout=5 };
+            if (SqlReadCancellation.Scalar(indexes,token) is not null)
+                throw new SqlWriteDependencyException("Не подтверждены уникальные адресные индексы закупок КП; манифест не изменён.");
+        }
+
+        internal static void RequireProcurementPairAvailable(SqlConnection conn,SqlTransaction tx,bool forWrite,
+            CancellationToken token)
+        {
+            using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_adapters"+
+                (forWrite ? " WITH(HOLDLOCK)" : "")+" WHERE enabled=1 AND protocol_version=2 AND "+
+                "((DATALENGTH(kind)=DATALENGTH(@move) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@move)) OR "+
+                "(DATALENGTH(kind)=DATALENGTH(@restore) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@restore)));",conn,tx);
+            cmd.Parameters.Add("@move",SqlDbType.NVarChar,64).Value=ProcurementFixtureKind;
+            cmd.Parameters.Add("@restore",SqlDbType.NVarChar,64).Value=SqlStandaloneTrashRestoreCommand.FixtureKind;
+            if (SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,token))!=2 ||
+                !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token))
+                throw new SqlWriteDependencyException("Не допущена пара переноса и восстановления КП с закупками.");
+            RequireProcurementActivationPrerequisites(conn,tx,token);
         }
 
         internal static string NoIncomingRanges(string hold, string idExpression = "@id",bool allowSystems=false) =>
@@ -312,19 +389,30 @@ public static partial class SqlServerWorkspace
                 throw new SqlWriteDependencyException("Не подтверждён журнал ID корзины.");
             RequireRestoreAdapter(conn, tx);
 
-            var before = Capture(conn, tx, original.Cursor, original.Id, original.ObjectId, forWrite: true, default, original.IsPopulated);
+            var before = Capture(conn, tx, original.Cursor, original.Id, original.ObjectId, forWrite: true, default,
+                original.IsPopulated, original.HasProcurement);
             RequireUnchanged(before.Original);
-            var trashId = original.IsPopulated ? SqlServerTrash.KeepCapturedKpPayload(conn,tx,original.Title,original.ObjectName,before.Dump) :
+            var payload = original.HasProcurement ? SqlServerTrash.MarkProcurementKpPayload(before.Dump, this) : before.Dump;
+            var trashId = original.IsPopulated ? SqlServerTrash.KeepCapturedKpPayload(conn,tx,original.Title,original.ObjectName,payload) :
                 SqlServerTrash.KeepEmptyKpPayload(conn, tx, original.Id, original.ObjectId,
                 original.Title, original.ObjectName, before.Dump);
             // The trash insert's triggers must not change the root or introduce
             // data that this deliberately no-cascade command cannot restore.
             RequireUnchanged(Capture(conn, tx, original.Cursor, original.Id, original.ObjectId,
-                forWrite: true, default, original.IsPopulated).Original);
+                forWrite: true, default, original.IsPopulated, original.HasProcurement).Original);
             if (original.IsPopulated)
             {
                 long[] Ids(string table) => ((List<Dictionary<string,object?>>)before.Dump[table]!).Select(row =>
                     SqlInteger.RequireInt64(row["id"])).ToArray();
+                if (original.HasProcurement)
+                {
+                    SqlKpCopyUndoSql.RemoveOwnedProcurement(conn,tx,original.Id,Ids("systems"),Ids("positions"),Ids("procurement"));
+                    var withoutProcurement=new Dictionary<string,object?>(before.Dump)
+                    { ["procurement"]=new List<Dictionary<string,object?>>() };
+                    var reduced=Capture(conn,tx,original.Cursor,original.Id,original.ObjectId,forWrite:true,default,populated:true).Original;
+                    if (reduced != (original with {ProcurementCount=0,Digest=SqlServerTrash.EmptyKpPayloadDigest(withoutProcurement)}))
+                        throw new SqlWriteDependencyException("При удалении закупок изменились сохраняемые данные КП.");
+                }
                 SqlKpCopyUndoSql.RemoveOwnedTree(conn,tx,original.ObjectId,original.Id,Ids("systems"),Ids("positions"),checkedCascade:true);
             }
             else RequireSingleDeletion(conn, tx, "contracts", original.Id);
@@ -363,14 +451,18 @@ public static partial class SqlServerWorkspace
             var entry = record.Entry;
             if (entry.Kind != "contract" || entry.Title != original.Title || entry.ObjectName != original.ObjectName ||
                 entry.Rows != original.Positions || entry.DeletedAt is not DateTime deletedAt || deletedAt > DateTime.Now ||
-                entry.DaysLeft <= 0 || string.IsNullOrWhiteSpace(entry.DeletedBy) || record.PayloadDigest != original.Digest)
+                entry.DaysLeft <= 0 || string.IsNullOrWhiteSpace(entry.DeletedBy) ||
+                (!original.HasProcurement && record.PayloadDigest != original.Digest))
                 throw new SqlWriteDependencyException("Не подтверждён восстанавливаемый снимок КП.");
             if (original.IsPopulated)
             {
-                var tree=SqlServerTrash.RequirePopulatedKpPayload(record.Document.RootElement,original.Id,original.ObjectId);
-                if(tree.Systems.Length!=original.Sections || tree.Positions.Length!=original.Positions)
+                var tree=original.HasProcurement ? SqlServerTrash.RequireProcurementKpTrashReceipt(conn,tx,record,
+                    FixtureNonce,original.Cursor.ProtocolEpoch,forWrite,token,Intent) :
+                    SqlServerTrash.RequirePopulatedKpPayload(record.Document.RootElement,original.Id,original.ObjectId);
+                if(tree.Systems.Length!=original.Sections || tree.Positions.Length!=original.Positions ||
+                    tree.Procurement.Length!=original.ProcurementCount)
                     throw new SqlWriteDependencyException("Изменился состав сохранённого КП.");
-                SqlServerTrash.RequireOrdinaryRowsRetired(conn,tx,tree,forWrite,token);
+                if (!original.HasProcurement) SqlServerTrash.RequireOrdinaryRowsRetired(conn,tx,tree,forWrite,token);
             }
             else SqlServerTrash.RequireEmptyKpPayload(record.Document.RootElement, original.Id, original.ObjectId);
         }

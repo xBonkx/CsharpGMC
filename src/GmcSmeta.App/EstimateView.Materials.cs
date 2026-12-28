@@ -173,6 +173,8 @@ public partial class EstimateView
         (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original, SqlFinancialGraphCommand.DerivedMaterialsPlan? Derived)? FinancialPlan, SqlEstimateIdentityOriginal? CostTabIdentity = null)
     {
         internal string? NativeLiteral { get; set; }
+        internal ScopedFormulaOriginal? NativeRetailOriginal { get; set; }
+        internal bool PreserveUntouchedRetail { get; set; }
         internal ScopedCellInput? RepeatQuantity { get; init; }
         internal bool IsComplexGroup { get; init; }
         internal SqlWriteFeedCursor? ParentCursor { get; init; }
@@ -793,6 +795,58 @@ public partial class EstimateView
 
     // Only the literal, native root value can follow another row through the КП
     // FIFO. The ordinary target planner still proves the displayed value and ID.
+    // The verified warm visit can retain a real pending Materials slot,
+    // but its original editor owner still points at the visit before КП.
+    // Reattach that very same physical row/token to the observed return,
+    // only when a distinct native literal editor is actually opening.
+    private void RebindWarmMaterialsOrigin(MaterialsRow candidate,string field)
+    {
+        if(field is not ("qty" or "price") || _inputReadback is not null || _saveAwaitingReadback ||
+            _refreshing || _reloadCancellation is not null || _doc.CompanyId is not null || !OrdinaryEstimateMoneyOwner ||
+            _visibleEstimateMode!="materials" || _materialsMode!="kp" || _materialsSort!="kp" ||
+            _scopedCellBurst is not {Running:true,Arrival:null,CostTabOwner:{} oldOwner,CostTabReadOwner:null,
+                SupersededOwnRead:null,GroupLane:null,PurchasePair:null,FinancialRootBasis:null,Accepted:[var first]} burst ||
+            oldOwner() || first.Field is not ("qty" or "price") || first.Id==candidate.PositionId ||
+            first.Completion.IsCompleted || first.ConfirmedReceipt is not null || first.PricePreview is null ||
+            !DirectInput(first.Command) || !IndependentRootCandidate(burst,candidate.PositionId,field,"materials") ||
+            NavigableCellTab is not {Mode:"materials",Navigated:true,EstimateArrival:not null,MaterialsOriginReturn:{} returning,Row:MaterialsRow origin} tab ||
+            !ReferenceEquals(tab.Burst,burst) || !returning() ||
+            origin.PositionId!=first.Id || origin.IsGroup || origin.IsSub || origin.IsSystemHeader || origin.HasChildren ||
+            candidate is not {IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,HasFact:false,
+                Source:{ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false} target} ||
+            candidate.PositionId!=target.Id || !ReferenceEquals(target,_materialsById.GetValueOrDefault(target.Id)) ||
+            _scopedMaterialsCells is not {} native || _scopedCells is not {} kp ||
+            !SameWarmRootNumbers(kp,native,target.Id,burst.Cursor.ProtocolEpoch) ||
+            _materialsSalePreviews.Count!=1 || MaterialsGrid is not {} grid ||
+            !GridSelectionScope.IsCurrentRow(grid,candidate) || !GridSelectionScope.IsCurrentRow(grid,origin))return;
+        var scalar=first.Field=="price"?(MaterialDisplayCell?)MaterialDisplayCell.Sale:null;
+        if(!_materialsSalePreviews.TryGetValue((origin,scalar),out var paint) ||
+            paint.SettledAfter!=long.MaxValue || paint.Visit==_materialsFeedVisit ||
+            !CurrentMaterialMoneyPair(paint,origin,first,out var before,out var after,displayOnly:true) ||
+            (first.Field=="price" ? !SqlServerCostSummary.MatchesRootSaleSnapshot(first.Command,before,after) ||
+                !origin.OwnsLiteralPriceToken(MaterialDisplayCell.Sale,paint.Token,false) :
+                !MaterialMoneyBatch.MatchesLiteralRootNumber(first.Command,before,after,"qty") ||
+                !QuantityPreviews.TryGetValue(origin,out var slot) ||
+                _costTabPreviews.GetValueOrDefault(slot) is not {} quantity || !ReferenceEquals(quantity.Row,origin) ||
+                !slot.OwnsPaint(quantity.Edit,false) || origin.PreviewQtyText!=quantity.Edit.Text))return;
+        var owner=new MaterialPaintOwner(_materialsFeedVisit,_contractId,burst.Nonce,_materialsData);
+        var rows=grid.ItemsSource; var cursor=_scopedMaterialsCursor; var observed=_materialsFeedObserved;
+        var parent=origin.Parent; var order=_materialsOrderVersion; var load=_materialsLoadVersion;
+        bool Owns()=>owner.Current(this) && OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && _materialsMode=="kp" &&
+            ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(rows,grid.ItemsSource) &&
+            ReferenceEquals(native,_scopedMaterialsCells) && ReferenceEquals(kp,_scopedCells) &&
+            ReferenceEquals(cursor,_scopedMaterialsCursor) && ReferenceEquals(cursor,_materialsFeedBasis) &&
+            ReferenceEquals(observed,_materialsFeedObserved) && cursor?.IsSameCompletedCheckpoint(burst.Cursor)==true &&
+            observed?.IsSameCompletedCheckpoint(burst.Cursor)==true && order==_materialsOrderVersion && load==_materialsLoadVersion &&
+            ReferenceEquals(origin.Parent,parent) && ReferenceEquals(origin.Source,before) && GridSelectionScope.IsCurrentRow(grid,origin);
+        if(!Owns() || !returning() || first.Completion.IsCompleted || first.ConfirmedReceipt is not null)return;
+        // No new operation, projection, receipt or queue: the old callback
+        // still settles this exact token. The next editor and FIFO independently
+        // recheck its own native target and the ordinary independent prefix.
+        paint.Visit=owner.Visit;
+        burst.CostTabOwner=Owns;
+    }
+
     private bool MaterialsBurstScalarReady(MaterialsRow row, string field, bool probeReadback = false)
     {
         if (_scopedCellBurst is {CrossNotesJoined:true} joined &&
@@ -1195,7 +1249,10 @@ public partial class EstimateView
             !ReferenceEquals(previous,RepeatMaterialQuantity(repeatBurst,row,field))))return false;
         // The visible numeric editor has the same no-op rule as the legacy
         // grid, including a formatted zero or empty plan and retained formula.
-        if (CostEditorUnchanged(editor.NativeLiteral,editor.Input,input) || field == "cost_price" && input.Trim() == editor.Input ||
+        if ((editor.NativeRetailOriginal is {} sale
+                ? editor.PreserveUntouchedRetail && NativeSaleEditorUnchanged(sale,input)
+                : CostEditorUnchanged(editor.NativeLiteral,editor.Input,input)) ||
+            field == "cost_price" && input.Trim() == editor.Input ||
             field == "supplier" && input.Trim().Length == 0 && editor.Input.Trim().Length == 0) return true;
         // Ordinary native sale/plan inputs use the same canonical rule as
         // their writer before admission. Do not send a negative draft to an
@@ -2905,6 +2962,8 @@ public partial class EstimateView
                 e.Cancel=_scopedMaterialsEditor is null;
                 return;
             }
+            if(e.Row.Item is MaterialsRow restored && ScopedMaterialsField(e.Column.Header?.ToString()??"") is {} restoredField)
+                RebindWarmMaterialsOrigin(restored,restoredField);
             if(_inputReadback is not null && (_scopedCellBurst?.GroupLane is not null || _scopedCellBurst?.MaterialsPhysicalAnchor is not null) &&
                 e.Row.Item is MaterialsRow candidateGroup &&
                 ScopedMaterialsField(e.Column.Header?.ToString()??"") is {} groupField &&
@@ -3042,6 +3101,45 @@ public partial class EstimateView
         }
     }
 
+    // Read only the original from the route that has already admitted this
+    // physical retail editor. Never borrow a rounded price from the view or
+    // a different supplier/financial row, and never reserve a new writer here.
+    private ScopedFormulaOriginal? MaterialRetailEditorOriginal(ScopedMaterialsEditor edit)
+    {
+        var row=edit.Row;
+        if(edit.Field!="price" || edit.GroupPriceHandoff || !OrdinaryEstimateMoneyOwner ||
+            edit.Ids is not [var id] || row.PositionId!=id ||
+            row is not {IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,
+                Source:{ParentId:null,Work:false,IsAreaSummary:false} source} ||
+            !ReferenceEquals(source,_materialsById.GetValueOrDefault(id)) || row.PriceRaw!=MaterialsSaleInput(source) ||
+            edit.Visit!=_materialsFeedVisit || edit.Contract!=_contractId || edit.Nonce!=_scopedReadNonce ||
+            !ReferenceEquals(edit.Cursor,_scopedMaterialsCursor) || !ReferenceEquals(edit.Snapshot,_materialsData) ||
+            !ReferenceEquals(edit.Originals,_scopedMaterialsCells) ||
+            !ReferenceEquals(edit.InvoiceFactBasis,_scopedMaterialsInvoiceFact))return null;
+        if(edit.FinancialRoot is {} root)
+        {
+            if(MaterialsFinancialRootOperand(row,"price",edit.Cursor) is not {} current ||
+                !ReferenceEquals(root.Financial,current.Financial) || !ReferenceEquals(root.Original,current.Original) ||
+                !ReferenceEquals(root.Snapshot,current.Snapshot) || !ReferenceEquals(root.Previous,current.Previous) ||
+                !TryFinancialRootProjection(root.Financial,id,"price",out var value,out var map,out var latest) ||
+                !ReferenceEquals(latest,root.Previous))return null;
+            return new((object?)latest??root.Original,value,SqlFormulaKeyEvidence.Read(map,"price"));
+        }
+        if(source.NativeProcurementId is >0 && ScopedExistingMaterialsPrice(row,"price",edit.Cursor) is {} buy)
+            return new(buy.Cell,buy.Cell.Value,buy.Cell.FormulaEvidence);
+        if(edit.FinancialSale is {} graph && ReferenceEquals(graph,ScopedMaterialsFinancialSale(row,"price",edit.Cursor)) &&
+            SqlFinancialGraphCommand.TryGetEditorEvidence(graph.Original,id,"price",out var raw,out var key))
+            return new(graph,raw,key);
+        if(edit.Originals?.Numbers.GetValueOrDefault((id,"price")) is {} cell &&
+            cell.Field==SqlPositionNumericField.SalePrice && cell.ContractId==_contractId &&
+            cell.Identity.ProtocolEpoch==edit.Cursor.ProtocolEpoch && cell.Identity.SystemId==source.SystemId &&
+            _scopedCells?.Numbers.GetValueOrDefault((id,"price")) is {} parent &&
+            SqlPlainPositionRead.SameIdentity(cell.Identity,parent.Identity) && cell.Value.Equals(parent.Value) &&
+            cell.FormulaEvidence.Equals(parent.FormulaEvidence))
+            return new(cell,cell.Value,cell.FormulaEvidence);
+        return null;
+    }
+
     private void MaterialsGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
         var captured=_scopedMaterialsEditor;
@@ -3063,6 +3161,18 @@ public partial class EstimateView
         // Pin the original now; mark the native editor only at the actual
         // common FIFO reservation, not merely because BeginningEdit passed.
         _materialsEditorOrigins.Remember(captured is {GroupPriceHandoff:true}?captured:null,captured?.Row,captured?.Column,e);
+        if(captured is not null && ReferenceEquals(captured,_scopedMaterialsEditor) &&
+            ReferenceEquals(captured.Row,e.Row.Item) && ReferenceEquals(captured.Column,e.Column) &&
+            MaterialRetailEditorOriginal(captured) is {} sale && GridEditInteraction.FindTextEditor(e.EditingElement) is {} saleBox)
+        {
+            captured.NativeRetailOriginal=sale;
+            captured.NativeLiteral=sale.InputText; // pin before SetCurrentValue/selection callbacks
+            captured.PreserveUntouchedRetail=e.EditingEventArgs is not System.Windows.Input.TextCompositionEventArgs;
+            OpenNativeNumericEditor(e,saleBox,sale.InputText,()=>ReferenceEquals(captured,_scopedMaterialsEditor) &&
+                ReferenceEquals(captured.Cursor,_scopedMaterialsCursor) && captured.Visit==_materialsFeedVisit &&
+                captured.Nonce==_scopedReadNonce && ReferenceEquals(captured.Row,e.Row.Item));
+            return;
+        }
         if(_scopedMaterialsEditor is {NativeLiteral:{} repeatText} repeat &&
             (repeat.FinancialRoot is not null || repeat.RepeatQuantity is not null || repeat.GroupPriceHandoff) &&
             ReferenceEquals(repeat.Row,e.Row.Item) && ReferenceEquals(repeat.Column,e.Column))

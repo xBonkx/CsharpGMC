@@ -13,7 +13,9 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     internal const int MaxEstimateColorPositions = GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions;
     internal bool IsEstimateColorSelection { get; }
     internal bool RequireUnsignedColor { get; }
-    internal const int MaxIndependentPalettePositions = SqlNoteWriteSql.InlineEstimateColorLimit;
+    // Explicit ordinary roots use the same staged SQL transport, intent,
+    // native scope and durable receipt budgets as the existing full palette.
+    internal const int MaxIndependentPalettePositions = MaxEstimateColorPositions;
     // Only the explicit admitted physical-root palette may enter the root
     // FIFO. Large/group/system/legacy palettes keep their original route.
     internal bool IsIndependentEstimatePalette { get; }
@@ -403,10 +405,13 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         // Journal INSERT triggers run after the business DML's final SELECT.
         // Reuse the bounded reader and all original domain locks, including
         // every unchanged selected member. No extra legacy palette read.
-        var current = SqlPlainPositionRead.ReadSchema32Notes(connection, transaction,
-            originals.Select(o => (o.ContractId, o.PositionId)).ToArray(),
-            field: field, estimateScalarOnly: originals[0].EstimateScalarOnly,requireUnsignedColor:RequireUnsignedColor)
-            .ToDictionary(o => (o.PositionId, o.Field));
+        // The large explicit palette uses the same real bulk transaction.
+        // Bound each native terminal SELECT, not the atomic operation.
+        var budget=new SqlFeedProjectionBudget();
+        var current=originals.Select(o=>(o.ContractId,o.PositionId)).Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)
+            .SelectMany(packet=>SqlPlainPositionRead.ReadSchema32Notes(connection,transaction,packet,budget:budget,
+                field:field,estimateScalarOnly:originals[0].EstimateScalarOnly,requireUnsignedColor:RequireUnsignedColor))
+            .ToDictionary(o=>(o.PositionId,o.Field));
         if (!(estimatePalette ? MatchesEstimatePaletteReadback(intent,receipt,current) : MatchesMaterialNoteReadback(intent,receipt,current)))
             throw new SqlWriteDependencyException("Изменились исходные строки или пометки после записи журнала.");
         DisplayGroup?.RequireCurrent(connection, transaction);

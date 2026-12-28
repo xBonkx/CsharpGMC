@@ -18,7 +18,7 @@ public partial class MainWindow
 
     private sealed record ForwardTrash(ISqlWriteAdapter Adapter, SqlWriteIntent Intent, SqlWriteFeedCursor Cursor,
         long Id, long ObjectId, string Title, string ObjectName, string Caption,
-        Func<SqlConnection, SqlTransaction, Guid, SqlWriteExecutionResult, SqlWriteFeedCursor, CancellationToken, long> ReadConfirmedEntry, long? RetainedMain = null,decimal? ContractTotal=null, int Sections = 0, int Positions = 0);
+        Func<SqlConnection, SqlTransaction, Guid, SqlWriteExecutionResult, SqlWriteFeedCursor, CancellationToken, long> ReadConfirmedEntry, long? RetainedMain = null,decimal? ContractTotal=null, int Sections = 0, int Positions = 0, int ProcurementCount = 0);
 
     private sealed record PendingEmptyKpTrash(string Connection, string Nonce, object Server, ForwardTrash Command,
         long Visit, long Generation, object? Page, NavigationMode Mode,
@@ -91,8 +91,10 @@ public partial class MainWindow
             Visit == shell._estimateOpenGeneration && Generation == shell._navigationDataGeneration &&
             shell.CurrentMode == (Dop ? NavigationMode.Contracts : NavigationMode.Kp) && shell.DocumentLocallyCurrent(doc) &&
             (Dop ? Command.Adapter is DopCommand && shell.EmptyDopParentSettled(doc) && Command.RetainedMain == doc.BaseContractId :
-                Command.Adapter is TrashCommand && Command.RetainedMain is null && IsKpTrashCandidate(doc) &&
-                Command.Intent.Kind == (Command.Sections > 0 ? TrashCommand.PopulatedFixtureKind : TrashCommand.FixtureKind)) &&
+                Command.Adapter is TrashCommand trash && Command.RetainedMain is null && IsKpTrashCandidate(doc) &&
+                ReferenceEquals(Command.Intent, trash.Intent) && Command.Intent.Kind == trash.Kind &&
+                Command.Sections == trash.Basis.Sections && Command.Positions == trash.Basis.Positions &&
+                Command.ProcurementCount == trash.Basis.ProcurementCount) &&
             Command.Id == doc.Id && Command.ObjectId == doc.ObjectId && Command.Cursor.IsCompletedContinuationOf(Shown);
     }
 
@@ -175,7 +177,7 @@ public partial class MainWindow
         var basis = await TrashCommand.CaptureOfferedAsync(connection, nonce, shown, doc.Id, doc.ObjectId, token);
         var command = new TrashCommand(nonce, basis, operation, _emptyKpTrashSession);
         return new(command, command.Intent, basis.Cursor, basis.Id, basis.ObjectId, basis.Title, basis.ObjectName,
-            "КП", command.ReadConfirmedEntry, Sections: basis.Sections, Positions: basis.Positions);
+            "КП", command.ReadConfirmedEntry, Sections: basis.Sections, Positions: basis.Positions, ProcurementCount: basis.ProcurementCount);
     }
 
     private async Task RunOwnedEmptyTrashAsync(DocRow doc, bool dop, EmptyTrashMenuReview? review = null)
@@ -217,7 +219,9 @@ public partial class MainWindow
                     : "Из корзины его можно восстановить. Другие документы не затрагиваются.");
             if(command.ContractTotal is decimal amount)
                 question+=$"\nСумма ДС {Money.Format(amount)} ₽ будет исключена из договора. Итоги остальных документов останутся неизменными.";
-            var contents = WorkspaceDeletePresentation.SnapshotDetails(0, command.Sections, command.Positions);
+            var contents = WorkspaceDeletePresentation.SnapshotDetails(0, command.Sections, command.Positions)
+                .ToList();
+            if (command.ProcurementCount > 0) contents.Add($"записи закупок: {command.ProcurementCount}");
             if (populated) question += "\n\n" + string.Join("\n", contents.Select(line => "• " + line));
             var confirmed = dop || populated ? WorkspaceDeletionDialog.Confirm(this, title, question) :
                 MessageBox.Show(this, question, title, MessageBoxButton.YesNo, MessageBoxImage.Question,

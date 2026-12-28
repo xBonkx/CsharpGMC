@@ -167,7 +167,11 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("if (!item.IsEnabled || !current()) return;", flow);
         Assert.Contains("RunReviewedEmptyTrashAsync(doc, dop: false, item)", flow);
         Assert.Contains("await TrashCommand.CaptureOfferedAsync(", flow);
-        Assert.Contains("Command.Intent.Kind == (Command.Sections > 0 ? TrashCommand.PopulatedFixtureKind : TrashCommand.FixtureKind)", flow);
+        Assert.Contains("ReferenceEquals(Command.Intent, trash.Intent) && Command.Intent.Kind == trash.Kind", flow);
+        Assert.Contains("Command.Sections == trash.Basis.Sections && Command.Positions == trash.Basis.Positions", flow);
+        Assert.Contains("Command.ProcurementCount == trash.Basis.ProcurementCount", flow);
+        Assert.Contains("ProcurementCount: basis.ProcurementCount", flow);
+        Assert.Contains("if (command.ProcurementCount > 0) contents.Add", flow);
         var probe = flow.IndexOf("var command = await CaptureEmptyTrashAsync(connection, nonce, shown, doc, dop, token: probe.Token)", StringComparison.Ordinal);
         var review = flow.IndexOf("var review = new EmptyTrashMenuReview(doc, page, server, connection, nonce, shown, visit, generation, command, dop)", StringComparison.Ordinal);
         var enabled = flow.IndexOf("item.IsEnabled = true", StringComparison.Ordinal);

@@ -85,6 +85,50 @@ public sealed class EmptyKpTrashCandidateTests
         Assert.ThrowsAny<InvalidOperationException>(()=>SqlServerTrash.RequirePopulatedKpPayload(snapshot.RootElement,12,84));
     }
 
+    private const string ProcurementFilled = """
+        {"contracts":[{"id":12,"object_id":84,"kind":"kp","locked":false,"company_id":27,"m2_mode":""}],
+         "systems":[{"id":3,"contract_id":12}],"positions":[{"id":3,"system_id":3,"price":999.125,"purchase_price":null}],
+         "acts":[],"act_lines":[],"procurement":[{"id":3,"position_id":3,"supplier_id":43,"source":"buy",
+            "stage":"ordered","order_ref":"","invoice_ref":"№21","paid_date":null,"due_date":"2026-12-28T00:00:00",
+            "cost_price":0,"responsible":"Иван","replacement":"","direct_to_site":false,"note":"","buy_name":"Клапан",
+            "updated_at":"2026-12-28T08:12:34.1234567","updated_by":"user"}],"movements":[],"shipment_lines":[],
+         "smr_costs":[],"attachments":[],"spec_revisions":[],"contract_links":[],"price_links":[]}
+        """;
+
+    [Fact]
+    public void MarkedProcurementSnapshotReconstructsTheExactProtectedDeleteRequest()
+    {
+        var dump=JsonSerializer.Deserialize<Dictionary<string,object?>>(ProcurementFilled)!;
+        var empty=Create();
+        var command=new Command(Nonce,empty.Basis with {Sections=1,Positions=1,ProcurementCount=1,
+            Digest=SqlServerTrash.EmptyKpPayloadDigest(dump)},empty.Intent.OperationId,empty.Intent.ClientSessionId);
+        Assert.Equal(Command.ProcurementFixtureKind,command.Intent.Kind);
+        var payload=JsonSerializer.Serialize(SqlServerTrash.MarkProcurementKpPayload(dump,command));
+        using var snapshot=JsonDocument.Parse(payload);
+        var entry=new SqlServerTrash.TrashEntry(38,"contract",command.Basis.Title,command.Basis.ObjectName,1,DateTime.Now,"user");
+        var decoded=SqlServerTrash.DecodeProcurementKpPayload(snapshot.RootElement,entry,Nonce,command.Basis.Cursor.ProtocolEpoch);
+        Assert.Equal(command.Intent.RequestFingerprint,decoded.Command.Intent.RequestFingerprint);
+        Assert.Equal(new long[]{3},decoded.Rows.Procurement);
+        Assert.Equal(new long[]{43},SqlServerTrash.DirectoryReferences(snapshot.RootElement)["suppliers"]);
+        Assert.ThrowsAny<InvalidOperationException>(()=>TrashRestoreSafety.ValidateSnapshot(snapshot.RootElement,"contract"));
+        Assert.ThrowsAny<InvalidOperationException>(()=>SqlServerTrash.ReadOrdinaryForgetRows(snapshot.RootElement,"contract",1));
+        using var tampered=JsonDocument.Parse(payload.Replace("\"cost_price\":0","\"cost_price\":1"));
+        var forged=SqlServerTrash.DecodeProcurementKpPayload(tampered.RootElement,entry,Nonce,command.Basis.Cursor.ProtocolEpoch);
+        Assert.NotEqual(command.Intent.RequestFingerprint,forged.Command.Intent.RequestFingerprint);
+        Assert.Throws<InvalidDataException>(()=>forged.Command.DecodeTrashId(SqlWriteGeneratedIds.Encode(command.Intent,Nonce,[38]),null));
+    }
+
+    [Theory]
+    [InlineData("\"position_id\":3","\"position_id\":9")]
+    [InlineData("\"supplier_id\":43","\"supplier_id\":0")]
+    [InlineData("\"movements\":[]","\"movements\":[{\"id\":1,\"position_id\":3}]")]
+    [InlineData("\"shipment_lines\":[]","\"shipment_lines\":[{\"id\":1,\"position_id\":3}]")]
+    public void ProcurementExtensionNeverAdmitsForeignOrUnsupportedData(string before,string after)
+    {
+        using var snapshot=JsonDocument.Parse(ProcurementFilled.Replace(before,after,StringComparison.Ordinal));
+        Assert.ThrowsAny<InvalidOperationException>(()=>SqlServerTrash.RequirePopulatedKpPayload(snapshot.RootElement,12,84,true));
+    }
+
     [Fact]
     public void OnlyOwnJournalArtifactCanIdentifyTheExactTrashEntry()
     {

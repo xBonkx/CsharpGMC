@@ -99,7 +99,7 @@ public static partial class SqlServerTrash
         {
             ["companies"] = Keys("contracts", "company_id").Concat(Keys("agreements", "company_id")).Distinct().Order().ToArray(),
             ["catalog_items"] = Keys("positions", "catalog_item_id").Distinct().Order().ToArray(),
-            ["suppliers"] = Keys("positions", "supplier_id").Distinct().Order().ToArray()
+            ["suppliers"] = Keys("positions", "supplier_id").Concat(Keys("procurement", "supplier_id")).Distinct().Order().ToArray()
         };
     }
 
