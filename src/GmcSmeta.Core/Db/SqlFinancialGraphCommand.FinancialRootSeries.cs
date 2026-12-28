@@ -760,7 +760,8 @@ internal sealed partial class SqlFinancialGraphCommand
 
         internal FinancialRootSeries? AdvanceOwnSelectedHistory(SqlFinancialGraphOriginal parentBefore,
             SqlFinancialGraphOriginal terminal,SqlFinancialGraphCommand command,SqlWriteReceipt receipt,
-            SqlMaterialMarkupOriginal actual,Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor)
+            SqlMaterialMarkupOriginal actual,Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,
+            bool allowIndependentLiteralSaleSibling=false)
         {
             if(command.OwnFinancialSelectedHistoryValue(receipt,session) is not {} change ||
                 parentBefore.Identity!=basis.Identity || terminal.Identity!=basis.Identity ||
@@ -784,9 +785,29 @@ internal sealed partial class SqlFinancialGraphCommand
                 !AddressedFinancialRoot.MatchesGraph(basis,prior.Row,allowSaleFact:change.Target.Field=="price") ||
                 !AddressedFinancialRoot.MatchesGraph(terminal,actual,allowSaleFact:change.Target.Field=="price"))return null;
             var field=change.Target.Field;
+            var expected=terminal.Graph;
+            // A separately read Materials table can own an equal native
+            // preimage, but NOT the parent's structural overlay edge. The
+            // checks above proved the WHOLE old graph, exact own journal/
+            // parent edge and both native row operands. Construct just the
+            // same one-cell edge from this table's ACTUAL basis instead of
+            // weakening IsExactCellChange to value equality.
+            if(allowIndependentLiteralSaleSibling && !basis.EstimateCells && !terminal.EstimateCells &&
+                parentBefore.EstimateCells && !ReferenceEquals(basis.Graph,parentBefore.Graph) &&
+                field=="price" && command.OwnFinancialSaleHistoryValue(receipt,session) is not null &&
+                prior.Row.ProcurementId is >0 && actual.ProcurementId==prior.Row.ProcurementId &&
+                prior.Row.Fact.Value is null && actual.Fact.Value is null)
+            {
+                var tabProjected=basis.Graph.ProjectCell(new(change.Target,change.Before,change.After));
+                if(!SqlLinkedFinancialGraph.Same(tabProjected,terminal.Graph))return null;
+                expected=tabProjected;
+            }
             var proof=new AddressedFinancialRoot(basis,prior.Row,field);
-            if(!proof.CanApply(basis,terminal.Graph,command.Intent.Changes,inverse:true) ||
-                !SameFinancialRootOperands(proof.Advance(terminal.Graph).Row,actual))return null;
+            if(!proof.CanApply(basis,expected,command.Intent.Changes,inverse:true) ||
+                !SameFinancialRootOperands(proof.Advance(expected).Row,actual))return null;
+            // Retain the authoritative parent terminal graph with this tab's
+            // own existing roles; the temporary exact sibling edge is proof
+            // only and never becomes a second SQL snapshot or writer.
             return new(terminal,roots.SetItem(actual.PositionId,prior with {Row=actual}));
         }
 

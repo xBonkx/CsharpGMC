@@ -602,7 +602,11 @@ public partial class EstimateView
                     old.Cursor.Version!=source.Parent.Cursor.Version || !old.Cursor.IsCompletedContinuationOf(source.Parent.Cursor) ||
                     (financialPlanSeries ? !ReferenceEquals(old,source.Tab) ||
                         group is null && !ReferenceEquals(source.CrossTab?source.Parent.Original:old.Original,source.Readback.FinancialRootOriginal)
-                        : !SameGraph(old.Original)))throw new InvalidDataException("Unproved cost graph role");
+                        : !SameGraph(old.Original)))
+                {
+                    if(sameSaleHistory)StartupTrace.Mark("p0_native_materials_same_sale_history_tab_role_refused");
+                    throw new InvalidDataException("Unproved cost graph role");
+                }
                 var advanced=old with {Cursor=verified.Financial.Cursor,Original=old.Original with {Graph=after.Graph}};
                 if(!financialPlanSeries)return advanced;
                 if(mixed is not null)return advanced with {Original=mixed.Native.Original,FinancialRoots=mixed.Native.Roots,DerivedMaterialsGraph=null};
@@ -621,14 +625,23 @@ public partial class EstimateView
                 // typed candidate map, replacing only affected native roots.
                 var next=financialRead!.HistoryPage is {} history && financialRead.Writes is [var inverse] &&
                     financialRead.Operands.Values.SingleOrDefault() is {} nativeHistory
-                    ? oldSeries!.AdvanceOwnSelectedHistory(source.Parent.Original,advanced.Original,inverse.Command,inverse.Receipt,
-                        nativeHistory,source.Session,source.Parent.Cursor,history,verified.Financial.Cursor)
+                    ? (sameSaleHistory
+                        ? oldSeries!.AdvanceOwnSelectedHistory(source.Parent.Original,advanced.Original,inverse.Command,inverse.Receipt,
+                            nativeHistory,source.Session,source.Parent.Cursor,history,verified.Financial.Cursor,
+                            allowIndependentLiteralSaleSibling:true)
+                        : oldSeries!.AdvanceOwnSelectedHistory(source.Parent.Original,advanced.Original,inverse.Command,inverse.Receipt,
+                            nativeHistory,source.Session,source.Parent.Cursor,history,verified.Financial.Cursor))
                     : financialRead.Writes.Length==0 && financialRead.MixedNotes is {} noteOnly?
                         oldSeries!.RetainAfterOwnNotes(advanced.Original,noteOnly):oldSeries!.AdvanceOwn(advanced.Original,financialRead.Writes,financialRead.Operands,source.Session);
                 if(financialRead.HistoryPage is null || source.Materials?.Options.Mode!="same")
                     return next is not null?advanced with {FinancialRoots=next}:
                         throw new InvalidDataException("Unproved cost financial root continuation");
-                if(next is null)throw new InvalidDataException("Unproved cost financial root continuation");
+                if(next is null)
+                {
+                    if(sameSaleHistory)StartupTrace.Mark("p0_native_materials_same_sale_history_tab_series_next_refused");
+                    throw new InvalidDataException("Unproved cost financial root continuation");
+                }
+                if(sameSaleHistory)StartupTrace.Mark("p0_native_materials_same_sale_history_tab_series_next_exact");
                 var advancedRoot=advanced with {FinancialRoots=next};
                 if(financialRead.HistoryPage is not null && source.Materials?.Options.Mode=="same")
                 {

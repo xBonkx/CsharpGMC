@@ -1083,6 +1083,110 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.NotNull(next.AdvanceOwnSelectedHistory(terminal,restored,redo,redReceipt,changed[3],session,end,redPage,redEnd));
     }
 
+
+    [Fact]
+    public void SelectedLiteralSaleHistoryRebasesOnlyAnExactIndependentMaterialsSibling()
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
+        var openingCells=basis.Graph.Cells.ToDictionary();
+        foreach(var id in operands.Keys.ToArray())
+        {
+            // Mirror the real singleton's native optional quantities and both
+            // planning fields, distinguishing SQL NULL from missing operand.
+            openingCells[P(id,"work_cost")]=V(500d);openingCells[P(id,"work_sell")]=V(null);
+            operands[id]=operands[id] with {Quantity=V(8d),WorkCost=V(500d),WorkSell=V(null)};
+        }
+        basis=basis with {Graph=new(10,openingCells)};
+        var initialTab=basis with {EstimateCells=false,Graph=new(10,basis.Graph.Cells.ToDictionary())};
+        var initialTabSeries=SqlFinancialGraphCommand.FinancialRootSeries.Capture(initialTab,operands,materialsSale:true)!;
+        var forward=initialTabSeries.Prepare(initialTab,3,"price","18",Guid.NewGuid(),session);
+        var write=Receipt(forward);
+        var before=new SqlWriteFeedCursor(epoch,10,1,7);var floor=new SqlWriteFeedCursor(epoch,11,1,7);
+        SqlWriteNotification Event(SqlWriteReceipt receipt,long version)=>SqlWriteNotificationCodec.Decode(
+            SqlWriteNotificationCodec.Encode(receipt,epoch),receipt.OperationId,receipt.ClientSessionId,epoch,receipt.RequestFingerprint,version);
+        var native=operands[3];
+        var changed=Operand(epoch,3,sale:18) with {Quantity=V(8d),WorkCost=V(500d),WorkSell=V(null)};
+        var parent=SqlFinancialGraphCommand.AfterOwnFinancialRootSeries(basis,[(forward,write)],
+            new Dictionary<long,SqlMaterialMarkupOriginal>{{3,changed}},session,before,new(floor,[Event(write,11)]),floor,
+            ()=>true,_=>true)!;
+        Assert.NotNull(parent);
+        // Actual Materials performs an independent, complete native tab read
+        // after its forward parent ACK. Same values are NOT the same edge.
+        var tab=parent with {EstimateCells=false,Graph=new(10,parent.Graph.Cells.ToDictionary())};
+        var tabOperands=operands.ToDictionary(p=>p.Key,p=>p.Value);
+        tabOperands[3]=changed;
+        var mounted=SqlFinancialGraphCommand.FinancialRootSeries.Capture(tab,tabOperands,materialsSale:true)!;
+        var inverse=forward.CreateInverse(session,Confirm(forward),Guid.NewGuid());var receipt=Receipt(inverse);
+        var end=new SqlWriteFeedCursor(epoch,12,1,7);var ev=Event(receipt,12);
+        var history=new SqlWriteFeedPage(end,[ev]);
+        var parentTerminal=SqlFinancialGraphCommand.AfterOwnFinancialSelectedHistory(parent,inverse,receipt,native,
+            session,floor,history,end,()=>true,_=>true)!;
+        Assert.NotNull(parentTerminal);
+        var terminal=tab with {Graph=parentTerminal.Graph};
+        var delta=inverse.Intent.Changes.Single(c=>c.Target==P(3,"price"));
+        Assert.NotSame(parent.Graph,tab.Graph);Assert.True(SqlLinkedFinancialGraph.Same(parent.Graph,tab.Graph));
+        Assert.True(SqlLinkedFinancialGraph.IsExactCellChange(parent.Graph,parentTerminal.Graph,delta));
+        Assert.False(SqlLinkedFinancialGraph.IsExactCellChange(tab.Graph,terminal.Graph,delta));
+        Assert.Null(mounted.AdvanceOwnSelectedHistory(parent,terminal,inverse,receipt,native,session,floor,history,end));
+
+        SqlFinancialGraphCommand.FinancialRootSeries? Advance(SqlFinancialGraphCommand.FinancialRootSeries series,
+            SqlFinancialGraphOriginal target,SqlMaterialMarkupOriginal observed,SqlWriteReceipt? actualReceipt=null,
+            Guid? actualSession=null,SqlWriteFeedPage? page=null)
+            =>series.AdvanceOwnSelectedHistory(parent,target,inverse,actualReceipt??receipt,observed,
+                actualSession??session,floor,page??history,end,allowIndependentLiteralSaleSibling:true);
+        var retained=Advance(mounted,terminal,native);
+        Assert.NotNull(retained);
+        Assert.True(retained.CanReserve(terminal,3,"price"));
+        Assert.Same(native,retained.Operands[3]);
+        Assert.Same(tabOperands[4],retained.Operands[4]);Assert.Same(tabOperands[5],retained.Operands[5]);
+        Assert.False(terminal.EstimateCells);
+        Assert.Equal(V(18d),mounted.Operands[3].Sale.Price);
+        Assert.Equal(V(12d),retained.Operands[3].Sale.Price);
+        Assert.Equal(V(Raw),retained.Operands[3].Sale.Formulas);
+
+        // Equality of the selected scalar is insufficient: require the actual
+        // exact parent overlay, every unrelated graph cell and native role.
+        var staleCells=tab.Graph.Cells.ToDictionary();staleCells[P(4,"price")]=V(13d);
+        var stale=tab with {Graph=new(10,staleCells)};
+        var staleOperands=tabOperands.ToDictionary(p=>p.Key,p=>p.Value);
+        staleOperands[4]=Operand(epoch,4,sale:13) with {Quantity=V(8d),WorkCost=V(500d),WorkSell=V(null)};
+        var staleSeries=SqlFinancialGraphCommand.FinancialRootSeries.Capture(stale,staleOperands,materialsSale:true)!;
+        Assert.Null(Advance(staleSeries,stale with {Graph=terminal.Graph},native));
+        Assert.Null(Advance(mounted,terminal with {Graph=new(10,terminal.Graph.Cells.ToDictionary())},native));
+        Assert.Null(Advance(mounted,terminal with {Graph=terminal.Graph.ProjectCell(new(P(4,"price"),V(12d),V(13d)))},native));
+        Assert.Null(Advance(mounted,terminal,native,actualReceipt:write));
+        Assert.Null(Advance(mounted,terminal,native,actualSession:Guid.NewGuid()));
+        Assert.Null(Advance(mounted,terminal,native,page:new(end,[ev],silentJournalEntries:true)));
+        Assert.Null(Advance(mounted,terminal,native with {ProcurementId=null}));
+        Assert.Null(Advance(mounted,terminal,native with {ProcurementId=999L}));
+        Assert.Null(Advance(mounted,terminal,native with {Fact=V(0d)}));
+        Assert.Null(Advance(mounted,terminal,native with {Quantity=V(9d)}));
+        var notTab=tab with {EstimateCells=true};
+        var estimateSeries=SqlFinancialGraphCommand.FinancialRootSeries.Capture(notTab,tabOperands)!;
+        Assert.Null(Advance(estimateSeries,notTab with {Graph=terminal.Graph},native));
+
+        // Even if each stored role has an existing billed fact, the new
+        // opt-in is the NULL-fact literal singleton only.
+        var billedOperands=tabOperands.ToDictionary(p=>p.Key,p=>p.Value);
+        billedOperands[3]=changed with {Fact=V(0d)};
+        var billed=SqlFinancialGraphCommand.FinancialRootSeries.Capture(tab,billedOperands,materialsSale:true)!;
+        Assert.True(billed.CanReserve(tab,3,"price"));
+        Assert.Null(Advance(billed,terminal,native with {Fact=V(0d)}));
+
+        // The inverse of the actual inverse can still advance the retained
+        // roles on the common authoritative graph; no second tab SQL read.
+        var redo=inverse.CreateInverse(session,Confirm(inverse),Guid.NewGuid());var redReceipt=Receipt(redo);
+        var redEnd=new SqlWriteFeedCursor(epoch,13,1,7);var redPage=new SqlWriteFeedPage(redEnd,[Event(redReceipt,13)]);
+        var redParent=SqlFinancialGraphCommand.AfterOwnFinancialSelectedHistory(parentTerminal,redo,redReceipt,changed,
+            session,end,redPage,redEnd,()=>true,_=>true)!;
+        Assert.NotNull(redParent);
+        var restored=retained.AdvanceOwnSelectedHistory(parentTerminal,terminal with {Graph=redParent.Graph},
+            redo,redReceipt,changed,session,end,redPage,redEnd,allowIndependentLiteralSaleSibling:true);
+        Assert.NotNull(restored);
+        Assert.Same(tabOperands[4],restored.Operands[4]);
+        Assert.Equal(V(18d),restored.Operands[3].Sale.Price);
+    }
+
     [Fact]
     public void ConfirmedParentAndWarmTargetShareOneTerminalGraphOnlyWhenBothOldNativeBasesAgree()
     {

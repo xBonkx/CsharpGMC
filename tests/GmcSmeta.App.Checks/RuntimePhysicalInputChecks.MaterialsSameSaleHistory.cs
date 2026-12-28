@@ -48,7 +48,7 @@ internal static partial class RuntimePhysicalInputChecks
             throw new InvalidOperationException("MATERIALS_SAME_SALE_HISTORY invalid native manifest");
         var f=new SaleHistoryFixture(parts[0],parts[1],guid,parts[3],epoch);
         var cs=new SqlConnectionStringBuilder(connection);
-        SaleHistoryNeed(f.Database==SaleHistoryDb+"B"&&f.Database==cs.InitialCatalog&&f.DataSource.Length>0&&f.DataSource==cs.DataSource&&
+        SaleHistoryNeed(f.Database==SaleHistoryDb+"C"&&f.Database==cs.InitialCatalog&&f.DataSource.Length>0&&f.DataSource==cs.DataSource&&
             f.Deployment.Length==32&&f.Deployment.All(Uri.IsHexDigit)&&E("GMC_COST_DEPLOYMENT")==f.Deployment&&
             Guid.TryParse(E("GMC_INPUT_DATABASE_GUID"),out var expectedGuid)&&expectedGuid==f.DatabaseGuid&&
             Guid.TryParse(E("GMC_COST_EPOCH"),out var expectedEpoch)&&expectedEpoch==f.Epoch&&!File.Exists(f.Marker),
