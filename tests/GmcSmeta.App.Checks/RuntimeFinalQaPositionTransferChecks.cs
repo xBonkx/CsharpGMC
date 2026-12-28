@@ -20,17 +20,30 @@ namespace GmcSmeta.App.Checks;
 // typed cross-system transfer -> own toolbar Undo, on exact private source.
 internal static partial class RuntimeFinalQaPositionTransferChecks
 {
-    internal const string Flag="GMC_INPUT_FINAL_QA_POSITION_TRANSFER_ONLY";
+    internal const string Flag="GMC_INPUT_FINAL_QA_POSITION_TRANSFER_ONLY",ManifestFlag="GMC_INPUT_POSITION_MOVE_MANIFEST";
     private static bool PromoteRequested=>Environment.GetEnvironmentVariable(Flag) is "2" or "3";
     private static bool SectionCascadeRequested=>Environment.GetEnvironmentVariable(Flag)=="4";
-    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1"||PromoteRequested||SectionCascadeRequested;
-    private const string Database="GmcSmetaPilot_Test_Dot_FinalQA_PositionTransfer_20261227A",Deployment="c5b32495ea4549099b48839bee556fd9";
-    private static readonly Guid DatabaseGuid=Guid.Parse("d86bbb52-6add-49eb-b822-22eaa984dec2"),Epoch=Guid.Parse("8abcad90-9a76-46b3-92b5-b44142443ec2");
-    private const int Document=30072,ObjectId=1,Source=42953,Destination=42959,Positions=47,Systems=20;
-    private const long Retained=71139,DestinationLast=71150;
-    private static readonly long[] Selected=[71138,71140],SourceRoots=[71138,71139,71140],DestinationRoots=[71146,71147,71148,71149,71150];
+    private static bool MultiSourceRequested=>Environment.GetEnvironmentVariable(Flag)=="5";
+    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1"||PromoteRequested||SectionCascadeRequested||MultiSourceRequested;
+    private sealed record MoveFixture(string Database,Guid DatabaseGuid,string Deployment,Guid Epoch);
+    private static readonly MoveFixture LegacyMove=new("GmcSmetaPilot_Test_Dot_FinalQA_PositionTransfer_20261227A",
+        Guid.Parse("d86bbb52-6add-49eb-b822-22eaa984dec2"),"c5b32495ea4549099b48839bee556fd9",Guid.Parse("8abcad90-9a76-46b3-92b5-b44142443ec2"));
+    private static MoveFixture? moveFixture;
+    private static MoveFixture MoveTarget=>moveFixture??LegacyMove;
+    private static string Database=>MoveTarget.Database;
+    private static Guid DatabaseGuid=>MoveTarget.DatabaseGuid;
+    private static string Deployment=>MoveTarget.Deployment;
+    private static Guid Epoch=>MoveTarget.Epoch;
+    private const int Document=30072,ObjectId=1,Positions=47,Systems=20;
+    private static long Destination=>MultiSourceRequested?42952:42959;
+    private static long[] Selected=>MultiSourceRequested?[71146,71160]:[71138,71140];
+    private static IReadOnlyDictionary<long,long[]> SourceRoots=>MultiSourceRequested
+        ?new Dictionary<long,long[]>{{42959,[71146,71147,71148,71149,71150]},{42966,[71160,71161,71162,71163,71164]}}
+        :new Dictionary<long,long[]>{{42953,[71138,71139,71140]}};
+    private static long[] DestinationRoots=>MultiSourceRequested?[71136,71137]:[71146,71147,71148,71149,71150];
+    private static long DestinationLast=>DestinationRoots[^1];
     private static string AttemptPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        "GMC_S01_Dot_20261225","finalQAPositionTransferA-attempt.json");
+        "GMC_S01_Dot_20261225",MultiSourceRequested?$"position-move-{DatabaseGuid:N}-attempt.json":"finalQAPositionTransferA-attempt.json");
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static DataGrid? watchGrid;
     private static ContextMenu? openedMenu;
@@ -41,11 +54,35 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
     private static object? F(object? instance,string field)=>instance?.GetType().GetField(field,Members)?.GetValue(instance)??
         instance?.GetType().GetProperty(field,Members)?.GetValue(instance);
     private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("FINAL_QA_POSITION_TRANSFER: "+why+"; no replay");}
-    internal static void RequireTarget(string catalog,Guid guid,string deployment,Guid epoch,int document)=>
-        Need(RunRequested&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
-             (SectionCascadeRequested?catalog==CascadeDatabase&&guid==CascadeGuid&&deployment==CascadeDeployment&&epoch==CascadeEpoch&&document==CascadeDocument&&!File.Exists(CascadeAttempt):
-             PromoteRequested?catalog==PromoteDatabase&&guid==PromoteGuid&&deployment==PromoteDeployment&&epoch==PromoteEpoch&&document==PromoteDocument&&!File.Exists(PromoteAttempt):
-             catalog==Database&&guid==DatabaseGuid&&deployment==Deployment&&epoch==Epoch&&document==Document&&!File.Exists(AttemptPath)),"exact fresh ordinary position transfer/promotion fixture");
+    internal static void RequireTarget(string catalog,Guid guid,string deployment,Guid epoch,int document)
+    {
+        var path=Environment.GetEnvironmentVariable(ManifestFlag)??"";
+        Need(RunRequested&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES","exact disposable position transfer selector required");
+        if(SectionCascadeRequested)
+        {
+            Need(path.Length==0&&catalog==CascadeDatabase&&guid==CascadeGuid&&deployment==CascadeDeployment&&epoch==CascadeEpoch&&
+                document==CascadeDocument&&!File.Exists(CascadeAttempt),"exact fresh ordinary cascade fixture");return;
+        }
+        if(PromoteRequested)
+        {
+            Need(path.Length==0&&catalog==PromoteDatabase&&guid==PromoteGuid&&deployment==PromoteDeployment&&epoch==PromoteEpoch&&
+                document==PromoteDocument&&!File.Exists(PromoteAttempt),"exact fresh ordinary promotion fixture");return;
+        }
+        var target=LegacyMove;
+        if(MultiSourceRequested)
+        {
+            Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&Path.IsPathFullyQualified(path)&&
+                !path.StartsWith("\\\\",StringComparison.Ordinal)&&System.Text.RegularExpressions.Regex.IsMatch(catalog,@"\AGmcSmetaPilot_Test_Dot_PositionMove_[0-9a-f]{12}\z"),
+                "explicit local isolated natural multi-source manifest required");
+            target=JsonSerializer.Deserialize<MoveFixture>(File.ReadAllText(path))??throw new InvalidDataException("Invalid multi-source move manifest");
+            Need(target.DatabaseGuid!=Guid.Empty&&target.Epoch!=Guid.Empty&&Guid.TryParseExact(target.Deployment,"N",out var nonce)&&
+                nonce!=Guid.Empty&&nonce.ToString("N")==target.Deployment,"exact native manifest identity required");
+        }
+        else Need(path.Length==0,"legacy transfer cannot use a multi-source manifest");
+        Need(catalog==target.Database&&guid==target.DatabaseGuid&&deployment==target.Deployment&&epoch==target.Epoch&&
+            document==Document&&(moveFixture is null||moveFixture==target),"exact reviewed ordinary position transfer fixture");
+        moveFixture=target;Need(!File.Exists(AttemptPath),"position transfer fixture consumed");
+    }
     private static T Named<T>(FrameworkElement root,string name) where T:class=>root.FindName(name) as T??
         throw new InvalidOperationException("Missing actual control "+name);
     private static long Id(Dictionary<string,object?> row)=>SqlInteger.RequireInt64(row["id"]);
@@ -178,20 +215,25 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
         var initial=baseline.Native.Rows.ToDictionary(r=>r.Id,r=>new EstimateDragPlan.PositionAssignment(r.Id,r.SystemId,r.Order));
         long[] Roots(SqlPositionTransferOriginal n,long system)=>n.Rows.Where(r=>r.SystemId==system&&r.ParentId is null)
             .OrderBy(r=>r.Order).ThenBy(r=>r.Id).Select(r=>r.Id).ToArray();
+        var sourceRoots=SourceRoots;
         Need(baseline.Journal==0&&History().Length==0&&History(false).Length==0&&
-            Roots(baseline.Native,Source).SequenceEqual(SourceRoots)&&Roots(baseline.Native,Destination).SequenceEqual(DestinationRoots)&&
-            DestinationRoots[^1]==DestinationLast&&Selected.All(id=>baseline.Native.Rows.Single(r=>r.Id==id) is {ParentId:null,Outside:not true})&&
+            sourceRoots.All(s=>Roots(baseline.Native,s.Key).SequenceEqual(s.Value))&&Roots(baseline.Native,Destination).SequenceEqual(DestinationRoots)&&
+            Selected.All(id=>baseline.Native.Rows.Single(r=>r.Id==id) is {ParentId:null,Outside:not true})&&
             baseline.Raw.Snapshot.Rows("contract").Single()["m2_mode"] is "", "exact selected/retained source and destination basis");
+        // Two different source sections, in actual document order, not click order.
+        if(MultiSourceRequested)Need(Selected.Select(id=>initial[id].SystemId).SequenceEqual(sourceRoots.Keys)&&
+            baseline.Native.Sections.Where(s=>sourceRoots.ContainsKey(s.Id)).OrderBy(s=>s.Order).Select(s=>s.Id).SequenceEqual(sourceRoots.Keys),
+            "exact distinct source section order differs");
         var plan=baseline.Native.Plan(Selected,Destination,DestinationLast);
         var moved=plan.Assignments.ToDictionary(r=>r.Id);
         Need(plan.Changed&&plan.MovedRoots.SequenceEqual(Selected)&&moved.Count==Positions&&
-            initial.All(pair=>pair.Value.SystemId==Source||pair.Value.SystemId==Destination||moved[pair.Key]==pair.Value)&&
-            Selected.All(id=>moved[id].SystemId==Destination)&&moved[Retained].SystemId==Source,
-            "exact only two touched section assignments");
+            initial.All(pair=>sourceRoots.ContainsKey(pair.Value.SystemId)||pair.Value.SystemId==Destination||moved[pair.Key]==pair.Value)&&
+            Selected.All(id=>moved[id].SystemId==Destination)&&sourceRoots.All(s=>s.Value.Where(id=>!Selected.Contains(id)).All(id=>moved[id].SystemId==s.Key)),
+            "exact only touched section assignments");
         // Independent root placement, not a row label or receipt inferred order.
-        var expectedSource=SourceRoots.Where(id=>!Selected.Contains(id)).ToArray();
+        var expectedSources=sourceRoots.ToDictionary(s=>s.Key,s=>s.Value.Where(id=>!Selected.Contains(id)).ToArray());
         var expectedDestination=DestinationRoots.Concat(Selected).ToArray();
-        Need(expectedSource.Select((id,i)=>moved[id].Order==i).All(x=>x)&&
+        Need(expectedSources.All(s=>s.Value.Select((id,i)=>moved[id].Order==i).All(x=>x))&&
             expectedDestination.Select((id,i)=>moved[id].Order==i).All(x=>x),"exact append/root compaction differs");
 
         long[] ShownRoots(long system)=>grid.Items.OfType<EditableEstimateRow>().Where(r=>!r.IsSystem&&!r.IsSub&&r.Source.SystemId==system)
@@ -205,10 +247,10 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
                 shown.Totals==actual.Dto.Totals&&actual.Dto.Totals==baseline.Dto.Totals&&shown.ContractId==Document&&shown.Rows.Count==actual.Dto.Rows.Count&&
                 shown.NativePositionOrders?.Count==Positions&&shown.NativePositionOrders.All(p=>expected[p.Key].SystemId==p.Value.SystemId&&expected[p.Key].Order==p.Value.Order),
                 "exact native assigned order/membership/raw collateral/visible owner readback differs");
-            Need(ShownRoots(Source).SequenceEqual(changed?expectedSource:SourceRoots)&&
-                ShownRoots(Destination).SequenceEqual(changed?expectedDestination:DestinationRoots),"actual grid two section root sequences differ");
+            Need(sourceRoots.All(s=>ShownRoots(s.Key).SequenceEqual(changed?expectedSources[s.Key]:s.Value))&&
+                ShownRoots(Destination).SequenceEqual(changed?expectedDestination:DestinationRoots),"actual grid touched section root sequences differ");
             Console.WriteLine($"FINAL_QA_POSITION_TRANSFER_FRAME journal={journal} moved={changed} physical={actual.Native.Rows.Count} "+
-                $"source_roots={ShownRoots(Source).Length} destination_roots={ShownRoots(Destination).Length} totals_exact=true");
+                $"source_roots={string.Join(",",sourceRoots.Keys.Select(s=>ShownRoots(s).Length))} destination_roots={ShownRoots(Destination).Length} totals_exact=true");
             return actual;
         }
         Frame(0,false);
@@ -235,8 +277,9 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
             }
             finally{if(openedMenu is not null)openedMenu.IsOpen=false;watchGrid=null;cell.Focus();}
         }
-        using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write))
-            JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Document,Selected,Source,Destination,DestinationLast,Session=session,StartedUtc=DateTime.UtcNow});
+        Directory.CreateDirectory(Path.GetDirectoryName(AttemptPath)!);
+        using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+        {JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Document,Selected,Sources=sourceRoots.Keys,Destination,DestinationLast,Session=session,StartedUtc=DateTime.UtcNow});marker.Flush(true);}
         void Choose(bool accept)
         {
             var menu=OpenMenu();Need(SelectedExact(),"closing popup changed selected roots");
@@ -247,12 +290,13 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
                 {
                     Need(ReferenceEquals(dialog.Owner,main),"foreign position destination dialog");
                     seen=dialog;
-                    var box=CostTabToolbarChecks.Walk<ComboBox>(dialog).Single();
+                    var box=CostTabToolbarChecks.Walk<ComboBox>(dialog).Single(b=>b.IsVisible);
                     var ids=box.Items.Cast<object>().Select(o=>(long)F(o,"Id")!).ToArray();
-                    var buttons=CostTabToolbarChecks.Walk<Button>(dialog).ToArray();
+                    var buttons=CostTabToolbarChecks.Walk<Button>(dialog).Where(b=>b.IsVisible).ToArray();
                     var cancel=buttons.Single(b=>b.IsCancel);var go=buttons.Single(b=>!b.IsCancel);
-                    Need(dialog.SelectedSectionId is null&&!go.IsEnabled&&cancel.IsEnabled&&ids.Length==Systems-1&&
-                        ids.ToHashSet().SetEquals(baseline.Native.Sections.Where(s=>s.Id!=Source).Select(s=>s.Id)),
+                    var expectedChoices=baseline.Native.Sections.Where(s=>MultiSourceRequested||!sourceRoots.ContainsKey(s.Id)).Select(s=>s.Id).ToArray();
+                    Need(dialog.SelectedSectionId is null&&!go.IsEnabled&&cancel.IsEnabled&&ids.Length==expectedChoices.Length&&
+                        ids.ToHashSet().SetEquals(expectedChoices),
                         "native picker choice/source exclusion/default differs");
                     if(accept)
                     {
@@ -290,14 +334,23 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
             Console.WriteLine($"FINAL_QA_POSITION_TRANSFER_RECEIPT op={intent.OperationId:D} fields={receipt!.Changes.Count} exact=true");
         }
         Choose(true);Confirm(History().Single(),initial,moved);Frame(1,true);
-        Until(()=>Idle()&&undo.IsEnabled,"actual own transfer Undo");
-        var clock=Stopwatch.StartNew();CostTabToolbarChecks.Click(undo);
-        Until(()=>Idle()&&History().Length==0&&History(false).Length==1,"actual own transfer Undo confirmed");
-        Confirm(History(false).Single(),moved,initial);Frame(2,false);
-        Need(ops.Count==2,"distinct own receipts absent");
+        var redo=Named<Button>(page,"RedoButton");
+        double Inverse(bool ownUndo,int journal)
+        {
+            var button=ownUndo?undo:redo;
+            Until(()=>Idle()&&button.IsEnabled&&History(ownUndo).Length==1,"actual own transfer history available");
+            var clock=Stopwatch.StartNew();CostTabToolbarChecks.Click(button);
+            Until(()=>Idle()&&History(ownUndo).Length==0&&History(!ownUndo).Length==1,"actual own transfer history confirmed");
+            Confirm(History(!ownUndo).Single(),ownUndo?moved:initial,ownUndo?initial:moved);Frame(journal,!ownUndo);
+            return clock.Elapsed.TotalMilliseconds;
+        }
+        var undoMs=Inverse(true,2);
+        if(MultiSourceRequested){Inverse(false,3);Inverse(true,4);}
+        int expectedOps=MultiSourceRequested?4:2;
+        Need(ops.Count==expectedOps,"distinct own receipts absent");
         Console.WriteLine($"FINAL_QA_POSITION_TRANSFER_RESULT actual_cancel=true actual_context_menu=true actual_move=true actual_undo=true "+
-            $"doc={Document} source={Source} destination={Destination} selected={string.Join(",",Selected)} retained={Retained} "+
-            $"all_raw_restored=true positions={Positions} systems={Systems} journal=2 distinct=2 undo_ms={clock.Elapsed.TotalMilliseconds:F2}");
+            $"multi_source={MultiSourceRequested} actual_redo={MultiSourceRequested} doc={Document} sources={string.Join(",",sourceRoots.Keys)} destination={Destination} selected={string.Join(",",Selected)} "+
+            $"all_raw_restored=true positions={Positions} systems={Systems} journal={expectedOps} distinct={ops.Count} undo_ms={undoMs:F2}");
         return 0;
     }
 }
