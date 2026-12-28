@@ -145,7 +145,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             var command=CreatePreparedSummaryGroup(original,data,members,name,unit,field,input,session,families,draft);
             command.RequireGroup(conn,tx,terminal:false);
-            command.RequireSummaryGroupProof(conn,tx,ct,writing:false);
+            command.RequireSummaryGroupProof(conn,tx,ct,writing:false,capturedHere:families);
             return SqlWriteExecutor.Prepare(command.Intent,command);
         },CancellationToken.None);
 
@@ -220,7 +220,8 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     private static SqlWriteDependencyException InvalidSummaryGroup()=>new("Изменился исходный состав группы Сводной или зависимости позиции.");
 
-    private void RequireSummaryGroupProof(SqlConnection conn,SqlTransaction tx,CancellationToken token,bool writing)
+    private void RequireSummaryGroupProof(SqlConnection conn,SqlTransaction tx,CancellationToken token,bool writing,
+        IReadOnlyDictionary<long,ExcelReplacementFamily>? capturedHere=null)
     {
         if(summaryGroupDraft is {} draft)
         {
@@ -235,12 +236,18 @@ internal sealed partial class SqlEstimateIdentityCommand
                 SqlFinancialGraphCommand.RequireIndependentSummaryIdentityLeaves(conn,tx,original.Owner,simple,token);
             else RequireCostTabLeafReferences(conn,tx,writing,token,simple);
         }
-        foreach(var (root,family) in summaryGroupFamilies??new Dictionary<long,ExcelReplacementFamily>())
+        // Only preparation supplies the exact families just read in this snapshot.
+        // RequireCurrent (including Undo and post-journal checks) always reads again.
+        if(summaryGroupFamilies is null)return;
+        var alreadyRead=!writing && ReferenceEquals(capturedHere,summaryGroupFamilies) &&
+            tx.IsolationLevel==System.Data.IsolationLevel.Snapshot;
+        foreach(var (root,family) in summaryGroupFamilies)
         {
             token.ThrowIfCancellationRequested();
             var plan=family.RetainedPlans?.GetValueOrDefault(root);
             SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,original.Owner,root,token,
                 knownChildren:family.Children.Select(c=>c.Id).ToArray(),retainedRootPlan:plan>0?plan:null);
+            if(alreadyRead)continue;
             if(ReadExcelReplacementFamily(conn,tx,original.Owner,family.Children,token,pin:writing,unlinked:true,
                 retainedPlans:family.RetainedPlans,retainedFacts:family.RetainedFacts,retainedRootFact:family.RetainedRootFact)!=family.Digest)
                 throw InvalidSummaryGroup();
