@@ -29,6 +29,7 @@ internal static class RuntimeInputBurstChecks
             RuntimePaletteWorktablePlanChecks.ValidateSelector();
             RuntimePaletteWorktablePlanChecks.ValidateParentJoinSelector();
             RuntimePaletteWorktablePlanChecks.ValidateOpeningSelector();
+            RuntimePaletteWorktablePlanChecks.ValidateLinkedMetadataLoanSelector();
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyTwelveFlag) is not null || Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyTwelveManifest) is not null)
                 RuntimePhysicalInputChecks.RequireSummarySameGroupQtyTwelveTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyFlag) is not null || Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyManifest) is not null)
@@ -583,6 +584,7 @@ internal static class RuntimeInputBurstChecks
             if(RuntimePaletteOwnerTailDifferentialChecks.RunRequested)return RuntimePaletteOwnerTailDifferentialChecks.Run(cs,lease.Nonce,document);
             if(RuntimePaletteWorktablePlanChecks.RunRequested)return RuntimePaletteWorktablePlanChecks.Run(cs,lease.Nonce,document);
             if(RuntimePaletteWorktablePlanChecks.ParentJoinRequested)return RuntimePaletteWorktablePlanChecks.RunParentJoin(cs,lease.Nonce,document);
+            if(RuntimePaletteWorktablePlanChecks.LinkedMetadataLoanRequested)return RuntimePaletteWorktablePlanChecks.RunLinkedMetadataLoan(cs,lease.Nonce,document);
             if(financialActDifferential)return RuntimeFinancialGraphActMembershipChecks.Run(cs,lease.Nonce,document);
             if(paletteDifferential)return RuntimeEstimatePaletteProjectionChecks.Run(cs,lease.Nonce,document);
             if(leafSetup)return RuntimeLeafStageFixtureChecks.Run(cs,lease.Nonce,document);
