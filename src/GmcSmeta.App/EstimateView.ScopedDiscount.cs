@@ -1876,6 +1876,20 @@ public partial class EstimateView
             SqlWriteReceipt.IsConfirmed(_scopedSession, source, steps[^1].Result);
     }
 
+    // Every ordinary history preview uses the same actual own receipt and
+    // exact reverse native fields (including nullable formula evidence).
+    // This is a display witness, never an alternative write admission.
+    private bool MatchesOwnHistoryPreviewInverse(
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) previous,SqlWritePreparedCommand prepared) =>
+        previous.Command.Intent.AtomicGroupId is null && prepared.Intent.AtomicGroupId is null &&
+        prepared.Intent.ClientSessionId==_scopedSession && prepared.Intent.ProtocolEpoch==previous.Command.Intent.ProtocolEpoch &&
+        prepared.Intent.OperationId!=previous.Command.Intent.OperationId &&
+        SqlWriteReceipt.IsConfirmed(_scopedSession,previous.Command.Intent,previous.Result) &&
+        previous.Result.Receipt is {GeneratedIdentity:null} receipt && receipt.Changes.Count>0 &&
+        prepared.Intent.Changes.Count==receipt.Changes.Count &&
+        !prepared.Intent.Changes.Where((c,i)=>c.Target!=receipt.Changes[i].Target ||
+            !c.Expected.Equals(receipt.Changes[i].After) || !c.Desired.Equals(receipt.Changes[i].Before)).Any();
+
     private async Task ScopedUndoRedoAsync(bool undo)
     {
         if (!ScopedHistoryReady(undo)) return;
@@ -2086,13 +2100,27 @@ public partial class EstimateView
             var headerHistory = visibleHeaderHistory ? CaptureHeaderTotalsHistoryOwner(undo, previous, prepared) :
                 visibleModeHistory ? CaptureSmrModeHistoryOwner(undo,previous,prepared) : null;
             var modeDisplay=visibleModeHistory && _estimate is {} modeSource ? CaptureSafeSmrModeDisplay(modeSource,prepared) : null;
-            var materialsHistory = CaptureMaterialsHistoryPreview(undo, previous, prepared);
+            (Action Begin, Action<PendingCellOutcome> Complete)? ordinaryHistory = null;
+            // Preview is optional: a stale projection or visual exception
+            // never prevents the already prepared, otherwise legal inverse.
+            try
+            {
+                ordinaryHistory = _visibleEstimateMode switch
+                {
+                    "estimate" => CaptureEstimateHistoryPreview(undo,previous,prepared),
+                    "materials" => CaptureMaterialsHistoryPreview(undo,previous,prepared),
+                    "summary" => CaptureSummaryHistoryPreview(undo,previous,prepared),
+                    _ => null
+                };
+            }
+            catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
             if ((visibleHeaderHistory || visibleModeHistory) && headerHistory is null)
                 throw new SqlWriteDependencyException("Контекст истории итогов изменился.");
             await SubmitScopedEstimateAsync(prepared, undo ? "Отмена" : "Повтор",
                 prepared.Intent.Changes[0].Target.Field, prepared.Intent.Changes[0].Desired.Value?.ToString() ?? "", undo ? -1 : 1,
                 ownerBeforeAdmission: numericOwner ?? identityOwner, headerHistory: headerHistory,
-                cellOutcome:modeDisplay?.Complete ?? materialsHistory?.Complete,displayAccepted:modeDisplay?.Begin ?? materialsHistory?.Begin);
+                cellOutcome:modeDisplay?.Complete ?? ordinaryHistory?.Complete,
+                displayAccepted:modeDisplay?.Begin ?? ordinaryHistory?.Begin);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
         finally { UpdateUndoButtons(); }

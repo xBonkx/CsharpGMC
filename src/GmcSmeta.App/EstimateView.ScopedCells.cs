@@ -173,8 +173,10 @@ public partial class EstimateView
 
     private sealed record MaterialGroupSource(ScopedFinancialBasis Basis,SqlEstimateIdentityOriginal Identity,string Mode);
 
-    private static bool CompanySystemWorkWindow(CellReadback read) => read.Writes is
-        [(SqlPurchasePriceKeyCommand {IsCompanySystemWorkSparseReadback:true},var _)];
+    private static bool CompanySystemWorkWindow(CellReadback read) =>
+        read.Writes.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands &&
+        read.Writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsCompanySystemWorkSparseReadback:true}) &&
+        SqlPurchasePriceKeyCommand.IndependentCompanySystemWorkSparseGroups(read.Writes.Select(w=>(SqlPurchasePriceKeyCommand)w.Adapter)) is not null;
 
     private static bool MaterialGroupRootAdapter(ISqlWriteAdapter adapter,SqlWriteReceipt receipt,
         SqlEstimateIdentityOriginal identity,string mode,Guid session) => adapter switch

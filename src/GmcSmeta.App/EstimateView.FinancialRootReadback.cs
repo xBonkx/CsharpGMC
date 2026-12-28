@@ -357,8 +357,8 @@ public partial class EstimateView
             Action<string>? refusal=StartupTrace.LiveInputEnabled
                 ? reason=>StartupTrace.LiveMark("live_ui_p0_native_"+phase+"_core_"+reason+"_refused") : null;
             var native=companyWork
-                ? SqlFinancialGraphCommand.ReadOwnFinancialSystemWorkGroup(conn,tx,first,writerRoots,identity,
-                    (SqlPurchasePriceKeyCommand)groups[0].Adapter,groups[0].Receipt,packet.Rows,packet.Operands,
+                ? SqlFinancialGraphCommand.ReadOwnFinancialSystemWorkGroups(conn,tx,first,writerRoots,identity,
+                    groups.Select(w=>((SqlPurchasePriceKeyCommand)w.Adapter,w.Receipt)).ToArray(),packet.Rows,packet.Operands,
                     session,floor,page,cursor,token,prior.Original,parentRoots,refusal)
                 : SqlFinancialGraphCommand.ReadOwnFinancialMaterialGroups(conn,tx,first,writerRoots,identity,sparse.Writes,packet.Rows,packet.Operands,
                     session,floor,page,cursor,token,parentOriginal:prior.Original,parentSeries:parentRoots,allowNumbers:numbers.Length!=0,refusal:refusal);

@@ -30,6 +30,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         if (groupKey is not null || summaryGroupKey is not null) RequireGroup(conn, tx, terminal: false);
         if (previous is not null)
             Restore(conn, tx, catalogs);
+        else if(tx.IsolationLevel==IsolationLevel.ReadCommitted && OrdinaryCompanyGroupLabelWrites() is {} groupLabels)
+            ApplyOrdinaryCompanyGroupLabels(conn,tx,groupLabels,catalogs,catalogKeys);
         else
         {
             var assigned = new Dictionary<long, long?>();
@@ -71,6 +73,103 @@ internal sealed partial class SqlEstimateIdentityCommand
         if (catalogs.Any(p => !proof.TryGetValue(p.Key, out var actual) || actual != p.Value))
             throw new SqlWriteDependencyException("Изменена защищённая привязка каталога.");
         return receipt;
+    }
+
+    internal sealed record GroupLabelWrite(Row Before,Row After,string? CatalogKey);
+
+    // Exactly the reviewed standalone group label scope; no new write
+    // authorization. A normalized Same group can still contain different
+    // catalog keys. Preserve the old ordered resolver for that unusual case.
+    internal IReadOnlyList<GroupLabelWrite>? OrdinaryCompanyGroupLabelWrites()
+    {
+        if(CompanyFinancialGroupLabelIds(original) is not {} ids)return null;
+        var edits=new List<GroupLabelWrite>(ids.Count);
+        foreach(var id in ids)
+        {
+            var old=before[id];var next=after[id];
+            if(Value(old,field).Equals(Value(next,field)))continue;
+            var name=next.Name.Value as string??"";
+            var key=string.IsNullOrWhiteSpace(name)?null:Catalog.Key(name,next.Unit.Value as string??"");
+            edits.Add(new(old,next,key));
+        }
+        return edits.Count>0 && edits.Select(e=>e.CatalogKey).Distinct(StringComparer.Ordinal).Count()==1?edits:null;
+    }
+
+    private void ApplyOrdinaryCompanyGroupLabels(SqlConnection conn,SqlTransaction tx,IReadOnlyList<GroupLabelWrite> edits,
+        Dictionary<long,CatalogDelta> catalogs,Dictionary<long,SqlWriteValue> catalogKeys)
+    {
+        long? assigned=null;
+        string? nativeKey=null;
+        using(StartupTrace.LiveMeasure("s01_sql_kp_group_label_catalog"))
+        if(edits[0].CatalogKey is {} key)
+        {
+            // Exactly the existing normalized unique-key resolver and held
+            // native range. Use the same first edited label for a new item.
+            var first=edits[0].After;
+            assigned=SqlServerDatabase.ResolveCellCatalog(conn,tx,key,first.Name.Value as string??"",
+                first.Unit.Value as string??"",owned:true,resolvedKeys:catalogKeys);
+            nativeKey=catalogKeys[assigned.Value].Value as string??throw new InvalidDataException("Missing actual catalog key.");
+        }
+        using(StartupTrace.LiveMeasure("s01_sql_kp_group_label_batch"))
+        {
+            // One UPDATE and one audit INSERT per changed position, in the
+            // original selected order. No set-based trigger change, per-row
+            // provider reads, or second transaction/receipt. Every exact
+            // count is consumed, including the final result set.
+            var commands=edits.Select(edit=>GroupLabelBatchCommand(edit,assigned,nativeKey)).ToArray();
+            if(SqlDmlCount.ExecuteBatch(conn,tx,commands).Any(count=>count!=1))
+                throw new SqlWriteDependencyException("Неполная запись журнала группового имени или единицы КП.");
+        }
+        foreach(var edit in edits)catalogs[edit.Before.Id]=catalogs[edit.Before.Id] with {After=assigned};
+    }
+
+    internal SqlBatchCommand GroupLabelBatchCommand(GroupLabelWrite edit,long? assigned,string? nativeKey)
+    {
+        if(field is not ("name" or "unit") || edit.Before.Id!=edit.After.Id ||
+            !selectedIds.Contains(edit.Before.Id) || before[edit.Before.Id]!=edit.Before || after[edit.Before.Id]!=edit.After ||
+            Value(edit.Before,field).Equals(Value(edit.After,field)) ||
+            (edit.CatalogKey is null)!=(assigned is null) || (assigned is null)!=(nativeKey is null) || assigned is <=0 ||
+            edit.CatalogKey is {Length:>600} || nativeKey is {Length:>600})
+            throw new InvalidOperationException("Exact prepared group label required.");
+        var cmd=new SqlBatchCommand($$"""
+            DECLARE @title nvarchar(max),@section nvarchar(max);
+            SELECT @title=COALESCE(c.name,N''),@section=COALESCE(sy.name,N'')
+            FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK,FORCESEEK)
+            JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id
+            JOIN dbo.objects o ON o.id=c.object_id
+            WHERE p.id=@id AND p.system_id=@system AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0
+                AND c.id=@contract AND o.id=@object AND c.company_id=@company AND ISNULL(c.locked,0)=0
+                AND c.kind=N'kp' AND c.stage_of IS NULL AND ISNULL(c.stage_rest,0)=0 AND ISNULL(o.archived,0)=0
+                AND NOT {{SqlServerWorkspace.KpArchiveExistsForContractSql}}
+                AND ((p.name IS NULL AND @oldName IS NULL) OR
+                    (DATALENGTH(p.name)=DATALENGTH(@oldName) AND CONVERT(varbinary(max),p.name)=CONVERT(varbinary(max),@oldName)))
+                AND ((p.unit IS NULL AND @oldUnit IS NULL) OR
+                    (DATALENGTH(p.unit)=DATALENGTH(@oldUnit) AND CONVERT(varbinary(max),p.unit)=CONVERT(varbinary(max),@oldUnit)))
+                AND (p.catalog_item_id=@oldCatalog OR (p.catalog_item_id IS NULL AND @oldCatalog IS NULL))
+                AND (@catalog IS NULL OR EXISTS(SELECT 1 FROM dbo.catalog_items ci WITH(HOLDLOCK,FORCESEEK)
+                    WHERE ci.id=@catalog AND DATALENGTH(ci.[key])=DATALENGTH(@catalogKey)
+                      AND CONVERT(varbinary(max),ci.[key])=CONVERT(varbinary(max),@catalogKey)));
+            IF @@ROWCOUNT<>1 THROW 51007,'Group label native row changed',1;
+            UPDATE dbo.positions SET [{{field}}]=@value,catalog_item_id=@catalog WHERE id=@id;
+            IF @@ROWCOUNT<>1 THROW 51007,'Group label update count changed',1;
+            INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id)
+            VALUES (@ts,@user,N'position',@id,N'update',@title+@separator+@section+@separator+@details,@contract,@object)
+            """);
+        void Add(string name,SqlDbType type,object? value,int size=0)=>
+            cmd.Parameters.Add(new SqlParameter(name,type,size){Value=value??DBNull.Value});
+        var row=edit.Before;
+        Add("@id",SqlDbType.BigInt,row.Id);Add("@system",SqlDbType.BigInt,row.System);
+        Add("@contract",SqlDbType.BigInt,original.Owner.ContractId);Add("@object",SqlDbType.BigInt,original.Owner.ObjectId);
+        Add("@company",SqlDbType.BigInt,original.Owner.CompanyId);
+        Add("@oldName",SqlDbType.NVarChar,row.Name.Value,-1);Add("@oldUnit",SqlDbType.NVarChar,row.Unit.Value,-1);
+        Add("@oldCatalog",SqlDbType.BigInt,row.Catalog.Value);Add("@catalog",SqlDbType.BigInt,assigned);
+        Add("@catalogKey",SqlDbType.NVarChar,nativeKey,600);
+        Add("@value",SqlDbType.NVarChar,Value(edit.After,field).Value,field=="unit"?32:-1);
+        Add("@ts",SqlDbType.DateTime2,DateTime.Now);Add("@user",SqlDbType.NVarChar,Environment.UserName,64);
+        Add("@separator",SqlDbType.NVarChar,SqlServerDatabase.CellUpdateAuditSeparator,3);
+        Add("@details",SqlDbType.NVarChar,SqlServerDatabase.CellUpdateAuditTail(row.Name.Value as string??"",field,
+            Value(row,field).Value as string??"",Value(edit.After,field).Value as string??""),-1);
+        return cmd;
     }
 
     private void RequireAreaProtection(SqlConnection conn, SqlTransaction tx)

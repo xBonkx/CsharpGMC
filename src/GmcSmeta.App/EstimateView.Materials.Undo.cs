@@ -18,13 +18,10 @@ public partial class EstimateView
             _scopedMaterialsCursor is not {} cursor || !cursor.IsSameCompletedCheckpoint(owner) ||
             _materialsFeedObserved?.IsSameCompletedCheckpoint(cursor)!=true || _scopedReadNonce is not {} nonce ||
             _materialsSalePreviews.Count!=0 || _costTabPreviews.Count!=0 ||
-            previous.Command.Intent.AtomicGroupId is not null || prepared.Intent.AtomicGroupId is not null ||
-            !SqlWriteReceipt.IsConfirmed(_scopedSession,previous.Command.Intent,previous.Result) ||
+            !MatchesOwnHistoryPreviewInverse(previous,prepared) ||
             previous.Result.Receipt is not {GeneratedIdentity:null} receipt ||
             !ScopedQueueIntentCurrent(prepared,_sqlConnectionString,nonce,cursor.ProtocolEpoch) ||
-            prepared.Intent.Changes.Count!=2 || receipt.Changes.Count!=2 ||
-            prepared.Intent.Changes.Where((c,i)=>c.Target!=receipt.Changes[i].Target ||
-                !c.Expected.Equals(receipt.Changes[i].After) || !c.Desired.Equals(receipt.Changes[i].Before)).Any())return null;
+            prepared.Intent.Changes.Count!=2 || receipt.Changes.Count!=2)return null;
         if(prepared.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position &&
             c.Target.Field is ("qty" or "price" or "purchase_price")).ToArray() is not [var amount] ||
             amount.Expected.Equals(amount.Desired) || amount.Target.Id<=0 ||
@@ -68,20 +65,43 @@ public partial class EstimateView
         {
             if(!paintOwner.Current(this) || !current() || !GridSelectionScope.IsCurrentRow(grid,row) ||
                 _materialsSalePreviews.Count!=0 || _costTabPreviews.Count!=0)return;
-            if(field=="qty")
+            // The common older quantity preview proves independent procurement
+            // absence. This exact typed history proof also owns an existing
+            // procurement row with NULL fact; use the forward typed projection.
+            var graphQuantity=field=="qty" && prepared.Adapter is SqlFinancialGraphCommand && source.NativeProcurementId is >0;
+            if(field=="qty" && !graphQuantity)
             {
                 settle=BeginPreparedCostTabQuantityPreview(row,[id],prepared);
                 return;
             }
-            // The typed plan does not affect the contractual sale formula.
-            // Its actual native nullable scalar feeds the usual money image;
-            // retain the complete writer (including its original formula map).
-            var display=field=="purchase_price" && prepared.Adapter is SqlFinancialGraphCommand
+            // The already proved typed scalar feeds the normal money image;
+            // retain the complete actual writer (including its formula map).
+            var display=(graphQuantity || field=="purchase_price" && prepared.Adapter is SqlFinancialGraphCommand)
                 ? ProjectFinancialRootMaterialMoney([amount],field,source,row)
                 : PreparedMaterialMoneyRow(row,[id],prepared,field);
             if(display?.PreparedMoneyBatch is not {} batch || !paintOwner.Current(this))return;
             batch=batch with {Inputs=prepared.Intent.Changes,NativeWriter=prepared};
             display.PreparedMoneyBatch=batch;
+            if(graphQuantity)
+            {
+                // Same two existing slots as an accepted quantity edit. A
+                // replaced publication cannot receive the second paint.
+                var money=PaintMaterialsCell(row,display.MarkupText,MaterialDisplayCell.Markup,paintOwner,display);
+                if(money is null)return;
+                bool StillCurrent()=>paintOwner.Current(this) && current() && GridSelectionScope.IsCurrentRow(grid,row);
+                if(!StillCurrent()){money(PendingCellOutcome.Rejected);return;}
+                var quantity=BeginCostTabIdentityPreview(row,"qty",display.QtyText);
+                if(!StillCurrent())
+                {quantity(PendingCellOutcome.Rejected);money(PendingCellOutcome.Rejected);return;}
+                settle=outcome=>
+                {
+                    // Like the typed forward quantity, an unknown COMMIT
+                    // withdraws the derived quantity, not its recovery record.
+                    try{quantity(outcome==PendingCellOutcome.Uncertain?PendingCellOutcome.Rejected:outcome);}
+                    finally{money(outcome);}
+                };
+                return;
+            }
             var cell=field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Cost;
             if(source.NativeProcurementId is null && source.Fact is null && IsMaterialsLiteralPairCommand(prepared,id,field))batch.Scalar=cell;
             settle=PaintMaterialsCell(row,field=="price"?display.PriceText:display.CostText,cell,paintOwner,display);

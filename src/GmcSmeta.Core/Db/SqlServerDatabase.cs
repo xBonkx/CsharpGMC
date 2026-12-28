@@ -514,7 +514,7 @@ public static partial class SqlServerDatabase
             var before = numeric ? oldNumber?.ToString(CultureInfo.InvariantCulture) ?? "" : oldText;
             var after = numeric ? value?.ToString(CultureInfo.InvariantCulture) ?? "" : trimmed;
             log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
-                $"{title} / {systemName} / {positionName}: {field}: «{before}» → «{after}»";
+                title+CellUpdateAuditSeparator+systemName+CellUpdateAuditSeparator+CellUpdateAuditTail(positionName,field,before,after);
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
             log.ExecuteNonQuery();
@@ -522,6 +522,13 @@ public static partial class SqlServerDatabase
         changed = true;
         return new SaveResult(true, null, currentRev);
     }
+
+    // Common audit wording for ordinary inline writes and their bounded
+    // statement-preserving group variant. The latter reads actual owner and
+    // section names on the server immediately before each UPDATE.
+    internal const string CellUpdateAuditSeparator=" / ";
+    internal static string CellUpdateAuditTail(string positionName,string field,string before,string after) =>
+        $"{positionName}: {field}: «{before}» → «{after}»";
 
     // Caller owns the existing transaction. Legacy retains its two-command
     // lookup-or-insert; scoped requires an exact unique leading key and uses

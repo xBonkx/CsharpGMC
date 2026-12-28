@@ -1853,6 +1853,22 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool IsCompanySystemWorkSparseReadback => IsIndependentCompanySummarySystemWork &&
         originals.Length is >=1 and <=MaxPreparedEstimateFifoMembers && Intent.Expectations.Contains(displayGroup!.Evidence);
 
+    // One exact FIFO of complete, disjoint System Work selectors. Reuse the
+    // existing cohort proof; no repeated/overlapping or synthetic receipts.
+    internal static SqlPurchasePriceKeyCommand[]? IndependentCompanySystemWorkSparseGroups(IEnumerable<SqlPurchasePriceKeyCommand> writers)
+    {
+        var frozen=writers.ToArray();
+        if(frozen.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands || frozen.Any(w=>!w.IsCompanySystemWorkSparseReadback ||
+            w.IndependentGroupOwner!=frozen[0].IndependentGroupOwner || w.FixtureNonce!=frozen[0].FixtureNonce ||
+            w.Intent.ProtocolEpoch!=frozen[0].Intent.ProtocolEpoch || w.Intent.ClientSessionId!=frozen[0].Intent.ClientSessionId) ||
+            frozen.Sum(w=>w.originals.Length)>MaxPreparedEstimateFifoMembers ||
+            frozen.Select(w=>w.OwnedSummarySystemWorkId).Distinct().Count()!=frozen.Length ||
+            frozen.Select(w=>w.Intent.AtomicGroupId).Distinct().Count()!=frozen.Length ||
+            IndependentSummaryGroupCohorts(frozen,includeOrderedMaterialPrices:true) is not {} cohorts || cohorts.Any(c=>c.Length!=1) ||
+            frozen.Where((w,i)=>frozen.Take(i).Any(prior=>prior.scope.ConflictsWith(w.scope))).Any())return null;
+        return frozen;
+    }
+
     internal bool MatchesCompanySystemWorkSparseReceipt(SqlWriteReceipt receipt,Guid session)=>
         IsCompanySystemWorkSparseReadback && MatchesCompanySparseGroupReceipt(receipt,session);
 
