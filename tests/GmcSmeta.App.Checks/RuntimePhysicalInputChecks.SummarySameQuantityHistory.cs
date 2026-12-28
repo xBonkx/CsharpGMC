@@ -21,6 +21,17 @@ internal static partial class RuntimePhysicalInputChecks
     private const string SummarySameQtyHistoryTargetSha="B83C5B60668F97148C040F1B952BA6256778B45D72F2B2B9CE248B8B3D5284AC";
     private const string SummarySameQtyHistoryManifestFile="summarySameQtyHistory20261229A-reviewed-manifest.json";
     private const string SummarySameQtyHistoryManifestSha="4BCBBDDF5C5214D2C1998B8CEFA2FAB7D2678722A93AD05E7E65275A189BEEEF";
+    private const string SummarySameQtyHistoryBDb="GmcSmetaPilot_Test_Dot_SummarySameQtyHistory_20261229B";
+    private static readonly Guid SummarySameQtyHistoryBGuid=Guid.Parse("a13fde24-6022-4643-a82f-6fdea78863d4");
+    private const string SummarySameQtyHistoryBDeployment="d26c4799fa3546c59120d707a564b538";
+    private static readonly Guid SummarySameQtyHistoryBEpoch=Guid.Parse("691c0505-7e01-4f14-995e-36d091105c3c");
+    private const int SummarySameQtyHistoryBDatabaseId=307;
+    private const string SummarySameQtyHistoryBTargetFile="summarySameQtyHistory20261229B-target.json";
+    private const string SummarySameQtyHistoryBTargetSha="0ED4FF036C91722E364C8A115DC94D61D757450D98CC113E6EE84991872FE448";
+    private const int SummarySameQtyHistoryBTargetBytes=505;
+    private const string SummarySameQtyHistoryBManifestFile="summarySameQtyHistory20261229B-reviewed-manifest.json";
+    private const string SummarySameQtyHistoryBManifestSha="63E07F7843AE088D749CF05474AF44C622C53DE5448D92847734C806FAC0D8B1";
+    private const int SummarySameQtyHistoryBManifestBytes=1772;
     private const string SummarySameQtyHistoryOriginalRoleFile="summarySameGroupQtySrcThirty20261229A-reviewed-native-roles.json";
     private const string SummarySameQtyHistoryOriginalRoleSha="1C57AF2C79E9A4BC64AA39880564873BDC161382EA6DD20700AD1B445DE64B1C";
     private static readonly string[] SummarySameQtyHistoryRoleRowSha=[
@@ -36,9 +47,16 @@ internal static partial class RuntimePhysicalInputChecks
     {
         string E(string name)=>Environment.GetEnvironmentVariable(name)??"";
         var root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225");
-        var expectedPath=Path.Combine(root,SummarySameQtyHistoryManifestFile);
         var requested=E(SummarySameQtyHistoryManifest);
         var path=Path.IsPathFullyQualified(requested)?Path.GetFullPath(requested):"";
+        var isB=string.Equals(path,Path.Combine(root,SummarySameQtyHistoryBManifestFile),StringComparison.OrdinalIgnoreCase);
+        var expectedPath=Path.Combine(root,isB?SummarySameQtyHistoryBManifestFile:SummarySameQtyHistoryManifestFile);
+        var targetFile=isB?SummarySameQtyHistoryBTargetFile:SummarySameQtyHistoryTargetFile;
+        var targetSha=isB?SummarySameQtyHistoryBTargetSha:SummarySameQtyHistoryTargetSha;
+        var expectedDatabaseId=isB?SummarySameQtyHistoryBDatabaseId:285;
+        var expectedTargetBytes=isB?SummarySameQtyHistoryBTargetBytes:505;
+        var expectedManifestSha=isB?SummarySameQtyHistoryBManifestSha:SummarySameQtyHistoryManifestSha;
+        var expectedManifestBytes=isB?SummarySameQtyHistoryBManifestBytes:1772;
         bool ExactDirectory(string key,string leaf)=>Path.IsPathFullyQualified(E(key))&&
             string.Equals(Path.GetFullPath(E(key)),Path.Combine(root,leaf),StringComparison.OrdinalIgnoreCase);
         var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase){SummarySameQtyHistoryFlag,SummarySameQtyHistoryManifest,
@@ -46,27 +64,28 @@ internal static partial class RuntimePhysicalInputChecks
         SummarySameQtyHistoryNeed(E(SummarySameQtyHistoryFlag)=="1"&&E("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&E("GMC_INPUT_PHYSICAL_MIXED")=="1"&&
             E("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1"&&document==20066&&E("GMC_COST_DOCUMENT")=="20066"&&
             string.Equals(path,expectedPath,StringComparison.OrdinalIgnoreCase)&&
-            ExactDirectory("GMC_SMETA_STARTUP_TRACE_DIR","summarySameQtyHistory20261229A-startup-trace")&&
-            ExactDirectory("GMC_SMETA_TEST_DIAGNOSTICS_DIR","summarySameQtyHistory20261229A-native-trace")&&
+            ExactDirectory("GMC_SMETA_STARTUP_TRACE_DIR",isB?"summarySameQtyHistory20261229B-startup-trace":"summarySameQtyHistory20261229A-startup-trace")&&
+            ExactDirectory("GMC_SMETA_TEST_DIAGNOSTICS_DIR",isB?"summarySameQtyHistory20261229B-native-trace":"summarySameQtyHistory20261229A-native-trace")&&
             E("GMC_SMETA_TEST_DIAGNOSTICS_SHA").Length==40&&E("GMC_SMETA_TEST_DIAGNOSTICS_SHA").All(c=>c is >= '0' and <= '9' or >= 'a' and <= 'f')&&
             !Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k=>k.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!allowed.Contains(k)&&E(k)!=""),
             "only exact independent P1 fixture, startup+live trace and mutually exclusive selector");
-        var targetBytes=File.ReadAllBytes(Path.Combine(root,SummarySameQtyHistoryTargetFile));
-        SummarySameQtyHistoryNeed(targetBytes.Length==505&&Convert.ToHexString(SHA256.HashData(targetBytes))==SummarySameQtyHistoryTargetSha,"exact fresh official setup target bytes");
+        var targetBytes=File.ReadAllBytes(Path.Combine(root,targetFile));
+        SummarySameQtyHistoryNeed(targetBytes.Length==expectedTargetBytes&&Convert.ToHexString(SHA256.HashData(targetBytes))==targetSha,"exact fresh official setup target bytes");
         using var target=JsonDocument.Parse(targetBytes);
         var bytes=File.ReadAllBytes(path);
-        SummarySameQtyHistoryNeed(bytes.Length==1772&&Convert.ToHexString(SHA256.HashData(bytes))==SummarySameQtyHistoryManifestSha,"exact independently reviewed fresh runtime manifest");
+        SummarySameQtyHistoryNeed(bytes.Length==expectedManifestBytes&&Convert.ToHexString(SHA256.HashData(bytes))==expectedManifestSha,"exact independently reviewed fresh runtime manifest");
         using var manifest=JsonDocument.Parse(bytes);var m=manifest.RootElement;
         string Pin(string key)=>m.GetProperty(key).GetString()??"";
         var f=new SummaryFourFixture(Pin("Database"),Pin("DataSource"),Guid.Parse(Pin("DatabaseGuid")),Pin("Deployment"),Guid.Parse(Pin("Epoch")),"summary-same-present-history-");
-        var expected=new SummaryFourFixture(SummarySameQtyHistoryDb,"localhost",SummarySameQtyHistoryGuid,SummarySameQtyHistoryDeployment,SummarySameQtyHistoryEpoch,"summary-same-present-history-");
+        var expected=isB?new SummaryFourFixture(SummarySameQtyHistoryBDb,"localhost",SummarySameQtyHistoryBGuid,SummarySameQtyHistoryBDeployment,SummarySameQtyHistoryBEpoch,"summary-same-present-history-"):
+            new SummaryFourFixture(SummarySameQtyHistoryDb,"localhost",SummarySameQtyHistoryGuid,SummarySameQtyHistoryDeployment,SummarySameQtyHistoryEpoch,"summary-same-present-history-");
         var cs=new SqlConnectionStringBuilder(connection);var source=new SqlConnectionStringBuilder(target.RootElement.GetProperty("ConnectionString").GetString());
         long[] Ids(JsonElement array)=>array.EnumerateArray().Select(id=>id.GetInt64()).ToArray();
         SummarySameQtyHistoryNeed(f==expected&&m.GetProperty("Document").GetInt32()==20066&&m.GetProperty("ObjectId").GetInt64()==10016&&m.GetProperty("CompanyId").GetInt64()==2&&
-            Pin("TargetDescriptor")==SummarySameQtyHistoryTargetFile&&Pin("TargetSha")==SummarySameQtyHistoryTargetSha&&
+            Pin("TargetDescriptor")==targetFile&&Pin("TargetSha")==targetSha&&
             Pin("OriginalRoleManifest")==SummarySameQtyHistoryOriginalRoleFile&&Pin("OriginalRoleManifestSha")==SummarySameQtyHistoryOriginalRoleSha&&
             Pin("RawGraphSha")=="3B36C98ED26729EEF1D53D53A2B1010615AFF38F0E562CE4EBDC86BF766E18E5"&&
-            m.GetProperty("DatabaseId").GetInt32()==285&&m.GetProperty("RawGraphBytes").GetInt32()==3004532&&
+            m.GetProperty("DatabaseId").GetInt32()==expectedDatabaseId&&m.GetProperty("RawGraphBytes").GetInt32()==3004532&&
             m.GetProperty("GuardCount").GetInt32()==41&&m.GetProperty("AdapterCount").GetInt32()==72&&m.GetProperty("Tables").GetInt32()==40&&m.GetProperty("BusinessRows").GetInt32()==72711&&
             m.GetProperty("NormalizedColumns").GetInt32()==17&&m.GetProperty("NormalizedCells").GetInt32()==6268&&
             m.GetProperty("RoleRowSha").EnumerateArray().Select(r=>r.GetString()).SequenceEqual(SummarySameQtyHistoryRoleRowSha)&&Pin("TopSha")=="BA15EB682E60F05A977D89D2AC84D51D9231334B08B171878E41FD9663A2ACAF"&&
