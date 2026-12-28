@@ -21,9 +21,9 @@ namespace GmcSmeta.App.Checks;
 // replaced by selection of the new private workbook; no legacy writes.
 internal static class RuntimeProcurementSheetPairChecks
 {
-    private const string Database="GmcSmetaPilot_Test_Dot_ProcurementSheetPair_20261228";
-    private static readonly Guid DatabaseId=Guid.Parse("c399c699-1b80-4d77-b98c-048a3cefb408");
-    private const string FixtureRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-stage-invoice-fixture-2812d";
+    private const string Database="GmcSmetaPilot_Test_Dot_ProcurementSheetPair2_20261228";
+    private static readonly Guid DatabaseId=Guid.Parse("88196417-39d6-4b82-870d-b9b80e14584b");
+    private const string FixtureRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-stage-invoice-fixture-2812e";
     private const int Document=39,ObjectId=13;
     private const long Position=16762,Procurement=2364,Peer=16764;
     private const string AppliedStage="ordered",AppliedInvoice="000731",PeerInvoice="S01-QA-KEEP-0001";
@@ -77,15 +77,15 @@ internal static class RuntimeProcurementSheetPairChecks
                      WHERE c.id=@doc ORDER BY c.id FOR JSON PATH,INCLUDE_NULL_VALUES))),2),
               CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),(SELECT o.* FROM dbo.objects o
                      WHERE o.id=@object ORDER BY o.id FOR JSON PATH,INCLUDE_NULL_VALUES))),2),
-              CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),(SELECT m.* FROM dbo.movements m
+              CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),COALESCE((SELECT m.* FROM dbo.movements m
                      JOIN dbo.positions p ON p.id=m.position_id JOIN dbo.systems sy ON sy.id=p.system_id
-                     WHERE sy.contract_id=@doc ORDER BY m.id FOR JSON PATH,INCLUDE_NULL_VALUES))),2),
-              CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),(SELECT sl.* FROM dbo.shipment_lines sl
+                     WHERE sy.contract_id=@doc ORDER BY m.id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]'))),2),
+              CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),COALESCE((SELECT sl.* FROM dbo.shipment_lines sl
                      JOIN dbo.positions p ON p.id=sl.position_id JOIN dbo.systems sy ON sy.id=p.system_id
-                     WHERE sy.contract_id=@doc ORDER BY sl.id FOR JSON PATH,INCLUDE_NULL_VALUES))),2),
-              CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),(SELECT al.* FROM dbo.act_lines al
+                     WHERE sy.contract_id=@doc ORDER BY sl.id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]'))),2),
+              CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),COALESCE((SELECT al.* FROM dbo.act_lines al
                      JOIN dbo.positions p ON p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id
-                     WHERE sy.contract_id=@doc ORDER BY al.id FOR JSON PATH,INCLUDE_NULL_VALUES))),2),
+                     WHERE sy.contract_id=@doc ORDER BY al.id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]'))),2),
               (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations),
               (SELECT COUNT_BIG(*) FROM dbo.procurement WHERE id=2365 AND position_id=16764 AND stage=N'paid'
                   AND invoice_ref=N'S01-QA-KEEP-0001' AND note=N'S01 QA peer manual note' AND source=N'buy');
