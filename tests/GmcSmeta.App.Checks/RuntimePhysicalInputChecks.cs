@@ -270,6 +270,8 @@ internal static partial class RuntimePhysicalInputChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        if(Environment.GetEnvironmentVariable(SummarySamePresentQtyReverseFlag)=="1")
+            return RunSummarySamePresentQtyReverse(page,connection,nonce,document);
         if(MaterialsSameSingletonHeldRequested)
             return RunMaterialsSameSingletonHeldQa(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(LinkedQtyThirtyFlag) is not null)

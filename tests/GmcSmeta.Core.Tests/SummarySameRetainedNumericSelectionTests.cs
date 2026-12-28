@@ -34,6 +34,14 @@ public sealed class SummarySameRetainedNumericSelectionTests
             new(){{17,wa},{18,second},{19,wc}};
         Assert.Same(sa,Select(original,data,[17,18])![0]);Assert.Same(sb,Select(original,data,[17,18])![1]);
         Assert.Same(sc,Assert.Single(Select(original,data,[19],name:"Valve",supplier:"B")!));
+        Assert.True(SqlSummarySameNumericSelection.DisjointRetainedProcurements(map,[17,18],19,73));
+        Assert.False(SqlSummarySameNumericSelection.DisjointRetainedProcurements(map,[17,19],19,73));
+        Assert.False(SqlSummarySameNumericSelection.DisjointRetainedProcurements(map,[17,17],19,73));
+        Assert.False(SqlSummarySameNumericSelection.DisjointRetainedProcurements(map,[17,18],19,74));
+        Assert.False(SqlSummarySameNumericSelection.DisjointRetainedProcurements(With(wb with {ProcurementId=73}),[17,18],19,73));
+        Assert.False(SqlSummarySameNumericSelection.DisjointRetainedProcurements(With(wb with {ProcurementId=71}),[17,18],19,73));
+        Assert.False(SqlSummarySameNumericSelection.DisjointRetainedProcurements(With(wb with {NativeInvoiceFact=0d}),[17,18],19,73));
+        Assert.False(SqlSummarySameNumericSelection.DisjointRetainedProcurements(With(wb with {Source=""}),[17,18],19,73));
         Assert.Null(SqlSummarySameNumericSelection.CompleteVacantMembers(original,data,[17,18],"Panel","pcs"));
         Assert.Null(Select(original,data,[17]));
         Assert.Null(Select(original,data,[17,17]));

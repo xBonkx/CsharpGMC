@@ -510,7 +510,7 @@ public partial class EstimateView
             try {if(SqlFormulaKeyEvidence.Read(raw.Formulas,field).Value is not null)return null;}
             catch(System.IO.InvalidDataException){return null;}
         }
-        return ReferenceEquals(suppliers,_scopedSummarySuppliers)?source with {RetainedSuppliers=suppliers}:null;
+        return ReferenceEquals(suppliers,_scopedSummarySuppliers)?source with {RetainedSuppliers=suppliers,RetainedMembers=members}:null;
     }
 
     private bool SummarySameQuantityPrefix(long id)
@@ -537,9 +537,8 @@ public partial class EstimateView
                 !ReferenceEquals(sameQuantity.RetainedSuppliers,lane.RetainedSameSuppliers) ||
                 lane.RetainedSameSuppliers is {} retained && (lane.Reservations.Count!=1 ||
                     lane.Reservations[0] is not {Key.Mode:SqlCostGroupMode.Same,Field:"price",FinancialReservation:null} first ||
-                    !retained.TryGetValue(id,out var target) || target.ProcurementId<=0 ||
-                    first.MemberIds.Any(member=>!retained.TryGetValue(member,out var prior) ||
-                        prior.ProcurementId<=0 || prior.ProcurementId==target.ProcurementId))) || !lane.Owner() ||
+                    sameQuantity.RetainedMembers is not [var native] || native.NativeProcurementId is not long procurement ||
+                    !SqlSummarySameNumericSelection.DisjointRetainedProcurements(retained,first.MemberIds,id,procurement))) || !lane.Owner() ||
             lane.Reservations.Any(r=>r.Key is {} key &&
                 ((same ? key.Mode!=SqlCostGroupMode.Same || key.Matches(row.SystemId,row.Name,row.Unit) :
                     key.Mode!=SqlCostGroupMode.System || key.System==row.SystemId) || r.SummaryMissingMayChange)) ||

@@ -87,4 +87,19 @@ internal static class SqlSummarySameNumericSelection
         }
         return rows;
     }
+
+    // Both selectors already proved complete native membership. Their
+    // retained procurement entities must also be disjoint across the pair;
+    // equal supplier captions/IDs across independent selectors are harmless.
+    internal static bool DisjointRetainedProcurements(IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> witnesses,
+        IReadOnlyList<long> group,long scalar,long procurement)
+    {
+        if(scalar<=0 || procurement<=0 || group.Count is <2 or >SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers ||
+            !witnesses.TryGetValue(scalar,out var target) || !Positive(target) || target.ProcurementId!=procurement)return false;
+        var positions=new HashSet<long>{scalar};var retained=new HashSet<long>{procurement};
+        return group.All(id=>id>0 && positions.Add(id) && witnesses.TryGetValue(id,out var prior) &&
+            Positive(prior) && retained.Add(prior.ProcurementId));
+        static bool Positive(SqlServerCostSummary.SummarySupplierWitness witness)=>witness is
+            {ProcurementId:>0,SupplierId:>0,SupplierName:{Length:>0},Source.Length:>0,NativeInvoiceFact:null};
+    }
 }

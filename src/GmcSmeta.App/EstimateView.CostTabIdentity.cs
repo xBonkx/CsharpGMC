@@ -135,6 +135,8 @@ public partial class EstimateView
         // Only the explicit retained-procurement numeric proof owns this
         // actual supplier publication. Vacant and label sources don't adopt it.
         internal IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? RetainedSuppliers {get;init;}
+        // Selected actual reader-owned rows only, not a document snapshot.
+        internal CostSummaryRow[]? RetainedMembers {get;init;}
     }
 
     private SummaryGroupNativeSource? CaptureSummaryGroupNativeSource(SqlEstimateIdentityOriginal original,

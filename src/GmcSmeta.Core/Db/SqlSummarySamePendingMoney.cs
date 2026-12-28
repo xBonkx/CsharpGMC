@@ -36,14 +36,41 @@ internal static class SqlSummarySamePendingMoney
         catch(Exception ex) when(ex is ArgumentException or InvalidDataException){return false;}
     }
 
+    // The vacant incomplete-tail projector retains its former role. Both
+    // callers share exact literal token evidence; neither creates a writer.
     internal static SqlWriteChange? QuantityLiteral(SqlFinancialGraphOriginal basis,
+        SqlFinancialGraphCommand.FinancialRootSeries series,SqlFinancialGraphCommand.FinancialRootSeries.Reservation token) =>
+        basis.IndependentCompanyQuantities?.Contains(token.Position)==true && token.Before.ProcurementId is null &&
+        token.After.ProcurementId is null ? OpeningQuantityLiteral(basis,series,token):null;
+
+    // First retained reverse promotion: actual issued qty token plus the
+    // independently proved current physical row and native supplier witness.
+    // This does not grant retained incomplete-tail display authority.
+    internal static SqlWriteChange? RetainedQuantityLiteral(SqlFinancialGraphOriginal basis,
+        SqlFinancialGraphCommand.FinancialRootSeries series,SqlFinancialGraphCommand.FinancialRootSeries.Reservation token,
+        CostSummaryRow native,SqlServerCostSummary.SummarySupplierWitness witness)
+    {
+        var id=token.Position;var operand=token.Before.Plan.Identity;
+        if(basis.IndependentCompanyQuantities?.Contains(id)!=false ||
+            token.Before.ProcurementId is not >0 || token.After.ProcurementId!=token.Before.ProcurementId ||
+            native.Id!=id || witness is not {ProcurementId:>0,SupplierId:>0,SupplierName:{Length:>0},Source.Length:>0,NativeInvoiceFact:null} ||
+            witness.ProcurementId!=token.Before.ProcurementId || witness.ObjectId!=basis.Identity.ObjectId ||
+            witness.SystemId!=operand.SystemId || witness.Form!=basis.Identity.Form ||
+            !operand.Name.MatchesNative(witness.PositionName) || !operand.Unit.MatchesNative(witness.Unit) ||
+            !operand.CatalogId.MatchesNative(witness.CatalogId) || !witness.MatchesPublishedRow(native) ||
+            native.NativeSaleValues is not {} sale || !sale.MatchesSaleBefore("qty",token.Change.Expected) ||
+            !sale.MatchesSaleBefore("price",token.Before.Sale.Price) ||
+            native.NativeCostValues is not {} costs || !costs.MatchesBefore("purchase_price",token.Before.Plan.Price))return null;
+        return OpeningQuantityLiteral(basis,series,token);
+    }
+
+    private static SqlWriteChange? OpeningQuantityLiteral(SqlFinancialGraphOriginal basis,
         SqlFinancialGraphCommand.FinancialRootSeries series,SqlFinancialGraphCommand.FinancialRootSeries.Reservation token)
     {
         var id=token.Position;var change=token.Change;
         if(token is not {Field:"qty",Previous:null,Label:null,PendingLabel:null,PendingProjection:null,MarkupPercent:null,PriceFormulaKey:false} ||
             !series.OwnsReservation(basis,token,null)|| !Literal(change,id,"qty")||change.Expected.Equals(change.Desired)||
-            basis.IndependentCompanyQuantities?.Contains(id)!=true || token.Before.ProcurementId is not null ||
-            token.After.ProcurementId is not null || token.Before.Fact.Value is not null || token.After.Fact.Value is not null ||
+            token.Before.Fact.Value is not null || token.After.Fact.Value is not null ||
             token.Before.Quantity?.Equals(change.Expected)!=true || token.After.Quantity?.Equals(change.Desired)!=true ||
             !basis.Graph.Cells.TryGetValue(change.Target,out var before)||!before.Equals(change.Expected)||
             !basis.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"formulas"),out var map)||

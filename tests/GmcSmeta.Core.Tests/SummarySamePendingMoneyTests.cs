@@ -8,7 +8,7 @@ public sealed class SummarySamePendingMoneyTests
     private static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
     private static SqlWriteTarget P(long id,string field)=>new(SqlWriteEntity.Position,id,field);
 
-    private static (SqlFinancialGraphOriginal Basis,SqlMaterialMarkupOriginal Qty) Opening(string? formulas="{}")
+    private static (SqlFinancialGraphOriginal Basis,SqlMaterialMarkupOriginal Qty) Opening(string? formulas="{}",bool retained=false)
     {
         var epoch=Guid.NewGuid();
         var identity=new SqlSectionIdentity(10,19,epoch,"","kp",2,null,null,"",null,null,null,false,true);
@@ -38,9 +38,9 @@ public sealed class SummarySamePendingMoneyTests
         var operand=new SqlMaterialMarkupOriginal(
             new SqlPurchasePriceOriginal(root,V(12d),V(formulas),SqlPositionNumericField.SalePrice),
             new SqlPurchasePriceOriginal(root,V(4d),V(formulas),SqlPositionNumericField.PurchasePrice),
-            505L,V(null)) with {Quantity=V(8d),ProcurementId=null};
+            505L,V(null)) with {Quantity=V(8d),ProcurementId=retained?505L:null};
         return (new(Guid.NewGuid().ToString("N"),identity,new(10,cells)){EstimateCells=false,
-            IndependentCompanyQuantities=new HashSet<long>{3,4,5}},operand);
+            IndependentCompanyQuantities=retained?new HashSet<long>{3,4}:new HashSet<long>{3,4,5}},operand);
     }
 
     [Fact]
@@ -73,5 +73,38 @@ public sealed class SummarySamePendingMoneyTests
         var formulaSeries=SqlFinancialGraphCommand.FinancialRootSeries.Capture(formulaBasis,new Dictionary<long,SqlMaterialMarkupOriginal>{{5,formulaOperand}})!;
         Assert.True(formulaSeries.TryProject(formulaBasis,5,"qty","9",null,out var removesFormula));
         Assert.Null(SqlSummarySamePendingMoney.QuantityLiteral(formulaBasis,formulaSeries,removesFormula));
+    }
+
+    [Fact]
+    public void RetainedReverseQuantityRequiresActualExactLiteralTokenAndSupplierWitness()
+    {
+        var (basis,operand)=Opening(retained:true);
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,new Dictionary<long,SqlMaterialMarkupOriginal>{{5,operand}})!;
+        Assert.True(series.TryProject(basis,5,"qty","9",null,out var ticket));
+        var witness=new SqlServerCostSummary.SummarySupplierWitness(505,91,"buy","A",22,19,"valve","m","",null){NativeInvoiceFact=null};
+        CostSummaryRow Native(long proc=505,long supplier=91,double? fact=null,double qty=8d)=>
+            SqlServerCostSummary.FinalizeRow(SqlServerCostSummary.MapNativeSummaryPosition(5,22,"valve","m",qty,12d,4d,null,null,
+                fact,"A","","",true,proc,true,supplier)).CaptureNativeComponents(NativeSummaryComponents.Empty);
+        var native=Native();
+        Assert.Equal(new SqlWriteChange(P(5,"qty"),V(8d),V(9d)),SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis,series,ticket,native,witness));
+        // Retained authority must not leak into the vacant display-only tail.
+        Assert.Null(SqlSummarySamePendingMoney.QuantityLiteral(basis,series,ticket));
+        Assert.Null(SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis with {},series,ticket,native,witness));
+        Assert.Null(SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis,series,ticket,native with {},witness));
+        Assert.Null(SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis,series,ticket,Native(proc:506),witness));
+        Assert.Null(SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis,series,ticket,Native(supplier:92),witness));
+        Assert.Null(SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis,series,ticket,Native(fact:0d),witness with {NativeInvoiceFact=0d}));
+        Assert.Null(SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis,series,ticket,Native(qty:9d),witness));
+        Assert.Null(SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis,series,ticket,native,witness with {CatalogId=1}));
+        Assert.Null(SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis,series,ticket,native,witness with {Source=""}));
+        Assert.True(series.TryProject(basis,5,"qty","10",ticket,out var repeated));
+        Assert.Null(SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis,series,repeated,native,witness));
+        Assert.True(series.TryProject(basis,5,"price","17",null,out var otherField));
+        Assert.Null(SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis,series,otherField,native,witness));
+
+        var (formulaBasis,formulaOperand)=Opening("{\"qty\":\"=2*4\"}",retained:true);
+        var formulaSeries=SqlFinancialGraphCommand.FinancialRootSeries.Capture(formulaBasis,new Dictionary<long,SqlMaterialMarkupOriginal>{{5,formulaOperand}})!;
+        Assert.True(formulaSeries.TryProject(formulaBasis,5,"qty","9",null,out var removesFormula));
+        Assert.Null(SqlSummarySamePendingMoney.RetainedQuantityLiteral(formulaBasis,formulaSeries,removesFormula,native,witness));
     }
 }
