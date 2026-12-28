@@ -40,8 +40,12 @@ public sealed class ShipmentOwnedAdditionTests
         sources.Rows.Add(10L,32L,42L,"System2","Material B","pcs",8d,2d,false,20L,DBNull.Value,"dop",20L,
             mutation=="foreign-parent"?41L:42L,DBNull.Value);
         var ledger=Table(typeof(long),typeof(long),typeof(string),typeof(long),typeof(double));
-        ledger.Rows.Add(2L,mutation=="replacement"?19L:17L,"in",DBNull.Value,7d);
+        // Native SQL orders by position_id, movement_id. A peer replacing
+        // movement 17 with newly generated 19 leaves unchanged quantity but
+        // the new row is sorted after surviving movement 18.
+        if(mutation!="replacement")ledger.Rows.Add(2L,17L,"in",DBNull.Value,7d);
         ledger.Rows.Add(2L,18L,"out",13L,mutation=="bits"?Math.BitIncrement(2d):2d);
+        if(mutation=="replacement")ledger.Rows.Add(2L,19L,"in",DBNull.Value,7d);
         ledger.Rows.Add(10L,mutation=="duplicate"?18L:21L,"out",14L,3d);
         if(mutation=="extra")ledger.Rows.Add(20L,22L,"back",DBNull.Value,1d);
         return [sources,ledger];
@@ -91,8 +95,9 @@ public sealed class ShipmentOwnedAdditionTests
         Assert.All(command.Intent.Changes,c=>{Assert.Null(c.Expected.Value);Assert.Equal(5d,c.Desired.Value);});
         Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="selected_source_digest");
         var requests=command.PrepareScope(command.Intent).Requests;
-        Assert.Contains(requests,r=>r.Key.Resource.EndsWith("/Shipment/5/Aggregate")&&r.Mode==SqlWriteLockMode.Exclusive);
-        Assert.Contains(requests,r=>r.Key.Resource.EndsWith("/Position/2/Aggregate")&&r.Mode==SqlWriteLockMode.Shared);
+        Assert.Contains(requests,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Shipment,5,SqlWriteScopeRole.Aggregate)&&r.Mode==SqlWriteLockMode.Exclusive);
+        foreach(var id in new long[]{2,10})
+            Assert.Contains(requests,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Position,id,SqlWriteScopeRole.Aggregate)&&r.Mode==SqlWriteLockMode.Shared);
         Assert.DoesNotContain(requests,r=>r.Key.Resource.Contains("/Contract/")&&r.Mode==SqlWriteLockMode.Exclusive);
         var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
         var confirmed=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
