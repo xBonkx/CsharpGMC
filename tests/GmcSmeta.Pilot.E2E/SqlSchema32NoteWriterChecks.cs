@@ -61,10 +61,11 @@ internal static class SqlSchema32NoteWriterChecks
         var bulkSameSheetFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.SheetSamePairFlag)=="1";
         var bulkDueSheetFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.SheetDuePairFlag)=="1";
         var bulkNoteSheetFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.SheetNotePairFlag)=="1";
-        if(new[]{bulkResponsibleFixture,bulkInvoiceFixture,bulkOrderFixture,bulkNoteFixture,bulkSheetPairFixture,bulkSameSheetFixture,bulkDueSheetFixture,bulkNoteSheetFixture}.Count(x=>x)>1)
+        var bulkCostSheetFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.SheetCostPairFlag)=="1";
+        if(new[]{bulkResponsibleFixture,bulkInvoiceFixture,bulkOrderFixture,bulkNoteFixture,bulkSheetPairFixture,bulkSameSheetFixture,bulkDueSheetFixture,bulkNoteSheetFixture,bulkCostSheetFixture}.Count(x=>x)>1)
             throw new InvalidOperationException("Run one direct text fixture profile only.");
-        bulkSheetPairFixture|=bulkSameSheetFixture||bulkDueSheetFixture||bulkNoteSheetFixture;
-        var bulkTextField=bulkDueSheetFixture?SqlProcurementField.DueDate:bulkNoteFixture||bulkNoteSheetFixture?SqlProcurementField.Note:bulkOrderFixture||bulkSheetPairFixture?SqlProcurementField.OrderRef:
+        bulkSheetPairFixture|=bulkSameSheetFixture||bulkDueSheetFixture||bulkNoteSheetFixture||bulkCostSheetFixture;
+        var bulkTextField=bulkCostSheetFixture?SqlProcurementField.FactCost:bulkDueSheetFixture?SqlProcurementField.DueDate:bulkNoteFixture||bulkNoteSheetFixture?SqlProcurementField.Note:bulkOrderFixture||bulkSheetPairFixture?SqlProcurementField.OrderRef:
             bulkInvoiceFixture?SqlProcurementField.InvoiceRef:SqlProcurementField.Responsible;
         bulkResponsibleFixture|=bulkInvoiceFixture||bulkOrderFixture||bulkNoteFixture||bulkSheetPairFixture;
         if(bulkResponsibleFixture&&(agreementSubjectFixture||objectArchiveFixture||kpArchiveFixture||materialUnitFixture||

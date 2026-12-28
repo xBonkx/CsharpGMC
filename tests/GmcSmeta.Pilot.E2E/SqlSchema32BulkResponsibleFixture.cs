@@ -15,6 +15,7 @@ internal static class SqlSchema32BulkResponsibleFixture
     internal const string SheetSamePairFlag="GMC_S01_PROCUREMENT_ORDER_INVOICE_SAME_SHEET_FIXTURE";
     internal const string SheetDuePairFlag="GMC_S01_PROCUREMENT_DUE_INVOICE_SHEET_FIXTURE";
     internal const string SheetNotePairFlag="GMC_S01_PROCUREMENT_NOTE_INVOICE_SHEET_FIXTURE";
+    internal const string SheetCostPairFlag="GMC_S01_PROCUREMENT_COST_INVOICE_SHEET_FIXTURE";
     internal sealed record Seed(int Document,long Object,long[] Positions,long[] Procurements,SqlProcurementField Field,bool SheetPair,bool SameSet);
     private static string Kind(SqlProcurementField field)=>field switch
     {
@@ -22,13 +23,13 @@ internal static class SqlSchema32BulkResponsibleFixture
         SqlProcurementField.OrderRef=>"order",SqlProcurementField.Note=>"note",_=>throw new ArgumentOutOfRangeException(nameof(field))
     };
     private static string SheetKind(SqlProcurementField field,bool sameSet)=>field==SqlProcurementField.DueDate?
-        "due-invoice-sheet":field==SqlProcurementField.Note?"note-invoice-sheet":sameSet?"order-invoice-same-sheet":"order-invoice-sheet";
+        "due-invoice-sheet":field==SqlProcurementField.FactCost?"cost-invoice-sheet":field==SqlProcurementField.Note?"note-invoice-sheet":sameSet?"order-invoice-same-sheet":"order-invoice-sheet";
     private static void Need(bool condition,string why)
     { if(!condition)throw new InvalidOperationException("RESPONSIBLE FIXTURE: "+why); }
 
     internal static Seed SeedBeforeGuards(SqlConnection conn,SqlTransaction tx,string nonce,SqlProcurementField field=SqlProcurementField.Responsible,bool sheetPair=false,bool sameSet=false)
     {
-        Need((!sheetPair||field is SqlProcurementField.OrderRef or SqlProcurementField.DueDate or SqlProcurementField.Note)&&
+        Need((!sheetPair||field is SqlProcurementField.OrderRef or SqlProcurementField.DueDate or SqlProcurementField.Note or SqlProcurementField.FactCost)&&
              (!sameSet||sheetPair&&field==SqlProcurementField.OrderRef),"exact reviewed sheet pair profile");
         var kind=sheetPair?SheetKind(field,sameSet):Kind(field);var count=sheetPair?4:3;
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
@@ -47,12 +48,12 @@ internal static class SqlSchema32BulkResponsibleFixture
             INSERT dbo.systems(contract_id,name,[order],heading,source_num)
             VALUES(@doc,N'S1 ordinary procurement section',0,N'',N'');
             DECLARE @system bigint=CONVERT(bigint,SCOPE_IDENTITY());
-            INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
-            VALUES(@system,N'S1 zinc duct',10,20,0,0),(@system,N'S1 zinc pipe',15,30,0,1),
-                (@system,CASE WHEN @sheet=1 THEN N'S1 paired grille' ELSE N'S1 retained peer grille' END,5,40,0,2);
-            IF @sheet=1 INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
-                VALUES(@system,N'S1 retained peer valve',2,45,0,3);
-            INSERT dbo.procurement(position_id,source,stage,responsible,note,order_ref,invoice_ref,replacement,paid_date,due_date)
+            INSERT dbo.positions(system_id,name,qty,price,work_price,[order],purchase_price)
+            VALUES(@system,N'S1 zinc duct',10,20,0,0,NULL),(@system,N'S1 zinc pipe',15,30,0,1,CASE WHEN @cost=1 THEN CONVERT(float,88.25) ELSE NULL END),
+                (@system,CASE WHEN @sheet=1 THEN N'S1 paired grille' ELSE N'S1 retained peer grille' END,5,40,0,2,NULL);
+            IF @sheet=1 INSERT dbo.positions(system_id,name,qty,price,work_price,[order],purchase_price)
+                VALUES(@system,N'S1 retained peer valve',2,45,0,3,CASE WHEN @cost=1 THEN CONVERT(float,91.25) ELSE NULL END);
+            INSERT dbo.procurement(position_id,source,stage,responsible,note,order_ref,invoice_ref,replacement,paid_date,due_date,cost_price)
               SELECT id,N'buy',CASE WHEN @sheet=1 OR @order=1 THEN CASE [order] WHEN 1 THEN N'paid' WHEN 2 THEN N'skip' WHEN 3 THEN N'ordered' ELSE N'plan' END ELSE N'plan' END,
                 CASE [order] WHEN 0 THEN N' Old A ' WHEN 1 THEN N'Old B' ELSE N'Independent peer' END,
                 CASE WHEN @sheet=1 AND [order]=3 THEN N'S1 peer initial note'
@@ -69,7 +70,8 @@ internal static class SqlSchema32BulkResponsibleFixture
                     WHEN @invoice=1 THEN CASE [order] WHEN 0 THEN N' Old INV A ' WHEN 1 THEN N'Old INV B' ELSE N'Independent peer invoice' END
                     ELSE N'S1 retained invoice' END,N'S1 retained replacement',
                 CASE WHEN (@order=1 OR @sheet=1) AND [order]=1 THEN CONVERT(date,'20261224',112) ELSE NULL END,
-                CASE WHEN @due=1 THEN CASE [order] WHEN 1 THEN CONVERT(date,'20261224',112) WHEN 3 THEN CONVERT(date,'20270215',112) ELSE NULL END ELSE NULL END
+                CASE WHEN @due=1 THEN CASE [order] WHEN 1 THEN CONVERT(date,'20261224',112) WHEN 3 THEN CONVERT(date,'20270215',112) ELSE NULL END ELSE NULL END,
+                CASE WHEN @cost=1 THEN CASE [order] WHEN 1 THEN CONVERT(float,0) WHEN 3 THEN CONVERT(float,19.75) ELSE NULL END ELSE NULL END
               FROM dbo.positions WHERE system_id=@system;
             IF @@ROWCOUNT<>@count THROW 51007,'Missing exact procurement seeds',1;
             SELECT @doc,@obj,p.id,pr.id FROM dbo.positions p JOIN dbo.procurement pr ON pr.position_id=p.id
@@ -81,6 +83,7 @@ internal static class SqlSchema32BulkResponsibleFixture
         sql.Parameters.Add("@sheet",SqlDbType.Bit).Value=sheetPair;
         sql.Parameters.Add("@same",SqlDbType.Bit).Value=sameSet;
         sql.Parameters.Add("@due",SqlDbType.Bit).Value=field==SqlProcurementField.DueDate;
+        sql.Parameters.Add("@cost",SqlDbType.Bit).Value=field==SqlProcurementField.FactCost;
         sql.Parameters.Add("@count",SqlDbType.Int).Value=count;
         sql.Parameters.Add("@object",SqlDbType.NVarChar,255).Value=$"S1 bulk {kind} object "+nonce;
         sql.Parameters.Add("@document",SqlDbType.NVarChar,255).Value=$"S1 bulk {kind} KP "+nonce;
@@ -143,17 +146,18 @@ internal static class SqlSchema32BulkResponsibleFixture
         string[] sheetInvoices=seed.SameSet?["","S1-MANUAL-INVOICE-B","","S1-PEER-INVOICE"]:["S1-MANUAL-INVOICE-A","","","S1-PEER-INVOICE"];
         var field=seed.Field;
         DateTime?[] sheetDates=[null,new DateTime(2026,12,24),null,new DateTime(2027,2,15)];
+        decimal?[] sheetCosts=[null,0m,null,19.75m];
         for(var i=0;i<count;i++)
         {
             var row=basis.Snapshot.Rows.Single(r=>r.PositionId==seed.Positions[i]);
             var original=basis.Originals[(row.PositionId,field)];
             Need(row is { Work:false,ParentPositionId:null,OutOfKp:false }&&row.ProcurementId==seed.Procurements[i]&&
-                (field==SqlProcurementField.DueDate?row.DueDate==sheetDates[i]:
+                (field==SqlProcurementField.FactCost?row.CostPrice==sheetCosts[i]:field==SqlProcurementField.DueDate?row.DueDate==sheetDates[i]:
                     (field switch {SqlProcurementField.InvoiceRef=>row.InvoiceRef,SqlProcurementField.OrderRef=>row.OrderRef,SqlProcurementField.Note=>row.Note,_=>row.Responsible})==expected[i])&&
                 row.Stage==stages[i]&&(field!=SqlProcurementField.OrderRef||
                     original.Companion?.MatchesNative(stages[i])==true)&&original.ProcurementId==row.ProcurementId&&
                 original.LegalOwner is {Kind:"kp",Locked:false,BaseContractId:null,AgreementId:null,StageOf:null}&&
-                original.Value.MatchesNative(field==SqlProcurementField.DueDate?(object?)sheetDates[i]:expected[i]),"exact native original/owner");
+                original.Value.MatchesNative(field==SqlProcurementField.FactCost?(object?)(double?)sheetCosts[i]:field==SqlProcurementField.DueDate?(object?)sheetDates[i]:expected[i]),"exact native original/owner");
             if(seed.SheetPair)
             {
                 var invoice=basis.Originals[(row.PositionId,SqlProcurementField.InvoiceRef)];
