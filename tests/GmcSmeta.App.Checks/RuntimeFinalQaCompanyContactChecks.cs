@@ -23,15 +23,21 @@ internal static class RuntimeFinalQaCompanyContactChecks
 
     internal static int Run(string manifestPath)
     {
-        const string database="GmcSmetaPilot_Test_Dot_FinalQA_CompanyWrite_20261227A",
-            server="WIN-PJILKU9M5U1",deployment="1c85d3ce80f1474bbf873a5e1dcd108f";
-        var databaseGuid=Guid.Parse("0107d0d8-27a5-4468-a1ff-92d2985ad5f9");
-        var epoch=Guid.Parse("748c8c39-d51f-4a58-9c03-2f6ec5f0850c");
+        // A new officially installed full SQL copy with the exact same
+        // physical company/locked legal document; the old marker stays intact.
+        const string freshRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812f-contact-redo-qa";
+        var freshManifest=Path.Combine(freshRoot,"approved-target.json");
+        bool fresh=Path.GetFullPath(manifestPath)==freshManifest;
+        var database=fresh?"GmcSmetaPilot_TxMeasure_20261228ContactRedoF":"GmcSmetaPilot_Test_Dot_FinalQA_CompanyWrite_20261227A";
+        var server=fresh?"WIN-03810OJ4GLM":"WIN-PJILKU9M5U1";
+        var deployment=fresh?"1441866863fa406185163d479ad8cc43":"1c85d3ce80f1474bbf873a5e1dcd108f";
+        var databaseGuid=Guid.Parse(fresh?"f2fa3f66-dcf8-4b79-ab8c-00193d5081b9":"0107d0d8-27a5-4468-a1ff-92d2985ad5f9");
+        var epoch=Guid.Parse(fresh?"5784d998-13e8-41d4-9ef7-a9e3bffa5d69":"748c8c39-d51f-4a58-9c03-2f6ec5f0850c");
         var evidenceRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "GMC_S01_Dot_20261225");
-        var exactManifest=Path.Combine(evidenceRoot,"finalQACompanyWriteA-target.json");
-        var exactInstall=Path.Combine(evidenceRoot,"finalQACompanyWriteA-install");
-        var marker=Path.Combine(evidenceRoot,"finalQACompanyWriteA-attempt.json");
+        var exactManifest=fresh?freshManifest:Path.Combine(evidenceRoot,"finalQACompanyWriteA-target.json");
+        var exactInstall=fresh?freshRoot:Path.Combine(evidenceRoot,"finalQACompanyWriteA-install");
+        var marker=fresh?Path.Combine(freshRoot,"contact-redo-attempt.json"):Path.Combine(evidenceRoot,"finalQACompanyWriteA-attempt.json");
         try
         {
             Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1" &&
@@ -64,7 +70,7 @@ internal static class RuntimeFinalQaCompanyContactChecks
                 lease.Documents.Single(d=>d.Id==DocumentId) is {ObjectId:ObjectId,Kind:"main",Locked:true,
                     CompanyId:CompanyId,BaseContractId:null,IsStage:false,StageRest:false,IsKpArchived:false,LegalIdentity.AgreementId:LegalId},
                 "pinned native signed legal owner differs");
-            return RunCore(lease,marker);
+            return RunCore(lease,marker,fresh);
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
     }
@@ -223,7 +229,7 @@ internal static class RuntimeFinalQaCompanyContactChecks
 
     // Only the exact coordinator-pinned, private, unused lease is supplied.
     // The marker is created before the first potential write; no retry.
-    private static int RunCore(SqlWorkspaceStartupAdmission.OwnedStartupLease lease,string markerPath)
+    private static int RunCore(SqlWorkspaceStartupAdmission.OwnedStartupLease lease,string markerPath,bool fresh)
     {
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         Application? app=null;MainWindow? shell=null;
@@ -243,13 +249,19 @@ internal static class RuntimeFinalQaCompanyContactChecks
                     {Document.Locked:true,CanEdit:false,CanEditOwnedApplication:false},
                 "exact native used contact owner/linked signed document absent");
             var originalNative=native!;
+            if(fresh)
+                Need(baseline.Companies.Rows.Count==2 && original.Uses==48 && original.AgreementUses==10 &&
+                    SqlServerPeopleAccess.OrderStateDigest("contact-redo-qa",
+                        originalNative.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),originalNative.Name,
+                        originalNative.Phone,originalNative.Email)=="96BD3B0DDFD224E607251F7BB67C33CD0EA996DEF0CC677E0B3A16A730754F69",
+                    "exact freshly inventoried native company signature differs");
             var sentinel="qa-company-"+Guid.NewGuid().ToString("N")+"@example.invalid";
             Need(originalNative.Email!=sentinel,"sentinel collision");
             var changed=baseline.Companies.Rows.Select(r=>r.Id==CompanyId ?
                 r with {Email=sentinel,NativeContacts=originalNative with {Email=sentinel}}:r).ToArray();
             Console.WriteLine($"FINAL_QA_COMPANY_CONTACT_BASELINE company=2 linked_contracts={original.Uses} linked_agreements={original.AgreementUses} journal=0");
 
-            var profile=Path.Combine(Path.GetTempPath(),"gmc-finalqa-company-contact-"+Guid.NewGuid().ToString("N"));
+            var profile=Path.Combine(fresh?Path.GetDirectoryName(markerPath)!:Path.GetTempPath(),"gmc-finalqa-company-contact-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(profile);
             EstimateUiSettings.CheckProfileDirectory=profile;
             Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");
