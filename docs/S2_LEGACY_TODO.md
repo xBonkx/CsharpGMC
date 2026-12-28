@@ -20,3 +20,5 @@ P2 · 28.12.2026: владелец поручил параллельную бе�
 28.12, df96d4bd: S2-02 убран OrdinaryCellMoneyView (нет вызовов, активный точный RootSaleOwner); S2-04 убран EnqueueMaterialNoteAfterSupplier (нет вызовов, действующий EnqueueMaterialInputAfterSupplier). Продукт −6 строк, focused Core PASS. S2-06 активные совместимые ветки сохранены. Родительские задачи открыты.
 
 28.12, e97faacde: S2-03 общий точный native original для fallback Итогов, 1 повторное чтение → 0, +42/−12, Core PASS; [A1984](S1_ACCEPT_A1000.md#s01-accept-a1984) native differential открыт. S2-05 проверены 81 private/local методов, все действующие; удалений нет.
+
+28.12, b6e98ac24: удалены обе недостижимые private перегрузки MaterialsSystemLabel (−6 строк), общая MaterialsProjection.SystemLabels и подготовленная карта сохранены; git grep без ссылок, адресные Core PASS. Остальные активные S2 маршруты открыты.

@@ -260,3 +260,14 @@ Production 7c533dc без изменений. Общая сборка 0 errors/5
 - <a id="s01-accept-a1978"></a>**A1978** - PASS 28.12, build df96d4bd. Перенос расценок: реальный checkbox «Не менять поставщиков» с заполненной ценой, без повторного снимка, No J0, Yes/Undo/Redo/Undo J4, 2222,25→4593→2222,25→4593→2222,25; оба поставщика, факт, движение и full native collateral неизменны. Остальные формы A1966.
 
 - <a id="s01-accept-a1979"></a>**A1979** - PASS 28.12, build df96d4bd. Письма: dirty Recipient + Include B, Subject и manual date через существующий Save: actual routed WPF/SQL, J12/history13, исходный payload и три точных file IDs восстановлены, файлы/связи неизменны, внешние программы/отправки отсутствуют.
+- <a id="s01-accept-a1972"></a>**A1972** — PASS 28.12. Корзина legacy м²: sys на систему (1424/1424 native полей), две sys-семьи в одном разделе, sys_rect, all_rect. Свежие реальные WPF/SQL на e97faacde/b6e98ac24, каждый J2, 48/53 позиций, 20/21 раздел, 1/6 групп; exact raw m2_sys, обе последовательности partial rank, all_rect отдельный home53003 и overall53009; старый корень/корзина отсутствуют. Все заявленные варианты приняты.
+
+- <a id="s01-accept-a1982"></a>**A1982** — PASS 28.12, b6e98ac24. Сотрудники: explicit Pilot opt-in, stale identity J0, реальная кнопка и row menu, собственные Undo/Redo/restore, J6 точных квитанций одной истории; raw people/cars неизменны кроме active, исходное восстановлено, meta.rev0. Штатный default без opt-in неизменён.
+
+- <a id="s01-accept-a1985"></a>**A1985** — PASS 28.12, b6e98ac24. Перенос между объектами price-only в строку без закупки: actual checkbox/ручной выбор, No J0, Yes/own Undo/Redo/Undo J4, 97→4593→97→4593→97; отсутствие закупки/поставщика/движений/выдачи сохранено, 2534/706 native collateral exact, нет generated identity. Batch/два клиента отдельно A1966.
+
+- <a id="s01-accept-a1986"></a>**A1986** — PASS 28.12, b6e98ac24. Теги: actual Save/Undo/Redo/Undo J4, исходное примечание восстановлено, native name/key/rules и 5 связанных договоров неизменны, clean close/meta.rev0. Общий typed inverse/queue/readback без нового writer.
+
+- <a id="s01-accept-a1976"></a>**A1976** — PASS 28.12, b6e98ac24. Excel закупок actual mount/parser/preview/two-value confirm, штатное «Ещё» Save/Undo/Redo/Undo J4, одна сессия; 8 независимых native hashes/16 закупок, все ручные и соседние значения сохранены, склад и перезапись ручного счёта отказ J0. Только OS chooser test bypass, no external shell/meta.rev.
+
+- <a id="s01-accept-a1987"></a>**A1987** — PASS 28.12, b6e98ac24. Письма: реальный checkbox «Скан» + правка реквизитов в общей истории: Save×3, own Undo×3/Redo×3/Undo×3 J12, history13, exact original payload SHA, три file IDs/поля/hash, связи неизменны; release/send0, внешние программы и файлы не открывались.
