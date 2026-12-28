@@ -294,8 +294,7 @@ public partial class EstimateView
         if(ids.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands || ids.Distinct().Count()!=ids.Length)return Refused("members");
         var metadata=Workspace.ReadDocumentMetadata(conn,contract,token,tx);
         if(metadata is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:>0,BaseContractId:null} ||
-            !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
-            SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,token,renameAndOrder:true)!=identity.Owner ||
+            SqlSectionOrderOriginal.ReadRenameOrderIdentityWithGeneratedSlot(conn,tx,contract,token)!=identity.Owner ||
             !SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,metadata,identity.Owner,floor) ||
             metadata.Title!=document.Title || metadata.KindTitle!=document.KindTitle || metadata.KpPhase!=document.KpPhase)return Refused("metadata");
         var rows=new Dictionary<long,SqlEstimateIdentityOriginal.Row>(ids.Length);
@@ -703,8 +702,7 @@ public partial class EstimateView
             (historical ? identity is not null : identity is not {EstimateCells:true} || identity.Nonce!=nonce || identity.Owner!=owner))return null;
         try
         {
-            if(!historical && (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
-                SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,token,renameAndOrder:true)!=owner))return null;
+            if(!historical && SqlSectionOrderOriginal.ReadRenameOrderIdentityWithGeneratedSlot(conn,tx,contract,token)!=owner)return null;
             var metadata=Workspace.ReadDocumentMetadata(conn,contract,token,tx);
             var document=sparse.Document;
             if(metadata is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:>0,BaseContractId:null} ||
@@ -799,8 +797,7 @@ public partial class EstimateView
             identity.Owner!=verified.Financial.Original.Identity || verified.Operands.Count!=verified.Effects.Last.Count) return null;
         try
         {
-            if(!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
-                SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,token,renameAndOrder:true)!=identity.Owner) return null;
+            if(SqlSectionOrderOriginal.ReadRenameOrderIdentityWithGeneratedSlot(conn,tx,contract,token)!=identity.Owner) return null;
             var metadata=Workspace.ReadDocumentMetadata(conn,contract,token,tx);
             var document=sparse.Document;
             if(metadata is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:>0,BaseContractId:null} ||

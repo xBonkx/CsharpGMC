@@ -50,3 +50,13 @@ Native WPF/SQL на пяти независимых свежих копиях, �
 Final selected build 0 errors / 628 warnings / 36.62 s; Core 13306 PASS / 112 inherited FAIL / 8 SKIP (same exact failure names as second shipped baseline, +6 pass), controlled waiting-input-check 3/3 PASS.
 
 Final integration on d86caf2c6: Release 0 errors / 628 warnings / 36.61 s, Core 13306 PASS / 113 FAIL / 8 SKIP, controlled waiting-input-check 3/3 PASS. The extra stale source assertion ScopedSectionCommandsKeepOwnerAcrossEditorMenuAndModalCallbacks reads external ScopedStructure change ac37affc8; its test and all three source blobs are identical in our commit and parent. No source rule was relaxed; baseline remains not green.
+
+## P1: пакет проверочных чтений SQL
+
+На проверочном d93ff22854c25ce2cb2d05a0cc611b34c7135780 выполнен read-only native differential (изолированная ранее восстановленная WorkLabelA4 J4, без replay). Оба исходных SELECT (fixture generated slot probe + exact identity owner) сохранены, выполняются в одном и том же Snapshot; существующие декодеры, обязательные формы результата, защита владельца и NULL, журнал/metadata/cursor unchanged. 12/12 пар, старый маршрут 24 provider roundtrips → новый 12 (2→1 на каждую пару), оба ровно 2 SELECT и 2 rows, совпадение всех typed 1+15 полей/столбцов/NULL/порядка/owner. First use 120.449→113.867мс без контроля cache; по 11 warm медианам 22.140→22.507мс — экономия времени не подтверждена; это доказанное сокращение RPC на 50%, а не снижение локального времени. Полный native граф 16 599 значений, cursor/checkpoint и J4 неизменны, DML/DDL не выполнены, exit0.
+
+**30 подряд, Materials Same — пока не приёмка.** На свежей A native/WPF preflight 30 кандидатов (10 полных групп +20 одиночных, 42 физических roots). Первый ввод действительно принят до release, затем попытка второго далёкого singleton остановилась на not_visible после ScrollIntoView23.44мс без click/first-key/BeginningEdit. 1/2 попытки дошла до commit, не 30/30. Точная J1 + own Undo J2 всё восстановили. Нужен свежий B с точной реализацией viewport и отдельным временем навигации; это не доказанный отказ admission и не оправдание для уменьшения размера теста.
+
+Остаток P0: реальная 30/30 последовательность, label→Work preACK с exact actual catalog rebase, холодные UI phases, естественная блокировка вкладок. P1 дальнейший full-snapshot/Undo и native live RPC trace отдельны.
+
+P1 selected Release 0 errors / 624 warnings / 35.70 s; Core 13319 PASS / 113 inherited FAIL / 8 SKIP, same exact failure names as previously shipped baseline, +13 PASS.
