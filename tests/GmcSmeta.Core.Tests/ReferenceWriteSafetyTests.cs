@@ -445,6 +445,23 @@ public sealed class ReferenceWriteSafetyTests
     }
 
     [Fact]
+    public void TagCreationMandatoryV2IdentityReadDoesNotUseLegacyDynamicFallback()
+    {
+        var app=AppResourceSource.AppDirectory();
+        var db=Path.Combine(app,"..","GmcSmeta.Core","Db");
+        var reader=File.ReadAllText(Path.Combine(db,"SqlTagCreationIdentity.cs"));
+        var writer=File.ReadAllText(Path.Combine(db,"SqlTagUpdateCommand.cs"));
+        Assert.Contains("SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(intent), PayloadBytes, token)",reader);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.ReadPayload(conn",reader);
+        Assert.Contains("requireSlot=new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql",writer);
+        Assert.Contains("SqlTagCreationIdentity.Read(conn,tx,Intent,ct)",writer);
+        using var required=new Microsoft.Data.SqlClient.SqlCommand(SqlWriteGeneratedIds.ReadRequiredPayloadSql);
+        SqlStrictMetaRevGuard.RequireAllowed(required);
+        using var optional=new Microsoft.Data.SqlClient.SqlCommand(SqlWriteGeneratedIds.ReadPayloadSql);
+        Assert.Throws<InvalidOperationException>(()=>SqlStrictMetaRevGuard.RequireAllowed(optional));
+    }
+
+    [Fact]
     public void TagCreationProofIsBoundToExactCommandOwnerAndVersion()
     {
         const string nonce="abcdef0123456789abcdef0123456789";

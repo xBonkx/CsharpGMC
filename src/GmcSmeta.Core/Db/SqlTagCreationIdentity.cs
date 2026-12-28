@@ -47,8 +47,10 @@ internal sealed record SqlTagCreationIdentity(long Id, string Key)
         return IsValidKey(value) ? new(id, value) : null;
     }
 
+    // Creation has already required the installed slot and confirmed its
+    // exact receipt. The v2 ID/key proof must use the static mandatory reader.
     internal static byte[]? Read(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, CancellationToken token) =>
-        SqlWriteGeneratedIds.ReadPayload(conn, tx, intent, PayloadBytes, token);
+        SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(intent), PayloadBytes, token);
 
     private static bool IsValidKey(string key) => key.Length <= KeyLimit && !string.IsNullOrWhiteSpace(key);
 
