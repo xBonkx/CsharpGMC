@@ -53,10 +53,11 @@ public static partial class SqlServerTrash
     // The existing restore joins all three native tables and checks every
     // remapped value after recording its receipt.
     internal static Dictionary<string, object?> CapturePopulatedKpPayload(SqlConnection conn, SqlTransaction tx,
-        long document, long owner, out RetiredTrashRows rows, bool withProcurement = false, bool legacyArea = false)
+        long document, long owner, out RetiredTrashRows rows, bool withProcurement = false, bool legacyArea = false,
+        bool batchOrdinaryDeletionScope = false)
     {
         var dump = BuildContractDump(conn, tx, document, allowStage: false, expectedObjectId: owner,
-            populatedCapture: true, procurementCapture: withProcurement, legacyAreaCapture:legacyArea);
+            populatedCapture: true, procurementCapture: withProcurement, legacyAreaCapture:legacyArea, batchOrdinaryDeletionScope:batchOrdinaryDeletionScope);
         using var shapeTiming=StartupTrace.MeasureOrdinaryKpTrashDetail("payload_retired_shape");
         var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
         rows = RequirePopulatedKpPayload(snapshot, document, owner, withProcurement,legacyArea:legacyArea);

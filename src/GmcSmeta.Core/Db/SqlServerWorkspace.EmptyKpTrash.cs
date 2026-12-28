@@ -135,9 +135,13 @@ public static partial class SqlServerWorkspace
                 return Capture(conn,tx,checkpoint.Cursor,document,owner,forWrite:false,ct,populated,procurement,legacyArea).Original;
             },token);
 
+        internal static bool UseOrdinaryPopulatedScopeBatch(bool populated, bool procurement, bool legacyArea, bool procurementReduction) =>
+            populated && !procurement && !legacyArea && !procurementReduction;
+
         private static (Original Original, Dictionary<string, object?> Dump) Capture(SqlConnection conn,
             SqlTransaction tx, SqlWriteFeedCursor cursor, long document, long owner, bool forWrite,
-            CancellationToken token, bool populated = false, bool procurement = false, bool legacyArea = false)
+            CancellationToken token, bool populated = false, bool procurement = false, bool legacyArea = false,
+            bool procurementReduction = false)
         {
             string Phase(string stage)=>"live_ui_kp_trash_"+(forWrite?"write_":"capture_")+stage;
             var step="native_shape";
@@ -163,7 +167,8 @@ public static partial class SqlServerWorkspace
                 step="payload";
                 Dictionary<string,object?> dump;
                 using(StartupTrace.LiveMeasure(Phase(step)))
-                    dump = populated ? SqlServerTrash.CapturePopulatedKpPayload(conn,tx,document,owner,out tree,procurement,legacyArea) :
+                    dump = populated ? SqlServerTrash.CapturePopulatedKpPayload(conn,tx,document,owner,out tree,procurement,legacyArea,
+                        batchOrdinaryDeletionScope:UseOrdinaryPopulatedScopeBatch(populated,procurement,legacyArea,procurementReduction)) :
                         SqlServerTrash.CaptureEmptyKpPayload(conn, tx, document, owner);
                 step="tree_edges";
                 if (tree is not null)
@@ -495,7 +500,9 @@ public static partial class SqlServerWorkspace
                     SqlKpCopyUndoSql.RemoveOwnedProcurement(conn,tx,original.Id,Ids("systems"),Ids("positions"),Ids("procurement"));
                     var withoutProcurement=new Dictionary<string,object?>(before.Dump)
                     { ["procurement"]=new List<Dictionary<string,object?>>() };
-                    var reduced=Capture(conn,tx,original.Cursor,original.Id,original.ObjectId,forWrite:true,default,populated:true).Original;
+                    // The protected procurement move remains on its original transport,
+                    // including this reduced (no-procurement) recapture.
+                    var reduced=Capture(conn,tx,original.Cursor,original.Id,original.ObjectId,forWrite:true,default,populated:true,procurementReduction:true).Original;
                     if (reduced != (original with {ProcurementCount=0,Digest=SqlServerTrash.EmptyKpPayloadDigest(withoutProcurement)}))
                         throw new SqlWriteDependencyException("При удалении закупок изменились сохраняемые данные КП.");
                 }

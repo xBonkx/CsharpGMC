@@ -169,23 +169,15 @@ public static partial class SqlServerWorkspace
         return ids.ToArray();
     }
 
-    internal static void RequireDeletionScope(SqlConnection conn, SqlTransaction tx, long id,
-        bool wholeObject, long? expectedObjectId = null, bool typedDependency = false)
+    // The entire ordinary-populated packet uses the exact same root and
+    // incoming relation predicates as the established six-command route.
+    internal static (string Root, string[] Checks) DeletionScopeStatements(bool wholeObject)
     {
-        InvalidOperationException Dependency(string message) => typedDependency ?
-            new SqlWriteDependencyException(message) : new InvalidOperationException(message);
         var root = wholeObject
             ? "SELECT COUNT_BIG(*) FROM dbo.objects WHERE id=@id AND archived=0"
             : "SELECT COUNT_BIG(*) FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id " +
               "WHERE c.id=@id AND o.archived=0 AND c.locked=0 AND c.stage_of IS NULL AND ISNULL(c.stage_rest,0)=0 " +
               "AND (@object IS NULL OR c.object_id=@object)";
-        using (var cmd = new SqlCommand(root, conn, tx))
-        {
-            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            if (!wholeObject) cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = (object?)expectedObjectId ?? DBNull.Value;
-            if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != 1)
-                throw Dependency("Карточка архивная, документ заблокирован, является этапом или не принадлежит выбранной карточке.");
-        }
 
         // These inbound references are not part of a standalone trash snapshot.
         // Reject them even if a future SQL FK uses SET NULL or CASCADE.
@@ -201,12 +193,68 @@ public static partial class SqlServerWorkspace
             $"SELECT 1 FROM dbo.positions WHERE id NOT IN ({positions}) AND (parent_id IN ({positions}) OR stage_src IN ({positions}))",
             $"SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id NOT IN ({contracts}) AND al.position_id IN ({positions})"
         };
+        return (root, checks);
+    }
+
+    internal static string OrdinaryPopulatedDeletionScopeBatchSql()
+    {
+        var (root, checks) = DeletionScopeStatements(wholeObject: false);
+        // Separate IF statements in a single batch preserve the ordered
+        // early-stop: no later relation is read after a failed earlier one.
+        // Only a local scalar is assigned; no native rows or temp objects.
+        return "DECLARE @scope_result int=0;\nIF (" + root + ")<>1 BEGIN SET @scope_result=1; END\n" +
+            string.Concat(checks.Select(check => "ELSE IF EXISTS(" + check + ") BEGIN SET @scope_result=2; END\n")) +
+            "SELECT @scope_result;";
+    }
+
+    internal static void RequireDeletionScope(SqlConnection conn, SqlTransaction tx, long id,
+        bool wholeObject, long? expectedObjectId = null, bool typedDependency = false, bool batchOrdinaryPopulated = false)
+    {
+        InvalidOperationException Dependency(string message) => typedDependency ?
+            new SqlWriteDependencyException(message) : new InvalidOperationException(message);
+        const string rootError = "Карточка архивная, документ заблокирован, является этапом или не принадлежит выбранной карточке.";
+        const string linkError = "Есть ссылки из других документов. Удаление без потери связей невозможно.";
+        if (batchOrdinaryPopulated)
+        {
+            // Same admitted transaction and exact owner. Other calls retain
+            // the existing per-predicate queries and exception timing.
+            if (wholeObject || id<=0 || expectedObjectId is not > 0 || !typedDependency ||
+                !ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted))
+                throw new SqlWriteDependencyException("Ordinary populated deletion scope requires the admitted owner and transaction.");
+            using var batch = new SqlCommand(OrdinaryPopulatedDeletionScopeBatchSql(), conn, tx);
+            batch.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+            batch.Parameters.Add("@object", SqlDbType.BigInt).Value = expectedObjectId.Value;
+            // Exactly one result from the closed batch, not a row with
+            // missing/unexpected status. Keep the provider's default timeout.
+            using var reader = batch.ExecuteReader();
+            if (reader.FieldCount != 1 || !reader.Read())
+                throw new InvalidDataException("Invalid ordinary populated deletion scope result.");
+            var status = SqlInteger.ReadInt64(reader, 0);
+            if (reader.Read() || reader.NextResult())
+                throw new InvalidDataException("Invalid ordinary populated deletion scope result.");
+            switch (status)
+            {
+                case 0: return;
+                case 1: throw Dependency(rootError);
+                case 2: throw Dependency(linkError);
+                default: throw new InvalidDataException("Invalid ordinary populated deletion scope result.");
+            }
+        }
+        var (root, checks) = DeletionScopeStatements(wholeObject);
+        using (var cmd = new SqlCommand(root, conn, tx))
+        {
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+            if (!wholeObject) cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = (object?)expectedObjectId ?? DBNull.Value;
+            if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != 1)
+                throw Dependency(rootError);
+        }
+
         foreach (var check in checks)
         {
             using var cmd = new SqlCommand("SELECT CASE WHEN EXISTS(" + check + ") THEN 1 ELSE 0 END", conn, tx);
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             if (checked((int)SqlInteger.RequireInt64(cmd.ExecuteScalar())) != 0)
-                throw Dependency("Есть ссылки из других документов. Удаление без потери связей невозможно.");
+                throw Dependency(linkError);
         }
     }
 

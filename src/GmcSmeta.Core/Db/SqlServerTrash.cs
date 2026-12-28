@@ -216,12 +216,15 @@ public static partial class SqlServerTrash
     private static Dictionary<string, object?> BuildContractDump(SqlConnection conn, SqlTransaction tx,
         long contractId, bool allowStage, long? expectedObjectId, bool checkExternal = true,
         bool allowStageAgreement = false, string? emptyRestSource = null, bool populatedCapture = false,
-        bool procurementCapture = false, bool legacyAreaCapture = false)
+        bool procurementCapture = false, bool legacyAreaCapture = false, bool batchOrdinaryDeletionScope = false)
     {
+        if (batchOrdinaryDeletionScope && (allowStage || expectedObjectId is not > 0 || !populatedCapture ||
+            procurementCapture || legacyAreaCapture || allowStageAgreement || emptyRestSource is not null))
+            throw new SqlWriteDependencyException("Ordinary populated deletion scope requires a standalone document.");
         if (!allowStage)
             using (StartupTrace.MeasureOrdinaryKpTrashDetail("payload_deletion_scope"))
                 SqlServerWorkspace.RequireDeletionScope(conn, tx, contractId, wholeObject: false,
-                    expectedObjectId: expectedObjectId, typedDependency: populatedCapture);
+                    expectedObjectId: expectedObjectId, typedDependency: populatedCapture, batchOrdinaryPopulated:batchOrdinaryDeletionScope);
         using var dumpTiming=StartupTrace.MeasureOrdinaryKpTrashDetail("payload_dump_tables");
         var dump = DumpContracts(conn, tx, new List<long> { contractId });
         dumpTiming?.Dispose();
