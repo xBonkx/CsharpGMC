@@ -237,7 +237,8 @@ public sealed class SqlNoteWriteBaseline
     internal SqlNoteWriteBaseline WithConfirmedRootIdentity(SqlEstimateIdentityOriginal.Row before,SqlEstimateIdentityOriginal.Row terminal,bool companyFinancialRoot=false)
     {
         if(!Schema32Fixture || companyFinancialRoot && !IsIndependentCompanyRootText || EstimateScalarOnly && !companyFinancialRoot && (Field!="note" || NoteOwner is not {Schema32Fixture:true,Kind:"kp",CompanyId:null,Locked:false,StageOf:null,AgreementId:null,BaseContractId:null,AnnexNumber:""}) ||
-            ComponentNumeric || ParentId is not null || StageSourceId is not null || Field is not ("note" or "cost_note") || !Name.Equals(before.Name) || !Unit.Equals(before.Unit) || !CatalogId.Equals(before.Catalog) ||
+            ComponentNumeric || ParentId is not null || StageSourceId is not null ||
+            Field is not ("note" or "cost_note") && !(companyFinancialRoot && IsIndependentCompanyRootColor) || !Name.Equals(before.Name) || !Unit.Equals(before.Unit) || !CatalogId.Equals(before.Catalog) ||
             PositionId!=before.Id || SystemId!=before.System || before.Parent is not null || before.StageSource is not null ||
             before.SourceOwner is not null || (before with {Name=terminal.Name,Unit=terminal.Unit,Catalog=terminal.Catalog})!=terminal)
             throw new SqlWriteDependencyException("Exact confirmed root identity required.");

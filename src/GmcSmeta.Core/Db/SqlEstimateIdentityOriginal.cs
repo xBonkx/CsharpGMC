@@ -165,6 +165,24 @@ internal sealed class SqlEstimateIdentityOriginal
         return changes.All(c=>Rows[c.Native.Id]==c.Native)?this:new(this,changes.Select(c=>c.Native));
     }
 
+    // Label-only sparse readback keeps all native fields except the own
+    // text and generated catalog artifact. Retain the immutable parent map.
+    internal SqlEstimateIdentityOriginal? AfterOwnFinancialRootLabels(
+        IReadOnlyList<(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)> writes,
+        IReadOnlyDictionary<long,Row> actual,Guid session)
+    {
+        if(writes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || actual.Count!=writes.Count)return null;
+        var rows=new List<Row>(writes.Count);var ids=new HashSet<long>();
+        foreach(var (command,receipt) in writes)
+        {
+            if(command.CompanyFinancialRootTextAfter(this,receipt,session) is not {} expected ||
+                !ids.Add(expected.Id) || !actual.TryGetValue(expected.Id,out var row) || row!=expected ||
+                !OwnCompanyLeaf(Nonce,Owner,row) || row is not {SourceOwner:null,Manual.Value:null} || Summary(row))return null;
+            rows.Add(row);
+        }
+        return new(this,rows);
+    }
+
     // The addressed linked sale verifier has already proved the exact native
     // price and raw-map receipt (including its own inverse). Advance only that
     // map in the retained identity; every other physical row field must agree

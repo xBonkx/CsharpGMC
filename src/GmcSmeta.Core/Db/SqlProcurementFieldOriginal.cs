@@ -395,6 +395,14 @@ public sealed class SqlProcurementFieldOriginal
         yield return new(Target("position_id"), SqlWriteValue.From(PositionId));
     }
 
+    // Rebase the existing supplier/fact witness after an exact native label
+    // receipt. Procurement identity and every other dependency stay unchanged.
+    internal SqlProcurementFieldOriginal WithConfirmedRootIdentity(SqlEstimateIdentityOriginal.Row before,
+        SqlEstimateIdentityOriginal.Row terminal) =>
+        new(Identity.WithConfirmedRootIdentity(before,terminal),ProcurementId,Field,Value,Companion,SupplierName,
+            LegalOwner,NativeParentId,LegalOutOfKp,LegalBase,materialSupplier,DocumentLocked,DocumentLockedBy,DocumentLockedAt)
+            {MaterialCompanyId=MaterialCompanyId};
+
     internal SqlProcurementFieldOriginal WithConfirmed(SqlWriteValue value, SqlWriteValue? companion, string? supplierName = null) =>
         new(Identity, ProcurementId, Field, value, companion, supplierName, LegalOwner, NativeParentId, LegalOutOfKp, LegalBase,
             materialSupplier: materialSupplier,

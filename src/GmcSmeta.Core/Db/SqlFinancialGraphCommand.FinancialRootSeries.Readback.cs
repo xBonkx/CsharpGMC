@@ -535,20 +535,109 @@ internal sealed partial class SqlFinancialGraphCommand
         }
         foreach(var (receipt,after) in texts)
         {
-            var id=after.Id;
-            if(!observed.Rows.TryGetValue(id,out var native) || native!=after || observed.HasChildren(id) ||
-                !series.Operands.TryGetValue(id,out var prior) || !operands.TryGetValue(id,out var actual))return null;
+            if(!MatchesFinancialRootIdentityLabelOperand(source,observed,current,series,after,operands))return null;
             try
             {
-                var old=source.Rows[id];
-                var rebased=RebaseOperandIdentity(prior,old,after);
-                if(!SameFinancialRootOperands(rebased,actual,allowAdditionalQuantity:true,allowAdditionalWork:true) || !AddressedFinancialRoot.MatchesGraph(current,actual))return null;
                 var delta=receipt.Changes[0];
                 graph=graph.ProjectCell(new(delta.Target,delta.Before,delta.After));
             }
             catch(Exception ex) when(ex is ArgumentException or SqlWriteDependencyException or InvalidDataException or OverflowException){return null;}
         }
         return SqlLinkedFinancialGraph.Same(graph,current.Graph)?operations:null;
+    }
+
+    // The complete reader and the addressed label-only reader use the same
+    // native row/operand postimage check. Only the text and actual generated
+    // catalog identity may differ; raw monetary inputs absolutely must not.
+    private static bool MatchesFinancialRootIdentityLabelOperand(SqlEstimateIdentityOriginal source,SqlEstimateIdentityOriginal observed,
+        SqlFinancialGraphOriginal terminal,FinancialRootSeries series,SqlEstimateIdentityOriginal.Row after,
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,bool requireWorkPrice=false)
+    {
+        var id=after.Id;
+        if(!observed.Rows.TryGetValue(id,out var native) || native!=after || observed.HasChildren(id) ||
+            !source.Rows.TryGetValue(id,out var old) || !series.Operands.TryGetValue(id,out var prior) ||
+            !operands.TryGetValue(id,out var actual))return false;
+        try
+        {
+            var rebased=RebaseOperandIdentity(prior,old,after);
+            return SameFinancialRootOperands(rebased,actual,allowAdditionalQuantity:true,allowAdditionalWork:true,requireWorkPrice:requireWorkPrice) &&
+                AddressedFinancialRoot.MatchesGraph(terminal,actual);
+        }
+        catch(Exception ex) when(ex is ArgumentException or SqlWriteDependencyException or InvalidDataException or OverflowException){return false;}
+    }
+
+    internal sealed record FinancialIdentityLabelsRead(SqlFinancialGraphOriginal Original,SqlEstimateIdentityOriginal Identity,
+        FinancialRootSeries Roots,IReadOnlySet<Guid> Operations,SqlFinancialGraphOriginal ParentOriginal,FinancialRootSeries ParentRoots);
+
+    // Label-only windows do not require a second whole financial graph.
+    // Exact ordered own feed and persisted catalog artifacts, current native
+    // rows/operands and the existing terms/range checks jointly authorize a
+    // bounded projection. Materials/Summary and parent can share that graph.
+    internal static FinancialIdentityLabelsRead? AfterOwnFinancialRootIdentityLabels(SqlFinancialGraphOriginal displayed,
+        FinancialRootSeries series,SqlEstimateIdentityOriginal source,IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> window,
+        IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row> actualRows,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,
+        Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,
+        Func<SqlEstimateIdentityOriginal,(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)[],SqlFinancialGraphOriginal,IReadOnlySet<Guid>> persistedText,
+        Func<SqlLinkedFinancialGraph.Snapshot,bool> termsCurrent,Func<IReadOnlyList<(long Position,long? Procurement)>,bool> currentRoots,
+        SqlFinancialGraphOriginal? parentOriginal=null,FinancialRootSeries? parentSeries=null)
+    {
+        if(session==Guid.Empty || window.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+            actualRows.Count!=window.Count || operands.Count!=window.Count || displayed.Identity!=source.Owner ||
+            displayed.FixtureNonce!=source.Nonce || !source.EstimateCells || !IsIndependentCompanyQuantityOwner(displayed.Identity) ||
+            displayed.SummaryLink is not null || displayed.Graph.HasOtherContract ||
+            floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch || (parentOriginal is null)!=(parentSeries is null))return null;
+        var writes=new List<(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)>(window.Count);
+        var ids=new HashSet<long>();var operations=new HashSet<Guid>();
+        var graph=displayed.Graph;
+        foreach(var (adapter,receipt) in window)
+        {
+            if(adapter is not SqlEstimateIdentityCommand command ||
+                receipt.Changes is not [{Target:{Entity:SqlWriteEntity.Position,Field:"name" or "unit"}} delta] ||
+                delta.Before.Equals(delta.After) || !ids.Add(delta.Target.Id) || !operations.Add(receipt.OperationId) ||
+                !series.MatchesIdentityOriginal(displayed,source,delta.Target.Id,delta.Target.Field) ||
+                !series.MatchesIdentityCommandRole(displayed,delta.Target.Id,command) ||
+                !graph.Cells.TryGetValue(delta.Target,out var before) || !before.Equals(delta.Before))return null;
+            writes.Add((command,receipt));
+            graph=graph.ProjectCell(new(delta.Target,delta.Before,delta.After));
+        }
+        if(!OwnPage(floor,page,cursor,[],window.Select(w=>w.Receipt).ToArray(),
+                identityTexts:writes.Select(w=>w.Receipt).ToArray()) ||
+            source.AfterOwnFinancialRootLabels(writes,actualRows,session) is not {} identity)return null;
+        var terminal=displayed with {Graph=graph};
+        var roots=series.AdvanceOwnIdentityLabels(displayed,terminal,source,identity,writes,operands,session);
+        if(roots is null)return null;
+        var parentTerminal=terminal;var parentRoots=roots;
+        if(parentOriginal is not null && (!ReferenceEquals(parentOriginal,displayed) || !ReferenceEquals(parentSeries,series)))
+        {
+            if(parentOriginal.Identity!=displayed.Identity || parentOriginal.FixtureNonce!=displayed.FixtureNonce ||
+                parentOriginal.SummaryLink is not null || parentOriginal.Graph.HasOtherContract ||
+                !SqlLinkedFinancialGraph.Same(parentOriginal.Graph,displayed.Graph))return null;
+            parentTerminal=parentOriginal with {Graph=graph};
+            parentRoots=parentSeries!.AdvanceOwnIdentityLabels(parentOriginal,parentTerminal,source,identity,writes,operands,session);
+            if(parentRoots is null)return null;
+        }
+        var selected=ids.Select(id=>(Position:id,Procurement:operands[id].ProcurementId)).ToArray();
+        return persistedText(identity,writes.ToArray(),terminal).SetEquals(operations) &&
+            termsCurrent(terminal.Graph) && currentRoots(selected)
+            ? new(terminal,identity,roots,operations,parentTerminal,parentRoots):null;
+    }
+
+    internal static FinancialIdentityLabelsRead? ReadOwnFinancialRootIdentityLabels(SqlConnection conn,SqlTransaction tx,
+        SqlFinancialGraphOriginal displayed,FinancialRootSeries series,SqlEstimateIdentityOriginal source,
+        IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> window,
+        IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row> actualRows,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,
+        Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CancellationToken token,
+        SqlFinancialGraphOriginal? parentOriginal=null,FinancialRootSeries? parentSeries=null)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        try
+        {
+            return AfterOwnFinancialRootIdentityLabels(displayed,series,source,window,actualRows,operands,session,floor,page,cursor,
+                (identity,writes,terminal)=>SqlEstimateIdentityCommand.VerifyRootTextBatch(conn,tx,identity,writes,token,terminal),
+                graph=>CurrentFinancialRootTerms(conn,tx,graph,token),
+                roots=>RequireCurrentFinancialRootRanges(conn,tx,displayed,operands,roots,token),parentOriginal,parentSeries);
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException){return null;}
     }
 
     internal static IReadOnlySet<Guid>? ReadFinancialRootIdentitySeries(SqlConnection conn,SqlTransaction tx,

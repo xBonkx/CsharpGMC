@@ -99,7 +99,7 @@ public partial class EstimateView
         !identity.HasChildren(id) && !SqlEstimateIdentityOriginal.Summary(native) &&
         basis.FinancialRoots!.CanReserve(basis.Original,id,field) &&
         SameFinancialRootNativeParent(basis,id,field is "work_cost" or "work_sell") &&
-        CompanyRowAvailable(id,mode,addressed:false,financialRoot:FinancialRootCommandBasis(basis));
+        CompanyRowAvailable(id,mode,addressed:false,financialRoot:FinancialRootCommandBasis(basis),financialField:field);
 
     // Materials and its parent may be separate Snapshot transactions. A
     // matching watermark alone never substitutes a different native operand.
@@ -276,6 +276,10 @@ public partial class EstimateView
     }
 
     private bool FinancialRootNoteAvailable(long id,string mode,ScopedFinancialBasis basis,SqlNoteWriteBaseline note) =>
+        FinancialRootNoteNativeAvailable(id,mode,basis,note) &&
+        CompanyRowAvailable(id,mode,addressed:false,financialRoot:basis,financialField:note.Field);
+
+    private bool FinancialRootNoteNativeAvailable(long id,string mode,ScopedFinancialBasis basis,SqlNoteWriteBaseline note) =>
         _visibleEstimateMode==mode && FinancialRootBasisCurrent(basis,mode) && _financialRootPassive is null &&
         _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true &&
         (mode=="estimate" && (note.Field=="note" || note.IsIndependentCompanyRootColor) ||
@@ -290,8 +294,7 @@ public partial class EstimateView
         _scopedEstimateIdentity is {} identity && identity.Rows.TryGetValue(id,out var native) &&
         native is {Parent:null,StageSource:null,SourceOwner:null,Outside:false} && !identity.HasChildren(id) &&
         !SqlEstimateIdentityOriginal.Summary(native) && native.Catalog.Equals(note.CatalogId) &&
-        native.Name.Equals(note.Name) && native.Unit.Equals(note.Unit) &&
-        CompanyRowAvailable(id,mode,addressed:false,financialRoot:basis);
+        native.Name.Equals(note.Name) && native.Unit.Equals(note.Unit);
 
     private bool FinancialRootNoteEditorReady(EditableEstimateRow row,out ScopedFinancialBasis? basis,out SqlNoteWriteBaseline? note)
     {
@@ -306,6 +309,12 @@ public partial class EstimateView
     }
 
     private bool FinancialRootIdentityAvailable(long id,string mode,ScopedFinancialBasis basis,SqlEstimateIdentityOriginal source,string field) =>
+        FinancialRootIdentityNativeAvailable(id,mode,basis,source,field) &&
+        CompanyRowAvailable(id,mode,addressed:false,financialRoot:basis,financialField:field);
+
+    // Shared typed source/scope proof for ordinary editor admission and an
+    // active owned read. Do not recurse through queue availability here.
+    private bool FinancialRootIdentityNativeAvailable(long id,string mode,ScopedFinancialBasis basis,SqlEstimateIdentityOriginal source,string field) =>
         _visibleEstimateMode==mode && FinancialRootBasisCurrent(basis,mode) && _financialRootPassive is null &&
         ReferenceEquals(source,_scopedEstimateIdentity) && _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true &&
         (mode=="estimate" || mode=="materials" && _materialsFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true ||
@@ -319,8 +328,7 @@ public partial class EstimateView
                 OwnFinancialRootReceipt(held,first,recorded:true,out var own) && OwnFinancialRootText(held,first,own!)):
                 basis.FinancialRoots!.CanReserveIndependentIdentity(basis.Original,source,id,field,reservations))) &&
         basis.FinancialRoots!.MatchesIdentityOriginal(basis.Original,source,id,field) &&
-        SameFinancialRootNativeParent(basis,id,exactAbsentProcurement:basis.FinancialRoots.Operands[id].ProcurementId is null) &&
-        CompanyRowAvailable(id,mode,addressed:false,financialRoot:basis);
+        SameFinancialRootNativeParent(basis,id,exactAbsentProcurement:basis.FinancialRoots.Operands[id].ProcurementId is null);
 
     private bool FinancialRootIdentityEditorReady(EditableEstimateRow row,string field,out ScopedFinancialBasis? basis,out SqlEstimateIdentityOriginal? source)
     {
@@ -1029,24 +1037,38 @@ public partial class EstimateView
                 ReferenceEquals(p.Value.Adapter,held.Adapter) && ReferenceEquals(p.Value.Receipt,held.Receipt));
     }
 
-    private bool CanBeginFinancialRootReadback(ScopedCellBurst burst,long id,string mode) =>
-        burst.FinancialRootBasis is {} basis &&
-        (FinancialRootBasisCurrent(basis,mode) ||
-            _financialRootPassive is {Active:true,Target.Basis:{} target} cross && ReferenceEquals(cross.Burst,burst) &&
-            cross.Target.Mode==mode &&
-            (CrossFinancialRootTargetAvailable(target,id,"price") ||
-                CrossFinancialRootTargetAvailable(target,id,"purchase_price") ||
-                CrossFinancialRootTargetAvailable(target,id,"qty") ||
-                CrossFinancialRootTargetAvailable(target,id,"work_cost") ||
-                CrossFinancialRootTargetAvailable(target,id,"work_sell"))) &&
-        FinancialRootReservationSlot(burst,id) &&
-        (basis.FinancialRoots!.CanReserve(basis.Original,id,"price") ||
-            basis.FinancialRoots.CanReserve(basis.Original,id,"purchase_price") || basis.FinancialRoots.CanReserve(basis.Original,id,"qty") ||
-            mode=="estimate" && basis.FinancialRoots.CanReserve(basis.Original,id,"work_price") ||
-            mode=="summary" && (basis.FinancialRoots.CanReserve(basis.Original,id,"work_cost") ||
-                basis.FinancialRoots.CanReserve(basis.Original,id,"work_sell"))) &&
-        _inputReadback is {} lease && lease.Mode==mode && ReferenceEquals(lease.Burst,burst) &&
-        lease.Count==FinancialRootSlotCount(burst) && InputVisitCurrent(lease) && CanContinueInputReadback(lease.Request,lease.Read,burst);
+    // Readback continuation belongs to the exact field being opened, not any
+    // numeric capability of the row. Labels use their existing native text
+    // proof, including absence/fact, owner and same-root receipt exceptions.
+    private bool CanBeginFinancialRootReadback(ScopedCellBurst burst,long id,string mode,string? field,InputReadback? checkedLease=null)
+    {
+        if(field is null || burst.FinancialRootBasis is not {} basis ||
+            !FinancialRootReservationSlot(burst,id) || _inputReadback is not {} lease || lease.Mode!=mode ||
+            !ReferenceEquals(lease.Burst,burst) || lease.Count!=FinancialRootSlotCount(burst) || !InputVisitCurrent(lease))return false;
+        bool role;
+        if(field is "name" or "unit")
+            role=_scopedEstimateIdentity is {} source && FinancialRootIdentityNativeAvailable(id,mode,basis,source,field);
+        else if(field is "note" or "cost_note" or "cost_color")
+        {
+            var note=field switch
+            {
+                "note" when mode=="estimate"=>_scopedCells?.Notes.GetValueOrDefault(id),
+                "cost_note" when mode=="materials"=>_scopedMaterialsCells?.AdditionalText.GetValueOrDefault((id,field)),
+                "cost_color" when mode=="estimate"=>_scopedCells?.AdditionalText.GetValueOrDefault((id,field)),
+                _=>null
+            };
+            role=note is not null && note.Field==field && FinancialRootNoteNativeAvailable(id,mode,basis,note);
+        }
+        else role=(field is "price" or "purchase_price" or "qty" ||
+                mode=="estimate" && field=="work_price" || mode=="summary" && field is ("work_cost" or "work_sell")) &&
+            (FinancialRootBasisCurrent(basis,mode) ||
+                _financialRootPassive is {Active:true,Target.Basis:{} target} cross && ReferenceEquals(cross.Burst,burst) &&
+                cross.Target.Mode==mode && CrossFinancialRootTargetAvailable(target,id,field)) &&
+            basis.FinancialRoots!.CanReserve(basis.Original,id,field);
+        // TryContinue already revalidated this precise lease on the same
+        // Dispatcher turn. Do not fold the entire confirmed prefix twice.
+        return role && (ReferenceEquals(checkedLease,lease) || CanContinueInputReadback(lease.Request,lease.Read,burst));
+    }
 
     private bool CanAppendFinancialRootInputs(ScopedCellBurst burst,SqlWritePreparedCommand next,long id,string field)
     {

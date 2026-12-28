@@ -425,6 +425,7 @@ public partial class EstimateView
             CompanyScalarSparse? companySparse=null;
             AddressedCostReadback? addressedCost=null;
             OwnFinancialRootRead? financialRootRead=null;
+            OwnFinancialRootLabelRead? financialLabelRead=null;
             OwnLinkedSaleRead? linkedSaleRead=null;
             if(document is null && checkWorkHistory && capturedWorkHistory is {} history &&
                 !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=history.Parent.Cursor.Version &&
@@ -488,8 +489,22 @@ public partial class EstimateView
                 checkpoint.Window is {} rootPage)
             {
                 if(traceRequiredNative)StartupTrace.Mark("p0_native_root_verify_start");
-                financialRootRead=ReadOwnFinancialRootReadback(conn,tx,nonce,_contractId,rootFloor,rootPage,cursor,
-                    rootRead,rootBasis,literalSession,ct);
+                if(rootRead.Writes.Length!=0 && rootRead.Writes.All(w=>w.Adapter is SqlEstimateIdentityCommand))
+                {
+                    financialLabelRead=TryReadOwnFinancialRootLabels(conn,tx,nonce,_contractId,rootFloor,rootPage,cursor,
+                        rootRead,displayedIdentity,rootBasis,literalSession,ct);
+                    if(traceRequiredNative)StartupTrace.Mark(financialLabelRead is null?"p0_native_root_labels_refused":"p0_native_root_labels_exact");
+                    if(financialLabelRead is {} labels)
+                    {
+                        companySparse=labels.Sparse;document=companySparse.Document;metadata=companySparse.Metadata;sparseCells=labels.Cells;
+                        addressedCost=PrepareAddressedCostLabelRead(capturedCost,labels,enabled,ct,conn,tx);
+                        StartupTrace.Mark("estimate_scoped_financial_root_label_sparse");
+                    }
+                }
+                else
+                {
+                    financialRootRead=ReadOwnFinancialRootReadback(conn,tx,nonce,_contractId,rootFloor,rootPage,cursor,
+                        rootRead,rootBasis,literalSession,ct);
                 if(traceRequiredNative)StartupTrace.Mark(financialRootRead is null?"p0_native_root_verify_refused":"p0_native_root_verify_exact");
                 if(financialRootRead is {} verified && TryProjectOwnFinancialRootRead(conn,tx,nonce,_contractId,rootFloor,cursor,
                     rootRead,displayedIdentity,rootBasis,verified,ct) is {} projected)
@@ -502,6 +517,7 @@ public partial class EstimateView
                     StartupTrace.Mark("estimate_scoped_financial_root_series_sparse");
                 }
                 else if(traceRequiredNative)StartupTrace.Mark("p0_native_root_projection_refused");
+                }
             }
             bool addressedHistory=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsAddressedPurchase:true} historyAdapter} priorHistory &&
                 sparse?.Writes is [(var historyWrite,var historyReceipt)] && ReferenceEquals(historyWrite,historyAdapter) && ReferenceEquals(historyReceipt,priorHistory.Receipt);
@@ -1285,7 +1301,16 @@ public partial class EstimateView
                 // only the native proof covering the entire ordered FIFO can
                 // acknowledge this new root lane at the same cursor.
                 identityBurstProof=null;
-                if(financialRootRead is {} exactRoot && !checkpoint.HistoryLost &&
+                if(financialLabelRead is {} exactLabels && ReferenceEquals(companySparse,exactLabels.Sparse) && !checkpoint.HistoryLost &&
+                    financialBasis is {} labelTerminal && ReferenceEquals(labelTerminal.Cursor,cursor) &&
+                    ReferenceEquals(labelTerminal.Original.Graph,exactLabels.Native.ParentOriginal.Graph) &&
+                    ReferenceEquals(identityCells,exactLabels.Native.Identity) && financialRead.Writes.All(w=>w.Adapter is SqlEstimateIdentityCommand) &&
+                    companyGraphs.Length==0 && exactLabels.Native.Operations.SetEquals(financialRead.Writes.Select(w=>w.Receipt.OperationId)))
+                {
+                    identityBurstProof=exactLabels.Native.Operations;
+                    StartupTrace.Mark("estimate_scoped_financial_root_label_exact");
+                }
+                else if(financialRootRead is {} exactRoot && !checkpoint.HistoryLost &&
                     financialBasis is {} terminalRoot && ReferenceEquals(terminalRoot.Cursor,cursor) &&
                     MatchesFinancialRootTerminalReceipts(financialRead.Writes,companyGraphs) &&
                     exactRoot.Operations.SetEquals(financialRead.Writes.Select(w=>w.Receipt.OperationId)) &&

@@ -10,7 +10,7 @@ public partial class EstimateView
     private bool CompanyQuantityAvailable(long id,string mode)=>CompanyRowAvailable(id,mode,addressed:false);
     private bool CompanyRowAvailable(long id, string mode,bool addressed,
         SqlFinancialGraphCommand.LinkedLiteralPriceSeries? linkedPrice=null, ScopedFinancialBasis? financialRoot=null,
-        SqlEstimateIdentityCommand.LinkedQuantitySeries? linkedQty=null) =>
+        SqlEstimateIdentityCommand.LinkedQuantitySeries? linkedQty=null,string? financialField=null) =>
         (addressed || linkedPrice is not null || linkedQty is not null ? !_inlineStagesOn && _doc is { Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null } &&
             _estimate is { Locked:false } : OrdinaryEstimateMoneyOwner) && _estimate is { } document && _visibleEstimateMode == mode &&
         (_scopedCellBurst is null ? ScopedEstimateReady(document) :
@@ -25,7 +25,7 @@ public partial class EstimateView
             (ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode) ||
                 addressed && CanBeginAddressedPurchaseReadback(burst,id,mode) ||
                 linkedPrice?.RootOnlyPrice==true && CanBeginLinkedPriceReadback(burst,id,mode) ||
-                financialRoot is not null && CanBeginFinancialRootReadback(burst,id,mode)));
+                financialRoot is not null && CanBeginFinancialRootReadback(burst,id,mode,financialField)));
 
     private bool CompanyEstimateQuantity(EditableEstimateRow row) =>
         !row.IsGroup && !row.IsSub && !row.IsAreaSummary && !row.OutOfKp &&
@@ -142,7 +142,7 @@ public partial class EstimateView
         var commandBasis=financialRoot ? FinancialRootCommandBasis(basis!) : basis;
         var cross=financialRoot && !ReferenceEquals(commandBasis,basis) ? _financialRootPassive : null;
         SqlWriteChange? linkedPriceAmount=null;
-        if (!CompanyRowAvailable(id,mode,addressedLane,linkedPrice,financialRoot ? commandBasis : null,linkedQty) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
+        if (!CompanyRowAvailable(id,mode,addressedLane,linkedPrice,financialRoot ? commandBasis : null,linkedQty,financialField:financialField) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
             _scopedReadNonce is not { } nonce || !addressedLane && !nonMoney && string.IsNullOrWhiteSpace(input) ||
             addressed is not null && mode!="estimate" && (costOwner is null || costPreview is null || !costOwner()) ||
             addressedNote is not null && (addressed is not null || !financialNote && (mode!="estimate" || row is not EditableEstimateRow) ||

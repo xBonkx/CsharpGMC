@@ -2977,7 +2977,7 @@ public partial class EstimateView
                 // unpublished own-series reader; not the ordinary direct-price lease.
                 if(e.Row.Item is not MaterialsRow root || ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not { } rootField ||
                     ScopedMaterialsTargets(root,rootField,probeReadback:true) is not [var id] || id!=root.PositionId ||
-                    !TryContinueScopedInputReadback("materials",id))
+                    !TryContinueScopedInputReadback("materials",id,financialField:rootField))
                 {e.Cancel=true;return;}
             }
             else if (_inputReadback is not null && e.Row.Item is MaterialsRow candidate &&

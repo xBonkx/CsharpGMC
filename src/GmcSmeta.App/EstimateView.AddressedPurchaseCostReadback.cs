@@ -93,7 +93,9 @@ public partial class EstimateView
             !ReferenceEquals(parent.Cursor,floor) || _scopedCellBurst is not {} burst || read.Writes.Length==0)
             return null;
         bool financialPlanSeries=read.FinancialRootOriginal is not null;
-        var cross=financialPlanSeries?CaptureConfirmedCrossCostOwner(burst,read,parent,floor):null;
+        bool labelOnly=financialPlanSeries && read.FinancialIdentitySource is not null && read.Writes.All(w=>
+            w.Adapter is SqlEstimateIdentityCommand && w.Receipt.Changes is [{Target:{Entity:SqlWriteEntity.Position,Field:"name" or "unit"}}]);
+        var cross=financialPlanSeries&&!labelOnly?CaptureConfirmedCrossCostOwner(burst,read,parent,floor):null;
         bool financialWork=financialPlanSeries && read.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand root &&
             root.OwnFinancialRootValue(w.Receipt,_scopedSession) is {Target.Field:"work_cost" or "work_sell"});
         // Internal work rates leave the parent's contractual amounts intact.
@@ -102,7 +104,7 @@ public partial class EstimateView
         if(financialWork && _visibleEstimateMode!="summary")return null;
         if(!CostAddressedPurchaseOwnerCurrent(burst,financialPlanSeries,cross) ||
             (financialPlanSeries ? !ReferenceEquals(read.FinancialRootOriginal,burst.FinancialRootBasis?.Original) ||
-                read.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} root ?
+                !labelOnly && read.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} root ?
                     root.OwnFinancialRootValue(w.Receipt,_scopedSession) is not {Target.Field:"purchase_price" or "price" or "qty" or "work_cost" or "work_sell"} :
                     cross is not null || _visibleEstimateMode!="materials" || w.Adapter is not SqlSchema32NoteCommand {IsSingleMaterialNote:true} ||
                     read.FinancialNoteOriginals?.ContainsKey(w.Receipt.Changes[0].Target.Id)!=true)
@@ -110,8 +112,8 @@ public partial class EstimateView
         var nonce=_scopedReadNonce; var contract=_contractId; var connection=_sqlConnectionString; var session=_scopedSession;
         bool Owner()=>!_detached && nonce==_scopedReadNonce && contract==_contractId && session==_scopedSession &&
             connection==_sqlConnectionString && !_serverConflict && _scopedUnresolved is null;
-        return CaptureAddressedMaterialsRead(parent,read,session,Owner,cross:cross is not null) ??
-            CaptureAddressedSummaryRead(parent,read,floor,session,Owner,cross:cross is not null,financialWork:financialWork);
+        return CaptureAddressedMaterialsRead(parent,read,session,Owner,cross:cross is not null,labelOnly:labelOnly) ??
+            CaptureAddressedSummaryRead(parent,read,floor,session,Owner,cross:cross is not null,financialWork:financialWork,labelOnly:labelOnly);
     }
 
     // Current mounted owner only: own work history (Summary), or one
@@ -154,10 +156,11 @@ public partial class EstimateView
     }
 
     private AddressedCostRead? CaptureAddressedMaterialsRead(ScopedFinancialBasis parent,CellReadback read,
-        Guid session,Func<bool> Owner,bool cross=false,bool procurement=false,MaterialsSupplierPublication? supplierPublication=null)
+        Guid session,Func<bool> Owner,bool cross=false,bool procurement=false,MaterialsSupplierPublication? supplierPublication=null,bool labelOnly=false)
     {
         var mode=_materialsMode;
-        if(_visibleEstimateMode=="materials" && (procurement ? mode is ("kp" or "same" or "sup" or "sup_same") : mode=="kp") &&
+        if(_visibleEstimateMode=="materials" && (procurement ? mode is ("kp" or "same" or "sup" or "sup_same") :
+            labelOnly ? mode is ("kp" or "sup") : mode=="kp") &&
             !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
             !_materialsProjection.IsPending && !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending &&
             ReferenceEquals(_materialsSupplierPublication,supplierPublication) && _materialsRevision==_serverRevision &&
@@ -201,10 +204,10 @@ public partial class EstimateView
     }
 
     private AddressedCostRead? CaptureAddressedSummaryRead(ScopedFinancialBasis parent,CellReadback read,SqlWriteFeedCursor floor,
-        Guid session,Func<bool> Owner,bool cross=false,bool work=false,bool financialWork=false)
+        Guid session,Func<bool> Owner,bool cross=false,bool work=false,bool financialWork=false,bool labelOnly=false)
     {
         var mode=_summaryMode;
-        if(_visibleEstimateMode=="summary" && (work ? mode is ("kp" or "same" or "sup") : mode=="kp" && ScopedSummaryUnfiltered) &&
+        if(_visibleEstimateMode=="summary" && (work || labelOnly ? mode is ("kp" or "same" or "sup") : mode=="kp" && ScopedSummaryUnfiltered) &&
             !_summaryLoading && !_summaryBusy && !_summaryReadOnlyShape && !_summarySearchDirty &&
             !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
             _summaryRevision==_serverRevision && _costSummaryData is {} summary &&
@@ -213,7 +216,7 @@ public partial class EstimateView
             !HasGridEdit(summaryGrid))
         {
             var client=_summaryClientHeader;
-            bool keepClient=work || financialWork;
+            bool keepClient=work || financialWork || labelOnly;
             if(keepClient && client is {} held && (held.Nonce!=_scopedReadNonce || !ReferenceEquals(held.Data,summary) ||
                 !ReferenceEquals(held.Cursor,basis) || !ReferenceEquals(held.Basis.Document,summary.DocumentTotals)))return null;
             bool ClientCurrent()=>!keepClient || (client is {} seed ? _summaryClientHeader is {} now && seed.Nonce==now.Nonce &&

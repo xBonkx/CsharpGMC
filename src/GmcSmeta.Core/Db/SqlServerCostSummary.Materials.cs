@@ -106,6 +106,28 @@ public sealed record CostMaterialsPosition(
         return next;
     }
 
+    // The shared own-only label receipt already proved the exact native
+    // identity and unchanged financial operands. Retain the reader's raw
+    // price/cost witnesses on the newly published DTO, not on a preview.
+    internal CostMaterialsPosition? ConfirmLabelReadback(SqlEstimateIdentityOriginal.Row before,
+        SqlEstimateIdentityOriginal.Row terminal,SqlMaterialMarkupOriginal operand)
+    {
+        if(Id!=before.Id || Id!=terminal.Id || SystemId!=before.System || SystemId!=terminal.System ||
+            ParentId is not null || before.Parent is not null || terminal.Parent is not null || Work || IsAreaSummary ||
+            Name!=(before.Name.Value as string??"") || Unit!=(before.Unit.Value as string??"") ||
+            EstimateStatistics.IsWorkName(terminal.Name.Value as string??"") || NativeProcurementId!=operand.ProcurementId ||
+            NativeReadValues is not {} native || operand.Quantity is not {} qty ||
+            !native.MatchesSaleBefore("qty",qty) || !native.MatchesSaleBefore("price",operand.Sale.Price) ||
+            !native.MatchesSaleDisplay(Qty,Price) || NativeCostValues is not {SupplierKnown:true} costs ||
+            !costs.MatchesBefore("purchase_price",operand.Plan.Price) || !costs.MatchesBefore("cost_price",operand.Fact) ||
+            Plan!=SqlMaterialMarkupOriginal.SummaryPlanDisplay(operand.Plan.Price) ||
+            Fact!=SqlMaterialMarkupOriginal.SummaryPlanDisplay(operand.Fact))return null;
+        var next=this with {Name=terminal.Name.Value as string??"",Unit=terminal.Unit.Value as string??""};
+        next._native=_native.Rebind(this,next);
+        next._nativeCosts=_nativeCosts.Rebind(this,next);
+        return next;
+    }
+
     // Called only during construction, before the row can leave the decoder.
     internal CostMaterialsPosition CaptureNativeSaleInputs(object? qty,object? price)
     {

@@ -266,6 +266,105 @@ public partial class EstimateView
         {return null;}
     }
 
+    private sealed record OwnFinancialRootLabelRead(CompanyScalarSparse Sparse,ScopedCells Cells,
+        SqlFinancialGraphCommand.FinancialIdentityLabelsRead Native,SqlEstimateIdentityOriginal Source,
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands);
+
+    private static OwnFinancialRootLabelRead? TryReadOwnFinancialRootLabels(SqlConnection conn,SqlTransaction tx,string nonce,int contract,
+        SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CellReadback sparse,
+        SqlEstimateIdentityOriginal? identity,ScopedFinancialBasis prior,Guid session,CancellationToken token)
+    {
+        static OwnFinancialRootLabelRead? Refused(string phase)
+        {
+            StartupTrace.Mark("p0_native_root_label_"+phase+"_refused");
+            return null;
+        }
+        if(identity is not {EstimateCells:true} || identity.Nonce!=nonce || !ReferenceEquals(identity,sparse.FinancialIdentitySource) ||
+            !ReferenceEquals(prior.Cursor,floor) || !ReferenceEquals(page.Cursor,cursor) || !cursor.IsCompletedContinuationOf(floor) ||
+            prior.FinancialRoots is not {} parentRoots || sparse is not {FinancialRootOriginal:{} first,FinancialNoteSeries:{} writerRoots,
+                Journal:null,Expense:null,HeaderOriginal:null,MixedTotals:null,LinkedPriceSeries:null} ||
+            sparse.Writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands || first.Identity!=prior.Original.Identity ||
+            identity.Owner!=first.Identity || first.FixtureNonce!=nonce || prior.Original.FixtureNonce!=nonce || first.Identity.ContractId!=contract ||
+            sparse.Document.ContractId!=contract || sparse.Document.Locked || sparse.Document.MoneyFromStages ||
+            sparse.Writes.Any(w=>w.Adapter is not SqlEstimateIdentityCommand || w.Receipt.Changes is not [{Target:{Entity:SqlWriteEntity.Position,Field:"name" or "unit"}}]))return Refused("owner");
+        var ids=sparse.Writes.Select(w=>w.Receipt.Changes[0].Target.Id).ToArray();
+        if(ids.Distinct().Count()!=ids.Length)return Refused("duplicates");
+        try
+        {
+            var metadata=Workspace.ReadDocumentMetadata(conn,contract,token,tx);
+            var document=sparse.Document;
+            if(metadata is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:>0,BaseContractId:null} ||
+                !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
+                SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,token,renameAndOrder:true)!=identity.Owner ||
+                !SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,metadata,identity.Owner,floor) ||
+                metadata.Title!=document.Title || metadata.KindTitle!=document.KindTitle || metadata.KpPhase!=document.KpPhase)return Refused("metadata");
+            var rows=new Dictionary<long,SqlEstimateIdentityOriginal.Row>(ids.Length);
+            var sales=new Dictionary<long,SqlWriteValue>(ids.Length);
+            var projected=EstimateReader.ReadSparseSqlAsync(conn,contract,document,ids,token,tx,null,
+                identityReady:(r,s)=>{rows.Add(r.Id,r);sales.Add(r.Id,s);}).GetAwaiter().GetResult();
+            if(projected is null || rows.Count!=ids.Length || !EstimateReader.SameFinancialReuseTerms(document,projected))return Refused("sparse_rows");
+            bool Work(SqlFinancialGraphCommand.FinancialRootSeries s,long id)=>s.Operands.TryGetValue(id,out var o)&&(o.WorkCost is not null || o.WorkSell is not null);
+            var includeWork=ids.Any(id=>Work(writerRoots,id)||Work(parentRoots,id));
+            var operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,contract,ids,snapshotRead:true,token:token,includeQuantity:true,
+                includeWork:includeWork,includeWorkPrice:SqlFinancialGraphCommand.FinancialRootHasPositionWorkPrices(prior.Original) ||
+                ids.Any(id=>writerRoots.Operands.GetValueOrDefault(id)?.WorkPrice is not null || parentRoots.Operands.GetValueOrDefault(id)?.WorkPrice is not null)).ToDictionary(o=>o.PositionId);
+            if(operands.Count!=ids.Length || ids.Any(id=>!operands.TryGetValue(id,out var operand)||!sales.TryGetValue(id,out var sale)||!sale.Equals(operand.Sale.Price)))return Refused("operands");
+            if(SqlFinancialGraphCommand.ReadOwnFinancialRootIdentityLabels(conn,tx,first,writerRoots,identity,sparse.Writes,
+                rows,operands,session,floor,page,cursor,token,parentOriginal:prior.Original,parentSeries:parentRoots) is not {} native)return Refused("native_proof");
+            var selected=ids.ToHashSet();
+            var displayed=projected.PositionsInOrder.Where(r=>selected.Contains(r.Id)).ToDictionary(r=>(long)r.Id);
+            if(displayed.Count!=ids.Length || ids.Any(id=>!displayed.TryGetValue(id,out var r)||r.IsSub||r.OutOfKp||r.IsAreaSummary||
+                r.ParentPositionId is not null||r.SystemId!=rows[id].System||r.Name!=(rows[id].Name.Value as string??"")||r.Unit!=(rows[id].Unit.Value as string??"")))return Refused("display");
+            var cells=ReadOwnLabelParentCells(conn,tx,nonce,contract,cursor,projected,sparse.Cells,identity,native.Identity,selected,token);
+            if(cells is null)return Refused("cell_roles");
+            var financial=new ScopedFinancialBasis(cursor,native.ParentOriginal){FinancialRoots=native.ParentRoots};
+            return new(new(projected,metadata,native.Identity,financial,native.Operations),cells,native,identity,operands);
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException){return Refused("exception");}
+    }
+
+    private static ScopedCells? ReadOwnLabelParentCells(SqlConnection conn,SqlTransaction tx,string nonce,int contract,SqlWriteFeedCursor cursor,
+        EstimateDocument document,ScopedCells retained,SqlEstimateIdentityOriginal source,SqlEstimateIdentityOriginal terminal,
+        IReadOnlySet<long> ids,CancellationToken token)
+    {
+        if(!retained.Notes.Keys.Any(ids.Contains) && !retained.Numbers.Keys.Any(k=>ids.Contains(k.Id)) && !retained.AdditionalText.Keys.Any(k=>ids.Contains(k.Id)))return retained;
+        var notes=ids.Where(retained.Notes.ContainsKey).ToArray();
+        var colors=ids.Where(id=>retained.AdditionalText.ContainsKey((id,"cost_color"))).ToArray();
+        var costNotes=ids.Where(id=>retained.AdditionalText.ContainsKey((id,"cost_note"))).ToArray();
+        var noteIds=notes.Concat(ids.Where(id=>retained.AdditionalText.ContainsKey((id,"basis")))).Distinct().ToArray();
+        var fresh=ReadScopedCellsForIds(conn,tx,nonce,contract,ids,SqlPositionFeedProjection.EstimateDraftFields,token,
+            includeEstimateFields:true,includeCostNote:costNotes.Length!=0,expectedEpoch:cursor.ProtocolEpoch,maxRows:SqlWriteQueueMode.MaxPendingCommands,
+            estimateNoteIds:noteIds,estimateColorIds:colors,includeEstimateBasis:document.BasisAllowed,
+            materialNoteIds:costNotes.Length==0?null:costNotes,combineEstimateRoots:true);
+        return fresh is null?null:RetainLabelCells(retained,fresh,source,terminal,ids,token);
+    }
+
+    private static ScopedCells? RetainLabelCells(ScopedCells retained,ScopedCells fresh,SqlEstimateIdentityOriginal source,
+        SqlEstimateIdentityOriginal terminal,IReadOnlySet<long> ids,CancellationToken token)
+    {
+        if(source.Owner!=terminal.Owner || source.Nonce!=terminal.Nonce)return null;
+        var notes=new Dictionary<long,SqlNoteWriteBaseline>(retained.Notes);
+        var numbers=new Dictionary<(long,string),SqlScopedNumericCell>(retained.Numbers);
+        var text=new Dictionary<(long,string),SqlNoteWriteBaseline>(retained.AdditionalText);
+        bool Match(SqlNoteWriteBaseline before,SqlNoteWriteBaseline after,long id)
+        {
+            token.ThrowIfCancellationRequested();
+            return source.Rows.TryGetValue(id,out var old) && terminal.Rows.TryGetValue(id,out var row) && before.Field==after.Field &&
+                SqlPlainPositionRead.SameIdentityOwner(before,after) && before.Name.Equals(old.Name) && before.Unit.Equals(old.Unit) &&
+                before.CatalogId.Equals(old.Catalog) && after.Name.Equals(row.Name) && after.Unit.Equals(row.Unit) &&
+                after.CatalogId.Equals(row.Catalog) && before.ContractName==after.ContractName && before.SystemName==after.SystemName &&
+                after.OriginalNote.Equals(before.Field=="name"?row.Name:before.Field=="unit"?row.Unit:before.OriginalNote);
+        }
+        foreach(var (id,old) in retained.Notes.Where(p=>ids.Contains(p.Key)))
+        {if(!fresh.Notes.TryGetValue(id,out var now)||!Match(old,now,id))return null;notes[id]=now;}
+        foreach(var (key,old) in retained.Numbers.Where(p=>ids.Contains(p.Key.Id)))
+        {if(!fresh.Numbers.TryGetValue(key,out var now)||old.Field!=now.Field||old.GroupMaterialPriceOnly!=now.GroupMaterialPriceOnly||
+            !old.Value.Equals(now.Value)||!old.FormulaEvidence.Equals(now.FormulaEvidence)||!Match(old.Identity,now.Identity,key.Id))return null;numbers[key]=now;}
+        foreach(var (key,old) in retained.AdditionalText.Where(p=>ids.Contains(p.Key.Id)))
+        {if(!fresh.AdditionalText.TryGetValue(key,out var now)||!Match(old,now,key.Id))return null;text[key]=now;}
+        return new(notes,numbers,text);
+    }
+
     private static OwnFinancialRootRead? ReadOwnFinancialRootReadback(SqlConnection conn,SqlTransaction tx,string nonce,int contract,
         SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CellReadback sparse,
         ScopedFinancialBasis? prior,Guid session,CancellationToken token)

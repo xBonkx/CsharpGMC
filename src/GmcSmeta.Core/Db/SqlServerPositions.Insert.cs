@@ -11,8 +11,11 @@ public static partial class SqlServerDatabase
     // The returned native IDs and order identify the inserted row; not a durable receipt.
     internal static (long PositionId, long SystemId, int Order, string? Error) ApplyAddPosition(
         SqlConnection conn, SqlTransaction tx, long contractId, long systemId, long? afterId,
-        long? parentId, bool createFirstSection, Guid? operation = null, SqlCatalogRootInsert? catalog = null)
+        long? parentId, bool createFirstSection, Guid? operation = null, SqlCatalogRootInsert? catalog = null,
+        IReadOnlyList<SqlSectionOrderOriginal.Entry>? expectedMembers = null)
     {
+        if(expectedMembers is not null && (operation is null || createFirstSection || parentId is not null || catalog is not null))
+            throw new InvalidOperationException("Locked insertion membership is only for a protected forward blank root.");
         if (catalog is not null && (operation is null || createFirstSection || parentId is not null))
             return (0, 0, 0, "Добавление из справочника требует существующий раздел и защищённую операцию.");
         if (operation is not null && createFirstSection)
@@ -72,8 +75,14 @@ public static partial class SqlServerDatabase
 
         var positions = new List<(long Id, long? Parent, int Order, bool OutOfKp)>();
         var protectedParent = false;
+        // Match every native field of the displayed member tree before any
+        // order shift/insert. The placement reader already pins this range.
+        if(expectedMembers is not null)
+            SqlSectionOrderOriginal.RequireTree(expectedMembers,SqlPositionOrderOriginal.MaxPositions,minEntries:0);
+        var expected=expectedMembers?.OrderBy(row=>row.Order).ThenBy(row=>row.Id).ToArray();
         using (var list = new SqlCommand(
-            "SELECT id, parent_id, [order], out_of_kp, CASE WHEN id=@parent THEN extra_json END " +
+            (expected is null ? "SELECT id, parent_id, [order], out_of_kp, CASE WHEN id=@parent THEN extra_json END " :
+                "SELECT " + SqlRootPositionInsertCommand.NativeMemberColumns + " ") +
             "FROM dbo.positions WITH (UPDLOCK, HOLDLOCK) " +
             "WHERE system_id = @system ORDER BY [order],id", conn, tx))
         {
@@ -82,12 +91,22 @@ public static partial class SqlServerDatabase
             using var reader = list.ExecuteReader();
             while (reader.Read())
             {
+                if(expected is not null)
+                {
+                    var member=SqlRootPositionInsertCommand.ReadNativeMember(reader);
+                    if(positions.Count>=expected.Length || member!=expected[positions.Count])
+                        throw new SqlWriteDependencyException("The displayed section membership or native order changed.");
+                    positions.Add((member.Id,member.ParentId,member.Order,member.Outside==true));
+                    continue;
+                }
                 positions.Add((Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture),
                     reader.IsDBNull(1) ? null : Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture),
                     Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture),
                     !reader.IsDBNull(3) && Convert.ToBoolean(reader.GetValue(3), CultureInfo.InvariantCulture)));
                 if (!reader.IsDBNull(4) && Area.IsSummary(reader.GetString(4))) protectedParent = true;
             }
+            if(expected is not null && positions.Count!=expected.Length)
+                throw new SqlWriteDependencyException("The displayed section membership or native order changed.");
         }
         if (operation is not null && protectedParent)
             return (0, 0, 0, "Нельзя добавлять комплектующую к сводной строке площади.");

@@ -2525,7 +2525,8 @@ public partial class EstimateView
         {
             if (_scopedCellBurst?.FinancialRootBasis is not null)
             {
-                if (!TryContinueScopedInputReadback("summary",candidate.PositionId)) { e.Cancel=true; return; }
+                if (!TryContinueScopedInputReadback("summary",candidate.PositionId,
+                    financialField:ScopedSummaryIdentityTextField(column)??ScopedSummaryNumericField(column))) { e.Cancel=true; return; }
             }
             else TryContinueScopedInputReadback("summary");
         }

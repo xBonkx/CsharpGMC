@@ -144,9 +144,9 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         i.StageOf is null && i.AgreementId is null && i.BaseContractId is null && i.Form.Length==0;
 
     private static Original Read(SqlConnection conn,SqlTransaction tx,long contract,long system,bool expectEmpty,
-        CancellationToken token=default)
+        CancellationToken token=default,bool readMembers=true)
     {
-        var sections=ReadSections(conn,tx,contract,system,expectEmpty,token,out _);
+        var sections=ReadSections(conn,tx,contract,system,expectEmpty,token,out _,readMembers:readMembers);
         return sections.TryGetValue(system,out var original) && sections.Count==1 ? original :
             throw new SqlWriteDependencyException("The selected insertion section changed.");
     }
@@ -161,7 +161,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
 
     private static IReadOnlyDictionary<long,Original> ReadSections(SqlConnection conn,SqlTransaction tx,
         long contract,long? system,bool expectEmpty,CancellationToken token,out Original? emptyContract,
-        OpeningSlotProof? openingSlot=null)
+        OpeningSlotProof? openingSlot=null,bool readMembers=true)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contract,token);
         // Only a proved current opening may spare this one metadata SELECT.
@@ -182,11 +182,11 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts child WHERE child.stage_of=@id OR child.base_contract_id=@id)
               {emptyFilter}
             ORDER BY sy.id;
-            """ + (system is null?"":MemberReadSql),conn,tx);
+            """ + (system is null?"":MemberHierarchyGuardSql+(readMembers?MemberReadSql:"")),conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contract;
         if(system is long selectedSystem) cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=selectedSystem;
         cmd.Parameters.Add("@limit",SqlDbType.Int).Value=SqlSectionOrderOriginal.MaxSections+1;
-        if(system is not null) cmd.Parameters.Add("@membersLimit",SqlDbType.Int).Value=SqlPositionOrderOriginal.MaxPositions+1;
+        if(system is not null && readMembers) cmd.Parameters.Add("@membersLimit",SqlDbType.Int).Value=SqlPositionOrderOriginal.MaxPositions+1;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
         var owner=SqlSectionIdentity.ReadOwned(reader,contract,token);
@@ -219,7 +219,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
                 reader.IsDBNull(2)?null:SqlInteger.ReadInt64(reader,2),RequiresProtectedIdentity:requiresProtectedIdentity)))
                 throw new InvalidDataException("Ambiguous insertion section.");
         }
-        if(system is not null)
+        if(system is not null && readMembers)
         {
             if(!reader.NextResult()) throw new InvalidDataException("Position insertion membership is missing.");
             ReadMembers(reader,images,token);
@@ -253,7 +253,15 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             throw new InvalidOperationException("Populated insertion requires its protected journal receipt.");
         if(batch is not null) return ApplyClipboardBatch(conn,tx,intent);
         if(reverse is { Delete:true } removal) return RemoveExactOwnRoot(conn,tx,intent,removal,record);
-        if(!SameOriginal(Read(conn,tx,original.Identity.ContractId,original.SystemId,expectEmpty:false),original))
+        // The ordinary protected forward blank can compare its complete
+        // membership in the existing locked placement read instead of
+        // transferring the same section twice before any writes. Owner,
+        // foreign hierarchy, protected slot and terminal proofs stay fresh.
+        var lockedMembership=record && original.RequiresProtectedIdentity && reverse is null &&
+            catalog is null && clipboard is null && parentPositionId is null;
+        var current=Read(conn,tx,original.Identity.ContractId,original.SystemId,expectEmpty:false,
+            readMembers:!lockedMembership);
+        if(!(lockedMembership?SameOwner(current,original):SameOriginal(current,original)))
             throw new SqlWriteDependencyException("The displayed section membership or native order changed.");
         if(reverse is { } redo && ReadRemovedId(conn,tx,redo.ConfirmedOperation)!=redo.PositionId)
             throw new SqlWriteDependencyException("The own removal witness changed.");
@@ -261,7 +269,8 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         var item=clipboard is { } copy
             ? ApplyClipboardRoot(conn,tx,intent,copy)
             : SqlServerDatabase.ApplyAddPosition(conn,tx,original.Identity.ContractId,
-                original.SystemId,afterId,parentPositionId,false,intent.OperationId,catalog);
+                original.SystemId,afterId,parentPositionId,false,intent.OperationId,catalog,
+                expectedMembers:lockedMembership?Members(original):null);
         if(item.Error is not null) throw new SqlWriteDependencyException(item.Error);
         if(item.SystemId!=original.SystemId || item.Order!=insertionOrder || item.PositionId is <=0 or >int.MaxValue)
             throw new InvalidDataException("Inserted root did not match its own native receipt.");

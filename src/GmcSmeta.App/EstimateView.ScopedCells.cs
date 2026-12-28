@@ -1181,7 +1181,7 @@ public partial class EstimateView
     // Only BeginningEdit of a candidate with a native original calls this.
     // Invalidate publication first. Preserve the FIFO, all evidence and the
     // mandatory readback even if the new editor escapes without submitting.
-    private bool TryContinueScopedInputReadback(string mode,long? addressedNext=null,bool allowQuantityReadToFinish=false,bool costGroupReadback=false)
+    private bool TryContinueScopedInputReadback(string mode,long? addressedNext=null,bool allowQuantityReadToFinish=false,bool costGroupReadback=false,string? financialField=null)
     {
         if (_inputReadback is not { } lease || lease.Mode!=mode || !InputVisitCurrent(lease) ||
             !CanContinueInputReadback(lease.Request,lease.Read,lease.Burst))return false;
@@ -1198,7 +1198,7 @@ public partial class EstimateView
             lease.Burst.AddressedPurchaseLane && (addressedNext is not long id || !CanBeginAddressedPurchaseReadback(lease.Burst,id,mode)) ||
             lease.Burst.LinkedPriceSeries is not null && (addressedNext is not long linkedId || !CanBeginLinkedPriceReadback(lease.Burst,linkedId,mode)) ||
             lease.Burst.FinancialRootBasis is not null && (addressedNext is not long financialId ||
-                !CanBeginFinancialRootReadback(lease.Burst,financialId,mode))) return false;
+                !CanBeginFinancialRootReadback(lease.Burst,financialId,mode,financialField,checkedLease:lease))) return false;
         var keepRead = allowQuantityReadToFinish && mode=="estimate" &&
             lease.Burst is {Arrival:null,CostTabOwner:null,Accepted:[{Field:"qty",Command.Adapter:SqlPurchasePriceKeyCommand} quantity]} &&
             OwnCellReceipt(lease.Burst,quantity);

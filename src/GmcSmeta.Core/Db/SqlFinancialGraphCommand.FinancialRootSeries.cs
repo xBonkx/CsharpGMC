@@ -627,6 +627,31 @@ internal sealed partial class SqlFinancialGraphCommand
             return new(terminal,roots.SetItem(actual.PositionId,prior with {Row=actual}));
         }
 
+        // Pure verified label windows retain each root's original editor
+        // roles (including the separate estimate/Materials formula roles).
+        // A tab may capture additional operands, never lose an existing one.
+        internal FinancialRootSeries? AdvanceOwnIdentityLabels(SqlFinancialGraphOriginal original,SqlFinancialGraphOriginal terminal,
+            SqlEstimateIdentityOriginal source,SqlEstimateIdentityOriginal observed,
+            IReadOnlyList<(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)> writes,
+            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> changed,Guid session)
+        {
+            if(!ReferenceEquals(basis,original) || terminal.Identity!=basis.Identity || terminal.FixtureNonce!=basis.FixtureNonce ||
+                terminal.EstimateCells!=basis.EstimateCells || terminal.SummaryLink is not null ||
+                !ReferenceEquals(terminal.IndependentCompanyQuantities,basis.IndependentCompanyQuantities) ||
+                writes.Count!=changed.Count)return null;
+            var next=roots;
+            foreach(var (command,receipt) in writes)
+            {
+                if(receipt.Changes is not [var delta] || !roots.TryGetValue(delta.Target.Id,out var prior) ||
+                    !MatchesIdentityOriginal(original,source,delta.Target.Id,delta.Target.Field) ||
+                    !MatchesIdentityCommandRole(original,delta.Target.Id,command) ||
+                    command.CompanyFinancialRootTextAfter(source,receipt,session) is not {} after ||
+                    !MatchesFinancialRootIdentityLabelOperand(source,observed,terminal,this,after,changed,requireWorkPrice:prior.Row.WorkPrice is not null))return null;
+                next=next.SetItem(after.Id,prior with {Row=changed[after.Id]});
+            }
+            return new(terminal,next);
+        }
+
         // Only a verified own-read terminal graph is handed back here. Reuse
         // untouched candidates, replacing one final native operand per affected
         // root, while the actual ordered chain retains every own receipt.

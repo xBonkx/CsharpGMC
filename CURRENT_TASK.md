@@ -1,6 +1,6 @@
 # Текущая работа S‑01
 
-- 28.12 · [Живой журнал и общие ширины всех вкладок](docs/S1_INPUT_BURST.md#live-name-burst-2812): КП наименования 60/84 не открыли редактор из-за full ACK (540–1121 мс), не SQL/fit; это следующий общий identity route КП/Материалов. Общий dirty fit и адресные Материалы/СМР/Итоги/КС, корзина КП активна с проверкой на клик. 13/28 ещё открыты; live speed отдельно.
+- 28.12 · [Общий ACK наименований КП/Материалов/Сводной](docs/S1_INPUT_BURST.md#native-label-series-2812): native exact own-only distinct physical name/unit и generated catalog proof, общий field-specific следующий editor, точечная publisher каждого вида. Supplier present без fact; mixed/linked/area/fact/peer/unknown full fallback. Protected ordinary Insert убрал дублирующий membership SELECT, terminal/Undo прежние. 13/28 остаются открыты; live журнал после обновления отдельно.
 
 - 28.12 · [Ввод при сверке соседнего столбца](docs/DEVELOPMENT_PATTERNS.md#waiting-input-2812). Изолированная проверка трёх таблиц прошла. Прежние сбои Enter и двух проверок исходников см. CHANGELOG.
 - 28.12 · КП. [Устойчивые итоги и цвет кнопок при вводе](docs/DEVELOPMENT_PATTERNS.md#kp-input-2812). Проверено на изолированном WPF, без выпуска.

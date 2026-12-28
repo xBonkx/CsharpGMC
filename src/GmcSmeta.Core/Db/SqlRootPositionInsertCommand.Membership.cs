@@ -87,11 +87,9 @@ internal sealed partial class SqlRootPositionInsertCommand
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            if(members.Count==SqlPositionOrderOriginal.MaxPositions || reader.IsDBNull(2))
+            if(members.Count==SqlPositionOrderOriginal.MaxPositions)
                 throw new SqlWriteDependencyException("Insertion membership exceeds its bound or lacks native order.");
-            members.Add(new(SqlInteger.ReadInt64(reader,0),reader.IsDBNull(1)?null:SqlInteger.ReadInt64(reader,1),
-                SqlInteger.ReadInt32(reader,2),reader.IsDBNull(3)?null:SqlInteger.ReadInt64(reader,3),
-                reader.IsDBNull(4)?null:SqlFlag.Read(reader,4)));
+            members.Add(ReadNativeMember(reader));
         }
         if(originals.Count!=1)
         {
@@ -101,6 +99,15 @@ internal sealed partial class SqlRootPositionInsertCommand
         SqlSectionOrderOriginal.RequireTree(members,SqlPositionOrderOriginal.MaxPositions,minEntries:0);
         var pair=originals.Single();
         originals[pair.Key]=pair.Value with { Members=members.Count==0?null:Array.AsReadOnly(members.ToArray()) };
+    }
+
+    internal static SqlSectionOrderOriginal.Entry ReadNativeMember(SqlDataReader reader)
+    {
+        if(reader.IsDBNull(2))
+            throw new SqlWriteDependencyException("Insertion membership exceeds its bound or lacks native order.");
+        return new(SqlInteger.ReadInt64(reader,0),reader.IsDBNull(1)?null:SqlInteger.ReadInt64(reader,1),
+            SqlInteger.ReadInt32(reader,2),reader.IsDBNull(3)?null:SqlInteger.ReadInt64(reader,3),
+            reader.IsDBNull(4)?null:SqlFlag.Read(reader,4));
     }
 
     internal static Original? ReadDisplayedFirstSection(SqlConnection conn,SqlTransaction tx,EstimateDocument document,
@@ -192,13 +199,14 @@ internal sealed partial class SqlRootPositionInsertCommand
             original.Identity.ContractId,original.Identity.ObjectId);
     }
 
-    private const string MemberReadSql = """
+    private const string MemberHierarchyGuardSql = """
 
         IF EXISTS(SELECT 1 FROM dbo.positions child JOIN dbo.positions root ON root.id=child.parent_id
             WHERE (child.system_id=@system AND root.system_id<>@system)
                OR (root.system_id=@system AND child.system_id<>@system))
           THROW 51006, 'Foreign position hierarchy cannot be inserted into', 1;
-        SELECT TOP(@membersLimit) id,parent_id,[order],stage_src,out_of_kp
-        FROM dbo.positions WHERE system_id=@system ORDER BY id;
         """;
+    internal const string NativeMemberColumns = "id,parent_id,[order],stage_src,out_of_kp";
+    private const string MemberReadSql = "\nSELECT TOP(@membersLimit) " + NativeMemberColumns +
+        " FROM dbo.positions WHERE system_id=@system ORDER BY id;";
 }
