@@ -1314,8 +1314,8 @@ public partial class EstimateView
         !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
         _scopedSummaryCursor is not null;
 
-    private bool ScopedSummaryUnfiltered => !_summaryMissingOn && _summarySelectedSystems.Count == 0 &&
-        string.IsNullOrWhiteSpace(SummarySearch.Text);
+    private bool ScopedSummaryUnfiltered => SummarySearch is {} search && !_summaryMissingOn &&
+        _summarySelectedSystems.Count == 0 && string.IsNullOrWhiteSpace(search.Text);
 
     private bool ScopedSummaryHasNumber(long id, string field, SqlWriteFeedCursor summary, ScopedCells originals) =>
         originals.Numbers.TryGetValue((id, field), out var number) &&

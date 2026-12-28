@@ -253,7 +253,8 @@ public partial class EstimateView
     // input, preview, recovery token and (if settled) own receipt.
     private CostGroupReservation[]? SummaryGroupScalarPrefix(ScopedCellBurst burst,bool confirmed=false)
     {
-        if(_summaryMode is not ("kp" or "sup") || !ScopedSummaryUnfiltered ||
+        if(_visibleEstimateMode!="summary" || SummaryGrid is not {IsLoaded:true,IsVisible:true} ||
+            _summaryMode is not ("kp" or "sup") || !ScopedSummaryUnfiltered ||
             _doc.CompanyId is not null && (_summaryMode!="kp" || _summarySort!="kp") ||
             burst is not {GroupLane:null,CostTabOwner:not null,Arrival:null,CompanyRows:null,StageSnapshot:null,
                 PurchasePair:null,FinancialRootBasis:null,LinkedPriceSeries:null,AddressedPurchaseLane:false,CrossNotesJoined:false} ||
