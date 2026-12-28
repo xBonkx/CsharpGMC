@@ -249,6 +249,48 @@ public static class LettersPdf
             }
             finally { GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(conversionDir); }
         }
+        RenderText(letter,output,ReadBody(letter.Body));
+    }
+
+    // Preview only a textual draft decoded by the existing safe WPF reader.
+    // Do not open originals, load arbitrary XAML or create a release/archive entry.
+    internal static string CreateScopedTextPreview(LetterDocument letter)
+    {
+        if(letter.UseScan || letter.Sent is not null || letter.Releases.Count!=0 || letter.Status!="Черновик")
+            throw new InvalidOperationException("Предпросмотр доступен только для текстового черновика.");
+        FlowDocument body;
+        if(!letter.Body.StartsWith("xaml:",StringComparison.Ordinal))body=ReadPlainBody(letter.Body);
+        else if(ScopedLetterRichBody.TryDecode(letter.Body,out var safe) && safe is not null)body=safe;
+        else throw new InvalidOperationException("Формат текста не поддерживается безопасным предпросмотром.");
+        var folder=GmcSmeta.Core.Demo.DemoArchivePaths.CreateTemporaryDirectory("gmc-letter-preview-");
+        var path=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder,"preview.pdf"));
+        try {RenderText(letter,path,body);return path;}
+        catch {DiscardScopedTextPreview(path);throw;}
+    }
+
+    internal static void DiscardScopedTextPreview(string path)
+    {
+        // Only a private path created by CreateScopedTextPreview; never remove
+        // an archive tree or a file held by another operation/viewer.
+        try
+        {
+            var full=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.GetFullPath(path));
+            var folder=Path.GetDirectoryName(full)!;
+            var temp=Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+            if(Path.GetFileName(full)!="preview.pdf" || !Path.GetFileName(folder).StartsWith("gmc-letter-preview-",StringComparison.Ordinal) ||
+                !string.Equals(Path.GetDirectoryName(folder),temp,StringComparison.OrdinalIgnoreCase) ||
+                Directory.Exists(folder) && (File.GetAttributes(folder)&FileAttributes.ReparsePoint)!=0 ||
+                File.Exists(full) && (File.GetAttributes(full)&FileAttributes.ReparsePoint)!=0)return;
+            if(File.Exists(full))File.Delete(full);
+            if(Directory.Exists(folder))Directory.Delete(folder);
+        }
+        catch(IOException) { }
+        catch(UnauthorizedAccessException) { }
+        catch(InvalidOperationException) { }
+    }
+
+    private static void RenderText(LetterDocument letter,string output,FlowDocument body)
+    {
         using var book = new PdfDocument();
         book.Info.Title = letter.Subject;
         book.Info.Author = "ГМЦ-Смета";
@@ -268,7 +310,7 @@ public static class LettersPdf
             if (!string.IsNullOrWhiteSpace(letter.Greeting))
                 canvas.Paragraph(letter.Greeting, false, TextAlignment.Center);
             canvas.Gap(4);
-            canvas.Blocks(ReadBody(letter.Body).Blocks);
+            canvas.Blocks(body.Blocks);
             var attached = letter.Files.Where(f => f.Kind == "Приложение" && f.Included).ToArray();
             if (attached.Length > 0)
             {

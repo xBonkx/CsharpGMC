@@ -127,6 +127,35 @@ internal static class ScopedLetterEditorChecks
         Console.WriteLine("PASS GUID attachment Open read-only seam: exact owner/GUID/path/hash, existing root, held read-only file and refusal.");
     }
 
+    private static void CheckScopedTextPreview(LetterDocument source,LetterDocument rich)
+    {
+        var paths=new List<string>();
+        try
+        {
+            foreach(var input in new[]{source,rich})
+            {
+                var doc=JsonSerializer.Deserialize<LetterDocument>(JsonSerializer.Serialize(input,LettersRules.Json),LettersRules.Json)!;
+                var id=Guid.NewGuid();doc.Files.Add(new(){Id=id,Title="metadata only, no original file",Path=$"files/{id:N}.pdf",Pages=2,Sha256=new string('a',64)});
+                var raw=JsonSerializer.Serialize(doc,LettersRules.Json);
+                var path=LettersPdf.CreateScopedTextPreview(doc);paths.Add(path);
+                using(var pdf=PdfSharp.Pdf.IO.PdfReader.Open(path,PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import))
+                    Check(pdf.PageCount>0&&pdf.Info.Title==doc.Subject,"Scoped preview PDF did not contain exact current draft title/pages.");
+                Check(raw==JsonSerializer.Serialize(doc,LettersRules.Json)&&doc.Releases.Count==0&&doc.Sent is null,
+                    "Text preview changed letter or created a release.");
+            }
+            Check(paths.Distinct(StringComparer.OrdinalIgnoreCase).Count()==2,"Two previews reused/overwrote a shared file.");
+            var unsupported=JsonSerializer.Deserialize<LetterDocument>(JsonSerializer.Serialize(source,LettersRules.Json),LettersRules.Json)!;
+            unsupported.UseScan=true;
+            try {paths.Add(LettersPdf.CreateScopedTextPreview(unsupported));throw new Exception("Scan preview became accessible.");}
+            catch(InvalidOperationException) { }
+            unsupported.UseScan=false;unsupported.Body=Xaml("<ObjectDataProvider xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" ObjectType=\"System.Diagnostics.Process\"/>");
+            try {paths.Add(LettersPdf.CreateScopedTextPreview(unsupported));throw new Exception("Unsafe XAML preview became accessible.");}
+            catch(InvalidOperationException) { }
+            Console.WriteLine("PASS scoped safe text preview PDFs: plain/rich, distinct private files, no archive/content access/release, scan/unsafe XAML refused.");
+        }
+        finally {foreach(var path in paths)LettersPdf.DiscardScopedTextPreview(path);}
+    }
+
     private static void CheckActualWpfVocabulary()
     {
         var rich=new FlowDocument();
@@ -258,6 +287,12 @@ internal static class ScopedLetterEditorChecks
             Check(!box.IsReadOnly && toolbar.Visibility==Visibility.Visible,"Eligible formatting was not reachable.");
             Check(((Button)window.FindName("CompanyButton")).Visibility==Visibility.Visible,
                 "Bound draft company picker was not reachable.");
+            var preview=(Button)window.FindName("PreviewButton");
+            var scan=(CheckBox)window.FindName("ScanMode");
+            Check(preview.Visibility==Visibility.Visible&&!preview.IsEnabled,"Preview command was absent or admitted without current SQL owner.");
+            scan.IsChecked=true;
+            Check(!preview.IsEnabled&&preview.ToolTip is string scanHint&&scanHint.Contains("скана"),"Unsupported scan preview was not explicitly refused.");
+            scan.IsChecked=false;
             Check(((Button)window.FindName("HistoryButton")).Visibility==Visibility.Visible,
                 "Bound draft history button was not reachable.");
             CheckHistoryOnlySnapshot(basis);
@@ -270,6 +305,7 @@ internal static class ScopedLetterEditorChecks
             Check(changed.Body.StartsWith("xaml:",StringComparison.Ordinal) &&
                 ScopedLetterRichBody.TryDecode(changed.Body,out var projected) && Text(projected).Trim()=="plain",
                 "Formatting-only input was lost.");
+            CheckScopedTextPreview(doc,changed);
             Check(changed.Subject==doc.Subject && changed.Recipient==doc.Recipient && changed.Signer==doc.Signer &&
                 changed.Object==doc.Object && changed.Sender==doc.Sender && changed.Greeting==doc.Greeting,
                 "Formatting normalized an untouched header.");

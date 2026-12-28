@@ -65,11 +65,14 @@ public partial class LetterEditorWindow
     private void ConfigureScopedDraftEditor()
     {
         foreach(UIElement action in EditorActions.Children)
-            if(action!=CloseButton && action!=SaveButton && action!=HistoryButton)action.Visibility=Visibility.Collapsed;
+            if(action!=CloseButton && action!=SaveButton && action!=HistoryButton && action!=PreviewButton)action.Visibility=Visibility.Collapsed;
         ObjectButton.Visibility=CombineBox.Visibility=Visibility.Collapsed;
         FileAddButton.Visibility=FileOpenButton.Visibility=Visibility.Collapsed;
         RoleBox.IsEnabled=false;
         FilesGrid.SelectionChanged+=(_,_)=>RefreshScopedOpenSelection();
+        ScanMode.Checked+=(_,_)=>RefreshDraftButtons();
+        ScanMode.Unchecked+=(_,_)=>RefreshDraftButtons();
+        ToolTipService.SetShowOnDisabled(PreviewButton,true);
         RefreshScopedFileButtons();
         _draftUndo=new Button{Content="Отменить сохранение"};
         _draftRedo=new Button{Content="Повторить сохранение"};
@@ -81,6 +84,42 @@ public partial class LetterEditorWindow
     }
 
     private bool CanEditDraftBody=>_scopedDraft is {BodyEditable:true};
+    private bool ScopedTextPreviewCurrent=>CanEditDraftBody && ScanMode.IsChecked!=true &&
+        _scopedDraft is {Pending:null} && !_revisionConflict && EditorWriteAdmissionCurrent;
+
+    private async Task PreviewScopedDraftAsync()
+    {
+        if(!ScopedTextPreviewCurrent || _scopedDraft is not {} draft)return;
+        var before=draft.Basis;
+        if(!await TrySaveScopedDraftAsync())return;
+        var basis=draft.Basis;
+        bool Current()=>ScopedTextPreviewCurrent && ReferenceEquals(draft.Basis,basis);
+        if(!Current())return;
+        // A confirmed Save already carries the authoritative native card.
+        // An unchanged Save had no SQL, so check only the current letter once.
+        if(ReferenceEquals(before,basis))
+        {
+            try
+            {
+                var card=await SqlServerLetters.ObjectLetterCardAsync(_connectionString,basis.Nonce,basis.Cursor,
+                    basis.Header with {Key=basis.Key},default);
+                if(!Current())return;
+                if(card.Draft is not {} current || !basis.SameImage(current))
+                    throw new SqlWriteDependencyException("Версия письма изменилась. Откройте актуальный черновик.");
+            }
+            catch(SqlWriteDependencyException)
+            {
+                if(Current())_revisionConflict=true;
+                RefreshDraftButtons();throw;
+            }
+        }
+        // Rendering works on the exact confirmed detached draft, not live
+        // WPF controls. No archive constructor, legacy Save or file resolver.
+        string path=await RunStaAsync(()=>LettersPdf.CreateScopedTextPreview(basis.Document()));
+        if(!Current()){LettersPdf.DiscardScopedTextPreview(path);return;}
+        // Same ordinary local viewer as before; optional shell I/O stays off UI.
+        await Task.Run(()=>OpenPath(path));
+    }
     private FlowDocument ScopedDraftBody(string? plain)
     {
         var draft=_scopedDraft!;
@@ -223,6 +262,10 @@ public partial class LetterEditorWindow
         if(_scopedDraft is not {} draft)return;
         if(_draftUndo is not null)_draftUndo.IsEnabled=draft.Pending is null && !_revisionConflict && draft.History.CanUndo;
         if(_draftRedo is not null)_draftRedo.IsEnabled=draft.Pending is null && !_revisionConflict && draft.History.CanRedo;
+        PreviewButton.IsEnabled=ScopedTextPreviewCurrent;
+        PreviewButton.ToolTip=ScanMode.IsChecked==true?"Предпросмотр скана пока недоступен.":!CanEditDraftBody?
+            "Формат текста не поддерживается безопасным предпросмотром.":!ScopedTextPreviewCurrent?
+            "Сначала подтвердите текущий черновик.":"Предпросмотр сохранённого текста (без выпуска и отправки).";
     }
 
     internal LetterDocument DraftInput(Action<LetterDocument>? fileEdit=null)

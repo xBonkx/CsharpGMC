@@ -468,6 +468,7 @@ public partial class LetterEditorWindow : Window
     private async void Preview_Click(object sender, RoutedEventArgs e)
     => await RunAsync(async () =>
     {
+        if(_scopedDraft is not null){await PreviewScopedDraftAsync();return;}
         if (!await TrySaveAsync()) return;
         try
         {
