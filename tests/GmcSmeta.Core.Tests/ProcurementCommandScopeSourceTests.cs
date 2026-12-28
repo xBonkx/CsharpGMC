@@ -592,7 +592,7 @@ public sealed class ProcurementCommandScopeSourceTests
     public void OwnedProcurementTerminalProofRunsAfterTheOuterJournal()
     {
         var executor = Source("GmcSmeta.Core/Db/SqlWriteExecutor.cs");
-        var apply = executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
+        var apply = executor.IndexOf("using (StartupTrace.LiveMeasure(\"s01_sql_adapter_apply\")) receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
         var record = executor.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);", apply, StringComparison.Ordinal);
         var scalar = executor.IndexOf("procurement.VerifyTerminalOwnedFields(conn, tx);", record, StringComparison.Ordinal);
         var mixed = executor.IndexOf("mixedProcurement.VerifyTerminalOwnedProcurement(conn, tx);", record, StringComparison.Ordinal);

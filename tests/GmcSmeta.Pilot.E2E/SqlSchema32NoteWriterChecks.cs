@@ -53,6 +53,14 @@ internal static class SqlSchema32NoteWriterChecks
         SqlSchema32MaterialSupplierCreateChecks.CompanySeed? companySupplierSeed = null;
         SqlSchema32AgreementSubjectChecks.Fixture? objectArchiveSeed = null;
         var stageTrashFixture=Environment.GetEnvironmentVariable(SqlSchema32StageTrashChecks.Flag)=="1";
+        var bulkResponsibleFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.Flag)=="1";
+        if(bulkResponsibleFixture&&(agreementSubjectFixture||objectArchiveFixture||kpArchiveFixture||materialUnitFixture||
+            firstReceiptFixture||stagedWorkbookFixture||stageTrashFixture||archivedAttachmentReadOnly||
+            SqlSchema32ContractHeaderChecks.Enabled||SqlSchema32SystemCreateChecks.Enabled||SqlSchema32MaterialSupplierCreateChecks.Enabled||
+            noteObservationRow is not null||Environment.GetEnvironmentVariable("GMC_S01_SCHEMA32_NOTE_NO_EDGE_INDEXES")=="1"||
+            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE"))))
+            throw new InvalidOperationException("Run the bulk responsible fixture profile by itself.");
+        SqlSchema32BulkResponsibleFixture.Seed? responsibleSeed=null;
         if(stageTrashFixture&&(agreementSubjectFixture||objectArchiveFixture||kpArchiveFixture||materialUnitFixture||firstReceiptFixture||
             SqlSchema32ContractHeaderChecks.Enabled||SqlSchema32SystemCreateChecks.Enabled||SqlSchema32MaterialSupplierCreateChecks.Enabled||
             noteObservationRow is not null||Environment.GetEnvironmentVariable("GMC_S01_STAGED_SUMMARY_WORKBOOK_FIXTURE")=="1"||
@@ -122,6 +130,7 @@ internal static class SqlSchema32NoteWriterChecks
             Console.WriteLine(noEdgeIndexes ? "NOTE schema32 synthetic no-index diagnostic: incoming position edges unindexed" :
                 "NOTE schema32 synthetic indexed fixture: parent_id and stage_src leading keys");
             if (firstReceiptFixture) firstReceiptSeed = SqlSchema32FirstReceiptChecks.SeedBeforeGuards(conn, tx, nonce);
+            if(bulkResponsibleFixture)responsibleSeed=SqlSchema32BulkResponsibleFixture.SeedBeforeGuards(conn,tx,nonce);
             if (SqlSchema32MaterialSupplierCreateChecks.Enabled)
                 companySupplierSeed = SqlSchema32MaterialSupplierCreateChecks.SeedCompanyBeforeGuards(conn, tx, nonce);
             if (agreementSubjectFixture) agreementSubjectObject = SqlSchema32AgreementSubjectChecks.Seed(conn, tx, nonce);
@@ -951,6 +960,12 @@ internal static class SqlSchema32NoteWriterChecks
         }
         catch (SqlException ex) when (ex.Number == 51005) { }
         Pass("s1_schema32_note_fixture_installs_disabled_and_refuses_legacy_startup_and_dml");
+        if(responsibleSeed is {} responsible)
+        {
+            Pass(SqlSchema32BulkResponsibleFixture.EnableAndVerify(conn,nonce,epoch,responsible));
+            Check(ReadLegacyRevisionWitness()==rev,"Responsible fixture preparation changed legacy sentinel.");
+            return results.ToArray();
+        }
         if (firstReceiptSeed is { } firstReceipt)
         {
             foreach (var scenario in SqlSchema32FirstReceiptChecks.Run(cs, nonce, firstReceipt)) Pass(scenario);
