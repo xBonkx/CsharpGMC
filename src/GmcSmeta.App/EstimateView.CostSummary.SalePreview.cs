@@ -20,9 +20,10 @@ public partial class EstimateView
             own.Owner() && SummaryGroupFilterStable(rate))
         {
             var previous=own.Reservations.Where(r=>r.Key==selector).ToArray();
-            if(SerialWorkCohort(burst,previous,selector,row.MemberIds,row,rate) &&
-                ReferenceEquals(previous[^1].Originals,_scopedSummaryNumbers))
-                return CostGroupMaterialEditorLiteral(rate,previous[^1].Input);
+            var latestWork=previous.LastOrDefault(r=>r.Field==rate);
+            if(latestWork is not null && SerialWorkCohort(burst,previous,selector,row.MemberIds,row,rate) &&
+                ReferenceEquals(latestWork.Originals,_scopedSummaryNumbers))
+                return CostGroupMaterialEditorLiteral(rate,latestWork.Input);
         }
         if(column is not ("m_uprice" or "m_ucost") || ScopedSummaryNumericField(column) is not {} field ||
             SummaryGroupKey(row,_summaryMode) is not {} key || _scopedSummaryNumbers is not {} originals)return null;

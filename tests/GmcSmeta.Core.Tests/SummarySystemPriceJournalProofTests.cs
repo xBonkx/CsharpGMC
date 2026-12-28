@@ -937,6 +937,84 @@ public sealed class SummarySystemPriceJournalProofTests
     }
 
     [Theory]
+    [InlineData(SqlPositionNumericField.WorkCost,false)]
+    [InlineData(SqlPositionNumericField.WorkSell,false)]
+    [InlineData(SqlPositionNumericField.WorkCost,true)]
+    [InlineData(SqlPositionNumericField.WorkSell,true)]
+    public void CompleteSystemLiteralWorkCanInterleaveOppositeKeysButChainsOnlyItsOwnConfirmedField(
+        SqlPositionNumericField first,bool company)
+    {
+        var opposite=first==SqlPositionNumericField.WorkCost?SqlPositionNumericField.WorkSell:SqlPositionNumericField.WorkCost;
+        var nonce=Guid.NewGuid().ToString("N");var session=Guid.NewGuid();
+        long? owner=company?2L:null;
+        SqlScopedNumericCell Cell(long id,SqlPositionNumericField field,double? value,long? companyId)
+        {
+            var cell=Row(id,value,false,field,name:"Panel");
+            var identity=companyId is long co?cell.Identity.WithNumericOwner(
+                new(12,13,cell.Identity.ProtocolEpoch,"","kp",co,null,null,"",null,null,null,false,true)):cell.Identity;
+            return new(identity,field,cell.Value,SqlWriteValue.From(null));
+        }
+        SqlPurchasePriceKeyCommand Write(SqlPositionNumericField field,double? left,double? right,string input,
+            SqlCostGroupMode mode=SqlCostGroupMode.System,long[]? full=null,Guid? actor=null,long? foreignCompany=null,Guid? atom=null)
+        {
+            SqlScopedNumericCell[] cells=[Cell(15,field,left,foreignCompany??owner),Cell(16,field,right,foreignCompany??owner)];
+            var group=mode==SqlCostGroupMode.System
+                ?SqlCostGroupOriginal.FromOwnedSummary(cells,mode,systemId:14,fullGroupIds:full??[15L,16L])
+                :SqlCostGroupOriginal.FromOwnedSummary(cells,mode,name:"Panel",unit:"шт",fullGroupIds:full??[15L,16L]);
+            return SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,cells,Guid.NewGuid(),actor??session,
+                cells.ToDictionary(c=>c.PositionId,_=>input),atom??Guid.NewGuid(),group,requireInEstimate:true);
+        }
+        var a=Write(first,null,0d,"7");
+        var b=Write(opposite,null,0d,"9");
+        var c=Write(first,7d,7d,"0");
+        var clear=Write(first,0d,0d,"");
+        Assert.All(new[]{a,b,c,clear},writer=>Assert.True(writer.IsOrderedCompleteSummarySystemWorkRate));
+        Assert.True(b.CanComposeIndependentSummaryGroupWith(a));
+        Assert.True(c.CanComposeIndependentSummaryGroupWith(b));
+        Assert.True(c.FollowsOwnedSummaryGroup(a));
+        Assert.False(c.FollowsOwnedSummaryGroup(b));
+        ContractCellSaveQueue.Receipt Ack(SqlPurchasePriceKeyCommand writer)=>
+            new(true,"",null){ScopedIntent=writer.Intent,ScopedResult=Confirm(writer)};
+        Assert.True(c.FollowsConfirmedOwnedSummaryGroup(a,Ack(a)));
+        Assert.False(c.FollowsConfirmedOwnedSummaryGroup(b,Ack(b)));
+        Assert.False(c.FollowsConfirmedOwnedSummaryGroup(a,Ack(b)));
+        Assert.Equal(new[]{a,b,c},Assert.Single(SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(
+            [a,b,c],includeOrderedMaterialPrices:true)!));
+        var net=SqlPurchasePriceKeyCommand.TryComposeOrderedSummaryPriceChanges([a,b,c]);
+        Assert.NotNull(net);
+        Assert.Equal(4,net!.Length);
+        foreach(var change in net)
+        {
+            if(change.Target.Id==15)Assert.Null(change.Expected.Value);
+            else Assert.Equal(0d,change.Expected.Value);
+            Assert.Equal(change.Target.Field==SqlPositionNumericPolicy.Column(first)?0d:9d,change.Desired.Value);
+        }
+        var terminal=SqlPurchasePriceKeyCommand.TryComposeOrderedSummaryPriceChanges([a,b,c,clear]);
+        Assert.NotNull(terminal);
+        Assert.All(terminal!.Where(change=>change.Target.Field==SqlPositionNumericPolicy.Column(first)),
+            change=>Assert.Null(change.Desired.Value));
+        Assert.Null(SqlPurchasePriceKeyCommand.IndependentCompanySystemWorkSparseGroups([a,b,c]));
+        Assert.Null(SqlPurchasePriceKeyCommand.TryComposeOrderedSummaryPriceChanges([a,b,Write(first,null,0d,"0")]));
+        Assert.Null(SqlPurchasePriceKeyCommand.TryComposeOrderedSummaryPriceChanges([a,b,Write(first,7d,7d,"0",actor:Guid.NewGuid())]));
+        Assert.Null(SqlPurchasePriceKeyCommand.TryComposeOrderedSummaryPriceChanges([a,b,Write(first,7d,7d,"0",foreignCompany:company?3L:2L)]));
+        Assert.Null(SqlPurchasePriceKeyCommand.TryComposeOrderedSummaryPriceChanges([a,b,Write(first,7d,7d,"0",atom:b.Intent.AtomicGroupId)]));
+        Assert.Null(SqlPurchasePriceKeyCommand.TryComposeOrderedSummaryPriceChanges([a,b,Write(first,7d,7d,"0",full:[15L,16L,17L])]));
+        foreach(var mode in new[]{SqlCostGroupMode.System,SqlCostGroupMode.Same})
+        {
+            long[] full=mode==SqlCostGroupMode.System?[15L,16L,17L]:[15L,16L];
+            Assert.Null(SqlPurchasePriceKeyCommand.TryComposeOrderedSummaryPriceChanges([
+                Write(first,null,0d,"7",mode,full),Write(opposite,null,0d,"9",mode,full),
+                Write(first,7d,7d,"0",mode,full)]));
+        }
+        var pairs=new[]{15L,16L}.Select(id=>(Sell:Cell(id,SqlPositionNumericField.WorkSell,0d,owner),
+            Cost:Cell(id,SqlPositionNumericField.WorkCost,7d,owner))).ToArray();
+        var markup=SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(nonce,pairs,Guid.NewGuid(),session,10m,Guid.NewGuid(),
+            SqlCostGroupOriginal.FromOwnedSummary(pairs.Select(p=>p.Sell).ToArray(),SqlCostGroupMode.System,systemId:14,fullGroupIds:[15L,16L]));
+        Assert.False(markup.IsOrderedCompleteSummarySystemWorkRate);
+        Assert.Null(SqlPurchasePriceKeyCommand.TryComposeOrderedSummaryPriceChanges([a,markup,c]));
+    }
+
+    [Theory]
     [InlineData(SqlCostGroupMode.System)]
     [InlineData(SqlCostGroupMode.Same)]
     public void CompanyRepeatedWorkSparseUsesAllOwnReceiptsButOnlyTerminalNativeOperands(SqlCostGroupMode mode)

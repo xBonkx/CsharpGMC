@@ -189,16 +189,20 @@ public partial class EstimateView
             (displayOrder?r.MaterialDisplayMembers??r.MemberIds:r.MemberIds).AsSpan().SequenceEqual(ids));
 
     // A planning rate is one literal key, not another material/formula-map grant.
-    // The full selector stays bound to its real submitted ticket, even when
-    // search shows only part of it. Do not mix this first route with scalars.
+    // The full selector stays bound to its real submitted ticket. Only a
+    // complete System may interleave its two literal planning keys; the
+    // actual same-field ticket remains the sole serial predecessor.
     private bool SerialWorkCohort(ScopedCellBurst burst,CostGroupReservation[] cohort,CostGroupKey? key,
         long[] ids,object row,string field) =>
         burst.SummaryGroupLane is {CompanyBasis:null} lane && !lane.Reservations.Any(r=>r.Key is null) &&
         key is {Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System} && field is ("work_cost" or "work_sell") &&
-        cohort.Length!=0 && cohort.All(r=>r.Key==key && r.Field==field && ReferenceEquals(r.Row,row) &&
+        cohort.Length!=0 &&
+        (cohort.All(r=>r.Field==field) || key.Mode==SqlCostGroupMode.System &&
+            cohort.All(r=>r.Prepared?.Adapter is SqlPurchasePriceKeyCommand {IsOrderedCompleteSummarySystemWorkRate:true})) &&
+        cohort.All(r=>r.Key==key && ReferenceEquals(r.Row,row) &&
             !r.SummaryMarkup && !r.SummaryMissingMayChange && !r.RefusedBeforeTicket && r.FullMembership is not null &&
-            r.MemberIds.AsSpan().SequenceEqual(ids) && SqlPurchasePriceKeyCommand.IsOrderedSummaryWorkInput(field,r.Input) &&
-            r.Prepared?.Adapter is SqlPurchasePriceKeyCommand && lane.Reservations.IndexOf(r) is var i &&
+            r.MemberIds.AsSpan().SequenceEqual(ids) && SqlPurchasePriceKeyCommand.IsOrderedSummaryWorkInput(r.Field,r.Input) &&
+            r.Prepared?.Adapter is SqlPurchasePriceKeyCommand {IsOrderedSummaryWorkRate:true} && lane.Reservations.IndexOf(r) is var i &&
             i>=0 && i<burst.Accepted.Count && GroupWorkMatches(r,burst.Accepted[i]) && PendingOrConfirmedPrice(burst.Accepted[i]));
 
     // A worker rebases only the selected logical key of the actual previous
@@ -404,8 +408,10 @@ public partial class EstimateView
             }
             else
             {
+            var cohort=key is null?Array.Empty<CostGroupReservation>():lane.Reservations.Where(r=>r.Key==key).ToArray();
             if(!CostGroupLaneAvailable(burst,"summary",readingOwn) || lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands ||
-                lane.Reservations.Any(r=>r.SerialWorkRepeat && (key is null || key==r.Key && (markup || field!=r.Field))))return false;
+                lane.Reservations.Any(r=>r.SerialWorkRepeat && (key is null || key==r.Key && (markup || field!=r.Field &&
+                    (!SummaryGroupFilterStable(field) || !SerialWorkCohort(burst,cohort,key,row.MemberIds,row,field))))))return false;
             if(_doc.CompanyId is not null && (key is null || lane.Reservations.Any(r=>r.Key is null)) &&
                 (!ScopedSummaryUnfiltered || _summaryMode!="kp" || _summarySort!="kp" ||
                  key is not null && !CompanySummarySystemGroup(key,field,markup) ||
@@ -416,7 +422,6 @@ public partial class EstimateView
                 lane.Members.Contains(row.PositionId)) || key is not null &&
                 lane.Reservations.Any(r=>r.Key is null && (!ScopedSummaryUnfiltered ||
                     r.Row is not SummaryRow scalar || !SummaryGroupExcludesPhysical(key,scalar))))return false;
-            var cohort=key is null?Array.Empty<CostGroupReservation>():lane.Reservations.Where(r=>r.Key==key).ToArray();
             if(cohort.Length==0)
             {
                 if(row.MemberIds.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions-lane.Members.Count ||
@@ -1783,7 +1788,7 @@ public partial class EstimateView
                 // Work rates remain real FIFO members, never material rebases
                 // or synthetic predecessors of the ordered native key chain.
                 var materialCohort=lane.Mode=="summary"?priorCohort.Where(r=>CostGroupMaterialField(r.Field)).ToArray():priorCohort;
-                var serialCohort=reservation.SerialWorkRepeat?priorCohort:materialCohort;
+                var serialCohort=reservation.SerialWorkRepeat?priorCohort.Where(r=>r.Field==field).ToArray():materialCohort;
                 var serial=reservation.SerialWorkRepeat || SerialMaterialCohort(materialCohort,key,ids,reservation.Row,field);
                 if(reservation.SerialWorkRepeat ? !SerialWorkCohort(burst,priorCohort,key,ids,reservation.Row,field) ||
                     !SqlPurchasePriceKeyCommand.IsOrderedSummaryWorkInput(field,input) :
@@ -1792,7 +1797,7 @@ public partial class EstimateView
                 var lastByField=serial?serialCohort.GroupBy(r=>r.Field).Select(g=>g.Last()).ToHashSet():null;
                 var dependencies=serial?burst.Accepted.Where(a=>lastByField!.Any(r=>GroupWorkMatches(r,a))).ToArray():Array.Empty<ScopedCellInput>();
                 if(serial && dependencies.Length!=lastByField!.Count)
-                    throw new SqlWriteDependencyException("Exact preceding material group ticket is missing.");
+                    throw new SqlWriteDependencyException("Exact preceding cost group ticket is missing.");
                 // Earlier preparations have now completed and own real FIFO
                 // tickets. Freeze that prefix; a later reservation cannot
                 // publish its command before this preparation has finished.

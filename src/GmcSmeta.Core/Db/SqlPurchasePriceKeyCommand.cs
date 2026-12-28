@@ -2055,6 +2055,12 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             o.Formula.Value is null && Changes(i) is {Formula:null,Price:var price} &&
             NativePlanOperand(price.Expected) && NativePlanOperand(price.Desired)).All(valid=>valid);
 
+    // Only the native complete System selector can interleave its two
+    // independent planning keys with same-key repeats. Filtered/Same owners
+    // keep the existing narrower repeated-literal admission.
+    internal bool IsOrderedCompleteSummarySystemWorkRate => IsOrderedSummaryWorkRate &&
+        displayGroup is {IsCompleteOwnedSummarySystem:true};
+
     internal static bool IsOrderedSummaryWorkInput(string field,string input) =>
         field is ("work_cost" or "work_sell") && NumberText.FormulaText(input) is null &&
         SqlServerCostSummary.ValidatePlanningInput(input,out _,out _) is null;
@@ -2205,8 +2211,17 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 else if(includeOrderedMaterialPrices && writer.IsOrderedSummaryWorkRate &&
                     group.Any(prior=>prior.Field==writer.Field))
                 {
-                    if(group.Any(prior=>!prior.IsOrderedSummaryWorkRate || prior.Field!=writer.Field) ||
-                        !writer.FollowsOwnedSummaryGroup(group[^1]))return null;
+                    // A previous opposite Work key cannot act as the current
+                    // field's predecessor. For a complete native System every
+                    // opposite writer must instead own a disjoint field scope.
+                    var preceding=group.Last(prior=>prior.Field==writer.Field);
+                    var opposite=group.Where(prior=>prior.Field!=writer.Field).ToArray();
+                    if(group.Any(prior=>!prior.IsOrderedSummaryWorkRate) ||
+                        opposite.Length!=0 && (!writer.IsOrderedCompleteSummarySystemWorkRate ||
+                            group.Any(prior=>!prior.IsOrderedCompleteSummarySystemWorkRate ||
+                                prior.Intent.AtomicGroupId==writer.Intent.AtomicGroupId) ||
+                            opposite.Any(prior=>!writer.CanComposeIndependentSummaryGroupWith(prior))) ||
+                        !writer.FollowsOwnedSummaryGroup(preceding))return null;
                 }
                 else if(group.Any(prior=>!writer.CanComposeIndependentSummaryGroupWith(prior)))return null;
                 group.Add(writer);

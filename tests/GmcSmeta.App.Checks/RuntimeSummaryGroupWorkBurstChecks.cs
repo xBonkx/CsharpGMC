@@ -30,9 +30,12 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
     // lease's deployment/epoch before this test receives the canonical nonce.
     private const string RepeatDatabase="GmcSmetaPilot_Test_Dot_GroupWorkRepeat_20261228";
     private const string RepeatDatabaseB="GmcSmetaPilot_Test_Dot_GroupWorkRepeat_20261228B";
+    private const string InterleaveCostDatabase="GmcSmetaPilot_Test_Dot_GroupWorkInterleaveCost_20261229A";
+    private const string InterleaveSellDatabase="GmcSmetaPilot_Test_Dot_GroupWorkInterleaveSell_20261229A";
+    private const string InterleaveMode="GMC_INPUT_SUMMARY_GROUP_WORK_INTERLEAVE";
     private const string RepeatManifest="GMC_INPUT_SUMMARY_GROUP_WORK_REPEAT_MANIFEST";
     private sealed record RepeatTarget(string Database,Guid DatabaseGuid,string Deployment,Guid Epoch,string Marker);
-    private static RepeatTarget PinRepeat(string connection,int document)
+    private static RepeatTarget PinRepeat(string connection,int document,string interleave)
     {
         string Env(string key)=>Environment.GetEnvironmentVariable(key)??"";
         var builder=new SqlConnectionStringBuilder(connection);
@@ -45,9 +48,17 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
             "GMC_INPUT_SUMMARY_GROUP_WORK_BURST","GMC_INPUT_SUMMARY_WORK_BURST",
             "GMC_INPUT_SUMMARY_GROUP_WORK_REPEAT",RepeatManifest
         };
+        if(interleave.Length!=0)allowed.Add(InterleaveMode);
         var guid=Guid.Parse(Read("DatabaseGuid"));var epoch=Guid.Parse(Read("Epoch"));var deployment=Read("Deployment");
         var database=Read("Database");
-        Need(database is RepeatDatabase or RepeatDatabaseB && builder.InitialCatalog==database &&
+        bool exactDatabase=interleave switch
+        {
+            "cost-sell-cost"=>database==InterleaveCostDatabase && builder.DataSource=="localhost",
+            "sell-cost-sell"=>database==InterleaveSellDatabase && builder.DataSource=="localhost",
+            ""=>database is RepeatDatabase or RepeatDatabaseB,
+            _=>false
+        };
+        Need(exactDatabase && builder.InitialCatalog==database &&
             builder.DataSource==Read("DataSource") && document==Document && root.GetProperty("Document").GetInt32()==Document &&
             Env("GMC_COST_DOCUMENT")==Document.ToString(CultureInfo.InvariantCulture) &&
             guid!=Guid.Empty && epoch!=Guid.Empty && Guid.TryParseExact(deployment,"N",out var deployed) && deployed!=Guid.Empty &&
@@ -98,8 +109,10 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
     {
         bool tabs=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_WORK_TABS")=="1";
         bool repeat=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_WORK_REPEAT")=="1";
-        Need(!repeat || !tabs,"repeat and tabs are mutually exclusive");
-        var repeatTarget=repeat?PinRepeat(connection,document):null;
+        var interleaveMode=Environment.GetEnvironmentVariable(InterleaveMode)??"";
+        bool interleave=interleaveMode is "cost-sell-cost" or "sell-cost-sell";
+        Need((interleaveMode.Length==0 || interleave && repeat) && (!repeat || !tabs),"exact repeat/interleave mode, and no held tab mix");
+        var repeatTarget=repeat?PinRepeat(connection,document,interleaveMode):null;
         var epoch=repeatTarget?.Epoch??(tabs?TabsEpoch:Epoch);
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_SAVE")=="1"&&
@@ -175,7 +188,11 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
                 Groups.All(g=>g.Ids.All(id=>before.Work[(id,g.Field)].MatchesNative(g.Original)))),
             "exact pristine baseline differs; no replay");
         var original=before.Graph;
-        Group[] steps=repeat?[Groups[0],Groups[0] with {Original=7d,Desired=9d}]:Groups;
+        var firstField=interleaveMode=="sell-cost-sell"?"work_sell":"work_cost";
+        var secondField=firstField=="work_cost"?"work_sell":"work_cost";
+        Group[] steps=interleave?[Groups[0] with{Field=firstField},Groups[0] with{Field=secondField,Desired=9d},
+            Groups[0] with{Field=firstField,Original=7d,Desired=0d}]:
+            repeat?[Groups[0],Groups[0] with {Original=7d,Desired=9d}]:Groups;
         int n=steps.Length;
         var desired=steps.Select(g=>g.Ids.Select(id=>new SqlWriteChange(new(SqlWriteEntity.Position,id,g.Field),
             SqlWriteValue.From(g.Original),SqlWriteValue.From(g.Desired))).ToArray()).ToArray();
@@ -242,9 +259,11 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
         // bits, since the independent expected DOM DTO does not own native
         // replacement evidence for edited work fields.
         bool ExactPublished(int prefix)=>SummaryCurrent()&&S("_scopedCellBurst") is null&&S("_saveAwaitingReadback") is false&&
+            (!interleave || S("_estimate") is EstimateDocument currentDoc&&currentDoc.Totals==doc.Totals)&&
             S("_costSummaryData") is CostSummaryData current&&current.Rows.Count==frames[prefix].Rows.Count&&
             frames[prefix].Rows.All(expected=>current.Rows.SingleOrDefault(r=>r.Id==expected.Id) is {} actual&&
                 actual.UWcost==expected.UWcost&&actual.UWsell==expected.UWsell&&actual.WCost==expected.WCost&&actual.WSell==expected.WSell&&
+                (!interleave || actual.NowCost==expected.NowCost&&actual.NowSell==expected.NowSell)&&
                 actual.Qty==expected.Qty&&actual.MCost==expected.MCost&&actual.MSell==expected.MSell&&actual.ProcurementIdentityKnown==expected.ProcurementIdentityKnown&&
                 actual.NativeProcurementId==expected.NativeProcurementId)&&ExactPaint(prefix);
         Need(ExactPaint(0,report:true),"native initial display differs");
@@ -389,7 +408,35 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
                 bool blocked=false;var clock=Stopwatch.StartNew();
                 Program.PumpUntil(()=>Unsafe()||(blocked=Convert.ToInt32(inspect.ExecuteScalar())>0)||clock.ElapsedMilliseconds>3000,"A actual native SQL lock wait");
                 Need(blocked&&!Unsafe(),"A was not actually waiting on held physical group "+State());
-                if(repeat)
+                if(interleave)
+                {
+                    // Both independent fields belong to the same complete
+                    // native System. Wait for A and B's actual prepared tickets
+                    // (SQL remains blocked), then open both real pending editors.
+                    Need(Held().Length==1&&Gesture(steps[1],"B-opposite-before-ACK"),"opposite B refused");
+                    clock.Restart();Program.PumpUntil(()=>Unsafe()||Held().Length==2&&ExactPaint(2)||clock.ElapsedMilliseconds>3000,
+                        "both exact pending Work group fields");
+                    Need(!Unsafe()&&Held().Length==2&&Read().Journal==0&&ExactPaint(2,report:true),"opposite B lacked exact ticket/frame");
+                    bool PendingEditor(Group g,string expected)
+                    {
+                        var row=Header(g);var col=Column(g.Column);
+                        var cell=ScopedEnterHarness.VisibleCell(grid,row,col);
+                        if(cell is null){grid.ScrollIntoView(row,col);grid.UpdateLayout();cell=ScopedEnterHarness.VisibleCell(grid,row,col);}
+                        Need(cell is not null,"pending opposite editor cell missing");
+                        GridEditingChecks.Click(cell!,1);GridEditingChecks.Click(cell!,2);
+                        grid.Dispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
+                        var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
+                        bool nativeWait=Convert.ToInt32(inspect.ExecuteScalar())>0;
+                        bool exact=editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==expected&&nativeWait;
+                        Console.WriteLine($"GROUP_INTERLEAVE_EDITOR field={g.Field} expected={expected} actual={JsonSerializer.Serialize(editor?.Text)} focused={editor?.IsKeyboardFocusWithin} sql_wait={nativeWait}");
+                        if(editor is not null)editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(editor),Environment.TickCount,Key.Escape)
+                            {RoutedEvent=Keyboard.KeyDownEvent});
+                        return exact&&GridEditInteraction.EditingCellContent(grid) is null&&Held().Length==2&&Read().Journal==0;
+                    }
+                    Need(PendingEditor(steps[0],"7")&&PendingEditor(steps[1],"9"),"pending field literal or Escape differs");
+                    Need(Gesture(steps[2],"C-first-field-zero-before-ACK"),"repeated first field C refused");
+                }
+                else if(repeat)
                 {
                     var first=steps[0];var col=Column(first.Column);var row=Header(first);
                     var cell=ScopedEnterHarness.VisibleCell(grid,row,col);
@@ -454,17 +501,31 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
                 else Need(Gesture(Groups[2],"C-A-held")&&Gesture(Groups[0],"overlap-refused",true),"independent C or overlapping A control differs");
                 clock.Restart();Program.PumpUntil(()=>Unsafe()||Held().Length==n&&ExactPaint(n)||clock.ElapsedMilliseconds>3000,"all complete mounted group amounts before A release");
                 held=Held();
+                var interleaveReservations=((System.Collections.IEnumerable?)Member(Member(S("_scopedCellBurst"),"SummaryGroupLane"),"Reservations"))?.Cast<object>().ToArray()??[];
+                bool ExactInterleave()
+                {
+                    if(held.Length!=3||interleaveReservations.Length!=3||held.Any(h=>h.Adapter is not SqlPurchasePriceKeyCommand))return false;
+                    var a=(SqlPurchasePriceKeyCommand)held[0].Adapter;var b=(SqlPurchasePriceKeyCommand)held[1].Adapter;
+                    var c=(SqlPurchasePriceKeyCommand)held[2].Adapter;
+                    var dependencies=interleaveReservations.Select(r=>((System.Collections.IEnumerable?)Member(r,"SerialPredecessors"))?.Cast<object>().ToArray()??[]).ToArray();
+                    return new[]{a,b,c}.All(w=>w.IsOrderedCompleteSummarySystemWorkRate)&&
+                        b.CanComposeIndependentSummaryGroupWith(a)&&c.CanComposeIndependentSummaryGroupWith(b)&&
+                        c.FollowsOwnedSummaryGroup(a)&&!c.FollowsOwnedSummaryGroup(b)&&
+                        !held[0].DomainScope.ConflictsWith(held[1].DomainScope)&&held[0].DomainScope.ConflictsWith(held[2].DomainScope)&&
+                        !held[1].DomainScope.ConflictsWith(held[2].DomainScope)&&dependencies[0].Length==0&&dependencies[1].Length==0&&
+                        dependencies[2] is [var prior]&&ReferenceEquals(Member(prior,"Command"),held[0]);
+                }
                 Need(!Unsafe()&&held.Length==n&&held.Select((cmd,i)=>cmd.Intent.Changes.SequenceEqual(desired[i])&&
                     cmd.Intent.AtomicGroupId is not null&&cmd.Adapter is SqlPurchasePriceKeyCommand {RequiresOwnedSummarySaleJournalProof:true} number&&
                     number.MatchesOwnedGroupComposition(steps[i].Ids)).All(x=>x)&&
-                    (repeat?held[0].DomainScope.ConflictsWith(held[1].DomainScope) &&
+                    (interleave?ExactInterleave():repeat?held[0].DomainScope.ConflictsWith(held[1].DomainScope) &&
                         ((SqlPurchasePriceKeyCommand)held[1].Adapter).FollowsOwnedSummaryGroup((SqlPurchasePriceKeyCommand)held[0].Adapter):
                         held.Select((cmd,i)=>held.Take(i).All(prior=>!prior.DomainScope.ConflictsWith(cmd.DomainScope))).All(x=>x))&&
                     Member(Member(S("_scopedCellBurst"),"SummaryGroupLane"),"Members") is IEnumerable<long> reserved&&reserved.ToHashSet().SetEquals(steps.SelectMany(g=>g.Ids))&&
                     ReferenceEquals(grid.ItemsSource,source)&&History("_scopedUndo").Length==0&&Read().Journal==0,
                     "exact native group intents not held before A ACK "+State());
                 Need(ExactPaint(n,report:true),"dependent full frame missing while native SQL A is held");
-                Console.WriteLine($"GROUP_UI_PREACK actual_wait=true accepted={n} repeat={repeat} journal=0 exact_leaves_groups_footer_six_tiles=true");
+                Console.WriteLine($"GROUP_UI_PREACK actual_wait=true accepted={n} repeat={repeat} interleave={interleaveMode} journal=0 exact_leaves_groups_footer_six_tiles=true");
                 if(tabs)
                 {
                     tabOk=NavigateHeld();
@@ -484,7 +545,7 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
             return graph;
         }
         var expectedGraph=ExpectedGraph(n);
-        Same(repeat?Read(saved[^1]):Read(saved),expectedGraph,n,n,"actual native group commits");
+        Same(interleave?Read(saved[1],saved[2]):repeat?Read(saved[^1]):Read(saved),expectedGraph,n,n,"actual native group commits");
         if(!ExactPublished(n))ExactPaint(n,report:true);
         Need(ExactPublished(n),"mandatory mounted native grouped readback differs "+State());
         Console.WriteLine($"GROUP_UI_SETTLED receipts={n}, complete mounted Summary, all owner fields preserved");
@@ -502,6 +563,7 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
             Console.WriteLine($"GROUP_UI_UNDO slot={i+1} preserved_prefix={i} native_exact=true mounted_exact=true");
         }
         Need(tabOk,"held group tab/draft scenario failed, native graph safely restored");
+        if(interleave){Console.WriteLine($"PASS REAL_GROUP_WORK_INTERLEAVE {interleaveMode} A7 B9 C0 pre-ACK, exact same-field predecessor, J6 own Undo including SQL NULL != zero, full native and mounted restored");return 0;}
         if(repeat){Console.WriteLine("PASS REAL_GROUP_WORK_REPEAT pre-ACK A=7 editor+Escape then B=9, J4 including own Undo 9->7->NULL, pristine native graph + full mounted frame restored");return 0;}
         Console.WriteLine("PASS REAL_GROUP_WORK_BURST three independent actual WPF group entries before SQL ACK, all 6 real ordered group receipts and 24 raw physical changes, complete native graph + mounted original restored by own toolbar Undo; "+
             (tabs?"actual Materials/KP roundtrip and draft cancellation before ACK":"tab switch not exercised"));
