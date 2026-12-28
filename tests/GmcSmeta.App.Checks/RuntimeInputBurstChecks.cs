@@ -25,6 +25,10 @@ internal static class RuntimeInputBurstChecks
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TvinsCrossHeldFlag) is not null ||
+                Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TvinsCrossEdgeTraceFlag) is not null)
+                RuntimePhysicalInputChecks.ValidateTvinsCrossHeldSelector(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",
+                    int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
             if(RuntimePhysicalInputChecks.MaterialsSameSingletonHeldRequested)
                 RuntimePhysicalInputChecks.RequireMaterialsSameSingletonHeldTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
             RuntimePhysicalInputChecks.ValidateLinkedQtyThirtySelector();
@@ -63,8 +67,6 @@ internal static class RuntimeInputBurstChecks
                 RuntimeMaterialsSameQuantityChecks.RequireTarget(new SqlConnectionStringBuilder(Env("GMC_SMETA_SQL_CONNECTION")).InitialCatalog,int.Parse(Env("GMC_COST_DOCUMENT")));
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TvinsEstimate30Flag) is not null)
                 RuntimePhysicalInputChecks.ValidateTvinsEstimate30Selector(Env("GMC_SMETA_SQL_CONNECTION"),int.Parse(Env("GMC_COST_DOCUMENT")));
-            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TvinsCrossHeldFlag) is not null)
-                RuntimePhysicalInputChecks.ValidateTvinsCrossHeldSelector(Env("GMC_SMETA_SQL_CONNECTION"),int.Parse(Env("GMC_COST_DOCUMENT")));
             _=RuntimePhysicalInputChecks.ReadChaosSeed(); // refuse conflicting selectors before SQL
             RuntimePhysicalInputChecks.ValidateAreaChildSelector();
             RuntimePhysicalInputChecks.ValidateAreaRootPriceSelector();

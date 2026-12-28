@@ -21,6 +21,8 @@ internal static partial class RuntimePhysicalInputChecks
         private readonly DispatcherWaitPhases dispatcher;
         private readonly Sample activationWait,inputWait;
         private readonly TaskEdge sourcePreparation,parentProjection;
+        private readonly long financialCrossEdgeSequence;
+        private readonly bool financialCrossEdgeTrace;
         private readonly ScrollViewer? viewport;
         private readonly ScrollChangedEventHandler scroll;
         private Action? nextInput;
@@ -46,6 +48,9 @@ internal static partial class RuntimePhysicalInputChecks
             activationWait=new(next.Slot);inputWait=new(next.Slot);
             dispatcher=new(grid.Dispatcher,cpu:true);dispatcher.Prepare(activationWait);dispatcher.Prepare(inputWait);
             sourcePreparation=new(Member(burst,"Preparation") as Task);
+            financialCrossEdgeTrace=Environment.GetEnvironmentVariable(TvinsCrossEdgeTraceFlag)=="1";
+            if(financialCrossEdgeTrace && Member(burst,"FinancialCrossEdgeSequence") is long sequence)
+                financialCrossEdgeSequence=sequence;
             parentProjection=new(Member(burst,"FinancialParentProof") is {} proof?Member(proof,"Projection") as Task:null);
             viewport=GridViewportOffsets.FindScrollViewer(grid);scroll=Scroll;
             panel.IsEnabledChanged+=Enabled;panel.IsVisibleChanged+=Visible;
@@ -153,6 +158,8 @@ internal static partial class RuntimePhysicalInputChecks
                 $"source_prepare_seen_ms={sourcePreparation.Report(Started)} source_prepare_state={sourcePreparation.State} parent_projection_seen_ms={parentProjection.Report(Started)} parent_projection_state={parentProjection.State} "+
                 $"disable_edges={disabledEdges} enable_edges={enabledEdges} visible_edges={visibleEdges} layout_before_ready={layoutBefore} layout_ready_to_input={layoutToInput} layout_during_input={layoutDuringInput} "+
                 $"size_changes={sizeChanges} current_cell_changes={currentCellChanges} selection_changes={selectionChanges} scroll_changes={scrollChanges} scroll_distance={scrollDistance:F2}");
+            if(financialCrossEdgeTrace)
+                Console.WriteLine($"PHYSICAL_CROSS_QPC target={target} sequence={financialCrossEdgeSequence} frequency={Stopwatch.Frequency} request_tick={Started} select_return_tick={selectReturn} enabled_edge_tick={ready} input_post_tick={post} input_dispatch_tick={dispatch} diagnostic_sequence_present={financialCrossEdgeSequence>0}");
             Console.WriteLine($"PHYSICAL_CROSS_DISPATCHER target={target} select_return_to_cover_ready={Wait(activationWait)} activation_ui_cpu_ms={activationWait.WaitCpuMs:F2} activation_ui_cycles={activationWait.WaitCpuCycles?.ToString()??"unavailable"} "+
                 $"enabled_edge_to_input={Wait(inputWait)} input_ui_cpu_ms={inputWait.WaitCpuMs:F2} input_ui_cycles={inputWait.WaitCpuCycles?.ToString()??"unavailable"}");
             if(sample.EditorPhases is {} editor)Console.WriteLine($"PHYSICAL_CROSS_EDITOR_PHASE target={target} "+

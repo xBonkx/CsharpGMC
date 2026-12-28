@@ -1356,10 +1356,21 @@ public partial class EstimateView : UserControl
 
     private void HideFinancialRootPassiveCover()
     {
+        long sequence=FinancialCrossEdgeTraceEnabled && _financialRootPassive is {Active:true} cross
+            ? cross.Burst.FinancialCrossEdgeSequence : 0;
         var cover=_financialRootPassiveCover; _financialRootPassiveCover=null;
-        if(cover?.Parent is Panel layout)layout.Children.Remove(cover);
+        if(cover?.Parent is Panel layout)
+        {
+            FinancialCrossEdgeMark(sequence,"live_ui_cross_edge_cover_remove_begin");
+            layout.Children.Remove(cover);
+            FinancialCrossEdgeMark(sequence,"live_ui_cross_edge_cover_remove_done");
+        }
         if(_financialRootPassiveCoveredPanel is {} panel)
+        {
+            FinancialCrossEdgeMark(sequence,"live_ui_cross_edge_panel_enable_begin");
             panel.SetCurrentValue(IsEnabledProperty,_financialRootPassivePanelEnabled);
+            FinancialCrossEdgeMark(sequence,"live_ui_cross_edge_panel_enable_done");
+        }
         _financialRootPassiveCoveredPanel=null;
     }
 

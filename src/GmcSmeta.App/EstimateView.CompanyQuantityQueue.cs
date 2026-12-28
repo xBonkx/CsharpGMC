@@ -324,8 +324,19 @@ public partial class EstimateView
         // or post its first continuation ahead of the next independent Input.
         // Capture the preceding task BEFORE replacing the tail; no extra FIFO.
         var precedingPreparation=burst.Preparation;
+        long crossEdgeSequence=0;
+        if(FinancialCrossEdgeTraceEnabled && financialRoot && !nonMoney && mode=="estimate" &&
+            field is ("qty" or "price") && burst.FinancialReservations is {Count:1})
+        {
+            crossEdgeSequence=StartupTrace.LiveSequence;
+            if(crossEdgeSequence==0)crossEdgeSequence=StartupTrace.NewLiveSequence();
+            burst.FinancialCrossEdgeSequence=crossEdgeSequence;
+        }
         using(GridEditInteraction.MeasureInputPhase(grid,"company_queue_post_prepare"))
+        {
+            FinancialCrossEdgeMark(crossEdgeSequence,"live_ui_cross_edge_post_background");
             burst.Preparation = PostCompanyBurstWork(()=>Prepare(precedingPreparation));
+        }
         if (!burst.Running)
             using(GridEditInteraction.MeasureInputPhase(grid,"company_queue_start_burst"))
                 StartCellBurst(burst,queue);
@@ -333,6 +344,7 @@ public partial class EstimateView
 
         async Task Prepare(Task prior)
         {
+            FinancialCrossEdgeMark(crossEdgeSequence,"live_ui_cross_edge_background_entry");
             // The common Background dispatcher post is already after this Enter.
             // A company supplier prefix keeps its real receipt even when B is
             // provably refused before a ticket. An exception while admitting B
@@ -341,6 +353,7 @@ public partial class EstimateView
             try
             {
                 await prior;
+                FinancialCrossEdgeMark(crossEdgeSequence,"live_ui_cross_edge_prior_ready");
                 if((linkedQty is not null || linkedPrice is not null || financialRoot) && (!WriterOwner() || _serverConflict || _scopedUnresolved is not null || _scopedQueue?.Blocked==true))
                     throw new SqlWriteDependencyException("The linked price reservation no longer owns its snapshot.");
                 var original = commandBasis?.Original;
@@ -394,8 +407,10 @@ public partial class EstimateView
                 if((linkedQty is not null || linkedPrice is not null || financialRoot) && (!WriterOwner() ||
                     !ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode,reserved:true)))
                     throw new SqlWriteDependencyException("The linked price reservation no longer owns its snapshot.");
+                FinancialCrossEdgeMark(crossEdgeSequence,"live_ui_cross_edge_worker_submit");
                 var prepared = await Task.Run(() =>
                 {
+                    FinancialCrossEdgeMark(crossEdgeSequence,"live_ui_cross_edge_worker_entry");
                     if(nonMoney)
                     {
                         return reservedNote!;
@@ -412,7 +427,10 @@ public partial class EstimateView
                             nativeReservation=bound;
                         }
                         var root=series.Prepare(original!,nativeReservation,Guid.NewGuid(),session,predecessor,confirmation);
-                        return SqlWriteExecutor.Prepare(root.Intent,root);
+                        FinancialCrossEdgeMark(crossEdgeSequence,"live_ui_cross_edge_series_prepared");
+                        var nativePrepared=SqlWriteExecutor.Prepare(root.Intent,root);
+                        FinancialCrossEdgeMark(crossEdgeSequence,"live_ui_cross_edge_worker_done");
+                        return nativePrepared;
                     }
                     if(linkedQty is not null)
                     {
@@ -444,6 +462,7 @@ public partial class EstimateView
                     var graph = SqlFinancialGraphCommand.CreateDirectCompanyQuantity(original,id,input,Guid.NewGuid(),session);
                     return SqlWriteExecutor.Prepare(graph.Intent,graph);
                 });
+                FinancialCrossEdgeMark(crossEdgeSequence,"live_ui_cross_edge_ui_continuation");
                 Action<PendingCellOutcome> BeginAdmitted()
                 {
                     // EnqueueScopedBurstInput calls this only after transferring
@@ -463,6 +482,7 @@ public partial class EstimateView
                     throw new SqlWriteDependencyException("Изменился исходный снимок количества.");
                 var finishIdle=mode=="estimate"?null:CaptureCostGridIdleRow(grid,row,Owner);
                 submissionPossible=true;
+                FinancialCrossEdgeMark(crossEdgeSequence,"live_ui_cross_edge_admit_begin");
                 if(!EnqueueScopedBurstInput(burst,id,field,input,name,prepared,BeginAdmitted,finishIdle,preparedRecovery:recovery))
                 {
                     // False is the shared enqueue's pre-ticket refusal, not
@@ -470,6 +490,7 @@ public partial class EstimateView
                     submissionPossible=false;
                     throw new SqlWriteDependencyException("Изменился исходный снимок количества.");
                 }
+                FinancialCrossEdgeMark(crossEdgeSequence,"live_ui_cross_edge_admitted");
                 // The preceding KP command now has its exact prepared intent.
                 // A warm target may project it without waiting for SQL ACK.
                 if(financialRoot && !HasFinancialRootNotes(burst) && mode=="estimate")TryStartFinancialRootCrossPaint();
@@ -481,6 +502,7 @@ public partial class EstimateView
             }
             catch (Exception ex)
             {
+                FinancialCrossEdgeMark(crossEdgeSequence,"live_ui_cross_edge_prepare_interrupted");
                 if(financialRoot)
                 {
                     _serverConflict=true; // no reentrant dependent admission after a refused preparation

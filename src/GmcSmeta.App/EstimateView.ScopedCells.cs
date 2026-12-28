@@ -144,6 +144,8 @@ public partial class EstimateView
         internal bool AddressedPurchaseLane;
         internal MaterialsPhysicalGroupAnchor? MaterialsPhysicalAnchor;
         internal Task Preparation = Task.CompletedTask;
+        // Diagnostic correlation only; never consulted by admission or ownership.
+        internal long FinancialCrossEdgeSequence;
         internal HashSet<(long Id, string Field)> Pending { get; } = new();
         internal Dictionary<(long Id, string Field), SqlNoteWriteBaseline> Text { get; } = new();
         internal Dictionary<(long Id, string Field), SqlScopedNumericCell> Numbers { get; } = new();
