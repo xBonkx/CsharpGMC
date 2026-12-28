@@ -460,7 +460,7 @@ public static partial class SqlServerWorkspace
                 using var reader = verify.ExecuteReader();
                 RequireExactWorkspaceAudit(reader, audit);
             }
-            if (DecodeTrashId(SqlWriteGeneratedIds.Read(conn, tx, intent, 1, default), generated) != trashId)
+            if (DecodeTrashId(SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(intent), SqlWriteGeneratedIds.PayloadBytes(1), default), generated) != trashId)
                 throw new SqlWriteDependencyException("Не подтверждён ID записи корзины.");
             return receipt;
         }
@@ -502,7 +502,7 @@ public static partial class SqlServerWorkspace
             var ack = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
             if (!cursor.IsCompletedContinuationOf(original.Cursor))
                 throw new SqlWriteDependencyException("Изменилось поколение истории корзины.");
-            var trashId = DecodeTrashId(SqlWriteGeneratedIds.Read(conn, tx, Intent, 1, token), ack.GeneratedIdentity);
+            var trashId = DecodeTrashId(SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent), SqlWriteGeneratedIds.PayloadBytes(1), token), ack.GeneratedIdentity);
             RequireMoved(conn, tx, trashId, forWrite: false, token);
             return trashId;
         }

@@ -155,7 +155,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
         // already knows the physical PK; protected journal-only recovery gets
         // it from the immutable operation's PK before touching change_log.
         var payload = original.RequiresProtectedIdentity
-            ? emitted ?? SqlWriteGeneratedIds.ReadPayload(conn, tx, Intent, NativeRestoreIdentity.PayloadBytes, token)
+            ? emitted ?? SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent), NativeRestoreIdentity.PayloadBytes, token)
                 ?? throw new InvalidDataException("Нет защищённых ID квитанции восстановления.")
             : emitted;
         var keyed = terminal ?? (payload is null ? null : NativeRestoreIdentity.Decode(payload, Intent, FixtureNonce));
@@ -168,7 +168,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
               AND CONVERT(varbinary(max),l.details)=CONVERT(varbinary(max),exact.details)
               AND NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=@trash)
             """ + " " + scope + (keyed.HasValue ? " AND l.id=@audit AND l.entity_id=@root AND l.object_id=@owner_id" : "") +
-                ";" + (recheckSlot ? "\n" + SqlWriteGeneratedIds.ReadPayloadSql : ""), conn, tx);
+                ";" + (recheckSlot ? "\n" + SqlWriteGeneratedIds.ReadRequiredPayloadSql : ""), conn, tx);
         cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 16).Value = original.Entry.Kind;
         cmd.Parameters.Add("@prefix", SqlDbType.NVarChar, -1).Value = AuditPrefix(original.Entry.Title, Intent.OperationId, original.Entry.Id);
         cmd.Parameters.Add("@trash", SqlDbType.BigInt).Value = original.Entry.Id;

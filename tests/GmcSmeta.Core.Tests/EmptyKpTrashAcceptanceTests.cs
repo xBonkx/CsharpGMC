@@ -91,6 +91,34 @@ public sealed class EmptyKpTrashAcceptanceTests
     }
 
     [Fact]
+    public void ProtectedMoveAndRestoreReadTheExistingMandatorySlotWithoutDynamicSql()
+    {
+        var move=Source("SqlServerWorkspace.EmptyKpTrash.cs");
+        var apply=move[move.IndexOf("internal SqlWriteReceipt ApplyAndRecord",StringComparison.Ordinal)..
+            move.IndexOf("private void RequireMoved",StringComparison.Ordinal)];
+        Assert.Contains("SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, default)",apply);
+        var record=apply.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)",StringComparison.Ordinal);
+        var proof=apply.IndexOf("RequireMoved(conn, tx, trashId, forWrite: true",StringComparison.Ordinal);
+        var generated=apply.IndexOf("DecodeTrashId(SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(intent), SqlWriteGeneratedIds.PayloadBytes(1), default), generated)",StringComparison.Ordinal);
+        Assert.True(record>=0&&record<proof&&proof<generated);
+        Assert.Contains("DecodeTrashId(SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent), SqlWriteGeneratedIds.PayloadBytes(1), token), ack.GeneratedIdentity)",move);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.Read(conn",move);
+        var restore=Source("SqlStandaloneTrashRestoreCommand.cs");
+        Assert.Contains("RequiresProtectedIdentity = SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct)",restore);
+        Assert.Contains("var payload = original.RequiresProtectedIdentity",restore);
+        Assert.Contains("? emitted ?? SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent), NativeRestoreIdentity.PayloadBytes, token)",restore);
+        Assert.Contains(": emitted;",restore); // old unprotected restore still uses its audit-only route
+        Assert.Contains("var recheckSlot = emitted is not null;",restore);
+        Assert.Contains("recheckSlot ? \"\\n\" + SqlWriteGeneratedIds.ReadRequiredPayloadSql : \"\"",restore);
+        Assert.Contains("if (recheckSlot) SqlWriteGeneratedIds.BindPayloadRead(cmd, Intent, NativeRestoreIdentity.PayloadBytes)",restore);
+        Assert.Contains("GeneratedIdentity = original.RequiresProtectedIdentity ? expected.Encode(intent, FixtureNonce) : null",restore);
+        Assert.Contains("RequireRestoredIdentity(actual, payload, emitted)",restore);
+        Assert.Contains("NativeRestoreIdentity.Decode(payload, Intent, FixtureNonce) != actual",restore);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.ReadPayloadSql",restore);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.ReadPayload(conn",restore);
+    }
+
+    [Fact]
     public void CandidateDigestMatchesTheNativeWitnessUsedByStandardRestore()
     {
         var dump = new Dictionary<string, object?> { ["contracts"] = new[] { new { id = 12, kind = "kp" } } };
