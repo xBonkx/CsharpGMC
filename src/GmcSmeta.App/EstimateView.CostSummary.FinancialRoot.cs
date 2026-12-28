@@ -442,6 +442,20 @@ public partial class EstimateView
         return FinancialRootScalarNativeReady(id,basis,field)?lane:null;
     }
 
+    // In Same mode only independent singleton labels may borrow this typed
+    // financial FIFO. Group rates, numeric reservations, repeated physical
+    // IDs and accepted groups have different display/dependency proofs.
+    private bool SummarySameLabelPrefix(long id)
+    {
+        if(_scopedCellBurst is not {} burst)return !_scopedWritePending && _scopedConfirmedReadback is null;
+        return burst is {FinancialRootBasis:not null,FinancialReservations:{Count:0},GroupLane:null,
+                CompanyRows:{} rows,FinancialTextReservations:{Count:>0} text} &&
+            !rows.Contains(id) && rows.SetEquals(text.Keys.Select(k=>k.Id)) && text.All(p=>
+                p.Key.Field is ("name" or "unit") && p.Value.Original is null &&
+                p.Value.Command.Adapter is SqlEstimateIdentityCommand label &&
+                ReferenceEquals(p.Value.Command.Intent,label.Intent) && label.Intent.Changes is [var change] &&
+                change.Target==new SqlWriteTarget(SqlWriteEntity.Position,p.Key.Id,p.Key.Field));
+    }
     // One ordinary physical row with an exact procurement witness and SQL NULL fact.
     // The financial graph, typed plan operand and displayed cost row must all
     // belong to the same current publication. Group selectors are not roots.
@@ -450,11 +464,12 @@ public partial class EstimateView
         bool label=column is "name" or "unit";
         bool workRate=column is "w_ucost" or "w_usell" or "markup";
         var documentOrder=_summarySort=="kp" && ScopedSummaryUnfiltered;
+        var sameLabel=label && _summaryMode=="same" && documentOrder && SummarySameLabelPrefix(row.PositionId);
         var field=label?column:ScopedSummaryNumericField(column);
         var groupLane=!label && column!="markup"?SummaryCompanyMaterialGroupRoot(row,field,readingOwnGroup):null;
         if(!workRate && !label && column is not ("m_ucost" or "m_uprice" or "qty") || estimate.Locked ||
             !_isKp || _doc.IsStage || _inlineStagesOn || _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible ||
-            !StableSummaryNumberView(_summaryMode,_summarySort,_summaryMissingOn) || label && !documentOrder ||
+            (!sameLabel && !StableSummaryNumberView(_summaryMode,_summarySort,_summaryMissingOn)) || label && !documentOrder ||
             _summaryReadOnlyShape || !SummaryDisplayOwnerCurrent || _summarySupplierDialogOpen ||
             _summaryProjection.IsPending || _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
             row is not {Kind:"pos",IsTransport:false,IsWork:false,HasKids:false,IsFact:false,
@@ -554,13 +569,23 @@ public partial class EstimateView
         var supplier=_scopedSummarySuppliers;var session=_scopedSession;var options=CaptureSummaryProjectionOptions();
         var generation=_summaryViewRestoreGeneration;var filter=_summaryTransportFilterVersion;
         var id=native.Id;
+        // Unlike editor availability, the saved owner must remain valid after
+        // its own physical ID is reserved. The raw group and display sources
+        // never change until authoritative readback retires this FIFO.
+        var same=label && edit.Mode=="same" && edit.CostTabIdentity is {} source
+            ? SummarySingletonSource(source,row,field):null;
+        if(edit.Mode=="same" && same is null)return false;
         var qtyRaw=row.QtyRaw;var saleRaw=row.PriceUnitRaw;var costRaw=row.CostUnitRaw;
         var workCostRaw=row.WorkCostRaw;var workSellRaw=row.WorkSellRaw;
         // This continuation belongs to the immutable native owner and the
         // mounted collection, not the editor in focus. Other own row paints
         // may coexist; a replaced view/native proof cannot inherit this lease.
         bool Owns()=>!_detached && !_serverConflict && _scopedUnresolved is null && _saveError is null &&
-            _visibleEstimateMode=="summary" && SummaryPanel.IsVisible && _summaryMode=="kp" &&
+            _visibleEstimateMode=="summary" && SummaryPanel.IsVisible &&
+            (same is null?_summaryMode=="kp":_summaryMode=="same" && _summarySort=="kp" && ScopedSummaryUnfiltered &&
+                same.Generation==_summaryViewRestoreGeneration && ReferenceEquals(same.Parent,_scopedEstimateFinancial) &&
+                ReferenceEquals(same.Writer,basis) && ReferenceEquals(same.Display,_summaryPublishedAmounts) &&
+                ReferenceEquals(same.Display,_summaryAggregateBaseline?.AmountSnapshot)) &&
             edit.Nonce==_scopedReadNonce && edit.Connection==_sqlConnectionString && edit.Contract==_contractId &&
             session==_scopedSession && edit.Visit==_summaryFeedVisit && edit.LoadVersion==_summaryLoadVersion &&
             generation==_summaryViewRestoreGeneration && filter==_summaryTransportFilterVersion && SummaryOptionsStillCurrent(options) &&

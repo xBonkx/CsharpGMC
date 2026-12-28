@@ -157,10 +157,11 @@ public partial class EstimateView
         // Same renders a one-member cohort as the physical row itself. Quantity
         // is not a group formula: only that proven singleton can use the normal
         // root FIFO. Expanded children and synthetic aggregates never qualify.
-        var sameQuantity=!groupScalar && field=="qty" && _doc.CompanyId is >0 && _materialsMode=="same" &&
+        var sameQuantity=field=="qty" && _doc.CompanyId is >0 && _materialsMode=="same" &&
             _materialsData is {} data && MaterialsSameSingletonCurrent(row,data);
+        var mixedQuantity=groupScalar && !scalarLane && sameQuantity && CompanyMaterialsGroupQuantityCandidate(row,field);
         if(field is not ("purchase_price" or "price" or "qty" or "cost_note" or "name" or "unit") ||
-            (groupScalar ? _materialsMode!="same" || field is not ("price" or "purchase_price") : _materialsMode!="kp" && !sameQuantity) || _visibleEstimateMode!="materials" ||
+            (groupScalar ? _materialsMode!="same" || field is not ("price" or "purchase_price") && !mixedQuantity : _materialsMode!="kp" && !sameQuantity) || _visibleEstimateMode!="materials" ||
             _materialsFilterDeferred || _materialsLoading || _materialsBusy || _inlineStagesOn ||
             _estimate is not {Locked:false} || !_isKp || _doc.IsStage ||
             row is not { IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,

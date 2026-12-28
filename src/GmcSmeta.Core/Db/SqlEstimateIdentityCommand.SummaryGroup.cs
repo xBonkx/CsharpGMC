@@ -26,9 +26,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             !OrdinarySummaryGroupMetadata(source.Extra.Value as string))return false;
         var key=MaterialsMerge.IdentityKey(name,unit);
         if(original.SummaryGroup(key) is not [var native] || native!=id)return false;
-        var candidates=CostViewGroups.SummarySame.Existing(data.Rows,key) ??
-            data.Rows.Where(r=>MaterialsMerge.IdentityKey(r.Name,r.Unit)==key);
-        using var rows=candidates.GetEnumerator();
+        using var rows=SummarySameMembers(data,key).GetEnumerator();
         if(!rows.MoveNext())return false;
         var r=rows.Current;
         return r.Id==id && r.SystemId==system && r.Name==name && r.Unit==unit &&
@@ -36,6 +34,46 @@ internal sealed partial class SqlEstimateIdentityCommand
                 NativeProcurementId:null or >0} && r.NativeProcurementId==procurement && !rows.MoveNext();
     }
 
+    private static IEnumerable<CostSummaryRow> SummarySameMembers(CostSummaryData data,(string Name,string Unit) key) =>
+        CostViewGroups.SummarySame.Existing(data.Rows,key) ?? data.Rows.Where(r=>MaterialsMerge.IdentityKey(r.Name,r.Unit)==key);
+
+    // This proves the Same DISPLAY shape, not independent SQL scopes. The
+    // existing financial FIFO separately checks each command, actual native
+    // procurement role, typed locks, receipts and full terminal readback.
+    // Pending text only changes a physical label: never merge two groups or
+    // use a spelling destined for another pending label under this old view.
+    internal static bool KeepsSummarySameSingletonDestination(SqlEstimateIdentityOriginal source,CostSummaryData data,
+        long id,string field,SqlEstimateIdentityCommand next,IEnumerable<SqlEstimateIdentityCommand> prior)
+    {
+        if(data.Origin?.ContractId!=source.Owner.ContractId || Result(next) is not {} target ||
+            target.Id!=id || next.field!=field || !source.Rows.TryGetValue(id,out var raw) ||
+            SummarySameMembers(data,target.Before).Take(2).ToArray() is not [var shown] || shown.Id!=id || shown.SystemId!=raw.System ||
+            !raw.Name.MatchesNative(shown.Name) || !raw.Unit.MatchesNative(shown.Unit))return false;
+        // Destination equal to the old normalized singleton is also safe:
+        // the key has the same one physical member. All other destinations
+        // must be unoccupied in BOTH full immutable sources.
+        if(target.After!=target.Before && (source.SummaryGroup(target.After).Length!=0 ||
+            SummarySameMembers(data,target.After).Any()))return false;
+        var ids=new HashSet<long>{id};
+        var keys=new HashSet<(string Name,string Unit)>{target.After};
+        foreach(var label in prior)
+            if(ids.Count>=SqlWriteQueueMode.MaxPendingCommands || label.Intent.ClientSessionId!=next.Intent.ClientSessionId ||
+                Result(label) is not {} earlier || !ids.Add(earlier.Id) || !keys.Add(earlier.After))return false;
+        return true;
+
+        (long Id,(string Name,string Unit) Before,(string Name,string Unit) After)? Result(SqlEstimateIdentityCommand label)
+        {
+            if(!ReferenceEquals(label.original,source) || label.selected is not [var member] ||
+                label.field is not ("name" or "unit") || !label.MatchesCompanyFinancialRootText(source,member,label.field) ||
+                !source.Rows.TryGetValue(member,out var row) || row.Name.Value is not string name || row.Unit.Value is not string unit ||
+                row is not {Outside:false,Manual.Value:null} || !OrdinarySummaryGroupMetadata(row.Extra.Value as string) ||
+                source.SummaryGroup(MaterialsMerge.IdentityKey(name,unit)) is not [var only] || only!=member)return null;
+            var after=label.after[member];
+            if(EstimateStatistics.IsWorkName(after.Name.Value as string??"") || Area.AutoArea(after.Name.Value as string,after.Unit.Value as string).Value is not null)
+                return null;
+            return (member,MaterialsMerge.IdentityKey(name,unit),MaterialsMerge.IdentityKey(after.Name.Value as string,after.Unit.Value as string));
+        }
+    }
     private static bool ComplexSummaryGroupMember(SqlEstimateIdentityOriginal original,CostSummaryRow row,string field,string? input=null) =>
         original.HasChildren(row.Id) || row.Fact || row.Kids || RequiresCostTabFamilyProof(row,field,input) ||
         original.Owner.CompanyId is >0 && row.NativeProcurementId is >0;

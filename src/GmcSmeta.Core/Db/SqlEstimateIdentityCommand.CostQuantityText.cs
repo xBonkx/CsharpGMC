@@ -287,6 +287,16 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     private static bool AllowsConfirmedRootBeforeText(SqlWritePreparedCommand earlier,SqlWritePreparedCommand next,
+        SqlEstimateIdentityOriginal source,long id,string field,bool same,bool number) =>
+        RootBeforeTextScopes(earlier.DomainScope,next.DomainScope,source,id,field,same,number);
+
+    // Pure reservation-footprint comparison only. A sealed Work+label
+    // slot may use it for admission; no SQL command or ACK is implied.
+    internal static bool PendingWorkBeforeTextScopes(SqlWriteScopePlan work,SqlWriteScopePlan text,
+        SqlEstimateIdentityOriginal source,long id,string field) =>
+        RootBeforeTextScopes(work,text,source,id,field,same:true,number:true);
+
+    private static bool RootBeforeTextScopes(SqlWriteScopePlan earlier,SqlWriteScopePlan next,
         SqlEstimateIdentityOriginal source,long id,string field,bool same,bool number)
     {
         var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,source.Owner.ContractId,SqlWriteScopeRole.Membership);
@@ -299,7 +309,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                  r.Key==SqlPlainPositionRead.FieldScope(Target(id,"catalog_item_id"),m).Key) ||
                 number && r.Mode==SqlWriteLockMode.Exclusive && m==SqlWriteLockMode.Shared &&
                 r.Key==SqlPlainPositionRead.FieldScope(Target(id,"formulas"),m).Key);
-        return !earlier.DomainScope.Requests.Any(r=>next.DomainScope.TryGetMode(r.Key,out var m) &&
+        return !earlier.Requests.Any(r=>next.TryGetMode(r.Key,out var m) &&
             (r.Mode==SqlWriteLockMode.Exclusive || m==SqlWriteLockMode.Exclusive) && !Allowed(r,m));
     }
 

@@ -230,6 +230,7 @@ public partial class EstimateView
         internal MaterialPaintOwner Owner { get; }=owner;
         internal MaterialsSalePreview Preview { get; }=preview;
         internal bool Admitted { get; set; }
+        internal Action<PendingCellOutcome>? QuantitySettlement { get; set; }
         internal bool Owns()=>ReferenceEquals(view._materialsSalePreviews.GetValueOrDefault((Row,Cell)),Preview);
         internal void RejectAdmission(PendingCellOutcome outcome)
         {
@@ -251,16 +252,33 @@ public partial class EstimateView
     {
         var owner=new MaterialPaintOwner(edit.Visit,edit.Contract,edit.Nonce,edit.Snapshot);
         var row=edit.Row;
+        var typedQuantity=cell==MaterialDisplayCell.Quantity && reservation is
+            {Key:null,FinancialReservation:{Field:"qty"},FinancialBasis:not null,Field:"qty"} &&
+            !row.IsGroup && CompanyMaterialsGroupQuantityCandidate(row,edit.Field);
         if(!owner.Current(this) || !MaterialsGroupEditorCurrent(edit) || (reservation.Key is null)!=edit.GroupPhysicalScalar ||
-            !ReferenceEquals(reservation.Row,row) || cell is not (MaterialDisplayCell.Sale or MaterialDisplayCell.Cost) ||
+            !ReferenceEquals(reservation.Row,row) || cell is not (MaterialDisplayCell.Sale or MaterialDisplayCell.Cost) && !typedQuantity ||
             !ReferenceEquals(_scopedCellBurst,burst) || burst.GroupLane is not {Mode:"materials"} lane ||
             !lane.Reservations.Contains(reservation))return null;
-        var text=value is decimal number?MatMoney(number):"";
+        var text=value is decimal number?(typedQuantity?NumberText.QtyText(number):MatMoney(number)):"";
         var token=row.BeginScalarPrice(text,cell,null,group:true);
         var preview=new MaterialsSalePreview(token,owner.Visit){Snapshot=owner.Snapshot,Financial=true};
         var draft=new MaterialsGroupDraft(this,burst,reservation,row,cell,owner,preview);
         preview.GroupDraft=draft;
         _materialsSalePreviews[(row,cell)]=preview;
+        if(typedQuantity)
+        {
+            draft.QuantitySettlement=BeginCostTabIdentityPreview(row,"qty",text);
+            if(!draft.Owns() || !owner.Current(this) || !MaterialsGroupEditorCurrent(edit))
+            {
+                draft.QuantitySettlement(PendingCellOutcome.Rejected);
+                if(draft.Owns())
+                {
+                    _materialsSalePreviews.Remove((row,cell));
+                    row.CompleteSalePreview(token,PendingCellOutcome.Rejected);
+                }
+                return null;
+            }
+        }
         // Only this header's older aggregate could override its newest raw
         // forecast. Other independent groups keep their existing paint.
         if(_materialsAggregateHeaders.Remove(row))row.ShowAggregateMoney(null);
@@ -325,7 +343,7 @@ public partial class EstimateView
     {
         if(!MaterialsGroupPaintCurrent(draft,cohort) || display.PreparedMoneyBatch is not {} batch)return;
         var latest=cohort.GroupBy(r=>r.Field).Select(g=>g.Last()).ToArray();
-        var paints=latest.Select(r=>_materialsSalePreviews.GetValueOrDefault((draft.Row,r.Field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Cost)))
+        var paints=latest.Select(r=>_materialsSalePreviews.GetValueOrDefault((draft.Row,MaterialsGroupScalarCell(r.Field))))
             .ToArray();
         if(paints.Any(p=>p?.GroupDraft is null || p.Uncertain) || latest.Where((r,i)=>!ReferenceEquals(r,paints[i]!.GroupDraft!.Reservation)).Any())return;
         foreach(var paint in paints)
@@ -358,6 +376,9 @@ public partial class EstimateView
     {
         if(draft.Owner.Contract!=_contractId || draft.Owner.Nonce!=_scopedReadNonce ||
             !ReferenceEquals(draft.Owner.Snapshot,_materialsData))return;
+        // Same pending-token outcome as the scalar quantity editor. A
+        // promoted existing scalar keeps its original callback instead.
+        draft.QuantitySettlement?.Invoke(outcome==PendingCellOutcome.Uncertain?PendingCellOutcome.Rejected:outcome);
         // A failed predecessor invalidates every joint amount even if its own
         // field token was replaced. Do not clear the successor's raw input;
         // its own reservation/ticket will receive the definitive outcome.

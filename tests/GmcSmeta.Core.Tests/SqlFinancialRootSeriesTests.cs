@@ -1794,6 +1794,40 @@ public sealed class SqlFinancialRootSeriesTests
         return (basis,operands);
     }
 
+    [Theory]
+    [InlineData("work_cost","name")]
+    [InlineData("work_sell","unit")]
+    public void WorkLabelCanReservePendingButNativeSubmitRequiresExactPositiveWorkReceipt(string workField,string labelField)
+    {
+        var (basis,operands)=WorkBasis();var session=Guid.NewGuid();
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        SqlEstimateIdentityOriginal.Row Row(long id)=>new(id,22,null,null,false,V("root"+id),V("m"),V(null),V(8d),V(null),V(null),V(Raw));
+        var source=new SqlEstimateIdentityOriginal(basis.FixtureNonce!,basis.Identity,[Row(3),Row(4),Row(5)]){EstimateCells=true};
+        Assert.True(series.TryProject(basis,3,workField,"19",null,out var ticket));
+        var text=SqlEstimateIdentityCommand.CreateFinancialRootText(source,basis,series,3,labelField,
+            labelField=="name"?"new pending label":"pc",Guid.NewGuid(),session);
+        var label=SqlWriteExecutor.Prepare(text.Intent,text);
+        Assert.True(series.CanReservePendingWorkBeforeLabel(basis,source,3,labelField,ticket,session));
+        Assert.True(series.CanReservePendingWorkBeforeLabel(basis,source,3,labelField,ticket,session,label));
+        Assert.False(series.CanReservePendingWorkBeforeLabel(basis,source,3,labelField,ticket,Guid.NewGuid(),label));
+        Assert.False(series.CanReservePendingWorkBeforeLabel(basis,source,4,labelField,ticket,session,label));
+        Assert.True(series.TryProject(basis,3,workField,"20",ticket,out var repeated));
+        Assert.False(series.CanReservePendingWorkBeforeLabel(basis,source,3,labelField,repeated,session,label));
+        Assert.True(series.TryProject(basis,3,"qty","19",null,out var quantity));
+        Assert.False(series.CanReservePendingWorkBeforeLabel(basis,source,3,labelField,quantity,session,label));
+        var number=series.Prepare(basis,ticket,Guid.NewGuid(),session);
+        var first=SqlWriteExecutor.Prepare(number.Intent,number);
+        Assert.False(series.CanSubmitPendingWorkBeforeLabel(basis,source,3,labelField,ticket,first,
+            new(SqlWriteExecutionState.Unconfirmed),label,session));
+        Assert.False(series.CanSubmitPendingWorkBeforeLabel(basis,source,3,labelField,ticket,first,null,label,session));
+        Assert.True(series.CanSubmitPendingWorkBeforeLabel(basis,source,3,labelField,ticket,first,Confirm(number),label,session));
+        Assert.Equal(source.Rows[3],series.ConfirmedIdentityAfterNumber(basis,source,3,number,Receipt(number),session));
+        var other=series.Prepare(basis,3,workField,"20",Guid.NewGuid(),session);
+        Assert.False(series.CanSubmitPendingWorkBeforeLabel(basis,source,3,labelField,ticket,first,Confirm(other),label,session));
+        Assert.False(series.CanSubmitPendingWorkBeforeLabel(basis,source,3,labelField,ticket,
+            SqlWriteExecutor.Prepare(other.Intent,other),Confirm(other),label,session));
+    }
+
     [Fact]
     public void CompanyMarkupProjectsBeforeCostAckAndGuardsTheExactCost()
     {
