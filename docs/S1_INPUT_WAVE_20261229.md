@@ -140,3 +140,15 @@ Candidate bc2d9886f: для одного полного непрофильтро
 | ТВИНС doc20066 company B1 8 members WorkSell7→WorkCost9→WorkSell0 | 38.87 / 10.75 / 7.90 | 20.60 / 8.09 / 6.74 | PASS exit0/J6 |
 
 ТВИНС actual grouped forward settle1724.38 мс full1/sparse0/exact full group proof1; own inverses552.70/211.81/1060.03 мс (first two sparse1/full0, terminal NULL sparse0/full1). Эти фоновые/Undo времена отдельно от ввода; не выдаём mixed sparse. User-facing group input no-pump contiguous 3/3 в каждом из двух точных complete System сценариев, не все фильтры/марки/прочие типы. Release0 errors incremental224 warnings28.04 s, Core13348 PASS/112 inherited FAIL/8 SKIP exact baseline, controlled WPF3/3 PASS.
+## P0: точечное ускорение уже запланированного начала при переключении
+
+Candidate dcc28da2b: existing first ordinary KP literal root Preparation keeps exact DispatcherOperation<Task>, ticket & unwrapped tail. Only an observed valid covered warm KP→Materials/Summary move with exact current passive loan owner, one own unchanged formula reservation, Accepted0, same pending operation at Background can raise that operation to Input. No additional post or immediate invocation/early enable; same-tab and receipt collector unchanged; actual worker native owner/FIFO/receipt and cover paint checks retained. Optional phase markers.
+
+Fresh original CAdaptive doc20066: both actual independent held branches exact same operation `Background/Pending→Input/Pending` (`promoted_same_operation`, actual `input_entry`); actual native held target preACK J0/J4. 4 own forward+4 own Undo J8 full native graph16,599/proc430 restored, exit0. Compare independent BPhase (old Background) vs CAdaptive (new Input), all target rows warm visible, scroll0:
+
+| Переход | Kickoff old→new, мс | Target activation old→new, мс | Enter→next editor old→new, мс |
+| --- | ---: | ---: | ---: |
+| КП→Материалы | 126.10→83.53 | 182.0→144.45 | 250.9→208.0 |
+| КП→Сводная | 101.12→77.11 | 121.7→113.81 | 177.9→169.2 |
+
+Обе ветки реальный exact priority transition, setter0.012/0.011мс; остаётся 46.28/45.46мс от promotion до Input entry + следующие WPF/worker phases. Это измеренное снижение на двух свежих копиях, не статистический SLA и не обещание ≤50мс. Same-tab independent fresh BAdaptive doc20066: 30/30 реальные literal sale Enter до actual SQL ACK (J0), 26 automatic+4 clicks, 3 scrolls, exact native J30 + 30 own Undo J60 and 16,599 graph/raw procurement restored; exact first operation pinned Background/Pending remains Background/Completed (`same_tab_not_promoted`), no replay. Enter p95/max38.43/48.73, next p95/max52.55/60.10; ordinary target budget still not universally ≤50, no regression claim beyond exact bounded run. Full candidate Release0 errors630 warnings37.19s; Core13349 PASS/112 inherited FAIL/8 SKIP same prior exact names plus new guard, targeted8 pass/3 inherited fail, waiting3/3.
