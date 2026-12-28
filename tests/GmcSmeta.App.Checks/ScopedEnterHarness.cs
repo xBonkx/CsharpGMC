@@ -576,18 +576,30 @@ internal sealed class ScopedEnterHarness : IDisposable
         grid.CancelEdit(DataGridEditingUnit.Row);
         Set("_refreshing",true);
         Set("_saveAwaitingReadback",true);
+        var following=row;
+        int previous=grid.Items.IndexOf(following)-1;
+        if(previous<0)throw new Exception("Test requires two consecutive editable positions.");
+        row=grid.Items[previous];
         if(Begin(grid,row,column) is not null)throw new Exception("Expected a second blocked editor.");
         content=column.GetCellContent(row)!;
         if(!Type("31"))throw new Exception("Missing queued input.");
         KeyPress(Key.Back);
         if(!Type("5"))throw new Exception("Missing replacement digit.");
         KeyPress(Key.Enter);
-        if(Submitted.Length!=0)throw new Exception("Entered before readback.");
+        // No dispatcher turn or ACK between Enter and the next physical character.
+        if(!Type("7"))throw new Exception("Post-Enter input was dropped.");
+        if(Submitted.Length!=0 || !ReferenceEquals(grid.CurrentCell.Item,row))
+            throw new Exception("Submitted or advanced before the real editor accepted Enter.");
         Set("_refreshing",false);
         Set("_saveAwaitingReadback",false);
-        Wait(()=>Submitted.Length==1,grid.Name+" single confirmed input");
+        Wait(()=>Submitted.Length==1,grid.Name+" sealed first input submitted");
         if(!Submitted.Single().Intent.Changes.Any(c=>c.Target.Field=="price" && c.Desired.Value is double value && value==35))
             throw new Exception("Wrong pending input committed. "+string.Join(",",Submitted.Single().Intent.Changes.Select(c=>$"{c.Target.Field}={c.Desired.Value} ({c.Desired.Value?.GetType().Name})")));
+        if(!ReferenceEquals(grid.CurrentCell.Item,following) || grid.CurrentCell.Column!=column ||
+            GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid))?.Text!="7")
+            throw new Exception(grid.Name+" next digit did not reach the native next editor.");
+        grid.CancelEdit(DataGridEditingUnit.Cell);
+        grid.CancelEdit(DataGridEditingUnit.Row);
         RejectNext();
         Wait(()=>Get("_scopedWritePending") is false,"collect rejected input");
         Console.WriteLine("PASS "+grid.Name+" conflict, Escape, draft, Backspace, Enter and single submission");

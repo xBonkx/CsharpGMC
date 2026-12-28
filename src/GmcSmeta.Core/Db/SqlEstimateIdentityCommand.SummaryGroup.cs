@@ -12,6 +12,30 @@ internal sealed partial class SqlEstimateIdentityCommand
     private bool MatchesIdentityGroup(string? name, string? unit) => summaryGroupKey is { } key
         ? MaterialsMerge.IdentityKey(name, unit) == key : EstimateGroups.Key(name, unit) == groupKey;
 
+    // In Same mode a real displayed singleton has its own PositionId. A
+    // filtered remnant of a larger normalized group is NOT that row.
+    internal static bool SupportsSummarySameSingletonText(SqlEstimateIdentityOriginal original,CostSummaryData? data,
+        long id,long system,string name,string unit,string field,long? procurement)
+    {
+        if(id<=0 || data is null || data.Origin?.ContractId!=original.Owner.ContractId ||
+            original.Owner is not {CompanyId:>0,Form:"" or "kp"} || !original.EstimateCells ||
+            !SupportsCostTabRootText(original,id,field) || original.HasChildren(id) ||
+            original.Rows[id] is not {Outside:false,Manual.Value:null} source ||
+            source.System!=system || !source.Name.MatchesNative(name) || !source.Unit.MatchesNative(unit) ||
+            EstimateStatistics.IsWorkName(name) || Area.AutoArea(name,unit).Value is not null ||
+            !OrdinarySummaryGroupMetadata(source.Extra.Value as string))return false;
+        var key=MaterialsMerge.IdentityKey(name,unit);
+        if(original.SummaryGroup(key) is not [var native] || native!=id)return false;
+        var candidates=CostViewGroups.SummarySame.Existing(data.Rows,key) ??
+            data.Rows.Where(r=>MaterialsMerge.IdentityKey(r.Name,r.Unit)==key);
+        using var rows=candidates.GetEnumerator();
+        if(!rows.MoveNext())return false;
+        var r=rows.Current;
+        return r.Id==id && r.SystemId==system && r.Name==name && r.Unit==unit &&
+            r is {Work:false,Kids:false,ComponentCost:0m,Fact:false,FactPrice:null,ProcurementIdentityKnown:true,
+                NativeProcurementId:null or >0} && r.NativeProcurementId==procurement && !rows.MoveNext();
+    }
+
     private static bool ComplexSummaryGroupMember(SqlEstimateIdentityOriginal original,CostSummaryRow row,string field,string? input=null) =>
         original.HasChildren(row.Id) || row.Fact || row.Kids || RequiresCostTabFamilyProof(row,field,input) ||
         original.Owner.CompanyId is >0 && row.NativeProcurementId is >0;

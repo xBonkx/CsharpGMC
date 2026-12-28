@@ -55,6 +55,13 @@ public partial class EstimateView
     private SqlEstimateIdentityOriginal? SummaryCostTabIdentity(SummaryRow row, string field)
     {
         if (row.IsMerged) return SummaryGroupIdentity(row,field);
+        if (_summaryMode=="same")
+        {
+            if(row.MemberIds is not [var single] || row.PositionId!=single ||
+                CostTabRootIdentity(single,row.SystemId,row.Name,row.Unit,field,_scopedSummaryCursor,_summaryFeedKinds) is not {} original)
+                return null;
+            return SummarySingletonSource(original,row,field) is not null ? original:null;
+        }
         if (_summaryMode != "kp" || row.Kind != "pos" || row.IsTransport || row.IsFact && field!="name" ||
             row.MemberIds is not [var id] || id != row.PositionId ||
             _summaryFeedObserved?.IsCompletedContinuationOf(_scopedSummaryCursor) != true) return null;
@@ -88,13 +95,15 @@ public partial class EstimateView
         CostSummaryAmounts.Snapshot Display,long Generation);
 
     private SummaryGroupNativeSource? CaptureSummaryGroupNativeSource(SqlEstimateIdentityOriginal original,
-        SummaryRow row,CostSummaryData? data)
+        SummaryRow row,CostSummaryData? data,bool singleton=false)
     {
         if(_visibleEstimateMode!="summary" || _summaryMode!="same" || !ScopedSummaryUnfiltered ||
             !OrdinaryEstimateMoneyOwner || !SummaryDisplayOwnerCurrent || _summaryReadOnlyShape ||
             _summaryDeferredRows is not null || _summaryProjection.IsPending || _summarySearchProjection.IsPending ||
-            row is not {Kind:"pos",IsMerged:true,PositionId:0,IsTransport:false,IsWork:false,IsFact:false,HasKids:false,
-                SupplierGroupKey:null,MemberIds.Length:>=2 and <=128} ||
+            row is not {Kind:"pos",IsTransport:false,IsWork:false,IsFact:false,HasKids:false,
+                SupplierGroupKey:null,MemberIds.Length:>=1 and <=128} ||
+            (singleton ? row.MemberIds is not [var member] || member!=row.PositionId || row.IsMerged :
+                !row.IsMerged || row.PositionId!=0) ||
             !ReferenceEquals(data,_costSummaryData) || data is null ||
             _summaryAggregateBaseline is not {Filtered:false} published || published.Shown!=data.Rows.Count ||
             !ReferenceEquals(published.AmountSnapshot.Data,data) || !ReferenceEquals(published.AmountSnapshot,_summaryPublishedAmounts) ||
@@ -113,6 +122,24 @@ public partial class EstimateView
             parent.Original.FixtureNonce!=original.Nonce || writer.Original.FixtureNonce!=original.Nonce || original.Owner.CompanyId is not >0)
             return null;
         return new(writer,parent,published.AmountSnapshot,_summaryViewRestoreGeneration);
+    }
+
+    // Reuse the two independently published, same-checkpoint bases. In
+    // particular an absent purchase requires the real FinancialRoot writer,
+    // not the generic identity writer with an absence inferred from the UI.
+    private SummaryGroupNativeSource? SummarySingletonSource(SqlEstimateIdentityOriginal original,SummaryRow row,string field)
+    {
+        if(row.MemberIds is not [var id] || row.PositionId!=id || row.SupplierMixed || !SummaryGroupIdentityMetadata(_doc) ||
+            CaptureSummaryGroupNativeSource(original,row,_costSummaryData,singleton:true) is not {} source ||
+            source.Writer.Original.Graph.HasOtherContract || source.Parent.Original.Graph.HasOtherContract ||
+            !source.Writer.FinancialRoots!.MatchesIdentityOriginal(source.Writer.Original,original,id,field) ||
+            !source.Parent.FinancialRoots!.MatchesIdentityOriginal(source.Parent.Original,original,id,field) ||
+            !SqlFinancialGraphCommand.SameFinancialRootOperands(source.Writer.FinancialRoots.Operands[id],
+                source.Parent.FinancialRoots.Operands[id],requireWorkPrice:false) ||
+            !SqlEstimateIdentityCommand.SupportsSummarySameSingletonText(original,_costSummaryData,id,row.SystemId,row.Name,row.Unit,field,
+                source.Writer.FinancialRoots.Operands[id].ProcurementId))
+            return null;
+        return source;
     }
 
     private SqlEstimateIdentityOriginal? SummaryGroupIdentity(SummaryRow row,string field)
@@ -684,6 +711,12 @@ public partial class EstimateView
             CaptureSummaryGroupNativeSource(original,current,groupData) is {} next &&
             ReferenceEquals(source.Writer,next.Writer) && ReferenceEquals(source.Parent,next.Parent) &&
             ReferenceEquals(source.Display,next.Display) && source.Generation==next.Generation;
+        var singleton=groupMembers is null && row is SummaryRow same && _summaryMode=="same"
+            ? SummarySingletonSource(original,same,field):null;
+        var samePhysical = groupMembers is null && row is SummaryRow && _summaryMode=="same";
+        bool SingletonCurrent()=>!samePhysical || singleton is not null && row is SummaryRow present &&
+            SummarySingletonSource(original,present,field) is {} next && ReferenceEquals(singleton.Writer,next.Writer) &&
+            ReferenceEquals(singleton.Parent,next.Parent) && ReferenceEquals(singleton.Display,next.Display) && singleton.Generation==next.Generation;
         var directGroupPrepared=false;
         var preparing = false;
         Action<PendingCellOutcome>? preview = null;
@@ -692,13 +725,19 @@ public partial class EstimateView
             session == _scopedSession && connection == _sqlConnectionString && original.Nonce == _scopedReadNonce &&
             ReferenceEquals(metadata, _doc) && ReferenceEquals(cursor, _scopedCursor) &&
             ReferenceEquals(original, _scopedEstimateIdentity) && ReferenceEquals(window, Window.GetWindow(this)) &&
-            capturedTab() && (!directGroupPrepared || DirectGroupCurrent());
+            capturedTab() && SingletonCurrent() && (!directGroupPrepared || DirectGroupCurrent());
         try
         {
             if (_scopedWritePending || snapshot is null || !ScopedEstimateReady(snapshot) || !Current())
                 throw new SqlWriteDependencyException("Изменился исходный редактор.");
             if (SqlServerDatabase.ValidateCellInput(field, input, out _, out var trimmed, out _) is { } error)
                 throw new ArgumentException(error);
+            // A Same singleton is a physical row, not a bulk rename. Keep
+            // this exact source alive through preparation and recheck it at
+            // admission; don't substitute the older generic company writer.
+            if(singleton is not null && (EstimateStatistics.IsWorkName(field=="name"?trimmed:name) ||
+                Area.AutoArea(field=="name"?trimmed:name,field=="unit"?trimmed:((SummaryRow)row).Unit).Value is not null))
+                throw new SqlWriteDependencyException("Изменение типа строки в группе недоступно.");
             _scopedWritePending = true;
             preparing = true;
             preview = BeginCostTabIdentityPreview(row, field, trimmed);
@@ -724,12 +763,14 @@ public partial class EstimateView
                 return SqlWriteExecutor.Prepare(command.Intent,command);
             }
             var prepared = groupMembers is not null ? await Task.Run(PrepareGroupAsync)
-                : row is SummaryRow && _costSummaryData is { } data && cursor is not null &&
+                : singleton is null && row is SummaryRow && _costSummaryData is { } data && cursor is not null &&
                 SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(original,data,id,field,input)
                 ? await SqlEstimateIdentityCommand.PrepareCostTabFamilyTextAsync(connection,original,data,id,field,input,cursor,session)
                 : await Task.Run(() =>
             {
-                var command = SqlEstimateIdentityCommand.CreateCostTabRootText(original, id, field, input, Guid.NewGuid(), session);
+                var command = singleton is {} actual
+                    ? SqlEstimateIdentityCommand.CreateFinancialRootText(original,actual.Writer.Original,actual.Writer.FinancialRoots!,id,field,input,Guid.NewGuid(),session)
+                    : SqlEstimateIdentityCommand.CreateCostTabRootText(original, id, field, input, Guid.NewGuid(), session);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             });
             _scopedWritePending = false;

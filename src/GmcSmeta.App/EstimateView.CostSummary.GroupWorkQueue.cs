@@ -47,6 +47,7 @@ public partial class EstimateView
         internal bool SummaryMissingMayChange {get;init;}
         internal SummaryRow[]? SummaryMissingChildren {get;init;}
         internal bool OrderedMaterialRate {get;init;}
+        internal bool SerialWorkRepeat {get;init;}
         internal long[]? MaterialDisplayMembers {get;init;}
         // Latest actual predecessor per material key; only this exact same
         // selector is permitted to serialize a conflicting prepared scope.
@@ -187,6 +188,19 @@ public partial class EstimateView
             (key.Mode!=SqlCostGroupMode.EstimateSame || r.Field==field) &&
             (displayOrder?r.MaterialDisplayMembers??r.MemberIds:r.MemberIds).AsSpan().SequenceEqual(ids));
 
+    // A planning rate is one literal key, not another material/formula-map grant.
+    // The full selector stays bound to its real submitted ticket, even when
+    // search shows only part of it. Do not mix this first route with scalars.
+    private bool SerialWorkCohort(ScopedCellBurst burst,CostGroupReservation[] cohort,CostGroupKey? key,
+        long[] ids,object row,string field) =>
+        burst.SummaryGroupLane is {CompanyBasis:null} lane && !lane.Reservations.Any(r=>r.Key is null) &&
+        key is {Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System} && field is ("work_cost" or "work_sell") &&
+        cohort.Length!=0 && cohort.All(r=>r.Key==key && r.Field==field && ReferenceEquals(r.Row,row) &&
+            !r.SummaryMarkup && !r.SummaryMissingMayChange && !r.RefusedBeforeTicket && r.FullMembership is not null &&
+            r.MemberIds.AsSpan().SequenceEqual(ids) && SqlPurchasePriceKeyCommand.IsOrderedSummaryWorkInput(field,r.Input) &&
+            r.Prepared?.Adapter is SqlPurchasePriceKeyCommand && lane.Reservations.IndexOf(r) is var i &&
+            i>=0 && i<burst.Accepted.Count && GroupWorkMatches(r,burst.Accepted[i]) && PendingOrConfirmedPrice(burst.Accepted[i]));
+
     // A worker rebases only the selected logical key of the actual previous
     // material writer. Never copy or mutate the whole opening cell publication.
     private static ScopedCells RebaseCostGroupMaterialOriginals(CostGroupReservation reservation,SqlPurchasePriceKeyCommand[] prior) =>
@@ -206,8 +220,11 @@ public partial class EstimateView
                 throw new SqlWriteDependencyException("Exact preceding material group original changed.");
         }
         if(!ids.All(id=>rebased.ContainsKey((id,field))) ||
-            !SqlPurchasePriceKeyCommand.AreOrderedSummaryMaterialOriginals(ids
-                .Select(id=>originals.Numbers[(id,field)]).Concat(projected)))
+            !(previous.IsOrderedSummaryWorkRate && field==SqlPositionNumericPolicy.Column(previous.Field)
+                ? ids.All(id=>originals.Numbers[(id,field)] is {} cell && cell.FormulaEvidence.Value is null &&
+                    SqlPurchasePriceKeyCommand.NativePlanOperand(cell.Value))
+                : SqlPurchasePriceKeyCommand.AreOrderedSummaryMaterialOriginals(ids
+                    .Select(id=>originals.Numbers[(id,field)]).Concat(projected))))
             throw new SqlWriteDependencyException("Exact preceding material group membership or logical rate changed.");
         return new(originals.Notes,rebased,originals.AdditionalText);
     }
@@ -387,7 +404,8 @@ public partial class EstimateView
             }
             else
             {
-            if(!CostGroupLaneAvailable(burst,"summary",readingOwn) || lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands)return false;
+            if(!CostGroupLaneAvailable(burst,"summary",readingOwn) || lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands ||
+                lane.Reservations.Any(r=>r.SerialWorkRepeat && (key is null || key==r.Key && (markup || field!=r.Field))))return false;
             if(_doc.CompanyId is not null && (key is null || lane.Reservations.Any(r=>r.Key is null)) &&
                 (!ScopedSummaryUnfiltered || _summaryMode!="kp" || _summarySort!="kp" ||
                  key is not null && !CompanySummarySystemGroup(key,field,markup) ||
@@ -417,7 +435,8 @@ public partial class EstimateView
                     // material keys may accompany that native dependency.
                     serialMaterial=material.Length!=0 || cohort.Any(r=>r.SummaryMarkup);
                 }
-                else if(cohort.Any(r=>r.Field==field))return false;
+                else if(cohort.Any(r=>r.Field==field) && (markup || !SummaryGroupFilterStable(field) ||
+                    !SerialWorkCohort(burst,cohort,key,row.MemberIds,row,field)))return false;
             }
             }
         }
@@ -1533,6 +1552,9 @@ public partial class EstimateView
         if(_scopedCellBurst?.SummaryGroupLane is {} active && key is not null && CostGroupMaterialField(field) &&
             active.Reservations.Any(r=>r.Key==key && (CostGroupMaterialField(r.Field) || r.SummaryMarkup)) &&
             !SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input))return false;
+        var workRepeat=key is not null && field is ("work_cost" or "work_sell") &&
+            _scopedCellBurst?.SummaryGroupLane?.Reservations.Any(r=>r.Key==key && r.Field==field)==true;
+        if(workRepeat && !SqlPurchasePriceKeyCommand.IsOrderedSummaryWorkInput(field,input))return false;
         var companyWorkBefore=_doc.CompanyId is not null && key is null ? CurrentCompanyWorkRoot(edit.Row,field):null;
         if(_doc.CompanyId is not null && key is null && companyWorkBefore is null)return false;
         var plan=SummaryRatePlan(edit);var session=_scopedSession;var source=SummaryGrid.ItemsSource;
@@ -1622,7 +1644,7 @@ public partial class EstimateView
                 edit.MemberIds.AsSpan().SequenceEqual(native.Members));
         return QueueCostGroup(burst,new(key,edit.MemberIds,originals,field,input,edit.Row,
             _cellRecovery.Begin(edit.MemberIds,markup?"markup":field,input,edit.Row.Name))
-            {SummarySlot=summarySlot,SummaryMarkup=markup,OrderedMaterialRate=orderedMaterial,
+            {SummarySlot=summarySlot,SummaryMarkup=markup,OrderedMaterialRate=orderedMaterial,SerialWorkRepeat=workRepeat,
                 SummaryMissingMayChange=mayChange,SummaryMissingChildren=heldChildren},edit.Row.Name,Owner,
             ()=>ScopedSummaryInlineAdmissionCurrent(edit),()=>markup ? BeginEnteredSummaryGroupMarkup(edit,input,
                 plan,markupOpening,lookup,markupMoney,frame=>enteredMarkup=frame) :
@@ -1651,7 +1673,7 @@ public partial class EstimateView
                     key is not null && !number.MatchesOwnedSummaryNumericSelection(key.Mode,key.System,key.Name,key.Unit,plan.MemberIds,full,key.Supplier))
                     throw new SqlWriteDependencyException("Complete Summary group membership differs.");
                 var jointWriters=priorWriters.Append(number).ToArray();
-                var serial=CostGroupMaterialField(field) && priorWriters.Any(w=>CostGroupMaterialField(SqlPositionNumericPolicy.Column(w.Field)));
+                var serial=workRepeat || CostGroupMaterialField(field) && priorWriters.Any(w=>CostGroupMaterialField(SqlPositionNumericPolicy.Column(w.Field)));
                 // The repeated command's Before is its predecessor's After.
                 // Display needs the validated opening→terminal net image,
                 // while history/SQL still own every actual command unchanged.
@@ -1761,9 +1783,13 @@ public partial class EstimateView
                 // Work rates remain real FIFO members, never material rebases
                 // or synthetic predecessors of the ordered native key chain.
                 var materialCohort=lane.Mode=="summary"?priorCohort.Where(r=>CostGroupMaterialField(r.Field)).ToArray():priorCohort;
-                var serial=SerialMaterialCohort(materialCohort,key,ids,reservation.Row,field);
-                if(serial && !SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input))throw new SqlWriteDependencyException("Exact independent group rate required.");
-                var lastByField=serial?materialCohort.GroupBy(r=>r.Field).Select(g=>g.Last()).ToHashSet():null;
+                var serialCohort=reservation.SerialWorkRepeat?priorCohort:materialCohort;
+                var serial=reservation.SerialWorkRepeat || SerialMaterialCohort(materialCohort,key,ids,reservation.Row,field);
+                if(reservation.SerialWorkRepeat ? !SerialWorkCohort(burst,priorCohort,key,ids,reservation.Row,field) ||
+                    !SqlPurchasePriceKeyCommand.IsOrderedSummaryWorkInput(field,input) :
+                    serial && !SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input))
+                    throw new SqlWriteDependencyException("Exact independent group rate required.");
+                var lastByField=serial?serialCohort.GroupBy(r=>r.Field).Select(g=>g.Last()).ToHashSet():null;
                 var dependencies=serial?burst.Accepted.Where(a=>lastByField!.Any(r=>GroupWorkMatches(r,a))).ToArray():Array.Empty<ScopedCellInput>();
                 if(serial && dependencies.Length!=lastByField!.Count)
                     throw new SqlWriteDependencyException("Exact preceding material group ticket is missing.");
@@ -1829,7 +1855,7 @@ public partial class EstimateView
                                 .Append(nextSummary),includeOrdinaryScalar:true,includeOrderedMaterialPrices:true) is null))
                         throw new SqlWriteDependencyException("Exact company Summary scalar/system selection differs.");
                     if(prefix.Any(p=>p.DomainScope.ConflictsWith(result.Command.DomainScope) &&
-                        !(serial && materialCohort.Any(r=>ReferenceEquals(r.Prepared,p)))))
+                        !(serial && serialCohort.Any(r=>ReferenceEquals(r.Prepared,p)))))
                         throw new SqlWriteDependencyException("Exact cost group command conflicts with the accepted FIFO.");
                     return result;
                 });

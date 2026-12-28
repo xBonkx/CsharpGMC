@@ -217,6 +217,42 @@ public sealed class EstimateSparseReadbackTests : IDisposable
         Assert.Equal(2498, before.PositionsInOrder.Zip(edited.PositionsInOrder).Count(p => ReferenceEquals(p.First, p.Second)));
     }
 
+    [Fact]
+    public void SparseSectionPassesReadOnlyHeaderSlotsAndLeaveUnchangedRowsAlone()
+    {
+        var empty = LegacyDocuments.AddSystem(_conn, _contract, "Empty child", _system);
+        var before = EstimateReader.Load(_conn, _contract);
+        var sectionSlots = Enumerable.Range(0, before.Rows.Count).Where(i => before.Rows[i].IsSystem).ToArray();
+        // Exercise the same section post-pass as actual sparse readback. The list
+        // rejects both a full scan and any indexed access to a physical position.
+        var rows = new HeaderAccessList(before.Rows);
+        var sums = before.PositionsInOrder.Where(r => r.ParentPositionId is null && !r.OutOfKp)
+            .GroupBy(r => r.SystemId).ToDictionary(g => g.Key, g => g.Sum(r => Money.Round2(r.Qty * r.Price)));
+        sums[(int)_sub] += 5.25m;
+        EstimateReader.UpdateSparseSectionAmounts(rows, sectionSlots, sums, default);
+        Assert.Equal(sectionSlots.Concat(sectionSlots), rows.Reads);
+        var changed = sectionSlots.Where(i => before.Rows[i].SystemId == _system || before.Rows[i].SystemId == _sub);
+        Assert.Equal(changed, rows.Writes);
+        foreach (var i in sectionSlots)
+        {
+            if (rows.Writes.Contains(i)) Assert.Equal(before.Rows[i].Amount + 5.25m, rows[i].Amount);
+            else Assert.Same(before.Rows[i], rows[i]);
+        }
+        Assert.Equal(0m, rows[sectionSlots.Single(i => before.Rows[i].SystemId == empty)].Amount);
+    }
+
+    private sealed class HeaderAccessList(IEnumerable<EstimateRow> source) : List<EstimateRow>(source), IList<EstimateRow>
+    {
+        public readonly List<int> Reads = new(), Writes = new();
+        EstimateRow IList<EstimateRow>.this[int i]
+        {
+            get { Assert.True(base[i].IsSystem); Reads.Add(i); return base[i]; }
+            set { Assert.True(base[i].IsSystem); Writes.Add(i); base[i] = value; }
+        }
+        IEnumerator<EstimateRow> IEnumerable<EstimateRow>.GetEnumerator() =>
+            throw new InvalidOperationException("The section post-pass must not scan positions.");
+    }
+
     [Theory]
     [InlineData(SqlPositionFeedFields.Quantity)]
     [InlineData(SqlPositionFeedFields.SalePrice)]

@@ -2149,7 +2149,7 @@ public partial class EstimateView
         SummaryRowMounted(edit.Row) &&
         ScopedSummaryInlinePublicationCurrent(edit, edit.Row, edit.Column) && ReferenceEquals(edit.Data, _costSummaryData) &&
         ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers) && edit.Unfiltered == ScopedSummaryUnfiltered &&
-        (edit.GroupIdentitySort is null || ReferenceEquals(edit.CostTabIdentity, SummaryGroupIdentity(edit.Row, edit.Field)));
+        (edit.GroupIdentitySort is null || ReferenceEquals(edit.CostTabIdentity, SummaryCostTabIdentity(edit.Row, edit.Field)));
 
     private bool PreserveRetiredSummaryGroupDraft(ScopedSummaryInlineEdit edit, SummaryRow row,
         DataGridColumn column, string input, bool force = false)
@@ -2597,7 +2597,9 @@ public partial class EstimateView
         var identityTextOriginal = identityTextField is not null ? ScopedSummaryIdentityTextOriginal(row) : null;
         var costTabIdentity = identityTextField is null ? null : SummaryCostTabIdentity(row, identityTextField);
         if (identityTextField is not null && identityTextOriginal is null && costTabIdentity is null) return null;
-        var groupIdentity = row.IsMerged && costTabIdentity is not null && identityTextField is not null;
+        // Also freeze the view/filter generation when the Same key is a
+        // true physical singleton. This never changes the writer into a group.
+        var groupIdentity = _summaryMode=="same" && costTabIdentity is not null && identityTextField is not null;
         // A nonempty search can change to another nonempty search while the
         // old editor still owns its row; Unfiltered alone cannot detect that
         // retired selector. Capture the existing filter generation for rates.
