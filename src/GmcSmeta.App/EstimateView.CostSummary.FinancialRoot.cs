@@ -431,12 +431,25 @@ public partial class EstimateView
     // selector independently prove that this owner is vacant and unrelated.
     private SummaryGroupNativeSource? SummarySameVacantNumericSource(SummaryRow row,bool singleton,string field)
     {
-        if(_summarySort!="kp" || _financialRootPassive is not null || row.SupplierMixed || row.SupplierRaw.Length!=0 ||
-            (singleton?field!="qty":!CostGroupMaterialField(field)) ||
-            _scopedEstimateIdentity is not {} identity || _costSummaryData is not {} data ||
-            CaptureSummaryGroupNativeSource(identity,row,data,singleton) is not {} source ||
-            source.Parent.Original.Graph.HasOtherContract || source.Writer.Original.Graph.HasOtherContract ||
-            SqlSummarySameNumericSelection.CompleteVacantMembers(identity,data,row.MemberIds,row.Name,row.Unit) is not {} members)return null;
+        // File-backed startup diagnostics are intentionally not used on the
+        // Dispatcher; the opt-in live trace is buffered and records fixed names.
+        SqlEstimateIdentityOriginal identity;CostSummaryData data;SummaryGroupNativeSource source;
+        using(StartupTrace.LiveMeasure("ui_input_SummaryGrid_same_vacant_capture_source"))
+        {
+            if(_summarySort!="kp" || _financialRootPassive is not null || row.SupplierMixed || row.SupplierRaw.Length!=0 ||
+                (singleton?field!="qty":!CostGroupMaterialField(field)) ||
+                _scopedEstimateIdentity is not {} nativeIdentity || _costSummaryData is not {} nativeData ||
+                CaptureSummaryGroupNativeSource(nativeIdentity,row,nativeData,singleton) is not {} captured ||
+                captured.Parent.Original.Graph.HasOtherContract || captured.Writer.Original.Graph.HasOtherContract)return null;
+            identity=nativeIdentity;data=nativeData;source=captured;
+        }
+        CostSummaryRow[] members;
+        using(StartupTrace.LiveMeasure("ui_input_SummaryGrid_same_vacant_members_total"))
+        {
+            if(SqlSummarySameNumericSelection.CompleteVacantMembers(identity,data,row.MemberIds,row.Name,row.Unit) is not {} verified)return null;
+            members=verified;
+        }
+        using var typed=StartupTrace.LiveMeasure("ui_input_SummaryGrid_same_vacant_typed_operands");
         foreach(var native in members)
         {
             var id=native.Id;var raw=identity.Rows[id];

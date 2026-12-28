@@ -419,6 +419,7 @@ public partial class EstimateView
     private CostGroupReservation[]? CompanySummaryScalarPrefix(ScopedCellBurst burst,ScopedFinancialBasis financial,bool confirmed)
     {
         bool same=_summaryMode=="same";
+        using var prefixTiming=same?StartupTrace.LiveMeasure("ui_input_SummaryGrid_same_reverse_scalar_prefix_total"):null;
         if((_summaryMode!="kp" && !same) || _summarySort!="kp" || !ScopedSummaryUnfiltered || !SummaryDisplayOwnerCurrent ||
             !ReferenceEquals(financial,_scopedSummaryFinancial) || _scopedSummaryNumbers is not {} cells ||
             _costSummaryData is not {} data || _summaryAggregateBaseline is not {} baseline ||
@@ -427,16 +428,25 @@ public partial class EstimateView
         {
             // Preserve the actual scalar's immutable draft and callback: the
             // new group may not adopt an equal-looking row or recompute it.
-            if(!_summaryMoneyDrafts.TryGetValue(accepted.Command.Intent.OperationId,out var own) ||
-                own is not {Complete:true,Text:false,PriceOwner:{} row} ||
-                !ReferenceEquals(own.DisplayWriter,accepted.Command) || !ReferenceEquals(own.Inputs,accepted.Command.Intent.Changes) ||
-                !ReferenceEquals(own.RootReservation,ticket) || !ReferenceEquals(own.Rows,own.RootCombined) ||
-                own.Rows.Count!=1 || !own.Rows.ContainsKey(ticket.Position) ||
-                row is not {Kind:"pos",IsTransport:false,HasKids:false,MemberIds:[var id]} || id!=ticket.Position ||
-                row.PositionId!=id || !SummaryMountedAt(row,own.MountedSlot) || !SummaryFinancialRootPaintCurrent(row,ticket) ||
-                same && (ticket.Field!="qty" || SummarySameVacantNumericSource(row,singleton:true,"qty") is not {} vacancy ||
-                    !ReferenceEquals(vacancy.Writer,financial)))return null;
-            return row;
+            SummaryRow physical;
+            using(same?StartupTrace.LiveMeasure("ui_input_SummaryGrid_same_reverse_mounted_draft_slot"):null)
+            {
+                if(!_summaryMoneyDrafts.TryGetValue(accepted.Command.Intent.OperationId,out var own) ||
+                    own is not {Complete:true,Text:false,PriceOwner:{} row} ||
+                    !ReferenceEquals(own.DisplayWriter,accepted.Command) || !ReferenceEquals(own.Inputs,accepted.Command.Intent.Changes) ||
+                    !ReferenceEquals(own.RootReservation,ticket) || !ReferenceEquals(own.Rows,own.RootCombined) ||
+                    own.Rows.Count!=1 || !own.Rows.ContainsKey(ticket.Position) ||
+                    row is not {Kind:"pos",IsTransport:false,HasKids:false,MemberIds:[var id]} || id!=ticket.Position ||
+                    row.PositionId!=id || !SummaryMountedAt(row,own.MountedSlot) || !SummaryFinancialRootPaintCurrent(row,ticket))return null;
+                physical=row;
+            }
+            if(same)
+            {
+                using var proof=StartupTrace.LiveMeasure("ui_input_SummaryGrid_same_reverse_vacant_slot_proof");
+                if(ticket.Field!="qty" || SummarySameVacantNumericSource(physical,singleton:true,"qty") is not {} vacancy ||
+                    !ReferenceEquals(vacancy.Writer,financial))return null;
+            }
+            return physical;
         });
         return retained?.Select(r=>r with {SummarySlot=_summaryMoneyDrafts[r.Prepared!.Intent.OperationId].MountedSlot}).ToArray();
     }

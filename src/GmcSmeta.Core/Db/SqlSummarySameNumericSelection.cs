@@ -14,10 +14,18 @@ internal static class SqlSummarySameNumericSelection
             data.Origin?.ContractId!=original.Owner.ContractId || members.Count is <1 or >SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers)
             return null;
         var ids=members.Order().ToArray();var key=MaterialsMerge.IdentityKey(name,unit);
-        if(ids.Any(id=>id<=0) || ids.Distinct().Count()!=ids.Length || !original.SummaryGroup(key).SequenceEqual(ids))return null;
-        var matches=CostViewGroups.SummarySame.Existing(data.Rows,key) ?? data.Rows.Where(r=>MaterialsMerge.IdentityKey(r.Name,r.Unit)==key);
-        var rows=matches.Take(ids.Length+1).OrderBy(r=>r.Id).ToArray();
-        if(!rows.Select(r=>r.Id).SequenceEqual(ids))return null;
+        using(StartupTrace.LiveMeasure("ui_input_SummaryGrid_same_vacant_members_native_key"))
+            if(ids.Any(id=>id<=0) || ids.Distinct().Count()!=ids.Length || !original.SummaryGroup(key).SequenceEqual(ids))return null;
+        var indexed=CostViewGroups.SummarySame.Existing(data.Rows,key);
+        CostSummaryRow[] rows;
+        using(StartupTrace.LiveMeasure(indexed is null ? "ui_input_SummaryGrid_same_vacant_members_display_scan" :
+            "ui_input_SummaryGrid_same_vacant_members_display_index"))
+        {
+            var matches=indexed ?? data.Rows.Where(r=>MaterialsMerge.IdentityKey(r.Name,r.Unit)==key);
+            rows=matches.Take(ids.Length+1).OrderBy(r=>r.Id).ToArray();
+            if(!rows.Select(r=>r.Id).SequenceEqual(ids))return null;
+        }
+        using var proof=StartupTrace.LiveMeasure("ui_input_SummaryGrid_same_vacant_members_row_proof");
         foreach(var row in rows)
         {
             if(!original.Rows.TryGetValue(row.Id,out var raw) || raw is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false,Manual.Value:null} ||

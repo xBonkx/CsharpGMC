@@ -29,6 +29,8 @@ internal static class RuntimeInputBurstChecks
             RuntimePaletteWorktablePlanChecks.ValidateSelector();
             RuntimePaletteWorktablePlanChecks.ValidateParentJoinSelector();
             RuntimePaletteWorktablePlanChecks.ValidateOpeningSelector();
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyTwelveFlag) is not null || Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyTwelveManifest) is not null)
+                RuntimePhysicalInputChecks.RequireSummarySameGroupQtyTwelveTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyFlag) is not null || Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyManifest) is not null)
                 RuntimePhysicalInputChecks.RequireSummarySameGroupQtyTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TvinsQuickReturnFlag) is not null)
