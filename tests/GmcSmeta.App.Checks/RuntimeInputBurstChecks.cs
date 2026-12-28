@@ -49,6 +49,8 @@ internal static class RuntimeInputBurstChecks
             }
             string Env(string n)=>Environment.GetEnvironmentVariable(n)??throw new InvalidOperationException("Missing "+n);
             if(Env("GMC_INPUT_DISPOSABLE_COPY")!="YES") throw new InvalidOperationException("Explicit disposable test copy required");
+            if(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummaryPriceThirtyFlag)))
+                RuntimePhysicalInputChecks.RequireSummaryPriceThirtyTarget(Env("GMC_SMETA_SQL_CONNECTION"),int.Parse(Env("GMC_COST_DOCUMENT")));
             if(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.MaterialsSameThirtyFlag)))
                 RuntimePhysicalInputChecks.RequireMaterialsSameThirtyTarget(Env("GMC_SMETA_SQL_CONNECTION"),int.Parse(Env("GMC_COST_DOCUMENT")));
             if(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.MaterialsSameGroupQtyFlag)))
@@ -56,6 +58,8 @@ internal static class RuntimeInputBurstChecks
             bool materialsSameQty=Environment.GetEnvironmentVariable(RuntimeMaterialsSameQuantityChecks.Flag)=="1";
             if(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimeMaterialsSameQuantityChecks.Flag)))
                 RuntimeMaterialsSameQuantityChecks.RequireTarget(new SqlConnectionStringBuilder(Env("GMC_SMETA_SQL_CONNECTION")).InitialCatalog,int.Parse(Env("GMC_COST_DOCUMENT")));
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TvinsEstimate30Flag) is not null)
+                RuntimePhysicalInputChecks.ValidateTvinsEstimate30Selector(Env("GMC_SMETA_SQL_CONNECTION"),int.Parse(Env("GMC_COST_DOCUMENT")));
             _=RuntimePhysicalInputChecks.ReadChaosSeed(); // refuse conflicting selectors before SQL
             RuntimePhysicalInputChecks.ValidateAreaChildSelector();
             RuntimePhysicalInputChecks.ValidateAreaRootPriceSelector();

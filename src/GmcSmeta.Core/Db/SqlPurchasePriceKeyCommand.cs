@@ -1901,6 +1901,14 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool MatchesCompanySystemWorkSparseReceipt(SqlWriteReceipt receipt,Guid session)=>
         IsCompanySelectedWorkSparseReadback && MatchesCompanySparseGroupReceipt(receipt,session);
 
+    // Only the already confirmed exact local history owner can use this
+    // narrower receipt shape. Neither a markup nor an inverse to raw NULL
+    // inherits the selected non-NULL historical Work rate capability.
+    internal bool MatchesCompanySystemWorkSparseHistoryReceipt(SqlWriteReceipt receipt,Guid session)=>
+        IsOrderedSummaryWorkRate && IsCompanySystemWorkSparseReadback && originals.Length>=2 &&
+        receipt.Changes.All(c=>c.Before.Value is double && c.After.Value is double) &&
+        MatchesCompanySystemWorkSparseReceipt(receipt,session);
+
     internal bool MatchesCompanySystemWorkSparseSelector(SqlEstimateIdentityOriginal identity)
     {
         if(!IsCompanySelectedWorkSparseReadback || identity.Owner!=IndependentGroupOwner || identity.Nonce!=FixtureNonce ||
