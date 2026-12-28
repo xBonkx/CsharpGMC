@@ -18,15 +18,21 @@ namespace GmcSmeta.App.Checks;
 internal static class RuntimeFinalQaAreaChecks
 {
     internal const string Flag="GMC_INPUT_FINAL_QA_AREA_ONLY";
-    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1";
-    private const string Database="GmcSmetaPilot_Test_Dot_FinalQA_Area_20261227C",
-        Deployment="0940d7ebe1bb4521b4c309e9691680e5";
-    private static readonly Guid DatabaseGuid=Guid.Parse("80048248-3b93-4035-a99b-21052aad348b"),
-        Epoch=Guid.Parse("b2364027-846d-4c0c-aee0-4db5c93db098");
+    private static bool ArithmeticRequested=>Environment.GetEnvironmentVariable(Flag)=="2";
+    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1"||ArithmeticRequested;
+    // The second selector is a separate, reviewed restore of the same backup,
+    // with one exact arithmetic input seeded BEFORE installing the runtime.
+    // It cannot retarget or replay the original exhausted Area C fixture.
+    private static string Database=>ArithmeticRequested?"GmcSmetaPilot_Test_Dot_AreaArithmetic_20261228B":"GmcSmetaPilot_Test_Dot_FinalQA_Area_20261227C";
+    private static string Deployment=>ArithmeticRequested?"96c3c5c325a1430e8e5eacf5601c1cca":"0940d7ebe1bb4521b4c309e9691680e5";
+    private static Guid DatabaseGuid=>Guid.Parse(ArithmeticRequested?"37a959ea-076d-4586-b464-c2500f65df92":"80048248-3b93-4035-a99b-21052aad348b");
+    private static Guid Epoch=>Guid.Parse(ArithmeticRequested?"748302e6-f7cd-4d46-bcfb-1eaf7931b74f":"b2364027-846d-4c0c-aee0-4db5c93db098");
+    private const string ArithmeticMap="""{"qty":"=5+5","purchase_price":"=700-14"}""";
     private const int Document=30072,ObjectId=1,Positions=47,Systems=20;
     private const string Collapse="Свернуть воздуховоды и изоляцию в м² — по системам",
         Expand="Развернуть м² обратно в строки";
-    private static string AttemptPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+    private static string AttemptPath=>ArithmeticRequested?@"D:\GMC-S01-Dot-Cache-20261226\area-arith-db-20261228B\area-arithmetic-attempt.json":
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "GMC_S01_Dot_20261225","finalQAAreaC-attempt.json");
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static object? F(object? instance,string field)=>instance?.GetType().GetField(field,Members)?.GetValue(instance)??
@@ -36,7 +42,7 @@ internal static class RuntimeFinalQaAreaChecks
     {
         Need(RunRequested&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&catalog==Database&&
             guid==DatabaseGuid&&deployment==Deployment&&epoch==Epoch&&document==Document&&!File.Exists(AttemptPath),
-            "exact reviewed Area C fixture required; never replay");
+            "exact reviewed area fixture required; never replay");
     }
     private static T Named<T>(FrameworkElement root,string name) where T:class=>root.FindName(name) as T??
         throw new InvalidOperationException("Missing actual control "+name);
@@ -178,6 +184,11 @@ internal static class RuntimeFinalQaAreaChecks
             Need(!Failed()&&ready(),label+" failed; no replay");
         }
         WaitFor("initial exact current native area publication",Idle);
+        // Three small, genuine ordinary KPs verified in the reviewed restore.
+        // Open these read-only to evict the prior view via the normal LRU.
+        var visitors=new (int Id,int Owner)[]{(30073,10020),(20070,10020),(39,13)};
+        if(ArithmeticRequested)Need(visitors.Length==EstimateCachePolicy.MaxViews&&main.RetentionContains(page),
+            "fresh fixture cannot evict this ordinary view via normal navigation");
         var baseline=Read(cs,nonce,ordinary:true);
         var original=baseline.Original??throw new InvalidOperationException("native first area original absent");
         Need(baseline.Journal==0&&baseline.Inspection.Image.Snapshot.Rows("positions").Count==Positions&&
@@ -199,6 +210,8 @@ internal static class RuntimeFinalQaAreaChecks
             candidates.TryGetValue(k.Id,out var candidate)&&candidate.SystemId==k.System&&candidate.Area==k.Area&&
             candidate.Amount==k.Area*k.Price&&candidate.PurchaseAmount==k.Area*k.Purchase),
             "exact nonfabricated known native m2 source witness differs");
+        if(ArithmeticRequested)
+            Need(Equals(sourceRows[71150]["formulas"],ArithmeticMap),"exact native arithmetic witness missing");
         var pubOriginal=F(M("_scopedPublishedArea"),"Original") as SqlAreaBySystemCommand.Original;
         Need(pubOriginal is not null&&pubOriginal.Identity==original.Identity&&
             SqlAreaBySystemCommand.Original.MatchesImage(original.Image,pubOriginal.Image)&&
@@ -209,7 +222,8 @@ internal static class RuntimeFinalQaAreaChecks
         using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write))
             JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Document,ObjectId,StartedUtc=DateTime.UtcNow});
 
-        HashSet<long> Frame(long journal,bool collapsed,(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)? step=null)
+        HashSet<long> Frame(long journal,bool collapsed,(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)? step=null,
+            bool reopened=false)
         {
             var native=Read(cs,nonce,ordinary:!collapsed,step);
             var positionRows=native.Inspection.Image.Snapshot.Rows("positions").ToDictionary(Id);
@@ -221,6 +235,9 @@ internal static class RuntimeFinalQaAreaChecks
             var shownRows=((EstimateDocument)M("_estimate")!).Rows.ToDictionary(RowKey);
             Need(native.Document.Rows.All(r=>shownRows.TryGetValue(RowKey(r),out var actual)&&SameShown(actual,r)),
                 "actual visible estimate row projection differs from native DTO");
+            if(ArithmeticRequested)
+                Need(Equals(positionRows[71150]["formulas"],ArithmeticMap)&&Equals(positionRows[71150]["qty"],sourceRows[71150]["qty"])&&
+                    Equals(positionRows[71150]["purchase_price"],sourceRows[71150]["purchase_price"]),"native arithmetic or exact numeric inputs changed");
             var summaries=positionRows.Keys.Except(sourceRows.Keys).ToHashSet();
             var shownSummary=shownRows.Values.Where(r=>r.IsAreaSummary).Select(r=>(long)r.Id).ToHashSet();
             Need(shownSummary.SetEquals(summaries),"actual area summary projection does not correspond to native inserted IDs");
@@ -238,7 +255,7 @@ internal static class RuntimeFinalQaAreaChecks
                 foreach(var group in original.Groups)
                 {
                     var parents=group.Rows.Select(r=>Convert.ToInt64(positionRows[r.Id]["parent_id"])).Distinct().ToArray();
-                    Need(parents is [var summary]&&summaries.Contains(summary)&&areaCommand.HasOwnSummary(applied.Result,session,summary)&&
+                    Need(parents is [var summary]&&summaries.Contains(summary)&&areaCommand.HasOwnSummary(applied.Result,reopened?areaCommand.Intent.ClientSessionId:session,summary)&&
                         Convert.ToInt64(positionRows[summary]["system_id"])==group.OriginalSystemId&&
                         group.Rows.All(r=>Convert.ToInt64(positionRows[r.Id]["system_id"])==r.SystemId),
                         "protected actual group ID/child membership differs");
@@ -293,6 +310,48 @@ internal static class RuntimeFinalQaAreaChecks
         Need(History().Length==0&&History(false).Length==0,"cancel changed actual Undo/Redo");
         Confirm(Collapse,accepted:true);
         var collapse=Settle(onUndo:true,expansion:false);var first=Frame(1,true,collapse);
+        if(ArithmeticRequested)
+        {
+            var oldPage=page;var oldSession=session;
+            var checkpoint=(SqlWriteFeedCursor)M("_scopedCursor")!;
+            var host=Named<ContentControl>(main,"PageHost");
+            void Close()
+            {
+                main.RetentionClose();
+                Program.PumpUntil(()=>host.Content is null&&main.RetentionCacheState() is {Settled:true,OverBudget:false},
+                    "ordinary clean cache detachment");
+            }
+            void Visit(int id,int owner)
+            {
+                main.RetentionOpen(id);
+                Program.PumpUntil(()=>host.Content is EstimateView view&&view.IsLoaded&&view.IsEnabled&&
+                    main.IsCurrentEstimatePage(id,owner,view)&&view.ScopedNonce==nonce&&view.ScopedCursor is {} read&&
+                    read.IsSameCompletedCheckpoint(checkpoint)&&view.CanTransferDocument,"ordinary native visit "+id);
+            }
+            Close();
+            foreach(var visit in visitors){Visit(visit.Id,visit.Owner);Close();}
+            Need(!main.RetentionContains(oldPage),"ordinary cache did not evict prior owner; no artificial history reset");
+            Visit(Document,ObjectId);
+            page=(EstimateView)host.Content;session=(Guid)M("_scopedSession")!;
+            more=Named<Button>(page,"MoreActionsButton");undo=Named<Button>(page,"UndoButton");redo=Named<Button>(page,"RedoButton");
+            WaitFor("actual reopened area from protected journal",Idle);
+            Need(!ReferenceEquals(page,oldPage)&&session!=oldSession&&History().Length==0&&History(false).Length==0&&
+                !undo.IsEnabled&&!redo.IsEnabled&&F(M("_scopedPublishedArea"),"Reopened") is SqlAreaBySystemCommand.ReopenedSource reopened&&
+                reopened.CanExpand(session,null)&&!reopened.CanExpand(oldSession,null),"reopened page acquired foreign Undo or lost explicit expansion");
+            Frame(1,true,collapse,reopened:true);
+            Confirm(Expand,accepted:true);
+            var expansion=Settle(onUndo:true,expansion:true,collapse.Command.Intent.OperationId);Frame(2,false,expansion);
+            Click(undo);var restored=Settle(onUndo:false,expansion:false,expansion.Command.Intent.OperationId);
+            var restoredIds=Frame(3,true,restored);
+            Need(!restoredIds.Overlaps(first),"own Undo resurrected retired first-client generated IDs");
+            Click(redo);var final=Settle(onUndo:true,expansion:true,restored.Command.Intent.OperationId);Frame(4,false,final);
+            Need(new[]{collapse.Command.Intent.OperationId,expansion.Command.Intent.OperationId,restored.Command.Intent.OperationId,
+                final.Command.Intent.OperationId}.Distinct().Count()==4,"reopened own receipt IDs not distinct");
+            Console.WriteLine($"FINAL_QA_AREA_ARITHMETIC_RESULT actual_reopen=true distinct_sessions=true foreign_undo=false explicit_expand=true "+
+                $"actual_own_undo=true actual_own_redo=true native_arithmetic=true exact_raw_restored=true journal=4 groups={original.Groups.Count} "+
+                $"old_owner={oldSession} reopen_owner={session} first_ids={string.Join(",",first.Order())} undo_ids={string.Join(",",restoredIds.Order())}");
+            return 0;
+        }
         Click(undo);var back=Settle(onUndo:false,expansion:true,collapse.Command.Intent.OperationId);Frame(2,false,back);
         Click(redo);var again=Settle(onUndo:true,expansion:false,back.Command.Intent.OperationId);var second=Frame(3,true,again);
         Need(!first.Overlaps(second),"Redo reused retired generated summaries instead of new protected IDs");
