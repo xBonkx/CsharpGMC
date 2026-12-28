@@ -7,7 +7,7 @@ namespace GmcSmeta.App;
 
 public partial class MainWindow
 {
-    private readonly Guid _emptyDopSession=new();
+    private readonly Guid _emptyDopSession=Guid.NewGuid();
     private bool _emptyDopBusy, _emptyDopClosingInstalled;
     private PendingEmptyDop? _emptyDopPending;
     private sealed record PendingEmptyDop(DocumentFileRoute Route,ObjectRow Folder,DocRow Parent,

@@ -40,6 +40,10 @@ public sealed class SqlEmptyDopCreateSourceTests
     public void NormalDsFormPreservesItsBaseAndLostAckNeverOpensASecondForm()
     {
         var source=Source("GmcSmeta.App","MainWindow.EmptyDop.cs");
+        Assert.Contains("private readonly Guid _emptyDopSession=Guid.NewGuid();",source);
+        Assert.Contains("new SqlEmptyDopCreateCommand(nonce,basis,input,Guid.NewGuid(),_emptyDopSession)",source);
+        Assert.Contains("SqlWriteQueueMode(_emptyDopSession,basis.Folder.Cursor.ProtocolEpoch",source);
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed(_emptyDopSession,intent,result)",source);
         var reconcile=source.IndexOf("await ResolveEmptyDopAsync(previous",StringComparison.Ordinal);
         var form=source.IndexOf("new ContractDialog(",StringComparison.Ordinal);
         var guarded=source.IndexOf("value.BaseContractId != doc.Id",StringComparison.Ordinal);
