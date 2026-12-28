@@ -235,7 +235,11 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
             using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
             {SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);RuntimeInlineGroupedStageChecks.VerifyJournal(conn,tx,session,cmd.Intent,step.Result);tx.Commit();}
-            var resolved=adapter.ResolveConfirmedFirstSectionAsync(cs,session,step.Result,(SqlWriteFeedCursor)M("_scopedCursor")!).GetAwaiter().GetResult();
+            // The async adapter awaits the snapshot worker and resumes on this Dispatcher.
+            // Keep the actual WPF test pump alive until the exact readback is terminal.
+            var resolve=adapter.ResolveConfirmedFirstSectionAsync(cs,session,step.Result,(SqlWriteFeedCursor)M("_scopedCursor")!);
+            Program.PumpUntil(()=>resolve.IsCompleted,"exact first-section native receipt readback");
+            var resolved=resolve.GetAwaiter().GetResult();
             SqlRootPositionInsertCommand.FirstSectionIds map;
             if(inserted)
             {
