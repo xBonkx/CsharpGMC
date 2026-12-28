@@ -9,20 +9,23 @@ public sealed partial class SqlServerPeopleAccess
 {
     // Same native access_lists owner range used by the empty-object trash proof.
     // No new index family and no unbounded fallback when this optional route is absent.
-    internal static readonly string AccessListIssueRangeProofSql =
-        SqlCatalogFillWorkRanges.BuildLeadingRangeProof([("access_lists", "object_id")]);
-
     internal static string RequireAccessListIssueRange(SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
         if (!ReviewedAccessListIssueShape(conn, tx, token))
             throw new SqlWriteDependencyException("Native access-list registration shape is not admitted.");
-        var ranges = SqlCatalogFillWorkRanges.IndexNames(conn, tx, AccessListIssueRangeProofSql, token);
+        var ranges = SqlCatalogFillWorkRanges.IndexNames(conn, tx, SqlEmptyFolderTrashRanges.AccessListOwnerRangeProofSql, token);
         if (!ranges.TryGetValue(1, out var ownerIndex))
             throw new SqlWriteDependencyException("Точный диапазон списков объекта не подготовлен.");
         return ownerIndex;
     }
 
-    // Reused by the future optional installer and by the writer immediately
+    internal static bool ReviewedAccessListIssueReadyShape(SqlConnection conn, SqlTransaction tx)
+    {
+        try { _ = RequireAccessListIssueRange(conn, tx, default); return true; }
+        catch (SqlWriteDependencyException) { return false; }
+    }
+
+    // Reused by the optional installer and by the writer immediately
     // before native DML. Reject aliases, generated columns and other FK paths.
     internal static bool ReviewedAccessListIssueShape(SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
@@ -48,7 +51,7 @@ public sealed partial class SqlServerPeopleAccess
                     JOIN sys.columns a ON a.object_id=k.parent_object_id AND a.column_id=k.parent_column_id
                     JOIN sys.columns o ON o.object_id=k.referenced_object_id AND o.column_id=k.referenced_column_id
                     WHERE f.parent_object_id=@a AND f.referenced_object_id=@o AND f.is_disabled=0 AND f.is_not_trusted=0
-                    AND f.delete_referential_action=0 AND f.update_referential_action=0
+                    AND f.is_not_for_replication=0 AND f.delete_referential_action=0 AND f.update_referential_action=0
                     AND a.name COLLATE Latin1_General_100_BIN2=N'object_id' AND o.name COLLATE Latin1_General_100_BIN2=N'id'
                     AND NOT EXISTS(SELECT 1 FROM sys.foreign_key_columns k2 WHERE k2.constraint_object_id=f.object_id AND k2.constraint_column_id>1))
                 THEN 1 ELSE 0 END;
@@ -119,6 +122,15 @@ public sealed partial class SqlServerPeopleAccess
         using var cancel = SqlReadCancellation.Register(command, token);
         using var reader = SqlReadCancellation.ExecuteReader(command, token);
         if (!reader.Read()) return null;
+        // Bounded CASE returns NULL for oversized/corrupt historical data.
+        // Treat that as a terminal native mismatch, not a transport failure
+        // that would hold a confirmed operation's file lease indefinitely.
+        if (reader.IsDBNull(6))
+        {
+            if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous issued-list row.");
+            token.ThrowIfCancellationRequested();
+            return null;
+        }
         var row = new AccessHistory(SqlInteger.ReadInt64(reader, 0), SqlInteger.ReadInt64(reader, 1), reader.GetString(2),
             reader.GetDateTime(3), reader.GetString(4), reader.GetString(5), reader.GetString(6));
         if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous issued-list row.");

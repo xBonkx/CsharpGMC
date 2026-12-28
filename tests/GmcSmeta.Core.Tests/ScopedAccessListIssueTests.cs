@@ -115,6 +115,13 @@ public sealed class ScopedAccessListIssueTests
             var plan = SqlAccessListIssueCommand.Prepare(Basis(Cursor()), [3], [6], 21, "", Guid.NewGuid());
             var fileProof = PublishFixture(path, plan);
             using var command = SqlAccessListIssueCommand.OpenPublished(Nonce, plan, fileProof, Guid.NewGuid());
+            var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+            Assert.Equal(Nonce, prepared.FixtureNonce);
+            var equivalent = new SqlWriteIntent(command.Intent.OperationId, command.Intent.ClientSessionId, command.Kind,
+                command.Intent.Changes, command.Intent.Expectations.Where(e => e.Target != command.Intent.Changes[0].Target),
+                protocolEpoch: command.Intent.ProtocolEpoch);
+            Assert.Equal(command.Intent.RequestFingerprint, equivalent.RequestFingerprint);
+            Assert.Throws<InvalidOperationException>(() => SqlWriteExecutor.Prepare(equivalent, command));
             var scope = command.PrepareScope(command.Intent);
             bool Conflicts(SqlWriteEntity entity, long id, SqlWriteScopeRole role, string? field = null) =>
                 scope.ConflictsWith(new SqlWriteScopePlan([new(new(entity, id, role, field), SqlWriteLockMode.Exclusive)]));
@@ -129,6 +136,20 @@ public sealed class ScopedAccessListIssueTests
             Assert.False(Conflicts(SqlWriteEntity.Object, 8, SqlWriteScopeRole.State));
         }
         finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public void ListPreparationReusesOnlyTheExistingFolderAccessListOwnerRange()
+    {
+        Assert.Equal(1, SqlEmptyFolderTrashRanges.AccessListOwnerSlot);
+        Assert.Equal(("access_lists", "object_id"), SqlEmptyFolderTrashRanges.Preparable[0]);
+        Assert.Equal(SqlCatalogPurchaseIndexes.CreateEmptyFolderReferenceRangeSql(1), SqlEmptyFolderTrashRanges.CreateAccessListOwnerRangeSql(1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlEmptyFolderTrashRanges.CreateAccessListOwnerRangeSql(2));
+        var proof = SqlEmptyFolderTrashRanges.AccessListOwnerRangeProofSql;
+        Assert.Contains("dbo.access_lists", proof);
+        Assert.Contains("object_id", proof);
+        Assert.DoesNotContain("dbo.shipments", proof);
+        Assert.DoesNotContain("dbo.metal_entries", proof);
     }
 
     [Fact]
@@ -191,7 +212,15 @@ public sealed class ScopedAccessListIssueTests
             File.Delete(path);
             using var later = AccessListPublishedFile.Open(PublishFixture(path, plan, [3, 2, 1]), plan);
             Assert.True(later.IsUnchanged());
-            Assert.Throws<IOException>(() => AccessListPublishedFile.Open(fileProof with { Path = Path.Combine(dir.FullName, "other.docx") }, plan));
+            var evidenceType = typeof(AccessListPublishedFile.Evidence);
+            Assert.Empty(evidenceType.GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+                .Where(c => !c.IsPrivate));
+            Assert.All(evidenceType.GetProperties(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic),
+                property => Assert.False(property.CanWrite));
+            using var invalidExtension = new FileStream(Path.Combine(dir.FullName, "other.docx"), FileMode.CreateNew,
+                FileAccess.ReadWrite, FileShare.None);
+            invalidExtension.WriteByte(1);
+            Assert.Throws<IOException>(() => AccessListPublishedFile.ConfirmWritten(invalidExtension, plan));
         }
         finally { dir.Delete(true); }
     }

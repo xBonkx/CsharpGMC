@@ -67,6 +67,9 @@ public static class SqlWriteExecutor
         if(intent.Kind==SqlServerLetters.DraftCommand.FixtureKind &&
             (adapter is not SqlServerLetters.DraftCommand draft || !ReferenceEquals(draft.Intent,intent) || !intent.NativeLetterDraft))
             throw new InvalidOperationException("The exact registered letter draft command is required.");
+        if (intent.Kind == SqlAccessListIssueCommand.FixtureKind &&
+            (adapter is not SqlAccessListIssueCommand listIssue || !ReferenceEquals(listIssue.Intent,intent) || fixtureNonce != listIssue.FixtureNonce))
+            throw new InvalidOperationException("List issue requires the exact published plan adapter.");
         if (intent.Kind == SqlKpCopyCommand.FixtureKind &&
             (adapter is not SqlKpCopyCommand copy || fixtureNonce != copy.FixtureNonce || !copy.OwnsIntent(intent)))
             throw new ArgumentException("KP copy requires the exact registered owned adapter.", nameof(adapter));
@@ -322,6 +325,12 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(legalCreate.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlAgreementPdfRegisterCommand agreementPdf)
                 return (SqlWriteJournalResult.Recorded(agreementPdf.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlAccessListIssueCommand listIssue)
+            {
+                if (!ReferenceEquals(listIssue.Intent, intent) || listIssue.FixtureNonce != prepared.FixtureNonce)
+                    throw new InvalidOperationException("The exact list issue plan and nonce are required.");
+                return (SqlWriteJournalResult.Recorded(listIssue.ApplyAndRecord(conn, tx, intent)), false);
+            }
             if (adapter is SqlOrderIssueCommand orderIssue)
             {
                 if (orderIssue.Intent.RequestFingerprint != intent.RequestFingerprint ||

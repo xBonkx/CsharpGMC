@@ -10,6 +10,17 @@ internal static class SqlEmptyFolderTrashRanges
     internal static readonly IReadOnlyList<(string Table,string Key)> Preparable=Array.AsReadOnly(
         new (string,string)[]{("access_lists","object_id"),("shipments","object_id"),("metal_entries","object_id")});
     private static readonly string PreparationProof=SqlCatalogFillWorkRanges.BuildLeadingRangeProof(Preparable);
+    // List issue and folder trash share exactly the existing access_lists
+    // owner index. Issuance prepares only slot 1, not the unrelated shipment
+    // and metal ranges required for deleting a folder.
+    internal const int AccessListOwnerSlot = 1;
+    internal static readonly string AccessListOwnerRangeProofSql =
+        SqlCatalogFillWorkRanges.BuildLeadingRangeProof([Preparable[AccessListOwnerSlot - 1]]);
+    internal static bool EnsureAccessListOwnerRange(SqlConnection conn, SqlTransaction tx) =>
+        SqlAdministrativeLeadingRanges.Ensure(conn, tx, 1, AccessListOwnerRangeProofSql, CreateAccessListOwnerRangeSql);
+    internal static string CreateAccessListOwnerRangeSql(int slot) => slot == 1
+        ? SqlCatalogPurchaseIndexes.CreateEmptyFolderReferenceRangeSql(AccessListOwnerSlot)
+        : throw new ArgumentOutOfRangeException(nameof(slot));
     internal static int[] ReadMissing(SqlConnection conn,SqlTransaction tx,CancellationToken token=default) =>
         SqlAdministrativeLeadingRanges.ReadMissing(conn,tx,Preparable.Count,PreparationProof,token);
     internal static bool Ensure(SqlConnection conn,SqlTransaction tx)=>

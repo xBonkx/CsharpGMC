@@ -103,15 +103,16 @@ public sealed class SqlFixtureAdapterManifestTests
             ("@manifestOrderIssueKind", SqlOrderIssueCommand.FixtureKind),
             ("@manifestPersonActiveKind", SqlCarActiveCommand.PersonFixtureKind),
             ("@manifestEmptyObjectTrashKind",SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind),
-            ("@manifestShipmentAddRowsKind",SqlServerShipments.OwnedShipmentAddRows.FixtureKind)
+            ("@manifestShipmentAddRowsKind",SqlServerShipments.OwnedShipmentAddRows.FixtureKind),
+            ("@manifestListIssueKind", SqlAccessListIssueCommand.FixtureKind)
         ];
-        Assert.Equal(46, extensions.Length);
-        Assert.Equal(91, command.Parameters.Count); // 44 base keys + one count + 46 named optional extensions.
-        Assert.Equal(46, extensions.Select(item=>item.Kind).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(47, extensions.Length);
+        Assert.Equal(92, command.Parameters.Count); // 44 base keys + one count + 47 named optional extensions.
+        Assert.Equal(47, extensions.Select(item=>item.Kind).Distinct(StringComparer.Ordinal).Count());
         var expectedNames = Enumerable.Range(0, 44).Select(i => "@manifestKind" + i)
             .Append("@manifestKindCount").Concat(extensions.Select(e => e.Parameter)).Order(StringComparer.Ordinal);
         Assert.Equal(expectedNames, command.Parameters.Cast<SqlParameter>().Select(p=>p.ParameterName).Order(StringComparer.Ordinal));
-        var independent = Enumerable.Range(5, 40).Except([15, 36, 37, 41]).ToHashSet();
+        var independent = Enumerable.Range(5, 40).Except([15, 36, 37, 41]).Append(46).ToHashSet();
         for (var index=0; index<extensions.Length; index++)
         {
             var (name,kind)=extensions[index];
@@ -148,6 +149,9 @@ public sealed class SqlFixtureAdapterManifestTests
         Assert.DoesNotContain(SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind, SqlWriteProtocolAdmission.Fixture32Kinds);
         Assert.DoesNotContain(SqlServerShipments.OwnedShipmentAddRows.FixtureKind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
         Assert.DoesNotContain(SqlServerShipments.OwnedShipmentAddRows.FixtureKind,SqlWriteProtocolAdmission.Fixture32Kinds);
+        Assert.DoesNotContain(SqlAccessListIssueCommand.FixtureKind, SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.DoesNotContain(SqlAccessListIssueCommand.FixtureKind, SqlWriteProtocolAdmission.Fixture32Kinds);
+        Assert.Contains(" + CASE WHEN flags.k46=1 THEN 1 ELSE 0 END", sql);
     }
 
     [Fact]

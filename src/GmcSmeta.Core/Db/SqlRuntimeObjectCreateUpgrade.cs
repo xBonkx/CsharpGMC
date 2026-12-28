@@ -226,6 +226,14 @@ internal static class SqlRuntimeObjectCreateUpgrade
         EnableKind(conn,tx,target,deployment,epoch,SqlCarActiveCommand.PersonFixtureKind,
             SqlServerPeopleAccess.ReviewedPersonActiveShape);
 
+    // Explicit, independent extension: no default install, no implicit index
+    // repair and no business row. The separately prepared owner range and
+    // protected generated identity slot must already be exact.
+    internal static bool EnableAccessListIssue(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch) =>
+        EnableKind(conn, tx, target, deployment, epoch, SqlAccessListIssueCommand.FixtureKind,
+            (c,t) => HasExactGeneratedIdentitySlot(c,t) && SqlServerPeopleAccess.ReviewedAccessListIssueReadyShape(c,t));
+
     internal static bool EnableShipmentDraftRemoval(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch)=>
         EnableKind(conn,tx,target,deployment,epoch,SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind,
@@ -363,6 +371,17 @@ internal static class SqlRuntimeObjectCreateUpgrade
     internal static bool PrepareEmptyObjectTrashRanges(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch,Action readOriginalValues)=>
         PrepareAdministrativeRanges(conn,tx,target,deployment,epoch,readOriginalValues,SqlEmptyFolderTrashRanges.Ensure);
+
+    internal static bool PrepareAccessListIssueRange(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch, Action readOriginalValues) =>
+        PrepareAdministrativeRanges(conn, tx, target, deployment, epoch, readOriginalValues, (c,t) =>
+        {
+            if (!SqlServerPeopleAccess.ReviewedAccessListIssueShape(c,t,default))
+                throw new SqlWriteDependencyException("Native access-list registration shape is not admitted.");
+            var added = SqlEmptyFolderTrashRanges.EnsureAccessListOwnerRange(c,t);
+            _ = SqlServerPeopleAccess.RequireAccessListIssueRange(c,t,default);
+            return added;
+        });
 
     internal static bool PrepareDocumentLifecycleRanges(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch,Action readOriginalValues)=>
