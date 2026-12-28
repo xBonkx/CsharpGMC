@@ -61,6 +61,7 @@ internal static class RuntimeGuidLetterMetadataChecks
                 Subject=historyOnly?"S01 synthetic read-only history current":header?"S01 synthetic header only":open?"S01 synthetic open only":"S01 synthetic metadata only",
                 Recipient="S01 QA recipient",Sender="S01 QA sender",Body="S01 QA body",Signer="S01 QA signer"};
             if(historyOnly&&RuntimeGuidLetterHistoryUiChecks.ReadOnlyPreviewMode)letter.Body=RuntimeGuidLetterHistoryUiChecks.ReadOnlyPreviewBody;
+            if(historyOnly&&RuntimeGuidLetterHistoryUiChecks.ReadOnlyScanPreviewMode)letter.UseScan=true;
             using(var cmd=new SqlCommand("""
                 SELECT CASE WHEN OBJECT_ID(N'dbo.gmc_write_adapters',N'U') IS NULL
                   AND OBJECT_ID(N'dbo.gmc_write_operations',N'U') IS NULL
@@ -123,12 +124,15 @@ internal static class RuntimeGuidLetterMetadataChecks
                     using var pdf=PdfSharp.Pdf.IO.PdfReader.Open(held.RequireCurrent(RuntimeGuidLetterHeaderUIChecks.ScanPreviewArchive,file),PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
                     Need(pdf.PageCount==1,"synthetic scan PDF page count mismatch");
                 }
-                if(historyOnly&&RuntimeGuidLetterHistoryUiChecks.ReadOnlyOpenMode&&i<2)
+                if(historyOnly&&(RuntimeGuidLetterHistoryUiChecks.ReadOnlyOpenMode||RuntimeGuidLetterHistoryUiChecks.ReadOnlyScanPreviewMode)&&i<2)
                 {
+                    bool scan=RuntimeGuidLetterHistoryUiChecks.ReadOnlyScanPreviewMode;
+                    string archive=scan?RuntimeGuidLetterHistoryUiChecks.ReadOnlyScanPreviewArchive:RuntimeGuidLetterHistoryUiChecks.ReadOnlyOpenArchive;
+                    if(scan)file.Kind="Скан письма";
                     file.Pages=1;file.Sha256=RuntimeGuidLetterHistoryUiChecks.ReadOnlyOpenHashes[i];
-                    using var held=GmcSmeta.App.LettersArchive.OpenExistingVerifiedAttachment(RuntimeGuidLetterHistoryUiChecks.ReadOnlyOpenArchive,file);
-                    using var pdf=PdfSharp.Pdf.IO.PdfReader.Open(held.RequireCurrent(RuntimeGuidLetterHistoryUiChecks.ReadOnlyOpenArchive,file),PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
-                    Need(pdf.PageCount==1,"synthetic read-only Open PDF page count mismatch");
+                    using var held=GmcSmeta.App.LettersArchive.OpenExistingVerifiedAttachment(archive,file);
+                    using var pdf=PdfSharp.Pdf.IO.PdfReader.Open(held.RequireCurrent(archive,file),PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
+                    Need(pdf.PageCount==1,"synthetic read-only original PDF page count mismatch");
                 }
                 letter.Files.Add(file);
             }

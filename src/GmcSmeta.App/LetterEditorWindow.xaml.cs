@@ -81,7 +81,7 @@ public partial class LetterEditorWindow : Window
         if(_scopedDraft is not null)ConfigureScopedDraftEditor();
         else if(_scopedHistoryOnly is not null)
         {
-            ConfigureReadOnlyAttachmentOpen();ConfigureReadOnlyTextPreview();
+            ConfigureReadOnlyAttachmentOpen();ConfigureReadOnlyPreview();
         }
         Closed += (_, _) => { _closed = true; _numberRequest++; };
         ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => _busy);

@@ -33,8 +33,11 @@ internal static class RuntimeGuidLetterHistoryUiChecks
     private const int Owner=4,Document=4,Revision=33,Operations=32;
     internal static bool ReadOnlyOpenMode=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_READONLY_OPEN")=="1";
     internal static bool ReadOnlyPreviewMode=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_READONLY_TEXT_PREVIEW")=="1";
-    internal static string ReadOnlyDatabase=>ReadOnlyPreviewMode?"GmcSmetaPilot_Test_Dot_LetterGuidReadOnlyTextPreview2_20261229":ReadOnlyOpenMode?"GmcSmetaPilot_Test_Dot_LetterGuidReadOnlyOpen_20261228":"GmcSmetaPilot_Test_Dot_LetterGuidHistoryReadOnly_20261226";
-    internal static Guid ReadOnlyDatabaseId=>Guid.Parse(ReadOnlyPreviewMode?"cfdc9803-8056-4403-b417-61e5bf12fec4":ReadOnlyOpenMode?"d37a967d-7b7c-4d1d-b3cd-a33a235320b8":"0640ee1c-8357-4686-8754-f43117b17c71");
+    internal static bool ReadOnlyScanPreviewMode=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_READONLY_SCAN_PREVIEW")=="1";
+    internal const string ReadOnlyScanPreviewFixture=@"D:\GMC-S01-Dot-Cache-20261226\letter-readonly-scan-preview-fixture-2812z";
+    internal const string ReadOnlyScanPreviewArchive=ReadOnlyScanPreviewFixture+@"\archive";
+    internal static string ReadOnlyDatabase=>ReadOnlyScanPreviewMode?"GmcSmetaPilot_Test_Dot_LetterGuidReadOnlyScanPreview_20261229":ReadOnlyPreviewMode?"GmcSmetaPilot_Test_Dot_LetterGuidReadOnlyTextPreview2_20261229":ReadOnlyOpenMode?"GmcSmetaPilot_Test_Dot_LetterGuidReadOnlyOpen_20261228":"GmcSmetaPilot_Test_Dot_LetterGuidHistoryReadOnly_20261226";
+    internal static Guid ReadOnlyDatabaseId=>Guid.Parse(ReadOnlyScanPreviewMode?"3a19f0cd-076b-4931-85eb-6595d791a563":ReadOnlyPreviewMode?"cfdc9803-8056-4403-b417-61e5bf12fec4":ReadOnlyOpenMode?"d37a967d-7b7c-4d1d-b3cd-a33a235320b8":"0640ee1c-8357-4686-8754-f43117b17c71");
     internal const string ReadOnlyPreviewFixture=@"D:\GMC-S01-Dot-Cache-20261226\letter-readonly-text-preview-fixture-2812x";
     internal static string ReadOnlyPreviewBody=>"xaml:"+Convert.ToBase64String(Encoding.UTF8.GetBytes("""
         <Section xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xml:space="preserve"><Paragraph><Run FontWeight="Bold">S01 QA read-only rich preview</Run></Paragraph></Section>
@@ -280,7 +283,7 @@ internal static class RuntimeGuidLetterHistoryUiChecks
 
     private static SqlRuntimeInstallTarget ReadOnlyTarget()
     {
-        Need(ReadOnlyMode&&!(ReadOnlyPreviewMode&&ReadOnlyOpenMode)&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==ReadOnlyDatabaseId,
+        Need(ReadOnlyMode&&new[]{ReadOnlyPreviewMode,ReadOnlyOpenMode,ReadOnlyScanPreviewMode}.Count(x=>x)<=1&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==ReadOnlyDatabaseId,
             "exact isolated read-only history fixture required");
         var target=new SqlRuntimeInstallTarget(Env("GMC_SMETA_SQL_CONNECTION"),Environment.MachineName,ReadOnlyDatabase,ReadOnlyDatabaseId);
         using var c=new SqlConnection(target.ConnectionString);c.Open();target.RequireIdentity(c);return target;
@@ -391,26 +394,28 @@ internal static class RuntimeGuidLetterHistoryUiChecks
             catch(SqlWriteDependencyException){refused=true;}
             var foreign=JsonSerializer.Deserialize<LetterDocument>(originalRaw,LettersRules.Json)!;foreign.Revision=4;foreign.ObjectId=12;foreign.ContractId=38;
             Need(refused&&!basis.History.Owns(foreign),"foreign bound owner received exact history capability");
-            string root=ReadOnlyPreviewMode?Path.Combine(ReadOnlyPreviewFixture,"archive-not-created"):ReadOnlyOpenMode?ReadOnlyOpenArchive:
+            bool hasArchive=ReadOnlyOpenMode||ReadOnlyScanPreviewMode;
+            string root=ReadOnlyScanPreviewMode?ReadOnlyScanPreviewArchive:ReadOnlyPreviewMode?Path.Combine(ReadOnlyPreviewFixture,"archive-not-created"):ReadOnlyOpenMode?ReadOnlyOpenArchive:
                 Path.Combine(Path.GetTempPath(),"gmc-letter-history-noarchive-"+Guid.NewGuid().ToString("N"));
-            Need(ReadOnlyOpenMode?Directory.Exists(root)&&!Directory.Exists(Path.Combine(root,"exports")):!Directory.Exists(root),"exact read-only archive precondition");
+            Need(hasArchive?Directory.Exists(root)&&!Directory.Exists(Path.Combine(root,"exports")):!Directory.Exists(root),"exact read-only archive precondition");
             Environment.SetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT",root);
             editor=LetterEditorWindow.ViewHistorySnapshot(seed,LettersPdf.SnapshotBodyText(seed.Body),cs,basis.History,()=>routeCurrent&&!closed);
             var view=editor;view.Closed+=(_,_)=>{closed=true;routeCurrent=false;};view.Show();Program.PumpUntil(()=>view.IsLoaded&&view.IsVisible,"actual historical read-only editor");
             var history=(Button)view.FindName("HistoryButton");var close=(Button)view.FindName("CloseButton");
             var preview=(Button)view.FindName("PreviewButton");
-            Program.PumpUntil(()=>preview.IsVisible&&preview.IsEnabled,"admitted exact safe text preview on reader-only card");
+            Program.PumpUntil(()=>preview.IsVisible&&preview.IsEnabled,"admitted exact safe preview on reader-only card");
+            bool scanRootRefused=false;
             void ReadOnlyControls()
             {
                 Need(Member(view,"SnapshotOnly") is true&&Member(view,"_scopedDraft") is null&&Member(view,"_legacyArchive") is null,"reader-only editor acquired a writer");
                 foreach(UIElement action in ((Panel)view.FindName("EditorActions")).Children)
                     if(!ReferenceEquals(action,history)&&!ReferenceEquals(action,close)&&!ReferenceEquals(action,preview))Need(action.Visibility==Visibility.Collapsed&&!action.IsEnabled,"reader-only action enabled");
-                Need(preview.IsVisible&&preview.IsEnabled,"reader-only safe preview not available");
+                Need(preview.IsVisible&&preview.IsEnabled==!scanRootRefused,"reader-only safe preview or rooted refusal incorrect");
                 foreach(string name in new[]{"NumberButton","FormattingBar","CompanyButton","ObjectButton","CombineBox"})
                 {var control=(UIElement)view.FindName(name);Need(control.Visibility==Visibility.Collapsed&&!control.IsEnabled,"reader-only edit/storage control enabled: "+name);}
                 var commands=(Panel)view.FindName("FileCommands");var open=(Button)view.FindName("FileOpenButton");
-                Need(commands.Visibility==(ReadOnlyOpenMode?Visibility.Visible:Visibility.Collapsed)&&commands.IsEnabled==ReadOnlyOpenMode,"read-only attachment cohort incorrect");
-                if(ReadOnlyOpenMode)foreach(UIElement control in commands.Children)
+                Need(commands.Visibility==(hasArchive?Visibility.Visible:Visibility.Collapsed)&&commands.IsEnabled==hasArchive,"read-only attachment cohort incorrect");
+                if(hasArchive)foreach(UIElement control in commands.Children)
                     if(!ReferenceEquals(control,open))Need(control.Visibility==Visibility.Collapsed&&!control.IsEnabled,"reader-only attachment mutation enabled");
                 foreach(string name in new[]{"NumberBox","DateBox","ObjectBox","SubjectBox","SenderBox","RecipientBox","GreetingBox","SignerBox"})
                     Need(((TextBox)view.FindName(name)).IsReadOnly,"editable reader-only header: "+name);
@@ -454,6 +459,58 @@ internal static class RuntimeGuidLetterHistoryUiChecks
                     OriginalValues(cs,lease.Nonce).SequenceEqual(before)&&adapters.SequenceEqual(ReadAdapters())&&JournalIds(cs,lease.Nonce).Count==0,
                     "reader-only text preview changed storage/native current or adapter state");
                 Console.WriteLine("GUID_LETTER_READONLY_TEXT_PREVIEW_RESULT actual_button=true shared_private_render=true safe_rich_body=true distinct_pdfs=2 stale_owner_refused=true scan_refused=true original_archive_absent=true native_history_unchanged=true journal_delta=0 no_grants=true viewer_shell_not_executed=true");
+            }
+            if(ReadOnlyScanPreviewMode)
+            {
+                Need(seed.UseScan&&basis.History.FileMetadataReady&&seed.Files.Select(f=>f.Sha256).SequenceEqual(ReadOnlyOpenHashes)&&
+                    seed.Files.Take(2).All(f=>f.Kind=="Скан письма"&&f.Pages==1)&&seed.Files[2].Kind=="Приложение", "exact native ordered scan cohort required");
+                var archive=LettersArchive.RequireExistingOpenRoot(root);
+                var originals=seed.Files.Take(2).Select(f=>Path.Combine(archive,f.Path.Replace('/',Path.DirectorySeparatorChar))).ToArray();
+                string[] OriginalHashes()=>originals.Select(p=>Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(p))).ToLowerInvariant()).ToArray();
+                bool ArchiveUnchanged()=>OriginalHashes().SequenceEqual(ReadOnlyOpenHashes.Take(2))&&Directory.GetFiles(Path.Combine(archive,"files")).Length==2&&
+                    !File.Exists(Path.Combine(archive,seed.Files[2].Path.Replace('/',Path.DirectorySeparatorChar)))&&!Directory.Exists(Path.Combine(root,"exports"));
+                Need(ArchiveUnchanged(),"exact synthetic scan archive required");
+                var temp=Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+                Need(temp==Path.Combine(ReadOnlyScanPreviewFixture,"temp")&&Directory.Exists(temp)&&
+                    !Directory.EnumerateDirectories(temp,"gmc-letter-preview-*").Any(),"exact private preview temp root required");
+                var run=typeof(LetterEditorWindow).GetMethod("RunAsync",Members)!;
+                string[] paths=new string[2];
+                for(int index=0;index<2;index++)
+                {
+                    Exception? failure=null;bool entered=false;
+                    Func<Task> action=async()=>
+                    {
+                        entered=true;
+                        try{paths[index]=await view.PrepareScopedPreviewAsync()??throw new InvalidOperationException("reader-only scan preview refused");}
+                        catch(Exception ex){failure=ex;}
+                    };
+                    var task=(Task)run.Invoke(view,[action,true,true])!;
+                    Program.PumpUntil(()=>task.IsCompleted,"shared reader-only scan preview action");task.GetAwaiter().GetResult();
+                    Need(entered,"reader-only scan preview skipped its action gate");
+                    if(failure is not null)throw new InvalidOperationException("actual reader-only scan preview failed",failure);
+                    Need(Path.GetFileName(paths[index])=="preview.pdf"&&GmcSmeta.Core.Demo.DemoMode.IsWithin(temp,paths[index]),"unexpected scan preview path");
+                    using(var pdf=PdfSharp.Pdf.IO.PdfReader.Open(paths[index],PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import))
+                        Need(pdf.PageCount==2&&pdf.Pages[0].Width.Point==420&&pdf.Pages[1].Width.Point==595,"actual scan PDF page count/physical order mismatch");
+                    Need(Directory.GetFiles(Path.GetDirectoryName(paths[index])!).Length==1,"private staged original remained after render");
+                }
+                Need(paths.Distinct(StringComparer.OrdinalIgnoreCase).Count()==2,"reader-only scan previews replaced existing output");
+                routeCurrent=false;bool staleEntered=false;
+                var stale=(Task)run.Invoke(view,[(Func<Task>)(()=>{staleEntered=true;return Task.CompletedTask;}),true,true])!;
+                Program.PumpUntil(()=>stale.IsCompleted,"retired reader-only scan preview gate refused");stale.GetAwaiter().GetResult();
+                Need(!staleEntered&&AwaitResult(view.PrepareScopedPreviewAsync(),"stale native owner refused") is null,"retired owner accepted scan preview");
+                routeCurrent=true;
+                string wrong=Path.Combine(ReadOnlyScanPreviewFixture,"archive-not-created");Need(!Directory.Exists(wrong),"wrong root must remain absent");
+                try
+                {
+                    Environment.SetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT",wrong);
+                    Need(AwaitResult(view.PrepareScopedPreviewAsync(),"changed archive root refused") is null&&!preview.IsEnabled,"changed root retained scan preview admission");
+                    scanRootRefused=true;
+                }
+                finally{Environment.SetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT",root);}
+                Need(!Directory.Exists(wrong)&&Directory.EnumerateDirectories(temp,"gmc-letter-preview-*").Count()==2&&ArchiveUnchanged()&&
+                    OriginalValues(cs,lease.Nonce).SequenceEqual(before)&&adapters.SequenceEqual(ReadAdapters())&&JournalIds(cs,lease.Nonce).Count==0,
+                    "reader-only scan preview changed archive/native current or adapter state");
+                Console.WriteLine("GUID_LETTER_READONLY_SCAN_PREVIEW_RESULT actual_button=true shared_held_prepare_render=true distinct_pdfs=2 ordered_pages=2 stale_owner_refused=true changed_root_refused=true originals_unchanged=true unrelated_attachment_absent=true native_history_unchanged=true journal_delta=0 no_grants=true viewer_shell_not_executed=true");
             }
             if(ReadOnlyOpenMode)
             {

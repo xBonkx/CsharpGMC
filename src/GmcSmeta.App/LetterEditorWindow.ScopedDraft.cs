@@ -94,26 +94,32 @@ public partial class LetterEditorWindow
         ScanSources(_letter) is {Length:>0} scans && scans.All(LettersArchive.IsCanonicalOpenAttachment);
     private bool ScopedPreviewCurrent=>(_scopedDraft is {Pending:null} && !_revisionConflict && EditorWriteAdmissionCurrent) &&
         (ScanMode.IsChecked==true?ScopedScanMetadataReady:CanEditDraftBody);
-    private bool _readOnlyTextPreviewReady;
-    private bool ScopedReadOnlyTextPreviewCurrent=>ScopedHistoryCurrent && !_revisionConflict &&
-        _readOnlyTextPreviewReady && !_letter.UseScan && ScanMode.IsChecked!=true;
+    private bool _readOnlyTextPreviewReady,_readOnlyScanPreviewRefused;
+    private bool ReadOnlyScanMetadataReady=>_scopedHistoryOnly is {View.FileMetadataReady:true} &&
+        !_readOnlyScanPreviewRefused && _scopedOpenRoot is not null &&
+        ScanSources(_letter) is {Length:>0} scans && scans.All(LettersArchive.IsCanonicalOpenAttachment);
+    private bool ScopedReadOnlyPreviewCurrent=>ScopedHistoryCurrent && !_revisionConflict &&
+        (ScanMode.IsChecked==true)==_letter.UseScan && (_letter.UseScan?ReadOnlyScanMetadataReady:_readOnlyTextPreviewReady);
 
-    private void RefreshReadOnlyTextPreview()
+    private void RefreshReadOnlyPreview()
     {
         if(_scopedHistoryOnly is null || _closed)return;
-        PreviewButton.IsEnabled=ScopedReadOnlyTextPreviewCurrent;
-        PreviewButton.ToolTip=ScopedReadOnlyTextPreviewCurrent?"Предпросмотр сохранённого текста (только просмотр, без записи).":
-            "Не подтверждены формат текста или текущая версия письма.";
+        bool available=!_letter.UseScan || ReadOnlyScanMetadataReady && ScanSources(_letter).All(file=>LettersArchive.HasExistingOpenAttachment(_scopedOpenRoot!,file));
+        PreviewButton.IsEnabled=ScopedReadOnlyPreviewCurrent && available;
+        PreviewButton.ToolTip=ScopedReadOnlyPreviewCurrent && available?
+            (_letter.UseScan?"Предпросмотр сохранённых сканов (только просмотр, без записи).":"Предпросмотр сохранённого текста (только просмотр, без записи)."):
+            (_letter.UseScan?"Не подтверждены оригиналы сканов или текущая версия письма.":"Не подтверждены формат текста или текущая версия письма.");
     }
 
-    private void ConfigureReadOnlyTextPreview()
+    private void ConfigureReadOnlyPreview()
     {
-        if(!ScopedHistoryCurrent || _letter.UseScan)return;
+        if(!ScopedHistoryCurrent)return;
         PreviewButton.Visibility=Visibility.Visible;
         ToolTipService.SetShowOnDisabled(PreviewButton,true);
+        if(_letter.UseScan){RefreshReadOnlyPreview();return;}
         var body=_letter.Body;
         _readOnlyTextPreviewReady=!body.StartsWith("xaml:",StringComparison.Ordinal);
-        RefreshReadOnlyTextPreview();
+        RefreshReadOnlyPreview();
         if(_readOnlyTextPreviewReady)return;
         // Use the very same bounded safe text vocabulary as the editor and
         // renderer, but do not parse rich markup on the UI thread.
@@ -125,45 +131,20 @@ public partial class LetterEditorWindow
             catch(Exception){/* fail closed; opaque body stays read-only */}
             if(_closed || !ScopedHistoryCurrent || _letter.Body!=body)return;
             _readOnlyTextPreviewReady=safe;
-            RefreshReadOnlyTextPreview();
+            RefreshReadOnlyPreview();
         }
         Loaded+=Validate;
     }
 
-    private async Task<string?> PrepareReadOnlyTextPreviewAsync(ScopedHistoryViewer history)
-    {
-        bool Current()=>ScopedReadOnlyTextPreviewCurrent && ReferenceEquals(history,_scopedHistoryOnly);
-        if(!Current())return null;
-        string? path=null;bool returned=false;
-        try
-        {
-            // Same addressed native card used for attachment Open, with the
-            // writer still disabled and the entire retained image confirmed.
-            var document=await history.View.ReadCurrentDocumentAsync(_connectionString);
-            if(!Current())return null;
-            if(document.UseScan)throw new SqlWriteDependencyException("Версия письма изменилась. Откройте карточку заново.");
-            path=await RunStaAsync(()=>LettersPdf.CreateScopedTextPreview(document));
-            if(!Current())return null;
-            returned=true;return path;
-        }
-        catch(SqlWriteDependencyException)
-        {
-            if(Current())_revisionConflict=true;
-            RefreshReadOnlyTextPreview();throw;
-        }
-        finally {if(!returned && path is not null)LettersPdf.DiscardScopedTextPreview(path);}
-    }
-
-
-    private static Dictionary<Guid,LettersArchive.VerifiedAttachment> HoldScanOriginals(
-        SqlServerLetters.DraftBasis basis,string root,IReadOnlyList<LetterAttachment> scans)
+    private static Dictionary<Guid,LettersArchive.VerifiedAttachment> HoldScanOriginals(string root,
+        IReadOnlyList<LetterAttachment> scans,Func<LetterAttachment,LetterAttachment> confirm)
     {
         var held=new Dictionary<Guid,LettersArchive.VerifiedAttachment>();
         try
         {
             foreach(var scan in scans)
             {
-                var original=ConfirmScopedOpenFile(basis,basis,scan);
+                var original=confirm(scan);
                 if(held.ContainsKey(original.Id))throw new SqlWriteDependencyException("Повторяющийся оригинал скана.");
                 held.Add(original.Id,LettersArchive.OpenExistingVerifiedAttachment(root,original));
             }
@@ -172,76 +153,106 @@ public partial class LetterEditorWindow
         catch {foreach(var lease in held.Values)lease.Dispose();throw;}
     }
 
+    private static void ConfirmHeldScanOriginals(string root,IReadOnlyList<LetterAttachment> scans,
+        LetterDocument document,IReadOnlyDictionary<Guid,LettersArchive.VerifiedAttachment> held,Func<LetterAttachment,LetterAttachment> confirm)
+    {
+        var current=ScanSources(document);
+        if(current.Length!=scans.Count || !scans.Zip(current).All(pair=>SameOpenFile(pair.First,pair.Second)))
+            throw new SqlWriteDependencyException("Состав сканов изменился.");
+        foreach(var file in current)held[file.Id].RequireCurrent(root,confirm(file));
+    }
+
     internal async Task<string?> PrepareScopedPreviewAsync()
     {
-        if(_scopedDraft is null && _scopedHistoryOnly is {} history)return await PrepareReadOnlyTextPreviewAsync(history);
-        if(!ScopedPreviewCurrent || _scopedDraft is not {} draft)return null;
-        var before=draft.Basis;bool scan=ScanMode.IsChecked==true;
+        var draft=_scopedDraft;var history=_scopedHistoryOnly;
+        bool readOnly=draft is null && history is not null;
+        var before=draft?.Basis;var basis=before;bool scan=ScanMode.IsChecked==true;
         string? root=scan?_scopedOpenRoot:null,path=null;
         Dictionary<Guid,LettersArchive.VerifiedAttachment>? held=null;
         LetterAttachment[] scans=[];
         bool returned=false;
         bool ArchiveCurrent()=>!scan || root is not null && string.Equals(root,LettersWindow.ExistingArchiveRoot(),StringComparison.OrdinalIgnoreCase);
+        bool Current()=>(readOnly?ScopedReadOnlyPreviewCurrent && ReferenceEquals(history,_scopedHistoryOnly):
+            ScopedPreviewCurrent && draft is not null && ReferenceEquals(draft.Basis,basis)) &&
+            (ScanMode.IsChecked==true)==scan && ArchiveCurrent();
+        LetterAttachment Confirm(LetterAttachment file)=>readOnly?RequireCanonicalOpenFile(history!.View.ConfirmFile(file)):
+            ConfirmScopedOpenFile(basis!,basis!,file);
+        void Refresh(){if(readOnly)RefreshReadOnlyPreview();else RefreshDraftButtons();}
+        if(!Current())
+        {
+            if(readOnly && scan && ScopedReadOnlyPreviewCurrent && !ArchiveCurrent()){_readOnlyScanPreviewRefused=true;Refresh();}
+            return null;
+        }
         try
         {
             if(scan)
             {
-                var captured=before.Document();scans=ScanSources(captured);
+                var captured=readOnly?history!.View.ConfirmCurrentDocument(history.View):before!.Document();
+                scans=ScanSources(captured);
                 try
                 {
-                    held=await Task.Run(()=>HoldScanOriginals(before,root!,scans));
-                    if(!ScopedPreviewCurrent || !ReferenceEquals(draft.Basis,before) || ScanMode.IsChecked!=true || !ArchiveCurrent())return null;
-                    // Scan output depends only on immutable original bytes. Prove
-                    // all paths/hashes/pages and render before any dirty Save; a
-                    // missing/invalid scan cannot write a draft or make a release.
+                    held=await Task.Run(()=>HoldScanOriginals(root!,scans,Confirm));
+                    if(!Current())return null;
+                    // Both card modes share the held original verification and
+                    // renderer. No dirty Save can precede a failed scan render.
                     captured.UseScan=true;
                     path=await RunStaAsync(()=>LettersPdf.CreateScopedScanPreview(captured,root!,held));
                 }
                 catch
                 {
-                    if(ReferenceEquals(draft.Basis,before)){_scanPreviewRefusedBasis=before;RefreshDraftButtons();}
+                    if(readOnly){_readOnlyScanPreviewRefused=true;Refresh();}
+                    else if(ReferenceEquals(draft!.Basis,before)){_scanPreviewRefusedBasis=before;Refresh();}
                     throw;
                 }
-                if(!ScopedPreviewCurrent || !ReferenceEquals(draft.Basis,before) || ScanMode.IsChecked!=true || !ArchiveCurrent())return null;
+                if(!Current())return null;
             }
-            if(!await TrySaveScopedDraftAsync())return null;
-            var basis=draft.Basis;
-            bool Current()=>ScopedPreviewCurrent && ReferenceEquals(draft.Basis,basis) && (ScanMode.IsChecked==true)==scan && ArchiveCurrent();
-            if(!Current())return null;
-            // A confirmed Save already carries the authoritative native card.
-            // An unchanged Save had no SQL, so check only the current letter once.
-            if(ReferenceEquals(before,basis))
+            // Preserve the writer's existing Save/refusal behavior: only a
+            // native readback dependency refusal invalidates the current card.
+            if(!readOnly)
             {
-                try
+                if(!await TrySaveScopedDraftAsync())return null;
+                basis=draft!.Basis;
+                if(!Current())return null;
+            }
+            LetterDocument document;
+            try
+            {
+                if(readOnly)
                 {
-                    var card=await SqlServerLetters.ObjectLetterCardAsync(_connectionString,basis.Nonce,basis.Cursor,
-                        basis.Header with {Key=basis.Key},default);
-                    if(!Current())return null;
-                    if(card.Draft is not {} current || !basis.SameImage(current))
-                        throw new SqlWriteDependencyException("Версия письма изменилась. Откройте актуальный черновик.");
+                    // The writer remains disabled. Confirm the native card
+                    // once, holding the verified scan leases during readback.
+                    document=await history!.View.ReadCurrentDocumentAsync(_connectionString);
                 }
-                catch(SqlWriteDependencyException)
+                else
                 {
-                    if(Current())_revisionConflict=true;
-                    RefreshDraftButtons();throw;
+                    // A confirmed Save already carries the authoritative native card.
+                    // An unchanged Save had no SQL, so check only the current letter once.
+                    if(ReferenceEquals(before,basis))
+                    {
+                        var card=await SqlServerLetters.ObjectLetterCardAsync(_connectionString,basis!.Nonce,basis.Cursor,
+                            basis.Header with {Key=basis.Key},default);
+                        if(!Current())return null;
+                        if(card.Draft is not {} current || !basis.SameImage(current))
+                            throw new SqlWriteDependencyException("Версия письма изменилась. Откройте карточку заново.");
+                    }
+                    document=basis!.Document();
                 }
+                if(!Current())return null;
+                if(document.UseScan!=scan)throw new SqlWriteDependencyException("Версия письма изменилась. Откройте карточку заново.");
+            }
+            catch(SqlWriteDependencyException)
+            {
+                if(Current())_revisionConflict=true;
+                Refresh();throw;
             }
             if(scan)
             {
                 // The exact receipt/native readback must still describe the
                 // very same ordered scan originals, not another revision/path.
-                await Task.Run(()=>
-                {
-                    var current=ScanSources(basis.Document());
-                    if(current.Length!=scans.Length || !scans.Zip(current).All(pair=>SameOpenFile(pair.First,pair.Second)))
-                        throw new SqlWriteDependencyException("Состав скана изменился.");
-                    foreach(var file in current)
-                        held![file.Id].RequireCurrent(root!,ConfirmScopedOpenFile(basis,basis,file));
-                });
+                await Task.Run(()=>ConfirmHeldScanOriginals(root!,scans,document,held!,Confirm));
             }
-            else path=await RunStaAsync(()=>LettersPdf.CreateScopedTextPreview(basis.Document()));
+            else path=await RunStaAsync(()=>LettersPdf.CreateScopedTextPreview(document));
             if(!Current())return null;
-            // Return only the owned local preview. The actual button opens it.
             returned=true;return path;
         }
         finally
@@ -250,6 +261,7 @@ public partial class LetterEditorWindow
             if(!returned && path is not null)LettersPdf.DiscardScopedTextPreview(path);
         }
     }
+
     private FlowDocument ScopedDraftBody(string? plain)
     {
         var draft=_scopedDraft!;

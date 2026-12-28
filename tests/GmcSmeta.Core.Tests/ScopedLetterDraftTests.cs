@@ -253,8 +253,11 @@ public sealed class ScopedLetterDraftTests
         Assert.Contains("SnapshotOnly && !(allowReadOnly && allowHistorySnapshot && ScopedHistoryCurrent)",editor);
         Assert.Equal(3,editor.Split("allowHistorySnapshot:true",StringSplitOptions.None).Length-1);
         Assert.Contains("allowReadOnly:SnapshotOnly,allowHistorySnapshot:true",editor);
-        Assert.Contains("if(_scopedDraft is null && _scopedHistoryOnly is {} history)return await PrepareReadOnlyTextPreviewAsync(history);",scoped);
-        Assert.Contains("if(!ScopedHistoryCurrent || _letter.UseScan)return;",scoped);
+        Assert.Contains("bool readOnly=draft is null && history is not null;",scoped);
+        Assert.Contains("if(!readOnly)\n            {\n                if(!await TrySaveScopedDraftAsync())return null;",scoped.Replace("\r\n","\n"));
+        Assert.Contains("document=await history!.View.ReadCurrentDocumentAsync(_connectionString);",scoped);
+        Assert.Contains("&& (_letter.UseScan?ReadOnlyScanMetadataReady:_readOnlyTextPreviewReady)",scoped);
+        Assert.Contains("history!.View.ConfirmFile(file)",scoped);
         Assert.Contains("if(_scopedDraft is not null || _scopedHistoryOnly is not null){await OpenScopedFileAsync(f);return;}",editor);
         Assert.Contains("ReferenceEquals(historyOnly,_scopedHistoryOnly) && ScopedHistoryCurrent",editor);
         Assert.Contains("historyOnly!.View.ReadVersionAsync(_connectionString,witnessed[index],token)",editor);
