@@ -70,10 +70,14 @@ public sealed class SqlSectionRenameJournalSourceTests
     public void OnlyOwnedSectionRenameUsesOwnJournalDispatch()
     {
         var source = Source("SqlWriteExecutor.cs");
-        var owned = source.IndexOf("SqlSectionRenameCommand { RequiresOwnedJournalProof: true }", StringComparison.Ordinal);
-        var direct = source.IndexOf("sectionRename.ApplyAndRecordOwned(conn, tx, intent)", StringComparison.Ordinal);
-        var generic = source.IndexOf("var receipt = adapter.Apply(", StringComparison.Ordinal);
-        Assert.True(owned >= 0 && direct > owned && generic > direct);
+        var owned = source.IndexOf("if (adapter is SqlSectionRenameCommand { RequiresOwnedJournalProof: true } sectionRename)", StringComparison.Ordinal);
+        var direct = source.IndexOf("return (SqlWriteJournalResult.Recorded(sectionRename.ApplyAndRecordOwned(conn, tx, intent)), false);", StringComparison.Ordinal);
+        var generic = source.IndexOf("receipt = adapter.Apply(conn, tx, intent)", StringComparison.Ordinal);
+        var record = source.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", generic, StringComparison.Ordinal);
+        Assert.True(owned >= 0 && direct > owned && generic > direct && record > generic);
+        var adapter = Source("SqlSectionRenameCommand.cs");
+        Assert.Contains("RequiresOwnedJournalProof ? throw new InvalidOperationException", adapter);
+        Assert.Contains("RequiresOwnedJournalProof ? ApplyCore(conn, tx, intent, recordBeforeTerminalProof: true)", adapter);
     }
 
     private static string Source(string name, [CallerFilePath] string test = "") =>
