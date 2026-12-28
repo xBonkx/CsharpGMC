@@ -82,6 +82,7 @@ internal static class RateTransferDialogChecks
         }
         finally { dialog.Close(); }
         CheckOwnedPreviewAndHandoff(showOnIsolatedDesktop);
+        CheckOtherSupplierPriceOnly(showOnIsolatedDesktop);
     }
 
     private static void CheckOwnedPreviewAndHandoff(bool show)
@@ -177,6 +178,77 @@ internal static class RateTransferDialogChecks
             Require(submits == 1 && captures == 3, "Owned dialog must hand off exactly once");
         }
         finally { dialog.Close(); }
+    }
+
+    private static void CheckOtherSupplierPriceOnly(bool show)
+    {
+        var session = Guid.NewGuid();
+        static SqlServerRateTransfer.NativeRateRow Native(int owner,int id,long supplier,string label,double? price) =>
+            new(owner,id,null,null,price,null,null,id+100,supplier,new DateTime(2026,1,1),"test",id+1000,null,null,true,
+                new("Кран",label), PurchaseQuantityNative:SqlWriteValue.From(1d));
+        var s=Native(1,11,17,"Завод",10d);
+        var t=Native(2,21,18,"Снаб",null);
+        static RateDocument Document(SqlServerRateTransfer.NativeRateRow r) => new(r.Owner,"КП",r.Owner,(false,0),0,
+            [new RateRow((int)r.Id,(int)r.Id,"Кран","","шт",["ОВ"],"",null,"",null,1,[null,null,(decimal?)r.PurchasePrice,null],"")
+                {SupplierId=r.Supplier}]);
+        var data=SqlServerRateTransfer.WithNativeSupplierNames(new(Document(s),Document(t),[]),[s,t]);
+        var snapshot=new SqlServerRateTransfer.OwnedOriginal("11111111111111111111111111111111",Guid.NewGuid(),data,true,
+            [s,t],100,200,targetCompany:7,reviewedObjects:new(100,200),supplierTouchSlot:true);
+        var submitted=0;
+        var dialog=new RateTransferDialog(2,200,"КП",[(1,100,"Источник")],
+            new(session,()=>true,id=>id==1,(id,material,purchase)=>
+            {
+                Require(id==1&&material&&purchase,"Expected native purchase preview of selected foreign donor");
+                return Task.FromResult(snapshot);
+            },command=>
+            {
+                Require(command.Intent.Changes is [{ Target: { Id:21,Field:"purchase_price" } }],"Only the recipient's missing price may change");
+                submitted++; return Task.CompletedTask;
+            }));
+        void Prepare()
+        {
+            dialog.AllObjects.IsChecked=true; dialog.SourceCombo.SelectedIndex=1; dialog.MaterialsCheck.IsChecked=true;
+            dialog.CheckButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            dialog.PreviewGrid.SelectedIndex=0;
+            Require(dialog.OverwriteCheck.IsChecked!=true && dialog.ApplyButton.IsEnabled &&
+                dialog.PreviewGrid.SelectedItem is RatePreviewRow { Row.SupplierChange:null,Row.Changes.Length:1 },
+                "Existing foreign supplier must not block filling only the blank plan price");
+        }
+        try
+        {
+            if (!show) { Prepare(); return; }
+            dialog.ShowInTaskbar=false;
+            Exception? failure=null;
+            dialog.Dispatcher.BeginInvoke(new Action(()=>
+            {
+                try
+                {
+                    Prepare();
+                    foreach (var answer in new[]{false,true})
+                    {
+                        CostTabToolbarChecks.OpenModal<Window>(()=>CostTabToolbarChecks.Click(dialog.ApplyButton),confirm=>
+                        {
+                            try
+                            {
+                                var text=string.Join("\n",CostTabToolbarChecks.Walk<TextBlock>(confirm).Select(b=>b.Text));
+                                Require(confirm.Owner==dialog && text.Contains("Завод") && text.Contains("Поставщик останется: Снаб"),
+                                    "Confirmation must identify both suppliers");
+                                CostTabToolbarChecks.Click(CostTabToolbarChecks.Walk<Button>(confirm).Single(b=>Equals(b.Content,answer?"Да":"Нет")));
+                            }
+                            catch(Exception ex){failure=ex;confirm.Close();}
+                        });
+                        if(failure is not null) throw failure;
+                        if(!answer) Require(!dialog.WriteAttempted&&submitted==0,"Cancel must preserve the reviewed selection without writing");
+                    }
+                    Program.PumpUntil(()=>!dialog.IsVisible || dialog.IsEnabled && !dialog.WriteAttempted,"single price-only handoff");
+                    Require(!dialog.IsVisible&&submitted==1,"Exactly one price-only handoff expected");
+                }
+                catch(Exception ex){failure=ex;if(dialog.IsVisible)dialog.Close();}
+            }));
+            _=dialog.ShowDialog();
+            if(failure is not null) throw failure;
+        }
+        finally {dialog.Close();}
     }
 
     private static void CheckSelectedReviewActions(RateTransferDialog dialog)

@@ -312,7 +312,8 @@ public partial class RateTransferDialog : Window
         _ownedOriginal is { } original && row is { Target: { } target } &&
         (!original.HasOwnedOrdinaryRatePair(row.Source.Id, target.Id) ||
             OwnedPurchaseMode && (!original.HasOwnedPurchaseRatePair(row.Source.Id, target.Id) ||
-                original.NeedsSupplierSwitch(row.Source.Id,target.Id) && row.SupplierChange is null ||
+                original.NeedsSupplierSwitch(row.Source.Id,target.Id) && row.SupplierChange is null &&
+                    !original.KeepsReviewedSupplier(row, OverwriteCheck.IsChecked == true) ||
                 row.Changes.Length==0 && row.SupplierChange is not null && !original.HasOwnedSupplierOnlyPair(row.Source.Id,target.Id)) ||
             _fields is [RateFields.Price] && !original.HasOwnedCustomerPriceFormulaPair(row.Source.Id,target.Id));
 
@@ -640,7 +641,8 @@ public partial class RateTransferDialog : Window
         });
         var replaceFilled = replacing && overwrite && (work || purchase || native.Price != 0d);
         var replaceZero = !work && !purchase && native.Price == 0d && (overwrite || _allowZero.Contains(row.Source.Id));
-        if (replacing || row.SupplierChange is not null || !row.Exact || reviewed.SourceObject != reviewed.TargetObject)
+        var keepsSupplier = purchase && reviewed.KeepsReviewedSupplier(row, overwrite);
+        if (replacing || row.SupplierChange is not null || keepsSupplier || !row.Exact || reviewed.SourceObject != reviewed.TargetObject)
         {
             if (replacing && !replaceFilled && !replaceZero) return;
             var culture = System.Globalization.CultureInfo.GetCultureInfo("ru-RU");
@@ -648,6 +650,7 @@ public partial class RateTransferDialog : Window
             var values = string.Join("\n", row.Changes.Select(c =>
                 $"{RateFields.Short[c.Field]}: {Format(target.Rate(c.Field))} → {Format(c.Amount)}"));
             if(row.SupplierChange is { } supplierChange) values+=$"\nПоставщик: {(target.Supplier.Length==0?"пусто":target.Supplier)} → {supplierChange}";
+            if (keepsSupplier) values += $"\nЦена от {PurchaseSupplier(row.Source)}. Поставщик останется: {PurchaseSupplier(target)}.";
             var prompt = row.Changes.Length==0 && row.SupplierChange is not null
                 ? "Перенести только поставщика? Цена останется без изменений."
                 : !row.Exact || !replacing ? "Скопировать только в выбранную строку?" :
@@ -718,6 +721,7 @@ public partial class RateTransferDialog : Window
         }
         var values = selection.Sum(row => row.Changes.Length);
         var supplierChanges=selection.Count(row=>row.SupplierChange is not null);
+        var keptSuppliers = purchase ? selection.Count(row => reviewed.KeepsReviewedSupplier(row, overwrite)) : 0;
         var formulas=selection.Sum(row=>row.Changes.Count(c=>reviewed.HasTargetRateFormula(row.Target!.Id,c.Field)));
         if (MessageBox.Show(this,
                 (reviewed.SourceObject != reviewed.TargetObject ? CrossObjectCaption(reviewed) :
@@ -725,6 +729,7 @@ public partial class RateTransferDialog : Window
                 $"Выделено строк: {chosen.Count}. Цен: {values}, из них замен: {replaced}.\n" +
                 (formulas==0 ? "" : $"Формул получателя, заменяемых числом: {formulas}.\n") +
                 (supplierChanges==0 ? "" : $"Поставщики в {supplierChanges} закупках будут назначены или заменены на указанных в источнике (см. предпросмотр).\n") +
+                (keptSuppliers == 0 ? "" : $"Цен от другого поставщика: {keptSuppliers}. Назначенные поставщики этих строк останутся прежними.\n") +
                 "Перенести весь выделенный набор одной операцией?",
                 "Подтвердить перенос расценок", MessageBoxButton.YesNo, MessageBoxImage.Question,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;

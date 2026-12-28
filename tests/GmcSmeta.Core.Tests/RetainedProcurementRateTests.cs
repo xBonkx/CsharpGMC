@@ -178,6 +178,50 @@ public sealed class RetainedProcurementRateTests
     }
 
     [Fact]
+    public void FillBlankPlanFromDifferentSupplierKeepsBothAssignmentsFactHistoryAndOwnUndo()
+    {
+        var s=Row(true,true,17);
+        var t=Row(false,true,18);
+        t=t with { RetainedPlan=t.RetainedPlan! with { SupplierName="Другой",FactPrice=12d,HistoryProof=new string('a',64) } };
+        SqlServerRateTransfer.OwnedOriginal Observe(SqlServerRateTransfer.NativeRateRow a,SqlServerRateTransfer.NativeRateRow b) =>
+            Snapshot(a,b,supplierTouchSlot:true,targetCompany:7);
+        var before=Observe(s,t);
+        var pair=Assert.Single(RateTransfer.MakePreview(before.Data,[RateFields.PurchasePrice],false));
+        Assert.True(before.HasOwnedPurchaseRatePair(11,21));
+        Assert.True(before.KeepsReviewedSupplier(pair,false));
+        Assert.Null(pair.SupplierChange);
+        Assert.False(before.KeepsReviewedSupplier(pair,true));
+        Assert.False(before.KeepsReviewedSupplier(pair with { Target=pair.Target! with { SupplierId=99 } },false));
+        Assert.Throws<SqlWriteDependencyException>(()=>before.PreparePurchaseRates([new(11,21,pair.Changes)],true,Guid.NewGuid(),_session));
+        var command=Prepare(before);
+        command.RequireCurrent(before);
+        Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Position,21,"purchase_price"),Assert.Single(command.Intent.Changes).Target);
+        var afterRow=t with {PurchasePrice=17.25d};
+        var after=Observe(s,afterRow);
+        var receipt=new SqlWriteReceipt(command.Intent,command.RequireResult(before,after));
+        Assert.Null(receipt.GeneratedIdentity);
+        Assert.True(command.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,afterRow}}));
+        var undo=command.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,receipt));
+        undo.RequireCurrent(after);
+        var inverseReceipt=new SqlWriteReceipt(undo.Intent,undo.RequireResult(after,before));
+        var redo=undo.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,inverseReceipt));
+        redo.RequireCurrent(before);
+        Assert.Single(redo.RequireResult(before,after));
+        foreach(var changed in new[]{afterRow with {Supplier=19},afterRow with {UpdatedAt=Stamp.AddTicks(1)},
+            afterRow with {RetainedPlan=afterRow.RetainedPlan! with {FactPrice=13d}},
+            afterRow with {RetainedPlan=afterRow.RetainedPlan! with {HistoryProof=new string('b',64)}}})
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>command.RequireResult(before,Observe(s,changed)));
+            Assert.False(command.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,changed}}));
+            Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(Observe(s,changed)));
+        }
+        var sameName=Observe(s,t with {RetainedPlan=t.RetainedPlan! with {SupplierName=s.RetainedPlan!.SupplierName}});
+        var ambiguous=Assert.Single(RateTransfer.MakePreview(sameName.Data,[RateFields.PurchasePrice],false));
+        Assert.False(sameName.KeepsReviewedSupplier(ambiguous,false));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(sameName));
+    }
+
+    [Fact]
     public void ExistingPurchaseHistoryDoesNotRelaxCreationOrChangeOtherCleanPlanWriters()
     {
         var clean=SqlServerRateTransfer.PlannedPurchaseEligibility;

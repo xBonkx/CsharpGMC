@@ -65,6 +65,21 @@ public static partial class SqlServerRateTransfer
         internal bool NeedsSupplierSwitch(int donorId,int recipientId) => Rows.TryGetValue(donorId,out var donor) &&
             Rows.TryGetValue(recipientId,out var recipient) && donor.Supplier is >0 && donor.Supplier!=recipient.Supplier;
 
+        // Fill a missing plan price without replacing an already assigned supplier,
+        // exactly as the stock preview specifies with overwrite off. Both real
+        // identities and captions must be visible; equal labels on different IDs
+        // never implicitly authorize either a switch or a retained assignment.
+        internal bool KeepsReviewedSupplier(TransferRow pair, bool overwrite) =>
+            !overwrite && pair.SupplierChange is null && pair.Target is { } target &&
+            pair.Changes.Length == 1 && pair.Changes[0].Field == RateFields.PurchasePrice &&
+            Rows.TryGetValue(pair.Source.Id, out var from) && Rows.TryGetValue(target.Id, out var to) &&
+            from.Supplier is > 0 && to.Supplier is > 0 && from.Supplier != to.Supplier &&
+            from.Supplier == pair.Source.SupplierId && to.Supplier == target.SupplierId &&
+            to.PurchasePrice is null && target.Rate(RateFields.PurchasePrice) is null &&
+            !string.IsNullOrWhiteSpace(pair.Source.Supplier) && !string.IsNullOrWhiteSpace(target.Supplier) &&
+            from.RetainedPlan?.SupplierName == pair.Source.Supplier && to.RetainedPlan?.SupplierName == target.Supplier &&
+            pair.Source.Supplier != target.Supplier;
+
         internal bool HasOwnedSupplierOnlyPair(int donorId,int recipientId)
         {
             // Legacy MakePreview offers a supplier alone when the displayed
@@ -199,7 +214,8 @@ public static partial class SqlServerRateTransfer
                 var recipient = Rows[recipientId];
                 if (fields is [RateFields.PurchasePrice] && (!SamePlanDisplay(donor,pair.Source) || !SamePlanDisplay(recipient,pair.Target!)))
                     throw new SqlWriteDependencyException("Изменились закупочное наименование или поставщик. Повторите предпросмотр.");
-                if(fields is [RateFields.PurchasePrice] && NeedsSupplierSwitch(donorId,recipientId))
+                if(fields is [RateFields.PurchasePrice] && NeedsSupplierSwitch(donorId,recipientId) &&
+                    !KeepsReviewedSupplier(pair, replaceConfirmed))
                 {
                     if(!SupplierTouchSlot || pair.SupplierChange is null ||
                         pair.Changes.Length==0 && !HasOwnedSupplierOnlyPair(donorId,recipientId) ||
