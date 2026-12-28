@@ -20,7 +20,7 @@ namespace GmcSmeta.App.Checks;
 internal static class RuntimeFinalQaKpCopyChecks
 {
     private sealed record Fixture(string Database, Guid DatabaseGuid, string Deployment, Guid Epoch,
-        int Document, int Owner, long Company, int Systems, int Positions, bool UndoSchemaEligible, string AttemptName);
+        int Document, int Owner, long Company, int Systems, int Positions, bool UndoSchemaEligible, string AttemptName,int? FullId=null,int StageNo=0,bool Locked=false);
     // Coordinator-confirmed current official opt-in; explicit inverse schema was not proven.
     private static readonly Fixture ReviewedFixture=new("GmcSmetaPilot_Test_Dot_FinalQA_DemoCopy_20261227B",
         Guid.Parse("254ebb7e-ef1d-496c-aa9c-fe31c9d0eddf"),"54bfb19361d040bd873b7bc67c97d23c",
@@ -29,6 +29,10 @@ internal static class RuntimeFinalQaKpCopyChecks
     private static readonly Fixture FreshR=new("GmcSmetaPilot_TxMeasure_20261228KpCopyStrictR",
         Guid.Parse("f692d0ba-e137-4e5b-95a6-a7e7703d5bae"),"3e2e4e258427443fa68678d7094e2efc",
         Guid.Parse("8673c7b3-09e7-4cc6-af60-64068be072d6"),39,13,2,16,16,false,"kp-copy-strict-attempt.json");
+    private const string StageRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812z-stage-copy-qa";
+    private static readonly Fixture FreshS=new("GmcSmetaPilot_TxMeasure_20261228StageCopyS",
+        Guid.Parse("878428e9-6514-41e4-b813-ffe6c6e39567"),"d9e5c6433a1b4856a63bd04168e5e4f3",
+        Guid.Parse("656ead81-2a88-4eca-8115-3688a27c0da9"),16,2,2,22,76,false,"stage-copy-attempt.json",13,3,true);
     private const string Number="FQA-20261227-KP-VARIANT", Date="27.12.2026", Name="FinalQA exact KP variant";
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static object? F(object? obj,string name)=>obj?.GetType().GetField(name,Members)?.GetValue(obj)
@@ -52,13 +56,15 @@ internal static class RuntimeFinalQaKpCopyChecks
         var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);
         Need(cursor.ProtocolEpoch==fixture.Epoch&&!cursor.IsPartial&&
             SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,default).Contains(SqlKpCopyCommand.FixtureKind),"exact installed variant kind/cursor absent");
-        var basis=SqlKpCopySourceSnapshot.CaptureWithinSnapshot(conn,tx,nonce,fixture.Owner,fixture.Document,cursor,default);
-        var metaScope=ReferenceEquals(fixture,FreshR)?" WHERE m.[key] LIKE N'gmc_kp_archived:%'":"";
+        var basis=SqlKpCopySourceSnapshot.CaptureWithinSnapshot(conn,tx,nonce,fixture.Owner,fixture.Document,cursor,default,fixture.FullId,regularStage:fixture.FullId.HasValue);
+        var metaScope=!ReferenceEquals(fixture,ReviewedFixture)?" WHERE m.[key] LIKE N'gmc_kp_archived:%'":"";
         using var cmd=new SqlCommand($"""
             SELECT CONVERT(bit,CASE WHEN DB_NAME()=@db AND @@SERVERNAME=@server AND
                 EXISTS(SELECT 1 FROM sys.database_recovery_status WHERE database_id=DB_ID() AND database_guid=@guid)
                 AND EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.id=@source AND c.object_id=@owner AND c.company_id=@company
-                    AND c.kind=N'kp' AND c.locked=0 AND c.stage_of IS NULL AND c.stage_rest=0 AND c.agreement_id IS NULL AND c.base_contract_id IS NULL)
+                    AND c.kind=N'kp' AND c.locked=@locked AND c.stage_rest=0 AND c.agreement_id IS NULL AND c.base_contract_id IS NULL
+                    AND ((@full IS NULL AND c.stage_of IS NULL AND c.stage_no IS NULL) OR
+                         (@full IS NOT NULL AND c.stage_of=@full AND c.stage_no=@stage)))
                 AND NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE stage_of=@source OR base_contract_id=@source)
                 AND NOT EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id=@source) THEN 1 ELSE 0 END),
               (SELECT COUNT_BIG(*) FROM dbo.contracts),(SELECT COUNT_BIG(*) FROM dbo.systems),(SELECT COUNT_BIG(*) FROM dbo.positions),
@@ -79,7 +85,7 @@ internal static class RuntimeFinalQaKpCopyChecks
             """,conn,tx){CommandTimeout=30};
         cmd.Parameters.AddWithValue("@db",fixture.Database);cmd.Parameters.AddWithValue("@server",Environment.MachineName);
         cmd.Parameters.AddWithValue("@guid",fixture.DatabaseGuid);cmd.Parameters.AddWithValue("@source",fixture.Document);
-        cmd.Parameters.AddWithValue("@owner",fixture.Owner);cmd.Parameters.AddWithValue("@company",fixture.Company);cmd.Parameters.AddWithValue("@target",target);
+        cmd.Parameters.AddWithValue("@owner",fixture.Owner);cmd.Parameters.AddWithValue("@company",fixture.Company);cmd.Parameters.AddWithValue("@target",target);cmd.Parameters.Add("@full",SqlDbType.BigInt).Value=(object?)fixture.FullId??DBNull.Value;cmd.Parameters.AddWithValue("@stage",fixture.StageNo);cmd.Parameters.AddWithValue("@locked",fixture.Locked);
         using var r=cmd.ExecuteReader();Need(r.Read()&&r.GetBoolean(0),"wrong exact fixture/source or incoming dependency");
         var counts=new Counts(r.GetInt64(1),r.GetInt64(2),r.GetInt64(3),r.GetInt64(4),r.GetInt64(5),r.GetInt64(6),r.GetInt64(7));
         Need(!r.Read()&&r.NextResult()&&r.Read(),"missing native unaffected fingerprints");
@@ -118,24 +124,28 @@ internal static class RuntimeFinalQaKpCopyChecks
         using var watchdog=new System.Threading.Timer(_=>{Console.Error.WriteLine("FINAL_QA_KP_COPY timeout phase="+phase+"; inspect exact native journal; never replay");Console.Error.Flush();Environment.Exit(1);},null,TimeSpan.FromSeconds(150),Timeout.InfiniteTimeSpan);
         try
         {
-            var manifestPath=Environment.GetEnvironmentVariable("GMC_INPUT_KP_COPY_STRICT_R_MANIFEST");bool fresh=!string.IsNullOrEmpty(manifestPath);
-            var fixture=fresh?FreshR:ReviewedFixture;
-            var evidence=fresh?Path.Combine(FreshRoot,fixture.AttemptName):Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225",fixture.AttemptName);
+            var stageManifest=Environment.GetEnvironmentVariable("GMC_INPUT_STAGE_COPY_FRESH_S_MANIFEST");
+            var manifestPath=Environment.GetEnvironmentVariable("GMC_INPUT_KP_COPY_STRICT_R_MANIFEST");
+            bool stage=!string.IsNullOrEmpty(stageManifest);Need(!stage||string.IsNullOrEmpty(manifestPath),"exactly one reviewed fixture required");
+            if(stage)manifestPath=stageManifest;
+            bool fresh=!string.IsNullOrEmpty(manifestPath);var fixture=stage?FreshS:fresh?FreshR:ReviewedFixture;
+            var root=stage?StageRoot:FreshRoot;
+            var evidence=fresh?Path.Combine(root,fixture.AttemptName):Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225",fixture.AttemptName);
             Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&!File.Exists(evidence),"fixture attempt already recorded or approval absent; no replay");
             string cs;string? profile=null;
             if(fresh)
             {
-                Need(Environment.MachineName==FreshServer&&Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&Path.GetFullPath(manifestPath!)==Path.Combine(FreshRoot,"approved-target.json"),"exact isolated R required");
+                Need(Environment.MachineName==FreshServer&&Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&Path.GetFullPath(manifestPath!)==Path.Combine(root,"approved-target.json"),"exact isolated R required");
                 string Text(JsonElement x,string name)=>x.GetProperty(name).GetString()??"";
                 using var manifest=JsonDocument.Parse(File.ReadAllText(manifestPath!));var info=manifest.RootElement;
-                Need(Text(info,"Server")==FreshServer&&Text(info,"Database")==fixture.Database&&Guid.Parse(Text(info,"DatabaseGuid"))==fixture.DatabaseGuid&&Text(info,"EvidenceDirectory")==FreshRoot,"wrong R manifest");
-                using var installed=JsonDocument.Parse(File.ReadAllText(Path.Combine(FreshRoot,"installation-status.json")));var status=installed.RootElement;
+                Need(Text(info,"Server")==FreshServer&&Text(info,"Database")==fixture.Database&&Guid.Parse(Text(info,"DatabaseGuid"))==fixture.DatabaseGuid&&Text(info,"EvidenceDirectory")==root,"wrong R manifest");
+                using var installed=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"installation-status.json")));var status=installed.RootElement;
                 Need(Text(status,"Status")=="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED"&&Text(status,"Server")==FreshServer&&Text(status,"Database")==fixture.Database&&Guid.Parse(Text(status,"DatabaseGuid"))==fixture.DatabaseGuid&&
                     Text(status,"Deployment")==fixture.Deployment&&Guid.Parse(Text(status,"Epoch"))==fixture.Epoch&&status.GetProperty("ContractVersion").GetInt32()==1&&status.GetProperty("OriginalValuesVerifiedBeforeCommit").GetBoolean(),"wrong R installation");
-                using var activation=JsonDocument.Parse(File.ReadAllText(Path.Combine(FreshRoot,"enable-kp-copy.log")));var enabled=activation.RootElement;
+                using var activation=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"enable-kp-copy.log")));var enabled=activation.RootElement;
                 Need(Text(enabled,"Status")=="ADAPTER_ENABLED"&&Text(enabled,"Operation")=="--enable-kp-copy"&&Text(enabled,"Database")==fixture.Database&&
                     enabled.GetProperty("NativeRangesVerifiedBeforeCommit").GetBoolean()&&enabled.GetProperty("GeneratedIdentitySlotVerifiedBeforeCommit").GetBoolean()&&!enabled.GetProperty("UndoSchemaVerifiedBeforeCommit").GetBoolean(),"wrong R native schema activation");
-                cs=Text(info,"ConnectionString");profile=Path.Combine(FreshRoot,"profile-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
+                cs=Text(info,"ConnectionString");profile=Path.Combine(root,"profile-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
                 Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
             }
             else
@@ -149,9 +159,14 @@ internal static class RuntimeFinalQaKpCopyChecks
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,fixture.Deployment,fixture.Epoch,default).GetAwaiter().GetResult();
             using var guard=fresh?SqlStrictMetaRevGuard.BeginOwned(cs,lease.Nonce):null;
             var source=lease.Documents.Single(d=>d.Id==fixture.Document);
-            Need(source is {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null,LegalIdentity.AgreementId:null}&&
+            Need(source is {Kind:"kp",StageRest:false,IsKpArchived:false,BaseContractId:null,LegalIdentity.AgreementId:null}&&
+                source.Locked==fixture.Locked&&source.IsStage==stage&&source.StageOf==fixture.FullId&&source.StageNo==fixture.StageNo&&
                 source.ObjectId==fixture.Owner&&source.CompanyId==fixture.Company&&lease.Objects.Any(o=>o.Id==fixture.Owner&&!o.Archived)&&
-                !lease.Documents.Any(d=>d.StageOf==fixture.Document||d.BaseContractId==fixture.Document),"exact standalone source/owner preflight differs");
+                !lease.Documents.Any(d=>d.StageOf==fixture.Document||d.BaseContractId==fixture.Document),"exact copy source/owner preflight differs");
+            if(stage)Need(SqlKpCopyCommand.IsRegularStageSource(source)&&
+                lease.Documents.Where(d=>d.StageOf==fixture.FullId).Select(d=>d.Id).Order().SequenceEqual([14,15,16,17,40])&&
+                lease.Documents.Single(d=>d.Id==fixture.FullId) is {Kind:"kp",Locked:false,ObjectId:2,CompanyId:2,StageOf:null},
+                "exact parent and reviewed locked stage family differ");
             app=Program.CreateApplication();GridEditInteraction.Install();main=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=false,ShowInTaskbar=false,
                 Left=-10000,Top=-10000,Width=1500,Height=900,WindowStartupLocation=WindowStartupLocation.Manual};
             if(fresh)RuntimeArchivedAttachmentMenuChecks.Set(main,"_navigationSettings",new WpfSettingsStore(Path.Combine(profile!,"settings.json")));
@@ -165,8 +180,8 @@ internal static class RuntimeFinalQaKpCopyChecks
             var originalPage=(EstimateView)host.Content;var session=(Guid)F(main,"_kpCopySession")!;
             var baseline=Native(cs,lease.Nonce,fixture);Need(baseline.Journal.Length==0,"fixture already used");
             SqlKpCopyCommand.Basis Capture()=>Wait(SqlKpCopyCommand.CaptureAsync(cs,lease.Nonce,fixture.Owner,fixture.Document,
-                (SqlWriteFeedCursor)F(main,"ScopedShellCursor")!),"exact native copy source/destination capture");
-            var initial=Capture();Need(initial.Source.NativeDigest==baseline.SourceDigest&&initial.SourceCompanyId==fixture.Company&&initial.SourceDocument.Id==fixture.Document,"native basis differs");
+                (SqlWriteFeedCursor)F(main,"ScopedShellCursor")!,expectedFullId:fixture.FullId,regularStage:stage),"exact native copy source/destination capture");
+            var initial=Capture();Need(initial.Source.NativeDigest==baseline.SourceDigest&&initial.SourceCompanyId==fixture.Company&&initial.SourceDocument.Id==fixture.Document&&initial.Source.FullId==fixture.FullId&&initial.Source.RegularStage==stage,"native basis differs");
             void Mark(){using var marker=new FileStream(evidence,FileMode.CreateNew,FileAccess.Write,FileShare.None);JsonSerializer.Serialize(marker,new{fixture.Database,fixture.DatabaseGuid,fixture.Deployment,fixture.Epoch,fixture.Document,StartedUtc=DateTime.UtcNow});marker.Flush(true);}
             if(!fresh)Mark();
             var draft=new SqlServerWorkspace.NewContractData("kp",Number,Date,Name,fixture.Company,null);
@@ -177,7 +192,7 @@ internal static class RuntimeFinalQaKpCopyChecks
                 {
                     try
                     {
-                        Need(dialog.Owner==main&&dialog.Title=="Создать копию КП (вариант)"&&Named<RadioButton>(dialog,"CopyRadio").IsChecked==true&&
+                        Need(dialog.Owner==main&&dialog.Title==(stage?"Создать самостоятельное КП из этапа":"Создать копию КП (вариант)")&&Named<RadioButton>(dialog,"CopyRadio").IsChecked==true&&
                             !Named<RadioButton>(dialog,"CopyRadio").IsEnabled&&!Named<RadioButton>(dialog,"EmptyRadio").IsEnabled&&
                             !Named<ComboBox>(dialog,"SourceCombo").IsEnabled&&dialog.SelectedCompanyId==fixture.Company,"wrong actual fixed-source copy form");
                         Input(Named<TextBox>(dialog,"NumberBox"),Number);Input(Named<TextBox>(dialog,"DateBox"),Date);Input(Named<TextBox>(dialog,"NameBox"),Name);
@@ -220,7 +235,7 @@ internal static class RuntimeFinalQaKpCopyChecks
             {Need(SqlKpCopyDestinationProof.Read(c,tx,fixture.Owner,map)==map.DestinationDigest,"native destination postimage differs");tx.Commit();}
             var published=Wait(expected.ReadConfirmedAsync(cs,session,result),"native confirmed copy readback");
             var doc=published.Navigation?.Documents.SingleOrDefault(d=>d.Id==created);var page=(EstimateView)host.Content;
-            Need(!published.Superseded&&published.Id==created&&published.UndoSchemaEligible==fixture.UndoSchemaEligible&&doc is { Kind:"kp",Locked:false,StageOf:null,BaseContractId:null }&&
+            Need(!published.Superseded&&published.Id==created&&published.UndoSchemaEligible==fixture.UndoSchemaEligible&&doc is { Kind:"kp",Locked:false,StageOf:null,IsStage:false,StageRest:false,BaseContractId:null,LegalIdentity.AgreementId:null }&&
                 doc.ObjectId==fixture.Owner&&doc.CompanyId==fixture.Company&&doc.Number==Number&&doc.Date==Date&&doc.Name==Name&&
                 F(page,"_estimate") is EstimateDocument shown&&shown.ContractId==created&&shown.Systems==fixture.Systems&&shown.Positions==fixture.Positions,
                 "actual opened copy or confirmed navigation/Undo schema differs");
@@ -235,7 +250,7 @@ internal static class RuntimeFinalQaKpCopyChecks
             {
                 Need(guard is not null&&!File.Exists(guard.ReportPath),"forbidden meta.rev/dynamic SQL");
                 main.Close();Need(!main.IsVisible,"clean shell close refused");main=null;
-                Console.WriteLine("FINAL_QA_KP_COPY_STRICT_R PASS actual_cancel=true same_native_map=true journal=1 clean_close=true meta_rev=0 undo_disabled_by_schema=true");
+                Console.WriteLine(stage?"FINAL_QA_STAGE_COPY_STRICT_S PASS actual_cancel=true locked_stage_unchanged=true parent_siblings_acts_unchanged=true detached_ordinary_target=true same_native_map=true journal=1 clean_close=true meta_rev=0 undo_disabled_by_schema=true":"FINAL_QA_KP_COPY_STRICT_R PASS actual_cancel=true same_native_map=true journal=1 clean_close=true meta_rev=0 undo_disabled_by_schema=true");
             }
             Console.WriteLine("FINAL_QA_KP_COPY PASS: actual Cancel and forward exact receipt/map/full postimage; own Undo NOT RUN, actual menu unavailable per unproven admin/native inverse schema; isolated copy retained");return 0;
         }
