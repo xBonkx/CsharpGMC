@@ -1,6 +1,16 @@
 # Текущая работа S‑01
 
+- 29.12 - P0 Summary Same retained procurement: actual TVINS idle qty and both directions merged literal sale <-> one independent literal qty CLOSED B and reverse SmrTransferB (2/2 preACK each, J4 exact own Undo each); forward one group + two retained qty + one vacancy qty now CLOSED KsVolumeA (4/4 preACK, J8 exact own Undo); 30-entry group-first mixed series CLOSED GeneralA (30/30 preACK incl22 src records, J60 own Undo and full restore); positive src-only standalone qty and prepared reverse CLOSED fresh SrcSnapshotA (1+2 actual inputs preACK, J6 own Undo exact); reverse with unprepared first, repeated groups/overlap/fact/other roles and cross-tab/strict latency remain OPEN; offscreen scroll latency separate. [Evidence](docs/S1_INPUT_WAVE_20261229.md#p0-summary-same-positive-existing-procurement-and-sql-null-fact-open).
+
+- 29.12 - P0 Summary Same repeated/third groups, overlap/other roles, longer possible mixed series OPEN. Actual one merged +11 independent quantities now CLOSED E (12/12 preACK and exact all monetary values, J24 own restoration); strict visible/scroll and cross-tab latency separate. [Evidence](docs/S1_INPUT_WAVE_20261229.md#p0-one-real-same-merged-price--eleven-distinct-singleton-quantities-open-groupfooter-paint).
+
+- 29.12 - [P1 Материалы Same: literal sale history без полных снимков](docs/S1_INPUT_WAVE_20261229.md#p1-materials-same--точечная-сверка-undoredo-literal-цены): actual 3/3 sparse, full3→0, J4 exact; другие Undo/формулы/qty остаются открыты.
+
+- 29.12 - Cross-tab latency P0: QuickReturn C live J4 exact, return->editor85.864ms, exact dispatcher Render46.70ms of70.98ms wait; specific false-block CLOSED, residual geometry/layout/dispatcher and historical long lock separate OPEN. [Evidence](docs/S1_INPUT_WAVE_20261229.md#p0-quickreturn-c-actual-dispatcher-attribution-latency-open).
+
 - 29.12 - [СМР без ожидания подготовки первой SQL-команды](docs/S1_INPUT_WAVE_20261229.md#p0-смр--три-реальных-ввода-до-подготовки-первой-команды): обычная и ТВИНС полная System группа, 3/3 без pump (Accepted0/Prepared0 до третьего), J6 exact. Остальные selectors/сложные поля/межвкладочная задержка открыты.
+
+- 29.12 - [Адаптивный приоритет точного первого kickoff](docs/S1_INPUT_WAVE_20261229.md#p0-точечное-ускорение-уже-запланированного-начала-при-переключении): два реальных перехода быстрее по замеру, J8 exact; обычное КП30/30/J60 без повышения. Cross SLA≤50 открыт.
 
 - 29.12 - [СМР два literal поля, повтор своего поля](docs/S1_INPUT_WAVE_20261229.md#p0-смр--чередовать-закупку-и-цену-клиенту-в-одной-группе): оба обычных направления и ТВИНС B1 prepared-prefix до ACK, J6 own Undo exact. Unprepared/прочие selectors остаются P0.
 

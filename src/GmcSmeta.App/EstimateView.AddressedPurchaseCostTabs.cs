@@ -767,6 +767,14 @@ public partial class EstimateView
                     }
                     else if(reservation.Previous is not null)
                         RefreshSummaryMoneyDrafts(baseline,discardPrevious:true);
+                    else if(field=="qty" && _summaryMode=="same" &&
+                        _scopedCellBurst is {SummaryGroupLane:{CompanyBasis:not null} sameLane} sameBurst &&
+                        sameLane.Reservations.Count>=3 && sameLane.Reservations.Count>sameBurst.Accepted.Count &&
+                        sameLane.Reservations[0] is {Key.Mode:SqlCostGroupMode.Same,Field:"price",Prepared:not null} &&
+                        ReferenceEquals(sameLane.Reservations[^1].FinancialReservation,reservation))
+                        // Pure display only: the exact pending token already
+                        // owns its row; never await its earlier SQL receipt here.
+                        RefreshSummaryMoneyDrafts(baseline);
                     return outcome=>{try{complete(outcome);}finally{Settle(outcome);}};
                 }
                 var paintGeneration=_summaryDraftGeneration;

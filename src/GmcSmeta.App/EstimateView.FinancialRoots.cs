@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using FinancialReservation = GmcSmeta.Core.Db.SqlFinancialGraphCommand.FinancialRootSeries.Reservation;
@@ -912,6 +913,68 @@ public partial class EstimateView
         return finish;
     }
 
+    // An observed return before a sibling ever owned a paint or a writer
+    // returns the original parent, not a borrowed cross-tab suffix. Do not
+    // leave the inactive passive lease denying the ordinary parent FIFO.
+    private PassiveFinancialRoot? UnpaintedReturnedFinancialRoot()
+    {
+        if(_financialRootPassive is not {Active:false,Sealed:false,PaintAttempted:false,Paint:null,Prefix:null,
+            TargetWriterOwner:null,ColorNavigation:null,ReturningParent:null,ReturnedParent:null,ReturnedWriterParent:null,
+            Loading:false,TerminalCost:null} cross || cross.ReturnedRows.Count!=0 ||
+            cross.Session!=_scopedSession || !cross.Current || _visibleEstimateMode!="estimate" || !EstimateTablePanel.IsVisible ||
+            cross.Target.Mode is not ("materials" or "summary") || cross.Target.Basis is null || cross.Target.Panel.IsVisible ||
+            _financialRootPassiveCover is null || !ReferenceEquals(_financialRootPassiveCoveredPanel,cross.Target.Panel))return null;
+        var burst=cross.Burst;
+        // The visibility observers increment source off and on exactly once.
+        // AcceptedCostVisits.Current above must also have observed and finished
+        // both real visits. Never adopt another source grid or arbitrary visit.
+        if(!PassiveFinancialWriterCurrent(burst) || !ScopedCellBurstCurrent(burst) || burst.SupersededOwnRead is not null ||
+            !ReferenceEquals(burst.FinancialRootOriginRows,EstimateGrid.ItemsSource) ||
+            burst.FinancialRootOriginVisit is not long origin || unchecked(origin+2)!=_scopedEstimateVisit ||
+            !PhysicalRootMoneyView || !RootSaleOwner(burst.Document) ||
+            burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
+            !ReferenceEquals(basis,_scopedEstimateFinancial) || burst.FinancialAcceptedParent is not null ||
+            burst.FinancialReservations is not [var ticket] || ticket.Field is not ("qty" or "price") ||
+            ticket.Previous is not null || ticket.PendingLabel is not null || ticket.Label is not null || ticket.PriceFormulaKey ||
+            !ticket.Before.Sale.Formulas.Equals(ticket.After.Sale.Formulas) ||
+            burst.CompanyRows is not {Count:1} owners || !owners.Contains(ticket.Position) ||
+            burst.FinancialTextReservations is not {Count:0} || burst.LastFinancialReservation is not {Count:1} latest ||
+            !ReferenceEquals(latest.GetValueOrDefault(ticket.Position),ticket) ||
+            !series.OwnsReservation(basis.Original,ticket,null) || _cellMoneyEdits is not [{FinancialReservation:{} initial}] ||
+            !ReferenceEquals(initial,ticket) || ticket.Position is <=0 or >int.MaxValue ||
+            CurrentMoneyRowIndex?.MountedPosition((int)ticket.Position) is not {} row ||
+            ticket.Change.Desired.Value is not double desired || !row.OwnsRootNumberPreview(ticket.Field,Money.FromDouble(desired)) ||
+            TryFinancialRootParentProjection(burst,ticket) is not {} projection ||
+            projection.IsCompleted && (!projection.IsCompletedSuccessfully || projection.Result is null))return null;
+        // A reserved source with no SQL ticket yet, or its sole exactly owned
+        // pending/confirmed command, is all this early handback may carry.
+        if(burst.Accepted.Count==0)
+        {
+            if(!burst.Running || burst.Preparation.IsCompleted || !burst.Pending.Contains((ticket.Position,ticket.Field)))return null;
+        }
+        else if(burst.Accepted is not [var first] || first.Id!=ticket.Position || first.Field!=ticket.Field ||
+            first.Command.Adapter is not SqlFinancialGraphCommand command ||
+            !series.OwnsCommand(command,basis.Original,ticket.Position,ticket.Field,ticket) || !PendingOrConfirmedPrice(first))return null;
+        return cross;
+    }
+
+    private bool TryRetireUnpaintedFinancialRootReturn()
+    {
+        if(UnpaintedReturnedFinancialRoot() is not {} cross)return false;
+        var burst=cross.Burst;
+        if(burst.FinancialParentDeferred)
+        {
+            // Resume the same parent proof while the passive lease still points
+            // to it. A reentrant change must not let us clear another owner.
+            ResumeHiddenFinancialRootProjection();
+            if(!ReferenceEquals(UnpaintedReturnedFinancialRoot(),cross))return false;
+        }
+        burst.FinancialRootOriginVisit=_scopedEstimateVisit;
+        ClearFinancialRootPassive();
+        FinancialCrossEdgeMark(burst.FinancialCrossEdgeSequence,"live_ui_cross_edge_unpainted_return_retired");
+        return true;
+    }
+
     // The original KP remains the writer basis (including history/readback).
     // Only the mounted sibling's independently verified raw native row may
     // borrow it, and only after the combined canonical money paint is ready.
@@ -1005,15 +1068,42 @@ public partial class EstimateView
          row is SummaryRow summary && mode=="summary" && summary.PositionId==ticket.Position &&
             summary.MemberIds is [var member] && member==ticket.Position);
 
-    private bool TryStartFinancialRootCrossPaint()
+    // Called only after the actual passive visit and stale-data cover have
+    // been installed, and the same exact first-root proof below succeeded.
+    // Reprioritize the existing pending operation, never invoke work here.
+    private void PromotePendingFinancialRootKickoff(PassiveFinancialRoot cross,FinancialReservation ticket)
+    {
+        var burst=cross.Burst;
+        if(cross is not {Active:false,Sealed:false,TargetWriterOwner:null} ||
+            cross.Target.Mode is not ("materials" or "summary") || !PassiveFinancialCovered(cross.Target.Mode) ||
+            !ReferenceEquals(burst,_scopedCellBurst) || burst.Accepted.Count!=0 ||
+            burst.FinancialRootKickoff is not {} kickoff || !ReferenceEquals(kickoff.Ticket,ticket) ||
+            !ReferenceEquals(kickoff.Tail,burst.Preparation) || !Dispatcher.CheckAccess() ||
+            !ReferenceEquals(kickoff.Operation.Dispatcher,Dispatcher) ||
+            kickoff.Operation.Status!=DispatcherOperationStatus.Pending || kickoff.Operation.Priority!=DispatcherPriority.Background)return;
+        FinancialCrossEdgeMark(burst.FinancialCrossEdgeSequence,"live_ui_cross_edge_priority_promote_requested");
+        try { kickoff.Operation.Priority=DispatcherPriority.Input; }
+        catch(InvalidOperationException ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        FinancialCrossEdgeMark(burst.FinancialCrossEdgeSequence,kickoff.Operation.Priority==DispatcherPriority.Input?
+            "live_ui_cross_edge_priority_promoted_input":"live_ui_cross_edge_priority_not_changed");
+        // The cover and normal writer/paint gates remain unchanged.
+    }
+
+    private bool TryStartFinancialRootCrossPaint(bool observedCrossMove=false)
     {
         if(_financialRootPassive is not {PaintAttempted:false,ColorNavigation:null,Target.Basis:{} targetBasis} cross || !cross.Current ||
             _visibleEstimateMode!=cross.Target.Mode || _refreshing || _reloadCancellation is not null ||
             cross.Burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
             cross.Burst.FinancialReservations is not [var prior] || prior.Field is not ("qty" or "price") ||
-            !prior.Before.Sale.Formulas.Equals(prior.After.Sale.Formulas) ||
-            cross.Burst.Accepted is not [var first] ||
-            first.Command.Adapter is not SqlFinancialGraphCommand command ||
+            !prior.Before.Sale.Formulas.Equals(prior.After.Sale.Formulas))return false;
+        if(cross.Burst.Accepted is not [var first])
+        {
+            // Only a completed observed navigation can request the earlier
+            // kickoff, never ordinary consecutive Enter or the receipt collector.
+            if(observedCrossMove && cross.Burst.Accepted.Count==0)PromotePendingFinancialRootKickoff(cross,prior);
+            return false;
+        }
+        if(first.Command.Adapter is not SqlFinancialGraphCommand command ||
             !series.OwnsCommand(command,basis.Original,prior.Position,prior.Field,prior) ||
             !PendingOrConfirmedPrice(first))return false;
         cross.Prefix=prior;

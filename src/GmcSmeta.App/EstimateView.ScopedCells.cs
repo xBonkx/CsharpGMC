@@ -144,6 +144,9 @@ public partial class EstimateView
         internal bool AddressedPurchaseLane;
         internal MaterialsPhysicalGroupAnchor? MaterialsPhysicalAnchor;
         internal Task Preparation = Task.CompletedTask;
+        // Only the pending initial kickoff of an exact parent root; not a
+        // second task, writer reservation or permission to expose another tab.
+        internal PendingFinancialRootKickoff? FinancialRootKickoff;
         // Diagnostic correlation only; never consulted by admission or ownership.
         internal long FinancialCrossEdgeSequence;
         internal HashSet<(long Id, string Field)> Pending { get; } = new();
@@ -2059,10 +2062,18 @@ public partial class EstimateView
             InvalidateCellMoneyPreview();
     }
 
+    // This is the existing queued operation and its exact unwrapped tail, not
+    // a second task or an independent lane.
+    private sealed record PendingFinancialRootKickoff(FinancialReservation Ticket,Task Tail,DispatcherOperation<Task> Operation);
+
     // Only kickoff is deferred. This runs on the same owning Dispatcher; the
     // company's Preparation task still pins its full native completion.
-    private Task PostCompanyBurstWork(Func<Task> work) =>
-        Dispatcher.InvokeAsync(work,DispatcherPriority.Background).Task.Unwrap();
+    private Task PostCompanyBurstWork(Func<Task> work) => PostCompanyBurstWork(work,out _);
+    private Task PostCompanyBurstWork(Func<Task> work,out DispatcherOperation<Task> kickoff)
+    {
+        kickoff=Dispatcher.InvokeAsync(work,DispatcherPriority.Background);
+        return kickoff.Task.Unwrap();
+    }
 
     private void StartCellBurst(ScopedCellBurst burst, ContractCellSaveQueue queue, bool article = false)
     {

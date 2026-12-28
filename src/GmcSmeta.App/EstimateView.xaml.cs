@@ -1270,6 +1270,11 @@ public partial class EstimateView : UserControl
                     HideFinancialRootPassiveCover();
                     TotalsFooterPanel.Visibility=_isContract?Visibility.Collapsed:Visibility.Visible;
                 }
+                else if(!coverFinancial && TryRetireUnpaintedFinancialRootReturn())
+                {
+                    // The original parent FIFO/projection survives intact.
+                    TotalsFooterPanel.Visibility=_isContract?Visibility.Collapsed:Visibility.Visible;
+                }
                 else
                 {
                     if(_financialRootPassive is {} cross)cross.ReturningParent=null;
@@ -1281,7 +1286,7 @@ public partial class EstimateView : UserControl
                     else TotalsFooterPanel.Visibility=Visibility.Collapsed;
                 }
             }
-            else if(_financialRootPassive?.Sealed!=true)TryStartFinancialRootCrossPaint();
+            else if(_financialRootPassive?.Sealed!=true)TryStartFinancialRootCrossPaint(observedCrossMove:true);
             return; // unproved destination stays covered until authoritative publication
         }
         if(PassiveFinancialCovered(mode))return;

@@ -1,3 +1,4 @@
+using System.Windows.Threading;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using FinancialReservation = GmcSmeta.Core.Db.SqlFinancialGraphCommand.FinancialRootSeries.Reservation;
@@ -335,7 +336,16 @@ public partial class EstimateView
         using(GridEditInteraction.MeasureInputPhase(grid,"company_queue_post_prepare"))
         {
             FinancialCrossEdgeMark(crossEdgeSequence,"live_ui_cross_edge_post_background");
-            burst.Preparation = PostCompanyBurstWork(()=>Prepare(precedingPreparation));
+            burst.Preparation = PostCompanyBurstWork(()=>Prepare(precedingPreparation),out var kickoff);
+            // Every kickoff starts at Background. Only pin the first newly
+            // accepted, literal parent КП root, for a possible later observed
+            // warm cross-tab loan. A same-tab suffix replaces the tail.
+            if(heldBurst is null && _isKp && financialRoot && !nonMoney && mode=="estimate" &&
+                field is ("qty" or "price") && financialReservation is {Previous:null,PendingLabel:null,Label:null,PriceFormulaKey:false} ticket &&
+                burst.FinancialReservations is [var first] && ReferenceEquals(first,ticket) &&
+                burst.CompanyRows is {Count:1} && burst.Accepted.Count==0 && precedingPreparation.IsCompletedSuccessfully &&
+                ReferenceEquals(burst,_scopedCellBurst) && kickoff.Status==DispatcherOperationStatus.Pending)
+                burst.FinancialRootKickoff=new(ticket,burst.Preparation,kickoff);
         }
         if (!burst.Running)
             using(GridEditInteraction.MeasureInputPhase(grid,"company_queue_start_burst"))
@@ -344,8 +354,15 @@ public partial class EstimateView
 
         async Task Prepare(Task prior)
         {
-            FinancialCrossEdgeMark(crossEdgeSequence,"live_ui_cross_edge_background_entry");
-            // The common Background dispatcher post is already after this Enter.
+            bool promoted=false;
+            if(burst.FinancialRootKickoff is {} kickoff && ReferenceEquals(kickoff.Ticket,financialReservation))
+            {
+                promoted=kickoff.Operation.Priority==DispatcherPriority.Input;
+                burst.FinancialRootKickoff=null;
+            }
+            FinancialCrossEdgeMark(crossEdgeSequence,promoted?"live_ui_cross_edge_input_entry":"live_ui_cross_edge_background_entry");
+            // The common dispatcher post is already after this Enter; only an
+            // observed exact warm loan may raise that same pending kickoff.
             // A company supplier prefix keeps its real receipt even when B is
             // provably refused before a ticket. An exception while admitting B
             // cannot prove non-application and must retain that reservation.

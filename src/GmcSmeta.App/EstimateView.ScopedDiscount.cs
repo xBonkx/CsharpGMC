@@ -468,9 +468,15 @@ public partial class EstimateView
                 }
                 else
                 {
+                    bool sameSaleHistory=history.Materials?.Options.Mode=="same";
                     var nativeHistory=ReadOwnSelectedFinancialHistory(conn,tx,nonce,history,historyPage,cursor,ct);
-                    if(nativeHistory is {} exact && TryProjectOwnFinancialRootRead(conn,tx,nonce,_contractId,history.Parent.Cursor,cursor,
-                        history.Readback,displayedIdentity,history.Parent,exact,literalSession,ct) is {} projected &&
+                    if(sameSaleHistory)StartupTrace.Mark(nativeHistory is not null?
+                        "p0_native_materials_same_sale_history_native_exact":"p0_native_materials_same_sale_history_native_refused");
+                    var parentHistory=nativeHistory is {} nativeExact?TryProjectOwnFinancialRootRead(conn,tx,nonce,_contractId,history.Parent.Cursor,cursor,
+                        history.Readback,displayedIdentity,history.Parent,nativeExact,literalSession,ct):null;
+                    if(sameSaleHistory)StartupTrace.Mark(parentHistory is not null?
+                        "p0_native_materials_same_sale_history_parent_project_exact":"p0_native_materials_same_sale_history_parent_project_refused");
+                    if(nativeHistory is {} exact && parentHistory is {} projected &&
                         PrepareAddressedCostRead(history,projected.Sparse,enabled,ct,financialRead:exact,conn:conn,tx:tx) is {} selected)
                     {
                         // Both parent and mounted Summary must own this exact cut.
@@ -478,8 +484,13 @@ public partial class EstimateView
                         financialRootRead=exact;companySparse=projected.Sparse;document=companySparse.Document;
                         metadata=companySparse.Metadata;sparseCells=projected.Cells;addressedCost=selected;
                         StartupTrace.Mark("estimate_scoped_financial_root_history_sparse_exact");
+                        if(sameSaleHistory)StartupTrace.Mark("p0_native_materials_same_sale_history_sparse_exact");
                     }
-                    else StartupTrace.Mark("estimate_scoped_financial_root_history_sparse_refused");
+                    else
+                    {
+                        StartupTrace.Mark("estimate_scoped_financial_root_history_sparse_refused");
+                        if(sameSaleHistory)StartupTrace.Mark("p0_native_materials_same_sale_history_sparse_refused");
+                    }
                 }
             }
             if(document is null && checkOrdinaryWork && capturedOrdinaryWork is {} ordinary &&

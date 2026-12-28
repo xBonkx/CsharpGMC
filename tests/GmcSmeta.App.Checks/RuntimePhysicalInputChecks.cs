@@ -270,6 +270,14 @@ internal static partial class RuntimePhysicalInputChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        if(Environment.GetEnvironmentVariable(SummarySameSrcIdleReverseFlag)=="1")
+            return RunSummarySameSrcIdleReverse(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(SummarySamePresentQtyReverseFlag)=="1")
+            return RunSummarySamePresentQtyReverse(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(SummarySamePresentQtyFourFlag)=="1")
+            return RunSummarySamePresentQtyFour(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(SummarySamePresentQtyThirtyFlag)=="1")
+            return RunSummarySamePresentQtyThirty(page,connection,nonce,document);
         if(MaterialsSameSingletonHeldRequested)
             return RunMaterialsSameSingletonHeldQa(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(LinkedQtyThirtyFlag) is not null)
@@ -278,6 +286,14 @@ internal static partial class RuntimePhysicalInputChecks
             return RunSummaryPriceThirty(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(MaterialsSameThirtyFlag) is {Length:>0})
             return RunMaterialsSameThirty(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(MaterialsSameSaleHistoryFlag) is not null)
+            return RunMaterialsSameSaleHistory(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(SummarySamePresentQtyFlag)=="1")
+            return RunSummarySamePresentQty(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(SummarySameGroupQtyTwelveFlag)=="1")
+            return RunSummarySameGroupQtyTwelve(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(SummarySameGroupQtyFlag)=="1")
+            return RunSummarySameGroupQty(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(MaterialsSameGroupQtyFlag) is {Length:>0})
             return RunMaterialsSameGroupQty(page,connection,nonce,document);
         var chaos=ReadChaosSeed();
@@ -372,6 +388,8 @@ internal static partial class RuntimePhysicalInputChecks
             return RunTvinsWorkLabel(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(TvinsEstimate30Flag) is not null)
             return RunTvinsEstimateHeld30(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(TvinsQuickReturnFlag) is not null)
+            return RunTvinsCrossQuickReturn(page,connection,nonce,document,State,Idle,Unsafe);
         if(Environment.GetEnvironmentVariable(FinalQaTvinsChaosFlag) is {Length:>0})
             return RunFinalQaTvinsChaos(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(FinalQaReadbackFailureFlag) is {Length:>0})

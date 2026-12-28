@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -289,6 +290,74 @@ internal static class SqlPlainPositionRead
         packetSize==EstimatePaletteLargePacket && packetCount>SqlNoteWriteBaseline.MaxRefreshPositions &&
         packetCount<=EstimatePaletteLargePacket;
 
+    // The independently proved parent JOIN is limited to the exact ordinary
+    // company palette, not all callers of EstimateScalarSql or the VALUES tail.
+    internal static bool CanReadEstimatePaletteParentJoin(System.Data.Common.DbConnection conn,System.Data.Common.DbTransaction tx,
+        Guid? epoch,IReadOnlyList<(long ContractId,long PositionId)> fullTargets,CompanyRootExclusion? company) =>
+        fullTargets.Count>=EstimatePaletteLargePacket && ExactPaletteTargets(fullTargets) &&
+        company?.ExcludesPaletteParentJoin(conn,tx,epoch,fullTargets)==true;
+
+    // A LEFT JOIN preserves EXISTS cardinality only with the native physical
+    // positions.id key. Prove it once per exact displayed Snapshot, before
+    // choosing the fast query; no cached/cross-transaction metadata and no
+    // extra proof RPC on ordinary/small/VALUES reads.
+    internal const string EstimatePaletteParentKeySql = """
+        SELECT COUNT_BIG(*)
+        FROM sys.indexes i
+        JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id AND k.key_ordinal=1
+        JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+        WHERE i.object_id=OBJECT_ID(N'dbo.positions',N'U') AND i.is_primary_key=1 AND i.is_unique=1
+            AND i.is_disabled=0 AND i.is_hypothetical=0 AND i.has_filter=0 AND k.is_included_column=0
+            AND c.name=N'id' AND c.is_nullable=0 AND c.system_type_id IN(56,127)
+            AND NOT EXISTS(SELECT 1 FROM sys.index_columns extra
+                WHERE extra.object_id=i.object_id AND extra.index_id=i.index_id AND extra.key_ordinal>1);
+        """;
+
+    // The metadata read is optional for the optimized shape, not an
+    // additional availability requirement for the existing JSON reader.
+    // Only the two known optional-probe failures are candidates for fallback.
+    // Other SQL errors, severity >=20, or cancellation are never swallowed.
+    internal static bool RecoverableEstimatePaletteParentKeyErrors(
+        IReadOnlyCollection<(int Number,byte Severity)> errors,bool cancellationRequested) =>
+        !cancellationRequested && errors.Count>0 && errors.All(e=>(e.Number is -2 or 229) && e.Severity<20);
+
+    internal const string EstimatePaletteParentKeyTransactionStateSql =
+        "SELECT CONVERT(bit,CASE WHEN XACT_STATE()=1 AND @@TRANCOUNT>0 THEN 1 ELSE 0 END);";
+
+    private static bool CurrentEstimatePaletteParentSnapshot(SqlConnection conn,SqlTransaction tx) =>
+        conn.State==ConnectionState.Open && ReferenceEquals(tx.Connection,conn) && tx.IsolationLevel==IsolationLevel.Snapshot;
+
+    private static bool ReadEstimatePaletteParentKey(SqlConnection conn,SqlTransaction tx,CancellationToken token)
+    {
+        if(!CurrentEstimatePaletteParentSnapshot(conn,tx))
+            throw new ArgumentException("Exact same palette Snapshot required.");
+        token.ThrowIfCancellationRequested();
+        using var timing=GmcSmeta.Core.StartupTrace.MeasureElapsed("estimate_paired_company_palette_parent_key_sql");
+        try
+        {
+            using var command=new SqlCommand(EstimatePaletteParentKeySql,conn,tx){CommandTimeout=5};
+            using var cancellation=SqlReadCancellation.Register(command,token);
+            return SqlReadCancellation.Scalar(command,token) is long count && count==1;
+        }
+        catch(SqlException error) when(RecoverableEstimatePaletteParentKeyErrors(
+            error.Errors.Cast<SqlError>().Select(e=>(e.Number,e.Class)).ToArray(),token.IsCancellationRequested) &&
+            CurrentEstimatePaletteParentSnapshot(conn,tx))
+        {
+            // The first command and its cancellation registration have been
+            // disposed. Prove a live, committable native transaction on that
+            // very same connection/transaction before selecting the baseline.
+            // If this read fails, or the state is not positive, propagate.
+            token.ThrowIfCancellationRequested();
+            using var state=new SqlCommand(EstimatePaletteParentKeyTransactionStateSql,conn,tx){CommandTimeout=5};
+            using var cancellation=SqlReadCancellation.Register(state,token);
+            if(SqlReadCancellation.Scalar(state,token) is not true||!CurrentEstimatePaletteParentSnapshot(conn,tx))
+                throw;
+            token.ThrowIfCancellationRequested();
+            GmcSmeta.Core.StartupTrace.Mark("estimate_paired_company_palette_parent_key_optional_fallback");
+            return false;
+        }
+    }
+
     // Full-document caller only. The existing per-packet VALUES API above
     // keeps its original cap and eager ownership (including test/direct calls).
     // The same native Snapshot company owner is transport evidence, never
@@ -305,11 +374,14 @@ internal static class SqlPlainPositionRead
         int packetSize=EstimatePalettePacketSize(conn,tx,expectedEpoch,fullTargets,fullCompany);
         if(packetSize==EstimatePaletteLargePacket)
             GmcSmeta.Core.StartupTrace.Sample("estimate_paired_company_palette_bound",fullTargets.Count,packetSize);
+        bool parentKeyProved=packetSize==EstimatePaletteLargePacket &&
+            CanReadEstimatePaletteParentJoin(conn,tx,expectedEpoch,fullTargets,fullCompany) &&
+            ReadEstimatePaletteParentKey(conn,tx,token);
         foreach(var chunk in fullTargets.Chunk(packetSize))
         {
             token.ThrowIfCancellationRequested();
             var pairs=EstimatePaletteUsesJson(packetSize,chunk.Length)
-                ? ReadEstimatePaletteJsonPacket(conn,tx,chunk,missingNotes,budget,token,fullCompany!,expectedEpoch)
+                ? ReadEstimatePaletteJsonPacket(conn,tx,chunk,missingNotes,budget,token,fullCompany!,expectedEpoch,parentKeyProved)
                 : ReadSchema32EstimateColors(conn,tx,chunk,missingNotes,budget,token);
             foreach(var pair in pairs)yield return pair;
         }
@@ -335,13 +407,17 @@ internal static class SqlPlainPositionRead
 
     private static IReadOnlyList<(SqlNoteWriteBaseline Color, SqlNoteWriteBaseline? Note)> ReadEstimatePaletteJsonPacket(
         SqlConnection conn,SqlTransaction tx,IReadOnlyList<(long ContractId,long PositionId)> targets,IReadOnlySet<long> missingNotes,
-        SqlFeedProjectionBudget budget,CancellationToken token,CompanyRootExclusion company,Guid? expectedEpoch)
+        SqlFeedProjectionBudget budget,CancellationToken token,CompanyRootExclusion company,Guid? expectedEpoch,bool parentKeyProved)
     {
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         if(!EstimatePaletteUsesJson(EstimatePaletteLargePacket,targets.Count) || !company.Excludes(conn,tx,expectedEpoch,targets))
             throw new SqlWriteDependencyException("Exact native company palette Snapshot changed.");
         token.ThrowIfCancellationRequested();
-        using var command=new SqlCommand(EstimatePaletteSql(EstimatePaletteJsonSource),conn,tx);
+        bool useJoin=parentKeyProved&&company.ExcludesPaletteParentJoin(conn,tx,expectedEpoch,targets);
+        string sql=EstimatePaletteJsonSql(useJoin);
+        if(useJoin && VerifiedEstimatePaletteParentJoin.Value is not null)
+            GmcSmeta.Core.StartupTrace.Sample("estimate_paired_company_palette_parent_join_packet",targets.Count,EstimatePaletteLargePacket);
+        using var command=new SqlCommand(sql,conn,tx);
         BindEstimatePaletteJson(command,targets,targets.Select(t=>missingNotes.Contains(t.PositionId)?1:0).ToArray());
         using var timing=GmcSmeta.Core.StartupTrace.MeasureElapsed("estimate_paired_company_palette_json_sql");
         using var cancellation=SqlReadCancellation.Register(command,token);
@@ -403,6 +479,42 @@ internal static class SqlPlainPositionRead
     // Both transports keep exactly the same owner SQL, field layout and decoder.
     internal static string EstimatePaletteSql(string targets) => EstimateScalarSql(targets, "cost_color",
         ",CASE WHEN requested.mask=1 THEN p.note ELSE NULL END");
+
+    // Exact two substitutions independently compared against the native JSON
+    // query with the physical parent PK proved. Everything else, including
+    // owner/head/tail, stage-source, foreign acts, schema and raw field
+    // layout, remains byte-identical. Cache query text only, never key proof.
+    // If the shared baseline drifts this optional shape falls back unchanged.
+    private static readonly Lazy<string?> VerifiedEstimatePaletteParentJoin=new(BuildEstimatePaletteParentJoinSql);
+    internal static string EstimatePaletteJsonSql(bool parentKeyProved) =>
+        parentKeyProved ? VerifiedEstimatePaletteParentJoin.Value ?? EstimatePaletteSql(EstimatePaletteJsonSource)
+            : EstimatePaletteSql(EstimatePaletteJsonSource);
+
+    private static string? BuildEstimatePaletteParentJoinSql()
+    {
+        string baseline=EstimatePaletteSql(EstimatePaletteJsonSource);
+        const string join="JOIN dbo.positions p ON p.system_id=sy.id AND p.id=requested.position_id";
+        const string extraJoin="\nLEFT JOIN dbo.positions paletteParent ON paletteParent.id=p.parent_id AND paletteParent.system_id=p.system_id AND paletteParent.parent_id IS NULL AND ISNULL(paletteParent.out_of_kp,0)=0";
+        const string begin="AND (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions np";
+        const string end="AND np.parent_id IS NULL AND ISNULL(np.out_of_kp,0)=0))";
+        const string expected="AND (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions np WHERE np.id=p.parent_id AND np.system_id=p.system_id AND np.parent_id IS NULL AND ISNULL(np.out_of_kp,0)=0))";
+        const string replacement="AND (p.parent_id IS NULL OR paletteParent.id IS NOT NULL)";
+        static int Once(string text,string fragment)
+        {
+            int index=text.IndexOf(fragment,StringComparison.Ordinal);
+            return index>=0&&index==text.LastIndexOf(fragment,StringComparison.Ordinal)?index:-1;
+        }
+        int start=Once(baseline,begin),tail=Once(baseline,end);
+        if(start<0||tail<start||Once(baseline,join)<0||baseline.Contains("paletteParent",StringComparison.Ordinal)||
+            !baseline.Contains("AND c.stage_of IS NULL AND p.stage_src IS NULL",StringComparison.Ordinal))
+            return null;
+        string original=baseline[start..(tail+end.Length)];
+        if(Regex.Replace(original,@"\s+"," ")!=expected)return null;
+        string candidate=baseline.Replace(join,join+extraJoin,StringComparison.Ordinal).Replace(original,replacement,StringComparison.Ordinal);
+        return Once(candidate,join+extraJoin)>=0&&Once(candidate,replacement)>=0&&
+            candidate.Replace(join+extraJoin,join,StringComparison.Ordinal).Replace(replacement,original,StringComparison.Ordinal)==baseline
+            ? candidate : null;
+    }
 
     internal static (SqlNoteWriteBaseline Color, SqlNoteWriteBaseline? Note) DecodeEstimatePaletteRow(
         SqlDataReader reader, long contractId, long positionId, SqlFeedProjectionBudget budget, bool requestNote)
@@ -628,6 +740,12 @@ internal static class SqlPlainPositionRead
             !cursor.IsPartial && cursor.ProtocolEpoch!=Guid.Empty && expectedEpoch==cursor.ProtocolEpoch && owner.ProtocolEpoch==cursor.ProtocolEpoch &&
             ReferenceEquals(source,tx) && ReferenceEquals(tx.Connection,conn) && tx.IsolationLevel==IsolationLevel.Snapshot &&
             targets.Count!=0 && targets.All(t=>t.ContractId==owner.ContractId);
+
+        // Match the exact ordinary company parent role independently exercised.
+        // The existing JSON transport is still available for every other owner.
+        internal bool ExcludesPaletteParentJoin(System.Data.Common.DbConnection conn,System.Data.Common.DbTransaction tx,
+            Guid? expectedEpoch,IReadOnlyList<(long ContractId,long PositionId)> targets) =>
+            owner is {AgreementId:null,BaseContractId:null} && Excludes(conn,tx,expectedEpoch,targets);
 
         // The Materials scalar fallback is narrower than the plain root
         // negative. Keep its exact independent company owner and target

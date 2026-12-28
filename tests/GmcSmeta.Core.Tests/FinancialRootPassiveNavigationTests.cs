@@ -127,6 +127,95 @@ public sealed class FinancialRootPassiveNavigationTests
     }
 
     [Fact]
+    public void OnlyObservedCoveredWarmMoveCanPromoteTheSamePendingFirstRootKickoff()
+    {
+        // Source fences; real WPF scheduling, held native SQL and own Undo
+        // are exercised on a fresh two-branch cross fixture separately.
+        var roots=AppResourceSource.ReadSource("EstimateView.FinancialRoots.cs");
+        var nav=AppResourceSource.ReadSource("EstimateView.xaml.cs");
+        var queue=AppResourceSource.ReadSource("EstimateView.CompanyQuantityQueue.cs");
+        var burst=AppResourceSource.ReadSource("EstimateView.ScopedCells.cs");
+        var capture=queue[queue.IndexOf("var precedingPreparation=burst.Preparation;",StringComparison.Ordinal)..
+            queue.IndexOf("async Task Prepare(Task prior)",StringComparison.Ordinal)];
+        foreach(var fence in new[]{"heldBurst is null && _isKp && financialRoot && !nonMoney && mode==\"estimate\"",
+            "field is (\"qty\" or \"price\")", "Previous:null,PendingLabel:null,Label:null,PriceFormulaKey:false",
+            "ReferenceEquals(first,ticket)", "precedingPreparation.IsCompletedSuccessfully",
+            "ReferenceEquals(burst,_scopedCellBurst) && kickoff.Status==DispatcherOperationStatus.Pending",
+            "FinancialRootKickoff=new(ticket,burst.Preparation,kickoff)"}) Assert.Contains(fence,capture);
+        Assert.Contains("kickoff=Dispatcher.InvokeAsync(work,DispatcherPriority.Background);",burst);
+        Assert.Contains("return kickoff.Task.Unwrap();",burst);
+        Assert.Contains("PostCompanyBurstWork(()=>CollectScopedCellReceiptsAsync(burst,queue,afterInput:true))",burst);
+        var promote=roots[roots.IndexOf("private void PromotePendingFinancialRootKickoff(",StringComparison.Ordinal)..
+            roots.IndexOf("private bool TryStartFinancialRootCrossPaint(",StringComparison.Ordinal)];
+        foreach(var fence in new[]{"Active:false,Sealed:false,TargetWriterOwner:null", "!PassiveFinancialCovered(cross.Target.Mode)",
+            "!ReferenceEquals(burst,_scopedCellBurst) || burst.Accepted.Count!=0", "!ReferenceEquals(kickoff.Ticket,ticket)",
+            "!ReferenceEquals(kickoff.Tail,burst.Preparation)", "!ReferenceEquals(kickoff.Operation.Dispatcher,Dispatcher)",
+            "kickoff.Operation.Status!=DispatcherOperationStatus.Pending || kickoff.Operation.Priority!=DispatcherPriority.Background",
+            "kickoff.Operation.Priority=DispatcherPriority.Input"}) Assert.Contains(fence,promote);
+        foreach(var notAllowed in new[]{"InvokeAsync(","BeginInvoke(","Task.Run(",".Wait(",".Abort(","cross.Active=true","HideFinancialRootPassiveCover("})
+            Assert.DoesNotContain(notAllowed,promote);
+        var start=roots[roots.IndexOf("private bool TryStartFinancialRootCrossPaint(",StringComparison.Ordinal)..
+            roots.IndexOf("private void CrossFinancialRootPaintReady(",StringComparison.Ordinal)];
+        Assert.Contains("!cross.Current",start);
+        Assert.Contains("!prior.Before.Sale.Formulas.Equals(prior.After.Sale.Formulas))return false",start);
+        Assert.Contains("if(observedCrossMove && cross.Burst.Accepted.Count==0)PromotePendingFinancialRootKickoff(cross,prior);",start);
+        Assert.Contains("!series.OwnsCommand(command,basis.Original,prior.Position,prior.Field,prior)",start);
+        Assert.Contains("!PendingOrConfirmedPrice(first)",start);
+        Assert.Contains("TryStartFinancialRootCrossPaint();",queue);
+        Assert.Contains("burst.FinancialRootKickoff=null;",queue);
+        var apply=nav[nav.IndexOf("private void ApplyEstimateMode(string mode)",StringComparison.Ordinal)..
+            nav.IndexOf("// A passive sibling must never pretend",StringComparison.Ordinal)];
+        Assert.True(apply.LastIndexOf("passiveFinish?.Invoke();",StringComparison.Ordinal)<
+            apply.IndexOf("TryStartFinancialRootCrossPaint(observedCrossMove:true);",StringComparison.Ordinal));
+        Assert.Contains("else if(_financialRootPassive?.Sealed!=true)TryStartFinancialRootCrossPaint(observedCrossMove:true);",apply);
+    }
+
+    [Fact]
+    public void ObservedUnpaintedReturnRetiresOnlyThePassiveDisplayLeaseOfTheExactParent()
+    {
+        // Source fences only; QuickReturn A/B uses actual native BeginEdit,
+        // held SQL and durable inverse on a disposable restore.
+        var roots=AppResourceSource.ReadSource("EstimateView.FinancialRoots.cs");
+        var nav=AppResourceSource.ReadSource("EstimateView.xaml.cs");
+        var proof=roots[roots.IndexOf("private PassiveFinancialRoot? UnpaintedReturnedFinancialRoot()",StringComparison.Ordinal)..
+            roots.IndexOf("private bool TryRetireUnpaintedFinancialRootReturn()",StringComparison.Ordinal)];
+        foreach(var fence in new[]{"Active:false,Sealed:false,PaintAttempted:false,Paint:null,Prefix:null",
+            "TargetWriterOwner:null,ColorNavigation:null,ReturningParent:null,ReturnedParent:null,ReturnedWriterParent:null",
+            "Loading:false,TerminalCost:null", "cross.ReturnedRows.Count!=0", "!cross.Current",
+            "cross.Target.Panel.IsVisible", "!ReferenceEquals(_financialRootPassiveCoveredPanel,cross.Target.Panel)",
+            "!PassiveFinancialWriterCurrent(burst) || !ScopedCellBurstCurrent(burst)", "burst.SupersededOwnRead is not null",
+            "!ReferenceEquals(burst.FinancialRootOriginRows,EstimateGrid.ItemsSource)", "unchecked(origin+2)!=_scopedEstimateVisit",
+            "!PhysicalRootMoneyView || !RootSaleOwner(burst.Document)", "!ReferenceEquals(basis,_scopedEstimateFinancial)",
+            "burst.FinancialAcceptedParent is not null", "burst.FinancialReservations is not [var ticket]",
+            "ticket.Previous is not null", "burst.CompanyRows is not {Count:1}", "burst.FinancialTextReservations is not {Count:0}",
+            "!ReferenceEquals(latest.GetValueOrDefault(ticket.Position),ticket)", "!series.OwnsReservation(basis.Original,ticket,null)",
+            "!ReferenceEquals(initial,ticket)", "!row.OwnsRootNumberPreview(ticket.Field,Money.FromDouble(desired))",
+            "TryFinancialRootParentProjection(burst,ticket) is not {} projection", "burst.Accepted.Count==0",
+            "burst.Preparation.IsCompleted || !burst.Pending.Contains((ticket.Position,ticket.Field))",
+            "burst.Accepted is not [var first]", "!series.OwnsCommand(command,basis.Original,ticket.Position,ticket.Field,ticket)",
+            "!PendingOrConfirmedPrice(first)"}) Assert.Contains(fence,proof);
+        var retire=roots[roots.IndexOf("private bool TryRetireUnpaintedFinancialRootReturn()",StringComparison.Ordinal)..
+            roots.IndexOf("// The original KP remains the writer basis",StringComparison.Ordinal)];
+        var guard=retire.IndexOf("UnpaintedReturnedFinancialRoot() is not {} cross",StringComparison.Ordinal);
+        var resume=retire.IndexOf("ResumeHiddenFinancialRootProjection();",StringComparison.Ordinal);
+        var recheck=retire.IndexOf("!ReferenceEquals(UnpaintedReturnedFinancialRoot(),cross)",StringComparison.Ordinal);
+        var visit=retire.IndexOf("burst.FinancialRootOriginVisit=_scopedEstimateVisit;",StringComparison.Ordinal);
+        var clear=retire.IndexOf("ClearFinancialRootPassive();",StringComparison.Ordinal);
+        Assert.True(guard>=0&&resume>guard&&recheck>resume&&visit>recheck&&clear>visit);
+        foreach(var no in new[]{"_scopedCellBurst=", "_scopedQueue=", "burst.Preparation=", "FinancialParentProof=",
+            "cross.Active=true", "Task.Run(", "EnqueueScoped", ".Wait(", "Accept"})
+            Assert.DoesNotContain(no,retire);
+        var apply=nav[nav.IndexOf("private void ApplyEstimateMode(string mode)",StringComparison.Ordinal)..
+            nav.IndexOf("// A passive sibling must never pretend",StringComparison.Ordinal)];
+        Assert.Contains("else if(!coverFinancial && TryRetireUnpaintedFinancialRootReturn())",apply);
+        Assert.Contains("ResumeHiddenFinancialRootProjection();",apply); // original stale/unsupported fallback remains
+        Assert.True(apply.LastIndexOf("passiveFinish?.Invoke();",StringComparison.Ordinal)<
+            apply.IndexOf("TryRetireUnpaintedFinancialRootReturn()",StringComparison.Ordinal));
+        Assert.Contains("(_financialRootPassive is null || CrossFinancialRootTargetAvailable(basis,id,field) ||",roots);
+        Assert.Contains("mode==\"estimate\" && ReturnedFinancialRootTargetAvailable(basis,id,field))",roots);
+    }
+
+    [Fact]
     public void WarmProofReuseRequiresTheSameImmutableFirstTicketAndLiveTargetOwner()
     {
         var roots=AppResourceSource.ReadSource("EstimateView.FinancialRoots.cs");

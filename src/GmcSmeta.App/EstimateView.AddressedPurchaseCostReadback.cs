@@ -148,8 +148,11 @@ public partial class EstimateView
             _scopedUnresolved is not null || _saveError is not null || ScopedQueuePending!=0 || ScopedQueueBlocked || _stageReadbackRequired))return null;
         bool summary=_visibleEstimateMode=="summary";
         bool work=IsFinancialPlanningField(change.Target.Field);
+        // Same may retain ONE selected literal sale inverse; the full native
+        // singleton/group key, owner and actual receipt are checked below.
+        bool sameSaleHistory=!summary && _materialsMode=="same";
         if(summary ? _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered || !SummaryDisplayOwnerCurrent :
-            physical || work || _visibleEstimateMode!="materials" || _materialsMode!="kp" || _materialsSort!="kp" ||
+            physical || work || _visibleEstimateMode!="materials" || (!sameSaleHistory && (_materialsMode!="kp" || _materialsSort!="kp")) ||
             ExportFilter() is not {NoCost:false,NoPrice:false,SystemId:null})return null;
         var tab=summary?_scopedSummaryFinancial:_scopedMaterialsFinancial;
         var cursor=summary?_scopedSummaryCursor:_scopedMaterialsCursor;
@@ -163,13 +166,17 @@ public partial class EstimateView
             own.Command.FixtureNonce!=parent.Original.FixtureNonce || own.Command.FixtureNonce!=tab.Original.FixtureNonce ||
             !physical && (!parent.FinancialRoots.Operands.ContainsKey(change.Target.Id) || !tab.FinancialRoots.Operands.ContainsKey(change.Target.Id)))
             return null;
+        var sameOwner=sameSaleHistory?CaptureSameSingletonSaleHistoryOwner(parent,tab,floor,own.Command,own.Receipt):null;
+        if(sameSaleHistory && sameOwner is null)return null;
         var nonce=_scopedReadNonce;var contract=_contractId;var connection=_sqlConnectionString;var session=_scopedSession;
         bool Owner()=>!_detached && nonce==_scopedReadNonce && contract==_contractId && connection==_sqlConnectionString &&
             session==_scopedSession && !_serverConflict && _scopedUnresolved is null &&
+            (sameOwner is null || sameOwner()) &&
             (!physical || _scopedConfirmedReadback is {HistoryOwnerCurrent:true} current && ReferenceEquals(current.Command,own.Command) &&
                 ReferenceEquals(current.Receipt,own.Receipt) && _saveAwaitingReadback);
         var read=new CellReadback(document,cells,[(writer,own.Receipt)],FinancialRootOriginal:physical?null:tab.Original,FinancialIdentitySource:identity);
         return summary?CaptureAddressedSummaryRead(parent,read,floor,session,Owner,financialWork:work):
+            sameOwner is not null?CaptureAddressedMaterialsRead(parent,read,session,Owner,sameSingletonSaleHistory:true):
             CaptureAddressedMaterialsRead(parent,read,session,Owner);
     }
 
@@ -223,7 +230,8 @@ public partial class EstimateView
     }
 
     private AddressedCostRead? CaptureAddressedMaterialsRead(ScopedFinancialBasis parent,CellReadback read,
-        Guid session,Func<bool> Owner,bool cross=false,bool procurement=false,MaterialsSupplierPublication? supplierPublication=null,bool labelOnly=false,bool groupOnly=false)
+        Guid session,Func<bool> Owner,bool cross=false,bool procurement=false,MaterialsSupplierPublication? supplierPublication=null,bool labelOnly=false,bool groupOnly=false,
+        bool sameSingletonSaleHistory=false)
     {
         var mode=_materialsMode;
         // The Same offer is label-only and has no group/scalar promotion.
@@ -238,7 +246,7 @@ public partial class EstimateView
                 labels.TryGetValue((change.Target.Id,change.Target.Field),out var owned) &&
                 ReferenceEquals(w.Adapter,owned.Command.Adapter) && owned.Command.Intent.OperationId==w.Receipt.OperationId);
         if(_visibleEstimateMode=="materials" && (procurement || groupOnly ? mode is ("kp" or "same" or "sup" or "sup_same") :
-            labelOnly ? mode is ("kp" or "sup") || exactSameLabels : mode=="kp") &&
+            labelOnly ? mode is ("kp" or "sup") || exactSameLabels : sameSingletonSaleHistory ? mode=="same" : mode=="kp") &&
             !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
             !_materialsProjection.IsPending && !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending &&
             ReferenceEquals(_materialsSupplierPublication,supplierPublication) && _materialsRevision==_serverRevision &&
@@ -383,6 +391,7 @@ public partial class EstimateView
         CompanyScalarSparse verified,IReadOnlySet<string> kinds,CancellationToken token,OwnFinancialRootRead? financialRead=null,
         SqlConnection? conn=null,SqlTransaction? tx=null,OwnFinancialRootLabelRead? mixed=null,OwnFinancialGroupRead? group=null)
     {
+        bool sameSaleHistory=financialRead?.HistoryPage is not null && captured?.Materials?.Options.Mode=="same";
         if(captured is not {} source || !source.Kinds.SetEquals(kinds) ||
             verified.IdentityReceipts is not {} operations ||
             !operations.SetEquals(source.Readback.Writes.Select(w=>w.Receipt.OperationId)) ||
@@ -391,6 +400,7 @@ public partial class EstimateView
         {
             if(captured?.Summary is not null && (captured.Readback.FinancialRootOriginal is not null || group is not null))
                 StartupTrace.Mark("summary_financial_root_prepare_owner_refused");
+            if(sameSaleHistory)StartupTrace.Mark("p0_native_materials_same_sale_history_prepare_owner_refused");
             return null;
         }
         bool summaryRoot=source.Summary is not null && (source.Readback.FinancialRootOriginal is not null || group is not null);
@@ -398,6 +408,7 @@ public partial class EstimateView
         AddressedCostReadback? Refused(string reason)
         {
             if(summaryRoot)StartupTrace.Mark("summary_financial_root_prepare_"+reason+"_refused");
+            if(sameSaleHistory)StartupTrace.Mark("p0_native_materials_same_sale_history_prepare_"+reason+"_refused");
             return null;
         }
         try
@@ -591,7 +602,11 @@ public partial class EstimateView
                     old.Cursor.Version!=source.Parent.Cursor.Version || !old.Cursor.IsCompletedContinuationOf(source.Parent.Cursor) ||
                     (financialPlanSeries ? !ReferenceEquals(old,source.Tab) ||
                         group is null && !ReferenceEquals(source.CrossTab?source.Parent.Original:old.Original,source.Readback.FinancialRootOriginal)
-                        : !SameGraph(old.Original)))throw new InvalidDataException("Unproved cost graph role");
+                        : !SameGraph(old.Original)))
+                {
+                    if(sameSaleHistory)StartupTrace.Mark("p0_native_materials_same_sale_history_tab_role_refused");
+                    throw new InvalidDataException("Unproved cost graph role");
+                }
                 var advanced=old with {Cursor=verified.Financial.Cursor,Original=old.Original with {Graph=after.Graph}};
                 if(!financialPlanSeries)return advanced;
                 if(mixed is not null)return advanced with {Original=mixed.Native.Original,FinancialRoots=mixed.Native.Roots,DerivedMaterialsGraph=null};
@@ -610,12 +625,32 @@ public partial class EstimateView
                 // typed candidate map, replacing only affected native roots.
                 var next=financialRead!.HistoryPage is {} history && financialRead.Writes is [var inverse] &&
                     financialRead.Operands.Values.SingleOrDefault() is {} nativeHistory
-                    ? oldSeries!.AdvanceOwnSelectedHistory(source.Parent.Original,advanced.Original,inverse.Command,inverse.Receipt,
-                        nativeHistory,source.Session,source.Parent.Cursor,history,verified.Financial.Cursor)
+                    ? (sameSaleHistory
+                        ? oldSeries!.AdvanceOwnSelectedHistory(source.Parent.Original,advanced.Original,inverse.Command,inverse.Receipt,
+                            nativeHistory,source.Session,source.Parent.Cursor,history,verified.Financial.Cursor,
+                            allowIndependentLiteralSaleSibling:true)
+                        : oldSeries!.AdvanceOwnSelectedHistory(source.Parent.Original,advanced.Original,inverse.Command,inverse.Receipt,
+                            nativeHistory,source.Session,source.Parent.Cursor,history,verified.Financial.Cursor))
                     : financialRead.Writes.Length==0 && financialRead.MixedNotes is {} noteOnly?
                         oldSeries!.RetainAfterOwnNotes(advanced.Original,noteOnly):oldSeries!.AdvanceOwn(advanced.Original,financialRead.Writes,financialRead.Operands,source.Session);
-                return next is not null?advanced with {FinancialRoots=next}:
+                if(financialRead.HistoryPage is null || source.Materials?.Options.Mode!="same")
+                    return next is not null?advanced with {FinancialRoots=next}:
+                        throw new InvalidDataException("Unproved cost financial root continuation");
+                if(next is null)
+                {
+                    if(sameSaleHistory)StartupTrace.Mark("p0_native_materials_same_sale_history_tab_series_next_refused");
                     throw new InvalidDataException("Unproved cost financial root continuation");
+                }
+                if(sameSaleHistory)StartupTrace.Mark("p0_native_materials_same_sale_history_tab_series_next_exact");
+                var advancedRoot=advanced with {FinancialRoots=next};
+                if(financialRead.HistoryPage is not null && source.Materials?.Options.Mode=="same")
+                {
+                    advancedRoot=advancedRoot with {DerivedMaterialsGraph=null};
+                    if(old.DerivedMaterialsGraph is {} derived && derived.Matches(source.Parent,source.Parent.Cursor,old,source.Kinds,source.Kinds))
+                        advancedRoot=advancedRoot with {DerivedMaterialsGraph=new(derived.Parent with
+                            {Original=verified.Financial.Original,Cursor=advancedRoot.Cursor},advancedRoot.Original,advancedRoot.Cursor)};
+                }
+                return advancedRoot;
             }
             stage="tab_series";
             var financial=Advance(source.Tab);var cursor=financial.Cursor;
@@ -796,6 +831,7 @@ public partial class EstimateView
 
             if(source.Materials is {} material)
             {
+                stage="materials_rows";
                 var old=material.Original;var applied=new HashSet<long>();
                 var labelRows=new Dictionary<long,CostMaterialsPosition>(labelIds.Count);
                 var projected=MaterialsProjection.PreviewRows(old.Data,displayIds,p=>
@@ -838,7 +874,8 @@ public partial class EstimateView
                         p.Plan!=Amount(delta.Before) || !MatchesOperands(p.Id,p.Qty,p.Price))throw new InvalidDataException("Stale Materials purchase");
                     return ConfirmMaterial(p,p with {Plan=Amount(delta.After)});
                 });
-                if(!applied.SetEquals(displayIds))return null;
+                if(!applied.SetEquals(displayIds))return Refused("materials_membership");
+                stage="materials_supplier";
                 var supplier=old.Suppliers;
                 if(supplier is not null)
                 {
@@ -865,19 +902,19 @@ public partial class EstimateView
                                 (operand.ProcurementId is not null || operand.Fact.Value is not null || supplier.Originals.ContainsKey(id) ||
                                     !MatchesMaterialsSupplierAbsence(absence,source.Tab.Original.Identity,operand.Plan.Identity)) ||
                                 supplier.Originals.TryGetValue(id,out var supplierWitness) &&
-                                    (supplierWitness.Field!=SqlProcurementField.Supplier || !SameProcurement(supplierWitness)))return null;
+                                    (supplierWitness.Field!=SqlProcurementField.Supplier || !SameProcurement(supplierWitness)))return Refused("materials_supplier");
                             if(invoice?.Originals.TryGetValue(id,out var fact)==true &&
-                                (fact.Field!=SqlProcurementField.FactCost || !fact.Value.Equals(operand.Fact) || !SameProcurement(fact)))return null;
+                                (fact.Field!=SqlProcurementField.FactCost || !fact.Value.Equals(operand.Fact) || !SameProcurement(fact)))return Refused("materials_fact");
                             var actual=actualOperands![id];
                             if(invoice?.MarkupPlans?.TryGetValue(id,out var cell)==true)
                             {
-                                if(!MatchesInvoiceCell(cell,operand.Plan))return null;
+                                if(!MatchesInvoiceCell(cell,operand.Plan))return Refused("materials_invoice_plan");
                                 if(!cell.Value.Equals(actual.Plan.Price) || !cell.FormulaEvidence.Equals(actual.Plan.FormulaEvidence))
                                     (invoicePlans??=new(invoice.MarkupPlans))[id]=new(cell.Identity,cell.Field,actual.Plan.Price,actual.Plan.FormulaEvidence);
                             }
                             if(invoice?.MarkupSales?.TryGetValue(id,out var sale)==true)
                             {
-                                if(!MatchesInvoiceCell(sale,operand.Sale))return null;
+                                if(!MatchesInvoiceCell(sale,operand.Sale))return Refused("materials_invoice_sale");
                                 if(!sale.Value.Equals(actual.Sale.Price) || !sale.FormulaEvidence.Equals(actual.Sale.FormulaEvidence))
                                     (invoiceSales??=new(invoice.MarkupSales))[id]=new(sale.Identity,sale.Field,actual.Sale.Price,actual.Sale.FormulaEvidence);
                             }
@@ -891,12 +928,14 @@ public partial class EstimateView
                     }
                     supplier=supplier with {Cursor=cursor,InvoiceFact=invoice is null?null:invoice with {Cursor=cursor}};
                 }
-                if(old.PlanLeaf is {} leaf && (displayIds.Contains(leaf.Leaf.Id)||displayIds.Contains(leaf.Parent.Id)))return null;
+                if(old.PlanLeaf is {} leaf && (displayIds.Contains(leaf.Leaf.Id)||displayIds.Contains(leaf.Parent.Id)))return Refused("materials_plan_leaf");
+                stage="materials_markup";
                 var markup=old.Markup is {} m?m with {Cursor=cursor,Originals=AdvancePlans(m.Originals)!}:null;
                 if(!financialPlanSeries)financial=WithFinancialRootSeries(financial,markup?.Originals,token,materialsSale:true)!;
                 // Keep group-only originals in step with exact own addressed
                 // retail/plan receipts, not only a single plan ACK. A missing
                 // optional row witness retires just that changed group key.
+                stage="materials_group_prices";
                 if(financial.GroupPrices is {Count:>0} grouped)
                 {
                     Dictionary<(long,string),SqlScopedNumericCell>? changed=null;
@@ -919,6 +958,7 @@ public partial class EstimateView
                     }
                     if(changed is not null)financial=financial with {GroupPrices=changed};
                 }
+                stage="materials_sidecars";
                 var snapshot=old with
                 {
                     Cursor=cursor,Data=projected,Cells=AdvanceNumbers(old.Cells),Suppliers=supplier,Financial=financial,
@@ -930,6 +970,7 @@ public partial class EstimateView
                     if(conn is null || tx is null || AdvanceMaterialsLabelSidecars(source,snapshot,mixed,labelRows,token,conn,tx) is not {} combined)return null;
                     snapshot=combined;
                 }
+                stage="materials_prepare_projection";
                 var prepared=PrepareMaterialsProjection(projected,material.Options,token,previousCounts:material.Counts);
                 return new(source,verified.Financial,Materials:snapshot,MaterialsProjection:prepared);
             }
@@ -1103,6 +1144,7 @@ public partial class EstimateView
         catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or FormatException or ArgumentException or OverflowException)
         {
             if(summaryRoot)StartupTrace.Mark("summary_financial_root_prepare_exception_"+stage+"_"+ex.GetType().Name);
+            if(sameSaleHistory)StartupTrace.Mark("p0_native_materials_same_sale_history_prepare_exception_"+stage+"_"+ex.GetType().Name);
             return null;
         } // Failed proof: normal complete cost snapshot, no write replay.
     }
@@ -1135,7 +1177,12 @@ public partial class EstimateView
                 preferAddressedGroupPatch:readback.Source.Readback.GroupSource is not null);
             if(current() && ReferenceEquals(material.Cursor,_scopedMaterialsCursor) &&
                 ReferenceEquals(material.Data,_materialsData) && _materialsRevision==loaded.Revision)
-            {StartupTrace.Mark(readback.Source.Readback.GroupSource is not null?"materials_scoped_native_material_group_sparse":
+            {
+                if(readback.Source.Materials?.Options.Mode=="same" && readback.Source.Readback.GroupSource is null &&
+                    readback.Source.Readback.Writes is [(SqlFinancialGraphCommand history,var historyReceipt)] &&
+                    history.OwnFinancialSaleHistoryValue(historyReceipt,readback.Source.Session) is not null)
+                    StartupTrace.Mark("p0_native_materials_same_sale_history_published");
+                StartupTrace.Mark(readback.Source.Readback.GroupSource is not null?"materials_scoped_native_material_group_sparse":
                 readback.Source.Readback.Writes is [(SqlProcurementFieldCommand,var _)]?
                 "materials_scoped_own_procurement_sparse":readback.Source.Readback.FinancialRootOriginal is not null?
                 readback.Source.Readback.Writes.Any(w=>w.Receipt.Changes.Any(c=>c.Target.Field is "qty" or "price"))?

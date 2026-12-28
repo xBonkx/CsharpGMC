@@ -19,20 +19,20 @@ internal static partial class RuntimePhysicalInputChecks
     internal const string TvinsCrossHeldFlag="GMC_INPUT_TVINS_ACTIVE_CROSS_HELD";
     internal const string TvinsCrossHeldManifest="GMC_TVINS_ACTIVE_CROSS_HELD_MANIFEST";
     internal const string TvinsCrossEdgeTraceFlag="GMC_SMETA_TEST_CROSS_EDGE_DIAGNOSTICS";
-    private const string CrossHeldEvidenceStem="tvins-cross-held-BPhase-20261229";
+    private const string CrossHeldEvidenceStem="tvins-cross-held-CAdaptive-20261229";
     private static string CrossHeldEvidenceDirectory(string kind)=>Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225",CrossHeldEvidenceStem+kind);
     private const int CrossHeldDoc=20066;
-    private const string CrossHeldDb="GmcSmetaPilot_Test_Dot_TvinsCrossHeld_20261229BPhase";
+    private const string CrossHeldDb="GmcSmetaPilot_Test_Dot_TvinsCrossHeld_20261229CAdaptive";
     private static readonly long[] CrossHeldIds=[57957,57973];
-    private static readonly Guid CrossHeldGuid=new("d49a06a3-e657-485f-b9c9-9cb95ba53317");
-    private static readonly Guid CrossHeldEpoch=new("bdb46d00-6b49-4d3a-b2f5-e1d80f5d0394");
-    private const string CrossHeldDeployment="33105658ba754ed7867e3c01f3c26b9b";
+    private static readonly Guid CrossHeldGuid=new("f3ca92c6-9869-4237-a50a-1819c3e5758a");
+    private static readonly Guid CrossHeldEpoch=new("f6f2ec82-c375-4c9e-a492-88ecee49e4ab");
+    private const string CrossHeldDeployment="129c6d330ca04fffa6dfd98ce6e2605a";
 
-    private sealed record CrossHeldFixture(string Database,string Server,Guid DatabaseGuid,string Deployment,Guid Epoch)
+    private sealed record CrossHeldFixture(string Database,string Server,Guid DatabaseGuid,string Deployment,Guid Epoch,string MarkerPrefix="tvins-cross-held-")
     {
         internal string Marker=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "GMC_S01_Dot_20261225","tvins-cross-held-"+DatabaseGuid.ToString("N")+".consumed");
+            "GMC_S01_Dot_20261225",MarkerPrefix+DatabaseGuid.ToString("N")+".consumed");
     }
     private static void CrossHeldNeed(bool ok,string reason)
     {if(!ok)throw new InvalidOperationException("TVINS_CROSS_HELD "+reason);}
@@ -52,7 +52,7 @@ internal static partial class RuntimePhysicalInputChecks
             StringComparer.OrdinalIgnoreCase.Equals(Env("GMC_SMETA_TEST_DIAGNOSTICS_DIR"),CrossHeldEvidenceDirectory("-live-input"))&&
             StringComparer.OrdinalIgnoreCase.Equals(Env("GMC_SMETA_STARTUP_TRACE_DIR"),CrossHeldEvidenceDirectory("-trace"))&&
             !Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k=>k.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!allowed.Contains(k)&&Env(k)!=""),
-            "exclusive fresh native two-branch selector and manifest, separate exact B diagnostic traces");
+            "exclusive fresh native two-branch selector and manifest, separate exact C adaptive traces");
         if(!Guid.TryParse(manifest[2],out var guid)||!Guid.TryParse(manifest[4],out var epoch))
             throw new InvalidOperationException("TVINS_CROSS_HELD missing identity");
         var fixture=new CrossHeldFixture(manifest[0],manifest[1],guid,manifest[3],epoch);
@@ -70,7 +70,7 @@ internal static partial class RuntimePhysicalInputChecks
         // again after trace output begins; there must never be a replay.
         foreach(var dir in new[]{CrossHeldEvidenceDirectory("-live-input"),CrossHeldEvidenceDirectory("-trace")})
             CrossHeldNeed(!File.Exists(dir)&&(!Directory.Exists(dir)||!Directory.EnumerateFileSystemEntries(dir).Any()),
-                "fresh independent B trace directory required");
+                "fresh independent C adaptive trace directory required");
     }
 
     private sealed record CrossHeldFrame(SqlFinancialGraphOriginal Native,SqlWriteFeedCursor Cursor,object?[][] Procurement,
@@ -83,6 +83,8 @@ internal static partial class RuntimePhysicalInputChecks
         private readonly Func<string,object?> state;
         private readonly Func<bool> idle,unsafeState;
         private readonly CrossHeldFixture fixture;
+        private readonly bool quickReturn;
+        internal int LastRestoredForward {get;private set;}
         private readonly Guid session;
         private readonly CrossHeldFrame opening;
         private readonly List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> allSteps=[];
@@ -92,10 +94,11 @@ internal static partial class RuntimePhysicalInputChecks
         private int completedPairs;
 
         internal CrossHeldAcceptance(EstimateView page,string connection,string nonce,int document,
-            Func<string,object?> state,Func<bool> idle,Func<bool> unsafeState)
+            Func<string,object?> state,Func<bool> idle,Func<bool> unsafeState,bool quickReturn=false)
         {
             this.page=page;this.connection=connection;this.nonce=nonce;this.state=state;this.idle=idle;this.unsafeState=unsafeState;
-            fixture=RequireTvinsCrossHeld(connection,document);
+            this.quickReturn=quickReturn;
+            fixture=quickReturn?RequireTvinsQuickReturn(connection,document):RequireTvinsCrossHeld(connection,document);
             CrossHeldNeed(SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)&&SqlRuntimeAdmission.Active&&StartupTrace.Enabled,
                 "active official isolated runtime and phase trace");
             Program.PumpUntil(()=>unsafeState()||idle(),"cross held original KP owner");
@@ -200,15 +203,15 @@ internal static partial class RuntimePhysicalInputChecks
                     row is {Parent:null,StageSource:null,SourceOwner:null,Outside:false}&&!identity.HasChildren(id)&&
                     !SqlEstimateIdentityOriginal.Summary(row)&&row.Manual.Value is null&&
                     series!.Operands.TryGetValue(id,out var operand)&&operand.ProcurementId==(id==57957?4587L:4255L)&&operand.Fact.Value is null)&&
-                series!.CanReserve(native!,57957,"price")&&series.CanReserve(native!,57973,"purchase_price"),
+                series!.CanReserve(native!,57957,"price")&&series.CanReserve(native!,57973,quickReturn?"price":"purchase_price"),
                 "independently reviewed exact existing-procurement NULL-fact literal pair");
         }
 
         internal void BeginPair(string target,Sample first,Sample second)
         {
             CrossHeldNeed(planned is null&&!unsafeState()&&idle()&&History().Length==0&&
-                target==(completedPairs==0?"Materials":"Summary")&&
-                first.Slot.Id==57957&&first.Slot.Field=="price"&&second.Slot.Id==57973&&second.Slot.Field=="purchase_price",
+                target==(completedPairs==0?"Materials":"Summary")&&(!quickReturn||completedPairs==0)&&
+                first.Slot.Id==57957&&first.Slot.Field=="price"&&second.Slot.Id==57973&&second.Slot.Field==(quickReturn?"price":"purchase_price"),
                 "exact sequential warm branch and pinned pair; no substitute");
             var before=Read();CrossHeldNeed(FrameMatches(before,[]),"before pair original native graph or history changed");
             CheckReviewedPair();
@@ -282,7 +285,7 @@ internal static partial class RuntimePhysicalInputChecks
             }
             var terminal=Read();
             CrossHeldNeed(History().Length==0&&FrameMatches(terminal,[]),"full original graph/procurement and all durable inverses not restored");
-            completedPairs++;planned=null;
+            completedPairs++;planned=null;LastRestoredForward=forward.Length;
             Console.WriteLine($"TVINS_CROSS_HELD_RESTORED target={target} forward={forward.Length} own_undo={forward.Length} full_graph_cells={terminal.Native.Graph.Cells.Count} procurement_rows={terminal.Procurement.Length} graph_restored=true durable={terminal.ReceiptsExact} journal={terminal.Journal}");
             return forward.Length==2;
         }

@@ -25,7 +25,35 @@ internal static class RuntimeInputBurstChecks
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
-            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TvinsCrossHeldFlag) is not null ||
+            RuntimePaletteOwnerTailDifferentialChecks.ValidateSelector();
+            RuntimePaletteWorktablePlanChecks.ValidateSelector();
+            RuntimePaletteWorktablePlanChecks.ValidateParentJoinSelector();
+            RuntimePaletteWorktablePlanChecks.ValidateOpeningSelector();
+            // New source-quantity standalone/reverse fixture is mutually exclusive,
+            // validated before any native connection or dispatch.
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameSrcIdleReverseFlag) is not null ||
+                Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameSrcIdleReverseManifest) is not null)
+                RuntimePhysicalInputChecks.RequireSummarySameSrcIdleReverseTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
+            // Dedicated reverse selector validates its exact pin and excludes
+            // every other nonempty GMC_INPUT mode before any SQL/dispatch.
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySamePresentQtyReverseFlag) is not null ||
+                Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySamePresentQtyReverseManifest) is not null)
+                RuntimePhysicalInputChecks.RequireSummarySamePresentQtyReverseTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySamePresentQtyFourFlag) is not null || Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySamePresentQtyFourManifest) is not null)
+                RuntimePhysicalInputChecks.RequireSummarySamePresentQtyFourTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySamePresentQtyThirtyFlag) is not null || Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySamePresentQtyThirtyManifest) is not null)
+                RuntimePhysicalInputChecks.RequireSummarySamePresentQtyThirtyTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySamePresentQtyFlag) is not null || Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySamePresentQtyManifest) is not null)
+                RuntimePhysicalInputChecks.RequireSummarySamePresentQtyTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
+            RuntimePaletteWorktablePlanChecks.ValidateLinkedMetadataLoanSelector();
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyTwelveFlag) is not null || Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyTwelveManifest) is not null)
+                RuntimePhysicalInputChecks.RequireSummarySameGroupQtyTwelveTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyFlag) is not null || Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyManifest) is not null)
+                RuntimePhysicalInputChecks.RequireSummarySameGroupQtyTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TvinsQuickReturnFlag) is not null)
+                RuntimePhysicalInputChecks.ValidateTvinsQuickReturnSelector(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",
+                    int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
+            else if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TvinsCrossHeldFlag) is not null ||
                 Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TvinsCrossEdgeTraceFlag) is not null)
                 RuntimePhysicalInputChecks.ValidateTvinsCrossHeldSelector(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",
                     int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
@@ -60,6 +88,8 @@ internal static class RuntimeInputBurstChecks
                 RuntimePhysicalInputChecks.RequireSummaryPriceThirtyTarget(Env("GMC_SMETA_SQL_CONNECTION"),int.Parse(Env("GMC_COST_DOCUMENT")));
             if(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.MaterialsSameThirtyFlag)))
                 RuntimePhysicalInputChecks.RequireMaterialsSameThirtyTarget(Env("GMC_SMETA_SQL_CONNECTION"),int.Parse(Env("GMC_COST_DOCUMENT")));
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.MaterialsSameSaleHistoryFlag) is not null)
+                RuntimePhysicalInputChecks.RequireMaterialsSameSaleHistoryTarget(Env("GMC_SMETA_SQL_CONNECTION"),int.Parse(Env("GMC_COST_DOCUMENT")));
             if(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.MaterialsSameGroupQtyFlag)))
                 RuntimePhysicalInputChecks.RequireMaterialsSameGroupQtyTarget(Env("GMC_SMETA_SQL_CONNECTION"),int.Parse(Env("GMC_COST_DOCUMENT")));
             bool materialsSameQty=Environment.GetEnvironmentVariable(RuntimeMaterialsSameQuantityChecks.Flag)=="1";
@@ -567,13 +597,18 @@ internal static class RuntimeInputBurstChecks
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,deployment,epoch,default).GetAwaiter().GetResult();
             if(!lease.Documents.Any(d=>d.Id==document && d.Kind=="kp" && !d.StageRest &&
                 (childStageRename?d.Id==40&&d.StageOf==13&&!d.Locked:leafStage?d.StageOf==RuntimeLeafStageReadbackChecks.Parent && !d.Locked:!d.IsStage))) throw new InvalidOperationException("Exact ordinary KP required");
+            if(RuntimePaletteOwnerTailDifferentialChecks.RunRequested)return RuntimePaletteOwnerTailDifferentialChecks.Run(cs,lease.Nonce,document);
+            if(RuntimePaletteWorktablePlanChecks.RunRequested)return RuntimePaletteWorktablePlanChecks.Run(cs,lease.Nonce,document);
+            if(RuntimePaletteWorktablePlanChecks.ParentJoinRequested)return RuntimePaletteWorktablePlanChecks.RunParentJoin(cs,lease.Nonce,document);
+            if(RuntimePaletteWorktablePlanChecks.LinkedMetadataLoanRequested)return RuntimePaletteWorktablePlanChecks.RunLinkedMetadataLoan(cs,lease.Nonce,document);
             if(financialActDifferential)return RuntimeFinancialGraphActMembershipChecks.Run(cs,lease.Nonce,document);
             if(paletteDifferential)return RuntimeEstimatePaletteProjectionChecks.Run(cs,lease.Nonce,document);
             if(leafSetup)return RuntimeLeafStageFixtureChecks.Run(cs,lease.Nonce,document);
             if(RuntimeInlineGroupedStageChecks.SetupRequested)return RuntimeInlineGroupedStageChecks.Setup(cs,lease.Nonce,document);
             if(RuntimeComputedRestChecks.SetupRequested)return RuntimeComputedRestChecks.Setup(cs,lease.Nonce,document);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_ESTIMATE_OPEN_WHOLE_EQUIVALENCE")=="1") return RuntimeEstimateOpeningProjectionEquivalenceChecks.Run(cs,lease.Nonce,document);
-            bool openingOnly=Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_ONLY")=="1";
+            bool paletteOpening=RuntimePaletteWorktablePlanChecks.OpeningRequested;
+            bool openingOnly=paletteOpening||Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_ONLY")=="1";
             bool largeOrdinary=Environment.GetEnvironmentVariable("GMC_INPUT_LARGE_ORDINARY_BURST")=="1";
             if(largeOrdinary)RuntimePhysicalInputChecks.RequireLargeOrdinaryFixture(cs,document,deployment,epoch);
             // The real footer check owns its own UI preferences; never make
@@ -592,6 +627,7 @@ internal static class RuntimeInputBurstChecks
             window.InitializeWorkspaceNavigation(); window.Show();
             var init=window.InitializeWorkspaceAsync(offerRetry:false); Program.PumpUntil(()=>init.IsCompleted,"runtime workspace");
             if(!init.GetAwaiter().GetResult()) throw new Exception("Workspace failed");
+            if(paletteOpening)return RuntimePaletteWorktablePlanChecks.RunOpeningReadOnly(window,cs,lease.Nonce,document);
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TwinDocumentNavFlag)=="1")
                 return RuntimePhysicalInputChecks.RunTwinDocumentNavigation(window,cs,lease.Nonce,document,lease.Documents.ToArray());
             if(cacheEviction)return RuntimeScopedCacheEvictionChecks.Run(window,cs,lease.Nonce,document);
