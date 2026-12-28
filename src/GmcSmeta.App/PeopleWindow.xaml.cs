@@ -752,12 +752,10 @@ public partial class PeopleView : UserControl
                 if (company.ValueKind == JsonValueKind.Null)
                 {
                     CompanyBox.SelectedItem = null;
-                    if (IsScopedAccess) _scopedCompanyNeedsReview = false;
                 }
                 else if (company.ValueKind == JsonValueKind.Number && company.TryGetInt64(out var companyId))
                 {
                     CompanyBox.SelectedItem = _companies.FirstOrDefault(x => x.Id == companyId);
-                    if (IsScopedAccess) _scopedCompanyNeedsReview = CompanyBox.SelectedItem is null;
                 }
             }
             return true;

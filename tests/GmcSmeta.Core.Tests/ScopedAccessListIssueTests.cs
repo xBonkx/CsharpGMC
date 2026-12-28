@@ -191,7 +191,15 @@ public sealed class ScopedAccessListIssueTests
             File.Delete(path);
             using var later = AccessListPublishedFile.Open(PublishFixture(path, plan, [3, 2, 1]), plan);
             Assert.True(later.IsUnchanged());
-            Assert.Throws<IOException>(() => AccessListPublishedFile.Open(fileProof with { Path = Path.Combine(dir.FullName, "other.docx") }, plan));
+            var evidenceType = typeof(AccessListPublishedFile.Evidence);
+            Assert.Empty(evidenceType.GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+                .Where(c => !c.IsPrivate));
+            Assert.All(evidenceType.GetProperties(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic),
+                property => Assert.False(property.CanWrite));
+            using var invalidExtension = new FileStream(Path.Combine(dir.FullName, "other.docx"), FileMode.CreateNew,
+                FileAccess.ReadWrite, FileShare.None);
+            invalidExtension.WriteByte(1);
+            Assert.Throws<IOException>(() => AccessListPublishedFile.ConfirmWritten(invalidExtension, plan));
         }
         finally { dir.Delete(true); }
     }

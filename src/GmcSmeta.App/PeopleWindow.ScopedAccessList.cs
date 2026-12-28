@@ -126,6 +126,7 @@ public partial class PeopleView
             CompanyBox.SelectedItem = initial ? _companies.FirstOrDefault(c => c.Name.Contains("ГМЦ", StringComparison.OrdinalIgnoreCase)) ??
                 _companies.FirstOrDefault() : _companies.FirstOrDefault(c => c.Id == selectedCompany);
             if (!initial && selectedCompany.HasValue && CompanyBox.SelectedItem is null) _scopedCompanyNeedsReview = true;
+            string? historyWarning = null;
             if (initial)
             {
                 SubtitleText.Text = _site.Name + " · Отметьте людей и автомобили для выбранного объекта. История каждого объекта независима.";
@@ -136,7 +137,8 @@ public partial class PeopleView
                 // Preserve the genuine old default: all active only when no
                 // issued list exists. A former list restores its own physical IDs.
                 _defaultsApplied = _scopedListHistory.Count > 0;
-                if (lastData is not null) RestoreHistoryData(lastData);
+                if (lastData is not null && !TryRestoreScopedHistoryData(lastData, basis.People, basis.Cars, out historyWarning))
+                    HistoryBox.SelectedItem = null;
             }
             if (!ApplyDirectory(basis.People, basis.Cars, ScopedRevision(basis.Cursor), selectedP, selectedC, PublicationCurrent) ||
                 !PublicationCurrent()) throw new SqlWriteDependencyException("Состав изменился до показа.");
@@ -146,8 +148,8 @@ public partial class PeopleView
             _scopedPeopleSource = _people;
             _scopedAccessInitialized = true;
             ApplyScopedMode();
-            HintText.Text = _scopedCompanyNeedsReview ? "Выбранная организация больше недоступна. Укажите её заново." :
-                "Отметьте состав и сформируйте XLSX. Выдача зарегистрируется одним действием; отмены выдачи нет.";
+            HintText.Text = historyWarning ?? (_scopedCompanyNeedsReview ? "Выбранная организация больше недоступна. Укажите её заново." :
+                "Отметьте состав и сформируйте XLSX. Выдача зарегистрируется одним действием; отмены выдачи нет.");
         }
         catch (Exception ex)
         {
@@ -170,6 +172,52 @@ public partial class PeopleView
         }
     }
 
+    private bool TryRestoreScopedHistoryData(string data, IReadOnlyList<PeoplePerson> availablePeople,
+        IReadOnlyList<PeopleCar> availableCars, out string? warning)
+    {
+        warning = null;
+        AccessListHistoryPreview.Selection selection;
+        try { selection = AccessListHistoryPreview.ReadSelection(data); }
+        catch (InvalidDataException ex)
+        {
+            warning = ex.Message + " Текущий состав не изменён.";
+            return false;
+        }
+        var missing = selection.Missing(availablePeople.Select(p => p.Id), availableCars.Select(c => c.Id), _companies.Select(c => c.Id));
+        if (missing.Any)
+        {
+            var parts = new List<string>();
+            if (missing.People.Count != 0) parts.Add("люди: " + FormatIds(missing.People));
+            if (missing.Cars.Count != 0) parts.Add("авто: " + FormatIds(missing.Cars));
+            if (missing.Company is long company) parts.Add("организация ID " + company);
+            warning = "Прежний состав недоступен (" + string.Join("; ", parts) + "). Текущие отметки не изменены. Проверьте фильтр неактивных.";
+            return false;
+        }
+        // Every supplied ID and optional field has been validated before the
+        // first assignment. An incomplete history never clears the draft.
+        _checkedPeople.Clear(); _checkedCars.Clear();
+        _checkedPeople.UnionWith(selection.People); _checkedCars.UnionWith(selection.Cars);
+        if (selection.Intro is not null) IntroBox.Text = selection.Intro;
+        if (selection.HasCompany)
+        {
+            CompanyBox.SelectedItem = selection.CompanyId is long selectedCompany
+                ? _companies.Single(c => c.Id == selectedCompany) : null;
+            _scopedCompanyNeedsReview = false;
+        }
+        _defaultsApplied = true;
+        return true;
+
+        static string FormatIds(IReadOnlyList<long> ids) => $"{ids.Count} (ID " + string.Join(", ", ids.Take(5)) +
+            (ids.Count > 5 ? ", …)" : ")");
+    }
+
+    private void DeselectScopedHistory()
+    {
+        var loading = _loading; _loading = true;
+        try { HistoryBox.SelectedItem = null; }
+        finally { _loading = loading; }
+    }
+
     private async Task RestoreScopedAccessSelectionAsync(SqlServerPeopleAccess.Issue issue)
     {
         if (!CanEditScopedAccessDraft() || !_scopedListHistory.Contains(issue) || !CommitChecks()) return;
@@ -182,15 +230,22 @@ public partial class PeopleView
                     ScopedDirectoryReadFloor(), _objectId!.Value, issue, default);
                 if (!ScopedAdmissionCurrent || !ReferenceEquals(basis, _scopedAccessBasis) || !Equals(HistoryBox.SelectedItem, issue) ||
                     !selected.Cursor.IsCompletedContinuationOf(ScopedDirectoryReadFloor())) return;
-                if (!RestoreHistoryData(selected.Data)) return;
+                if (!TryRestoreScopedHistoryData(selected.Data, _people, _cars, out var warning))
+                {
+                    DeselectScopedHistory();
+                    HintText.Text = warning ?? "Прежний состав не восстановлен. Текущие отметки не изменены.";
+                    return;
+                }
                 foreach (var p in _people) p.Selected = _checkedPeople.Contains(p.Id);
                 foreach (var c in _cars) c.Selected = _checkedCars.Contains(c.Id);
                 PeopleGrid.Items.Refresh(); CarsGrid.Items.Refresh();
                 _scopedObservedCursor = selected.Cursor;
+                HintText.Text = $"Отметки из списка № {issue.Id} восстановлены. Новая выдача не выполнялась.";
                 UpdateCounts();
             }
             catch (Exception ex)
             {
+                if (Equals(HistoryBox.SelectedItem, issue)) DeselectScopedHistory();
                 HintText.Text = "Не удалось прочитать состав прежней выдачи. Текущий список не отправлен.";
                 MessageBox.Show(OwnerWindow, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
             }
@@ -209,6 +264,9 @@ public partial class PeopleView
     {
         if (_pendingListIssue is not null) return RunScopedOperationAsync(ResolveScopedListIssueAsync);
         if (!CanEditScopedAccessDraft() || _scopedCompanyNeedsReview || !CommitChecks()) return Task.CompletedTask;
+        // This is a new issue, not recovery. A prepare/cancel before a new
+        // file exists must never report an earlier failed operation's path.
+        _unregisteredListFile = null;
         RememberChecks();
         return RunScopedOperationAsync(async () =>
         {
@@ -225,10 +283,13 @@ public partial class PeopleView
                 FileName = PeopleRules.SafeFileName("Список людей " + plan.Site.Name + " " + DateTime.Today.ToString("dd.MM.yyyy")) + ".xlsx",
                 InitialDirectory = initialFolder
             };
-            if (picker.ShowDialog(OwnerWindow) != true) return;
+            if (picker.ShowDialog(OwnerWindow) != true)
+            {
+                HintText.Text = "Формирование отменено. Файл не создан, выдачи нет.";
+                return;
+            }
             RequireScopedAccessDraft(basis);
             HintText.Text = "Формирую XLSX без перезаписи…";
-            _unregisteredListFile = null;
             var evidence = await Task.Run(() => PeopleDocuments.ExportAccessList(picker.FileName, plan));
             _unregisteredListFile = evidence.Path;
             RequireScopedAccessDraft(basis);

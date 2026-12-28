@@ -34,6 +34,41 @@ public sealed class ScopedAccessListHistoryTests
     public void MissingOrMalformedArchiveIsNotPresentedAsAnEmptyList(string json) =>
         Assert.Throws<InvalidDataException>(() => AccessListHistoryPreview.Read(json));
 
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"Cars\":[]}")]
+    [InlineData("{\"People\":[] ,\"Cars\":[]}")]
+    [InlineData("{\"People\":[{\"Fio\":\"Name\",\"Post\":\"Post\"}],\"Cars\":[]}")]
+    public void RestoreRequiresExactCompleteSelectionBeforeReplacingDraft(string json) =>
+        Assert.Throws<InvalidDataException>(() => AccessListHistoryPreview.ReadSelection(json));
+
+    [Fact]
+    public void RestoreDistinguishesUnavailableIdsAndOmittedOrExplicitMetadata()
+    {
+        var legacy = AccessListHistoryPreview.ReadSelection(Valid);
+        Assert.Equal(new long[] { 11 }, legacy.People);
+        Assert.Equal(new long[] { 11 }, legacy.Cars);
+        Assert.False(legacy.HasCompany);
+        Assert.Null(legacy.Intro);
+        var missing = legacy.Missing([11], [], []);
+        Assert.Empty(missing.People);
+        Assert.Equal(new long[] { 11 }, missing.Cars);
+        Assert.True(missing.Any);
+        Assert.False(legacy.Missing([11], [11], []).Any);
+        var metadata = AccessListHistoryPreview.ReadSelection(Valid[..^1] + ",\"CompanyId\":22,\"Intro\":\" draft \"}");
+        Assert.True(metadata.HasCompany);
+        Assert.Equal(22L, metadata.CompanyId);
+        Assert.Equal(" draft ", metadata.Intro);
+        Assert.Equal(22L, metadata.Missing([11], [11], [23]).Company);
+        var none = AccessListHistoryPreview.ReadSelection(Valid[..^1] + ",\"CompanyId\":null}");
+        Assert.True(none.HasCompany);
+        Assert.Null(none.CompanyId);
+        Assert.False(none.Missing([11], [11], []).Any);
+        Assert.Throws<InvalidDataException>(() => AccessListHistoryPreview.ReadSelection(Valid[..^1] + ",\"CompanyId\":-1}"));
+        Assert.Throws<InvalidDataException>(() => AccessListHistoryPreview.ReadSelection(Valid[..^1] + ",\"CompanyId\":22,\"companyid\":23}"));
+        Assert.Throws<InvalidDataException>(() => AccessListHistoryPreview.ReadSelection(Valid[..^1] + ",\"Intro\":13}"));
+    }
+
     [Fact]
     public void RejectsDuplicatePersonOrContradictoryIdentities()
     {

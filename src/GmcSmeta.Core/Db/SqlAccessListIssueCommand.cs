@@ -335,7 +335,36 @@ internal sealed class SqlAccessListIssueCommand : ISqlWriteAdapter, IDisposable
 internal sealed class AccessListPublishedFile : IDisposable
 {
     internal const long MaxFileBytes = 32 * 1024 * 1024;
-    internal sealed record Evidence(string Path, long Length, string Sha256, SqlAccessListIssueCommand.Plan Plan);
+    // Opaque proof: no public/internal constructor, init properties, record
+    // clone/with, or ability to substitute another plan or path after export.
+    internal sealed class Evidence
+    {
+        internal string Path { get; }
+        internal long Length { get; }
+        internal string Sha256 { get; }
+        internal SqlAccessListIssueCommand.Plan Plan { get; }
+
+        private Evidence(string path, long length, string sha256, SqlAccessListIssueCommand.Plan plan) =>
+            (Path, Length, Sha256, Plan) = (path, length, sha256, plan);
+
+        internal static Evidence ConfirmWritten(FileStream output, SqlAccessListIssueCommand.Plan plan)
+        {
+            ArgumentNullException.ThrowIfNull(output);
+            ArgumentNullException.ThrowIfNull(plan);
+            if (!output.CanRead || !output.CanWrite) throw new IOException("Поток сохранённого XLSX не подтверждён.");
+            var full = ExactPath(output.Name);
+            output.Flush(true);
+            var position = output.Position;
+            try
+            {
+                var (length, sha) = ReadBytes(output);
+                return new(full, length, sha, plan);
+            }
+            finally { output.Position = position; }
+        }
+
+        internal bool Matches(long length, string sha) => Length == length && Sha256 == sha;
+    }
     internal Evidence Proof { get; }
     private FileStream? lease;
 
@@ -344,17 +373,7 @@ internal sealed class AccessListPublishedFile : IDisposable
     // Publication uses the existing exporter and its exclusive CreateNew
     // stream. Call after workbook.SaveAs and before closing that ReadWrite
     // handle, so the proof cannot accidentally describe later replacement bytes.
-    internal static Evidence ConfirmWritten(FileStream output, SqlAccessListIssueCommand.Plan plan)
-    {
-        ArgumentNullException.ThrowIfNull(output);
-        ArgumentNullException.ThrowIfNull(plan);
-        if (!output.CanRead || !output.CanWrite) throw new IOException("Поток сохранённого XLSX не подтверждён.");
-        var full = ExactPath(output.Name);
-        output.Flush(true);
-        var position = output.Position;
-        try { return ReadEvidence(full, output, plan); }
-        finally { output.Position = position; }
-    }
+    internal static Evidence ConfirmWritten(FileStream output, SqlAccessListIssueCommand.Plan plan) => Evidence.ConfirmWritten(output, plan);
 
     internal static AccessListPublishedFile Open(Evidence expected, SqlAccessListIssueCommand.Plan plan)
     {
@@ -365,9 +384,9 @@ internal sealed class AccessListPublishedFile : IDisposable
         var stream = OpenRead(full);
         try
         {
-            var actual = ReadEvidence(full, stream, plan);
-            if (actual != expected) throw new IOException("Файл списка изменился после формирования.");
-            return new(stream, actual);
+            var (length, sha) = ReadBytes(stream);
+            if (!expected.Matches(length, sha)) throw new IOException("Файл списка изменился после формирования.");
+            return new(stream, expected);
         }
         catch { stream.Dispose(); throw; }
     }
@@ -380,14 +399,14 @@ internal sealed class AccessListPublishedFile : IDisposable
         return full;
     }
     private static FileStream OpenRead(string full) => new(full, FileMode.Open, FileAccess.Read, FileShare.Read);
-    private static Evidence ReadEvidence(string path, FileStream stream, SqlAccessListIssueCommand.Plan plan)
+    private static (long Length, string Sha256) ReadBytes(FileStream stream)
     {
         var length = stream.Length;
         if (length is <= 0 or > MaxFileBytes) throw new IOException("Недопустимый размер файла списка.");
         stream.Position = 0;
         var sha = Convert.ToHexString(SHA256.HashData(stream));
         if (stream.Length != length || stream.Position != length) throw new IOException("Файл списка изменился при чтении.");
-        return new(path, length, sha, plan);
+        return (length, sha);
     }
 
     internal bool IsUnchanged()
@@ -397,7 +416,8 @@ internal sealed class AccessListPublishedFile : IDisposable
         try
         {
             using var current = OpenRead(Proof.Path);
-            return ReadEvidence(Proof.Path, current, Proof.Plan) == Proof && ReferenceEquals(held, Volatile.Read(ref lease));
+            var (length, sha) = ReadBytes(current);
+            return Proof.Matches(length, sha) && ReferenceEquals(held, Volatile.Read(ref lease));
         }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }

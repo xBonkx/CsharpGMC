@@ -119,6 +119,15 @@ public sealed partial class SqlServerPeopleAccess
         using var cancel = SqlReadCancellation.Register(command, token);
         using var reader = SqlReadCancellation.ExecuteReader(command, token);
         if (!reader.Read()) return null;
+        // Bounded CASE returns NULL for oversized/corrupt historical data.
+        // Treat that as a terminal native mismatch, not a transport failure
+        // that would hold a confirmed operation's file lease indefinitely.
+        if (reader.IsDBNull(6))
+        {
+            if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous issued-list row.");
+            token.ThrowIfCancellationRequested();
+            return null;
+        }
         var row = new AccessHistory(SqlInteger.ReadInt64(reader, 0), SqlInteger.ReadInt64(reader, 1), reader.GetString(2),
             reader.GetDateTime(3), reader.GetString(4), reader.GetString(5), reader.GetString(6));
         if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous issued-list row.");
