@@ -1059,6 +1059,14 @@ public sealed class SqlEstimateIdentityTests
         Assert.Contains("SqlEstimateIdentityCommand.PrepareSummaryGroupTextAsync(connection,original,groupData,ids",ui);
         var family=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.SummaryGroup.cs");
         Assert.Contains("ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false",family);
+        Assert.Contains("command.RequireSummaryGroupProof(conn,tx,ct,writing:false,capturedHere:families)",family);
+        Assert.Contains("!writing && ReferenceEquals(capturedHere,summaryGroupFamilies)",family);
+        Assert.Contains("tx.IsolationLevel==System.Data.IsolationLevel.Snapshot",family);
+        var rootGuard=family.IndexOf("SqlFinancialGraphCommand.RequireIndependentCompanyRow(",StringComparison.Ordinal);
+        var skip=family.IndexOf("if(alreadyRead)continue;",StringComparison.Ordinal);
+        var reread=family.IndexOf("if(ReadExcelReplacementFamily(conn,tx,original.Owner,family.Children,token,pin:writing",StringComparison.Ordinal);
+        Assert.True(rootGuard>=0 && skip>rootGuard && reread>skip);
+        Assert.DoesNotContain("capturedHere:",sql);
         Assert.Contains("knownChildren:family.Children.Select(c=>c.Id).ToArray()",family);
         Assert.Contains("retainedRootFact:family.RetainedRootFact)!=family.Digest",family);
         Assert.Contains("SqlServerCostSummary.PreviewCell(data,selected,\"name\"",family);
