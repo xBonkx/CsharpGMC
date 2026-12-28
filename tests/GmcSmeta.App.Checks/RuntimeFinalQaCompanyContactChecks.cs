@@ -26,18 +26,21 @@ internal static class RuntimeFinalQaCompanyContactChecks
         // A new officially installed full SQL copy with the exact same
         // physical company/locked legal document; the old marker stays intact.
         const string freshRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812f-contact-redo-qa";
+        const string lifecycleRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812g-company-lifecycle-qa";
+        var lifecycleManifest=Path.Combine(lifecycleRoot,"approved-target.json");
         var freshManifest=Path.Combine(freshRoot,"approved-target.json");
-        bool fresh=Path.GetFullPath(manifestPath)==freshManifest;
-        var database=fresh?"GmcSmetaPilot_TxMeasure_20261228ContactRedoF":"GmcSmetaPilot_Test_Dot_FinalQA_CompanyWrite_20261227A";
+        bool lifecycle=Path.GetFullPath(manifestPath)==lifecycleManifest;
+        bool fresh=lifecycle||Path.GetFullPath(manifestPath)==freshManifest;
+        var database=lifecycle?"GmcSmetaPilot_TxMeasure_20261228CompanyLifecycleG":fresh?"GmcSmetaPilot_TxMeasure_20261228ContactRedoF":"GmcSmetaPilot_Test_Dot_FinalQA_CompanyWrite_20261227A";
         var server=fresh?"WIN-03810OJ4GLM":"WIN-PJILKU9M5U1";
-        var deployment=fresh?"1441866863fa406185163d479ad8cc43":"1c85d3ce80f1474bbf873a5e1dcd108f";
-        var databaseGuid=Guid.Parse(fresh?"f2fa3f66-dcf8-4b79-ab8c-00193d5081b9":"0107d0d8-27a5-4468-a1ff-92d2985ad5f9");
-        var epoch=Guid.Parse(fresh?"5784d998-13e8-41d4-9ef7-a9e3bffa5d69":"748c8c39-d51f-4a58-9c03-2f6ec5f0850c");
+        var deployment=lifecycle?"5a2b5e711ce44af2a6c1ea47dc7093a0":fresh?"1441866863fa406185163d479ad8cc43":"1c85d3ce80f1474bbf873a5e1dcd108f";
+        var databaseGuid=Guid.Parse(lifecycle?"124b5e5b-38a4-417a-a514-367c6243ad51":fresh?"f2fa3f66-dcf8-4b79-ab8c-00193d5081b9":"0107d0d8-27a5-4468-a1ff-92d2985ad5f9");
+        var epoch=Guid.Parse(lifecycle?"04262a81-36b6-436d-89ce-ca8dc95a5b4e":fresh?"5784d998-13e8-41d4-9ef7-a9e3bffa5d69":"748c8c39-d51f-4a58-9c03-2f6ec5f0850c");
         var evidenceRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "GMC_S01_Dot_20261225");
-        var exactManifest=fresh?freshManifest:Path.Combine(evidenceRoot,"finalQACompanyWriteA-target.json");
-        var exactInstall=fresh?freshRoot:Path.Combine(evidenceRoot,"finalQACompanyWriteA-install");
-        var marker=fresh?Path.Combine(freshRoot,"contact-redo-attempt.json"):Path.Combine(evidenceRoot,"finalQACompanyWriteA-attempt.json");
+        var exactManifest=lifecycle?lifecycleManifest:fresh?freshManifest:Path.Combine(evidenceRoot,"finalQACompanyWriteA-target.json");
+        var exactInstall=lifecycle?lifecycleRoot:fresh?freshRoot:Path.Combine(evidenceRoot,"finalQACompanyWriteA-install");
+        var marker=lifecycle?Path.Combine(lifecycleRoot,"company-lifecycle-attempt.json"):fresh?Path.Combine(freshRoot,"contact-redo-attempt.json"):Path.Combine(evidenceRoot,"finalQACompanyWriteA-attempt.json");
         try
         {
             Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1" &&
@@ -70,7 +73,7 @@ internal static class RuntimeFinalQaCompanyContactChecks
                 lease.Documents.Single(d=>d.Id==DocumentId) is {ObjectId:ObjectId,Kind:"main",Locked:true,
                     CompanyId:CompanyId,BaseContractId:null,IsStage:false,StageRest:false,IsKpArchived:false,LegalIdentity.AgreementId:LegalId},
                 "pinned native signed legal owner differs");
-            return RunCore(lease,marker,fresh);
+            return RunCore(lease,marker,fresh,lifecycle);
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
     }
@@ -184,7 +187,7 @@ internal static class RuntimeFinalQaCompanyContactChecks
 
     // Read the immutable durable evidence for the actual captured command.
     // No Lookup, operation lock, reconciliation, fence, retry or DML.
-    private static SqlWriteReceipt ReadReceipt(string cs,string nonce,SqlWriteIntent intent)
+    private static SqlWriteReceipt ReadReceipt(string cs,string nonce,SqlWriteIntent intent,bool generated=false)
     {
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
@@ -197,10 +200,11 @@ internal static class RuntimeFinalQaCompanyContactChecks
         using var r=cmd.ExecuteReader();
         Need(r.Read()&&r.GetGuid(0)==intent.OperationId&&r.GetGuid(1)==intent.ClientSessionId&&
             ((byte[])r.GetValue(2)).SequenceEqual(Convert.FromHexString(intent.RequestFingerprint))&&
-            r.GetInt32(3)==SqlWriteReceiptCodec.Version&&r.GetByte(4)==1&&!r.IsDBNull(5)&&r.IsDBNull(6),
+            r.GetInt32(3)==SqlWriteReceiptCodec.Version&&r.GetByte(4)==1&&!r.IsDBNull(5)&&r.IsDBNull(6)!=generated,
             "exact own contact receipt missing");
         var receipt=SqlWriteReceiptCodec.Decode((byte[])r.GetValue(5),intent);
-        Need(!r.Read()&&!r.NextResult(),"ambiguous durable contact operation");
+        if(generated)receipt=new SqlWriteReceipt(intent,receipt.Changes){GeneratedIdentity=(byte[])r.GetValue(6)};
+        Need(!r.Read()&&!r.NextResult(),"ambiguous durable directory operation");
         r.Close();tx.Commit();
         return receipt;
     }
@@ -229,7 +233,7 @@ internal static class RuntimeFinalQaCompanyContactChecks
 
     // Only the exact coordinator-pinned, private, unused lease is supplied.
     // The marker is created before the first potential write; no retry.
-    private static int RunCore(SqlWorkspaceStartupAdmission.OwnedStartupLease lease,string markerPath,bool fresh)
+    private static int RunCore(SqlWorkspaceStartupAdmission.OwnedStartupLease lease,string markerPath,bool fresh,bool lifecycle)
     {
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         Application? app=null;MainWindow? shell=null;
@@ -281,6 +285,7 @@ internal static class RuntimeFinalQaCompanyContactChecks
                 ReferenceEquals(shell.FindName("MainMenuItem"),menu)&&
                 menu.Items.OfType<MenuItem>().Any(item=>ReferenceEquals(item,entry)),"actual company contact menu unavailable");
 
+            if(lifecycle)return RunLifecycleModal(shell,menu,entry,lease,markerPath,baseline,guard.ReportPath);
             var phase=0;CompanyWindow? owner=null;
             SqlWriteIntent? forward=null,inverse=null,redoIntent=null,restoreIntent=null;
             Guid session=Guid.Empty;
@@ -435,4 +440,210 @@ internal static class RuntimeFinalQaCompanyContactChecks
             app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=previousProfile;
         }
     }
+
+    // Existing create/metadata/delete typed routes only. The new company is a
+    // generated unused QA row; never mutate either original used organization.
+    private static int RunLifecycleModal(MainWindow shell,MenuItem menu,MenuItem entry,
+        SqlWorkspaceStartupAdmission.OwnedStartupLease lease,string marker,Frame baseline,string guardPath)
+    {
+        Need(baseline.Companies.CreateEditable&&baseline.Companies.MetadataEditable&&baseline.Companies.DeleteEditable,
+            "exact installed native lifecycle capabilities unavailable");
+        var cs=lease.ConnectionString;var nonce=lease.Nonce;var epoch=lease.Cursor.ProtocolEpoch;
+        var name="QA lifecycle "+Guid.NewGuid().ToString("N");
+        const string address="QA initial address",editedAddress="QA updated address",legal="QA legal name";
+        var phase=0;long id=0;Guid session=Guid.Empty;CompanyWindow? owner=null;
+        SqlCompanyCreateCommand? creation=null;SqlCompanyMetadataCommand? metadata=null;SqlCompanyDeleteCommand? deletion=null;
+        SqlServerWorkspaceNavigation.CompanyEntry? created=null,edited=null;
+        Frame? final=null;
+        using var watchdog=new System.Threading.Timer(_=>{
+            Console.Error.WriteLine("FINAL_QA_COMPANY_LIFECYCLE timeout; never retry consumed fixture");
+            Console.Error.Flush();Environment.Exit(1);
+        },null,TimeSpan.FromSeconds(110),Timeout.InfiniteTimeSpan);
+
+        void CheckNative(Frame current,int journal,SqlServerWorkspaceNavigation.CompanyEntry? expected)
+        {
+            Need(current.Journal==journal && SamePolicy(baseline.Companies,current.Companies) &&
+                SameNativeRows(baseline.References.Documents,current.References.Documents) &&
+                SameNativeRows(baseline.References.Agreements,current.References.Agreements),
+                "existing native references/policy changed");
+            if(expected is null)
+            {
+                Preserve(baseline,current,baseline.Companies.Rows,journal);
+                return;
+            }
+            Need(SameRows(baseline.Companies.Rows,current.Companies.Rows.Where(c=>c.Id!=id).ToArray()) &&
+                SameRows([expected],current.Companies.Rows.Where(c=>c.Id==id).ToArray()) &&
+                current.Card.LegalCompanies.SingleOrDefault(c=>c.Id==id)==
+                    new SqlServerAgreements.Company(id,name,legal,"QA post","QA signer") &&
+                SameCard(baseline.Card,current.Card with {LegalCompanies=current.Card.LegalCompanies.Where(c=>c.Id!=id).ToArray()}),
+                "unexpected original directory/legal change or missing exact generated company");
+        }
+        T Capture<T>(CompanyWindow dialog,string kind,string field,long target) where T:class,ISqlWriteAdapter
+        {
+            var pending=F<object?>(dialog,"_pendingContact");
+            Need(pending is not null,"actual pending company lifecycle command absent; no replay");
+            var adapter=P<ISqlWriteAdapter>(pending!,"Adapter") as T;
+            var intent=P<SqlWriteIntent>(pending!,"Intent");
+            var sameOwner=adapter switch
+            {
+                SqlCompanyCreateCommand create=>create.FixtureNonce==nonce&&ReferenceEquals(create.Intent,intent),
+                SqlCompanyMetadataCommand meta=>meta.FixtureNonce==nonce&&ReferenceEquals(meta.Intent,intent),
+                SqlCompanyDeleteCommand remove=>remove.FixtureNonce==nonce&&ReferenceEquals(remove.Intent,intent),
+                _=>false
+            };
+            Need(adapter is not null && adapter.Kind==kind && sameOwner &&
+                intent.ClientSessionId==session && intent.ProtocolEpoch==epoch &&
+                intent.Kind==kind && !P<bool>(pending!,"Undo") && intent.Changes.Count==1 &&
+                intent.Changes[0].Target==new SqlWriteTarget(SqlWriteEntity.Company,target,field),
+                "wrong typed company lifecycle intention");
+            return adapter!;
+        }
+        void ConfirmDeletion(CompanyWindow dialog,Button delete,bool yes)
+        {
+            Exception? error=null;bool handled=false;
+            CostTabToolbarChecks.OpenModal<Window>(()=>Click(delete),prompt=>
+            {
+                try
+                {
+                    Need(ReferenceEquals(prompt.Owner,dialog)&&prompt.Title=="\u041e\u0440\u0433\u0430\u043d\u0438\u0437\u0430\u0446\u0438\u0438" &&
+                        CostTabToolbarChecks.Walk<TextBlock>(prompt).Any(t=>t.Text=="\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u00ab"+name+"\u00bb?"),
+                        "unexpected confirmation; never approve");
+                    var buttons=CostTabToolbarChecks.Walk<Button>(prompt).ToArray();
+                    var cancel=buttons.Single(b=>Equals(b.Content,"\u041e\u0442\u043c\u0435\u043d\u0430"));
+                    var apply=buttons.Single(b=>Equals(b.Content,"\u0423\u0434\u0430\u043b\u0438\u0442\u044c"));
+                    Need(cancel.IsDefault&&!apply.IsDefault&&cancel.IsEnabled&&apply.IsEnabled,
+                        "actual default-safe generated company confirmation unavailable");
+                    handled=true;Click(yes?apply:cancel);
+                }
+                catch(Exception ex){error=ex;if(ReferenceEquals(prompt.Owner,dialog))prompt.Close();}
+            });
+            if(error is not null)throw new InvalidOperationException("company confirmation failed",error);
+            Need(handled,"company deletion confirmation not handled");
+        }
+        var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+        timer.Tick+=(_,_) =>
+        {
+            var dialog=Application.Current.Windows.OfType<CompanyWindow>().SingleOrDefault(w=>w.Owner==shell);
+            if(dialog is null||!dialog.IsLoaded)return;
+            try
+            {
+                Need(owner is null||ReferenceEquals(owner,dialog),"unexpected replacement company dialog");
+                owner=dialog;
+                var cursor=F<SqlWriteFeedCursor?>(dialog,"_companiesCursor");
+                if(cursor is null||F<ReferenceWindowOperation>(dialog,"_operation").IsBusy||F<bool>(dialog,"_loading"))return;
+                Need(cursor.IsCompletedContinuationOf(baseline.Companies.Cursor) && F<object?>(dialog,"_pendingContact") is null,
+                    "actual lifecycle owner not current");
+                var rows=F<IReadOnlyList<SqlServerWorkspaceNavigation.CompanyEntry>>(dialog,"_companies");
+                var list=F<ListBox>(dialog,"_list");
+                var fields=F<Dictionary<string,TextBox>>(dialog,"_fields");
+                var save=F<Button>(dialog,"_contactSave");var add=F<Button>(dialog,"_newCompanyButton");
+                var delete=F<Button>(dialog,"_deleteCompanyButton");
+                Need(ReferenceEquals(list.ItemsSource,rows)&& !F<Button>(dialog,"_contactUndoButton").IsEnabled &&
+                    !F<Button>(dialog,"_contactRedoButton").IsEnabled,"unsupported non-contact inverse exposed");
+                if(phase==0)
+                {
+                    Need(SameRows(rows,baseline.Companies.Rows)&&!F<bool>(dialog,"_dirty"),"initial directory differs");
+                    session=F<Guid>(dialog,"_contactSession");Need(session!=Guid.Empty,"missing actual company owner");
+                    list.SelectedItem=rows.Single(r=>r.Id==CompanyId);
+                    Need(!delete.IsEnabled&&fields["Address"].IsReadOnly&&add.IsEnabled,
+                        "used signed company metadata/delete guard weakened");
+                    phase=1;Click(add);return;
+                }
+                if(phase==1)
+                {
+                    Need(F<bool>(dialog,"_creatingCompany")&&F<long>(dialog,"_editingId")==0&&list.SelectedItem is null &&
+                        fields.Values.All(f=>!f.IsReadOnly)&&!save.IsEnabled&&!delete.IsEnabled&&
+                        SameRows(rows,baseline.Companies.Rows),"actual empty creation draft unavailable");
+                    fields["Name"].Text=name;fields["Address"].Text=address;fields["InnKpp"].Text="QA";
+                    fields["LegalFull"].Text=legal;fields["Phone"].Text="123";fields["Email"].Text="qa@example.invalid";
+                    fields["Vat"].Text="22";fields["SignerPost"].Text="QA post";fields["SignerName"].Text="QA signer";
+                    Need(save.IsEnabled&&F<bool>(dialog,"_dirty")&&RuntimeArchivedAttachmentMenuChecks.Journal(cs,nonce)==0,
+                        "draft save not admitted or premature write");
+                    using(var file=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                    {
+                        var bytes=Encoding.UTF8.GetBytes($"session={session:D} epoch={epoch:D} generated-company-only");
+                        file.Write(bytes);file.Flush(true);
+                    }
+                    phase=2;Click(save);
+                    creation=Capture<SqlCompanyCreateCommand>(dialog,SqlCompanyCreateCommand.FixtureKind,"company_creation",1);
+                    Need(creation.Intent.Changes[0].Expected.MatchesNative(null),"creation is not exact generated insert");
+                    return;
+                }
+                Need(!F<bool>(dialog,"_dirty")&&!save.IsEnabled,"confirmed company lifecycle failed to settle clean");
+                if(phase==2)
+                {
+                    var receipt=ReadReceipt(cs,nonce,creation!.Intent,generated:true);
+                    id=creation.DecodeConfirmedId(receipt.GeneratedIdentity,null);
+                    Need(id>0&&baseline.Companies.Rows.All(c=>c.Id!=id),"generated company identity reused original");
+                    var current=Native(cs,nonce,cursor);
+                    created=current.Companies.Rows.Single(c=>c.Id==id);
+                    var native=created.NativeContacts;
+                    Need(created is {Uses:0,AgreementUses:0,Order:2,Logo:null,VatRate:22}&&created.Name==name&&
+                        created.Address==address&&created.InnKpp=="QA"&&created.LegalFull==legal&&
+                        created.Email=="qa@example.invalid"&&created.Phone=="123"&&created.SignerPost=="QA post"&&
+                        created.SignerName=="QA signer"&&native is {Form:{}}&&native.Form.Vat.MatchesNative(22d)&&
+                        native.Name==name&&native.Phone=="123"&&native.Email=="qa@example.invalid"&&
+                        native.Form.Address==address&&native.Form.InnKpp=="QA"&&native.Form.LegalFull==legal&&
+                        native.Form.SignerPost=="QA post"&&native.Form.SignerName=="QA signer"&&
+                        native.Form.Order.Value is (int or long)&&Convert.ToInt64(native.Form.Order.Value)==2&&native.Form.LogoDigest is null&&
+                        ReferenceEquals(list.SelectedItem,rows.Single(r=>r.Id==id))&&delete.IsEnabled&&
+                        !fields["Address"].IsReadOnly,"new exact generated company/readback differs");
+                    CheckNative(current,1,created);
+                    Console.WriteLine($"FINAL_QA_COMPANY_LIFECYCLE_CREATE generated_id={id} receipt=true journal=1");
+                    fields["Address"].Text=editedAddress;
+                    Need(save.IsEnabled&&!delete.IsEnabled,"dirty unused metadata did not admit Save");
+                    phase=3;Click(save);
+                    metadata=Capture<SqlCompanyMetadataCommand>(dialog,SqlCompanyMetadataCommand.FixtureKind,"company_metadata",id);
+                    var originalNative=created.NativeContacts!;
+                    var wanted=SqlCompanyContactCommand.WithForm(id,originalNative.Name,originalNative.Phone,originalNative.Email,
+                        originalNative.Form! with {Address=editedAddress});
+                    Need(metadata.Intent.OperationId!=creation.Intent.OperationId&&metadata.Original.Item==originalNative&&metadata.Desired==wanted,
+                        "actual metadata changed unrelated native requisites");
+                    return;
+                }
+                if(phase==3)
+                {
+                    var receipt=ReadReceipt(cs,nonce,metadata!.Intent);
+                    var current=Native(cs,nonce,cursor);
+                    edited=created! with {Address=editedAddress,NativeContacts=metadata.Desired};
+                    CheckNative(current,2,edited);
+                    Need(receipt.Changes.Single().Before.MatchesNative(SqlCompanyContactCommand.FullDigest(created.NativeContacts!))&&
+                        receipt.Changes.Single().After.MatchesNative(SqlCompanyContactCommand.FullDigest(metadata.Desired))&&
+                        fields["Address"].Text==editedAddress&&delete.IsEnabled&&ReferenceEquals(list.SelectedItem,rows.Single(r=>r.Id==id)),
+                        "native metadata receipt or selected new organization differs");
+                    Console.WriteLine("FINAL_QA_COMPANY_LIFECYCLE_METADATA exact_address=true receipt=true journal=2");
+                    phase=4;ConfirmDeletion(dialog,delete,false);return;
+                }
+                if(phase==4)
+                {
+                    CheckNative(Native(cs,nonce,cursor),2,edited);
+                    Need(delete.IsEnabled&&ReferenceEquals(list.SelectedItem,rows.Single(r=>r.Id==id)),
+                        "Cancel changed exact unused organization");
+                    phase=5;ConfirmDeletion(dialog,delete,true);
+                    deletion=Capture<SqlCompanyDeleteCommand>(dialog,SqlCompanyDeleteCommand.FixtureKind,"company_delete",id);
+                    Need(deletion.Original.Item==edited!.NativeContacts&&deletion.Intent.OperationId!=creation!.Intent.OperationId&&
+                        deletion.Intent.OperationId!=metadata!.Intent.OperationId,"delete did not freeze exact own generated row");
+                    return;
+                }
+                Need(phase==5&&rows.All(r=>r.Id!=id),"unexpected lifecycle terminal state");
+                var removed=ReadReceipt(cs,nonce,deletion!.Intent);
+                Need(removed.Changes.Single().Before.MatchesNative(SqlCompanyContactCommand.FullDigest(edited!.NativeContacts!))&&
+                    removed.Changes.Single().After.MatchesNative(null),"exact physical deletion receipt absent");
+                final=Native(cs,nonce,cursor);CheckNative(final,3,null);
+                Need(!File.Exists(guardPath),"forbidden global meta.rev");
+                phase=6;timer.Stop();
+                Click(RuntimeArchivedAttachmentMenuChecks.Descendants<Button>(dialog).Single(b=>Equals(b.Content,"\u0417\u0430\u043a\u0440\u044b\u0442\u044c")));
+            }
+            catch(Exception ex){timer.Stop();Console.Error.WriteLine(ex);Console.Error.Flush();Environment.Exit(1);}
+        };
+        timer.Start();
+        try{entry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,entry));}
+        finally{timer.Stop();menu.IsSubmenuOpen=false;}
+        Need(phase==6&&owner is not null&&final is not null&&!Application.Current.Windows.OfType<CompanyWindow>().Any(w=>w.Owner==shell),
+            "actual company lifecycle/clean close incomplete");
+        CheckNative(Native(cs,nonce,final!.Companies.Cursor),3,null);
+        Console.WriteLine("FINAL_QA_COMPANY_LIFECYCLE_RESULT create=true metadata=true deletion_cancel=true deletion=true durable_receipts=3 journal=0->1->2->3 generated_id_verified=true original_directory_restored=true signed_links_unchanged=true clean_close=true meta_rev=0 no_external_file_or_message=true no_invented_undo=true");
+        return 0;
+    }
+
 }
