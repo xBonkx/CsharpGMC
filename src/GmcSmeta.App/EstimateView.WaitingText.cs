@@ -1,3 +1,4 @@
+using GmcSmeta.Core.Db;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -9,10 +10,29 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    // Equal displayed percentages (including blank mixed headers) do not
+    // imply equal operands. Published maps are immutable across readbacks.
+    private sealed record WaitingMarkup(CostGroupKey? Key, ScopedCells? Numbers, ScopedFinancialBasis? Financial)
+    {
+        private SqlWriteValue? Value(long id,string field) =>
+            Numbers?.Numbers.GetValueOrDefault((id,field))?.Value ??
+            Financial?.Original.Graph.Cells.GetValueOrDefault(new(SqlWriteEntity.Position,id,field));
+
+        internal bool Matches(WaitingMarkup? other,IReadOnlyList<long> ids)
+        {
+            if(other is null || Key!=other.Key)return false;
+            if(ReferenceEquals(Numbers,other.Numbers) && ReferenceEquals(Financial,other.Financial))return true;
+            foreach(var id in ids)
+                if(Value(id,"work_cost")?.Equals(other.Value(id,"work_cost"))!=true ||
+                    Value(id,"work_sell")?.Equals(other.Value(id,"work_sell"))!=true)return false;
+            return true;
+        }
+    }
+
     // A denied BeginEdit has no editor to park. Keep text only, never a prepared
     // write. Re-enter the normal WPF route after the previous writer settles.
     private sealed record WaitingTarget(long Id, string Field, string Original, string Label,
-        IReadOnlyList<long>? Members=null, string? Unit=null, string? Mode=null)
+        IReadOnlyList<long>? Members=null, string? Unit=null, string? Mode=null, WaitingMarkup? Markup=null)
     {
         // Virtual IDs can be reused after regrouping. Freeze only on capture,
         // never allocate another member array per keystroke or timer tick.
@@ -20,7 +40,8 @@ public partial class EstimateView
 
         internal bool SameAddress(WaitingTarget? other) => other is not null && Id==other.Id && Field==other.Field &&
             Mode==other.Mode && Unit==other.Unit && (Members is null ? other.Members is null :
-                other.Members is not null && Members.SequenceEqual(other.Members));
+                other.Members is not null && Members.SequenceEqual(other.Members) &&
+                (Markup is null || Label==other.Label && Markup.Matches(other.Markup,Members)));
 
         internal bool Matches(WaitingTarget? other) => SameAddress(other) && Original==other!.Original;
     }
@@ -61,6 +82,13 @@ public partial class EstimateView
                 var key = ScopedMaterialsField(column.Header?.ToString() ?? "");
                 return key is "name" or "unit" or "qty" or "price" or "purchase_price" or "cost_note"
                     ? new(material.PositionId,key,ScopedMaterialsInput(material,key),material.Name) : null;
+            case SummaryRow { Kind:"pos" or "system", IsTransport:false, MemberIds.Length:>0 } rate
+                when grid==SummaryGrid && _visibleEstimateMode=="summary" && SummaryColumnKey(column)=="markup":
+                var selector=SummaryGroupKey(rate,_summaryMode);
+                if(selector is null && (rate.Kind!="pos" || rate.MemberIds is not [var id] || id!=rate.PositionId))
+                    return null;
+                return new(rate.PositionId,"markup",SummaryInlineText(rate,"markup")!,rate.Name,
+                    rate.MemberIds,rate.Unit,_summaryMode,new(selector,_scopedSummaryNumbers,_scopedSummaryFinancial));
             case SummaryRow { PositionId:>0, IsPositionRow:true, IsMerged:false, IsTransport:false } summary
                 when grid == SummaryGrid && _visibleEstimateMode=="summary":
                 var code = SummaryColumnKey(column);

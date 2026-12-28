@@ -2,6 +2,10 @@
 
 Это диагностический тест, не релиз и не разрешение ослаблять защиту совместных изменений. Нельзя запускать на рабочей БД. Брать свежий main, существующую восстановленную локальную копию SQL с установленным штатным S-01 runtime и КП с ≥2500 позиций. Прогон меняет данные копии; для повторяемости восстанавливать исходную копию. Сохранять отдельные логи каждого прохода; не повторять неизвестный COMMIT.
 
+### 29.12 · №01.4 · #11 · Наценка СМР в Сводной
+
+В исходниках. EstimateView.WaitingText.cs исключал markup из WaitingCell. Теперь используются BeginWaitingText, Freeze, ForwardFollowing и PreserveComplexCostDraft, SummaryGroupKey из EstimateView.CostSummary.GroupWorkQueue.cs и SummaryInlineText из EstimateView.CostSummary.cs. Для процента добавлена сверка исходных work_cost и work_sell по каждому ID. Разбор SummaryMarkupInput.Parse и запись остаются в штатном редакторе.
+
 ### 29.12 · №01.4.02 · Быстрый ввод наименования при группировке
 
 В исходниках. В GridEditInteraction.BeginOnTyping уже есть повторный ввод через EstimateView.WaitingText.cs (BeginWaitingText, ForwardFollowing) и PreserveComplexCostDraft. WaitingCell теперь распознаёт и групповые наименования КП, Материалов и Сводной, включая ожидание отдельной команды без серии. [Проверка адреса](DEVELOPMENT_PATTERNS.md#waiting-input-2812). Запись остаётся через CanEditIdentityCell, MaterialsEstimateLabel и SummaryGroupIdentity.
