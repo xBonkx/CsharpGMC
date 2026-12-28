@@ -108,10 +108,22 @@ internal static class RuntimeGuidLetterMetadataChecks
                     """,conn,tx);
                 Need(Convert.ToInt32(company.ExecuteScalar())==1,"synthetic company picker postimage mismatch");
             }
+            bool scanPreview=header&&RuntimeGuidLetterHeaderUIChecks.ScanPreviewHistory;
             for(int i=0;i<Files.Length;i++)
-                letter.Files.Add(new LetterAttachment{Id=Files[i],Title=i==0?"  A  ":i==1?"B":"C",
+            {
+                var file=new LetterAttachment{Id=Files[i],Title=i==0?"  A  ":i==1?"B":"C",
                     Path="files/"+Files[i].ToString("N")+".pdf",Pages=i+1,
-                    Sha256=open?RuntimeGuidLetterOpenReadOnlyChecks.ExpectedHashes[i]:new string("ABC"[i],64),Included=i!=1});
+                    Sha256=open?RuntimeGuidLetterOpenReadOnlyChecks.ExpectedHashes[i]:new string("ABC"[i],64),Included=i!=1};
+                if(scanPreview&&i<2)
+                {
+                    file.Kind="Скан письма";file.Pages=1;file.Sha256=RuntimeGuidLetterHeaderUIChecks.ScanPreviewHashes[i];
+                    using var held=GmcSmeta.App.LettersArchive.OpenExistingVerifiedAttachment(RuntimeGuidLetterHeaderUIChecks.ScanPreviewArchive,file);
+                    // The pinned local synthetic input is a real one-page PDF.
+                    using var pdf=PdfSharp.Pdf.IO.PdfReader.Open(held.RequireCurrent(RuntimeGuidLetterHeaderUIChecks.ScanPreviewArchive,file),PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
+                    Need(pdf.PageCount==1,"synthetic scan PDF page count mismatch");
+                }
+                letter.Files.Add(file);
+            }
             LettersRules.Validate(letter);
             string raw=Json(letter);DateTime day=LettersRules.ParseDate(letter.Date);
             int revision=historyOnly?4:1;

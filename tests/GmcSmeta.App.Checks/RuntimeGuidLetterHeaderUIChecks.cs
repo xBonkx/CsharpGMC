@@ -39,6 +39,13 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     private static readonly Guid HeaderFieldsDatabaseId=Guid.Parse("9b81c8df-26dc-4df0-ba38-1242af39ed76");
     private const string PreviewDatabase="GmcSmetaPilot_Test_Dot_LetterGuidTextPreview_20261228";
     private static readonly Guid PreviewDatabaseId=Guid.Parse("8538784f-a509-4db1-8dfc-362228850b9a");
+    private const string ScanPreviewDatabase="GmcSmetaPilot_Test_Dot_LetterGuidScanPreview_20261228";
+    private static readonly Guid ScanPreviewDatabaseId=Guid.Parse("d78d88fe-d10e-4ae0-b25e-f6ee04a85066");
+    internal const string ScanPreviewFixtureRoot=@"D:\GMC-S01-Dot-Cache-20261226\letter-scan-preview-fixture-2812p";
+    internal const string ScanPreviewArchive=ScanPreviewFixtureRoot+@"\archive";
+    internal static readonly string[] ScanPreviewHashes=["9af15b0c74f80832754b45decf4e0fef926ce1c9090dd40990d07e2e16f9cf00",
+        "4e7a0e447752a182555d19ffa1be1e3ce45f1b4642c1c5207de05a288093b135",new string('C',64)];
+    internal static bool ScanPreviewHistory=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_SCAN_PREVIEW")=="1";
     internal static bool PreviewHistory=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_TEXT_PREVIEW")=="1";
     internal static bool HeaderFieldsHistory=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_HEADER_FIELDS_HISTORY")=="1";
     internal static bool ThreeHistory=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_THREE_HISTORY")=="1";
@@ -46,16 +53,17 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     internal static bool MixedNumbering=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_MIXED_NUMBERING")=="1";
     internal static bool HistoryChain=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_HISTORY_CHAIN")=="1";
     internal static bool CompanyPicker=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_COMPANY_PICKER")=="1";
-    private static (string Name,Guid Id) SelectedFixture=>(HistoryChain,CompanyPicker,MixedNumbering,BodyHistory,ThreeHistory,HeaderFieldsHistory,PreviewHistory) switch
+    private static (string Name,Guid Id) SelectedFixture=>(HistoryChain,CompanyPicker,MixedNumbering,BodyHistory,ThreeHistory,HeaderFieldsHistory,PreviewHistory,ScanPreviewHistory) switch
     {
-        (true,false,false,false,false,false,false)=>(HistoryDatabase,HistoryDatabaseId),
-        (false,true,false,false,false,false,false)=>(CompanyDatabase,CompanyDatabaseId),
-        (false,false,true,false,false,false,false)=>(MixedDatabase,MixedDatabaseId),
-        (false,false,false,true,false,false,false)=>(BodyDatabase,BodyDatabaseId),
-        (false,false,false,false,true,false,false)=>(ThreeDatabase,ThreeDatabaseId),
-        (false,false,false,false,false,true,false)=>(HeaderFieldsDatabase,HeaderFieldsDatabaseId),
-        (false,false,false,false,false,false,true)=>(PreviewDatabase,PreviewDatabaseId),
-        (false,false,false,false,false,false,false)=>(Database,DatabaseId),
+        (true,false,false,false,false,false,false,false)=>(HistoryDatabase,HistoryDatabaseId),
+        (false,true,false,false,false,false,false,false)=>(CompanyDatabase,CompanyDatabaseId),
+        (false,false,true,false,false,false,false,false)=>(MixedDatabase,MixedDatabaseId),
+        (false,false,false,true,false,false,false,false)=>(BodyDatabase,BodyDatabaseId),
+        (false,false,false,false,true,false,false,false)=>(ThreeDatabase,ThreeDatabaseId),
+        (false,false,false,false,false,true,false,false)=>(HeaderFieldsDatabase,HeaderFieldsDatabaseId),
+        (false,false,false,false,false,false,true,false)=>(PreviewDatabase,PreviewDatabaseId),
+        (false,false,false,false,false,false,false,true)=>(ScanPreviewDatabase,ScanPreviewDatabaseId),
+        (false,false,false,false,false,false,false,false)=>(Database,DatabaseId),
         _=>throw new InvalidOperationException("Select precisely one exact GUID letter fixture.")
     };
     internal static string SelectedDatabase=>SelectedFixture.Name;
@@ -231,10 +239,10 @@ internal static class RuntimeGuidLetterHeaderUIChecks
         var originalRoot=Environment.GetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT");
         try
         {
-            bool chainMode=HistoryChain,companyMode=CompanyPicker,mixedMode=MixedNumbering,bodyMode=BodyHistory,threeMode=ThreeHistory,headerFieldsMode=HeaderFieldsHistory,previewMode=PreviewHistory;
-            string absentArchive=chainMode?HistoryAbsentArchive:companyMode?CompanyAbsentArchive:mixedMode?MixedAbsentArchive:bodyMode?BodyAbsentArchive:threeMode?ThreeAbsentArchive:headerFieldsMode?HeaderFieldsAbsentArchive:previewMode?PreviewAbsentArchive:AbsentArchive;
+            bool chainMode=HistoryChain,companyMode=CompanyPicker,mixedMode=MixedNumbering,bodyMode=BodyHistory,threeMode=ThreeHistory,headerFieldsMode=HeaderFieldsHistory,previewMode=PreviewHistory,scanPreviewMode=ScanPreviewHistory;
+            string absentArchive=chainMode?HistoryAbsentArchive:companyMode?CompanyAbsentArchive:mixedMode?MixedAbsentArchive:bodyMode?BodyAbsentArchive:threeMode?ThreeAbsentArchive:headerFieldsMode?HeaderFieldsAbsentArchive:previewMode?PreviewAbsentArchive:scanPreviewMode?ScanPreviewArchive:AbsentArchive;
             Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==SelectedDatabaseId&&
-                !Directory.Exists(absentArchive),"only the exact empty synthetic header fixture and absent private archive");
+                (scanPreviewMode?Directory.Exists(absentArchive)&&!Directory.Exists(Path.Combine(absentArchive,"exports")):!Directory.Exists(absentArchive)),"only the exact synthetic header fixture and reviewed private archive");
             Environment.SetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT",absentArchive);
             string cs=Env("GMC_SMETA_SQL_CONNECTION"),deployment=Env("GMC_COST_DEPLOYMENT");Guid epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
             Need(Guid.TryParseExact(deployment,"N",out _)&&epoch!=Guid.Empty,"actual installed gen2 identities required");
@@ -260,7 +268,7 @@ internal static class RuntimeGuidLetterHeaderUIChecks
             Need(known.Count==0&&basis.Key.Revision==1&&seed.Revision==1&&seed.Sent is null&&seed.Releases.Count==0&&
                 seed.Number=="S01-GUID-HEADER-25122026"&&seed.Date=="25.12.2026"&&!seed.NumberAuto&&
                 seed.Subject=="S01 synthetic header only"&&seed.Body=="S01 QA body"&&
-                seed.Files.Select(f=>f.Id).SequenceEqual(Files)&&seed.Files.Select(f=>f.Sha256).SequenceEqual([new string('A',64),new string('B',64),new string('C',64)]),
+                seed.Files.Select(f=>f.Id).SequenceEqual(Files)&&seed.Files.Select(f=>f.Sha256).SequenceEqual(scanPreviewMode?ScanPreviewHashes:[new string('A',64),new string('B',64),new string('C',64)]),
                 "requires pristine bound header fixture, never replay");
             var sessions=new Dictionary<LetterEditorWindow,Guid>();int operations=0;
             LetterDocument FromRaw(string raw)=>JsonSerializer.Deserialize<LetterDocument>(raw,LettersRules.Json)
@@ -316,7 +324,7 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                 Need(Named<Button>(editor,"SaveButton").IsVisible&&Named<Button>(editor,"NumberButton").IsVisible&&
                     !Named<TextBox>(editor,"NumberBox").IsReadOnly&&!Named<TextBox>(editor,"DateBox").IsReadOnly&&
                     !Undo(editor).IsEnabled&&!Redo(editor).IsEnabled&&Named<Button>(editor,"SendButton").Visibility==Visibility.Collapsed&&
-                    Named<Button>(editor,"FileOpenButton").Visibility==Visibility.Collapsed,"actual scoped header, own history, or restricted storage unavailable");
+                    Named<Button>(editor,"FileOpenButton").Visibility==(scanPreviewMode?Visibility.Visible:Visibility.Collapsed),"actual scoped header, own history, or restricted storage unavailable");
                 VisibleExact(editor,current);return editor;
             }
             void CloseEditor(LetterEditorWindow editor,string label)
@@ -378,6 +386,57 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                 Need(basis.Raw==original,label+" did not restore exact raw bytes");
             }
 
+            if(scanPreviewMode)
+            {
+                var company=ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false);
+                var temp=Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+                Need(temp==Path.Combine(ScanPreviewFixtureRoot,"temp")&&Directory.Exists(temp)&&
+                    !Directory.EnumerateDirectories(temp,"gmc-letter-preview-*").Any(),"exact private preview temp root required");
+                var archive=LettersArchive.RequireExistingOpenRoot(ScanPreviewArchive);
+                var originals=seed.Files.Take(2).Select(f=>Path.Combine(archive,f.Path.Replace('/',Path.DirectorySeparatorChar))).ToArray();
+                Need(seed.Files.Take(2).All(f=>f.Kind=="Скан письма"&&f.Pages==1)&&seed.Files[2].Kind=="Приложение"&&
+                    !File.Exists(Path.Combine(archive,seed.Files[2].Path.Replace('/',Path.DirectorySeparatorChar))),"exact synthetic scan cohort / absent non-scan attachment required");
+                void OriginalProof()
+                {
+                    Need(originals.Select(p=>Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(p))).ToLowerInvariant()).SequenceEqual(ScanPreviewHashes.Take(2))&&
+                        Directory.EnumerateFiles(Path.Combine(archive,"files")).Order(StringComparer.OrdinalIgnoreCase).SequenceEqual(originals.Order(StringComparer.OrdinalIgnoreCase))&&
+                        !Directory.Exists(Path.Combine(archive,"exports"))&&ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false)==company,"preview altered original bytes, archive membership or owner");
+                }
+                OriginalProof();var editor=OpenEditor(basis);var preview=Named<Button>(editor,"PreviewButton");
+                var scan=Named<CheckBox>(editor,"ScanMode");var toggle=(IToggleProvider)new CheckBoxAutomationPeer(scan).GetPattern(PatternInterface.Toggle)!;
+                toggle.Toggle();Program.PumpUntil(()=>scan.IsChecked==true&&preview.IsEnabled,"real scan preview controls and originals ready");
+                Need(known.SetEquals(JournalIds(cs,lease.Nonce)),"scan checkbox wrote before protected preview");
+                var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string PrepareWithoutViewer()
+                {
+                    Need(preview.IsEnabled&&preview.IsVisible,"actual scan preview button not admitted");string? path=null;
+                    var run=typeof(LetterEditorWindow).GetMethod("RunAsync",Members)!;
+                    var task=(Task)run.Invoke(editor,[(Func<Task>)(async()=>{path=await editor.PrepareScopedPreviewAsync();}),false,false])!;
+                    Program.PumpUntil(()=>task.IsCompleted,"shared actual held scan preview and typed Save");task.GetAwaiter().GetResult();
+                    return path??throw new InvalidOperationException("Actual scan preview did not publish its local PDF");
+                }
+                void CheckPdf(string path)
+                {
+                    Need(paths.Add(path)&&File.Exists(path)&&Path.GetFileName(path)=="preview.pdf"&&Path.GetDirectoryName(Path.GetDirectoryName(path))==temp&&
+                        GmcSmeta.Core.Demo.DemoMode.IsUnredirectedProfilePath(temp,path)&&Directory.EnumerateFiles(Path.GetDirectoryName(path)!).Count()==1,"preview left copied originals or reused a path");
+                    using var pdf=PdfSharp.Pdf.IO.PdfReader.Open(path,PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
+                    Need(pdf.PageCount==2&&Math.Abs(pdf.Pages[0].Width.Point-420)<1&&Math.Abs(pdf.Pages[1].Width.Point-595)<1,"actual scan preview lost physical order/pages (including excluded scan)");
+                    OriginalProof();
+                }
+                var next=FromRaw(initialRaw);next.UseScan=true;string edited=Json(next);
+                string dirty="";ActionCheck(editor,"dirty_scan_preview",preview,edited,false,false,true,false,()=>dirty=PrepareWithoutViewer());CheckPdf(dirty);
+                string noOp="";InvokeAndWait(()=>noOp=PrepareWithoutViewer(),()=>!Busy(editor),"actual unchanged scan preview");
+                NoWrite(editor,"unchanged scan preview");CheckPdf(noOp);Need(Undo(editor).IsEnabled&&!Redo(editor).IsEnabled,"scan preview lost own Undo");
+                ActionCheck(editor,"scan_preview_undo",Undo(editor),initialRaw,true,false,false,true);
+                ActionCheck(editor,"scan_preview_redo",Redo(editor),edited,false,false,true,false);
+                string redo="";InvokeAndWait(()=>redo=PrepareWithoutViewer(),()=>!Busy(editor),"actual redone scan preview");NoWrite(editor,"redone scan preview");CheckPdf(redo);
+                ActionCheck(editor,"scan_preview_restore",Undo(editor),initialRaw,true,false,false,true);
+                CloseEditor(editor,"exact scan preview history restore");OriginalProof();
+                Need(operations==4&&known.Count==4&&basis.Key.Revision==5&&basis.History.Count==5&&basis.Raw==initialRaw&&sessions.Count==1&&paths.Count==3&&
+                    known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor)),"exact scan preview journal/history restore required");
+                Console.WriteLine("GUID_LETTER_SCAN_PREVIEW_RESULT real_button_admission=true shared_held_prepare_render=true actual_pdfs=3 ordered_pages=2 no_op_zero_writes=true dirty_typed_save=true native_operations=4 history=5 own_sessions=1 exact_restore=true unchanged_originals=true unrelated_attachment_absent=true release_send_absent=true viewer_shell_not_executed=true");
+                return 0;
+            }
             if(previewMode)
             {
                 var company=ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false);
