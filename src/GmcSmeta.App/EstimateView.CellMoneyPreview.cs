@@ -438,7 +438,8 @@ public partial class EstimateView
         ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
         !_serverConflict && _saveError is null && !_detached;
 
-    private void TrackGroupMoneyEdit(IReadOnlyCollection<long> ids, string field, string input, EstimateDocument? preparedMoney = null, bool bulk = false, SqlPurchasePriceKeyCommand? command=null,bool strictPrepared=false)
+    private void TrackGroupMoneyEdit(IReadOnlyCollection<long> ids, string field, string input, EstimateDocument? preparedMoney = null, bool bulk = false, SqlPurchasePriceKeyCommand? command=null,bool strictPrepared=false,
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation? financialReservation=null)
     {
         if (_estimate is null || !EstimateEditPreview.AffectsMoney(field)) return;
         try
@@ -447,7 +448,13 @@ public partial class EstimateView
             if (bulk && preparedMoney is not null && _cellMoneyEdits.Count == 0) _bulkMoneyBasis = preparedMoney;
             else if (ids.Count <= 10_000 - _cellMoneyEdits.Count)
             {
-                if(command?.PreparedEstimatePreviewEdits(field,input) is {} edits)
+                if(financialReservation is {} root)
+                {
+                    if(command is null && ids.Count==1 && ids.Contains(root.Position) && root.Position is >0 and <=int.MaxValue && root.Field==field && root.Input==input)
+                        _cellMoneyEdits.Add(new((int)root.Position,field,input){FinancialReservation=root});
+                    else _cellMoneyUnknown=true;
+                }
+                else if(command?.PreparedEstimatePreviewEdits(field,input) is {} edits)
                 {
                     if(edits.Select(e=>(long)e.PositionId).Order().SequenceEqual(ids.Order()))_cellMoneyEdits.AddRange(edits);
                     else _cellMoneyUnknown=true;

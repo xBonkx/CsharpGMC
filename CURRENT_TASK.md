@@ -1,6 +1,6 @@
 # Текущая работа S‑01
 
-- 28.12 · [Группы и одиночные строки группировки](docs/S1_INPUT_BURST.md#live-group-ack-2812): actual b1445b9 group full ACK 7,47 с, 39 rejected editors; one shared exact company group sparse proof КП/Материалы/Сводная и true Same singleton FinancialRoot. 13/28 остаются открыты; live после свежей сборки отдельно. Наименования реальные 51/75 vs24/84, no label full fallback.
+- 28.12 · [Группы и одиночные строки группировки](docs/S1_INPUT_BURST.md#live-group-ack-2812): actual b1445b9 group full ACK 7,47 с, 39 rejected editors; one shared exact company group sparse proof КП/Материалы/Сводная и true Same singleton FinancialRoot. Группа КП→независимая настоящая физическая позиция→следующий disjoint ввод использует единый GroupLane/FinancialRootSeries, общий exact ACK и повторно использует доказанные формулы. 13/28 остаются открыты; live после свежей сборки отдельно. Наименования реальные 51/75 vs24/84, no label full fallback.
 
 - 28.12 · [Ввод при сверке соседнего столбца](docs/DEVELOPMENT_PATTERNS.md#waiting-input-2812). Изолированная проверка трёх таблиц прошла. Прежние сбои Enter и двух проверок исходников см. CHANGELOG.
 - 28.12 · КП. [Устойчивые итоги и цвет кнопок при вводе](docs/DEVELOPMENT_PATTERNS.md#kp-input-2812). Проверено на изолированном WPF, без выпуска.

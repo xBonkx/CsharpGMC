@@ -20,8 +20,13 @@ public partial class EstimateView
             group.Identity.Owner!=parent.Original.Identity || group.Identity.Owner.CompanyId is not >0 ||
             group.Identity.Nonce!=_scopedReadNonce || burst.Nonce!=_scopedReadNonce || burst.Connection!=_sqlConnectionString ||
             !CompleteGroupWorkReceipts(burst) || read.Writes.Length!=burst.Accepted.Count ||
-            read.Writes.Any(w=>w.Adapter is not SqlPurchasePriceKeyCommand {IsIndependentSummaryMaterialPriceGroup:true,IsCompanyMaterialGroupSparseReadback:true} writer ||
-                writer.IndependentGroupOwner!=group.Identity.Owner) || _scopedFeedKinds is not {} kinds)return null;
+            // A company scalar-only lane is eligible only when it already
+            // owns this exact common group basis; the normal scalar path
+            // without a GroupLane remains unchanged.
+            !read.Writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryMaterialPriceGroup:true,IsCompanyMaterialGroupSparseReadback:true}) &&
+                !ReferenceEquals(lane.CompanyBasis,group.Basis) ||
+            read.Writes.Any(w=>!MaterialGroupRootAdapter(w.Adapter,w.Receipt,group.Identity,group.Mode,_scopedSession)) ||
+            _scopedFeedKinds is not {} kinds)return null;
         bool summary=group.Mode=="summary";
         var tab=summary?_scopedSummaryFinancial:_scopedMaterialsFinancial;
         var cursor=summary?_scopedSummaryCursor:_scopedMaterialsCursor;
@@ -36,7 +41,9 @@ public partial class EstimateView
         bool Owner()=>!_detached && connection==_sqlConnectionString && nonce==_scopedReadNonce && session==_scopedSession &&
             contract==_contractId && !_serverConflict && _scopedUnresolved is null &&
             !burst.Running && burst.Accepted.Count==read.Writes.Length && burst.Next==read.Writes.Length && burst.Pending.Count==0;
-        return summary?CaptureAddressedSummaryRead(parent,read,floor,session,Owner,groupOnly:true):
+        bool work=summary && read.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand scalar &&
+            scalar.OwnFinancialRootValue(w.Receipt,session) is {Target.Field:"work_cost" or "work_sell"});
+        return summary?CaptureAddressedSummaryRead(parent,read,floor,session,Owner,financialWork:work,groupOnly:true):
             CaptureAddressedMaterialsRead(parent,read,session,Owner,groupOnly:true);
     }
 }

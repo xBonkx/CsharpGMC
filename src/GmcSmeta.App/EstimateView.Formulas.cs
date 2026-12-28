@@ -142,7 +142,7 @@ public partial class EstimateView
                 ? owner.Row.IsGroup
                     ? origin.Ids.Length<2 || origin.Ids.Length>SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers || origin.Ids.Any(memberId=>memberId<=0) ||
                         Field(origin.Column) is not ("price" or "purchase_price")
-                    : origin.Ids.Length!=1 || origin.Ids[0]<=0 || Field(origin.Column) is not ("qty" or "price" or "purchase_price")
+                    : origin.Ids.Length!=1 || origin.Ids[0]<=0 || Field(origin.Column) is not ("qty" or "price" or "purchase_price" or "work_price")
                 : origin.Ids is not [var singleId] || singleId<=0 || Field(origin.Column) is not ("qty" or "price" or "work_price")))return false;
         if(raw==origin.HandedOffInput || origin.HandedOffInput is null && origin.PreserveUntouched && raw==origin.InitialInput)return true;
         return PreserveComplexCostDraft(origin.Ids,Field(origin.Column)!,raw,origin.DirectLabel??"Позиция",origin.RecoveredInput,
@@ -152,7 +152,7 @@ public partial class EstimateView
     private bool? CaptureEstimateGroupFifoOpening(EditableEstimateRow row,DataGridColumn column,string? field)
     {
         if(field is null)return null;
-        var company=_doc.CompanyId is not null?CompanyEstimateGroupNative(row,field):null;
+        var company=_doc.CompanyId is not null?(row.IsGroup?CompanyEstimateGroupNative(row,field):CompanyEstimateGroupScalarNative(row,field)):null;
         if(_doc.CompanyId is not null ? company is null : !EstimateGroupFifoEditorReady(row,field))return null;
         if(_estimate is not {} document || _doc.CompanyId is null && _scopedCells is null || _scopedEstimateIdentity is not {} identity ||
             _scopedCursor is not {} cursor || _scopedReadNonce is not {} nonce)return false;

@@ -188,14 +188,15 @@ internal sealed partial class SqlFinancialGraphCommand
 
     private static bool OwnPage(SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor currentCursor,
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,IReadOnlyList<SqlWriteReceipt>? window=null,IReadOnlyList<SqlWriteReceipt>? materialNotes=null,IReadOnlyList<SqlWriteReceipt>? identityTexts=null,
-        bool sameRootIdentityPair=false,IReadOnlyList<SqlWriteReceipt>? estimateColors=null)=>
+        bool sameRootIdentityPair=false,IReadOnlyList<SqlWriteReceipt>? estimateColors=null,
+        IReadOnlyList<(SqlPurchasePriceKeyCommand Command,SqlWriteReceipt Receipt)>? materialGroups=null)=>
         currentCursor.Version==page.Cursor.Version && currentCursor.IsCompletedContinuationOf(page.Cursor) &&
         page.ProvesCellWrites(floor,window??writes.Select(w=>w.Receipt).ToArray(),exactFifo:true,
             ownedQtyMaps:writes.Where(w=>w.Command.addressedFinancialRoot?.Field=="qty")
                 .Select(w=>new SqlWriteTarget(SqlWriteEntity.Position,w.Command.addressedFinancialRoot!.Position,"formulas")).ToHashSet(),
             ownedRateFormulaReceipts:writes.Where(w=>w.Command.OwnsFinancialRateKey).Select(w=>(w.Command.Intent,w.Receipt)).ToArray(),
             ownedMaterialNoteReceipts:materialNotes,ownedIdentityTextReceipts:identityTexts,sameRootIdentityPair:sameRootIdentityPair,
-            ownedEstimateColorReceipts:estimateColors);
+            ownedEstimateColorReceipts:estimateColors,ownedMaterialGroupReceipts:materialGroups);
 
     internal static SqlFinancialGraphOriginal? AfterOwnFinancialRootSeries(SqlFinancialGraphOriginal displayed,
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
@@ -573,7 +574,7 @@ internal sealed partial class SqlFinancialGraphCommand
     // disjoint addressed numeric chain may share the same actual receipt
     // window, but never a same-root or unverified intermediate postimage.
     // Reuse the existing native identity quantity/rate reducers.
-    private static SqlEstimateIdentityOriginal? AdvanceIdentityLabelNumbers(SqlEstimateIdentityOriginal identity,
+    private static SqlEstimateIdentityOriginal? AdvanceIdentityRootNumbers(SqlEstimateIdentityOriginal identity,
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> numbers,
         IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row> actualRows,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,Guid session)
     {
@@ -649,7 +650,7 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             if(!ExactFinancialRootChain(displayed,numbers,session,out var last) ||
                 !FinancialRootTerminalMatches(last,numericOperands) ||
-                AdvanceIdentityLabelNumbers(labelIdentity,numbers,actualRows,numericOperands,session) is not {} advanced)return null;
+                AdvanceIdentityRootNumbers(labelIdentity,numbers,actualRows,numericOperands,session) is not {} advanced)return null;
             numericGraph=last.ExpectedGraph;identity=advanced;
         }
         var graph=numericGraph;

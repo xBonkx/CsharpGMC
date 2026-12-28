@@ -94,12 +94,17 @@ public partial class EstimateView
         // An older non-FIFO worker may be preparing before it increments its
         // pending SQL count; never reserve ahead of that unadmitted operation.
         (_scopedCellBurst is not null || !_scopedWritePending && _scopedConfirmedReadback is null) &&
+        FinancialRootScalarNativeReady(id,basis,field) &&
+        CompanyRowAvailable(id,mode,addressed:false,financialRoot:FinancialRootCommandBasis(basis),financialField:field);
+
+    // Shared actual physical native role; the caller separately proves its
+    // own FIFO admission (ordinary root reservations or a proven group lane).
+    private bool FinancialRootScalarNativeReady(long id,ScopedFinancialBasis basis,string field)=>
         _scopedUnresolved is null && _scopedEstimateIdentity is {} identity && identity.Rows.TryGetValue(id,out var native) &&
         native is {Parent:null,StageSource:null,SourceOwner:null,Outside:false} &&
         !identity.HasChildren(id) && !SqlEstimateIdentityOriginal.Summary(native) &&
-        basis.FinancialRoots!.CanReserve(basis.Original,id,field) &&
-        SameFinancialRootNativeParent(basis,id,field is "work_cost" or "work_sell") &&
-        CompanyRowAvailable(id,mode,addressed:false,financialRoot:FinancialRootCommandBasis(basis),financialField:field);
+        basis.FinancialRoots?.CanReserve(basis.Original,id,field)==true &&
+        SameFinancialRootNativeParent(basis,id,field is "work_cost" or "work_sell");
 
     // Materials and its parent may be separate Snapshot transactions. A
     // matching watermark alone never substitutes a different native operand.
@@ -145,14 +150,18 @@ public partial class EstimateView
     private bool FinancialRootEditorReady(EditableEstimateRow row,string? field,out ScopedFinancialBasis? basis)
     {
         basis=_scopedEstimateFinancial;
-        if(field is not ("price" or "purchase_price" or "qty" or "work_price") || basis is null || _estimate is not {} document ||
+        return basis is not null && FinancialRootNumericDisplayReady(row,field,basis) && FinancialRootAvailable(row.Id,"estimate",basis,field!);
+    }
+
+    private bool FinancialRootNumericDisplayReady(EditableEstimateRow row,string? field,ScopedFinancialBasis basis)
+    {
+        if(field is not ("price" or "purchase_price" or "qty" or "work_price") || _estimate is not {} document ||
             field=="work_price" && document.SmrMode!="pos" ||
             row.IsGroup || row.IsSub || row.IsAreaSummary || row.IsVirtual || row.IsSystem || row.OutOfKp ||
             row.Source.ParentPositionId is not null || !FinancialRootNumericView(row) || !EstimateTablePanel.IsVisible ||
             !RowViewIndex.ByPositionId.TryGetValue(row.Id,out var displayed) || !ReferenceEquals(displayed,row) ||
             _scopedCells?.Numbers.ContainsKey((row.Id,field))==true ||
             field=="qty" && !NeedsIdentityQuantity(row.Id) ||
-            !FinancialRootAvailable(row.Id,"estimate",basis,field) ||
             !EstimateEditorPolicy.CellAllowed(field,row.IsVirtual,row.IsSystem,row.IsSub,row.IsGroup,
                 row.IsAreaSummary,document.Locked,document.SmrMode=="pos",document.BasisAllowed,_serverConflict,0))
             return false;

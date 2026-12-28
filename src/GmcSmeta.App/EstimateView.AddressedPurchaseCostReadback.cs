@@ -913,8 +913,15 @@ public partial class EstimateView
                         ? (proven.Nonce,next) : ((string,OrdinarySalePublication<CostSummaryRow>)?)null;
                 var (transfer,deferredTransfer)=RetainSummaryTransfer(old,projected,before.Identity,kinds,values.Values,token);
                 stage="summary_numeric_originals";
-                if(group is not null && (old.Numbers is not {} groupNumbers ||
-                    values.Keys.Any(t=>!groupNumbers.Numbers.ContainsKey((t.Id,t.Field)))))return Refused("group_number_roles");
+                // The actual group keeps each previously admitted private
+                // numeric role. A true disjoint physical financial root may
+                // instead own its native scalar solely in FinancialRoots;
+                // never manufacture a group-only numeric cell for that root.
+                if(group is not null && source.Readback.Writes.Any(w=>
+                    w.Adapter is SqlPurchasePriceKeyCommand {IsCompanyMaterialGroupSparseReadback:true} writer &&
+                    (old.Numbers is not {} groupNumbers ||
+                        writer.PositionIds.Any(id=>!groupNumbers.Numbers.ContainsKey((id,SqlPositionNumericPolicy.Column(writer.Field)))))))
+                    return Refused("group_number_roles");
                 var numbers=AdvanceNumbers(old.Numbers);
                 stage="summary_plan_operands";
                 var plans=AdvancePlans(old.Plans);

@@ -272,8 +272,15 @@ public static class EstimateEditPreview
         if(nativeLatest is not null && (drafts.Count!=0 || deletedDraftIds?.Count>0 || componentParents is not null || smrDiscount))return null;
         var preparedLatest=edits.Any(e=>e.PreparedNumber is not null)
             ? new Dictionary<(int,string),PreparedNumberMoney>() : null;
-        if(preparedLatest is not null && (nativeLatest is not null || componentParents is not null || smrDiscount))return null;
+        if(preparedLatest is not null && (componentParents is not null || smrDiscount))return null;
         var preparedIds=preparedLatest is null ? null : edits.Where(e=>e.PreparedNumber is not null).Select(e=>e.PositionId).ToHashSet();
+        // A proven ordinary group and an independent physical financial
+        // reservation can share the canonical display fold, not each other's
+        // raw witness. Only disjoint physical IDs with both real typed roles
+        // are admitted; neither parser supplies the other command's original.
+        if(nativeLatest is not null && preparedIds is not null &&
+            edits.Any(e=>e.FinancialReservation is not null?e.PreparedNumber is not null || preparedIds.Contains(e.PositionId):
+                e.PreparedNumber is null))return null;
         var rawTargets=edits.Any(edit=>edit.NativeChange is not null) ? new HashSet<(int,string)>() : null;
         if(rawTargets is not null && (nativeLatest is not null || preparedLatest is not null || smrDiscount || drafts.Count!=0))return null;
         var positions = new List<EstimateRow>();

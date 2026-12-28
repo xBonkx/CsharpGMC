@@ -317,18 +317,23 @@ public partial class EstimateView
             prior.Original.Identity!=identity.Owner||offer.Basis.Original.FixtureNonce!=nonce||prior.Original.FixtureNonce!=nonce||
             sparse.Document.ContractId!=contract||sparse.Document.Locked||sparse.Document.MoneyFromStages||offer.Basis.FinancialRoots is not {} writerRoots||
             prior.FinancialRoots is not {} parentRoots||sparse.Writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands||
-            sparse.Writes.Any(w=>w.Adapter is not SqlPurchasePriceKeyCommand n||!n.IsCompanyMaterialGroupSparseReadback||!(offer.Mode=="estimate"?n.IsCompanyEstimateMaterialGroup:n.IsIndependentSummaryMaterialPriceGroup)||n.IndependentGroupOwner!=identity.Owner))return Refused("owner");
+            sparse.Writes.Any(w=>!MaterialGroupRootAdapter(w.Adapter,w.Receipt,identity,offer.Mode,session)))return Refused("owner");
         try
         {
             var first=offer.Basis.Original;
-            var ids=sparse.Writes.SelectMany(w=>((SqlPurchasePriceKeyCommand)w.Adapter).PositionIds).Take(SqlWriteQueueMode.MaxPendingCommands+1).ToArray();
-            if(ids.Length is <2 or >SqlWriteQueueMode.MaxPendingCommands||ids.Distinct().Count()!=ids.Length)return Refused("members");
-            if(ReadFinancialRootNativePacket(conn,tx,contract,floor,sparse.Document,identity,prior,writerRoots,parentRoots,ids,false,"material_group",token) is not {} packet)return null;
+            var groups=sparse.Writes.Where(w=>w.Adapter is SqlPurchasePriceKeyCommand).ToArray();
+            var numbers=sparse.Writes.Where(w=>w.Adapter is SqlFinancialGraphCommand).Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray();
+            var effects=numbers.Length==0?new FinancialRootEffects(new(),new(),new(),new()):CaptureFinancialRootEffects(numbers,session,token);
+            if(effects is null||effects.Last.Count!=numbers.Length)return Refused("scalar_members");
+            var ids=groups.SelectMany(w=>((SqlPurchasePriceKeyCommand)w.Adapter).PositionIds).Concat(effects.Last.Keys).Take(SqlWriteQueueMode.MaxPendingCommands+1).ToArray();
+            if(ids.Length<(numbers.Length==0?2:1)||ids.Length>SqlWriteQueueMode.MaxPendingCommands||ids.Distinct().Count()!=ids.Length)return Refused("members");
+            if(ReadFinancialRootNativePacket(conn,tx,contract,floor,sparse.Document,identity,prior,writerRoots,parentRoots,ids,
+                effects.Values.Keys.Any(t=>IsFinancialPlanningField(t.Field)),"material_group",token) is not {} packet)return null;
             if(SqlFinancialGraphCommand.ReadOwnFinancialMaterialGroups(conn,tx,first,writerRoots,identity,sparse.Writes,packet.Rows,packet.Operands,
-                session,floor,page,cursor,token,parentOriginal:prior.Original,parentSeries:parentRoots) is not {} native)return Refused("native_proof");
+                session,floor,page,cursor,token,parentOriginal:prior.Original,parentSeries:parentRoots,allowNumbers:numbers.Length!=0) is not {} native)return Refused("native_proof");
             if(!native.Operations.SetEquals(sparse.Writes.Select(w=>w.Receipt.OperationId)))return Refused("operations");
-            var values=new Dictionary<SqlWriteTarget,SqlWriteAppliedChange>();
-            foreach(var (adapter,receipt) in sparse.Writes)
+            var values=new Dictionary<SqlWriteTarget,SqlWriteAppliedChange>(effects.Values);
+            foreach(var (adapter,receipt) in groups)
             {
                 var field=SqlPositionNumericPolicy.Column(((SqlPurchasePriceKeyCommand)adapter).Field);
                 foreach(var change in receipt.Changes.Where(c=>c.Target.Field==field))if(!values.TryAdd(change.Target,change))return Refused("duplicate_value");

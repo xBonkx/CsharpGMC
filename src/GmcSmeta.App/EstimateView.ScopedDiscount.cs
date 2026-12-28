@@ -543,7 +543,8 @@ public partial class EstimateView
             bool addressedNoteHistory=addressedNoteOnly && pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlSchema32NoteCommand noteHistory} ownNoteHistory &&
                 sparse?.Writes is [(var noteWrite,var addressedNoteReceipt)] && ReferenceEquals(noteWrite,noteHistory) && ReferenceEquals(addressedNoteReceipt,ownNoteHistory.Receipt);
             if(capturedCost is not null)StartupTrace.Mark($"addressed_cost_worker_{document is null}_{checkCells}_{pending is null}_{!checkpoint.HistoryLost}_{probeKinds is not null && enabled.SetEquals(probeKinds)}_{checkpoint.Window is not null}");
-            if (document is null && checkCells && (pending is null || addressedHistory || addressedNoteHistory) && sparse is {LinkedPriceSeries:null,FinancialRootOriginal:null} addressedRead && requiredDisplayed is {} floor &&
+            if (document is null && checkCells && (pending is null || addressedHistory || addressedNoteHistory) && sparse is {LinkedPriceSeries:null,FinancialRootOriginal:null} addressedRead &&
+                !(addressedRead.SummaryGroupWork && addressedRead.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand)) && requiredDisplayed is {} floor &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 (!addressedRead.Writes.Any(w=>w.Adapter is SqlSchema32NoteCommand) || enabled.Contains(SqlSchema32NoteCommand.CommandKind)) &&
                 checkpoint.Window is {} ap && TryReadOwnAddressedPurchaseSparse(conn,tx,nonce,_contractId,floor,ap,cursor,addressedRead,
@@ -568,7 +569,8 @@ public partial class EstimateView
                         identityCompany.OwnLiteralCompanyQuantity(companyReceipt,literalSession,displayedIdentity) is not null,
                     _=>false
                 });
-            if (document is null && checkCells && sparse is {LinkedPriceSeries:null,FinancialRootOriginal:null} && (companySingle || pending is null && (companyGraphs.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands || identityReceipts.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands)) && displayedIdentity is not null &&
+            if (document is null && checkCells && sparse is {LinkedPriceSeries:null,FinancialRootOriginal:null} companyRead &&
+                !(companyRead.SummaryGroupWork && companyRead.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand)) && (companySingle || pending is null && (companyGraphs.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands || identityReceipts.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands)) && displayedIdentity is not null &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 checkpoint.Window is { } companyPage)
             {
@@ -1340,6 +1342,14 @@ public partial class EstimateView
                     StartupTrace.Mark("estimate_scoped_financial_root_series_exact");
                 }
             }
+            if(sparse is {GroupSource:not null} groupAck && groupAck.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand))
+            {
+                if(financialGroupRead is {} mixedGroup && ReferenceEquals(companySparse,mixedGroup.Sparse) && ReferenceEquals(identityCells,mixedGroup.Native.Identity) &&
+                    financialBasis is {} groupTerminal && ReferenceEquals(groupTerminal.Original.Graph,mixedGroup.Native.ParentOriginal.Graph) &&
+                    ReferenceEquals(summaryGroupProof,mixedGroup.Proof) && MatchesFinancialRootTerminalReceipts(groupAck.Writes,companyGraphs) &&
+                    mixedGroup.Native.Operations.SetEquals(groupAck.Writes.Select(w=>w.Receipt.OperationId))) identityBurstProof=mixedGroup.Native.Operations;
+                else identityBurstProof=null;
+            }
             if (financialBasis is not null && ReferenceEquals(financialBasis.Cursor,cursor) &&
                 (OrdinarySalePublication<EstimateRow>.OpeningPublicationFor(document,cursor) ??
                     saleRead.Complete(tx,document,metadata,financialBasis.Original,cursor,ct)) is { } sales)
@@ -1430,6 +1440,36 @@ public partial class EstimateView
                             colorReceipts:noteWrites.Values.Any(w=>w.Command.IsDirectEstimateColor)?
                                 noteWrites.Values.Where(w=>w.Command.IsDirectEstimateColor).Select(w=>w.Receipt).ToArray():null);
                     if(identityBurstProof is not null)StartupTrace.Mark("estimate_scoped_financial_root_series_full_exact");
+                }
+                // A failed sparse projection must not discard an otherwise
+                // exact mixed own receipt. Reuse the same native verifier
+                // with the rows already loaded by this full Snapshot.
+                if(identityBurstProof is null && summaryGroupProof is null && cells is not null &&
+                    sparse is {GroupSource:{} offer} groupFull && groupFull.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand) &&
+                    displayedFinancial is {} mixedFullOpening && ReferenceEquals(mixedFullOpening.Cursor,fullFloor) &&
+                    mixedFullOpening.FinancialRoots is {} parentRoots && offer.Basis.FinancialRoots is {} writerRoots &&
+                    identityCells is {} mixedFullIdentity && mixedFullIdentity.Owner==offer.Identity.Owner &&
+                    fullRoot.Original.Identity==offer.Identity.Owner && ReferenceEquals(displayedIdentity,offer.Identity) &&
+                    fullRoot.FinancialRoots is {} currentRoots && checkpoint.Window is {} groupWindow &&
+                    probeKinds is not null && enabled.SetEquals(probeKinds) &&
+                    MatchesFinancialRootTerminalReceipts(groupFull.Writes,companyGraphs))
+                {
+                    var ids=groupFull.Writes.SelectMany(w=>w.Receipt.Changes).Select(c=>c.Target.Id)
+                        .Distinct().Take(SqlWriteQueueMode.MaxPendingCommands+1).ToArray();
+                    if(ids.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands &&
+                        ids.All(id=>mixedFullIdentity.Rows.ContainsKey(id)&&currentRoots.Operands.ContainsKey(id)) &&
+                        SqlFinancialGraphCommand.ReadOwnFinancialMaterialGroups(conn,tx,offer.Basis.Original,writerRoots,offer.Identity,
+                            groupFull.Writes,ids.ToDictionary(id=>id,id=>mixedFullIdentity.Rows[id]),
+                            ids.ToDictionary(id=>id,id=>currentRoots.Operands[id]),literalSession,fullFloor,groupWindow,cursor,ct,
+                            parentOriginal:mixedFullOpening.Original,parentSeries:parentRoots,allowNumbers:true) is {} exactGroup &&
+                        exactGroup.Operations.SetEquals(groupFull.Writes.Select(w=>w.Receipt.OperationId)) &&
+                        SqlLinkedFinancialGraph.Same(exactGroup.ParentOriginal.Graph,fullRoot.Original.Graph) &&
+                        ids.All(id=>Equals(exactGroup.Identity.Rows[id],mixedFullIdentity.Rows[id])))
+                    {
+                        summaryGroupProof=new(cursor,mixedFullIdentity.Owner,literalSession,nonce,groupFull.Writes,cells.Numbers);
+                        identityBurstProof=exactGroup.Operations;
+                        StartupTrace.Mark("estimate_scoped_material_group_mixed_full_exact");
+                    }
                 }
                 if(identityBurstProof is null && (sparse is null || checkpoint.Window is null) &&
                     fullWork is not null && displayedFinancial is {} parentWork &&

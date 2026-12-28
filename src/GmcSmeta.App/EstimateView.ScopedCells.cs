@@ -171,6 +171,23 @@ public partial class EstimateView
 
     private sealed record MaterialGroupSource(ScopedFinancialBasis Basis,SqlEstimateIdentityOriginal Identity,string Mode);
 
+    private static bool MaterialGroupRootAdapter(ISqlWriteAdapter adapter,SqlWriteReceipt receipt,
+        SqlEstimateIdentityOriginal identity,string mode,Guid session) => adapter switch
+    {
+        SqlPurchasePriceKeyCommand n => n.IsCompanyMaterialGroupSparseReadback &&
+            (mode=="estimate"?n.IsCompanyEstimateMaterialGroup:n.IsIndependentSummaryMaterialPriceGroup) &&
+            n.IndependentGroupOwner==identity.Owner && n.FixtureNonce==identity.Nonce,
+        SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} n => n.Original.Identity==identity.Owner &&
+            n.FixtureNonce==identity.Nonce && n.Intent.ProtocolEpoch==identity.Owner.ProtocolEpoch &&
+            n.OwnFinancialRootValue(receipt,session) is {Target.Field:var field} && (mode switch
+            {
+                "estimate"=>field is "price" or "purchase_price" or "qty" or "work_price",
+                "materials"=>field is "price" or "purchase_price" or "qty",
+                "summary"=>field is "price" or "purchase_price" or "qty" or "work_cost" or "work_sell",_=>false
+            }),
+        _=>false
+    };
+
     private sealed record ScalarStructure(SqlWriteFeedCursor Cursor, SqlEstimateIdentityOriginal Identity,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? Inserts)
     {
@@ -198,12 +215,12 @@ public partial class EstimateView
             lane.Mode==_visibleEstimateMode && _scopedCursor is {IsPartial:false} floor && ReferenceEquals(floor,_scopedIdentityCursor) &&
             _scopedEstimateIdentity is {EstimateCells:true,Owner.CompanyId:>0} groupedIdentity && groupedIdentity.Owner==_scopedStructureIdentity &&
             groupedIdentity.Nonce==_scopedReadNonce && ReferenceEquals(group.Cursor,floor) && read.Writes.Length==group.Accepted.Count &&
-            read.Writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand n && n.IsCompanyMaterialGroupSparseReadback && (lane.Mode=="estimate"?n.IsCompanyEstimateMaterialGroup:n.IsIndependentSummaryMaterialPriceGroup) &&
-                n.IndependentGroupOwner==groupedIdentity.Owner && n.FixtureNonce==groupedIdentity.Nonce))
+            read.Writes.Length>0 && read.Writes.All(w=>MaterialGroupRootAdapter(w.Adapter,w.Receipt,groupedIdentity,lane.Mode,_scopedSession)))
         {
             var basis=lane.Mode switch {"estimate"=>_scopedEstimateFinancial,"materials"=>_scopedMaterialsFinancial,"summary"=>_scopedSummaryFinancial,_=>null};
             var groupCursor=lane.Mode switch {"estimate"=>floor,"materials"=>_scopedMaterialsCursor,"summary"=>_scopedSummaryCursor,_=>null};
-            if(basis is {FinancialRoots:not null} && FinancialBasisCurrent(basis,groupCursor) && basis.Cursor.IsSameCompletedCheckpoint(floor) &&
+            if(basis is {FinancialRoots:not null} && (lane.CompanyBasis is null || ReferenceEquals(basis,lane.CompanyBasis)) &&
+                FinancialBasisCurrent(basis,groupCursor) && basis.Cursor.IsSameCompletedCheckpoint(floor) &&
                 basis.Original.Identity==groupedIdentity.Owner && basis.Original.FixtureNonce==groupedIdentity.Nonce)
                 return read with {GroupSource=new(basis,groupedIdentity,lane.Mode)};
         }
@@ -279,7 +296,7 @@ public partial class EstimateView
         if(burst.GroupLane is {} groupLane)
             return CompleteGroupWorkReceipts(burst) || refusedPrefix
                 ? new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray(),SummaryGroupWork:true,
-                    MaterialsScalarGroupWork:groupLane.Mode=="materials" && groupLane.Reservations.Take(burst.Accepted.Count).Any(r=>r.Key is null)) : null;
+                    MaterialsScalarGroupWork:groupLane.Mode=="materials" && groupLane.Reservations.Take(burst.Accepted.Count).Any(r=>r.Key is null && r.Prepared?.Adapter is not SqlFinancialGraphCommand {IsAddressedFinancialRoot:true})) : null;
         if (burst.MixedArticleRead is {} mixed && burst.TotalsBasis is { MixedFinancial:{HasExactClientBasis:true} } read &&
             ReferenceEquals(read,mixed) && ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(burst.ParentTotalsCells,cells) &&
             burst.Accepted.Count is >=2 and <=SqlTotalsArticlePolicy.MaxMixedSeries && (burst.Accepted.Count==2 || burst.FooterMixed is null) &&
@@ -3137,6 +3154,9 @@ public partial class EstimateView
             }
             StartupTrace.LiveMark("live_ui_estimate_group_company_fallback");
         }
+        if(!row.IsGroup && _doc.CompanyId is >0 && _scopedCellBurst?.GroupLane is {Mode:"estimate"} &&
+            TryQueueCompanyEstimateGroupScalar(row,field,input,nonce,()=>ownerBeforeAdmission?.Invoke()!=false &&
+                financialEditorCurrent?.Invoke()!=false,directEditorAccepted) is bool companyScalar)return companyScalar;
         if(row.IsGroup && _doc.CompanyId is null && _scopedCellBurst is not null && EstimateGroupFifoEditorReady(row,field) && _scopedCells is {} groupFifoCells)
         {
             if(EstimateEditorPolicy.IsMixedPricePlaceholder(true,field,input))return true;

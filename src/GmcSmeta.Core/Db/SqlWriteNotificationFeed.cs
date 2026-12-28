@@ -216,13 +216,25 @@ public sealed record SqlWriteFeedPage
         HashSet<SqlWriteReceipt>? nativeGroups=null;
         if(ownedMaterialGroupReceipts is not null)
         {
-            if(!exactFifo || articles is not null || singleMaterialNote || typedText is not null || rateMaps is not null ||
-                ownedQtyMaps is not null || ownedPriceMaps is not null || ownedWorkPriceMaps is not null ||
-                ownedMaterialGroupReceipts.Count!=receipts.Count)return false;
-            nativeGroups=new();
+            if(!exactFifo || articles is not null || singleMaterialNote || typedText is not null ||
+                ownedPriceMaps is not null || ownedWorkPriceMaps is not null ||
+                ownedMaterialGroupReceipts.Count is <1 || ownedMaterialGroupReceipts.Count>receipts.Count)return false;
+            nativeGroups=new();var roots=new HashSet<long>();
             foreach(var (group,receipt) in ownedMaterialGroupReceipts)
                 if(!group.MatchesCompanyMaterialGroupSparseReceipt(receipt,receipts[0].ClientSessionId) ||
-                    !receipts.Contains(receipt) || !nativeGroups.Add(receipt))return false;
+                    !receipts.Contains(receipt) || !nativeGroups.Add(receipt) || group.PositionIds.Any(id=>!roots.Add(id)))return false;
+            // Mixed numeric roots have their independent actual scalar chain
+            // proved by the caller. Even the feed must exclude a second
+            // writer of any member and all unrelated note/identity receipts.
+            foreach(var scalar in receipts.Where(r=>!nativeGroups.Contains(r)))
+            {
+                if(scalar.ClientSessionId!=receipts[0].ClientSessionId || scalar.GeneratedIdentity is not null ||
+                    scalar.Changes.Count is <1 or >2 || scalar.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position ||
+                        c.Target.Id!=scalar.Changes[0].Target.Id) || !roots.Add(scalar.Changes[0].Target.Id))return false;
+                if(scalar.Changes.Count==1 ? scalar.Changes[0].Target.Field is not ("work_cost" or "work_sell") :
+                    scalar.Changes.Count(c=>c.Target.Field=="formulas")!=1 ||
+                    scalar.Changes.Count(c=>c.Target.Field is "qty" or "price" or "purchase_price" or "work_price")!=1)return false;
+            }
         }
         bool AcceptedTarget(SqlWriteTarget t,SqlWriteReceipt receipt) => articles is not null
             ? t.Entity == SqlWriteEntity.Contract // one exact distinct field per direct FIFO receipt
