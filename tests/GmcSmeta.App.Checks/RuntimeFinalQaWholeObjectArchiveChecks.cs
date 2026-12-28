@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
@@ -23,7 +24,9 @@ internal static class RuntimeFinalQaWholeObjectArchiveChecks
     private static readonly Guid DatabaseGuid=Guid.Parse("5755bdcc-47bc-4188-ada4-fb2ebf7de224"),Epoch=Guid.Parse("b5aeba59-b54e-46fe-b48d-c7bef309dd78");
     private const int Owner=6,Kp=8,Main=31;private const long Legal=6;
     internal static string ManifestPath=>Path.Combine(Root,"approved-target.json");
-    private static string Marker=>Path.Combine(Root,"whole-object-archive-attempt.json");
+    private const string YearRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812ab-archive-year-qa",YearDatabase="GmcSmetaPilot_TxMeasure_20261228ArchiveYearU",YearDeployment="a9e69e5c271c4c779189fc1b3df69640";
+    private static readonly Guid YearGuid=Guid.Parse("c481434b-5fab-4d62-9616-f1cf7db283bc"),YearEpoch=Guid.Parse("ba902925-bd6f-4ad5-93ef-3d15c6ab3e0d");
+    internal static string YearManifestPath=>Path.Combine(YearRoot,"approved-target.json");
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
     private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("WHOLE_OBJECT_ARCHIVE: "+why);}
     private static object? F(object? target,string key)=>target?.GetType().GetField(key,Members)?.GetValue(target)??target?.GetType().GetProperty(key,Members)?.GetValue(target);
@@ -82,28 +85,31 @@ internal static class RuntimeFinalQaWholeObjectArchiveChecks
     }
     internal static int Run(string manifestPath)
     {
+        bool yearCase=Path.GetFullPath(manifestPath)==YearManifestPath;
+        var root=yearCase?YearRoot:Root;var database=yearCase?YearDatabase:Database;var deployment=yearCase?YearDeployment:Deployment;var guid=yearCase?YearGuid:DatabaseGuid;var epoch=yearCase?YearEpoch:Epoch;
+        var markerPath=Path.Combine(root,yearCase?"archive-year-attempt.json":"whole-object-archive-attempt.json");
         Application? app=null;MainWindow? main=null;string phase="preflight";var oldProfile=EstimateUiSettings.CheckProfileDirectory;
         using var watchdog=new System.Threading.Timer(_=>{Console.Error.WriteLine("WHOLE_OBJECT_ARCHIVE timeout phase="+phase+"; never replay consumed fixture");Console.Error.Flush();Environment.Exit(1);},null,TimeSpan.FromSeconds(145),Timeout.InfiniteTimeSpan);
         try
         {
-            Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Environment.MachineName==Server&&Path.GetFullPath(manifestPath)==ManifestPath&&!File.Exists(Marker),"exact pristine isolated T required");
+            Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Environment.MachineName==Server&&Path.GetFullPath(manifestPath)==(yearCase?YearManifestPath:ManifestPath)&&!File.Exists(markerPath),"exact pristine isolated T required");
             string Text(JsonElement x,string name)=>x.GetProperty(name).GetString()??"";
             using var manifest=JsonDocument.Parse(File.ReadAllText(manifestPath));var info=manifest.RootElement;
-            Need(Text(info,"Server")==Server&&Text(info,"Database")==Database&&Guid.Parse(Text(info,"DatabaseGuid"))==DatabaseGuid&&Text(info,"EvidenceDirectory")==Root,"wrong T manifest");
-            using var install=JsonDocument.Parse(File.ReadAllText(Path.Combine(Root,"installation-status.json")));var status=install.RootElement;
-            Need(Text(status,"Status")=="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED"&&Text(status,"Server")==Server&&Text(status,"Database")==Database&&Guid.Parse(Text(status,"DatabaseGuid"))==DatabaseGuid&&
-                Text(status,"Deployment")==Deployment&&Guid.Parse(Text(status,"Epoch"))==Epoch&&status.GetProperty("ContractVersion").GetInt32()==1&&status.GetProperty("OriginalValuesVerifiedBeforeCommit").GetBoolean(),"wrong T install");
-            var cs=Text(info,"ConnectionString");var target=new SqlRuntimeInstallTarget(cs,Server,Database,DatabaseGuid);
+            Need(Text(info,"Server")==Server&&Text(info,"Database")==database&&Guid.Parse(Text(info,"DatabaseGuid"))==guid&&Text(info,"EvidenceDirectory")==root,"wrong T manifest");
+            using var install=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"installation-status.json")));var status=install.RootElement;
+            Need(Text(status,"Status")=="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED"&&Text(status,"Server")==Server&&Text(status,"Database")==database&&Guid.Parse(Text(status,"DatabaseGuid"))==guid&&
+                Text(status,"Deployment")==deployment&&Guid.Parse(Text(status,"Epoch"))==epoch&&status.GetProperty("ContractVersion").GetInt32()==1&&status.GetProperty("OriginalValuesVerifiedBeforeCommit").GetBoolean(),"wrong T install");
+            var cs=Text(info,"ConnectionString");var target=new SqlRuntimeInstallTarget(cs,Server,database,guid);
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
-            using var lease=Await(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,Deployment,Epoch,CancellationToken.None));var nonce=lease.Nonce;
+            using var lease=Await(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,deployment,epoch,CancellationToken.None));var nonce=lease.Nonce;
             using var guard=SqlStrictMetaRevGuard.BeginOwned(cs,nonce);
             var obj=lease.Objects.Single(x=>x.Id==Owner);var docs=lease.Documents.Where(x=>x.ObjectId==Owner).OrderBy(x=>x.Id).ToArray();
-            Need(nonce==Deployment&&lease.Cursor.ProtocolEpoch==Epoch&&!obj.Archived&&docs.Length==2&&docs[0] is {Id:Kp,Kind:"kp",Positions:41,LegalIdentity.AgreementId:null}&&docs[1] is {Id:Main,Kind:"main",Positions:259,LegalIdentity.AgreementId:Legal,LegalIdentity.ActiveCard:true},"exact mixed original folder differs");
+            Need(nonce==deployment&&lease.Cursor.ProtocolEpoch==epoch&&!obj.Archived&&docs.Length==2&&docs[0] is {Id:Kp,Kind:"kp",Positions:41,LegalIdentity.AgreementId:null}&&docs[1] is {Id:Main,Kind:"main",Positions:259,LegalIdentity.AgreementId:Legal,LegalIdentity.ActiveCard:true},"exact mixed original folder differs");
             var before=Read(cs,nonce,lease.Cursor);Need(before.Journal.Length==0&&before.Audit==27657&&before.Signed==6&&Equals(before.ObjectRow["archived"],false)&&before.ObjectRow["archived_on"] is null,"wrong pristine native T");
             var original=Await(Command.CaptureAsync(cs,nonce,before.Cursor,obj));
             Need(original.Documents.Select(x=>x.Id).Order().SequenceEqual([Kp,Main]),"exact archive preview membership differs");
             Console.WriteLine("WHOLE_OBJECT_ARCHIVE_BASELINE owner=6 kp=8 main=31 legal=6 signed_acts=6 exact_ks3_ledger=true J0");
-            var profile=Path.Combine(Root,"profile-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
+            var profile=Path.Combine(root,"profile-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
             Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
             app=Program.CreateApplication();GridEditInteraction.Install();main=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=true,ShowInTaskbar=false,Width=1250,Height=850};
             RuntimeArchivedAttachmentMenuChecks.Set(main,"_navigationSettings",new WpfSettingsStore(Path.Combine(profile,"settings.json")));
@@ -116,7 +122,7 @@ internal static class RuntimeFinalQaWholeObjectArchiveChecks
             ObjectRow Shown()=>((IEnumerable<ObjectRow>)F(main,"_objects")!).Single(x=>x.Id==Owner);
             TreeViewItem? Node()=>((Dictionary<int,TreeViewItem>)F(main,"_objectNodes")!).GetValueOrDefault(Owner);
             var owner=(Guid)F(main,"_objectArchiveSession")!;Need(owner!=Guid.Empty,"actual own session absent");
-            MenuItem Menu(bool restore)
+            MenuItem Menu(bool restore,string? caption=null)
             {
                 Program.PumpUntil(()=>Idle()&&Node() is { },"actual object node ready");
                 var node=Node()!;node.IsSelected=true;node.BringIntoView();tree.UpdateLayout();node.Focus();
@@ -127,7 +133,7 @@ internal static class RuntimeFinalQaWholeObjectArchiveChecks
                 Need(ContextMenuTarget.IsKeyboardInvocation(args),"actual keyboard context route required");node.RaiseEvent(args);Need(args.Handled,"actual context event not routed");
                 Program.PumpUntil(()=>opened is {IsOpen:true},"actual object menu opened");
                 Need(ReferenceEquals(opened!.PlacementTarget,node),"wrong actual menu target");
-                var item=opened.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,restore?"Вернуть в работу":"Архивировать папку…"));Need(item.IsEnabled,"actual object action refused");return item;
+                var item=opened.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,caption??(restore?"Вернуть в работу":"Архивировать папку…")));Need(item.IsEnabled,"actual object action refused");return item;
             }
             void Archive(bool yes)
             {
@@ -144,7 +150,7 @@ internal static class RuntimeFinalQaWholeObjectArchiveChecks
                             docs.All(d=>body.Contains("• "+d.NavigationName,StringComparison.Ordinal))&&body.Contains("Ничего не удаляется. Это не архивирование отдельной сметы.",StringComparison.Ordinal),"unknown archive preview; never answer");
                         var buttons=CostTabToolbarChecks.Walk<Button>(w).ToArray();var no=buttons.Single(x=>Equals(x.Content,"Нет"));var accept=buttons.Single(x=>Equals(x.Content,"Да"));
                         Need(no.IsDefault&&!accept.IsDefault&&no.IsEnabled&&accept.IsEnabled,"default No or actual confirmation differs");
-                        if(yes){using var marker=new FileStream(Marker,FileMode.CreateNew,FileAccess.Write,FileShare.None);JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Owner,Session=owner});marker.Flush(true);}
+                        if(yes){using var marker=new FileStream(markerPath,FileMode.CreateNew,FileAccess.Write,FileShare.None);JsonSerializer.Serialize(marker,new{Database=database,DatabaseGuid=guid,Deployment=deployment,Epoch=epoch,Owner,Session=owner});marker.Flush(true);}
                         seen=true;var b=yes?accept:no;b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,b));
                     }
                     catch(Exception ex){timer.Stop();Console.Error.WriteLine(ex);Console.Error.Flush();Environment.Exit(1);}
@@ -153,26 +159,63 @@ internal static class RuntimeFinalQaWholeObjectArchiveChecks
                 Need(seen,"actual archive dialog missing");
             }
             Command.Basis Capture()=>Await(Command.CaptureAsync(cs,nonce,(SqlWriteFeedCursor)F(main,"ScopedShellCursor")!,Shown()));
-            Native Confirm(Native prior,Command.Basis basis,Command.Action action)
+            Native Confirm(Native prior,Command.Basis basis,Command.Action action,int? year=null)
             {
                 var after=Read(cs,nonce,prior.Cursor);Need(after.Journal.Length==prior.Journal.Length+1,"missing native own journal");
-                var j=after.Journal.Single(x=>prior.Journal.All(p=>p.Op!=x.Op));var cmd=new Command(nonce,basis,action,null,j.Op,owner);
-                Need(j.Owner==owner&&j.Hash.SequenceEqual(Convert.FromHexString(cmd.Intent.RequestFingerprint))&&cmd.Intent.Changes.Count==2&&
-                    cmd.Intent.Changes.Select(x=>x.Target.Field).ToHashSet().SetEquals(["archived","archived_on"]),"actual exact object intent differs");
+                var j=after.Journal.Single(x=>prior.Journal.All(p=>p.Op!=x.Op));var cmd=new Command(nonce,basis,action,year,j.Op,owner);
+                Need(j.Owner==owner&&j.Hash.SequenceEqual(Convert.FromHexString(cmd.Intent.RequestFingerprint))&&cmd.Intent.Changes.Count==(action==Command.Action.Year?1:2)&&
+                    cmd.Intent.Changes.Select(x=>x.Target.Field).ToHashSet().SetEquals(action==Command.Action.Year?new[]{"archived_on"}:new[]{"archived","archived_on"}),"actual exact object intent differs");
                 Preserve(prior,after,cmd.Intent);Proof.Receipt(cs,nonce,cmd.Intent);
                 Console.WriteLine($"WHOLE_OBJECT_ARCHIVE_RECEIPT action={action} J={after.Journal.Length} exact_native=true");return after;
             }
-            phase="cancel";Archive(false);Preserve(before,Read(cs,nonce,before.Cursor),null);Need(!File.Exists(Marker)&&!Shown().Archived,"cancel archived object");Console.WriteLine("WHOLE_OBJECT_ARCHIVE_CANCEL J0 default_no=true");
+            phase="cancel";Archive(false);Preserve(before,Read(cs,nonce,before.Cursor),null);Need(!File.Exists(markerPath)&&!Shown().Archived,"cancel archived object");Console.WriteLine("WHOLE_OBJECT_ARCHIVE_CANCEL J0 default_no=true");
             phase="archive";var ready=Capture();Archive(true);Program.PumpUntil(()=>Idle()&&Shown().Archived,"actual archived owner");
             var archived=Confirm(before,ready,Command.Action.Archive);
             phase="restore";Named<RadioButton>(main,"ArchiveMode").IsChecked=true;Program.PumpUntil(()=>Idle()&&F(main,"CurrentMode") is NavigationMode.Archive&&Node() is {IsVisible:true},"actual archive navigation");
-            var archivedBasis=Capture();var restore=Menu(true);restore.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,restore));Program.PumpUntil(()=>Idle()&&!Shown().Archived,"actual restore");
+            if(yearCase)
+            {
+                phase="archive_year_invalid_cancel";var basis=Capture();Need(basis.State.Archived==true&&basis.State.ArchivedOn is not null,"actual archived date absent");
+                var originalYear=basis.State.ArchivedOn!.Value.Year;var priorYear=originalYear-1;
+                Need(priorYear>=2000&&priorYear>=basis.Today.Year-7&&priorYear<=basis.Today.Year,"exact prior-year chip unavailable");
+                void YearDialog(bool submit)
+                {
+                    var item=Menu(true,"Изменить год в архиве…");bool handled=false;
+                    CostTabToolbarChecks.OpenModal<ArchiveYearDialog>(()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item)),dialog=>{
+                        var box=Named<TextBox>(dialog,"YearBox");var move=Named<Button>(dialog,"MoveButton");var validation=Named<TextBlock>(dialog,"YearValidationMessage");
+                        Need(ReferenceEquals(dialog.Owner,main)&&Named<TextBlock>(dialog,"ObjectName").Text==obj.Name&&dialog.Year==originalYear&&box.Text==originalYear.ToString(System.Globalization.CultureInfo.InvariantCulture)&&move.IsEnabled,"wrong actual archive-year modal");
+                        box.Text="1999";Need(!move.IsEnabled&&!string.IsNullOrEmpty(validation.Text),"invalid archive year not blocked");
+                        if(submit)
+                        {
+                            var chip=CostTabToolbarChecks.Walk<ToggleButton>(dialog).Single(b=>Equals(b.Tag,priorYear));
+                            Need(chip.IsEnabled&&chip.IsVisible,"actual prior year chip unavailable");chip.RaiseEvent(new RoutedEventArgs(ToggleButton.ClickEvent,chip));
+                            Need(dialog.Year==priorYear&&box.Text==priorYear.ToString(System.Globalization.CultureInfo.InvariantCulture)&&chip.IsChecked==true&&move.IsEnabled&&validation.Text=="","actual prior-year chip did not select exact value");
+                            move.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,move));
+                        }
+                        else
+                        {
+                            var cancel=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>b.IsCancel);
+                            Need(cancel.IsEnabled&&cancel.IsVisible,"actual year Cancel unavailable");cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,cancel));
+                        }
+                        handled=true;
+                    });
+                    Need(handled,"actual archive-year form not visited");Program.PumpUntil(Idle,"actual archive-year form settled");
+                }
+                YearDialog(false);Preserve(archived,Read(cs,nonce,archived.Cursor),null);
+                Need(Shown().Archived&&Shown().ArchivedOn.StartsWith(originalYear.ToString(System.Globalization.CultureInfo.InvariantCulture),StringComparison.Ordinal),"invalid year/Cancel moved the archive");
+                Console.WriteLine("ARCHIVE_YEAR_INVALID_CANCEL actual_invalid_disabled=true unchanged_journal=1");
+                phase="archive_year_save";var yearBasis=Capture();YearDialog(true);
+                Program.PumpUntil(()=>Idle()&&Shown().Archived&&Shown().ArchivedOn.StartsWith(priorYear.ToString(System.Globalization.CultureInfo.InvariantCulture),StringComparison.Ordinal),"actual changed archive year published");
+                archived=Confirm(archived,yearBasis,Command.Action.Year,priorYear);
+                Need(Equals(archived.ObjectRow["archived"],true)&&Equals(archived.ObjectRow["archived_on"],SqlServerWorkspace.ObjectArchiveDateInYear(basis.State.ArchivedOn!.Value,priorYear))&&archived.Journal.Length==2,"year changed non-date state or wrong date");
+                Console.WriteLine($"ARCHIVE_YEAR_CHANGED previous={originalYear} selected={priorYear} exact_native_date_only=true journal=2");
+            }
+            phase="restore";var archivedBasis=Capture();var restore=Menu(true);restore.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,restore));Program.PumpUntil(()=>Idle()&&!Shown().Archived,"actual restore");
             var restored=Confirm(archived,archivedBasis,Command.Action.Restore);
-            Need(restored.ObjectRow.All(p=>Proof.SameValue(p.Value,before.ObjectRow[p.Key]))&&restored.Journal.Length==2&&!File.Exists(guard.ReportPath),"exact original folder restoration or strict guard failed");
+            Need(restored.ObjectRow.All(p=>Proof.SameValue(p.Value,before.ObjectRow[p.Key]))&&restored.Journal.Length==(yearCase?3:2)&&!File.Exists(guard.ReportPath),"exact original folder restoration or strict guard failed");
             main.Close();Need(!main.IsVisible,"clean shell refused");main=null;
-            Console.WriteLine("WHOLE_OBJECT_ARCHIVE_RESULT actual_default_no=true archive_restore=true exact_two_receipts=true signed_acts_and_ks3_ledger_preserved=true both_documents_all_native_rows_preserved=true journal=2 clean_close=true meta_rev=0 no_fake_undo=true");return 0;
+            Console.WriteLine(yearCase?"ARCHIVE_YEAR_RESULT actual_invalid_cancel=true actual_year_move=true exact_date_only_receipt=true archive_setup_restore_exact=true signed_acts_and_ks3_ledger_preserved=true journal=3 clean_close=true meta_rev=0":"WHOLE_OBJECT_ARCHIVE_RESULT actual_default_no=true archive_restore=true exact_two_receipts=true signed_acts_and_ks3_ledger_preserved=true both_documents_all_native_rows_preserved=true journal=2 clean_close=true meta_rev=0 no_fake_undo=true");return 0;
         }
-        catch(Exception ex){Console.Error.WriteLine(ex);Console.Error.Flush();if(File.Exists(Marker))Environment.Exit(1);return 1;}
+        catch(Exception ex){Console.Error.WriteLine(ex);Console.Error.Flush();if(File.Exists(markerPath))Environment.Exit(1);return 1;}
         finally{main?.Close();app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=oldProfile;}
     }
 }
