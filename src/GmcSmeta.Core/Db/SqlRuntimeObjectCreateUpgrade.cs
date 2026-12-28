@@ -119,6 +119,33 @@ internal static class SqlRuntimeObjectCreateUpgrade
             });
     }
 
+    internal static bool IsReviewedEmptyDopTrashKind(string kind) => kind is SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind
+        or SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind;
+
+    internal static void RequireEmptyDopTrashNativePrerequisites(SqlConnection conn, SqlTransaction tx)
+    {
+        // Both lifecycle directions read exactly the same incoming keys,
+        // original legal family and folder membership. Never prepare or relax
+        // these ranges implicitly when enabling the optional adapter pair.
+        SqlServerWorkspace.SqlEmptyKpTrashCommand.RequireActivationPrerequisites(conn, tx);
+        SqlServerWorkspace.SqlEmptyKpTrashCommand.RequireRestorableNativeColumns(conn, tx, includeTree: false);
+        if (!SqlExcelCreateCommand.ReviewedLegalShape(conn, tx, default, ds: true) || !SqlEmptyKpFolderIndex.Ready(conn, tx))
+            throw new SqlWriteDependencyException("Empty DS lifecycle legal and folder ranges are not verified.");
+    }
+
+    internal static bool EnableEmptyDopTrash(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch) =>
+        EnableKind(conn, tx, target, deployment, epoch, SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind,
+            (c,t) =>
+            {
+                if (!HasExactGeneratedIdentitySlot(c, t) ||
+                    !SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind) ||
+                    !SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind))
+                    return false;
+                RequireEmptyDopTrashNativePrerequisites(c, t);
+                return true;
+            }, pairedKind: SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind);
+
     internal static bool EnablePositionToSection(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch) =>
         EnableKind(conn, tx, target, deployment, epoch, SqlPositionToSectionCommand.FixtureKind, ReviewedSystemShape);
@@ -245,21 +272,27 @@ internal static class SqlRuntimeObjectCreateUpgrade
 
     private static bool EnableKind(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch, string exactKind, Func<SqlConnection, SqlTransaction, bool>? reviewedShape,
-        Action<SqlConnection, SqlTransaction>? prepareMissing = null,bool prepareWhenEnabled=false)
+        Action<SqlConnection, SqlTransaction>? prepareMissing = null,bool prepareWhenEnabled=false,
+        string? pairedKind = null)
     {
         RequireUpgrade(conn, tx, target, deployment, epoch);
         using var cmd = new SqlCommand("""
             SELECT protocol_version,enabled FROM dbo.gmc_write_adapters WITH(UPDLOCK,HOLDLOCK)
             WHERE DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind);
             """, conn, tx);
-        cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = exactKind;
-        bool exists;
-        using (var reader = cmd.ExecuteReader())
+        var kind = cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 64);
+        bool ReadExactPresence(string name)
         {
-            exists = reader.Read();
-            if (exists && (reader.GetInt32(0) != 2 || !reader.GetBoolean(1) || reader.Read()))
+            kind.Value = name;
+            using var reader = cmd.ExecuteReader();
+            bool present = reader.Read();
+            if (present && (reader.GetInt32(0) != 2 || !reader.GetBoolean(1) || reader.Read()))
                 throw new InvalidOperationException("Adapter was disabled or has unexpected metadata; no implicit enable or repair.");
+            return present;
         }
+        var exists = ReadExactPresence(exactKind);
+        if (pairedKind is not null)
+            RequirePairedAdapterPresence(exists, ReadExactPresence(pairedKind));
         if (!exists || prepareWhenEnabled) prepareMissing?.Invoke(conn, tx);
         if (reviewedShape?.Invoke(conn, tx) == false)
             throw new InvalidOperationException("Не подтверждена нативная структура для этой операции; манифест не изменён.");
@@ -268,11 +301,25 @@ internal static class SqlRuntimeObjectCreateUpgrade
             if(prepareWhenEnabled) RequireExactInstallation(conn,tx,deployment,epoch);
             return false; // Already enabled: don't insert/enable another manifest row.
         }
-        cmd.CommandText = "INSERT dbo.gmc_write_adapters(kind,protocol_version,enabled) VALUES(@kind,2,1);";
-        if (SqlDmlCount.Execute(cmd) != 1)
-            throw new InvalidOperationException("Expected one new adapter row.");
+        kind.Value = exactKind;
+        cmd.CommandText = "INSERT dbo.gmc_write_adapters(kind,protocol_version,enabled) VALUES(@kind,2,1)";
+        if (pairedKind is not null)
+        {
+            cmd.Parameters.Add("@pairedKind", SqlDbType.NVarChar, 64).Value = pairedKind;
+            cmd.CommandText += ",(@pairedKind,2,1)";
+        }
+        // One statement and one exact row count; the manifest is never
+        // validated or committed with just one lifecycle direction installed.
+        if (SqlDmlCount.Execute(cmd) != (pairedKind is null ? 1 : 2))
+            throw new InvalidOperationException("Unexpected number of new adapter rows.");
         RequireExactInstallation(conn, tx, deployment, epoch);
         return true;
+    }
+
+    internal static void RequirePairedAdapterPresence(bool primary, bool inverse)
+    {
+        if (primary != inverse)
+            throw new InvalidOperationException("Incomplete lifecycle adapter pair; no implicit enable or repair.");
     }
 
     internal static bool PrepareLetterRanges(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,

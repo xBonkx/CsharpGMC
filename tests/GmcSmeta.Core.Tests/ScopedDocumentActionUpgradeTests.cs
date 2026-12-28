@@ -64,4 +64,36 @@ public sealed class ScopedDocumentActionUpgradeTests
         Assert.Contains("EnableKind(conn, tx, target, deployment, epoch, SqlSystemCopyCommand.FixtureKind, ReviewedSystemShape)", upgrade);
     }
 
+
+    [Fact]
+    public void EmptyDopLifecycleOptInUsesOneProtectedTransactionAndDoesNotInstallHalfPair()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        var program = File.ReadAllText(Path.Combine(root!.FullName, "tools/runtime-setup/GmcSmeta.RuntimeSetup/Program.cs"));
+        Assert.Contains("or \"--enable-empty-dop-trash\"", program);
+        var backup = program.IndexOf("var backupPath = Backup(conn, target", StringComparison.Ordinal);
+        var route = program.IndexOf("\"--enable-empty-dop-trash\" => SqlRuntimeObjectCreateUpgrade.EnableEmptyDopTrash", StringComparison.Ordinal);
+        var commit = program.IndexOf("tx.Commit();", backup, StringComparison.Ordinal);
+        Assert.True(backup >= 0 && route > backup && commit > route);
+        Assert.Contains("UNKNOWN_COMMIT_REQUIRES_INSPECTION", program[commit..]);
+        Assert.Contains("--optional-kinds-status; do not retry an uncertain activation", program[commit..]);
+        var source = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlRuntimeObjectCreateUpgrade.cs"));
+        var pair = source.Split("internal static void RequireEmptyDopTrashNativePrerequisites")[1].Split("internal static bool EnablePositionToSection")[0];
+        Assert.Contains("RequireActivationPrerequisites(conn, tx)", pair);
+        Assert.Contains("RequireRestorableNativeColumns(conn, tx, includeTree: false)", pair);
+        Assert.Contains("ReviewedLegalShape(conn, tx, default, ds: true)", pair);
+        Assert.Contains("SqlEmptyKpFolderIndex.Ready(conn, tx)", pair);
+        Assert.Contains("HasExactGeneratedIdentitySlot(c, t)", pair);
+        Assert.Contains("pairedKind: SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind", pair);
+        Assert.DoesNotContain(".Ensure(", pair);
+        var common = source.Split("private static bool EnableKind(")[1].Split("internal static void RequirePairedAdapterPresence")[0];
+        var proof = common.IndexOf("RequirePairedAdapterPresence(exists, ReadExactPresence(pairedKind))", StringComparison.Ordinal);
+        var insert = common.IndexOf("INSERT dbo.gmc_write_adapters", StringComparison.Ordinal);
+        Assert.True(proof >= 0 && insert > proof);
+        Assert.Contains("cmd.CommandText += \",(@pairedKind,2,1)\"", common);
+        Assert.Contains("SqlDmlCount.Execute(cmd) != (pairedKind is null ? 1 : 2)", common);
+        Assert.Contains("RequireExactInstallation(conn, tx, deployment, epoch);",common[insert..]);
+        Assert.DoesNotContain("UPDATE dbo.gmc_write_adapters",source);
+    }
 }

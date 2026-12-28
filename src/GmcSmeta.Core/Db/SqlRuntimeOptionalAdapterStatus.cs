@@ -32,7 +32,9 @@ internal static class SqlRuntimeOptionalAdapterStatus
         new(SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind, true),
         new(SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind, true),
         new(SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind, false),
-        new(SqlCarActiveCommand.PersonFixtureKind, false)
+        new(SqlCarActiveCommand.PersonFixtureKind, false),
+        new(SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind, true),
+        new(SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind, true)
     ]);
 
     internal static (string Deployment, Guid Epoch) ParseBinding(string deployment, string epoch)
@@ -86,6 +88,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
             var populatedShape = false;
             var shipmentShape = false;
             var personShape = false;
+            int dopPair = -1;
+            bool dopShape = false;
             if (installation)
             {
                 using var cmd = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 5 };
@@ -108,6 +112,23 @@ internal static class SqlRuntimeOptionalAdapterStatus
                         catch (SqlWriteDependencyException) { /* Known incompatible metadata, never activate here. */ }
                     }
                 }
+                if (SqlRuntimeObjectCreateUpgrade.IsReviewedEmptyDopTrashKind(capability.Kind))
+                {
+                    cmd.Parameters.Clear();
+                    BindExactAdapterProbe(cmd, capability.Kind == SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind
+                        ? SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind
+                        : SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind);
+                    dopPair = cmd.ExecuteScalar() is int partner ? partner : -1;
+                    if (state == 1 && dopPair == 1 && generated)
+                    {
+                        try
+                        {
+                            SqlRuntimeObjectCreateUpgrade.RequireEmptyDopTrashNativePrerequisites(conn, tx);
+                            dopShape = true;
+                        }
+                        catch (SqlWriteDependencyException) { /* Known incompatible metadata, never activate here. */ }
+                    }
+                }
                 if (state == 1 && capability.Kind == SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind)
                 {
                     shipmentShape=SqlShipmentDraftRemovalRanges.RequiredAdaptersEnabled(conn,tx) &&
@@ -116,7 +137,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
             }
             if (installation && state == 1 && capability.Kind == SqlCarActiveCommand.PersonFixtureKind)
                 personShape = SqlServerPeopleAccess.ReviewedPersonActiveShape(conn,tx);
-            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape, personShape);
+            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape, personShape, dopPair, dopShape);
         }
         tx.Commit(); // closes the read-only Snapshot; nothing was installed/enabled.
         return entries;
@@ -147,9 +168,13 @@ internal static class SqlRuntimeOptionalAdapterStatus
     }
 
     internal static Entry Classify(Capability capability, bool installation, int state, bool registered, bool generated,
-        int trashRestore = -1, bool populatedShape = false, bool shipmentShape = false, bool personShape = false)
+        int trashRestore = -1, bool populatedShape = false, bool shipmentShape = false, bool personShape = false,
+        int dopPair = -1, bool dopShape = false)
     {
         if (!installation) return new(capability.Kind, "INCOMPATIBLE", "DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED", registered);
+        bool dop = SqlRuntimeObjectCreateUpgrade.IsReviewedEmptyDopTrashKind(capability.Kind);
+        if (dop && state == 0 && dopPair != 0)
+            return new(capability.Kind, "INCOMPATIBLE", "EMPTY_DOP_PAIR_NOT_VERIFIED", registered);
         return state switch
         {
             0 => new(capability.Kind, "MISSING", "ADAPTER_ROW_MISSING", registered),
@@ -165,6 +190,10 @@ internal static class SqlRuntimeOptionalAdapterStatus
                     2 => "TRASH_RESTORE_DISABLED",
                     _ => "TRASH_RESTORE_METADATA_INVALID"
                 }, true),
+            _ when dop && dopPair != 1 =>
+                new(capability.Kind, "INCOMPATIBLE", "EMPTY_DOP_PAIR_NOT_VERIFIED", true),
+            _ when dop && !dopShape =>
+                new(capability.Kind, "INCOMPATIBLE", "EMPTY_DOP_NATIVE_SHAPE_NOT_VERIFIED", true),
             _ when capability.Kind == SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind && !populatedShape =>
                 new(capability.Kind, "INCOMPATIBLE", "KP_LEGACY_AREA_NATIVE_SHAPE_NOT_VERIFIED", true),
             _ when capability.Kind == SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind && !populatedShape =>

@@ -9,9 +9,9 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     [Fact]
     public void PreflightReportsOptionalKindsWithoutChangingDefaultInstallOrFixtureManifest()
     {
-        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash", "fixture32_populated_kp_to_trash", "fixture32_populated_kp_procurement_to_trash", "fixture32_populated_kp_legacy_area_to_trash", "fixture32_shipment_remove_rows", "fixture32_person_active" },
+        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash", "fixture32_populated_kp_to_trash", "fixture32_populated_kp_procurement_to_trash", "fixture32_populated_kp_legacy_area_to_trash", "fixture32_shipment_remove_rows", "fixture32_person_active", "fixture32_empty_dop_to_trash", "fixture32_empty_dop_restore" },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.Kind));
-        Assert.Equal(new[] { true, false, true, true, true, true, true, false, false },
+        Assert.Equal(new[] { true, false, true, true, true, true, true, false, false, true, true },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.RequiresGeneratedIdentity));
         Assert.DoesNotContain(SqlWriteProtocolAdmission.RuntimeInstallKinds,
             name => SqlRuntimeOptionalAdapterStatus.Kinds.Any(x => x.Kind == name));
@@ -174,6 +174,44 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Contains(" + CASE WHEN "+moveFlag+" AND "+restoreFlag+" THEN 2 ELSE 0 END",manifest);
         Assert.DoesNotContain(" + CASE WHEN "+moveFlag+" THEN",manifest);
         Assert.DoesNotContain(" + CASE WHEN "+restoreFlag+" THEN",manifest);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void PairedAdministrativeRegistrationAcceptsOnlyMatchingPresence(bool move, bool restore) =>
+        SqlRuntimeObjectCreateUpgrade.RequirePairedAdapterPresence(move, restore);
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void PairedAdministrativeRegistrationNeverRepairsHalfInstalledPair(bool move, bool restore) =>
+        Assert.Throws<InvalidOperationException>(() => SqlRuntimeObjectCreateUpgrade.RequirePairedAdapterPresence(move, restore));
+
+    [Theory]
+    [InlineData(true,0,0,true,true,"MISSING","ADAPTER_ROW_MISSING")]
+    [InlineData(true,0,1,true,true,"INCOMPATIBLE","EMPTY_DOP_PAIR_NOT_VERIFIED")]
+    [InlineData(true,1,0,true,true,"INCOMPATIBLE","EMPTY_DOP_PAIR_NOT_VERIFIED")]
+    [InlineData(true,1,2,true,true,"INCOMPATIBLE","EMPTY_DOP_PAIR_NOT_VERIFIED")]
+    [InlineData(true,1,-1,true,true,"INCOMPATIBLE","EMPTY_DOP_PAIR_NOT_VERIFIED")]
+    [InlineData(true,2,1,true,true,"INCOMPATIBLE","ADAPTER_DISABLED")]
+    [InlineData(true,1,1,false,true,"INCOMPATIBLE","GENERATED_ID_SLOT_NOT_VERIFIED")]
+    [InlineData(true,1,1,true,false,"INCOMPATIBLE","EMPTY_DOP_NATIVE_SHAPE_NOT_VERIFIED")]
+    [InlineData(false,1,1,true,true,"INCOMPATIBLE","DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED")]
+    [InlineData(true,1,1,true,true,"READY","METADATA_ONLY")]
+    public void EmptyDopMetadataStatusRequiresBothExactRowsAndNativeShape(bool installation, int own, int partner,
+        bool generated, bool shape, string status, string reason)
+    {
+        foreach (var capability in SqlRuntimeOptionalAdapterStatus.Kinds.Where(c =>
+            SqlRuntimeObjectCreateUpgrade.IsReviewedEmptyDopTrashKind(c.Kind)))
+        {
+            var actual = SqlRuntimeOptionalAdapterStatus.Classify(capability, installation, own, true, generated,
+                dopPair: partner, dopShape: shape);
+            Assert.Equal(status, actual.Status);
+            Assert.Equal(reason, actual.Reason);
+        }
+        Assert.False(SqlRuntimeObjectCreateUpgrade.IsReviewedEmptyDopTrashKind("fixture32_empty_dop_restore "));
+        Assert.False(SqlRuntimeObjectCreateUpgrade.IsReviewedEmptyDopTrashKind("FIXTURE32_EMPTY_DOP_RESTORE"));
     }
 
     // Find the alias for the actual exact binary kind proof, so inserting
