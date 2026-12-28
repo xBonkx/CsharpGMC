@@ -58,8 +58,10 @@ internal static class SqlSchema32NoteWriterChecks
         var bulkOrderFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.OrderFlag)=="1";
         var bulkNoteFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.NoteFlag)=="1";
         var bulkSheetPairFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.SheetPairFlag)=="1";
-        if(new[]{bulkResponsibleFixture,bulkInvoiceFixture,bulkOrderFixture,bulkNoteFixture,bulkSheetPairFixture}.Count(x=>x)>1)
+        var bulkSameSheetFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.SheetSamePairFlag)=="1";
+        if(new[]{bulkResponsibleFixture,bulkInvoiceFixture,bulkOrderFixture,bulkNoteFixture,bulkSheetPairFixture,bulkSameSheetFixture}.Count(x=>x)>1)
             throw new InvalidOperationException("Run one direct text fixture profile only.");
+        bulkSheetPairFixture|=bulkSameSheetFixture;
         var bulkTextField=bulkNoteFixture?SqlProcurementField.Note:bulkOrderFixture||bulkSheetPairFixture?SqlProcurementField.OrderRef:
             bulkInvoiceFixture?SqlProcurementField.InvoiceRef:SqlProcurementField.Responsible;
         bulkResponsibleFixture|=bulkInvoiceFixture||bulkOrderFixture||bulkNoteFixture||bulkSheetPairFixture;
@@ -139,7 +141,7 @@ internal static class SqlSchema32NoteWriterChecks
             Console.WriteLine(noEdgeIndexes ? "NOTE schema32 synthetic no-index diagnostic: incoming position edges unindexed" :
                 "NOTE schema32 synthetic indexed fixture: parent_id and stage_src leading keys");
             if (firstReceiptFixture) firstReceiptSeed = SqlSchema32FirstReceiptChecks.SeedBeforeGuards(conn, tx, nonce);
-            if(bulkResponsibleFixture)responsibleSeed=SqlSchema32BulkResponsibleFixture.SeedBeforeGuards(conn,tx,nonce,bulkTextField,bulkSheetPairFixture);
+            if(bulkResponsibleFixture)responsibleSeed=SqlSchema32BulkResponsibleFixture.SeedBeforeGuards(conn,tx,nonce,bulkTextField,bulkSheetPairFixture,bulkSameSheetFixture);
             if (SqlSchema32MaterialSupplierCreateChecks.Enabled)
                 companySupplierSeed = SqlSchema32MaterialSupplierCreateChecks.SeedCompanyBeforeGuards(conn, tx, nonce);
             if (agreementSubjectFixture) agreementSubjectObject = SqlSchema32AgreementSubjectChecks.Seed(conn, tx, nonce);

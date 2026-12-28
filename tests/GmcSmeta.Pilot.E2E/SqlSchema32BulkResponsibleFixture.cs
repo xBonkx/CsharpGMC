@@ -12,7 +12,8 @@ internal static class SqlSchema32BulkResponsibleFixture
     internal const string OrderFlag="GMC_S01_PROCUREMENT_BULK_ORDER_FIXTURE";
     internal const string NoteFlag="GMC_S01_PROCUREMENT_BULK_NOTE_FIXTURE";
     internal const string SheetPairFlag="GMC_S01_PROCUREMENT_ORDER_INVOICE_SHEET_FIXTURE";
-    internal sealed record Seed(int Document,long Object,long[] Positions,long[] Procurements,SqlProcurementField Field,bool SheetPair);
+    internal const string SheetSamePairFlag="GMC_S01_PROCUREMENT_ORDER_INVOICE_SAME_SHEET_FIXTURE";
+    internal sealed record Seed(int Document,long Object,long[] Positions,long[] Procurements,SqlProcurementField Field,bool SheetPair,bool SameSet);
     private static string Kind(SqlProcurementField field)=>field switch
     {
         SqlProcurementField.Responsible=>"responsible",SqlProcurementField.InvoiceRef=>"invoice",
@@ -21,10 +22,10 @@ internal static class SqlSchema32BulkResponsibleFixture
     private static void Need(bool condition,string why)
     { if(!condition)throw new InvalidOperationException("RESPONSIBLE FIXTURE: "+why); }
 
-    internal static Seed SeedBeforeGuards(SqlConnection conn,SqlTransaction tx,string nonce,SqlProcurementField field=SqlProcurementField.Responsible,bool sheetPair=false)
+    internal static Seed SeedBeforeGuards(SqlConnection conn,SqlTransaction tx,string nonce,SqlProcurementField field=SqlProcurementField.Responsible,bool sheetPair=false,bool sameSet=false)
     {
-        Need(!sheetPair||field==SqlProcurementField.OrderRef,"exact order/invoice sheet profile");
-        var kind=sheetPair?"order-invoice-sheet":Kind(field);var count=sheetPair?4:3;
+        Need((!sheetPair||field==SqlProcurementField.OrderRef)&&(!sameSet||sheetPair),"exact order/invoice sheet profile");
+        var kind=sheetPair?(sameSet?"order-invoice-same-sheet":"order-invoice-sheet"):Kind(field);var count=sheetPair?4:3;
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
         using var sql=new SqlCommand("""
             INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
@@ -56,7 +57,8 @@ internal static class SqlSchema32BulkResponsibleFixture
                 CASE WHEN @sheet=1 THEN CASE [order] WHEN 1 THEN N'S1-MANUAL-ORDER-B' WHEN 3 THEN N'S1-PEER-ORDER' ELSE N'' END
                     WHEN @order=1 THEN CASE [order] WHEN 0 THEN N' Old ORD A ' WHEN 1 THEN N'Old ORD B' ELSE N'Independent peer order' END
                     ELSE N'S1 retained order' END,
-                CASE WHEN @sheet=1 THEN CASE [order] WHEN 0 THEN N'S1-MANUAL-INVOICE-A' WHEN 3 THEN N'S1-PEER-INVOICE' ELSE N'' END
+                CASE WHEN @sheet=1 THEN CASE [order] WHEN 0 THEN CASE WHEN @same=1 THEN N'' ELSE N'S1-MANUAL-INVOICE-A' END
+                    WHEN 1 THEN CASE WHEN @same=1 THEN N'S1-MANUAL-INVOICE-B' ELSE N'' END WHEN 3 THEN N'S1-PEER-INVOICE' ELSE N'' END
                     WHEN @invoice=1 THEN CASE [order] WHEN 0 THEN N' Old INV A ' WHEN 1 THEN N'Old INV B' ELSE N'Independent peer invoice' END
                     ELSE N'S1 retained invoice' END,N'S1 retained replacement',
                 CASE WHEN (@order=1 OR @sheet=1) AND [order]=1 THEN CONVERT(date,'20261224',112) ELSE NULL END
@@ -69,6 +71,7 @@ internal static class SqlSchema32BulkResponsibleFixture
         sql.Parameters.Add("@order",SqlDbType.Bit).Value=field==SqlProcurementField.OrderRef;
         sql.Parameters.Add("@note",SqlDbType.Bit).Value=field==SqlProcurementField.Note;
         sql.Parameters.Add("@sheet",SqlDbType.Bit).Value=sheetPair;
+        sql.Parameters.Add("@same",SqlDbType.Bit).Value=sameSet;
         sql.Parameters.Add("@count",SqlDbType.Int).Value=count;
         sql.Parameters.Add("@object",SqlDbType.NVarChar,255).Value=$"S1 bulk {kind} object "+nonce;
         sql.Parameters.Add("@document",SqlDbType.NVarChar,255).Value=$"S1 bulk {kind} KP "+nonce;
@@ -82,12 +85,12 @@ internal static class SqlSchema32BulkResponsibleFixture
         }
         Need(document>0&&owner>0&&positions.Count==count&&positions.Distinct().Count()==count&&
             procurements.Distinct().Count()==count&&!r.NextResult(),"exact seed count required");
-        return new(document,owner,positions.ToArray(),procurements.ToArray(),field,sheetPair);
+        return new(document,owner,positions.ToArray(),procurements.ToArray(),field,sheetPair,sameSet);
     }
 
     internal static string EnableAndVerify(SqlConnection conn,string nonce,Guid epoch,Seed seed)
     {
-        var kind=seed.SheetPair?"order-invoice-sheet":Kind(seed.Field);var count=seed.SheetPair?4:3;
+        var kind=seed.SheetPair?(seed.SameSet?"order-invoice-same-sheet":"order-invoice-sheet"):Kind(seed.Field);var count=seed.SheetPair?4:3;
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
@@ -127,7 +130,7 @@ internal static class SqlSchema32BulkResponsibleFixture
         };
         var stages=seed.SheetPair?new[]{"plan","paid","skip","ordered"}:
             seed.Field==SqlProcurementField.OrderRef?new[]{"plan","paid","skip"}:new[]{"plan","plan","plan"};
-        string[] sheetInvoices=["S1-MANUAL-INVOICE-A","","","S1-PEER-INVOICE"];
+        string[] sheetInvoices=seed.SameSet?["","S1-MANUAL-INVOICE-B","","S1-PEER-INVOICE"]:["S1-MANUAL-INVOICE-A","","","S1-PEER-INVOICE"];
         var field=seed.Field;
         for(var i=0;i<count;i++)
         {
