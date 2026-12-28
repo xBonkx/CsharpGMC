@@ -163,11 +163,15 @@ internal static class RuntimeFinalQaWholeObjectArchiveChecks
                 {
                     var item=Menu(false,"Переименовать");bool handled=false;
                     CostTabToolbarChecks.OpenModal<PromptDialog>(()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item)),dialog=>{
-                        Need(ReferenceEquals(dialog.Owner,main)&&dialog.Title=="Переименование объекта"&&dialog.RawValue==originalName,"wrong exact rename prompt");
-                        var box=CostTabToolbarChecks.Walk<TextBox>(dialog).Single();Need(!box.IsReadOnly&&box.IsEnabled&&box.IsVisible,"actual rename field unavailable");box.Text=next;
-                        var button=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>submit?b.IsDefault:b.IsCancel);Need(button.IsEnabled&&button.IsVisible,"actual rename action unavailable");
-                        if(submit){using var marker=new FileStream(markerPath,FileMode.CreateNew,FileAccess.Write,FileShare.None);JsonSerializer.Serialize(marker,new{database,guid,deployment,epoch,Owner,Session=owner});marker.Flush(true);}
-                        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,button));handled=true;
+                        try
+                        {
+                            Need(ReferenceEquals(dialog.Owner,main)&&dialog.Title=="Переименовать объект"&&dialog.RawValue==originalName,"wrong exact rename prompt owner/title/original");
+                            var box=CostTabToolbarChecks.Walk<TextBox>(dialog).Single();Need(!box.IsReadOnly&&box.IsEnabled&&box.IsVisible,"actual rename field unavailable");box.Text=next;
+                            var button=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>submit?b.IsDefault:b.IsCancel);Need(button.IsEnabled&&button.IsVisible,"actual rename action unavailable");
+                            if(submit){using var marker=new FileStream(markerPath,FileMode.CreateNew,FileAccess.Write,FileShare.None);JsonSerializer.Serialize(marker,new{database,guid,deployment,epoch,Owner,Session=owner});marker.Flush(true);}
+                            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,button));handled=true;
+                        }
+                        catch(Exception ex){Console.Error.WriteLine(ex);Console.Error.Flush();Environment.Exit(1);}
                     });
                     Need(handled,"actual rename prompt missing");Program.PumpUntil(Idle,"actual rename prompt settled");
                 }

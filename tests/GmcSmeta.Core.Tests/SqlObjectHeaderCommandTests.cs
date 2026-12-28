@@ -218,9 +218,11 @@ public sealed class SqlObjectHeaderCommandTests
         Assert.True(before>apply && dml>before && audit>dml && record>audit && proof>record && exact>proof && result>exact);
         var executor=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.Core/Db/SqlWriteExecutor.cs"));
         var route=executor.IndexOf("adapter is SqlServerWorkspace.SqlObjectHeaderCommand { IsEmptyMode: true }",StringComparison.Ordinal);
-        var fallback=executor.IndexOf("var receipt = adapter.Apply",StringComparison.Ordinal);
+        var fallback=executor.IndexOf("using (StartupTrace.LiveMeasure(\"s01_sql_adapter_apply\")) receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
         Assert.True(route>=0 && fallback>route);
-        Assert.Contains("emptyMode.ApplyAndRecordEmptyMode(conn, tx, intent)",executor[route..fallback]);
+        Assert.Contains("SqlWriteJournalResult.Recorded(emptyMode.ApplyAndRecordEmptyMode(conn, tx, intent))",executor[route..fallback]);
+        Assert.DoesNotContain("SqlDmlCount.Execute(",source[record..result]);
+        Assert.DoesNotContain("SqlWriteReceiptStore.Record(",source[proof..result]);
     }
 
     [Theory]
