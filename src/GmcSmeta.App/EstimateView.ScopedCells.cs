@@ -210,8 +210,9 @@ public partial class EstimateView
 
     private CellReadback? CompleteCellReadback(CellReadback? read)
     {
-        if(read is {SummaryGroupWork:true,MaterialsScalarGroupWork:false} && !_serverConflict &&
-            _scopedCellBurst is {Running:false,GroupLane:{} lane} group && CompleteGroupWorkReceipts(group) &&
+        if(read is {SummaryGroupWork:true,MaterialsScalarGroupWork:false} &&
+            _scopedCellBurst is {Running:false,GroupLane:{} lane} group &&
+            (!_serverConflict && CompleteGroupWorkReceipts(group) || CanCollectGroupPrefixAfterRefusal(group)) &&
             lane.Mode==_visibleEstimateMode && _scopedCursor is {IsPartial:false} floor && ReferenceEquals(floor,_scopedIdentityCursor) &&
             _scopedEstimateIdentity is {EstimateCells:true,Owner.CompanyId:>0} groupedIdentity && groupedIdentity.Owner==_scopedStructureIdentity &&
             groupedIdentity.Nonce==_scopedReadNonce && ReferenceEquals(group.Cursor,floor) && read.Writes.Length==group.Accepted.Count &&
@@ -1214,12 +1215,17 @@ public partial class EstimateView
     // Only BeginningEdit of a candidate with a native original calls this.
     // Invalidate publication first. Preserve the FIFO, all evidence and the
     // mandatory readback even if the new editor escapes without submitting.
-    private bool TryContinueScopedInputReadback(string mode,long? addressedNext=null,bool allowQuantityReadToFinish=false,bool costGroupReadback=false,string? financialField=null)
+    private bool TryContinueScopedInputReadback(string mode,long? addressedNext=null,bool allowQuantityReadToFinish=false,bool costGroupReadback=false,string? financialField=null,
+        EditableEstimateRow? companyEstimateGroup=null)
     {
         if (_inputReadback is not { } lease || lease.Mode!=mode || !InputVisitCurrent(lease) ||
             !CanContinueInputReadback(lease.Request,lease.Read,lease.Burst))return false;
+        var companyGroupPromotion=costGroupReadback && mode=="estimate" && lease.Burst.GroupLane is null &&
+            lease.Count==lease.Burst.Accepted.Count && companyEstimateGroup is {IsGroup:true} &&
+            lease.Burst.FinancialRootBasis is {} financialGroup &&
+            CompanyEstimateGroupPromotion(lease.Burst,financialGroup,companyEstimateGroup,readingOwn:true,checkedLease:true) is not null;
         var estimateGroupPromotion=costGroupReadback && mode=="estimate" && lease.Burst.GroupLane is null &&
-            lease.Count==lease.Burst.Accepted.Count && ExactEstimateGroupPromotionPrefix(lease.Burst);
+            lease.Count==lease.Burst.Accepted.Count && (companyGroupPromotion || ExactEstimateGroupPromotionPrefix(lease.Burst));
         var summaryGroupPromotion=costGroupReadback && mode=="summary" && lease.Burst.GroupLane is null &&
             lease.Count==lease.Burst.Accepted.Count && ExactSummaryGroupPromotionPrefix(lease.Burst);
         var materialsGroupPromotion=costGroupReadback && mode=="materials" && lease.Burst.GroupLane is null &&
@@ -1230,7 +1236,7 @@ public partial class EstimateView
                 RowViewIndex.MountedPosition((int)groupId) is not {} groupMember || !SameGroupQuantityEditorReady(lease.Burst,groupMember,"qty",readingOwn:true)) ||
             lease.Burst.AddressedPurchaseLane && (addressedNext is not long id || !CanBeginAddressedPurchaseReadback(lease.Burst,id,mode)) ||
             lease.Burst.LinkedPriceSeries is not null && (addressedNext is not long linkedId || !CanBeginLinkedPriceReadback(lease.Burst,linkedId,mode)) ||
-            lease.Burst.FinancialRootBasis is not null && (addressedNext is not long financialId ||
+            lease.Burst.FinancialRootBasis is not null && !companyGroupPromotion && (addressedNext is not long financialId ||
                 !CanBeginFinancialRootReadback(lease.Burst,financialId,mode,financialField,checkedLease:lease))) return false;
         var keepRead = allowQuantityReadToFinish && mode=="estimate" &&
             lease.Burst is {Arrival:null,CostTabOwner:null,Accepted:[{Field:"qty",Command.Adapter:SqlPurchasePriceKeyCommand} quantity]} &&

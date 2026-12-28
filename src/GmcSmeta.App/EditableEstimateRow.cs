@@ -126,6 +126,24 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         return true;
     }
 
+    // Only an entirely unchanged, clean synthetic Same header may keep
+    // its container. Mixed-rate labels are intentional dirty text, so match
+    // the freshly built header exactly rather than clearing their flags.
+    // Never retain an old group preview token or an optimistic amount.
+    internal bool CanReuseCleanGroupHeader(EditableEstimateRow next)=>
+        IsGroup && next.IsGroup && !IsTypeHeader && !next.IsTypeHeader && !IsPendingInsert && !next.IsPendingInsert &&
+        Source==next.Source && GroupKey==next.GroupKey && TypeKey==next.TypeKey && GroupMemberIds.SequenceEqual(next.GroupMemberIds) &&
+        GroupHasNoPrice==next.GroupHasNoPrice && IsCollapsed==next.IsCollapsed && DisplayNum==next.DisplayNum && DisplayIndentLevel==next.DisplayIndentLevel &&
+        !IsAmountPending && !next.IsAmountPending && !_editAmountPending && _editSectionAmount is null && _editDraftWorkAmount is null &&
+        _sharedPrice is null && _pricePreview?.Current is null && _numericPreviews?.Values.Any(v=>v.Current is not null)!=true &&
+        _manualAreaPreview?.Current is null && _colorPreview?.Current is null && _ordinarySaleDisplay is null && _sectionDiscountNote is null &&
+        _stageDisplay.Count==0 && !_stageOverrun && _stagePresentationVersion is null &&
+        _dirtyText==next._dirtyText && _name==next._name && _unit==next._unit && _qty==next._qty && _price==next._price &&
+        _purchase==next._purchase && _work==next._work && _note==next._note && _basis==next._basis &&
+        _areaUnitEdit==next._areaUnitEdit && _authoritativeAreaEdit==next._authoritativeAreaEdit && _areaUnitDisplay==next._areaUnitDisplay &&
+        _areaTotalDisplay==next._areaTotalDisplay && _areaTip==next._areaTip && _areaTotalTip==next._areaTotalTip &&
+        _areaWarning==next._areaWarning && _areaManualFlag==next._areaManualFlag;
+
     public EstimateRow Source { get; private set; }
     public int Id => Source.Id;
     public int SortKey => Source.SortKey;

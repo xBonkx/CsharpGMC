@@ -352,6 +352,7 @@ public partial class EstimateView : UserControl
         // source records, never infer a committed value from the editor.
         List<EditableEstimateRow> nextRows;
         using (StartupTrace.Measure("estimate_ui_row_reconcile"))
+        using (GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_document_row_reconcile"))
             nextRows = initialRows is not null && previousRows.Count == 0
                 ? initialRows : EstimateRowViewIndex.Reconcile(previousRows, est.Rows, allowReuse: true,
                     ordinarySale:OrdinarySalePublication<EstimateRow>.OpeningAccessor(est),
@@ -432,7 +433,7 @@ public partial class EstimateView : UserControl
         WorkColumn.Visibility = WorkTotalColumn.Visibility = EstimateVisualPolicy.ShowWorkColumns(est.SmrMode)
             ? Visibility.Visible : Visibility.Collapsed;
         ApplyPurchaseVisibility(est);
-        ConfigureSpecialColumns();
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_document_special_columns"))ConfigureSpecialColumns();
         RequestEstimateColumnFit();
 
         // Keep the full legal title in the tooltip; use the current snapshot, not the cached navigation row.
@@ -1817,7 +1818,7 @@ public partial class EstimateView : UserControl
         _searchPending = false;
         var display = _deletePreview ?? _movePreview ?? _estimate;
         if (display is null) return true;
-        if (ApplyGroupedFilter(expandAllGroups, deleteReadback: deleteReadback, moveReadback: moveReadback) is bool groupedPublished)
+        if (ApplyGroupedFilter(expandAllGroups, deleteReadback: deleteReadback, moveReadback: moveReadback,bulkReadback:bulkReadback) is bool groupedPublished)
             return groupedPublished;
 
         var index = _deletePreviewIndex ?? _movePreviewIndex ?? RowViewIndex;

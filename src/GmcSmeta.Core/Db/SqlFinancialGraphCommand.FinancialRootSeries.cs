@@ -657,24 +657,26 @@ internal sealed partial class SqlFinancialGraphCommand
         // postimage, with unchanged procurement, other rates and raw fields.
         internal FinancialRootSeries? AdvanceOwnMaterialGroups(SqlFinancialGraphOriginal original,SqlFinancialGraphOriginal terminal,
             IReadOnlyDictionary<long,(SqlWriteAppliedChange Rate,SqlWriteAppliedChange Map)> effects,
-            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> changed)
+            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> changed,Action<string>? refusal=null)
         {
+            FinancialRootSeries? Refused(string stage){refusal?.Invoke(stage);return null;}
             if(!ReferenceEquals(basis,original) || terminal.Identity!=basis.Identity || terminal.FixtureNonce!=basis.FixtureNonce ||
                 terminal.EstimateCells!=basis.EstimateCells || terminal.SummaryLink is not null ||
-                !ReferenceEquals(terminal.IndependentCompanyQuantities,basis.IndependentCompanyQuantities) || effects.Count!=changed.Count)return null;
+                !ReferenceEquals(terminal.IndependentCompanyQuantities,basis.IndependentCompanyQuantities) || effects.Count!=changed.Count)
+                return Refused("root_owner");
             var next=roots;
             foreach(var (id,delta) in effects)
             {
                 bool sale=delta.Rate.Target.Field=="price";
-                if(!roots.TryGetValue(id,out var prior) || !changed.TryGetValue(id,out var actual) ||
-                    !AddressedFinancialRoot.MatchesGraph(basis,prior.Row,allowSaleFact:sale) ||
-                    !AddressedFinancialRoot.MatchesGraph(terminal,actual,allowSaleFact:sale) ||
-                    prior.Row.Quantity is null || actual.Quantity is null ||
-                    prior.Row.WorkPrice is not null && actual.WorkPrice is null)return null;
+                if(!roots.TryGetValue(id,out var prior) || !changed.TryGetValue(id,out var actual))return Refused("root_role_missing");
+                if(!AddressedFinancialRoot.MatchesGraph(basis,prior.Row,allowSaleFact:sale))return Refused("root_opening_graph");
+                if(!AddressedFinancialRoot.MatchesGraph(terminal,actual,allowSaleFact:sale))return Refused("root_terminal_graph");
+                if(prior.Row.Quantity is null || actual.Quantity is null)return Refused("root_quantity_capture");
+                if(prior.Row.WorkPrice is not null && actual.WorkPrice is null)return Refused("root_work_capture");
                 var expected=AddressedFinancialRoot.ProjectOperand(prior.Row,new(delta.Rate.Target,delta.Rate.Before,delta.Rate.After),
-                    delta.Map.After,priceFormulaKey:true);
+                    delta.Map.After,priceFormulaKey:true,allowMaterialGroupNull:true);
                 if(!SameFinancialRootOperands(expected,actual,allowAdditionalQuantity:true,allowAdditionalWork:true,
-                    requireWorkPrice:prior.Row.WorkPrice is not null))return null;
+                    requireWorkPrice:prior.Row.WorkPrice is not null))return Refused("root_native_operands");
                 next=next.SetItem(id,prior with {Row=actual});
             }
             return new(terminal,next);

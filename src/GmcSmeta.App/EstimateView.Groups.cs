@@ -19,7 +19,7 @@ public partial class EstimateView
     private readonly Dictionary<string, int> _frozenGroupedOrder = new(StringComparer.Ordinal);
     private EstimateGroups.Prepared? _preparedGroups;
 
-    private bool? ApplyGroupedFilter(bool expandAllGroups, bool deleteReadback = false, bool moveReadback = false)
+    private bool? ApplyGroupedFilter(bool expandAllGroups, bool deleteReadback = false, bool moveReadback = false,bool bulkReadback=false)
     {
         var displayEstimate = _deletePreview ?? _movePreview ?? _estimate;
         if (_temporaryGroupMode is not (EstimateGroups.Same or EstimateGroups.Type) ||
@@ -30,6 +30,12 @@ public partial class EstimateView
         }
 
         using var timing = GmcSmeta.Core.StartupTrace.Measure("estimate_ui_group_projection");
+        using var liveProjection=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_group_projection_prepare");
+        var moving=moveReadback || _moveReadbackPending;
+        var deletionProjection=deleteReadback || _deletePreview is not null || moving;
+        bool smallSameProjection=_temporaryGroupMode==EstimateGroups.Same && !deletionProjection && !bulkReadback &&
+            !expandAllGroups && !_inlineStagesOn && !_cellMoneyPreviewActive && _bulkInsertPreview is null;
+        var previousHeaders=smallSameProjection?EstimateGrid.ItemsSource as IReadOnlyList<EditableEstimateRow>:null;
         if (_preparedGroups is null || !ReferenceEquals(_preparedGroups.Rows, displayEstimate.Rows))
             _preparedGroups = EstimateGroups.Prepare(displayEstimate.Rows);
         var sections = EstimateGroups.BuildPrepared(_preparedGroups, _temporaryGroupMode,
@@ -121,7 +127,12 @@ public partial class EstimateView
                 if (group.CommonPrice is null) display.PriceText = "разные";
                 if (group.MixedPurchase) display.PurchaseText = "разные";
                 if (group.MixedWork) display.WorkText = "разные";
-                projected.Add(display);
+                // Keep the exact same virtual models when this authoritative
+                // edit only changed an unrelated physical row. The subsequent
+                // bounded Replace can then preserve the WPF collection/view.
+                var slot=projected.Count;
+                projected.Add(previousHeaders is not null && slot<previousHeaders.Count &&
+                    previousHeaders[slot].CanReuseCleanGroupHeader(display)?previousHeaders[slot]:display);
                 if (display.IsCollapsed) continue;
 
                 // Collapsed groups never need a component lookup.
@@ -139,14 +150,22 @@ public partial class EstimateView
         }
 
         projected = ApplyInlineStagesFilter(projected);
-        timing?.Dispose();
-        var moving = moveReadback || _moveReadbackPending;
-        var deletionProjection = deleteReadback || _deletePreview is not null || moving;
+        liveProjection?.Dispose();timing?.Dispose();
         if (deletionProjection) _estimateMeasuredMinimums = null;
         using (GmcSmeta.Core.StartupTrace.Measure("estimate_ui_group_items_source"))
-            if (!EstimateGridRowUpdates.PublishFull(EstimateGrid, projected,
-                preserveViewport: true, selectNeighbor: _deletePreview is not null,
-                reuseSource: true, preserveAllSelection: moving)) return false;
+        using (GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_group_projection_publish"))
+        {
+            bool attempted=false;
+            if(smallSameProjection && EstimateGridRowUpdates.TryReplace(EstimateGrid,projected,out attempted,allowSameGroupHeaders:true))
+                GmcSmeta.Core.StartupTrace.LiveMark("ui_input_EstimateGrid_estimate_group_projection_delta");
+            else
+            {
+                if(attempted || !EstimateGridRowUpdates.PublishFull(EstimateGrid, projected,
+                    preserveViewport: true, selectNeighbor: _deletePreview is not null,
+                    reuseSource: true, preserveAllSelection: moving))return false;
+                GmcSmeta.Core.StartupTrace.LiveMark("ui_input_EstimateGrid_estimate_group_projection_full_path");
+            }
+        }
 
         // Materials has its own SQL snapshot, filter and row type.
         // Never publish the estimate's temporary projection to that grid.

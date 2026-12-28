@@ -330,7 +330,8 @@ public partial class EstimateView
             if(ReadFinancialRootNativePacket(conn,tx,contract,floor,sparse.Document,identity,prior,writerRoots,parentRoots,ids,
                 effects.Values.Keys.Any(t=>IsFinancialPlanningField(t.Field)),"material_group",token) is not {} packet)return null;
             if(SqlFinancialGraphCommand.ReadOwnFinancialMaterialGroups(conn,tx,first,writerRoots,identity,sparse.Writes,packet.Rows,packet.Operands,
-                session,floor,page,cursor,token,parentOriginal:prior.Original,parentSeries:parentRoots,allowNumbers:numbers.Length!=0) is not {} native)return Refused("native_proof");
+                session,floor,page,cursor,token,parentOriginal:prior.Original,parentSeries:parentRoots,allowNumbers:numbers.Length!=0,
+                refusal:StartupTrace.LiveInputEnabled ? reason=>StartupTrace.LiveMark("live_ui_p0_native_material_group_core_"+reason+"_refused") : null) is not {} native)return Refused("native_proof");
             if(!native.Operations.SetEquals(sparse.Writes.Select(w=>w.Receipt.OperationId)))return Refused("operations");
             var values=new Dictionary<SqlWriteTarget,SqlWriteAppliedChange>(effects.Values);
             foreach(var (adapter,receipt) in groups)

@@ -56,12 +56,12 @@ internal static class EstimateGridRowUpdates
         TryReplace(grid, next, out _, allowSortKeyChange);
 
     internal static bool TryReplace(DataGrid grid, IReadOnlyList<EditableEstimateRow> next,
-        out bool attempted, bool allowSortKeyChange = false)
+        out bool attempted, bool allowSortKeyChange = false,bool allowSameGroupHeaders=false)
     {
         attempted = false;
         if (grid.ItemsSource is not ObservableCollection<EditableEstimateRow> existing ||
             existing.Count != next.Count || grid.Items.SortDescriptions.Count != 0 ||
-            grid.Items.GroupDescriptions?.Count > 0 ||
+            grid.Items.GroupDescriptions?.Count > 0 || allowSameGroupHeaders && grid.Items.Filter is not null ||
             GridEditInteraction.HasLayoutBlockingEdit(grid))
             return false;
 
@@ -74,7 +74,7 @@ internal static class EstimateGridRowUpdates
             var old = existing[i];
             var row = next[i];
             if (ReferenceEquals(old, row)) continue;
-            if (!SameIdentity(old, row, allowSortKeyChange)) return false;
+            if (!SameIdentity(old, row, allowSortKeyChange) && !(allowSameGroupHeaders && SameGroupHeaderIdentity(old,row))) return false;
             changed ??= new List<int>();
             changed.Add(i);
             if (changed.Count > MaxReplacements) return false;
@@ -272,6 +272,14 @@ internal static class EstimateGridRowUpdates
         EditableEstimateRow? neighbor, DataGridColumn? column, Func<bool> canRestore) =>
         GridSelectionScope.RestoreResolvedRows(grid, targets.Selected, targets.Primary ?? neighbor,
             targets.Current ?? neighbor, column, canRestore);
+
+    // Same view uses virtual IDs only for presentation order. The actual
+    // logical key and complete ordered membership must also match before a
+    // single header can replace its old container/selection in a delta.
+    private static bool SameGroupHeaderIdentity(EditableEstimateRow a,EditableEstimateRow b)=>
+        a.IsGroup && b.IsGroup && !a.IsPendingInsert && !b.IsPendingInsert && !a.IsTypeHeader && !b.IsTypeHeader &&
+        a.Id==b.Id && a.SortKey==b.SortKey && a.Kind==b.Kind && a.Level==b.Level && a.DisplayIndentLevel==b.DisplayIndentLevel &&
+        a.GroupKey==b.GroupKey && a.TypeKey==b.TypeKey && a.IsCollapsed==b.IsCollapsed && a.GroupMemberIds.SequenceEqual(b.GroupMemberIds);
 
     private static bool SameIdentity(EditableEstimateRow a, EditableEstimateRow b, bool allowSortKeyChange = false) =>
         !a.IsVirtual && !b.IsVirtual && a.Id == b.Id && (allowSortKeyChange || a.SortKey == b.SortKey) &&

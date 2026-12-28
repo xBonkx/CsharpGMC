@@ -496,6 +496,9 @@ public partial class EstimateView
         burst.Preparation.IsCompletedSuccessfully && lane.Reservations.Count>burst.Accepted.Count &&
         lane.Reservations.Skip(burst.Accepted.Count).All(r=>r.RefusedBeforeTicket) &&
         (lane.Reservations.Take(burst.Accepted.Count).Any(r=>r.Key is not null) ||
+            lane.Mode=="estimate" && lane.CompanyBasis is {} financial &&
+                lane.Reservations.Take(burst.Accepted.Count).All(r=>r is {Key:null,FinancialReservation:not null,Prepared.Adapter:SqlFinancialGraphCommand} &&
+                    ReferenceEquals(r.FinancialBasis,financial)) ||
             lane.Mode=="summary" && burst.Accepted.All(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand {IsIndependentCompanySummaryWorkScalar:true})) &&
         ExactGroupWorkReceiptPrefix(burst,burst.Accepted.Count);
 
@@ -655,6 +658,74 @@ public partial class EstimateView
 
     private const int CompanyEstimateGroupLimit=128;
 
+    // Reverse promotion uses the actual already prepared numeric tickets on
+    // their original financial series. An unprepared slot, repeated row,
+    // label/note, borrowed tab or guessed display can never be promoted.
+    private CostGroupReservation[]? CompanyEstimateScalarPrefix(ScopedCellBurst burst,ScopedFinancialBasis financial,bool confirmed)
+    {
+        if(burst is not {GroupLane:null,PurchasePair:null,CostTabOwner:null,CostTabReadOwner:null,Arrival:null,
+                StageSnapshot:null,AddressedPurchaseLane:false,LinkedPriceSeries:null,LinkedQuantities:null,
+                DeferredFinancial:null,CrossNotesJoined:false,CrossNoteSeries:null,HasCrossTabSale:false,
+                FinancialTextReservations:{Count:0},CompanyRows:{} touched,FinancialReservations:{} slots,
+                LastFinancialReservation:{} latest,FinancialParentDeferred:false,ReadbackFailure:null} ||
+            !ReferenceEquals(burst.FinancialRootBasis,financial) || financial.FinancialRoots is not {} series ||
+            _financialRootPassive is not null || !OrdinaryEstimateMoneyOwner || _cellMoneyUnknown || _bulkMoneyBasis is not null ||
+            !ReferenceEquals(burst.FinancialRootOriginRows,EstimateGrid.ItemsSource) || burst.FinancialRootOriginVisit!=_scopedEstimateVisit ||
+            !ReferenceEquals(burst.Document,_estimate) || !FinancialBasisCurrent(financial,burst.Cursor) ||
+            !ReferenceEquals(burst.Cursor,_scopedCursor) || !ReferenceEquals(burst.Cursor,_scopedIdentityCursor) ||
+            !ReferenceEquals(financial,_scopedEstimateFinancial) || !ReferenceEquals(burst,_scopedCellBurst) ||
+            burst.Nonce!=_scopedReadNonce || burst.Connection!=_sqlConnectionString || _scopedCells is not {} cells ||
+            _scopedEstimateIdentity is not {} identity || identity.Owner!=financial.Original.Identity || identity.Nonce!=burst.Nonce ||
+            !SingletonGroupedMoneyView(burst.Document) || !burst.Preparation.IsCompletedSuccessfully ||
+            slots.Count is <1 or >=CompanyEstimateGroupLimit || slots.Count!=burst.Accepted.Count ||
+            slots.Count!=touched.Count || slots.Count!=latest.Count || !FinancialRootReadLeaseCurrent(burst) ||
+            confirmed && !ExactFinancialRootPrefix(burst))return null;
+        var retained=new CostGroupReservation[slots.Count];var ids=new HashSet<long>();int money=0;
+        for(int i=0;i<slots.Count;i++)
+        {
+            var ticket=slots[i];var accepted=burst.Accepted[i];var id=ticket.Position;
+            if(ticket.Previous is not null || ticket.Label is not null || id is <=0 or >int.MaxValue ||
+                !ids.Add(id) || !touched.Contains(id) || !ReferenceEquals(latest.GetValueOrDefault(id),ticket) ||
+                accepted.Id!=id || accepted.Field!=ticket.Field || accepted.PricePreview is null ||
+                !PendingOrConfirmedPrice(accepted) || !ScopedQueueIntentCurrent(accepted.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
+                accepted.Command.Adapter is not SqlFinancialGraphCommand writer ||
+                (confirmed || accepted.Completion.IsCompleted) && (!OwnCellReceipt(burst,accepted) ||
+                    !series.OwnsReceipt(writer,accepted.ConfirmedReceipt!,_scopedSession)) ||
+                RowViewIndex.MountedPosition((int)id) is not {} physical ||
+                _preparedGroups?.IsSingletonLeaf(physical.Source)!=true || !FinancialRootNumericDisplayReady(physical,ticket.Field,financial))return null;
+            // The common totals worker already owns each exact typed scalar
+            // edit. Keep that draft, rather than replaying an inferred value.
+            if(EstimateEditPreview.AffectsMoney(ticket.Field) && (money>=_cellMoneyEdits.Count ||
+                !ReferenceEquals(_cellMoneyEdits[money++].FinancialReservation,ticket)))return null;
+            // The public cell map is only the opening reference. The
+            // scalar proof remains the issuing series and actual ticket.
+            var reservation=new CostGroupReservation(null,[id],cells,ticket.Field,ticket.Input,physical,accepted.Recovery)
+            {
+                FinancialBasis=financial,FinancialReservation=ticket,Prepared=accepted.Command,
+                FullMembership=[id]
+            };
+            if(!ExactGroupWorkCommand("estimate",reservation,accepted.Command,[id]))return null;
+            retained[i]=reservation;
+        }
+        return money==_cellMoneyEdits.Count?retained:null;
+    }
+
+    private CostGroupReservation[]? CompanyEstimateGroupPromotion(ScopedCellBurst burst,ScopedFinancialBasis financial,
+        EditableEstimateRow group,bool readingOwn=false,bool checkedLease=false)
+    {
+        if(!group.IsGroup || !GridSelectionScope.IsCurrentRow(EstimateGrid,group) ||
+            CompanyEstimateScalarPrefix(burst,financial,confirmed:readingOwn || !burst.Running) is not {} prior ||
+            group.GroupMemberIds.Count>CompanyEstimateGroupLimit-prior.Length || prior.Length>=SqlWriteQueueMode.MaxPendingCommands)return null;
+        var members=group.GroupMemberIds.ToHashSet();
+        if(prior.Any(r=>r.Row is not EditableEstimateRow physical || EstimateGroupFifoKey(physical)==group.GroupKey ||
+            members.Contains(r.MemberIds[0])))return null;
+        if(readingOwn)
+            return _inputReadback is {} lease && lease.Mode=="estimate" && ReferenceEquals(lease.Burst,burst) &&
+                lease.Count==burst.Accepted.Count && InputVisitCurrent(lease) &&
+                (checkedLease || CanContinueInputReadback(lease.Request,lease.Read,burst))?prior:null;
+        return ScopedCellBurstCurrent(burst) && (burst.Running || _saveAwaitingReadback && !_scopedWritePending && ScopedQueuePending==0)?prior:null;
+    }
+
     // Native company group-only operands stay private to the editor and its
     // real reservation. Do not publish them into the scalar KP map or infer
     // a vacant procurement from a displayed zero/fact.
@@ -679,6 +750,8 @@ public partial class EstimateView
             !GridSelectionScope.IsCurrentRow(EstimateGrid,row))return null;
         if(_scopedCellBurst is {} burst)
         {
+            if(burst.GroupLane is null)
+                return row.IsGroup && CompanyEstimateGroupPromotion(burst,financial,row,readingOwn) is not null?(financial,identity):null;
             var key=EstimateGroupFifoKey(row);
             if(burst.GroupLane is not {Mode:"estimate"} lane || !ReferenceEquals(lane.CompanyBasis,financial) ||
                 lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands ||
@@ -831,26 +904,65 @@ public partial class EstimateView
         bool Owner()=>EstimateGroupFifoOwnerCurrent(opening) && ReferenceEquals(financial,_scopedEstimateFinancial) &&
             FinancialBasisCurrent(financial,floor) && ReferenceEquals(document,_estimate);
         var burst=_scopedCellBurst??new ScopedCellBurst(document,floor,nonce,_sqlConnectionString,null){GroupLane=new("estimate",Owner){CompanyBasis=financial}};
-        if(burst.GroupLane is not {Mode:"estimate"} || !Owner())return false;
-        var reservation=new CostGroupReservation(key,ids,numbers,field,input,row,_cellRecovery.Begin(ids,field,input,row.Source.Name));
-        return QueueCostGroup(burst,reservation,row.Source.Name,Owner,Owner,
-            ()=>BeginEnteredGroupPricePreview(row,field,input),(_,effective)=>
+        var promoted=burst.GroupLane is null?CompanyEstimateGroupPromotion(burst,financial,row):null;
+        if(burst.GroupLane is null && promoted is null || !Owner())return false;
+        var oldRows=burst.CompanyRows;var oldBasis=burst.FinancialRootBasis;var oldNumbers=burst.FinancialReservations;
+        var oldLatest=burst.LastFinancialReservation;var oldText=burst.FinancialTextReservations;
+        if(promoted is not null)
+        {
+            // Transfer only at Enter, after the complete group/editor proof.
+            // Same burst, pending tasks, SQL FIFO, receipt/Undo index and
+            // recovery attempts. The original scalar writer is not replayed.
+            var pinned=promoted.Select(r=>(Row:(EditableEstimateRow)r.Row,Source:((EditableEstimateRow)r.Row).Source)).ToArray();
+            var lane=new CostGroupLane("estimate",()=>Owner() && pinned.All(p=>
+                ReferenceEquals(p.Row.Source,p.Source) && ReferenceEquals(RowViewIndex.MountedPosition(p.Row.Id),p.Row))) {CompanyBasis=financial};
+            for(int i=0;i<promoted.Length;i++)
             {
-                var cells=ids.Select(id=>effective.Numbers[(id,field)]).ToArray();
-                var command=SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,cells,Guid.NewGuid(),session,
-                    ids.ToDictionary(id=>id,_=>input),Guid.NewGuid(),SqlCostGroupOriginal.FromOwnedEstimate(cells,key.Name),
-                    requireInEstimate:true,formulaCreationFromEstimateEditor:true,independentSummaryMaterialPrice:true);
-                if(!command.IsCompanyEstimateMaterialGroup ||
-                    !command.MatchesCompanyEstimateMaterialGroupOriginal(identity,key.Name,effective.Numbers))
-                    throw new SqlWriteDependencyException("Изменился исходный состав группы КП.");
-                var rates=EstimateGroups.PreparedRates(ids,field,command.Intent.Changes);
-                var amount=field=="price"?EstimateGroups.PreviewPreparedPriceAmount(members,ids,displayed!.Value,command.Intent.Changes):null;
-                if(rates is not {IsUniform:true} || field=="price" && (rates.Uniform is null || amount is null))
-                    throw new SqlWriteDependencyException("Не подтверждён пересчёт группы КП.");
-                var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
-                return new PreparedCostGroupWork(prepared,ids,current=>BeginQueuedEstimateGroupPricePreview(row,field,input,ids,
-                    rates.Uniform,amount,command,current));
-            },onReserved:onReserved);
+                var prior=promoted[i];
+                // The prefix arrays belong to accepted slots only, not to
+                // each WPF availability probe before reservation.
+                prior.ConflictFreePrefix=burst.Accepted.Take(i).Select(a=>a.Command).ToArray();
+                lane.Reservations.Add(prior);lane.Members.UnionWith(prior.MemberIds);lane.FullMembers.UnionWith(prior.FullMembership!);
+            }
+            burst.GroupLane=lane;
+            burst.CompanyRows=null;burst.FinancialRootBasis=null;burst.FinancialReservations=null;
+            burst.LastFinancialReservation=null;burst.FinancialTextReservations=null;
+        }
+        if(burst.GroupLane is not {Mode:"estimate"} active)return false;
+        try
+        {
+            var reservation=new CostGroupReservation(key,ids,numbers,field,input,row,_cellRecovery.Begin(ids,field,input,row.Source.Name));
+            var queued=QueueCostGroup(burst,reservation,row.Source.Name,Owner,Owner,
+                ()=>BeginEnteredGroupPricePreview(row,field,input),(_,effective)=>
+                {
+                    var cells=ids.Select(id=>effective.Numbers[(id,field)]).ToArray();
+                    var command=SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,cells,Guid.NewGuid(),session,
+                        ids.ToDictionary(id=>id,_=>input),Guid.NewGuid(),SqlCostGroupOriginal.FromOwnedEstimate(cells,key.Name),
+                        requireInEstimate:true,formulaCreationFromEstimateEditor:true,independentSummaryMaterialPrice:true);
+                    if(!command.IsCompanyEstimateMaterialGroup ||
+                        !command.MatchesCompanyEstimateMaterialGroupOriginal(identity,key.Name,effective.Numbers))
+                        throw new SqlWriteDependencyException("Изменился исходный состав группы КП.");
+                    var rates=EstimateGroups.PreparedRates(ids,field,command.Intent.Changes);
+                    var amount=field=="price"?EstimateGroups.PreviewPreparedPriceAmount(members,ids,displayed!.Value,command.Intent.Changes):null;
+                    if(rates is not {IsUniform:true} || field=="price" && (rates.Uniform is null || amount is null))
+                        throw new SqlWriteDependencyException("Не подтверждён пересчёт группы КП.");
+                    var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                    return new PreparedCostGroupWork(prepared,ids,current=>BeginQueuedEstimateGroupPricePreview(row,field,input,ids,
+                        rates.Uniform,amount,command,current));
+                },onReserved:onReserved);
+            if(queued && promoted is not null)StartupTrace.LiveMark("live_ui_estimate_company_scalar_group_reserved");
+            return queued;
+        }
+        finally
+        {
+            // The group did not reserve a slot: keep the original scalar
+            // lane intact. Once a slot exists, native recovery owns the FIFO.
+            if(promoted is not null && ReferenceEquals(burst.GroupLane,active) && active.Reservations.Count==promoted.Length)
+            {
+                burst.GroupLane=null;burst.CompanyRows=oldRows;burst.FinancialRootBasis=oldBasis;
+                burst.FinancialReservations=oldNumbers;burst.LastFinancialReservation=oldLatest;burst.FinancialTextReservations=oldText;
+            }
+        }
     }
 
     private bool EstimateGroupFifoEditorReady(EditableEstimateRow row,string? field,bool readingOwn=false,GroupFifoEditorOwner? pinnedGroup=null)
@@ -915,7 +1027,8 @@ public partial class EstimateView
     private bool TryContinueEstimateGroupFifoReadback(EditableEstimateRow row,string? field)
     {
         var ready=EstimateGroupFifoEditorReady(row,field,readingOwn:true);
-        var resumed=ready && TryContinueScopedInputReadback("estimate",costGroupReadback:true);
+        var resumed=ready && TryContinueScopedInputReadback("estimate",costGroupReadback:true,
+            companyEstimateGroup:row.IsGroup?row:null);
         if(_doc.CompanyId is >0 && row.IsGroup && field is ("price" or "purchase_price"))
         {
             StartupTrace.LiveMark(!ready?"live_ui_estimate_company_group_read_candidate_refused":

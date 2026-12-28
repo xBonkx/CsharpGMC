@@ -197,12 +197,15 @@ internal sealed partial class SqlFinancialGraphCommand
         // The pre-ACK reservation already holds one proven, immutable native
         // row (or the same seal's exact predecessor). Its next scalar and raw
         // map describe the whole local postimage; no temporary graph is needed.
-        internal static SqlMaterialMarkupOriginal ProjectOperand(SqlMaterialMarkupOriginal row,SqlWriteChange amount,SqlWriteValue map,bool priceFormulaKey=false)
+        internal static SqlMaterialMarkupOriginal ProjectOperand(SqlMaterialMarkupOriginal row,SqlWriteChange amount,SqlWriteValue map,
+            bool priceFormulaKey=false,bool allowMaterialGroupNull=false)
         {
             var field=amount.Target.Field;
             var before=Operand(row,field);
             if(amount.Target.Entity!=SqlWriteEntity.Position || amount.Target.Id!=row.PositionId ||
-                before is null || !before.Equals(amount.Expected) || amount.Desired.Value is not double ||
+                before is null || !before.Equals(amount.Expected) ||
+                amount.Desired.Value is not double && !(allowMaterialGroupNull && priceFormulaKey &&
+                    field is ("price" or "purchase_price") && amount.Desired.Value is null) ||
                 !row.Sale.Formulas.Equals(row.Plan.Formulas) ||
                 priceFormulaKey && field is not ("price" or "purchase_price") ||
                 !priceFormulaKey && field is not ("qty" or "work_price") && !row.Plan.Formulas.Equals(map))throw InvalidRoot();
