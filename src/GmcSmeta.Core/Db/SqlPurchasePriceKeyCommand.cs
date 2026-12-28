@@ -141,8 +141,15 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Intent.Expectations.Contains(displayGroup.Evidence);
 
     internal bool MatchesCompanyEstimateMaterialGroupOriginal(SqlEstimateIdentityOriginal identity,string key,
-        IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> numbers) =>
-        IsCompanyEstimateMaterialGroup && MatchesIndependentEstimateGroupOwner(identity,key) &&
+        IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> numbers,
+        IReadOnlyList<SqlPurchasePriceKeyCommand>? priorWriters=null) =>
+        IsCompanyEstimateMaterialGroup &&
+        (priorWriters is not {Count:>0} ? MatchesIndependentEstimateGroupOwner(identity,key) :
+            // A second queued edit owns the first native selector/statement's
+            // formula originals, and the last actual command's exact logical
+            // postimage. Do not rebase the global identity before ACK.
+            priorWriters[0].MatchesIndependentEstimateGroupOwner(identity,key) && MatchesPreparedOwner(identity,key) &&
+            IndependentCompanyEstimateGroupCohorts(priorWriters.Append(this)) is [_]) &&
         originals.Select((o,i)=>numbers.TryGetValue((o.Identity.PositionId,SqlPositionNumericPolicy.Column(Field)),out var native) &&
             native.GroupMaterialPriceOnly && native.Field==Field && SqlPlainPositionRead.SameIdentity(o.Identity,native.Identity) &&
             Changes(i).Price.Expected.Equals(native.Value) && Changes(i).Formula!.Expected.Equals(native.FormulaEvidence)).All(x=>x);
@@ -1017,7 +1024,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         // The ordinary native editor already owns each price's exact logical
         // key. A serial group may also carry proved constant arithmetic, not
         // dependency expressions or an ambiguous/mismatched stored key.
-        orderedSummaryMaterialPrice=IsIndependentSummaryMaterialPriceGroup && displayGroup is {IsOwnedSummary:true} &&
+        // Company EstimateSame already passed the identical native operand
+        // proof above. Do not parse every formula a second time.
+        orderedSummaryMaterialPrice=companyEstimateMaterialGroup || IsIndependentSummaryMaterialPriceGroup && displayGroup is {IsOwnedSummary:true} &&
             Intent.Expectations.Contains(displayGroup.Evidence) && ProvesOrderedMaterialOperands(Field,Intent.Changes);
         }
         // The entire physical JSON column still serializes its short read/patch/write.
@@ -1976,6 +1985,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool FollowsOwnedSummaryGroup(SqlPurchasePriceKeyCommand prior)
     {
         if(!IsOrderedSummaryMaterialPrice || !prior.IsOrderedSummaryMaterialPrice ||
+            (IsCompanyEstimateMaterialGroup || prior.IsCompanyEstimateMaterialGroup) &&
+                (!IsCompanyEstimateMaterialGroup || !prior.IsCompanyEstimateMaterialGroup || Field!=prior.Field) ||
             independentMaterialPriceGroup!=prior.independentMaterialPriceGroup ||
             FixtureNonce!=prior.FixtureNonce || Intent.ProtocolEpoch!=prior.Intent.ProtocolEpoch ||
             Intent.ClientSessionId!=prior.Intent.ClientSessionId || Intent.OperationId==prior.Intent.OperationId ||
@@ -2019,14 +2030,22 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     // Reuse the exact same native cohort proof for projection and ordered
     // readback. Different selectors may not silently overlap physical IDs.
+    internal static SqlPurchasePriceKeyCommand[][]? IndependentCompanyEstimateGroupCohorts(IEnumerable<SqlPurchasePriceKeyCommand> writers) =>
+        IndependentSummaryGroupCohorts(writers,includeOrderedMaterialPrices:true,includeCompanyEstimateGroups:true);
+
     internal static SqlPurchasePriceKeyCommand[][]? IndependentSummaryGroupCohorts(IEnumerable<SqlPurchasePriceKeyCommand> writers,bool includeOrdinaryScalar=false,
-        bool includeOrderedMaterialPrices=false,bool includeMaterialsScalar=false)
+        bool includeOrderedMaterialPrices=false,bool includeMaterialsScalar=false,bool includeCompanyEstimateGroups=false)
     {
         if(includeOrdinaryScalar && includeMaterialsScalar)return null;
         // A mixed company lane is deliberately narrower than a general cost
         // group lane. The actual scalar and every complete Work system use
         // one native owner; their scope check is independent of supplier.
         var frozen=writers.ToArray();
+        if(includeCompanyEstimateGroups && (!includeOrderedMaterialPrices || includeOrdinaryScalar || includeMaterialsScalar ||
+            frozen.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands || frozen.Any(w=>!w.IsCompanyEstimateMaterialGroup ||
+                !w.IsOrderedSummaryMaterialPrice || w.IndependentGroupOwner!=frozen[0].IndependentGroupOwner ||
+                w.FixtureNonce!=frozen[0].FixtureNonce || w.Intent.ProtocolEpoch!=frozen[0].Intent.ProtocolEpoch ||
+                w.Intent.ClientSessionId!=frozen[0].Intent.ClientSessionId)))return null;
         var companyScalar=frozen.FirstOrDefault(w=>w.IsIndependentCompanySummaryWorkScalar);
         if(companyScalar is not null && (!includeOrdinaryScalar || frozen.Any(w=>
             w.IndependentGroupOwner!=companyScalar.IndependentGroupOwner ||
@@ -2054,7 +2073,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 if(!ids.Add(identity.PositionId) || groupSystems.Contains(identity.SystemId))return null;
                 scalarSystems.Add(identity.SystemId);scalars.Add([writer]);continue;
             }
-            if(!writer.IsIndependentSummaryNumericGroup)return null;
+            if(!writer.IsIndependentSummaryNumericGroup && !(includeCompanyEstimateGroups && writer.IsCompanyEstimateMaterialGroup))return null;
             if(includeOrdinaryScalar && writer.displayGroup is {Mode:SqlCostGroupMode.System,SystemId:long system})
             {
                 if(scalarSystems.Contains(system))return null;
@@ -2096,7 +2115,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             : cohorts.Values.Any(g=>g[0].IndependentGroupOwner is not null ||
                 !(g[0].displayGroup is {Mode:SqlCostGroupMode.System,IsCompleteOwnedSummarySystem:true} ||
                     g.All(w=>scalars.All(s=>w.CanShareOwnedSummarySupplierScalar(s[0])))))))return null;
-        return cohorts.Values.Select(g=>g.ToArray()).Concat(scalars).ToArray();
+        var ordered=cohorts.Values.Select(g=>g.ToArray()).Concat(scalars).ToArray();
+        if(includeCompanyEstimateGroups && ordered.Where((g,i)=>ordered.Take(i).Any(prior=>prior[0].scope.ConflictsWith(g[0].scope))).Any())return null;
+        return ordered;
     }
 
     // Display only: fold a proved cohort into opening Before and terminal
@@ -2104,7 +2125,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal static SqlWriteChange[]? TryComposeOrderedSummaryPriceChanges(IReadOnlyList<SqlPurchasePriceKeyCommand> writers)
     {
         if(writers.Count<2 || writers.Count>SqlWriteQueueMode.MaxPendingCommands ||
-            IndependentSummaryGroupCohorts(writers,includeOrderedMaterialPrices:true) is not [var cohort])return null;
+            (writers.All(w=>w.IsCompanyEstimateMaterialGroup)?IndependentCompanyEstimateGroupCohorts(writers):
+                IndependentSummaryGroupCohorts(writers,includeOrderedMaterialPrices:true)) is not [var cohort])return null;
         var changes=new Dictionary<SqlWriteTarget,SqlWriteChange>();
         foreach(var writer in cohort)
         foreach(var change in writer.Intent.Changes)

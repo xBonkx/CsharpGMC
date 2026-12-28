@@ -124,9 +124,9 @@ public partial class EstimateView
                 // Only an exact serial material cohort can supersede an
                 // earlier value/key. The cohort proof below checks the full
                 // common selector, owner and every command's native chain.
-                if(allTargets.TryGetValue(target,out var prior) && (estimateGroups ||
-                    !number.IsIndependentSummaryMaterialPriceGroup || !prior.Command.IsIndependentSummaryMaterialPriceGroup ||
-                    !prior.Change.After.Equals(change.Before)))return null;
+                if(allTargets.TryGetValue(target,out var prior) &&
+                    ((estimateGroups ? !companyEstimateGroups : !number.IsIndependentSummaryMaterialPriceGroup ||
+                    !prior.Command.IsIndependentSummaryMaterialPriceGroup) || !prior.Change.After.Equals(change.Before)))return null;
                 allTargets[target]=(number,change);
             }
             ids.UnionWith(positions);commands.Add(number);
@@ -141,8 +141,13 @@ public partial class EstimateView
         }
         var cohorts=estimateGroups?null:SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(commands,
             includeOrdinaryScalar:mixedSummary,includeOrderedMaterialPrices:true,includeMaterialsScalar:mixedMaterials);
+        var companyCohorts=companyEstimateGroups?SqlPurchasePriceKeyCommand.IndependentCompanyEstimateGroupCohorts(commands):null;
         if(next!=ownEvents.Length || ids.Count is <1 or >SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
-            (estimateGroups?!SqlPurchasePriceKeyCommand.IndependentEstimateGroupSeries(commands,includeOrdinaryScalar:mixedEstimate):cohorts is null))return null;
+            (estimateGroups ? companyEstimateGroups ? companyCohorts is null :
+                !SqlPurchasePriceKeyCommand.IndependentEstimateGroupSeries(commands,includeOrdinaryScalar:mixedEstimate) : cohorts is null))return null;
+        if(companyCohorts?.Any(c=>c.Length>1)==true && (page.HasSilentJournalEntries ||
+            page.Notifications.Any(n=>n.ClientSessionId!=session &&
+                (n.Targets.Count==0 || n.Targets.Any(t=>t.Entity!=SqlWriteEntity.Position || ids.Contains(t.Id))))))return null;
         // The entire fresh parent has already been read, including any peer
         // changes. Reuse its native selected-cell transport once, then verify
         // every full native selector in this same Snapshot. Never claim an
@@ -150,9 +155,15 @@ public partial class EstimateView
         try
         {
             if(companyEstimateGroups)
-                return writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand number &&
-                    number.MatchesCompanyEstimateMaterialGroupReadback(conn,tx,currentIdentity,w.Receipt,cells.Numbers,token))
-                    ? (cells,new(cursor,oldOwner,session,nonce,writes,cells.Numbers)):null;
+            {
+                var companyReceipts=writes.ToDictionary(w=>w.Receipt.OperationId,w=>w.Receipt);
+                return companyCohorts!.All(cohort=>
+                {
+                    var terminal=cohort[^1];
+                    return terminal.MatchesCompanyEstimateMaterialGroupReadback(conn,tx,currentIdentity,
+                        companyReceipts[terminal.Intent.OperationId],cells.Numbers,token);
+                }) ? (cells,new(cursor,oldOwner,session,nonce,writes,cells.Numbers)):null;
+            }
             if(estimateGroups)
                 return writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand number &&
                     (number.IsIndependentEstimateLaneScalar && mixedEstimate

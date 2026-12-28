@@ -284,6 +284,26 @@ public partial class EstimateView
         return plan with {Cursor=terminal.Cursor,Original=original with {Graph=terminal.Original.Graph}};
     }
 
+    // NULL outside is admitted only by the actual group receipt's
+    // separate native range proof. Keep both scalar candidate sets absent
+    // and match any existing Materials markup operand without granting it
+    // a scalar capability. Summary retains only the original group cell.
+    private static SqlMaterialMarkupOriginal? RetainGroupOnlyCostOpening(
+        SqlFinancialGraphCommand.FinancialIdentityLabelsRead native,SqlEstimateIdentityOriginal source,
+        SqlFinancialGraphCommand.FinancialRootSeries writer,SqlFinancialGraphCommand.FinancialRootSeries? parent,
+        long id,SqlMaterialMarkupOriginal? retained,bool materials)
+    {
+        if(native.GroupOnlyOpening?.TryGetValue(id,out var opening)!=true ||
+            !source.Rows.TryGetValue(id,out var oldRow) || oldRow.Outside is not null ||
+            !native.Identity.Rows.TryGetValue(id,out var newRow) || newRow.Outside is not null ||
+            writer.Operands.ContainsKey(id) || native.Roots.Operands.ContainsKey(id) ||
+            parent?.Operands.ContainsKey(id)!=false || native.ParentRoots.Operands.ContainsKey(id))return null;
+        return materials
+            ? retained is not null && SqlFinancialGraphCommand.SameFinancialRootOperands(retained,opening,
+                requireWorkPrice:retained.WorkPrice is not null)?retained:null
+            : retained is null?opening:null;
+    }
+
     private static AddressedCostReadback? PrepareAddressedCostRead(AddressedCostRead? captured,
         CompanyScalarSparse verified,IReadOnlySet<string> kinds,CancellationToken token,OwnFinancialRootRead? financialRead=null,
         SqlConnection? conn=null,SqlTransaction? tx=null,OwnFinancialRootLabelRead? mixed=null,OwnFinancialGroupRead? group=null)
@@ -363,29 +383,42 @@ public partial class EstimateView
                 {
                     token.ThrowIfCancellationRequested();
                     if(!actualOperands!.TryGetValue(id,out var actual))return Refused("operand");
-                    // A billed Summary row has no private scalar/plan role.
-                    // A real retail group receipt may nevertheless use the
-                    // same owner's exact parent operand for display only.
-                    // Core has advanced that parent role and retained the
-                    // absent Summary role; never create a new scalar here.
                     bool local=oldPlans!.TryGetValue(id,out var operand) &&
                         oldSeries!.Operands.TryGetValue(id,out var priorOperand) && ReferenceEquals(operand,priorOperand);
+                    bool groupOnly=false;
                     if(!local)
                     {
-                        if(group is null || source.Summary is null || oldPlans.ContainsKey(id) ||
-                            oldSeries!.Operands.ContainsKey(id) || group.Native.Roots.Operands.ContainsKey(id) ||
-                            nonSaleRoots.Contains(id) ||
-                            !source.Readback.Writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand
-                                {IsCompanyMaterialGroupSparseReadback:true,Field:SqlPositionNumericField.SalePrice} writer &&
-                                writer.PositionIds.Contains(id)) ||
-                            source.Parent.FinancialRoots?.Operands.TryGetValue(id,out operand)!=true ||
-                            operand is not {ProcurementId:>0,Fact.Value:double} ||
-                            !group.Native.ParentRoots.Operands.TryGetValue(id,out var terminalParent) ||
-                            !ReferenceEquals(terminalParent,actual))return Refused("operand");
-                        summaryFactSales.Add(id);
+                        if(group is null || oldSeries!.Operands.ContainsKey(id) || group.Native.Roots.Operands.ContainsKey(id))
+                            return Refused("operand");
+                        // The actual cost-group writer also admits native
+                        // NULL out_of_kp (neither tab nor parent owns a scalar).
+                        // Reuse Core's verified opening operand, not a row
+                        // reconstructed from displayed rounded amounts.
+                        if(group.Native.GroupOnlyOpening?.ContainsKey(id)==true)
+                        {
+                            operand=RetainGroupOnlyCostOpening(group.Native,group.Source,oldSeries,
+                                source.Parent.FinancialRoots,id,operand,source.Materials is not null);
+                            if(operand is null)return Refused("group_only_operand");
+                            groupOnly=true;
+                        }
+                        else
+                        {
+                            // A billed Summary row has only an exact parent
+                            // sale role; retain the absent Summary scalar.
+                            if(source.Summary is null || operand is not null || nonSaleRoots.Contains(id) ||
+                                !source.Readback.Writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand
+                                    {IsCompanyMaterialGroupSparseReadback:true,Field:SqlPositionNumericField.SalePrice} writer &&
+                                    writer.PositionIds.Contains(id)) ||
+                                source.Parent.FinancialRoots?.Operands.TryGetValue(id,out operand)!=true ||
+                                operand is not {ProcurementId:>0,Fact.Value:double} ||
+                                !group.Native.ParentRoots.Operands.TryGetValue(id,out var terminalParent) ||
+                                !ReferenceEquals(terminalParent,actual))return Refused("operand");
+                        }
+                        if(source.Summary is not null && operand is {Fact.Value:not null} && !nonSaleRoots.Contains(id))
+                            summaryFactSales.Add(id);
                     }
                     if(operand is null || operand.ProcurementId is <=0 || operand.ProcurementId!=actual.ProcurementId ||
-                        operand.ProcurementId is null && (before.IndependentCompanyQuantities?.Contains(id)!=true ||
+                        operand.ProcurementId is null && !groupOnly && (before.IndependentCompanyQuantities?.Contains(id)!=true ||
                             source.Tab.Original.IndependentCompanyQuantities?.Contains(id)!=true ||
                             after.IndependentCompanyQuantities?.Contains(id)!=true) ||
                         !operand.Fact.Equals(actual.Fact) || operand.Fact.Value is not null &&

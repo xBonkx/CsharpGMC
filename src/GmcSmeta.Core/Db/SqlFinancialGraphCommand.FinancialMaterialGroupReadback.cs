@@ -77,9 +77,6 @@ internal sealed partial class SqlFinancialGraphCommand
                     if(!command.MatchesCompanyMaterialGroupSparseReceipt(receipt,session))
                         return Refused(receipt.Changes.Count>0 && receipt.Changes.All(c=>c.Before.Equals(c.After))?"receipt_no_effect":"group_receipt");
                     if(command.FixtureNonce!=displayed.FixtureNonce || command.Intent.ProtocolEpoch!=floor.ProtocolEpoch)return Refused("group_owner");
-                    phase="opening_selector";
-                    if(!command.MatchesCompanyMaterialGroupSparseSelector(source))return Refused("opening_selector");
-                    if(command.PositionIds.Any(id=>!ids.Add(id)))return Refused("overlap");
                     writes.Add((command,receipt));
                 }
                 else if(allowNumbers && adapter is SqlFinancialGraphCommand number)
@@ -92,12 +89,21 @@ internal sealed partial class SqlFinancialGraphCommand
                 else return Refused("adapter");
             }
             var commands=writes.Select(w=>w.Command).ToArray();
-            if(writes.Count==0 && (!allowNumbers || numbers.Count==0) || ids.Count!=actualRows.Count ||
-                !ids.SetEquals(actualRows.Keys) || !ids.SetEquals(operands.Keys))return Refused("members");
+            if(writes.Count==0 && (!allowNumbers || numbers.Count==0))return Refused("members");
             phase="cohort";
-            if(writes.Count!=0 && (displayed.EstimateCells ? !SqlPurchasePriceKeyCommand.IndependentEstimateGroupSeries(commands) ||
-                    commands.Any(c=>!c.IsCompanyEstimateMaterialGroup) : commands.Any(c=>c.IsCompanyEstimateMaterialGroup) ||
-                    SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(commands,includeOrderedMaterialPrices:true) is null))return Refused("cohort");
+            var cohorts=writes.Count==0?Array.Empty<SqlPurchasePriceKeyCommand[]>():displayed.EstimateCells?
+                SqlPurchasePriceKeyCommand.IndependentCompanyEstimateGroupCohorts(commands):
+                SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(commands,includeOrderedMaterialPrices:true);
+            if(cohorts is null || !displayed.EstimateCells && (commands.Any(c=>c.IsCompanyEstimateMaterialGroup) || cohorts.Any(c=>c.Length!=1)))
+                return Refused("cohort");
+            var terminalCommands=cohorts.Select(c=>c[^1]).ToHashSet();
+            phase="opening_selector";
+            foreach(var cohort in cohorts)
+            {
+                if(!cohort[0].MatchesCompanyMaterialGroupSparseSelector(source))return Refused("opening_selector");
+                if(cohort[0].PositionIds.Any(id=>!ids.Add(id)))return Refused("overlap");
+            }
+            if(ids.Count!=actualRows.Count || !ids.SetEquals(actualRows.Keys) || !ids.SetEquals(operands.Keys))return Refused("members");
             phase="feed";
             if(!OwnPage(floor,page,cursor,numbers,window.Select(w=>w.Receipt).ToArray(),materialGroups:writes.Count==0?null:writes))
                 return Refused(page.HasSilentJournalEntries?"feed_silent":page.Notifications.Any(n=>n.ClientSessionId!=session)?"feed_peer":
@@ -112,7 +118,7 @@ internal sealed partial class SqlFinancialGraphCommand
             // command chain's graph (regardless of interleaving in the real
             // feed), then patch only the separately proved group members.
             var scalarOperands=numericIds.ToDictionary(id=>id,id=>operands[id]);
-            var groupOperands=commands.SelectMany(c=>c.PositionIds).ToDictionary(id=>id,id=>operands[id]);
+            var groupOperands=cohorts.SelectMany(c=>c[0].PositionIds).ToDictionary(id=>id,id=>operands[id]);
             var numericGraph=displayed.Graph;var numericIdentity=source;
             if(numbers.Count!=0)
             {
@@ -125,6 +131,7 @@ internal sealed partial class SqlFinancialGraphCommand
             var graph=numericGraph;
             var effects=new Dictionary<long,(SqlWriteAppliedChange Rate,SqlWriteAppliedChange Map)>(ids.Count);
             var nullOutside=new Dictionary<long,SqlPositionNumericField>();
+            var groupOnlyOpening=new Dictionary<long,SqlMaterialMarkupOriginal>();
             var parentFactSales=new HashSet<long>();
             var rates=new List<(SqlEstimateIdentityOriginal.Row Native,SqlWriteAppliedChange? Quantity,SqlMaterialMarkupOriginal Operand,
                 IReadOnlyList<SqlWriteAppliedChange> Rates,SqlWriteAppliedChange Formulas)>(ids.Count);
@@ -133,7 +140,7 @@ internal sealed partial class SqlFinancialGraphCommand
             // native JSON, never accept a rounded or partial terminal display.
             foreach(var (command,receipt) in writes)
             {
-                var field=SqlPositionNumericPolicy.Column(command.Field);
+                var field=SqlPositionNumericPolicy.Column(command.Field);var terminalCommand=terminalCommands.Contains(command);
                 var native=new Dictionary<(long,string),SqlScopedNumericCell>();
                 for(int i=0;i<receipt.Changes.Count;i+=2)
                 {
@@ -158,9 +165,18 @@ internal sealed partial class SqlFinancialGraphCommand
                     phase="opening_map";
                     if(!graph.Cells.TryGetValue(rawTarget,out var raw))return Refused("opening_map");
                     var next=SqlFormulaKeyEvidence.Patch(raw,field,key.Before,key.After);
-                    if(!row.Formulas.Equals(next) || !actual.Plan.Formulas.Equals(next) || !actual.Sale.Formulas.Equals(next))return Refused("terminal_map");
+                    if(terminalCommand && (!row.Formulas.Equals(next) || !actual.Plan.Formulas.Equals(next) || !actual.Sale.Formulas.Equals(next)))return Refused("terminal_map");
                     var map=new SqlWriteAppliedChange(rawTarget,raw,next);
-                    if(!effects.TryAdd(id,(rate,map)))return Refused("overlap");
+                    if(effects.TryGetValue(id,out var prior))
+                    {
+                        // The actual ordered cohort and receipt page already
+                        // prove same selector/field. Retain the opening raw
+                        // map and actual terminal rate; never invent a receipt.
+                        if(!command.IsCompanyEstimateMaterialGroup || prior.Rate.Target!=rate.Target || !prior.Rate.After.Equals(rate.Before) ||
+                            !prior.Map.After.Equals(map.Before))return Refused("overlap");
+                        effects[id]=(new(rate.Target,prior.Rate.Before,rate.After),new(map.Target,prior.Map.Before,map.After));
+                    }
+                    else effects.Add(id,(rate,map));
                     phase="graph_projection";
                     var nextGraph=graph.ProjectCells([new(rate.Target,rate.Before,rate.After),new(map.Target,map.Before,map.After)]);
                     if(opening.Outside!=row.Outside)return Refused("outside_changed");
@@ -177,7 +193,7 @@ internal sealed partial class SqlFinancialGraphCommand
                         if(!AddressedFinancialRoot.MatchesNullOutsideMaterialGroupGraph(displayed with{Graph=graph},openingOperand,field=="price") ||
                             !AddressedFinancialRoot.MatchesNullOutsideMaterialGroupGraph(displayed with{Graph=nextGraph},actual,field=="price"))
                             return Refused("group_null_outside_graph");
-                        nullOutside.Add(id,command.Field);
+                        nullOutside.Add(id,command.Field);groupOnlyOpening.Add(id,openingOperand);
                     }
                     else if(!series.Operands.ContainsKey(id) && !displayed.EstimateCells && field=="price" &&
                         AddressedFinancialRoot.HasRetainedFact(actual) && parentOriginal is {EstimateCells:true} &&
@@ -189,7 +205,8 @@ internal sealed partial class SqlFinancialGraphCommand
                         parentFactSales.Add(id);
                     }
                     graph=nextGraph;
-                    rates.Add((row,null,actual,[rate],map));
+                    if(!terminalCommand)continue; // actual final native operands belong only to the last receipt
+                    var folded=effects[id];rates.Add((row,null,actual,[folded.Rate],folded.Map));
                     var operand=actual.Target(field=="price");
                     // The native row is bound to the exact current company
                     // range below. Keep this numeric owner private to the
@@ -199,13 +216,13 @@ internal sealed partial class SqlFinancialGraphCommand
                         operand.Price,operand.FormulaEvidence){GroupMaterialPriceOnly=true};
                     if(!native.TryAdd((id,field),cell))return Refused("overlap");
                 }
-                if(!command.MatchesOwnedReadback(receipt,native))return Refused("native_receipt");
+                if(terminalCommand && !command.MatchesOwnedReadback(receipt,native))return Refused("native_receipt");
             }
             phase="terminal_identity";
             var identity=rates.Count==0?numericIdentity:numericIdentity.AfterOwnFinancialRootRates(source.Nonce,source.Owner,rates,materialGroupRates:true);
             if(identity is null)return Refused("terminal_identity");
             phase="terminal_selector";
-            if(commands.Any(c=>!c.MatchesCompanyMaterialGroupSparseSelector(identity,terminal:true)))return Refused("terminal_selector");
+            if(terminalCommands.Any(c=>!c.MatchesCompanyMaterialGroupSparseSelector(identity,terminal:true)))return Refused("terminal_selector");
             var roleFailure="root_advance";
             var groupOnlyIds=nullOutside.Keys.ToHashSet();
             var writerGroupOnlyIds=groupOnlyIds.Concat(parentFactSales).ToHashSet();
@@ -250,7 +267,10 @@ internal sealed partial class SqlFinancialGraphCommand
             phase="group_only_ranges";
             if(nullOutside.Count!=0 && (currentGroupOnlyRoots is null ||
                 !currentGroupOnlyRoots(nullOutside.Select(p=>(p.Key,p.Value)).ToArray())))return Refused("group_only_ranges");
-            return new(terminal,identity,roots,operations,parentTerminal,parentRoots);
+            return new(terminal,identity,roots,operations,parentTerminal,parentRoots)
+            {
+                GroupOnlyOpening=groupOnlyOpening.Count==0?null:new System.Collections.ObjectModel.ReadOnlyDictionary<long,SqlMaterialMarkupOriginal>(groupOnlyOpening)
+            };
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or InvalidOperationException or ArgumentException or OverflowException)
         {return Refused(phase+"_exception");}

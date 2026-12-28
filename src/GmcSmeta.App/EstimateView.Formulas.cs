@@ -23,6 +23,8 @@ public partial class EstimateView
     {
         internal ScopedFinancialBasis? CompanyBasis {get;init;}
         internal ScopedCells? CompanyOriginals {get;init;}
+        internal CostGroupReservation? CompanyPredecessor {get;init;}
+        internal ScopedCells? CompanyProjectedOriginals {get;init;}
         internal EstimateRow[]? CompanySources {get;init;}
         internal decimal? CompanyAmount {get;init;}
     }
@@ -88,7 +90,7 @@ public partial class EstimateView
         out ScopedFormulaOriginal original,GroupFifoEditorOwner? pinnedGroup=null)
     {
         original = default;
-        if(pinnedGroup?.CompanyOriginals is {} company)
+        if((pinnedGroup?.CompanyProjectedOriginals??pinnedGroup?.CompanyOriginals) is {} company)
         {
             // Opening/Enter verify the whole immutable owner once, before this
             // loop. Rechecking its N-member selector per member is quadratic.
@@ -160,8 +162,21 @@ public partial class EstimateView
             EstimateGrid.ItemsSource,EstimateGroupFifoKey(row),_scopedEstimateVisit,cursor,nonce,_sqlConnectionString,_scopedSession,
             EstimateGridRowUpdates.PublicationVersionFor(EstimateGrid));
         if(company is {} native)
+        {
             owner=owner with {CompanyBasis=native.Financial,CompanyOriginals=native.Numbers,
                 CompanySources=native.Sources,CompanyAmount=native.Amount};
+            if(row.IsGroup && CompanyEstimateSerialPredecessor(row,field) is {} predecessor &&
+                predecessor.Prepared?.Adapter is SqlPurchasePriceKeyCommand previous)
+            {
+                try
+                {
+                    owner=owner with {CompanyPredecessor=predecessor,
+                        CompanyProjectedOriginals=RebaseCostGroupMaterialOriginals(native.Numbers,owner.Ids,field,previous)};
+                }
+                catch(SqlWriteDependencyException){return false;}
+            }
+            if(!CompanyEstimateGroupOpeningCurrent(owner))return false;
+        }
         if(!EstimateGroupFifoOwnerCurrent(owner))return false;
         _estimateGroupFifoOpening=owner;
         return true;
@@ -239,10 +254,14 @@ public partial class EstimateView
                 foreach(var member in originals)groupFormula.Add(member.Value,member.Formula);
                 groupFormulaText=groupFormula.Text;
             }
-            if (preserveUntouched && (!row.IsGroup || groupFormulaText is not null))
+            // A repeated group starts with its latest typed literal/formula,
+            // not the old Snapshot or a rounded pending-cell placeholder.
+            var repeatedLiteral=groupFifo?.CompanyProjectedOriginals is not null && originals.All(o=>
+                o.Value.Equals(originals[0].Value) && o.Formula.Equals(originals[0].Formula))?originals[0].InputText:null;
+            if (preserveUntouched && (!row.IsGroup || groupFormulaText is not null || repeatedLiteral is not null))
             {
                 // Text and selection callbacks can close or replace this edit.
-                var nativeText=row.IsGroup?groupFormulaText!:originals[0].InputText;
+                var nativeText=row.IsGroup?(groupFormulaText??repeatedLiteral)!:originals[0].InputText;
                 if(!OpenNativeNumericEditor(e,editor,nativeText,ScopedActivationCurrent))return;
             }
             _scopedFormulaEdit = new(row, e.Column, editor, nonce, connection, contract,

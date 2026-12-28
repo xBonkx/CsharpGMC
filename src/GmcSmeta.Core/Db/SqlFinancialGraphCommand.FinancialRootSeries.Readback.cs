@@ -568,7 +568,12 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     internal sealed record FinancialIdentityLabelsRead(SqlFinancialGraphOriginal Original,SqlEstimateIdentityOriginal Identity,
-        FinancialRootSeries Roots,IReadOnlySet<Guid> Operations,SqlFinancialGraphOriginal ParentOriginal,FinancialRootSeries ParentRoots);
+        FinancialRootSeries Roots,IReadOnlySet<Guid> Operations,SqlFinancialGraphOriginal ParentOriginal,FinancialRootSeries ParentRoots)
+    {
+        // Exact separately guarded material-group-only opening operands. No
+        // scalar authority is added to either retained root series.
+        internal IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? GroupOnlyOpening {get;init;}
+    }
 
     // Label windows do not require a second whole financial graph. A
     // disjoint addressed numeric chain may share the same actual receipt
