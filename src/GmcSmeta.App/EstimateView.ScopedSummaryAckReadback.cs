@@ -513,20 +513,10 @@ public partial class EstimateView
         var financial=source.Tab with {Cursor=terminal.Cursor,Original=tab with {Graph=after.Graph}};
         var numbered=old.NumberedPlan is {} plan?AdvanceOrdinarySummaryPlanRole(plan,source.Tab,terminal):null;
         if(old.NumberedPlan is not null && numbered is null)return null;
-        // Work fields do not change plan operands, supplier/procurement identity
-        // or eligibility. But the SMR transfer source SHA includes work_sell.
-        // Refresh that separate proof once for the whole work FIFO.
-        var transfer=old.Transfer;var articles=old.Articles;
-        if(fields.Values.Any(mask=>(mask & SqlPositionFeedFields.WorkSell)!=0) && kinds.Contains(SqlSystemSmrTransferCommand.FixtureKind))
-        {
-            transfer=SqlSystemSmrTransferOriginal.Read(conn,tx,owner.ContractId,token,schema32Fixture:true,
-                includeTransportNote:kinds.Contains(SqlTotalsArticleCommand.FixtureKind),captureModeOwner:requireNoProcurement);
-            if(transfer.ProtocolEpoch!=terminal.Cursor.ProtocolEpoch || transfer.Identity.LegalOwner!=owner)return null;
-            if(kinds.Contains(SqlTotalsArticleCommand.FixtureKind))articles=transfer.Identity;
-        }
+        var (transfer,deferredTransfer)=RetainSummaryTransfer(old,projected,owner,kinds,changes.Values,token);
         var sales=CarrySummaryPlanningSales(old,projected,source.Tab.Cursor,terminal.Cursor,token);
         var snapshot=old with {Data=projected,Numbers=numbers with {Numbers=updatedNumbers},Financial=financial,
-            NumberedPlan=numbered,Transfer=transfer,Articles=articles,OrdinarySales=sales};
+            NumberedPlan=numbered,Transfer=transfer,DeferredTransfer=deferredTransfer,OrdinarySales=sales};
         if(leaf is not null)StartupTrace.Mark("summary_single_work_leaf_readback");
         var prepared=PrepareSummaryProjection(projected,summary.Options,token,cache);
         return new(source,terminal,Summary:snapshot,SummaryProjection:prepared);

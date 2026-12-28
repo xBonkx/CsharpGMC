@@ -424,7 +424,6 @@ public partial class EstimateView
             }
             CompanyScalarSparse? companySparse=null;
             AddressedCostReadback? addressedCost=null;
-            SqlSystemSmrTransferOriginal? selectedWorkTransferOwner=null;
             OwnFinancialRootRead? financialRootRead=null;
             OwnLinkedSaleRead? linkedSaleRead=null;
             if(document is null && checkWorkHistory && capturedWorkHistory is {} history &&
@@ -452,12 +451,6 @@ public partial class EstimateView
                 {
                     companySparse=selected.Parent;document=companySparse.Document;metadata=companySparse.Metadata;
                     sparseCells=selected.Cells;addressedCost=selected.Summary;
-                    if(selected.Summary.Summary?.Transfer is {} freshTransfer &&
-                        !ReferenceEquals(freshTransfer,ordinary.Summary?.Original.Transfer) &&
-                        ReferenceEquals(selected.Summary.Parent,selected.Parent.Financial) && ReferenceEquals(selected.Parent.Financial.Cursor,cursor) &&
-                        freshTransfer.Identity.LegalOwner==selected.Parent.Identity?.Owner && freshTransfer.ProtocolEpoch==cursor.ProtocolEpoch &&
-                        ordinary.Readback.Writes.Any(w=>w.Receipt.Changes.Any(c=>c.Target.Field=="work_sell")))
-                        selectedWorkTransferOwner=freshTransfer;
                     StartupTrace.Mark(ordinaryWorkSeries?"estimate_scoped_summary_work_series_sparse_exact":"estimate_scoped_summary_work_history_sparse_exact");
                 }
                 else StartupTrace.Mark(ordinaryWorkSeries?"estimate_scoped_summary_work_series_sparse_refused":"estimate_scoped_summary_work_history_sparse_refused");
@@ -640,8 +633,7 @@ public partial class EstimateView
             // capability. All direct financial owners share one capture path.
             if (metadata.Kind is ("kp" or "main" or "dop") && !metadata.IsStage && !metadata.StageRest &&
                 !document.MoneyFromStages && document.SmrMode is ("sum" or "pos") && enabled.Contains(SqlSmrModeCommand.FixtureKind))
-                try { mode = SqlSmrModeOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true,
-                    snapshotTransferOwner:selectedWorkTransferOwner); }
+                try { mode = SqlSmrModeOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
                 catch (Exception ex) when (ex is SqlWriteDependencyException or FormatException or OverflowException)
                 { /* unsafe mode switch remains unavailable */ }
             nativeModeTiming?.Dispose();

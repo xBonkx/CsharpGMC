@@ -41,6 +41,33 @@ public partial class EstimateView
         internal (string Nonce, OrdinarySalePublication<CostSummaryRow> Publication)? OrdinarySales { get; init; }
         internal ScopedFinancialBasis? NumberedPlan { get; init; }
         internal IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? Plans { get; init; }
+        internal DeferredSummaryTransfer? DeferredTransfer { get; init; }
+    }
+
+    // Only the optional transfer command needs a new full source digest.
+    // The own-only scalar ACK already proved that the native header/owner
+    // stayed unchanged. Retain eligibility, never the outdated amount/intent.
+    private sealed record DeferredSummaryTransfer(SqlTotalsArticleOriginal Identity,bool HasSources);
+
+    private static (SqlSystemSmrTransferOriginal? Transfer,DeferredSummaryTransfer? Deferred) RetainSummaryTransfer(
+        OwnedSummarySnapshot old,CostSummaryData projected,SqlSectionIdentity owner,IReadOnlySet<string> kinds,
+        IEnumerable<SqlWriteAppliedChange> changes,CancellationToken token)
+    {
+        if(!kinds.Contains(SqlSystemSmrTransferCommand.FixtureKind))return (null,null);
+        var affected=changes.Where(d=>d.Target.Field is "qty" or "work_sell" && !d.Before.Equals(d.After)).ToArray();
+        if(affected.Length==0)return (old.Transfer,old.DeferredTransfer);
+        var identity=old.Transfer?.Identity??old.DeferredTransfer?.Identity;
+        if(identity is null || identity.LegalOwner!=owner || identity.ProtocolEpoch!=owner.ProtocolEpoch ||
+            !SqlSystemSmrTransferOriginal.SupportsDirectOwner(owner))return (null,null);
+        bool hasSources=old.Transfer?.Systems>0 || old.DeferredTransfer?.HasSources==true;
+        if(affected.Any(d=>d.Target.Field=="work_sell" && d.After.Value is not null))hasSources=true;
+        else if(affected.Any(d=>d.Target.Field=="work_sell" && d.After.Value is null))
+        {
+            // Summary.Rows is the unfiltered top-row input of the very same
+            // SQL aggregate. Only clearing a rate can remove its last source.
+            hasSources=projected.Rows.Any(r=>{token.ThrowIfCancellationRequested();return r.UWsell.HasValue;});
+        }
+        return (null,new(identity,hasSources));
     }
 
     // Display-only negative hint, deliberately separate from ordinary SALE
@@ -671,6 +698,7 @@ public partial class EstimateView
         _scopedSummarySuppliers = owned?.Suppliers;
         _scopedSummaryArticles = owned?.Articles;
         _scopedSummaryTransfer = owned?.Transfer;
+        _scopedSummaryDeferredTransfer = owned?.DeferredTransfer;
         _summaryFeedBasis = _summaryFeedObserved = cursor;
         _summaryFeedKinds = kinds;
         if(owned is not null && cursor is not null)RequestExpiredParentReadback(owner,cursor,owned.MinimumValidVersion);
@@ -769,6 +797,7 @@ public partial class EstimateView
         _scopedSummarySuppliers = null;
         _scopedSummaryArticles = null;
         _scopedSummaryTransfer = null;
+        _scopedSummaryDeferredTransfer = null;
         // The last observed journal identity is retained for the next full read.
         SummaryUpdateTransferButton();
         UpdateUndoButtons();

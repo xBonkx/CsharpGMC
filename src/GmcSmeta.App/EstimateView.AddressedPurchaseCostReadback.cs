@@ -222,7 +222,8 @@ public partial class EstimateView
             var old=new OwnedSummarySnapshot(summary,_scopedSummaryNumbers,_scopedSummaryArticles,_scopedSummaryTransfer,false,_scopedSummarySuppliers,rules)
             {
                 Financial=financial, NumberedPlan=_scopedSummaryNumberedPlan, Plans=_scopedSummaryPlans,
-                OrdinarySales=_summaryOrdinarySales,ClientBasis=keepClient?client?.Basis:null
+                OrdinarySales=_summaryOrdinarySales,ClientBasis=keepClient?client?.Basis:null,
+                DeferredTransfer=_scopedSummaryDeferredTransfer
             };
             var options=CaptureSummaryProjectionOptions();var cache=CaptureSummaryPreparationCache();
             var visit=_summaryFeedVisit; var load=_summaryLoadVersion; var filter=_summaryTransportFilterVersion;
@@ -238,6 +239,7 @@ public partial class EstimateView
                 ReferenceEquals(floor,_scopedSummaryOwner) && ReferenceEquals(enabled,_summaryFeedKinds) &&
                 ReferenceEquals(financial,_scopedSummaryFinancial) && ReferenceEquals(old.Numbers,_scopedSummaryNumbers) &&
                 ReferenceEquals(old.Articles,_scopedSummaryArticles) && ReferenceEquals(old.Transfer,_scopedSummaryTransfer) &&
+                ReferenceEquals(old.DeferredTransfer,_scopedSummaryDeferredTransfer) &&
                 ReferenceEquals(old.Rules,_scopedSummaryTotalsRules) && ReferenceEquals(old.Suppliers,_scopedSummarySuppliers) &&
                 ReferenceEquals(old.NumberedPlan,_scopedSummaryNumberedPlan) && ReferenceEquals(old.Plans,_scopedSummaryPlans) &&
                 Equals(old.OrdinarySales,_summaryOrdinarySales);
@@ -826,17 +828,7 @@ public partial class EstimateView
                 var sales=old.OrdinarySales is {} proven &&
                     CarrySales(proven.Publication,old.Data,projected,old.Data.Rows,projected.Rows,p=>p.Id) is {} next
                         ? (proven.Nonce,next) : ((string,OrdinarySalePublication<CostSummaryRow>)?)null;
-                var transfer=old.Transfer;var articles=old.Articles;
-                if(workMoney && transfer is not null && values.Keys.Any(t=>t.Field=="work_sell"))
-                {
-                    // Work sell changes the separately held SMR transfer witness.
-                    // Refresh it once for this exact confirmed FIFO, never once per row.
-                    transfer=SqlSystemSmrTransferOriginal.Read(conn!,tx!,before.Identity.ContractId,token,schema32Fixture:true,
-                        includeTransportNote:kinds.Contains(SqlTotalsArticleCommand.FixtureKind));
-                    if(transfer.ProtocolEpoch!=cursor.ProtocolEpoch || transfer.Identity.LegalOwner!=before.Identity)
-                        return Refused("work_transfer");
-                    if(kinds.Contains(SqlTotalsArticleCommand.FixtureKind))articles=transfer.Identity;
-                }
+                var (transfer,deferredTransfer)=RetainSummaryTransfer(old,projected,before.Identity,kinds,values.Values,token);
                 stage="summary_numeric_originals";
                 var numbers=AdvanceNumbers(old.Numbers);
                 stage="summary_plan_operands";
@@ -844,7 +836,7 @@ public partial class EstimateView
                 var snapshot=old with
                 {
                     Data=projected,Numbers=numbers,Financial=financial,Plans=plans,
-                    NumberedPlan=numberedPlan,OrdinarySales=sales,Transfer=transfer,Articles=articles,
+                    NumberedPlan=numberedPlan,OrdinarySales=sales,Transfer=transfer,DeferredTransfer=deferredTransfer,
                     ClientBasis=clientMoney?null:old.ClientBasis
                 };
                 stage="summary_prepare_projection";

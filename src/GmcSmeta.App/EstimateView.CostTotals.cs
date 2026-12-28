@@ -359,10 +359,15 @@ public partial class EstimateView
         var cachedSummary = SummarySnapshotReady && !HasUnsettledCacheWrites
             ? _costSummaryData : null;
         var cachedRevision = cachedSummary is null ? "" : _summaryRevision;
-        // The first Totals visit may borrow only the immutable, unfiltered
-        // amounts from this editor's completed Summary. SQL still checks the
-        // whole journal window and reads the actual article writer original.
-        var firstSummary = nonce is not null && observedHistory is null && published is null &&
+        // A retired company Totals view can also borrow the current immutable
+        // Summary. Do not lose a live receipt or the retained article FIFO;
+        // a company loan needs its exact native client header as before.
+        var firstTotalsVisit=observedHistory is null && published is null;
+        var retiredCompanyId=!firstTotalsVisit && expense is null && pendingDisplay is null && _totalsPendingDisplay is null &&
+            priorTotals is null && priorOriginal is null && _totalsPublishedRead is null && _totalsFeedOwner is null &&
+            _totalsFeedKinds is null && !_totalsBindingIncomplete && !_totalsProjection.IsPending && OrdinaryEstimateMoneyOwner &&
+            _doc.CompanyId is >0 ? _doc.CompanyId : null;
+        var summarySource = nonce is not null && (firstTotalsVisit || retiredCompanyId is not null) &&
             displayed is not null && ReferenceEquals(displayed, _scopedSummaryOwner) &&
             ScopedEstimateReady(document) && !HasUnsettledCacheWrites && !HasActiveCostGridEdit() &&
             _summarySalePreviewOwner is null && _summaryDeferredRows is null &&
@@ -372,11 +377,14 @@ public partial class EstimateView
             ReferenceEquals(amounts.Data, cachedSummary)
             ? new SqlServerCostTotals.OwnedSummarySource(amounts, rules, summaryPublished, summaryObserved, summaryKinds)
             {
+                RetiredCompanyId=retiredCompanyId,
                 HeaderClient=_summaryClientHeader is {} client && client.Nonce==nonce && ReferenceEquals(client.Data,amounts.Data) &&
                     ReferenceEquals(client.Cursor,summaryPublished) ? (client.Nonce,client.Basis) : null,
                 HeaderDisplay=_summaryTotalsDisplay is {} display && display.Nonce==nonce &&
                     ReferenceEquals(display.Data,amounts.Data) && ReferenceEquals(display.Cursor,summaryPublished) ? display:null
             } : null;
+        if(!firstTotalsVisit && summarySource?.CoversRetiredTotals(nonce,displayed!,observedHistory,published)!=true)
+            summarySource=null;
         _totalsLoading = true;
         _totalsRevision = "";
         SyncTotalsEditAvailability();
@@ -427,14 +435,14 @@ public partial class EstimateView
                     {
                         financial=null;
                         var prewarm=expense is null && observedHistory is null && published is null &&
-                            (firstSummary is null || _costOpeningPrewarm?.CompanyOwner is not null &&
-                                firstSummary.Published.IsSameCompletedCheckpoint(displayed))
+                            (summarySource is null || _costOpeningPrewarm?.CompanyOwner is not null &&
+                                summarySource.Published.IsSameCompletedCheckpoint(displayed))
                             ? await AwaitCostOpeningPrewarmAsync(document,displayed,token):null;
                         if(!ScopedContextCurrent())return;
-                        if(prewarm is {} held && held.Current() && (firstSummary is null ||
+                        if(prewarm is {} held && held.Current() && (summarySource is null ||
                             held.Packet.Opening is {} loanOpening && loanOpening.SameOpeningAmounts is {} fold &&
-                            ReferenceEquals(firstSummary.Summary,fold) &&
-                            firstSummary.HeaderClient is {} loanClient && loanClient.Nonce==nonce &&
+                            ReferenceEquals(summarySource.Summary,fold) &&
+                            summarySource.HeaderClient is {} loanClient && loanClient.Nonce==nonce &&
                             held.Packet.Original?.LegalOwner is {CompanyId:long company} legal &&
                             ReferenceEquals(loanClient.Basis,held.Packet.HeaderBasis?.BorrowCompanyOpeningClient(
                                 held.Packet,loanOpening,nonce,(legal.ObjectId,company)))))
@@ -462,7 +470,7 @@ public partial class EstimateView
                             ? new TaskCompletionSource<(CostTotalsData Data, SqlWriteFeedCursor Cursor)>(TaskCreationOptions.RunContinuationsAsynchronously)
                             : null;
                         var read = SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract,
-                            displayed, token, observedHistory, published, firstSummary, expense,
+                            displayed, token, observedHistory, published, summarySource, expense,
                             offer is null ? null : (data, cursor) => offer.TrySetResult((data, cursor)),ordinaryHint,ordinaryOpeningSource);
                         financial = offer is null ? await read :
                             await ReadTotalsWithOpeningAsync(read, offer.Task, view, ColdOwner, displayed, version, token);

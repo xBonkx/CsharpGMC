@@ -117,6 +117,7 @@ public partial class EstimateView
         // grouped projection. Never substitute either for a writable original.
         internal CostMaterialsData? ProjectedData { get; init; }
         internal MaterialsTileTotals.GroupedCounts? KpCounts { get; init; }
+        internal MaterialsKpRowIndex? OrderedIndex { get; init; }
     }
 
     private static MaterialMoneyBatch? FinancialRootMaterialBatch(IReadOnlyCollection<MaterialMoneyBatch> items)
@@ -138,7 +139,8 @@ public partial class EstimateView
 
     internal static MaterialAggregate? ProjectMaterialsAggregate(CostMaterialsData data, string mode, IReadOnlyList<MaterialsRow> built,
         IReadOnlyList<MaterialMoneyBatch> drafts, MaterialsTileTotals.GroupedCounts? grouped, MaterialsTileTotals.TotalCounts? ordered,
-        CancellationToken token,bool exactOnly=false, IReadOnlyList<MaterialsRow>? flatRows=null)
+        CancellationToken token,bool exactOnly=false, IReadOnlyList<MaterialsRow>? flatRows=null,
+        MaterialsOrderedAggregateScope? orderedScope=null)
     {
         var before = new Dictionary<long, CostMaterialsPosition>(); var after = new Dictionary<long, CostMaterialsPosition>();
         var single = new Dictionary<long, MaterialMoneyBatch>();
@@ -197,11 +199,19 @@ public partial class EstimateView
         all ??= MaterialsTileTotals.CountSnapshot(positions, token);
         if (plan.Changed.Count != 0)
         {
-            // Assemble whole original groups, including filtered/collapsed peers — not merely the selected rows.
+            // Exact warm publication: only affected group originals were frozen.
+            // No mutable UI lookup is read in the worker.
+            if (orderedScope is not null && PrepareMaterialsOrderedPatch(plan, orderedScope, data, built, before, token) is { } sparseHeaders)
+                return new(all.Total, sparseHeaders);
+            // Cold/large/ambiguous projections retain the established full path.
             var byId = positions.ToDictionary(p => p.Id);
-            var patches = PrepareMaterialsOrderedPatch(plan, new MaterialsKpRowIndex(built), byId, [], int.MaxValue, token);
+            var index = new MaterialsKpRowIndex(built);
+            var patches = PrepareMaterialsOrderedPatch(plan, index, byId, [], int.MaxValue, token);
             if (patches is not null)
+            {
                 foreach (var p in patches.Where(p => p.Row.IsGroup)) headers[p.Row] = p.Next;
+                return new(all.Total, headers) { OrderedIndex = index };
+            }
         }
         return new(all.Total, headers);
     }
@@ -273,6 +283,8 @@ public partial class EstimateView
             if(!current()) return;
             _materialsAggregateHeaders.Add(header); header.ShowAggregateMoney(amount);
         }
+        if (fresh is { Count: > 0 } && current() && MaterialsGrid is { } grid)
+            TableColumnMenu.QueueDocumentWidthRows(grid, fresh.Keys);
         if(current()) MaterialsFillTiles(projected?.Tiles ?? baseline,publicationCurrent:current);
     }
 
@@ -512,9 +524,13 @@ public partial class EstimateView
                 image = result; ready?.Capture(result);
                 if (groupInput is not null) groupImage = AcceptedMoneyImage.Create(estimate!,result,[groupInput],request.Token);
             }
+            var orderedOwner = _materialsOrderedPublished;
+            var filterOwner = ExportFilter();
+            var orderedScope = CaptureMaterialsOrderedAggregate(data, batches, request.Token);
             var (projected, contract) = await Task.Run(() =>
             {
-                var aggregate = ProjectMaterialsAggregate(data, mode, built, batches, grouped, ordered, request.Token, flatRows:flatRows);
+                var aggregate = ProjectMaterialsAggregate(data, mode, built, batches, grouped, ordered, request.Token,
+                    flatRows:flatRows, orderedScope:orderedScope);
                 // Only complete batches with the original immutable rows contribute. Never infer
                 // the contract total from the visible group, formatted cells or Materials tiles.
                 ContractTotals? total = null;
@@ -564,6 +580,22 @@ public partial class EstimateView
                 }
                 return (aggregate, total);
             }, request.Token);
+            // Never install a detached index or publish a stale frozen group.
+            // A filter change keeps the native snapshot but starts a fresh
+            // aggregate for the new display owner.
+            if (orderedScope is not null &&
+                (!ReferenceEquals(orderedScope.Publication, _materialsOrderedPublished) ||
+                 !ReferenceEquals(orderedScope.Index, _materialsOrderedIndex) ||
+                 !ReferenceEquals(_materialsCachedPositions, data.Positions) ||
+                 filterOwner != ExportFilter() || _materialsFilterDeferred || _materialsSearchDirty))
+            {
+                if (Current()) QueueMaterialsAggregate();
+                return;
+            }
+            if (projected?.OrderedIndex is { } projectedIndex && Current() &&
+                ReferenceEquals(orderedOwner, _materialsOrderedPublished) && projectedIndex.Matches(built) &&
+                filterOwner == ExportFilter())
+                _materialsOrderedIndex = projectedIndex;
             // A sibling may have been opened while this same calculation was in flight. Its
             // visual lease rechecks both owners; never republish a hidden Materials grid.
             ready?.Complete(request.IsCurrent && SameContractBasis() && AllPending());

@@ -152,12 +152,13 @@ internal static class SummaryRowSequence
             Structural = structural;
         }
 
-        internal bool ApplyPresentation(Func<bool>? continuePublication = null)
+        internal bool ApplyPresentation(Func<bool>? continuePublication = null,Action<Row>? beforeChanged=null)
         {
             for (var i = 0; i < _next.Count; i++)
                 if (!SameRow(_target[i], _next[i]))
                 {
                     if (continuePublication?.Invoke() == false) return false;
+                    beforeChanged?.Invoke(_target[i]);
                     _target[i].ApplyPresentation(_next[i]);
                 }
             return continuePublication?.Invoke() != false;

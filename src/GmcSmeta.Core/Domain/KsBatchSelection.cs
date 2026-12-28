@@ -36,6 +36,9 @@ public static class KsBatchSelection
         return true;
     }
 
+    internal static IReadOnlyDictionary<long,SqlServerActs.ActSheetRow>? PreparedRowsFor(SqlServerActs.ActSheetData sheet) =>
+        PreparedSheets.TryGetValue(sheet,out var prepared) ? prepared.Positions : null;
+
     private static KsBatchPosition FromSheet(SqlServerActs.ActSheetRow row) =>
         new(row.PositionId, row.QtyByKp, row.ClosedByOthers, row.LineQty,
             row.Price, row.OutOfKp, (row.LineFormula ?? "").Contains('@'));

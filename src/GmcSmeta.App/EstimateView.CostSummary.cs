@@ -165,6 +165,8 @@ public partial class EstimateView
     private ScopedCells? _scopedSummaryNumbers;
     private SqlTotalsArticleOriginal? _scopedSummaryArticles;
     private SqlSystemSmrTransferOriginal? _scopedSummaryTransfer;
+    private DeferredSummaryTransfer? _scopedSummaryDeferredTransfer;
+    private bool _summaryTransferCapturing;
     private bool SummarySnapshotReady => !_summaryReadOnlyShape && SummaryDisplayCurrent &&
         (Volatile.Read(ref _pendingWrites) == 0 || _summaryCellWorkerActive && Volatile.Read(ref _pendingWrites) == 1);
     private bool SummaryDisplayCurrent => !_refreshing && SummaryDisplayOwnerCurrent;
@@ -223,6 +225,7 @@ public partial class EstimateView
         _scopedSummaryPlans = null;
         _scopedSummaryArticles = null;
         _scopedSummaryTransfer = null;
+        _scopedSummaryDeferredTransfer = null;
         _costSummaryData = null;
         ResetSummaryMoneyDrafts();
         _summaryRenderedSearch = null;
@@ -336,6 +339,7 @@ public partial class EstimateView
         _scopedSummarySuppliers = null;
         _scopedSummaryArticles = null;
         _scopedSummaryTransfer = null;
+        _scopedSummaryDeferredTransfer = null;
         SummaryUpdateTransferButton();
         var version = ++_summaryLoadVersion;
         RetireChangedAcceptedColdTarget("summary", changedOnly: false);
@@ -826,15 +830,20 @@ public partial class EstimateView
         }
         else if (source is not null && !forceRebind)
         {
-            // In-place presentation updates do not necessarily raise collection
-            // events. Invalidate before patching so a sliced fit cannot mix rows
-            // from two different published projections.
-            TableColumnMenu.InvalidateSummaryFit(grid);
-            // Plan identity matching once. For stable row order the live
-            // selection/viewport stays in place, so no capture is necessary.
+            // Stable prices need only the changed displayed rows, not a second
+            // full viewport scan after the exact authoritative receipt.
             var patch = SummaryRowSequence.PreparePatch(source, built);
+            if (patch.Structural) TableColumnMenu.InvalidateSummaryFit(grid);
             if (patch.Structural && !editing) state ??= CaptureSummaryView(grid);
-            if (!orderOnly && !patch.ApplyPresentation(ContinuePresentation)) return;
+            List<SummaryRow> dirty=[];
+            void Changed(SummaryRow row)
+            {
+                if(dirty.Count==0)TableColumnMenu.PrepareSummaryWidthPatch(grid);
+                dirty.Add(row);
+            }
+            var presentationOk=orderOnly || patch.ApplyPresentation(ContinuePresentation,patch.Structural?null:Changed);
+            if(!patch.Structural && dirty.Count>0 && ContinueSource())TableColumnMenu.QueueSummaryWidthRows(grid,dirty);
+            if(!presentationOk)return;
             if (!patch.Structural && _summaryPendingView is null) return;
             if (patch.Structural)
             {
@@ -1276,7 +1285,7 @@ public partial class EstimateView
     {
         if (SummaryTransferSmrButton is not { } button) return;
         var scoped = _scopedReadNonce is not null;
-        // S-01 already admitted this target and captured its exact transfer original.
+        // S-01 retains the exact transfer capability; a changed source is captured only when used.
         var supported = scoped || SummaryPilotWritable();
         button.IsEnabled = supported && _estimate is { Locked: false } estimate &&
             (scoped ? ScopedSummaryTransferReady(estimate) : SummaryWriteReady && !_summaryCellWorkerActive);
@@ -3572,20 +3581,25 @@ public partial class EstimateView
         "Системы без рассчитанных цен сохранят свои суммы.";
 
     private bool ScopedSummaryTransferReady(EstimateDocument estimate) =>
-        !estimate.Locked && ScopedSummaryInputReady(estimate) && !_summaryCellWorkerActive &&
+        !estimate.Locked && ScopedSummaryInputReady(estimate) && !_summaryCellWorkerActive && !_summaryTransferCapturing &&
         _summaryFeedKinds?.Contains(SqlSystemSmrTransferCommand.FixtureKind) == true &&
-        _scopedSummaryTransfer is { Systems: > 0 } original && original.ContractId == _contractId &&
-        original.ProtocolEpoch == _scopedSummaryCursor?.ProtocolEpoch;
+        (_scopedSummaryTransfer is {Systems:>0} original && original.ContractId==_contractId &&
+            original.ProtocolEpoch==_scopedSummaryCursor?.ProtocolEpoch ||
+         _scopedSummaryTransfer is null && _scopedSummaryDeferredTransfer is {HasSources:true,Identity:{} identity} &&
+            identity.ContractId==_contractId && identity.ProtocolEpoch==_scopedSummaryCursor?.ProtocolEpoch);
 
     private async Task ApplyScopedSummaryTransferAsync()
     {
         if (_estimate is not { } estimate || !ScopedSummaryTransferReady(estimate) ||
-            _scopedSummaryTransfer is not { } original || _scopedReadNonce is not { } nonce)
+            _scopedReadNonce is not { } nonce)
         {
             SetStatus("Перенос СМР недоступен: нужен согласованный снимок рассчитанных систем без неподдерживаемых связей.", true);
             SummaryUpdateTransferButton();
             return;
         }
+        var original=_scopedSummaryTransfer;
+        var deferred=_scopedSummaryDeferredTransfer;
+        var kinds=_summaryFeedKinds;
         var cursor = _scopedSummaryCursor;
         var estimateOwner = _scopedCursor;
         var observed = _summaryFeedObserved;
@@ -3604,12 +3618,48 @@ public partial class EstimateView
             ReferenceEquals(estimate, _estimate) && !estimate.Locked &&
             session == _scopedSession && contract == _contractId && connection == _sqlConnectionString &&
             nonce == _scopedReadNonce && visit == _summaryFeedVisit && load == _summaryLoadVersion &&
-            ReferenceEquals(original, _scopedSummaryTransfer) && ReferenceEquals(data, _costSummaryData) &&
+            ReferenceEquals(original, _scopedSummaryTransfer) && ReferenceEquals(deferred,_scopedSummaryDeferredTransfer) &&
+            ReferenceEquals(data, _costSummaryData) && ReferenceEquals(kinds,_summaryFeedKinds) &&
             ReferenceEquals(cursor, _scopedSummaryCursor) && ReferenceEquals(estimateOwner, _scopedCursor) &&
             ReferenceEquals(observed, _summaryFeedObserved) &&
-            _summaryFeedKinds?.Contains(SqlSystemSmrTransferCommand.FixtureKind) == true;
+            kinds?.Contains(SqlSystemSmrTransferCommand.FixtureKind) == true;
         bool Ready() => ScopedSummaryTransferReady(estimate) && OwnerCurrent();
 
+        if(original is null && deferred is {HasSources:true,Identity:{} expected} && observed is not null && kinds is not null)
+        {
+            // Optional read-only capture does not reserve the shared write queue
+            // or block an unrelated editor. Its result has no authority if the
+            // user changes rows/tab or a peer changes this displayed checkpoint.
+            _summaryTransferCapturing=true;
+            SummaryUpdateTransferButton();
+            try
+            {
+                var fresh=await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
+                {
+                    var cp=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:observed);
+                    if(!cp.MatchesDisplayFloor(observed,kinds))throw new SqlWriteDependencyException("Изменился исходный снимок Сводной.");
+                    var value=SqlSystemSmrTransferOriginal.Read(conn,tx,contract,ct,schema32Fixture:true,
+                        includeTransportNote:kinds.Contains(SqlTotalsArticleCommand.FixtureKind));
+                    var identity=value.Identity;
+                    if(value.SourceProof is null || !expected.SameIdentity(identity) || !expected.SameStageEditability(identity) ||
+                        !expected.Locked.Equals(identity.Locked) || !expected.SmrMode.Equals(identity.SmrMode) ||
+                        expected.LegalHasActs!=identity.LegalHasActs || !Equals(expected.TransportNote,identity.TransportNote) ||
+                        Enum.GetValues<SqlTotalsArticle>().Any(a=>!expected.Value(a).Equals(identity.Value(a))))
+                        throw new SqlWriteDependencyException("Изменились реквизиты переноса СМР.");
+                    return value;
+                },default);
+                if(!OwnerCurrent() || !ScopedSummaryInputReady(estimate))return;
+                original=_scopedSummaryTransfer=fresh;
+                deferred=_scopedSummaryDeferredTransfer=null;
+            }
+            catch(Exception ex)
+            {
+                if(OwnerCurrent())SetStatus(ex.Message,true);
+                return; // no write was attempted
+            }
+            finally { _summaryTransferCapturing=false;SummaryUpdateTransferButton(); }
+        }
+        if(original is not {Systems:>0} || !Ready())return;
         if (!SummaryTransferConfirmDialog.Confirm(Window.GetWindow(this), SummaryTransferExplanation +
             $"\nСистем: {original.Systems}. Сумма: {Money.Format(original.Total)}.")) return;
         try

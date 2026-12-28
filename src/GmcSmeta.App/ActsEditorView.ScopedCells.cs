@@ -156,7 +156,10 @@ public partial class ActsEditorView
             // material total; another quantity still needs the unrounded native graph.
             if(current.RowsExact && (e.Pending.Command.Adapter is SqlActQuantityCommand ||
                 draft is null && burst.Entries.Any(x=>x.Pending.Command.Adapter is SqlActQuantityCommand)))
-            { _=ShowExactActCellTotalsAsync(e,current); return; }
+            {
+                if(!TryShowPreparedExactActCellTotals(e,current)) _=ShowExactActCellTotalsAsync(e,current);
+                return;
+            }
             if(draft is null && burst.Entries.Count!=1) return;
             draft??=current;
             if(KsQuantityPreview.PendingTotals(draft,e.Pending.Command,e.Burst.Sheet) is not { } amounts) return;
@@ -173,6 +176,32 @@ public partial class ActsEditorView
         e.Burst.Draft=(current,current with {Materials=amounts.Materials,Smr=amounts.Smr,Transport=amounts.Transport,
             Pnr=amounts.Pnr,Total=amounts.Gross,Vat=amounts.Vat,Lines=lines},e.Burst.Entries.Count);
         ShowProvisionalTotals(amounts,_isPosSmr);
+    }
+
+    private bool TryShowPreparedExactActCellTotals(ActCellEntry e,SqlServerActs.ActInfo current)
+    {
+        var burst=e.Burst;
+        var quantities=burst.Entries.Where(x=>x.Pending.Command.Adapter is SqlActQuantityCommand)
+            .Select(x=>(x.Pending.Command,x.Target)).ToArray();
+        if(KsQuantityPreview.PreparedExactMaterials(current,burst.Sheet,quantities,burst.Inputs.Quantities) is not {} material)return false;
+        var wanted=burst.Entries.Where(x=>x.Pending.Command.Adapter is not SqlActQuantityCommand)
+            .ToDictionary(x=>x.Target,x=>x.Pending.Command.Intent.Changes.Single(c=>c.Target==x.Target));
+        if(FinishExactActCellTotals(current,burst.Inputs,wanted,material.Materials,material.Lines) is not {} result)return false;
+        PublishActCellTotals(e,current,result.Amounts,result.Lines);
+        return true;
+    }
+
+    private static (KsFinancialPolicy.Amounts Amounts,int Lines)? FinishExactActCellTotals(SqlServerActs.ActInfo current,
+        ScopedActInputs inputs,Dictionary<SqlWriteTarget,SqlWriteChange> wanted,decimal materials,int lines)
+    {
+        decimal Charge(ActChargeKind kind,decimal old) =>
+            inputs.Charges.TryGetValue(kind,out var basis) &&
+            wanted.Remove(SqlActChargeCommand.Target(basis),out var edit) && edit.Desired.Value is double d
+            ? Money.FromDouble(d) : old;
+        var projected=KsFinancialPolicy.Calculate(materials,Charge(ActChargeKind.Smr,current.Smr),
+            Charge(ActChargeKind.Transport,current.Transport),Charge(ActChargeKind.Pnr,current.Pnr),
+            current.VatRate,current.VatOnTop,current.GrossAdjustmentCents,current.DiscountPercent,current.ManualTotalCents);
+        return wanted.Count==0 ? (projected,lines) : null;
     }
 
     private async Task ShowExactActCellTotalsAsync(ActCellEntry e,SqlServerActs.ActInfo current)
@@ -209,14 +238,7 @@ public partial class ActsEditorView
                         after.Add(KsFinancialPolicy.NativeDecimal(q),KsFinancialPolicy.NativeDecimal((double)basis.Rows[0].Price.Value!));
                 }
                 if(before.Count!=current.Lines || before.Total!=current.Materials) return null;
-                decimal Charge(ActChargeKind kind,decimal old) =>
-                    e.Burst.Inputs.Charges.TryGetValue(kind,out var basis) &&
-                    wanted.Remove(SqlActChargeCommand.Target(basis),out var edit) && edit.Desired.Value is double d
-                    ? Money.FromDouble(d) : old;
-                var projected=KsFinancialPolicy.Calculate(after.Total,Charge(ActChargeKind.Smr,current.Smr),
-                    Charge(ActChargeKind.Transport,current.Transport),Charge(ActChargeKind.Pnr,current.Pnr),
-                    current.VatRate,current.VatOnTop,current.GrossAdjustmentCents,current.DiscountPercent,current.ManualTotalCents);
-                return wanted.Count==0 ? (projected,after.Count) : null;
+                return FinishExactActCellTotals(current,e.Burst.Inputs,wanted,after.Total,after.Count);
             });
             if(result is { } ready && ReferenceEquals(_actCells,e.Burst) && !e.Burst.Closing &&
                 ReferenceEquals(e,e.Burst.Entries[^1]) && ReferenceEquals(Current,current))

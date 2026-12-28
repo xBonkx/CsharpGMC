@@ -73,6 +73,9 @@ public partial class EstimateView
         RebindSparseMaterialsOrdinarySales(previous.Data,data,ordinary);
         _materialsVisibleRows = _materialsVisibleRows.RefreshPatchedRows(_materialsBuilt, patches.Select(p => p.Row));
         RememberMaterialsOrdered(data, totals);
+        if (_visibleEstimateMode == "materials" && ReferenceEquals(data, _materialsData) &&
+            ReferenceEquals(previous.Rows, _materialsBuilt) && MaterialsGrid is { } grid)
+            TableColumnMenu.QueueDocumentWidthRows(grid, patches.Select(p => p.Row));
         return true;
     }
 
@@ -104,24 +107,113 @@ public partial class EstimateView
         }
         foreach (var group in groups)
         {
+            if (CaptureMaterialsOrderedGroup(group, index, byId, ref budget, token) is not { } input)
+                return null;
+            patches.Add((group, PrepareMaterialsOrderedGroup(input, labels)));
+        }
+        return patches;
+    }
+
+    // One grouping selector and one monetary renderer for authoritative and
+    // provisional patches. Only the provisional fast path freezes these exact
+    // original inputs on the Dispatcher; the worker never reads the live map.
+    internal sealed record MaterialsOrderedGroupInput(MaterialsRow Row, bool SupplierHeader,
+        MaterialsRow? Parent, IReadOnlySet<long> Ids, IReadOnlyList<CostMaterialsPosition> Members);
+
+    private static MaterialsOrderedGroupInput? CaptureMaterialsOrderedGroup(MaterialsRow group,
+        MaterialsKpRowIndex index, IReadOnlyDictionary<long, CostMaterialsPosition> byId,
+        ref int budget, CancellationToken token, bool exactOriginal = false)
+    {
+        token.ThrowIfCancellationRequested();
+        var ids = group.MemberIds;
+        if (!group.IsGroup || ids.Length == 0 || ids.Length > budget) return null;
+        budget -= ids.Length;
+        var members = new List<CostMaterialsPosition>(ids.Length);
+        var unique = new HashSet<long>();
+        foreach (var id in ids)
+        {
             token.ThrowIfCancellationRequested();
-            var ids = group.MemberIds;
-            if (ids.Length == 0 || ids.Length > budget) return null;
-            budget -= ids.Length;
-            var members = new List<CostMaterialsPosition>(ids.Length);
-            var unique = new HashSet<long>();
-            foreach (var id in ids)
+            if (!unique.Add(id) || !byId.TryGetValue(id, out var member) ||
+                member.ParentId is not null || index.Position(id) is not { } live ||
+                exactOriginal && !ReferenceEquals(live.Source, member) ||
+                !(ReferenceEquals(live.Parent, group) || ReferenceEquals(live.Parent?.Parent, group)))
+                return null;
+            members.Add(member);
+        }
+        return new(group, group.IsSystemHeader, group.Parent, unique, members);
+    }
+
+    private static MaterialsRow PrepareMaterialsOrderedGroup(MaterialsOrderedGroupInput input,
+        Dictionary<long, string> labels, IReadOnlyDictionary<long, CostMaterialsPosition>? changed = null)
+    {
+        var members = changed is null ? input.Members :
+            input.Members.Select(p => changed.GetValueOrDefault(p.Id, p)).ToArray();
+        return input.SupplierHeader
+            ? MaterialsSupplierHeader(members[0].Supplier, members, members.Sum(p => (p.UnitCost ?? 0m) * p.Qty))
+            : MaterialsMergedHeader(members, labels, input.Parent);
+    }
+
+    internal sealed record MaterialsOrderedAggregateScope(MaterialsOrderedPublication Publication,
+        MaterialsKpRowIndex Index, IReadOnlyDictionary<long, CostMaterialsPosition> Targets,
+        IReadOnlyList<MaterialsOrderedGroupInput> Groups);
+
+    private MaterialsOrderedAggregateScope? CaptureMaterialsOrderedAggregate(CostMaterialsData data,
+        IReadOnlyList<MaterialMoneyBatch> drafts, CancellationToken token)
+    {
+        if (_materialsFilterDeferred || _materialsSearchDirty || _materialsLoading ||
+            _materialsOrderedPublished is not { } owner || owner.Contract != _contractId ||
+            owner.Mode != _materialsMode || owner.Sort != _materialsSort || owner.OrderVersion != _materialsOrderVersion ||
+            owner.Mode is not ("same" or "sup" or "sup_same") || !ReferenceEquals(owner.Data, data) ||
+            !ReferenceEquals(owner.Rows, _materialsBuilt) || !ReferenceEquals(owner.Counts.Source, data.Positions) ||
+            !ReferenceEquals(_materialsCachedPositions, data.Positions) || _materialsById.Count != data.Positions.Count ||
+            _materialsOrderedIndex is not { } index || !index.Matches(_materialsBuilt))
+            return null;
+
+        var targets = new Dictionary<long, CostMaterialsPosition>();
+        var groups = new Dictionary<MaterialsRow, MaterialsOrderedGroupInput>();
+        int budget = 2048;
+        foreach (var draft in drafts)
+            foreach (var id in draft.After.Keys)
             {
-                if (!unique.Add(id) || !byId.TryGetValue(id, out var member) ||
-                    member.ParentId is not null || index.Position(id) is not { } live ||
-                    !(ReferenceEquals(live.Parent, group) || ReferenceEquals(live.Parent?.Parent, group)))
-                    return null;
-                members.Add(member);
+                token.ThrowIfCancellationRequested();
+                if (!_materialsById.TryGetValue(id, out var original) ||
+                    !ReferenceEquals(draft.Before.GetValueOrDefault(id), original)) return null;
+                if (!targets.TryAdd(id, original)) continue;
+                if (targets.Count > 2048) return null;
+                if (original.ParentId is not null) continue;
+                if (index.Position(id) is not { } row || !ReferenceEquals(row.Source, original)) return null;
+                for (var parent = row.Parent; parent is not null; parent = parent.Parent)
+                {
+                    if (!groups.TryGetValue(parent, out var input))
+                    {
+                        if (CaptureMaterialsOrderedGroup(parent, index, _materialsById, ref budget, token,
+                                exactOriginal: true) is not { } captured) return null;
+                        groups.Add(parent, input = captured);
+                    }
+                    if (!input.Ids.Contains(id)) return null;
+                }
             }
-            var next = group.IsSystemHeader
-                ? MaterialsSupplierHeader(members[0].Supplier, members, members.Sum(p => (p.UnitCost ?? 0m) * p.Qty))
-                : MaterialsMergedHeader(members, labels, group.Parent);
-            patches.Add((group, next));
+        return new(owner, index, targets, groups.Values.ToArray());
+    }
+
+    // Worker-only sparse overlay of the existing exact group projection.
+    // The same formatter as ordinary sparse ACKs computes the complete group.
+    private static Dictionary<MaterialsRow, MaterialsRow>? PrepareMaterialsOrderedPatch(
+        MaterialsKpPatchPlan plan, MaterialsOrderedAggregateScope scope,
+        CostMaterialsData data, IReadOnlyList<MaterialsRow> built,
+        IReadOnlyDictionary<long, CostMaterialsPosition> before, CancellationToken token)
+    {
+        if (!ReferenceEquals(scope.Publication.Data, data) || !ReferenceEquals(scope.Publication.Rows, built) ||
+            !ReferenceEquals(plan.PreviousPositions, data.Positions) || scope.Targets.Count != before.Count ||
+            scope.Targets.Any(p => !ReferenceEquals(before.GetValueOrDefault(p.Key), p.Value)) ||
+            plan.Changed.Keys.Any(id => !scope.Targets.ContainsKey(id))) return null;
+
+        var patches = new Dictionary<MaterialsRow, MaterialsRow>();
+        foreach (var group in scope.Groups)
+        {
+            token.ThrowIfCancellationRequested();
+            if (group.Ids.Any(plan.Changed.ContainsKey))
+                patches.Add(group.Row, PrepareMaterialsOrderedGroup(group, [], plan.Changed));
         }
         return patches;
     }
@@ -226,6 +318,9 @@ public partial class EstimateView
         RebindSparseMaterialsOrdinarySales(previous,data,ordinary);
         _materialsVisibleRows = _materialsVisibleRows.RefreshPatchedRows(_materialsBuilt, patches.Select(p => p.Row));
         RememberMaterialsKp(data, totals);
+        if (_visibleEstimateMode == "materials" && ReferenceEquals(data, _materialsData) &&
+            index.Matches(_materialsBuilt) && MaterialsGrid is { } grid)
+            TableColumnMenu.QueueDocumentWidthRows(grid, patches.Select(p => p.Row));
         counts = totals.Total;
         return true;
     }

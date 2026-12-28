@@ -995,11 +995,10 @@ public partial class MainWindow : Window
             BindOwnedEmptyDopTrash(menu, delete, target, () => Current() && DocumentFileRouteCurrent(dopRoute));
             menu.Items.Add(delete);
         }
-        else if (CanOfferOwnedEmptyKpTrash(target) && _sqlConnectionString is { } kpConnection &&
-            CaptureDocumentFileRoute(kpConnection) is { Nonce: not null } kpRoute)
+        else if (ScopedShellNonce is not null && target.Kind=="kp")
         {
             menu.Items.Add(new Separator());
-            AddKpTrashToMenu(menu, target, target.Positions > 0, () => Current() && DocumentFileRouteCurrent(kpRoute));
+            AddKpTrashToMenu(menu, target, target.Positions > 0, Current);
         }
         ContextMenuTarget.OpenRowMenu(button, e, menu);
     }
@@ -1753,7 +1752,7 @@ public partial class MainWindow : Window
                 };
                 menu.Items.Add(props);
             }
-            if (menuNonce is not null && SqlRuntimeAdmission.Active && IsKpTrashCandidate(doc))
+            if (menuNonce is not null && doc.Kind=="kp")
             {
                 menu.Items.Add(new Separator());
                 AddKpTrashToMenu(menu, doc, doc.Positions > 0, ValidDocumentTarget);

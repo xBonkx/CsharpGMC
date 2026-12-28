@@ -86,12 +86,61 @@ public partial class EstimateView
         return _rows.Any(item=>!item.IsSystem && item.Id==parent && !item.IsAreaSummary && !item.Source.OutOfKp);
     }
 
+    // Right-click already selects its actual row through GridSelectionScope.
+    // The toolbar must establish the same exact anchor itself. Restore the
+    // old ordinary first-section behavior only when no row has been selected.
+    private bool PrepareScopedToolbarInsertAnchor()
+    {
+        var grid=EstimateGrid;
+        using var timing=GridEditInteraction.MeasureInputPhase(grid,"estimate_toolbar_insert_anchor");
+        bool Refuse(string reason) { SetStatus(reason,true); return false; }
+        if(grid.SelectedItems.Count>1)return Refuse("Выберите одну позицию или раздел для добавления строки.");
+        var selected=grid.SelectedItem as EditableEstimateRow;
+        if(selected is not null && ReferenceEquals(grid.CurrentItem,selected))return true;
+        if(!ScopedOrderViewReady)return Refuse("Верните обычный порядок КП без группировки и поиска для добавления строки.");
+        if(_estimate is not {Locked:false} snapshot || _scopedReadNonce is not {} nonce ||
+            _scopedCursor is not {IsPartial:false} cursor || _scopedPositionInsertOriginals is not {} originals ||
+            _scopedStructureIdentity is not {} identity)return Refuse("Нет подтверждённого раздела для добавления строки.");
+        var burst=_blankBurst;
+        var target=selected;
+        if(target is null && grid.SelectedItems.Count==0 && burst is null)
+            target=grid.CurrentItem is EditableEstimateRow current && IsRealCommandRow(current) && GridSelectionScope.IsCurrentRow(grid,current)
+                ? current : grid.Items.OfType<EditableEstimateRow>().FirstOrDefault(row=>row.IsSystem && IsRealCommandRow(row));
+        if(target is null || !GridSelectionScope.IsCurrentRow(grid,target) ||
+            !target.IsPendingInsert && (!IsRealCommandRow(target) || !originals.ContainsKey(target.Source.SystemId)))
+            return Refuse("Выберите существующий раздел или обычную позицию КП для добавления строки.");
+        var source=grid.ItemsSource; var model=target.Source; var visit=_scopedEstimateVisit;
+        var session=_scopedSession; var connection=_sqlConnectionString; var cell=grid.CurrentCell;
+        var beforeCurrent=grid.CurrentItem; var selectedCount=grid.SelectedItems.Count;
+        bool Current()=>!_detached && IsLoaded && IsVisible && IsEnabled && EstimateActionSurface(false) &&
+            ReferenceEquals(snapshot,_estimate) && ReferenceEquals(cursor,_scopedCursor) && _scopedReadNonce==nonce &&
+            _scopedSession==session && _sqlConnectionString==connection && _scopedEstimateVisit==visit &&
+            ReferenceEquals(originals,_scopedPositionInsertOriginals) && _scopedStructureIdentity==identity &&
+            ReferenceEquals(source,grid.ItemsSource) && ReferenceEquals(model,target.Source) && ReferenceEquals(burst,_blankBurst) &&
+            ScopedOrderViewReady && GridSelectionScope.IsCurrentRow(grid,target);
+        if(!Current() || !GridEditInteraction.TryCommitEditor(grid) || !Current() ||
+            grid.SelectedItems.Count!=selectedCount || !ReferenceEquals(grid.SelectedItem,selected) ||
+            !ReferenceEquals(grid.CurrentItem,beforeCurrent) || !grid.CurrentCell.Equals(cell) ||
+            !(burst is null?ScopedStructureContextReady(snapshot):burst.Current()))
+            return Refuse("Выбор или данные изменились. Выберите строку повторно.");
+        if(!GridSelectionScope.SelectSingleRow(grid,target) || !Current() ||
+            grid.SelectedItems.Count!=1 || !ReferenceEquals(grid.SelectedItem,target))
+            return Refuse("Выбор изменился при добавлении строки.");
+        var column=cell.Column is {} preferred && grid.Columns.Contains(preferred) && preferred.Visibility==Visibility.Visible
+            ? preferred : NameColumn;
+        if(!ReferenceEquals(grid.CurrentItem,target) && !GridSelectionScope.RestoreCurrentCell(grid,target,column) ||
+            !Current() || grid.SelectedItems.Count!=1 || !ReferenceEquals(grid.SelectedItem,target) ||
+            !ReferenceEquals(grid.CurrentItem,target))return Refuse("Не удалось выбрать текущую строку для добавления.");
+        return true;
+    }
+
     private async Task InsertScopedPositionAsync(bool component=false)
     {
         if (_blankBurst is { } active)
         {
             if (!component && EstimateGrid.SelectedItem is EditableEstimateRow target && CanBufferBlank(target,active))
                 BufferBlank(target,active);
+            else SetStatus("Выберите строку того же раздела для следующего добавления.",true);
             return;
         }
         BlankBurst? burst = null;
@@ -103,7 +152,10 @@ public partial class EstimateView
             !ReferenceEquals(EstimateGrid.CurrentItem,row) ||
             _scopedPositionInsertOriginals is not { } originals ||
             !originals.TryGetValue(row.Source.SystemId,out var original) || original.Identity!=identity)
+        {
+            SetStatus("Выберите подтверждённый раздел или позицию КП для добавления строки.",true);
             return;
+        }
         var owner=_scopedSession;
         var cs=_sqlConnectionString;
         var source=row.Source;

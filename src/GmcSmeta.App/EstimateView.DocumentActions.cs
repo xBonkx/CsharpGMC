@@ -259,10 +259,10 @@ public partial class EstimateView
                 () => Current() && main.CanOfferOwnedEstimateKpArchive(document, this, archiveNonce),
                 disabledReason: () => "Для архива нужно самостоятельное неподписанное КП без связанных этапов и завершённое сохранение.");
         menu.Items.Add(new Separator());
-        if (_scopedReadNonce is not null && SqlRuntimeAdmission.Active && MainWindow.IsKpTrashCandidate(document))
+        if (_scopedReadNonce is not null && document.Kind=="kp")
         {
             main.AddKpTrashToMenu(menu, document, snapshot.Positions != 0 || snapshot.Systems != 0,
-                () => Current() && CanTransferDocument, () => ReferenceEquals(_documentActionsMenu, menu));
+                Current, () => ReferenceEquals(_documentActionsMenu, menu));
         }
         else if (_scopedReadNonce is not null && document.Kind == "dop")
         {

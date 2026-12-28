@@ -161,6 +161,15 @@ public static class SqlServerCostTotals
     {
         internal (string Nonce,GmcSmeta.Core.Domain.Totals.ClientBasis Basis)? HeaderClient { get; init; }
         internal OwnedSummaryDisplay? HeaderDisplay { get; init; }
+        // A repeat loan may not replace the ordinary mixed-root writer
+        // original with a header-only loan, nor a company FIFO with no native
+        // client basis. The fresh article reader also verifies this company.
+        internal long? RetiredCompanyId { get; init; }
+        internal bool CoversRetiredTotals(string? nonce,SqlWriteFeedCursor owner,SqlWriteFeedCursor? observed,SqlWriteFeedCursor? published) =>
+            RetiredCompanyId is >0 && nonce is not null && Summary.Exact && Summary.Data.DocumentTotals is {Kind:"kp"} document &&
+            HeaderClient is {} held && held.Nonce==nonce && ReferenceEquals(held.Basis.Document,document) &&
+            published is {IsPartial:false} && observed?.IsCompletedContinuationOf(published)==true && owner.IsCompletedContinuationOf(observed) &&
+            Published.IsSameCompletedCheckpoint(owner) && Observed.IsSameCompletedCheckpoint(Published);
 
         internal DisplayMetadata? SameOpeningMetadata(string nonce,SqlFeedSnapshot.OwnedProjectionCheckpoint current) =>
             HeaderDisplay is {} held && held.Nonce==nonce && ReferenceEquals(held.Data,Summary.Data) &&
@@ -478,17 +487,38 @@ public static class SqlServerCostTotals
             }
             if (expense?.CanProbe(nonce,contractId,published,observed) == true)
                 return ReadOwnExpense(conn,tx,contractId,displayed,observed!,expense,ct,nonce,ordinaryHint).Data;
-            if (observed is null && published is null && summary is { } cached && cached.Matches(conn, contractId, displayed))
+            if (summary is { } cached && cached.Matches(conn, contractId, displayed))
             {
-                // Start at Summary's own observed watermark, not the current
-                // shell position. The older estimate cursor is its retention floor.
-                var checkedSummary = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                    probeCursor: cached.Observed, probeKinds: cached.EnabledKinds, retainedDisplayed: displayed);
-                if (!checkedSummary.Cursor.IsCompletedContinuationOf(cached.Observed))
-                    throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
-                return checkedSummary.Unchanged && !checkedSummary.HistoryLost
-                    ? ReadOwnedTotalsFromSummary(conn, tx, contractId, cached, checkedSummary, ct, nonce, displayReady)
-                    : ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct, nonce, displayReady,ordinaryHint);
+                var initial=observed is null && published is null;
+                var retired=expense is null && cached.CoversRetiredTotals(nonce,displayed,observed,published);
+                if(initial || retired)
+                {
+                    // Start at Summary's exact observation, retaining the
+                    // oldest old Totals/parent display floor; history loss
+                    // never becomes a borrowed projection or retained Undo.
+                    var checkedSummary = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                        probeCursor: cached.Observed, probeKinds: cached.EnabledKinds,
+                        retainedDisplayed:SqlFeedSnapshot.OldestDisplayed(displayed,published));
+                    if (!checkedSummary.Cursor.IsCompletedContinuationOf(cached.Observed) ||
+                        observed is not null && !checkedSummary.Cursor.IsCompletedContinuationOf(observed))
+                        throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
+                    if(checkedSummary.Unchanged && !checkedSummary.HistoryLost)
+                    {
+                        var loan=ReadOwnedTotalsFromSummary(conn, tx, contractId, cached, checkedSummary, ct, nonce,
+                            retired ? null : displayReady);
+                        if(!retired)return loan;
+                        // A fresh native article original and complete header
+                        // witness must retain the existing company input lane.
+                        if(loan.Original?.LegalOwner?.CompanyId==cached.RetiredCompanyId && loan.HasOwnHeaderBasis(nonce))
+                        {
+                            StartupTrace.Mark("totals_summary_retired_publication_reused");
+                            displayReady?.Invoke(loan.Totals,loan.Cursor);
+                            return loan;
+                        }
+                        StartupTrace.Mark("totals_summary_retired_header_refused");
+                    }
+                    return ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct, nonce, displayReady,ordinaryHint);
+                }
             }
             // The newer floor admits the snapshot, but either witness may
             // independently prove that local history must be retired.

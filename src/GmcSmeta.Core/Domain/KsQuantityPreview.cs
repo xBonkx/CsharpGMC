@@ -96,25 +96,33 @@ public sealed class KsQuantityPreview
 
     // The full aggregate and every subset must fit exactly at the shared decimal scale.
     // The paid-row menu can then subtract any individual native term, not its rounded display.
+    private readonly record struct TermBound(decimal Largest,int Scale)
+    {
+        internal TermBound Include(decimal term)=>new(Math.Max(Largest,Math.Abs(term)),Math.Max(Scale,term.Scale));
+        internal bool Fits(int count)
+        {
+            if(count<=1)return true;
+            decimal limit=10000000000000000000000000000m/count;
+            for(var i=0;i<Scale;i++)limit/=10m;
+            return Largest<=limit;
+        }
+    }
+
     private static KsFinancialPolicy.MaterialAccumulator? NativeSum(SqlServerActs.ActInfo act,
-        IEnumerable<(double Qty,double Price)> lines,Action<decimal>? captureTerm=null)
+        IEnumerable<(double Qty,double Price)> lines,Action<decimal>? captureTerm=null) => NativeSum(act,lines,out _,captureTerm);
+
+    private static KsFinancialPolicy.MaterialAccumulator? NativeSum(SqlServerActs.ActInfo act,
+        IEnumerable<(double Qty,double Price)> lines,out TermBound bound,Action<decimal>? captureTerm=null)
     {
         var sum=new KsFinancialPolicy.MaterialAccumulator(act.RowsExact,act.RoundRows);
-        decimal largest=0; int scale=0;
+        bound=default;
         foreach(var (qty,price) in lines)
         {
             var term=sum.AddTerm(KsFinancialPolicy.NativeDecimal(qty),KsFinancialPolicy.NativeDecimal(price));
-            if(act.RowsExact || captureTerm is not null)
-            { largest=Math.Max(largest,Math.Abs(term)); scale=Math.Max(scale,term.Scale); }
+            if(act.RowsExact || captureTerm is not null)bound=bound.Include(term);
             captureTerm?.Invoke(term);
         }
-        if((act.RowsExact || captureTerm is not null) && sum.Count>1)
-        {
-            decimal limit=10000000000000000000000000000m/sum.Count;
-            for(var i=0;i<scale;i++) limit/=10m;
-            if(largest>limit) return null;
-        }
-        return sum;
+        return (act.RowsExact || captureTerm is not null) && !bound.Fits(sum.Count) ? null : sum;
     }
 
     internal static IReadOnlyDictionary<long,decimal>? PrivateRemovalMaterials(SqlServerActs.ActInfo act,
@@ -128,6 +136,91 @@ public sealed class KsQuantityPreview
         for(var i=0;i<lines.Count;i++)
             if(!result.TryAdd(lines[i].PositionId,sum.TotalWithout(terms[i]))) return null;
         return result;
+    }
+
+    // Exact row mode cannot subtract rounded displayed money. Prepare the
+    // immutable native accumulator and each active term once on the owned
+    // snapshot worker, using the existing sheet index and exact subset bound.
+    private sealed record ExactMaterialTerms(SqlServerActs.ActInfo Act,KsFinancialPolicy.MaterialAccumulator Sum,
+        TermBound Bound,IReadOnlyDictionary<long,decimal> Terms);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SqlServerActs.ActSheetData,ExactMaterialTerms> ExactTerms=new();
+
+    internal static void PrepareExactMaterials(SqlServerActs.ActInfo act,SqlServerActs.ActSheetData sheet,CancellationToken token)
+    {
+        if(act.Signed || !act.RowsExact || sheet.NativeOwner!=(act.ContractId,act.Id) ||
+            ExactTerms.TryGetValue(sheet,out _) || KsBatchSelection.PreparedRowsFor(sheet) is not {} rows)return;
+        try
+        {
+            var active=new List<(long Position,double Qty,double Price)>(act.Lines);
+            var ids=new HashSet<long>();
+            foreach(var row in rows.Values)
+            {
+                token.ThrowIfCancellationRequested();
+                if(row.LineId is not long id)continue;
+                if(id<=0 || !ids.Add(id) || row.NativeLineBits is not {} bits)return;
+                active.Add((row.PositionId,BitConverter.Int64BitsToDouble(bits.Qty),BitConverter.Int64BitsToDouble(bits.Price)));
+            }
+            if(active.Count!=act.Lines)return;
+            var terms=new Dictionary<long,decimal>(active.Count);int i=0;
+            if(NativeSum(act,active.Select(r=>{token.ThrowIfCancellationRequested();return (r.Qty,r.Price);}),
+                out var bound,term=>terms.Add(active[i++].Position,term))
+                is not {} sum || sum.Total!=act.Materials)return;
+            token.ThrowIfCancellationRequested();
+            ExactTerms.GetValue(sheet,_=>new(act,sum,bound,terms));
+        }
+        catch(Exception ex) when(ex is OverflowException or FormatException or ArgumentException)
+        { /* Optional display acceleration; keep the existing full projection. */ }
+    }
+
+    internal static (decimal Materials,int Lines)? PreparedExactMaterials(SqlServerActs.ActInfo act,SqlServerActs.ActSheetData sheet,
+        IReadOnlyList<(SqlWritePreparedCommand Command,SqlWriteTarget Target)> quantities,
+        IReadOnlyDictionary<long,SqlActQuantityCommand.Original> originals)
+    {
+        if(!ExactTerms.TryGetValue(sheet,out var prepared) || !ReferenceEquals(prepared.Act,act) ||
+            sheet.NativeOwner!=(act.ContractId,act.Id) || quantities.Count>SqlWriteQueueMode.MaxPendingCommands ||
+            KsBatchSelection.PreparedRowsFor(sheet) is not {} rows)return null;
+        try
+        {
+            decimal delta=0m; int lines=prepared.Sum.Count;
+            var bound=prepared.Bound;var seen=new HashSet<long>();
+            foreach(var (write,target) in quantities)
+            {
+                if(write.Adapter is not SqlActQuantityCommand {RequiresTerminalGraph:false} command ||
+                    command.ReceiptPositionOwners.Take(2).ToArray() is not [var owner] || !seen.Add(owner.PositionId) ||
+                    !rows.TryGetValue(owner.PositionId,out var row) || row.OutOfKp || row.SystemId!=owner.SystemId ||
+                    !originals.TryGetValue(owner.PositionId,out var basis) || basis.Rows is not [var native] ||
+                    basis.Header.ActId!=act.Id || basis.Header.Identity.ContractId!=act.ContractId ||
+                    native.Target!=target ||
+                    PreparedOrdinaryCells(write,originals) is not {Count:1} rates || !rates.TryGetValue(owner.PositionId,out var next))
+                    return null;
+                var slot=SqlWriteReceipt.FindTarget(write.Intent,target);
+                if(slot<0)return null;
+                if(native.Quantity.Value is double old)
+                {
+                    if(row.LineId is not long id || row.NativeLineBits is not {} bits ||
+                        (native.HistoricalPrice??native.Price.Value as double?) is not double oldPrice ||
+                        (native.HistoricalWorkPrice??native.WorkPrice.Value as double?) is not double oldWorkPrice ||
+                        !row.MatchesNativeActLine(new(id,row.PositionId,old,native.Formula,oldPrice,oldWorkPrice)) ||
+                        !prepared.Terms.TryGetValue(row.PositionId,out var term))return null;
+                    delta+=term;lines--;
+                    if(write.Intent.Changes[slot].Desired.Value is not null &&
+                        bits.Price!=BitConverter.DoubleToInt64Bits(next.Price))return null;
+                }
+                else if(native.Quantity.Value is not null || row.LineId.HasValue || prepared.Terms.ContainsKey(row.PositionId))return null;
+                if(write.Intent.Changes[slot].Desired.Value is not null)
+                {
+                    var term=KsFinancialPolicy.MaterialRowAmount(KsFinancialPolicy.NativeDecimal(next.Qty),
+                        KsFinancialPolicy.NativeDecimal(next.Price),act.RowsExact,act.RoundRows);
+                    bound=bound.Include(term);delta-=term;lines++;
+                }
+            }
+            // Every intermediate subset (old native sum plus up to two
+            // terms per edit) must be exactly representable at common scale.
+            if(!bound.Fits(checked(prepared.Sum.Count+2*quantities.Count)))return null;
+            return (prepared.Sum.TotalWithout(delta),lines);
+        }
+        catch(Exception ex) when(ex is OverflowException or FormatException or ArgumentException or InvalidDataException or InvalidOperationException or KeyNotFoundException)
+        {return null;}
     }
 
     // The existing writer supplies the exact ordinary receipt rates once,

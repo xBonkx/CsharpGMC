@@ -17,6 +17,8 @@ internal sealed class SummaryColumnFit
     private readonly Func<DataGridColumn, double?> _preferred;
     private readonly Func<string?> _priorityKey;
     private readonly Func<bool> _active;
+    private readonly GridColumnEditWidths _dirty;
+    private bool _dirtyMeasuring;
     private bool _queued, _running, _requestDuringFit, _requestAfterEdit;
     private long _measurementVersion;
     // Cache identity only: a hidden grid may replace its source without another fit.
@@ -49,6 +51,7 @@ internal sealed class SummaryColumnFit
         _preferred = preferred;
         _priorityKey = priorityKey ?? (() => null);
         _active = active ?? (() => true);
+        _dirty=new GridColumnEditWidths(grid,()=>_active()&&!Suspended,GrowDirtyMinimums);
         grid.Loaded += (_, _) => Request();
         // The first realized frame may arrive after Loaded or after a source reset.
         // Recycling another page is not a request to change column geometry.
@@ -82,7 +85,8 @@ internal sealed class SummaryColumnFit
         });
         grid.CellEditEnding += (_, e) =>
         {
-            if (e.EditAction == DataGridEditAction.Commit) InvalidateMeasurements();
+            if(e.EditAction==DataGridEditAction.Commit && !e.Cancel && (_dirtyMeasuring || _running && _minimums is null))
+                ++_measurementVersion;
         };
         grid.LayoutUpdated += (_, _) => ObserveMetrics();
     }
@@ -91,12 +95,59 @@ internal sealed class SummaryColumnFit
     {
         ++_measurementVersion;
         _minimums = null;
+        _dirty.Invalidate();
     }
 
     internal void InvalidateMeasurements()
     {
         ForgetMeasurements(); // actual data/price, edit, source or explicit profile change
         Request();
+    }
+
+    // Stable presentation changes fence incomplete measurements, but retain
+    // exact current column minima. Only the touched visible rows and total
+    // need rechecking through the same shared edit-width scheduler.
+    internal void PrepareStablePatch()=>++_measurementVersion;
+
+    internal void QueueRows(IEnumerable<EstimateView.SummaryRow> rows)
+    {
+        if(!_grid.IsVisible){InvalidateMeasurements();return;}
+        var changed=new HashSet<EstimateView.SummaryRow>(rows,ReferenceEqualityComparer.Instance);
+        _dirty.QueueRows(CaptureFrame(_grid).Where(changed.Contains).Cast<object>());
+    }
+
+    private async Task GrowDirtyMinimums(IReadOnlyList<object> changes)
+    {
+        if(!FitOwnerActive())return;
+        var dpi=VisualTreeHelper.GetDpi(_grid);
+        var input=CaptureInput(dpi.DpiScaleX,dpi.PixelsPerDip);
+        if(!HasMinimums(input)){Request();return;}
+        var minima=_minimums!;
+        var version=_measurementVersion;
+        var dirty=new HashSet<EstimateView.SummaryRow>(changes.OfType<EstimateView.SummaryRow>(),ReferenceEqualityComparer.Instance);
+        if(_grid.Items.Count>0 && _grid.Items[_grid.Items.Count-1] is EstimateView.SummaryRow {IsTotalRow:true} total &&
+            (!GridEditInteraction.HasLayoutBlockingEdit(_grid)||!ReferenceEquals(total,_grid.CurrentCell.Item)))dirty.Add(total);
+        if(dirty.Count==0)return;
+        bool Current()=>FitOwnerActive() && version==_measurementVersion && ReferenceEquals(minima,_minimums) && InputStillCurrent(input) &&
+            (!GridEditInteraction.HasLayoutBlockingEdit(_grid)||!dirty.Any(r=>ReferenceEquals(r,_grid.CurrentCell.Item)));
+        _dirtyMeasuring=true;
+        Dictionary<DataGridColumn,double>? measured;
+        try { measured=await ReadMinimumsInSlicesAsync(_grid,input.PixelsPerDip,Current,dirty.ToArray()); }
+        finally { _dirtyMeasuring=false; }
+        if(measured is null || !Current())
+        {
+            if(ReferenceEquals(minima,_minimums)&&InputStillCurrent(input))_dirty.QueueRows(dirty.Cast<object>());
+            else Request();
+            return;
+        }
+        bool overflow=false;
+        foreach(var (column,width) in measured)
+        {
+            if(!minima.TryGetValue(column,out var previous)||width<=previous)continue;
+            minima[column]=width;
+            if(column.Visibility==Visibility.Visible && width>column.ActualWidth+.01)overflow=true;
+        }
+        if(overflow)Request();
     }
 
     private void ObserveMetrics()
@@ -207,18 +258,18 @@ internal sealed class SummaryColumnFit
         _ => 64
     };
 
-    private static string Value(EstimateView.SummaryRow row, string key) => key switch
+    private static string Value(EstimateView.SummaryRow row,EstimateView.SummaryRow shown,string key) => key switch
     {
-        "unit" => row.Unit, "qty" => row.QtyText, "supplier" => row.SupplierText,
-        "m_ucost" => row.CostUnitText, "m_uprice" => row.PriceUnitText,
-        "m_mcost" => row.MCostText, "m_msell" => row.MSellText,
-        "m_legacy_margin" => row.MatLegacyMarginText,
-        "w_ucost" => row.WorkCostText, "w_usell" => row.WorkSellText,
-        "w_wcost" => row.WCostText, "w_wsell" => row.WSellText,
-        "w_legacy_margin" => row.WorkLegacyMarginText, "markup" => row.MarkupText,
-        "t_cost" => row.TotalCostText, "t_sell" => row.TotalSellText,
-        "t_legacy_margin" => row.TotalLegacyMarginText,
-        "mat_margin" => row.MatMarginText, "work_margin" => row.WorkMarginText,
+        "unit" => row.PreviewIdentityUnit, "qty" => row.PreviewQtyText, "supplier" => row.PreviewSupplierText,
+        "m_ucost" => row.PreviewCostText, "m_uprice" => row.PreviewSalePriceText,
+        "m_mcost" => shown.MCostText, "m_msell" => shown.MSellText,
+        "m_legacy_margin" => shown.MatLegacyMarginText,
+        "w_ucost" => row.PreviewWorkCostText, "w_usell" => row.PreviewWorkSellText,
+        "w_wcost" => shown.WCostText, "w_wsell" => shown.WSellText,
+        "w_legacy_margin" => shown.WorkLegacyMarginText, "markup" => row.PreviewMarkupText,
+        "t_cost" => row.PreviewTotalCostText, "t_sell" => row.PreviewTotalSellText,
+        "t_legacy_margin" => shown.TotalLegacyMarginText,
+        "mat_margin" => shown.MatMarginText, "work_margin" => shown.WorkMarginText,
         _ => ""
     };
 
@@ -270,9 +321,10 @@ internal sealed class SummaryColumnFit
             {
                 if (!_rows.MoveNext()) return true;
                 var row = _rows.Current;
+                var shown=row.ShownMoney.Value;
                 for (int i = 0; i < _columns.Length; i++)
                 {
-                    var value = Value(row, _columns[i].Key);
+                    var value = Value(row,shown,_columns[i].Key);
                     if (value.Length != 0)
                         _maximums[i] = Math.Max(_maximums[i], Math.Ceiling(_measure.Text(value) + 14));
                 }

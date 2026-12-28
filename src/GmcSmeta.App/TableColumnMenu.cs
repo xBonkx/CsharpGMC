@@ -115,6 +115,21 @@ public static class TableColumnMenu
         if (Layouts.TryGetValue(grid, out var layout)) layout.InvalidateSummaryFit();
     }
 
+    internal static void PrepareSummaryWidthPatch(DataGrid grid)
+    {
+        if(Layouts.TryGetValue(grid,out var layout))layout.PrepareSummaryWidthPatch();
+    }
+
+    internal static void QueueSummaryWidthRows(DataGrid grid,IEnumerable<EstimateView.SummaryRow> rows)
+    {
+        if(Layouts.TryGetValue(grid,out var layout))layout.QueueSummaryWidthRows(rows);
+    }
+
+    internal static void QueueDocumentWidthRows(DataGrid grid,IEnumerable<object> rows)
+    {
+        if(Layouts.TryGetValue(grid,out var layout))layout.QueueDocumentWidthRows(rows);
+    }
+
     internal static void AppendDynamicMenu(DataGrid grid, ItemsControl menu)
     {
         if (!Layouts.TryGetValue(grid, out var layout)) return;
@@ -328,6 +343,21 @@ public static class TableColumnMenu
         internal void InvalidateSummaryFit()
         {
             if (OwnsSummaryFit()) _summaryFit?.InvalidateMeasurements();
+        }
+
+        internal void PrepareSummaryWidthPatch()
+        {
+            if(OwnsSummaryFit())_summaryFit?.PrepareStablePatch();
+        }
+
+        internal void QueueSummaryWidthRows(IEnumerable<EstimateView.SummaryRow> rows)
+        {
+            if(OwnsSummaryFit())_summaryFit?.QueueRows(rows);
+        }
+
+        internal void QueueDocumentWidthRows(IEnumerable<object> rows)
+        {
+            if(OwnsDocumentFit())_documentFit?.QueueRows(rows);
         }
 
         internal void RequestSummaryFit()

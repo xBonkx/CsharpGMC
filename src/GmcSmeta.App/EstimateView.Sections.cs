@@ -244,8 +244,15 @@ public partial class EstimateView
         }
     }
 
-    private async void AddRow_Click(object sender, RoutedEventArgs e) =>
+    private async void AddRow_Click(object sender, RoutedEventArgs e)
+    {
+        // Unlike the context menu, the two standalone buttons can be used
+        // immediately after opening a KP, before a native row is selected.
+        if (_scopedReadNonce is not null &&
+            (ReferenceEquals(sender,AddRowButton) || ReferenceEquals(sender,BottomAddRowButton)) &&
+            !PrepareScopedToolbarInsertAnchor())return;
         await AddPositionAsync(component: false);
+    }
 
     private async void AddComponent_Click(object sender, RoutedEventArgs e) =>
         await AddPositionAsync(component: true);

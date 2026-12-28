@@ -22,9 +22,8 @@ public partial class EstimateView
     private (DataGridColumn Column, string Header)[] _estimateMeasuredColumns = [];
     private Dictionary<DataGridColumn, double>? _estimateMinimums;
     private GridDisplayWidthMeasure? _estimateWidthMeasure;
-    private readonly HashSet<EditableEstimateRow> _estimateWidthDirtyRows = new();
-    private object? _estimateWidthDirtySource, _estimateWidthDirtyModels;
-    private bool _estimateWidthDirtyQueued, _estimateFitAfterEdit;
+    private GridColumnEditWidths? _estimateDirtyWidths;
+    private bool _estimateFitAfterEdit;
     // Existing direct invalidators (new rows, stages, delete and manual reset)
     // discard both the fitted minima and the bounded exact-string shapes.
     // Ordinary edits only grow the minima for affected displayed rows under
@@ -35,7 +34,11 @@ public partial class EstimateView
         set
         {
             _estimateMinimums = value;
-            if (value is null) _estimateWidthMeasure = null;
+            if (value is null)
+            {
+                _estimateWidthMeasure = null;
+                _estimateDirtyWidths?.Invalidate();
+            }
         }
     }
     private long _estimateMeasuredStageVersion;
@@ -57,13 +60,12 @@ public partial class EstimateView
                 e.NewItems is { } added && e.NewStartingIndex + added.Count == EstimateGrid.Items.Count) return;
             InvalidateEstimateMeasurements();
         });
-        EstimateGrid.CellEditEnding += (_, e) =>
-        {
-            if (e.EditAction != DataGridEditAction.Commit || e.Cancel || e.Row.Item is not EditableEstimateRow row) return;
-            if (row.IsGroup || row.IsTypeHeader || row.IsAreaSummary || row.IsVirtual || _inlineStageColumns.Contains(e.Column))
-                InvalidateEstimateMeasurementsAfterCellCommit();
-            else QueueEstimateWidthCheck(row);
-        };
+        _estimateDirtyWidths = new GridColumnEditWidths(EstimateGrid,
+            () => !_detached && _uiSettingsReady && _uiSettings.ColumnWidths.Count==0 && !_estimateHeaderResizeActive,
+            MeasureEstimateDirtyRows,modelOwner:()=>_rows,
+            fullEdit:(item,column)=>item is EditableEstimateRow row &&
+                (row.IsGroup || row.IsTypeHeader || row.IsAreaSummary || row.IsVirtual || _inlineStageColumns.Contains(column)),
+            fullFit:InvalidateEstimateMeasurementsAfterCellCommit);
         EstimateGrid.SizeChanged += (_, e) => { if (e.WidthChanged) RequestEstimateColumnFit(); };
         EstimateGrid.IsVisibleChanged += (_, _) => RequestEstimateColumnFit();
         EstimateGrid.AddHandler(ScrollViewer.ScrollChangedEvent,
@@ -92,7 +94,8 @@ public partial class EstimateView
             if (!_uiSettingsReady || _uiSettings.ColumnWidths.Count > 0 ||
                 !EstimateGrid.IsLoaded || !EstimateGrid.IsVisible || _estimateHeaderResizeActive ||
                 _estimateFitQueued) return;
-            if ((_estimateFitAfterEdit || !EstimateMeasurementsCurrent()) && !HasActiveEstimateEdit()) RequestEstimateColumnFit();
+            if ((_estimateFitAfterEdit || !EstimateMeasurementsCurrent()) && !HasActiveEstimateEdit())
+                RequestEstimateColumnFit(_estimateFitAfterEdit?DispatcherPriority.Background:DispatcherPriority.Loaded);
         };
         EstimateGrid.Unloaded += (_, _) =>
         {
@@ -100,8 +103,6 @@ public partial class EstimateView
             _estimateHeaderResizeActive = false;
             _estimateResizeStart = null;
             _estimateWidthMeasure = null;
-            _estimateWidthDirtyRows.Clear();
-            _estimateWidthDirtySource = _estimateWidthDirtyModels = null;
             _estimateFitAfterEdit = false;
         };
         RequestEstimateColumnFit();
@@ -135,55 +136,39 @@ public partial class EstimateView
         // Unlike a new/reset projection, the same font and exact row source
         // may reuse raw text widths. Do not retain obsolete fitted minima.
         _estimateMinimums = null;
+        _estimateFitAfterEdit = true;
         RequestEstimateColumnFit(DispatcherPriority.Background);
     }
 
-    // The Materials grid does not refit its entire viewport on every edit.
-    // KP retains its fitted widths too, and only grows a minimum when an
-    // affected visible value really needs extra room. This runs below Input.
-    private void QueueEstimateWidthCheck(EditableEstimateRow row)
+    // Dependent section amounts and accepted cells use the shared dirty-row
+    // scheduler. KP retains only its specialized numeric/area/stage formatter.
+    private void QueueEstimateWidthCheck(EditableEstimateRow row) => _estimateDirtyWidths?.QueueRows([row]);
+
+    private void MeasureEstimateDirtyRows(IReadOnlyList<object> dirty)
     {
-        if (!_uiSettingsReady || _uiSettings.ColumnWidths.Count > 0 || !EstimateGrid.IsVisible) return;
-        if (!ReferenceEquals(_estimateWidthDirtySource, EstimateGrid.ItemsSource) ||
-            !ReferenceEquals(_estimateWidthDirtyModels, _rows))
+        if (_detached || _uiSettings.ColumnWidths.Count > 0 || !EstimateGrid.IsVisible) return;
+        if (!EstimateMeasurementsCurrent() || _estimateWidthMeasure is not {} measure ||
+            _estimateMeasuredMinimums is not {} minima)
         {
-            _estimateWidthDirtyRows.Clear();
-            _estimateWidthDirtySource = EstimateGrid.ItemsSource;
-            _estimateWidthDirtyModels = _rows;
+            _estimateFitAfterEdit=true;
+            RequestEstimateColumnFit(DispatcherPriority.Background);
+            return;
         }
-        _estimateWidthDirtyRows.Add(row);
-        if (_estimateWidthDirtyQueued) return;
-        _estimateWidthDirtyQueued = true;
-        Dispatcher.BeginInvoke(new Action(() =>
+        var index = CurrentMoneyRowIndex;
+        var mounted = dirty.OfType<EditableEstimateRow>().Where(r => index is null ? _rows.Contains(r) :
+            (r.IsSystem ? ReferenceEquals(index.FindSection(r.Source.SystemId), r) :
+                ReferenceEquals(index.MountedPosition(r.Id), r) || _rows.Contains(r))).ToArray();
+        if (mounted.Length == 0) return;
+        var visible = _defaultEstimateColumns.Concat(_inlineStageColumns)
+            .Where(c => c.Visibility == Visibility.Visible).ToArray();
+        var widths = MeasureEstimateColumns(visible, mounted, measure: measure, timingPhase: "kp_viewport_measure_dirty_rows");
+        foreach (var (column, width) in widths)
         {
-            _estimateWidthDirtyQueued = false;
-            var dirty = _estimateWidthDirtyRows.ToArray();
-            _estimateWidthDirtyRows.Clear();
-            if (_detached || _uiSettings.ColumnWidths.Count > 0 || !EstimateGrid.IsVisible ||
-                !ReferenceEquals(_estimateWidthDirtySource, EstimateGrid.ItemsSource) ||
-                !ReferenceEquals(_estimateWidthDirtyModels, _rows)) return;
-            if (!EstimateMeasurementsCurrent() || _estimateWidthMeasure is not {} measure ||
-                _estimateMeasuredMinimums is not {} minima)
-            {
-                RequestEstimateColumnFit();
-                return;
-            }
-            var index = CurrentMoneyRowIndex;
-            var mounted = dirty.Where(r => index is null ? _rows.Contains(r) :
-                (r.IsSystem ? ReferenceEquals(index.FindSection(r.Source.SystemId), r) :
-                    ReferenceEquals(index.MountedPosition(r.Id), r) || _rows.Contains(r))).ToArray();
-            if (mounted.Length == 0) return;
-            var visible = _defaultEstimateColumns.Concat(_inlineStageColumns)
-                .Where(c => c.Visibility == Visibility.Visible).ToArray();
-            var widths = MeasureEstimateColumns(visible, mounted, measure: measure, timingPhase: "kp_viewport_measure_dirty_rows");
-            foreach (var (column, width) in widths)
-            {
-                if (!minima.TryGetValue(column, out var previous) || width <= previous) continue;
-                minima[column] = width;
-                if (width > column.ActualWidth + .1) _estimateFitAfterEdit = true;
-            }
-            if (_estimateFitAfterEdit && !HasActiveEstimateEdit()) RequestEstimateColumnFit();
-        }), DispatcherPriority.Background);
+            if (!minima.TryGetValue(column, out var previous) || width <= previous) continue;
+            minima[column] = width;
+            if (width > column.ActualWidth + .1) _estimateFitAfterEdit = true;
+        }
+        if (_estimateFitAfterEdit && !HasActiveEstimateEdit()) RequestEstimateColumnFit(DispatcherPriority.Background);
     }
 
     private void RequestEstimateColumnFit(DispatcherPriority priority = DispatcherPriority.Loaded)

@@ -359,8 +359,11 @@ public partial class ActsEditorView
             // The context menu and toolbar share this exact native image.
             // Prepare once on the existing worker; a different sheet/readback
             // cannot borrow its index. Keep all write admission checks separate.
-            if (inputs is not null && sheet is not null && sheet.NativeOwner == ((long)contractId,id))
-                KsBatchSelection.PrepareSheet(sheet, ct);
+            if (inputs is not null && sheet is not null && sheet.NativeOwner == ((long)contractId,id) &&
+                KsBatchSelection.PrepareSheet(sheet, ct) && details?.SmrMode!="pos" &&
+                inputs.Quantities.Values.FirstOrDefault() is {} direct && PlainActCellHeader(direct.Header) &&
+                acts.FirstOrDefault(a=>a.Id==id) is {RowsExact:true,Signed:false} exact)
+                KsQuantityPreview.PrepareExactMaterials(exact,sheet,ct);
             return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,
                 ScopedCursor:cursor,ScopedInputs:inputs,ScopedCreationEnabled:create,
                 EnabledKinds:checkpoint.EnabledKinds,FeedHistoryLost:checkpoint.HistoryLost,LinkedGroup:linkedGroup,

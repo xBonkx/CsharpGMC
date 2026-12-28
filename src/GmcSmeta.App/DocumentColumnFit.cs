@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace GmcSmeta.App;
 
@@ -19,6 +20,10 @@ internal sealed class DocumentColumnFit
     private readonly DataGrid _grid;
     private readonly Func<DataGridColumn, double?> _preferred;
     private readonly GridColumnFitSchedule _schedule;
+    private readonly GridColumnEditWidths _dirty;
+    private GridDisplayWidthMeasure? _measure;
+    private double[]? _minimums;
+    private bool _growthPending;
     private readonly Func<bool> _retainViewportFrame;
     private readonly Func<DataGridColumn, bool> _autoFlex;
     private WeakReference<object>? _source;
@@ -36,8 +41,9 @@ internal sealed class DocumentColumnFit
         _retainViewportFrame = retainViewportFrame ?? (() => false);
         _autoFlex = autoFlex ?? (_ => false);
         _schedule = new GridColumnFitSchedule(grid, active, Current,
-            () => Apply(Columns().ToArray()), () => _valid = false, invalidateOnLoad: true,
+            () => Apply(Columns().ToArray()), ForgetMeasurements, invalidateOnLoad: true,
             retainViewportFrame: _retainViewportFrame);
+        _dirty = new GridColumnEditWidths(grid, active ?? (() => true), MeasureDirtyRows);
     }
 
     private (FontFamily Family, double Size, FontStyle Style, FontStretch Stretch, double Pixels) Font() =>
@@ -108,6 +114,13 @@ internal sealed class DocumentColumnFit
         path.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '_');
 
     internal void Invalidate() => _schedule.Invalidate();
+    internal void QueueRows(IEnumerable<object> rows) => _dirty.QueueRows(rows);
+
+    private void ForgetMeasurements()
+    {
+        _valid=false; _growthPending=false; _minimums=null; _measure=null;
+        _dirty?.Invalidate();
+    }
 
     private bool ScalarCurrent(IEnumerable<Input> inputs) => _valid && _font.Equals(Font()) &&
         (_grid.ItemsSource is { } source ? _source is not null && _source.TryGetTarget(out var prior) &&
@@ -146,7 +159,7 @@ internal sealed class DocumentColumnFit
     private static bool AtFlexTarget((DataGridColumn Column, double Width) target) =>
         target.Column.Width.IsAbsolute && Math.Abs(target.Column.Width.Value - target.Width) < .01;
 
-    private bool Current() => ScalarCurrent(Columns()) && (FlexTarget() is not { } target || AtFlexTarget(target));
+    private bool Current() => !_growthPending && ScalarCurrent(Columns()) && (FlexTarget() is not { } target || AtFlexTarget(target));
 
     private void ApplyFlex()
     {
@@ -170,9 +183,10 @@ internal sealed class DocumentColumnFit
         catch (FormatException) { return Convert.ToString(value, culture) ?? ""; }
     }
 
-    internal static double[] ReadWidths(DataGrid grid, Input[] inputs, IEnumerable<object>? visibleFrame = null)
+    internal static double[] ReadWidths(DataGrid grid, Input[] inputs, IEnumerable<object>? visibleFrame = null,
+        GridDisplayWidthMeasure? measure = null)
     {
-        var measure = new GridDisplayWidthMeasure(grid);
+        measure ??= new GridDisplayWidthMeasure(grid);
         var widths = inputs.Select(c => Math.Max(c.Preferred, measure.Header(c.Header))).ToArray();
         if (inputs.Length == 0) return widths;
         // Cache public scalar property descriptors by type for this pass only.
@@ -232,33 +246,73 @@ internal sealed class DocumentColumnFit
         return widths;
     }
 
-    private void Apply(Input[] inputs)
+    // Actual accepted edits only grow the existing content envelope. A no-op
+    // (or a shorter ordinary price) needs no geometry change or full rescan.
+    private void MeasureDirtyRows(IReadOnlyList<object> rows)
     {
-        using var timing = GridEditInteraction.MeasureInputPhase(_grid, "document_viewport_fit");
-        if (ScalarCurrent(inputs)) { ApplyFlex(); return; }
-        var frame = _retainViewportFrame() && inputs.Length!=0 ? GridViewportOffsets.VisibleItems(_grid).ToArray() : null;
-        // A Loaded callback can precede realization. Do not retain a header-only
-        // fit as the first frame when there are actual rows still to display.
-        if (frame is {Length:0} && _grid.Items.Count!=0) return;
-        var widths = ReadWidths(_grid, inputs, frame);
+        using var timing=GridEditInteraction.MeasureInputPhase(_grid,"document_viewport_measure_dirty_rows");
+        var inputs=Columns().ToArray();
+        if(!ScalarCurrent(inputs) || _minimums is not {} minima || _measure is not {} measure)
+        {
+            _schedule.Request(DispatcherPriority.Background);
+            return;
+        }
+        var needed=ReadWidths(_grid,inputs,rows,measure);
+        for(int i=0;i<needed.Length;i++)
+        {
+            if(needed[i]<=minima[i])continue;
+            var column=inputs[i].Column;
+            var original=_originalMin[column];
+            var max=Math.Max(original,column.MaxWidth);
+            minima[i]=needed[i];
+            var width=Math.Clamp(needed[i],original,max);
+            if(!column.Width.IsAbsolute || width>column.Width.Value+.01 ||
+                Math.Min(width,column.MaxWidth)>column.MinWidth+.01)_growthPending=true;
+        }
+        if(_growthPending)_schedule.Request(DispatcherPriority.Background);
+    }
+
+    private void ApplyWidths(Input[] inputs,double[] widths,bool growOnly)
+    {
         for (int i = 0; i < inputs.Length; i++)
         {
             var column = inputs[i].Column;
             var original = _originalMin.TryGetValue(column, out var min) ? min : column.MinWidth;
             var max = Math.Max(original, column.MaxWidth);
             var width = Math.Clamp(widths[i], original, max);
-            if (!column.Width.IsAbsolute || Math.Abs(column.Width.Value - width) > .01)
+            if (!column.Width.IsAbsolute || (growOnly ? width-column.Width.Value : Math.Abs(column.Width.Value-width))>.01)
                 column.Width = new DataGridLength(width);
-            // A star column (a long name) can force WPF to compress every fixed
-            // column below its content instead of showing a horizontal scrollbar.
-            // Keep the measured content as the automatic minimum so overflow
-            // scrolls; a manual resize releases this minimum first.
+            // A star/name column may otherwise compress a fixed numeric column
+            // below its content. Preserve the same minimum/scroll policy.
             var contentMin = Math.Min(Math.Max(original, width), column.MaxWidth);
-            if (Math.Abs(column.MinWidth - contentMin) > .01) column.MinWidth = contentMin;
+            if ((growOnly ? contentMin-column.MinWidth : Math.Abs(column.MinWidth-contentMin))>.01)
+                column.MinWidth = contentMin;
         }
+    }
+
+    private void Apply(Input[] inputs)
+    {
+        using var timing = GridEditInteraction.MeasureInputPhase(_grid, "document_viewport_fit");
+        if (ScalarCurrent(inputs))
+        {
+            if(_growthPending && _minimums is {} minima)ApplyWidths(inputs,minima,growOnly:true);
+            _growthPending=false;
+            ApplyFlex();
+            return;
+        }
+        var frame = _retainViewportFrame() && inputs.Length!=0 ? GridViewportOffsets.VisibleItems(_grid).ToArray() : null;
+        // A Loaded callback can precede realization. Do not retain a header-only
+        // fit as the first frame when there are actual rows still to display.
+        if (frame is {Length:0} && _grid.Items.Count!=0) return;
+        var measure=new GridDisplayWidthMeasure(_grid);
+        var widths = ReadWidths(_grid, inputs, frame,measure);
+        ApplyWidths(inputs,widths,growOnly:false);
         _source = _grid.ItemsSource is { } source ? new WeakReference<object>(source) : null;
         _last = inputs;
         _font = Font();
+        _measure=measure;
+        _minimums=widths;
+        _growthPending=false;
         _valid = true;
         ApplyFlex();
     }

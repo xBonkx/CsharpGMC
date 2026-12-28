@@ -29,29 +29,62 @@ public partial class MainWindow
     internal const string KpTrashUnavailable =
         "Для переноса нужны независимое неподписанное КП и возможность полностью восстановить его из корзины.";
 
-    internal bool CanOfferOwnedEmptyKpTrash(DocRow doc) =>
-        SqlRuntimeAdmission.Active && TrashCommand.ClientCanPrepare && !_startupClosed && !_emptyKpTrashBusy &&
-        _emptyKpTrashPending is null && ScopedShellNonce is not null && ScopedShellCursor is { IsPartial: false } &&
-        CurrentMode == NavigationMode.Kp && IsKpTrashCandidate(doc) &&
-        _objects.Any(o => o.Id == doc.ObjectId && !o.Archived) &&
-        DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc);
+    internal bool CanOfferOwnedEmptyKpTrash(DocRow doc) => KpTrashLocalRefusal(doc) is null;
 
-    // All KP menus use the same one-shot checked command; their callers supply
-    // only the page/selection identity. A disabled item never queues a write.
+    private string? KpTrashLocalRefusal(DocRow doc)
+    {
+        if(_startupClosed)return "Окно закрывается.";
+        if(_emptyKpTrashPending is not null)return "Сначала сверьте предыдущий перенос в корзину через F5; запись не будет повторена.";
+        if(_emptyKpTrashBusy)return "Уже выполняется проверка или перенос КП в корзину.";
+        if(!SqlRuntimeAdmission.Active || !TrashCommand.ClientCanPrepare)return "Перенос КП в корзину не допущен в этой установке S-01.";
+        if(ScopedShellNonce is null || _serverConn is null || _sqlConnectionString is null)
+            return "Перенос КП в корзину требует активного подключения S-01.";
+        if(ScopedShellCursor is not {IsPartial:false})return "Не получен полный снимок списка КП. Обновите список (F5).";
+        if(CurrentMode!=NavigationMode.Kp)return "Откройте КП в рабочем разделе КП, а не в архиве или договоре.";
+        if(!DocumentLocallyCurrent(doc))return "КП изменилось. Обновите список (F5).";
+        if(doc.Locked)return "КП подписано или заблокировано. Перенос в корзину запрещён.";
+        if(doc.IsKpArchived)return "КП находится в архиве. Сначала верните его в работу.";
+        if(!IsKpTrashCandidate(doc))return KpTrashUnavailable;
+        if(!_objects.Any(o=>o.Id==doc.ObjectId && !o.Archived))return "Объект изменился или архивирован. Обновите список (F5).";
+        return CanStartDocumentMutation(doc)?null:"Завершите текущую правку и сверьте запись; затем повторите перенос КП.";
+    }
+
+    private void ReportKpTrashLocalRefusal(string reason)
+    {
+        StartupTrace.LiveMark("live_ui_kp_trash_local_refused");
+        if(!_startupClosed)StatusText.Text=reason;
+    }
+
+    // All KP menus offer the same command immediately. The exact native capture
+    // starts only on click; menu opening neither queries SQL nor prepares a write.
     internal void AddKpTrashToMenu(ContextMenu menu, DocRow doc, bool hasContents,
         Func<bool> current, Func<bool>? ownsMenu = null)
     {
-        var item = ContextMenuIcons.Create(KpTrashCaption(hasContents), "Trash", false, danger: true);
-        item.ToolTip = KpTrashUnavailable;
-        ToolTipService.SetShowOnDisabled(item, true);
+        var item = ContextMenuIcons.Create(KpTrashCaption(hasContents), "Trash", true, danger: true);
+        item.ToolTip = "Проверить и перенести КП в корзину с возможностью восстановления.";
         menu.Items.Add(item);
-        menu.Opened += async (_, _) => await EnableProbedEmptyTrashAsync(item, doc, dop: false,
-            () => menu.IsOpen && current() && (ownsMenu?.Invoke() ?? true));
-        item.Click += (_, _) =>
+        var page=PageHost.Content;var server=_serverConn;var connection=_sqlConnectionString;
+        var nonce=ScopedShellNonce;var shown=ScopedShellCursor;var visit=_estimateOpenGeneration;
+        var generation=_navigationDataGeneration;var mode=CurrentMode;
+        bool TargetCurrent()=>current() && (!menu.IsOpen || ownsMenu?.Invoke()!=false) &&
+            ReferenceEquals(page,PageHost.Content) && ReferenceEquals(server,_serverConn) &&
+            connection==_sqlConnectionString && nonce==ScopedShellNonce && mode==CurrentMode &&
+            visit==_estimateOpenGeneration && generation==_navigationDataGeneration &&
+            (shown is null || ScopedShellCursor?.IsCompletedContinuationOf(shown)==true);
+        item.Click += async (_, _) =>
         {
-            if (!item.IsEnabled || !current()) return;
-            menu.IsOpen = false;
-            _ = RunReviewedEmptyTrashAsync(doc, dop: false, item);
+            using var live=StartupTrace.LiveOperation();
+            StartupTrace.LiveMark("live_ui_kp_trash_click");
+            if(TargetCurrent())
+            {
+                menu.IsOpen=false;
+                if(TargetCurrent())
+                {
+                    await RunOwnedEmptyTrashAsync(doc,dop:false);
+                    return;
+                }
+            }
+            ReportKpTrashLocalRefusal(KpTrashLocalRefusal(doc)??"Документ или открытый список изменились. Откройте меню снова.");
         };
     }
 
@@ -184,33 +217,54 @@ public partial class MainWindow
     {
         if (!(dop ? CanOfferOwnedEmptyDopTrash(doc) : CanOfferOwnedEmptyKpTrash(doc)) ||
             _sqlConnectionString is not { } connection || _serverConn is not { } server ||
-            ScopedShellNonce is not { } nonce || ScopedShellCursor is not { } shown) return;
+            ScopedShellNonce is not { } nonce || ScopedShellCursor is not { } shown)
+        {
+            if(!dop)ReportKpTrashLocalRefusal(KpTrashLocalRefusal(doc)??"Нет актуального подключения для переноса КП.");
+            return;
+        }
 
         var visit = _estimateOpenGeneration;
         var generation = _navigationDataGeneration;
         var page = PageHost.Content;
         var expectedMode = dop ? NavigationMode.Contracts : NavigationMode.Kp;
         var title = dop ? "Перенос ДС в корзину" : "Перенос КП в корзину";
-        bool Current() => !_startupClosed && connection == _sqlConnectionString && nonce == ScopedShellNonce &&
-            visit == _estimateOpenGeneration && generation == _navigationDataGeneration &&
-            ReferenceEquals(server, _serverConn) && ReferenceEquals(PageHost.Content, page) &&
-            ScopedShellCursor?.IsCompletedContinuationOf(shown) == true && DocumentLocallyCurrent(doc) &&
-            CurrentMode == expectedMode && (!dop || EmptyDopParentSettled(doc)) &&
-            CanStartDocumentMutation(doc) && CanLeaveScopedEstimate() &&
-            !ArchiveSharesBusyShell() && !_kpArchiveBusy && _kpArchivePending is null &&
-            !_objectArchiveBusy && _objectArchivePending is null && !HasKpApplicationToSettle && !_objectCardTransitionPending &&
-            !HasLegalTransferToSettle &&
-            _objects.Any(o => o.Id == doc.ObjectId && !o.Archived);
+        string? CurrentRefusal()
+        {
+            if(_startupClosed || connection!=_sqlConnectionString || nonce!=ScopedShellNonce ||
+                visit!=_estimateOpenGeneration || generation!=_navigationDataGeneration ||
+                !ReferenceEquals(server,_serverConn) || !ReferenceEquals(PageHost.Content,page) ||
+                ScopedShellCursor?.IsCompletedContinuationOf(shown)!=true || !DocumentLocallyCurrent(doc) ||
+                CurrentMode!=expectedMode || dop && !EmptyDopParentSettled(doc))
+                return "Документ или открытый список изменились. Откройте меню снова.";
+            if(!CanStartDocumentMutation(doc) || !CanLeaveScopedEstimate())
+                return "Завершите текущую правку и сверьте запись; затем повторите перенос.";
+            if(ArchiveSharesBusyShell() || _kpArchiveBusy || _kpArchivePending is not null ||
+                _objectArchiveBusy || _objectArchivePending is not null || HasKpApplicationToSettle || _objectCardTransitionPending ||
+                HasLegalTransferToSettle)
+                return "Выполняется другое изменение документов. Завершите его или сверьте результат через F5.";
+            return _objects.Any(o=>o.Id==doc.ObjectId && !o.Archived)?null:"Объект изменился или архивирован. Обновите список (F5).";
+        }
+        bool Current()=>CurrentRefusal() is null;
         bool disabled = false;
         _emptyKpTrashBusy = true;
         InstallEmptyKpTrashCloseGuard();
         try
         {
-            if (!Current()) return;
-            var command = review?.Command ?? await CaptureEmptyTrashAsync(connection, nonce, shown, doc, dop);
+            if(CurrentRefusal() is {} reason)
+            {
+                if(!dop)ReportKpTrashLocalRefusal(reason);
+                return;
+            }
+            ForwardTrash command;
+            using(dop?null:StartupTrace.LiveMeasure("live_ui_kp_trash_capture"))
+                command=review?.Command??await CaptureEmptyTrashAsync(connection,nonce,shown,doc,dop);
             bool ReviewCurrent() => Current() && (review is null || review.Current(this, doc)) &&
                 command.Cursor.IsCompletedContinuationOf(ScopedShellCursor);
-            if (!ReviewCurrent()) return;
+            if (!ReviewCurrent())
+            {
+                if(!dop)ReportKpTrashLocalRefusal("Документ изменился во время проверки. Откройте меню снова.");
+                return;
+            }
             var populated = command.Sections > 0;
             var targetCaption = populated ? command.Caption : $"пустое {command.Caption}";
             var question = $"Перенести {targetCaption} «{command.Title}» из объекта «{command.ObjectName}» в корзину?\n\n" +
@@ -228,9 +282,11 @@ public partial class MainWindow
                 MessageBox.Show(this, question, title, MessageBoxButton.YesNo, MessageBoxImage.Question,
                     MessageBoxResult.No) == MessageBoxResult.Yes;
             if (!confirmed) return;
-            if (populated && (!ReviewCurrent() || new ConfirmDeleteDialog(
+            if(populated && !ReviewCurrent())
+                throw new SqlWriteDependencyException("Документ изменился после подтверждения. Откройте меню снова.");
+            if(populated && new ConfirmDeleteDialog(
                     WorkspaceDeletePresentation.TargetLabel(command.Title, command.Id), contents, "документ")
-                { Owner = this }.ShowDialog() != true)) return;
+                { Owner = this }.ShowDialog() != true) return;
             if (!ReviewCurrent()) throw new SqlWriteDependencyException("Документ изменился. Откройте команду снова.");
             var prepared = SqlWriteExecutor.Prepare(command.Intent, command.Adapter);
             CancelNavigationRefresh();
@@ -281,7 +337,11 @@ public partial class MainWindow
                 _emptyKpTrashPending = pending with { Confirmed = ack.ScopedResult };
             await FinishEmptyKpTrashAsync();
         }
-        catch (Exception ex) { ReportEmptyKpTrashFailure(ex); }
+        catch (Exception ex)
+        {
+            if(!dop && _emptyKpTrashPending is null)StartupTrace.LiveMark("live_ui_kp_trash_refused");
+            ReportEmptyKpTrashFailure(ex);
+        }
         finally
         {
             if (disabled && !_startupClosed) RootLayout.IsEnabled = true;
@@ -336,6 +396,7 @@ public partial class MainWindow
             return;
         }
         _ = SqlWriteReceipt.RequireConfirmed(_emptyKpTrashSession, command.Intent, result);
+        if(command.Adapter is TrashCommand)StartupTrace.LiveMark("live_ui_kp_trash_confirmed");
         _emptyKpTrashPending = pending with { Confirmed = result };
         if (!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось после подтверждения.");
         var visit = pending.Visit;
