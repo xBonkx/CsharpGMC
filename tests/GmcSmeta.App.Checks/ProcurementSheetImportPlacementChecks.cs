@@ -115,6 +115,17 @@ internal static class ProcurementSheetImportPlacementChecks
         if(!ProcurementPane.FormatOwnedInvoiceReview(stagePlan,SqlProcurementField.Stage)
             .Contains("Строка 6, ID 101: \"Заявка в цех\""))
             throw new InvalidOperationException("Stage import must show the original position and readable stage.");
+        sheet.Cell(6,7).Value="000123";
+        sheet.Cell(9,7).Value="INV-2";
+        var pairedStages=ProcurementPane.ParseProcurementSheet(sheet);
+        var pairedStagePlan=stagePlan with { Rows=pairedStages,
+            Decisions=SqlServerProcurement.PlanSheet(pairedStages,stageTargets,false) };
+        if(!ProcurementPane.FormatOwnedInvoiceReview(pairedStagePlan,SqlProcurementField.Stage,pairedInvoice:true).Split(Environment.NewLine)
+            .SequenceEqual(new[]{"Строка 6, ID 101: статус \"Заявка в цех\", счёт \"000123\"",
+                "Строка 9, ID 102: счёт \"INV-2\""}))
+            throw new InvalidOperationException("Paired stage/invoice confirmation must show both exact proposed values and original workbook rows.");
+        sheet.Cell(6,7).Clear();
+        sheet.Cell(9,7).Clear();
         sheet.Cell(4,8).Value="Поставщик";
         sheet.Cell(6,8).Value="Поставщик А";
         sheet.Cell(9,8).Value="Ручной поставщик";

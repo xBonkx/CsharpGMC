@@ -27,6 +27,85 @@ public sealed class ProcurementReviewedBulkScalarTests
     }
 
     [Theory]
+    [InlineData("same")]
+    [InlineData("disjoint")]
+    [InlineData("overlap")]
+    [InlineData("workshop")]
+    [InlineData("stock")]
+    [InlineData("part_stock")]
+    [InlineData("issued")]
+    [InlineData("part_issued")]
+    [InlineData("none")]
+    [InlineData("third-field")]
+    [InlineData("linked")]
+    [InlineData("no-id")]
+    [InlineData("existing-stage")]
+    [InlineData("existing-invoice")]
+    [InlineData("whitespace-invoice")]
+    [InlineData("source-drift")]
+    public void PairedStageAndInvoiceUseOneExactReceiptAndOwnHistoryOrRefuseWholeSheet(string shape)
+    {
+        const string nonce="abcdef0123456789abcdef0123456789";
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();var operation=Guid.NewGuid();var group=Guid.NewGuid();
+        var proposed=shape is "stock" or "part_stock" or "issued" or "part_issued" or "none" ? shape :
+            shape=="workshop" ? "shop_queued" : "invoice";
+        var target=new SqlServerProcurement.SheetCandidate(1,"System","A","ea",1,false,null,"","","","",
+            null,null,"","") {NativeSource="buy"};
+        var other=target with {Id=2,Name="B",Stage="paid"};
+        var peer=target with {Id=3,Name="Peer",InvoiceRef="retained",Stage="ordered",Note="manual"};
+        var row=new SqlServerProcurement.SheetRow(1,"System","A","ea",1,"",proposed,"",
+            shape=="disjoint" ? "" : "INV-A",null,null,"","");
+        var rowB=row with {PositionId=2,Name="B",Stage="",InvoiceRef=shape is "same" or "workshop" ? "" : "INV-B"};
+        var rowPeer=row with {PositionId=3,Name="Peer",Stage=peer.Stage,InvoiceRef=peer.InvoiceRef,Note=peer.Note};
+        if(shape=="third-field") row=row with {Note="extra"};
+        if(shape=="linked") target=target with {Linked=true};
+        if(shape=="no-id") rowB=rowB with {PositionId=null};
+        if(shape=="existing-stage") target=target with {Stage="paid"};
+        if(shape=="existing-invoice") target=target with {InvoiceRef="manual"};
+        if(shape=="whitespace-invoice") target=target with {InvoiceRef="  "};
+        if(shape=="source-drift") target=target with {NativeSource=null};
+        var rows=new[]{row,rowB,rowPeer};var targets=new[]{target,other,peer};
+        var plan=new SqlServerProcurement.OwnedSheetPlan(17,null!,rows,SqlServerProcurement.PlanSheet(rows,targets,false),
+            targets,[],new string('A',64));
+        if(shape is not ("same" or "disjoint" or "overlap" or "workshop"))
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlServerProcurement.ReviewPairedInvoice(plan,SqlProcurementField.Stage));
+            return;
+        }
+        Assert.Equal(SqlProcurementField.Stage,SqlServerProcurement.ClassifyOwnedSheetFill(plan));
+        var (stages,invoices)=SqlServerProcurement.ReviewPairedInvoice(plan,SqlProcurementField.Stage)!.Value;
+        Assert.Equal(proposed,stages[1]);Assert.Single(stages);
+        var invoiceIds=shape switch {"disjoint"=>new long[]{2},"overlap"=>new long[]{1,2},_=>new long[]{1}};
+        Assert.Equal(invoiceIds,invoices.Keys);
+        Assert.DoesNotContain(3L,stages.Keys.Concat(invoices.Keys));
+        SqlProcurementFieldCommand Part(SqlProcurementField field,IReadOnlyDictionary<long,string> inputs)
+        {
+            var originals=inputs.Keys.Select(id=>new SqlProcurementFieldOriginal(
+                Original(epoch,id,SqlProcurementField.Stage).Identity,10000+id,field,SqlWriteValue.From(""),
+                field==SqlProcurementField.Stage ? SqlWriteValue.From("buy") : null));
+            return SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,originals,operation,session,inputs,default,group);
+        }
+        var cmd=new SqlServerProcurement.OwnedSheetInvoiceWrite(nonce,plan,
+            Part(SqlProcurementField.Stage,stages),stages,Part(SqlProcurementField.InvoiceRef,invoices));
+        Assert.True(cmd.HasPairedInvoice);
+        Assert.Equal(group,cmd.Intent.AtomicGroupId);
+        Assert.Equal(invoiceIds.Append(1L).Distinct().Order(),cmd.PositionIds.Order());
+        Assert.Equal(invoiceIds.Select(id=>(10000+id,"invoice_ref")).Append((10001L,"stage")).Append((10001L,"source")).Order(),
+            cmd.Intent.Changes.Select(c=>(c.Target.Id,c.Target.Field)).Order());
+        Assert.Equal(shape=="workshop" ? "shop" : "buy",cmd.Intent.Changes.Single(c=>c.Target.Field=="source").Desired.Value);
+        static SqlWriteExecutionResult Confirm(SqlWriteIntent i)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(i,i.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var ack=Confirm(cmd.Intent);
+        Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Guid.NewGuid(),ack,Guid.NewGuid()));
+        Assert.Equal(1+invoiceIds.Length,cmd.AdvanceConfirmed(session,ack).Count);
+        var undo=cmd.CreateInverse(session,ack,Guid.NewGuid());
+        var redo=undo.CreateInverse(session,Confirm(undo.Intent),Guid.NewGuid());
+        foreach(var step in new[]{cmd,undo,redo}) Assert.NotNull(SqlWriteExecutor.Prepare(step.Intent,step));
+        Assert.All(undo.Intent.Changes,c=>Assert.Equal(c.Target.Field=="source" ? "buy" : "",c.Desired.Value));
+        Assert.Equal(cmd.Intent.Changes,redo.Intent.Changes.ToArray());
+    }
+
+    [Theory]
     [InlineData("same-rows")]
     [InlineData("disjoint")]
     [InlineData("overlap")]

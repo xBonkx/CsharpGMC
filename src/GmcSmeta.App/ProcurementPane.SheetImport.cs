@@ -184,6 +184,7 @@ public partial class ProcurementPane
         {
             SqlProcurementField.OrderRef when pairedInvoice => ("Импорт заказов и счетов","пустые номера заказов и счетов","Заполнить номера"),
             SqlProcurementField.OrderRef => ("Импорт номеров заявок / заказов","пустые номера заявок / заказов","Заполнить номера"),
+            SqlProcurementField.Stage when pairedInvoice => ("Импорт статусов и счетов","пустые статусы закупки и номера счетов","Заполнить реквизиты"),
             SqlProcurementField.Stage => ("Импорт статусов закупки","пустые статусы закупки","Заполнить статусы"),
             SqlProcurementField.Supplier => ("Импорт поставщика","пустые поля «Поставщик»","Назначить поставщика"),
             SqlProcurementField.DueDate when pairedInvoice => ("Импорт сроков поставки и счетов","пустые сроки поставки и номера счетов","Заполнить реквизиты"),
@@ -276,12 +277,13 @@ public partial class ProcurementPane
                 var primaryLabel=field switch
                 {
                     SqlProcurementField.DueDate => "срок поставки",
+                    SqlProcurementField.Stage => "статус",
                     SqlProcurementField.Note => "примечание",
                     SqlProcurementField.FactCost => "закупочная цена",
                     SqlProcurementField.Replacement => "замена",
                     _ => "заказ"
                 };
-                var primary=hasFill ? $"{primaryLabel} \"{Visible(fill!)}\"" : "";
+                var primary=hasFill ? $"{primaryLabel} \"{Visible(field==SqlProcurementField.Stage ? SqlServerProcurement.StatusLabel(fill!) : fill!)}\"" : "";
                 var invoice=refs.Invoices.TryGetValue(id,out var number) ? $"счёт \"{Visible(number)}\"" : "";
                 if(primary.Length!=0 || invoice.Length!=0)
                     return prefix+primary+(primary.Length!=0 && invoice.Length!=0 ? ", " : "")+invoice;
