@@ -36,6 +36,7 @@ public partial class EstimateView
         var view = new EstimateSummaryPanel { Owner = owner };
         if (owner is not null)
         {
+            owner.AttachScopedReadbackWake(view.SummaryGrid);
             view.IsVisibleChanged += (_, _) =>
             {
                 if (!owner.RetainingAcceptedCellTab && !view.IsVisible) owner.ClearSummarySalePreview(owner._summarySalePreviewOwner);

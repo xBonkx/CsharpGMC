@@ -697,8 +697,8 @@ internal static class GridEditInteraction
             ReferenceEquals(Cell.DataContext,Item) && ReferenceEquals(Cell.Column,Column) &&
             ReferenceEquals(Ancestor<DataGrid>(Cell),owner) && ReferenceEquals(Ancestor<DataGridRow>(Cell),Row) &&
             ReferenceEquals(Ancestor<DataGridCell>(Element),Cell);
-        internal bool Accepted=>AcceptedBox is {} box && ReferenceEquals(FindTextEditor(Element),box) &&
-            box.Text==AcceptedText;
+        internal bool Accepted=>AcceptedBox is {} box && ReferenceEquals(Column.GetCellContent(Row),Element) &&
+            ReferenceEquals(FindTextEditor(Element),box) && box.Text==AcceptedText;
     }
 
     // Only the normally realized editing cells are tracked. Prune at edit
@@ -770,8 +770,14 @@ internal static class GridEditInteraction
         if(AcceptedCurrentEditor(grid) is not {} ticket || ownerCurrent?.Invoke()==false)return false;
         bool SameCell()=>ownerCurrent?.Invoke()!=false && ReferenceEquals(ticket.Source,grid.ItemsSource) &&
             ReferenceEquals(ticket.Item,grid.CurrentCell.Item) && ReferenceEquals(ticket.Column,grid.CurrentCell.Column);
-        // Native WPF still owns this current cell; only its genuine duplicate
-        // CellEditEnding can close it. The exact accepted ticket avoids replay.
+        // A settled native row can retain its current cell's editing template.
+        // If that exact accepted presentation has also lost focus, retire it
+        // without replaying the cell's writer or moving the selection.
+        if(SameCell() && LiveNativeEditors(grid) is {} editors &&
+            RetireSettledNativeEditor(grid,editors,ticket,SameCell,currentPresentation:true))
+            return SameCell() && NativeRowIdle(grid) && EditingCellContent(grid) is null;
+        // Otherwise native WPF owns this current cell; only its genuine
+        // duplicate CellEditEnding can close it. Never replay the writer.
         return SameCell() && ReferenceEquals(AcceptedCurrentEditor(grid),ticket) &&
             grid.CommitEdit(DataGridEditingUnit.Cell,true) && SameCell() && EditingCellContent(grid) is null;
     }
@@ -779,26 +785,42 @@ internal static class GridEditInteraction
     private static bool HasTrackedEditingCell(DataGrid grid)=>LiveNativeEditors(grid)?.Count>0;
     private static bool HasUnacceptedTrackedEditor(DataGrid grid)=>LiveNativeEditors(grid)?.Values.Any(t=>!t.Accepted)==true;
 
-    // Only after WPF itself has completed the cell/row transaction, retire
-    // an exact orphaned, accepted, noncurrent editor's presentation. This is
-    // not CommitEdit(Cell), does not invoke its writer again and cannot alter
-    // an unsubmitted editor or an automatic two-way source binding. Never
-    // touch another live row transaction.
+    private static bool NativeRowIdle(DataGrid grid)=>grid.Items is System.ComponentModel.IEditableCollectionView
+        {IsEditingItem:false,IsAddingNew:false};
+
+    // Only after WPF itself has completed the row transaction, retire an
+    // exact orphaned, accepted presentation. Neither an unsubmitted editor,
+    // an automatic two-way source binding, nor another native row may change.
+    private static bool RetireSettledNativeEditor(DataGrid grid,Dictionary<DataGridCell,NativeEditor> editors,
+        NativeEditor edit,Func<bool>? ownerCurrent,bool currentPresentation=false)
+    {
+        bool ExactPresentation()
+        {
+            if(!grid.IsLoaded || !grid.IsVisible || !NativeRowIdle(grid))return false;
+            var current=EditingCellContent(grid);
+            var selected=ReferenceEquals(grid.CurrentCell.Item,edit.Item) && ReferenceEquals(grid.CurrentCell.Column,edit.Column);
+            return (currentPresentation ? selected && ReferenceEquals(current,edit.Element) : current is null && !selected) &&
+                edit.Mounted(grid) && edit.Accepted && edit.AcceptedBox is {} box && !edit.Cell.IsKeyboardFocusWithin &&
+                RetirableAcceptedBinding(grid,edit.Column,box) && !Validation.GetHasError(edit.Cell) &&
+                !Validation.GetHasError(edit.Element) && !Validation.GetHasError(box) &&
+                editors.TryGetValue(edit.Cell,out var tracked) && ReferenceEquals(tracked,edit);
+        }
+        // Realization or an owner check can reenter. Revalidate the exact idle
+        // presentation after the last owner check, immediately before mutation.
+        if(ownerCurrent?.Invoke()==false || !ExactPresentation() || ownerCurrent?.Invoke()==false || !ExactPresentation())return false;
+        edit.Cell.IsEditing=false; // only the detached presentation, after native owner is idle
+        if(editors.TryGetValue(edit.Cell,out var tracked) && ReferenceEquals(tracked,edit))editors.Remove(edit.Cell);
+        return true;
+    }
+
     private static void RetireSettledNativeEditors(DataGrid grid,Func<bool>? ownerCurrent)
     {
-        if(ownerCurrent?.Invoke()==false || !grid.IsLoaded || !grid.IsVisible || HasPendingEdit(grid) ||
+        if(ownerCurrent?.Invoke()==false || !grid.IsLoaded || !grid.IsVisible || !NativeRowIdle(grid) ||
             EditingCellContent(grid) is not null || LiveNativeEditors(grid) is not {} editors)return;
         foreach(var edit in editors.Values.ToArray())
         {
-            if(ownerCurrent?.Invoke()==false || HasPendingEdit(grid) || EditingCellContent(grid) is not null)return;
-            if(!edit.Mounted(grid) || !edit.Accepted || edit.AcceptedBox is not {} box || edit.Cell.IsKeyboardFocusWithin ||
-                ReferenceEquals(grid.CurrentCell.Item,edit.Item) && ReferenceEquals(grid.CurrentCell.Column,edit.Column) ||
-                !RetirableAcceptedBinding(grid,edit.Column,box) ||
-                Validation.GetHasError(edit.Cell) || Validation.GetHasError(edit.Element) || Validation.GetHasError(box) ||
-                !ReferenceEquals(edit.Column.GetCellContent(edit.Row),edit.Element) || !editors.TryGetValue(edit.Cell,out var tracked) ||
-                !ReferenceEquals(tracked,edit))continue;
-            edit.Cell.IsEditing=false; // only the detached presentation, after native owner is idle
-            if(editors.TryGetValue(edit.Cell,out tracked) && ReferenceEquals(tracked,edit))editors.Remove(edit.Cell);
+            if(ownerCurrent?.Invoke()==false || !NativeRowIdle(grid) || EditingCellContent(grid) is not null)return;
+            RetireSettledNativeEditor(grid,editors,edit,ownerCurrent);
         }
     }
 

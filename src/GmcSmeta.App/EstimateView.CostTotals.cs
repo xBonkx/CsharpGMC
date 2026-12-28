@@ -113,6 +113,7 @@ public partial class EstimateView
             SyncTotalsEditAvailability();
         };
         view.TotalsGrid.Unloaded += (_, _) => ClearTotalsPendingDisplay(_totalsPendingDisplay);
+        AttachScopedReadbackWake(view.TotalsGrid);
         TotalsPanel.Child = view;
         SyncTotalsEditAvailability();
         return view;

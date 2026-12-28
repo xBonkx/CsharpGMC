@@ -207,16 +207,7 @@ public partial class EstimateView : UserControl
 
         _reloadTimer = new EstimateRefreshScheduler(Dispatcher, () => RefreshAfterSave(this, EventArgs.Empty));
         TotalsFooterPanel.LostKeyboardFocus += (_, _) => _reloadTimer.Wake();
-        foreach (var grid in new[] { EstimateGrid, MaterialsGrid, SummaryGrid, TotalsGrid })
-        {
-            if (grid is null) continue;
-            grid.RowEditEnding += (_, _) =>
-            {
-                _reloadTimer.Wake();
-                if (ReferenceEquals(grid, EstimateGrid)) ScheduleMaterialsPrewarm();
-            };
-            grid.LostKeyboardFocus += (_, _) => _reloadTimer.Wake();
-        }
+        AttachScopedReadbackWake(EstimateGrid);
         InitializeScopedEstimateFeed();
         EstimateTablePanel.IsVisibleChanged += (_, _) =>
         {
@@ -1160,6 +1151,17 @@ public partial class EstimateView : UserControl
         if (active != "summary" && retainedFinancialMode!="summary" && !_summaryBusy) CancelSummaryRead();
         if (active != "materials" && retainedFinancialMode!="materials") CancelMaterialsRead(retainCompletedForSummary:cleanTabMove && active=="summary");
         if (active != "totals") CancelTotalsRead();
+    }
+
+    // Attach once when each actual grid is created, including lazy cost tabs.
+    private void AttachScopedReadbackWake(DataGrid grid)
+    {
+        grid.RowEditEnding += (_, _) =>
+        {
+            _reloadTimer.Wake();
+            if (ReferenceEquals(grid, EstimateGrid)) ScheduleMaterialsPrewarm();
+        };
+        grid.LostKeyboardFocus += (_, _) => _reloadTimer.Wake();
     }
 
     private bool HasActiveCostGridEdit() =>

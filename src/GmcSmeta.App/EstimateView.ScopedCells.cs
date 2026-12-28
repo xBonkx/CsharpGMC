@@ -2284,6 +2284,7 @@ public partial class EstimateView
         var row=items.IsEditingItem?items.CurrentEditItem:editor is not null?cell.Item:null;
         if(items.IsEditingItem && row is null || row is not null && !GridSelectionScope.IsCurrentRow(grid,row) ||
             editor is not null && (!ReferenceEquals(cell.Item,row) || !GridEditInteraction.HasAcceptedCurrentCellEdit(grid)))return false;
+        var idleNativeRow=editor is null && items.IsEditingItem && row is not null;
         var totalsGrid = ReferenceEquals(grid, TotalsGrid);
         string? field=editor is not null && cell.Column is {} column ? ReferenceEquals(grid,SummaryGrid)
             ? ScopedSummaryNumericField(SummaryColumnKey(column))??ScopedSummaryIdentityTextField(SummaryColumnKey(column))
@@ -2305,7 +2306,7 @@ public partial class EstimateView
             ReferenceEquals(editor,active) && grid.CurrentCell.Equals(cell) && GridEditInteraction.HasAcceptedCurrentCellEdit(grid);
         var mode=_visibleEstimateMode;var session=_scopedSession;var connection=_sqlConnectionString;
         var burst=_scopedCellBurst;var single=_scopedConfirmedReadback;
-        bool TotalsReceipt(SqlWritePreparedCommand command, SqlWriteReceipt receipt) =>
+        bool TotalsReceipt(SqlWritePreparedCommand command, SqlWriteReceipt receipt,bool matchRow=true) =>
             totalsGrid && mode == "totals" && _doc is { Kind: "kp", IsStage: false } &&
             _scopedTotalsGridOriginal is { StageGroup: false } original && original.ContractId == _contractId &&
             original.ProtocolEpoch == cursor.ProtocolEpoch && ReferenceEquals(_totalsFeedOwner, cursor) &&
@@ -2320,8 +2321,22 @@ public partial class EstimateView
             actual.After.Equals(expected.Desired) && actual.Target is { Entity: SqlWriteEntity.Contract } target &&
             target.Id == _contractId && SqlTotalsArticlePolicy.TryFind(target.Field, out var kind) &&
             !original.CanUseStageMoneyArticle(kind) && !original.CanUseParentMoneyArticle(kind) &&
-            (row is null || row is TotalsRow totalRow && (field is not null ? target.Field == field :
+            (!matchRow || row is null || row is TotalsRow totalRow && (field is not null ? target.Field == field :
                 target.Field == TotalsField(totalRow.Key, "cost") || target.Field == TotalsField(totalRow.Key, "sell")));
+        // A different no-op/cancelled cell can leave WPF's row transaction open.
+        // Closing only that idle row is bookkeeping, never another accepted write.
+        bool CompleteIdlePrefix(ScopedCellBurst held)
+        {
+            if(!idleNativeRow || _scopedConfirmedReadback is not null || _scopedStageReadbacks.Count!=0 ||
+                _scopedCellReadbackEpoch!=cursor.ProtocolEpoch || held.Accepted.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+                (held.GroupLane is not null ? !CompleteGroupWorkReceipts(held) :
+                    held.FinancialRootBasis is not null && !ExactFinancialRootPrefix(held)) ||
+                held.Accepted.Any(a=>!OwnCellCompletion(held,a) ||
+                    !SqlWriteReceipt.IsConfirmed(session,a.Command.Intent,a.Completion.Result.ScopedResult)))return false;
+            var terminal=held.Accepted.GroupBy(a=>a.ConfirmedReceipt!.Changes[0].Target).Select(g=>g.Last()).ToArray();
+            return terminal.Length==_scopedCellReadbacks.Count && terminal.All(a=>OwnCellReceipt(held,a)) &&
+                (!totalsGrid || held.Accepted.All(a=>TotalsReceipt(a.Command,a.ConfirmedReceipt!,matchRow:false)));
+        }
         bool ConfirmedOwner()=>burst is not null
             ? ReferenceEquals(burst,_scopedCellBurst) && !burst.Running && burst.Next==burst.Accepted.Count &&
                 burst.Preparation.IsCompletedSuccessfully && burst.Pending.Count==0 &&
@@ -2329,11 +2344,11 @@ public partial class EstimateView
                 (burst.CostTabOwner?.Invoke()==true || CrossFinancialRootModeCurrent(burst,mode) ||
                     CurrentAcceptedCellTab is {} tab && ReferenceEquals(tab.Burst,burst) && tab.Mode==mode &&
                     ReferenceEquals(tab.Grid,grid) && ReferenceEquals(tab.Rows,source)) &&
-                burst.Accepted.Any(a=>a.ConfirmedReceipt is {} own && (totalsGrid ? TotalsReceipt(a.Command,own) :
+                (CompleteIdlePrefix(burst) || burst.Accepted.Any(a=>a.ConfirmedReceipt is {} own && (totalsGrid ? TotalsReceipt(a.Command,own) :
                         SameMembers(a.Recovery.PositionIds) && (field is null || a.Field==field)) &&
                     ScopedQueueIntentCurrent(a.Command,connection,nonce,cursor.ProtocolEpoch) && a.Completion.IsCompletedSuccessfully &&
                     ReferenceEquals(own,a.Completion.Result.ScopedResult?.Receipt) &&
-                    SqlWriteReceipt.IsConfirmed(session,a.Command.Intent,a.Completion.Result.ScopedResult))
+                    SqlWriteReceipt.IsConfirmed(session,a.Command.Intent,a.Completion.Result.ScopedResult)))
             : _scopedCellBurst is null && (totalsGrid && mode=="totals" || mode=="summary" && SummaryDisplayOwnerCurrent) &&
                 single is {} ack && _scopedConfirmedReadback is {} live && ReferenceEquals(ack.Command,live.Command) &&
                 ReferenceEquals(ack.Receipt,live.Receipt) && ScopedQueueIntentCurrent(ack.Command,connection,nonce,cursor.ProtocolEpoch) &&
@@ -2345,6 +2360,7 @@ public partial class EstimateView
             _saveAwaitingReadback && !_scopedWritePending && !_serverConflict && _scopedUnresolved is null && _saveError is null &&
             Volatile.Read(ref _pendingWrites)==0 && ScopedQueuePending==0 && ReferenceEquals(source,grid.ItemsSource) &&
             ReferenceEquals(items,grid.Items) && !items.IsAddingNew && (!items.IsEditingItem || ReferenceEquals(items.CurrentEditItem,row)) &&
+            (!idleNativeRow || ReferenceEquals(grid.CurrentCell.Item,cell.Item) && ReferenceEquals(grid.CurrentCell.Column,cell.Column)) &&
             SameEditor() &&
             !new[]{MaterialsGrid,SummaryGrid,TotalsGrid}.Any(g=>!ReferenceEquals(g,grid) && HasGridEdit(g)) && ConfirmedOwner();
         try { return Current() && GridEditInteraction.FinishIdleRowEdit(grid,Current) && !HasActiveCostGridEdit(); }

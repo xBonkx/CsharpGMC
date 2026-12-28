@@ -63,6 +63,7 @@ public partial class EstimateView
                 ClearMaterialsDragMarker();
         };
         view.MatTileTrans.Click += MatTileTrans_Click;
+        AttachScopedReadbackWake(view.MaterialsGrid);
         MaterialsPanel.Child = view;
     }
 }

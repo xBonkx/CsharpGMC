@@ -207,17 +207,24 @@ public partial class EstimateView
     private ScopedMaterialsEditor? _scopedMaterialsEditor;
     private readonly GridEditInteraction.EditorOrigins<ScopedMaterialsEditor> _materialsEditorOrigins=new();
 
+    private static bool TracksMaterialsEditor(ScopedMaterialsEditor editor) =>
+        editor.GroupPriceHandoff || editor.Field is "qty" or "price" or "purchase_price";
+
     private bool MaterialsEditorRecoveryOwner(ScopedMaterialsEditor editor) =>
-        editor.GroupPriceHandoff && editor.Contract==_contractId && editor.Nonce==_scopedReadNonce &&
+        TracksMaterialsEditor(editor) && editor.Contract==_contractId && editor.Nonce==_scopedReadNonce &&
         editor.Connection==_sqlConnectionString && editor.Session==_scopedSession;
 
-    // The old realized group retains its own physical IDs, not the next
+    private static bool MaterialsEditorUnchanged(ScopedMaterialsEditor editor,string input) =>
+        editor.NativeRetailOriginal is {} sale ? editor.PreserveUntouchedRetail && NativeSaleEditorUnchanged(sale,input) :
+            CostEditorUnchanged(editor.NativeLiteral,editor.Input,input);
+
+    // The old realized editor retains its own physical IDs, not the next
     // cursor's group. An already reserved input is not a second write.
     private bool FinishRetiredMaterialsPriceEditor(ScopedMaterialsEditor editor,string input)
     {
         if(editor.HandedOffInput==input)return true;
         if(!MaterialsEditorRecoveryOwner(editor))return false;
-        if(editor.HandedOffInput is null && CostEditorUnchanged(editor.NativeLiteral,editor.Input,input))return true;
+        if(editor.HandedOffInput is null && MaterialsEditorUnchanged(editor,input))return true;
         if(!PreserveComplexCostDraft(editor.Ids,editor.Field,input,editor.RecoveryLabel,editor.RecoveredDraft,
             value=>editor.RecoveredDraft=value,"Правка не отправлена: исходный редактор Материалов был заменён."))return false;
         SetStatus("Ввод не отправлен; значение сохранено в «Несохранённых правках».",true);
@@ -952,7 +959,7 @@ public partial class EstimateView
         !peer.IsVirtual && !peer.IsGroup && !peer.IsSub && !peer.OutOfKp && HasPublishedIndependentLeaf(source.Id,burst.Cursor,burst.Nonce) &&
         _scopedCells is {} kp && CanProjectIndependentLeaf(peer.Source,"price",kp) && SameWarmMaterialPlanNative(burst,peer.Source,source);
 
-    private bool AcceptMaterialsScalar(ScopedMaterialsEditor editor, SqlWritePreparedCommand prepared, string input)
+    private bool AcceptMaterialsScalar(ScopedMaterialsEditor editor, SqlWritePreparedCommand prepared, string input,Action? onReserved=null)
     {
         var row = editor.Row;
         if (_estimate is not { } document || _scopedCursor is not { } owner || MaterialsGrid is not { } grid ||
@@ -989,7 +996,7 @@ public partial class EstimateView
                         BeginMaterialsPreparedPreview(editor,input,prepared,scalarPair:true);
                     return editor.Field=="cost_note" && settle is not null
                         ? outcome=>settle(outcome==PendingCellOutcome.Uncertain?PendingCellOutcome.Rejected:outcome):settle;
-                },CaptureCostGridIdleRow(grid,row,Owns),noteHandoff:noteArrival,noteTargetOwner:Owns);
+                },CaptureCostGridIdleRow(grid,row,Owns),noteHandoff:noteArrival,noteTargetOwner:Owns,onAccepted:onReserved);
         if ((burst.CostTabOwner is null || burst.AdoptedPrefix is not null) && burst.Accepted.Count!=0)
         {
             var field=editor.Field;
@@ -1053,7 +1060,7 @@ public partial class EstimateView
                 prefix.Retain(this,row,incomingCell);
                 return settle;
             },CaptureCostGridIdleRow(grid,row,Owns),handoff:(prefix,Owns),
-                predecessor:dependent?prefix.First:null,otherFieldOriginal:sameField);
+                predecessor:dependent?prefix.First:null,otherFieldOriginal:sameField,onAccepted:onReserved);
         }
         if (!afterFirstSupplier && burst.Accepted.Count != 0 && (editor.Field=="cost_note" ||
             burst.Accepted.Any(a=>a.Command.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true})) &&
@@ -1062,7 +1069,7 @@ public partial class EstimateView
         {
             var paint=PrepareMaterialQuantityRepeat(editor,burst,prepared,Owns);
             return paint is not null && EnqueueScopedBurstInput(burst,id,editor.Field,input,"Материалы: "+row.Name,prepared,
-                paint,CaptureCostGridIdleRow(grid,row,Owns),predecessor:repeat);
+                paint,CaptureCostGridIdleRow(grid,row,Owns),predecessor:repeat,onAccepted:onReserved);
         }
         Func<Action<PendingCellOutcome>?>? pairPaint = null;
         if (!(burst.SupersededOwnRead is not null && (editor.CostTabIdentity is not null ||
@@ -1073,7 +1080,7 @@ public partial class EstimateView
                 editor.Field == "qty" ? BeginPreparedCostTabQuantityPreview(row, editor.Ids, prepared) :
                 pairPaint is null ? BeginMaterialsPreparedPreview(editor, input, prepared, scalarPair: true) : pairPaint(), CaptureCostGridIdleRow(grid, row, () =>
                     Owns() && ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&
-                    ScopedQueueIntentCurrent(prepared, burst.Connection, burst.Nonce, owner.ProtocolEpoch)));
+                    ScopedQueueIntentCurrent(prepared, burst.Connection, burst.Nonce, owner.ProtocolEpoch)),onAccepted:onReserved);
     }
 
     // The edit uses the actual Materials original, never the projected money as an editor basis.
@@ -1243,6 +1250,9 @@ public partial class EstimateView
             ScopedMaterialsTargets(row, editor.Field, inline: true,groupPrice:groupPrice) is not { } ids || !ids.SequenceEqual(editor.Ids))
             return false;
         var field = editor.Field;
+        if(StartupTrace.LiveInputEnabled && field is ("price" or "purchase_price" or "qty"))
+            StartupTrace.LiveMark(field=="price"?"ui_input_MaterialsGrid_branch_retail":
+                field=="purchase_price"?"ui_input_MaterialsGrid_branch_plan":"ui_input_MaterialsGrid_branch_quantity");
         var nonce = editor.Nonce;
         var originals = editor.Originals;
         // A repeat is pinned to the same own projected input, not the
@@ -1254,9 +1264,7 @@ public partial class EstimateView
             !ReferenceEquals(previous,RepeatMaterialQuantity(repeatBurst,row,field))))return false;
         // The visible numeric editor has the same no-op rule as the legacy
         // grid, including a formatted zero or empty plan and retained formula.
-        if ((editor.NativeRetailOriginal is {} sale
-                ? editor.PreserveUntouchedRetail && NativeSaleEditorUnchanged(sale,input)
-                : CostEditorUnchanged(editor.NativeLiteral,editor.Input,input)) ||
+        if (MaterialsEditorUnchanged(editor,input) ||
             field == "cost_price" && input.Trim() == editor.Input ||
             field == "supplier" && input.Trim().Length == 0 && editor.Input.Trim().Length == 0) return true;
         // Ordinary native sale/plan inputs use the same canonical rule as
@@ -1287,6 +1295,7 @@ public partial class EstimateView
         if (editor.FinancialRoot is not null)
         {
             if(TryQueueMaterialsFinancialRoot(editor,input,onReserved:onGroupReserved) is bool submitted)return submitted;
+            StartupTrace.LiveMark("ui_input_MaterialsGrid_branch_native_root_fallback");
         }
         if (editor.CostCurrentQuantity is {} currentQuantity)
         {
@@ -1328,7 +1337,7 @@ public partial class EstimateView
             {
                 var command=CreateDirectScopedRootNumber(nonce,projected,Guid.NewGuid(),_scopedSession,input,
                     estimateFormula:true,protectCostQuantity:true);
-                return AcceptMaterialsScalar(editor,SqlWriteExecutor.Prepare(command.Intent,command),input);
+                return AcceptMaterialsScalar(editor,SqlWriteExecutor.Prepare(command.Intent,command),input,onGroupReserved);
             }
             if (editor.CostTabIdentity is { } identity)
             {
@@ -1336,7 +1345,7 @@ public partial class EstimateView
                 if (field!="qty" && MaterialsBurstScalarReady(row, field))
                 {
                     var command = CreateMixedAwareRootText(identity, row.PositionId, field, input, "materials");
-                    return AcceptMaterialsScalar(editor, SqlWriteExecutor.Prepare(command.Intent, command), input);
+                    return AcceptMaterialsScalar(editor, SqlWriteExecutor.Prepare(command.Intent, command), input,onGroupReserved);
                 }
                 QueueMaterialsCostTabIdentity(editor, identity, input);
                 return true;
@@ -1351,10 +1360,10 @@ public partial class EstimateView
             if (field=="cost_note" && prepared.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true} &&
                 prepared.Intent.Changes is [{ Target: { Entity:SqlWriteEntity.Position, Field:"cost_note" } noteTarget }] &&
                 noteTarget.Id==row.PositionId && MaterialsBurstScalarReady(row,field))
-                return AcceptMaterialsScalar(editor,prepared,input);
+                return AcceptMaterialsScalar(editor,prepared,input,onGroupReserved);
             if (MaterialsBurstScalarReady(row, field) && IsDirectCostBurstScalarCommand(prepared, row.PositionId, field) &&
                 (!row.IsSub || MaterialsComponentIntentReady(row, prepared)))
-                return AcceptMaterialsScalar(editor, prepared, input);
+                return AcceptMaterialsScalar(editor, prepared, input,onGroupReserved);
             if (_scopedCellBurst?.CostTabOwner is not null) return false;
             if (field == "qty" && !row.IsSub && !row.IsGroup && ids is [var position] && position == row.PositionId)
             {
@@ -3209,10 +3218,9 @@ public partial class EstimateView
             }
         }
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
-        // The group may still fall back to its standalone formula writer.
-        // Pin the original now; mark the native editor only at the actual
-        // common FIFO reservation, not merely because BeginningEdit passed.
-        _materialsEditorOrigins.Remember(captured is {GroupPriceHandoff:true}?captured:null,captured?.Row,captured?.Column,e);
+        // A numeric editor may still fall back to its standalone formula writer.
+        // Pin the original now; a later native event must not borrow a newer input.
+        _materialsEditorOrigins.Remember(captured is not null && TracksMaterialsEditor(captured)?captured:null,captured?.Row,captured?.Column,e);
         if(captured is not null && ReferenceEquals(captured,_scopedMaterialsEditor) &&
             ReferenceEquals(captured.Row,e.Row.Item) && ReferenceEquals(captured.Column,e.Column) &&
             MaterialRetailEditorOriginal(captured) is {} sale && GridEditInteraction.FindTextEditor(e.EditingElement) is {} saleBox)
@@ -3257,21 +3265,21 @@ public partial class EstimateView
         if(sender is DataGrid accepted && GridEditInteraction.TryFinishAcceptedCellEdit(accepted,e))return;
         var endingEditor=GridEditInteraction.FindTextEditor(e.EditingElement);
         var exactOrigin=_materialsEditorOrigins.Original(e,endingEditor);
+        if(exactOrigin is null && _materialsEditorOrigins.Contains(endingEditor)){e.Cancel=true;return;}
         var grid=sender as DataGrid;var visit=_materialsFeedVisit;var source=grid?.ItemsSource;
         void FinishRow()
         {
             if(grid is null || visit!=_materialsFeedVisit || !ReferenceEquals(source,grid.ItemsSource))return;
-            GridEditInteraction.FinishRowAfterCellEdit(grid, e, System.Windows.Threading.DispatcherPriority.Background,
+            GridEditInteraction.FinishRowAfterCellEdit(grid, e, System.Windows.Threading.DispatcherPriority.Loaded,
                 () => !_detached && visit == _materialsFeedVisit && ReferenceEquals(grid, MaterialsGrid),
                 FlushMaterialsCellFilter);
         }
-        if(exactOrigin is null)FinishRow();
         try { EndMaterialsCellEdit(sender,e,endingEditor,exactOrigin); }
         finally
         {
-            // Group tracking is installed at the reservation, so the common
-            // idle-row continuation must capture that exact accepted ticket.
-            if(exactOrigin is not null)FinishRow();
+            // Capture the real resolved editor generation, including an unchanged
+            // number. This is native UI completion, not a SQL acknowledgement.
+            FinishRow();
         }
     }
 
@@ -3290,7 +3298,15 @@ public partial class EstimateView
         void ResolveNativeEditor(string raw)
         {
             e.Cancel=false;
-            if(exactOrigin is not null && MaterialsEditorRecoveryOwner(exactOrigin) && sender is DataGrid ownerGrid && endingEditor?.Text==raw)
+            if(sender is DataGrid ownerGrid && ReferenceEquals(ownerGrid,MaterialsGrid) && endingEditor?.Text==raw &&
+                (exactOrigin is not null ? MaterialsEditorRecoveryOwner(exactOrigin) &&
+                     ReferenceEquals(_materialsEditorOrigins.Original(e,endingEditor),exactOrigin) :
+                 scoped is not null && ReferenceEquals(scoped,_scopedMaterialsEditor) &&
+                    scoped.Nonce==_scopedReadNonce && scoped.Contract==_contractId && scoped.Visit==_materialsFeedVisit &&
+                    scoped.Connection==_sqlConnectionString && scoped.Session==_scopedSession &&
+                    ReferenceEquals(scoped.Cursor,_scopedMaterialsCursor) && ReferenceEquals(scoped.Snapshot,_materialsData) &&
+                    ReferenceEquals(scoped.Originals,_scopedMaterialsCells) ||
+                 purchase is not null && ReferenceEquals(purchase,_addressedMaterialsPurchase)))
             {
                 try { GridEditInteraction.MarkAcceptedCellEdit(ownerGrid,e); }
                 catch(Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
@@ -3321,7 +3337,7 @@ public partial class EstimateView
             // A standalone formula can also have handed off, but only the
             // common group reservation installed a native accepted ticket.
             // If its raw input changed, recovery owns the new exact value.
-            if(exactOrigin.GroupReservationAccepted || exactOrigin.HandedOffInput!=raw)ResolveNativeEditor(raw);
+            if(!exactOrigin.GroupPriceHandoff || exactOrigin.GroupReservationAccepted || exactOrigin.HandedOffInput!=raw)ResolveNativeEditor(raw);
             else e.Cancel=false;
             ClearEdit();
             return;
@@ -3334,10 +3350,15 @@ public partial class EstimateView
             if(!e.Cancel)ClearEdit();
             return;
         }
+        var purchaseRaw=endingEditor?.Text;
         if (purchase is not null && EndCostPurchase(purchase,e) is bool submitted)
         {
             e.Cancel = !submitted;
-            if (submitted) ClearEdit();
+            if (submitted)
+            {
+                if(purchaseRaw is not null)ResolveNativeEditor(purchaseRaw);
+                ClearEdit();
+            }
             return;
         }
         if (active is not null || _scopedReadNonce is not null || _addressedMaterialsPurchase is not null)
@@ -3354,22 +3375,20 @@ public partial class EstimateView
                 ResolveNativeEditor(raw);
                 ClearEdit();
             }
-            // A successful original no-op/standalone handoff retains the old
-            // raw editor too, but cannot create a native group-accepted marker.
-            void CompanySupplierReserved()
+            void ScalarReserved()
             {
-                reserved=true;e.Cancel=false;
-                // Actual accepted A or B, not an offer. Mark the existing
-                // editor generation before preview notifications can reenter.
-                if(ReferenceEquals(scoped,_scopedMaterialsEditor) && endingEditor.Text==raw && sender is DataGrid ownerGrid)
-                {try{GridEditInteraction.MarkAcceptedCellEdit(ownerGrid,e);}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}}
+                reserved=true;
+                if(exactOrigin is not null)exactOrigin.HandedOffInput=raw;
+                // Actual scalar reservation, not an offer. Stamp the exact
+                // raw editor before synchronous preview notifications reenter.
+                ResolveNativeEditor(raw);
                 ClearEdit();
             }
-            Action? onReserved=ReferenceEquals(scoped,exactOrigin) && MaterialsEditorRecoveryOwner(scoped)?GroupReserved:
-                _doc.CompanyId is >0 && ReferenceEquals(scoped,active) &&
-                (scoped.Field=="supplier" || scoped.FinancialRoot is not null && _scopedCellBurst?.CompanyFirstMaterial is not null)?CompanySupplierReserved:null;
+            Action? onReserved=scoped.GroupPriceHandoff && ReferenceEquals(scoped,exactOrigin) && MaterialsEditorRecoveryOwner(scoped)?GroupReserved:
+                ReferenceEquals(scoped,active) && (TracksMaterialsEditor(scoped) && !scoped.GroupPriceHandoff ||
+                    _doc.CompanyId is >0 && scoped.Field=="supplier")?ScalarReserved:null;
             e.Cancel=!TrySubmitScopedMaterialsCell(scoped,scopedRow,e.Column,raw,onReserved) && !reserved;
-            if(e.Cancel && exactOrigin is not null)
+            if(e.Cancel && exactOrigin is {GroupPriceHandoff:true})
             {
                 if(((!ReferenceEquals(exactOrigin,_scopedMaterialsEditor) || !MaterialsGroupEditorCurrent(exactOrigin)) &&
                     FinishRetiredMaterialsPriceEditor(exactOrigin,raw)) ||
@@ -3384,6 +3403,21 @@ public partial class EstimateView
             if (!e.Cancel)
             {
                 if(exactOrigin is not null && exactOrigin.RecoveredDraft!=raw)exactOrigin.HandedOffInput=raw;
+                // A proven unchanged input or successful standalone handoff
+                // also closes its native editor, without inventing a FIFO ticket.
+                if(!scoped.GroupPriceHandoff && TracksMaterialsEditor(scoped))
+                {
+                    var nativeText=endingEditor.Text;
+                    if(exactOrigin is not null && nativeText!=raw &&
+                        ReferenceEquals(_materialsEditorOrigins.Original(e,endingEditor),exactOrigin))
+                    {
+                        // The old input was already handed off. Retain a different
+                        // raw value from the exact same editor, never submit it twice.
+                        if(!FinishRetiredMaterialsPriceEditor(exactOrigin,nativeText)){e.Cancel=true;return;}
+                        ResolveNativeEditor(nativeText);
+                    }
+                    else ResolveNativeEditor(raw);
+                }
                 ClearEdit();
             }
             return;
