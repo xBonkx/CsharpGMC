@@ -334,6 +334,10 @@ public partial class EstimateView
         async Task Prepare(Task prior)
         {
             // The common Background dispatcher post is already after this Enter.
+            // A company supplier prefix keeps its real receipt even when B is
+            // provably refused before a ticket. An exception while admitting B
+            // cannot prove non-application and must retain that reservation.
+            bool submissionPossible=false;
             try
             {
                 await prior;
@@ -436,10 +440,17 @@ public partial class EstimateView
                 if (!WriterOwner() || !ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode, reserved:true) ||
                     !ScopedQueueIntentCurrent(prepared,burst.Connection,nonce,cursor.ProtocolEpoch) ||
                     addressedLane && mode=="estimate" && burst.SupersededOwnRead is null && !CanAppendAddressedInputs(burst,prepared) ||
-                    financialRoot && !CanAppendFinancialRootInputs(burst,prepared,id,field) ||
-                    !EnqueueScopedBurstInput(burst,id,field,input,name,prepared,BeginAdmitted,
-                        mode=="estimate" ? null : CaptureCostGridIdleRow(grid,row,Owner),preparedRecovery:recovery))
+                    financialRoot && !CanAppendFinancialRootInputs(burst,prepared,id,field))
                     throw new SqlWriteDependencyException("Изменился исходный снимок количества.");
+                var finishIdle=mode=="estimate"?null:CaptureCostGridIdleRow(grid,row,Owner);
+                submissionPossible=true;
+                if(!EnqueueScopedBurstInput(burst,id,field,input,name,prepared,BeginAdmitted,finishIdle,preparedRecovery:recovery))
+                {
+                    // False is the shared enqueue's pre-ticket refusal, not
+                    // an uncertain SQL completion.
+                    submissionPossible=false;
+                    throw new SqlWriteDependencyException("Изменился исходный снимок количества.");
+                }
                 // The preceding KP command now has its exact prepared intent.
                 // A warm target may project it without waiting for SQL ACK.
                 if(financialRoot && !HasFinancialRootNotes(burst) && mode=="estimate")TryStartFinancialRootCrossPaint();
@@ -455,6 +466,17 @@ public partial class EstimateView
                 {
                     _serverConflict=true; // no reentrant dependent admission after a refused preparation
                     _saveError??=ex.Message;
+                    if(!submissionPossible && burst.CompanyFirstMaterial is {} supplier && ReferenceEquals(burst,_scopedCellBurst) &&
+                        burst.Accepted is [var first] && ReferenceEquals(first.Command,supplier.Prepared) &&
+                        burst.FinancialReservations is [var refused] && ReferenceEquals(refused,financialReservation) &&
+                        burst.LastFinancialReservation is {Count:1} last && ReferenceEquals(last.GetValueOrDefault(id),refused) &&
+                        burst.CompanyRows is {} ids && first.Id!=id && ids.SetEquals([first.Id,id]))
+                    {
+                        // Retire only the never-submitted B. A's actual own
+                        // receipt still receives the mandatory native read;
+                        // the failure fence above remains active for recovery.
+                        burst.FinancialReservations.Clear();last.Remove(id);ids.Remove(id);
+                    }
                     burst.Pending.Remove((id,field));
                     FenceFailedCrossFinancialRoot(burst,PendingCellOutcome.Rejected);
                 }

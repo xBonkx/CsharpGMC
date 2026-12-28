@@ -69,6 +69,9 @@ public partial class EstimateView
 
         if(fresh is null || !ReferenceEquals(fresh.Document,before.Document) || !ReferenceEquals(fresh.Cells,before.Cells) ||
             !ReferenceEquals(fresh.FinancialRootOriginal,before.FinancialRootOriginal) ||
+            !ReferenceEquals(fresh.CompanyFirstMaterialPair?.Supplier,before.CompanyFirstMaterialPair?.Supplier) ||
+            !ReferenceEquals(fresh.CompanyFirstMaterialPair?.Number,before.CompanyFirstMaterialPair?.Number) ||
+            !ReferenceEquals(fresh.CompanyFirstMaterialPair?.Command,before.CompanyFirstMaterialPair?.Command) ||
             !ReferenceEquals(fresh.LinkedPriceSeries,before.LinkedPriceSeries) ||
             !ReferenceEquals(fresh.FinancialNoteSeries,before.FinancialNoteSeries) ||
             !ReferenceEquals(fresh.FinancialIdentitySource,before.FinancialIdentitySource) ||

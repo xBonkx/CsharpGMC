@@ -483,8 +483,26 @@ public partial class EstimateView
                     retained.Where(p=>g.Any(r=>ReferenceEquals(r,p.Value.GroupDraft?.Reservation))).All(p=>
                         ReferenceEquals(p.Value.Batch?.NativeWriter,g.Last().Prepared)));
             }
+            bool CompanySupplierPairMoney()
+            {
+                // The actual first supplier changes no monetary operand. Only
+                // the one actual distinct typed graph price owns this batch.
+                if(mixedRoot is not {CompanyFirstMaterial:{} firstMaterial} held)return true;
+                return CompanyFirstMaterialSourceCurrent(held,firstMaterial) && held.FinancialRootBasis is {} finance &&
+                    finance.FinancialRoots is {} roots && held.FinancialReservations is [var number] &&
+                    mixedSlots is [var first,{Command.Adapter:SqlFinancialGraphCommand graph} next] &&
+                    mixedSlots.SequenceEqual(held.Accepted,ReferenceEqualityComparer.Instance) &&
+                    ReferenceEquals(first.Command,firstMaterial.Prepared) && firstMaterial.CanFollow(number) &&
+                    ReferenceEquals(held.LastFinancialReservation?.GetValueOrDefault(number.Position),number) &&
+                    PendingOrConfirmedPrice(first) && PendingOrConfirmedPrice(next) &&
+                    (!first.Completion.IsCompleted || OwnCompanyFirstMaterialReceipt(held,first,recorded:first.ConfirmedReceipt is not null)) &&
+                    (!next.Completion.IsCompleted || OwnFinancialRootReceipt(held,next,recorded:next.ConfirmedReceipt is not null,out _)) &&
+                    roots.OwnsCommand(graph,finance.Original,number.Position,number.Field,number) &&
+                    batches is [var batch] && ReferenceEquals(batch.RootReservation,number) &&
+                    ReferenceEquals(batch.NativeWriter,next.Command) && ReferenceEquals(batch.Inputs,next.Command.Intent.Changes);
+            }
             bool OwnMixedMoney()=>exactMixedMoney && seriesCurrent() || OwnGroupedMoney() ||
-                mixedRoot is {FinancialRootBasis:not null,FinancialReservations:{Count:>0} tickets} held &&
+                mixedRoot is {FinancialRootBasis:not null,FinancialReservations:{Count:>0} tickets} held && CompanySupplierPairMoney() &&
                 ReferenceEquals(held,_scopedCellBurst) && held.CostTabOwner?.Invoke()==true && ScopedCellBurstCurrent(held,"materials") &&
                 mixedSlots is not null && mixedSlots.Length==FinancialRootSlotCount(held) && mixedSlots.Length==held.Accepted.Count &&
                 mixedSlots.SequenceEqual(held.Accepted,ReferenceEqualityComparer.Instance) &&
@@ -520,9 +538,17 @@ public partial class EstimateView
                     ReferenceEquals(b.RootReservation,pair.ticket) && ReferenceEquals(b.NativeWriter,pair.command) &&
                     ReferenceEquals(b.Inputs,pair.command.Intent.Changes))==1);
                 repeatedRoot=tickets.Count!=batches.Length || tickets.Any(t=>!t.Before.Plan.Formulas.Equals(t.After.Plan.Formulas));
-                if(exactRootOrder && repeatedRoot)rootContract=FinancialRootLiteralContractInputs(root);
+                if(root.CompanyFirstMaterial is not null)
+                {
+                    exactRootOrder &= CompanySupplierPairMoney();
+                    // The single actual B graph writer below already supports
+                    // its own formula/key proof. A's generated supplier is not
+                    // a numeric command or a synthetic folded price operation.
+                    repeatedRoot=false;
+                }
+                else if(exactRootOrder && repeatedRoot)rootContract=FinancialRootLiteralContractInputs(root);
             }
-            var projectContract = (groupedDrafts ? OwnGroupedMoney() : warm || AllPending() || OwnMixedMoney() || OwnRepeatMoney() || tab?.MaterialsOriginReturn?.Invoke()==true) && SameContractBasis() && batches.All(b => b.Inputs is not null) &&
+            var projectContract = (groupedDrafts ? OwnGroupedMoney() : warm || AllPending() || OwnMixedMoney() || OwnRepeatMoney() || tab?.MaterialsOriginReturn?.Invoke()==true) && CompanySupplierPairMoney() && SameContractBasis() && batches.All(b => b.Inputs is not null) &&
                 exactRootOrder && (!repeatedRoot || rootContract is not null);
             var contractWriter=groupedDrafts?null:CurrentMoneyWriter(batches is [var contractBatch]?contractBatch.NativeWriter:null,cursor);
             var detachedTextOwner=CaptureMixedTextNumberProjection("materials",contractWriter);
@@ -635,7 +661,7 @@ public partial class EstimateView
             if (!Current() || !CurrentGroupDrafts() || warm && !Publishable() || repeatFold is not null && !OwnRepeatMoney() || supplierPriceTail && !seriesCurrent() ||
                 prefix is {} held && (!held.Current() || !SameContractBasis() || !AllPending())) return;
             Paint(projected);
-            bool FooterCurrent()=>Current() && SameContractBasis() && Publishable() && seriesCurrent() &&
+            bool FooterCurrent()=>Current() && SameContractBasis() && Publishable() && CompanySupplierPairMoney() && seriesCurrent() &&
                 (repeatFold is null || OwnRepeatMoney()) &&
                 (prefix is not {} discount || discount.Current() && AllPending());
             if (contract is not null)

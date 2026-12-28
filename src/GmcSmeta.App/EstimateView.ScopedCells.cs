@@ -127,6 +127,7 @@ public partial class EstimateView
         internal DeferredFinancialTail? DeferredFinancial;
         internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries;
         internal ScopedFinancialBasis? FinancialRootBasis;
+        internal SqlMaterialSupplierCreateCommand.CompanyFirstMaterial? CompanyFirstMaterial;
         internal object? FinancialRootOriginRows;
         internal long? FinancialRootOriginVisit;
         internal FinancialRootParentProof? FinancialParentProof;
@@ -167,7 +168,8 @@ public partial class EstimateView
         SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries = null,
         SqlFinancialGraphOriginal? FinancialRootOriginal = null,SqlFinancialGraphCommand.FinancialRootSeries? FinancialNoteSeries=null,
         IReadOnlyDictionary<long,SqlNoteWriteBaseline>? FinancialNoteOriginals=null,SqlEstimateIdentityOriginal? FinancialIdentitySource=null,
-        bool SummaryGroupWork=false,bool MaterialsScalarGroupWork=false,MaterialGroupSource? GroupSource=null);
+        bool SummaryGroupWork=false,bool MaterialsScalarGroupWork=false,MaterialGroupSource? GroupSource=null,
+        (SqlMaterialSupplierCreateCommand.CompanyFirstMaterial Supplier,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Number,SqlFinancialGraphCommand Command)? CompanyFirstMaterialPair=null);
 
     private sealed record MaterialGroupSource(ScopedFinancialBasis Basis,SqlEstimateIdentityOriginal Identity,string Mode);
 
@@ -353,6 +355,13 @@ public partial class EstimateView
                 fifo.GroupBy(i => i.Receipt.Changes[0].Target).Select(g => g.Last()).ToHashSet().SetEquals(latest))
                 return new(document,cells,latest,ParentFifo:fifo,HeaderOriginal:original);
         }
+        if(burst.CompanyFirstMaterial is {} supplier)
+            return burst.FinancialRootBasis is {} pairBasis && burst.FinancialReservations is [var number] &&
+                burst.Accepted is [var first,{Command.Adapter:SqlFinancialGraphCommand command} second] &&
+                ExactFinancialRootPrefix(burst) && first.ConfirmedReceipt is {} ownSupplier && second.ConfirmedReceipt is {} ownNumber &&
+                ReferenceEquals(first.Command,supplier.Prepared) && supplier.MatchesPair(number,command,[ownSupplier,ownNumber])
+                ? new(document,cells,[(first.Command.Adapter,ownSupplier),(command,ownNumber)],FinancialRootOriginal:pairBasis.Original,
+                    CompanyFirstMaterialPair:(supplier,number,command)) : null;
         if (burst.FinancialRootBasis is {} financialBasis)
             // Native full/sparse reader proves the complete journal window, never
             // just the last original or an unordered set of terminal scalar values.

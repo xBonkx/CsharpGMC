@@ -364,12 +364,17 @@ public partial class EstimateView
         private bool valid=true;
         internal void Add(SummaryRow row)
         {
-            if(row.IsSystemHeader || row.IsTotalRow)slots[row]=count;
-            count++;
+            var slot=count++;
+            if(row.IsSystemHeader || row.IsTotalRow)slots[row]=slot;
             if(row.IsSystemHeader && (row.SupplierGroupKey is not null || !systems.TryAdd(row.SystemId,row)))valid=false;
             if(row.IsTotalRow) {if(total is not null)valid=false;total=row;}
-            if(row.IsPositionRow && row.MemberIds is [var id] && id>0 && id==row.PositionId &&
-                !positions.TryAdd(id,row))positions[id]=null;
+            if(row.IsPositionRow && row.MemberIds is [var id] && id>0 && id==row.PositionId)
+            {
+                // The same mounted index also owns affected ordinary leaves.
+                // Capture their exact slots while emitting rows, not on Enter.
+                if(positions.TryAdd(id,row))slots[row]=slot;
+                else positions[id]=null;
+            }
         }
         internal AddressedSummaryHeaderRefs? Finish(IReadOnlyDictionary<long,SummaryKpGroupProjection> groups,int expectedCount)=>
             valid && total is not null && count==expectedCount && systems.Count==groups.Count &&
@@ -396,7 +401,7 @@ public partial class EstimateView
     // One header lookup per exact mounted KP view, shared by ordinary
     // addressed purchases and warm cross-tab sparse projections.
     private AddressedSummaryHeaders? MountedSummaryHeaders(SummaryProjection baseline,DataGrid grid,
-        IReadOnlyDictionary<long,SummaryKpGroupProjection> groups,long generation)
+        IReadOnlyDictionary<long,SummaryKpGroupProjection> groups,long generation,bool allowBuild=true)
     {
         if(grid.ItemsSource is not {} items || !ReferenceEquals(baseline,_summaryAggregateBaseline) ||
             !ReferenceEquals(baseline.AmountSnapshot.Data,_costSummaryData) ||
@@ -406,6 +411,7 @@ public partial class EstimateView
             cached.Visit==_summaryFeedVisit && cached.Load==_summaryLoadVersion &&
             ReferenceEquals(cached.Owner,_scopedCursor) && cached.Nonce==_scopedReadNonce &&
             cached.Rows.Count==grid.Items.Count)return cached;
+        if(!allowBuild)return null;
         using var timing=StartupTrace.Measure("summary_header_index_mounted_fallback");
         var builder=new AddressedSummaryHeaderBuilder();
         foreach(var r in grid.Items.OfType<SummaryRow>())builder.Add(r);

@@ -85,6 +85,7 @@ public partial class EstimateView
     // joint postimage and its own exact native operand, never by tab selection.
     private bool FinancialRootAvailable(long id,string mode,ScopedFinancialBasis basis,string field) =>
         _visibleEstimateMode==mode && FinancialRootBasisCurrent(basis,mode) &&
+        (_scopedCellBurst is not {CompanyFirstMaterial:not null} supplierBurst || CompanyFirstMaterialEditorAvailable(supplierBurst,id,mode,field)) &&
         (field!="work_price" || mode=="estimate" && _financialRootPassive is null) &&
         (_financialRootPassive is null || CrossFinancialRootTargetAvailable(basis,id,field) ||
             mode=="estimate" && ReturnedFinancialRootTargetAvailable(basis,id,field)) &&
@@ -203,7 +204,45 @@ public partial class EstimateView
     }
 
     private static int FinancialRootSlotCount(ScopedCellBurst burst)=>
-        (burst.FinancialReservations?.Count??0)+(burst.FinancialTextReservations?.Count??0);
+        (burst.FinancialReservations?.Count??0)+(burst.FinancialTextReservations?.Count??0)+(burst.CompanyFirstMaterial is null?0:1);
+
+    // This special slot is a real generated supplier creation, not a financial
+    // graph or a text reservation. The original Materials source remains pinned
+    // to the same parent checkpoint until the common terminal readback.
+    private bool CompanyFirstMaterialSourceCurrent(ScopedCellBurst burst,SqlMaterialSupplierCreateCommand.CompanyFirstMaterial supplier,bool readback=false) =>
+        ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.CompanyFirstMaterial,supplier) &&
+        _visibleEstimateMode=="materials" && _financialRootPassive is null &&
+        burst is {FinancialRootBasis:{} basis,GroupLane:null,Arrival:null,AddressedPurchaseLane:false,LinkedPriceSeries:null,LinkedQuantities:null,
+            FinancialTextReservations:{Count:0},CrossNotesJoined:false,CrossNoteSeries:null,HasCrossTabSale:false} &&
+        (burst.ReadbackFailure is null || readback && CanCollectRetainedConfirmedReadback(burst.ReadbackFailure)) &&
+        FinancialRootBasisCurrent(basis,"materials") && !basis.Original.EstimateCells &&
+        ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
+        burst.Nonce==_scopedReadNonce && burst.Connection==_sqlConnectionString && burst.CostTabOwner?.Invoke()==true &&
+        _scopedMaterialsSupplier is {Locked:false,CanCreateSupplierRow:true} source &&
+        ReferenceEquals(source.Cursor,_scopedMaterialsCursor) && source.Cursor.IsSameCompletedCheckpoint(burst.Cursor) &&
+        _materialsFeedObserved?.IsSameCompletedCheckpoint(source.Cursor)==true &&
+        source.Absent.GetValueOrDefault(supplier.Absence.PositionId)==supplier.Absence &&
+        ScopedQueueIntentCurrent(supplier.Prepared,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch);
+
+    private bool OwnCompanyFirstMaterialReceipt(ScopedCellBurst burst,ScopedCellInput a,bool recorded) =>
+        burst.CompanyFirstMaterial is {} supplier && ReferenceEquals(supplier.Prepared,a.Command) &&
+        a.Id==supplier.Absence.PositionId && a.Field=="supplier" &&
+        OwnFinancialRootReceipt(burst,a,recorded,out var own) && supplier.ReceiptProof(own!,_scopedSession) is not null;
+
+    // One disjoint native price/plan editor can open while A is pending or
+    // during its positive owned read. The issuing series checks B's actual
+    // reservation scope at Enter. No same-root, third input, note or borrowed tab.
+    private bool CompanyFirstMaterialEditorAvailable(ScopedCellBurst burst,long id,string mode,string? field) =>
+        mode=="materials" && field is ("price" or "purchase_price") &&
+        !_serverConflict && _saveError is null && _scopedUnresolved is null &&
+        burst.CompanyFirstMaterial is {} supplier && id!=supplier.Absence.PositionId &&
+        CompanyFirstMaterialSourceCurrent(burst,supplier) && burst.FinancialRootBasis is {} basis &&
+        burst.FinancialReservations is {Count:0} && burst.LastFinancialReservation is {Count:0} &&
+        burst.CompanyRows is {Count:1} ids && ids.Contains(supplier.Absence.PositionId) &&
+        burst.Accepted is [var first] && ReferenceEquals(first.Command,supplier.Prepared) &&
+        first.Id==supplier.Absence.PositionId && first.Field=="supplier" && first.PricePreview is not null &&
+        (!first.Completion.IsCompleted && first.ConfirmedReceipt is null || OwnCompanyFirstMaterialReceipt(burst,first,recorded:!burst.Running)) &&
+        basis.FinancialRoots?.CanReserve(basis.Original,id,field)==true && FinancialRootReadLeaseCurrent(burst);
     private static bool HasFinancialRootNotes(ScopedCellBurst burst)=>burst.FinancialTextReservations is {Count:>0};
     private static bool SameRootFinancialIdentityPair(ScopedCellBurst burst)=>
         burst.FinancialTextReservations?.Any(p=>p.Value.Command.Adapter is SqlEstimateIdentityCommand &&
@@ -238,6 +277,7 @@ public partial class EstimateView
     private bool CanReserveCompanyLabel(ScopedCellBurst burst,ScopedFinancialBasis basis,SqlEstimateIdentityOriginal source,
         long id,string field,SqlWritePreparedCommand next)
     {
+        if(burst.CompanyFirstMaterial is not null)return false;
         if(burst.CompanyRows?.Contains(id)==true)
             return ConfirmedCompanyRootFirst(burst,id) is {} first && next.Adapter is SqlEstimateIdentityCommand label &&
                 basis.FinancialRoots?.MatchesIdentityCommandRole(basis.Original,id,label)==true &&
@@ -271,6 +311,7 @@ public partial class EstimateView
 
     private bool CanReserveCompanyNote(ScopedCellBurst burst,ScopedFinancialBasis basis,SqlNoteWriteBaseline prior,SqlWritePreparedCommand next)
     {
+        if(burst.CompanyFirstMaterial is not null)return false;
         long id=prior.PositionId;var series=basis.FinancialRoots!;
         if(next.Adapter is not SqlSchema32NoteCommand note)return false;
         if(burst.CompanyRows?.Contains(id)==true)
@@ -290,6 +331,7 @@ public partial class EstimateView
 
     private bool FinancialRootNoteNativeAvailable(long id,string mode,ScopedFinancialBasis basis,SqlNoteWriteBaseline note) =>
         _visibleEstimateMode==mode && FinancialRootBasisCurrent(basis,mode) && _financialRootPassive is null &&
+        _scopedCellBurst?.CompanyFirstMaterial is null &&
         _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true &&
         (mode=="estimate" && (note.Field=="note" || note.IsIndependentCompanyRootColor) ||
             mode=="materials" && note.Field=="cost_note" &&
@@ -325,6 +367,7 @@ public partial class EstimateView
     // active owned read. Do not recurse through queue availability here.
     private bool FinancialRootIdentityNativeAvailable(long id,string mode,ScopedFinancialBasis basis,SqlEstimateIdentityOriginal source,string field) =>
         _visibleEstimateMode==mode && FinancialRootBasisCurrent(basis,mode) && _financialRootPassive is null &&
+        _scopedCellBurst?.CompanyFirstMaterial is null &&
         ReferenceEquals(source,_scopedEstimateIdentity) && _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true &&
         (mode=="estimate" || mode=="materials" && _materialsFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true ||
             mode=="summary" && _summaryFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true) &&
@@ -886,6 +929,7 @@ public partial class EstimateView
     private bool FinancialRootReservationSlot(ScopedCellBurst burst,long id) =>
         !SameRootFinancialIdentityPair(burst) && burst.CompanyRows is {} rows && burst.FinancialReservations is not null &&
         FinancialRootSlotCount(burst)<SqlWriteQueueMode.MaxPendingCommands && burst.LastFinancialReservation is {} latest &&
+        (burst.CompanyFirstMaterial is null || FinancialRootSlotCount(burst)==1 && !rows.Contains(id)) &&
         (!rows.Contains(id) || !HasFinancialRootNotes(burst) && latest.ContainsKey(id) ||
             ConfirmedCompanyRootFirst(burst,id)?.Command.Adapter is SqlEstimateIdentityCommand or SqlSchema32NoteCommand);
 
@@ -946,9 +990,10 @@ public partial class EstimateView
     // A native formula reservation is issued only by its sealed estimate/Materials-retail series.
     // Do not admit a formula through a borrowed/passive tab basis.
     private bool FinancialRootRateModeCurrent(ScopedFinancialBasis source,FinancialReservation reservation) =>
-        !reservation.PriceFormulaKey || _financialRootPassive is null &&
+        (_scopedCellBurst?.CompanyFirstMaterial is not {} supplier || supplier.CanFollow(reservation)) &&
+        (!reservation.PriceFormulaKey || _financialRootPassive is null &&
         (_visibleEstimateMode=="estimate" && source.Original.EstimateCells ||
-         _visibleEstimateMode=="materials" && !source.Original.EstimateCells && reservation.Field=="price");
+         _visibleEstimateMode=="materials" && !source.Original.EstimateCells && reservation.Field=="price"));
 
     private bool FinancialRootReservationCurrent(ScopedFinancialBasis basis,long id,string field,string input,
         FinancialReservation reservation) =>
@@ -1022,6 +1067,8 @@ public partial class EstimateView
             FinancialRootSlotCount(burst) is <1 or >SqlWriteQueueMode.MaxPendingCommands || FinancialRootSlotCount(burst)!=burst.Accepted.Count ||
             burst.Next!=burst.Accepted.Count || _scopedCellReadbackEpoch!=burst.Cursor.ProtocolEpoch ||
             latest.Keys.Any(id=>!ids.Contains(id)) || !ids.SetEquals(burst.Accepted.Select(a=>a.Id)))return false;
+        if(burst.CompanyFirstMaterial is {} supplier)
+            return ExactCompanyFirstMaterialPrefix(burst,basis,supplier);
 
         // RecordScopedFinancialHistory indexes only the FIRST target of each
         // receipt. Same-root formula witnesses can replace that slot. Prove
@@ -1046,6 +1093,24 @@ public partial class EstimateView
                 ReferenceEquals(p.Value.Adapter,held.Adapter) && ReferenceEquals(p.Value.Receipt,held.Receipt));
     }
 
+    // Called after the shared terminal count/epoch/physical membership check.
+    // A-only keeps the old supplier reader; a pair has both actual receipts
+    // and the exact native graph reservation, including its real prepared scope.
+    private bool ExactCompanyFirstMaterialPrefix(ScopedCellBurst burst,ScopedFinancialBasis basis,SqlMaterialSupplierCreateCommand.CompanyFirstMaterial supplier)
+    {
+        if(!CompanyFirstMaterialSourceCurrent(burst,supplier,readback:true) || burst.Accepted.Count is <1 or >2 ||
+            !OwnCompanyFirstMaterialReceipt(burst,burst.Accepted[0],recorded:true) || !OwnCellReceipt(burst,burst.Accepted[0]) ||
+            _scopedCellReadbacks.Count!=burst.Accepted.Count || burst.FinancialReservations is not {} reservations ||
+            burst.LastFinancialReservation is not {} latest)return false;
+        if(burst.Accepted.Count==1)return reservations.Count==0 && latest.Count==0;
+        var first=burst.Accepted[0];var next=burst.Accepted[1];
+        return reservations is [var number] && latest.Count==1 && ReferenceEquals(latest.GetValueOrDefault(next.Id),number) &&
+            next.Id==number.Position && next.Field==number.Field && next.Command.Adapter is SqlFinancialGraphCommand graph &&
+            ReferenceEquals(next.Command.Intent,graph.Intent) && OwnFinancialRootReceipt(burst,next,recorded:true,out var own) && OwnCellReceipt(burst,next) &&
+            supplier.MatchesPair(number,graph,[first.ConfirmedReceipt!,own!]) &&
+            basis.FinancialRoots?.ReservationScope(basis.Original,number) is {} scope && scope.Requests.SequenceEqual(next.Command.DomainScope.Requests);
+    }
+
     // Readback continuation belongs to the exact field being opened, not any
     // numeric capability of the row. Labels use their existing native text
     // proof, including absence/fact, owner and same-root receipt exceptions.
@@ -1053,7 +1118,8 @@ public partial class EstimateView
     {
         if(field is null || burst.FinancialRootBasis is not {} basis ||
             !FinancialRootReservationSlot(burst,id) || _inputReadback is not {} lease || lease.Mode!=mode ||
-            !ReferenceEquals(lease.Burst,burst) || lease.Count!=FinancialRootSlotCount(burst) || !InputVisitCurrent(lease))return false;
+            !ReferenceEquals(lease.Burst,burst) || lease.Count!=FinancialRootSlotCount(burst) || !InputVisitCurrent(lease) ||
+            burst.CompanyFirstMaterial is not null && !CompanyFirstMaterialEditorAvailable(burst,id,mode,field))return false;
         bool role;
         if(field is "name" or "unit")
             role=_scopedEstimateIdentity is {} source && FinancialRootIdentityNativeAvailable(id,mode,basis,source,field);
@@ -1085,6 +1151,16 @@ public partial class EstimateView
             !FinancialRootWriterBasisCurrent(burst) || burst.Arrival is not null ||
             burst.CompanyRows?.Contains(id)!=true || burst.FinancialReservations is not {} reservations ||
             burst.LastFinancialReservation is not {} latest || !ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch))return false;
+        if(burst.CompanyFirstMaterial is {} supplier)
+            return CompanyFirstMaterialSourceCurrent(burst,supplier) && burst.Accepted is [var firstMaterial] &&
+                OwnCompanyFirstMaterialReceipt(burst,firstMaterial,recorded:false) &&
+                firstMaterial.Command.Intent.OperationId!=next.Intent.OperationId && burst.CompanyRows!.SetEquals([firstMaterial.Id,id]) &&
+                reservations is [var numberTicket] && latest.Count==1 && ReferenceEquals(latest.GetValueOrDefault(id),numberTicket) &&
+                numberTicket.Position==id && numberTicket.Field==field && supplier.CanFollow(numberTicket) &&
+                next.Adapter is SqlFinancialGraphCommand numberGraph && ReferenceEquals(next.Intent,numberGraph.Intent) &&
+                series.OwnsCommand(numberGraph,basis.Original,id,field,numberTicket) && series.FollowsConfirmedPrefix(numberGraph,[],_scopedSession) &&
+                series.ReservationScope(basis.Original,numberTicket) is {} nativeScope && nativeScope.Requests.SequenceEqual(next.DomainScope.Requests) &&
+                FinancialRootReadLeaseCurrent(burst);
         if(SameRootFinancialIdentityPair(burst))
         {
             if(reservations.Count==0 && burst.FinancialTextReservations is {Count:2} pair)

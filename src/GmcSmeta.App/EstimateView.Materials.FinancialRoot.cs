@@ -151,6 +151,9 @@ public partial class EstimateView
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous)?
         MaterialsFinancialRootOperand(MaterialsRow row,string field,SqlWriteFeedCursor cursor,bool groupScalar=false,bool scalarLane=false)
     {
+        // The native first-supplier lane owns only a distinct typed price.
+        // A pre-existing direct-price adapter cannot borrow its generated slot.
+        var afterCompanyFirst=_scopedCellBurst?.CompanyFirstMaterial is not null;
         if(field is not ("purchase_price" or "price" or "qty" or "cost_note" or "name" or "unit") ||
             (groupScalar ? _materialsMode!="same" || field is not ("price" or "purchase_price") : _materialsMode!="kp") || _visibleEstimateMode!="materials" ||
             _materialsFilterDeferred || _materialsLoading || _materialsBusy || _inlineStagesOn ||
@@ -167,7 +170,7 @@ public partial class EstimateView
                 field is ("name" or "unit")?MaterialsCostTabIdentity(row,field,cursor) is not {} identity ||
                     !FinancialRootIdentityAvailable(row.PositionId,"materials",basis,identity,field):
                 !FinancialRootAvailable(row.PositionId,"materials",basis,field)) ||
-            !groupScalar && (field=="qty" && _scopedMaterialsCells?.Numbers.ContainsKey((source.Id,field))==true ||
+            !groupScalar && !afterCompanyFirst && (field=="qty" && _scopedMaterialsCells?.Numbers.ContainsKey((source.Id,field))==true ||
              field is ("price" or "purchase_price") && ScopedExistingMaterialsPrice(row,field,cursor) is not null) ||
             _scopedMaterialsMarkup is not {} snapshot || !ReferenceEquals(snapshot.Cursor,cursor) ||
             !snapshot.Originals.TryGetValue(source.Id,out var operand) ||
@@ -187,7 +190,7 @@ public partial class EstimateView
         // the ordinary editor, without asking the scalar-only FIFO for admission.
         if(groupScalar && !scalarLane)return MaterialsFinancialRootPaintCurrent(row,null)?(basis,snapshot,operand,null):null;
         if(field is "cost_note" or "name" or "unit")return (basis,snapshot,operand,null);
-        if(!groupScalar && field=="purchase_price" && ScopedMaterialsFinancialPlan(row,field,cursor) is null) return null;
+        if(!groupScalar && !afterCompanyFirst && field=="purchase_price" && ScopedMaterialsFinancialPlan(row,field,cursor) is null) return null;
         if(!TryFinancialRootProjection(basis,source.Id,field,out _,out _,out var latest) ||
             FinancialRootDisplayChain(latest) is null ||
             !MaterialsFinancialRootPaintCurrent(row,latest))return null;

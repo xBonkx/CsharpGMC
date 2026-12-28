@@ -248,6 +248,8 @@ public partial class EstimateView
         var componentReadbacks = MaterialsComponentReadbackIds(_scopedCellReadbacks.Values);
         var firstSupplierReceipts = _scopedCellReadbacks.Values.Where(w => w.Adapter is SqlMaterialSupplierCreateCommand)
             .Select(w => (Command:(SqlMaterialSupplierCreateCommand)w.Adapter, w.Receipt)).ToArray();
+        var companyFirstSupplierPairLane=sparse?.CompanyFirstMaterialPair is not null ||
+            _scopedCellBurst is {CompanyFirstMaterial:not null} && firstSupplierReceipts.Length!=0 && companyGraphs.Length!=0;
         var supplierSession = _scopedSession;
         // The WPF check can pause only the real reader after its immutable
         // inputs are captured. It cannot supply any data or confirm a write.
@@ -1141,7 +1143,7 @@ public partial class EstimateView
                 pending is null && !hasCellReadbacks && stageReadbacks.Length==0 && sparse is null;
             if(passiveRestOpening)StartupTrace.Mark("estimate_open_native_rest_financial_probes_skipped");
             var financialBasis = passiveRestOpening || historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? retainedMixedSupplierFinancial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
-                () => financialRootHistoryRead || sparse?.FinancialRootOriginal is not null || sparse?.LinkedPriceSeries is not null ||
+                () => companyFirstSupplierPairLane || financialRootHistoryRead || sparse?.FinancialRootOriginal is not null || sparse?.LinkedPriceSeries is not null ||
                     pending?.Adapter is SqlFinancialGraphCommand {IsAddressedLinkedSale:true} ||
                     checkpoint.HistoryLost || probeKinds is null || !enabled.SetEquals(probeKinds) ? null :
                     TryReadOwnCellFinancial(conn, tx, nonce, _contractId, cursor, ct, pendingReadback, displayedFinancial,
@@ -1400,11 +1402,35 @@ public partial class EstimateView
             // Do not preserve an own history suffix merely because the full
             // graph happens to compare equal. The existing procurement row,
             // NULL fact and each root's full native operands are also mandatory.
+            IReadOnlySet<Guid>? companyFirstSupplierProof=null;
+            if(companyFirstSupplierPairLane)identityBurstProof=null;
             if(companySparse is null && financialBasis is {} fullRoot && !checkpoint.HistoryLost &&
                 requiredDisplayed is {} fullFloor && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 ReferenceEquals(fullRoot.Cursor,cursor))
             {
-                if(identityBurstProof is null && sparse is {FinancialRootOriginal:{} firstRoot} fullRead &&
+                if(companyFirstSupplierPairLane)
+                {
+                    if(sparse is {CompanyFirstMaterialPair:{} pair,FinancialRootOriginal:{} firstBasis,Writes:[var supplierWrite,var numberWrite]} pairRead &&
+                        firstSupplierReceipts is [var first] && ReferenceEquals(first.Command,pair.Supplier.Prepared.Adapter) &&
+                        ReferenceEquals(first.Command,supplierWrite.Adapter) && ReferenceEquals(first.Receipt,supplierWrite.Receipt) &&
+                        ReferenceEquals(numberWrite.Adapter,pair.Command) && MatchesFinancialRootTerminalReceipts(pairRead.Writes,companyGraphs) &&
+                        identityCells is {EstimateCells:true} nativeIdentity && nativeIdentity.Owner==fullRoot.Original.Identity && nativeIdentity.Nonce==nonce &&
+                        probeKinds is not null && enabled.SetEquals(probeKinds) && enabled.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) &&
+                        enabled.Contains(SqlProcurementFieldCommand.FixtureKind) && checkpoint.MinimumValidVersion<=fullFloor.Version)
+                    {
+                        var pairPage=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,fullFloor,token:ct);
+                        if(ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,pairPage,[(pair.Command,numberWrite.Receipt)],
+                            literalSession,ct,firstBasis,verifiedWindow:[supplierWrite.Receipt,numberWrite.Receipt],
+                            ownedCompanyFirstMaterial:pair,currentSupplierIdentity:nativeIdentity) is {} allPair &&
+                            allPair.SetEquals([supplierWrite.Receipt.OperationId,numberWrite.Receipt.OperationId]))
+                        {
+                            identityBurstProof=allPair;
+                            companyFirstSupplierProof=new HashSet<Guid>{supplierWrite.Receipt.OperationId};
+                        }
+                    }
+                    StartupTrace.Mark(companyFirstSupplierProof is not null?"estimate_scoped_company_first_material_pair_full_exact":"estimate_scoped_company_first_material_pair_full_refused");
+                }
+                if(!companyFirstSupplierPairLane && identityBurstProof is null && sparse is {FinancialRootOriginal:{} firstRoot} fullRead &&
                     checkpoint.Window is {} fullWindow && enabled.SetEquals(probeKinds!) &&
                     MatchesFinancialRootTerminalReceipts(fullRead.Writes,companyGraphs))
                 {
@@ -1569,7 +1595,7 @@ public partial class EstimateView
                 Financial: financialBasis, HistoricalKpSale:historicalSale, VerifiedNumberBeforeText:numberBeforeText, VerifiedNoteBeforeText:verifiedNoteBeforeText,
                 IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback,
                 SystemCopyReadbackOperation: systemCopyReadback, IdentityBurstProof: identityBurstProof,
-                FirstSupplierBurstProof: firstSupplierReceipts.Length == 0 || !enabled.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) || !enabled.Contains(SqlProcurementFieldCommand.FixtureKind) ? null :
+                FirstSupplierBurstProof: companyFirstSupplierPairLane ? companyFirstSupplierProof : firstSupplierReceipts.Length == 0 || !enabled.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) || !enabled.Contains(SqlProcurementFieldCommand.FixtureKind) ? null :
                     isolatedFirstSupplier is {} singleSupplier ?
                         // ReadReceiptValues already verified the same native generated
                         // payload and current procurement on this Snapshot. Do not query it twice.

@@ -909,9 +909,10 @@ public partial class EstimateView
     // the same FIFO as unrelated prices. Do not start a new-name/company/
     // group assignment here; and require the isolated addressed read owner.
     private bool TryStartKnownFirstMaterialsSupplier(SqlWritePreparedCommand prepared,MaterialsRow row,
-        ScopedMaterialsSupplierBasis basis,SqlMaterialSupplierAbsence absence,SqlSupplierChoice choice,Func<bool> selectionCurrent)
+        ScopedMaterialsSupplierBasis basis,SqlMaterialSupplierAbsence absence,SqlSupplierChoice choice,Func<bool> selectionCurrent,
+        ScopedMaterialsEditor? inlineEditor=null,Action? onReserved=null)
     {
-        if(_scopedCellBurst is not null || _materialsMode!="kp" || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null ||
+        if(_scopedCellBurst is not null || _materialsMode!="kp" || !OrdinaryEstimateMoneyOwner ||
             _estimate is not {Locked:false} document || !ScopedEstimateReady(document) || _scopedCursor is not {IsPartial:false} floor ||
             _scopedReadNonce is not {} nonce || _scopedEstimateIdentity is not {} identity ||
             !ReferenceEquals(_scopedIdentityCursor,floor) || _scopedCells is null ||
@@ -919,12 +920,26 @@ public partial class EstimateView
             _scopedMaterialsFinancial is not {} financial || !FinancialBasisCurrent(financial,_scopedMaterialsCursor) ||
             parent.Original.Identity!=identity.Owner || financial.Original.Identity!=identity.Owner ||
             _materialsData is not {Locked:false} data || MaterialsGrid is not {} grid ||
-            !selectionCurrent() || HasGridEdit(grid) || row is not {IsGroup:false,IsSub:false,HasChildren:false,
+            !selectionCurrent() || (inlineEditor is null ? HasGridEdit(grid) : _doc.CompanyId is not >0 ||
+                !ReferenceEquals(inlineEditor,_scopedMaterialsEditor) || !ReferenceEquals(inlineEditor.Row,row) || inlineEditor.Field!="supplier" ||
+                inlineEditor.Ids is not [var typed] || typed!=row.PositionId || !ReferenceEquals(inlineEditor.SupplierBasis,basis) ||
+                !ReferenceEquals(inlineEditor.Cursor,basis.Cursor) || !ReferenceEquals(inlineEditor.Snapshot,data)) ||
+            row is not {IsGroup:false,IsSub:false,HasChildren:false,
                 Source:{ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false,Supplier.Length:0} native} ||
             row.PositionId!=absence.PositionId || !_materialsById.TryGetValue(row.PositionId,out var displayed) || !ReferenceEquals(native,displayed) ||
-            prepared.Adapter is not SqlMaterialSupplierCreateCommand {IsKnownFirstMaterialRoot:true,IsOwnedMaterialCreation:true} creation ||
-            !creation.MatchesFrozenIndependentFirstMaterial(identity,absence) ||
+            prepared.Adapter is not SqlMaterialSupplierCreateCommand {IsOwnedMaterialCreation:true} creation ||
+            choice.ProtocolEpoch!=floor.ProtocolEpoch || basis.Directory?.Any(item=>ReferenceEquals(item,choice))!=true ||
+            prepared.Intent.Changes is not [var supplierChange] || !supplierChange.Desired.MatchesNative(choice.Id) ||
             !ScopedQueueIntentCurrent(prepared,_sqlConnectionString,nonce,floor.ProtocolEpoch))return false;
+        // Never reinterpret the NULL-company ordinary marker. A company first
+        // supplier owns the exact separate native absence and financial series.
+        SqlMaterialSupplierCreateCommand.CompanyFirstMaterial? companyFirst=null;
+        if(_doc.CompanyId is >0)
+        {
+            if(!FinancialRootBasisCurrent(financial,"materials") || financial.FinancialRoots is not {} roots ||
+                (companyFirst=SqlMaterialSupplierCreateCommand.CompanyFirstMaterial.Capture(prepared,absence,identity,financial.Original,roots)) is null)return false;
+        }
+        else if(_doc.CompanyId is not null || !creation.IsKnownFirstMaterialRoot || !creation.MatchesFrozenIndependentFirstMaterial(identity,absence))return false;
         var source=grid.ItemsSource;var order=_materialsOrderVersion;var load=_materialsLoadVersion;
         var paint=new MaterialPaintOwner(_materialsFeedVisit,_contractId,nonce,data);
         var session=_scopedSession;var connection=_sqlConnectionString;var id=row.PositionId;
@@ -941,15 +956,21 @@ public partial class EstimateView
             kinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) && kinds.Contains(SqlProcurementFieldCommand.FixtureKind) &&
             order==_materialsOrderVersion && load==_materialsLoadVersion && ReferenceEquals(grid,MaterialsGrid) &&
             ReferenceEquals(source,grid.ItemsSource) && ReferenceEquals(native,row.Source) && GridSelectionScope.IsCurrentRow(grid,row);
-        if(!Owner())return false;
-        var burst=new ScopedCellBurst(document,floor,nonce,connection,null){CostTabOwner=Owner,CanProjectEstimateMoney=false};
+        if(!Owner() || !selectionCurrent())return false;
+        var burst=new ScopedCellBurst(document,floor,nonce,connection,null)
+        {
+            CostTabOwner=Owner,CanProjectEstimateMoney=false,CompanyFirstMaterial=companyFirst,
+            FinancialRootBasis=companyFirst is null?null:financial,
+            CompanyRows=companyFirst is null?null:new(){id},FinancialReservations=companyFirst is null?null:new(),
+            LastFinancialReservation=companyFirst is null?null:new(),FinancialTextReservations=companyFirst is null?null:new()
+        };
         var recovery=_cellRecovery.Begin([id],"supplier",choice.Name,row.Name);
         if(!EnqueueScopedBurstInput(burst,id,"supplier",choice.Name,row.Name,prepared,()=>
         {
             if(!Owner())return null;
             var settle=PaintMaterialsCell(row,choice.Name,MaterialDisplayCell.Supplier,paint);
             return settle is null?null:outcome=>settle(outcome==PendingCellOutcome.Uncertain?PendingCellOutcome.Rejected:outcome);
-        },CaptureCostGridIdleRow(grid,row,Owner),preparedRecovery:recovery))
+        },CaptureCostGridIdleRow(grid,row,Owner),preparedRecovery:recovery,onAccepted:onReserved))
         {
             const string reason="Поставщик не отправлен; исходные данные изменились.";
             _cellRecovery.RecordFailure(recovery,false,reason);
@@ -963,6 +984,14 @@ public partial class EstimateView
     // native adapter without retiring that exact owner before another editor.
     private ScopedCellInput? ExactSoleKnownFirstSupplier(ScopedCellBurst burst,string mode)
     {
+        if(burst.CompanyFirstMaterial is {} company)
+            return mode=="materials" && _visibleEstimateMode==mode && ReferenceEquals(burst,_scopedCellBurst) &&
+                _saveAwaitingReadback && !_scopedWritePending && System.Threading.Volatile.Read(ref _pendingWrites)==0 && ScopedQueuePending==0 &&
+                _scopedConfirmedReadback is null && _scopedStageReadbacks.Count==0 && _materialsSupplierPublication is null &&
+                burst is {Running:false,Accepted:[var only],Next:1,Arrival:null,GroupLane:null,ReadbackFailure:null} &&
+                burst.Pending.Count==0 && FinancialRootSlotCount(burst)==1 && ExactFinancialRootPrefix(burst) &&
+                only.Field=="supplier" && ReferenceEquals(only.Command,company.Prepared) && only.Id==company.Absence.PositionId &&
+                only.ConfirmedReceipt is {} own && company.ReceiptProof(own,_scopedSession) is not null ? only:null;
         if(mode is not ("materials" or "summary") || !_saveAwaitingReadback || _scopedWritePending || System.Threading.Volatile.Read(ref _pendingWrites)!=0 || ScopedQueuePending!=0 ||
             _scopedConfirmedReadback is not null || _scopedStageReadbacks.Count!=0 || mode=="materials" && _materialsSupplierPublication is not null ||
             burst is not {Running:false,Accepted:[var first],Next:1,Arrival:null,GroupLane:null,ReadbackFailure:null} || burst.Pending.Count!=0 ||

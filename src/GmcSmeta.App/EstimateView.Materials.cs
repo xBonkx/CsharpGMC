@@ -859,6 +859,9 @@ public partial class EstimateView
         if (!probeReadback && _scopedCellBurst is {} noteBurst && CrossTabNoteEditor(noteBurst,row,row.PositionId,field,"materials") is not null)return true;
         // A new price can use only a DIFFERENT proved root; never the
         // now-obsolete vacant procurement witness or an unpublished readback.
+        if (_scopedCellBurst is {CompanyFirstMaterial:not null} companySupplier)
+            return CompanyFirstMaterialEditorAvailable(companySupplier,row.PositionId,"materials",field) &&
+                _scopedMaterialsCursor is { } companyCursor && MaterialsFinancialRootOperand(row,field,companyCursor) is not null;
         if (_scopedCellBurst is {} supplierBurst &&
             supplierBurst.Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand) &&
             !KnownFirstSupplierPriceLane(supplierBurst,row.PositionId,field,"materials",readingOwn:probeReadback)) return false;
@@ -1283,7 +1286,7 @@ public partial class EstimateView
             return singletonGroup;
         if (editor.FinancialRoot is not null)
         {
-            if(TryQueueMaterialsFinancialRoot(editor,input) is bool submitted)return submitted;
+            if(TryQueueMaterialsFinancialRoot(editor,input,onReserved:onGroupReserved) is bool submitted)return submitted;
         }
         if (editor.CostCurrentQuantity is {} currentQuantity)
         {
@@ -1410,6 +1413,24 @@ public partial class EstimateView
             }
             if (field == "supplier" && prepared.Adapter is SqlMaterialSupplierCreateCommand)
             {
+                // The known directory choice and actual inline source use the
+                // very same native first-supplier reservation as the menu.
+                if(_doc.CompanyId is >0 && editor.SupplierBasis is {} firstBasis &&
+                    ScopedMaterialsSupplierFirstAssignment(firstBasis,ids) is {} firstAbsence &&
+                    SqlSupplierChoice.TryResolveDirectoryName(firstBasis.Directory,input.Trim(),out var known) && known is not null &&
+                    MaterialsGrid is {} inlineGrid)
+                {
+                    var firstContext=CaptureScopedMaterialsSupplierContext();var firstMarkup=_scopedMaterialsMarkup;var firstParent=_scopedCursor;
+                    var handoffItem=inlineGrid.CurrentCell.Item;var handoffColumn=inlineGrid.CurrentCell.Column;
+                    bool FirstOwner()=>firstContext() && ReferenceEquals(editor,_scopedMaterialsEditor) &&
+                        ReferenceEquals(editor.Cursor,_scopedMaterialsCursor) && ReferenceEquals(firstParent,_scopedCursor) &&
+                        ReferenceEquals(firstMarkup,_scopedMaterialsMarkup) && ReferenceEquals(inlineGrid,MaterialsGrid) &&
+                        ReferenceEquals(inlineGrid.CurrentCell.Item,handoffItem) && ReferenceEquals(inlineGrid.CurrentCell.Column,handoffColumn) &&
+                        GridSelectionScope.IsCurrentRow(inlineGrid,row);
+                    var accepted=false;
+                    if(TryStartKnownFirstMaterialsSupplier(prepared,row,firstBasis,firstAbsence,known,FirstOwner,inlineEditor:editor,
+                        onReserved:()=>{accepted=true;onGroupReserved?.Invoke();}))return accepted;
+                }
                 // Don't call ScopedMaterialsTargets here: dispatch already
                 // owns one pending write. Recheck the same view and editor
                 // immediately before it is allowed to reserve a FIFO ticket.
@@ -3331,7 +3352,18 @@ public partial class EstimateView
             }
             // A successful original no-op/standalone handoff retains the old
             // raw editor too, but cannot create a native group-accepted marker.
-            Action? onReserved=ReferenceEquals(scoped,exactOrigin) && MaterialsEditorRecoveryOwner(scoped)?GroupReserved:null;
+            void CompanySupplierReserved()
+            {
+                reserved=true;e.Cancel=false;
+                // Actual accepted A or B, not an offer. Mark the existing
+                // editor generation before preview notifications can reenter.
+                if(ReferenceEquals(scoped,_scopedMaterialsEditor) && endingEditor.Text==raw && sender is DataGrid ownerGrid)
+                {try{GridEditInteraction.MarkAcceptedCellEdit(ownerGrid,e);}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}}
+                ClearEdit();
+            }
+            Action? onReserved=ReferenceEquals(scoped,exactOrigin) && MaterialsEditorRecoveryOwner(scoped)?GroupReserved:
+                _doc.CompanyId is >0 && ReferenceEquals(scoped,active) &&
+                (scoped.Field=="supplier" || scoped.FinancialRoot is not null && _scopedCellBurst?.CompanyFirstMaterial is not null)?CompanySupplierReserved:null;
             e.Cancel=!TrySubmitScopedMaterialsCell(scoped,scopedRow,e.Column,raw,onReserved) && !reserved;
             if(e.Cancel && exactOrigin is not null)
             {

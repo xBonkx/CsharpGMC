@@ -1,54 +1,75 @@
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+using FinancialReservation = GmcSmeta.Core.Db.SqlFinancialGraphCommand.FinancialRootSeries.Reservation;
 
 namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    // One ordinary physical KP root with an already owned native operand.
+    // Distinct ordinary physical KP roots with already owned native operands.
     // The destination is only a display loan; it never becomes a writer.
-    private bool CompanyEstimateTotalsCandidate(ScopedCellBurst burst) =>
-        _visibleEstimateMode=="estimate" && _financialRootPassive is null && OrdinaryEstimateMoneyOwner &&
-        PhysicalRootMoneyView &&
-        burst is {FinancialRootBasis:{} basis,CostTabOwner:null,LinkedPriceSeries:null,Arrival:null,AddressedPurchaseLane:false,
-            GroupLane:null,MixedArticleRead:null,FinancialReservations:[var ticket],CompanyRows:{Count:1},Accepted:[var first]} &&
-        !HasFinancialRootNotes(burst) && SqlNoteWriteBaseline.IsIndependentNumericOwner(basis.Original.Identity) &&
+    private static bool CompanyEstimateTotalsLiteral(FinancialReservation ticket) =>
         ticket is {Previous:null,Label:null,Field:"qty" or "price",Position:>0 and <=int.MaxValue} &&
         ticket.Before.ProcurementId is >0 && ticket.Before.Fact.Value is null &&
         ticket.Before.Plan.Formulas.Equals(ticket.After.Plan.Formulas) &&
-        ticket.Change.Desired.Value is double && SqlFormulaKeyEvidence.Read(ticket.Before.Plan.Formulas,ticket.Field).Value is null &&
-        first.Id==ticket.Position && first.Field==ticket.Field && first.Command.Adapter is SqlFinancialGraphCommand number &&
-        basis.FinancialRoots?.OwnsCommand(number,basis.Original,first.Id,first.Field,ticket)==true &&
-        PendingOrConfirmedPrice(first) && burst.CompanyRows.Contains(ticket.Position) &&
-        TryFinancialRootParentProjection(burst,ticket) is not null &&
-        (_totalsPublishedRead is {HistoryLost:false,HeaderBasis:{Amounts:{Exact:true}}} held &&
-            held.Original?.LegalOwner==basis.Original.Identity && held.HasOwnHeaderBasis(burst.Nonce) &&
-            held.Cursor.IsSameCompletedCheckpoint(burst.Cursor) ||
-         ColdAcceptedAvailable("totals") && _costOpeningPrewarm is {} warm &&
-            warm.CompanyOwner==basis.Original.Identity && MatchCostOpeningPrewarm(warm) is not null) &&
-        RowViewIndex.MountedPosition((int)ticket.Position) is
-            {IsGroup:false,IsVirtual:false,IsSub:false,IsAreaSummary:false,OutOfKp:false};
+        ticket.Change.Target==new SqlWriteTarget(SqlWriteEntity.Position,ticket.Position,ticket.Field) &&
+        ticket.Change.Desired.Value is double && SqlFormulaKeyEvidence.Read(ticket.Before.Plan.Formulas,ticket.Field).Value is null;
 
-    // No second estimate calculation. The first existing parent projection and
-    // the same indexed native Summary in the completed Totals packet supply
-    // the only amounts. Header terms, raw client and procurement proof agree.
+    private bool CompanyEstimateTotalsCandidate(ScopedCellBurst burst)
+    {
+        if(_visibleEstimateMode!="estimate" || _financialRootPassive is not null || !OrdinaryEstimateMoneyOwner ||
+            !PhysicalRootMoneyView || burst is not {FinancialRootBasis:{} basis,CostTabOwner:null,LinkedPriceSeries:null,
+                Arrival:null,AddressedPurchaseLane:false,GroupLane:null,MixedArticleRead:null,
+                FinancialReservations:{} tickets,CompanyRows:{} roots} ||
+            tickets.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || tickets.Count!=burst.Accepted.Count ||
+            roots.Count!=tickets.Count || HasFinancialRootNotes(burst) || !SqlNoteWriteBaseline.IsIndependentNumericOwner(basis.Original.Identity) ||
+            TryFinancialRootParentProjection(burst,tickets[0]) is null ||
+            !(_totalsPublishedRead is {HistoryLost:false,HeaderBasis:{Amounts:{Exact:true}}} held &&
+                held.Original?.LegalOwner==basis.Original.Identity && held.HasOwnHeaderBasis(burst.Nonce) &&
+                held.Cursor.IsSameCompletedCheckpoint(burst.Cursor) ||
+             ColdAcceptedAvailable("totals") && _costOpeningPrewarm is {} warm &&
+                warm.CompanyOwner==basis.Original.Identity && MatchCostOpeningPrewarm(warm) is not null))return false;
+        var ids=new HashSet<long>();
+        for(int i=0;i<tickets.Count;i++)
+        {
+            var ticket=tickets[i];var accepted=burst.Accepted[i];
+            if(!CompanyEstimateTotalsLiteral(ticket) || !ids.Add(ticket.Position) || !roots.Contains(ticket.Position) ||
+                accepted.Id!=ticket.Position || accepted.Field!=ticket.Field || !PendingOrConfirmedPrice(accepted) ||
+                accepted.Command.Adapter is not SqlFinancialGraphCommand command ||
+                basis.FinancialRoots?.OwnsCommand(command,basis.Original,accepted.Id,accepted.Field,ticket)!=true ||
+                RowViewIndex.MountedPosition((int)ticket.Position) is not
+                    {IsGroup:false,IsVirtual:false,IsSub:false,IsAreaSummary:false,OutOfKp:false})return false;
+        }
+        return true;
+    }
+
+    // No second estimate calculation. The existing immutable parent projection
+    // and indexed native Summary in the completed Totals packet supply the
+    // only amounts. Header terms, raw client and procurement proof agree.
     private static CostTotalsData? ProjectCompanyEstimateTotals(SqlServerCostTotals.OwnedTotals read,
         SqlFinancialGraphOriginal graph,EstimateDocument source,EstimateDeletePreview.RootSaleProjection parent,
-        SqlFinancialGraphCommand.FinancialRootSeries.Reservation ticket,IReadOnlyList<SqlWriteChange>[] folded,
-        CancellationToken token)
+        IReadOnlyList<FinancialReservation> tickets,IReadOnlyList<SqlWriteChange>[] folded,CancellationToken token)
     {
-        if(read.HeaderBasis is not {} header || !ReferenceEquals(parent.Source,source) || parent.Applied!=1 ||
-            folded is not [[var change]] || change!=ticket.Change ||
-            !CostRowPreview.TryGetUniqueById(header.Summary.Rows,ticket.Position,SqlServerCostSummary.PreviewRowId,out var row) ||
-            row is not {ProcurementIdentityKnown:true,NativeProcurementId:>0,Fact:false,FactPrice:null,Kids:false,Work:false,
-                NativeReadValues:{} sale,NativeCostValues:{SupplierKnown:true} costs} ||
-            row.NativeProcurementId!=ticket.Before.ProcurementId ||
-            ticket.Before.Quantity is not {} qty || !sale.MatchesSaleBefore("qty",qty) ||
-            !sale.MatchesSaleBefore("price",ticket.Before.Sale.Price) ||
-            !costs.MatchesBefore("purchase_price",ticket.Before.Plan.Price) ||
-            !costs.MatchesBefore("cost_price",ticket.Before.Fact) ||
-            AcceptedMoneyImage.Create(source,parent.Document,folded,token) is not {} image ||
+        if(read.HeaderBasis is not {} header || !ReferenceEquals(parent.Source,source) || parent.Applied!=tickets.Count ||
+            tickets.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || folded.Length!=tickets.Count)return null;
+        var ids=new HashSet<long>();
+        for(int i=0;i<tickets.Count;i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var ticket=tickets[i];
+            if(!CompanyEstimateTotalsLiteral(ticket) || !ids.Add(ticket.Position) ||
+                folded[i] is not [var change] || change!=ticket.Change ||
+                !CostRowPreview.TryGetUniqueById(header.Summary.Rows,ticket.Position,SqlServerCostSummary.PreviewRowId,out var row,token) ||
+                row is not {ProcurementIdentityKnown:true,NativeProcurementId:>0,Fact:false,FactPrice:null,Kids:false,Work:false,
+                    NativeReadValues:{} sale,NativeCostValues:{SupplierKnown:true} costs} ||
+                row.NativeProcurementId!=ticket.Before.ProcurementId ||
+                ticket.Before.Quantity is not {} qty || !sale.MatchesSaleBefore("qty",qty) ||
+                !sale.MatchesSaleBefore("price",ticket.Before.Sale.Price) ||
+                !costs.MatchesBefore("purchase_price",ticket.Before.Plan.Price) ||
+                !costs.MatchesBefore("cost_price",ticket.Before.Fact))return null;
+        }
+        if(AcceptedMoneyImage.Create(source,parent.Document,folded,token) is not {} image ||
             !header.MatchesCompanySummaryRootMoney(graph,header.Amounts,folded,image.Document.Totals,token) ||
             image.ProjectSummary(header.Summary,header.Amounts,token) is not {Exact:true} after ||
             after.Data.DocumentTotals!=image.Document.Totals ||
@@ -61,11 +82,13 @@ public partial class EstimateView
     {
         var burst=tab.Burst;
         if(!CompanyEstimateTotalsCandidate(burst) ||
-            burst is not {FinancialRootBasis:{} basis,FinancialReservations:[var ticket],Accepted:[var first]} ||
-            TryFinancialRootParentProjection(burst,ticket) is not {} projection ||
-            FinancialRootLiteralContractInputs(burst) is not {} folded ||
-            RowViewIndex.MountedPosition((int)ticket.Position) is not {} row)return;
-        var source=row.Source;var prep=burst.Preparation;
+            burst is not {FinancialRootBasis:{} basis,FinancialReservations:{} reservations,CompanyRows:{} roots} ||
+            TryFinancialRootParentProjection(burst,reservations[0]) is not {} projection ||
+            FinancialRootLiteralContractInputs(burst) is not {} folded)return;
+        var tickets=reservations.ToArray();var accepted=burst.Accepted.ToArray();
+        var rows=tickets.Select(t=>RowViewIndex.MountedPosition((int)t.Position)!).ToArray();
+        var sources=rows.Select(r=>r.Source).ToArray();var prep=burst.Preparation;
+        var edits=tickets.Select(t=>new EstimateEditPreview.Edit((int)t.Position,t.Field,t.Input){FinancialReservation=t}).ToArray();
         var cold=ColdAcceptedAvailable("totals",tab);
         var prewarm=cold?_costOpeningPrewarm:null;
         var read=cold?prewarm is null?null:MatchCostOpeningPrewarm(prewarm):_totalsPublishedRead;
@@ -92,11 +115,13 @@ public partial class EstimateView
         bool Stable()=>ReferenceEquals(tab,CurrentAcceptedCellTab) && ReferenceEquals(prep,burst.Preparation) &&
             prep.IsCompletedSuccessfully && OrdinaryEstimateMoneyOwner && _financialRootPassive is null &&
             ReferenceEquals(tab.Grid,EstimateGrid) && ReferenceEquals(tab.Rows,EstimateGrid.ItemsSource) &&
-            ReferenceEquals(row,RowViewIndex.MountedPosition((int)ticket.Position)) && ReferenceEquals(source,row.Source) &&
-            burst.FinancialReservations is [var current] && ReferenceEquals(current,ticket) && !HasFinancialRootNotes(burst) &&
-            burst.Accepted is [var input] && ReferenceEquals(input,first) && PendingOrConfirmedPrice(first) &&
+            tickets.Select((t,i)=>ReferenceEquals(rows[i],RowViewIndex.MountedPosition((int)t.Position)) &&
+                ReferenceEquals(sources[i],rows[i].Source)).All(x=>x) &&
+            ReferenceEquals(reservations,burst.FinancialReservations) && reservations.SequenceEqual(tickets,ReferenceEqualityComparer.Instance) &&
+            ReferenceEquals(roots,burst.CompanyRows) && roots.SetEquals(tickets.Select(t=>t.Position)) && !HasFinancialRootNotes(burst) &&
+            burst.Accepted.SequenceEqual(accepted,ReferenceEqualityComparer.Instance) && accepted.All(PendingOrConfirmedPrice) &&
             ReferenceEquals(basis,burst.FinancialRootBasis) && FinancialRootBasisCurrent(basis,"estimate") &&
-            ReferenceEquals(projection,TryFinancialRootParentProjection(burst,ticket)) &&
+            ReferenceEquals(projection,TryFinancialRootParentProjection(burst,tickets[0])) &&
             ReferenceEquals(kinds,_scopedFeedKinds) && Same(_scopedFeedCursor??burst.Cursor) && TargetStable();
         try
         {
@@ -104,7 +129,16 @@ public partial class EstimateView
             if(!Stable() || !visits.Current || _visibleEstimateMode!="estimate" || tab.CompanySummaryTotals is not null)return;
             var parent=await projection;
             if(parent is null || !Stable() || !visits.Current)return;
-            var paint=await Task.Run(()=>ProjectCompanyEstimateTotals(read,basis.Original,burst.Document,parent,ticket,folded,default));
+            // The source may already have published some or all of these
+            // exact tokens. Reuse that frame, or append only the remaining
+            // selected edits to the shared first projection. Never recapture
+            // the entire KP to prepare the sibling's display.
+            if(tickets.Length>1 && _rootSaleMoney is {} held && ReferenceEquals(held.Source,burst.Document) &&
+                held.Applied>=1 && held.Applied<=tickets.Length && _rootSaleMode && RootSaleOwner(burst.Document) &&
+                ReferenceEquals(_rootSaleBurst,burst) && _cellMoneyEdits.Count==tickets.Length &&
+                _cellMoneyEdits.Select((e,i)=>ReferenceEquals(e.FinancialReservation,tickets[i])).All(x=>x))parent=held;
+            var paint=await Task.Run(()=>ExtendRootSales(parent,edits,default) is {} all
+                ? ProjectCompanyEstimateTotals(read,basis.Original,burst.Document,all,tickets,folded,default):null);
             if(paint is null || !Stable() || !visits.Current || _visibleEstimateMode!="estimate" || tab.BeginOwnMove is not null)return;
             bool Owns()=>visits.Current && Stable();
             tab.BeginOwnMove=(from,to)=>from is ("estimate" or "totals") && to is ("estimate" or "totals")

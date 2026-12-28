@@ -593,6 +593,63 @@ public partial class EstimateView
             row=>slots[row]<grid.Items.Count && ReferenceEquals(grid.Items[slots[row]],row));
     }
 
+    // Complete, unfiltered KP document order already owns the actual header,
+    // footer and ordinary leaf references. Join only the worker's affected
+    // labels through that published index; do not scan the virtualized grid.
+    // A changed/missing slot or unexpected worker label keeps the old route.
+    private bool? PublishExactKpSummaryGroups(DataGrid grid,SummaryProjection baseline,
+        IReadOnlyDictionary<string,SummaryRow>? groups,bool showTotal,Func<bool> current,IReadOnlySet<long>? groupWorkLeaves)
+    {
+        if(!current() || !ScopedSummaryUnfiltered || _summaryMode!="kp" || _summarySort!="kp" ||
+            grid.Items.SortDescriptions.Count!=0 || grid.Items.GroupDescriptions?.Count is >0 || grid.Items.Filter is not null ||
+            groups is not {Count:>0} || _summaryPublishedKpGroups is not {} published ||
+            MountedSummaryHeaders(baseline,grid,published,_summaryViewRestoreGeneration,allowBuild:false) is not {} index ||
+            index.Rows.AggregateSlots is not {} slots)return null;
+        bool Owner()=>current() && ReferenceEquals(index,MountedSummaryHeaders(baseline,grid,published,
+            _summaryViewRestoreGeneration,allowBuild:false));
+        bool Mounted(SummaryRow row)=>slots.TryGetValue(row,out var slot) && (uint)slot<(uint)grid.Items.Count &&
+            ReferenceEquals(grid.Items[slot],row);
+        if(PrepareIndexedKpSummaryLabels(index.Rows,groups,showTotal,groupWorkLeaves,Mounted) is not {} labels || !Owner())return null;
+        return PublishSummaryAggregateLabels(SummaryAggregateLabels,_summaryPaintedGroups,labels,Owner,Mounted);
+    }
+
+    internal static IReadOnlyDictionary<SummaryRow,SummaryRow>? PrepareIndexedKpSummaryLabels(AddressedSummaryHeaderRefs index,
+        IReadOnlyDictionary<string,SummaryRow> groups,bool showTotal,IReadOnlySet<long>? groupWorkLeaves,Func<SummaryRow,bool> mounted)
+    {
+        var labels=new Dictionary<SummaryRow,SummaryRow>(ReferenceEqualityComparer.Instance);
+        bool total=false;
+        foreach(var (key,label) in groups)
+        {
+            SummaryRow? live;
+            if(label.IsTotalRow)
+            {
+                if(total)return null;
+                total=true;live=index.Total;
+                if(!live.IsTotalRow)return null;
+            }
+            else if(label.IsSystemHeader && label.SupplierGroupKey is null)
+            {
+                live=index.Systems.GetValueOrDefault(label.SystemId);
+                if(live is not {IsSystemHeader:true,SupplierGroupKey:null} || live.SystemId!=label.SystemId)return null;
+            }
+            else if(GroupWorkLeaf(label) && groupWorkLeaves?.Contains(label.PositionId)==true)
+            {
+                live=index.Positions.GetValueOrDefault(label.PositionId);
+                if(live is null || !GroupWorkLeaf(live) || live.PositionId!=label.PositionId || live.SystemId!=label.SystemId ||
+                    live.Name!=label.Name || live.Unit!=label.Unit)return null;
+            }
+            else return null;
+            // The worker already keyed the detached label. Prove matching
+            // identity fields and exact member order, then generate only the
+            // corresponding mounted key (never keys for unrelated rows).
+            if(!mounted(live) || live.Kind!=label.Kind || live.SystemId!=label.SystemId || live.SupplierGroupKey!=label.SupplierGroupKey ||
+                !live.MemberIds.AsSpan().SequenceEqual(label.MemberIds) || live.MemberIds.Length==0 && live.Name!=label.Name ||
+                SummaryRowSequence.Identity(live)!=key)return null;
+            if((!label.IsTotalRow || showTotal) && !labels.TryAdd(live,label))return null;
+        }
+        return total?labels:null;
+    }
+
     private void ClearSummaryAggregateLabels()
     {
         // Detach first, so a reentrant publication cannot clear a later set of labels.
@@ -1244,10 +1301,27 @@ public partial class EstimateView
                 var showTotal = heldTotals is not null || computed.View is not null && cohortShown &&
                     (computed.View.Result.Filtered || knownDocument);
                 var groupLeaves=groupWorkDrafts.Any(d=>d.FilteredSystemDisplayCurrent?.Invoke()==false)?null:computed.GroupWorkLeaves;
-                var exactSame=keepGroupOrder && !holdChanged && options.Mode=="same" && _scopedCellBurst is {} sameBurst &&
+                var indexed=keepGroupOrder && !holdChanged && options.Mode=="same" && _scopedCellBurst is {} sameBurst &&
                     groupWorkDrafts.Length==sameBurst.Accepted.Count && seriesCurrent()
                     ? PublishExactSameSummaryGroups(grid!,sameBurst,computed.Groups,showTotal,Current,groupLeaves):null;
-                if (!(exactSame ?? PublishProjectedSummaryGroups(grid!, _summaryPaintedGroups, computed.Groups, showTotal, Current,groupLeaves,heldLabels))) return;
+                if(indexed is null && keepGroupOrder && !holdChanged && options.Mode=="kp" && options.Sort=="kp" &&
+                    !options.MissingOnly && ScopedSummaryUnfiltered && _scopedCellBurst is {} kpBurst &&
+                    groupWorkDrafts.Length==kpBurst.Accepted.Count && seriesCurrent())
+                {
+                    using var timing=GridEditInteraction.MeasureInputPhase(grid!,"summary_group_projection_indexed");
+                    indexed=PublishExactKpSummaryGroups(grid!,baseline,computed.Groups,showTotal,Current,groupLeaves);
+                    StartupTrace.LiveMark(indexed==true?"live_ui_summary_group_projection_indexed_path":indexed is null?
+                        "live_ui_summary_group_projection_fallback_path":"live_ui_summary_group_projection_indexed_aborted");
+                }
+                if(indexed is bool published)
+                {
+                    if(!published)return;
+                }
+                else
+                {
+                    using var timing=GridEditInteraction.MeasureInputPhase(grid!,"summary_group_projection_full_path");
+                    if(!PublishProjectedSummaryGroups(grid!, _summaryPaintedGroups, computed.Groups, showTotal, Current,groupLeaves,heldLabels))return;
+                }
                 var missing = _summaryDisplayMissing = computed.View?.Missing ?? _summaryMissingIndex;
                 // The held footer sums the actual opening subset. The note
                 // uses the canonical new match count, while the full document

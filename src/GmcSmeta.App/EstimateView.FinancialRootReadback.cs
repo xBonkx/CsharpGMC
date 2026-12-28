@@ -83,9 +83,17 @@ public partial class EstimateView
         Guid session,CancellationToken token,SqlFinancialGraphOriginal? forwardBasis=null,
         IReadOnlyList<SqlWriteReceipt>? verifiedWindow=null,IReadOnlySet<long>? noteRoots=null,
         IReadOnlyList<SqlWriteReceipt>? materialNotes=null,SqlFinancialGraphOriginal? retainedWorkHistoryBasis=null,
-        IReadOnlyList<SqlWriteReceipt>? colorReceipts=null)
+        IReadOnlyList<SqlWriteReceipt>? colorReceipts=null,
+        (SqlMaterialSupplierCreateCommand.CompanyFirstMaterial Supplier,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Number,
+            SqlFinancialGraphCommand Command)? ownedCompanyFirstMaterial=null,SqlEstimateIdentityOriginal? currentSupplierIdentity=null)
     {
         var receiptWindow=verifiedWindow??writes.Select(w=>w.Receipt).ToArray();
+        if(ownedCompanyFirstMaterial is {} supplierPair && (currentSupplierIdentity is null || forwardBasis is null ||
+            verifiedWindow is null || receiptWindow.Count!=2 || writes.Count!=1 ||
+            !ReferenceEquals(writes[0].Command,supplierPair.Command) || !ReferenceEquals(writes[0].Receipt,receiptWindow[1]) ||
+            supplierPair.Supplier.Prepared.Intent.ClientSessionId!=session || supplierPair.Supplier.Prepared.FixtureNonce!=nonce ||
+            noteRoots is not null || materialNotes is not null || retainedWorkHistoryBasis is not null || colorReceipts is not null ||
+            !supplierPair.Supplier.MatchesPair(supplierPair.Number,supplierPair.Command,receiptWindow)))return null;
         if(receiptWindow.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || writes.Count==0 && verifiedWindow is null || session==Guid.Empty ||
             current.Original.FixtureNonce!=nonce || current.Cursor.IsPartial ||
             !current.Cursor.IsCompletedContinuationOf(floor) ||
@@ -116,8 +124,10 @@ public partial class EstimateView
             .Select(v=>new SqlWriteTarget(SqlWriteEntity.Position,v.Target.Id,"formulas")).ToHashSet();
         var rateMaps=writes.Where(w=>w.Command.OwnsFinancialRateKey).Select(w=>(w.Command.Intent,w.Receipt)).ToArray();
         if(!page.ProvesCellWrites(floor,receiptWindow,exactFifo:true,ownedQtyMaps:qtyMaps,ownedRateFormulaReceipts:rateMaps,
-            ownedMaterialNoteReceipts:materialNotes,ownedEstimateColorReceipts:colorReceipts))
+            ownedMaterialNoteReceipts:materialNotes,ownedEstimateColorReceipts:colorReceipts,
+            ownedCompanyFirstMaterial:ownedCompanyFirstMaterial))
         {
+            if(ownedCompanyFirstMaterial is not null)return null;
             if(page.Notifications.Count<=receiptWindow.Count)return null;
             int own=0;long previous=floor.Version;
             var seen=new HashSet<Guid>();
@@ -175,13 +185,14 @@ public partial class EstimateView
             // native operands in this same Snapshot. Reuse those operands
             // when complete; otherwise read just the affected roots together.
             var operands=current.FinancialRoots?.Operands;
-            var includeWork=values.Keys.Any(t=>IsFinancialPlanningField(t.Field)) ||
+            var includeWork=ownedCompanyFirstMaterial is not null || values.Keys.Any(t=>IsFinancialPlanningField(t.Field)) ||
                 operands?.Values.Any(o=>o.WorkCost is not null || o.WorkSell is not null)==true;
             var includeWorkPrice=SqlFinancialGraphCommand.FinancialRootHasPositionWorkPrices(current.Original);
             // The one distinct peer root, when present, belongs to this same
             // selected native packet and range proof, not another full read.
             IEnumerable<long> nativeIds=distinctPeerWork is null || ids.Contains(distinctPeerWork[0].Targets[0].Id)?
                 ids:ids.Append(distinctPeerWork[0].Targets[0].Id);
+            if(ownedCompanyFirstMaterial is {} supplierRoot)nativeIds=nativeIds.Append(supplierRoot.Supplier.Absence.PositionId);
             if(operands is null || nativeIds.Any(id=>!operands.TryGetValue(id,out var operand) ||
                 includeWork && (operand.WorkCost is null || operand.WorkSell is null) ||
                 includeWorkPrice && operand.WorkPrice is null))
@@ -208,6 +219,9 @@ public partial class EstimateView
                             operands,effects.Last,session,distinctPeerWork,token)):
                     SqlFinancialGraphCommand.MatchesAddressedFinancialRootAndDistinctPeerWork(conn,tx,forwardBasis!,current.Original,
                         operands,effects.Last,session,distinctPeerWork.Single(),token);
+            if(verified && ownedCompanyFirstMaterial is {} supplier)
+                verified=operands.TryGetValue(supplier.Supplier.Absence.PositionId,out var actualSupplier) &&
+                    supplier.Supplier.ReadCurrent(conn,tx,receiptWindow[0],session,current.Original,currentSupplierIdentity!,actualSupplier,token) is not null;
             if(verified&&distinctPeerWork is not null)
             {
                 bool sameRoot=ids.Contains(distinctPeerWork[0].Targets[0].Id);
