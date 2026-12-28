@@ -54,25 +54,10 @@ internal sealed partial class SqlEstimateIdentityCommand
         // must be unoccupied in BOTH full immutable sources.
         if(target.After!=target.Before && (source.SummaryGroup(target.After).Length!=0 ||
             SummarySameMembers(data,target.After).Any()))return false;
-        var ids=new HashSet<long>{id};
-        var keys=new HashSet<(string Name,string Unit)>{target.After};
-        foreach(var label in prior)
-            if(ids.Count>=SqlWriteQueueMode.MaxPendingCommands || label.Intent.ClientSessionId!=next.Intent.ClientSessionId ||
-                Result(label) is not {} earlier || !ids.Add(earlier.Id) || !keys.Add(earlier.After))return false;
-        return true;
+        return IndependentCostSameLabelDestinations(source,next,prior,id,target.After);
 
-        (long Id,(string Name,string Unit) Before,(string Name,string Unit) After)? Result(SqlEstimateIdentityCommand label)
-        {
-            if(!ReferenceEquals(label.original,source) || label.selected is not [var member] ||
-                label.field is not ("name" or "unit") || !label.MatchesCompanyFinancialRootText(source,member,label.field) ||
-                !source.Rows.TryGetValue(member,out var row) || row.Name.Value is not string name || row.Unit.Value is not string unit ||
-                row is not {Outside:false,Manual.Value:null} || !OrdinarySummaryGroupMetadata(row.Extra.Value as string) ||
-                source.SummaryGroup(MaterialsMerge.IdentityKey(name,unit)) is not [var only] || only!=member)return null;
-            var after=label.after[member];
-            if(EstimateStatistics.IsWorkName(after.Name.Value as string??"") || Area.AutoArea(after.Name.Value as string,after.Unit.Value as string).Value is not null)
-                return null;
-            return (member,MaterialsMerge.IdentityKey(name,unit),MaterialsMerge.IdentityKey(after.Name.Value as string,after.Unit.Value as string));
-        }
+        (long Id,(string Name,string Unit) Before,(string Name,string Unit) After)? Result(SqlEstimateIdentityCommand label) =>
+            CostSameSingletonLabelResult(source,label);
     }
     private static bool ComplexSummaryGroupMember(SqlEstimateIdentityOriginal original,CostSummaryRow row,string field,string? input=null) =>
         original.HasChildren(row.Id) || row.Fact || row.Kids || RequiresCostTabFamilyProof(row,field,input) ||

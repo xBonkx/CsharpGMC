@@ -445,7 +445,7 @@ public partial class EstimateView
     // In Same mode only independent singleton labels may borrow this typed
     // financial FIFO. Group rates, numeric reservations, repeated physical
     // IDs and accepted groups have different display/dependency proofs.
-    private bool SummarySameLabelPrefix(long id)
+    private bool SameCostSingletonLabelPrefix(long id)
     {
         if(_scopedCellBurst is not {} burst)return !_scopedWritePending && _scopedConfirmedReadback is null;
         return burst is {FinancialRootBasis:not null,FinancialReservations:{Count:0},GroupLane:null,
@@ -464,7 +464,7 @@ public partial class EstimateView
         bool label=column is "name" or "unit";
         bool workRate=column is "w_ucost" or "w_usell" or "markup";
         var documentOrder=_summarySort=="kp" && ScopedSummaryUnfiltered;
-        var sameLabel=label && _summaryMode=="same" && documentOrder && SummarySameLabelPrefix(row.PositionId);
+        var sameLabel=label && _summaryMode=="same" && documentOrder && SameCostSingletonLabelPrefix(row.PositionId);
         var field=label?column:ScopedSummaryNumericField(column);
         var groupLane=!label && column!="markup"?SummaryCompanyMaterialGroupRoot(row,field,readingOwnGroup):null;
         if(!workRate && !label && column is not ("m_ucost" or "m_uprice" or "qty") || estimate.Locked ||

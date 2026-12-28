@@ -160,8 +160,11 @@ public partial class EstimateView
         var sameQuantity=field=="qty" && _doc.CompanyId is >0 && _materialsMode=="same" &&
             _materialsData is {} data && MaterialsSameSingletonCurrent(row,data);
         var mixedQuantity=groupScalar && !scalarLane && sameQuantity && CompanyMaterialsGroupQuantityCandidate(row,field);
+        var sameLabel=!groupScalar && field is ("name" or "unit") && _materialsMode=="same" && _doc.CompanyId is >0 &&
+            SameCostSingletonLabelPrefix(row.PositionId);
         if(field is not ("purchase_price" or "price" or "qty" or "cost_note" or "name" or "unit") ||
-            (groupScalar ? _materialsMode!="same" || field is not ("price" or "purchase_price") && !mixedQuantity : _materialsMode!="kp" && !sameQuantity) || _visibleEstimateMode!="materials" ||
+            (groupScalar ? _materialsMode!="same" || field is not ("price" or "purchase_price") && !mixedQuantity : _materialsMode!="kp" && !sameQuantity && !sameLabel) || _visibleEstimateMode!="materials" ||
+            _materialsMode=="same" && _scopedCellBurst is {FinancialTextReservations.Count:>0} && !sameLabel ||
             _materialsFilterDeferred || _materialsLoading || _materialsBusy || _inlineStagesOn ||
             _estimate is not {Locked:false} || !_isKp || _doc.IsStage ||
             row is not { IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,
@@ -264,7 +267,7 @@ public partial class EstimateView
     {
         var row=editor.Row;var field=editor.Field;
         if(editor.FinancialRoot is not {} plan) return _scopedCellBurst?.FinancialRootBasis is not null?false:null;
-        bool sameSingleton=groupedStandalone || field=="qty" && _materialsMode=="same";
+        bool sameSingleton=groupedStandalone || field is ("qty" or "name" or "unit") && _materialsMode=="same";
         if(sameSingleton && (!MaterialsSameSingletonCurrent(row,editor.Snapshot) ||
             _scopedCellBurst is {} active && (active.GroupLane is not null || !ReferenceEquals(active.FinancialRootBasis,plan.Financial))))return false;
         if(MaterialsFinancialRootOperand(row,field,editor.Cursor,groupScalar:groupedStandalone,scalarLane:groupedStandalone) is not {} current ||
@@ -319,8 +322,12 @@ public partial class EstimateView
         if(field is "name" or "unit")
         {
             if(editor.CostTabIdentity is not {} identity || !ReferenceEquals(identity,MaterialsCostTabIdentity(row,field,editor.Cursor)))return false;
-            return TryQueueFinancialRootIdentityText(row,source.Id,"Материалы: "+row.Name,field,input,plan.Financial,identity,Owns,
-                prepared=>Admitting()?BeginCostTabIdentityPreview(row,field,(string?)prepared.Intent.Changes[0].Desired.Value??""):null);
+            var queued=TryQueueFinancialRootIdentityText(row,source.Id,"Материалы: "+row.Name,field,input,plan.Financial,identity,Owns,
+                prepared=>Admitting()?BeginCostTabIdentityPreview(row,field,(string?)prepared.Intent.Changes[0].Desired.Value??""):null,
+                editorCurrent:sameSingleton?Admitting:null);
+            // Do not turn a rejected Same destination into the generic
+            // standalone label writer (which does not own its grouping).
+            return sameSingleton ? queued??false : queued;
         }
         // Materials has historically treated an empty quantity edit as zero.
         var literal=field=="qty" && string.IsNullOrWhiteSpace(input)?"0":input;

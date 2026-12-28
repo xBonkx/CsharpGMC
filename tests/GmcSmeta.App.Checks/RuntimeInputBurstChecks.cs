@@ -25,6 +25,8 @@ internal static class RuntimeInputBurstChecks
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
+            if(RuntimePhysicalInputChecks.MaterialsSameSingletonHeldRequested)
+                RuntimePhysicalInputChecks.RequireMaterialsSameSingletonHeldTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
             RuntimePhysicalInputChecks.ValidateLinkedQtyThirtySelector();
             // The owned path is deliberately separate from the real-instance
             // runtime identity gate. A strict fresh manifest, not an arbitrary
