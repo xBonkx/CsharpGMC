@@ -20,9 +20,9 @@ internal static partial class RuntimeExcelQuantityReviewChecks
     // real workbooks, the actual protected first import, local arithmetic cell
     // input, and the actual repeated comparison with an explicit approval.
     private const string GenuineProvenanceFlag="GMC_INPUT_EXCEL_GENUINE_PROVENANCE_ONLY";
-    private const string GenuineDatabase="GmcSmetaPilot_Test_Dot_ExcelGenuine_20261228G",GenuineDeployment="05196c2aa2bd402ba68f8b5b2cb2fd63";
-    private static readonly Guid GenuineGuid=Guid.Parse("61c8c9ee-d594-475b-b42f-71ea0ccc390d"),GenuineEpoch=Guid.Parse("2114d503-ed28-4784-a7c7-41e0cf4e10b0");
-    private const string GenuineDirectory=@"D:\GMC-S01-Dot-Cache-20261226\excel-genuine-db-20261228G",GenuineSection="S01 QA A1983 actual import";
+    private const string GenuineDatabase="GmcSmetaPilot_Test_Dot_ExcelGenuine_20261228H",GenuineDeployment="28811aeb9ab54453b2f547c011683036";
+    private static readonly Guid GenuineGuid=Guid.Parse("9594835f-ab68-4345-a397-0c36cedd6e47"),GenuineEpoch=Guid.Parse("5ea0643d-1456-434e-9cc9-0bb8c1f4e5d9");
+    private const string GenuineDirectory=@"D:\GMC-S01-Dot-Cache-20261226\excel-genuine-db-20261228H",GenuineSection="S01 QA A1983 actual import";
     private const string InitialPicker="Загрузить строки КП из Excel";
     private sealed record GenuineCatalog(long Id,string Name,string Unit);
     private static int RunGenuineProvenance()
@@ -183,7 +183,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             var originalExtra=(string)localBasis[("p",independent,"extra_json")].Value!;var newExtra=ExcelSourceIdentity.Applied(originalExtra,b.Name,2m);
             Console.WriteLine($"EXCEL_GENUINE_LOCAL_FORMULA journal=2 native_id={local} formula={formula} local_qty=2 original_imported_qty=1 exact_provenance=true");
             int compareStage=0;ExcelExistingUpdatePreviewWindow? preview=null;string? description=null;
-            var compareItem=Menu(t=>t=="Сверить КП со спецификацией Excel…");
+            var compareItem=Menu(t=>t=="Сравнить КП со спецификацией Excel…");
             Drive("actual repeat review retain local arithmetic and append",()=>compareItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),()=>compareStage==3&&Idle()&&History("_scopedUndo").Length==2,()=>
             {
                 if(compareStage==0&&Member(page,"_specificationUpdateOpening") is true&&ChooseExactFile(PickerTitle,repeatFile.Path)){compareStage=1;return;}
