@@ -30,9 +30,9 @@ internal static class RuntimeGuidLetterOpenReadOnlyChecks
     internal static readonly Guid MultiDatabaseId=Guid.Parse("ede6fb20-2452-4dca-ad87-f83178c71ac1");
     private const string MultiArchiveRoot=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidAttachmentMulti-archive";
     internal static bool AttachmentMulti=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_ATTACHMENT_MULTI")=="1";
-    internal const string MixedDatabase="GmcSmetaPilot_Test_Dot_LetterGuidAttachmentMixed_20261226";
-    internal static readonly Guid MixedDatabaseId=Guid.Parse("f633ad90-d804-49e8-8b35-91f9b5f426d4");
-    private const string MixedArchiveRoot=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidAttachmentMixed-archive";
+    internal const string MixedDatabase="GmcSmetaPilot_Test_Dot_LetterGuidAttachmentMixedHistory_20261228";
+    internal static readonly Guid MixedDatabaseId=Guid.Parse("8d7f8f4e-06f9-4a2f-b02a-3861b19929d2");
+    private const string MixedArchiveRoot=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidAttachmentMixed2812c-archive";
     internal static bool AttachmentMixed=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_ATTACHMENT_MIXED")=="1";
     internal static bool ExistingArchiveFixture=>AttachmentReview||AttachmentMulti||AttachmentMixed;
     internal static string SelectedSeedDatabase=>AttachmentMixed?MixedDatabase:AttachmentMulti?MultiDatabase:AttachmentReview?ReviewDatabase:Database;
