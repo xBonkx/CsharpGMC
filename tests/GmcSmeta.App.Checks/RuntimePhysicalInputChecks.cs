@@ -280,6 +280,8 @@ internal static partial class RuntimePhysicalInputChecks
             return RunMaterialsSameThirty(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(MaterialsSameSaleHistoryFlag) is not null)
             return RunMaterialsSameSaleHistory(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(SummarySamePresentQtyFlag)=="1")
+            return RunSummarySamePresentQty(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(SummarySameGroupQtyTwelveFlag)=="1")
             return RunSummarySameGroupQtyTwelve(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(SummarySameGroupQtyFlag)=="1")
