@@ -516,7 +516,15 @@ public sealed class SharedNativeSaleReadbackTests
         Assert.Contains("ReferenceEquals(forecast.Source,OrdinarySaleDisplay)",materialLabel);
         Assert.Contains("ReferenceEquals(input.RawSales?.Target,data)",summary);
         Assert.Contains("record.OrdinarySaleCents=raw?.AmountFor(row)",summary);
-        Assert.Contains("display.MSellText=SumText(amount)",summaryLabel);
-        Assert.Contains("r.MCost, r.MSell, r.WCost, r.WSell",summaryLabel);
+        Assert.Contains("r.MCost, r.MSell, r.WCost, r.WSell, r.Ids.Count==1?r.OrdinarySaleCents:null",summaryLabel);
+        Assert.Contains("row.MSellText = SumText(rawSaleCents ?? mSell)",summaryLabel);
+        Assert.Contains("rawSaleCents.HasValue && wSell==0m ? row.MSellText : SumText(mSell + wSell)",summaryLabel);
+        Assert.Contains("row.MatLegacyMargin = mSell - mCost; row.WorkLegacyMargin = wSell - wCost",summaryLabel);
+        Assert.Contains("SummaryMoneyDisplay.Margin(mCost, mSell)",summaryLabel);
+        Assert.Contains("SummaryMoneyDisplay.Margin(wCost, wSell)",summaryLabel);
+        Assert.DoesNotContain("ApplySummaryRawSaleLabel",summaryLabel);
+        var pending=AppResourceSource.ReadSource("EstimateView.CostSummary.SalePreview.cs");
+        Assert.Contains("SetSummaryAmounts(new(),mCost,mSell,wCost,wSell,kind==\"pos\" && members.Length==1?rawCents:null)",pending);
+        Assert.DoesNotContain("ApplySummaryRawSaleLabel",pending);
     }
 }

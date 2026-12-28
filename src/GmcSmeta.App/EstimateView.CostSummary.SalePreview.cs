@@ -374,9 +374,9 @@ public partial class EstimateView
                 mCost += next.MCost; mSell += next.MSell; wCost += next.WCost; wSell += next.WSell;
                 if (merged) { cost.Add(next.UWcost,false); sell.Add(next.UWsell,false); }
             }
-            var label=SetSummaryAmounts(new(),mCost,mSell,wCost,wSell);
+            var label=SetSummaryAmounts(new(),mCost,mSell,wCost,wSell,kind=="pos" && members.Length==1?rawCents:null);
             if (merged) label.MarkupText=SummaryMarkupText(cost.Value,sell.Value);
-            return ApplySummaryRawSaleLabel(label,kind=="pos" && members.Length==1?rawCents:null,wSell);
+            return label;
         }
         catch (OverflowException) { return null; }
     }

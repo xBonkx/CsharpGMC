@@ -69,6 +69,37 @@ internal static class SummaryRowSequenceChecks
         Require(EstimateView.PreparedSummaryMoneyLabel(Leaf(first,1),money,highA.Amount)?.MSellText==Text(2.68m) &&
             EstimateView.PreparedSummaryMoneyLabel(first.Rows.Single(r=>r.IsSystemHeader),money,lowA.Amount)?.MSellText==Text(5.36m),
             "The same leaf formatter must not overwrite a group.");
+
+        // Even when the raw leaf differs by a kopeck, a nonzero work subtotal
+        // retains the canonical combined sale and both exact legacy margins.
+        var withWork=a with {MCost=1.22m,WCost=0.25m,WSell=1.23m};
+        var combined=data with {Rows=[withWork,b]};
+        var combinedPublication=new OrdinarySalePublication<CostSummaryRow>(combined,cursor,[(withWork,lowA),(b,lowB)]);
+        var combinedFrame=EstimateView.BuildSummaryProjection(Input(combined,new(combined,combined,cursor,combinedPublication)),default);
+        var leaf=Leaf(combinedFrame,1);
+        var combinedMoney=new Dictionary<long,CostSummaryRow>{{1,withWork},{2,b}};
+        var pending=EstimateView.PreparedSummaryMoneyLabel(leaf,combinedMoney,lowA.Amount);
+        foreach(var label in new[]{leaf,pending})
+            Require(label is not null && label.MSellText==Text(2.67m) && label.TotalSellText==Text(3.91m) &&
+                label.MatLegacyMargin==1.46m && label.WorkLegacyMargin==0.98m &&
+                (label.MatMarginText,label.MatMarginNeg)==(SummaryMoneyDisplay.Margin(1.22m,2.68m).Text,false) &&
+                label.WorkMarginText==Text(0.98m),
+                "Only the raw material label changes; work, combined sale, and canonical margins remain exact.");
+        Require(combinedFrame.MSell==5.36m && combinedFrame.WSell==1.23m,
+            "The complete total must not incorporate raw display cents.");
+        var noRaw=EstimateView.PreparedSummaryMoneyLabel(leaf,combinedMoney);
+        Require(noRaw?.MSellText==Text(2.68m) && noRaw.TotalSellText==Text(3.91m),"Absent raw proof uses the canonical formatter.");
+        var zero=EstimateView.PreparedSummaryMoneyLabel(Leaf(first,1),money,0m);
+        var negative=EstimateView.PreparedSummaryMoneyLabel(Leaf(first,1),money,-0.01m);
+        Require(zero?.MSellText=="" && zero.TotalSellText=="" &&
+            negative?.MSellText==Text(-0.01m) && negative.TotalSellText==negative.MSellText,
+            "Raw zero remains blank, negative cents retain their sign, and an empty work subtotal shares the label.");
+        var merged=new Row {Kind="pos",PositionId=0,MemberIds=[1,2]};
+        var mergedLabel=EstimateView.PreparedSummaryMoneyLabel(merged,combinedMoney,lowA.Amount);
+        Require(mergedLabel?.MSellText==Text(5.36m) && mergedLabel.TotalSellText==Text(6.59m) &&
+            EstimateView.PreparedSummaryMoneyLabel(new Row {Kind="extra",IsTransport=true,MemberIds=[1]},money,lowA.Amount) is null,
+            "A merged selector never inherits one leaf's raw cents; transport is not a leaf.");
+        Console.WriteLine("SUMMARY_RAW_LEAF shared_format=true mixed_work_canonical=true zero_negative=true merged_transport=true");
     }
 
     private static void CheckAggregateLabelPublication()

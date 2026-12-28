@@ -28,7 +28,7 @@ public partial class EstimateView
         var workSell = SummaryMoneyDisplay.Unit(r.UWsell, r.UWsellDiff, isPrice: false,
             markMissing: kinds.Contains("nowsell") && r.NowSell);
         var qty = NumberText.QtyText(r.Qty);
-        var display=SetSummaryAmounts(new SummaryRow
+        return SetSummaryAmounts(new SummaryRow
         {
             Kind = "pos", IsOdd = odd, IsIndented = indented,
             SystemId = r.SystemId,
@@ -59,20 +59,7 @@ public partial class EstimateView
             PriceMark = price.Marked,
             WorkCostMark = workCost.Marked,
             WorkSellMark = workSell.Marked,
-        }, r.MCost, r.MSell, r.WCost, r.WSell);
-        return ApplySummaryRawSaleLabel(display,r.Ids.Count==1?r.OrdinarySaleCents:null,r.WSell);
-    }
-
-    // The one leaf formatter for actual and pending raw cents. Never change
-    // canonical MSell, group/margin/contract calculations or editor originals.
-    private static SummaryRow ApplySummaryRawSaleLabel(SummaryRow display,decimal? cents,decimal workSell)
-    {
-        if(cents is decimal amount)
-        {
-            display.MSellText=SumText(amount);
-            if(workSell==0m)display.TotalSellText=display.MSellText;
-        }
-        return display;
+        }, r.MCost, r.MSell, r.WCost, r.WSell, r.Ids.Count==1?r.OrdinarySaleCents:null);
     }
 
     /// <summary>Шапка системы / поставщика: суммы группы и цены, вписываемые во все строки.</summary>
@@ -127,11 +114,16 @@ public partial class EstimateView
         row.NowSell = amounts.NowSell;
         return SetSummaryAmounts(row,amounts.MaterialCost,amounts.MaterialSell,amounts.WorkCost,amounts.WorkSell);
     }
-    private static SummaryRow SetSummaryAmounts(SummaryRow row, decimal mCost, decimal mSell, decimal wCost, decimal wSell)
+    // The same formatter consumes the exact raw leaf cents for confirmed and
+    // pending rows. Do not first format the text that raw cents would replace.
+    // Canonical money, group/margin/contract arithmetic and editor originals are unchanged.
+    private static SummaryRow SetSummaryAmounts(SummaryRow row, decimal mCost, decimal mSell, decimal wCost, decimal wSell,
+        decimal? rawSaleCents=null)
     {
-        row.MCostText = SumText(mCost); row.MSellText = SumText(mSell);
+        row.MCostText = SumText(mCost); row.MSellText = SumText(rawSaleCents ?? mSell);
         row.WCostText = SumText(wCost); row.WSellText = SumText(wSell);
-        row.TotalCostText = SumText(mCost + wCost); row.TotalSellText = SumText(mSell + wSell);
+        row.TotalCostText = SumText(mCost + wCost);
+        row.TotalSellText = rawSaleCents.HasValue && wSell==0m ? row.MSellText : SumText(mSell + wSell);
         row.MatLegacyMargin = mSell - mCost; row.WorkLegacyMargin = wSell - wCost;
         (row.MatMarginText, row.MatMarginNeg) = SummaryMoneyDisplay.Margin(mCost, mSell);
         (row.WorkMarginText, row.WorkMarginNeg) = SummaryMoneyDisplay.Margin(wCost, wSell);
