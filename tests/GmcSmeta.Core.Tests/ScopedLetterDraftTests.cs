@@ -558,7 +558,7 @@ public sealed class ScopedLetterDraftTests
         history.Accept(initial,a,0);
         var next=a.Basis.Document();next.Body=mode=="large before serialization"?new string('x',16*1024):
             mode=="escape-expanded"?new string('\n',8*1024):"changed body";
-        if(mode=="combined"){next.Greeting="another field";next.UseScan=!next.UseScan;}
+        if(mode=="combined"){next.Greeting="another field";next.Object="unretained display caption";}
         var command=SqlServerLetters.DraftCommand.Create(a.Basis,next,Guid.NewGuid(),session)!;
         var b=ConfirmHeaderCommand(command,a.Basis,JsonSerializer.Serialize(next,LettersRules.Json),10);
         history.Accept(a.Basis,b,0);
@@ -572,6 +572,7 @@ public sealed class ScopedLetterDraftTests
     [InlineData("combined")]
     [InlineData("auto")]
     [InlineData("date and subject")]
+    [InlineData("date and scan")]
     public void MixedOrAllocatedNumberingSaveStillHasOnlyItsOneExactOwnInverse(string mode)
     {
         var initial=ManualNumberingHistoryBasis();var session=Guid.NewGuid();var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
@@ -581,6 +582,7 @@ public sealed class ScopedLetterDraftTests
         var next=a.Basis.Document();next.Date="02.01.2027";
         if(mode=="combined")next.Number="manual-02";
         else if(mode=="auto"){next.NumberAuto=true;next.Number="02.01-01";}
+        else if(mode=="date and scan")next.UseScan=!next.UseScan;
         else next.Subject="also a different literal";
         var command=SqlServerLetters.DraftCommand.Create(a.Basis,next,Guid.NewGuid(),session)!;
         Assert.Equal(mode=="auto",command.RequiresNumberAllocation);
@@ -614,9 +616,9 @@ public sealed class ScopedLetterDraftTests
         Assert.Throws<SqlWriteDependencyException>(()=>history.Accept(a.Basis,b with {HistoryId=9},0));
         Assert.Throws<SqlWriteDependencyException>(()=>history.Accept(a.Basis,b,-1));
         Assert.Same(a,history.LastAccepted);
-        // A mixed save including scan mode (outside the literal set) has only
+        // A mixed save including the unretained display caption has only
         // the prior one-slot behavior. No arbitrary payload chain is inferred.
-        next=a.Basis.Document();next.Subject="mixed header";next.Body="mixed body";next.UseScan=!next.UseScan;
+        next=a.Basis.Document();next.Subject="mixed header";next.Body="mixed body";next.Object="unretained display caption";
         raw=JsonSerializer.Serialize(next,LettersRules.Json);
         own=SqlServerLetters.DraftCommand.Create(a.Basis,next,Guid.NewGuid(),session)!;
         b=ConfirmHeaderCommand(own,a.Basis,raw,10);
@@ -810,7 +812,45 @@ public sealed class ScopedLetterDraftTests
     }
 
     [Theory]
-    [InlineData("scan")] // unadmitted raw member
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MixedScanFlagAndOrdinaryFieldsRetainExactOwnHistory(bool file)
+    {
+        var initial=ManualNumberingHistoryBasis();var current=initial;var session=Guid.NewGuid();long id=8;
+        var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
+        var immutable=initial.Document().Files.Select(f=>(f.Id,f.Title,f.Path,f.Sha256,f.Kind,f.Pages)).ToArray();
+        void Apply(SqlServerLetters.DraftCommand command,string raw,int direction,bool fileChange=false)
+        {
+            var desired=JsonSerializer.Deserialize<LetterDocument>(raw,LettersRules.Json)!;
+            Assert.False(command.RequiresNumberAllocation);Assert.Equal(fileChange?3:2,command.Intent.Changes.Count);
+            Assert.Contains(command.Intent.Changes,c=>c.Target.Field=="payload_digest"&&c.Expected.MatchesNative(current.Digest)&&c.Desired.MatchesNative(Hash(raw)));
+            if(fileChange)
+            {
+                var change=Assert.Single(command.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.LetterFile));
+                Assert.Equal(new SqlWriteTarget(SqlWriteEntity.LetterFile,immutable[1].Id,"included"),change.Target);
+                Assert.True(change.Expected.MatchesNative(current.Document().Files[1].Included)&&change.Desired.MatchesNative(desired.Files[1].Included));
+            }
+            var confirmed=ConfirmHeaderCommand(command,current,raw,++id);
+            history.Accept(current,confirmed,direction);current=confirmed.Basis;
+            Assert.Equal(desired.UseScan,current.Document().UseScan);
+            Assert.Equal(immutable,current.Document().Files.Select(f=>(f.Id,f.Title,f.Path,f.Sha256,f.Kind,f.Pages)));
+            Assert.Empty(current.Document().Releases);Assert.Null(current.Document().Sent);
+        }
+        string Save(Action<LetterDocument> edit,bool fileChange=false)
+        {var doc=current.Document();edit(doc);var raw=JsonSerializer.Serialize(doc,LettersRules.Json);Apply(SqlServerLetters.DraftCommand.Create(current,doc,Guid.NewGuid(),session)!,raw,0,fileChange);return raw;}
+        void Move(bool undo,string raw,bool fileChange=false)=>Apply(Assert.IsType<SqlServerLetters.DraftCommand>(history.CreateInverse(current,undo,Guid.NewGuid())),raw,undo?-1:1,fileChange);
+        var a=Save(d=>d.Subject="first header");
+        var b=Save(d=>{d.UseScan=!d.UseScan;d.Greeting="new scan-mode greeting";if(file)d.Files[1].Included=!d.Files[1].Included;},file);
+        var c=Save(d=>d.Signer="third header");
+        Move(true,b);Move(true,a,file);Move(true,initial.Raw);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+        Move(false,a);Move(false,b,file);Move(false,c);Assert.True(history.CanUndo);Assert.False(history.CanRedo);
+        Move(true,b);Move(true,a,file);Move(true,initial.Raw);
+        Assert.Equal(initial.Raw,current.Raw);Assert.Equal(initial.Key.Revision+12,current.Key.Revision);
+        Assert.Equal(initial.History.Count+12,current.History.Count);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+    }
+
+    [Theory]
+    [InlineData("caption")] // unretained raw member
     [InlineData("large collection")] // unchanged retention bound
     [InlineData("aggregate")] // encoded header and file total exceeds one shared budget
     public void UnprovedOrOversizedAttachmentEditKeepsOnlyExistingOneExactInverse(string mode)
@@ -830,7 +870,7 @@ public sealed class ScopedLetterDraftTests
         var one=ConfirmHeaderCommand(SqlServerLetters.DraftCommand.Create(basis,doc,Guid.NewGuid(),session)!,basis,JsonSerializer.Serialize(doc,LettersRules.Json),9);
         history.Accept(basis,one,0);
         var next=one.Basis.Document();next.Files[1].Included=!next.Files[1].Included;
-        if(mode=="scan")next.UseScan=!next.UseScan;
+        if(mode=="caption")next.Object="unretained display caption";
         if(mode=="aggregate")
         {
             next.Body=new string('\u0001',2600);

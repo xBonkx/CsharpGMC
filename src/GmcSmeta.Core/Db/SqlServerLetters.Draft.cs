@@ -254,7 +254,12 @@ public sealed partial class SqlServerLetters
                     if(old.Number==next.Number)Consider(nameof(LetterDocument.Date),old.Date,next.Date);
                     if(old.Date==next.Date)Consider(nameof(LetterDocument.Number),old.Number,next.Number);
                 }
-                return PayloadDelta.Capture(before.Raw,desired,fields,PayloadChange,
+                // Scan mode is an already admitted draft flag, not a file
+                // selection, release or sending right. Mixed numbering stays
+                // on the prior single-step route even if this flag differs.
+                (bool Before,bool After)? scan=!numberingChanged && old.UseScan!=next.UseScan
+                    ?(old.UseScan,next.UseScan):null;
+                return PayloadDelta.Capture(before.Raw,desired,fields,PayloadChange,scan,
                     fileMetadata is null?null:old.Files,fileMetadata is null?null:next.Files);
             });
         }
@@ -388,17 +393,20 @@ public sealed partial class SqlServerLetters
             private const int MaxRetainedLiteralChars=16*1024;
             internal static PayloadDelta? Capture(string beforeRaw,string afterRaw,
                 IReadOnlyList<(string Field,string Original,string Changed)> fields,SqlWriteChange proof,
-                IReadOnlyList<LetterAttachment>? oldFiles,IReadOnlyList<LetterAttachment>? nextFiles)
+                (bool Before,bool After)? scan,IReadOnlyList<LetterAttachment>? oldFiles,IReadOnlyList<LetterAttachment>? nextFiles)
             {
                 bool files=oldFiles is not null;
-                if(fields.Count==0 && !files)return null;
+                if(fields.Count==0 && !files && scan is null)return null;
                 // Keep the existing single Subject/Recipient/manual-number capability;
                 // all mixed header or file saves share one retention budget.
-                bool bounded=files || fields.Count>1 || fields[0].Field is nameof(LetterDocument.Body) or
+                bool bounded=files || scan is not null || fields.Count>1 || fields[0].Field is nameof(LetterDocument.Body) or
                     nameof(LetterDocument.Sender) or nameof(LetterDocument.Greeting) or nameof(LetterDocument.Signer);
                 if(bounded && fields.Sum(f=>(long)f.Original.Length+f.Changed.Length)>MaxRetainedLiteralChars)return null;
                 var members=fields.Select(f=>new EncodedMember(f.Field,JsonSerializer.Serialize(f.Original,LettersRules.Json),
                     JsonSerializer.Serialize(f.Changed,LettersRules.Json),JsonValueKind.String)).ToList();
+                if(scan is {} flag)
+                    members.Add(new(nameof(LetterDocument.UseScan),flag.Before?"true":"false",flag.After?"true":"false",
+                        flag.Before?JsonValueKind.True:JsonValueKind.False));
                 if(oldFiles is not null)
                 {
                     // The already admitted file delta proves immutable membership,

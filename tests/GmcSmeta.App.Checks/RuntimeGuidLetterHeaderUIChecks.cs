@@ -6,6 +6,8 @@ using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -33,8 +35,8 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     private static readonly Guid BodyDatabaseId=Guid.Parse("692fbb0b-e41f-4454-93f3-9092569e2426");
     private const string ThreeDatabase="GmcSmetaPilot_Test_Dot_LetterGuidThree_20261226";
     private static readonly Guid ThreeDatabaseId=Guid.Parse("4b87a973-6bf6-4316-85ec-ee548ffe8392");
-    private const string HeaderFieldsDatabase="GmcSmetaPilot_Test_Dot_LetterGuidHeaderFields_20261226";
-    private static readonly Guid HeaderFieldsDatabaseId=Guid.Parse("aad996da-1f9e-48af-853d-4ffbf665b722");
+    private const string HeaderFieldsDatabase="GmcSmetaPilot_Test_Dot_LetterGuidScanHistory_20261228";
+    private static readonly Guid HeaderFieldsDatabaseId=Guid.Parse("9b81c8df-26dc-4df0-ba38-1242af39ed76");
     internal static bool HeaderFieldsHistory=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_HEADER_FIELDS_HISTORY")=="1";
     internal static bool ThreeHistory=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_THREE_HISTORY")=="1";
     internal static bool BodyHistory=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_BODY_HISTORY")=="1";
@@ -60,7 +62,7 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     private const string MixedAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidMixed-noarchive";
     private const string BodyAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidBody-noarchive";
     private const string ThreeAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidThree-noarchive";
-    private const string HeaderFieldsAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidHeaderFields-noarchive";
+    private const string HeaderFieldsAbsentArchive=@"D:\GMC-S01-Dot-Cache-20261226\letter-scan-history-fixture-2812e\archive-not-created";
     private static readonly Guid LetterId=Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9100");
     private static readonly Guid[] Files=[Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9101"),
         Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9102"),Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9103")];
@@ -378,7 +380,8 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                 {
                     var expected=FromRaw(raw);
                     Need(Named<TextBox>(editor,"GreetingBox").Text==expected.Greeting&&Named<TextBox>(editor,"SignerBox").Text==expected.Signer&&
-                        Named<TextBox>(editor,"SenderBox").Text==expected.Sender&&Json(editor.DraftInput())==raw&&
+                        Named<TextBox>(editor,"SenderBox").Text==expected.Sender&&Named<CheckBox>(editor,"ScanMode").IsChecked==expected.UseScan&&
+                        Json(editor.DraftInput())==raw&&
                         ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false)==company,
                         "actual confirmed ordinary header/current owner was not exact");
                 }
@@ -389,7 +392,13 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                     ActionCheck(editor,label,Named<Button>(editor,"SaveButton"),raw,false,false,true,false);CheckOrdinary(raw);return raw;
                 }
                 string subjectRaw=SaveField("ordinary_subject","SubjectBox","S01 ordinary subject",d=>d.Subject="S01 ordinary subject");
-                string greetingRaw=SaveField("ordinary_greeting","GreetingBox","S01 ordinary greeting",d=>d.Greeting="S01 ordinary greeting");
+                var scanGreeting=basis.Document();scanGreeting.Greeting="S01 ordinary greeting";scanGreeting.UseScan=!scanGreeting.UseScan;
+                string greetingRaw=Json(scanGreeting);TextInput(Named<TextBox>(editor,"GreetingBox"),scanGreeting.Greeting);
+                var scan=Named<CheckBox>(editor,"ScanMode");Need(scan.IsEnabled&&scan.IsVisible,"actual scan-mode checkbox unavailable");
+                ((IToggleProvider)new CheckBoxAutomationPeer(scan).GetPattern(PatternInterface.Toggle)!).Toggle();
+                Program.PumpUntil(()=>scan.IsChecked==scanGreeting.UseScan,"actual scan-mode toggle");
+                Need(Json(editor.DraftInput())==greetingRaw&&known.SetEquals(JournalIds(cs,lease.Nonce)),"actual checkbox/header proposal wrote before Save or changed another member");
+                ActionCheck(editor,"ordinary_greeting_scan",Named<Button>(editor,"SaveButton"),greetingRaw,false,false,true,false);CheckOrdinary(greetingRaw);
                 string signerRaw=SaveField("ordinary_signer","SignerBox","S01 ordinary signer",d=>d.Signer="S01 ordinary signer");
                 void Move(string label,bool undo,string raw,bool canUndo,bool canRedo)
                 {ActionCheck(editor,label,undo?Undo(editor):Redo(editor),raw,undo,false,canUndo,canRedo);CheckOrdinary(raw);}
@@ -406,7 +415,7 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                 Need(operations==12&&known.Count==12&&basis.Key.Revision==13&&basis.History.Count==13&&basis.Raw==initialRaw&&sessions.Count==1&&
                     known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor))&&
                     ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false)==company&&!Directory.Exists(absentArchive),"exact ordinary literal chain native restore failed");
-                Console.WriteLine("GUID_LETTER_HEADER_FIELDS_HISTORY_RESULT subject_greeting_signer=true operations=12 history=13 own_sessions=1 exact_restore=true unchanged_company_owner_contract_agreement=true external_file_or_mail=false");
+                Console.WriteLine("GUID_LETTER_HEADER_FIELDS_HISTORY_RESULT subject_greeting_signer=true actual_scan_mode=true operations=12 history=13 own_sessions=1 exact_restore=true unchanged_company_owner_contract_agreement=true external_file_or_mail=false");
                 return 0;
             }
             if(companyMode)
