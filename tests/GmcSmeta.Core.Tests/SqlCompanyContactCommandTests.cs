@@ -66,6 +66,39 @@ public sealed class SqlCompanyContactCommandTests
     }
 
     [Fact]
+    public void RedoIsNewOwnInverseAndKeepsIndependentContactAndExactLegalOwner()
+    {
+        var before=Row(phone:null,email:"before",logo:[1,2,3]);
+        var forward=Assert.IsType<SqlCompanyContactCommand>(
+            SqlCompanyContactCommand.FromEditor(Source(before),"new phone","before",Guid.NewGuid(),session));
+        var after=forward.ExpectedResult(before with {Email="peer one"});
+        var undo=forward.Inverse(session,Confirm(forward),Source(after));
+        var restored=undo.ExpectedResult(after with {Email="peer two"});
+        Assert.Null(restored.Phone);
+        Assert.Equal("peer two",restored.Email);
+        var receipt=Confirm(undo);
+        var redo=undo.Inverse(session,receipt,Source(restored));
+        Assert.Equal(forward.Intent.AtomicGroupId,redo.Intent.AtomicGroupId);
+        Assert.NotEqual(forward.Intent.OperationId,redo.Intent.OperationId);
+        Assert.NotEqual(undo.Intent.OperationId,redo.Intent.OperationId);
+        Assert.Equal(session,redo.Intent.ClientSessionId);
+        var changed=Assert.Single(redo.Intent.Changes);
+        Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Company,42,"phone"),changed.Target);
+        Assert.Null(changed.Expected.Value);
+        Assert.Equal("new phone",changed.Desired.Value);
+        var again=redo.ExpectedResult(restored with {Email="peer three"});
+        Assert.Equal("peer three",again.Email);
+        Assert.Equal("new phone",again.Phone);
+        Assert.Equal(before.OwnerDigest,again.OwnerDigest);
+        Assert.Throws<InvalidOperationException>(()=>undo.Inverse(Guid.NewGuid(),receipt,Source(restored)));
+        Assert.Throws<InvalidOperationException>(()=>undo.Inverse(session,Confirm(forward),Source(restored)));
+        Assert.Throws<SqlWriteDependencyException>(()=>undo.Inverse(session,receipt,Source(restored with {Phone="foreign"})));
+        Assert.Throws<SqlWriteDependencyException>(()=>undo.Inverse(session,receipt,Source(Row(phone:null,logo:[1,2,4]))));
+        Assert.Throws<SqlWriteDependencyException>(()=>undo.Inverse(session,receipt,Source(Row(phone:null,legal:"changed",logo:[1,2,3]))));
+        Assert.Throws<SqlWriteDependencyException>(()=>undo.Inverse(session,receipt,Source(restored) with {Nonce=Guid.NewGuid().ToString("N")}));
+    }
+
+    [Fact]
     public void ExactNativeVatLegalTextAndLogoAreIndependentOfDisplayOrContactFields()
     {
         var before=Row(phone:null,email:null,logo:[1,2,3]);

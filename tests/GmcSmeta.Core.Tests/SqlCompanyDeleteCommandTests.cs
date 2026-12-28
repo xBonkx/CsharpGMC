@@ -70,7 +70,11 @@ public sealed class SqlCompanyDeleteCommandTests
         Assert.Contains("ConfirmCompanyDeletion(item)",ui);
         Assert.Contains("!ReferenceEquals(current.Item,basis.Item)",ui);
         Assert.Contains("matches=!fresh.Rows.Any(x=>x.Id==deletion.Original.Item.Id)",ui);
-        Assert.Contains("_contactUndo=matches&&!pending.Undo&&pending.Command is not null?pending:null",ui);
+        Assert.Contains("var own=matches&&pending.Command is not null?pending:null;",ui);
+        Assert.Contains("_contactUndo=pending.Undo?null:own;",ui);
+        Assert.Contains("_contactRedo=pending.Undo?own:null;",ui);
+        Assert.Contains("if(undo&&redo || delete&&history) return;",ui);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed(_contactSession,own.Intent,ack) && command.Matches(basis!)",ui);
         var install=File.ReadAllText(Path.Combine(db,"SqlRuntimeInstaller.cs"));
         Assert.Contains("SqlCompanyDeleteCommand.EnsureRequiredRanges(conn,tx,contactShapeProven:true)",install);
         Assert.Contains("kind!=SqlCompanyDeleteCommand.FixtureKind || companyDeleteReady",install);

@@ -11,7 +11,7 @@ public sealed partial class CompanyWindow
     private readonly OrderedWriteGate _contactOrder=new();
     private bool _contactCapability,_createCapability,_deleteCapability,_metadataCapability,_creatingCompany;
     private Button? _newCompanyButton,_deleteCompanyButton,_chooseCompanyLogo,_clearCompanyLogo;
-    private Button? _contactSave,_contactUndoButton,_contactRefresh;
+    private Button? _contactSave,_contactUndoButton,_contactRedoButton,_contactRefresh;
     private TextBlock? _contactHint;
     private sealed record ContactAttempt(ISqlWriteAdapter Adapter,SqlWriteIntent Intent,SqlWriteFeedCursor Cursor,
         bool Undo,SqlWriteExecutionResult? Ack=null)
@@ -21,7 +21,7 @@ public sealed partial class CompanyWindow
         internal SqlCompanyDeleteCommand? Deletion=>Adapter as SqlCompanyDeleteCommand;
         internal SqlCompanyMetadataCommand? Metadata=>Adapter as SqlCompanyMetadataCommand;
     }
-    private ContactAttempt? _pendingContact,_contactUndo;
+    private ContactAttempt? _pendingContact,_contactUndo,_contactRedo;
 
     private StackPanel OwnedContactFooter(Button save,Button refresh,Button close,TextBlock hint)
     {
@@ -29,8 +29,9 @@ public sealed partial class CompanyWindow
         _contactRefresh=refresh;
         _contactHint=hint;
         _contactUndoButton=WorkspaceWindowUi.Button("Отменить правку контактов",async (_,_)=>await SaveOwnedContactsAsync(true));
-        save.IsEnabled=_contactUndoButton.IsEnabled=false;
-        return WorkspaceWindowUi.Buttons(save,_contactUndoButton,refresh,close);
+        _contactRedoButton=WorkspaceWindowUi.Button("Вернуть правку контактов",async (_,_)=>await SaveOwnedContactsAsync(false,redo:true));
+        save.IsEnabled=_contactUndoButton.IsEnabled=_contactRedoButton.IsEnabled=false;
+        return WorkspaceWindowUi.Buttons(save,_contactUndoButton,_contactRedoButton,refresh,close);
     }
 
     private SqlCompanyContactCommand.Basis? SelectedContactBasis()=>!_contactCapability?null:SelectedCompanyBasis();
@@ -65,7 +66,7 @@ public sealed partial class CompanyWindow
 
     private void UpdateContactActions()
     {
-        if(_contactSave is null || _contactUndoButton is null || _contactRefresh is null || _contactHint is null ||
+        if(_contactSave is null || _contactUndoButton is null || _contactRedoButton is null || _contactRefresh is null || _contactHint is null ||
             !_fields.TryGetValue("Phone",out var phone) || !_fields.TryGetValue("Email",out var email)) return;
         var basis=SelectedContactBasis();
         var editable=basis is not null;
@@ -78,7 +79,11 @@ public sealed partial class CompanyWindow
         if(_chooseCompanyLogo is not null) _chooseCompanyLogo.IsEnabled=creating||metadata;
         if(_clearCompanyLogo is not null) _clearCompanyLogo.IsEnabled=CanClearLogo();
         _contactSave.IsEnabled=(editable||creating||metadata) && _dirty;
-        _contactUndoButton.IsEnabled=editable && !_dirty && _contactUndo is { Ack: not null, Command: { } own } && own.Matches(basis!);
+        bool CanApplyHistory(ContactAttempt? own)=>editable && !_dirty &&
+            own is { Ack: { } ack, Command: { } command } &&
+            SqlWriteReceipt.IsConfirmed(_contactSession,own.Intent,ack) && command.Matches(basis!);
+        _contactUndoButton.IsEnabled=CanApplyHistory(_contactUndo);
+        _contactRedoButton.IsEnabled=CanApplyHistory(_contactRedo);
         _list.IsEnabled=_pendingContact is null;
         _contactRefresh.Content=_pendingContact is null?"Обновить":"Сверить запись…";
         _contactHint.Text=_pendingContact is not null
@@ -89,21 +94,23 @@ public sealed partial class CompanyWindow
             : "Только просмотр: точный исходный снимок контактов недоступен.";
     }
 
-    private async Task SaveOwnedContactsAsync(bool undo,bool delete=false)
+    private async Task SaveOwnedContactsAsync(bool undo,bool delete=false,bool redo=false)
     {
+        var history=undo||redo;
+        if(undo&&redo || delete&&history) return;
         using var operation=_operation.TryEnter(this);
         if(operation is null || _closed || _ownedCompanies is not { } owned ||
             !OwnedCompanyOwnerCurrent(owned) || _companiesCursor is not { } cursor) return;
-        var metadataBasis=!undo&&!delete?SelectedMetadataBasis():null;
+        var metadataBasis=!history&&!delete?SelectedMetadataBasis():null;
         var basis=delete?SelectedDeletionBasis():metadataBasis??SelectedContactBasis();
-        var creating=!undo && !delete && CanEditNewCompany();
+        var creating=!history && !delete && CanEditNewCompany();
         if(!creating && basis is null) return;
         try
         {
             ContactAttempt attempt;
             if(delete)
             {
-                if(undo || basis is null || _list.SelectedItem is not SqlServerWorkspaceNavigation.CompanyEntry item ||
+                if(history || basis is null || _list.SelectedItem is not SqlServerWorkspaceNavigation.CompanyEntry item ||
                     !ConfirmCompanyDeletion(item)) return;
                 // The explicit dialog may pump events. Check the same native
                 // row and cursor again before submitting the irreversible write.
@@ -155,12 +162,15 @@ public sealed partial class CompanyWindow
             }
             else
             {
-                if(!undo && (_fields["Phone"].Text.Length>255 || _fields["Email"].Text.Length>255))
+                if(!history && (_fields["Phone"].Text.Length>255 || _fields["Email"].Text.Length>255))
                     throw new ArgumentException("Контакт не должен превышать 255 символов.");
                 SqlCompanyContactCommand? command;
-                if(undo)
+                if(history)
                 {
-                    if(_dirty || _contactUndo is not { Ack: { } ack,Command: { } own }) return;
+                    var previous=undo?_contactUndo:_contactRedo;
+                    if(_dirty || previous is not { Ack: { } ack,Command: { } own }) return;
+                    // Redo is precisely the inverse of the last own confirmed
+                    // Undo, never a replay of the original operation.
                     command=own.Inverse(_contactSession,ack,basis!);
                 }
                 else
@@ -200,7 +210,7 @@ public sealed partial class CompanyWindow
             if(refusal is not null)
             {
                 _dirty=false;
-                _contactUndo=null;
+                _contactUndo=_contactRedo=null;
                 await LoadOwnedCompaniesAsync(owned,default);
                 if(!_closed) WorkspaceWindowUi.Error(this,new SqlWriteDependencyException(refusal),"Контакты организации");
                 return;
@@ -224,7 +234,7 @@ public sealed partial class CompanyWindow
         if(SqlWriteReceipt.IsConfirmedNonApplication(_contactSession,pending.Intent,ack,journalOnly:true))
         {
             _pendingContact=null;
-            _contactUndo=null;
+            _contactUndo=_contactRedo=null;
             _dirty=false;
             await LoadOwnedCompaniesAsync(owned,token);
             if(!_closed) WorkspaceWindowUi.Error(this,new SqlWriteDependencyException("Запись не выполнена. Данные обновлены."),"Контакты организации");
@@ -269,7 +279,9 @@ public sealed partial class CompanyWindow
             !ReferenceEquals(_companies,fresh.Rows) || !ReferenceEquals(_companiesCursor,fresh.Cursor))
             throw new SqlWriteDependencyException("Запись подтверждена SQL; список ещё не сверен.");
         _pendingContact=null;
-        _contactUndo=matches&&!pending.Undo&&pending.Command is not null?pending:null;
+        var own=matches&&pending.Command is not null?pending:null;
+        _contactUndo=pending.Undo?null:own;
+        _contactRedo=pending.Undo?own:null;
         if(!matches) throw new SqlWriteDependencyException("Запись подтверждена журналом, но текущие данные организации уже отличаются.");
     }
 }

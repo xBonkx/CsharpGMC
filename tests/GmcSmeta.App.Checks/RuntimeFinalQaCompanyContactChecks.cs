@@ -270,9 +270,9 @@ internal static class RuntimeFinalQaCompanyContactChecks
                 menu.Items.OfType<MenuItem>().Any(item=>ReferenceEquals(item,entry)),"actual company contact menu unavailable");
 
             var phase=0;CompanyWindow? owner=null;
-            SqlWriteIntent? forward=null,inverse=null;
+            SqlWriteIntent? forward=null,inverse=null,redoIntent=null,restoreIntent=null;
             Guid session=Guid.Empty;
-            Frame? postForward=null,postUndo=null;
+            Frame? postForward=null,postUndo=null,postRedo=null,postRestore=null;
             using var watchdog=new System.Threading.Timer(_=>
             {
                 Console.Error.WriteLine("FINAL_QA_COMPANY_CONTACT timeout; inspect consumed fixture, never replay");
@@ -303,7 +303,7 @@ internal static class RuntimeFinalQaCompanyContactChecks
                         ReferenceEquals(selected,rows.Single(r=>r.Id==CompanyId)) &&
                         F<long>(dialog,"_editingId")==CompanyId,"actual company selection lost");
                     var fields=F<Dictionary<string,TextBox>>(dialog,"_fields");
-                    var save=F<Button>(dialog,"_contactSave");var undo=F<Button>(dialog,"_contactUndoButton");
+                    var save=F<Button>(dialog,"_contactSave");var undo=F<Button>(dialog,"_contactUndoButton");var redo=F<Button>(dialog,"_contactRedoButton");
                     Need(!fields["Phone"].IsReadOnly&&!fields["Email"].IsReadOnly&&
                         fields.Where(p=>p.Key!="Phone"&&p.Key!="Email").All(p=>p.Value.IsReadOnly)&&
                         !F<Button>(dialog,"_deleteCompanyButton").IsEnabled&&
@@ -314,7 +314,7 @@ internal static class RuntimeFinalQaCompanyContactChecks
                     Need(fields["Phone"].Text==original.Phone,"unchanged phone differs");
                     if(phase==1)
                     {
-                        Need(!undo.IsEnabled&&fields["Email"].Text==original.Email,"unexpected clean contact/Undo state");
+                        Need(!undo.IsEnabled&&!redo.IsEnabled&&fields["Email"].Text==original.Email,"unexpected clean contact history state");
                         // The attempt marker covers the only potential writes.
                         using(var marker=new FileStream(markerPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
                         {
@@ -322,7 +322,7 @@ internal static class RuntimeFinalQaCompanyContactChecks
                             marker.Write(bytes);marker.Flush(true);
                         }
                         fields["Email"].Text=sentinel;
-                        Need(F<bool>(dialog,"_dirty")&&save.IsEnabled&&!undo.IsEnabled,"actual email edit did not admit Save");
+                        Need(F<bool>(dialog,"_dirty")&&save.IsEnabled&&!undo.IsEnabled&&!redo.IsEnabled,"actual email edit did not admit Save");
                         phase=2;Click(save);
                         var attempt=F<object?>(dialog,"_pendingContact")??F<object?>(dialog,"_contactUndo");
                         Need(attempt is not null,"actual forward pending or confirmed attempt absent; never replay");
@@ -332,7 +332,7 @@ internal static class RuntimeFinalQaCompanyContactChecks
                     }
                     if(phase==2)
                     {
-                        Need(undo.IsEnabled && fields["Email"].Text==sentinel && SameRows(rows,changed),
+                        Need(undo.IsEnabled && !redo.IsEnabled && fields["Email"].Text==sentinel && SameRows(rows,changed),
                             "confirmed forward display/own Undo absent");
                         var own=F<object?>(dialog,"_contactUndo");Need(own is not null,"own forward receipt absent");
                         Need(ReferenceEquals(P<SqlWriteIntent>(own!,"Intent"),forward),"own forward intent replaced");
@@ -351,15 +351,50 @@ internal static class RuntimeFinalQaCompanyContactChecks
                         Console.WriteLine($"FINAL_QA_COMPANY_CONTACT_SUBMITTED phase=undo operation={inverse.OperationId:D} same_atomic_group=true");
                         return;
                     }
-                    Need(phase==3 && !undo.IsEnabled && F<object?>(dialog,"_contactUndo") is null &&
+                    void CheckOwnHistory(string field,SqlWriteIntent intent)
+                    {
+                        var own=F<object?>(dialog,field);
+                        Need(own is not null&&ReferenceEquals(P<SqlWriteIntent>(own!,"Intent"),intent),
+                            "own contact history changed intent");
+                        var ack=SqlWriteReceipt.RequireConfirmed(session,intent,P<SqlWriteExecutionResult?>(own!,"Ack")!);
+                        Need(ReadReceipt(cs,nonce,intent).Changes.SequenceEqual(ack.Changes),"durable own contact receipt differs");
+                    }
+                    if(phase==3)
+                    {
+                        Need(!undo.IsEnabled && redo.IsEnabled && F<object?>(dialog,"_contactUndo") is null &&
+                            fields["Email"].Text==original.Email && SameRows(rows,baseline.Companies.Rows),
+                            "actual Undo did not restore original display and enable own Redo");
+                        postUndo=Native(cs,nonce,cursor);
+                        Preserve(baseline,postUndo,baseline.Companies.Rows,2);
+                        CheckOwnHistory("_contactRedo",inverse!);
+                        phase=4;Click(redo);
+                        var attempt=F<object?>(dialog,"_pendingContact");
+                        Need(attempt is not null,"actual redo attempt not observed; never replay");
+                        redoIntent=Captured(attempt!,session,epoch,false,originalNative.Email,sentinel,originalNative.OwnerDigest,forward!.AtomicGroupId);
+                        Need(redoIntent.OperationId!=forward.OperationId&&redoIntent.OperationId!=inverse!.OperationId,"redo reused operation ID");
+                        return;
+                    }
+                    if(phase==4)
+                    {
+                        Need(undo.IsEnabled && !redo.IsEnabled && F<object?>(dialog,"_contactRedo") is null &&
+                            fields["Email"].Text==sentinel && SameRows(rows,changed),
+                            "actual own Redo did not restore the changed display and Undo");
+                        postRedo=Native(cs,nonce,cursor);Preserve(baseline,postRedo,changed,3);
+                        CheckOwnHistory("_contactUndo",redoIntent!);
+                        phase=5;Click(undo);
+                        var attempt=F<object?>(dialog,"_pendingContact");
+                        Need(attempt is not null,"actual final restore attempt not observed; never replay");
+                        restoreIntent=Captured(attempt!,session,epoch,true,sentinel,originalNative.Email,originalNative.OwnerDigest,forward!.AtomicGroupId);
+                        Need(new[]{forward.OperationId,inverse!.OperationId,redoIntent!.OperationId,restoreIntent.OperationId}.Distinct().Count()==4,
+                            "final restore reused operation ID");
+                        return;
+                    }
+                    Need(phase==5 && !undo.IsEnabled && redo.IsEnabled && F<object?>(dialog,"_contactUndo") is null &&
                         fields["Email"].Text==original.Email && SameRows(rows,baseline.Companies.Rows),
-                        "actual Undo did not restore original display or clear own history");
-                    postUndo=Native(cs,nonce,cursor);
-                    Preserve(baseline,postUndo,baseline.Companies.Rows,2);
-                    var inverseReceipt=ReadReceipt(cs,nonce,inverse!);
-                    Need(inverseReceipt.Changes.Count==1 && inverseReceipt.Changes[0].Before.MatchesNative(sentinel)&&
-                        inverseReceipt.Changes[0].After.MatchesNative(originalNative.Email),"own durable inverse is not exact native restoration");
-                    phase=4;timer.Stop();
+                        "actual final Undo did not restore original contact");
+                    postRestore=Native(cs,nonce,cursor);Preserve(baseline,postRestore,baseline.Companies.Rows,4);
+                    CheckOwnHistory("_contactRedo",restoreIntent!);
+                    phase=6;timer.Stop();
                     Click(RuntimeArchivedAttachmentMenuChecks.Descendants<Button>(dialog)
                         .Single(b=>Equals(b.Content,"\u0417\u0430\u043a\u0440\u044b\u0442\u044c")));
                 }
@@ -373,12 +408,12 @@ internal static class RuntimeFinalQaCompanyContactChecks
             timer.Start();
             try{entry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,entry));}
             finally{timer.Stop();menu.IsSubmenuOpen=false;}
-            Need(phase==4&&owner is not null&&postForward is not null&&postUndo is not null&&
+            Need(phase==6&&owner is not null&&postForward is not null&&postUndo is not null&&postRedo is not null&&postRestore is not null&&
                 !Application.Current.Windows.OfType<CompanyWindow>().Any(w=>w.Owner==shell),"actual contact Save/Undo/clean Close incomplete");
-            var final=Native(cs,nonce,postUndo!.Companies.Cursor);
-            Preserve(baseline,final,baseline.Companies.Rows,2);
+            var final=Native(cs,nonce,postRestore!.Companies.Cursor);
+            Preserve(baseline,final,baseline.Companies.Rows,4);
             Need(!File.Exists(guard.ReportPath),"forbidden global meta.rev access");
-            Console.WriteLine("FINAL_QA_COMPANY_CONTACT_RESULT actual_menu=true selected_company=2 actual_save=true own_undo=true durable_receipts=2 original_restored=true linked_metadata_unchanged=true journal=0->1->2 clean_close=true redo_not_supported=true no_external_message_or_file_open=true meta_rev=0");
+            Console.WriteLine("FINAL_QA_COMPANY_CONTACT_RESULT actual_menu=true selected_company=2 actual_save=true own_undo=true own_redo=true durable_receipts=4 original_restored=true linked_metadata_unchanged=true journal=0->1->2->3->4 clean_close=true no_external_message_or_file_open=true meta_rev=0");
             return 0;
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
