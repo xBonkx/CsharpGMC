@@ -54,6 +54,10 @@ internal static class SqlSchema32NoteWriterChecks
         SqlSchema32AgreementSubjectChecks.Fixture? objectArchiveSeed = null;
         var stageTrashFixture=Environment.GetEnvironmentVariable(SqlSchema32StageTrashChecks.Flag)=="1";
         var bulkResponsibleFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.Flag)=="1";
+        var bulkInvoiceFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.InvoiceFlag)=="1";
+        if(bulkResponsibleFixture&&bulkInvoiceFixture)
+            throw new InvalidOperationException("Run one direct text fixture profile only.");
+        bulkResponsibleFixture|=bulkInvoiceFixture;
         if(bulkResponsibleFixture&&(agreementSubjectFixture||objectArchiveFixture||kpArchiveFixture||materialUnitFixture||
             firstReceiptFixture||stagedWorkbookFixture||stageTrashFixture||archivedAttachmentReadOnly||
             SqlSchema32ContractHeaderChecks.Enabled||SqlSchema32SystemCreateChecks.Enabled||SqlSchema32MaterialSupplierCreateChecks.Enabled||
@@ -130,7 +134,7 @@ internal static class SqlSchema32NoteWriterChecks
             Console.WriteLine(noEdgeIndexes ? "NOTE schema32 synthetic no-index diagnostic: incoming position edges unindexed" :
                 "NOTE schema32 synthetic indexed fixture: parent_id and stage_src leading keys");
             if (firstReceiptFixture) firstReceiptSeed = SqlSchema32FirstReceiptChecks.SeedBeforeGuards(conn, tx, nonce);
-            if(bulkResponsibleFixture)responsibleSeed=SqlSchema32BulkResponsibleFixture.SeedBeforeGuards(conn,tx,nonce);
+            if(bulkResponsibleFixture)responsibleSeed=SqlSchema32BulkResponsibleFixture.SeedBeforeGuards(conn,tx,nonce,bulkInvoiceFixture);
             if (SqlSchema32MaterialSupplierCreateChecks.Enabled)
                 companySupplierSeed = SqlSchema32MaterialSupplierCreateChecks.SeedCompanyBeforeGuards(conn, tx, nonce);
             if (agreementSubjectFixture) agreementSubjectObject = SqlSchema32AgreementSubjectChecks.Seed(conn, tx, nonce);
