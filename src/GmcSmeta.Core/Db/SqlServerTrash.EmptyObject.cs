@@ -168,5 +168,5 @@ public static partial class SqlServerTrash
     }
 
     internal static void RequireNoExternalFolderRefs(SqlConnection conn,SqlTransaction tx,long id) =>
-        _=RequireNoExternalDependencies(conn,tx,JsonSerializer.SerializeToElement(new{objects=new[]{new{id}}}));
+        _=RequireNoExternalDependencies(conn,tx,JsonSerializer.SerializeToElement(new{objects=new[]{new{id}}}),typedDependency:true);
 }
