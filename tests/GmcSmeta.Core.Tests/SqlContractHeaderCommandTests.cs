@@ -723,8 +723,8 @@ public sealed class SqlContractHeaderCommandTests
         Assert.NotNull(root);
         string Source(string file) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", file));
         var executor = Source("SqlWriteExecutor.cs");
-        var dispatch = executor.IndexOf("header.ApplyAndRecord(conn, tx, intent)", StringComparison.Ordinal);
-        Assert.True(dispatch >= 0 && dispatch < executor.IndexOf("var receipt = adapter.Apply(", StringComparison.Ordinal));
+        var dispatch = executor.IndexOf("return (SqlWriteJournalResult.Recorded(header.ApplyAndRecord(conn, tx, intent)), false);", StringComparison.Ordinal);
+        Assert.True(dispatch >= 0 && dispatch < executor.IndexOf("using (StartupTrace.LiveMeasure(\"s01_sql_adapter_apply\")) receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal));
         var source = Source("SqlServerWorkspace.ContractHeaderCommand.cs");
         var audit = source.IndexOf("Log(conn, tx,", StringComparison.Ordinal);
         var journal = source.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
