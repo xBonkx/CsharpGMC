@@ -396,7 +396,7 @@
 
 <a id="s01-accept-766"></a>
 
-- [ ] **№766 · R42 — корзина и восстановление первого пустого ДС в папке со специальной формой.** Перенести первое пустое неподписанное ДС в корзину и восстановить только к исходному договору. Сверить собственную форму ДС, исходный состав папки и отказ при смене её формы или состава во время подтверждения. Без окончательного удаления. 29.12 reviewed paired installer/mandatory receipt code local; official AF pair metadata PASS, actual runner stopped at unsupported binary native test scalar before gesture/J0. Runtime acceptance open; do not activate production.
+- [ ] **№766 · R42 — корзина и восстановление первого пустого ДС в папке со специальной формой.** Перенести первое пустое неподписанное ДС в корзину и восстановить только к исходному договору. Сверить собственную форму ДС, исходный состав папки и отказ при смене её формы или состава во время подтверждения. Без окончательного удаления. 29.12 official pair metadata and actual positive Cancel/move/restore native exact passed [A2051](S1_COMPLETED.md#s01-accept-a2051). Remaining actual stale form/membership refusal; no permanent forget.
 
 <a id="s01-accept-767"></a>
 

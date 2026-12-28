@@ -327,7 +327,7 @@
   - [ ] R42.03 — Копирование договора с картой ID. Строгое обычное копирование КП и копирование защищённого regular-stage как самостоятельного КП с точной картой приняты [A2034](S1_COMPLETED.md#s01-accept-a2034), [A2037](S1_COMPLETED.md#s01-accept-a2037); собственный inverse пока требует reviewed полного native schema с metal tables, не включать без доказательства.
   - [ ] R42.05 — Перемещение договора или соглашения с проверкой обеих сторон.
     - [ ] R42.20 — Штатное перемещение договора. Typed route wired, official install lacks fixture32_transfer_empty_legal_object; generated legal ID dynamic receipt reader not strict-approved.
-  - [ ] R42.06 — Удаление договора с точным каскадом.
+  - [ ] R42.06 — Удаление договора с точным каскадом. Actual first empty DOP in tagged folder and paired restoration [A2051](S1_COMPLETED.md#s01-accept-a2051); stale form/membership and other forms separate.
 
 Архив и восстановление связанных документов — [A1771](S1_ACCEPT_A1000.md#s01-accept-a1771); это не передача всех структурных операций договора.
 
