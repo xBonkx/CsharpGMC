@@ -15,12 +15,12 @@ public sealed class ScopedAccessListIssueTests
     private static SqlAccessListIssueCommand.Snapshot Basis(SqlWriteFeedCursor cursor) =>
         new(cursor, Site(), [Person(), Person(4), Person(5)], [Car(), Car(6)], [Company(), Company(22)], true);
 
-    private static AccessListPublishedFile.Evidence PublishFixture(string path, byte[]? bytes = null)
+    private static AccessListPublishedFile.Evidence PublishFixture(string path, SqlAccessListIssueCommand.Plan plan, byte[]? bytes = null)
     {
         // Tests only the byte witness lifecycle, not real XLSX rendering.
         using var output = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
         output.Write(bytes ?? new byte[] { 1, 2, 3 });
-        return AccessListPublishedFile.ConfirmWritten(output);
+        return AccessListPublishedFile.ConfirmWritten(output, plan);
     }
 
     [Fact]
@@ -74,12 +74,13 @@ public sealed class ScopedAccessListIssueTests
         try
         {
             var path = Path.Combine(dir.FullName, "list.xlsx");
-            var fileProof = PublishFixture(path);
             var basis = Basis(Cursor());
             var operation = Guid.NewGuid(); var session = Guid.NewGuid();
-            string Fingerprint(SqlAccessListIssueCommand.Snapshot snapshot, long[]? people = null)
+            string Fingerprint(SqlAccessListIssueCommand.Snapshot snapshot, long[]? people = null, byte[]? bytes = null)
             {
                 var plan = SqlAccessListIssueCommand.Prepare(snapshot, people ?? [3, 4], [3], 21, "same", operation);
+                if (File.Exists(path)) File.Delete(path); // isolated test fixture only
+                var fileProof = PublishFixture(path, plan, bytes);
                 using var command = SqlAccessListIssueCommand.OpenPublished(Nonce, plan, fileProof, session);
                 command.Intent.RequireDurableTargets();
                 Assert.Single(command.Intent.Changes);
@@ -99,11 +100,7 @@ public sealed class ScopedAccessListIssueTests
             Assert.NotEqual(original, Fingerprint(basis with { Companies = [Company() with { Address = "other" }] }));
             Assert.NotEqual(original, Fingerprint(basis with { Site = Site() with { ContractNumber = "№2" } }));
             Assert.NotEqual(original, Fingerprint(basis, [4, 3]));
-            File.WriteAllBytes(path, [3, 2, 1]);
-            Assert.Throws<IOException>(() => Fingerprint(basis)); // gap tamper: same size, different bytes
-            File.Delete(path);
-            fileProof = PublishFixture(path, [3, 2, 1]);
-            Assert.NotEqual(original, Fingerprint(basis));
+            Assert.NotEqual(original, Fingerprint(basis, bytes: [3, 2, 1]));
         }
         finally { dir.Delete(true); }
     }
@@ -114,8 +111,9 @@ public sealed class ScopedAccessListIssueTests
         var dir = Directory.CreateTempSubdirectory("gmc-list-scope-");
         try
         {
-            var path = Path.Combine(dir.FullName, "list.xlsx"); var fileProof = PublishFixture(path);
+            var path = Path.Combine(dir.FullName, "list.xlsx");
             var plan = SqlAccessListIssueCommand.Prepare(Basis(Cursor()), [3], [6], 21, "", Guid.NewGuid());
+            var fileProof = PublishFixture(path, plan);
             using var command = SqlAccessListIssueCommand.OpenPublished(Nonce, plan, fileProof, Guid.NewGuid());
             var scope = command.PrepareScope(command.Intent);
             bool Conflicts(SqlWriteEntity entity, long id, SqlWriteScopeRole role, string? field = null) =>
@@ -139,8 +137,9 @@ public sealed class ScopedAccessListIssueTests
         var dir = Directory.CreateTempSubdirectory("gmc-list-receipt-");
         try
         {
-            var path = Path.Combine(dir.FullName, "list.xlsx"); var fileProof = PublishFixture(path);
+            var path = Path.Combine(dir.FullName, "list.xlsx");
             var plan = SqlAccessListIssueCommand.Prepare(Basis(Cursor()), [3], [], null, "", Guid.NewGuid());
+            var fileProof = PublishFixture(path, plan);
             var session = Guid.NewGuid();
             using var command = SqlAccessListIssueCommand.OpenPublished(Nonce, plan, fileProof, session);
             var row = new AccessHistory(99, 7, "list", new DateTime(2026, 12, 29, 1, 2, 3), command.FilePath, Environment.UserName, command.Payload);
@@ -173,8 +172,13 @@ public sealed class ScopedAccessListIssueTests
         var dir = Directory.CreateTempSubdirectory("gmc-list-file-");
         try
         {
-            var path = Path.Combine(dir.FullName, "list.xlsx"); var fileProof = PublishFixture(path);
-            using (var published = AccessListPublishedFile.Open(fileProof))
+            var path = Path.Combine(dir.FullName, "list.xlsx");
+            var basis = Basis(Cursor()); var operation = Guid.NewGuid();
+            var plan = SqlAccessListIssueCommand.Prepare(basis, [3], [], 21, "", operation);
+            var fileProof = PublishFixture(path, plan);
+            var otherPlan = SqlAccessListIssueCommand.Prepare(basis, [4], [], 21, "", operation);
+            Assert.Throws<IOException>(() => SqlAccessListIssueCommand.OpenPublished(Nonce, otherPlan, fileProof, Guid.NewGuid()));
+            using (var published = AccessListPublishedFile.Open(fileProof, plan))
             {
                 Assert.True(published.IsUnchanged());
                 Assert.Equal(3, published.Proof.Length);
@@ -183,11 +187,11 @@ public sealed class ScopedAccessListIssueTests
             }
             Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(path));
             File.WriteAllBytes(path, [3, 2, 1]);
-            Assert.Throws<IOException>(() => AccessListPublishedFile.Open(fileProof));
+            Assert.Throws<IOException>(() => AccessListPublishedFile.Open(fileProof, plan));
             File.Delete(path);
-            using var later = AccessListPublishedFile.Open(PublishFixture(path, [3, 2, 1]));
+            using var later = AccessListPublishedFile.Open(PublishFixture(path, plan, [3, 2, 1]), plan);
             Assert.True(later.IsUnchanged());
-            Assert.Throws<IOException>(() => AccessListPublishedFile.Open(fileProof with { Path = Path.Combine(dir.FullName, "other.docx") }));
+            Assert.Throws<IOException>(() => AccessListPublishedFile.Open(fileProof with { Path = Path.Combine(dir.FullName, "other.docx") }, plan));
         }
         finally { dir.Delete(true); }
     }

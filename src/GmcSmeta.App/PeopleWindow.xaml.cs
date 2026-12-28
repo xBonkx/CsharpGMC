@@ -43,8 +43,8 @@ public partial class PeopleView : UserControl
     internal event Action? CloseRequested;
     private readonly Func<bool>? _legacyAdmission;
     internal bool LegacyAdmissionCurrent => !_closed && _legacyAdmission?.Invoke() == true;
-    internal bool HasPendingMutation => _operationBusy || _inlinePending || _pendingCarActive is not null;
-    internal bool CanRestart => !_operationBusy && !_inlinePending && !_loading && _pendingCarActive is null &&
+    internal bool HasPendingMutation => _operationBusy || _inlinePending || ScopedHasPending;
+    internal bool CanRestart => !_operationBusy && !_inlinePending && !_loading && !ScopedHasPending &&
         !HasTextEditor(PeopleGrid) && !HasTextEditor(CarsGrid);
 
     private static bool HasTextEditor(DataGrid grid) =>
@@ -55,7 +55,8 @@ public partial class PeopleView : UserControl
 
     internal PeopleView(string connectionString, long? objectId, Func<bool>? legacyAdmission,
         string? ownedSchema32Nonce, SqlWriteFeedCursor? displayed = null,
-        Func<SqlWriteFeedCursor?>? liveScopedCursor = null, Func<bool>? scopedAdmission = null)
+        Func<SqlWriteFeedCursor?>? liveScopedCursor = null, Func<bool>? scopedAdmission = null,
+        SqlAccessListIssueCommand.Snapshot? initialAccess = null)
     {
         _loading = true;
         InitializeComponent();
@@ -63,15 +64,27 @@ public partial class PeopleView : UserControl
         if (ownedSchema32Nonce is not null)
         {
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedSchema32Nonce);
-            if (IsAccess || displayed is not { IsPartial: false })
+            if (displayed is not { IsPartial: false } || IsAccess &&
+                (initialAccess is not { ListIssueReady: true } || initialAccess.Site.Id != objectId ||
+                 !initialAccess.Cursor.IsCompletedContinuationOf(displayed)))
                 throw new SqlWriteDependencyException("Нет полного исходного снимка справочника S-01.");
         }
         _scopedNonce = ownedSchema32Nonce;
+        _initialScopedAccess = initialAccess;
         _scopedAdmission = scopedAdmission;
         _liveScopedCursor = liveScopedCursor;
         _displayedScopedCursor = displayed;
         _scopedConnectionString = connectionString;
-        if (ownedSchema32Nonce is not null) PreviewKeyDown += Scoped_PreviewKeyDown;
+        if (ownedSchema32Nonce is not null)
+        {
+            PreviewKeyDown += Scoped_PreviewKeyDown;
+            if (IsAccess) CompanyBox.SelectionChanged += (_, _) =>
+            {
+                if (!_loading && !_operationBusy && CompanyBox.SelectedItem is AccessCompany)
+                    _scopedCompanyNeedsReview = false;
+                UpdateScopedAccessControls();
+            };
+        }
         _legacyAdmission = legacyAdmission ?? (ownedSchema32Nonce is not null ? () => false : () =>
             Window.GetWindow(this) is { } owner && MainWindow.LegacyServiceAdmissionCurrent(owner, connectionString));
         TitleText.Text = Title;
@@ -108,7 +121,7 @@ public partial class PeopleView : UserControl
     internal bool TryLeave()
     {
         if (_operationBusy || _inlinePending) return false;
-        if (IsScoped) return _pendingCarActive is null && !HasTextEditor(PeopleGrid) && !HasTextEditor(CarsGrid);
+        if (IsScoped) return !ScopedHasPending && !HasTextEditor(PeopleGrid) && !HasTextEditor(CarsGrid);
         if (!LegacyAdmissionCurrent) return !HasTextEditor(PeopleGrid) && !HasTextEditor(CarsGrid);
         return _loading || (CommitChecks() && !_inlinePending);
     }
@@ -369,6 +382,7 @@ public partial class PeopleView : UserControl
         if (IsAccess)
             ExportButton.Content = $"Сформировать список (Excel) — {selectedPeople} чел., " +
                 $"{selectedCars} авто";
+        if (IsScopedAccess) UpdateScopedAccessControls();
     }
     private void Search_Changed(object sender, TextChangedEventArgs e)
     {
@@ -576,7 +590,8 @@ public partial class PeopleView : UserControl
     private void CarDown_Click(object sender, RoutedEventArgs e) => Move(false, +1);
     private void CheckAll(bool people, bool selected)
     {
-        if (_loading || _operationBusy || _inlinePending || !CommitChecks() || _inlinePending) return;
+        if (_loading || _operationBusy || _inlinePending || IsScopedAccess && !CanEditScopedAccessDraft() ||
+            !CommitChecks() || _inlinePending) return;
         if (people)
             foreach (var p in _people.Where(p => IsVisible(PeopleGrid, p))) p.Selected = selected;
         else
@@ -706,13 +721,15 @@ public partial class PeopleView : UserControl
         }
         finally { _loading = wasLoading; }
     }
-    private void RestoreHistory(AccessHistory history)
+    private void RestoreHistory(AccessHistory history) => _ = RestoreHistoryData(history.Data);
+
+    private bool RestoreHistoryData(string data)
     {
-        if (string.IsNullOrWhiteSpace(history.Data)) return;
+        if (string.IsNullOrWhiteSpace(data)) return false;
         try
         {
             var pdata = new HashSet<long>(); var cdata = new HashSet<long>();
-            using var json = JsonDocument.Parse(history.Data);
+            using var json = JsonDocument.Parse(data);
             var root = json.RootElement;
             if (root.TryGetProperty("People", out var pp) || root.TryGetProperty("people", out pp))
                 if (pp.ValueKind == JsonValueKind.Array)
@@ -733,20 +750,34 @@ public partial class PeopleView : UserControl
             {
                 // A saved explicit null means no company, not an omitted legacy field.
                 if (company.ValueKind == JsonValueKind.Null)
+                {
                     CompanyBox.SelectedItem = null;
+                    if (IsScopedAccess) _scopedCompanyNeedsReview = false;
+                }
                 else if (company.ValueKind == JsonValueKind.Number && company.TryGetInt64(out var companyId))
+                {
                     CompanyBox.SelectedItem = _companies.FirstOrDefault(x => x.Id == companyId);
+                    if (IsScopedAccess) _scopedCompanyNeedsReview = CompanyBox.SelectedItem is null;
+                }
             }
+            return true;
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             HintText.Text = "Запись истории содержит повреждённый JSON. Старый файл сохранён; текущие галочки не изменены.";
+            return false;
         }
     }
     private async void History_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (_loading || HistoryBox.SelectedItem is not HistoryOption option) return;
-        await ReloadReadOnlyAsync(option.History);
+        if (_loading) return;
+        if (IsScoped)
+        {
+            if (IsScopedAccess && HistoryBox.SelectedItem is SqlServerPeopleAccess.Issue issue)
+                await RestoreScopedAccessSelectionAsync(issue);
+            return;
+        }
+        if (HistoryBox.SelectedItem is HistoryOption option) await ReloadReadOnlyAsync(option.History);
     }
     private async void OpenHistory_Click(object sender, RoutedEventArgs e) => await RunAsync(async () =>
     {
@@ -784,7 +815,17 @@ public partial class PeopleView : UserControl
         _site = await Task.Run(() => _db.Site(id));
         await ReloadMutationAsync(); // orders update meta.rev; avoid stale revision for the next list.
     });
-    private async void Export_Click(object sender, RoutedEventArgs e) => await RunAsync(async () =>
+    private async void Export_Click(object sender, RoutedEventArgs e)
+    {
+        if (IsScoped)
+        {
+            if (IsScopedAccess) await ExportScopedAccessAsync();
+            return;
+        }
+        await ExportLegacyAccessAsync();
+    }
+
+    private Task ExportLegacyAccessAsync() => RunAsync(async () =>
     {
         if (_site is null || _objectId is null || _registrationUncertain) return;
         var revision = _revision;
@@ -797,15 +838,9 @@ public partial class PeopleView : UserControl
             .Select(c => new AccessCar(c.Id, c.Model, c.Plate)).ToArray();
         if (people.Length == 0) { MessageBox.Show(OwnerWindow, "Отметьте хотя бы одного человека."); return; }
         var company = CompanyBox.SelectedItem as AccessCompany;
-        var req = company is null ? "" :
-            company.Name.Contains("ГМЦ", StringComparison.OrdinalIgnoreCase)
-                ? PeopleDocuments.GmcRequisites
-                : string.Join(" ", new[] { company.InnKpp,
-                    string.IsNullOrWhiteSpace(company.Address) ? "" : "Юр.адрес: " + company.Address }
-                    .Where(x => !string.IsNullOrWhiteSpace(x)));
-        var signer = company is null ? "" :
-            (string.IsNullOrWhiteSpace(company.SignerPost) ? "Генеральный директор" : company.SignerPost) +
-            " " + company.Name + " " + company.SignerName;
+        var letterhead = AccessListLetterhead.ForCompany(company);
+        var req = letterhead.Requisites;
+        var signer = letterhead.Signer;
         var site = _site;
         var objectId = _objectId.Value;
         var showInactive = ShowInactive.IsChecked == true;

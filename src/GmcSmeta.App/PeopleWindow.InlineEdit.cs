@@ -12,7 +12,7 @@ public partial class PeopleView
     {
         if (IsScoped)
         {
-            e.Cancel = true;
+            e.Cancel = !CanEditScopedAccessSelection(e.Column);
             return;
         }
         if (_closed || _loading || _operationBusy || _inlinePending || !LegacyAdmissionCurrent || string.IsNullOrWhiteSpace(_revision))
@@ -23,7 +23,8 @@ public partial class PeopleView
     {
         if (IsScoped)
         {
-            e.Cancel = true;
+            e.Cancel = !CanEditScopedAccessSelection(e.Column);
+            if (!e.Cancel) CheckCell_Changed(sender, EventArgs.Empty);
             return;
         }
         if (e.EditAction != DataGridEditAction.Commit || e.Column is not PeopleInlineTextColumn column ||

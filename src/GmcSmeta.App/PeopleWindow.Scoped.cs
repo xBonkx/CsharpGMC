@@ -35,7 +35,7 @@ public partial class PeopleView
 
     private bool IsScoped => _scopedNonce is not null;
     internal bool ScopedAdmissionCurrent => !_closed && IsScoped && _scopedAdmission?.Invoke() == true;
-    internal bool ScopedHasPending => _pendingCarActive is not null;
+    internal bool ScopedHasPending => _pendingCarActive is not null || _pendingListIssue is not null;
 
     private static string ScopedRevision(SqlWriteFeedCursor cursor) =>
         "s01:" + cursor.ProtocolEpoch.ToString("N") + ":" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -71,7 +71,8 @@ public partial class PeopleView
         // The retiring ordinary worker owns its slot until finally. It will
         // restart the current visible visit; never overlap directory reads.
         if (_initialCancellation is not null || _reloadCancellation is not null || _operationBusy) return;
-        if (_scopedBasis is null) await InitializeScopedAsync(content);
+        if (IsScopedAccess) await RefreshScopedAccessAsync(content, initial: !_scopedAccessInitialized);
+        else if (_scopedBasis is null) await InitializeScopedAsync(content);
         else await ReloadScopedDirectoryAsync();
     }
 
@@ -138,6 +139,7 @@ public partial class PeopleView
     private void ApplyScopedMode()
     {
         if (!IsScoped) return;
+        if (IsScopedAccess) { ApplyScopedAccessMode(); return; }
         PeopleGrid.IsReadOnly = true;
         CarsGrid.IsReadOnly = true;
         // Not transferred to the scoped route yet: keep them unavailable
@@ -157,7 +159,7 @@ public partial class PeopleView
         "Выберите автомобили и нажмите «Не работает / Снова работает». Ctrl+Z / Ctrl+Y — своя отмена и повтор.";
 
     private bool CanChangeScopedActive(bool person) =>
-        ScopedAdmissionCurrent && _scopedBasis is not null &&
+        !IsScopedAccess && ScopedAdmissionCurrent && _scopedBasis is not null &&
         ReferenceEquals(_scopedCarsSource, _cars) && ReferenceEquals(_scopedPeopleSource, _people) &&
         _pendingCarActive is null && !_loading && !_operationBusy && !_inlinePending &&
         (person ? _scopedBasis.PersonActiveReady && PeopleGrid.SelectedItems.OfType<PeoplePerson>().Any()
@@ -166,12 +168,14 @@ public partial class PeopleView
     private void UpdateScopedControls()
     {
         if (!IsScoped || _closed) return;
+        if (IsScopedAccess) { UpdateScopedAccessControls(); return; }
         CarActiveButton.IsEnabled = CanChangeScopedActive(false);
         PersonActiveButton.IsEnabled = CanChangeScopedActive(true);
     }
 
     private async Task ReloadScopedDirectoryAsync()
     {
+        if (IsScopedAccess) { await RefreshScopedAccessAsync((UIElement)Content, initial: !_scopedAccessInitialized); return; }
         if (_closed || _loading || _operationBusy || _inlinePending || _reloadCancellation is not null) return;
         if (_pendingCarActive is not null)
         {
@@ -286,7 +290,8 @@ public partial class PeopleView
 
     private async Task RunScopedOperationAsync(Func<Task> action)
     {
-        if (_closed || _loading || _operationBusy || _inlinePending || !ScopedAdmissionCurrent) return;
+        if (_closed || _loading || _operationBusy || _inlinePending ||
+            !ScopedAdmissionCurrent && !(IsScopedAccess && _pendingListIssue is not null)) return;
         RememberChecks();
         _operationBusy = true;
         var content = (UIElement)Content;
@@ -297,16 +302,22 @@ public partial class PeopleView
         }
         catch (SqlWriteDependencyException ex)
         {
-            HintText.Text = "Операция отклонена. Обновите справочник и повторите действие.";
-            MessageBox.Show(OwnerWindow, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (IsScopedAccess) ReportScopedAccessFailure(ex);
+            else
+            {
+                HintText.Text = "Операция отклонена. Обновите справочник и повторите действие.";
+                MessageBox.Show(OwnerWindow, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
         catch (DBConcurrencyException ex)
         {
-            MessageBox.Show(OwnerWindow, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (IsScopedAccess) ReportScopedAccessFailure(ex);
+            else MessageBox.Show(OwnerWindow, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         catch (Exception ex)
         {
-            MessageBox.Show(OwnerWindow, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error);
+            if (IsScopedAccess) ReportScopedAccessFailure(ex);
+            else MessageBox.Show(OwnerWindow, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -316,7 +327,8 @@ public partial class PeopleView
         }
         // A definitive refusal invalidates the displayed writer basis. This
         // reload is read-only and never replays an uncertain or rejected write.
-        if (!_closed && IsLoaded && base.IsVisible && _scopedBasis is null && _pendingCarActive is null)
+        if (!_closed && IsLoaded && base.IsVisible && !ScopedHasPending &&
+            (IsScopedAccess ? _scopedAccessBasis is null : _scopedBasis is null))
             await ReloadScopedDirectoryAsync();
     }
 
@@ -482,6 +494,7 @@ public partial class PeopleView
         if (!IsScoped || Keyboard.Modifiers != ModifierKeys.Control || e.Key is not (Key.Z or Key.Y) ||
             e.OriginalSource is TextBox) return;
         e.Handled = true;
+        if (IsScopedAccess) return; // lists are issued, not undoable directory changes
         if (e.Key == Key.Z) BeginUndoScopedCarActive();
         else BeginRedoScopedCarActive();
     }

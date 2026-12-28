@@ -183,6 +183,9 @@ public sealed partial class SqlServerPeopleAccess
     }
 
     internal static string ReadOrderCompanyStateForUpdate(SqlConnection conn, SqlTransaction tx, long companyId,
+        CancellationToken token) => OrderCompanyDigest(ReadOrderCompanyForUpdate(conn, tx, companyId, token));
+
+    internal static AccessCompany ReadOrderCompanyForUpdate(SqlConnection conn, SqlTransaction tx, long companyId,
         CancellationToken token)
     {
         using var cmd = Command(conn, tx, """
@@ -191,8 +194,7 @@ public sealed partial class SqlServerPeopleAccess
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!r.Read()) throw new SqlWriteDependencyException("Организация изменена или удалена. Откройте окно заново.");
-        var state = OrderStateDigest("company", companyId.ToString(CultureInfo.InvariantCulture), r.GetString(0), r.GetString(1),
-            r.GetString(2), r.GetString(3), r.GetString(4));
+        var state = new AccessCompany(companyId, r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4));
         if (r.Read()) throw new SqlWriteDependencyException("Организация изменена или удалена. Откройте окно заново.");
         token.ThrowIfCancellationRequested();
         return state;

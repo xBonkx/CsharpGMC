@@ -122,16 +122,21 @@ internal sealed class SqlAccessListIssueCommand : ISqlWriteAdapter, IDisposable
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
             var site = SqlServerPeopleAccess.ReadOrderSiteTx(conn, tx, objectId, null, false, ct, accessList: true);
-            var directory = SqlServerPeopleAccess.ReadDirectory(conn, tx, showInactive, ct);
-            var companies = SqlServerPeopleAccess.ReadOrderCompaniesTx(conn, tx, ct);
-            var ready = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct).Contains(FixtureKind) &&
+            var ready = SqlWriteProtocolAdmission.IsFixture32Kind(FixtureKind) &&
+                SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(FixtureKind) &&
+                SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct).Contains(FixtureKind) &&
                 SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct);
             if (ready)
             {
                 try { _ = SqlServerPeopleAccess.RequireAccessListIssueRange(conn, tx, ct); }
                 catch (SqlWriteDependencyException) { ready = false; }
             }
-            return new Snapshot(cursor, site, directory.People, directory.Cars, companies, ready);
+            // The read-only history path stays cheap when the optional writer
+            // is not installed; never load the directory just to refuse it.
+            if (!ready) return new Snapshot(cursor, site, [], [], [], false);
+            var directory = SqlServerPeopleAccess.ReadDirectory(conn, tx, showInactive, ct);
+            var companies = SqlServerPeopleAccess.ReadOrderCompaniesTx(conn, tx, ct);
+            return new Snapshot(cursor, site, directory.People, directory.Cars, companies, true);
         }, token);
     }
 
@@ -201,7 +206,7 @@ internal sealed class SqlAccessListIssueCommand : ISqlWriteAdapter, IDisposable
     // Do not accept a later arbitrary path/hash or caller-supplied JSON.
     internal static SqlAccessListIssueCommand OpenPublished(string nonce, Plan plan, AccessListPublishedFile.Evidence evidence, Guid session)
     {
-        var published = AccessListPublishedFile.Open(evidence);
+        var published = AccessListPublishedFile.Open(evidence, plan);
         try { return new(nonce, plan, published, session); }
         catch { published.Dispose(); throw; }
     }
@@ -224,7 +229,7 @@ internal sealed class SqlAccessListIssueCommand : ISqlWriteAdapter, IDisposable
     private void RequireExactNativeBasis(SqlConnection conn, SqlTransaction tx)
     {
         var site = SqlServerPeopleAccess.ReadOrderSiteTx(conn, tx, plan.Site.Id, null, true, default, accessList: true);
-        if (SqlServerPeopleAccess.OrderSiteDigest(site) != plan.OwnerDigest)
+        if (site != plan.Site)
             throw new SqlWriteDependencyException("Объект изменился. Откройте список заново.");
         var people = SqlServerPeopleAccess.ReadPeopleActiveForUpdate(conn, tx, plan.People.Select(p => p.Person.Id).ToArray());
         var cars = SqlServerPeopleAccess.ReadAccessListCarsForUpdate(conn, tx, plan.Cars.Select(c => c.Car.Id).ToArray(), default);
@@ -232,7 +237,7 @@ internal sealed class SqlAccessListIssueCommand : ISqlWriteAdapter, IDisposable
                 PersonWitness.From(current) != p) || cars.Count != plan.Cars.Count ||
             plan.Cars.Any(c => !cars.TryGetValue(c.Car.Id, out var current) || current != c))
             throw new SqlWriteDependencyException("Выбранные люди или автомобили изменились. Откройте список заново.");
-        if (plan.Company is { } company && SqlServerPeopleAccess.ReadOrderCompanyStateForUpdate(conn, tx, company.Id, default) != plan.CompanyDigest)
+        if (plan.Company is { } company && SqlServerPeopleAccess.ReadOrderCompanyForUpdate(conn, tx, company.Id, default) != company)
             throw new SqlWriteDependencyException("Реквизиты организации изменились. Откройте список заново.");
     }
 
@@ -330,7 +335,7 @@ internal sealed class SqlAccessListIssueCommand : ISqlWriteAdapter, IDisposable
 internal sealed class AccessListPublishedFile : IDisposable
 {
     internal const long MaxFileBytes = 32 * 1024 * 1024;
-    internal sealed record Evidence(string Path, long Length, string Sha256);
+    internal sealed record Evidence(string Path, long Length, string Sha256, SqlAccessListIssueCommand.Plan Plan);
     internal Evidence Proof { get; }
     private FileStream? lease;
 
@@ -339,26 +344,28 @@ internal sealed class AccessListPublishedFile : IDisposable
     // Publication uses the existing exporter and its exclusive CreateNew
     // stream. Call after workbook.SaveAs and before closing that ReadWrite
     // handle, so the proof cannot accidentally describe later replacement bytes.
-    internal static Evidence ConfirmWritten(FileStream output)
+    internal static Evidence ConfirmWritten(FileStream output, SqlAccessListIssueCommand.Plan plan)
     {
         ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(plan);
         if (!output.CanRead || !output.CanWrite) throw new IOException("Поток сохранённого XLSX не подтверждён.");
         var full = ExactPath(output.Name);
         output.Flush(true);
         var position = output.Position;
-        try { return ReadEvidence(full, output); }
+        try { return ReadEvidence(full, output, plan); }
         finally { output.Position = position; }
     }
 
-    internal static AccessListPublishedFile Open(Evidence expected)
+    internal static AccessListPublishedFile Open(Evidence expected, SqlAccessListIssueCommand.Plan plan)
     {
         ArgumentNullException.ThrowIfNull(expected);
+        if (!ReferenceEquals(expected.Plan, plan)) throw new IOException("XLSX сформирован по другому исходному плану выдачи.");
         var full = ExactPath(expected.Path);
         if (full != expected.Path) throw new IOException("Неподтверждённый путь выданного списка.");
         var stream = OpenRead(full);
         try
         {
-            var actual = ReadEvidence(full, stream);
+            var actual = ReadEvidence(full, stream, plan);
             if (actual != expected) throw new IOException("Файл списка изменился после формирования.");
             return new(stream, actual);
         }
@@ -373,14 +380,14 @@ internal sealed class AccessListPublishedFile : IDisposable
         return full;
     }
     private static FileStream OpenRead(string full) => new(full, FileMode.Open, FileAccess.Read, FileShare.Read);
-    private static Evidence ReadEvidence(string path, FileStream stream)
+    private static Evidence ReadEvidence(string path, FileStream stream, SqlAccessListIssueCommand.Plan plan)
     {
         var length = stream.Length;
         if (length is <= 0 or > MaxFileBytes) throw new IOException("Недопустимый размер файла списка.");
         stream.Position = 0;
         var sha = Convert.ToHexString(SHA256.HashData(stream));
         if (stream.Length != length || stream.Position != length) throw new IOException("Файл списка изменился при чтении.");
-        return new(path, length, sha);
+        return new(path, length, sha, plan);
     }
 
     internal bool IsUnchanged()
@@ -390,7 +397,7 @@ internal sealed class AccessListPublishedFile : IDisposable
         try
         {
             using var current = OpenRead(Proof.Path);
-            return ReadEvidence(Proof.Path, current) == Proof && ReferenceEquals(held, Volatile.Read(ref lease));
+            return ReadEvidence(Proof.Path, current, Proof.Plan) == Proof && ReferenceEquals(held, Volatile.Read(ref lease));
         }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
