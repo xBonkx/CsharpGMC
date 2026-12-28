@@ -10,6 +10,41 @@ public sealed class MaterialsMergeTests
         new(id, 1, null, name, unit, qty, price, plan, fact, supplier, "", note, false);
 
     [Fact]
+    public void FullMembershipUsesOnlyOpeningRootsAndPreservesSupplierCase()
+    {
+        var roots = new[] { Row(4," Valve "," ШТ ",1,100,30,supplier:"A"),
+            Row(2,"valve","шт",1,100,30,supplier:"a"),
+            Row(7,"Valve","шт",1,100,30,supplier:"A") with { ParentId = 4 } };
+        var key = MaterialsMerge.IdentityKey("Valve","шт");
+        var index = CostViewGroups.MaterialsSame;
+        Assert.Null(index.Existing(roots, key));
+        var members = index.Members(roots, key);
+        Assert.Equal(new long[] {4,2}, members.Select(r => r.Id));
+        Assert.Same(members, index.Members(roots, key));
+        Assert.Equal(4L, Assert.Single(CostViewGroups.MaterialsSupplierSame.Members(roots,
+            (key.Name,"A",key.Unit))).Id);
+        var renamed = roots.ToArray();
+        renamed[0] = roots[0] with { Name = "Pipe" };
+        Assert.Null(index.Existing(renamed, key));
+        Assert.Equal(2L, Assert.Single(index.Members(renamed, key)).Id);
+    }
+
+    [Fact]
+    public void SummaryMembershipKeepsFullOrderAcrossIndependentSelectors()
+    {
+        var row = new CostSummaryRow(1,2,"Valve","м",1,"A",0,0,0,0,
+            false,false,false,false,null,0,null,null,false,null,false,false);
+        var rows = new[] {row, row with {Id=3, Supplier="a"}, row with {Id=2, SystemId=3, Name="Pipe"}};
+        Assert.Equal(new long[] {1,3}, CostViewGroups.SummarySystem.Members(rows,2).Select(r=>r.Id));
+        Assert.Equal(new long[] {1,2}, CostViewGroups.SummarySupplier.Members(rows,"A").Select(r=>r.Id));
+        var same = CostViewGroups.SummarySame.Members(rows,MaterialsMerge.IdentityKey(" VALVE ","М"));
+        Assert.Equal(new long[] {1,3}, same.Select(r=>r.Id));
+        Assert.Empty(CostViewGroups.SummarySame.Members(rows,("valve","шт")));
+        var replaced = rows.Select(r=>r with {Supplier="B"}).ToArray();
+        Assert.Empty(CostViewGroups.SummarySupplier.Members(replaced,"A"));
+    }
+
+    [Fact]
     public void NormalizedKeysPreserveFirstSeenGroupAndMemberOrder()
     {
         var groups = MaterialsMerge.Groups(new[]

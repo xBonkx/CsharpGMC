@@ -115,8 +115,8 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("SqlCostGroupMode.Same", eligibility);
         Assert.Contains("SqlCostGroupMode.Supplier", eligibility);
         Assert.Contains("SummaryFullSameIds", eligibility);
-        Assert.Contains("plan.SummaryRows.Where(r => r.Supplier == groupSupplier).Select(r => r.Id)", eligibility);
-        Assert.Contains("plan.SummaryRows.Where(r => r.SystemId == plan.SystemId).Select(r => r.Id)", eligibility);
+        Assert.Contains("CostViewGroups.SummarySupplier.Members(plan.SummaryRows, groupSupplier).Select(r => r.Id)", eligibility);
+        Assert.Contains("CostViewGroups.SummarySystem.Members(plan.SummaryRows, plan.SystemId).Select(r => r.Id)", eligibility);
         Assert.Contains("summaryRows.Where(row => keys.Contains(MaterialsMerge.IdentityKey(row.Name, row.Unit)))", eligibility);
         Assert.Contains("plan.MemberIds.Select(id => plan.Originals.Numbers[(id, plan.Field)])", eligibility);
         Assert.DoesNotContain("return ScopedSummaryUnfiltered &&", eligibility);

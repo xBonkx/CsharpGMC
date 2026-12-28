@@ -746,7 +746,9 @@ public partial class EstimateView
             ()=>MaterialsGroupEditorCurrent(edit),Entered,(prior,effective)=>
             {
                 var sources=physical?new Dictionary<long,CostMaterialsPosition>{{ids[0],edit.GroupSingletonSource!}}:
-                    data.Positions.Where(p=>p.ParentId is null && key!.Matches(p.SystemId,p.Name,p.Unit,p.Supplier)).ToDictionary(p=>p.Id);
+                    (key!.Mode==SqlCostGroupMode.SupplierSame
+                        ? CostViewGroups.MaterialsSupplierSame.Members(data.Positions,(key.Name,key.Supplier,key.Unit))
+                        : CostViewGroups.MaterialsSame.Members(data.Positions,(key.Name,key.Unit))).ToDictionary(p=>p.Id);
                 var full=sources.Keys.Order().ToArray();
                 if(!full.SequenceEqual(ids))
                     throw new SqlWriteDependencyException("Изменился полный состав группы Материалов.");

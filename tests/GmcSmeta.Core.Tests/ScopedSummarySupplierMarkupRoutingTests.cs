@@ -192,7 +192,7 @@ public sealed class ScopedSummarySupplierMarkupRoutingTests
         var writer = Between(source, "private static SqlWritePreparedCommand PrepareScopedSummaryRateCommand(",
             "private static SqlTotalsArticle? ScopedSummaryTransportArticle");
         Assert.Contains("FromOwnedSummary(rows, SqlCostGroupMode.System, systemId: plan.SystemId", writer);
-        Assert.Contains("plan.SummaryRows.Where(r => r.SystemId == plan.SystemId)", writer);
+        Assert.Contains("CostViewGroups.SummarySystem.Members(plan.SummaryRows, plan.SystemId)", writer);
         Assert.Contains("plan.MemberIds.ToDictionary(id => id, _ => input)", writer);
     }
 

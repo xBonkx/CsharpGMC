@@ -1342,7 +1342,8 @@ public partial class EstimateView
         const int limit=SqlPurchasePriceKeyCommand.MaxOwnedPositions;
         if(column is not ("w_ucost" or "w_usell" or "markup") || ScopedSummaryNumericField(column) is not {} field ||
             memberIds.Length is <1 or >limit || !originals.Numbers.TryGetValue((memberIds[0],field),out var first))return null;
-        var entries = summaryRows.Where(entry => string.Equals(entry.Supplier, supplier, StringComparison.Ordinal))
+        var entries = (CostViewGroups.SummarySupplier.Existing(summaryRows, supplier) ??
+            summaryRows.Where(entry => string.Equals(entry.Supplier, supplier, StringComparison.Ordinal)))
             .Take(limit + 1).ToArray();
         if (entries.Length is <1 or >limit) return null;
         var full = new Dictionary<long, SqlCostGroupOriginal.SummarySupplierMember>(entries.Length);
@@ -1876,6 +1877,8 @@ public partial class EstimateView
         IEnumerable<(string Name, string Unit)> groups)
     {
         var keys = groups.Select(key => MaterialsMerge.IdentityKey(key.Name, key.Unit)).ToHashSet();
+        if (keys.Count == 1 && CostViewGroups.SummarySame.Existing(summaryRows, keys.Single()) is {} indexed)
+            return indexed.Select(row => row.Id);
         return summaryRows.Where(row => keys.Contains(MaterialsMerge.IdentityKey(row.Name, row.Unit)))
             .Select(row => row.Id);
     }
@@ -1916,9 +1919,9 @@ public partial class EstimateView
             : plan.Kind == "system"
             ? plan.GroupSupplier is { } groupSupplier
                 ? SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.Supplier, supplier: groupSupplier,
-                    fullGroupIds: plan.Unfiltered ? null : plan.SummaryRows.Where(r => r.Supplier == groupSupplier).Select(r => r.Id))
+                    fullGroupIds: plan.Unfiltered ? null : CostViewGroups.SummarySupplier.Members(plan.SummaryRows, groupSupplier).Select(r => r.Id))
                 : SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.System, systemId: plan.SystemId,
-                    fullGroupIds: plan.Unfiltered ? null : plan.SummaryRows.Where(r => r.SystemId == plan.SystemId).Select(r => r.Id))
+                    fullGroupIds: plan.Unfiltered ? null : CostViewGroups.SummarySystem.Members(plan.SummaryRows, plan.SystemId).Select(r => r.Id))
             : plan.Mode == "same"
                 ? SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.Same, name: plan.Name, unit: plan.Unit,
                     fullGroupIds: plan.Unfiltered ? null : SummaryFullSameIds(plan.SummaryRows, [(plan.Name, plan.Unit)]))

@@ -1639,8 +1639,14 @@ public partial class EstimateView
                         openedFilter.MissingMask,default,owner:data).Where(r=>key.Matches(r.SystemId,r.Name,r.Unit,r.Supplier))
                         .Select(r=>r.Id).Order().SequenceEqual(plan.MemberIds.Order())))
                     throw new SqlWriteDependencyException("Complete opened Summary filter selection differs.");
+                var full=key is null?plan.MemberIds:(key.Mode switch
+                {
+                    SqlCostGroupMode.System=>CostViewGroups.SummarySystem.Members(data.Rows,key.System),
+                    SqlCostGroupMode.Supplier=>CostViewGroups.SummarySupplier.Members(data.Rows,key.Supplier!),
+                    SqlCostGroupMode.Same=>CostViewGroups.SummarySame.Members(data.Rows,(key.Name,key.Unit)),
+                    _=>throw new SqlWriteDependencyException("Unknown Summary group mode.")
+                }).Select(r=>r.Id).ToArray();
                 var cmd=PrepareScopedSummaryRateCommand(plan with {Originals=effective},input,session,independentGroupRates:true);
-                var full=key is null?plan.MemberIds:data.Rows.Where(r=>key.Matches(r.SystemId,r.Name,r.Unit,r.Supplier)).Select(r=>r.Id).ToArray();
                 if(cmd.Adapter is not SqlPurchasePriceKeyCommand number || key is null && !number.IsIndependentSummaryLaneScalar ||
                     key is not null && !number.MatchesOwnedSummaryNumericSelection(key.Mode,key.System,key.Name,key.Unit,plan.MemberIds,full,key.Supplier))
                     throw new SqlWriteDependencyException("Complete Summary group membership differs.");
