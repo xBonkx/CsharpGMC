@@ -16,13 +16,13 @@ namespace GmcSmeta.App.Checks;
 // names, smaller ID is deliberately later in display order. One gesture only.
 internal static class RuntimeProcurementExtraCreateChecks
 {
-    const string Root=@"D:\GMC-S01-Dot-Cache-20261226\procurement-extra-create-fixture-2812t";
-    const string Database="GmcSmetaPilot_Test_Dot_ProcurementExtraCreate_20261228T";
-    const string Deployment="3ff583a883b9471ebad73986ca73f830";
-    static readonly Guid DatabaseId=Guid.Parse("92d2d440-fbd8-4302-9703-d87b6c3e50fc");
-    static readonly Guid Epoch=Guid.Parse("61da3be7-a629-4b16-9b75-a4a06db0354b");
-    const int ObjectId=30021,DocumentId=40075;const long Winner=52991,Peer=52992;
-    const string Name="QA bounded extra purchase T",Unit="pcs";
+    const string Root=@"D:\GMC-S01-Dot-Cache-20261226\procurement-extra-create-fixture-2812u";
+    const string Database="GmcSmetaPilot_Test_Dot_ProcurementExtraCreate_20261228U";
+    const string Deployment="5addedb0d5af4c01a28afd91e58698a1";
+    static readonly Guid DatabaseId=Guid.Parse("b2473d26-b842-48a6-ba82-c057665cbd9c");
+    static readonly Guid Epoch=Guid.Parse("74f46b86-de68-4e6c-ba45-2b6036e76ef4");
+    const int ObjectId=30021,DocumentId=40075,AgreementId=10013;const long Winner=52991,Peer=52992;
+    const string Name="QA bounded extra purchase U",Unit="pcs";
     const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     static void Need(bool condition,string message){if(!condition)throw new InvalidOperationException("OWNED_EXTRA_CREATE "+message);}
     static object? Member(object target,string key)=>target.GetType().GetField(key,Members)?.GetValue(target)??target.GetType().GetProperty(key,Members)?.GetValue(target);
@@ -51,9 +51,22 @@ internal static class RuntimeProcurementExtraCreateChecks
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,Deployment);using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,Deployment);
         Need(SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,default),"protected generated identity storage absent");
+        // Same complete owner guard as the actual extra adapter. Check the
+        // synthetic legal relationship before consuming the WPF attempt.
+        using(var owner=new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql,conn,tx))
+        {
+            owner.Parameters.Add("@id",SqlDbType.BigInt).Value=DocumentId;
+            using var reader=owner.ExecuteReader();var identity=SqlSectionIdentity.ReadOwned(reader,DocumentId,default);
+            Need(!reader.NextResult()&&identity.ObjectId==ObjectId&&identity.AgreementId==AgreementId&&
+                identity.Kind=="main"&&identity.ProtocolEpoch==Epoch&&!identity.Locked&&identity.StageOf is null,"exact legal owner witness absent");
+        }
         using var cmd=new SqlCommand("""
             SELECT * FROM dbo.objects WHERE id=@obj;
             SELECT * FROM dbo.contracts WHERE id=@doc;
+            SELECT id,object_id,number,agreement_date,company_id,contractor_full,contractor_post,contractor_name,subject,
+                works_start,works_end,customer_full,customer_address,cust_org,cust_post,cust_name,second_role,second_org,second_post,
+                second_name,work_title,archived,created_utc,CONVERT(varchar(16),row_version,2) FROM dbo.agreements WHERE object_id=@obj ORDER BY id;
+            SELECT * FROM dbo.agreement_migration_links WHERE document_id=@doc ORDER BY document_id;
             SELECT * FROM dbo.systems WHERE contract_id=@doc ORDER BY id;
             SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc AND p.id<=81365 ORDER BY p.id;
             SELECT pr.* FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc AND p.id<=81365 ORDER BY pr.id;
@@ -70,7 +83,7 @@ internal static class RuntimeProcurementExtraCreateChecks
             """,conn,tx);
         cmd.Parameters.Add("@obj",SqlDbType.BigInt).Value=ObjectId;cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=DocumentId;
         using var r=cmd.ExecuteReader();SqlWriteValue[][] Rows(){var list=new List<SqlWriteValue[]>();while(r.Read())list.Add(Enumerable.Range(0,r.FieldCount).Select(j=>SqlWriteValue.From(r.IsDBNull(j)?null:r.GetValue(j))).ToArray());return list.ToArray();}
-        var original=SqlWriteFingerprint.ComputeEvidence(w=>{for(var k=0;k<9;k++){var rows=Rows();w.Write(k);w.Write(rows.Length);foreach(var row in rows){w.Write(row.Length);foreach(var value in row)SqlWriteBinaryCodec.Scalar(w,value);}Need(r.NextResult(),"original result absent");}});
+        var original=SqlWriteFingerprint.ComputeEvidence(w=>{for(var k=0;k<11;k++){var rows=Rows();w.Write(k);w.Write(rows.Length);foreach(var row in rows){w.Write(row.Length);foreach(var value in row)SqlWriteBinaryCodec.Scalar(w,value);}Need(r.NextResult(),"original result absent");}});
         var created=Rows();Need(r.NextResult(),"created procurement result absent");var purchases=Rows();Need(r.NextResult(),"audit result absent");var audit=Rows();Need(r.NextResult(),"journal absent");
         var journal=new List<Journal>();while(r.Read()){Need(r.GetInt32(3)==SqlWriteReceiptCodec.Version&&r.GetByte(4)==1&&!r.IsDBNull(5)&&!r.IsDBNull(6),"exact confirmed generated receipt required");journal.Add(new(r.GetGuid(0),r.GetGuid(1),(byte[])r.GetValue(2),(byte[])r.GetValue(5),(byte[])r.GetValue(6)));}
         Need(!r.NextResult(),"unexpected result");r.Close();tx.Commit();return new(original,created,purchases,audit,journal.ToArray());
@@ -97,7 +110,7 @@ internal static class RuntimeProcurementExtraCreateChecks
             using(var mark=new FileStream(Path.Combine(Root,"wpf-attempt.json"),FileMode.CreateNew,FileAccess.Write))JsonSerializer.Serialize(mark,new{Database,DatabaseId,Deployment,Epoch,StartedUtc=DateTime.UtcNow});
             EstimateUiSettings.CheckProfileDirectory=Path.Combine(Root,"isolated-wpf-profile");Directory.CreateDirectory(EstimateUiSettings.CheckProfileDirectory);
             Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");app=Program.CreateApplication();GridEditInteraction.Install();
-            ProcurementWindow Open(SqlWriteFeedCursor floor)=>new(cs,DocumentId,"QA extra purchase T",Deployment,floor,reportObjectId:ObjectId,scopedReportOwner:()=>lease.Cursor){ShowActivated=true,ShowInTaskbar=false,Width=1366,Height=820};
+            ProcurementWindow Open(SqlWriteFeedCursor floor)=>new(cs,DocumentId,"QA extra purchase U",Deployment,floor,reportObjectId:ObjectId,scopedReportOwner:()=>lease.Cursor){ShowActivated=true,ShowInTaskbar=false,Width=1366,Height=820};
             var window=Open(lease.Cursor);var pane=(ProcurementPane)Named<ContentControl>(window,"InlinePaneHost").Content;window.Show();
             bool Ready()=>pane.IsLoaded&&pane.IsVisible&&pane.IsEnabled&&!pane.HasPendingScopedBuyOutcome&&Field<bool>(pane,"ScopedBuyReportReady")&&Field<bool>(pane,"CanStartScopedExtraDeletion");
             SqlServerProcurement.ScopedBuySnapshot Basis()=>Field<SqlServerProcurement.ScopedBuySnapshot>(pane,"_scopedBuySnapshot");
