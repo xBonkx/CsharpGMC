@@ -81,12 +81,13 @@ public sealed class ProcurementDueMenuTests
     }
 
     [Fact]
-    public void ResponsibleBulkUsesWholeExactOrdinarySelectionAndRefusesDirtyCard()
+    public void DirectTextBulkUsesWholeExactOrdinarySelectionAndRefusesDirtyCard()
     {
         var navigation=AppResourceSource.ReadSource("ProcurementPane.Navigation.cs");
         var gate=navigation[navigation.IndexOf("private bool TryGetScopedBulkField(",StringComparison.Ordinal)..
             navigation.IndexOf("private bool PopulateScopedBulkStatusMenu(",StringComparison.Ordinal)];
-        Assert.Contains("field == SqlProcurementField.Responsible",gate);
+        Assert.Contains("var directTextBulk = !reviewedOrder &&",gate);
+        Assert.Contains("(field is SqlProcurementField.Responsible or SqlProcurementField.InvoiceRef)",gate);
         Assert.Contains("selected.Length < 2 || reviewed is not null",gate);
         Assert.Contains("!basis.WriteScope || !basis.ProjectionAdmitted || basis.Cursor.IsPartial",gate);
         Assert.Contains("HasUnsubmittedBuyDetails())) return false",gate);
@@ -99,20 +100,29 @@ public sealed class ProcurementDueMenuTests
         Assert.Contains("original.Identity.StageSourceId is not null",gate);
         Assert.Contains("original.LegalOwner is not { Kind: \"kp\", Schema32Fixture: true, Locked: false, StageOf: null,",gate);
         Assert.Contains("BaseContractId: null, AgreementId: null, AnnexNumber: \"\", Form: \"\" or \"kp\"",gate);
-        Assert.Contains("!original.Value.MatchesNative(native.Responsible)",gate);
+        Assert.Contains("!original.Value.MatchesNative(field == SqlProcurementField.Responsible",gate);
+        Assert.Contains("? native.Responsible : native.InvoiceRef",gate);
         Assert.Contains("found.Select(o=>o.ProcurementId).Distinct().Count()!=found.Length",gate);
         var menu=ScopedStatusMenu();
         Assert.Contains("TryGetScopedBulkField(selection, SqlProcurementField.Responsible, out var responsible)",menu);
-        var set=menu.IndexOf("MenuAction(menu, \"Ответственный для выделенных…\"",StringComparison.Ordinal);
-        var clear=menu.IndexOf("MenuAction(menu, \"Снять ответственного…\"",StringComparison.Ordinal);
+        Assert.Contains("TryGetScopedBulkField(selection, SqlProcurementField.InvoiceRef, out var bulkInvoices)",menu);
+        Assert.Contains("if (!hasBulkInvoice) AddScopedBuyInvoiceAction(menu, selection);",menu);
+        Assert.Contains("AddDirectTextActions(SqlProcurementField.Responsible,responsible,\"Ответственный\"",menu);
+        Assert.Contains("\"Ответственный для выделенных…\",\"Снять ответственного…\"",menu);
+        Assert.Contains("AddDirectTextActions(SqlProcurementField.InvoiceRef,bulkInvoices,\"Номер счёта\"",menu);
+        Assert.Contains("\"Номер счёта для выделенных…\",\"Очистить номер счёта…\"",menu);
+        var set=menu.IndexOf("MenuAction(menu, setAction",StringComparison.Ordinal);
+        var clear=menu.IndexOf("MenuAction(menu, clearAction",StringComparison.Ordinal);
         Assert.True(set>=0 && clear>set);
         var setRoute=menu[set..clear];
-        Assert.Contains("affectedRows:responsible.Length",setRoute);
+        Assert.Contains("if (!IsCurrent(field, originals))",setRoute);
+        Assert.Contains("affectedRows:originals.Length",setRoute);
         Assert.Contains("!string.IsNullOrWhiteSpace(prompt.Value) && prompt.RawValue!=initial",setRoute);
-        Assert.Contains("Submit(SqlProcurementField.Responsible,responsible,prompt.RawValue)",setRoute);
+        Assert.Contains("Submit(field,originals,prompt.RawValue)",setRoute);
         var clearRoute=menu[clear..];
+        Assert.Contains("if (!IsCurrent(field, originals))",clearRoute);
         Assert.Contains("MessageBoxResult.No)==MessageBoxResult.Yes",clearRoute);
-        Assert.Contains("Submit(SqlProcurementField.Responsible,responsible,\"\")",clearRoute);
+        Assert.Contains("Submit(field,originals,\"\")",clearRoute);
         Assert.Contains("enabled:assigned>0",clearRoute);
         Assert.Contains("if (!IsCurrent(field, originals))",menu);
         Assert.Contains("TryGetScopedBulkField(selection, field, out var current) && originals.SequenceEqual(current)",menu);
@@ -122,19 +132,21 @@ public sealed class ProcurementDueMenuTests
     }
 
     [Theory]
-    [InlineData("")]
-    [InlineData("  New responsible  ")]
-    public void ResponsibleBulkGroupReceiptUndoRedoRestoresEachExactExistingValue(string input)
+    [InlineData(SqlProcurementField.Responsible,"responsible","")]
+    [InlineData(SqlProcurementField.Responsible,"responsible","  New responsible  ")]
+    [InlineData(SqlProcurementField.InvoiceRef,"invoice_ref","")]
+    [InlineData(SqlProcurementField.InvoiceRef,"invoice_ref","  INV-2026  ")]
+    public void DirectTextBulkGroupReceiptUndoRedoRestoresEachExactExistingValue(SqlProcurementField field,string column,string input)
     {
         const string nonce="abcdef0123456789abcdef0123456789";
         var epoch=Guid.NewGuid();var session=Guid.NewGuid();var day=new DateTime(2026,12,24);
-        SqlProcurementFieldOriginal Row(long id,string responsible)
+        SqlProcurementFieldOriginal Row(long id,string value)
         {
             var native=Original(epoch,id,null).Identity;
             typeof(SqlNoteWriteBaseline).GetField("<Form>k__BackingField",BindingFlags.Instance|BindingFlags.NonPublic)!
                 .SetValue(native,SqlWriteValue.From("kp"));
             var owner=new SqlSectionIdentity(17,18,epoch,"kp","kp",null,null,null,"",null,null,null,false,true);
-            return new(native,10000+id,SqlProcurementField.Responsible,SqlWriteValue.From(responsible),null,
+            return new(native,10000+id,field,SqlWriteValue.From(value),null,
                 legalOwner:owner,legalOutOfKp:false);
         }
         var selected=new[]{Row(1," Old A "),Row(3,"Old B")};
@@ -144,7 +156,8 @@ public sealed class ProcurementDueMenuTests
         var changes=command.Intent.Changes;
         Assert.Equal(selected.Select(o=>o.ProcurementId),changes.Select(c=>c.Target.Id));
         Assert.DoesNotContain(changes,c=>c.Target.Id==peer.ProcurementId);
-        Assert.All(changes,c=>{Assert.Equal("responsible",c.Target.Field);Assert.Equal(input.Trim(),c.Desired.Value);});
+        Assert.All(changes,c=>{Assert.Equal(column,c.Target.Field);Assert.Equal(input.Trim(),c.Desired.Value);});
+        Assert.DoesNotContain(changes,c=>c.Target.Field is "order_ref" or "stage" or "paid_date" or "source");
         SqlWriteExecutionResult Confirm(SqlWriteIntent intent)=>new(SqlWriteExecutionState.ConfirmedApplied,
             new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))),alreadyRecorded:true);
         var receipt=Confirm(command.Intent);

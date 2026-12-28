@@ -86,10 +86,11 @@ public partial class ProcurementPane
             selected.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
             !CurrentBuyingSelection(selected)) return false;
         var reviewed = basis.ReviewedRows;
-        // Responsible is an explicit ordinary-root group, not a way to
-        // acquire missing originals on a large reviewed/linked projection.
-        var bulkResponsible = field == SqlProcurementField.Responsible;
-        if (bulkResponsible && (selected.Length < 2 || reviewed is not null ||
+        // Direct text groups require the full ordinary-root owner. The existing
+        // order dialogue keeps its independent reviewed-order route.
+        var directTextBulk = !reviewedOrder &&
+            (field is SqlProcurementField.Responsible or SqlProcurementField.InvoiceRef);
+        if (directTextBulk && (selected.Length < 2 || reviewed is not null ||
             !basis.WriteScope || !basis.ProjectionAdmitted || basis.Cursor.IsPartial ||
             HasUnsubmittedBuyDetails())) return false;
         // A confirmed bulk readback can replace the row under the lower
@@ -112,22 +113,23 @@ public partial class ProcurementPane
         {
             if (!basis.Originals.TryGetValue((selected[i].PositionId, field), out var original) ||
                 original.ProtocolEpoch != basis.Cursor.ProtocolEpoch ||
-                (reviewed is not null || field == SqlProcurementField.Supplier || bulkResponsible) &&
+                (reviewed is not null || field == SqlProcurementField.Supplier || directTextBulk) &&
                     (original.PositionId != selected[i].PositionId || original.ContractId != basis.ContractId ||
                      original.Field != field || selected[i].SnapshotRow is not { Work: false } ||
                      selected[i].SnapshotRow?.ProcurementId != original.ProcurementId) ||
                 reviewed is not null && !reviewed.Includes(original.PositionId, original.ProcurementId)) return false;
-            if (bulkResponsible && (selected[i].SnapshotRow is not
+            if (directTextBulk && (selected[i].SnapshotRow is not
                     { PositionId: > 0, ProcurementId: > 0, Work: false, ParentPositionId: null, OutOfKp: false } native ||
                 native.PositionId != selected[i].PositionId || original.Identity.SystemId != native.SystemId ||
                 original.Identity.ParentId is not null || original.Identity.StageSourceId is not null ||
                 original.NativeParentId is not null || original.LegalOutOfKp != false || original.LegalBase is not null ||
                 original.LegalOwner is not { Kind: "kp", Schema32Fixture: true, Locked: false, StageOf: null,
                     BaseContractId: null, AgreementId: null, AnnexNumber: "", Form: "" or "kp" } ||
-                !original.Value.MatchesNative(native.Responsible))) return false;
+                !original.Value.MatchesNative(field == SqlProcurementField.Responsible
+                     ? native.Responsible : native.InvoiceRef))) return false;
             found[i] = original;
         }
-        if (bulkResponsible && (found.Select(o=>o.PositionId).Distinct().Count()!=found.Length ||
+        if (directTextBulk && (found.Select(o=>o.PositionId).Distinct().Count()!=found.Length ||
             found.Select(o=>o.ProcurementId).Distinct().Count()!=found.Length)) return false;
         originals = found;
         return true;
@@ -140,6 +142,7 @@ public partial class ProcurementPane
         var hasStage = TryGetScopedBulkField(selection, SqlProcurementField.Stage, out var stages);
         var hasDue = TryGetScopedBulkField(selection, SqlProcurementField.DueDate, out var dates);
         var hasResponsible = TryGetScopedBulkField(selection, SqlProcurementField.Responsible, out var responsible);
+        var hasBulkInvoice = TryGetScopedBulkField(selection, SqlProcurementField.InvoiceRef, out var bulkInvoices);
         var hasOrder = TryGetScopedOrderOriginals(selection, out _);
         var hasShop = hasOrder && TryGetScopedShopSupplier(basis, out _);
         var hasFirstReceipt = CanOpenScopedFirstReceipt(selection);
@@ -148,7 +151,7 @@ public partial class ProcurementPane
         var canRequest = includeSupplier && !_controlExportBusy && ScopedBuyReportReady;
         var hasInvoice = includeSupplier && selection is [var row] && ReferenceEquals(row, SelectedHistoryRow()) &&
             CanEditScopedBuyInvoice();
-        if (!hasStage && !hasDue && !hasResponsible && !hasOrder && !hasSupplier && !hasFirstReceipt && !canRequest && !hasInvoice) return false;
+        if (!hasStage && !hasDue && !hasResponsible && !hasBulkInvoice && !hasOrder && !hasSupplier && !hasFirstReceipt && !canRequest && !hasInvoice) return false;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selectionVersion = _scopedBuySelectionVersion;
@@ -180,15 +183,20 @@ public partial class ProcurementPane
                     await OpenScopedSupplierRequestAsync();
                 else SetStatus("Данные или выбор изменились. Откройте меню заново.");
             }, "File", enabled: canRequest);
-            AddScopedBuyInvoiceAction(menu, selection);
+            if (!hasBulkInvoice) AddScopedBuyInvoiceAction(menu, selection);
             menu.Items.Add(new Separator());
         }
 
         void Submit(SqlProcurementField field, SqlProcurementFieldOriginal[] originals, string input)
         {
-            var recovery = field == SqlProcurementField.Responsible
-                ? $"Договор ID {basis.ContractId} · позиции: {string.Join(", ",originals.Select(o=>o.PositionId))}\nОтветственный: {input}"
-                : null;
+            var textLabel = field switch
+            {
+                SqlProcurementField.Responsible => "Ответственный",
+                SqlProcurementField.InvoiceRef => "Номер счёта",
+                _ => null
+            };
+            var recovery = textLabel is null ? null :
+                $"Договор ID {basis.ContractId} · позиции: {string.Join(", ",originals.Select(o=>o.PositionId))}\n{textLabel}: {input}";
             void Recover()
             {
                 if (recovery is not null && input.Length!=0 && owner is { IsLoaded: true })
@@ -203,7 +211,7 @@ public partial class ProcurementPane
                     originals.ToDictionary(o => o.PositionId, _ => input), _snapshotDay, Guid.NewGuid());
                 // The same adapter checks the whole operation's domain budget
                 // before queue admission; no rebase, prefix or second FIFO.
-                var submitted = field == SqlProcurementField.Responsible
+                var submitted = textLabel is not null
                     ? SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent,command),basis,reviewedEdit:true,recoveryInput:recovery)
                     : basis.ReviewedRows is null ? SubmitScopedBuyCommand(command, basis) :
                     SubmitScopedBuyCommand(command, basis, reviewedEdit: true);
@@ -240,30 +248,37 @@ public partial class ProcurementPane
                 "Срок поставки", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
                 Submit(SqlProcurementField.DueDate, dates, "");
         }, enabled: hasDue && dated > 0);
-        if (hasResponsible)
+        void AddDirectTextActions(SqlProcurementField field, SqlProcurementFieldOriginal[] originals,
+            string title, string setAction, string clearAction, string entry, string clearQuestion, string countLabel)
         {
-            MenuAction(menu, "Ответственный для выделенных…", (_, _) =>
+            MenuAction(menu, setAction, (_, _) =>
             {
-                if (!IsCurrent(SqlProcurementField.Responsible,responsible))
+                if (!IsCurrent(field, originals))
                 {SetStatus("Данные или выбор изменились. Откройте меню заново.");return;}
-                var common=responsible[0].InputText;
-                var initial=responsible.All(o=>o.InputText==common)?common:"";
-                var prompt=new PromptDialog("Ответственный",
-                    $"Введите ответственного для {responsible.Length} позиций (до 128 символов). Пустое поле не изменяет данные.",
-                    initial,affectedRows:responsible.Length){Owner=owner};
+                var common=originals[0].InputText;
+                var initial=originals.All(o=>o.InputText==common)?common:"";
+                var prompt=new PromptDialog(title,
+                    $"{entry} для {originals.Length} позиций (до 128 символов). Пустое поле не изменяет данные.",
+                    initial,affectedRows:originals.Length){Owner=owner};
                 if(prompt.ShowDialog()==true && !string.IsNullOrWhiteSpace(prompt.Value) && prompt.RawValue!=initial)
-                    Submit(SqlProcurementField.Responsible,responsible,prompt.RawValue);
+                    Submit(field,originals,prompt.RawValue);
             });
-            var assigned=responsible.Count(o=>o.InputText.Length!=0);
-            MenuAction(menu, "Снять ответственного…", (_, _) =>
+            var assigned=originals.Count(o=>o.InputText.Length!=0);
+            MenuAction(menu, clearAction, (_, _) =>
             {
-                if (!IsCurrent(SqlProcurementField.Responsible,responsible))
+                if (!IsCurrent(field, originals))
                 {SetStatus("Данные или выбор изменились. Откройте меню заново.");return;}
-                if(MessageBox.Show(owner!,$"Снять ответственного у выбранных {responsible.Length} позиций? Назначено: {assigned}.",
-                    "Ответственный",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes)
-                    Submit(SqlProcurementField.Responsible,responsible,"");
+                if(MessageBox.Show(owner!,$"{clearQuestion} у выбранных {originals.Length} позиций? {countLabel}: {assigned}.",
+                    title,MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes)
+                    Submit(field,originals,"");
             },enabled:assigned>0);
         }
+        if (hasResponsible)
+            AddDirectTextActions(SqlProcurementField.Responsible,responsible,"Ответственный",
+                "Ответственный для выделенных…","Снять ответственного…","Введите ответственного","Снять ответственного","Назначено");
+        if (hasBulkInvoice)
+            AddDirectTextActions(SqlProcurementField.InvoiceRef,bulkInvoices,"Номер счёта",
+                "Номер счёта для выделенных…","Очистить номер счёта…","Введите номер счёта","Очистить номер счёта","Заполнено");
         MenuAction(menu, "Заказ / оплата…", (_, _) =>
         {
             if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
