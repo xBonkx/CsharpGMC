@@ -30,22 +30,27 @@ internal static class RuntimeFinalQaCompanyContactChecks
         // A separate fresh diagnostic fixture after the first lifecycle attempt
         // rolled back. It cannot consume or replay the old G/F fixtures.
         const string diagnosticRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812i-company-lifecycle-diagnostic-qa";
+        // A third distinct copy after the statically reviewed identity read fix;
+        // the failed G/H attempts remain consumed, never reopened.
+        const string repairedRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812k-company-lifecycle-static-qa";
+        var repairedManifest=Path.Combine(repairedRoot,"approved-target.json");
+        bool repaired=Path.GetFullPath(manifestPath)==repairedManifest;
         var diagnosticManifest=Path.Combine(diagnosticRoot,"approved-target.json");
-        bool diagnostic=Path.GetFullPath(manifestPath)==diagnosticManifest;
+        bool diagnostic=repaired||Path.GetFullPath(manifestPath)==diagnosticManifest;
         var lifecycleManifest=Path.Combine(lifecycleRoot,"approved-target.json");
         var freshManifest=Path.Combine(freshRoot,"approved-target.json");
         bool lifecycle=diagnostic||Path.GetFullPath(manifestPath)==lifecycleManifest;
         bool fresh=lifecycle||Path.GetFullPath(manifestPath)==freshManifest;
-        var database=diagnostic?"GmcSmetaPilot_TxMeasure_20261228CompanyLifecycleH":lifecycle?"GmcSmetaPilot_TxMeasure_20261228CompanyLifecycleG":fresh?"GmcSmetaPilot_TxMeasure_20261228ContactRedoF":"GmcSmetaPilot_Test_Dot_FinalQA_CompanyWrite_20261227A";
+        var database=repaired?"GmcSmetaPilot_TxMeasure_20261228CompanyLifecycleI":diagnostic?"GmcSmetaPilot_TxMeasure_20261228CompanyLifecycleH":lifecycle?"GmcSmetaPilot_TxMeasure_20261228CompanyLifecycleG":fresh?"GmcSmetaPilot_TxMeasure_20261228ContactRedoF":"GmcSmetaPilot_Test_Dot_FinalQA_CompanyWrite_20261227A";
         var server=fresh?"WIN-03810OJ4GLM":"WIN-PJILKU9M5U1";
-        var deployment=diagnostic?"ccdd0e5c136047b385036894acd004fe":lifecycle?"5a2b5e711ce44af2a6c1ea47dc7093a0":fresh?"1441866863fa406185163d479ad8cc43":"1c85d3ce80f1474bbf873a5e1dcd108f";
-        var databaseGuid=Guid.Parse(diagnostic?"a7e033e2-01a4-456e-8717-8cfd7967be37":lifecycle?"124b5e5b-38a4-417a-a514-367c6243ad51":fresh?"f2fa3f66-dcf8-4b79-ab8c-00193d5081b9":"0107d0d8-27a5-4468-a1ff-92d2985ad5f9");
-        var epoch=Guid.Parse(diagnostic?"fc8efde3-06fd-4b33-b095-9591f275a5fe":lifecycle?"04262a81-36b6-436d-89ce-ca8dc95a5b4e":fresh?"5784d998-13e8-41d4-9ef7-a9e3bffa5d69":"748c8c39-d51f-4a58-9c03-2f6ec5f0850c");
+        var deployment=repaired?"98efcee92303433eb131b6cc8367e9bd":diagnostic?"ccdd0e5c136047b385036894acd004fe":lifecycle?"5a2b5e711ce44af2a6c1ea47dc7093a0":fresh?"1441866863fa406185163d479ad8cc43":"1c85d3ce80f1474bbf873a5e1dcd108f";
+        var databaseGuid=Guid.Parse(repaired?"20d16fbd-a4e3-4c80-85a6-b36857f75d3f":diagnostic?"a7e033e2-01a4-456e-8717-8cfd7967be37":lifecycle?"124b5e5b-38a4-417a-a514-367c6243ad51":fresh?"f2fa3f66-dcf8-4b79-ab8c-00193d5081b9":"0107d0d8-27a5-4468-a1ff-92d2985ad5f9");
+        var epoch=Guid.Parse(repaired?"6a201ed4-744a-4362-b770-92344a977545":diagnostic?"fc8efde3-06fd-4b33-b095-9591f275a5fe":lifecycle?"04262a81-36b6-436d-89ce-ca8dc95a5b4e":fresh?"5784d998-13e8-41d4-9ef7-a9e3bffa5d69":"748c8c39-d51f-4a58-9c03-2f6ec5f0850c");
         var evidenceRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "GMC_S01_Dot_20261225");
-        var exactManifest=diagnostic?diagnosticManifest:lifecycle?lifecycleManifest:fresh?freshManifest:Path.Combine(evidenceRoot,"finalQACompanyWriteA-target.json");
-        var exactInstall=diagnostic?diagnosticRoot:lifecycle?lifecycleRoot:fresh?freshRoot:Path.Combine(evidenceRoot,"finalQACompanyWriteA-install");
-        var marker=diagnostic?Path.Combine(diagnosticRoot,"company-lifecycle-attempt.json"):lifecycle?Path.Combine(lifecycleRoot,"company-lifecycle-attempt.json"):fresh?Path.Combine(freshRoot,"contact-redo-attempt.json"):Path.Combine(evidenceRoot,"finalQACompanyWriteA-attempt.json");
+        var exactManifest=repaired?repairedManifest:diagnostic?diagnosticManifest:lifecycle?lifecycleManifest:fresh?freshManifest:Path.Combine(evidenceRoot,"finalQACompanyWriteA-target.json");
+        var exactInstall=repaired?repairedRoot:diagnostic?diagnosticRoot:lifecycle?lifecycleRoot:fresh?freshRoot:Path.Combine(evidenceRoot,"finalQACompanyWriteA-install");
+        var marker=repaired?Path.Combine(repairedRoot,"company-lifecycle-attempt.json"):diagnostic?Path.Combine(diagnosticRoot,"company-lifecycle-attempt.json"):lifecycle?Path.Combine(lifecycleRoot,"company-lifecycle-attempt.json"):fresh?Path.Combine(freshRoot,"contact-redo-attempt.json"):Path.Combine(evidenceRoot,"finalQACompanyWriteA-attempt.json");
         try
         {
             Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1" &&
