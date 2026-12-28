@@ -360,8 +360,8 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                     Need(basis is not null&&basis.Item==card.Item&&SqlCatalogRenameCommand.Reversible(basis.Item),"ordinary typed foreign rename basis unavailable");
                     return SqlCatalogRenameCommand.FromEditor(basis!,peerName,newUnit,Guid.NewGuid(),peer)??throw new InvalidOperationException("foreign rename is empty");
                 },default).GetAwaiter().GetResult();
-                var peerPrepared=SqlWriteExecutor.Prepare(rename.Intent,rename);var peerResult=Task.Run(()=>SqlWriteExecutor.ExecutePrepared(cs,peerPrepared)).GetAwaiter().GetResult();
-                Need(SqlWriteReceipt.IsConfirmed(peer,rename.Intent,peerResult)&&!peerResult.AlreadyRecorded&&JournalCount(cs,nonce)==6,"foreign catalog rename not confirmed exactly once");
+                var peerPrepared=SqlWriteExecutor.Prepare(rename.Intent,rename);var peerRenameResult=Task.Run(()=>SqlWriteExecutor.ExecutePrepared(cs,peerPrepared)).GetAwaiter().GetResult();
+                Need(SqlWriteReceipt.IsConfirmed(peer,rename.Intent,peerRenameResult)&&!peerRenameResult.AlreadyRecorded&&JournalCount(cs,nonce)==6,"foreign catalog rename not confirmed exactly once");
                 // Same actual history adapter as EstimateView.TryRunScopedExcelQuantityHistoryAsync.
                 // Submit precisely once using the captured own receipt, even if a feed would
                 // subsequently hide the UI command. No extra GUI click or retry is performed.
