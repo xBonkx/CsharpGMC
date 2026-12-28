@@ -263,7 +263,7 @@ CTX-049.01 закрыт DONE 28.11.2026 и удалён по правилу вл
 | MIG-REL-01.02 | P0 | A | Подготовка согласованного пакета | Build/test/EXE, проверка версии и smoke на изолированном окружении; публикация только по разрешению. | UNVERIFIED | — |
 | OFFICE-UPDATE-01.01 | P1 | C | Проверка маршрута штатного launcher | Стабильный ярлык, redirect, restart и отказ запуска; исправлять только отсутствующую реализацию. | CODE READY | 29.11: [office launcher route and restart target guards](SQL_MIGRATION_RELEASE_TODO.md#office-update-route-20261129); stable shortcut/redirect/restart/launch fallback source reviewed; 8 regression cases authored, not run; Windows E2E .02 pending |
 | OFFICE-UPDATE-01.02 | P1 | A | Windows E2E обновления | Активные правки, отказ запуска, первая миграция лаунчера, pin/relaunch, rollback и фактический пакет. | UNVERIFIED | — |
-| OFFICE-SQL-01.01 | P0 | A | Два офисных компьютера | Публичный сертификат, TLS, SQL identity и права; ручная диагностика в «О программе» под исправным/неполным обычным пользователем, повтор после исправления, без записи данных. | UNVERIFIED | [Кнопка CODE READY, App 0 ошибок](SQL_MIGRATION_RELEASE_TODO.md#office-sql-health-20261228); живая проверка отдельно. |
+| OFFICE-SQL-01.01 | P0 | A | Два офисных компьютера | TLS, вход Windows, первый и повторный запуск с автоматической выдачей прав группе, явный запрет и ручная диагностика. | UNVERIFIED | [Код и проверка на LocalDB](SQL_MIGRATION_RELEASE_TODO.md#office-sql-access). Офисная приёмка открыта. |
 
 ## Совместимость с ГРАНД-Сметой — только КС-2/КС-3
 

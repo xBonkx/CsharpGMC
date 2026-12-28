@@ -1,6 +1,6 @@
 namespace GmcSmeta.Core.Db;
 
-/// <summary>Runtime contract templates. No DDL, grants, or migration is executed by startup.</summary>
+/// <summary>Runtime identity templates. Optional client access is provisioned separately.</summary>
 internal static class SqlRuntimeSecurity
 {
     internal const int LegacyContractVersion=1;
@@ -46,7 +46,7 @@ internal static class SqlRuntimeSecurity
         """;
 
     // Called only by the separately authorized installer in its transaction.
-    // SQL accounts and their permissions are managed outside the application.
+    // Account creation and enrolment stay with the database administrator.
     internal const string DeploymentSql = """
         SET XACT_ABORT ON;
         IF @@TRANCOUNT=0 THROW 51006,'Explicit deployment transaction required',1;

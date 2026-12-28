@@ -47,7 +47,7 @@
 
 - 28.12 · №01.4.01 · [ТВИНС, обе цены групп Материалов](docs/FINAL_QA_20261227.md#tvins-group-prices) — CODE READY, проверено через Enter и SQL на копии.
 
-- 28.12 — [OFFICE-SQL-01](docs/SQL_MIGRATION_RELEASE_TODO.md#office-sql-health-20261228): ручная проверка в «О программе» (права, журнал, структура и штатный допуск S‑01), CODE READY; App Release 0 ошибок, 8/8 статических сверок, живая SQL/WPF-приёмка отдельно. Рабочая БД, стартовая проверка, релиз и версия не изменены.
+- [OFFICE-SQL-01](docs/SQL_MIGRATION_RELEASE_TODO.md#office-sql-access) · автоматическое пополнение прав роли при запуске S-01 и ручная диагностика CODE READY. 255/255 адресных тестов, включая две сессии LocalDB. Перед выпуском нужна однократная настройка группы на сервере и приёмка на двух офисных ПК.
 
 - 27.12 21:03 - [FQA-02](docs/FINAL_QA_20261227.md#fqa-02--actual-native-input-opening-and-rate-transfer): live strict mixed input RED, exact redundant owner query removed and native customer-rate transfer/Undo/Redo PASS. Shared build 0 errors; other actual checks continue.
 
