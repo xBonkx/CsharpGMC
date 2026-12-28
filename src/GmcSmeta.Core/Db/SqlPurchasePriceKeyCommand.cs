@@ -2029,6 +2029,20 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // this is not an ACK, a new full selector, or an ordinary writable KP cell.
     private bool IsOrderedSummaryMaterialPrice => orderedSummaryMaterialPrice;
 
+    // Absolute work rates own exactly one nullable SQL float per selected root.
+    // Markup owns an additional cost dependency and is deliberately not a serial literal.
+    internal bool IsOrderedSummaryWorkRate => IsIndependentSummaryWorkGroup && !markup &&
+        displayGroup is {Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System} &&
+        (IndependentGroupOwner is null || SqlNoteWriteBaseline.IsIndependentNumericOwner(IndependentGroupOwner)) &&
+        Intent.Changes.Count==originals.Length && originals.Select((o,i)=>
+            o.Identity is {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} &&
+            o.Formula.Value is null && Changes(i) is {Formula:null,Price:var price} &&
+            NativePlanOperand(price.Expected) && NativePlanOperand(price.Desired)).All(valid=>valid);
+
+    internal static bool IsOrderedSummaryWorkInput(string field,string input) =>
+        field is ("work_cost" or "work_sell") && NumberText.FormulaText(input) is null &&
+        SqlServerCostSummary.ValidatePlanningInput(input,out _,out _) is null;
+
     // Raw cent display only: the row's publication independently matches its
     // exact raw before-price. Do not extend scalar publication/readback admission.
     internal EstimateEditPreview.PreparedNumberMoney? OrderedSummarySaleLiteral(long id)
@@ -2039,8 +2053,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             ? new(originals[i].Identity,changes.Price,formula):null;
     }
 
-    internal SqlScopedNumericCell[]? ProjectOwnedSummaryGroupNumbers() => IsOrderedSummaryMaterialPrice
-        ? originals.Select((o,i)=>new SqlScopedNumericCell(o.Identity,Field,Changes(i).Price.Desired,Changes(i).Formula!.Desired)
+    internal SqlScopedNumericCell[]? ProjectOwnedSummaryGroupNumbers() => IsOrderedSummaryMaterialPrice || IsOrderedSummaryWorkRate
+        ? originals.Select((o,i)=>new SqlScopedNumericCell(o.Identity,Field,Changes(i).Price.Desired,Changes(i).Formula?.Desired??SqlWriteValue.From(null))
             {GroupMaterialPriceOnly=independentMaterialPriceGroup}).ToArray() : null;
 
     // The full membership evidence includes the displayed subset and, where
@@ -2048,7 +2062,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // may share the physical JSON lock, not the same logical formula key.
     internal bool FollowsOwnedSummaryGroup(SqlPurchasePriceKeyCommand prior)
     {
-        if(!IsOrderedSummaryMaterialPrice || !prior.IsOrderedSummaryMaterialPrice ||
+        var workPair=Field==prior.Field && IsOrderedSummaryWorkRate && prior.IsOrderedSummaryWorkRate;
+        if(!workPair && (!IsOrderedSummaryMaterialPrice || !prior.IsOrderedSummaryMaterialPrice) ||
+            IndependentGroupOwner!=prior.IndependentGroupOwner ||
             (IsCompanyEstimateMaterialGroup || prior.IsCompanyEstimateMaterialGroup) &&
                 (!IsCompanyEstimateMaterialGroup || !prior.IsCompanyEstimateMaterialGroup || Field!=prior.Field) ||
             independentMaterialPriceGroup!=prior.independentMaterialPriceGroup ||
@@ -2061,7 +2077,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             var next=originals[i];var old=prior.originals[i];
             if(!SqlPlainPositionRead.SameIdentity(old.Identity,next.Identity))return false;
             if(Field==prior.Field && (!next.Price.Equals(prior.Changes(i).Price.Desired) ||
-                !next.Formula.Equals(prior.Changes(i).Formula!.Desired)))return false;
+                !next.Formula.Equals(prior.Changes(i).Formula?.Desired??SqlWriteValue.From(null))))return false;
         }
         if(Field!=prior.Field)
         {
@@ -2169,6 +2185,12 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                             .Any(field=>!writer.FollowsOwnedSummaryGroup(field.Last())) ||
                         group.Any(prior=>prior.Intent.OperationId==writer.Intent.OperationId || prior.Intent.AtomicGroupId==writer.Intent.AtomicGroupId ||
                             !prior.IsOrderedSummaryMaterialPrice && !writer.CanComposeIndependentSummaryGroupWith(prior)))return null;
+                }
+                else if(includeOrderedMaterialPrices && writer.IsOrderedSummaryWorkRate &&
+                    group.Any(prior=>prior.Field==writer.Field))
+                {
+                    if(group.Any(prior=>!prior.IsOrderedSummaryWorkRate || prior.Field!=writer.Field) ||
+                        !writer.FollowsOwnedSummaryGroup(group[^1]))return null;
                 }
                 else if(group.Any(prior=>!writer.CanComposeIndependentSummaryGroupWith(prior)))return null;
                 group.Add(writer);

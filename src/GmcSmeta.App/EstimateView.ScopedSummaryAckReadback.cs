@@ -121,12 +121,14 @@ public partial class EstimateView
                 var target=change.Target;
                 if(target.Entity!=SqlWriteEntity.Position || !positions.Contains(target.Id) || !targetsSeen.Add(target) ||
                     target.Field!=column && (!formula || target.Field!=SqlPositionNumericPolicy.FormulaTarget(number.Field)))return null;
-                // Only an exact serial material cohort can supersede an
-                // earlier value/key. The cohort proof below checks the full
+                // Only an exact ordered cohort can supersede an earlier
+                // value/key. The cohort proof below checks the full
                 // common selector, owner and every command's native chain.
                 if(allTargets.TryGetValue(target,out var prior) &&
-                    ((estimateGroups ? !companyEstimateGroups : !number.IsIndependentSummaryMaterialPriceGroup ||
-                    !prior.Command.IsIndependentSummaryMaterialPriceGroup) || !prior.Change.After.Equals(change.Before)))return null;
+                    ((estimateGroups ? !companyEstimateGroups :
+                        !(number.IsIndependentSummaryMaterialPriceGroup && prior.Command.IsIndependentSummaryMaterialPriceGroup ||
+                          number.IsIndependentSummaryWorkGroup && prior.Command.IsIndependentSummaryWorkGroup)) ||
+                        !prior.Change.After.Equals(change.Before)))return null;
                 allTargets[target]=(number,change);
             }
             ids.UnionWith(positions);commands.Add(number);
@@ -175,10 +177,17 @@ public partial class EstimateView
             var updated=cells;
             if(work.Length!=0)
             {
-                updated=ReadSummaryWorkCells(conn,tx,nonce,new(document,cells,work,SummaryGroupWork:true),cursor.ProtocolEpoch,
+                // All historical entries above have their own journal, membership
+                // and exact before/after chain. Only terminal rates can now be in SQL.
+                var terminalWork=work.Where(w=>w.Receipt.Changes.All(c=>
+                    ReferenceEquals(allTargets[c.Target].Command,w.Adapter))).ToArray();
+                if(terminalWork.Length==0 || work.Any(w=>
+                    w.Receipt.Changes.Any(c=>ReferenceEquals(allTargets[c.Target].Command,w.Adapter)) &&
+                    !w.Receipt.Changes.All(c=>ReferenceEquals(allTargets[c.Target].Command,w.Adapter))))return null;
+                updated=ReadSummaryWorkCells(conn,tx,nonce,new(document,cells,terminalWork,SummaryGroupWork:true),cursor.ProtocolEpoch,
                     session,token,out var observed,out var independentlyVerified);
                 if(updated is null || !observed.SetEquals(work.SelectMany(w=>((SqlPurchasePriceKeyCommand)w.Adapter).PositionIds)) ||
-                    !independentlyVerified && !work.All(w=>w.Adapter is SqlPurchasePriceKeyCommand number &&
+                    !independentlyVerified && !terminalWork.All(w=>w.Adapter is SqlPurchasePriceKeyCommand number &&
                         number.MatchesOrdinarySummaryWorkReadback(conn,tx,w.Receipt,updated.Numbers,token)))return null;
             }
             // All historical journal entries were matched in FIFO order.

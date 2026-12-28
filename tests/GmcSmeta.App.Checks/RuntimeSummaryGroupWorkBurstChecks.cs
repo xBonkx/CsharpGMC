@@ -1,10 +1,13 @@
 using System.Data;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Reflection;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -22,6 +25,44 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
     private const string Database="GmcSmetaPilot_Test_Dot_GroupWorkUiB_20261227",Deployment="56fe2900eed14095a35bb117462c4dc4";
     private static readonly Guid DatabaseGuid=Guid.Parse("38b6dd2a-15ce-4d2e-938e-f085d1987fb0"),Epoch=Guid.Parse("843f048c-c6a4-4af7-a358-2055016b9567");
     private const string TabsDatabase="GmcSmetaPilot_Test_Dot_GroupWorkTabs_20261227",TabsDeployment="73ec6b016ac04eff9253a69bd92f7aa8";
+    // A coordinator-generated pin allows a fresh authorized restore without a rebuild.
+    // The existing runtime launcher verifies the actual native GUID and startup
+    // lease's deployment/epoch before this test receives the canonical nonce.
+    private const string RepeatDatabase="GmcSmetaPilot_Test_Dot_GroupWorkRepeat_20261228";
+    private const string RepeatDatabaseB="GmcSmetaPilot_Test_Dot_GroupWorkRepeat_20261228B";
+    private const string RepeatManifest="GMC_INPUT_SUMMARY_GROUP_WORK_REPEAT_MANIFEST";
+    private sealed record RepeatTarget(string Database,Guid DatabaseGuid,string Deployment,Guid Epoch,string Marker);
+    private static RepeatTarget PinRepeat(string connection,int document)
+    {
+        string Env(string key)=>Environment.GetEnvironmentVariable(key)??"";
+        var builder=new SqlConnectionStringBuilder(connection);
+        using var manifest=JsonDocument.Parse(File.ReadAllText(Path.GetFullPath(Env(RepeatManifest))));
+        var root=manifest.RootElement;
+        string Read(string key)=>root.GetProperty(key).GetString()??"";
+        var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID","GMC_INPUT_SUMMARY_GROUP_SAVE",
+            "GMC_INPUT_SUMMARY_GROUP_WORK_BURST","GMC_INPUT_SUMMARY_WORK_BURST",
+            "GMC_INPUT_SUMMARY_GROUP_WORK_REPEAT",RepeatManifest
+        };
+        var guid=Guid.Parse(Read("DatabaseGuid"));var epoch=Guid.Parse(Read("Epoch"));var deployment=Read("Deployment");
+        var database=Read("Database");
+        Need(database is RepeatDatabase or RepeatDatabaseB && builder.InitialCatalog==database &&
+            builder.DataSource==Read("DataSource") && document==Document && root.GetProperty("Document").GetInt32()==Document &&
+            Env("GMC_COST_DOCUMENT")==Document.ToString(CultureInfo.InvariantCulture) &&
+            guid!=Guid.Empty && epoch!=Guid.Empty && Guid.TryParseExact(deployment,"N",out var deployed) && deployed!=Guid.Empty &&
+            Guid.TryParse(Env("GMC_INPUT_DATABASE_GUID"),out var actualGuid) && actualGuid==guid &&
+            Guid.TryParse(Env("GMC_COST_EPOCH"),out var actualEpoch) && actualEpoch==epoch &&
+            Env("GMC_COST_DEPLOYMENT")==deployment && SqlRuntimeAdmission.Active &&
+            !Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name=>
+                name.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase) && !allowed.Contains(name) && Env(name)!=""),
+            "exact dedicated fresh repeated-group manifest required");
+        // A per-GUID, stable marker path is independent of manifest copies/names.
+        // Never retry on a consumed target, even if a gesture failed pre-ticket.
+        var marker=Path.Combine(Path.GetTempPath(),"GmcSmetaPilot_GroupWorkRepeat_"+guid.ToString("N")+".consumed");
+        Need(!File.Exists(marker),"repeated-group target already consumed");
+        return new(database,guid,deployment,epoch,marker);
+    }
     private static readonly Guid TabsDatabaseGuid=Guid.Parse("097e0756-7dab-40be-8989-25e8f1ae3593"),TabsEpoch=Guid.Parse("74991f0f-38c8-4bdc-b9a2-184990752c02");
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private sealed record Group(long System,long[] Ids,string Field,double Desired,double? Original)
@@ -56,14 +97,17 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
         bool tabs=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_WORK_TABS")=="1";
-        var epoch=tabs?TabsEpoch:Epoch;
+        bool repeat=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_WORK_REPEAT")=="1";
+        Need(!repeat || !tabs,"repeat and tabs are mutually exclusive");
+        var repeatTarget=repeat?PinRepeat(connection,document):null;
+        var epoch=repeatTarget?.Epoch??(tabs?TabsEpoch:Epoch);
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_SAVE")=="1"&&
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_WORK_BURST")=="1"&&
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST")=="1"&&document==Document&&
-            new SqlConnectionStringBuilder(connection).InitialCatalog==(tabs?TabsDatabase:Database)&&
-            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid)&&guid==(tabs?TabsDatabaseGuid:DatabaseGuid)&&
-            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")== (tabs?TabsDeployment:Deployment)&&
+            new SqlConnectionStringBuilder(connection).InitialCatalog==(repeatTarget?.Database??(tabs?TabsDatabase:Database))&&
+            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid)&&guid==(repeatTarget?.DatabaseGuid??(tabs?TabsDatabaseGuid:DatabaseGuid))&&
+            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==(repeatTarget?.Deployment??(tabs?TabsDeployment:Deployment))&&
             Guid.TryParse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH"),out var generation)&&generation==epoch&&
             SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"only exact untouched private WPF fixture");
         object? S(string name)=>Member(page,name);
@@ -122,17 +166,25 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
             Ids.All(id=>Row(id) is {Kind:"pos",IsFact:false,IsWork:false,HasKids:false,IsTransport:false,SupplierGroupKey:null,MemberIds:[var physical]}&&id==physical),"exact complete native group UI membership missing");
         var before=Read();
         Need(before.Journal==0&&before.Cursor.ProtocolEpoch==epoch&&S("_scopedCursor") is SqlWriteFeedCursor floor&&floor.IsSameCompletedCheckpoint(before.Cursor)&&
-            !before.Graph.HasOtherContract&&before.Graph.HasCompleteNativeSnapshot&&doc is {Locked:false,MoneyFromStages:false,SmrMode:"pos"}&&doc.ContractId==Document&&
-            warm.Rows.Count==47&&Groups.All(g=>g.Ids.All(id=>before.Work[(id,g.Field)].MatchesNative(g.Original))),"exact pristine baseline differs; no replay");
+            !before.Graph.HasOtherContract&&before.Graph.HasCompleteNativeSnapshot&&doc is {Locked:false,MoneyFromStages:false}&&
+            doc.ContractId==Document&&doc.SmrMode==(repeat?"sum":"pos")&&warm.Rows.Count==47&&
+            (repeat ? Groups[0].Ids.Zip(new[]{15d,8d,19.5d,2d}).All(pair=>
+                before.Work[(pair.First,"work_cost")].Value is null && before.Work[(pair.First,"work_sell")].Value is null &&
+                before.Graph.Cells[new(SqlWriteEntity.Position,pair.First,"qty")].MatchesNative(pair.Second) &&
+                before.Graph.Cells[new(SqlWriteEntity.Position,pair.First,"work_price")].Value is null) :
+                Groups.All(g=>g.Ids.All(id=>before.Work[(id,g.Field)].MatchesNative(g.Original)))),
+            "exact pristine baseline differs; no replay");
         var original=before.Graph;
-        var desired=Groups.Select(g=>g.Ids.Select(id=>new SqlWriteChange(new(SqlWriteEntity.Position,id,g.Field),
-            before.Work[(id,g.Field)],SqlWriteValue.From(g.Desired))).ToArray()).ToArray();
+        Group[] steps=repeat?[Groups[0],Groups[0] with {Original=7d,Desired=9d}]:Groups;
+        int n=steps.Length;
+        var desired=steps.Select(g=>g.Ids.Select(id=>new SqlWriteChange(new(SqlWriteEntity.Position,id,g.Field),
+            SqlWriteValue.From(g.Original),SqlWriteValue.From(g.Desired))).ToArray()).ToArray();
         // Independent expected physical row products from native raw quantities;
         // no production group preview/preparation is pre-warmed by the oracle.
-        var frames=new CostSummaryData[4];frames[0]=warm;
-        for(int i=0;i<Groups.Length;i++)
+        var frames=new CostSummaryData[n+1];frames[0]=warm;
+        for(int i=0;i<n;i++)
         {
-            var g=Groups[i];var rate=Money.FromDouble(g.Desired);
+            var g=steps[i];var rate=Money.FromDouble(g.Desired);
             frames[i+1]=frames[i] with {Rows=frames[i].Rows.Select(r=>
             {
                 if(!g.Ids.Contains(r.Id))return r;
@@ -152,10 +204,10 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
                 foreach(var id in g.Ids)
                 {
                     var row=Row(id);var expected=frame.Rows.Single(r=>r.Id==id);var units=leafUnits[id];
-                    if(Array.IndexOf(Groups,g)<prefix)
+                    foreach(var entered in steps.Take(prefix).Where(x=>x.System==g.System))
                     {
-                        var text=SummaryMoneyDisplay.Unit(Money.FromDouble(g.Desired),false,false).Text;
-                        units=g.Field=="work_cost"?(text,units.Item2):(units.Item1,text);
+                        var text=SummaryMoneyDisplay.Unit(Money.FromDouble(entered.Desired),false,false).Text;
+                        units=entered.Field=="work_cost"?(text,units.Item2):(units.Item1,text);
                     }
                     bool same=Paint(row).SequenceEqual(Values(expected.MCost,expected.MSell,expected.WCost,expected.WSell))&&
                         row.PreviewWorkCostText==units.Item1&&row.PreviewWorkSellText==units.Item2;
@@ -163,10 +215,10 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
                     ok&=same;
                 }
                 var header=Header(g);var group=frame.Rows.Where(r=>g.Ids.Contains(r.Id)).ToArray();var headerUnits=groupUnits[g.System];
-                if(Array.IndexOf(Groups,g)<prefix)
+                foreach(var entered in steps.Take(prefix).Where(x=>x.System==g.System))
                 {
-                    var text=g.Desired==0?"":Money.Format(Money.FromDouble(g.Desired));
-                    headerUnits=g.Field=="work_cost"?(text,headerUnits.Item2):(headerUnits.Item1,text);
+                    var text=entered.Desired==0?"":Money.Format(Money.FromDouble(entered.Desired));
+                    headerUnits=entered.Field=="work_cost"?(text,headerUnits.Item2):(headerUnits.Item1,text);
                 }
                 var want=Values(group.Sum(r=>r.MCost),group.Sum(r=>r.MSell),group.Sum(r=>r.WCost),group.Sum(r=>r.WSell));
                 bool sameHeader=Paint(header).SequenceEqual(want)&&header.PreviewWorkCostText==headerUnits.Item1&&header.PreviewWorkSellText==headerUnits.Item2;
@@ -315,6 +367,15 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
             Console.WriteLine($"GROUP_UI_TAB_ROUNDTRIP draft_discarded={draftOpened&&matOk} materials={matOk} back_materials={backMat} estimate={kpOk} back_estimate={backKp} exact_accepted=true");
             return draftOpened&&matOk&&backMat&&kpOk&&backKp;
         }
+        if(repeatTarget is not null)
+        {
+            // The real WPF/native baseline above is still pristine. Burn the
+            // GUID before the first routed write; FileMode.CreateNew is atomic.
+            using var consumed=new FileStream(repeatTarget.Marker,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+            JsonSerializer.Serialize(consumed,new{repeatTarget.Database,repeatTarget.DatabaseGuid,repeatTarget.Deployment,repeatTarget.Epoch,
+                Document,Session=session,StartedUtc=DateTime.UtcNow});
+            consumed.Flush(true);
+        }
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -323,23 +384,87 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
                 using var hold=new SqlCommand("SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK,ROWLOCK,FORCESEEK) WHERE p.id=@id AND p.system_id=@system AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.work_cost IS NULL AND p.work_sell IS NULL;",conn,tx){CommandTimeout=5};
                 var idParam=hold.Parameters.Add("@id",SqlDbType.BigInt);hold.Parameters.Add("@system",SqlDbType.BigInt).Value=Groups[0].System;
                 foreach(var id in Groups[0].Ids){idParam.Value=id;Need(Convert.ToInt64(hold.ExecuteScalar())==id,"cannot hold complete exact physical A system");}
-                Need(Gesture(Groups[0],"A")&&Gesture(Groups[1],"B-immediate"),"group A/B actual editor refused");
+                Need(Gesture(steps[0],"A") && (repeat || Gesture(steps[1],"B-immediate")),"group A/B actual editor refused");
                 using var inspect=new SqlCommand("SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id=@@SPID AND session_id<>@@SPID AND database_id=DB_ID()",conn,tx){CommandTimeout=2};
                 bool blocked=false;var clock=Stopwatch.StartNew();
                 Program.PumpUntil(()=>Unsafe()||(blocked=Convert.ToInt32(inspect.ExecuteScalar())>0)||clock.ElapsedMilliseconds>3000,"A actual native SQL lock wait");
                 Need(blocked&&!Unsafe(),"A was not actually waiting on held physical group "+State());
-                Need(Gesture(Groups[2],"C-A-held")&&Gesture(Groups[0],"overlap-refused",true),"independent C or overlapping A control differs");
-                clock.Restart();Program.PumpUntil(()=>Unsafe()||Held().Length==3&&ExactPaint(3)||clock.ElapsedMilliseconds>3000,"all complete mounted group amounts before A release");
+                if(repeat)
+                {
+                    var first=steps[0];var col=Column(first.Column);var row=Header(first);
+                    var cell=ScopedEnterHarness.VisibleCell(grid,row,col);
+                    Need(cell is not null && Held().Length==1,"missing actual submitted A");
+                    // Diagnostically distinguish the model gate, lineage,
+                    // WPF gesture/cancellation, literal capture and editor.
+                    // None of these probes commits or opens an editor.
+                    var burst=S("_scopedCellBurst");
+                    var lane=Member(burst,"SummaryGroupLane");
+                    var reservations=((System.Collections.IEnumerable?)Member(lane,"Reservations"))?.Cast<object>().ToArray()??[];
+                    var admitted=((System.Collections.IEnumerable?)Member(burst,"Accepted"))?.Cast<object>().ToArray()??[];
+                    var prior=reservations.SingleOrDefault();
+                    object? Call(string name,params object?[] args)=>typeof(EstimateView).GetMethod(name,Members)?.Invoke(page,args);
+                    var nativeColumn=first.Field;
+                    var latch=Member(prior,"FullMembership") as long[];
+                    var reservationKey=Member(prior,"Key");
+                    var rowKey=typeof(EstimateView).GetMethod("SummaryGroupKey",BindingFlags.Static|BindingFlags.NonPublic)
+                        ?.Invoke(null,[row,"kp"]);
+                    bool? serial=null;
+                    if(prior is not null && burst is not null && rowKey is not null)
+                    {
+                        var cohort=Array.CreateInstance(prior.GetType(),1);cohort.SetValue(prior,0);
+                        serial=Call("SerialWorkCohort",burst,cohort,rowKey,row.MemberIds,row,nativeColumn) as bool?;
+                    }
+                    var completePrefix=admitted.SingleOrDefault();
+                    var match=prior is not null && completePrefix is not null ?
+                        typeof(EstimateView).GetMethod("GroupWorkMatches",BindingFlags.Static|BindingFlags.NonPublic)?.Invoke(null,[prior,completePrefix]):null;
+                    Console.WriteLine($"GROUP_REPEAT_LINEAGE key={Equals(reservationKey,rowKey)} owner={(Member(lane,"Owner") as Func<bool>)?.Invoke()} company_basis={Member(lane,"CompanyBasis") is not null} reservations={reservations.Length} accepted={admitted.Length} predecessor_matches={match} prepared={Member(prior,"Prepared") is SqlWritePreparedCommand} full={string.Join(',',latch??[])} same_row={ReferenceEquals(Member(prior,"Row"),row)} same_native={ReferenceEquals(Member(prior,"Originals"),S("_scopedSummaryNumbers"))} refused={Member(prior,"RefusedBeforeTicket")} missingMayChange={Member(prior,"SummaryMissingMayChange")} pending_or_confirmed={(completePrefix is null?null:Call("PendingOrConfirmedPrice",completePrefix))} serial={serial}");
+                    void Capture(string phase)
+                    {
+                        var el=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
+                        var edit=S("_scopedSummaryInlineEdit");
+                        var mounted=ScopedEnterHarness.VisibleCell(grid,row,col);
+                        Console.WriteLine($"GROUP_REPEAT_GATE phase={phase} display={S("SummaryDisplayCurrent")} owner={S("SummaryDisplayOwnerCurrent")} standalone={Call("SummaryCellAllowed",row,first.Column)} common={Call("SummaryGroupWorkAvailable",row,first.Column,false)} literal={JsonSerializer.Serialize(Call("SummaryGroupRepeatLiteral",row,first.Column))} row_mounted={mounted is not null} same_cell={ReferenceEquals(cell,mounted)} same_grid_source={ReferenceEquals(grid.ItemsSource,source)} cell_focus={cell!.IsKeyboardFocusWithin} cell_editing={cell.IsEditing} cell_readonly={cell.IsReadOnly} grid_readonly={grid.IsReadOnly} current_row={ReferenceEquals(grid.CurrentCell.Item,row)} current_column={ReferenceEquals(grid.CurrentCell.Column,col)} captured_literal={JsonSerializer.Serialize(Member(edit,"NativeLiteral"))} captured_repeat={Member(edit,"GroupRateRepeat")} editor_exists={el is not null} editor_focus={el?.IsKeyboardFocusWithin} editor_readonly={el?.IsReadOnly} editor_text={JsonSerializer.Serialize(el?.Text)}");
+                    }
+                    Capture("pre-click");
+                    int beginnings=0;bool beginCanceled=false;
+                    void Starting(object? _,DataGridBeginningEditEventArgs e)
+                    {
+                        if(ReferenceEquals(e.Row.Item,row)&&ReferenceEquals(e.Column,col))
+                        {beginnings++;beginCanceled|=e.Cancel;}
+                    }
+                    grid.BeginningEdit+=Starting;
+                    try
+                    {
+                        GridEditingChecks.Click(cell!,1);Capture("after-single");
+                        GridEditingChecks.Click(cell!,2);
+                        // Native DoubleClick and WPF focus/text publication can
+                        // complete at ApplicationIdle, not just RaiseEvent return.
+                        grid.Dispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
+                    }
+                    finally{grid.BeginningEdit-=Starting;}
+                    Capture("after-double");
+                    Console.WriteLine($"GROUP_REPEAT_BEGIN events={beginnings} canceled={beginCanceled} actual_sql_wait={Convert.ToInt32(inspect.ExecuteScalar())>0}");
+                    var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
+                    Need(editor is {IsKeyboardFocusWithin:true,IsReadOnly:false,Text:"7"},"actual repeated editor did not show A=7 before ACK");
+                    editor!.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(editor),Environment.TickCount,Key.Escape)
+                        {RoutedEvent=Keyboard.KeyDownEvent});
+                    Need(GridEditInteraction.EditingCellContent(grid) is null && Held().Length==1 &&
+                        Read().Journal==0 && Gesture(steps[1],"same-A-9-before-ACK"),"repeated edit/escape disturbed A or B refused");
+                }
+                else Need(Gesture(Groups[2],"C-A-held")&&Gesture(Groups[0],"overlap-refused",true),"independent C or overlapping A control differs");
+                clock.Restart();Program.PumpUntil(()=>Unsafe()||Held().Length==n&&ExactPaint(n)||clock.ElapsedMilliseconds>3000,"all complete mounted group amounts before A release");
                 held=Held();
-                Need(!Unsafe()&&held.Length==3&&held.Select((cmd,i)=>cmd.Intent.Changes.SequenceEqual(desired[i])&&
+                Need(!Unsafe()&&held.Length==n&&held.Select((cmd,i)=>cmd.Intent.Changes.SequenceEqual(desired[i])&&
                     cmd.Intent.AtomicGroupId is not null&&cmd.Adapter is SqlPurchasePriceKeyCommand {RequiresOwnedSummarySaleJournalProof:true} number&&
-                    number.MatchesOwnedGroupComposition(Groups[i].Ids)).All(x=>x)&&
-                    held.Select((cmd,i)=>held.Take(i).All(prior=>!prior.DomainScope.ConflictsWith(cmd.DomainScope))).All(x=>x)&&
-                    Member(Member(S("_scopedCellBurst"),"SummaryGroupLane"),"Members") is IEnumerable<long> reserved&&reserved.ToHashSet().SetEquals(Ids)&&
+                    number.MatchesOwnedGroupComposition(steps[i].Ids)).All(x=>x)&&
+                    (repeat?held[0].DomainScope.ConflictsWith(held[1].DomainScope) &&
+                        ((SqlPurchasePriceKeyCommand)held[1].Adapter).FollowsOwnedSummaryGroup((SqlPurchasePriceKeyCommand)held[0].Adapter):
+                        held.Select((cmd,i)=>held.Take(i).All(prior=>!prior.DomainScope.ConflictsWith(cmd.DomainScope))).All(x=>x))&&
+                    Member(Member(S("_scopedCellBurst"),"SummaryGroupLane"),"Members") is IEnumerable<long> reserved&&reserved.ToHashSet().SetEquals(steps.SelectMany(g=>g.Ids))&&
                     ReferenceEquals(grid.ItemsSource,source)&&History("_scopedUndo").Length==0&&Read().Journal==0,
-                    "three exact disjoint native group intents not held before A ACK "+State());
-                Need(ExactPaint(3,report:true),"dependent full frame missing while native SQL A is held");
-                Console.WriteLine("GROUP_UI_PREACK actual_wait=true accepted=3 full_members=12 journal=0 exact_leaves_groups_footer_six_tiles=true overlap_refused=true");
+                    "exact native group intents not held before A ACK "+State());
+                Need(ExactPaint(n,report:true),"dependent full frame missing while native SQL A is held");
+                Console.WriteLine($"GROUP_UI_PREACK actual_wait=true accepted={n} repeat={repeat} journal=0 exact_leaves_groups_footer_six_tiles=true");
                 if(tabs)
                 {
                     tabOk=NavigateHeld();
@@ -348,7 +473,7 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
             }
             finally{tx.Rollback();}
         }
-        Program.PumpUntil(()=>Unsafe()||Idle()&&History("_scopedUndo").Length==3,"native grouped FIFO, own receipts and readback");
+        Program.PumpUntil(()=>Unsafe()||Idle()&&History("_scopedUndo").Length==n,"native grouped FIFO, own receipts and readback");
         Need(!Unsafe()&&Idle()&&History("_scopedUndo").Select(h=>h.Command).SequenceEqual(held)&&ledger.Count==0,"native group writes/readback not settled; no replay "+State());
         var saved=History("_scopedUndo");var opIds=new HashSet<Guid>();
         for(int i=0;i<saved.Length;i++)VerifyReceipt(saved[i],i,false);
@@ -358,25 +483,26 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
             foreach(var change in desired.Take(prefix).SelectMany(x=>x))graph=graph.ProjectCell(change);
             return graph;
         }
-        var expectedGraph=ExpectedGraph(3);
-        Same(Read(saved),expectedGraph,3,3,"actual three native group commits");
-        if(!ExactPublished(3))ExactPaint(3,report:true);
-        Need(ExactPublished(3),"mandatory mounted native grouped readback differs "+State());
-        Console.WriteLine("GROUP_UI_SETTLED 3 exact native journal receipts / 12 physical writes, complete mounted Summary, all owner fields preserved");
-        for(int i=2;i>=0;i--)
+        var expectedGraph=ExpectedGraph(n);
+        Same(repeat?Read(saved[^1]):Read(saved),expectedGraph,n,n,"actual native group commits");
+        if(!ExactPublished(n))ExactPaint(n,report:true);
+        Need(ExactPublished(n),"mandatory mounted native grouped readback differs "+State());
+        Console.WriteLine($"GROUP_UI_SETTLED receipts={n}, complete mounted Summary, all owner fields preserved");
+        for(int i=n-1;i>=0;i--)
         {
             var undo=(Button)page.FindName("UndoButton");Need(undo.IsEnabled,"real group own Undo unavailable at slot "+i);
             undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             int prefix=i;Program.PumpUntil(()=>Unsafe()||Idle()&&History("_scopedUndo").Length==prefix,"actual toolbar group own Undo "+(i+1));
-            Need(!Unsafe()&&History("_scopedUndo").Length==i&&History("_scopedRedo").Length==3-i&&ledger.Count==0,"group own Undo/readback refused; no retry "+State());
+            Need(!Unsafe()&&History("_scopedUndo").Length==i&&History("_scopedRedo").Length==n-i&&ledger.Count==0,"group own Undo/readback refused; no retry "+State());
             var inverse=History("_scopedRedo")[^1];VerifyReceipt(inverse,i,true);
             expectedGraph=ExpectedGraph(i);
-            Same(Read([inverse,..saved.Take(i)]),expectedGraph,i,6-i,"own inverse "+(i+1));
+            Same(Read([inverse,..saved.Take(i)]),expectedGraph,i,n*2-i,"own inverse "+(i+1));
             if(!ExactPublished(i))ExactPaint(i,report:true);
             Need(ExactPublished(i),"mounted partial own group restoration differs "+State());
             Console.WriteLine($"GROUP_UI_UNDO slot={i+1} preserved_prefix={i} native_exact=true mounted_exact=true");
         }
-        Need(tabOk,"held group tab/draft scenario failed, native A/B/C safely restored");
+        Need(tabOk,"held group tab/draft scenario failed, native graph safely restored");
+        if(repeat){Console.WriteLine("PASS REAL_GROUP_WORK_REPEAT pre-ACK A=7 editor+Escape then B=9, J4 including own Undo 9->7->NULL, pristine native graph + full mounted frame restored");return 0;}
         Console.WriteLine("PASS REAL_GROUP_WORK_BURST three independent actual WPF group entries before SQL ACK, all 6 real ordered group receipts and 24 raw physical changes, complete native graph + mounted original restored by own toolbar Undo; "+
             (tabs?"actual Materials/KP roundtrip and draft cancellation before ACK":"tab switch not exercised"));
         return 0;
@@ -386,7 +512,7 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
             var (cmd,result)=step;var receipt=result.Receipt;
             var changes=desired[index].Select(c=>new SqlWriteAppliedChange(c.Target,inverse?c.Desired:c.Expected,inverse?c.Expected:c.Desired));
             Need(opIds.Add(cmd.Intent.OperationId)&&SqlWriteReceipt.IsConfirmed(session,cmd.Intent,result)&&receipt is not null&&receipt.Changes.SequenceEqual(changes)&&
-                cmd.Adapter is SqlPurchasePriceKeyCommand number&&number.MatchesOwnedGroupComposition(Groups[index].Ids),"exact own full native group receipt differs");
+                cmd.Adapter is SqlPurchasePriceKeyCommand number&&number.MatchesOwnedGroupComposition(steps[index].Ids),"exact own full native group receipt differs");
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
             using var sql=new SqlCommand("SELECT request_hash,receipt_version,outcome,receipt FROM dbo.gmc_write_operations WHERE operation_id=@op AND client_session_id=@session",conn);
             sql.Parameters.AddWithValue("@op",cmd.Intent.OperationId);sql.Parameters.AddWithValue("@session",session);
@@ -410,7 +536,7 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
             var graph=SqlLinkedFinancialGraph.Read(conn,tx,Document);
             using var sql=new SqlCommand("""
                 SELECT c.* FROM dbo.contracts c WHERE c.id=@doc AND c.kind=N'kp' AND c.locked=0 AND c.company_id IS NULL
-                    AND c.agreement_id IS NULL AND c.base_contract_id IS NULL AND c.stage_of IS NULL AND c.stage_sum IS NULL AND c.smr_mode=N'pos'
+                    AND c.agreement_id IS NULL AND c.base_contract_id IS NULL AND c.stage_of IS NULL AND c.stage_sum IS NULL AND c.smr_mode=@smrMode
                     AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
                     AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id);
                 SELECT s.* FROM dbo.systems s WHERE s.contract_id=@doc ORDER BY s.id;
@@ -422,6 +548,7 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
                 SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations;
                 """,conn,tx);
             sql.Parameters.Add("@doc",SqlDbType.BigInt).Value=Document;
+            sql.Parameters.Add("@smrMode",SqlDbType.NVarChar,16).Value=repeat?"sum":"pos";
             string owner,systems,other;long journal;var work=new Dictionary<(long,string),SqlWriteValue>();
             using(var r=sql.ExecuteReader())
             {

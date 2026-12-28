@@ -853,6 +853,62 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Equal(command.HasDisplayedGroup,inverse.HasDisplayedGroup);
     }
 
+
+    // Domain contract only: WPF/SQL must also exercise two gestures before A's ACK.
+    [Theory]
+    [InlineData(SqlPositionNumericField.WorkCost,SqlCostGroupMode.System,false,false)]
+    [InlineData(SqlPositionNumericField.WorkSell,SqlCostGroupMode.System,true,false)]
+    [InlineData(SqlPositionNumericField.WorkCost,SqlCostGroupMode.Same,true,true)]
+    [InlineData(SqlPositionNumericField.WorkSell,SqlCostGroupMode.Same,false,true)]
+    public void RepeatedLiteralWorkMustChainTheExactSameSelectorAndNativeOperands(
+        SqlPositionNumericField field,SqlCostGroupMode mode,bool filtered,bool company)
+    {
+        var nonce=Guid.NewGuid().ToString("N");var session=Guid.NewGuid();
+        long[] full=filtered?[15L,16L,17L]:[15L,16L];
+        SqlPurchasePriceKeyCommand Write(double? left,double? right,string input,long[] members,Guid actor,long? companyId)
+        {
+            SqlScopedNumericCell Cell(long id,double? value)
+            {
+                var cell=Row(id,value,false,field,name:"Panel");var identity=cell.Identity;
+                if(companyId is long co)identity=identity.WithNumericOwner(new(12,13,identity.ProtocolEpoch,"","kp",co,null,null,"",null,null,null,false,true));
+                return new(identity,field,cell.Value,SqlWriteValue.From(null));
+            }
+            SqlScopedNumericCell[] cells=[Cell(15,left),Cell(16,right)];
+            var group=mode==SqlCostGroupMode.System
+                ?SqlCostGroupOriginal.FromOwnedSummary(cells,mode,systemId:14,fullGroupIds:members)
+                :SqlCostGroupOriginal.FromOwnedSummary(cells,mode,name:"Panel",unit:(string)cells[0].Identity.Unit.Value!,fullGroupIds:members);
+            return SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,cells,Guid.NewGuid(),actor,
+                cells.ToDictionary(c=>c.PositionId,_=>input),Guid.NewGuid(),group,requireInEstimate:true);
+        }
+        long? owner=company?2L:null;
+        // A changes the first native NULL to zero but preserves the second member's real zero.
+        var a=Write(null,0d,"0",full,session,owner);
+        var b=Write(0d,0d,"9",full,session,owner);
+        Assert.True(a.IsIndependentSummaryWorkGroup && b.IsIndependentSummaryWorkGroup);
+        Assert.False(b.CanComposeIndependentSummaryGroupWith(a));
+        Assert.False(Write(null,0d,"9",full,session,owner).FollowsOwnedSummaryGroup(a));
+        Assert.False(Write(0d,0d,"9",[..full,99L],session,owner).FollowsOwnedSummaryGroup(a));
+        Assert.False(Write(0d,0d,"9",full,Guid.NewGuid(),owner).FollowsOwnedSummaryGroup(a));
+        Assert.False(Write(0d,0d,"9",full,session,company?3L:2L).FollowsOwnedSummaryGroup(a));
+        Assert.True(b.FollowsOwnedSummaryGroup(a));
+        var net=SqlPurchasePriceKeyCommand.TryComposeOrderedSummaryPriceChanges([a,b]);
+        Assert.NotNull(net);
+        Assert.Collection(net!.OrderBy(c=>c.Target.Id),
+            c=>{Assert.Equal(15L,c.Target.Id);Assert.Null(c.Expected.Value);Assert.Equal(9d,c.Desired.Value);},
+            c=>{Assert.Equal(16L,c.Target.Id);Assert.Equal(0d,c.Expected.Value);Assert.Equal(9d,c.Desired.Value);});
+        var zero=Write(9d,9d,"0",full,session,owner);
+        var clear=Write(0d,0d,"",full,session,owner);
+        Assert.True(zero.FollowsOwnedSummaryGroup(b));
+        Assert.True(clear.FollowsOwnedSummaryGroup(zero));
+        Assert.False(clear.FollowsOwnedSummaryGroup(b));
+        Assert.All(zero.ProjectOwnedSummaryGroupNumbers()!,cell=>Assert.Equal(0d,cell.Value.Value));
+        Assert.All(clear.ProjectOwnedSummaryGroupNumbers()!,cell=>Assert.Null(cell.Value.Value));
+        var back=SqlPurchasePriceKeyCommand.TryComposeOrderedSummaryPriceChanges([a,b,zero,clear]);
+        Assert.NotNull(back);
+        Assert.Collection(back!.OrderBy(c=>c.Target.Id),
+            c=>{Assert.Null(c.Expected.Value);Assert.Null(c.Desired.Value);},
+            c=>{Assert.Equal(0d,c.Expected.Value);Assert.Null(c.Desired.Value);});
+    }
     [Fact]
     public void MixedDirectPlanningReceiptsCheckTheirOwnNativeRowAndField()
     {

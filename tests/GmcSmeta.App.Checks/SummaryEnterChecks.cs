@@ -138,7 +138,7 @@ internal static class SummaryEnterChecks
             h.Set("_materialsMode","kp"); h.Set("_materialsSort","kp"); h.Set("_materialsData",materials);
             foreach(var key in new[]{"_scopedMaterialsCursor","_materialsFeedObserved","_materialsFeedBasis"}) h.Set(key,h.Cursor);
             h.Set("_materialsFeedKinds",h.Get("_scopedFeedKinds")); h.Set("_materialsRevision",h.Get("_serverRevision"));
-            Call("MaterialsPrepareCache"); Call("MaterialsRebuild",false);
+            Call("MaterialsPrepareCache"); Call("MaterialsRebuild",false,false);
         }
         h.Window.Activate();h.Window.UpdateLayout();
         var source=grid.ItemsSource;

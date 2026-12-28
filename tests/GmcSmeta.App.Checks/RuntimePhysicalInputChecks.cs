@@ -354,6 +354,8 @@ internal static partial class RuntimePhysicalInputChecks
             return RunFinalQaMaterialsViewRace(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(FinalQaMaterialsViewDeferredFlag) is {Length:>0})
             return RunFinalQaMaterialsViewDeferred(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(SummarySameSingletonQaFlag) is {Length:>0})
+            return RunSummarySameSingletonQa(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(FinalQaTvinsChaosFlag) is {Length:>0})
             return RunFinalQaTvinsChaos(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(FinalQaReadbackFailureFlag) is {Length:>0})

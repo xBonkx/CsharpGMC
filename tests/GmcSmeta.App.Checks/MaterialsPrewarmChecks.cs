@@ -75,7 +75,7 @@ internal static class MaterialsPrewarmChecks
             var systems = Enumerable.Range(1, 4).Select(system => ((long)system, "Система " + system, false, (long?)null)).ToArray();
             type.GetField("_materialsData", Private)!.SetValue(page, new CostMaterialsData(systems, positions, 0m, null, false));
             Call("MaterialsPrepareCache");
-            type.GetMethod("MaterialsRebuild", Private)!.Invoke(page, [false]);
+            type.GetMethod("MaterialsRebuild", Private)!.Invoke(page, [false,false]);
             var rows = (System.Collections.ObjectModel.ObservableCollection<EstimateView.MaterialsRow>)grid.ItemsSource;
             Require(rows.Count == positions.Length + systems.Length, "The same «как в КП» rows must be bound as at an explicit open");
             Require(panel.Visibility == Visibility.Collapsed && !panel.IsVisible && (realized = Rows()) == 0 && grid.ActualHeight == 0,

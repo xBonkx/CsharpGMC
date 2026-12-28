@@ -154,8 +154,13 @@ public partial class EstimateView
         // The native first-supplier lane owns only a distinct typed price.
         // A pre-existing direct-price adapter cannot borrow its generated slot.
         var afterCompanyFirst=_scopedCellBurst?.CompanyFirstMaterial is not null;
+        // Same renders a one-member cohort as the physical row itself. Quantity
+        // is not a group formula: only that proven singleton can use the normal
+        // root FIFO. Expanded children and synthetic aggregates never qualify.
+        var sameQuantity=!groupScalar && field=="qty" && _doc.CompanyId is >0 && _materialsMode=="same" &&
+            _materialsData is {} data && MaterialsSameSingletonCurrent(row,data);
         if(field is not ("purchase_price" or "price" or "qty" or "cost_note" or "name" or "unit") ||
-            (groupScalar ? _materialsMode!="same" || field is not ("price" or "purchase_price") : _materialsMode!="kp") || _visibleEstimateMode!="materials" ||
+            (groupScalar ? _materialsMode!="same" || field is not ("price" or "purchase_price") : _materialsMode!="kp" && !sameQuantity) || _visibleEstimateMode!="materials" ||
             _materialsFilterDeferred || _materialsLoading || _materialsBusy || _inlineStagesOn ||
             _estimate is not {Locked:false} || !_isKp || _doc.IsStage ||
             row is not { IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,
@@ -170,7 +175,7 @@ public partial class EstimateView
                 field is ("name" or "unit")?MaterialsCostTabIdentity(row,field,cursor) is not {} identity ||
                     !FinancialRootIdentityAvailable(row.PositionId,"materials",basis,identity,field):
                 !FinancialRootAvailable(row.PositionId,"materials",basis,field)) ||
-            !groupScalar && !afterCompanyFirst && (field=="qty" && _scopedMaterialsCells?.Numbers.ContainsKey((source.Id,field))==true ||
+            !groupScalar && !sameQuantity && !afterCompanyFirst && (field=="qty" && _scopedMaterialsCells?.Numbers.ContainsKey((source.Id,field))==true ||
              field=="price" && ScopedExistingMaterialsPrice(row,field,cursor) is not null) ||
             _scopedMaterialsMarkup is not {} snapshot || !ReferenceEquals(snapshot.Cursor,cursor) ||
             !snapshot.Originals.TryGetValue(source.Id,out var operand) ||
@@ -258,7 +263,8 @@ public partial class EstimateView
     {
         var row=editor.Row;var field=editor.Field;
         if(editor.FinancialRoot is not {} plan) return _scopedCellBurst?.FinancialRootBasis is not null?false:null;
-        if(groupedStandalone && (!MaterialsSameSingletonCurrent(row,editor.Snapshot) ||
+        bool sameSingleton=groupedStandalone || field=="qty" && _materialsMode=="same";
+        if(sameSingleton && (!MaterialsSameSingletonCurrent(row,editor.Snapshot) ||
             _scopedCellBurst is {} active && (active.GroupLane is not null || !ReferenceEquals(active.FinancialRootBasis,plan.Financial))))return false;
         if(MaterialsFinancialRootOperand(row,field,editor.Cursor,groupScalar:groupedStandalone,scalarLane:groupedStandalone) is not {} current ||
             !ReferenceEquals(plan.Financial,current.Financial) || !ReferenceEquals(plan.Snapshot,current.Snapshot) ||
@@ -269,7 +275,7 @@ public partial class EstimateView
         var session=_scopedSession;var connection=_sqlConnectionString;var items=grid.ItemsSource;
         var load=_materialsLoadVersion;var order=_materialsOrderVersion;var filter=ExportFilter();var built=_materialsBuilt;
         bool Owns()=>!_detached && _visibleEstimateMode=="materials" && MaterialsPanel.IsVisible &&
-            (groupedStandalone?MaterialsSameSingletonCurrent(row,editor.Snapshot):_materialsMode=="kp") &&
+            (sameSingleton?MaterialsSameSingletonCurrent(row,editor.Snapshot):_materialsMode=="kp") &&
             editor.Nonce==_scopedReadNonce && session==_scopedSession &&
             editor.Contract==_contractId && connection==_sqlConnectionString && _materialsRevision==_serverRevision &&
             editor.Visit==_materialsFeedVisit && load==_materialsLoadVersion && order==_materialsOrderVersion &&

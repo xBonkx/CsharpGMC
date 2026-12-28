@@ -340,26 +340,22 @@ public static partial class EstimateReader
         var roundRows = rounding.Effective;
         if (saleRead is not null && rounding.Explicit is not false) saleRead = null;
         var rows = new List<EstimateRow>(current.Rows.Count);
-        var replaced = 0;
-        foreach (var row in current.Rows)
-        {
-            if (row.Kind == RowKind.Position && fresh.TryGetValue(row.Id, out var p))
-            {
-                // Сдвиг структуры не подставляется точечно — только полный reload.
-                if (p.SystemId != row.SystemId || p.ParentId != row.ParentPositionId) return null;
-                rows.Add(MakeRow(p, row.Level, row.SortKey, row.Num,saleRead:saleRead));
-                replaced++;
-            }
-            else rows.Add(row);
-        }
-        if (replaced != fresh.Count) return null;
-
-        // Суммы разделов: только верхние позиции без «вне КП», как в BuildDocument.
-        var sumBySystem = new Dictionary<int, decimal>();
         var inOrder = new List<EstimateRow>(current.PositionsInOrder.Count);
-        foreach (var row in rows)
+        var sumBySystem = new Dictionary<int, decimal>();
+        var sectionSlots = new List<int>();
+        var replaced = 0;
+        foreach (var original in current.Rows)
         {
             token.ThrowIfCancellationRequested();
+            var row = original;
+            if (row.Kind == RowKind.Position && fresh.TryGetValue(row.Id, out var p))
+            {
+                if (p.SystemId != row.SystemId || p.ParentId != row.ParentPositionId) return null;
+                row = MakeRow(p, row.Level, row.SortKey, row.Num, saleRead:saleRead);
+                replaced++;
+            }
+            if (row.Kind == RowKind.System) sectionSlots.Add(rows.Count);
+            rows.Add(row);
             if (row.Kind != RowKind.Position) continue;
             inOrder.Add(row);
             if (row.ParentPositionId is null && !row.OutOfKp)
@@ -369,22 +365,8 @@ public static partial class EstimateReader
                     (roundRows ? Money.Round2(amount) : amount);
             }
         }
-        // GroupMaterial: сумма раздела плюс суммы его прямых подсистем.
-        var childSums = new Dictionary<int, decimal>();
-        foreach (var row in rows)
-            if (row.Kind == RowKind.System && row.ParentSystemId is int parentId)
-                childSums[parentId] = childSums.GetValueOrDefault(parentId) +
-                    sumBySystem.GetValueOrDefault(row.SystemId);
-        for (var i = 0; i < rows.Count; i++)
-        {
-            token.ThrowIfCancellationRequested();
-            var row = rows[i];
-            if (row.Kind != RowKind.System) continue;
-            var amount = sumBySystem.GetValueOrDefault(row.SystemId) +
-                childSums.GetValueOrDefault(row.SystemId);
-            if (row.Amount != amount)
-                rows[i] = row with { Amount = amount };
-        }
+        if (replaced != fresh.Count) return null;
+        UpdateSparseSectionAmounts(rows, sectionSlots, sumBySystem, token);
 
         var statistics = new EstimateStatistics(totals.Materials, totals.Smr, 0m);
 
@@ -392,4 +374,28 @@ public static partial class EstimateReader
 
         return current with { Rows = rows, PositionsInOrder = ownPositions?.Invoke(inOrder,rows) ?? inOrder, Totals = totals, Statistics = statistics };
     }
+    // Section slots are captured in document order in the position replacement pass.
+    // Only direct children's own sums roll up; do not aggregate a grandchild twice.
+    internal static void UpdateSparseSectionAmounts(IList<EstimateRow> rows, IReadOnlyList<int> sectionSlots,
+        IReadOnlyDictionary<int,decimal> sumBySystem, CancellationToken token)
+    {
+        var childSums = new Dictionary<int, decimal>();
+        foreach (var i in sectionSlots)
+        {
+            token.ThrowIfCancellationRequested();
+            var row = rows[i];
+            if (row.ParentSystemId is int parentId)
+                childSums[parentId] = childSums.GetValueOrDefault(parentId) +
+                    sumBySystem.GetValueOrDefault(row.SystemId);
+        }
+        foreach (var i in sectionSlots)
+        {
+            token.ThrowIfCancellationRequested();
+            var row = rows[i];
+            var amount = sumBySystem.GetValueOrDefault(row.SystemId) +
+                childSums.GetValueOrDefault(row.SystemId);
+            if (row.Amount != amount) rows[i] = row with { Amount = amount };
+        }
+    }
+
 }

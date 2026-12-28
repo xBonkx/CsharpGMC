@@ -158,7 +158,7 @@ internal static class MaterialsScopedEnterChecks
         h.Set("_scopedCells",cells);h.Set("_scopedMaterialsCells",cells);
         h.Set("_scopedMaterialsCursor",h.Cursor);h.Set("_materialsFeedBasis",h.Cursor);h.Set("_materialsFeedObserved",h.Cursor);
         h.Set("_materialsFeedKinds",h.Get("_scopedFeedKinds"));h.Set("_materialsRevision",h.Get("_serverRevision"));
-        h.Set("_materialsData",data);Call("MaterialsPrepareCache");Call("MaterialsRebuild",false);
+        h.Set("_materialsData",data);Call("MaterialsPrepareCache");Call("MaterialsRebuild",false,false);
         var grid=((EstimateMaterialsPanel)((Border)h.Page.FindName("MaterialsPanel")).Child).MaterialsGrid;
         var rows=grid.Items.OfType<EstimateView.MaterialsRow>().Where(r=>!r.IsSystemHeader).OrderBy(r=>r.PositionId).ToArray();
         h.Window.Activate();h.Window.UpdateLayout();
@@ -177,10 +177,10 @@ internal static class MaterialsScopedEnterChecks
         // write receipt). Equal decimal A is rebound, untouched B retains its raw value.
         var next=MaterialsProjection.PreviewRows(data,new HashSet<long>{1},_=>Native(roots[0],higher));
         Retain(next,h.Cursor);
-        h.Set("_materialsData",next);Call("MaterialsPrepareCache");Call("MaterialsRebuild",true);
+        h.Set("_materialsData",next);Call("MaterialsPrepareCache");Call("MaterialsRebuild",true,false);
         Need(ReferenceEquals(rows[0].Source,next.Positions[0])&&rows[0].PendingAmountText==Money.Format(2.68m)&&
             rows[1].PendingAmountText==Money.Format(2.67m),"equal decimal authoritative patch lost proof");
-        h.Set("_materialsData",data);Call("MaterialsPrepareCache");Call("MaterialsRebuild",true);
+        h.Set("_materialsData",data);Call("MaterialsPrepareCache");Call("MaterialsRebuild",true,false);
         Need(ReferenceEquals(rows[0].Source,data.Positions[0])&&rows.All(r=>r.PendingAmountText==Money.Format(2.67m)),"exact reverse display did not restore native cents");
     }
     private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false,bool distinctQuantitySale=false,bool distinctSaleQuantity=false,bool materialNoteKpSale=false,bool waitingText=false)
@@ -236,7 +236,7 @@ internal static class MaterialsScopedEnterChecks
         h.Set("_scopedCells",cells); h.Set("_scopedMaterialsCells",cells);
         h.Set("_scopedMaterialsCursor",h.Cursor);h.Set("_materialsFeedBasis",h.Cursor);h.Set("_materialsFeedObserved",h.Cursor);
         h.Set("_materialsFeedKinds",h.Get("_scopedFeedKinds"));h.Set("_materialsRevision",h.Get("_serverRevision"));
-        h.Set("_materialsData",data); Call("MaterialsPrepareCache");Call("MaterialsRebuild",false);
+        h.Set("_materialsData",data); Call("MaterialsPrepareCache");Call("MaterialsRebuild",false,false);
         EstimateSummaryPanel? third=null;
         if(thirdSummary)
         {

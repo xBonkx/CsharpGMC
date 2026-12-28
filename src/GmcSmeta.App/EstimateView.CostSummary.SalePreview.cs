@@ -15,6 +15,15 @@ public partial class EstimateView
     // every member owns the same validated native logical key.
     private string? SummaryGroupRepeatLiteral(SummaryRow row,string column)
     {
+        if(column is ("w_ucost" or "w_usell") && ScopedSummaryNumericField(column) is {} rate &&
+            SummaryGroupKey(row,_summaryMode) is {} selector && _scopedCellBurst is {SummaryGroupLane:{} own} burst &&
+            own.Owner() && SummaryGroupFilterStable(rate))
+        {
+            var previous=own.Reservations.Where(r=>r.Key==selector).ToArray();
+            if(SerialWorkCohort(burst,previous,selector,row.MemberIds,row,rate) &&
+                ReferenceEquals(previous[^1].Originals,_scopedSummaryNumbers))
+                return CostGroupMaterialEditorLiteral(rate,previous[^1].Input);
+        }
         if(column is not ("m_uprice" or "m_ucost") || ScopedSummaryNumericField(column) is not {} field ||
             SummaryGroupKey(row,_summaryMode) is not {} key || _scopedSummaryNumbers is not {} originals)return null;
         if(_scopedCellBurst?.SummaryGroupLane is {} lane &&
