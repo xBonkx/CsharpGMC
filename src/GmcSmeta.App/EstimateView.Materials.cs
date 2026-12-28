@@ -193,6 +193,7 @@ public partial class EstimateView
         internal bool GroupStandaloneCompanyPhysical { get; init; }
         internal IReadOnlyDictionary<long,SqlCostGroupOriginal.SummarySupplierMember>? GroupSupplierMembers { get; init; }
         internal bool GroupReservationAccepted { get; set; }
+        internal bool NativeTextResolved { get; set; }
         internal string? HandedOffInput { get; set; }
         internal DiscountNoteOffer? DiscountNote { get; init; }
         internal SupplierNoteInput? SupplierNote { get; init; }
@@ -207,8 +208,12 @@ public partial class EstimateView
     private ScopedMaterialsEditor? _scopedMaterialsEditor;
     private readonly GridEditInteraction.EditorOrigins<ScopedMaterialsEditor> _materialsEditorOrigins=new();
 
+    private static bool TracksMaterialsTextEditor(ScopedMaterialsEditor editor) =>
+        editor.SupplierNote is null && editor.DiscountNote is null &&
+        editor.Field is ("name" or "unit" or "cost_note" or "supplier");
+
     private static bool TracksMaterialsEditor(ScopedMaterialsEditor editor) =>
-        editor.GroupPriceHandoff || editor.Field is "qty" or "price" or "purchase_price";
+        editor.GroupPriceHandoff || editor.Field is ("qty" or "price" or "purchase_price") || TracksMaterialsTextEditor(editor);
 
     private bool MaterialsEditorRecoveryOwner(ScopedMaterialsEditor editor) =>
         TracksMaterialsEditor(editor) && editor.Contract==_contractId && editor.Nonce==_scopedReadNonce &&
@@ -220,7 +225,7 @@ public partial class EstimateView
 
     // The old realized editor retains its own physical IDs, not the next
     // cursor's group. An already reserved input is not a second write.
-    private bool FinishRetiredMaterialsPriceEditor(ScopedMaterialsEditor editor,string input)
+    private bool FinishRetiredMaterialsEditor(ScopedMaterialsEditor editor,string input)
     {
         if(editor.HandedOffInput==input)return true;
         if(!MaterialsEditorRecoveryOwner(editor))return false;
@@ -1268,7 +1273,11 @@ public partial class EstimateView
                 ? MaterialsEditorUnchanged(editor,input) && FinancialRootInputUnchanged(planRoot.Financial,row.PositionId,field,input)
                 : MaterialsEditorUnchanged(editor,input)) ||
             field == "cost_price" && input.Trim() == editor.Input ||
-            field == "supplier" && input.Trim().Length == 0 && editor.Input.Trim().Length == 0) return true;
+            field == "supplier" && input.Trim().Length == 0 && editor.Input.Trim().Length == 0)
+        {
+            if(TracksMaterialsTextEditor(editor))onGroupReserved?.Invoke();
+            return true;
+        }
         // Ordinary native sale/plan inputs use the same canonical rule as
         // their writer before admission. Do not send a negative draft to an
         // exclusive graph worker; planning/other columns retain their policy.
@@ -1296,7 +1305,13 @@ public partial class EstimateView
             return singletonGroup;
         if (editor.FinancialRoot is not null)
         {
-            if(TryQueueMaterialsFinancialRoot(editor,input,onReserved:onGroupReserved) is bool submitted)return submitted;
+            if(TryQueueMaterialsFinancialRoot(editor,input,onReserved:onGroupReserved) is bool submitted)
+            {
+                // The text branch returns success only for an exact native
+                // no-op or after its real typed text reservation was installed.
+                if(submitted && TracksMaterialsTextEditor(editor))onGroupReserved?.Invoke();
+                return submitted;
+            }
             StartupTrace.LiveMark("ui_input_MaterialsGrid_branch_native_root_fallback");
         }
         if (editor.CostCurrentQuantity is {} currentQuantity)
@@ -1415,11 +1430,18 @@ public partial class EstimateView
                     (field is not ("cost_note" or "price") || GridSelectionScope.IsCurrentRow(grid, row) &&
                         (row.IsGroup ? row.MemberIds.Order().SequenceEqual(ids) : row.PositionId == ids[0])) &&
                     ReferenceEquals(grid.CurrentCell.Item, handoffItem) && ReferenceEquals(grid.CurrentCell.Column, handoffColumn);
-                var pricePreview = invoiceFact ? BeginMaterialsInvoiceFactPreview(editor, prepared)
+                var acceptedText = field is "cost_note" or "unit";
+                var pricePreview = acceptedText ? null : invoiceFact ? BeginMaterialsInvoiceFactPreview(editor, prepared)
                     : componentQuantity ? BeginPreparedCostTabQuantityPreview(row, ids, prepared)
                     : BeginMaterialsPreparedPreview(editor, input, prepared);
                 _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
-                    ownerBeforeAdmission: InlineOwnerCurrent, cellOutcome: pricePreview);
+                    ownerBeforeAdmission: InlineOwnerCurrent,
+                    cellOutcome: acceptedText ? outcome=>pricePreview?.Invoke(outcome) : pricePreview,
+                    displayAccepted: acceptedText ? () =>
+                    {
+                        onGroupReserved?.Invoke();
+                        pricePreview=BeginMaterialsPreparedPreview(editor,input,prepared);
+                    } : null);
                 return admitted;
             }
             if (field == "supplier" && prepared.Adapter is SqlMaterialSupplierCreateCommand)
@@ -1455,7 +1477,8 @@ public partial class EstimateView
                     ReferenceEquals(markup, _scopedMaterialsMarkup) &&
                     MaterialsGrid is { } currentGrid && ReferenceEquals(currentGrid.CurrentCell.Item, row) &&
                     ReferenceEquals(currentGrid.CurrentCell.Column, column);
-                _ = SubmitMaterialsMenuEditAsync(prepared, ids, "Материалы: " + row.Name, field, input, SupplierOwnerCurrent);
+                _ = SubmitMaterialsMenuEditAsync(prepared, ids, "Материалы: " + row.Name, field, input, SupplierOwnerCurrent,
+                    displayAccepted:onGroupReserved);
                 return admitted;
             }
             if (field == "cost_price" && row.IsSub || field == "supplier" && prepared.Adapter is SqlProcurementFieldCommand ||
@@ -1465,15 +1488,19 @@ public partial class EstimateView
                 Action<PendingCellOutcome>? settle = null;
                 _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
                     cellOutcome: outcome => settle?.Invoke(outcome), displayAccepted: () =>
+                    {
+                        if(field=="supplier")onGroupReserved?.Invoke();
                         settle = field switch
                         {
                             "cost_price" => BeginMaterialsInvoiceFactPreview(editor, prepared),
                             "material_fact_markup" => BeginMaterialMarkupPreview(editor, prepared),
                             _ => BeginMaterialsSupplierPreview(editor, prepared)
-                        });
+                        };
+                    });
                 return true;
             }
-            _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input);
+            _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
+                displayAccepted:TracksMaterialsTextEditor(editor)?onGroupReserved:null);
             return true;
         }
         catch (Exception ex) { SetStatus(ex.Message, true); return false; }
@@ -3225,7 +3252,7 @@ public partial class EstimateView
             }
         }
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
-        // A numeric editor may still fall back to its standalone formula writer.
+        // An inline editor may still fall back to its standalone writer.
         // Pin the original now; a later native event must not borrow a newer input.
         _materialsEditorOrigins.Remember(captured is not null && TracksMaterialsEditor(captured)?captured:null,captured?.Row,captured?.Column,e);
         if(captured is not null && ReferenceEquals(captured,_scopedMaterialsEditor) &&
@@ -3327,7 +3354,7 @@ public partial class EstimateView
                 RecoverSupplierNote(scoped,draft.Text);
             if(exactOrigin is not null && endingEditor is not null && !ReferenceEquals(exactOrigin,active))
             {
-                if(!FinishRetiredMaterialsPriceEditor(exactOrigin,endingEditor.Text)){e.Cancel=true;return;}
+                if(!FinishRetiredMaterialsEditor(exactOrigin,endingEditor.Text)){e.Cancel=true;return;}
             }
             else if (scoped is { IsComplexGroup: true, HandedOffInput:null } &&
                 (exactOrigin is null || MaterialsEditorRecoveryOwner(exactOrigin)) && e.Row.Item is MaterialsRow retired &&
@@ -3340,11 +3367,13 @@ public partial class EstimateView
             (!ReferenceEquals(exactOrigin,active) || exactOrigin.HandedOffInput is not null))
         {
             var raw=endingEditor.Text;
-            if(!FinishRetiredMaterialsPriceEditor(exactOrigin,raw)){e.Cancel=true;return;}
+            if(!FinishRetiredMaterialsEditor(exactOrigin,raw)){e.Cancel=true;return;}
             // A standalone formula can also have handed off, but only the
             // common group reservation installed a native accepted ticket.
             // If its raw input changed, recovery owns the new exact value.
-            if(!exactOrigin.GroupPriceHandoff || exactOrigin.GroupReservationAccepted || exactOrigin.HandedOffInput!=raw)ResolveNativeEditor(raw);
+            if((!exactOrigin.GroupPriceHandoff || exactOrigin.GroupReservationAccepted || exactOrigin.HandedOffInput!=raw) &&
+                (!TracksMaterialsTextEditor(exactOrigin) || exactOrigin.NativeTextResolved ||
+                    exactOrigin.HandedOffInput is null && MaterialsEditorUnchanged(exactOrigin,raw)))ResolveNativeEditor(raw);
             else e.Cancel=false;
             ClearEdit();
             return;
@@ -3385,6 +3414,7 @@ public partial class EstimateView
             void ScalarReserved()
             {
                 reserved=true;
+                if(TracksMaterialsTextEditor(scoped))scoped.NativeTextResolved=true;
                 if(exactOrigin is not null)exactOrigin.HandedOffInput=raw;
                 // Actual scalar reservation, not an offer. Stamp the exact
                 // raw editor before synchronous preview notifications reenter.
@@ -3398,7 +3428,7 @@ public partial class EstimateView
             if(e.Cancel && exactOrigin is {GroupPriceHandoff:true})
             {
                 if(((!ReferenceEquals(exactOrigin,_scopedMaterialsEditor) || !MaterialsGroupEditorCurrent(exactOrigin)) &&
-                    FinishRetiredMaterialsPriceEditor(exactOrigin,raw)) ||
+                    FinishRetiredMaterialsEditor(exactOrigin,raw)) ||
                     (ReferenceEquals(exactOrigin,_scopedMaterialsEditor) && PreserveSettledMaterialsGroupDraft(exactOrigin,raw)))ResolveNativeEditor(raw);
             }
             else if (e.Cancel && scoped is { IsComplexGroup: true } &&
@@ -3412,7 +3442,8 @@ public partial class EstimateView
                 if(exactOrigin is not null && exactOrigin.RecoveredDraft!=raw)exactOrigin.HandedOffInput=raw;
                 // A proven unchanged input or successful standalone handoff
                 // also closes its native editor, without inventing a FIFO ticket.
-                if(!scoped.GroupPriceHandoff && TracksMaterialsEditor(scoped))
+                if(!scoped.GroupPriceHandoff && TracksMaterialsEditor(scoped) &&
+                    (!TracksMaterialsTextEditor(scoped) || scoped.NativeTextResolved))
                 {
                     var nativeText=endingEditor.Text;
                     if(exactOrigin is not null && nativeText!=raw &&
@@ -3420,7 +3451,7 @@ public partial class EstimateView
                     {
                         // The old input was already handed off. Retain a different
                         // raw value from the exact same editor, never submit it twice.
-                        if(!FinishRetiredMaterialsPriceEditor(exactOrigin,nativeText)){e.Cancel=true;return;}
+                        if(!FinishRetiredMaterialsEditor(exactOrigin,nativeText)){e.Cancel=true;return;}
                         ResolveNativeEditor(nativeText);
                     }
                     else ResolveNativeEditor(raw);

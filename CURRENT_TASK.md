@@ -18,6 +18,8 @@
 
 **Актуальная цель (указание владельца 28.12):** исправить все 28 выявленных сценариев, сначала групповые цены/СМР в КП, Материалах, Сводной. Общий FIFO, допуск по реальной зависимости, не по поставщику/организации; НДС, формулы, факт, подпись, чужие правки, собственный Undo и unknown COMMIT сохраняются. КС после основных. Рабочая БД, release и версия не изменяются; фактическая скорость в живой приёмке отдельно.
 
+- 28.12 16:06 — pass36 safe one-shot confirmed full read retry for KP identity, group peer supersession, shared editor/no-op parity. NEW P0 actual grouped name standalone full read 0.71–3.25s, SQL confirms quickly, 44 subsequent inputs blocked. Next priority addressed exact group name readback/queue. Separate actual clean trash capture refusal and copy SQL 10.88s (user confirmed); input first, standard buttons later. See [live details](docs/S1_INPUT_BURST.md).
+
 - 27.12 20:31 — [A1969](docs/S1_ACCEPT_A1000.md#s01-accept-a1969): последний отдельный opt-in вариант КП добавлен в штатный локальный Pilot installer. Exact forward indices+receipt; own full Undo schema сообщается отдельно и проверяется при actual undo. Все четыре optional команды ждут изолированной приёмки, production/default install не изменены.
 
 - 27.12 20:22 — [A1968](docs/S1_ACCEPT_A1000.md#s01-accept-a1968): явная подготовка локального Pilot для пустой корзины, общий mixed typed seek proof. Rate SQL побайтно прежний. Собственная отмена варианта КП допускает exact five native letter tables только с полной проверкой текущих и исторических soft links; иной schema/owner остаётся закрытым.

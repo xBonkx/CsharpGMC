@@ -1022,7 +1022,8 @@ public partial class EstimateView
     // Menu operations use the same per-row tokens as inline edits. Validate the entire prepared
     // target set before showing anything, including members hidden by a collapsed group.
     private async Task SubmitMaterialsMenuEditAsync(SqlWritePreparedCommand prepared, long[] ids, string caption, string field,
-        string input, Func<bool>? ownerBeforeAdmission = null, IReadOnlyDictionary<MaterialsRow, MaterialsRow>? markup = null)
+        string input, Func<bool>? ownerBeforeAdmission = null, IReadOnlyDictionary<MaterialsRow, MaterialsRow>? markup = null,
+        Action? displayAccepted = null)
     {
         var owner = new MaterialPaintOwner(_materialsFeedVisit, _contractId, _scopedReadNonce, _materialsData);
         var grid = MaterialsGrid;
@@ -1123,7 +1124,7 @@ public partial class EstimateView
         await SubmitScopedCellAsync(prepared, ids, caption, field, input, clearMoney
             ? () => Current() && (ownerBeforeAdmission?.Invoke() ?? true) : ownerBeforeAdmission,
             cellOutcome: result => { if (settle is not null) foreach (var finish in settle) finish(result); },
-            displayAccepted: Paint);
+            displayAccepted: () => { displayAccepted?.Invoke(); Paint(); });
     }
 
     // Only a new authoritative read started after a known SQL outcome may

@@ -1,5 +1,6 @@
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -8,7 +9,8 @@ public partial class EstimateView
     // One retained, read-only recovery of an already-confirmed native FIFO.
     // The failed publication still retires the editable revision; this token
     // can never authorize an editor or dispatch another write.
-    private readonly record struct ConfirmedReadbackFailureOwner(CellReadback Readback,ScopedCellBurst Burst,
+    private readonly record struct ConfirmedReadbackFailureOwner(CellReadback? Readback,EstimateDocument Document,ScopedCells Cells,
+        (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[] Writes,ScopedCellBurst Burst,
         ContractCellSaveQueue Queue,SqlWriteFeedCursor Cursor,SqlWriteFeedCursor? Observed,
         SqlWriteFeedCursor? AttachFloor,string Nonce,string Connection,int Contract,Guid Session,long Visit,
         string Mode,string Revision);
@@ -27,13 +29,13 @@ public partial class EstimateView
         !DeferredFinancialPending && !_inlineStagesOn && !_stageReadbackRequired &&
         _scopedStageReadbacks.Count==0 && _scopedConfirmedReadback is null &&
         ReferenceEquals(owner.Burst,_scopedCellBurst) && ReferenceEquals(owner.Queue,_scopedQueue) &&
-        !owner.Queue.Blocked && ReferenceEquals(owner.Readback.Document,_estimate) && !owner.Readback.Document.Locked &&
-        ReferenceEquals(owner.Readback.Cells,_scopedCells) && ReferenceEquals(owner.Cursor,_scopedCursor) &&
+        !owner.Queue.Blocked && ReferenceEquals(owner.Document,_estimate) && !owner.Document.Locked &&
+        ReferenceEquals(owner.Cells,_scopedCells) && ReferenceEquals(owner.Cursor,_scopedCursor) &&
         !owner.Cursor.IsPartial && ReferenceEquals(owner.Observed,_scopedFeedCursor) &&
         ReferenceEquals(owner.AttachFloor,_scopedAttachFloor) && owner.Nonce==_scopedReadNonce &&
         owner.Connection==_sqlConnectionString && owner.Contract==_contractId && owner.Session==_scopedSession &&
         owner.Visit==_scopedEstimateVisit && owner.Mode==_visibleEstimateMode && owner.Revision==_serverRevision &&
-        ReferenceEquals(owner.Burst.Document,owner.Readback.Document) && ReferenceEquals(owner.Burst.Cursor,owner.Cursor) &&
+        ReferenceEquals(owner.Burst.Document,owner.Document) && ReferenceEquals(owner.Burst.Cursor,owner.Cursor) &&
         owner.Burst.Nonce==owner.Nonce && owner.Burst.Connection==owner.Connection && owner.Burst.Arrival is null &&
         owner.Burst.StageSnapshot is null && !owner.Burst.Running && owner.Burst.Pending.Count==0 &&
         owner.Burst.Preparation.IsCompletedSuccessfully && owner.Burst.Next==owner.Burst.Accepted.Count &&
@@ -52,6 +54,13 @@ public partial class EstimateView
         _refreshing && _reloadCancellation is {IsCancellationRequested:false} &&
         ReferenceEquals(retained.Owner.Burst.ReadbackFailure,retained) && ConfirmedReadbackOwnerCurrent(retained.Owner);
 
+    // A pure native identity FIFO intentionally uses the canonical full reader.
+    // It may retain that same read after an exception, without inventing cells.
+    private bool FullIdentityReadbackReady(ScopedCellBurst burst) =>
+        _visibleEstimateMode=="estimate" &&
+        burst is {FinancialRootBasis:null,GroupLane:null,PurchasePair:null,CompanyRows:null,AddressedPurchaseLane:false,
+            LinkedPriceSeries:null,Arrival:null,StageSnapshot:null} && OrdinaryIdentityTextPrefix(burst);
+
     private bool SameConfirmedReadback(ConfirmedReadbackFailureOwner owner,CellReadback? fresh)
     {
         var before=owner.Readback;
@@ -67,7 +76,8 @@ public partial class EstimateView
             a is null ? b is null : b is not null && a.Count==b.Count &&
                 a.All(p=>b.TryGetValue(p.Key,out var value)&&ReferenceEquals(value,p.Value));
 
-        if(fresh is null || !ReferenceEquals(fresh.Document,before.Document) || !ReferenceEquals(fresh.Cells,before.Cells) ||
+        if((before is null)!=(fresh is null) || before is null && !FullIdentityReadbackReady(owner.Burst))return false;
+        if(before is not null && fresh is not null && (!ReferenceEquals(fresh.Document,before.Document) || !ReferenceEquals(fresh.Cells,before.Cells) ||
             !ReferenceEquals(fresh.FinancialRootOriginal,before.FinancialRootOriginal) ||
             !ReferenceEquals(fresh.CompanyFirstMaterialPair?.Supplier,before.CompanyFirstMaterialPair?.Supplier) ||
             !ReferenceEquals(fresh.CompanyFirstMaterialPair?.Number,before.CompanyFirstMaterialPair?.Number) ||
@@ -82,13 +92,15 @@ public partial class EstimateView
             !ReferenceEquals(fresh.GroupSource?.Basis,before.GroupSource?.Basis) || !ReferenceEquals(fresh.GroupSource?.Identity,before.GroupSource?.Identity) ||
             fresh.GroupSource?.Mode!=before.GroupSource?.Mode || fresh.MaterialsScalarGroupWork!=before.MaterialsScalarGroupWork ||
             !SameJournal(before.Journal,fresh.Journal) || !SameFifo(before.ParentFifo,fresh.ParentFifo) ||
-            !SameFifo(before.Writes,fresh.Writes) || fresh.Writes.Length!=owner.Burst.Accepted.Count)
+            !SameFifo(before.Writes,fresh.Writes)))
             return false;
 
         // Exact durable-positive completions in actual accepted order, not
         // just the terminal targets or matching currently displayed values.
+        var writes=fresh?.Writes??owner.Writes;
+        if(writes.Length!=owner.Burst.Accepted.Count || !SameFifo(owner.Writes,writes))return false;
         var terminal=new Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>();
-        for(int i=0;i<fresh.Writes.Length;i++)
+        for(int i=0;i<writes.Length;i++)
         {
             var input=owner.Burst.Accepted[i];
             if(!input.Completion.IsCompletedSuccessfully ||
@@ -96,8 +108,8 @@ public partial class EstimateView
                 !SqlWriteReceipt.IsConfirmed(owner.Session,input.Command.Intent,input.Completion.Result.ScopedResult) ||
                 input.ConfirmedReceipt is not {Changes.Count:>0} receipt ||
                 !ReferenceEquals(receipt,input.Completion.Result.ScopedResult?.Receipt) ||
-                !ReferenceEquals(fresh.Writes[i].Adapter,input.Command.Adapter) ||
-                !ReferenceEquals(fresh.Writes[i].Receipt,receipt))return false;
+                !ReferenceEquals(writes[i].Adapter,input.Command.Adapter) ||
+                !ReferenceEquals(writes[i].Receipt,receipt))return false;
             terminal[receipt.Changes[0].Target]=(input.Command.Adapter,receipt);
         }
         return terminal.Count==_scopedCellReadbacks.Count && terminal.All(p=>
@@ -127,19 +139,20 @@ public partial class EstimateView
         }
     }
 
-    private CellReadback? CaptureRetainedConfirmedReadback(ConfirmedReadbackFailure retained,long request,
-        CancellationTokenSource cancellation)
+    private bool TryCaptureRetainedConfirmedReadback(ConfirmedReadbackFailure retained,long request,
+        CancellationTokenSource cancellation,out CellReadback? readback)
     {
+        readback=null;
         if(!_reloadGate.IsLatest(request) || !ReferenceEquals(_reloadCancellation,cancellation) ||
-            !CanCollectRetainedConfirmedReadback(retained))return null;
+            !CanCollectRetainedConfirmedReadback(retained))return false;
         var fresh=CompleteCellReadback(CollectCellReadbackCore(retained));
-        if(!SameConfirmedReadback(retained.Owner,fresh))return null;
+        if(!SameConfirmedReadback(retained.Owner,fresh))return false;
         // The original native Snapshot and publication still have to prove
         // the entire ordered journal and postimage. Retention already
         // scheduled the one automatic retry. An explicitly requested (or
         // superseding) exact read may still check the same receipts.
         TraceRequiredReadback(retained.ReadStarted?"confirmed_read_failure_retry_read_again":"confirmed_read_failure_retry_read");
         retained.ReadStarted=true;
-        return fresh;
+        readback=fresh;return true;
     }
 }

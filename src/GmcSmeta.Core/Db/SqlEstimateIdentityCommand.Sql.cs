@@ -548,6 +548,17 @@ internal sealed partial class SqlEstimateIdentityCommand
         catch (InvalidDataException) { return false; }
     }
 
+    // A group inverse drops the original Same selector, but retains the
+    // exact selected IDs and protected prior operation from CreateInverse.
+    // Only the ordinary physical KP name/unit gesture owns this recovery.
+    private bool IsOrdinaryEstimateGroupText => original.EstimateCells && !IsSummaryGroupText && !IsCostTabRootText &&
+        this.field is ("name" or "unit") && selected.Length>1 && Intent.AtomicGroupId is not null &&
+        (groupKey is not null && previous is null || groupKey is null && previous is not null) &&
+        original.Owner is {Schema32Fixture:true,Kind:"kp",Form:"" or "kp",Locked:false,CompanyId:null or >0,
+            AgreementId:null,BaseContractId:null,StageOf:null,AnnexNumber:""} &&
+        before.Count==selected.Length && after.Count==selected.Length &&
+        before.Values.All(r=>r is {Parent:null,StageSource:null,SourceOwner:null,Outside:not true});
+
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(SqlConnection conn, SqlTransaction tx,
         long contract, CancellationToken token)
     {
@@ -562,7 +573,17 @@ internal sealed partial class SqlEstimateIdentityCommand
                 return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
             }
             var proof = ReadProof(conn, tx, new(Intent), token);
-            RequireCurrent(conn, tx, after, proof.ToDictionary(p => p.Key, p => p.Value.After), token);
+            try
+            {
+                RequireCurrent(conn, tx, after, proof.ToDictionary(p => p.Key, p => p.Value.After), token);
+            }
+            catch (SqlWriteDependencyException) when (IsOrdinaryEstimateGroupText)
+            {
+                // The protected journal proof was read successfully. A peer
+                // superseded the native postimage; publish the canonical read
+                // without claiming this inverse is still available.
+                return null;
+            }
             if (IsExcelReplacement)
                 RequireExcelReplacementReceiptPostimage(conn,tx,proof,token);
             if (IsExcelQuantityBatch)

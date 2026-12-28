@@ -2654,6 +2654,24 @@ public partial class EstimateView
         if(sender is DataGrid acceptedGrid && GridEditInteraction.TryFinishAcceptedCellEdit(acceptedGrid,e))return;
         var endingEditor=GridEditInteraction.FindTextEditor(e.EditingElement);
         var exactOrigin=SummaryEditorOriginal(e,endingEditor);
+        if (_mixedSummaryDraft is {Reopening:true} resuming && e.EditAction==DataGridEditAction.Commit &&
+            ReferenceEquals(resuming.Edit.Row,e.Row.Item) && ReferenceEquals(resuming.Edit.Column,e.Column))
+        { e.Cancel=true; return; } // Reentrant focus/property notification, never an explicit subsequent Enter.
+        var grid=sender as DataGrid;var visit=_summaryFeedVisit;var source=grid?.ItemsSource;
+        try { EndSummaryCellEdit(sender,e,endingEditor,exactOrigin); }
+        finally
+        {
+            // Capture the resolved native editor AFTER its accepted marker,
+            // including untouched input and a template realized at commit.
+            if(grid is not null && visit==_summaryFeedVisit && ReferenceEquals(source,grid.ItemsSource))
+                GridEditInteraction.FinishRowAfterCellEdit(grid,e,DispatcherPriority.Loaded,
+                    ()=>!_detached && visit==_summaryFeedVisit && ReferenceEquals(grid,SummaryGrid),
+                    FlushDeferredSummaryRows);
+        }
+    }
+
+    private void EndSummaryCellEdit(object? sender,DataGridCellEditEndingEventArgs e,TextBox? endingEditor,ScopedSummaryInlineEdit? exactOrigin)
+    {
         void ClearEdit(ScopedSummaryInlineEdit? edit)
         {
             if(edit is not null && ReferenceEquals(_scopedSummaryInlineEdit,edit))_scopedSummaryInlineEdit=null;
@@ -2673,16 +2691,6 @@ public partial class EstimateView
             try { ResolvedNativeEditor(input); }
             catch(Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
             finally { ClearEdit(edit); }
-        }
-        if (_mixedSummaryDraft is {Reopening:true} resuming && e.EditAction==DataGridEditAction.Commit &&
-            ReferenceEquals(resuming.Edit.Row,e.Row.Item) && ReferenceEquals(resuming.Edit.Column,e.Column))
-        { e.Cancel=true; return; } // Reentrant focus/property notification, never an explicit subsequent Enter.
-        if (sender is DataGrid grid)
-        {
-            var visit = _summaryFeedVisit;
-            GridEditInteraction.FinishRowAfterCellEdit(grid, e, DispatcherPriority.Loaded,
-                () => !_detached && visit == _summaryFeedVisit && ReferenceEquals(grid, SummaryGrid),
-                FlushDeferredSummaryRows);
         }
         if (e.EditAction != DataGridEditAction.Commit)
         {

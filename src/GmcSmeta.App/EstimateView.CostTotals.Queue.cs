@@ -387,7 +387,9 @@ public partial class EstimateView
             (_scopedCellBurst is null ? !ScopedEstimateReady(document) : !TotalsArticleBurstOpen)) return false;
         var previous = PendingArticlePredecessor(transport.Row,column);
         var command = PrepareFifoArticle(nonce,transport.Original,transport.Article,field,value,previous);
-        if (previous is not null && command.Intent.Changes[0].Expected.Equals(command.Intent.Changes[0].Desired))
+        // The exact native preimage is already owned, including a repeat's
+        // previous value. Equal first inputs need no new SQL receipt either.
+        if (command.Intent.Changes is [var change] && change.Expected.Equals(change.Desired))
         { onAccepted(); return true; }
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
         if (!command.CanQueueArticle(field) || !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))

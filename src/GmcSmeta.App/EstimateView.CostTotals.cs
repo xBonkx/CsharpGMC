@@ -1055,7 +1055,8 @@ public partial class EstimateView
         if (captured is not null && ReferenceEquals(captured.Row, e.Row.Item) && ReferenceEquals(captured.Column, e.Column))
             captured.OpenInput = previous?.Recovery.Input ??
                 (e.Column.SortMemberPath == "cost" ? captured.Row.CostRaw : captured.Row.SellRaw);
-        GridEditInteraction.FocusTextEditor(grid, e);
+        GridEditInteraction.FocusTextEditor(grid,e,trackAcceptedEditor:_scopedReadNonce is not null && captured is not null &&
+            ReferenceEquals(captured.Row,e.Row.Item) && ReferenceEquals(captured.Column,e.Column));
     }
 
     private void TotalsGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
@@ -1064,11 +1065,25 @@ public partial class EstimateView
         if (sender is DataGrid accepted && GridEditInteraction.TryFinishAcceptedCellEdit(accepted, e)) return;
         var editor = GridEditInteraction.FindTextEditor(e.EditingElement);
         var origin = _totalsEditorOrigins.Original(e, editor);
+        bool acceptedFinishQueued=false;
+        void FinishOwnedRow(bool accepted)
+        {
+            if(acceptedFinishQueued || sender is not DataGrid grid)return;
+            acceptedFinishQueued=accepted;
+            var visit=_totalsFeedVisit;
+            GridEditInteraction.FinishRowAfterCellEdit(grid,e,DispatcherPriority.Loaded,
+                ()=>!_detached && visit==_totalsFeedVisit && ReferenceEquals(grid,TotalsGrid));
+        }
         void Resolved(string input)
         {
             e.Cancel = false;
             if (sender is DataGrid grid && editor?.Text == input)
-                GridEditInteraction.MarkAcceptedCellEdit(grid, e);
+            {
+                // The Loaded continuation must capture this exact accepted
+                // native generation, not a null ticket from before handoff.
+                GridEditInteraction.MarkAcceptedCellEdit(grid,e);
+                FinishOwnedRow(accepted:true);
+            }
         }
         bool RecoverRetired(string reason)
         {
@@ -1082,12 +1097,6 @@ public partial class EstimateView
             if (origin is not null && ReferenceEquals(origin, _totalsTransportInput) ||
                 origin is null && ReferenceEquals(e.EditingElement.Tag, _totalsTransportInput)) _totalsTransportInput = null;
             return;
-        }
-        if (sender is DataGrid owningGrid && origin is not null)
-        {
-            var visit = _totalsFeedVisit;
-            GridEditInteraction.FinishRowAfterCellEdit(owningGrid, e, DispatcherPriority.Loaded,
-                () => !_detached && visit == _totalsFeedVisit && ReferenceEquals(owningGrid, TotalsGrid));
         }
         if (origin is not null && (!ReferenceEquals(origin, _totalsTransportInput) || origin.HandedOffInput is not null))
         {
@@ -1115,18 +1124,12 @@ public partial class EstimateView
                 !ReferenceEquals(transport.Row, row) || !ReferenceEquals(transport.Column, e.Column) ||
                 !ReferenceEquals(e.Column.GetCellContent(row), e.EditingElement) || !transport.Current())
             { e.Cancel = !(RecoverOwnerChange() || RecoverTerminal()); return; }
-            if (origin is null && sender is DataGrid grid)
-            {
-                var visit = _totalsFeedVisit;
-                GridEditInteraction.FinishRowAfterCellEdit(grid, e, DispatcherPriority.Loaded,
-                    () => !_detached && visit == _totalsFeedVisit && ReferenceEquals(grid, TotalsGrid));
-            }
         }
         if (!row.CanEdit(column) || !CanEditTotalsArticle(row.Key, column)) { e.Cancel = !(RecoverOwnerChange() || RecoverTerminal()); return; }
         if (editor.Text == ((transport is { Standalone: true } ? transport.OpenInput : null) ??
                 PendingArticlePredecessor(row,column)?.Recovery.Input ?? (column == "cost" ? row.CostRaw : row.SellRaw)))
         {
-            if (transport is { Standalone: true }) { transport.HandedOffInput = editor.Text; Resolved(editor.Text); }
+            if (transport is not null) { transport.HandedOffInput = editor.Text; Resolved(editor.Text); }
             return;
         }
 
@@ -1162,5 +1165,9 @@ public partial class EstimateView
             // Unsupported first input retains the existing protected single-command route.
         }
         _ = TotalsCommitAsync(row.Key, column, field, value, raw, transport, transport is { Standalone: true } ? HandedOff : null);
+        // Retain the protected fallback's native row completion. If its
+        // acceptance is asynchronous, Resolved also queues the now accepted
+        // exact editor; the common helper rejects any replacement generation.
+        if(transport is not null)FinishOwnedRow(accepted:false);
     }
 }

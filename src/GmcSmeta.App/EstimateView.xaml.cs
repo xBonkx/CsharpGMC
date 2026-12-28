@@ -2075,7 +2075,7 @@ public partial class EstimateView : UserControl
                 {
                     if(prefetchedScoped is not null || ownedMoveReadback || scopedNonce is null ||
                         cellReadback is not null ||
-                        (cellReadback=CaptureRetainedConfirmedReadback(retainedFailure,request,cancellation)) is null)
+                        !TryCaptureRetainedConfirmedReadback(retainedFailure,request,cancellation,out cellReadback))
                     {
                         // Do not publish a generic full read around a known FIFO
                         // whose receipt-chain owner no longer matches.
@@ -2084,10 +2084,14 @@ public partial class EstimateView : UserControl
                         return;
                     }
                 }
-                else if(prefetchedScoped is null && !ownedMoveReadback && scopedNonce is not null && isolatedMaterialScalar is null &&
-                    cellReadback is not null && scopedDisplayed is not null &&
-                    _scopedCellBurst is {} failureBurst && _scopedQueue is {} failureQueue)
-                    confirmedReadbackFailure=new(cellReadback,failureBurst,failureQueue,scopedDisplayed,scopedObserved,
+                else if(prefetchedScoped is null && !ownedMoveReadback && scopedNonce is not null && firstMaterialSupplier is null && isolatedMaterialScalar is null &&
+                    scopedDisplayed is not null && _estimate is {} failureDocument && _scopedCells is {} failureCells &&
+                    _scopedCellBurst is {} failureBurst && _scopedQueue is {} failureQueue &&
+                    failureBurst.Accepted.Count is >=1 and <=SqlWriteQueueMode.MaxPendingCommands &&
+                    failureBurst.Accepted.All(a=>a.ConfirmedReceipt is not null) &&
+                    (cellReadback is not null || FullIdentityReadbackReady(failureBurst)))
+                    confirmedReadbackFailure=new(cellReadback,failureDocument,failureCells,
+                        failureBurst.Accepted.Select(a=>(a.Command.Adapter,a.ConfirmedReceipt!)).ToArray(),failureBurst,failureQueue,scopedDisplayed,scopedObserved,
                         attachFloor,scopedNonce,_sqlConnectionString,_contractId,_scopedSession,visit,_visibleEstimateMode,localRevisionAtStart);
                 TraceRequiredReadback(cellReadback is null?"capture_no_cells":"capture_cells",forced:traceMandatoryRead);
                 var opening = prepareInitialRows && scopedNonce is not null && prefetchedScoped is null
