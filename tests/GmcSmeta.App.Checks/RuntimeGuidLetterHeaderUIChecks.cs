@@ -39,9 +39,9 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     private static readonly Guid HeaderFieldsDatabaseId=Guid.Parse("9b81c8df-26dc-4df0-ba38-1242af39ed76");
     private const string PreviewDatabase="GmcSmetaPilot_Test_Dot_LetterGuidTextPreview_20261228";
     private static readonly Guid PreviewDatabaseId=Guid.Parse("8538784f-a509-4db1-8dfc-362228850b9a");
-    private const string ScanPreviewDatabase="GmcSmetaPilot_Test_Dot_LetterGuidScanPreview_20261228";
-    private static readonly Guid ScanPreviewDatabaseId=Guid.Parse("d78d88fe-d10e-4ae0-b25e-f6ee04a85066");
-    internal const string ScanPreviewFixtureRoot=@"D:\GMC-S01-Dot-Cache-20261226\letter-scan-preview-fixture-2812p";
+    private const string ScanPreviewDatabase="GmcSmetaPilot_Test_Dot_LetterGuidWritableScanRegression_20261229";
+    private static readonly Guid ScanPreviewDatabaseId=Guid.Parse("b1c01284-87f6-4452-8f8e-c5830d1f46f8");
+    internal const string ScanPreviewFixtureRoot=@"D:\GMC-S01-Dot-Cache-20261226\letter-writable-scan-regression-fixture-2812ab";
     internal const string ScanPreviewArchive=ScanPreviewFixtureRoot+@"\archive";
     internal static readonly string[] ScanPreviewHashes=["9af15b0c74f80832754b45decf4e0fef926ce1c9090dd40990d07e2e16f9cf00",
         "4e7a0e447752a182555d19ffa1be1e3ce45f1b4642c1c5207de05a288093b135",new string('C',64)];
