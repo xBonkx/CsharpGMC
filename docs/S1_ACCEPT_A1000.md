@@ -3533,7 +3533,7 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1972"></a>
 - [ ] **A1972 · 06.1 · Корзина.** Старые sys/sys_rect м², одна семья на систему, точный raw/ID/order через прежний restore (также all_rect). Core PASS; native WPF корзина→восстановление отдельно.
 <a id="s01-accept-a1975"></a>
-- [ ] **A1975 · 04.1.1 · Материалы.** ПКМ через декоративную шапку для точных уже закупаемых комплектующих, 2–141 independent rows, без частичного применения. Core PASS; fresh native fixture J0 target, WPF exit1 до жеста: обычная сборка не является изолированной owned S-01 installation. Нужен её штатный запуск; неизвестную запись не повторять.
+- [ ] **A1975 · 04.1.1 · Материалы.** ПКМ через декоративную шапку для точных уже закупаемых комплектующих, 2–141 independent rows, без частичного применения. Core limits 33/141/142 PASS; actual WPF+SQL 2 components across heading PASS on 2c1f738dd, four exact own receipts, native peer/group/linked negatives intact, full restore. Большая выборка 33–141 в реальном окне ещё открыта.
 
 <a id="s01-accept-a1976"></a>
 - [ ] **A1976 · P2/R46.02 · Excel закупок.** Заполнить пустые статус заявки/заказа/оплаты и номер счёта в одной операции; обе величины в подтверждении, existing paired writer/receipt/Undo, ручные и складские поля защищены. Core и controlled WPF PASS; живой native Save/Undo/Redo на fresh fixture отдельно.
