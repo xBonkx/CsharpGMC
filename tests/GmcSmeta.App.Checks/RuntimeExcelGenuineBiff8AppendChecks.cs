@@ -156,7 +156,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             {
                 long system=newSystems.Single(s=>after[("s",s,"name")].MatchesNative(Section(e.Sheet)));long pid=newRows.Single(p=>after[("p",p,"catalog_item_id")].MatchesNative(e.Catalog));nativeIds.Add(e.Catalog,pid);
                 SqlWriteValue V(string f)=>after[("p",pid,f)];var parent=e.ParentCatalog.HasValue?nativeIds[e.ParentCatalog.Value]:(long?)null;string json=(string)V("extra_json").Value!;var extra=JsonNode.Parse(json)!;var n=names[e.Catalog];
-                Need(V("system_id").MatchesNative(system)&&V("parent_id").MatchesNative(parent)&&V("source_row").MatchesNative(e.SourceRow)&&V("name").MatchesNative(n.Name)&&V("unit").MatchesNative(n.Unit)&&
+                Need(V("system_id").MatchesNative(system)&&V("parent_id").MatchesNative(parent)&&V("source_row").MatchesNative((long)e.SourceRow)&&V("name").MatchesNative(n.Name)&&V("unit").MatchesNative(n.Unit)&&
                     V("qty").MatchesNative((double)e.Qty)&&V("price").MatchesNative((double)e.Sale)&&V("purchase_price").MatchesNative((double)e.Purchase)&&V("note").MatchesNative(e.Note)&&
                     ExcelSourceIdentity.Valid(json)&&ExcelSourceIdentity.FirstName(json)==n.Name&&extra["J"]?.GetValue<string>()==e.Extra&&extra["excel_imported_qty"]?.GetValue<string>()==e.Qty.ToString(System.Globalization.CultureInfo.InvariantCulture)&&
                     new[]{"qa_proc","qa_acts","qa_movements","qa_shipments"}.All(f=>V(f).MatchesNative(0L))&&V("qa_links").MatchesNative(e.Catalog==2?1L:0L),"native generated workbook row/parent/provenance/collateral differs");
