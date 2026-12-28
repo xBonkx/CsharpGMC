@@ -185,6 +185,11 @@ internal static class SqlRuntimeObjectCreateUpgrade
             SqlCatalogRenameCommand.ReviewedShape,(c,t)=>{ _=SqlCatalogRenameCommand.EnsureRequiredRanges(c,t); },
             prepareWhenEnabled:true);
 
+    internal static bool EnablePersonActive(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch) =>
+        EnableKind(conn,tx,target,deployment,epoch,SqlCarActiveCommand.PersonFixtureKind,
+            SqlServerPeopleAccess.ReviewedPersonActiveShape);
+
     internal static bool EnableShipmentDraftRemoval(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch)=>
         EnableKind(conn,tx,target,deployment,epoch,SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind,

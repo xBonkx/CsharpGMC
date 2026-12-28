@@ -118,6 +118,10 @@ public static class SqlWriteExecutor
                 draft.FixtureNonce!=prepared.FixtureNonce || !intent.NativeLetterDraft)
                 throw new InvalidOperationException("The exact registered letter draft command is required.");
         }
+        if (intent.Kind == SqlCarActiveCommand.PersonFixtureKind &&
+            (adapter is not SqlCarActiveCommand { IsPerson:true } personActive ||
+             !ReferenceEquals(personActive.Intent,intent) || personActive.FixtureNonce!=prepared.FixtureNonce))
+            throw new InvalidOperationException("The exact registered employee active command is required.");
         if (intent.Kind == SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind &&
             (adapter is not SqlServerShipments.OwnedShipmentRemoveRows shipmentRemoval ||
              !ReferenceEquals(shipmentRemoval.Intent,intent) || shipmentRemoval.FixtureNonce!=prepared.FixtureNonce))

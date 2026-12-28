@@ -155,6 +155,94 @@ public sealed class CarActiveWriteSafetyTests
     }
 
     [Fact]
+    public void EmployeeToggleUsesDistinctOptionalKindAndExactOwnUndoRedoWithoutCarAlias()
+    {
+        var people = new PeoplePerson[] { new(1,"Employee A","post","birth","note","fio gen","post gen",true,1),
+            new(3,"Employee C","post","birth","note","fio gen","post gen",true,2) };
+        var basis = Basis() with { People = people, PersonActiveReady = true };
+        var session = Guid.NewGuid();
+        Assert.Throws<SqlWriteDependencyException>(() => SqlCarActiveCommand.Create(Nonce,
+            basis with { PersonActiveReady = false },[1],false,Guid.NewGuid(),session,person:true));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlCarActiveCommand.Create(Nonce,basis,[2],false,Guid.NewGuid(),session,person:true));
+        Assert.Throws<ArgumentException>(() => SqlCarActiveCommand.Create(Nonce,basis,[1],true,Guid.NewGuid(),session,person:true));
+        Assert.Throws<ArgumentException>(() => SqlCarActiveCommand.Create(Nonce,basis,[1,1],false,Guid.NewGuid(),session,person:true));
+        var employee = SqlCarActiveCommand.Create(Nonce,basis,[3,1],false,Guid.NewGuid(),session,person:true);
+        var car = SqlCarActiveCommand.Create(Nonce,basis,[1],false,Guid.NewGuid(),session);
+        Assert.Equal(19,(int)SqlWriteEntity.Person);
+        Assert.Equal(13,(int)SqlWriteEntity.Car);
+        Assert.Equal("fixture32_person_active",employee.Kind);
+        Assert.Equal(SqlCarActiveCommand.PersonFixtureKind,employee.Intent.Kind);
+        Assert.True(employee.IsPerson);
+        Assert.False(car.IsPerson);
+        Assert.Equal([1L,3L],employee.Intent.Changes.Select(c=>c.Target.Id));
+        Assert.All(employee.Intent.Changes,c=>
+        {
+            Assert.Equal(SqlWriteEntity.Person,c.Target.Entity);
+            Assert.Equal("active",c.Target.Field);
+            Assert.Equal(true,c.Expected.Value);
+            Assert.Equal(false,c.Desired.Value);
+        });
+        var expectations=employee.Intent.Expectations.Where(e=>e.Target.Field==SqlCarActiveCommand.PersonIdentityField).ToArray();
+        Assert.Equal(2,expectations.Length);
+        Assert.All(expectations,e=>Assert.Equal(SqlCarActiveCommand.PersonIdentity(people.Single(p=>p.Id==e.Target.Id)),e.Expected.Value));
+        Assert.Equal(4,employee.PrepareScope(employee.Intent).Requests.Count);
+        Assert.False(employee.PrepareScope(employee.Intent).ConflictsWith(car.PrepareScope(car.Intent)));
+        Assert.Equal(Nonce,SqlWriteExecutor.Prepare(employee.Intent,employee).FixtureNonce);
+        Assert.Throws<ArgumentException>(()=>SqlWriteProtocolAdmission.RequireFixtureNonce(employee.Kind,car));
+        Assert.Throws<ArgumentException>(()=>SqlWriteProtocolAdmission.RequireFixtureNonce(car.Kind,employee));
+        var disguised = new SqlWriteIntent(Guid.NewGuid(),session,car.Kind,employee.Intent.Changes,protocolEpoch:Epoch);
+        Assert.Throws<SqlWriteDependencyException>(()=>disguised.RequireDurableTargets());
+
+        var direct=Confirmed(employee);
+        var decoded=SqlWriteReceiptCodec.Decode(SqlWriteReceiptCodec.Encode(direct.Receipt!),employee.Intent);
+        Assert.Equal(direct.Receipt!.Changes,decoded.Changes);
+        var after=basis with { Cursor=Cursor(11),People=people.Select(p=>p with {Active=false}).ToArray() };
+        Assert.True(employee.AssessReadback(after,direct));
+        Assert.False(employee.AssessReadback(basis,direct));
+        Assert.False(employee.AssessReadback(after with {People=[people[0] with {Active=false}]},direct));
+        Assert.False(employee.AssessReadback(after with {People=[people[0] with {Active=false,Fio="changed"},people[1] with {Active=false}]},direct));
+        Assert.False(employee.AssessReadback(after with {People=[people[0] with {Active=false,Note="changed"},people[1] with {Active=false}]},direct));
+        Assert.True(employee.AssessReadback(after with {PersonActiveReady=false},direct)); // confirmed readback survives disable
+        Assert.Throws<InvalidOperationException>(()=>employee.CreateInverse(Guid.NewGuid(),direct,Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(()=>employee.CreateInverse(session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+        var inverse=employee.CreateInverse(session,direct,Guid.NewGuid(),Cursor(11));
+        Assert.Equal(employee.Kind,inverse.Kind);
+        Assert.Equal(expectations,inverse.Intent.Expectations.Where(e=>e.Target.Field==SqlCarActiveCommand.PersonIdentityField));
+        var inverseReceipt=Confirmed(inverse);
+        Assert.True(inverse.AssessReadback(basis with {Cursor=Cursor(12)},inverseReceipt));
+        var redo=inverse.CreateInverse(session,inverseReceipt,Guid.NewGuid(),Cursor(12));
+        Assert.Equal(employee.Intent.Changes,redo.Intent.Changes);
+        Assert.Equal(expectations,redo.Intent.Expectations.Where(e=>e.Target.Field==SqlCarActiveCommand.PersonIdentityField));
+        Assert.Equal(3,new[]{employee.Intent.OperationId,inverse.Intent.OperationId,redo.Intent.OperationId}.Distinct().Count());
+    }
+
+    [Fact]
+    public void EmployeeToggleRequiresExplicitReviewedManifestNativeShapeAndRecoveryFence()
+    {
+        var kind=SqlCarActiveCommand.PersonFixtureKind;
+        Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(kind));
+        Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.Fixture32Kinds);
+        var capability=SqlRuntimeOptionalAdapterStatus.Kinds.Single(c=>c.Kind==kind);
+        Assert.Equal("MISSING",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,0,true,false).Status);
+        Assert.Equal("INCOMPATIBLE",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,1,true,false).Status);
+        Assert.Equal("READY",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,1,true,false,personShape:true).Status);
+        using var recovery=new Microsoft.Data.SqlClient.SqlCommand();
+        SqlWriteProtocolAdmission.AppendOptionalRecoveryFence(recovery,kind);
+        Assert.Equal(kind,recovery.Parameters["@catalogFenceKind"].Value);
+        Assert.Contains("protocol_version=2 AND enabled=1",recovery.CommandText);
+        Assert.Contains(SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate,recovery.CommandText);
+        var app=AppResourceSource.AppDirectory();
+        var core=Path.Combine(Directory.GetParent(app)!.FullName,"GmcSmeta.Core","Db");
+        var adapter=File.ReadAllText(Path.Combine(core,"SqlCarActiveCommand.cs"));
+        var record=adapter.IndexOf("if (record) SqlWriteReceiptStore.Record(conn, tx, intent, receipt);",StringComparison.Ordinal);
+        Assert.True(record>=0 && adapter.IndexOf("if (IsPerson) VerifyPersonRows(conn,tx,after:true)",StringComparison.Ordinal)>record);
+        var native=File.ReadAllText(Path.Combine(core,"SqlServerPeopleAccess.Snapshot.cs"));
+        Assert.Contains("FROM dbo.people actual WITH (UPDLOCK,HOLDLOCK)",native);
+        Assert.Contains("JOIN OPENJSON(@ids)",native);
+        Assert.Contains("i.is_primary_key=1 AND i.is_unique=1 AND i.is_disabled=0",native);
+    }
+    [Fact]
     public void ScopedCarActiveWriterReusesLegacyDmlCountAndPostJournalNativeProof()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
@@ -168,7 +256,7 @@ public sealed class CarActiveWriteSafetyTests
         Assert.DoesNotContain("AppLock(", adapter);
         Assert.DoesNotContain("BeginTransaction", adapter);
         Assert.DoesNotContain("tx.Commit", adapter);
-        Assert.Contains("SqlServerPeopleAccess.ApplyActiveCore(conn, tx, person: false, values)", adapter);
+        Assert.Contains("SqlServerPeopleAccess.ApplyActiveCore(conn, tx, person: IsPerson, values)", adapter);
         var apply = adapter.IndexOf("private SqlWriteReceipt ApplyCore(", StringComparison.Ordinal);
         var applyBody = adapter[apply..];
         var applyCore = applyBody.IndexOf("SqlServerPeopleAccess.ApplyActiveCore(", StringComparison.Ordinal);
@@ -213,19 +301,22 @@ public sealed class CarActiveWriteSafetyTests
             .ReplaceLineEndings("\n");
 
         var scoped = Read("PeopleWindow.Scoped.cs");
-        var predicate = scoped[scoped.IndexOf("private bool CanChangeScopedCarActive()", StringComparison.Ordinal)..
+        var predicate = scoped[scoped.IndexOf("private bool CanChangeScopedActive(bool person)", StringComparison.Ordinal)..
             scoped.IndexOf("private async Task ReloadScopedDirectoryAsync", StringComparison.Ordinal)];
         Assert.Contains("ScopedAdmissionCurrent && _scopedBasis is not null", predicate);
         Assert.Contains("ReferenceEquals(_scopedCarsSource, _cars)", predicate);
         Assert.Contains("_pendingCarActive is null && !_loading && !_operationBusy && !_inlinePending", predicate);
         Assert.Contains("CarsGrid.SelectedItems.OfType<PeopleCar>().Any()", predicate);
         Assert.Contains("if (!IsScoped || _closed) return;", predicate);
-        Assert.Contains("CarActiveButton.IsEnabled = CanChangeScopedCarActive();", predicate);
+        Assert.Contains("CarActiveButton.IsEnabled = CanChangeScopedActive(false);", predicate);
+        Assert.Contains("PersonActiveButton.IsEnabled = CanChangeScopedActive(true);", predicate);
+        Assert.Contains("_scopedBasis.PersonActiveReady && PeopleGrid.SelectedItems.OfType<PeoplePerson>().Any()", predicate);
+        Assert.Contains("ReferenceEquals(_scopedPeopleSource, _people)", predicate);
 
-        var submit = scoped[scoped.IndexOf("private Task ChangeCarActiveScopedAsync", StringComparison.Ordinal)..
+        var submit = scoped[scoped.IndexOf("private Task ChangeActiveScopedAsync", StringComparison.Ordinal)..
             scoped.IndexOf("private void BeginUndoScopedCarActive", StringComparison.Ordinal)];
-        var admission = submit.IndexOf("if (!CanChangeScopedCarActive()) return Task.CompletedTask;", StringComparison.Ordinal);
-        var owner = submit.IndexOf("if (!IsMenuSnapshot(false, entries, revision)) return Task.CompletedTask;", StringComparison.Ordinal);
+        var admission = submit.IndexOf("if (!CanChangeScopedActive(person)) return Task.CompletedTask;", StringComparison.Ordinal);
+        var owner = submit.IndexOf("if (!IsMenuSnapshot(person, entries, revision)) return Task.CompletedTask;", StringComparison.Ordinal);
         var changes = submit.IndexOf("PeopleEntrySelection.ChangedIds(entries, active)", StringComparison.Ordinal);
         var command = submit.IndexOf("SqlCarActiveCommand.Create(", StringComparison.Ordinal);
         Assert.True(admission >= 0 && owner > admission && changes > owner && command > changes);
@@ -241,11 +332,11 @@ public sealed class CarActiveWriteSafetyTests
         var selection = code[code.IndexOf("private void Selection_Changed", StringComparison.Ordinal)..
             code.IndexOf("private void People_PreviewKeyDown", StringComparison.Ordinal)];
         Assert.Contains("UpdateCounts();", selection);
-        Assert.Contains("if (ReferenceEquals(sender, CarsGrid)) UpdateScopedControls();", selection);
+        Assert.Contains("if (ReferenceEquals(sender, CarsGrid) || ReferenceEquals(sender, PeopleGrid)) UpdateScopedControls();", selection);
     }
 
     [Fact]
-    public void ScopedPeopleViewExposesOnlyTheCarToggleAndOwnUndoRedo()
+    public void ScopedPeopleViewExposesOnlyReviewedActiveTogglesAndOwnUndoRedo()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "PeopleWindow.Scoped.cs")))
@@ -265,17 +356,17 @@ public sealed class CarActiveWriteSafetyTests
         Assert.True(carReconcile>=0 && carGuard>carReconcile && carNonApp>carGuard);
         Assert.Contains("pending.Command.CaptureReadbackAsync(_scopedConnectionString, confirmed)", scoped);
         Assert.Contains("pending.Command.AssessReadback(fresh, confirmed)", scoped);
-        Assert.Contains("ImportButton, PersonUpButton, PersonDownButton, PersonAddButton, PersonActiveButton,", scoped);
+        Assert.Contains("ImportButton, PersonUpButton, PersonDownButton, PersonAddButton,", scoped);
         Assert.Contains("PersonDeleteButton, CarUpButton, CarDownButton, CarAddButton, CarDeleteButton", scoped);
 
         var window = Read("src", "GmcSmeta.App", "PeopleWindow.xaml.cs").ReplaceLineEndings("\n");
         var change = window[window.IndexOf("private async void ChangeActive(", StringComparison.Ordinal)..
             window.IndexOf("private void ToggleSelectedActive(", StringComparison.Ordinal)];
-        Assert.Contains("if (IsScoped)\n        {\n            if (person) return;\n            await ChangeCarActiveScopedAsync(entries, active, revision);\n            return;\n        }", change);
+        Assert.Contains("if (IsScoped)\n        {\n            await ChangeActiveScopedAsync(person, entries, active, revision);\n            return;\n        }", change);
         Assert.Contains("await MutateAsync(expected => _db.SetActiveBatch(person, ids, active, expected));", change);
         var menu = window[window.IndexOf("private void OpenEntryMenu(",StringComparison.Ordinal)..
             window.IndexOf("private async void ChangeActive(",StringComparison.Ordinal)];
-        Assert.Contains("if (IsScoped && (person || _pendingCarActive is not null || _scopedBasis is null)) return;",menu);
+        Assert.Contains("if (IsScoped && (_pendingCarActive is not null || _scopedBasis is null || person && !_scopedBasis.PersonActiveReady)) return;",menu);
         Assert.Contains("if (!_operationBusy && IsMenuSnapshot(person, entries, revision)) action();",menu);
         Assert.Contains("if (!IsScoped)",menu);
         Assert.Contains("DeleteEntries(person, entries, revision)",menu);

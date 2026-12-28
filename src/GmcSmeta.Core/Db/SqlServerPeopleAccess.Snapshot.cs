@@ -81,6 +81,50 @@ public sealed partial class SqlServerPeopleAccess
         return result;
     }
 
+    // Exact bounded native employee image before and after the shared active DML.
+    internal static Dictionary<long, PeoplePerson> ReadPeopleActiveForUpdate(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyCollection<long> ids)
+    {
+        var result = new Dictionary<long, PeoplePerson>();
+        if (ids.Count == 0) return result;
+        using var cmd = Command(conn, tx, """
+            SELECT actual.id,actual.fio,actual.post,actual.birth,actual.note,actual.fio_gen,actual.post_gen,actual.active,actual.sort_order
+            FROM dbo.people actual WITH (UPDLOCK,HOLDLOCK)
+            JOIN OPENJSON(@ids) WITH (id bigint 'strict $') wanted ON wanted.id=actual.id;
+            """);
+        cmd.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(ids.Order().ToArray());
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            var person = ReadPerson(reader);
+            if (!result.TryAdd(person.Id,person)) throw new InvalidDataException("Duplicate native employee ID.");
+        }
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected employee result set.");
+        return result;
+    }
+
+    // This optional writer admits only the reviewed physical PK and columns.
+    // Nullable sort_order metadata exists in old copies; ReadPerson still requires
+    // a real Int32-range value on every captured/targeted row, never coercing NULL.
+    internal static bool ReviewedPersonActiveShape(SqlConnection conn, SqlTransaction tx)
+    {
+        using var cmd = Command(conn,tx,"""
+            DECLARE @people int=OBJECT_ID(N'dbo.people',N'U');
+            SELECT CASE WHEN @people IS NOT NULL AND
+                (SELECT COUNT(*) FROM sys.columns WHERE object_id=@people AND user_type_id=system_type_id AND is_computed=0 AND
+                    ((name=N'id' AND system_type_id=TYPE_ID(N'bigint') AND max_length=8 AND is_nullable=0 AND is_identity=1) OR
+                     (name IN(N'fio',N'post',N'birth',N'note',N'fio_gen',N'post_gen') AND system_type_id=TYPE_ID(N'nvarchar') AND is_nullable=0) OR
+                     (name=N'active' AND system_type_id=TYPE_ID(N'bit') AND max_length=1 AND is_nullable=0) OR
+                     (name=N'sort_order' AND system_type_id IN(TYPE_ID(N'int'),TYPE_ID(N'bigint')))))=9 AND
+                EXISTS(SELECT 1 FROM sys.indexes i JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id
+                    JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+                    WHERE i.object_id=@people AND i.is_primary_key=1 AND i.is_unique=1 AND i.is_disabled=0 AND i.has_filter=0 AND
+                    k.key_ordinal=1 AND c.name=N'id' AND NOT EXISTS(SELECT 1 FROM sys.index_columns other
+                        WHERE other.object_id=i.object_id AND other.index_id=i.index_id AND other.key_ordinal>1))
+                THEN 1 ELSE 0 END;
+            """);
+        return Equals(cmd.ExecuteScalar(),1);
+    }
     // Check the whole selected batch once after all DML, including triggers on meta.rev.
     // The deletion/deactivation decision remains the one taken under the existing history locks.
     internal static void VerifyDirectoryMutation(SqlConnection conn, SqlTransaction tx, bool person,

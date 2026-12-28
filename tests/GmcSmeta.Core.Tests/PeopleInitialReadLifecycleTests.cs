@@ -195,7 +195,7 @@ public sealed class PeopleInitialReadLifecycleTests
         foreach (var (begin, end, image) in new[]
         {
             ("private async Task InitializeScopedAsync", "private void ApplyScopedMode", "snapshot"),
-            ("private async Task ReloadScopedDirectoryAsync", "private Task ChangeCarActiveScopedAsync", "fresh")
+            ("private async Task ReloadScopedDirectoryAsync", "private Task ChangeActiveScopedAsync", "fresh")
         })
         {
             var read = scoped[scoped.IndexOf(begin, StringComparison.Ordinal)..scoped.IndexOf(end, StringComparison.Ordinal)];

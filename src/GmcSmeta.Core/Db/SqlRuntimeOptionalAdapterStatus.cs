@@ -31,7 +31,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
         new(SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind, true),
         new(SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind, true),
         new(SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind, true),
-        new(SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind, false)
+        new(SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind, false),
+        new(SqlCarActiveCommand.PersonFixtureKind, false)
     ]);
 
     internal static (string Deployment, Guid Epoch) ParseBinding(string deployment, string epoch)
@@ -84,6 +85,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
             int state = -1, restore = -1;
             var populatedShape = false;
             var shipmentShape = false;
+            var personShape = false;
             if (installation)
             {
                 using var cmd = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 5 };
@@ -112,7 +114,9 @@ internal static class SqlRuntimeOptionalAdapterStatus
                         SqlShipmentDraftRemovalRanges.ReviewedShape(conn,tx);
                 }
             }
-            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape);
+            if (installation && state == 1 && capability.Kind == SqlCarActiveCommand.PersonFixtureKind)
+                personShape = SqlServerPeopleAccess.ReviewedPersonActiveShape(conn,tx);
+            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape, personShape);
         }
         tx.Commit(); // closes the read-only Snapshot; nothing was installed/enabled.
         return entries;
@@ -143,7 +147,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
     }
 
     internal static Entry Classify(Capability capability, bool installation, int state, bool registered, bool generated,
-        int trashRestore = -1, bool populatedShape = false, bool shipmentShape = false)
+        int trashRestore = -1, bool populatedShape = false, bool shipmentShape = false, bool personShape = false)
     {
         if (!installation) return new(capability.Kind, "INCOMPATIBLE", "DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED", registered);
         return state switch
@@ -169,6 +173,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 new(capability.Kind, "INCOMPATIBLE", "POPULATED_KP_NATIVE_SHAPE_NOT_VERIFIED", true),
             _ when capability.Kind == SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind && !shipmentShape =>
                 new(capability.Kind, "INCOMPATIBLE", "SHIPMENT_DRAFT_NATIVE_RANGES_NOT_VERIFIED", true),
+            _ when capability.Kind == SqlCarActiveCommand.PersonFixtureKind && !personShape =>
+                new(capability.Kind, "INCOMPATIBLE", "PERSON_ACTIVE_NATIVE_SHAPE_NOT_VERIFIED", true),
             _ => new(capability.Kind, "READY", "METADATA_ONLY", true)
         };
     }

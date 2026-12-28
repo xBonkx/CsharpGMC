@@ -13,7 +13,9 @@ public enum SqlWriteEntity
     // Reserved native GUID domains. Keeping tags disjoint is essential even
     // when the same GUID is both a letter PK and a sending row's letter_id.
     // These are not admitted durable v2 writers.
-    Letter = 16, LetterFile = 17, LetterSending = 18
+    Letter = 16, LetterFile = 17, LetterSending = 18,
+    // Optional bounded soft-toggle domain; old numeric identities stay unchanged.
+    Person = 19
 }
 
 public sealed record SqlWriteTarget
@@ -101,6 +103,7 @@ public sealed class SqlWriteIntent
     public string RequestFingerprint { get; }
     internal int EncodedPayloadBytes { get; }
     internal bool HasGuidTargets { get; }
+    private bool HasPersonTargets { get; }
     internal bool NativeLetterDraft { get; }
     public ReadOnlyCollection<SqlWriteChange> Changes { get; }
     public ReadOnlyCollection<SqlWriteExpectation> Expectations { get; }
@@ -113,6 +116,9 @@ public sealed class SqlWriteIntent
     {
         if (HasGuidTargets && !(NativeLetterDraft && SqlRuntimeAdmission.GuidReaderReady))
             throw new SqlWriteDependencyException("Native GUID addresses are not admitted by the durable v2 protocol.");
+        if (HasPersonTargets != (Kind == SqlCarActiveCommand.PersonFixtureKind) ||
+            HasPersonTargets && !SqlCarActiveCommand.HasExactPersonIntentShape(this))
+            throw new SqlWriteDependencyException("Employee addresses require their exact reviewed toggle kind.");
     }
 
     public SqlWriteIntent(Guid operationId, Guid clientSessionId, string kind, IEnumerable<SqlWriteChange> changes,
@@ -173,6 +179,7 @@ public sealed class SqlWriteIntent
         var payloadBytes = 1 + 16 + 16 + (ProtocolEpoch.HasValue ? 16 : 0) +
             1 + (AtomicGroupId.HasValue ? 16 : 0) + SqlWriteBinaryCodec.TextSize(Kind) + 4 + 4;
         var hasGuidTargets = false;
+        var hasPersonTargets = false;
         var submitted = new List<SqlWriteChange>();
         var originals = new Dictionary<SqlWriteTarget, SqlWriteValue>();
         foreach (var change in changes)
@@ -182,6 +189,7 @@ public sealed class SqlWriteIntent
             if (change is null || change.Target is null || change.Expected is null || change.Desired is null)
                 throw new ArgumentException("Incomplete field change.", nameof(changes));
             hasGuidTargets |= change.Target.GuidId.HasValue;
+            hasPersonTargets |= change.Target.Entity == SqlWriteEntity.Person;
             var originalSize = SqlWriteBinaryCodec.TargetSize(change.Target) + SqlWriteBinaryCodec.ScalarSize(change.Expected);
             Charge(2 * originalSize + SqlWriteBinaryCodec.ScalarSize(change.Desired));
             if (!originals.TryAdd(change.Target, change.Expected))
@@ -200,6 +208,7 @@ public sealed class SqlWriteIntent
             if (dependency is null || dependency.Target is null || dependency.Expected is null)
                 throw new ArgumentException("Incomplete dependency.", nameof(dependencies));
             hasGuidTargets |= dependency.Target.GuidId.HasValue;
+            hasPersonTargets |= dependency.Target.Entity == SqlWriteEntity.Person;
             if (originals.TryGetValue(dependency.Target, out var original))
             {
                 if (!original.Equals(dependency.Expected))
@@ -214,6 +223,7 @@ public sealed class SqlWriteIntent
             originals[dependency.Target] = dependency.Expected;
         }
         HasGuidTargets = hasGuidTargets;
+        HasPersonTargets = hasPersonTargets;
         Changes = Array.AsReadOnly(submitted.OrderBy(c => c.Target, SqlWriteTarget.CanonicalOrder).ToArray());
         Expectations = Array.AsReadOnly(originals.OrderBy(p => p.Key, SqlWriteTarget.CanonicalOrder)
             .Select(p => new SqlWriteExpectation(p.Key, p.Value)).ToArray());

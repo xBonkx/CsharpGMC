@@ -8,8 +8,8 @@ using GmcSmeta.Core.Domain;
 namespace GmcSmeta.App;
 
 /// <summary>
-/// Owned S-01 route of the people/cars directory. Only the car active toggle
-/// is transferred; the other directory mutations stay explicitly unavailable
+/// Owned S-01 route of the people/cars directory. The typed active toggle
+/// serves cars and explicitly enabled employees; other mutations stay unavailable
 /// in owned mode instead of falling back to the legacy meta.rev writer.
 /// </summary>
 public partial class PeopleView
@@ -27,6 +27,7 @@ public partial class PeopleView
     private long _scopedDirectoryVisit;
     private SqlCarActiveCommand.Snapshot? _scopedBasis;
     private IReadOnlyList<PeopleCar>? _scopedCarsSource;
+    private IReadOnlyList<PeoplePerson>? _scopedPeopleSource;
     private PendingCarActive? _pendingCarActive;
 
     private sealed record PendingCarActive(SqlCarActiveCommand Command, SqlWriteFeedCursor Cursor,
@@ -105,6 +106,7 @@ public partial class PeopleView
             _scopedBasis = snapshot;
             _scopedObservedCursor = snapshot.Cursor;
             _scopedCarsSource = _cars;
+            _scopedPeopleSource = _people;
             ApplyScopedMode();
             if (!ScopedDirectoryReadCurrent(visit, token, snapshot.Cursor))
             {
@@ -142,7 +144,7 @@ public partial class PeopleView
         // instead of silently issuing the legacy meta.rev writer.
         foreach (var control in new Control[]
                  {
-                     ImportButton, PersonUpButton, PersonDownButton, PersonAddButton, PersonActiveButton,
+                     ImportButton, PersonUpButton, PersonDownButton, PersonAddButton,
                      PersonDeleteButton, CarUpButton, CarDownButton, CarAddButton, CarDeleteButton
                  })
             control.IsEnabled = false;
@@ -150,19 +152,22 @@ public partial class PeopleView
         UpdateScopedControls();
     }
 
-    private const string ScopedHint =
+    private string ScopedHint => _scopedBasis?.PersonActiveReady == true ?
+        "Выберите сотрудников или автомобили и нажмите «Не работает / Снова работает». Ctrl+Z / Ctrl+Y — своя отмена и повтор." :
         "Выберите автомобили и нажмите «Не работает / Снова работает». Ctrl+Z / Ctrl+Y — своя отмена и повтор.";
 
-    private bool CanChangeScopedCarActive() =>
+    private bool CanChangeScopedActive(bool person) =>
         ScopedAdmissionCurrent && _scopedBasis is not null &&
-        ReferenceEquals(_scopedCarsSource, _cars) &&
+        ReferenceEquals(_scopedCarsSource, _cars) && ReferenceEquals(_scopedPeopleSource, _people) &&
         _pendingCarActive is null && !_loading && !_operationBusy && !_inlinePending &&
-        CarsGrid.SelectedItems.OfType<PeopleCar>().Any();
+        (person ? _scopedBasis.PersonActiveReady && PeopleGrid.SelectedItems.OfType<PeoplePerson>().Any()
+            : CarsGrid.SelectedItems.OfType<PeopleCar>().Any());
 
     private void UpdateScopedControls()
     {
         if (!IsScoped || _closed) return;
-        CarActiveButton.IsEnabled = CanChangeScopedCarActive();
+        CarActiveButton.IsEnabled = CanChangeScopedActive(false);
+        PersonActiveButton.IsEnabled = CanChangeScopedActive(true);
     }
 
     private async Task ReloadScopedDirectoryAsync()
@@ -213,6 +218,7 @@ public partial class PeopleView
             _scopedBasis = fresh;
             _scopedObservedCursor = fresh.Cursor;
             _scopedCarsSource = _cars;
+            _scopedPeopleSource = _people;
             HintText.Text = ScopedHint;
             if (!ScopedDirectoryReadCurrent(visit, token, fresh.Cursor) && ReferenceEquals(_scopedBasis, fresh))
                 _scopedBasis = null;
@@ -238,20 +244,20 @@ public partial class PeopleView
         }
     }
 
-    private Task ChangeCarActiveScopedAsync((long Id, bool Active, string Name)[] entries,
+    private Task ChangeActiveScopedAsync(bool person, (long Id, bool Active, string Name)[] entries,
         bool active, string revision)
     {
-        if (!CanChangeScopedCarActive()) return Task.CompletedTask;
-        if (!IsMenuSnapshot(false, entries, revision)) return Task.CompletedTask;
+        if (!CanChangeScopedActive(person)) return Task.CompletedTask;
+        if (!IsMenuSnapshot(person, entries, revision)) return Task.CompletedTask;
         var ids = PeopleEntrySelection.ChangedIds(entries, active);
         if (ids.Length == 0) return Task.CompletedTask;
         return RunScopedOperationAsync(async () =>
         {
             var basis = _scopedBasis;
-            if (basis is null || !ReferenceEquals(_scopedCarsSource, _cars))
+            if (basis is null || !ReferenceEquals(_scopedCarsSource, _cars) || !ReferenceEquals(_scopedPeopleSource, _people))
                 throw new SqlWriteDependencyException("Нет полного исходного снимка справочника S-01.");
             var command = SqlCarActiveCommand.Create(_scopedNonce!, basis, ids, active,
-                Guid.NewGuid(), _scopedSession);
+                Guid.NewGuid(), _scopedSession, person);
             await SubmitScopedCarActiveAsync(command, basis, isUndo: false, isRedo: false);
         });
     }
@@ -270,6 +276,8 @@ public partial class PeopleView
             if (basis is null)
                 throw new SqlWriteDependencyException("Нет исходного снимка справочника для отмены.");
             var previous = source[^1];
+            if (previous.Command.IsPerson && !basis.PersonActiveReady)
+                throw new SqlWriteDependencyException("Изменение активности сотрудников не разрешено текущим сервером.");
             var command = previous.Command.CreateInverse(_scopedSession, previous.Result,
                 Guid.NewGuid(), basis.Cursor);
             await SubmitScopedCarActiveAsync(command, basis, isUndo: undo, isRedo: !undo);
@@ -306,6 +314,10 @@ public partial class PeopleView
             if (!_closed) content.IsEnabled = true;
             UpdateScopedControls();
         }
+        // A definitive refusal invalidates the displayed writer basis. This
+        // reload is read-only and never replays an uncertain or rejected write.
+        if (!_closed && IsLoaded && base.IsVisible && _scopedBasis is null && _pendingCarActive is null)
+            await ReloadScopedDirectoryAsync();
     }
 
     private void RequireCarAttemptCurrent(PendingCarActive pending)
@@ -333,6 +345,7 @@ public partial class PeopleView
             return;
         }
         if (!ReferenceEquals(_scopedBasis, displayed) || !ReferenceEquals(_scopedCarsSource, _cars) ||
+            !ReferenceEquals(_scopedPeopleSource, _people) || command.IsPerson && !displayed.PersonActiveReady ||
             !cursor.IsCompletedContinuationOf(displayed.Cursor))
             throw new SqlWriteDependencyException("Снимок справочника устарел.");
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
@@ -366,6 +379,7 @@ public partial class PeopleView
         if (!unknown && !ack.Saved)
         {
             _pendingCarActive = null;
+            _scopedBasis = null;
             throw new InvalidOperationException(ack.Error ??
                 (result is null ? "Запись не отправлена." : "Запись отклонена."));
         }
@@ -427,6 +441,7 @@ public partial class PeopleView
         _scopedBasis = fresh;
         _scopedObservedCursor = fresh.Cursor;
         _scopedCarsSource = _cars;
+        _scopedPeopleSource = _people;
         _pendingCarActive = null;
         if (matches)
         {

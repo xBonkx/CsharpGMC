@@ -384,7 +384,7 @@ public partial class PeopleView : UserControl
     private void Selection_Changed(object sender, SelectionChangedEventArgs e)
     {
         UpdateCounts();
-        if (ReferenceEquals(sender, CarsGrid)) UpdateScopedControls();
+        if (ReferenceEquals(sender, CarsGrid) || ReferenceEquals(sender, PeopleGrid)) UpdateScopedControls();
     }
     private void People_PreviewKeyDown(object sender, KeyEventArgs e)
     {
@@ -462,13 +462,13 @@ public partial class PeopleView : UserControl
     {
         e.Handled = true;
         if (_closed || _loading || _operationBusy || _inlinePending || string.IsNullOrWhiteSpace(_revision)) return;
-        // In S-01 only the car active/inactive action has a writer.
-        if (IsScoped && (person || _pendingCarActive is not null || _scopedBasis is null)) return;
+        // Optional employee active route requires its admitted snapshot; no legacy fallback.
+        if (IsScoped && (_pendingCarActive is not null || _scopedBasis is null || person && !_scopedBasis.PersonActiveReady)) return;
         var grid = person ? PeopleGrid : CarsGrid;
         if (person ? ContextMenuTarget.SelectRow<PeoplePerson>(grid, e) is null :
             ContextMenuTarget.SelectRow<PeopleCar>(grid, e) is null) return;
         var entries = SelectedEntries(person);
-        if (entries.Length == 0) return;
+        if (entries.Length == 0 || IsScoped && !CanChangeScopedActive(person)) return;
         var revision = _revision;
         var menu = new ContextMenu();
         void Add(string title, string glyph, Action action, bool enabled = true, bool danger = false)
@@ -501,8 +501,7 @@ public partial class PeopleView : UserControl
     {
         if (IsScoped)
         {
-            if (person) return;
-            await ChangeCarActiveScopedAsync(entries, active, revision);
+            await ChangeActiveScopedAsync(person, entries, active, revision);
             return;
         }
         await RunAsync(async () =>
