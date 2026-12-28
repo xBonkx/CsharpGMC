@@ -124,7 +124,7 @@ internal static class RuntimeFinalQaBlankTagSaveChecks
     // The global MessageBox alias uses StyledMessageBox and creates an
     // owned WPF Window, not a Win32 #32770 dialog in the app. Respond only
     // to the exact expected body/actions on that actual window.
-    private static void ActWithPrompt(TagsWindow owner,Action action,string title,string body,string answer)
+    internal static void ActWithPrompt(Window owner,Action action,string title,string body,string answer,string? defaultAnswer=null)
     {
         Window? observed=null;
         Exception? failure=null;
@@ -149,6 +149,8 @@ internal static class RuntimeFinalQaBlankTagSaveChecks
                 Need(answer==Ok?buttons.Length==1&&Equals(buttons[0].Content,Ok):
                     buttons.Length==2&&buttons.Any(b=>Equals(b.Content,Yes))&&buttons.Any(b=>Equals(b.Content,No)),
                     "exact owned prompt action set differs");
+                Need(defaultAnswer is null||buttons.Where(b=>b.IsDefault).Select(b=>b.Content).SequenceEqual(new object[]{defaultAnswer}),
+                    "exact owned prompt default action differs");
                 var response=buttons.Single(b=>Equals(b.Content,answer));
                 observed=prompt;
                 timer.Stop();

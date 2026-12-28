@@ -2,12 +2,8 @@ using System.Collections;
 using System.Data;
 using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
-using System.Text;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Interop;
-using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Demo;
@@ -105,35 +101,6 @@ internal static class RuntimeBulkResponsibleChecks
         Need(SqlWriteReceiptCodec.Decode((byte[])r.GetValue(4),intent).Changes.SequenceEqual(receipt.Changes)&&!r.Read(),"durable receipt changed");
     }
 
-    private delegate bool WindowVisitor(nint window,nint state);
-    [DllImport("kernel32.dll")]private static extern uint GetCurrentThreadId();
-    [DllImport("user32.dll")]private static extern bool EnumThreadWindows(uint thread,WindowVisitor visitor,nint state);
-    [DllImport("user32.dll")]private static extern bool IsWindowVisible(nint window);
-    [DllImport("user32.dll")]private static extern nint GetWindow(nint window,uint command);
-    [DllImport("user32.dll")]private static extern nint GetDlgItem(nint window,int id);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]private static extern int GetWindowText(nint window,StringBuilder title,int capacity);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]private static extern int GetClassName(nint window,StringBuilder name,int capacity);
-    [DllImport("user32.dll")]private static extern bool PostMessage(nint window,uint message,nint wParam,nint lParam);
-
-    private static void ConfirmClear(Window owner,Action open,bool yes)
-    {
-        var ownerHandle=new WindowInteropHelper(owner).Handle;var thread=GetCurrentThreadId();bool handled=false;
-        var timer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(35)};
-        timer.Tick+=(_,_)=>EnumThreadWindows(thread,(window,_)=>
-        {
-            var title=new StringBuilder(128);var kind=new StringBuilder(32);
-            if(!IsWindowVisible(window)||GetWindow(window,4)!=ownerHandle||
-                GetWindowText(window,title,title.Capacity)==0||title.ToString()!="Ответственный"||
-                GetClassName(window,kind,kind.Capacity)==0||kind.ToString()!="#32770")return true;
-            int id=yes?6:7;var button=GetDlgItem(window,id);
-            Need(button!=0&&IsWindowVisible(button),"reviewed confirmation button missing");
-            handled=PostMessage(window,0x0111,id,button);timer.Stop();return false;
-        },0);
-        timer.Start();
-        try {open();Need(handled,"actual exact owned confirmation did not open");}
-        finally {timer.Stop();}
-    }
-
     internal static int Run()
     {
         Application? app=null;ProcurementWindow? window=null;
@@ -213,7 +180,10 @@ internal static class RuntimeBulkResponsibleChecks
             void Clear(bool yes)
             {
                 SelectPair();
-                Choose(status,"Снять ответственного…",open=>ConfirmClear(window,open,yes));
+                Choose(status,"Снять ответственного…",open=>RuntimeFinalQaBlankTagSaveChecks.ActWithPrompt(window,open,
+                    "Ответственный","Снять ответственного у выбранных 2 позиций? Назначено: 2.",
+                    yes?"Да":"Нет",defaultAnswer:"Нет"));
+                Console.WriteLine($"RESPONSIBLE_MENU actual_owned_styled_prompt=true clear_confirmation={(yes?"yes":"no")} default_no=true");
             }
             void Check(string label,int journal,int undo,int redo,bool historyUndo,string[] before,string[] after)
             {
