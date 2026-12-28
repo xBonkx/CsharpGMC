@@ -145,6 +145,11 @@ internal static partial class RuntimePhysicalInputChecks
             SqlWriteValue.From(s.NativeBefore),SqlWriteValue.From(double.Parse(s.Input,CultureInfo.InvariantCulture)));
         SqlWriteChange[] expected=[Change(first),Change(second)];
         acceptance.BeginPair("Materials",first,second);
+        var nextWait=new Sample(second.Slot); // only the existing explicit diagnostic input request
+        long inputWaitEnd=0,lastLayoutTick=0;
+        int observedLayoutUpdates=0;
+        DispatcherWaitPhases? nextDispatcherPhases=null;
+        bool observingLayout=false;
 
         object? burst=null,queue=null,lease=null;
         DispatcherOperation? kickoff=null;
@@ -187,6 +192,18 @@ internal static partial class RuntimePhysicalInputChecks
         {if(ReferenceEquals(e.Operation,kickoff)){kickoffStarted=Stopwatch.GetTimestamp();actualPriority=e.Operation.Priority;}}
         void ObserveComplete(object? _,DispatcherHookEventArgs e)
         {if(ReferenceEquals(e.Operation,kickoff))kickoffCompleted=Stopwatch.GetTimestamp();}
+        // LayoutUpdated is an observation of WPF layout notification, not
+        // exclusive grid layout CPU. No traversal, resize, or forced layout.
+        void ObserveLayout(object? _,EventArgs __)
+        {
+            if(inputPost==0||inputWaitEnd!=0||inputDispatch!=0)return;
+            observedLayoutUpdates++;lastLayoutTick=Stopwatch.GetTimestamp();
+        }
+        void EndInputWait()
+        {
+            if(inputPost!=0&&inputWaitEnd==0)inputWaitEnd=Stopwatch.GetTimestamp();
+            nextDispatcherPhases?.End();
+        }
         var hooks=source.Dispatcher.Hooks;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.Serializable))
@@ -240,10 +257,16 @@ internal static partial class RuntimePhysicalInputChecks
                             var frame=new DispatcherFrame();DispatcherOperation? nextInput=null;
                             var timeout=new DispatcherTimer(DispatcherPriority.Background,source.Dispatcher){Interval=TimeSpan.FromSeconds(3)};
                             timeout.Tick+=(_,_)=>{outcome="not_exercised_input_deadline";frame.Continue=false;};
+                            nextDispatcherPhases=new DispatcherWaitPhases(source.Dispatcher,cpu:true);
+                            nextDispatcherPhases.Prepare(nextWait);
+                            source.LayoutUpdated+=ObserveLayout;observingLayout=true;
                             inputPost=Stopwatch.GetTimestamp();
+                            nextDispatcherPhases.Begin(nextWait,inputPost);
                             nextInput=source.Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>
                             {
                                 inputDispatch=Stopwatch.GetTimestamp();
+                                inputWaitEnd=inputDispatch;
+                                EndInputWait();
                                 try
                                 {
                                     if(Stopwatch.GetElapsedTime(inputPost)>=TimeSpan.FromSeconds(3)){outcome="not_exercised_input_dispatch_deadline";return;}
@@ -288,7 +311,7 @@ internal static partial class RuntimePhysicalInputChecks
                                 catch(Exception ex){inputFailure=ex;safePrefix=false;outcome="uncertain_input_exception";}
                                 finally{frame.Continue=false;}
                             }));
-                            timeout.Start();try{Dispatcher.PushFrame(frame);}finally{timeout.Stop();}
+                            timeout.Start();try{Dispatcher.PushFrame(frame);}finally{timeout.Stop();EndInputWait();}
                             if(nextInput.Status==DispatcherOperationStatus.Pending)nextInput.Abort(); // diagnostic only
                         }
                         else outcome=!returned?"return_refused":!pendingAtReturn?"not_exercised_kickoff_before_return":"not_exercised_return_owner_changed";
@@ -302,12 +325,29 @@ internal static partial class RuntimePhysicalInputChecks
             }
             finally
             {
+                EndInputWait();nextDispatcherPhases?.Dispose();
+                if(observingLayout)source.LayoutUpdated-=ObserveLayout;
                 if(observing){hooks.OperationStarted-=ObserveStart;hooks.OperationCompleted-=ObserveComplete;}
                 tx.Rollback(); // exact held read only, release once
             }
         }
         Console.WriteLine($"QUICK_RETURN_QPC sequence={correlation} frequency={Stopwatch.Frequency} select_start={selectStart} select_return={selectReturn} return_start={returnStart} return_return={returnReturn} kickoff_started={kickoffStarted} kickoff_completed={kickoffCompleted} input_post={inputPost} input_dispatch={inputDispatch} input_ready={inputReady} input_done={inputDone}"+
             $" kickoff_before={priorityBefore?.ToString()??"none"} after_select={priorityAfterSelect?.ToString()??"none"} after_return={priorityAfterReturn?.ToString()??"none"} actual_started_priority={actualPriority?.ToString()??"none"}");
+        // Add no logging until the actual gesture and held-read cleanup end.
+        // Exclusive dispatcher priority buckets deliberately retain unknown /
+        // message-pump time; the CPU/cycle delta describes the whole wait.
+        if(inputPost!=0&&inputWaitEnd!=0&&nextWait.WaitTicks is {} ticks&&nextWait.WaitOperations is {} ops)
+        {
+            string Bucket(int i)=>i==11?"unclassified":((DispatcherPriority)i).ToString();
+            string phases=string.Join(' ',Enumerable.Range(0,ticks.Length).Where(i=>ticks[i]>0||ops[i]>0)
+                .Select(i=>$"{Bucket(i)}_ms={1000d*ticks[i]/Stopwatch.Frequency:F2} {Bucket(i)}_ops={ops[i]}"));
+            double lastLayoutMs=lastLayoutTick==0?double.NaN:Stopwatch.GetElapsedTime(inputPost,lastLayoutTick).TotalMilliseconds;
+            Console.WriteLine($"QUICK_RETURN_DISPATCHER sequence={correlation} actual_input_dispatch={inputDispatch!=0} " +
+                $"input_post_tick={inputPost} wait_end_tick={inputWaitEnd} wait_ms={Stopwatch.GetElapsedTime(inputPost,inputWaitEnd).TotalMilliseconds:F2} " +
+                $"accounted_ms={1000d*ticks.Sum()/Stopwatch.Frequency:F2} wait_ui_cpu_ms={nextWait.WaitCpuMs:F2} wait_ui_cycles={nextWait.WaitCpuCycles?.ToString()??"unavailable"} " +
+                $"observed_layout_updates={observedLayoutUpdates} last_layout_tick={lastLayoutTick} last_layout_from_post_ms={lastLayoutMs:F2} {phases}");
+        }
+        else Console.WriteLine("QUICK_RETURN_DISPATCHER outcome=not_exercised_no_input_post");
         Console.WriteLine($"QUICK_RETURN_HANDBACK passive_retired={passiveRetired} exact_source_owner_tail_proof={sourceOwnerRetained} origin_before={originBefore} origin_after={originAfter} observed_visit={observedVisit}");
         Console.WriteLine($"QUICK_RETURN_ATTEMPT outcome={outcome} selected={selected} covered={covered} returned={returned} pending_at_return={pendingAtReturn} typed={typed} second_ready={second.Ready} second_committed={second.Committed} second_commit_events={second.CommitEvents} reason={second.Reason} waiting_seen={waitingSeen} waiting_canceled={waitingCanceled} native_flags_at_attempt={nativeFlagsAtAttempt:X4} exact_known_prefix={safePrefix} actual_held={exactHeld} before_return=[{beforeReturnState}] after_return=[{afterReturnState}] at_input=[{inputState}]");
         if(!safePrefix||inputFailure is not null||unsafeState())

@@ -27,6 +27,8 @@ internal static class RuntimeInputBurstChecks
         {
             RuntimePaletteOwnerTailDifferentialChecks.ValidateSelector();
             RuntimePaletteWorktablePlanChecks.ValidateSelector();
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyFlag) is not null || Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyManifest) is not null)
+                RuntimePhysicalInputChecks.RequireSummarySameGroupQtyTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TvinsQuickReturnFlag) is not null)
                 RuntimePhysicalInputChecks.ValidateTvinsQuickReturnSelector(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",
                     int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
