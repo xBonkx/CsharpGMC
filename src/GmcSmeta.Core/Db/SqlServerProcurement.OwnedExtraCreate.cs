@@ -320,7 +320,7 @@ public static partial class SqlServerProcurement
                 return null;
             if (requiresProtectedIdentity || receipt.GeneratedIdentity is not null)
             {
-                var payload = SqlWriteGeneratedIds.ReadPayload(conn, tx, Intent, ExtraGeneratedIdentity.PayloadBytes,
+                var payload = SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent), ExtraGeneratedIdentity.PayloadBytes,
                     token);
                 if (payload is null || receipt.GeneratedIdentity is { } emitted && !emitted.AsSpan().SequenceEqual(payload))
                     return null;

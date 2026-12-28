@@ -831,6 +831,8 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("new ExtraGeneratedIdentity(result.Id.Value, result.CreatedSystemId.Value, result.CreatedProcurementId)", creation);
         var branch = creation[creation.IndexOf("if (requiresProtectedIdentity || receipt.GeneratedIdentity is not null)", StringComparison.Ordinal)
                               ..creation.IndexOf("// Compatibility only", StringComparison.Ordinal)];
+        Assert.Contains("SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent), ExtraGeneratedIdentity.PayloadBytes,", branch);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.ReadPayload(", branch);
         Assert.Contains("if (payload is null || receipt.GeneratedIdentity is { } emitted", branch);
         Assert.Contains("ReadCreatedId(conn, tx, token, proof.SystemId, proof.ProcurementId) == proof.PositionId", branch);
     }
