@@ -2033,6 +2033,21 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal static SqlPurchasePriceKeyCommand[][]? IndependentCompanyEstimateGroupCohorts(IEnumerable<SqlPurchasePriceKeyCommand> writers) =>
         IndependentSummaryGroupCohorts(writers,includeOrderedMaterialPrices:true,includeCompanyEstimateGroups:true);
 
+    // The sparse company receipt chain may reuse the existing ordered complete
+    // selector in all three views, but never combine opposite price keys or
+    // dependent work/markup receipts on the same physical members.
+    internal static SqlPurchasePriceKeyCommand[][]? IndependentCompanyMaterialGroupSparseCohorts(IEnumerable<SqlPurchasePriceKeyCommand> writers)
+    {
+        var frozen=writers.ToArray();
+        if(frozen.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands || frozen.Any(w=>!w.IsCompanyMaterialGroupSparseReadback ||
+            w.IsCompanyEstimateMaterialGroup!=frozen[0].IsCompanyEstimateMaterialGroup || w.IndependentGroupOwner!=frozen[0].IndependentGroupOwner ||
+            w.FixtureNonce!=frozen[0].FixtureNonce || w.Intent.ProtocolEpoch!=frozen[0].Intent.ProtocolEpoch ||
+            w.Intent.ClientSessionId!=frozen[0].Intent.ClientSessionId))return null;
+        var cohorts=frozen[0].IsCompanyEstimateMaterialGroup?IndependentCompanyEstimateGroupCohorts(frozen):
+            IndependentSummaryGroupCohorts(frozen,includeOrderedMaterialPrices:true);
+        return cohorts is not null && cohorts.All(c=>c.Length==1 || c.All(w=>w.IsOrderedSummaryMaterialPrice && w.Field==c[0].Field))?cohorts:null;
+    }
+
     internal static SqlPurchasePriceKeyCommand[][]? IndependentSummaryGroupCohorts(IEnumerable<SqlPurchasePriceKeyCommand> writers,bool includeOrdinaryScalar=false,
         bool includeOrderedMaterialPrices=false,bool includeMaterialsScalar=false,bool includeCompanyEstimateGroups=false)
     {

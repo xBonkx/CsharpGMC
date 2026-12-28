@@ -162,7 +162,7 @@ public sealed class SqlFinancialArticleSnapshot
             token.ThrowIfCancellationRequested();
             if(root.Count==0 || !ids.Add(root[0].Target.Id) ||
                 !CostRowPreview.TryGetUniqueById(source.Data.Rows,root[0].Target.Id,SqlServerCostSummary.PreviewRowId,out var row) ||
-                row is not {ProcurementIdentityKnown:true,NativeProcurementId:>0,Fact:false,FactPrice:null,Kids:false,Work:false})return false;
+                row is not {ProcurementIdentityKnown:true,Fact:false,FactPrice:null,Kids:false,Work:false})return false;
             var id=row.Id;
             SqlWriteValue? Raw(string field)=>graph.Graph.Cells.GetValueOrDefault(new(SqlWriteEntity.Position,id,field));
             if(Raw("system_id")?.MatchesNative(row.SystemId)!=true || Raw("qty") is not {} qty || Raw("price") is not {} price ||
@@ -171,6 +171,15 @@ public sealed class SqlFinancialArticleSnapshot
                 (qty.Value is double q?Money.FromDouble(q):0m)!=row.Qty ||
                 (price.Value is double sale?Money.FromDouble(sale):0m)!=row.UPrice ||
                 purchase.Value is not (null or double) || (purchase.Value is double p ? Money.FromDouble(p) : (decimal?)null)!=row.Plan)return false;
+            // A missing procurement is an actual native range proof, not a
+            // missing displayed supplier. Preserve NULL vs zero and do not
+            // borrow even a read-only header when the two owners disagree.
+            bool absent=graph.IndependentCompanyQuantities?.Contains(id)==true;
+            if(row.NativeProcurementId is null
+                ? !absent || row.Supplier.Length!=0 || row.NativeCostValues is not {SupplierKnown:true,SupplierId:null} costs ||
+                    !costs.MatchesBefore("purchase_price",purchase) || !costs.MatchesBefore("cost_price",SqlWriteValue.From(null)) ||
+                    row.NativeReadValues is not {} raw || !raw.MatchesSaleBefore("qty",qty) || !raw.MatchesSaleBefore("price",price)
+                : absent || row.NativeProcurementId<=0)return false;
             var before=new DomainTotals.ClientRow(id,checked((int)row.SystemId),row.Qty,row.UPrice,
                 work.Value is double w?Money.FromDouble(w):0m){Native=native};
             if(!basis.MatchesRow(before))return false;

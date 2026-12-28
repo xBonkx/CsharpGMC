@@ -57,11 +57,11 @@ public partial class EstimateView
         return owner();
     }
 
-    private CrossSummaryHeader? CaptureCrossSummaryHeader(SummaryRow row,SummaryProjectionOptions options)
+    private CrossSummaryHeader? CaptureCrossSummaryHeader(SummaryRow row,SummaryProjectionOptions options,bool completeCollapsedSystem=false)
     {
         if(SummaryGrid is not {} grid || _summaryAggregateBaseline is not {} baseline ||
             _summaryPublishedKpGroups is not {} groups ||
-            MountedSummaryHeaders(baseline,grid,groups,_summaryViewRestoreGeneration) is not {} headers ||
+            MountedSummaryHeaders(baseline,grid,groups,_summaryViewRestoreGeneration,allowBuild:!completeCollapsedSystem) is not {} headers ||
             headers.Systems.GetValueOrDefault(row.SystemId) is not {SupplierGroupKey:null,MemberIds:{Length:>0}} header)return null;
         var slots=headers.Rows.AggregateSlots;
         var headerSlot=slots?.GetValueOrDefault(header,-1)??-1;
@@ -78,8 +78,14 @@ public partial class EstimateView
             ? groups.GetValueOrDefault(row.SystemId)?.CaptureMountedDelta(header):null;
         // The large membership is admissible only with the exact native
         // indexed group captured by the mounted projection, never a raised cap.
-        if(delta is not null ? !delta.Contains(row.PositionId) :
-            header.MemberIds.Length>256 || !header.MemberIds.Contains(row.PositionId))return null;
+        // The group editor already proves the complete native selector. A
+        // collapsed system needs its actual mounted header and exact delta,
+        // never a fabricated physical member or an unindexed header scan.
+        if(completeCollapsedSystem ? !ReferenceEquals(row,header) || !row.IsSystemHeader ||
+                row.CollapseMark!="▸" || !options.CollapsedSystems.Contains(row.SystemId) || delta is null ||
+                header.MemberIds.Length!=delta.Count :
+            delta is not null ? !delta.Contains(row.PositionId) :
+                header.MemberIds.Length>256 || !header.MemberIds.Contains(row.PositionId))return null;
         return new(header,headers.Total,header.SystemId,header.Name,
             header.MemberIds.Length<=256?header.MemberIds.ToArray():[],options.CollapsedSystems.Contains(header.SystemId),
             header.MemberIds,header with {},delta,groups,member){HeaderSlot=headerSlot,TotalSlot=totalSlot};

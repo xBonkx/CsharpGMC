@@ -2742,7 +2742,11 @@ public partial class EstimateView
         {
             _materialsFilterDeferred = false;
             _materialsVisibleRows.UpdateDisplayedExpansion(MaterialsSearch.Text, _materialsSearchDisclosure.SearchCollapsed);
-            if (ContinueStructure() && TakeAcceptedColdView("materials", grid) is { } loanView)
+            // Equal mounted rows need no structural deferral. Only an actual
+            // saved viewport may wait for the editor; do not mark a stable
+            // search/system filter busy just to probe an absent cold view.
+            if (_acceptedColdView is { Mode: "materials" } cold && ReferenceEquals(cold.Grid, grid) &&
+                ContinueStructure() && TakeAcceptedColdView("materials", grid) is { } loanView)
                 loanView.Restore(grid, CostViewportKey, ContinueStructure);
             return;
         }

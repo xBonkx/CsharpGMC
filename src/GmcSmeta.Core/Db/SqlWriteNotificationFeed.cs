@@ -227,15 +227,12 @@ public sealed record SqlWriteFeedPage
                     !receipts.Contains(receipt) || !nativeGroups.Add(receipt))return false;
             if(!ownedMaterialGroupReceipts.Select(w=>w.Receipt).SequenceEqual(receipts.Where(nativeGroups.Contains)))return false;
             var groups=ownedMaterialGroupReceipts.Select(w=>w.Command).ToArray();
-            if(groups.All(c=>c.IsCompanyEstimateMaterialGroup))
-            {
-                // Only the exact ordered complete same-field company cohort
-                // may repeat members. Every actual receipt remains in the
-                // full page order; no synthetic folded notification.
-                if(SqlPurchasePriceKeyCommand.IndependentCompanyEstimateGroupCohorts(groups) is not {} cohorts ||
-                    cohorts.Any(c=>c[0].PositionIds.Any(id=>!roots.Add(id))))return false;
-            }
-            else if(groups.Any(c=>c.PositionIds.Any(id=>!roots.Add(id))))return false;
+            // Only the exact ordered complete same-field company cohort
+            // may repeat members. Every actual receipt remains in the full
+            // page order, regardless of tab; no synthetic folded notification.
+            if(SqlPurchasePriceKeyCommand.IndependentCompanyMaterialGroupSparseCohorts(groups) is not {} cohorts ||
+                groups.Length!=receipts.Count && !groups[0].IsCompanyEstimateMaterialGroup && cohorts.Any(c=>c.Length>1) ||
+                cohorts.Any(c=>c[0].PositionIds.Any(id=>!roots.Add(id))))return false;
             // Mixed numeric roots have their independent actual scalar chain
             // proved by the caller. Even the feed must exclude a second
             // writer of any member and all unrelated note/identity receipts.

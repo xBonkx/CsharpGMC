@@ -953,8 +953,9 @@ public partial class EstimateView
             _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind)!=true ||
             row is not {IsAreaSummary:false,OutOfKp:false} ||
             (row.IsGroup ? row.GroupMemberIds.Count is <2 or >CompanyEstimateGroupLimit :
-                row is not {IsVirtual:false,IsSystem:false,IsSub:false,DisplayIndentLevel:0,Source.ParentPositionId:null} ||
-                !FinancialRootNumericView(row) || _preparedGroups!.IsSingletonLeaf(row.Source)!=true) ||
+                row is not {IsVirtual:false,IsSystem:false,IsSub:false,Source.ParentPositionId:null} ||
+                (row.DisplayIndentLevel==0 ? !FinancialRootNumericView(row) || _preparedGroups!.IsSingletonLeaf(row.Source)!=true :
+                    field is not ("qty" or "price" or "purchase_price") || CaptureCompanyExpandedEstimateGroup(row,document,identity) is null)) ||
             !GridSelectionScope.IsCurrentRow(EstimateGrid,row))return null;
         if(_scopedCellBurst is {} burst)
         {
@@ -1680,7 +1681,8 @@ public partial class EstimateView
         Func<SqlWritePreparedCommand,Func<bool>,Action<PendingCellOutcome>?>? companyNumberPaint=null,bool retainCompanyEntered=false)
     {
         if(burst.GroupLane is not { } lane || !lane.Owner() || !owner() ||
-            retainCompanyEntered && (reservation.FinancialReservation is null || lane.Mode is not ("materials" or "summary")) ||
+            retainCompanyEntered && (reservation.FinancialReservation is null ||
+                lane.Mode is not ("materials" or "summary") && !(lane.Mode=="estimate" && reservation.Row is EditableEstimateRow {DisplayIndentLevel:1,IsGroup:false})) ||
             (reservation.FinancialReservation is not null ? companyNumberPaint is null || prepare is not null ||
                 !ReferenceEquals(reservation.FinancialBasis,lane.CompanyBasis) : prepare is null || companyNumberPaint is not null))return false;
         var (key,ids,_,field,input,_,recovery)=reservation;
@@ -1694,7 +1696,7 @@ public partial class EstimateView
         try{onReserved?.Invoke();}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
         Action<PendingCellOutcome>? entered=null;
         // Reserve the ordinary FIFO preparation tail first, so reentrant UI
-        // input cannot overtake it. For a real cost scalar only, wait for the
+        // input cannot overtake it. For a real retained scalar, wait for the
         // synchronous Enter paint to return its actual terminal callback
         // before its worker can promote the draft (no artificial delay).
         var enteredReady=retainCompanyEntered?new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously):null;
@@ -1855,7 +1857,7 @@ public partial class EstimateView
                     {
                         var admitted=paint(Current);
                         if(!retainCompanyEntered || entered is null || !Current())return admitted;
-                        // A genuine cost scalar's existing draft started at
+                        // A genuine scalar's existing draft started at
                         // Enter and was just promoted to this actual ticket.
                         // Transfer its terminal callback, not a second draft.
                         var held=entered;entered=null;

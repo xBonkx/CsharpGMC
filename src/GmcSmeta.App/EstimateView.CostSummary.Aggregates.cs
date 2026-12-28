@@ -898,6 +898,34 @@ public partial class EstimateView
         return labels;
     }
 
+    // Only the actual complete collapsed system owns this sparse display.
+    // All participating real FIFO commands must describe the same mounted
+    // selector. Expanded, filtered, linked, mixed-physical or other-system
+    // work retains the established canonical full projection.
+    private CrossSummaryHeader? CaptureCollapsedSummaryGroupScope(ScopedCellBurst burst,SummaryProjectionOptions options,SummaryMoneyDraft[] drafts)
+    {
+        if(options.Mode!="kp" || options.Sort!="kp" || options.MissingOnly || !ScopedSummaryUnfiltered ||
+            SummaryGrid is not {} grid || grid.Items.SortDescriptions.Count!=0 || grid.Items.GroupDescriptions?.Count is >0 ||
+            grid.Items.Filter is not null || burst is not {Arrival:null,SummaryGroupLane:{} lane} || !lane.Owner() ||
+            drafts.Length==0 || drafts.Length!=burst.Accepted.Count || drafts.Length>lane.Reservations.Count)return null;
+        SummaryRow? header=null;CostGroupKey? owner=null;
+        for(int i=0;i<drafts.Length;i++)
+        {
+            var reservation=lane.Reservations[i];var accepted=burst.Accepted[i];
+            if(reservation.Key is not {Mode:SqlCostGroupMode.System,System:>0} key || !CostGroupMaterialField(reservation.Field) ||
+                reservation.SummaryMarkup || reservation.SummaryMissingMayChange || reservation.Row is not SummaryRow
+                    {IsSystemHeader:true,SupplierGroupKey:null,CollapseMark:"▸",MemberIds:{Length:>1}} row ||
+                row.SystemId!=key.System || !options.CollapsedSystems.Contains(row.SystemId) ||
+                header is not null && (!ReferenceEquals(header,row) || owner!=key) || !SummaryMountedAt(row,reservation.SummarySlot) ||
+                !GroupWorkMatches(reservation,accepted) || !ReferenceEquals(drafts[i].DisplayWriter,accepted.Command) ||
+                accepted.Command.Adapter is not SqlPurchasePriceKeyCommand {IsIndependentSummaryMaterialPriceGroup:true} ||
+                !reservation.MemberIds.AsSpan().SequenceEqual(row.MemberIds) || reservation.FullMembership is not {} full ||
+                full.Length!=reservation.MemberIds.Length || !full.ToHashSet().SetEquals(reservation.MemberIds))return null;
+            header=row;owner=key;
+        }
+        return header is not null?CaptureCrossSummaryHeader(header,options,completeCollapsedSystem:true):null;
+    }
+
     private async void RefreshSummaryMoneyDrafts(SummaryProjection baseline, bool discardPrevious = false)
     {
         // A newly promoted scalar-only prefix already owns its native row
@@ -1126,9 +1154,15 @@ public partial class EstimateView
             var expandedMembers=heldMissing && _scopedCellBurst is {SummaryGroupLane:{ } expandedLane}
                 ? expandedLane.Reservations.Take(groupWorkDrafts.Length).Where(r=>r.SummaryMissingChildren is not null)
                     .Select(r=>r.MemberIds).ToArray():null;
+            // Capture the current exact mounted group once before entering
+            // the worker. No live WPF rows are queried by its calculations.
+            var collapsedScope=!discardPrevious && !heldMissing && arrival is null && opening is not null &&
+                tab?.Navigated!=true && _scopedCellBurst is {} collapsedBurst && seriesCurrent()
+                ? CaptureCollapsedSummaryGroupScope(collapsedBurst,options,groupWorkDrafts):null;
+            var originalMissing=_summaryMissingIndex;
             var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups,
                 bool SameMembers, ContractTotals? Contract, IReadOnlySet<long>? OutsideFolded,IReadOnlySet<long>? GroupWorkLeaves,
-                SummaryProjection? HeldTotals,IReadOnlyDictionary<long,SummaryRow>? HeldChildren)>(() =>
+                SummaryProjection? HeldTotals,IReadOnlyDictionary<long,SummaryRow>? HeldChildren,CrossSummarySparse? Sparse)>(() =>
             {
                 var rowImages = new List<IReadOnlyDictionary<long, CostSummaryRow>>(combined);
                 if(groupWorkDrafts.Length!=0 && groupWorkDrafts.Length==singles.Length && combined.Length==0)
@@ -1179,6 +1213,13 @@ public partial class EstimateView
                 }
                 if (contract is not null)
                     next = next with { DocumentTotals = contract, SmrContract = contract.Smr, Origin = null };
+                // The exact indexed native amount owner and group delta can
+                // advance only the touched rows. No hidden leaf/raw-cents
+                // formatting and no unrelated system/row template emission.
+                if(collapsedScope is {Delta:not null} scope && sameMembers && (stableDocument || contract is not null) &&
+                    projectionBasis is {Exact:true} seed && PrepareCrossSummarySparse(baseline with {AmountSnapshot=seed},
+                        next,scope,null,originalMissing,null,token) is {} sparse)
+                    return (null,null,true,contract,null,null,null,null,sparse);
                 var rawDisplay=raw is null?null:SummaryRawForecastProjection(data,next,raw.Publication,raw.Cursor,rawWriters,token,opening);
                 // Take the actual aggregate labels as the projection emits them; don't walk
                 // its entire formatted position list again after a grouped price change.
@@ -1218,13 +1259,14 @@ public partial class EstimateView
                 if(expandedIds is {Count:>0} && (groupWorkLeaves is null || !expandedIds.IsSubsetOf(groupWorkLeaves) ||
                     (heldChildren=HeldMissingSummaryChildren(next,expandedIds,groups,options.MarkKinds,rawDisplay,token)) is null))return default;
                 return (View: projected, Groups: groups, SameMembers: sameMembers, Contract: contract, OutsideFolded: outside,
-                    GroupWorkLeaves:groupWorkLeaves,HeldTotals:heldTotals,HeldChildren:heldChildren);
+                    GroupWorkLeaves:groupWorkLeaves,HeldTotals:heldTotals,HeldChildren:heldChildren,Sparse:null);
             }, token);
             if (!request.IsCurrent) return;
             ready?.Complete(computed.Contract is not null && SameContractBasis() && ReferenceEquals(data, _costSummaryData));
             if (tab is {Mode:"summary"} && tab.SummaryOriginReturn?.Invoke()==true)
                 tab.RestoreSummaryAggregate=()=>Apply(afterIdle:false);
-            if (tab is { Mode: "summary" } && SameContractBasis() && computed.View is { } viewForTabs &&
+            var acceptedAmounts=computed.Sparse?.Projection.AmountSnapshot??computed.View?.Result.AmountSnapshot;
+            if (tab is { Mode: "summary" } && SameContractBasis() && acceptedAmounts is {} viewAmounts &&
                 (arrival is not null ? ExactArrival() :
                     tab.Burst.Accepted.Count == drafts.Length && tab.Burst.Accepted.All(a =>
                         drafts.Any(d => ReferenceEquals(d.Inputs, a.Command.Intent.Changes))) ||
@@ -1233,21 +1275,40 @@ public partial class EstimateView
                     ExactCrossNoteMoneyTail(tab.Burst) is {} noteTail && drafts is [var noteDraft] &&
                         ReferenceEquals(noteDraft.Inputs,noteTail.Intent.Changes)))
             {
-                if(tab.Burst.Accepted.Count==1) tab.SummaryPrepared=viewForTabs;
+                // Only a genuinely complete detached frame can be borrowed
+                // by the physical-root reverse path. A system header cannot
+                // provide that route; retain its actual amount image instead.
+                if(tab.Burst.Accepted.Count==1 && computed.View is {} viewForTabs) tab.SummaryPrepared=viewForTabs;
                 KeepAcceptedMoney(tab, image, () => version == _summaryDraftGeneration && SameContractBasis() && ExactArrival() &&
-                    ReferenceEquals(data, _costSummaryData), viewForTabs.Result.AmountSnapshot);
+                    ReferenceEquals(data, _costSummaryData), viewAmounts);
             }
             Apply(afterIdle: false);
-            if(Current() && exactFinancialOrder && computed.SameMembers && computed.View is {Result.AmountSnapshot:{Exact:true} complete} &&
+            if(Current() && exactFinancialOrder && computed.SameMembers && acceptedAmounts is {Exact:true} complete &&
                 (stableDocument ? estimate?.Totals : computed.Contract) is {} companyContract && seriesCurrent())
                 CaptureCompanySummaryTotals(baseline,complete.Amounts,complete.NoCost,companyContract);
             if(Current() && tab is {Mode:"summary",WithdrawSummaryGroup:not null} && computed.SameMembers &&
-                computed.View is {Result.AmountSnapshot:{Exact:true} groupAmounts} &&
+                acceptedAmounts is {Exact:true} groupAmounts &&
                 (stableDocument ? estimate?.Totals : computed.Contract) is {} groupContract && seriesCurrent())
                 CaptureStandaloneSummaryTotals(tab,baseline,groupAmounts,groupContract);
             void Apply(bool afterIdle)
             {
                 if (!Current() || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
+                if(computed.Sparse is {} sparse && collapsedScope is {} scope)
+                {
+                    bool Owns()=>Current() && SameContractBasis() && seriesCurrent() && SummaryOptionsStillCurrent(options) &&
+                        CrossSummaryHeaderCurrent(scope,grid!) && grid!.Items.SortDescriptions.Count==0 &&
+                        grid.Items.GroupDescriptions?.Count is not >0 && grid.Items.Filter is null && scope.Header.CollapseMark=="▸" && options.CollapsedSystems.Contains(scope.SystemId) &&
+                        ReferenceEquals(originalMissing,_summaryMissingIndex) &&
+                        _scopedCellBurst?.SummaryGroupLane?.Reservations.FirstOrDefault() is {} first &&
+                        first.MemberIds.AsSpan().SequenceEqual(scope.Header.MemberIds);
+                    if(!Owns() || !PublishCrossSummaryMoney(sparse.Projection,sparse.Missing,sparse.Labels,computed.Contract,Owns))
+                    {
+                        if(Current())RefreshSummaryMoneyDrafts(baseline,discardPrevious:true);
+                        return;
+                    }
+                    if(Owns())StartupTrace.LiveMark("live_ui_summary_group_collapsed_sparse_projection");
+                    return;
+                }
                 if (computed.View is null || arrival is not null && (computed.Contract is null || !ExactArrival()) || computed.Contract is not null && (!SameContractBasis() || !seriesCurrent()))
                 {
                     RestoreFrame(retryOnIdle: true, afterIdle);

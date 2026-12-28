@@ -11,7 +11,7 @@ public partial class EstimateView
     // The destination is only a display loan; it never becomes a writer.
     private static bool CompanyEstimateTotalsLiteral(FinancialReservation ticket) =>
         ticket is {Previous:null,Label:null,Field:"qty" or "price",Position:>0 and <=int.MaxValue} &&
-        ticket.Before.ProcurementId is >0 && ticket.Before.Fact.Value is null &&
+        ticket.Before.ProcurementId is (null or >0) && ticket.Before.Fact.Value is null &&
         ticket.Before.Plan.Formulas.Equals(ticket.After.Plan.Formulas) &&
         ticket.Change.Target==new SqlWriteTarget(SqlWriteEntity.Position,ticket.Position,ticket.Field) &&
         ticket.Change.Desired.Value is double && SqlFormulaKeyEvidence.Read(ticket.Before.Plan.Formulas,ticket.Field).Value is null;
@@ -61,7 +61,7 @@ public partial class EstimateView
             if(!CompanyEstimateTotalsLiteral(ticket) || !ids.Add(ticket.Position) ||
                 folded[i] is not [var change] || change!=ticket.Change ||
                 !CostRowPreview.TryGetUniqueById(header.Summary.Rows,ticket.Position,SqlServerCostSummary.PreviewRowId,out var row,token) ||
-                row is not {ProcurementIdentityKnown:true,NativeProcurementId:>0,Fact:false,FactPrice:null,Kids:false,Work:false,
+                row is not {ProcurementIdentityKnown:true,Fact:false,FactPrice:null,Kids:false,Work:false,
                     NativeReadValues:{} sale,NativeCostValues:{SupplierKnown:true} costs} ||
                 row.NativeProcurementId!=ticket.Before.ProcurementId ||
                 ticket.Before.Quantity is not {} qty || !sale.MatchesSaleBefore("qty",qty) ||

@@ -91,11 +91,10 @@ internal sealed partial class SqlFinancialGraphCommand
             var commands=writes.Select(w=>w.Command).ToArray();
             if(writes.Count==0 && (!allowNumbers || numbers.Count==0))return Refused("members");
             phase="cohort";
-            var cohorts=writes.Count==0?Array.Empty<SqlPurchasePriceKeyCommand[]>():displayed.EstimateCells?
-                SqlPurchasePriceKeyCommand.IndependentCompanyEstimateGroupCohorts(commands):
-                SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(commands,includeOrderedMaterialPrices:true);
-            if(cohorts is null || !displayed.EstimateCells && (commands.Any(c=>c.IsCompanyEstimateMaterialGroup) || cohorts.Any(c=>c.Length!=1)))
-                return Refused("cohort");
+            var cohorts=writes.Count==0?Array.Empty<SqlPurchasePriceKeyCommand[]>():
+                SqlPurchasePriceKeyCommand.IndependentCompanyMaterialGroupSparseCohorts(commands);
+            if(cohorts is null || commands.Any(c=>c.IsCompanyEstimateMaterialGroup!=displayed.EstimateCells) ||
+                !displayed.EstimateCells && numbers.Count!=0 && cohorts.Any(c=>c.Length>1))return Refused("cohort");
             var terminalCommands=cohorts.Select(c=>c[^1]).ToHashSet();
             phase="opening_selector";
             foreach(var cohort in cohorts)
@@ -172,7 +171,7 @@ internal sealed partial class SqlFinancialGraphCommand
                         // The actual ordered cohort and receipt page already
                         // prove same selector/field. Retain the opening raw
                         // map and actual terminal rate; never invent a receipt.
-                        if(!command.IsCompanyEstimateMaterialGroup || prior.Rate.Target!=rate.Target || !prior.Rate.After.Equals(rate.Before) ||
+                        if(prior.Rate.Target!=rate.Target || !prior.Rate.After.Equals(rate.Before) ||
                             !prior.Map.After.Equals(map.Before))return Refused("overlap");
                         effects[id]=(new(rate.Target,prior.Rate.Before,rate.After),new(map.Target,prior.Map.Before,map.After));
                     }
@@ -187,13 +186,23 @@ internal sealed partial class SqlFinancialGraphCommand
                         // other native operands, without minting a root role.
                         if(command.IsCompanyEstimateMaterialGroup || series.Operands.ContainsKey(id) ||
                             parentSeries?.Operands.ContainsKey(id)==true || actual.Quantity is null)return Refused("group_null_outside_role");
-                        phase="group_null_outside_graph";
-                        var openingOperand=AddressedFinancialRoot.ProjectOperand(actual,new(rate.Target,rate.After,rate.Before),
-                            map.Before,priceFormulaKey:true,allowMaterialGroupNull:true);
-                        if(!AddressedFinancialRoot.MatchesNullOutsideMaterialGroupGraph(displayed with{Graph=graph},openingOperand,field=="price") ||
-                            !AddressedFinancialRoot.MatchesNullOutsideMaterialGroupGraph(displayed with{Graph=nextGraph},actual,field=="price"))
-                            return Refused("group_null_outside_graph");
-                        nullOutside.Add(id,command.Field);groupOnlyOpening.Add(id,openingOperand);
+                        // Actual native operands belong to the terminal
+                        // receipt, not any intermediate rate. The actual
+                        // ordered receipt chain already folded the same raw
+                        // key. Reconstruct once from its full opening/terminal
+                        // values and prove both graphs; retain no scalar role.
+                        if(terminalCommand)
+                        {
+                            phase="group_null_outside_graph";
+                            var complete=effects[id];
+                            var openingOperand=AddressedFinancialRoot.ProjectOperand(actual,
+                                new(complete.Rate.Target,complete.Rate.After,complete.Rate.Before),complete.Map.Before,
+                                priceFormulaKey:true,allowMaterialGroupNull:true);
+                            if(!AddressedFinancialRoot.MatchesNullOutsideMaterialGroupGraph(displayed with{Graph=numericGraph},openingOperand,field=="price") ||
+                                !AddressedFinancialRoot.MatchesNullOutsideMaterialGroupGraph(displayed with{Graph=nextGraph},actual,field=="price"))
+                                return Refused("group_null_outside_graph");
+                            nullOutside.Add(id,command.Field);groupOnlyOpening.Add(id,openingOperand);
+                        }
                     }
                     else if(!series.Operands.ContainsKey(id) && !displayed.EstimateCells && field=="price" &&
                         AddressedFinancialRoot.HasRetainedFact(actual) && parentOriginal is {EstimateCells:true} &&
