@@ -24,7 +24,8 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
     private static bool PromoteRequested=>Environment.GetEnvironmentVariable(Flag) is "2" or "3";
     private static bool SectionCascadeRequested=>Environment.GetEnvironmentVariable(Flag)=="4";
     private static bool MultiSourceRequested=>Environment.GetEnvironmentVariable(Flag)=="5";
-    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1"||PromoteRequested||SectionCascadeRequested||MultiSourceRequested;
+    private static bool SectionRenameRequested=>Environment.GetEnvironmentVariable(Flag)=="6";
+    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1"||PromoteRequested||SectionCascadeRequested||MultiSourceRequested||SectionRenameRequested;
     private sealed record MoveFixture(string Database,Guid DatabaseGuid,string Deployment,Guid Epoch);
     private static readonly MoveFixture LegacyMove=new("GmcSmetaPilot_Test_Dot_FinalQA_PositionTransfer_20261227A",
         Guid.Parse("d86bbb52-6add-49eb-b822-22eaa984dec2"),"c5b32495ea4549099b48839bee556fd9",Guid.Parse("8abcad90-9a76-46b3-92b5-b44142443ec2"));
@@ -58,6 +59,11 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
     {
         var path=Environment.GetEnvironmentVariable(ManifestFlag)??"";
         Need(RunRequested&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES","exact disposable position transfer selector required");
+        if(SectionRenameRequested)
+        {
+            Need(path.Length==0&&catalog==RenameDatabase&&guid==RenameGuid&&deployment==RenameDeployment&&epoch==RenameEpoch&&
+                document==RenameDocument&&!File.Exists(RenameAttempt),"exact fresh ordinary renamed section fixture");return;
+        }
         if(SectionCascadeRequested)
         {
             Need(path.Length==0&&catalog==CascadeDatabase&&guid==CascadeGuid&&deployment==CascadeDeployment&&epoch==CascadeEpoch&&
@@ -180,6 +186,12 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
     {
         RequireTarget(new SqlConnectionStringBuilder(cs).InitialCatalog,Guid.Parse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID")!),
             Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")!,Guid.Parse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH")!),document);
+        if(SectionRenameRequested)
+        {
+            try{return RunChangedSectionRename(page,cs,nonce);}
+            catch(Exception ex) when(File.Exists(RenameAttempt))
+            {Console.Error.WriteLine(ex);Console.Error.Flush();Environment.Exit(1);return 1;}
+        }
         if(SectionCascadeRequested)
         {
             try{return RunSectionCascade(page,cs,nonce);}
