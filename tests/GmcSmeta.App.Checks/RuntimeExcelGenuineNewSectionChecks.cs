@@ -52,6 +52,14 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             Need(newName=="S01 QA A1017 new key "+db[^12..]&&newUnit=="шт"&&retainedSection=="S01 QA A1017 retained"&&newSection=="S01 QA A1017 new"&&Text(b,"Sheet")=="R45-A1017"&&
                 b.GetProperty("Document").GetInt32()==Document&&b.GetProperty("Owner").GetInt32()==Owner&&Hash(retainedName)=="9242689408BAEF150D9FE81F83B7C39BD54E2A48A1F14D4A3E09A987F667FD3F"&&Hash(retainedUnit)==UnitHash,"wrong exact workbook/native names");
             bool families=b.TryGetProperty("FamilyScenario",out var shape)&&shape.GetBoolean();
+            bool foreignConflict=b.TryGetProperty("ForeignConflict",out var conflictMode)&&conflictMode.GetBoolean();
+            if(foreignConflict)
+            {
+                Need(families,"a fresh independent family fixture is required for catalog conflict");
+                using var registered=JsonDocument.Parse(File.ReadAllText(Path.Combine(folder,"catalog-rename-status.json")));var registration=registered.RootElement;
+                Need(Text(registration,"Scope")=="DATABASE_METADATA_ONLY"&&Text(registration,"Kind")==SqlCatalogRenameCommand.FixtureKind&&registration.GetProperty("AdapterEnabled").GetBoolean()&&
+                    registration.GetProperty("NativeRanges").GetBoolean()&&registration.GetProperty("Ready").GetBoolean(),"standard exact catalog rename registration required; never enable here");
+            }
             // Same actual dialog/owner/history route; the family variant uses two
             // independently known root keys and one absent shared component key.
             string rootName1=families?Text(b,"FirstRootName"):"",rootUnit1=families?Text(b,"FirstRootUnit"):"";
@@ -88,6 +96,11 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             var initialFile=Workbook(false);var repeatFile=Workbook(true);Need(initialFile.Fingerprint!=repeatFile.Fingerprint,"repeat workbook must differ");
             var target=new SqlRuntimeInstallTarget(cs,server,db,guid);using(var conn=new SqlConnection(cs)){conn.Open();target.RequireIdentity(conn);}
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,nonce,epoch,default).GetAwaiter().GetResult();
+            if(foreignConflict)
+            {
+                bool enabled=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(SqlCatalogRenameCommand.FixtureKind)&&SqlCatalogRenameCommand.ReviewedShape(conn,tx),default).GetAwaiter().GetResult();
+                Need(enabled,"native catalog range or standard registration unavailable");
+            }
             var doc=lease.Documents.Single(d=>d.Id==Document);Need(doc is {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null,CompanyId:null}&&
                 doc.ObjectId==Owner&&doc.LegalIdentity?.AgreementId is null&&lease.Cursor.ProtocolEpoch==epoch&&JournalCount(cs,nonce)==0,"pristine exact native owner required");
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var cmd=new SqlCommand("SELECT name,unit,[key] FROM dbo.catalog_items WHERE id=2",conn))using(var r=cmd.ExecuteReader())
@@ -99,20 +112,20 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                     r.Read()&&SqlInteger.ReadInt64(r,0)==4&&r.GetString(1)==rootName2&&r.GetString(2)==rootUnit2&&r.GetString(3)==Catalog.Key(rootName2,rootUnit2)&&!r.Read(),"exact two existing root catalog witnesses differ");
             }
             _=ReadMixedCatalog(cs,nonce);string newKey=Catalog.Key(newName,newUnit);
-            NewSectionCatalog CatalogFrame()
+            NewSectionCatalog CatalogFrame(string? selectedName=null)
             {
-                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);using var cmd=new SqlCommand("""
+                string label=selectedName??newName,key=Catalog.Key(label,newUnit);using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);using var cmd=new SqlCommand("""
                     SELECT COUNT_BIG(*),CONVERT(varchar(64),HASHBYTES('SHA2_256',(SELECT * FROM dbo.catalog_items WHERE [key]<>@key ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES)),2) FROM dbo.catalog_items;
                     SELECT id,name,unit,[key],(SELECT * FROM dbo.catalog_items item WHERE item.id=c.id FOR JSON PATH,INCLUDE_NULL_VALUES) FROM dbo.catalog_items c WHERE [key]=@key;
                     SELECT (SELECT COUNT_BIG(*) FROM dbo.procurement),(SELECT COUNT_BIG(*) FROM dbo.movements),(SELECT COUNT_BIG(*) FROM dbo.shipment_lines),(SELECT COUNT_BIG(*) FROM dbo.acts),(SELECT COUNT_BIG(*) FROM dbo.act_lines);
-                    """,conn,tx);cmd.Parameters.AddWithValue("@key",newKey);using var r=cmd.ExecuteReader();Need(r.Read(),"catalog native counts absent");long count=r.GetInt64(0);string hash=r.GetString(1);Need(!r.Read()&&r.NextResult(),"catalog native frame absent");long? found=null;string? raw=null;
-                if(r.Read()){found=SqlInteger.ReadInt64(r,0);Need(found>0&&r.GetString(1)==newName&&r.GetString(2)==newUnit&&r.GetString(3)==newKey,"new exact native key/name/unit differs");raw=r.GetString(4);Need(!r.Read(),"duplicate new catalog key");}
+                    """,conn,tx);cmd.Parameters.AddWithValue("@key",key);using var r=cmd.ExecuteReader();Need(r.Read(),"catalog native counts absent");long count=r.GetInt64(0);string hash=r.GetString(1);Need(!r.Read()&&r.NextResult(),"catalog native frame absent");long? found=null;string? raw=null;
+                if(r.Read()){found=SqlInteger.ReadInt64(r,0);Need(found>0&&r.GetString(1)==label&&r.GetString(2)==newUnit&&r.GetString(3)==key,"new exact native key/name/unit differs");raw=r.GetString(4);Need(!r.Read(),"duplicate new catalog key");}
                 Need(r.NextResult()&&r.Read(),"native stock/legal collateral absent");var collateral=Enumerable.Range(0,r.FieldCount).Select(r.GetInt64).ToArray();Need(!r.Read()&&!r.NextResult(),"ambiguous native collateral");r.Close();tx.Commit();return new(count,hash,found,raw,collateral);
             }
             var originalCatalog=CatalogFrame();Need(originalCatalog is {Count:5079,Id:null,Raw:null,RetainedHash:CatalogHash},"new test key already exists or old catalog differs");
             var baseline=ReadImage(cs,nonce);Need(baseline.Keys.Where(k=>k.Table=="p").Select(k=>k.Id).Distinct().Count()==47&&baseline.Keys.Where(k=>k.Table=="s").Select(k=>k.Id).Distinct().Count()==20&&
                 !baseline.Any(x=>x.Key.Table=="s"&&x.Key.Field=="name"&&(x.Value.MatchesNative(retainedSection)||x.Value.MatchesNative(newSection))),"wrong original owner graph");
-            using(var attempt=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None)){JsonSerializer.Serialize(attempt,new{db,guid,nonce,epoch,Initial=initialFile.Fingerprint,Repeat=repeatFile.Fingerprint,newKey,Document,Owner,StartedUtc=DateTime.UtcNow});attempt.Flush(true);}
+            using(var attempt=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None)){JsonSerializer.Serialize(attempt,new{db,guid,nonce,epoch,Initial=initialFile.Fingerprint,Repeat=repeatFile.Fingerprint,newKey,Document,Owner,foreignConflict,StartedUtc=DateTime.UtcNow});attempt.Flush(true);}
             string profile=Path.Combine(folder,"wpf-private-profile");Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;TableColumnMenu.TestProfileDirectory=profile;
             app=Program.CreateApplication();GridEditInteraction.Install();window=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=false,ShowInTaskbar=false,Left=-10000,Top=-10000,Width=1500,Height=900,WindowStartupLocation=WindowStartupLocation.Manual};
             window.InitializeWorkspaceNavigation();window.Show();Need(Wait(window.InitializeWorkspaceAsync(offerRetry:false),"new-section runtime workspace"),"workspace startup failed");
@@ -239,6 +252,63 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 CheckHistory(History(undo?"_scopedRedo":"_scopedUndo").Single(),j,!undo);
             }
             Inverse(true,3);Inverse(false,4);Inverse(true,5);Need(allSections.Count==2&&allPositions.Count==2*appendedCount&&seen.Count==5&&CatalogFrame().Id==catalogId&&JournalCount(cs,nonce)==5,"final exact own history differs");
+            if(foreignConflict)
+            {
+                phase="independent catalog rename then own stale native Redo";
+                var undone=History("_scopedRedo").Single();Need(undone.Command.Adapter is SqlExcelAppendCommand {RemovesSection:true,SupportsOwnHistory:true}&&catalogId is >0&&catalogRaw is not null,"actual own J5 receipt absent");
+                var staleRedo=((SqlExcelAppendCommand)undone.Command.Adapter).InvertSpecification(session,undone.Result);
+                var stalePrepared=SqlWriteExecutor.Prepare(staleRedo.Intent,staleRedo);
+                Guid peer=Guid.NewGuid();string peerName=newName+" peer",peerKey=Catalog.Key(peerName,newUnit);Need(peer!=session&&staleRedo.Intent.ClientSessionId==session&&!staleRedo.RemovesSection&&CatalogFrame(peerName).Id is null,"distinct peer and absent replacement key required");
+                // The peer uses the same standard reviewed catalog selection, receipt and
+                // transaction executor as the user-facing catalog rename. No direct SQL DML.
+                var rename=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                {
+                    var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,lease.Cursor);
+                    var card=SqlCatalogRenameCommand.ReadNative(conn,tx,catalogId!.Value,false,ct);
+                    Need(cursor.IsCompletedContinuationOf(lease.Cursor)&&card is not null&&card.Item.Id==catalogId&&card.Item.Name==newName&&card.Item.Unit==newUnit&&card.Item.Key==newKey&&card.Item.Uses==0&&card.Positions.Count==0,"exact orphaned common card/peer cursor differs");
+                    var entry=new SqlServerWorkspaceNavigation.CatalogEntry(card!.Item.Id,newName,newUnit,0m,0m,0);
+                    var basis=SqlCatalogRenameCommand.ForSelection(conn,tx,nonce,cursor,entry,ct);
+                    Need(basis is not null&&basis.Item==card.Item&&SqlCatalogRenameCommand.Reversible(basis.Item),"ordinary typed foreign rename basis unavailable");
+                    return SqlCatalogRenameCommand.FromEditor(basis!,peerName,newUnit,Guid.NewGuid(),peer)??throw new InvalidOperationException("foreign rename is empty");
+                },default).GetAwaiter().GetResult();
+                var peerPrepared=SqlWriteExecutor.Prepare(rename.Intent,rename);var peerResult=Task.Run(()=>SqlWriteExecutor.ExecutePrepared(cs,peerPrepared)).GetAwaiter().GetResult();
+                Need(SqlWriteReceipt.IsConfirmed(peer,rename.Intent,peerResult)&&!peerResult.AlreadyRecorded&&JournalCount(cs,nonce)==6,"foreign catalog rename not confirmed exactly once");
+                // Same actual history adapter as EstimateView.TryRunScopedExcelQuantityHistoryAsync.
+                // Submit precisely once using the captured own receipt, even if a feed would
+                // subsequently hide the UI command. No extra GUI click or retry is performed.
+                var refusal=Task.Run(()=>SqlWriteExecutor.ExecutePrepared(cs,stalePrepared)).GetAwaiter().GetResult();
+                Need(refusal.State==SqlWriteExecutionState.Rejected&&refusal.HasConsistentEvidence&&refusal.Receipt is null&&!refusal.AlreadyRecorded&&JournalCount(cs,nonce)==6,
+                    "stale own Redo did not conclusively refuse: "+refusal.State+" "+refusal.ErrorType+" "+refusal.SqlErrorNumber);
+                using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+                {
+                    using(var cmd=new SqlCommand("SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,generated_identity FROM dbo.gmc_write_operations",conn,tx))using(var r=cmd.ExecuteReader())
+                    {
+                        var actualOwn=new HashSet<Guid>();int peerCount=0;
+                        while(r.Read())
+                        {
+                            Guid op=r.GetGuid(0),author=r.GetGuid(1);Need(r.GetInt32(3)==1&&r.GetByte(4)==1&&op!=staleRedo.Intent.OperationId,"unexpected applied/fenced stale operation");
+                            if(author==session){Need(seen.Contains(op)&&actualOwn.Add(op)&&!r.IsDBNull(6),"original own journal changed");continue;}
+                            Need(author==peer&&op==rename.Intent.OperationId&&++peerCount==1&&r.IsDBNull(6)&&((byte[])r.GetValue(2)).SequenceEqual(Convert.FromHexString(rename.Intent.RequestFingerprint)),"unexpected foreign journal receipt");
+                            var decoded=SqlWriteReceiptCodec.Decode((byte[])r.GetValue(5),rename.Intent);
+                            Need(SqlWriteReceipt.IsConfirmed(peer,rename.Intent,new(SqlWriteExecutionState.ConfirmedApplied,decoded)),"foreign durable receipt differs");
+                        }
+                        Need(actualOwn.SetEquals(seen)&&peerCount==1,"exact five original receipts and one peer receipt required");
+                    }
+                    var actualCard=SqlCatalogRenameCommand.ReadNative(conn,tx,catalogId!.Value,false,default);Need(actualCard is not null&&actualCard.Item==rename.Desired&&actualCard.Positions.Count==0,"peer card not retained or original links changed");
+                    tx.Commit();
+                }
+                var peerCatalog=CatalogFrame(peerName);Need(peerCatalog is {Count:5080,RetainedHash:CatalogHash}&&peerCatalog.Id==catalogId&&peerCatalog.Collateral.SequenceEqual(originalCatalog.Collateral)&&CatalogFrame().Id is null,"old key resurrected or another common card changed");
+                var expectedCard=JsonNode.Parse(catalogRaw!)![0]!;expectedCard["name"]=peerName;expectedCard["key"]=peerKey;
+                Need(JsonNode.DeepEquals(expectedCard,JsonNode.Parse(peerCatalog.Raw!)![0]),"peer card raw values other than key/name changed");
+                var post=ReadImage(cs,nonce);Need(post.Count==imported.Count&&imported.All(x=>post.TryGetValue(x.Key,out var value)&&value.Equals(x.Value)),"stale native Redo changed original or generated graph");
+                var peerCursor=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,rename.Original.Cursor),default).GetAwaiter().GetResult();
+                // Observe the actual feed, but do not submit a second Redo merely to see UI status.
+                var until=System.Diagnostics.Stopwatch.StartNew();Program.PumpUntil(()=>Member(page,"_scopedFeedCursor") is SqlWriteFeedCursor cursor&&cursor.IsCompletedContinuationOf(peerCursor)||until.Elapsed>=TimeSpan.FromSeconds(5),"observe peer catalog feed without new submission");
+                bool observed=Member(page,"_scopedFeedCursor") is SqlWriteFeedCursor current&&current.IsCompletedContinuationOf(peerCursor);
+                Need(JournalCount(cs,nonce)==6,"unexpected additional journal after read-only UI observation");
+                Console.WriteLine($"A1017_FOREIGN PASS journal=6 own={session} peer={peer} peer_op={rename.Intent.OperationId} rejected_redo={staleRedo.Intent.OperationId} rejection={refusal.ErrorType}/{refusal.SqlErrorNumber} retained_catalog={catalogId} old_key_absent=true native_graph_exact=true ui_feed_observed={observed} ui_redo_enabled={Named<Button>(page,"RedoButton").IsEnabled} ui_redo_submitted=false");
+                return 0;
+            }
             Console.WriteLine($"A1017 PASS journal=5 families={families} physical_rows={appendedCount} initial={retainedId} retained_catalog={catalogId} new_sections={string.Join(",",allSections)} new_positions={string.Join(",",allPositions)} exact_unchanged_source=true exact_new_key_retained=true own_undo_redo_undo=true");return 0;
         }
         catch(Exception ex){Console.Error.WriteLine($"A1017 RED phase={phase}; no replay: "+ex);if(marker is not null&&File.Exists(marker))Environment.Exit(1);return 1;}
