@@ -60,6 +60,8 @@ internal static class RuntimeInputBurstChecks
                 RuntimePhysicalInputChecks.RequireSummaryPriceThirtyTarget(Env("GMC_SMETA_SQL_CONNECTION"),int.Parse(Env("GMC_COST_DOCUMENT")));
             if(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.MaterialsSameThirtyFlag)))
                 RuntimePhysicalInputChecks.RequireMaterialsSameThirtyTarget(Env("GMC_SMETA_SQL_CONNECTION"),int.Parse(Env("GMC_COST_DOCUMENT")));
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.MaterialsSameSaleHistoryFlag) is not null)
+                RuntimePhysicalInputChecks.RequireMaterialsSameSaleHistoryTarget(Env("GMC_SMETA_SQL_CONNECTION"),int.Parse(Env("GMC_COST_DOCUMENT")));
             if(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.MaterialsSameGroupQtyFlag)))
                 RuntimePhysicalInputChecks.RequireMaterialsSameGroupQtyTarget(Env("GMC_SMETA_SQL_CONNECTION"),int.Parse(Env("GMC_COST_DOCUMENT")));
             bool materialsSameQty=Environment.GetEnvironmentVariable(RuntimeMaterialsSameQuantityChecks.Flag)=="1";

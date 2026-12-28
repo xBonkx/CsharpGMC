@@ -278,6 +278,8 @@ internal static partial class RuntimePhysicalInputChecks
             return RunSummaryPriceThirty(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(MaterialsSameThirtyFlag) is {Length:>0})
             return RunMaterialsSameThirty(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(MaterialsSameSaleHistoryFlag) is not null)
+            return RunMaterialsSameSaleHistory(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(MaterialsSameGroupQtyFlag) is {Length:>0})
             return RunMaterialsSameGroupQty(page,connection,nonce,document);
         var chaos=ReadChaosSeed();

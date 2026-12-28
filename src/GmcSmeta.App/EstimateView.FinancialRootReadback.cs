@@ -793,16 +793,23 @@ public partial class EstimateView
         CellReadback sparse,SqlEstimateIdentityOriginal? identity,ScopedFinancialBasis prior,
         OwnFinancialRootRead verified,Guid session,CancellationToken token)
     {
+        bool selectedSaleHistory=verified.HistoryPage is not null && verified.Writes is [var history] &&
+            history.Command.OwnFinancialSaleHistoryValue(history.Receipt,session) is not null;
+        (CompanyScalarSparse Sparse,ScopedCells Cells)? Refused(string stage)
+        {
+            if(selectedSaleHistory)StartupTrace.Mark("p0_native_selected_sale_history_project_"+stage+"_refused");
+            return null;
+        }
         if(identity is not {EstimateCells:true} || identity.Nonce!=nonce || identity.Owner!=prior.Original.Identity ||
-            identity.Owner!=verified.Financial.Original.Identity || verified.Operands.Count!=verified.Effects.Last.Count) return null;
+            identity.Owner!=verified.Financial.Original.Identity || verified.Operands.Count!=verified.Effects.Last.Count) return Refused("owner");
         try
         {
-            if(SqlSectionOrderOriginal.ReadRenameOrderIdentityWithGeneratedSlot(conn,tx,contract,token)!=identity.Owner) return null;
+            if(SqlSectionOrderOriginal.ReadRenameOrderIdentityWithGeneratedSlot(conn,tx,contract,token)!=identity.Owner) return Refused("native_owner");
             var metadata=Workspace.ReadDocumentMetadata(conn,contract,token,tx);
             var document=sparse.Document;
             if(metadata is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:>0,BaseContractId:null} ||
                 !SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,metadata,identity.Owner,floor) ||
-                metadata.Title!=document.Title || metadata.KindTitle!=document.KindTitle || metadata.KpPhase!=document.KpPhase) return null;
+                metadata.Title!=document.Title || metadata.KindTitle!=document.KindTitle || metadata.KpPhase!=document.KpPhase) return Refused("metadata");
 
             // Both native price kinds retain the exact identity, quantities and
             // raw formula map; only a sale price changes client totals.
@@ -827,7 +834,7 @@ public partial class EstimateView
                 if(!prior.Original.Graph.Cells.TryGetValue(value.Target,out var original) || !original.Equals(value.Before) ||
                     !verified.Financial.Original.Graph.Cells.TryGetValue(value.Target,out var terminal) || !terminal.Equals(value.After) ||
                     FinancialRootOperand(verified.Operands[value.Target.Id],value.Target.Field) is not {} actual ||
-                    !actual.Equals(value.After))return null;
+                    !actual.Equals(value.After))return Refused("postimage");
 
             var numericIds=verified.Values.Keys.Where(t=>!IsFinancialPlanningField(t.Field)).Select(t=>t.Id).ToHashSet();
             var workOnly=verified.Effects.Last.Keys.Where(id=>!numericIds.Contains(id)).ToHashSet();
@@ -897,7 +904,7 @@ public partial class EstimateView
                 identityReady:(row,sale)=>nativeRows.Add(row.Id,(row,sale))).GetAwaiter().GetResult();
             if(projected is null || !EstimateReader.SameFinancialReuseTerms(document,projected) ||
                 document.SmrMode=="systems" && projected.Totals.Smr!=document.Totals.Smr ||
-                nativeRows.Count!=ids.Length) return null;
+                nativeRows.Count!=ids.Length) return Refused("sparse_rows");
             // The native row reader also decoded the exact quantity and raw
             // formula map. Advance the complete identity original only after
             // all changed roots agree with their typed receipt and the same
@@ -915,7 +922,7 @@ public partial class EstimateView
                     operand.Quantity is not {} nativeQuantity || !nativeQuantity.Equals(native.Row.Quantity) ||
                     !native.Sale.Equals(operand.Sale.Price) ||
                     !operand.Plan.Formulas.Equals(native.Row.Formulas) || !formulaMaps.TryGetValue(id,out var rawMap) ||
-                    !old.Formulas.Equals(rawMap.Before) || !native.Row.Formulas.Equals(rawMap.After))return null;
+                    !old.Formulas.Equals(rawMap.Before) || !native.Row.Formulas.Equals(rawMap.After))return Refused("row_raw");
                 verified.Values.TryGetValue(new(SqlWriteEntity.Position,id,"qty"),out var qty);
                 var rates=new List<SqlWriteAppliedChange>(3);
                 foreach(var field in new[]{"price","purchase_price","work_price"})
@@ -928,7 +935,29 @@ public partial class EstimateView
                 else if(qty is not null &&
                     (!qty.Before.Equals(qty.After) || !rawMap.Before.Equals(rawMap.After)))
                     quantities.Add((native.Row,qty,rawMap));
-                else if(old!=native.Row || !rawMap.Before.Equals(rawMap.After))return null;
+                else if(old!=native.Row || !rawMap.Before.Equals(rawMap.After))
+                {
+                    if(selectedSaleHistory && StartupTrace.LiveInputEnabled)
+                    {
+                        // Fixed field names only, never raw values or IDs.
+                        if(!old.Price.Equals(native.Row.Price))StartupTrace.Mark("p0_native_selected_sale_history_project_identity_price_diff");
+                        if(!old.Purchase.Equals(native.Row.Purchase))StartupTrace.Mark("p0_native_selected_sale_history_project_identity_purchase_diff");
+                        if(!old.Order.Equals(native.Row.Order))StartupTrace.Mark("p0_native_selected_sale_history_project_identity_order_diff");
+                        if(!old.Quantity.Equals(native.Row.Quantity))StartupTrace.Mark("p0_native_selected_sale_history_project_identity_quantity_diff");
+                        if(!old.Formulas.Equals(native.Row.Formulas))StartupTrace.Mark("p0_native_selected_sale_history_project_identity_map_diff");
+                        if(!old.Name.Equals(native.Row.Name) || !old.Unit.Equals(native.Row.Unit) || !old.Catalog.Equals(native.Row.Catalog))
+                            StartupTrace.Mark("p0_native_selected_sale_history_project_identity_label_diff");
+                        if(!old.Manual.Equals(native.Row.Manual) || !old.Extra.Equals(native.Row.Extra))
+                            StartupTrace.Mark("p0_native_selected_sale_history_project_identity_area_diff");
+                        if(old.WorkScalarsCaptured!=native.Row.WorkScalarsCaptured || !old.WorkCost.Equals(native.Row.WorkCost) ||
+                            !old.WorkSell.Equals(native.Row.WorkSell))
+                            StartupTrace.Mark("p0_native_selected_sale_history_project_identity_work_diff");
+                        if(old.Parent!=native.Row.Parent || old.System!=native.Row.System || old.StageSource!=native.Row.StageSource ||
+                            old.Outside!=native.Row.Outside || old.SourceOwner!=native.Row.SourceOwner)
+                            StartupTrace.Mark("p0_native_selected_sale_history_project_identity_structure_diff");
+                    }
+                    return Refused("identity");
+                }
             }
             var advancedIdentity=quantities.Count==0?identity:identity.AfterOwnFinancialRootQuantities(nonce,identity.Owner,quantities);
             if(advancedIdentity is not null && rateChanges.Count!=0)
@@ -940,7 +969,7 @@ public partial class EstimateView
                     .Select(g=>g.Last()).Where(w=>w.Command.OwnsFinancialPlanClear(w.Receipt,session)).Select(w=>w.Delta!.Target.Id).ToHashSet();
                 advancedIdentity=advancedIdentity.AfterOwnFinancialRootRates(nonce,identity.Owner,rateChanges,ownedPlanClears:ownedPlanClears);
             }
-            if(advancedIdentity is null)return null;
+            if(advancedIdentity is null)return Refused("advance_identity");
             // The projected rows are still based on the exact retained layout.
             // Compare the visible postimage to the same native price operands.
             var count=0;
@@ -953,10 +982,10 @@ public partial class EstimateView
                 if(row.IsSub || row.OutOfKp || row.IsAreaSummary || row.ParentPositionId is not null ||
                     row.SystemId!=native.System || !MatchesRow(row,native) ||
                     row.PurchasePrice!=(operand.Plan.Price.Value is double plan?Money.FromDouble(plan):(decimal?)null))
-                    return null;
+                    return Refused("visible_postimage");
                 count++;
             }
-            if(count!=numericIds.Count)return null;
+            if(count!=numericIds.Count)return Refused("visible_membership");
             // Do not retain any stale numeric original if another admitted
             // editing route also reads this native column.
             Dictionary<(long Id,string Field),SqlScopedNumericCell>? numbers=null;
@@ -972,13 +1001,13 @@ public partial class EstimateView
                 if(field is SqlPositionNumericField.Quantity or SqlPositionNumericField.WorkPrice ||
                     verified.Writes.Any(w=>w.Command.OwnsFinancialRateKey))
                 {
-                    if(!formulaMaps.TryGetValue(id,out var rawMap))return null;
+                    if(!formulaMaps.TryGetValue(id,out var rawMap))return Refused("cell_map");
                     priorToken=SqlFormulaKeyEvidence.Read(rawMap.Before,value.Target.Field);
                     nextToken=SqlFormulaKeyEvidence.Read(rawMap.After,value.Target.Field);
                     if(field==SqlPositionNumericField.Quantity && nextToken.Value is not null)return null;
                 }
                 if(cell.ContractId!=contract || cell.PositionId!=id || cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch ||
-                    cell.Field!=field || !cell.FormulaEvidence.Equals(priorToken) || !cell.Value.Equals(value.Before))return null;
+                    cell.Field!=field || !cell.FormulaEvidence.Equals(priorToken) || !cell.Value.Equals(value.Before))return Refused("cell_before");
                 (numbers??=new(sparse.Cells.Numbers))[(id,value.Target.Field)]=new(cell.Identity,cell.Field,value.After,nextToken);
             }
             Dictionary<long,SqlNoteWriteBaseline>? notes=null;
@@ -997,10 +1026,10 @@ public partial class EstimateView
             }
             var advancedCells=AdvanceWork(WithMaterialNotes(numbers is null && notes is null?sparse.Cells:sparse.Cells with
                 {Numbers=numbers is null?sparse.Cells.Numbers:numbers,Notes=notes is null?sparse.Cells.Notes:notes}));
-            return advancedCells is null?null:(new(projected,metadata,advancedIdentity,verified.Financial,verified.Operations),advancedCells);
+            return advancedCells is null?Refused("advance_cells"):(new(projected,metadata,advancedIdentity,verified.Financial,verified.Operations),advancedCells);
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
-        {return null;}
+        {return Refused("exception_"+ex.GetType().Name);}
     }
 
 }
