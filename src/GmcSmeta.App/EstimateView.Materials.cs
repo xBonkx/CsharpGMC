@@ -2264,12 +2264,6 @@ public partial class EstimateView
 
     private Dictionary<long, string> _materialsLabels = new();
 
-    private string MaterialsSystemLabel(long systemId) =>
-        _materialsLabels.GetValueOrDefault(systemId, "");
-
-    private void MaterialsSystemLabel(long systemId, string value) =>
-        _materialsLabels[systemId] = value;
-
     private static string MissingMaterialPurchaseText(decimal sale) => sale == 0m ? "" : "—";
 
     private static MaterialsRow MaterialsPositionRow(CostMaterialsPosition p, string num, string? systemLabel = null, MaterialsRow? parent = null, OrdinarySaleEvidence? ordinarySale=null, OrdinarySaleForecast? ordinaryForecast=null)
