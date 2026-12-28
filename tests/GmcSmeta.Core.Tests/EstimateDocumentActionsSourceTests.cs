@@ -153,6 +153,84 @@ public sealed class EstimateDocumentActionsSourceTests
     }
 
     [Fact]
+    public void NormalKpTrashHasTaskLocalVisibleProgressAndFixedRefusalDiagnostics()
+    {
+        var markup=Source("MainWindow.xaml");
+        // Preserve the deliberately collapsed global diagnostic status;
+        // the transaction alone temporarily shows its own dismissible notice.
+        Assert.Contains("<Grid Visibility=\"Collapsed\">\n            <TextBlock x:Name=\"StatusText\"/>",markup.ReplaceLineEndings("\n"));
+        Assert.Contains("x:Name=\"KpTrashNotice\" DockPanel.Dock=\"Bottom\" Visibility=\"Collapsed\"",markup);
+        Assert.Contains("x:Name=\"KpTrashNoticeProgress\"",markup);
+        Assert.Contains("x:Name=\"KpTrashNoticeText\"",markup);
+        Assert.Contains("Click=\"DismissKpTrashNotice_Click\"",markup);
+        var flow=Source("MainWindow.EmptyKpTrash.cs");
+        Assert.Contains("KpTrashNoticeText.Text=message;",flow);
+        Assert.Contains("KpTrashNotice.Visibility=Visibility.Visible;",flow);
+        Assert.Contains("KpTrashNoticeProgress.Visibility=readingOrWriting?Visibility.Visible:Visibility.Collapsed;",flow);
+        Assert.Contains("if(!_emptyKpTrashBusy && _kpTrashProgress is null)KpTrashNotice.Visibility=Visibility.Collapsed;",flow);
+        var menu=flow[flow.IndexOf("internal void AddKpTrashToMenu",StringComparison.Ordinal)..
+            flow.IndexOf("internal static bool IsKpTrashCandidate",StringComparison.Ordinal)];
+        Assert.Contains("var refusal=KpTrashLocalRefusal(doc);",menu);
+        Assert.Contains("item.IsEnabled=refusal is null;",menu);
+        Assert.Contains("ToolTipService.SetShowOnDisabled(item,true);",menu);
+        Assert.DoesNotContain("CaptureEmptyTrashAsync",menu);
+        Assert.Contains("live_ui_kp_trash_target_refused",menu);
+        var run=flow[flow.IndexOf("private async Task RunOwnedEmptyTrashAsync",StringComparison.Ordinal)..
+            flow.IndexOf("private void InstallEmptyKpTrashCloseGuard",StringComparison.Ordinal)];
+        var visible=run.IndexOf("live_ui_kp_trash_capture_begin",StringComparison.Ordinal);
+        var capture=run.IndexOf("await CaptureEmptyTrashAsync",StringComparison.Ordinal);
+        var page=run.IndexOf("() => { if (_openDocumentId==doc.Id) ShowEmptyPage(); }",StringComparison.Ordinal);
+        var submit=run.IndexOf("private async Task SubmitForwardTrashAsync",StringComparison.Ordinal);
+        var callback=run.IndexOf("if (ticket.HasQueueAdmission) onAdmission?.Invoke();",StringComparison.Ordinal);
+        var progress=run.IndexOf("live_ui_kp_trash_queue_admitted",StringComparison.Ordinal);
+        var ack=run.IndexOf("ack = await completion;",StringComparison.Ordinal);
+        Assert.True(visible>=0&&capture>visible&&page>capture&&submit>page&&callback>submit&&progress>callback&&ack>progress);
+        var common=run[submit..];
+        Assert.Contains("bool kp=command.Adapter is TrashCommand;",common);
+        Assert.Contains("if(kp && ticket.HasQueueAdmission)",common);
+        Assert.Contains("if(!dop)",run);
+        Assert.Contains("live_ui_kp_trash_confirmation_cancel",run);
+        Assert.Contains("live_ui_kp_trash_confirmation_details_cancel",run);
+        Assert.Contains("ReportEmptyKpTrashFailure(ex,kp:!dop)",run);
+        Assert.Contains("if(!dop)ClearUnsettledKpTrashNotice();",run);
+        var recovery=flow[flow.IndexOf("private async Task RecoverEmptyKpTrashAsync",StringComparison.Ordinal)..
+            flow.IndexOf("private void ReportEmptyKpTrashFailure",StringComparison.Ordinal)];
+        Assert.Contains("if(kp)ClearUnsettledKpTrashNotice();",recovery);
+        var cleanup=flow[flow.IndexOf("private void ClearUnsettledKpTrashNotice",StringComparison.Ordinal)..
+            flow.IndexOf("private void ReportKpTrashLocalRefusal",StringComparison.Ordinal)];
+        Assert.Contains("if(_kpTrashProgress is null)return;",cleanup);
+        Assert.Contains("KpTrashNoticeProgress.Visibility=Visibility.Collapsed;",cleanup);
+        Assert.Contains("KpTrashNoticeDismiss.Visibility=Visibility.Visible;",cleanup);
+        Assert.Contains("KpTrashNotice.Visibility=Visibility.Collapsed;",cleanup);
+        Assert.DoesNotContain("_emptyKpTrashPending",cleanup);
+        Assert.DoesNotContain("StatusText.Text",cleanup);
+        var close=flow[flow.IndexOf("private void InstallEmptyKpTrashCloseGuard",StringComparison.Ordinal)..
+            flow.IndexOf("private async Task RecoverEmptyKpTrashAsync",StringComparison.Ordinal)];
+        Assert.Contains("if(_kpTrashProgress is not null)ShowKpTrashBusyOnRefresh(closing:true);",close);
+        Assert.Contains("else if(_emptyKpTrashPending?.Command.Adapter is TrashCommand)ShowKpTrashNotice(message);",close);
+        Assert.Contains("else StatusText.Text=message;",close);
+        Assert.Contains("if(kp)ShowKpTrashNotice(message);",flow);
+        Assert.Contains("if (_emptyKpTrashBusy) { ShowKpTrashBusyOnRefresh(); return; }",Source("MainWindow.Navigation.cs"));
+        var refresh=flow[flow.IndexOf("private void ShowKpTrashBusyOnRefresh",StringComparison.Ordinal)..
+            flow.IndexOf("private void ReportKpTrashLocalRefusal",StringComparison.Ordinal)];
+        Assert.DoesNotContain("ExecutePrepared",refresh);
+        Assert.DoesNotContain("EnqueueScoped",refresh);
+        var core=Source("../GmcSmeta.Core/Db/SqlServerWorkspace.EmptyKpTrash.cs");
+        var native=core[core.IndexOf("internal static Task<Original> CaptureOfferedAsync",StringComparison.Ordinal)..
+            core.IndexOf("private static (Original Original",StringComparison.Ordinal)];
+        var cp=native.IndexOf("capture_checkpoint_refused",StringComparison.Ordinal);
+        var restore=native.IndexOf("capture_restore_kind_refused",StringComparison.Ordinal);
+        var generated=native.IndexOf("capture_generated_slot_refused",StringComparison.Ordinal);
+        var shape=native.IndexOf("capture_shape_kind",StringComparison.Ordinal);
+        var populated=native.IndexOf("capture_populated_kind_refused",StringComparison.Ordinal);
+        var command=native.IndexOf("return Capture(conn,tx,checkpoint.Cursor",StringComparison.Ordinal);
+        Assert.True(cp>=0&&restore>cp&&generated>restore&&shape>generated&&populated>shape&&command>populated);
+        Assert.Contains("capture_empty_kind_refused",native);
+        Assert.Contains("capture_procurement_kind_refused",native);
+        Assert.Contains("capture_legacy_area_kind_refused",native);
+    }
+
+    [Fact]
     public void ScopedEmptyKpTrashChecksStoredCapabilityAndNeverReplaysAnUncertainWrite()
     {
         var menu = Source("EstimateView.DocumentActions.cs");

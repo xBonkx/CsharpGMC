@@ -507,6 +507,25 @@
             <TextBlock x:Name="StatusText"/>
             <TextBlock x:Name="DatabaseLabel"/>
         </Grid>
+        <!-- Task-local feedback: normal KP trash only; no permanent status bar. -->
+        <Border x:Name="KpTrashNotice" DockPanel.Dock="Bottom" Visibility="Collapsed"
+                Background="#EFF6FF" BorderBrush="#BFDBFE" BorderThickness="0,1,0,0" Padding="12,7">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <ProgressBar x:Name="KpTrashNoticeProgress" Grid.Column="0" Width="80" Height="6"
+                             Margin="0,0,12,0" IsIndeterminate="True" Visibility="Collapsed"
+                             AutomationProperties.Name="Перенос КП в корзину"/>
+                <TextBlock x:Name="KpTrashNoticeText" Grid.Column="1" Foreground="#1E3A8A" TextWrapping="Wrap"
+                           VerticalAlignment="Center" MaxHeight="86" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}" AutomationProperties.LiveSetting="Polite"/>
+                <Button x:Name="KpTrashNoticeDismiss" Grid.Column="2" Content="Закрыть"
+                        Style="{StaticResource PythonToolbarButton}" Margin="12,0,0,0" Visibility="Collapsed"
+                        Click="DismissKpTrashNotice_Click"/>
+            </Grid>
+        </Border>
         <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="SidebarColumn" Width="300" MinWidth="270"/>
