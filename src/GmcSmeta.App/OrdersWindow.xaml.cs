@@ -40,7 +40,18 @@ public partial class OrdersWindow : Window
     {
         public string Path { get; init; } = "";
         public string Title { get; init; } = "";
-        public bool Checked { get; set; } = true;
+        private bool _checked = true;
+        internal event Action? CheckedChanged;
+        public bool Checked
+        {
+            get => _checked;
+            set
+            {
+                if (_checked == value) return;
+                _checked = value;
+                CheckedChanged?.Invoke();
+            }
+        }
     }
     private sealed record OrderHistoryItem(AccessHistory History, string Label);
 
@@ -265,7 +276,9 @@ public partial class OrdersWindow : Window
     }
     private void Person_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (!_initializing) UpdateInflection();
+        if (_initializing) return;
+        UpdateInflection();
+        if (IsScoped) UpdateScopedControls();
     }
     private void Date_Changed(object sender, SelectionChangedEventArgs e)
     {
@@ -367,8 +380,12 @@ public partial class OrdersWindow : Window
             if (!_closed)
             {
                 OpenHistoryButton.Content = originalLabel;
-                UpdateHistoryAvailability();
-                MakeButton.IsEnabled = wasMakeEnabled && !_registrationUncertain;
+                if (IsScoped) UpdateScopedControls();
+                else
+                {
+                    UpdateHistoryAvailability();
+                    MakeButton.IsEnabled = wasMakeEnabled && !_registrationUncertain;
+                }
             }
         }
     }

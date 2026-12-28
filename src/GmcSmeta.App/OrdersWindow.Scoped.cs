@@ -85,25 +85,15 @@ public partial class OrdersWindow
                 throw new SqlWriteDependencyException("Снимок приказов устарел. Откройте окно заново.");
             var snapshot = loaded.Snapshot;
             _scopedBasis = snapshot;
-            _site = snapshot.Site;
-            _people = snapshot.People.ToList();
             _companies = snapshot.Companies.ToList();
             _folder = loaded.Folder;
             _revision = ScopedRevision(snapshot.Cursor);
-            ObjectName.Text = _site.Name;
-            PersonBox.ItemsSource = _people;
-            PersonBox.SelectedItem = _people.FirstOrDefault(p => p.Id == loaded.LastResponsible) ??
-                _people.FirstOrDefault(p => p.Post.Contains("прораб", StringComparison.OrdinalIgnoreCase)) ??
-                _people.FirstOrDefault();
-            ContractBox.Text = ContractReference(_site);
-            SiteBox.Text = PeopleRules.Clean(string.IsNullOrWhiteSpace(_site.SiteFull) ?
-                (string.IsNullOrWhiteSpace(_site.Address) ? _site.Name : _site.Address) : _site.SiteFull)
-                .Trim('«', '»', '"', ' ');
+            BindScopedSite(snapshot.Site, initial: true);
+            BindScopedPeople(snapshot.People, loaded.LastResponsible, chooseDefault: true);
             DayPicker.SelectedDate = DateTime.Today;
             NumberBox.Text = DateTime.Today.ToString("dd/MM", System.Globalization.CultureInfo.InvariantCulture) + "-01";
             FolderInfo.Text = _folder;
-            _templates.AddRange(loaded.Templates);
-            TemplateList.ItemsSource = _templates;
+            BindScopedTemplates(loaded.Templates);
             if (_templates.Count == 0)
                 StatusInfo.Text = "Нет Word-шаблонов. Положите .docx в папку шаблонов.";
             if (_people.Count == 0)
@@ -136,14 +126,51 @@ public partial class OrdersWindow
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
             "Допуск", PeopleRules.SafeFileName(site.Name), "допуск");
 
+    private void BindScopedSite(AccessSite site, bool initial)
+    {
+        var previous = _site;
+        _site = site;
+        ObjectName.Text = site.Name;
+        // Keep intentional order text when the authoritative defaults did not
+        // change, but never carry another legal agreement's default forward.
+        if (initial || previous.AgreementId != site.AgreementId || previous.AgreementCompanyId != site.AgreementCompanyId ||
+            previous.ContractNumber != site.ContractNumber || previous.ContractDate != site.ContractDate)
+            ContractBox.Text = ContractReference(site);
+        if (initial || previous.Name != site.Name || previous.Address != site.Address || previous.SiteFull != site.SiteFull)
+            SiteBox.Text = PeopleRules.Clean(string.IsNullOrWhiteSpace(site.SiteFull) ?
+                (string.IsNullOrWhiteSpace(site.Address) ? site.Name : site.Address) : site.SiteFull)
+                .Trim('«', '»', '"', ' ');
+    }
+
+    private void BindScopedPeople(IReadOnlyList<PeoplePerson> people, long? selectedId, bool chooseDefault)
+    {
+        _people = people.ToList();
+        PersonBox.ItemsSource = _people;
+        PersonBox.SelectedItem = _people.FirstOrDefault(p => p.Id == selectedId && p.Active) ??
+            (chooseDefault ? _people.FirstOrDefault(p => p.Active && p.Post.Contains("прораб", StringComparison.OrdinalIgnoreCase)) ??
+                _people.FirstOrDefault(p => p.Active) : null);
+        UpdateInflection();
+    }
+
+    private void BindScopedTemplates(IReadOnlyList<OrderTemplateChoice> templates)
+    {
+        _templates.AddRange(templates);
+        foreach (var template in templates) template.CheckedChanged += UpdateScopedControls;
+        TemplateList.ItemsSource = _templates;
+    }
+
+    private bool IsScopedPersonCurrent(PeoplePerson person) => person.Active &&
+        ReferenceEquals(PersonBox.ItemsSource, _people) &&
+        _scopedBasis?.People.Any(p => ReferenceEquals(p, person)) == true;
+
     private void UpdateScopedControls()
     {
         if (!IsScoped || _closed) return;
         MakeButton.Content = _pendingScopedOrder is not null ? "Проверить регистрацию" : "Сформировать приказы";
         var pending = _pendingScopedOrder is not null;
-        var canIssue = _scopedBasis is not null && _people.Count > 0 && _templates.Any(t => t.Checked) &&
-            OrderAgreementPolicy.BlockReason(_site, _companies) is null;
-        MakeButton.IsEnabled = ScopedAdmissionCurrent && !_issuing && !_folderActionBusy &&
+        var canIssue = !_initializing && PersonBox.SelectedItem is PeoplePerson person && IsScopedPersonCurrent(person) &&
+            _templates.Any(t => t.Checked) && OrderAgreementPolicy.BlockReason(_site, _companies) is null;
+        MakeButton.IsEnabled = ScopedAdmissionCurrent && !_issuing && !_folderActionBusy && _historyOpenCancellation is null &&
             (pending || canIssue);
         UpdateHistoryAvailability();
     }
@@ -176,7 +203,7 @@ public partial class OrdersWindow
         try { RequireScopedGeneration(basis.Cursor); }
         catch (SqlWriteDependencyException ex) { Error(ex.Message); return; }
         var company = OrderAgreementPolicy.Company(_site, _companies);
-        if (_people.All(p => p.Id != person.Id) || _companies.All(c => c.Id != company.Id))
+        if (!IsScopedPersonCurrent(person) || _companies.All(c => c.Id != company.Id))
         { Error("Выбранные данные отсутствуют в снимке. Откройте окно заново."); return; }
         var operation = Guid.NewGuid();
         var disabledTemplates = _templates.Where(x => !x.Checked).Select(x => Path.GetFileName(x.Path)).ToArray();
@@ -370,11 +397,14 @@ public partial class OrdersWindow
         // The readback is an authoritative local snapshot: update the history
         // and next-order basis without reloading the whole database.
         ApplyHistory(fresh.History);
+        var selectedPersonId = (PersonBox.SelectedItem as PeoplePerson)?.Id;
         _scopedBasis = fresh;
         _displayedScopedCursor = fresh.Cursor;
-        _site = fresh.Site;
-        _people = fresh.People.ToList();
+        BindScopedSite(fresh.Site, initial: false);
         _companies = fresh.Companies.ToList();
+        // Refresh the displayed row, not just its ID. A removed employee must
+        // be explicitly reselected; a changed name/post is never used stale.
+        BindScopedPeople(fresh.People, selectedPersonId, chooseDefault: false);
         _revision = ScopedRevision(fresh.Cursor);
         _pendingScopedOrder = null;
         _registrationUncertain = false;

@@ -275,6 +275,32 @@ public sealed class ScopedOrderIssueTests
         Assert.Contains("_pendingScopedOrder = null;", window);
     }
 
+    [Fact]
+    public void RepeatedIssueUsesTheSameExactVisiblePersonAdmissionAndConfirmedReadback()
+    {
+        var app = AppResourceSource.AppDirectory();
+        var window = File.ReadAllText(Path.Combine(app, "OrdersWindow.Scoped.cs"));
+        var controls = window[window.IndexOf("private bool IsScopedPersonCurrent(", StringComparison.Ordinal)..
+            window.IndexOf("private async Task MakeScopedAsync()", StringComparison.Ordinal)];
+        Assert.Contains("ReferenceEquals(PersonBox.ItemsSource, _people)", controls);
+        Assert.Contains("_scopedBasis?.People.Any(p => ReferenceEquals(p, person)) == true", controls);
+        Assert.Contains("IsScopedPersonCurrent(person)", controls);
+        Assert.Contains("_historyOpenCancellation is null", controls);
+        Assert.Contains("(pending || canIssue)", controls);
+        var issue = window[window.IndexOf("private async Task MakeScopedAsync()", StringComparison.Ordinal)..
+            window.IndexOf("private async Task RecoverScopedAsync()", StringComparison.Ordinal)];
+        var admission = issue.IndexOf("if (!IsScopedPersonCurrent(person)", StringComparison.Ordinal);
+        var generation = issue.IndexOf("Task.Run(() => ScopedOrderIssueService.Generate(request))", StringComparison.Ordinal);
+        Assert.True(admission >= 0 && generation > admission);
+        Assert.True(issue.IndexOf("OrderAgreementPolicy.BlockReason", StringComparison.Ordinal) < admission);
+        var resolve = window[window.IndexOf("private async Task<bool> ResolveScopedOrderAsync()", StringComparison.Ordinal)..];
+        var confirmed = resolve.IndexOf("if (!SqlWriteReceipt.IsConfirmed(_scopedSession", StringComparison.Ordinal);
+        var readback = resolve.IndexOf("CaptureReadbackAsync(", StringComparison.Ordinal);
+        var rebind = resolve.IndexOf("BindScopedPeople(fresh.People, selectedPersonId, chooseDefault: false)", StringComparison.Ordinal);
+        Assert.True(confirmed >= 0 && readback > confirmed && rebind > readback);
+        Assert.Contains("BindScopedSite(fresh.Site, initial: false)", resolve);
+        Assert.Contains("template.CheckedChanged += UpdateScopedControls", window);
+    }
     private static string CoreSources()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

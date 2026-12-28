@@ -2,6 +2,10 @@ using System.IO;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using GmcSmeta.Core.Db;
 using GmcSmeta.App;
 using GmcSmeta.Core.Domain;
 
@@ -141,6 +145,7 @@ internal static class S01OrderIssueDocumentChecks
                     xml.Contains(PeopleRules.DateLong(new DateTime(2026, 12, 23)), StringComparison.Ordinal),
                     "real_template_fields_replaced_" + Path.GetFileNameWithoutExtension(path));
             }
+            CheckScopedOrderControls();
             Console.WriteLine("PASS all_order_issue_document_checks");
             return 0;
         }
@@ -152,6 +157,103 @@ internal static class S01OrderIssueDocumentChecks
         finally
         {
             try { root.Delete(true); } catch { }
+        }
+    }
+
+    // Materialize the real OrdersWindow and its template binding without
+    // showing the window or opening SQL. The same binding and callbacks are
+    // used after real snapshot/readback; native writing has separate checks.
+    private static void CheckScopedOrderControls()
+    {
+        var app = Program.CreateApplication();
+        OrdersWindow? window = null;
+        try
+        {
+            window = new OrdersWindow("", 7, 11);
+            var target = window;
+            const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+            void Set(string name, object? value) => RuntimeArchivedAttachmentMenuChecks.Set(target, name, value);
+            void Call(string method, params object?[] values) => target.GetType().GetMethod(method, members)!.Invoke(target, values);
+            var personBox = (ComboBox)target.FindName("PersonBox");
+            var make = (Button)target.FindName("MakeButton");
+            var templates = (ItemsControl)target.FindName("TemplateList");
+            var preview = (TextBlock)target.FindName("InflectionPreview");
+            var nonce = Guid.NewGuid().ToString("N");
+            var epoch = Guid.NewGuid();
+            var site = Site();
+            var company = Company();
+            var person = Person();
+            var another = person with { Id = 4, Fio = "Другой сотрудник" };
+            SqlOrderIssueCommand.Snapshot Basis(long version, params PeoplePerson[] people) =>
+                new(new SqlWriteFeedCursor(epoch, version, 1, 7), 7, 11, site, people, [company], [],
+                    SqlServerPeopleAccess.OrderSiteDigest(site), "test-document",
+                    people.ToDictionary(p => p.Id, SqlServerPeopleAccess.OrderPersonDigest),
+                    new Dictionary<long, string> { [company.Id] = SqlServerPeopleAccess.OrderCompanyDigest(company) });
+            Set("_scopedNonce", nonce);
+            Set("_scopedAdmission", (Func<bool>)(() => true));
+            Call("BindScopedSite", site, true);
+            Set("_companies", new List<AccessCompany> { company });
+            Set("_scopedBasis", Basis(1, person, another));
+            Call("BindScopedPeople", new[] { person, another }, person.Id, true);
+            var first = new OrdersWindow.OrderTemplateChoice { Title = "Один", Checked = false };
+            var second = new OrdersWindow.OrderTemplateChoice { Title = "Два", Checked = false };
+            Call("BindScopedTemplates", (object)new[] { first, second });
+            Set("_initializing", false);
+            Call("UpdateScopedControls");
+            Check(!make.IsEnabled && ReferenceEquals(personBox.SelectedItem, person), "all_saved_templates_off_disables_make");
+
+            var check = (CheckBox)templates.ItemTemplate.LoadContent();
+            check.DataContext = first;
+            var binding = check.GetBindingExpression(CheckBox.IsCheckedProperty)!;
+            binding.UpdateTarget();
+            Check(check.IsChecked == false, "actual_template_binding_reads_disabled_preference");
+            void SelectTemplate(bool selected)
+            {
+                check.SetCurrentValue(CheckBox.IsCheckedProperty, selected);
+                binding.UpdateSource();
+                Check(first.Checked == selected && make.IsEnabled == selected, "template_selection_immediately_controls_issue_" + selected);
+            }
+            SelectTemplate(true);
+            SelectTemplate(false);
+            SelectTemplate(true);
+            using (var historyRead = new CancellationTokenSource())
+            {
+                Set("_historyOpenCancellation", historyRead);
+                check.SetCurrentValue(CheckBox.IsCheckedProperty, false); binding.UpdateSource();
+                check.SetCurrentValue(CheckBox.IsCheckedProperty, true); binding.UpdateSource();
+                Check(!make.IsEnabled, "template_change_cannot_enable_during_history_probe");
+                Set("_historyOpenCancellation", null);
+                Call("UpdateScopedControls");
+            }
+
+            var contractBox = (TextBox)target.FindName("ContractBox");
+            var siteBox = (TextBox)target.FindName("SiteBox");
+            contractBox.Text = "Мой текст договора";
+            siteBox.Text = "Мой текст объекта";
+            Call("BindScopedSite", site, false);
+            Check(contractBox.Text == "Мой текст договора" && siteBox.Text == "Мой текст объекта", "same_owner_preserves_intentional_text");
+            var changedSite = site with { AgreementId = 22, ContractNumber = "Н-22", SiteFull = "Новый объект" };
+            Call("BindScopedSite", changedSite, false);
+            Check(contractBox.Text.Contains("Н-22", StringComparison.Ordinal) && siteBox.Text == "Новый объект", "changed_legal_owner_and_site_defaults_refresh");
+            Call("BindScopedSite", site, false);
+            var current = person with { FioGen = "Новый склонённый текст" };
+            Set("_scopedBasis", Basis(2, current, another));
+            Call("BindScopedPeople", new[] { current, another }, person.Id, false);
+            Check(ReferenceEquals(personBox.SelectedItem, current) && make.IsEnabled &&
+                preview.Text.Contains(current.FioGen, StringComparison.Ordinal), "confirmed_readback_uses_current_person_record");
+            Set("_scopedBasis", Basis(3, another));
+            Call("BindScopedPeople", (object)new[] { another }, person.Id, false);
+            Check(personBox.SelectedItem is null && !make.IsEnabled, "removed_person_never_substituted_automatically");
+            personBox.SelectedItem = another;
+            Check(make.IsEnabled, "explicit_current_person_selection_restores_issue");
+            Set("_scopedBasis", Basis(4, another with { Post = "Изменённая должность" }));
+            Call("UpdateScopedControls");
+            Check(!make.IsEnabled, "same_id_stale_person_cannot_issue_again");
+        }
+        finally
+        {
+            window?.Close();
+            app.Shutdown();
         }
     }
 
