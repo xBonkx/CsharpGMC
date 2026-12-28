@@ -27,20 +27,25 @@ internal static class RuntimeFinalQaCompanyContactChecks
         // physical company/locked legal document; the old marker stays intact.
         const string freshRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812f-contact-redo-qa";
         const string lifecycleRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812g-company-lifecycle-qa";
+        // A separate fresh diagnostic fixture after the first lifecycle attempt
+        // rolled back. It cannot consume or replay the old G/F fixtures.
+        const string diagnosticRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812i-company-lifecycle-diagnostic-qa";
+        var diagnosticManifest=Path.Combine(diagnosticRoot,"approved-target.json");
+        bool diagnostic=Path.GetFullPath(manifestPath)==diagnosticManifest;
         var lifecycleManifest=Path.Combine(lifecycleRoot,"approved-target.json");
         var freshManifest=Path.Combine(freshRoot,"approved-target.json");
-        bool lifecycle=Path.GetFullPath(manifestPath)==lifecycleManifest;
+        bool lifecycle=diagnostic||Path.GetFullPath(manifestPath)==lifecycleManifest;
         bool fresh=lifecycle||Path.GetFullPath(manifestPath)==freshManifest;
-        var database=lifecycle?"GmcSmetaPilot_TxMeasure_20261228CompanyLifecycleG":fresh?"GmcSmetaPilot_TxMeasure_20261228ContactRedoF":"GmcSmetaPilot_Test_Dot_FinalQA_CompanyWrite_20261227A";
+        var database=diagnostic?"GmcSmetaPilot_TxMeasure_20261228CompanyLifecycleH":lifecycle?"GmcSmetaPilot_TxMeasure_20261228CompanyLifecycleG":fresh?"GmcSmetaPilot_TxMeasure_20261228ContactRedoF":"GmcSmetaPilot_Test_Dot_FinalQA_CompanyWrite_20261227A";
         var server=fresh?"WIN-03810OJ4GLM":"WIN-PJILKU9M5U1";
-        var deployment=lifecycle?"5a2b5e711ce44af2a6c1ea47dc7093a0":fresh?"1441866863fa406185163d479ad8cc43":"1c85d3ce80f1474bbf873a5e1dcd108f";
-        var databaseGuid=Guid.Parse(lifecycle?"124b5e5b-38a4-417a-a514-367c6243ad51":fresh?"f2fa3f66-dcf8-4b79-ab8c-00193d5081b9":"0107d0d8-27a5-4468-a1ff-92d2985ad5f9");
-        var epoch=Guid.Parse(lifecycle?"04262a81-36b6-436d-89ce-ca8dc95a5b4e":fresh?"5784d998-13e8-41d4-9ef7-a9e3bffa5d69":"748c8c39-d51f-4a58-9c03-2f6ec5f0850c");
+        var deployment=diagnostic?"ccdd0e5c136047b385036894acd004fe":lifecycle?"5a2b5e711ce44af2a6c1ea47dc7093a0":fresh?"1441866863fa406185163d479ad8cc43":"1c85d3ce80f1474bbf873a5e1dcd108f";
+        var databaseGuid=Guid.Parse(diagnostic?"a7e033e2-01a4-456e-8717-8cfd7967be37":lifecycle?"124b5e5b-38a4-417a-a514-367c6243ad51":fresh?"f2fa3f66-dcf8-4b79-ab8c-00193d5081b9":"0107d0d8-27a5-4468-a1ff-92d2985ad5f9");
+        var epoch=Guid.Parse(diagnostic?"fc8efde3-06fd-4b33-b095-9591f275a5fe":lifecycle?"04262a81-36b6-436d-89ce-ca8dc95a5b4e":fresh?"5784d998-13e8-41d4-9ef7-a9e3bffa5d69":"748c8c39-d51f-4a58-9c03-2f6ec5f0850c");
         var evidenceRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "GMC_S01_Dot_20261225");
-        var exactManifest=lifecycle?lifecycleManifest:fresh?freshManifest:Path.Combine(evidenceRoot,"finalQACompanyWriteA-target.json");
-        var exactInstall=lifecycle?lifecycleRoot:fresh?freshRoot:Path.Combine(evidenceRoot,"finalQACompanyWriteA-install");
-        var marker=lifecycle?Path.Combine(lifecycleRoot,"company-lifecycle-attempt.json"):fresh?Path.Combine(freshRoot,"contact-redo-attempt.json"):Path.Combine(evidenceRoot,"finalQACompanyWriteA-attempt.json");
+        var exactManifest=diagnostic?diagnosticManifest:lifecycle?lifecycleManifest:fresh?freshManifest:Path.Combine(evidenceRoot,"finalQACompanyWriteA-target.json");
+        var exactInstall=diagnostic?diagnosticRoot:lifecycle?lifecycleRoot:fresh?freshRoot:Path.Combine(evidenceRoot,"finalQACompanyWriteA-install");
+        var marker=diagnostic?Path.Combine(diagnosticRoot,"company-lifecycle-attempt.json"):lifecycle?Path.Combine(lifecycleRoot,"company-lifecycle-attempt.json"):fresh?Path.Combine(freshRoot,"contact-redo-attempt.json"):Path.Combine(evidenceRoot,"finalQACompanyWriteA-attempt.json");
         try
         {
             Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1" &&
@@ -73,7 +78,7 @@ internal static class RuntimeFinalQaCompanyContactChecks
                 lease.Documents.Single(d=>d.Id==DocumentId) is {ObjectId:ObjectId,Kind:"main",Locked:true,
                     CompanyId:CompanyId,BaseContractId:null,IsStage:false,StageRest:false,IsKpArchived:false,LegalIdentity.AgreementId:LegalId},
                 "pinned native signed legal owner differs");
-            return RunCore(lease,marker,fresh,lifecycle);
+            return RunCore(lease,marker,fresh,lifecycle,diagnostic);
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
     }
@@ -233,7 +238,7 @@ internal static class RuntimeFinalQaCompanyContactChecks
 
     // Only the exact coordinator-pinned, private, unused lease is supplied.
     // The marker is created before the first potential write; no retry.
-    private static int RunCore(SqlWorkspaceStartupAdmission.OwnedStartupLease lease,string markerPath,bool fresh,bool lifecycle)
+    private static int RunCore(SqlWorkspaceStartupAdmission.OwnedStartupLease lease,string markerPath,bool fresh,bool lifecycle,bool diagnostic)
     {
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         Application? app=null;MainWindow? shell=null;
@@ -285,7 +290,7 @@ internal static class RuntimeFinalQaCompanyContactChecks
                 ReferenceEquals(shell.FindName("MainMenuItem"),menu)&&
                 menu.Items.OfType<MenuItem>().Any(item=>ReferenceEquals(item,entry)),"actual company contact menu unavailable");
 
-            if(lifecycle)return RunLifecycleModal(shell,menu,entry,lease,markerPath,baseline,guard.ReportPath);
+            if(lifecycle)return RunLifecycleModal(shell,menu,entry,lease,markerPath,baseline,guard.ReportPath,diagnostic);
             var phase=0;CompanyWindow? owner=null;
             SqlWriteIntent? forward=null,inverse=null,redoIntent=null,restoreIntent=null;
             Guid session=Guid.Empty;
@@ -444,7 +449,7 @@ internal static class RuntimeFinalQaCompanyContactChecks
     // Existing create/metadata/delete typed routes only. The new company is a
     // generated unused QA row; never mutate either original used organization.
     private static int RunLifecycleModal(MainWindow shell,MenuItem menu,MenuItem entry,
-        SqlWorkspaceStartupAdmission.OwnedStartupLease lease,string marker,Frame baseline,string guardPath)
+        SqlWorkspaceStartupAdmission.OwnedStartupLease lease,string marker,Frame baseline,string guardPath,bool diagnostic)
     {
         Need(baseline.Companies.CreateEditable&&baseline.Companies.MetadataEditable&&baseline.Companies.DeleteEditable,
             "exact installed native lifecycle capabilities unavailable");
@@ -455,6 +460,34 @@ internal static class RuntimeFinalQaCompanyContactChecks
         SqlCompanyCreateCommand? creation=null;SqlCompanyMetadataCommand? metadata=null;SqlCompanyDeleteCommand? deletion=null;
         SqlServerWorkspaceNavigation.CompanyEntry? created=null,edited=null;
         Frame? final=null;
+        int createProbe=0,reporting=0;
+        EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> observe=(_,args)=>
+        {
+            if(Volatile.Read(ref createProbe)==0 || Interlocked.Exchange(ref reporting,1)!=0)return;
+            try
+            {
+                // Capture only the throw originating in this generated-company
+                // writer transaction. The test never retries or alters product
+                // exception handling, and never prints any row or SQL values.
+                var methods=new StackTrace(1,false).GetFrames().Select(f=>f.GetMethod()).Where(m=>m is not null).ToArray();
+                if(!methods.Any(m=>m!.DeclaringType==typeof(SqlCompanyCreateCommand)&&m.Name=="ApplyAndRecord"))return;
+                var ex=args.Exception;
+                if(ex is not (SqlException or System.Data.DBConcurrencyException or SqlWriteDependencyException or
+                    InvalidOperationException or InvalidDataException or ArgumentException or OverflowException))return;
+                var route=string.Join(">",methods.Where(m=>m!.DeclaringType?.Namespace=="GmcSmeta.Core.Db")
+                    .Select(m=>m!.DeclaringType!.Name+"."+m.Name).Take(12));
+                if(ex is SqlException sql)
+                    Console.Error.WriteLine($"FINAL_QA_COMPANY_CREATE_EXCEPTION type={ex.GetType().Name} sql_number={sql.Number} state={sql.State} class={sql.Class} route={route}");
+                else if(ex is System.Data.DBConcurrencyException or SqlWriteDependencyException or InvalidDataException)
+                    Console.Error.WriteLine($"FINAL_QA_COMPANY_CREATE_EXCEPTION type={ex.GetType().Name} route={route} detail={ex.Message.Replace('\r',' ').Replace('\n',' ')}");
+                else
+                    Console.Error.WriteLine($"FINAL_QA_COMPANY_CREATE_EXCEPTION type={ex.GetType().Name} route={route}");
+                Console.Error.Flush();
+            }
+            catch { /* Diagnostics cannot modify the product exception path. */ }
+            finally{Volatile.Write(ref reporting,0);}
+        };
+        if(diagnostic)AppDomain.CurrentDomain.FirstChanceException+=observe;
         using var watchdog=new System.Threading.Timer(_=>{
             Console.Error.WriteLine("FINAL_QA_COMPANY_LIFECYCLE timeout; never retry consumed fixture");
             Console.Error.Flush();Environment.Exit(1);
@@ -529,6 +562,25 @@ internal static class RuntimeFinalQaCompanyContactChecks
             {
                 Need(owner is null||ReferenceEquals(owner,dialog),"unexpected replacement company dialog");
                 owner=dialog;
+                // The normal owner may be held by its own refusal modal. Catch
+                // only the exact newly owned create-error popup before the busy
+                // gate, log its message, and terminate without replying/replay.
+                if(diagnostic&&phase==2)
+                {
+                    var errorWindows=Application.Current.Windows.OfType<Window>()
+                        .Where(w=>w.IsVisible&&ReferenceEquals(w.Owner,dialog)).ToArray();
+                    if(errorWindows.Length!=0)
+                    {
+                        Need(errorWindows.Length==1,"ambiguous generated-company popup");
+                        var error=errorWindows[0];
+                        Need(error.Title=="\u041a\u043e\u043d\u0442\u0430\u043a\u0442\u044b \u043e\u0440\u0433\u0430\u043d\u0438\u0437\u0430\u0446\u0438\u0438" ||
+                            error.Title=="\u041d\u043e\u0432\u0430\u044f \u043e\u0440\u0433\u0430\u043d\u0438\u0437\u0430\u0446\u0438\u044f",
+                            "unrecognized generated-company popup; no interaction");
+                        var texts=CostTabToolbarChecks.Walk<TextBlock>(error).Select(t=>t.Text).Take(4);
+                        Console.Error.WriteLine("FINAL_QA_COMPANY_CREATE_REFUSAL "+string.Join(" | ",texts));
+                        Console.Error.Flush();Environment.Exit(1);
+                    }
+                }
                 var cursor=F<SqlWriteFeedCursor?>(dialog,"_companiesCursor");
                 if(cursor is null||F<ReferenceWindowOperation>(dialog,"_operation").IsBusy||F<bool>(dialog,"_loading"))return;
                 Need(cursor.IsCompletedContinuationOf(baseline.Companies.Cursor) && F<object?>(dialog,"_pendingContact") is null,
@@ -564,14 +616,18 @@ internal static class RuntimeFinalQaCompanyContactChecks
                         var bytes=Encoding.UTF8.GetBytes($"session={session:D} epoch={epoch:D} generated-company-only");
                         file.Write(bytes);file.Flush(true);
                     }
-                    phase=2;Click(save);
+                    phase=2;
+                    if(diagnostic)Volatile.Write(ref createProbe,1);
+                    Click(save);
                     creation=Capture<SqlCompanyCreateCommand>(dialog,SqlCompanyCreateCommand.FixtureKind,"company_creation",1);
                     Need(creation.Intent.Changes[0].Expected.MatchesNative(null),"creation is not exact generated insert");
+                    Console.WriteLine($"FINAL_QA_COMPANY_LIFECYCLE_SUBMITTED phase=create operation={creation.Intent.OperationId:D}");Console.Out.Flush();
                     return;
                 }
                 Need(!F<bool>(dialog,"_dirty")&&!save.IsEnabled,"confirmed company lifecycle failed to settle clean");
                 if(phase==2)
                 {
+                    Volatile.Write(ref createProbe,0);
                     var receipt=ReadReceipt(cs,nonce,creation!.Intent,generated:true);
                     id=creation.DecodeConfirmedId(receipt.GeneratedIdentity,null);
                     Need(id>0&&baseline.Companies.Rows.All(c=>c.Id!=id),"generated company identity reused original");
@@ -638,7 +694,11 @@ internal static class RuntimeFinalQaCompanyContactChecks
         };
         timer.Start();
         try{entry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,entry));}
-        finally{timer.Stop();menu.IsSubmenuOpen=false;}
+        finally
+        {
+            timer.Stop();menu.IsSubmenuOpen=false;
+            if(diagnostic)AppDomain.CurrentDomain.FirstChanceException-=observe;
+        }
         Need(phase==6&&owner is not null&&final is not null&&!Application.Current.Windows.OfType<CompanyWindow>().Any(w=>w.Owner==shell),
             "actual company lifecycle/clean close incomplete");
         CheckNative(Native(cs,nonce,final!.Companies.Cursor),3,null);
