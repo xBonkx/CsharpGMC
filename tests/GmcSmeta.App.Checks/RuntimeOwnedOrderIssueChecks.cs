@@ -25,7 +25,7 @@ namespace GmcSmeta.App.Checks;
 // export from the user's normal folders. No product hooks or writer calls.
 internal static class RuntimeOwnedOrderIssueChecks
 {
-    private const string FixtureRoot=@"D:\GMC-S01-Dot-Cache-20261226\order-issue-ui-fixture-2812h";
+    private const string FixtureRoot=@"D:\GMC-S01-Dot-Cache-20261226\order-issue-ui-fixture-2812j";
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static void Need(bool condition,string why)
     {if(!condition)throw new InvalidOperationException("S01 OWNED ORDER UI: "+why);}
@@ -112,6 +112,16 @@ internal static class RuntimeOwnedOrderIssueChecks
                 using var cmd=new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME),database_guid,CONVERT(int,SERVERPROPERTY('IsLocalDB')) FROM sys.database_recovery_status WHERE database_id=DB_ID();",conn,tx);
                 using var r=cmd.ExecuteReader();Need(r.Read()&&r.GetString(0)==fixture.ServerIdentity&&r.GetGuid(1)==fixture.DatabaseGuid&&r.GetInt32(2)==1&&!r.Read(),"exact native database identity differs");r.Close();tx.Commit();
             }
+            // The common CreateApplication locates App.xaml under the source tree
+            // from AppContext.BaseDirectory. A canonical owned test install is
+            // outside that tree: stage a hash-verified copy of this exact build's
+            // source asset in its private directory, not in the user's profile.
+            var install=Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+            var xaml=Path.Combine(install,"src","GmcSmeta.App","App.xaml");
+            var expectedXamlHash=Environment.GetEnvironmentVariable("GMC_INPUT_ORDER_APP_XAML_SHA256");
+            Need(expectedXamlHash is {Length:64}&&expectedXamlHash.All(Uri.IsHexDigit)&&File.Exists(xaml)&&
+                DemoMode.IsUnredirectedProfilePath(install,xaml)&&FileHash(xaml).Equals(expectedXamlHash,StringComparison.OrdinalIgnoreCase),
+                "exact current App.xaml source must be staged inside the canonical owned test install before the attempt");
             var local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             var expectedProfile=Path.Combine(local,"GMC-Smeta-Demo","CSharp","owned-s01-profiles",nonce);
             Need(!Directory.Exists(expectedProfile)&&!File.Exists(expectedProfile)&&DemoMode.IsUnredirectedProfilePath(local,expectedProfile),"new private owned profile required; normal profile forbidden");
