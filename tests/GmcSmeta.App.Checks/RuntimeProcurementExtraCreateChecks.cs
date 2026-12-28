@@ -16,15 +16,16 @@ namespace GmcSmeta.App.Checks;
 // names, smaller ID is deliberately later in display order. One gesture only.
 internal static class RuntimeProcurementExtraCreateChecks
 {
-    sealed record Fixture(string Root,string Database,string Deployment,Guid DatabaseId,Guid Epoch,bool NewSection,long? SelectedPosition=null);
+    sealed record Fixture(string Root,string Database,string Deployment,Guid DatabaseId,Guid Epoch,bool NewSection,long? SelectedPosition=null,bool Stale=false);
     static readonly Fixture Existing=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-extra-create-fixture-2812v","GmcSmetaPilot_Test_Dot_ProcurementExtraCreate_20261228V","617b5e8f3d48417b9f188f8103dde18e",Guid.Parse("da3882b3-2888-46ce-803d-7849009cf013"),Guid.Parse("afa962a5-7847-497b-80c2-c993df1f7075"),false);
     static readonly Fixture New=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-extra-create-fixture-2812y","GmcSmetaPilot_Test_Dot_ProcurementExtraCreate_20261228Y","2f49f7cff6614b8eb5366e6462b85076",Guid.Parse("11969557-1eaf-44d1-974d-24efef6ad515"),Guid.Parse("e6e946e6-5791-4ae2-8435-52d05db24388"),true);
     static readonly Fixture Explicit=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-extra-create-fixture-2812z","GmcSmetaPilot_Test_Dot_ProcurementExtraCreate_20261228Z","76199d08be7a4479805e38b22c43e804",Guid.Parse("b39fc0fb-d81d-4283-b594-4d884180323f"),Guid.Parse("76b429d0-1f10-472a-a704-bb3d0638137d"),false,81363);
+    static readonly Fixture Stale=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-extra-create-fixture-2812aa","GmcSmetaPilot_Test_Dot_ProcurementExtraCreate_20261228AA","658ef68a3f704eee8568ef0d85126027",Guid.Parse("6056ee4b-0534-473c-8752-b9f5dcf47740"),Guid.Parse("b07b9af4-fd41-4424-b4ec-6e737745717b"),false,null,true);
     static Fixture FixtureForRun=Existing;
     static string Root=>FixtureForRun.Root;static string Database=>FixtureForRun.Database;static string Deployment=>FixtureForRun.Deployment;
     static Guid DatabaseId=>FixtureForRun.DatabaseId;static Guid Epoch=>FixtureForRun.Epoch;
     const int ObjectId=30021,DocumentId=40075,AgreementId=10013;const long Winner=52991,Peer=52992;
-    static string Name=>"QA bounded extra purchase "+(FixtureForRun.NewSection?"Y":FixtureForRun.SelectedPosition is not null?"Z":"V");const string Unit="pcs";
+    static string Name=>"QA bounded extra purchase "+(FixtureForRun.Stale?"AA":FixtureForRun.NewSection?"Y":FixtureForRun.SelectedPosition is not null?"Z":"V");const string Unit="pcs";
     const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     static void Need(bool condition,string message){if(!condition)throw new InvalidOperationException("OWNED_EXTRA_CREATE "+message);}
     static object? Member(object target,string key)=>target.GetType().GetField(key,Members)?.GetValue(target)??target.GetType().GetProperty(key,Members)?.GetValue(target);
@@ -47,7 +48,7 @@ internal static class RuntimeProcurementExtraCreateChecks
         using var conn=new SqlConnection(target.ConnectionString);conn.Open();target.RequireIdentity(conn);return cs;
     }
     sealed record Journal(Guid Operation,Guid Session,byte[] Hash,byte[] Receipt,byte[] Generated);
-    sealed record Native(string Original,SqlWriteValue[][] CreatedSystems,SqlWriteValue[][] Created,SqlWriteValue[][] Purchases,SqlWriteValue[][] Audit,Journal[] Journal);
+    sealed record Native(string Original,SqlWriteValue[][] SystemNames,SqlWriteValue[][] CreatedSystems,SqlWriteValue[][] Created,SqlWriteValue[][] Purchases,SqlWriteValue[][] Audit,Journal[] Journal);
     static Native Read(string cs)
     {
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,Deployment);using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
@@ -69,13 +70,14 @@ internal static class RuntimeProcurementExtraCreateChecks
                 works_start,works_end,customer_full,customer_address,cust_org,cust_post,cust_name,second_role,second_org,second_post,
                 second_name,work_title,archived,created_utc,CONVERT(varchar(16),row_version,2) FROM dbo.agreements WHERE object_id=@obj ORDER BY id;
             SELECT * FROM dbo.agreement_migration_links WHERE document_id=@doc ORDER BY document_id;
-            SELECT * FROM dbo.systems WHERE contract_id=@doc AND id<=52992 ORDER BY id;
+            SELECT id,contract_id,CASE WHEN @stale=1 AND id=52991 THEN N'' ELSE name END AS name,[order],parent_id,smr_amount,stage_sys_src,heading,source_num FROM dbo.systems WHERE contract_id=@doc AND id<=52992 ORDER BY id;
             SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc AND p.id<=81365 ORDER BY p.id;
             SELECT pr.* FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc AND p.id<=81365 ORDER BY pr.id;
             SELECT * FROM dbo.shipments WHERE object_id=@obj ORDER BY id;
             SELECT sl.* FROM dbo.shipment_lines sl JOIN dbo.positions p ON p.id=sl.position_id JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc ORDER BY sl.id;
             SELECT m.* FROM dbo.movements m JOIN dbo.positions p ON p.id=m.position_id JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc ORDER BY m.id;
             SELECT * FROM dbo.acts WHERE contract_id=@doc ORDER BY id;
+            SELECT id,name FROM dbo.systems WHERE contract_id=@doc AND id<=52992 ORDER BY id;
             SELECT id,contract_id,parent_id,name,[order],smr_amount,heading,source_num,stage_sys_src FROM dbo.systems WHERE contract_id=@doc AND id>52992 ORDER BY id;
             SELECT p.id,p.system_id,p.name,p.unit,p.qty,p.price,p.purchase_price,CONVERT(bit,p.out_of_kp),p.[order],p.parent_id,p.stage_src,p.catalog_item_id
               FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc AND p.id>81365 ORDER BY p.id;
@@ -84,14 +86,14 @@ internal static class RuntimeProcurementExtraCreateChecks
             SELECT id,entity,entity_id,action,details,contract_id,object_id FROM dbo.change_log WHERE contract_id=@doc ORDER BY id;
             SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,generated_identity FROM dbo.gmc_write_operations ORDER BY operation_id;
             """,conn,tx);
-        cmd.Parameters.Add("@obj",SqlDbType.BigInt).Value=ObjectId;cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=DocumentId;
+        cmd.Parameters.Add("@obj",SqlDbType.BigInt).Value=ObjectId;cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=DocumentId;cmd.Parameters.Add("@stale",SqlDbType.Bit).Value=FixtureForRun.Stale;
         using var r=cmd.ExecuteReader();SqlWriteValue[][] Rows(){var list=new List<SqlWriteValue[]>();while(r.Read())list.Add(Enumerable.Range(0,r.FieldCount).Select(j=>SqlWriteValue.From(r.IsDBNull(j)?null:r.GetValue(j))).ToArray());return list.ToArray();}
         var original=SqlWriteFingerprint.ComputeEvidence(w=>{for(var k=0;k<11;k++){var rows=Rows();w.Write(k);w.Write(rows.Length);foreach(var row in rows){w.Write(row.Length);foreach(var value in row)SqlWriteBinaryCodec.Scalar(w,value);}Need(r.NextResult(),"original result absent");}});
-        var createdSystems=Rows();Need(r.NextResult(),"created position result absent");var created=Rows();Need(r.NextResult(),"created procurement result absent");var purchases=Rows();Need(r.NextResult(),"audit result absent");var audit=Rows();Need(r.NextResult(),"journal absent");
-        var journal=new List<Journal>();while(r.Read()){Need(r.GetInt32(3)==SqlWriteReceiptCodec.Version&&r.GetByte(4)==1&&!r.IsDBNull(5)&&!r.IsDBNull(6),"exact confirmed generated receipt required");journal.Add(new(r.GetGuid(0),r.GetGuid(1),(byte[])r.GetValue(2),(byte[])r.GetValue(5),(byte[])r.GetValue(6)));}
-        Need(!r.NextResult(),"unexpected result");r.Close();tx.Commit();return new(original,createdSystems,created,purchases,audit,journal.ToArray());
+        var systemNames=Rows();Need(r.NextResult(),"created systems result absent");var createdSystems=Rows();Need(r.NextResult(),"created position result absent");var created=Rows();Need(r.NextResult(),"created procurement result absent");var purchases=Rows();Need(r.NextResult(),"audit result absent");var audit=Rows();Need(r.NextResult(),"journal absent");
+        var journal=new List<Journal>();while(r.Read()){Need(r.GetInt32(3)==SqlWriteReceiptCodec.Version&&r.GetByte(4)==1&&!r.IsDBNull(5)&&r.IsDBNull(6)==FixtureForRun.Stale,"exact confirmed receipt kind required");journal.Add(new(r.GetGuid(0),r.GetGuid(1),(byte[])r.GetValue(2),(byte[])r.GetValue(5),r.IsDBNull(6)?Array.Empty<byte>():(byte[])r.GetValue(6)));}
+        Need(!r.NextResult(),"unexpected result");r.Close();tx.Commit();return new(original,systemNames,createdSystems,created,purchases,audit,journal.ToArray());
     }
-    static void Fill(Window owner,Action activate)
+    static void Fill(Window owner,Action activate,Action? beforeSave=null)
     {
         bool accepted=false;Exception? failure=null;var before=Application.Current.Windows.Cast<Window>().ToHashSet();
         using var watchdog=new System.Threading.Timer(_=>{Console.Error.WriteLine("exact extra modal timeout; never retry");Environment.Exit(3);},null,TimeSpan.FromSeconds(35),Timeout.InfiniteTimeSpan);
@@ -99,7 +101,7 @@ internal static class RuntimeProcurementExtraCreateChecks
         timer.Tick+=(_,_)=>{var fresh=Application.Current.Windows.Cast<Window>().Where(w=>!before.Contains(w)&&w.IsLoaded&&w.IsVisible).ToArray();if(fresh.Length==0)return;
             try{Need(fresh.Length==1&&fresh[0] is ProcurementExtraDialog&&ReferenceEquals(fresh[0].Owner,owner)&&fresh[0].Title=="Добавить докупленное (вне КП)","unexpected modal, no answer");
                 var dialog=(ProcurementExtraDialog)fresh[0];Field<TextBox>(dialog,"_name").Text=Name;Field<TextBox>(dialog,"_unit").Text=Unit;Field<TextBox>(dialog,"_quantity").Text="2,5";Field<TextBox>(dialog,"_cost").Text="17,25";
-                timer.Stop();accepted=true;Click(CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Сохранить")));}
+                timer.Stop();beforeSave?.Invoke();Need(dialog.IsVisible&&ReferenceEquals(dialog.Owner,owner),"same own modal must still be held");accepted=true;Click(CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Сохранить")));}
             catch(Exception ex){failure=ex;timer.Stop();if(fresh.Length==1&&fresh[0] is ProcurementExtraDialog w&&ReferenceEquals(w.Owner,owner))w.DialogResult=false;else Environment.Exit(3);}};
         timer.Start();try{activate();}finally{timer.Stop();}if(failure is not null)throw new InvalidOperationException("actual extra dialog failed",failure);Need(accepted,"actual save not clicked");
     }
@@ -107,7 +109,7 @@ internal static class RuntimeProcurementExtraCreateChecks
     {
         Console.OutputEncoding=System.Text.Encoding.UTF8;Application? app=null;var profile=EstimateUiSettings.CheckProfileDirectory;
         try{
-            FixtureForRun=new[]{Existing,New,Explicit}.Single(f=>Path.GetFullPath(manifest)==Path.Combine(f.Root,"approved-target.json"));
+            FixtureForRun=new[]{Existing,New,Explicit,Stale}.Single(f=>Path.GetFullPath(manifest)==Path.Combine(f.Root,"approved-target.json"));
             var cs=ExactConnection(manifest);using var lease=Wait(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,Deployment,Epoch,default),"actual runtime admission");
             Need(lease.Cursor.ProtocolEpoch==Epoch&&lease.Documents.Any(d=>d.Id==DocumentId&&d.ObjectId==ObjectId&&d.Kind=="main"&&!d.Locked&&!d.IsStage&&!d.StageRest),"exact ordinary main owner absent");
             using var guard=SqlStrictMetaRevGuard.BeginOwned(cs,Deployment);var baseline=Read(cs);Need(baseline.CreatedSystems.Length==0&&baseline.Created.Length==0&&baseline.Purchases.Length==0&&baseline.Audit.Length==0&&baseline.Journal.Length==0,"fresh J0 required");
@@ -132,6 +134,33 @@ internal static class RuntimeProcurementExtraCreateChecks
             var more=CostTabToolbarChecks.Walk<Button>(pane).Single(b=>Equals(b.Content,"Ещё"));ContextMenu? menu=null;
             EventManager.RegisterClassHandler(typeof(ContextMenu),ContextMenu.OpenedEvent,new RoutedEventHandler((s,_)=>{if(s is ContextMenu m&&ReferenceEquals(m.PlacementTarget,more))menu=m;}),true);
             Click(more);Program.PumpUntil(()=>menu is {IsOpen:true},"actual procurement More menu");var add=menu!.Items.OfType<MenuItem>().Single(m=>Equals(m.Header,"Докупили (нет в смете)…"));Need(add.IsEnabled,"actual extra command disabled");
+            if(FixtureForRun.Stale)
+            {
+                // A genuinely independent peer, not a local field overwrite or
+                // raw DML. Capture the old native section before the user modal.
+                const string renamed="QA former default renamed by peer AA";
+                var original=Wait(SqlSectionRenameOriginal.CaptureOwnedSchema32Async(cs,Deployment,DocumentId,Winner),"exact peer section original");
+                var peerSession=Guid.NewGuid();var peer=SqlSectionRenameCommand.CreateOwnedSchema32(Deployment,original,Guid.NewGuid(),peerSession,renamed);
+                var prepared=SqlWriteExecutor.Prepare(peer.Intent,peer);var ownerSession=Field<Guid>(pane,"_scopedBuySession");Need(peerSession!=ownerSession&&original.Name=="Вне КП ","wrong peer or old exact default");
+                SqlWriteReceipt? peerReceipt=null;
+                Fill(window,()=>add.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,add)),()=>
+                {
+                    var result=Wait(Task.Run(()=>SqlWriteExecutor.ExecutePrepared(cs,prepared)),"independent peer rename while actual modal held");
+                    peerReceipt=SqlWriteReceipt.RequireConfirmed(peerSession,peer.Intent,result);
+                    Need(peerReceipt.Changes.Count==1&&peerReceipt.Changes[0].Target==new SqlWriteTarget(SqlWriteEntity.System,Winner,"name")&&peerReceipt.Changes[0].Before.Equals(SqlWriteValue.From("Вне КП "))&&peerReceipt.Changes[0].After.Equals(SqlWriteValue.From(renamed)),"peer rename receipt mismatch");
+                    Console.WriteLine($"OWNED_EXTRA_CREATE actual modal held; distinct peer rename confirmed receipt={peer.Intent.OperationId}");
+                });menu.IsOpen=false;
+                var footer=Named<TextBlock>(pane,"FooterText");
+                try{Program.PumpUntil(()=>!pane.HasPendingScopedBuyOutcome&&!Field<bool>(pane,"_batchBusy")&&(footer.Text=="Данные или выбор изменились. Повторите ввод."||footer.Text=="Создание не отправлено: Выбранный раздел изменился. Обновите закупки."||footer.Text=="Данные или выбор изменились. Создание не отправлено."),"actual stale extra Save refused");}
+                catch(TimeoutException){Console.Error.WriteLine($"OWNED_EXTRA_CREATE stale pending={pane.HasPendingScopedBuyOutcome} footer={footer.Text}");throw;}
+                var afterPeer=Read(cs);Need(peerReceipt is not null&&afterPeer.Original==baseline.Original&&afterPeer.CreatedSystems.Length==0&&afterPeer.Created.Length==0&&afterPeer.Purchases.Length==0&&afterPeer.Audit.Length==1&&afterPeer.Journal.Length==1,"stale save mutated business graph or produced extra receipt");
+                var peerJournal=afterPeer.Journal.Single();Need(peerJournal.Operation==peer.Intent.OperationId&&peerJournal.Session==peerSession&&peerJournal.Hash.SequenceEqual(Convert.FromHexString(peer.Intent.RequestFingerprint))&&peerJournal.Generated.Length==0&&SqlWriteReceiptCodec.Decode(peerJournal.Receipt,peer.Intent).Changes.SequenceEqual(peerReceipt!.Changes),"exact durable independent peer receipt mismatch");
+                var audit=afterPeer.Audit.Single();Need(audit[1].Equals(SqlWriteValue.From("system"))&&audit[2].Equals(SqlWriteValue.From(Winner))&&audit[3].Equals(SqlWriteValue.From("rename"))&&audit[4].Equals(SqlWriteValue.From($"«Вне КП » → «{renamed}»; op={peer.Intent.OperationId:N}"))&&audit[5].Equals(SqlWriteValue.From((long)DocumentId))&&audit[6].Equals(SqlWriteValue.From((long)ObjectId)),"native peer audit mismatch");
+                Need(baseline.SystemNames.Length==2&&baseline.SystemNames[0].SequenceEqual(new[]{SqlWriteValue.From(Winner),SqlWriteValue.From("Вне КП ")})&&afterPeer.SystemNames.Length==2&&afterPeer.SystemNames[0].SequenceEqual(new[]{SqlWriteValue.From(Winner),SqlWriteValue.From(renamed)})&&afterPeer.SystemNames[1].SequenceEqual(baseline.SystemNames[1]),"only intended peer section name may change");
+                var renewed=Basis().Cursor;window.Close();window=Open(renewed);pane=(ProcurementPane)Named<ContentControl>(window,"InlinePaneHost").Content;window.Show();Program.PumpUntil(Ready,"reopened authoritative new default");var terminalPeer=Read(cs);
+                Need(Basis().Snapshot.DefaultExtraSystemId==Peer&&Basis().Snapshot.Systems.Count==2&&terminalPeer.Original==afterPeer.Original&&terminalPeer.CreatedSystems.Length==0&&terminalPeer.Created.Length==0&&terminalPeer.Purchases.Length==0&&terminalPeer.SystemNames.Zip(afterPeer.SystemNames).All(pair=>pair.First.SequenceEqual(pair.Second))&&terminalPeer.Audit.Single().SequenceEqual(audit)&&terminalPeer.Journal.Single().Operation==peerJournal.Operation&&terminalPeer.Journal.Single().Receipt.SequenceEqual(peerJournal.Receipt)&&!File.Exists(guard.ReportPath),"fresh default/reopen or forbidden SQL mismatch");
+                Console.WriteLine($"PASS 643 actual WPF stale default modal Save refused; peer rename winner={Winner} now default={Peer}, only peer receipt={peerJournal.Operation} J0->1; no new system/position/procurement, exact graph/reopen meta.rev blocks=0");return 0;
+            }
             Fill(window,()=>add.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,add)));menu.IsOpen=false;
             var session=Field<Guid>(pane,"_scopedBuySession");SqlWritePreparedCommand? command=null;
             try{Program.PumpUntil(()=>{var pending=Member(pane,"_pendingScopedBuy");if(pending is not null)command=Field<SqlWritePreparedCommand>(pending,"Command");return Ready()&&Basis().ConfirmedExtraCreation is {PositionId:>0};},"actual extra creation confirmed/readback");}
