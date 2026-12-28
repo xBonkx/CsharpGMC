@@ -438,7 +438,8 @@ public partial class EstimateView
                 enabled.Contains(groupLabel.Command.Kind) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) && checkpoint.Window is {} groupLabelPage)
             {
                 if(traceRequiredNative)StartupTrace.Mark("p0_native_estimate_group_label_start");
-                if(ReadEstimateGroupLabel(conn,tx,nonce,_contractId,groupLabelFloor,groupLabelPage,cursor,groupLabel,literalSession,ct) is {} selected)
+                if(ReadEstimateGroupLabel(conn,tx,nonce,_contractId,groupLabelFloor,groupLabelPage,cursor,groupLabel,literalSession,ct) is {} selected &&
+                    (groupLabel.Cost is null || (addressedCost=PrepareAddressedCostLabelRead(groupLabel.Cost,selected,enabled,ct,conn,tx)) is not null))
                 {
                     companySparse=selected.Sparse;document=companySparse.Document;metadata=companySparse.Metadata;sparseCells=selected.Cells;
                     StartupTrace.Mark("p0_native_estimate_group_label_exact");

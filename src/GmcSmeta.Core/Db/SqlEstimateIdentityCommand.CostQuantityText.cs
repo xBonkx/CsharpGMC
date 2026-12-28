@@ -122,34 +122,42 @@ internal sealed partial class SqlEstimateIdentityCommand
         catch(System.IO.InvalidDataException){return null;}
     }
 
-    // A real ordinary KP Same-group gesture, not a set of synthetic scalar
+    // A real ordinary KP or Summary Same-group gesture, not a set of synthetic scalar
     // commands. The native source contains the complete cohort (including
     // unchanged spellings). Keep new/unbound merge, reclassification and area
     // changes on the authoritative full recovery route.
     internal IReadOnlyList<long>? CompanyFinancialGroupLabelIds(SqlEstimateIdentityOriginal source)
     {
-        if(!IsOrdinaryEstimateGroupText || previous is not null || !ReferenceEquals(original,source) ||
-            source.Owner.CompanyId is not >0 || groupKey is null ||
-            selected.Length>SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers ||
-            !source.Group(groupKey).SequenceEqual(selected) || Intent.Changes.Count!=selected.Length ||
+        if(previous is not null || !ReferenceEquals(original,source) || source.Owner.CompanyId is not >0 ||
+            !(IsOrdinaryEstimateGroupText || IsOrdinarySummaryGroupText) ||
+            selected.Length>SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers || Intent.Changes.Count!=selected.Length ||
             !Intent.Changes.Any(c=>!c.Expected.Equals(c.Desired)))return null;
-        string? targetKey=null;
+        // KP and Summary have deliberately different Same keys. Reuse each
+        // complete native selector, not a catalog key or a visible subset.
+        var members=IsSummaryGroupText?source.SummaryGroup(summaryGroupKey!.Value):source.Group(groupKey!);
+        if(!members.SequenceEqual(selected))return null;
+        SqlEstimateIdentityOriginal.Row? target=null;
         foreach(var id in selected)
         {
             if(!source.Rows.TryGetValue(id,out var row) || row!=before[id] || source.HasChildren(id) ||
                 row is not {Outside:false,Manual.Value:null} || SqlEstimateIdentityOriginal.Summary(row) ||
+                IsSummaryGroupText && !OrdinarySummaryGroupMetadata(row.Extra.Value as string) ||
                 EstimateStatistics.IsWorkName(row.Name.Value as string??""))return null;
             var next=after[id];
             if(EstimateStatistics.IsWorkName(next.Name.Value as string??"") ||
                 Area.AutoArea(row.Name.Value as string,row.Unit.Value as string).Value!=
                 Area.AutoArea(next.Name.Value as string,next.Unit.Value as string).Value ||
                 next!=(field=="name"?row with {Name=next.Name}:row with {Unit=next.Unit}))return null;
-            var key=EstimateGroups.Key(next.Name.Value as string,next.Unit.Value as string);
-            if(targetKey is not null && targetKey!=key)return null;
-            targetKey=key;
+            if(target is not null && (IsSummaryGroupText
+                ?MaterialsMerge.IdentityKey(target.Name.Value as string,target.Unit.Value as string)!=MaterialsMerge.IdentityKey(next.Name.Value as string,next.Unit.Value as string)
+                :EstimateGroups.Key(target.Name.Value as string,target.Unit.Value as string)!=EstimateGroups.Key(next.Name.Value as string,next.Unit.Value as string)))return null;
+            target??=next;
         }
-        return targetKey is not null && source.Group(targetKey).All(selectedIds.Contains)
-            ?Array.AsReadOnly(selected):null;
+        if(target is null)return null;
+        var targetMembers=IsSummaryGroupText
+            ?source.SummaryGroup(MaterialsMerge.IdentityKey(target.Name.Value as string,target.Unit.Value as string))
+            :source.Group(EstimateGroups.Key(target.Name.Value as string,target.Unit.Value as string));
+        return targetMembers.All(selectedIds.Contains)?Array.AsReadOnly(selected):null;
     }
 
     internal IReadOnlyList<SqlEstimateIdentityOriginal.Row>? CompanyFinancialGroupLabelsAfter(SqlEstimateIdentityOriginal source,

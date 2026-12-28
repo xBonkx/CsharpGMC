@@ -269,16 +269,25 @@ public partial class EstimateView
         var token = _summarySalePreviewOwner = new(new(rows.Length));
         bool Owns() => ReferenceEquals(_summarySalePreviewOwner, token) && visit == _summaryFeedVisit &&
             ReferenceEquals(source, SummaryGrid.ItemsSource);
-        foreach (var row in rows)
+        try
         {
-            var complete = begin(row);
-            if (!Owns()) // A synchronous binding callback may have replaced this publication.
+            foreach (var row in rows)
             {
-                complete(PendingCellOutcome.Rejected);
-                ClearSummarySalePreview(token);
-                return null;
+                var complete = begin(row);
+                if (!Owns()) // A synchronous binding callback may have replaced this publication.
+                {
+                    complete(PendingCellOutcome.Rejected);
+                    ClearSummarySalePreview(token);
+                    return null;
+                }
+                token.Cells.Add(complete);
             }
-            token.Cells.Add(complete);
+        }
+        catch
+        {
+            // Retire only the exact partial display, never a newer owner.
+            ClearSummarySalePreview(token);
+            throw;
         }
         return outcome =>
         {

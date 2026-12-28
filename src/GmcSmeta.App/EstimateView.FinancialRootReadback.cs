@@ -392,7 +392,7 @@ public partial class EstimateView
     }
 
     private sealed record EstimateGroupLabelRead(EstimateDocument Document,ScopedCells Cells,ScopedFinancialBasis Basis,
-        SqlEstimateIdentityOriginal Identity,SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt,long[] Members);
+        SqlEstimateIdentityOriginal Identity,SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt,long[] Members,AddressedCostRead? Cost=null);
 
     private EstimateGroupLabelRead? CaptureEstimateGroupLabelRead(ScopedFinancialBasis? prior,SqlWriteFeedCursor? floor,
         SqlEstimateIdentityOriginal? identity)
@@ -402,7 +402,7 @@ public partial class EstimateView
             _scopedCellReadbacks.Count!=0 || _scopedStageReadbacks.Count!=0 || _stageReadbackRequired ||
             !_saveAwaitingReadback || _scopedWritePending || _serverConflict || _saveError is not null || _scopedUnresolved is not null ||
             Volatile.Read(ref _pendingWrites)!=0 || ScopedQueuePending!=0 || ScopedQueueBlocked ||
-            _visibleEstimateMode!="estimate" || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not >0 ||
+            (command.IsSummaryGroupText?_visibleEstimateMode!="summary":_visibleEstimateMode!="estimate") || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not >0 ||
             _publishedEstimateRevision.Length==0 || _publishedEstimateRevision!=_serverRevision ||
             _estimate is not {Locked:false} document || _scopedCells is not {} cells || _financialRootPassive is not null ||
             floor is not {IsPartial:false} || !ReferenceEquals(floor,_scopedCursor) || !ReferenceEquals(floor,_scopedIdentityCursor) ||
@@ -415,25 +415,27 @@ public partial class EstimateView
             ack.Receipt.ClientSessionId!=_scopedSession || ack.Command.Intent.ClientSessionId!=_scopedSession ||
             ack.Receipt.OperationId!=ack.Command.Intent.OperationId || ack.Receipt.RequestFingerprint!=ack.Command.Intent.RequestFingerprint ||
             command.CompanyFinancialGroupLabelIds(identity) is not {Count:>=2 and <=SqlWriteQueueMode.MaxPendingCommands} ids)return null;
-        return new(document,cells,prior,identity,command,ack.Receipt,ids.ToArray());
+        var offer=new EstimateGroupLabelRead(document,cells,prior,identity,command,ack.Receipt,ids.ToArray());
+        if(!command.IsSummaryGroupText)return offer;
+        return CaptureSummaryGroupLabelCostRead(offer,floor) is {} cost?offer with {Cost=cost}:null;
     }
 
-    private static (CompanyScalarSparse Sparse,ScopedCells Cells)? ReadEstimateGroupLabel(SqlConnection conn,SqlTransaction tx,string nonce,int contract,
+    private static OwnFinancialRootLabelRead? ReadEstimateGroupLabel(SqlConnection conn,SqlTransaction tx,string nonce,int contract,
         SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,EstimateGroupLabelRead offer,Guid session,CancellationToken token)
     {
         try
         {
-            var prior=offer.Basis;var identity=offer.Identity;var ids=offer.Members;var own=offer.Receipt;
+            var prior=offer.Basis;var writer=offer.Cost?.Tab??prior;var identity=offer.Identity;var ids=offer.Members;var own=offer.Receipt;
             if(!ReferenceEquals(prior.Cursor,floor) || !ReferenceEquals(page.Cursor,cursor) || !cursor.IsCompletedContinuationOf(floor) ||
                 page.MoreInWindow || page.HasSilentJournalEntries || page.Notifications is not [var notice] ||
                 notice.OperationId!=own.OperationId || notice.ClientSessionId!=session || notice.RequestFingerprint!=own.RequestFingerprint ||
-                prior.FinancialRoots is not {} roots || identity.Nonce!=nonce || offer.Document.ContractId!=contract ||
+                prior.FinancialRoots is not {} roots || writer.FinancialRoots is not {} writerRoots || identity.Nonce!=nonce || offer.Document.ContractId!=contract ||
                 identity.Owner!=prior.Original.Identity || identity.Owner.ContractId!=contract)return null;
             var selected=ids.ToHashSet();
-            if(ReadFinancialRootNativePacket(conn,tx,contract,floor,offer.Document,identity,prior,roots,roots,ids,
-                offer.Cells.Numbers.Keys.Any(k=>selected.Contains(k.Id)&&IsFinancialPlanningField(k.Field)),"estimate_group_label",token) is not {} packet ||
-                SqlFinancialGraphCommand.ReadOwnFinancialRootIdentityLabels(conn,tx,prior.Original,roots,identity,
-                    [(offer.Command,own)],packet.Rows,packet.Operands,session,floor,page,cursor,token) is not {} native ||
+            if(ReadFinancialRootNativePacket(conn,tx,contract,floor,offer.Document,identity,prior,writerRoots,roots,ids,
+                offer.Cost is not null || offer.Cells.Numbers.Keys.Any(k=>selected.Contains(k.Id)&&IsFinancialPlanningField(k.Field)),"estimate_group_label",token) is not {} packet ||
+                SqlFinancialGraphCommand.ReadOwnFinancialRootIdentityLabels(conn,tx,writer.Original,writerRoots,identity,
+                    [(offer.Command,own)],packet.Rows,packet.Operands,session,floor,page,cursor,token,parentOriginal:prior.Original,parentSeries:roots) is not {} native ||
                 !native.Operations.SetEquals([own.OperationId]))return null;
             var structural=new Dictionary<SqlWriteTarget,SqlWriteValue>();
             foreach(var delta in own.Changes)
@@ -447,7 +449,8 @@ public partial class EstimateView
                 planningOperands:packet.Operands,openingFinancial:prior.Original,terminalFinancial:native.ParentOriginal);
             if(cells is null)return null;
             var terminal=new ScopedFinancialBasis(cursor,native.ParentOriginal){FinancialRoots=native.ParentRoots};
-            return (new(packet.Document,packet.Metadata,native.Identity,terminal,native.Operations,structural),cells);
+            return new(new(packet.Document,packet.Metadata,native.Identity,terminal,native.Operations,structural),cells,native,identity,
+                packet.Operands,new FinancialRootEffects(new(),new(),new(),new()),selected);
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException){return null;}
     }

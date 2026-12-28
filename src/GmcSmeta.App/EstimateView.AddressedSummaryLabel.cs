@@ -10,6 +10,30 @@ public partial class EstimateView
     private sealed record SummaryLabelProjection(IReadOnlyDictionary<long,CostSummaryRow> Rows,
         IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? Suppliers);
 
+    // The existing group-label writer is a single standalone atomic command,
+    // not an ordinary row burst. Keep the actual mounted Summary role and
+    // exact receipt attached to the same parent selected-label packet.
+    private AddressedCostRead? CaptureSummaryGroupLabelCostRead(EstimateGroupLabelRead offer,SqlWriteFeedCursor floor)
+    {
+        var tab=_scopedSummaryFinancial;var cursor=_scopedSummaryCursor;
+        if(!offer.Command.IsSummaryGroupText || _visibleEstimateMode!="summary" || _summaryMode!="same" ||
+            !ReferenceEquals(offer.Document,_estimate) || !ReferenceEquals(offer.Basis.Cursor,floor) ||
+            !ReferenceEquals(floor,_scopedCursor) || !ReferenceEquals(floor,_scopedIdentityCursor) ||
+            !ReferenceEquals(offer.Identity,_scopedEstimateIdentity) || !ReferenceEquals(floor,_scopedSummaryOwner) ||
+            cursor is not {IsPartial:false} || !ReferenceEquals(cursor,_summaryFeedBasis) || !cursor.IsSameCompletedCheckpoint(floor) ||
+            _summaryFeedObserved?.IsSameCompletedCheckpoint(floor)!=true || tab is not {Original.EstimateCells:false,FinancialRoots:{} roots} ||
+            !FinancialBasisCurrent(tab,cursor) || tab.Original.Identity!=offer.Identity.Owner ||
+            tab.Original.FixtureNonce!=offer.Identity.Nonce || tab.Original.Graph.HasOtherContract || tab.Original.SummaryLink is not null ||
+            _scopedFeedKinds is not {} kinds || _summaryFeedKinds?.SetEquals(kinds)!=true ||
+            offer.Members.Any(id=>!roots.Operands.TryGetValue(id,out var operand) || operand.ProcurementId is not null || operand.Fact.Value is not null))return null;
+        var nonce=_scopedReadNonce;var session=_scopedSession;var connection=_sqlConnectionString;var contract=_contractId;
+        bool Owner()=>!_detached && nonce==_scopedReadNonce && session==_scopedSession && connection==_sqlConnectionString &&
+            contract==_contractId && !_serverConflict && _scopedUnresolved is null;
+        var read=new CellReadback(offer.Document,offer.Cells,[(offer.Command,offer.Receipt)],
+            FinancialRootOriginal:tab.Original,FinancialNoteSeries:roots,FinancialIdentitySource:offer.Identity);
+        return CaptureAddressedSummaryRead(offer.Basis,read,floor,session,Owner,labelOnly:true);
+    }
+
     // Both pure labels and a disjoint label/numeric FIFO use the same actual
     // native receipt window and the same selected label projection. Money on
     // a different root cannot change a label's native preimage.
@@ -38,30 +62,41 @@ public partial class EstimateView
         foreach(var (adapter,receipt) in source.Readback.Writes.Where(w=>w.Adapter is SqlEstimateIdentityCommand))
         {
             token.ThrowIfCancellationRequested();
-            if(adapter is not SqlEstimateIdentityCommand command || receipt.Changes is not [var delta] ||
-                !ids.Contains(delta.Target.Id) || !verified.Source.Rows.TryGetValue(delta.Target.Id,out var identity) ||
-                !verified.Native.Identity.Rows.TryGetValue(delta.Target.Id,out var terminal) ||
-                !prior.Operands.TryGetValue(delta.Target.Id,out var operand) ||
-                !beforeRows.TryGetValue(delta.Target.Id,out var row) ||
-                row is not {Work:false,Kids:false,Fact:false,FactPrice:null,ComponentCost:0m,ProcurementIdentityKnown:true,
-                    NativeReadValues:{} sale,NativeCostValues:{SupplierKnown:true} costs,NativeComponents:{Complete:true,Count:0}} ||
-                row.SystemId!=identity.System || row.Name!=(identity.Name.Value as string??"") || row.Unit!=(identity.Unit.Value as string??"") ||
-                row.NativeProcurementId!=operand.ProcurementId || operand.Fact.Value is not null ||
-                !sale.MatchesSaleBefore("qty",identity.Quantity) || !sale.MatchesSaleBefore("price",operand.Sale.Price) ||
-                !sale.MatchesSaleDisplay(row.Qty,row.UPrice) || !costs.MatchesBefore("purchase_price",operand.Plan.Price) ||
-                !costs.MatchesBefore("cost_price",operand.Fact) || operand.WorkCost is not {} workCost || operand.WorkSell is not {} workSell ||
-                !costs.MatchesBefore("work_cost",workCost) || !costs.MatchesBefore("work_sell",workSell) ||
+            if(adapter is not SqlEstimateIdentityCommand command ||
+                (command.IsSummaryGroupText ? source.Readback.Writes.Length!=1 || verified.Effects.Last.Count!=0 ||
+                    receipt.Changes.Count!=ids.Count || receipt.Changes.Count<2 || !ids.SetEquals(receipt.Changes.Select(c=>c.Target.Id)) :
+                    receipt.Changes.Count!=1) ||
                 SqlServerCostSummary.PreparedSummaryTextRows(baseline,command.Intent.Changes,command,token:token) is not {} renamed ||
-                renamed.Count!=1 || !renamed.TryGetValue(row.Id,out var projected) || projected.Work!=row.Work ||
-                projected.Name!=(terminal.Name.Value as string??"") || projected.Unit!=(terminal.Unit.Value as string??"") ||
-                !rows.TryAdd(row.Id,projected.RetainNativeSaleInputs(row)))return null;
-            if(suppliers?.TryGetValue(row.Id,out var supplier)==true)
+                renamed.Count!=receipt.Changes.Count)return null;
+            // Exactly one projector call for the whole native group, not one
+            // full Summary selection for every member of that same command.
+            foreach(var delta in receipt.Changes)
             {
-                if(!supplier.MatchesPublishedRow(row) || supplier.ObjectId!=verified.Source.Owner.ObjectId ||
-                    !identity.Name.MatchesNative(supplier.PositionName) || !identity.Unit.MatchesNative(supplier.Unit) ||
-                    !identity.Catalog.MatchesNative(supplier.CatalogId) || supplier.Form!=verified.Source.Owner.Form)return null;
-                suppliers[row.Id]=supplier with {PositionName=(string?)terminal.Name.Value,Unit=(string?)terminal.Unit.Value,
-                    CatalogId=(long?)terminal.Catalog.Value};
+                token.ThrowIfCancellationRequested();
+                if(delta.Target is not {Entity:SqlWriteEntity.Position,Field:"name" or "unit"} ||
+                    !ids.Contains(delta.Target.Id) || !verified.Source.Rows.TryGetValue(delta.Target.Id,out var identity) ||
+                    !verified.Native.Identity.Rows.TryGetValue(delta.Target.Id,out var terminal) ||
+                    !prior.Operands.TryGetValue(delta.Target.Id,out var operand) ||
+                    !beforeRows.TryGetValue(delta.Target.Id,out var row) ||
+                    row is not {Work:false,Kids:false,Fact:false,FactPrice:null,ComponentCost:0m,ProcurementIdentityKnown:true,
+                        NativeReadValues:{} sale,NativeCostValues:{SupplierKnown:true} costs,NativeComponents:{Complete:true,Count:0}} ||
+                    row.SystemId!=identity.System || row.Name!=(identity.Name.Value as string??"") || row.Unit!=(identity.Unit.Value as string??"") ||
+                    row.NativeProcurementId!=operand.ProcurementId || operand.Fact.Value is not null ||
+                    !sale.MatchesSaleBefore("qty",identity.Quantity) || !sale.MatchesSaleBefore("price",operand.Sale.Price) ||
+                    !sale.MatchesSaleDisplay(row.Qty,row.UPrice) || !costs.MatchesBefore("purchase_price",operand.Plan.Price) ||
+                    !costs.MatchesBefore("cost_price",operand.Fact) || operand.WorkCost is not {} workCost || operand.WorkSell is not {} workSell ||
+                    !costs.MatchesBefore("work_cost",workCost) || !costs.MatchesBefore("work_sell",workSell) ||
+                    !renamed.TryGetValue(row.Id,out var projected) || projected.Work!=row.Work ||
+                    projected.Name!=(terminal.Name.Value as string??"") || projected.Unit!=(terminal.Unit.Value as string??"") ||
+                    !rows.TryAdd(row.Id,projected.RetainNativeSaleInputs(row)))return null;
+                if(suppliers?.TryGetValue(row.Id,out var supplier)==true)
+                {
+                    if(!supplier.MatchesPublishedRow(row) || supplier.ObjectId!=verified.Source.Owner.ObjectId ||
+                        !identity.Name.MatchesNative(supplier.PositionName) || !identity.Unit.MatchesNative(supplier.Unit) ||
+                        !identity.Catalog.MatchesNative(supplier.CatalogId) || supplier.Form!=verified.Source.Owner.Form)return null;
+                    suppliers[row.Id]=supplier with {PositionName=(string?)terminal.Name.Value,Unit=(string?)terminal.Unit.Value,
+                        CatalogId=(long?)terminal.Catalog.Value};
+                }
             }
         }
         if(!ids.SetEquals(rows.Keys))return null;

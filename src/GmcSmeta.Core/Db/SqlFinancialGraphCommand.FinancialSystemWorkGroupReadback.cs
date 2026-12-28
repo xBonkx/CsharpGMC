@@ -4,7 +4,7 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlFinancialGraphCommand
 {
-    // The existing complete System Work commands, not material prices or a
+    // The existing complete System/Same Work commands, not material prices or a
     // fabricated series of individual receipts. Reuse exact native group
     // selectors and work-range decoders inside the same selected Snapshot.
     internal static FinancialIdentityLabelsRead? ReadOwnFinancialSystemWorkGroups(SqlConnection conn,SqlTransaction tx,
@@ -71,8 +71,11 @@ internal sealed partial class SqlFinancialGraphCommand
                     if(!AddressedFinancialRoot.MatchesSystemWorkGroupGraph(displayed with{Graph=graph},opening,prior.Outside is null) ||
                         !AddressedFinancialRoot.MatchesSystemWorkGroupGraph(displayed with{Graph=next},actual,prior.Outside is null))return Refused(phase);
                     var raw=actual.Plan.Formulas;
+                    var identity=actual.Sale.Identity.WithNumericOwner(source.Owner);
                     if(!effects.TryAdd(id,(delta,new(new(SqlWriteEntity.Position,id,"formulas"),raw,raw))) ||
-                        !native.TryAdd((id,field),new(actual.Sale.Identity.WithNumericOwner(source.Owner),command.Field,work,SqlWriteValue.From(null))))return Refused("members");
+                        !native.TryAdd((id,field),new(identity,command.Field,work,SqlWriteValue.From(null))) ||
+                        command.HasMarkupCostDependency && !native.TryAdd((id,"work_cost"),
+                            new(identity,SqlPositionNumericField.WorkCost,actual.WorkCost,SqlWriteValue.From(null))))return Refused("members");
                     if(!series.Operands.ContainsKey(id) || !parentSeries.Operands.ContainsKey(id))openingOnly.Add(id,opening);
                     graph=next;
                 }

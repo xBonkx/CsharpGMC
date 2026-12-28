@@ -175,7 +175,7 @@ public partial class EstimateView
 
     private static bool CompanySystemWorkWindow(CellReadback read) =>
         read.Writes.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands &&
-        read.Writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsCompanySystemWorkSparseReadback:true}) &&
+        read.Writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand) &&
         SqlPurchasePriceKeyCommand.IndependentCompanySystemWorkSparseGroups(read.Writes.Select(w=>(SqlPurchasePriceKeyCommand)w.Adapter)) is not null;
 
     private static bool MaterialGroupRootAdapter(ISqlWriteAdapter adapter,SqlWriteReceipt receipt,

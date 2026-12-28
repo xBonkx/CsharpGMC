@@ -100,7 +100,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     {
         long? assigned=null;
         string? nativeKey=null;
-        using(StartupTrace.LiveMeasure("s01_sql_kp_group_label_catalog"))
+        using(StartupTrace.LiveMeasure(IsSummaryGroupText?"s01_sql_summary_group_label_catalog":"s01_sql_kp_group_label_catalog"))
         if(edits[0].CatalogKey is {} key)
         {
             // Exactly the existing normalized unique-key resolver and held
@@ -110,7 +110,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 first.Unit.Value as string??"",owned:true,resolvedKeys:catalogKeys);
             nativeKey=catalogKeys[assigned.Value].Value as string??throw new InvalidDataException("Missing actual catalog key.");
         }
-        using(StartupTrace.LiveMeasure("s01_sql_kp_group_label_batch"))
+        using(StartupTrace.LiveMeasure(IsSummaryGroupText?"s01_sql_summary_group_label_batch":"s01_sql_kp_group_label_batch"))
         {
             // One UPDATE and one audit INSERT per changed position, in the
             // original selected order. No set-based trigger change, per-row
@@ -650,13 +650,22 @@ internal sealed partial class SqlEstimateIdentityCommand
     // A group inverse drops the original Same selector, but retains the
     // exact selected IDs and protected prior operation from CreateInverse.
     // Only the ordinary physical KP name/unit gesture owns this recovery.
-    private bool IsOrdinaryEstimateGroupText => original.EstimateCells && !IsSummaryGroupText && !IsCostTabRootText &&
+    private bool OrdinaryGroupTextShape => original.EstimateCells && !IsCostTabRootText &&
         this.field is ("name" or "unit") && selected.Length>1 && Intent.AtomicGroupId is not null &&
-        (groupKey is not null && previous is null || groupKey is null && previous is not null) &&
         original.Owner is {Schema32Fixture:true,Kind:"kp",Form:"" or "kp",Locked:false,CompanyId:null or >0,
             AgreementId:null,BaseContractId:null,StageOf:null,AnnexNumber:""} &&
         before.Count==selected.Length && after.Count==selected.Length &&
         before.Values.All(r=>r is {Parent:null,StageSource:null,SourceOwner:null,Outside:not true});
+
+    private bool IsOrdinaryEstimateGroupText => OrdinaryGroupTextShape && !IsSummaryGroupText &&
+        (groupKey is not null && previous is null || groupKey is null && previous is not null);
+
+    // The existing Summary family/draft/stage writer owns those separate
+    // native witnesses. Only its actual forward independent leaf command
+    // may share the bounded ordinary KP DML and retained label projection.
+    private bool IsOrdinarySummaryGroupText => OrdinaryGroupTextShape && IsSummaryGroupText &&
+        groupKey is null && summaryGroupKey is not null && previous is null &&
+        summaryGroupDraft is null && summaryGroupFamilies is {Count:0};
 
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(SqlConnection conn, SqlTransaction tx,
         long contract, CancellationToken token)

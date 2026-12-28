@@ -56,8 +56,33 @@ public partial class EstimateView
     }
 
     private static Action<PendingCellOutcome>? BeginEnteredSummaryGroupMarkup(ScopedSummaryInlineEdit edit,string input) =>
-        SummaryMarkupInput.Parse(input) is decimal percent
-            ? edit.Row.BeginSalePricePreview(edit.Row.WorkSellText,"w_usell",markup:NumberText.QtyText(percent)) : null;
+        SummaryMarkupInput.Parse(input) is decimal percent ? BeginEnteredSummaryMarkup(edit.Row,percent) : null;
+
+    private static Action<PendingCellOutcome> BeginEnteredSummaryMarkup(SummaryRow row,decimal percent,string? sell=null) =>
+        row.BeginSalePricePreview(sell??row.WorkSellText,"w_usell",markup:NumberText.QtyText(percent));
+
+    // Only the already captured ordinary physical pair can show a derived
+    // rate before preparation. No supplier, document scan or new arithmetic.
+    private static string? OpenedSummaryMarkupSell(ScopedSummaryInlineEdit edit,SummaryRateInput? plan,decimal percent)
+    {
+        if(plan is not {Mode:"kp",Kind:"pos",Column:"markup",MemberIds:[var id]} ||
+            edit.Row is not {Kind:"pos",IsTransport:false,MemberIds:[var displayed]} row || displayed!=id || row.PositionId!=id ||
+            !plan.Originals.Numbers.TryGetValue((id,"work_sell"),out var sell) ||
+            !plan.Originals.Numbers.TryGetValue((id,"work_cost"),out var cost) ||
+            sell.Field!=SqlPositionNumericField.WorkSell || cost.Field!=SqlPositionNumericField.WorkCost ||
+            !SqlPlainPositionRead.SameIdentity(sell.Identity,cost.Identity))return null;
+        try
+        {
+            static decimal? Rate(SqlWriteValue value)=>value.Value is double raw ? Money.FromDouble(raw):null;
+            if(sell.Value.Value is not (null or double) || cost.Value.Value is not (null or double) ||
+                row.MarkupUnitCost!=Rate(cost.Value) || row.WorkCostRaw!=SummaryMoneyDisplay.Unit(Rate(cost.Value),false,false).Raw ||
+                row.WorkSellRaw!=SummaryMoneyDisplay.Unit(Rate(sell.Value),false,false).Raw)return null;
+            var desired=SqlPositionNumericPolicy.PrepareMarkup(sell.Value,cost.Value,percent);
+            return SummaryMoneyDisplay.Unit(Rate(desired),false,false).Text;
+        }
+        catch(Exception ex) when(ex is ArgumentException or OverflowException or FormatException or InvalidOperationException)
+        {return null;} // Optional entered preview must not veto the actual native writer.
+    }
 
     private static bool ExplicitSummaryMarkupRows(IEnumerable<SummaryRow> rows)=>rows.All(row=>
         row.Kind=="pos" && row.MemberIds is [var id] && id==row.PositionId);
@@ -117,44 +142,16 @@ public partial class EstimateView
         var recovery = _cellRecovery.Begin(edit.MemberIds, "markup", input, edit.RecoveryLabel);
         bool Current() => session == _scopedSession && selectionCurrent?.Invoke() != false &&
             ScopedSummaryInlineAdmissionCurrent(edit);
-        Action<PendingCellOutcome>? entered = null;
-        IReadOnlyDictionary<long, CostSummaryRow>? money = null;
         var handedOff = false;
         try
         {
             if (!Current() || !IsScopedSummarySupplierMarkup(edit.Row, edit.Field) ||
-                edit.Data is not { } data || edit.Selector.SupplierGroup is not { Length: > 0 })
+                edit.Data is null || edit.Selector.SupplierGroup is not { Length: > 0 })
                 throw new SqlWriteDependencyException("Недоступен точный состав группы поставщика для наценки.");
             var plan = SummaryRatePlan(edit);
-            var lookup = SummaryDisplayLookup(data);
             var percent = SummaryMarkupInput.Parse(input) ?? throw new ArgumentException("Недопустимая наценка.");
-            // Same native supplier selector and immutable snapshot for either entry
-            // point. Neither command preparation nor monetary projection reads WPF.
-            await RunScopedPalettePreparationAsync(() =>
-            {
-                var prepared=PrepareScopedSummaryRateCommand(plan,input,session);
-                try { money = SqlServerCostSummary.PreparedMoneyRows(lookup, plan.MemberIds, prepared.Intent.Changes); }
-                catch (Exception ex)
-                {
-                    // Projection is optional. Its failure must not veto an exact
-                    // native write or fall back to doing the same work on the UI.
-                    System.Diagnostics.Trace.WriteLine(ex);
-                    money = new Dictionary<long, CostSummaryRow>();
-                }
-                return prepared;
-            }, Current, prepared =>
-            {
-                // Only the admitted intent may display derived prices or survive
-                // preparation. Do not retain provisional text on unknown COMMIT.
-                NotifyPendingCellOutcome(entered, PendingCellOutcome.Rejected);
-                entered = null;
-                handedOff = true; // the existing writer owns recovery from here
-                return SubmitPreparedSummaryMarkupAsync(prepared, edit.MemberIds, edit.RecoveryLabel,
-                    input, Current, edit.Row, preparedMoney: money);
-            }, progress: null,
-                beforePreparation: () => entered = BeginSummaryDisplay([edit.Row],
-                    row => row.BeginSalePricePreview(row.WorkSellText, "w_usell", markup: NumberText.QtyText(percent)),
-                    Current));
+            await PrepareAndSubmitSummaryMarkupAsync(edit,input,percent,edit.RecoveryLabel,Current,
+                ()=>PrepareScopedSummaryRateCommand(plan,input,session),()=>handedOff=true,plan);
         }
         catch (Exception ex)
         {
@@ -166,38 +163,108 @@ public partial class EstimateView
             }
             if (Current()) SetStatus(ex.Message, true);
         }
-        finally { NotifyPendingCellOutcome(entered, PendingCellOutcome.Rejected); }
     }
 
-    private Task SubmitPreparedSummaryMarkupAsync(ScopedSummaryInlineEdit edit, SqlWritePreparedCommand prepared,
-        string input, Func<bool> current) =>
-        SubmitPreparedSummaryMarkupAsync(prepared, edit.MemberIds, edit.Row.Name, input, current, edit.Row);
+    // Both inline routes use one exact native preparation and the same
+    // admitted display/finalization. Only their existing selector differs.
+    private async Task PrepareAndSubmitSummaryMarkupAsync(ScopedSummaryInlineEdit edit,string input,decimal percent,
+        string caption,Func<bool> current,Func<SqlWritePreparedCommand> prepare,Action handedOff,SummaryRateInput? plan)
+    {
+        var ids=edit.MemberIds.ToArray();
+        CostSummaryData? lookup=null;
+        string? enteredSell=null;
+        try
+        {
+            lookup=edit.Data is {} data?SummaryDisplayLookup(data):null;
+            enteredSell=OpenedSummaryMarkupSell(edit,plan,percent);
+        }
+        catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);} // Optional display setup cannot veto the write.
+        Action<PendingCellOutcome>? entered=null;
+        SummaryMarkupDisplayFrame? display=null;
+        void RetireEntered()
+        {
+            NotifyPendingCellOutcome(entered,PendingCellOutcome.Rejected);
+            entered=null;
+        }
+        try
+        {
+            await RunScopedPalettePreparationAsync(()=>
+            {
+                var prepared=prepare();
+                display=PrepareSummaryMarkupDisplay(prepared,ids,lookup);
+                return prepared;
+            },current,prepared=>
+            {
+                // Keep the entered token until the actual prepared display
+                // replaces it at FIFO admission; rejected preparation clears it.
+                handedOff();
+                return SubmitPreparedSummaryMarkupAsync(prepared,ids,caption,input,current,edit.Row,
+                    preparedDisplay:display,retireEntered:RetireEntered);
+            },progress:null,beforePreparation:()=>
+            {
+                try { entered=BeginSummaryDisplay([edit.Row],row=>BeginEnteredSummaryMarkup(row,percent,enteredSell),current); }
+                catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
+            });
+        }
+        finally {RetireEntered();}
+    }
+
+    private sealed record SummaryMarkupDisplayFrame(SqlWritePreparedCommand Writer,IReadOnlyDictionary<long,decimal?> Prices,
+        IReadOnlyDictionary<long,CostSummaryRow> Money);
+
+    private static SummaryMarkupDisplayFrame PrepareSummaryMarkupDisplay(SqlWritePreparedCommand prepared,long[] ids,CostSummaryData? data)
+    {
+        var prices=new Dictionary<long,decimal?>();
+        IReadOnlyDictionary<long,CostSummaryRow> money=new Dictionary<long,CostSummaryRow>();
+        try
+        {
+            bool graph=prepared.Adapter is SqlFinancialGraphCommand;
+            var selected=ids.ToHashSet();
+            // The graph omits native no-op members. A partial actual postimage
+            // may paint an independent selected leaf, never an incomplete group.
+            var rateIds=graph?prepared.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position &&
+                c.Target.Field=="work_sell" && selected.Contains(c.Target.Id)).Select(c=>c.Target.Id).ToArray():ids;
+            var rates=EstimateGroups.PreparedRates(rateIds,"work_sell",prepared.Intent.Changes,financialGraph:graph);
+            if(rates is null)return new(prepared,prices,money);
+            prices=new(rates.Rates);
+            if(data is not null)money=SqlServerCostSummary.PreparedMoneyRows(data,ids,prepared.Intent.Changes);
+        }
+        catch(Exception ex)
+        {
+            // An optional projection cannot veto a valid command or trigger
+            // the same expensive work again on the Dispatcher.
+            System.Diagnostics.Trace.WriteLine(ex);
+        }
+        return new(prepared,prices,money);
+    }
 
     private Task SubmitPreparedSummaryMarkupAsync(SqlWritePreparedCommand prepared, long[] ids, string caption,
         string input, Func<bool> current, SummaryRow? hit = null, Func<bool>? displayCurrent = null,
-        IReadOnlyDictionary<long, CostSummaryRow>? preparedMoney = null)
+        SummaryMarkupDisplayFrame? preparedDisplay = null,Action? retireEntered=null)
     {
         Action<PendingCellOutcome>? pending = null;
         return SubmitScopedCellAsync(prepared, ids, caption, "markup", input, ownerBeforeAdmission: current,
             cellOutcome: outcome => NotifyPendingCellOutcome(pending, outcome), displayAccepted: () =>
             {
-                if (!current()) return;
-                if (displayCurrent?.Invoke() == false) return;
-                var members = ids.ToHashSet();
-                var prices = prepared.Intent.Changes.Where(c => c.Target.Entity == SqlWriteEntity.Position &&
-                    c.Target.Field == "work_sell" && members.Contains(c.Target.Id) && c.Desired.Value is null or double)
-                    .ToDictionary(c => c.Target.Id, c => c.Desired.Value is double value ? Money.FromDouble(value) : (decimal?)null);
-                if (prices.Count == 0) return;
-                var money = preparedMoney ?? (_costSummaryData is { } data
-                    ? SqlServerCostSummary.PreparedMoneyRows(SummaryDisplayLookup(data), ids, prepared.Intent.Changes) : null);
-                IEnumerable<SummaryRow> candidates = hit is { Kind: "pos" } ? [hit] : SummaryGrid.Items.OfType<SummaryRow>();
-                var labels = new Dictionary<SummaryRow, (string Sell, string? Markup)>(ReferenceEqualityComparer.Instance);
-                foreach (var row in candidates)
-                    if (PreparedSummaryMarkupLabel(row, prices) is { } label) labels[row] = label;
-                pending = BeginSummaryDisplay(labels.Keys.ToArray(), row =>
-                    row.BeginSalePricePreview(labels[row].Sell, "w_usell", labels[row].Markup, marked: false, money: SummaryMoneyForDisplay(row, money, prepared)),
-                    () => current() && displayCurrent?.Invoke() != false);
-                pending = WithSummaryAggregate(pending, prepared, money);
+                try
+                {
+                    if (!current() || displayCurrent?.Invoke() == false) return;
+                    // The older bulk caller can still supply its direct command.
+                    // Inline preparation always supplies its actual frame.
+                    var display=preparedDisplay ?? PrepareSummaryMarkupDisplay(prepared,ids,
+                        _costSummaryData is {} data?SummaryDisplayLookup(data):null);
+                    if(!ReferenceEquals(display.Writer,prepared) || display.Prices.Count==0)return;
+                    IEnumerable<SummaryRow> candidates = hit is { Kind: "pos" } or {Kind:"system",CollapseMark:"▸"} ? [hit] : SummaryGrid.Items.OfType<SummaryRow>();
+                    var labels = new Dictionary<SummaryRow, (string Sell, string? Markup)>(ReferenceEqualityComparer.Instance);
+                    foreach (var row in candidates)
+                        if (PreparedSummaryMarkupLabel(row, display.Prices) is { } label) labels[row] = label;
+                    pending = BeginSummaryDisplay(labels.Keys.ToArray(), row =>
+                        row.BeginSalePricePreview(labels[row].Sell, "w_usell", labels[row].Markup, marked: false,
+                            money: SummaryMoneyForDisplay(row, display.Money, prepared)),
+                        () => current() && displayCurrent?.Invoke() != false);
+                    pending = WithSummaryAggregate(pending, prepared, display.Money);
+                }
+                finally{retireEntered?.Invoke();}
             });
     }
 

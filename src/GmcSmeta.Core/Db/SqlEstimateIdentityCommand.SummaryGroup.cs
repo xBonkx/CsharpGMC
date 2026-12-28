@@ -36,9 +36,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                     !SqlEstimateIdentityOriginal.Summary(root)) ||
             !OrdinarySummaryGroupMetadata(original.Rows[id].Extra.Value as string))) return false;
         var key = MaterialsMerge.IdentityKey(name, unit);
-        if (!original.Rows.Values.Where(row => row.Parent is null && row.Outside != true &&
-            MaterialsMerge.IdentityKey(row.Name.Value as string,row.Unit.Value as string) == key)
-            .Select(row => row.Id).Order().SequenceEqual(ids)) return false;
+        if (!original.SummaryGroup(key).SequenceEqual(ids)) return false;
         var displayed = data!.Rows.Where(row => MaterialsMerge.IdentityKey(row.Name,row.Unit) == key).OrderBy(row => row.Id).ToArray();
         if(!displayed.Select(row => row.Id).SequenceEqual(ids))return false;
         var complexSize=0;

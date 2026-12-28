@@ -1,5 +1,6 @@
 using System.Windows;
 using RootInput = GmcSmeta.Core.Db.SqlEstimateIdentityCommand.IndependentRootInput;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -73,25 +74,37 @@ public partial class EstimateView
             ? native : null;
     }
 
+    // The optional legal card is a LEFT JOIN to the agreement's company,
+    // not the contract's company. Reuse the ordinary-company metadata proof
+    // used by Materials; the exact native owner below already guards c.company_id.
+    private static bool SummaryGroupIdentityMetadata(DocRow doc) =>
+        doc.CompanyId is >0 && !doc.IsStage ? CompanyMaterialsLegalMetadataMatches(doc) :
+        doc.LegalIdentity is {AgreementId:null} legal && legal.CompanyId==doc.CompanyId;
+
     private SqlEstimateIdentityOriginal? SummaryGroupIdentity(SummaryRow row,string field)
     {
         // A filter can hide unrelated groups, but must never hide a member
         // of the edited group. The shared native writer below proves exact
         // full-key membership against both original SQL and full Summary data.
-        if (_summaryMode != "same" || _doc is not {Kind:"kp",Locked:false,StageRest:false,IsKpArchived:false,
-                BaseContractId:null,CompanyId:null or >0,LegalIdentity:{AgreementId:null}} || _doc.LegalIdentity.CompanyId!=_doc.CompanyId ||
-            row is not { Kind: "pos", IsMerged: true, PositionId: 0, IsTransport: false, SupplierGroupKey: null } || _estimate is not { Locked: false } ||
-            _scopedCursor is not { IsPartial: false } owner || _scopedSummaryCursor is not { IsPartial: false } cursor ||
+        SqlEstimateIdentityOriginal? Refused(string stage)
+        {
+            if(StartupTrace.LiveInputEnabled)StartupTrace.LiveMark("live_ui_summary_group_identity_"+stage+"_refused");
+            return null;
+        }
+        if (_summaryMode != "same" || row is not { Kind: "pos", IsMerged: true, PositionId: 0, IsTransport: false, SupplierGroupKey: null } ||
+            _estimate is not { Locked: false }) return Refused("shape");
+        if(_doc is not {Kind:"kp",Locked:false,StageRest:false,IsKpArchived:false,BaseContractId:null,CompanyId:null or >0} ||
+            !SummaryGroupIdentityMetadata(_doc))return Refused("metadata");
+        if(_scopedCursor is not { IsPartial: false } owner || _scopedSummaryCursor is not { IsPartial: false } cursor ||
             !ReferenceEquals(_scopedIdentityCursor,owner) || cursor.Version != owner.Version ||
-            !cursor.IsCompletedContinuationOf(owner) || _summaryFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
-            _scopedEstimateIdentity is not { } native || native.Nonce != _scopedReadNonce ||
+            !cursor.IsCompletedContinuationOf(owner) || _summaryFeedObserved?.IsCompletedContinuationOf(cursor) != true)return Refused("checkpoint");
+        if(_scopedEstimateIdentity is not { } native || native.Nonce != _scopedReadNonce ||
             native.Owner.ContractId != _contractId || native.Owner.ObjectId != _objectId || native.Owner.ProtocolEpoch != owner.ProtocolEpoch ||
             native.Owner.CompanyId != _doc.CompanyId || native.Owner.StageOf != _doc.StageOf || _summaryFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
-            _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
-            !SqlEstimateIdentityCommand.SupportsSummaryGroupText(native,_costSummaryData,row.MemberIds,row.Name,row.Unit,field))
-            return null;
+            _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true)return Refused("native_owner");
+        if(!SqlEstimateIdentityCommand.SupportsSummaryGroupText(native,_costSummaryData,row.MemberIds,row.Name,row.Unit,field))return Refused("selector");
         if((_doc.IsStage || _estimate.MoneyFromStages) && (!FinancialBasisCurrent(_scopedEstimateFinancial,owner) ||
-            _scopedEstimateFinancial is not {Original.Graph.HasCompleteNativeSnapshot:true} related || related.Original.Identity!=native.Owner))return null;
+            _scopedEstimateFinancial is not {Original.Graph.HasCompleteNativeSnapshot:true} related || related.Original.Identity!=native.Owner))return Refused("related");
         return native;
     }
 

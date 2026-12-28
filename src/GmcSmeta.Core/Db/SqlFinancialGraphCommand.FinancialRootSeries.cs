@@ -691,8 +691,13 @@ internal sealed partial class SqlFinancialGraphCommand
                 if(prior.Row.Quantity is null || actual.Quantity is null)return Refused("root_quantity_capture");
                 if(prior.Row.WorkPrice is not null && actual.WorkPrice is null || systemWork &&
                     (prior.Row.WorkCost is null || prior.Row.WorkSell is null || actual.WorkCost is null || actual.WorkSell is null))return Refused("root_work_capture");
-                var expected=AddressedFinancialRoot.ProjectOperand(prior.Row,new(delta.Rate.Target,delta.Rate.Before,delta.Rate.After),
-                    delta.Map.After,priceFormulaKey:!systemWork,allowMaterialGroupNull:!systemWork);
+                // Zero/NULL acquisition cost keeps its exact existing sell,
+                // including a native NULL, in the real markup group receipt.
+                // This is unchanged evidence, not a new scalar clear grant.
+                var expected=systemWork && delta.Rate.After.Value is null && delta.Rate.Before.Equals(delta.Rate.After) &&
+                    AddressedFinancialRoot.Operand(prior.Row,delta.Rate.Target.Field)?.Equals(delta.Rate.Before)==true?prior.Row:
+                    AddressedFinancialRoot.ProjectOperand(prior.Row,new(delta.Rate.Target,delta.Rate.Before,delta.Rate.After),
+                        delta.Map.After,priceFormulaKey:!systemWork,allowMaterialGroupNull:!systemWork);
                 if(!SameFinancialRootOperands(expected,actual,allowAdditionalQuantity:true,allowAdditionalWork:true,
                     requireWorkPrice:prior.Row.WorkPrice is not null))return Refused("root_native_operands");
                 next=next.SetItem(id,prior with {Row=actual});

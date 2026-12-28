@@ -2048,17 +2048,28 @@ public partial class EstimateView
     private bool SummaryCellAllowed(SummaryRow row, string column)
     {
         using var phase=SummaryGrid is {} grid?GridEditInteraction.MeasureInputPhase(grid,"summary_cell_allowed"):null;
-        if (_estimate is not { } estimate || !SummaryRowMounted(row) || SummaryKnownDerivedArea(row,column)) return false;
-        if (column == "supplier" && (row.MemberIds.Length == 0 || row.MemberIds.Any(id => id <= 0))) return false;
+        bool Refused(string reason)
+        {
+            if(StartupTrace.LiveInputEnabled)StartupTrace.LiveMark("live_ui_summary_admission_"+reason+"_refused");
+            return false;
+        }
+        if (_estimate is not { } estimate) return Refused("no_document");
+        if (!SummaryRowMounted(row)) return Refused("row_not_mounted");
+        if (SummaryKnownDerivedArea(row,column)) return Refused("derived_area");
+        if (column == "supplier" && (row.MemberIds.Length == 0 || row.MemberIds.Any(id => id <= 0))) return Refused("supplier_members");
         if (!SummaryCommandPolicy.CanEdit(row.Kind, column, row.IsTransport, row.IsWork,
-                row.MemberIds.Length, row.PositionId, estimate.Locked)) return false;
-        return _scopedReadNonce is null ? SummaryWriteReady : row.IsTransport
-            ? ScopedSummaryTransportReady(row, column, estimate) : ScopedSummaryIdentityTextField(column) is not null
-                ? SummaryBurstScalarReady(row, column) || !_scopedWritePending && ScopedSummaryInputReady(estimate) &&
-                  (SummaryCostTabIdentity(row, column) is not null || ScopedSummaryIdentityTextOriginal(row) is not null)
-                : column == "supplier"
-                    ? !_summarySupplierReadPending && ScopedSummarySupplierOriginal(row) is not null
-                    : ScopedSummaryNumericReady(row, column, estimate);
+                row.MemberIds.Length, row.PositionId, estimate.Locked)) return Refused("command_policy");
+        if(_scopedReadNonce is null)return SummaryWriteReady || Refused("legacy_owner");
+        if(row.IsTransport)return ScopedSummaryTransportReady(row,column,estimate) || Refused("transport");
+        if(ScopedSummaryIdentityTextField(column) is not null)
+        {
+            if(SummaryBurstScalarReady(row,column))return true;
+            if(_scopedWritePending)return Refused("identity_pending");
+            if(!ScopedSummaryInputReady(estimate))return Refused("identity_snapshot");
+            return SummaryCostTabIdentity(row,column) is not null || ScopedSummaryIdentityTextOriginal(row) is not null || Refused("identity_native_role");
+        }
+        if(column=="supplier")return !_summarySupplierReadPending && ScopedSummarySupplierOriginal(row) is not null || Refused("supplier_native_role");
+        return ScopedSummaryNumericReady(row,column,estimate) || Refused("numeric_native_role");
     }
 
     // A row instance can be patched in place. Bind the editor to the displayed
@@ -2476,6 +2487,12 @@ public partial class EstimateView
         if (_mixedSummaryDraft is { Suspended: true, Reopening: false } parked) parked.Interrupted=true;
         _scopedSummaryInlineEdit = null;
         var column = SummaryColumnKey(e.Column);
+        if(StartupTrace.LiveInputEnabled)
+        {
+            var field=column is "name" or "unit" or "qty" or "m_ucost" or "m_uprice" or "w_ucost" or "w_usell" or "markup" or "supplier"?column:"other";
+            var shape=e.Row.Item is SummaryRow traced ? traced.Kind=="system"?"system":traced.IsMerged?"group":"physical" : "other";
+            StartupTrace.LiveMark("live_ui_summary_edit_"+field+"_"+shape);
+        }
         // Prefer the same independent root queue over an isolated addressed
         // plan write when a stable alternate view already has its exact
         // native proof. The linked/addressed-only case retains its route.
@@ -2561,7 +2578,11 @@ public partial class EstimateView
             return;
         }
         _scopedSummaryInlineEdit = CaptureSummaryEdit(row, e.Column, nonce, cursor, owner, observed);
-        if (_scopedSummaryInlineEdit is null) e.Cancel = true;
+        if (_scopedSummaryInlineEdit is null)
+        {
+            if(StartupTrace.LiveInputEnabled)StartupTrace.LiveMark("live_ui_summary_admission_capture_refused");
+            e.Cancel = true;
+        }
     }
 
     private ScopedSummaryInlineEdit? CaptureSummaryEdit(SummaryRow row, DataGridColumn gridColumn,

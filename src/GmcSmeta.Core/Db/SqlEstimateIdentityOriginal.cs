@@ -438,11 +438,18 @@ internal sealed class SqlEstimateIdentityOriginal
     // demand (group preparation is on the worker) instead of rescanning all
     // names for each accepted/acknowledged group. Never expose cached arrays.
     private IReadOnlyDictionary<string,long[]>? sameGroups;
+    private IReadOnlyDictionary<(string Name,string Unit),long[]>? costSameGroups;
+    private IReadOnlyDictionary<TKey,long[]> BuildGroups<TKey>(Func<Row,TKey> key,IEqualityComparer<TKey>? comparer=null) where TKey:notnull =>
+        Rows.Values.Where(r=>r.Parent is null && r.Outside!=true).GroupBy(key,comparer)
+            .ToDictionary(g=>g.Key,g=>g.Select(r=>r.Id).Order().ToArray(),comparer);
     internal long[] Group(string key)
     {
-        var groups=LazyInitializer.EnsureInitialized(ref sameGroups,()=>Rows.Values.Where(r=>r.Parent is null && r.Outside!=true)
-            .GroupBy(r=>EstimateGroups.Key(r.Name.Value as string,r.Unit.Value as string),StringComparer.Ordinal)
-            .ToDictionary(g=>g.Key,g=>g.Select(r=>r.Id).Order().ToArray(),StringComparer.Ordinal));
+        var groups=LazyInitializer.EnsureInitialized(ref sameGroups,()=>BuildGroups(r=>EstimateGroups.Key(r.Name.Value as string,r.Unit.Value as string),StringComparer.Ordinal));
+        return groups.TryGetValue(key,out var members)?members.ToArray():[];
+    }
+    internal long[] SummaryGroup((string Name,string Unit) key)
+    {
+        var groups=LazyInitializer.EnsureInitialized(ref costSameGroups,()=>BuildGroups(r=>MaterialsMerge.IdentityKey(r.Name.Value as string,r.Unit.Value as string)));
         return groups.TryGetValue(key,out var members)?members.ToArray():[];
     }
 }

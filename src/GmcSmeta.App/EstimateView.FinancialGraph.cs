@@ -446,6 +446,7 @@ public partial class EstimateView
         var ids = edit.MemberIds.ToArray();
         SummaryRateInput? native=null;
         var recovery = _cellRecovery.Begin(ids, "markup", input, edit.Row.Name);
+        var handedOff=false;
         bool Current() => session == _scopedSession && ScopedSummaryInlineAdmissionCurrent(edit) &&
             (native is not null || ReferenceEquals(basis,_scopedSummaryFinancial) && FinancialBasisCurrent(basis,_scopedSummaryCursor));
         try
@@ -453,21 +454,22 @@ public partial class EstimateView
             if(OrdinarySummaryMarkupRow(edit.Row,edit.Mode) && OrdinarySummaryMarkupPairsReady(ids,edit.NumericOriginals))native=SummaryRatePlan(edit);
             if (native is null && basis is null || !Current()) throw new SqlWriteDependencyException("Изменился исходный редактор наценки.");
             var percent = SummaryMarkupInput.Parse(input) ?? throw new ArgumentException("Недопустимая наценка.");
-            // CellEditEnding can release the row before the graph is ready.
-            // Keep the existing close/cache guard until the FIFO takes over.
-            await RunScopedPalettePreparationAsync(() =>
+            await PrepareAndSubmitSummaryMarkupAsync(edit,input,percent,edit.Row.Name,Current,()=>
             {
                 if(native is not null)return PrepareScopedSummaryRateCommand(native,input,session);
                 var command = SqlFinancialGraphCommand.CreateSummaryMarkup(basis!.Original, ids, percent, Guid.NewGuid(), session);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
-            }, Current, prepared => SubmitPreparedSummaryMarkupAsync(edit, prepared, input, Current), progress: null);
+            },()=>handedOff=true,native);
         }
         catch (Exception ex)
         {
-            _cellRecovery.RecordFailure(recovery, false, ex.Message);
-            AttachSaveCloseGuard();
-            SetStatus(ex.Message, true);
-            ScheduleCellRecoveryReport();
+            if(!handedOff)
+            {
+                _cellRecovery.RecordFailure(recovery, false, ex.Message);
+                AttachSaveCloseGuard();
+                ScheduleCellRecoveryReport();
+            }
+            if(Current())SetStatus(ex.Message, true);
         }
     }
 

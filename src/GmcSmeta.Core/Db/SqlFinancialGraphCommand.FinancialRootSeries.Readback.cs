@@ -637,7 +637,8 @@ internal sealed partial class SqlFinancialGraphCommand
         Func<SqlLinkedFinancialGraph.Snapshot,bool> termsCurrent,Func<IReadOnlyList<(long Position,long? Procurement)>,bool> currentRoots,
         SqlFinancialGraphOriginal? parentOriginal=null,FinancialRootSeries? parentSeries=null,bool allowNumbers=false)
     {
-        var groupIds=window.Count==1 && displayed.EstimateCells && window[0].Adapter is SqlEstimateIdentityCommand group
+        var groupIds=window.Count==1 && window[0].Adapter is SqlEstimateIdentityCommand group &&
+            group.IsSummaryGroupText!=displayed.EstimateCells && (!group.IsSummaryGroupText || parentOriginal is {EstimateCells:true})
             ?group.CompanyFinancialGroupLabelIds(source):null;
         int selectedCount=groupIds?.Count??window.Count;
         if(session==Guid.Empty || window.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
@@ -655,7 +656,9 @@ internal sealed partial class SqlFinancialGraphCommand
             if(groupIds is not null && adapter is SqlEstimateIdentityCommand groupCommand)
             {
                 if(!groupCommand.MatchesCompanyFinancialGroupLabelReceipt(receipt,session) ||
-                    groupIds.Any(id=>!ids.Add(id) || !series.MatchesIdentityOriginal(displayed,source,id,receipt.Changes[0].Target.Field)))return null;
+                    groupIds.Any(id=>!ids.Add(id) || !series.MatchesIdentityOriginal(displayed,source,id,receipt.Changes[0].Target.Field) ||
+                        groupCommand.IsSummaryGroupText && (displayed.IndependentCompanyQuantities?.Contains(id)!=true ||
+                            series.Operands[id].ProcurementId is not null || !operands.TryGetValue(id,out var actual) || actual.ProcurementId is not null)))return null;
                 writes.Add((groupCommand,receipt));
             }
             else if(adapter is SqlEstimateIdentityCommand command &&
