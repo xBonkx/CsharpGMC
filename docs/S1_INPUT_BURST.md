@@ -12,6 +12,8 @@
 
 Обкатка c936e6b, КП 40075, группы 81388+81729, 81389+81399, 81390+81400. На всех трёх вкладках WaitingText.Current отвергает редактор после ResetScopedQueue (EstimateView.ScopedDiscount.cs). Для повтора нужен незаблокированный контекст, сама очередь создаётся позднее. В Смете при смене ключа использовать EstimateGridRowUpdates.TryReplace для неизменного упорядоченного состава. В ForwardFollowing сохранять адрес каждой следующей группы, повторять только через штатный ввод.
 
+На 54005dd через ярлык три группы подряд по две позиции на каждой вкладке, 18/18 значений в SQL. Следующие символы в WaitingText.Append попадали в following без отображения. Для видимых следующих строк использовать ту же подсказку Adorner с проверкой WaitingTarget.Matches. Во время догрузки вкладки учитывать подтверждённый предварительный текст из EstimateView.CostTabIdentity.Preview.cs.
+
 В исходниках. В GridEditInteraction.BeginOnTyping уже есть повторный ввод через EstimateView.WaitingText.cs (BeginWaitingText, ForwardFollowing) и PreserveComplexCostDraft. WaitingCell теперь распознаёт и групповые наименования КП, Материалов и Сводной, включая ожидание отдельной команды без серии. [Проверка адреса](DEVELOPMENT_PATTERNS.md#waiting-input-2812). Запись остаётся через CanEditIdentityCell, MaterialsEstimateLabel и SummaryGroupIdentity.
 
 <a id="group-key-reuse-2812"></a>

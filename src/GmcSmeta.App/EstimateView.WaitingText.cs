@@ -117,7 +117,11 @@ public partial class EstimateView
     internal bool BeginWaitingText(DataGrid grid, DataGridCell cell, string text)
     {
         if (!WaitingOwnerReady || grid.GetValue(WaitingTextProperty) is not null ||
-            !(_scopedWritePending || _saveAwaitingReadback) || WaitingCell(grid) is not {} target ||
+            WaitingCell(grid) is not {} target ||
+            !(_scopedWritePending || _saveAwaitingReadback ||
+              target.Field=="name" && (grid==MaterialsGrid && _materialsLoading || grid==SummaryGrid && _summaryLoading) &&
+              _costTabPreviews.Values.Any(p=>p.Settled && p.Materials==(grid==MaterialsGrid) &&
+                  p.DisplayProperty==nameof(MaterialsRow.PreviewIdentityName))) ||
             target.Field is not ("name" or "markup") && !(_saveAwaitingReadback && _refreshing) && _scopedCellBurst is not {Accepted.Count:>0} ||
             AdornerLayer.GetAdornerLayer(cell) is not {} layer) return false;
         var draft = new WaitingText(this,grid,cell,target,layer);
@@ -126,7 +130,35 @@ public partial class EstimateView
         return draft.Append(cell,text);
     }
 
-    private sealed class WaitingText : Adorner
+    private class WaitingLabel : Adorner
+    {
+        internal readonly TextBlock preview;
+        internal WaitingLabel(DataGrid grid,DataGridCell cell) : base(cell)
+        {
+            IsHitTestVisible=false;
+            preview=new TextBlock { Background=Brushes.White, Foreground=Brushes.RoyalBlue,
+                FontSize=grid.FontSize, Padding=new Thickness(5,4,3,0), TextTrimming=TextTrimming.CharacterEllipsis };
+            AddVisualChild(preview);
+            // A virtualized cell can be reused before the next timer tick.
+            var item=cell.DataContext;
+            Loaded+=(_,_)=>cell.DataContextChanged+=Recycled;
+            void Recycled(object sender,DependencyPropertyChangedEventArgs e)
+            {
+                if(ReferenceEquals(item,e.NewValue))return;
+                Visibility=Visibility.Hidden;
+                cell.DataContextChanged-=Recycled;
+            }
+            Unloaded+=(_,_)=>cell.DataContextChanged-=Recycled;
+        }
+
+        protected override int VisualChildrenCount => 1;
+        protected override Visual GetVisualChild(int index) => preview;
+        protected override Size MeasureOverride(Size size) { preview.Measure(size); return AdornedElement.RenderSize; }
+        protected override Size ArrangeOverride(Size size) { preview.Arrange(new Rect(size)); return size; }
+
+    }
+
+    private sealed class WaitingText : WaitingLabel
     {
         private readonly EstimateView page;
         private readonly DataGrid grid;
@@ -135,7 +167,7 @@ public partial class EstimateView
         private readonly AdornerLayer layer;
         private readonly DispatcherTimer timer;
         private readonly long started = Environment.TickCount64;
-        private readonly TextBlock preview;
+        private readonly Dictionary<int,WaitingLabel> labels=[];
         private readonly Func<bool> ownsVisit;
         private bool enter;
         private readonly List<WaitingTarget?> followingTargets=[];
@@ -144,7 +176,7 @@ public partial class EstimateView
         private List<string>? following;
 
         internal WaitingText(EstimateView page, DataGrid grid, DataGridCell cell, WaitingTarget target, AdornerLayer layer)
-            : base(cell)
+            : base(grid,cell)
         {
             this.page=page; this.grid=grid; this.target=target.Freeze(); this.layer=layer;
             column=cell.Column;
@@ -153,18 +185,9 @@ public partial class EstimateView
             ownsVisit=()=>floor is not null && page._scopedCursor?.IsCompletedContinuationOf(floor)==true &&
                 page._scopedReadNonce==nonce && page._scopedSession==session && page._sqlConnectionString==connection &&
                 page._visibleEstimateMode==mode;
-            IsHitTestVisible=false;
-            preview=new TextBlock { Background=Brushes.White, Foreground=Brushes.RoyalBlue,
-                FontSize=grid.FontSize, Padding=new Thickness(5,4,3,0), TextTrimming=TextTrimming.CharacterEllipsis };
-            AddVisualChild(preview);
             grid.Unloaded+=UnloadedGrid;
             timer=new DispatcherTimer(TimeSpan.FromMilliseconds(25),DispatcherPriority.Background,Tick,grid.Dispatcher);
         }
-
-        protected override int VisualChildrenCount => 1;
-        protected override Visual GetVisualChild(int index) => preview;
-        protected override Size MeasureOverride(Size size) { preview.Measure(size); return AdornedElement.RenderSize; }
-        protected override Size ArrangeOverride(Size size) { preview.Arrange(new Rect(size)); return size; }
 
         private bool Current() => page.WaitingOwnerReady && grid.IsKeyboardFocusWithin && grid.IsVisible && grid.IsEnabled && !grid.IsReadOnly &&
             column.Visibility==Visibility.Visible && !column.IsReadOnly &&
@@ -178,6 +201,7 @@ public partial class EstimateView
             {
                 following??=[""];
                 following[^1]+=text;
+                ShowFollowing(following.Count-1);
             }
             else preview.Text+=text;
             return true;
@@ -208,11 +232,41 @@ public partial class EstimateView
             {
                 if(enter)
                 {
-                    if(following is {Count:>0} && following[^1].Length>0) following[^1]=TrimLast(following[^1]);
+                    if(following is {Count:>0} && following[^1].Length>0)
+                    {
+                        following[^1]=TrimLast(following[^1]);
+                        ShowFollowing(following.Count-1);
+                    }
                 }
                 else if((preview.Text=TrimLast(preview.Text)).Length==0) Finish(true);
             }
             return true;
+        }
+
+        // Only paint the exact visible sibling. The active editor and SQL
+        // selection still advance through normal Enter, one confirmed row at a time.
+        private void ShowFollowing(int index)
+        {
+            if(target.Field!="name" || following is null || index>=followingTargets.Count ||
+                followingTargets[index] is not {Field:"name"} expected)return;
+            var text=following[index];
+            var slot=grid.Items.IndexOf(grid.CurrentCell.Item)+index+1;
+            var item=slot<grid.Items.Count?grid.Items[slot]:null;
+            var cell=text.Length!=0 && item is not null && expected.Matches(page.WaitingCell(grid,item,column))
+                ? VisualAncestor<DataGridCell>(column.GetCellContent(item)):null;
+            if(labels.TryGetValue(index,out var label) && label.AdornedElement!=cell)
+            {
+                layer.Remove(label);
+                labels.Remove(index);
+                label=null;
+            }
+            if(cell is null)return;
+            if(label is null)
+            {
+                labels[index]=label=new WaitingLabel(grid,cell);
+                layer.Add(label);
+            }
+            label.preview.Text=text;
         }
 
         private static string TrimLast(string text) => text.Length==0?"":text[..System.Globalization.StringInfo.ParseCombiningCharacters(text)[^1]];
@@ -266,6 +320,7 @@ public partial class EstimateView
                         draft.enter=true;
                         draft.following=following.Skip(1).ToList();
                         draft.followingTargets.AddRange(followingTargets.Skip(1));
+                        for(int i=0;i<draft.following.Count;i++)draft.ShowFollowing(i);
                     }
                     return true;
                 }
@@ -304,6 +359,7 @@ public partial class EstimateView
             timer.Stop();
             grid.Unloaded-=UnloadedGrid;
             grid.ClearValue(WaitingTextProperty);
+            foreach(var label in labels.Values)layer.Remove(label);
             layer.Remove(this);
             if (discard || preview.Text.Length==0) return;
             if (resume && Current() && GridEditInteraction.EditingCellContent(grid) is null &&
