@@ -3,7 +3,7 @@ using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>Exact structural proof for an existing legacy whole-KP m² collapse.
+/// <summary>Exact structural proof for an existing legacy m² collapse.
 /// No area is calculated and no S-01 area source receipt is manufactured.
 /// The normal trash proof owns all other native values and external references.</summary>
 internal sealed class LegacyAreaTrashProof
@@ -31,7 +31,8 @@ internal sealed class LegacyAreaTrashProof
         var contract=snapshot.GetProperty("contracts")[0];
         string? mode=TextOrNull(contract,"m2_mode",allowMissing:true);
         var active=!string.IsNullOrEmpty(mode);
-        if(active && mode!="all")throw Refused("допускается только проверенная старая общая свёртка");
+        if(active && !Area.IsCollapseMode(mode))throw Refused("неизвестный режим свёртки");
+        var whole=active && Area.IsWholeCollapseMode(mode!);
         var positionRows=snapshot.GetProperty("positions");
         if(active && positionRows.GetArrayLength()>AreaCollapsePlan.MaxPositions)
             throw Refused("слишком много позиций");
@@ -101,17 +102,24 @@ internal sealed class LegacyAreaTrashProof
             if(Positive(row,"contract_id")!=document ||
                 TextOrNull(row,"name") is not {} name || !systems.TryAdd(id,name))
                 throw Refused("чужой или неоднозначный раздел");
-            if(name==Area.AllSystems)
+            if(whole && name==Area.AllSystems)
             {
                 if(destination is not null||NullableId(row,"parent_id") is not null)
                     throw Refused("неоднозначный общий раздел м²");
                 destination=id;
             }
         }
-        if(destination is not long target ||
-            summaries.Values.Any(s=>s.System!=target) ||
-            summaries.Values.Select(s=>s.Key).Distinct(StringComparer.Ordinal).Count()!=summaries.Count)
-            throw Refused("некорректные группы общего раздела");
+        if(whole && (destination is null || summaries.Values.Any(s=>s.System!=destination)) ||
+            summaries.Values.Distinct().Count()!=summaries.Count)
+            throw Refused("некорректные группы раздела");
+        // A per-system collapse never moves children into the whole-KP section.
+        // One family per source system means expanding a subset of families
+        // renumbers disjoint systems. The full-unfold tie proof is then also
+        // exact for partial unfolds. Multiple families per system need an
+        // additional mixed (still collapsed / already unfolded) order proof.
+        if(!whole && (summaries.Values.Select(s=>s.System).Distinct().Count()!=summaries.Count ||
+            summaries.Values.Any(s=>!systems.TryGetValue(s.System,out var name)||name==Area.AllSystems)))
+            throw Refused("не подтверждён независимый состав групп по системам");
 
         var byId=positions.ToDictionary(p=>p.Id);
         var parents=positions.Where(p=>p.Parent.HasValue).Select(p=>p.Parent!.Value).ToHashSet();
@@ -124,7 +132,8 @@ internal sealed class LegacyAreaTrashProof
             if(origins.TryGetValue(p.Id,out var origin))
             {
                 if(!summaries.TryGetValue(origin.Parent,out var group)||p.System!=group.System||
-                    p.Parent!=origin.Parent||parents.Contains(p.Id)||origin.Home==target||
+                    p.Parent!=origin.Parent||parents.Contains(p.Id)||
+                    (whole ? origin.Home==destination : origin.Home!=group.System)||
                     !systems.ContainsKey(origin.Home)||!homes.Add((origin.Home,origin.Order)))
                     throw Refused("чужой исходный раздел, повтор порядка или неполная группа");
                 seenGroups.Add(origin.Parent);
@@ -138,7 +147,7 @@ internal sealed class LegacyAreaTrashProof
         // home systems by (order,id). A newer untouched home row can tie an
         // older collapsed child. Insert both in their original tie order,
         // while still inserting each actual parent before its children.
-        var touched=origins.Values.Select(o=>o.Home).Append(target).ToHashSet();
+        var touched=origins.Values.Select(o=>o.Home).Concat(summaries.Values.Select(s=>s.System)).ToHashSet();
         var currentTies=positions.GroupBy(p=>(p.System,p.Parent,p.Order))
             .Where(g=>g.Count()>1).Select(g=>g.Select(p=>p.Id).Order().ToArray());
         var homeTies=positions.Where(p=>!summaries.ContainsKey(p.Id))

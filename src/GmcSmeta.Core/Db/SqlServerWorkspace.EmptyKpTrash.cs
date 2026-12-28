@@ -98,7 +98,7 @@ public static partial class SqlServerWorkspace
                     !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct))
                     throw new SqlWriteDependencyException("Не подтверждён допуск восстановления КП.");
                 using var members = new SqlCommand("""
-                    SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.id=@id AND c.m2_mode=N'all') THEN 3
+                    SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.id=@id AND DATALENGTH(c.m2_mode)>0) THEN 3
                         WHEN EXISTS(SELECT 1 FROM dbo.systems s JOIN dbo.positions p ON p.system_id=s.id
                         JOIN dbo.procurement pr ON pr.position_id=p.id WHERE s.contract_id=@id) THEN 2
                         WHEN EXISTS(SELECT 1 FROM dbo.systems WHERE contract_id=@id) THEN 1 ELSE 0 END;
