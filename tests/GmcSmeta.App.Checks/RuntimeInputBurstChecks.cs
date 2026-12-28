@@ -34,6 +34,8 @@ internal static class RuntimeInputBurstChecks
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySamePresentQtyReverseFlag) is not null ||
                 Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySamePresentQtyReverseManifest) is not null)
                 RuntimePhysicalInputChecks.RequireSummarySamePresentQtyReverseTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySamePresentQtyFourFlag) is not null || Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySamePresentQtyFourManifest) is not null)
+                RuntimePhysicalInputChecks.RequireSummarySamePresentQtyFourTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySamePresentQtyFlag) is not null || Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySamePresentQtyManifest) is not null)
                 RuntimePhysicalInputChecks.RequireSummarySamePresentQtyTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
             RuntimePaletteWorktablePlanChecks.ValidateLinkedMetadataLoanSelector();

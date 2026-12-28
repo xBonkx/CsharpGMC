@@ -137,6 +137,9 @@ public partial class EstimateView
         internal IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? RetainedSuppliers {get;init;}
         // Selected actual reader-owned rows only, not a document snapshot.
         internal CostSummaryRow[]? RetainedMembers {get;init;}
+        // Actual independently proved vacant native rows, never inferred
+        // from the positive supplier publication or a missing witness key.
+        internal CostSummaryRow[]? VacantMembers {get;init;}
     }
 
     private SummaryGroupNativeSource? CaptureSummaryGroupNativeSource(SqlEstimateIdentityOriginal original,

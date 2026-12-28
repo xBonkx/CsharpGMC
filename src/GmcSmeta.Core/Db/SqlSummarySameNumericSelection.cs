@@ -88,6 +88,56 @@ internal static class SqlSummarySameNumericSelection
         return rows;
     }
 
+    // An already-proved positive complete group and any disjoint forward
+    // scalar sources. This is cross-slot procurement identity only: the
+    // callers must separately prove full Same membership, parent/writer
+    // and each issued literal token. No missing key means "vacant".
+    internal static bool DisjointForwardSameProcurements(
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> witnesses,
+        IReadOnlyList<CostSummaryRow> group,IReadOnlyList<CostSummaryRow> scalars)
+    {
+        if(group.Count<2 || scalars.Count<1 || group.Count+scalars.Count>SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers)
+            return false;
+        var positions=new HashSet<long>();var procurements=new HashSet<long>();
+        var groupIds=new long[group.Count];int groupIndex=0;
+        foreach(var row in group)
+        {
+            if(row.Id<=0 || !positions.Add(row.Id) || !PositiveRow(row,out var procurement) || !procurements.Add(procurement))
+                return false;
+            groupIds[groupIndex++]=row.Id;
+        }
+        bool pairChecked=false;
+        foreach(var row in scalars)
+        {
+            if(row.Id<=0 || !positions.Add(row.Id))return false;
+            if(row.NativeProcurementId is null)
+            {
+                if(row is not {ProcurementIdentityKnown:true,Work:false,Kids:false,ComponentCost:0m,Fact:false,FactPrice:null,
+                        Supplier.Length:0,NativeSaleValues:not null,NativeCostValues:{SupplierKnown:true,SupplierId:null}} ||
+                    // A separately proved absence cannot contradict a
+                    // captured supplier witness, if that optional witness exists.
+                    witnesses.TryGetValue(row.Id,out var absence) &&
+                    (absence is not {ProcurementId:0,SupplierId:null,SupplierName:null,Source.Length:0,NativeInvoiceFact:null} ||
+                        !absence.MatchesPublishedRow(row)))return false;
+                continue;
+            }
+            // The first retained scalar reuses the already-proved pair
+            // predicate; the same set then extends the disjointness in
+            // one pass, rather than rescanning the prefix for every row.
+            if(!PositiveRow(row,out var retained) || !procurements.Add(retained) ||
+                !pairChecked && !DisjointRetainedProcurements(witnesses,groupIds,row.Id,retained))return false;
+            pairChecked=true;
+        }
+        return true;
+        bool PositiveRow(CostSummaryRow row,out long procurement)
+        {
+            procurement=row.NativeProcurementId??0;
+            return procurement>0 && witnesses.TryGetValue(row.Id,out var witness) &&
+                witness is {ProcurementId:>0,SupplierId:>0,SupplierName:{Length:>0},Source.Length:>0,NativeInvoiceFact:null} &&
+                witness.ProcurementId==procurement && witness.MatchesPublishedRow(row);
+        }
+    }
+
     // Both selectors already proved complete native membership. Their
     // retained procurement entities must also be disjoint across the pair;
     // equal supplier captions/IDs across independent selectors are harmless.

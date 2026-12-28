@@ -43,9 +43,10 @@ internal static class SqlSummarySamePendingMoney
         basis.IndependentCompanyQuantities?.Contains(token.Position)==true && token.Before.ProcurementId is null &&
         token.After.ProcurementId is null ? OpeningQuantityLiteral(basis,series,token):null;
 
-    // First retained reverse promotion: actual issued qty token plus the
-    // independently proved current physical row and native supplier witness.
-    // This does not grant retained incomplete-tail display authority.
+    // Actual issued retained qty token plus the separately proved current
+    // physical row and native supplier witness. Reverse promotion and the
+    // precise forward display lane use this same literal proof; neither
+    // obtains native writer, receipt or navigation authority from it.
     internal static SqlWriteChange? RetainedQuantityLiteral(SqlFinancialGraphOriginal basis,
         SqlFinancialGraphCommand.FinancialRootSeries series,SqlFinancialGraphCommand.FinancialRootSeries.Reservation token,
         CostSummaryRow native,SqlServerCostSummary.SummarySupplierWitness witness)

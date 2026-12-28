@@ -39,6 +39,9 @@ public partial class EstimateView
         // never a fabricated one-member group or a second SQL writer.
         internal ScopedFinancialBasis? FinancialBasis {get;init;}
         internal FinancialReservation? FinancialReservation {get;init;}
+        // Only the forward positive Same anchor and its independent qty
+        // slots carry this exact opening-role witness.
+        internal SummaryGroupNativeSource? SameNumericSource {get;init;}
         internal bool RefusedBeforeTicket {get;set;}
         internal long[]? FullMembership { get; set; }
         internal SqlWritePreparedCommand[]? ConflictFreePrefix { get; set; }
@@ -59,8 +62,9 @@ public partial class EstimateView
         internal string Mode { get; } = mode;
         internal Func<bool> Owner { get; } = owner;
         internal ScopedFinancialBasis? CompanyBasis {get;init;}
-        // The separately proved retained positive Same literal sale/qty
-        // pair owns this exact supplier publication, never a longer tail.
+        // The positive Same lane anchors this exact supplier publication.
+        // Each forward scalar still owns its own retained or vacant role.
+        // Reverse promotion retains its separate two-entry shape.
         internal IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? RetainedSameSuppliers {get;init;}
         internal List<CostGroupReservation> Reservations { get; } = new();
         internal string? RefusedTailError {get;set;}
@@ -1827,6 +1831,8 @@ public partial class EstimateView
         return QueueCostGroup(burst,new(key,edit.MemberIds,originals,field,input,edit.Row,
             _cellRecovery.Begin(edit.MemberIds,markup?"markup":field,input,edit.Row.Name))
             {SummarySlot=summarySlot,SummaryMarkup=markup,OrderedMaterialRate=orderedMaterial,SerialWorkRepeat=workRepeat,WorkOpening=workOpening,
+                 SameNumericSource=lane.Reservations.Count==0 && retainedSource?.RetainedSuppliers is not null &&
+                     ReferenceEquals(lane.RetainedSameSuppliers,retainedSource.RetainedSuppliers)?retainedSource:null,
                 SummaryMissingMayChange=mayChange,SummaryMissingChildren=heldChildren},edit.Row.Name,Owner,
             ()=>ScopedSummaryInlineAdmissionCurrent(edit),()=>markup ? BeginEnteredSummaryGroupMarkup(edit,input,
                 plan,markupOpening,lookup,markupMoney,frame=>enteredMarkup=frame) :

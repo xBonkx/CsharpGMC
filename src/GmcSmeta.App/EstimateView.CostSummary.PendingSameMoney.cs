@@ -29,6 +29,14 @@ public partial class EstimateView
         var accepted=burst.Accepted.ToArray();
         var slots=lane.Reservations.ToArray();
         var first=slots[0];var group=accepted[0].Command;
+        // The vacant scenario keeps its former path. The separately proved
+        // positive group-first lane may contain both positive and vacant qty
+        // slots, but each must retain its own immutable opening source.
+        var retainedSuppliers=lane.RetainedSameSuppliers;
+        var forwardRoles=retainedSuppliers is null?null:new SummaryGroupNativeSource[slots.Length];
+        var forwardRows=retainedSuppliers is null?null:new CostSummaryRow[slots.Length][];
+        if(retainedSuppliers is not null && (!ReferenceEquals(retainedSuppliers,_scopedSummarySuppliers) ||
+            first.SameNumericSource is not {RetainedSuppliers:{} firstSuppliers} || !ReferenceEquals(firstSuppliers,retainedSuppliers)))return null;
         if(first is not {Key:{Mode:SqlCostGroupMode.Same},Field:"price",SummaryMarkup:false,SummaryMissingMayChange:false,
                 FinancialReservation:null,MemberIds.Length:>=2,Row:SummaryRow merged,FullMembership:{} full} ||
             !merged.IsMerged || SummaryGroupKey(merged,"same")!=first.Key || !first.MemberIds.SequenceEqual(full) ||
@@ -55,9 +63,28 @@ public partial class EstimateView
                 slot.MemberIds.Any(id=>!ids.Add(id)) || ids.Count>SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers ||
                 // A real prepared first group already built this exact immutable
                 // membership index on its worker. Never scan/build it on Enter.
-                CostViewGroups.SummarySame.Existing(data.Rows,MaterialsMerge.IdentityKey(row.Name,row.Unit)) is not {} nativeMembersForDisplay ||
-                SummarySameVacantNumericSource(row,singleton:i!=0,slot.Field) is not {} vacancy ||
-                !ReferenceEquals(vacancy.Writer,basis) || !ReferenceEquals(vacancy.Display,baseline.AmountSnapshot))return null;
+                CostViewGroups.SummarySame.Existing(data.Rows,MaterialsMerge.IdentityKey(row.Name,row.Unit)) is not {} nativeMembersForDisplay)return null;
+            if(forwardRoles is null)
+            {
+                if(SummarySameVacantNumericSource(row,singleton:i!=0,slot.Field) is not {} vacancy ||
+                    !ReferenceEquals(vacancy.Writer,basis) || !ReferenceEquals(vacancy.Display,baseline.AmountSnapshot))return null;
+            }
+            else
+            {
+                if(slot.SameNumericSource is not {} held ||
+                    (held.RetainedSuppliers is not null && !ReferenceEquals(held.RetainedSuppliers,retainedSuppliers)) ||
+                    (i==0 && held.RetainedSuppliers is null) ||
+                    ForwardSameMoneyRows(held,basis,slot.MemberIds) is not {} heldMembers)return null;
+                // Recheck the same complete native membership against its
+                // actual warm index, not the current supplier caption or
+                // a projected copy of the row.
+                var live=held.RetainedSuppliers is null?SummarySameVacantNumericSource(row,singleton:i!=0,slot.Field):
+                    SummarySameRetainedNumericSource(row,singleton:i!=0,slot.Field);
+                if(live is null || !ReferenceEquals(live.RetainedSuppliers,held.RetainedSuppliers) ||
+                    ForwardSameMoneyRows(live,basis,slot.MemberIds) is not {} liveMembers ||
+                    !heldMembers.SequenceEqual(liveMembers,ReferenceEqualityComparer.Instance))return null;
+                forwardRoles[i]=held;forwardRows![i]=heldMembers;
+            }
             if(i<accepted.Length)
             {
                 var item=accepted[i];
@@ -82,7 +109,8 @@ public partial class EstimateView
             {
                 if(slot is not {Key:null,Field:"qty",FinancialReservation:{} token,MemberIds:[var id]} ||
                     !ReferenceEquals(slot.FinancialBasis,basis) || token.Position!=id || token.Input!=slot.Input ||
-                    SqlSummarySamePendingMoney.QuantityLiteral(basis.Original,roots,token) is not {} quantity ||
+                    // The actual issued token's role is checked below,
+                    // after resolving its exact original mounted row.
                     roots.ReservationScope(basis.Original,token) is not {} exactScope ||
                     !byToken.TryGetValue(token,out var pending) ||
                     (i<accepted.Length ? !ReferenceEquals(pending.Value,drafts[i].Value) || pending.Key!=drafts[i].Key :
@@ -92,8 +120,10 @@ public partial class EstimateView
                     !ReferenceEquals(leaf,row) || !ReferenceEquals(combined,pending.Value.Rows) || !ReferenceEquals(row.ShownMoney.Value,shown) ||
                     !_addressedSummaryBefore.TryGetValue(pending.Value,out var opening) || opening.Id!=id ||
                     nativeMembersForDisplay.Take(2).ToArray() is not [var nativeRow] ||
-                    !ReferenceEquals(nativeRow,opening) ||
-                    opening.NativeSaleValues is not {} native || !native.MatchesSaleBefore("qty",quantity.Expected) ||
+                    !ReferenceEquals(nativeRow,opening))return null;
+                var quantity=forwardRoles is null ? SqlSummarySamePendingMoney.QuantityLiteral(basis.Original,roots,token) :
+                    ForwardSameMoneyLiteral(forwardRoles[i],basis,token,opening);
+                if(quantity is null || opening.NativeSaleValues is not {} native || !native.MatchesSaleBefore("qty",quantity.Expected) ||
                     pending.Value.Rows.GetValueOrDefault(id) is not {} next ||
                     next.Qty!=Money.FromDouble((double)quantity.Desired.Value!))return null;
                 drafts[i]=pending;literals[i]=[quantity];scope=exactScope;
@@ -103,7 +133,9 @@ public partial class EstimateView
                 scopes.Any(prior=>prior.ConflictsWith(scope)))return null;
             scopes.Add(scope);
         }
-        if(!ids.SetEquals(lane.Members) || !lane.FullMembers.SetEquals(slots.Take(accepted.Length).SelectMany(r=>r.MemberIds)))return null;
+        if(!ids.SetEquals(lane.Members) || !lane.FullMembers.SetEquals(slots.Take(accepted.Length).SelectMany(r=>r.MemberIds)) ||
+            retainedSuppliers is not null && !SqlSummarySameNumericSelection.DisjointForwardSameProcurements(
+                retainedSuppliers,forwardRows![0],forwardRows.Skip(1).SelectMany(r=>r).ToArray()))return null;
         // Exact no-navigation owner and unchanged retained draft/token objects.
         // Tails can independently promote after ACK; a new generation runs the
         // regular prepared projection, never this obsolete partial frame.
@@ -113,12 +145,16 @@ public partial class EstimateView
                 !lane.Owner() || lane.RefusedTailError is not null || viewGeneration!=_summaryViewRestoreGeneration ||
                 !ReferenceEquals(basis,_scopedSummaryFinancial) || !ReferenceEquals(items,grid.ItemsSource) ||
                 !ReferenceEquals(nativeNumbers,_scopedSummaryNumbers) || burst.Accepted.Count!=accepted.Length ||
-                lane.Reservations.Count!=slots.Length || _summaryMoneyDrafts.Count!=drafts.Length)return false;
+                lane.Reservations.Count!=slots.Length || _summaryMoneyDrafts.Count!=drafts.Length ||
+                !ReferenceEquals(lane.RetainedSameSuppliers,retainedSuppliers) ||
+                retainedSuppliers is not null && !ReferenceEquals(retainedSuppliers,_scopedSummarySuppliers))return false;
             for(int i=0;i<slots.Length;i++)
                 if(!ReferenceEquals(slots[i],lane.Reservations[i]) || slots[i].RefusedBeforeTicket ||
                     !_summaryMoneyDrafts.TryGetValue(drafts[i].Key,out var draft) || !ReferenceEquals(draft,drafts[i].Value) ||
                     slots[i].Row is not SummaryRow row || !SummaryMountedAt(row,slots[i].SummarySlot) ||
                     !slots[i].MemberIds.SequenceEqual(row.MemberIds) ||
+                    forwardRoles is not null && (!ReferenceEquals(slots[i].SameNumericSource,forwardRoles[i]) ||
+                        !ReferenceEquals(ForwardSameMoneyRows(forwardRoles[i],basis,slots[i].MemberIds),forwardRows![i])) ||
                     (i<accepted.Length ? !ReferenceEquals(accepted[i],burst.Accepted[i]) ||
                         !GroupWorkMatches(slots[i],accepted[i]) || !PendingOrConfirmedPrice(accepted[i]) :
                         slots[i].Prepared is not null || slots[i].FullMembership is not null || slots[i].ConflictFreePrefix is not null) ||
