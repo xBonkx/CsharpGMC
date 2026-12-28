@@ -17,7 +17,7 @@ namespace GmcSmeta.App.Checks;
 // A consumed fixture is never retried, including after unknown COMMIT.
 internal static class RuntimeOwnedShipmentRemovalChecks
 {
-    private sealed record Fixture(string Root,string Database,string Deployment,Guid DatabaseId,Guid Epoch,bool FullDelete,bool HeaderEdit=false,bool CreateDraft=false)
+    private sealed record Fixture(string Root,string Database,string Deployment,Guid DatabaseId,Guid Epoch,bool FullDelete,bool HeaderEdit=false,bool CreateDraft=false,bool FixedHeaderEdit=false)
     {
         internal string Manifest=>Path.Combine(Root,"approved-target.json");
         internal string Attempt=>Path.Combine(Root,"wpf-attempt.json");
@@ -39,6 +39,10 @@ internal static class RuntimeOwnedShipmentRemovalChecks
         @"D:\GMC-S01-Dot-Cache-20261226\shipment-create-fixture-2812m",
         "GmcSmetaPilot_Test_Dot_ShipmentCreate_20261228M","0b601bd348574e1396b94fe094195999",
         Guid.Parse("c89c93c6-9bf6-44c0-9464-01e8ac291283"),Guid.Parse("7322976f-2a2b-40f9-91f2-f1d40234bf17"),false,false,true);
+    private static readonly Fixture FixedHeaderFixture=new(
+        @"D:\GMC-S01-Dot-Cache-20261226\shipment-fixed-header-fixture-2812r",
+        "GmcSmetaPilot_Test_Dot_ShipmentFixedHeader_20261228R","287d05496a2b45ae856ff99d5a292032",
+        Guid.Parse("3e301b5c-be97-4fc9-a462-3635550170e4"),Guid.Parse("c3fc1c53-aa3b-4008-8af8-b9b082db545f"),false,false,false,true);
     private static Fixture fixture=RemovalFixture;
     private static string Root=>fixture.Root;
     private static string Database=>fixture.Database;
@@ -48,6 +52,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
     private static bool FullDelete=>fixture.FullDelete;
     private static bool HeaderEdit=>fixture.HeaderEdit;
     private static bool CreateDraft=>fixture.CreateDraft;
+    private static bool FixedHeaderEdit=>fixture.FixedHeaderEdit;
     private static string Manifest=>fixture.Manifest;
     private static string Attempt=>fixture.Attempt;
     private const int ObjectId=30021,DocumentId=40075,SystemId=52991;
@@ -112,7 +117,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
         Need(!CreateDraft||kinds.Contains(SqlServerShipments.OwnedShipmentCreate.FixtureKind)&&
             SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,default),"generated draft identity not admitted");
         var expectedIds=deleted?new[]{Peer,Stale}:createdId is { } id?new[]{Peer,Stale,Positive,id}:new[]{Peer,Stale,Positive};
-        Need(shipments.Select(s=>s.Id).SequenceEqual(expectedIds)&&shipments.All(s=>!s.Fixed),
+        Need(shipments.Select(s=>s.Id).SequenceEqual(expectedIds)&&shipments.All(s=>s.Fixed==(FixedHeaderEdit&&s.Id==Positive)),
             "exact unposted test drafts required");
         var lines=new Dictionary<long,SqlServerShipmentPrintData.NativeLine[]>();
         foreach(var shipment in shipments)
@@ -196,7 +201,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
     private static void CheckBaseline(Native n)
     {
         Need(n.Journal.Length==0&&n.GlobalSelected==(FullDelete?3:2)&&n.Graph["positions"].Keys.SequenceEqual(
-            new[]{PositionA,PositionB,PositionC,PositionD})&&n.Graph["movements"].Count==4&&
+            new[]{PositionA,PositionB,PositionC,PositionD})&&n.Graph["movements"].Count==(FixedHeaderEdit?7:4)&&
             n.Graph["shipment_lines"].Count==7&&n.Shipments.Single(s=>s.Id==Positive).Number=="QA-POSITIVE"&&
             n.Shipments.Single(s=>s.Id==Positive).Lines==3&&
             n.Lines[Positive].Select(l=>l.LineId).SequenceEqual(new[]{LineA,LineB,LineC})&&
@@ -277,7 +282,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
     }
     private static ShipmentsWindow Open(SqlWorkspaceStartupAdmission.OwnedStartupLease lease,SqlWriteFeedCursor cursor)
     {
-        var view=new ShipmentsWindow(lease.ConnectionString,ObjectId,CreateDraft?"DOT QA Shipment 778 M":HeaderEdit?"DOT QA Shipment 778 J":FullDelete?"DOT QA Shipment 1977 I":"DOT QA Shipment 1981 H",()=>false,lease.Nonce,
+        var view=new ShipmentsWindow(lease.ConnectionString,ObjectId,FixedHeaderEdit?"DOT QA Shipment 778 R":CreateDraft?"DOT QA Shipment 778 M":HeaderEdit?"DOT QA Shipment 778 J":FullDelete?"DOT QA Shipment 1977 I":"DOT QA Shipment 1981 H",()=>false,lease.Nonce,
             ()=>SqlRuntimeAdmission.Active&&lease.Objects.Any(o=>o.Id==ObjectId&&!o.Archived)&&
                 lease.Documents.Any(d=>d.Id==DocumentId&&d.ObjectId==ObjectId&&d.Kind=="main"&&!d.IsKpArchived),
             cursor,()=>lease.Cursor)
@@ -293,7 +298,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
-            fixture=new[]{RemovalFixture,DeleteFixture,HeaderFixture,CreateFixture}.SingleOrDefault(f=>f.Manifest==Path.GetFullPath(manifest))
+            fixture=new[]{RemovalFixture,DeleteFixture,HeaderFixture,CreateFixture,FixedHeaderFixture}.SingleOrDefault(f=>f.Manifest==Path.GetFullPath(manifest))
                 ??throw new InvalidOperationException("Unknown exact shipment fixture manifest.");
             var cs=ExactConnection(manifest);
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -306,7 +311,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
             var before=Read(cs,Deployment,lease.Cursor);CheckBaseline(before);
             using(var marker=new FileStream(Attempt,FileMode.CreateNew,FileAccess.Write))
                 JsonSerializer.Serialize(marker,new{Database,DatabaseId,Deployment,Epoch,ObjectId,Positive,StartedUtc=DateTime.UtcNow});
-            if(!HeaderEdit&&!CreateDraft)StalePreparation(cs,Deployment,before);
+            if(!HeaderEdit&&!CreateDraft&&!FixedHeaderEdit)StalePreparation(cs,Deployment,before);
 
             var profile=Path.Combine(Root,"private-profile");Directory.CreateDirectory(profile);
             EstimateUiSettings.CheckProfileDirectory=profile;
@@ -319,10 +324,11 @@ internal static class RuntimeOwnedShipmentRemovalChecks
             Need(Ready(pane,3),"draft window did not settle");
             var displayed=Field<IReadOnlyList<SqlServerShipmentPrintData.NativeLine>>(pane,"_scopedPublishedPrintLines");
             Need(displayed.SequenceEqual(before.Lines[Positive]),"published native evidence differs from baseline");
-            if(HeaderEdit||CreateDraft)
+            if(HeaderEdit||CreateDraft||FixedHeaderEdit)
             {
                 var operationWindow=window;window=null;
-                return CreateDraft?RunCreate(operationWindow,lease,before,guard.ReportPath):
+                return FixedHeaderEdit?RunFixedHeader(operationWindow,lease,before,guard.ReportPath):
+                    CreateDraft?RunCreate(operationWindow,lease,before,guard.ReportPath):
                     RunHeader(operationWindow,lease,before,guard.ReportPath);
             }
             var session=Field<Guid>(pane,"_scopedShipmentSession");
@@ -420,6 +426,95 @@ internal static class RuntimeOwnedShipmentRemovalChecks
     private static bool SameJournal(Native left,Native right)=>left.Journal.Length==right.Journal.Length&&
         left.Journal.All(a=>right.Journal.Any(b=>a.Operation==b.Operation&&a.Session==b.Session&&
             a.Hash.SequenceEqual(b.Hash)&&a.Payload.SequenceEqual(b.Payload)));
+
+    private static int RunFixedHeader(ShipmentsWindow first,SqlWorkspaceStartupAdmission.OwnedStartupLease lease,
+        Native before,string guardReport)
+    {
+        ShipmentsWindow? owner=first,reopened=null;
+        try
+        {
+            var pane=Pane(first);var cs=lease.ConnectionString;
+            var session=Field<Guid>(pane,"_scopedShipmentSession");
+            var original=before.Shipments.Single(s=>s.Id==Positive);
+            Need(original.Fixed&&before.Graph["shipments"][Positive].Length==11&&
+                !Named<Button>(pane,"SaveHeaderButton").IsEnabled&&!Named<Button>(pane,"DeleteShipmentButton").IsEnabled,
+                "issued draft does not require the explicit edit step");
+            var edit=Named<Button>(pane,"EditFixedButton");
+            Need(edit.IsLoaded&&edit.IsVisible&&edit.IsEnabled&&Equals(edit.Content,"Изменить"),"actual fixed edit unavailable");
+            ConfirmAction(first,()=>edit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,edit)),
+                "Изменить выданную ведомость","Изменения сразу отразятся в складских движениях. Продолжить?");
+            Program.PumpUntil(()=>Ready(pane,3)&&Field<long>(pane,"_editingFixedId")==Positive&&
+                Named<Button>(pane,"SaveHeaderButton").IsEnabled&&Named<Button>(pane,"FinishFixedButton").IsVisible,
+                "explicit issued header edit loaded");
+            Need(!Named<Button>(pane,"RemoveRowsButton").IsEnabled&&!Named<Button>(pane,"StockRowsButton").IsEnabled&&
+                !Named<Button>(pane,"AddRowsButton").IsEnabled&&!Named<CheckBox>(pane,"FixedCheck").IsEnabled,
+                "unsupported fixed composition or fixation command enabled");
+            var scope=(SqlServerShipments.RowWriteScope?)pane.GetType().GetMethod("CaptureWholeShipmentScope",Members)!
+                .Invoke(pane,[original]);
+            Need(scope is {Rows.Count:3}&&scope.Shipment==original,"actual complete issued scope missing");
+            var lines=before.Graph["shipment_lines"].Values.Where(row=>row[1].Equals(SqlWriteValue.From(Positive))).
+                Select(row=>new[]{row[2],row[0],row[3],row[4],SqlWriteValue.From((long)SystemId),
+                    SqlWriteValue.From((long)DocumentId),SqlWriteValue.From((long)ObjectId),SqlWriteValue.From("main")}).ToArray();
+            var movementRows=before.Graph["movements"].Values.Where(row=>row[6].Equals(SqlWriteValue.From(Positive))).ToArray();
+            var native=new SqlServerShipments.ShipmentRemovalWitness(before.PositiveHeader,lines,
+                movementRows.Select(row=>new[]{row[1],row[0],row[2],row[4],row[3],row[5],row[7],row[8],row[9]}).ToArray(),[],[]);
+            SqlServerShipments.RequireFixedHeaderWitnessShape(native,ObjectId,original);
+            var baseline=Read(cs,Deployment,before.Cursor);
+            Need(baseline.Journal.Length==0&&Digest(baseline)==Digest(before),"enter edit wrote native data");
+
+            var desired=original with{Number="QA-FIXED-R",Date=new DateTime(2026,12,29),Recipient="QA issued recipient R",IssuedBy="QA issued by R"};
+            Named<TextBox>(pane,"NumberBox").Text=desired.Number;
+            Named<DatePicker>(pane,"DateBox").SelectedDate=desired.Date;
+            Named<TextBox>(pane,"RecipientBox").Text=desired.Recipient;Named<TextBox>(pane,"IssuedByBox").Text=desired.IssuedBy;
+            var save=Named<Button>(pane,"SaveHeaderButton");
+            save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,save));
+            AwaitConfirmedReadback(pane,3,Positive,"Реквизиты сохранены.");
+            var after=Read(cs,Deployment,before.Cursor);
+            var expected=before.Graph.ToDictionary(table=>table.Key,table=>table.Value.ToDictionary(row=>row.Key,row=>row.Value.ToArray()));
+            var expectedHeader=expected["shipments"][Positive];
+            expectedHeader[2]=SqlWriteValue.From(desired.Number);expectedHeader[3]=SqlWriteValue.From(desired.Date);
+            expectedHeader[4]=SqlWriteValue.From(desired.Recipient);expectedHeader[5]=SqlWriteValue.From(desired.IssuedBy);
+            foreach(var movement in expected["movements"].Values.Where(row=>row[6].Equals(SqlWriteValue.From(Positive))))
+            {
+                movement[3]=SqlWriteValue.From(desired.Date);movement[5]=SqlWriteValue.From(SqlServerShipments.TitleOf(desired.Number));
+                movement[7]=SqlWriteValue.From(desired.Recipient);
+            }
+            Need(after.Journal.Length==1&&after.Journal[0].Session==session&&Digest(after)==Digest(before with{Graph=expected})&&
+                after.Lines[Positive].SequenceEqual(before.Lines[Positive])&&after.Shipments.Single(s=>s.Id==Positive)==desired,
+                "fixed header/derived ledger changed retained native IDs, bits, ownership, or peer");
+            var evidence=after.Journal.Single();
+            var command=new SqlServerShipments.OwnedShipmentHeader(Deployment,before.Cursor,ObjectId,original,scope!,
+                desired.Number,desired.Date,desired.Recipient,desired.IssuedBy,evidence.Operation,session,native);
+            Need(evidence.Hash.SequenceEqual(Convert.FromHexString(command.Intent.RequestFingerprint)),
+                "native durable fixed header/whole ledger request fingerprint mismatch");
+            var receipt=SqlWriteReceiptCodec.Decode(evidence.Payload,command.Intent);
+            var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+            Need(receipt.Changes.Count==4&&command.MatchesReadback(after.Shipments,session,result),"exact own fixed requisites receipt mismatch");
+
+            var finish=Named<Button>(pane,"FinishFixedButton");
+            Need(finish.IsVisible&&finish.IsEnabled&&Equals(finish.Content,"Готово"),"actual issued edit finish unavailable");
+            finish.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,finish));
+            Program.PumpUntil(()=>Ready(pane,3)&&Field<long>(pane,"_editingFixedId")==0&&
+                !Named<Button>(pane,"SaveHeaderButton").IsEnabled&&Named<Button>(pane,"EditFixedButton").IsVisible,
+                "actual fixed edit exit");
+            var finished=Read(cs,Deployment,after.Cursor);
+            Need(SameJournal(after,finished)&&Digest(after)==Digest(finished),"finish wrote or changed issued ledger");
+            owner.Close();owner=null;reopened=Open(lease,after.Cursor);pane=Pane(reopened);
+            Program.PumpUntil(()=>Ready(pane,3),"reopen issued header");
+            Need(Named<TextBox>(pane,"NumberBox").Text==desired.Number&&Named<DatePicker>(pane,"DateBox").SelectedDate==desired.Date&&
+                Named<TextBox>(pane,"RecipientBox").Text==desired.Recipient&&Named<TextBox>(pane,"IssuedByBox").Text==desired.IssuedBy&&
+                Named<CheckBox>(pane,"FixedCheck").IsChecked==true&&!Named<Button>(pane,"SaveHeaderButton").IsEnabled&&
+                Field<IReadOnlyList<SqlServerShipmentPrintData.NativeLine>>(pane,"_scopedPublishedPrintLines").SequenceEqual(before.Lines[Positive]),
+                "reopen exact fixed header/composition differs");
+            var terminal=Read(cs,Deployment,after.Cursor);
+            Need(SameJournal(after,terminal)&&Digest(after)==Digest(terminal)&&!File.Exists(guardReport),
+                "reopen changed issued native values or prohibited SQL called");
+            Console.WriteLine($"PASS 778 issued WPF explicit edit/finish, four header fields and only three derived ledger columns, exact own receipt={evidence.Operation} J0->1; original lines/native movement IDs/qty bits/user/created_at/peer/stock/reopen preserved meta.rev blocks=0");
+            Console.WriteLine($"OWNED_SHIPMENT_FIXED_HEADER exact native graph {Digest(terminal)}");
+            return 0;
+        }
+        finally{reopened?.Close();owner?.Close();}
+    }
 
     private static int RunCreate(ShipmentsWindow first,SqlWorkspaceStartupAdmission.OwnedStartupLease lease,
         Native before,string guardReport)
