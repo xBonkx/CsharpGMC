@@ -194,14 +194,83 @@ public sealed class CostSummarySearchIndexTests
                 after.Filter("", null, true, (CostMissingPrice)mask).ToArray());
     }
 
+    private sealed class CountedRows(CostSummaryRow[] rows,Action<int>? onVisit=null)
+        : IReadOnlyList<CostSummaryRow>
+    {
+        public int Count=>rows.Length;
+        public CostSummaryRow this[int index]=>rows[index];
+        internal int Enumerations {get;private set;}
+        internal int Visits {get;private set;}
+        public IEnumerator<CostSummaryRow> GetEnumerator()
+        {
+            Enumerations++;
+            foreach(var row in rows){Visits++;onVisit?.Invoke(Visits);yield return row;}
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()=>GetEnumerator();
+    }
+
     [Fact]
-    public void NativeOpeningProofRequiresExactRowsOwnerAndLabelSnapshot()
+    public void CombinedOpeningIndexesVisit2500RowsOnceAndMatchIndependentDuplicateFlagsAndSearch()
+    {
+        var rows=Enumerable.Range(1,2500).Select(Row).ToArray(); // duplicate native IDs and distinct flags
+        var labels=new Dictionary<long,string>{{1,"System A"},{2,"System B"}};
+        var baseline=new CountedRows(rows);
+        var originalSearch=new CostSummarySearchIndex(baseline,labels);
+        var originalMissing=new CostMissingPriceIndex(baseline);
+        Assert.Equal(2,baseline.Enumerations);
+        Assert.Equal(5000,baseline.Visits);
+        var source=new CountedRows(rows);
+        var (search,missing)=CostSummarySearchIndex.PrepareWithMissing(source,labels);
+        Assert.Equal(1,source.Enumerations);
+        Assert.Equal(2500,source.Visits);
+        foreach(var mask in Enumerable.Range(0,16).Select(m=>(CostMissingPrice)m))
+        {
+            Assert.Equal(originalMissing.Count(mask),missing.Count(mask));
+            Assert.Equal(originalMissing.CountAny(mask),missing.CountAny(mask));
+            foreach(var id in rows.Select(r=>r.Id).Distinct().Append(-1).Append(long.MaxValue))
+                Assert.Equal(originalMissing.Includes(id,mask),missing.Includes(id,mask));
+            foreach(var query in new[]{"","System A","System B"})
+            {
+                var expected=originalSearch.Filter(query,new HashSet<long>{1,2,3},true,mask).ToArray();
+                var actual=search.Filter(query,new HashSet<long>{1,2,3},true,mask).ToArray();
+                Assert.Equal(expected.Length,actual.Length);
+                Assert.All(actual.Zip(expected),pair=>Assert.Same(pair.Second,pair.First));
+            }
+        }
+        Assert.Equal(1,source.Enumerations);
+        Assert.Equal(2500,source.Visits);
+        var empty=CostSummarySearchIndex.PrepareWithMissing(Array.Empty<CostSummaryRow>(),labels);
+        Assert.Empty(empty.Search.Filter("",null,false,CostMissingPrice.None));
+        Assert.Equal(0,empty.Missing.Count(CostMissingPrice.None));
+    }
+
+    [Fact]
+    public void CombinedOpeningCancellationNeverPublishesPartialIndexes()
+    {
+        using var cancellation=new System.Threading.CancellationTokenSource();
+        var source=new CountedRows(Enumerable.Range(1,20).Select(Row).ToArray(),
+            visit=>{if(visit==3)cancellation.Cancel();});
+        Assert.Throws<OperationCanceledException>(()=>
+            CostSummarySearchIndex.PrepareWithMissing(source,new Dictionary<long,string>(),cancellation.Token));
+        Assert.Equal(1,source.Enumerations);
+        Assert.Equal(3,source.Visits);
+        Assert.Throws<OperationCanceledException>(()=>
+            CostSummarySearchIndex.PrepareWithMissing(source,new Dictionary<long,string>(),cancellation.Token));
+        Assert.Equal(1,source.Enumerations); // already cancelled before enumeration
+        Assert.Equal(3,source.Visits);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NativeOpeningProofRequiresExactRowsOwnerAndLabelSnapshot(bool combined)
     {
         var rows = Enumerable.Range(1, 24).Select(Row).OrderBy(row => row.SystemId).ToList();
         var raw = new CostSummaryData([], rows, [], [], 0m);
         var data = SqlServerCostSummary.FinalizePrivateSummaryRows(rows, default, openingBounds: true)!.Attach(raw);
         var labels = new Dictionary<long, string> { [1] = "Старая", [2] = "П2" };
-        var before = new CostSummarySearchIndex(data.Rows, labels);
+        var before = combined?CostSummarySearchIndex.PrepareWithMissing(data.Rows,labels).Search:
+            new CostSummarySearchIndex(data.Rows, labels);
         Assert.True(before.OwnsOpening(data, labels, default));
         Assert.False(before.OwnsOpening(data with { Rows = data.Rows }, labels, default));
         Assert.False(new CostSummarySearchIndex(data.Rows.ToArray(), labels).OwnsOpening(data, labels, default));

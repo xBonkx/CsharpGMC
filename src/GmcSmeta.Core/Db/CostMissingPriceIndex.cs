@@ -23,6 +23,12 @@ public sealed class CostMissingPriceIndex
     }
 
     public CostMissingPriceIndex(IEnumerable<CostSummaryRow> rows, CancellationToken token = default)
+        : this(rows, token, null) { }
+
+    // The full Summary search index can consume the very same native row and
+    // computed flags while this constructor builds its canonical histogram.
+    internal CostMissingPriceIndex(IEnumerable<CostSummaryRow> rows, CancellationToken token,
+        Action<CostSummaryRow,CostMissingPrice>? prepared)
     {
         token.ThrowIfCancellationRequested();
         _byId=new();_histogram=new int[16];_overrides=ImmutableDictionary<long,CostMissingPrice>.Empty;
@@ -33,6 +39,7 @@ public sealed class CostMissingPriceIndex
             var flags = FlagsOf(row);
             if(!_byId.TryAdd(row.Id,flags)) {_byId[row.Id]|=flags;unique=false;}
             _histogram[(int)flags]++;
+            prepared?.Invoke(row,flags);
         }
         _unique=unique;
     }

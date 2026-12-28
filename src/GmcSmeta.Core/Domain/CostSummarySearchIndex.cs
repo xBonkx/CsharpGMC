@@ -44,6 +44,24 @@ public sealed class CostSummarySearchIndex
             _labelSnapshot = reusableLabels ?? new Dictionary<long, string>(labels);
     }
 
+    // A cold (or resized) Summary needs both indexes of the same captured rows.
+    // Keep the existing missing-price fold, and take its flags as the search
+    // entries are created. No second source enumeration or FlagsOf calculation.
+    internal static (CostSummarySearchIndex Search,CostMissingPriceIndex Missing) PrepareWithMissing(
+        IReadOnlyList<CostSummaryRow> rows,IReadOnlyDictionary<long,string> labels,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        var entries=new Entry[rows.Count];var index=0;
+        var missing=new CostMissingPriceIndex(rows,token,(row,flags)=>
+        {
+            if(index>=entries.Length)throw new InvalidOperationException("Summary row count changed during index preparation.");
+            entries[index++]=new(row,labels.GetValueOrDefault(row.SystemId,""),flags);
+        });
+        token.ThrowIfCancellationRequested();
+        if(index!=entries.Length)throw new InvalidOperationException("Summary row count changed during index preparation.");
+        return (new(GridSnapshotBuffer<Entry>.TakeArray(entries),rows,labels,null),missing);
+    }
+
     private static Entry CreateEntry(CostSummaryRow row, string label) =>
         new(row, label, CostMissingPriceIndex.FlagsOf(row));
 

@@ -188,13 +188,13 @@ public partial class EstimateView
         token.ThrowIfCancellationRequested();
         if (previous is not null && sameLabels && ReferenceEquals(previous.Data.Rows, data.Rows))
             return previous with { Data = data }; // extra-only preview
-        if (previous is not null)
+        if (previous is not null && previous.Data.Rows.Count==data.Rows.Count)
         {
             var index = previous.Search.Refresh(data.Rows, labels, out var sameMissingFlags, token);
             return new(data, index, labels, sameMissingFlags ? previous.Missing : new CostMissingPriceIndex(data.Rows, token));
         }
-        return new(data, new CostSummarySearchIndex(data.Rows, labels, token), labels,
-            new CostMissingPriceIndex(data.Rows, token));
+        var (search,missing)=CostSummarySearchIndex.PrepareWithMissing(data.Rows, labels, token);
+        return new(data, search, labels, missing);
     }
 
     private void PublishSummaryIndices(SummaryIndices indices)

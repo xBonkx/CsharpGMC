@@ -182,7 +182,9 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("ReferenceEquals(previous.Data, data)", projection);
         Assert.Contains("ReferenceEquals(previous.Data.Rows, data.Rows)", projection);
         Assert.Contains("previous.Search.Refresh(data.Rows, labels, out var sameMissingFlags, token)", projection);
+        Assert.Contains("previous is not null && previous.Data.Rows.Count==data.Rows.Count", projection);
         Assert.Contains("sameMissingFlags ? previous.Missing : new CostMissingPriceIndex(data.Rows, token)", projection);
+        Assert.Contains("CostSummarySearchIndex.PrepareWithMissing(data.Rows, labels, token)",projection);
         Assert.Contains("_summaryIndexedData = indices.Data;", projection);
         var queue = Source("EstimateView.CostSummary.Queue.cs");
         Assert.DoesNotContain("_summarySearchIndex = null;", queue);
