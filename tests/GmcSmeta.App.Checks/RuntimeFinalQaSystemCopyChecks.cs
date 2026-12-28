@@ -95,8 +95,8 @@ internal static class RuntimeFinalQaSystemCopyChecks
             !kinds.Contains("fixture32_kp_copy")&&!kinds.Contains("fixture32_kp_rate_transfer"),"wrong standard runtime capability");
         var source=SqlServerDatabase.ReadCellWriteBaseline(conn,tx,Source)??throw new InvalidOperationException("source raw absent");
         var target=SqlServerDatabase.ReadCellWriteBaseline(conn,tx,Destination)??throw new InvalidOperationException("destination raw absent");
-        var sd=EstimateReader.LoadSqlAsync(conn,Source,default,tx,includeDiscount:true).GetAwaiter().GetResult();
-        var td=EstimateReader.LoadSqlAsync(conn,Destination,default,tx,includeDiscount:true).GetAwaiter().GetResult();
+        var sd=EstimateReader.LoadSqlAsync(conn,Source,default,tx,includeDiscount:true,captureNativeSectionOrders:true).GetAwaiter().GetResult();
+        var td=EstimateReader.LoadSqlAsync(conn,Destination,default,tx,includeDiscount:true,captureNativeSectionOrders:true).GetAwaiter().GetResult();
         using var count=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations",conn,tx);
         long journal=(long)count.ExecuteScalar()!;tx.Commit();return new(source,target,sd,td,cursor,journal,kinds);
     }
@@ -154,14 +154,23 @@ internal static class RuntimeFinalQaSystemCopyChecks
         void Wait(Func<bool> done,string reason){Program.PumpUntil(()=>Failed()||done(),reason);Need(!Failed()&&done(),reason+" status="+Named<TextBlock>(main,"StatusText").Text);}
         Wait(Idle,"clean actual source owner");var before=Read(cs,nonce);var name=$"R38 system copy {fixture!.DatabaseGuid:N}";
         var initial=before.SourceRaw.Snapshot.Rows("positions").Where(r=>SqlInteger.RequireInt64(r["system_id"])==SourceSystem).ToArray();
-        Need(before.Journal==0&&before.SourceDto.Positions==SourcePositions&&before.SourceDto.Systems==SourceSystems&&
-            before.DestinationDto.Positions==DestinationPositions&&before.DestinationDto.Systems==DestinationSystems&&
-            initial.Select(Id).SequenceEqual(CopiedPositions)&&initial.Count(r=>r["parent_id"] is not null)==1&&
-            SqlInteger.RequireInt64(initial.Single(r=>Id(r)==Child)["parent_id"])==Parent&&
-            History().Length==0&&History(false).Length==0&&SqlSystemCopyCommand.SupportsPlainSystem(before.SourceDto,SourceSystem)&&
-            before.SourceDto.Form==before.DestinationDto.Form&&before.SourceDto.RoundRows==before.DestinationDto.RoundRows&&
+        Need(before.Journal==0&&History().Length==0&&History(false).Length==0,"fixture must be pristine J0 and own history empty");
+        Need(before.SourceDto.Positions==SourcePositions&&before.SourceDto.Systems==SourceSystems&&
+            before.DestinationDto.Positions==DestinationPositions&&before.DestinationDto.Systems==DestinationSystems,
+            $"independent source/target row counts differ: {before.SourceDto.Positions}/{before.SourceDto.Systems}, {before.DestinationDto.Positions}/{before.DestinationDto.Systems}");
+        Need(initial.Select(Id).SequenceEqual(CopiedPositions)&&initial.Count(r=>r["parent_id"] is not null)==1&&
+            SqlInteger.RequireInt64(initial.Single(r=>Id(r)==Child)["parent_id"])==Parent,"native root/component shape differs");
+        Need(before.SourceDto.NativeSectionOrders?.Count==SourceSystems&&before.SourceDto.NativePositionOrders?.Count==SourcePositions&&
+            SqlSystemCopyCommand.SupportsPlainSystem(before.SourceDto,SourceSystem),"independent native order/source support missing");
+        var independentShape=SqlSystemCopyCommand.CaptureDisplayed(before.SourceDto,SourceSystem);
+        Need(M("_estimate") is EstimateDocument displayed&&SqlSystemCopyCommand.SupportsPlainSystem(displayed,SourceSystem),
+            "actual displayed source system is not eligible");
+        var visibleShape=SqlSystemCopyCommand.CaptureDisplayed((EstimateDocument)M("_estimate")!,SourceSystem);
+        Need(independentShape.Order.SequenceEqual(visibleShape.Order)&&independentShape.Positions.SequenceEqual(visibleShape.Positions)&&
+            independentShape.Positions.Select(p=>p.Id).SequenceEqual(CopiedPositions),"displayed native source shape differs from independent SQL checkpoint");
+        Need(before.SourceDto.Form==before.DestinationDto.Form&&before.SourceDto.RoundRows==before.DestinationDto.RoundRows&&
             !before.SourceDto.VatTop&&!before.DestinationDto.VatTop&&before.DestinationDto.Totals.DiscountPercent==0m&&
-            before.SourceDto.VatRate==before.DestinationDto.VatRate,"exact pristine natural source shape and financial basis differs");
+            before.SourceDto.VatRate==before.DestinationDto.VatRate,"financial basis differs");
         void Frame(long journal,SqlKpCopyReceiptMap? map)
         {
             var a=Read(cs,nonce);int delta=map is null?0:1;
