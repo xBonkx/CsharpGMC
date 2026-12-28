@@ -226,26 +226,45 @@ internal static class RuntimeFinalQaSystemCopyChecks
         Directory.CreateDirectory(Path.GetDirectoryName(AttemptPath)!);
         using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
         {JsonSerializer.Serialize(marker,new{fixture,Source,SourceObject,Destination,DestinationObject,SourceSystem,CopiedPositions,StartedUtc=DateTime.UtcNow});marker.Flush(true);}
-        var action=OpenMenu();Exception? dialogError=null;bool approved=false;
+        var action=OpenMenu();Exception? dialogError=null;bool approved=false;string dialogPhase="open actual modal";
         CostTabToolbarChecks.OpenModal<SystemCopyDialog>(()=>action.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),dialog=>
         {
             try
             {
-                Need(ReferenceEquals(dialog.Owner,main)&&dialog.Target?.Id==Source,"actual copy dialog owner/default differs");
-                var names=CostTabToolbarChecks.Walk<TextBox>(dialog).Single();var combo=CostTabToolbarChecks.Walk<ComboBox>(dialog).Single();
-                var across=CostTabToolbarChecks.Walk<CheckBox>(dialog).Single();var buttons=CostTabToolbarChecks.Walk<Button>(dialog).ToArray();
-                var go=buttons.Single(b=>!b.IsCancel);
+                Need(ReferenceEquals(dialog.Owner,main)&&dialog.Target?.Id==Source&&dialog.Title=="Копировать систему","actual copy dialog owner/default/title differs");
+                dialogPhase="identify exact visible name field and target selector";
+                // The ComboBox template contains a hidden PART_EditableTextBox.
+                // Identify the dialog's own fields, then require their unique
+                // actual visible visual-tree instances; no action bypass.
+                var names=F(dialog,"_name") as TextBox??throw new InvalidOperationException("dialog name field absent");
+                var combo=F(dialog,"_targets") as ComboBox??throw new InvalidOperationException("dialog target selector absent");
+                Need(names.IsVisible&&names.IsEnabled&&!names.IsReadOnly&&CostTabToolbarChecks.Walk<TextBox>(dialog).Count(t=>ReferenceEquals(t,names))==1,
+                    "dialog name field is not its unique visible actual instance");
+                Need(combo.IsVisible&&combo.IsEnabled&&CostTabToolbarChecks.Walk<ComboBox>(dialog).Count(t=>ReferenceEquals(t,combo))==1,
+                    "dialog target selector is not its unique visible actual instance");
+                var toggles=CostTabToolbarChecks.Walk<CheckBox>(dialog).Where(c=>c.IsVisible&&Equals(c.Content,"Показать КП других объектов")).ToArray();
+                var copies=CostTabToolbarChecks.Walk<Button>(dialog).Where(b=>b.IsVisible&&Equals(b.Content,"Копировать")).ToArray();
+                var cancels=CostTabToolbarChecks.Walk<Button>(dialog).Where(b=>b.IsVisible&&Equals(b.Content,"Отмена")).ToArray();
+                Need(toggles.Length==1&&copies.Length==1&&cancels.Length==1&&cancels[0].IsCancel&&!copies[0].IsCancel,
+                    "exact visible cross-object checkbox/Copy/Cancel controls differ");
+                var across=toggles.Single();var go=copies.Single();
+                dialogPhase="explicitly select different object and real destination";
                 DocRow Choice(object item)=>F(item,"Document") as DocRow??item as DocRow??throw new InvalidOperationException("unknown target choice");
                 Need(across.IsVisible&&across.IsChecked!=true&&!combo.Items.Cast<object>().Any(i=>Choice(i).Id==Destination),"external target visible before explicit opt-in");
                 across.IsChecked=true;names.Text=name;combo.SelectedItem=combo.Items.Cast<object>().Single(i=>Choice(i).Id==Destination);
                 Need(dialog.Target?.Id==Destination&&!go.IsEnabled,"target became writable before native review");
-                Program.PumpUntil(()=>dialog.CheckedDestination is not null||!dialog.IsVisible,"actual source/destination native review");
+                dialogPhase="native destination review";
+                string[] VisibleHints()=>CostTabToolbarChecks.Walk<TextBlock>(dialog).Where(t=>t.IsVisible).Select(t=>t.Text).ToArray();
+                Program.PumpUntil(()=>dialog.CheckedDestination is not null||!dialog.IsVisible||VisibleHints().Any(t=>t.StartsWith("Назначение недоступно",StringComparison.Ordinal)),"actual source/destination native review");
+                Need(dialog.CheckedDestination is not null,"protected source/destination review missing: "+string.Join(" | ",VisibleHints()));
                 var basis=dialog.CheckedDestination??throw new InvalidOperationException("protected source/destination review missing");
                 Need(go.IsEnabled&&basis.Source==SourceSystem&&basis.Positions.Select(p=>p.Id).SequenceEqual(CopiedPositions)&&
                     basis.CrossObjects is { } reviewed&&basis.Destination is { } dest&&reviewed.Matches(basis.Owner,dest.Identity)&&
                     reviewed==new SqlSystemCopyCommand.ReviewedOwners(Source,SourceObject,Destination,DestinationObject),"exact reviewed native copy shape/owner differs");
+                Console.WriteLine("FINAL_QA_SYSTEM_COPY_REVIEW exact_native_source_and_cross_object_destination=true");
                 void Confirm(bool accept)
                 {
+                    dialogPhase=accept?"actual affirmative cross-object confirmation":"actual default-No cross-object confirmation";
                     Exception? error=null;bool seen=false;
                     CostTabToolbarChecks.OpenModal<Window>(()=>Click(go),w=>
                     {
@@ -254,17 +273,18 @@ internal static class RuntimeFinalQaSystemCopyChecks
                             var text=string.Join("\n",CostTabToolbarChecks.Walk<TextBlock>(w).Select(t=>t.Text));var controls=CostTabToolbarChecks.Walk<Button>(w).ToArray();
                             Need(ReferenceEquals(w.Owner,dialog)&&text.Contains("№8, КП №18",StringComparison.Ordinal)&&text.Contains("№10020, КП №20070",StringComparison.Ordinal)&&
                                 text.Contains(name,StringComparison.Ordinal)&&text.Contains(before.SourceDto.Rows.Single(r=>r.IsSystem&&r.SystemId==SourceSystem).Name,StringComparison.Ordinal)&&
-                                controls.Length==2&&Equals(controls.Single(b=>b.IsDefault).Content,"Нет"),"cross-object confirmation lacks exact owners/source/name/default No");
+                                controls.Length==2&&controls.Count(b=>b.IsDefault)==1&&Equals(controls.Single(b=>b.IsDefault).Content,"Нет")&&
+                                controls.Count(b=>Equals(b.Content,"Да"))==1&&controls.Count(b=>Equals(b.Content,"Нет"))==1,"cross-object confirmation lacks exact owners/source/name/default No");
                             seen=true;Click(controls.Single(b=>Equals(b.Content,accept?"Да":"Нет")));
                         }catch(Exception ex){error=ex;if(w.Owner==dialog)w.Close();}
-                    });Need(seen&&error is null,"cross-object confirmation failed: "+error?.Message);
+                    });Need(seen&&error is null,"cross-object confirmation failed: "+error);
                 }
                 Confirm(false);Need(dialog.IsVisible&&ReferenceEquals(dialog.CheckedDestination,basis)&&go.IsEnabled,"No did not retain verified copy preview");
-                Frame(0,null);Confirm(true);approved=true;
+                Frame(0,null);Console.WriteLine("FINAL_QA_SYSTEM_COPY_CANCEL J0 unchanged");Confirm(true);approved=true;
             }
             catch(Exception ex){dialogError=ex;if(dialog.IsVisible)dialog.Close();}
         });
-        Need(approved&&dialogError is null,"actual system copy modal failed: "+dialogError?.Message);
+        Need(approved&&dialogError is null,"actual system copy modal failed phase="+dialogPhase+": "+dialogError);
         Wait(()=>Idle()&&History().Length==1&&History(false).Length==0,"authoritative copy receipt");
         var ops=new HashSet<Guid>();
         SqlKpCopyReceiptMap? Verify((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,bool undo)
