@@ -55,6 +55,29 @@ public sealed class SqlCompanyCreateCommandTests
     }
 
     [Fact]
+    public void MandatoryCompanyGeneratedIdentityReadsStaticInTransactionAndReadback()
+    {
+        var owner=Command(Input());
+        var identity=new SqlWriteGeneratedIds.RequestIdentity(owner.Intent);
+        var expectedBytes=SqlWriteGeneratedIds.PayloadBytes(1);
+        using var required=new SqlCommand(SqlWriteGeneratedIds.ReadRequiredPayloadSql);
+        SqlWriteGeneratedIds.BindPayloadRead(required,identity,expectedBytes);
+        SqlStrictMetaRevGuard.RequireAllowed(required);
+        Assert.Contains("operation_id=@op AND client_session_id=@owner",required.CommandText);
+        Assert.Contains("request_hash=@fingerprint AND receipt_version=1 AND outcome=1",required.CommandText);
+        Assert.Contains("DATALENGTH(generated_identity)=@length",required.CommandText);
+        Assert.Equal(expectedBytes,required.Parameters["@length"].Value);
+        using var optional=new SqlCommand(SqlWriteGeneratedIds.ReadPayloadSql);
+        SqlWriteGeneratedIds.BindPayloadRead(optional,identity,expectedBytes);
+        Assert.Throws<InvalidOperationException>(()=>SqlStrictMetaRevGuard.RequireAllowed(optional));
+        var source=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db","SqlCompanyCreateCommand.cs"));
+        Assert.Contains("ReadCreatedIdentity(conn,tx,default) is not { } stored",source);
+        Assert.Contains("DecodeConfirmedId(ReadCreatedIdentity(conn,tx,token),receipt.GeneratedIdentity)",source);
+        Assert.Contains("SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(Intent),SqlWriteGeneratedIds.PayloadBytes(1),token)",source);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.Read(conn",source);
+    }
+
+    [Fact]
     public void NewCompanyUsesExistingNativeInsertAndOwnJournalWithoutExistingDocumentDml()
     {
         var app=AppResourceSource.AppDirectory();

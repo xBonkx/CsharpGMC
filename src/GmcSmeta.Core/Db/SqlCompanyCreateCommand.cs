@@ -124,7 +124,7 @@ internal sealed class SqlCompanyCreateCommand : ISqlWriteAdapter
         // The reused writer checks every inserted field after the callback,
         // i.e. after audit and journal. Verify exact generated ID as well.
         if(receipt?.GeneratedIdentity is not { } generated ||
-            SqlWriteGeneratedIds.Read(conn,tx,intent,1,default) is not { } stored ||
+            ReadCreatedIdentity(conn,tx,default) is not { } stored ||
             !stored.AsSpan().SequenceEqual(generated) || DecodeConfirmedId(stored,generated)!=id)
             throw new DBConcurrencyException("Не подтверждён ID созданной организации.");
         SqlCompanyReferenceRanges.RequireCreationAbsence(conn,tx,references,id);
@@ -137,5 +137,11 @@ internal sealed class SqlCompanyCreateCommand : ISqlWriteAdapter
         return SqlWriteGeneratedIds.Decode(stored,Intent,FixtureNonce,1).Single();
     }
     internal long ReadConfirmedId(SqlConnection conn,SqlTransaction tx,SqlWriteReceipt receipt,CancellationToken token)=>
-        DecodeConfirmedId(SqlWriteGeneratedIds.Read(conn,tx,Intent,1,token),receipt.GeneratedIdentity);
+        DecodeConfirmedId(ReadCreatedIdentity(conn,tx,token),receipt.GeneratedIdentity);
+
+    // Both native terminal verification and confirmed UI/reconciliation
+    // readback require the installed slot. Reuse its static exact reader;
+    // the legacy optional-column dynamic SQL is not needed for this kind.
+    private byte[]? ReadCreatedIdentity(SqlConnection conn,SqlTransaction tx,CancellationToken token)=>
+        SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(Intent),SqlWriteGeneratedIds.PayloadBytes(1),token);
 }
