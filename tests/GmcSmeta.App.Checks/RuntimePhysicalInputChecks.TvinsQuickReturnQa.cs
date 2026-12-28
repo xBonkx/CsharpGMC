@@ -22,13 +22,15 @@ internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TvinsQuickReturnFlag="GMC_INPUT_TVINS_QUICK_RETURN";
     internal const string TvinsQuickReturnManifest="GMC_TVINS_QUICK_RETURN_MANIFEST";
-    private const string QuickReturnDb="GmcSmetaPilot_Test_Dot_TvinsQuickReturn_20261229B";
-    private const string QuickReturnEvidenceStem="tvins-quick-return-B-20261229";
-    // Independently reviewed fresh restore; a manifest is not permission to
-    // choose arbitrary SQL or replay a spent copy.
-    private static readonly Guid QuickReturnGuid=new("7e8434a7-c403-4c2f-9402-32a6bf28f53a");
-    private static readonly Guid QuickReturnEpoch=new("74924cc2-b720-49b2-898a-9c5ab13031ed");
-    private const string QuickReturnDeployment="6cabda3522664b02b0c41b69f674cb59";
+    private const string QuickReturnDb="GmcSmetaPilot_Test_Dot_FinalQA_ContextViewport_20261229A";
+    private const string QuickReturnEvidenceStem="tvins-quick-return-C-20261229";
+    // This exact prior viewport-only fixture was independently re-reviewed
+    // with its original full native graph and J0/CT0 intact. It has never
+    // received a business write. A new QuickReturn C marker is independent
+    // of that read-only investigation and the spent A/B input diagnostics.
+    private static readonly Guid QuickReturnGuid=new("62979c87-903d-4b23-a68f-0bd512874ec3");
+    private static readonly Guid QuickReturnEpoch=new("1c65b1df-ec53-4a78-ab9c-2de3328ccdd1");
+    private const string QuickReturnDeployment="a08584e0edc84955afde74af3a7dda1e";
     private static string QuickReturnEvidenceDirectory(string kind)=>Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225",QuickReturnEvidenceStem+kind);
 
@@ -51,7 +53,7 @@ internal static partial class RuntimePhysicalInputChecks
             "exclusive fresh quick-return manifest and tracing");
         if(!Guid.TryParse(manifest[2],out var guid)||!Guid.TryParse(manifest[4],out var epoch))
             throw new InvalidOperationException("TVINS_QUICK_RETURN missing exact identity");
-        var fixture=new CrossHeldFixture(manifest[0],manifest[1],guid,manifest[3],epoch,"tvins-quick-return-");
+        var fixture=new CrossHeldFixture(manifest[0],manifest[1],guid,manifest[3],epoch,"tvins-quick-return-C-");
         CrossHeldNeed(fixture.DatabaseGuid==QuickReturnGuid&&fixture.Epoch==QuickReturnEpoch&&fixture.Deployment==QuickReturnDeployment&&
             fixture.Deployment==Env("GMC_COST_DEPLOYMENT")&&Guid.TryParse(Env("GMC_INPUT_DATABASE_GUID"),out var expectedGuid)&&expectedGuid==fixture.DatabaseGuid&&
             Guid.TryParse(Env("GMC_COST_EPOCH"),out var expectedEpoch)&&expectedEpoch==fixture.Epoch&&!File.Exists(fixture.Marker),
