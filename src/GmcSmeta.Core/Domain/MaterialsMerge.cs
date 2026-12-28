@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Domain;
@@ -9,9 +10,14 @@ public static class MaterialsMerge
         IReadOnlySet<decimal> Prices, IReadOnlySet<decimal?> Costs, IReadOnlySet<string> Suppliers,
         IReadOnlySet<string> Notes, decimal? SingleMarkup, IReadOnlySet<decimal?> Markups);
 
+    // Cost keys deliberately preserve internal spaces, ё and unit punctuation.
+    private static readonly ConditionalWeakTable<string,string> Normalized = new();
+    private static string Normalize(string? text) => string.IsNullOrEmpty(text) ? "" :
+        Normalized.GetValue(text, static value => value.Trim().ToLowerInvariant());
+
     // Shared by actual cost-tab grouping and the scoped SQL membership proof.
     public static (string Name, string Unit) IdentityKey(string? name, string? unit) =>
-        ((name ?? "").Trim().ToLowerInvariant(), (unit ?? "").Trim().ToLowerInvariant());
+        (Normalize(name), Normalize(unit));
 
     public static IEnumerable<List<CostMaterialsPosition>> Groups(IEnumerable<CostMaterialsPosition> positions)
     {

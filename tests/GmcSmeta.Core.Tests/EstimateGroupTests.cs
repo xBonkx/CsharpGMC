@@ -29,6 +29,21 @@ public sealed class EstimateGroupTests
     ];
 
     [Fact]
+    public void RepeatedGroupKeysPreserveSeparateRulesAndFollowRenames()
+    {
+        var name = new string("  Ёж  А ".ToCharArray());
+        var unit = " М². ";
+        var first = MaterialsMerge.IdentityKey(name, unit);
+        Assert.Equal(("ёж  а", "м²."), first);
+        Assert.Equal(EstimateGroups.Key("еж а", "м2"), EstimateGroups.Key(name, unit));
+        Assert.Same(first.Name, MaterialsMerge.IdentityKey(name, unit).Name);
+        Assert.NotEqual(first, MaterialsMerge.IdentityKey("Ёж Б", unit));
+        Assert.NotEqual(EstimateGroups.Key(name, unit), EstimateGroups.Key("Ёж Б", unit));
+        Assert.Equal(("", ""), MaterialsMerge.IdentityKey(null, ""));
+        Assert.Equal(EstimateGroups.Key("", ""), EstimateGroups.Key(null, null));
+    }
+
+    [Fact]
     public void SameGroups_MergeNormalizedNameAndUnit_AggregateWithoutMutating()
     {
         var source = Rows();

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using GmcSmeta.Core.Db;
 
@@ -17,8 +18,11 @@ public static class EstimateGroups
 
     // Python spec_update.item_key: distinguish grouping from the catalog's
     // historical key. Names normalize ё→е, units also normalize m²/m³.
-    private static string Normalize(string? text) =>
-        Catalog.NormalizeName((text ?? "").Replace('ё', 'е').Replace('Ё', 'Е'));
+    // Cache only immutable text, never membership or the current row.
+    private static readonly ConditionalWeakTable<string,string> Normalized = new();
+    private static string Normalize(string? text) => string.IsNullOrEmpty(text) ? "" :
+        Normalized.GetValue(text, static value =>
+            Catalog.NormalizeName(value.Replace('ё', 'е').Replace('Ё', 'Е')));
 
     public static string Key(string? name, string? unit) =>
         Normalize(name) + "\u001f" +
