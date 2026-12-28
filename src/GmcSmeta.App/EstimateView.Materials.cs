@@ -709,6 +709,19 @@ public partial class EstimateView
         return ids;
     }
 
+    private IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? KnownFirstSummarySupplierWitness(
+        ScopedCellBurst burst,ScopedCellInput supplier,SqlEstimateIdentityOriginal identity,long nextId)
+    {
+        var display=burst.SummaryPrices??(_firstSupplierPeers.TryGetValue(burst,out var peers)?peers.Display:null);
+        if(display is null || !ReferenceEquals(display,_summarySalePreviewOwner) ||
+            supplier.Command.Adapter is not SqlMaterialSupplierCreateCommand {IsKnownFirstSummaryRoot:true} creation ||
+            _scopedSummaryCursor is not {} cursor || !cursor.IsSameCompletedCheckpoint(burst.Cursor) ||
+            _summaryFeedObserved?.IsSameCompletedCheckpoint(cursor)!=true ||
+            _scopedSummarySuppliers?.TryGetValue(supplier.Id,out var witness)!=true)return null;
+        var summary=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>{{supplier.Id,witness}};
+        return creation.MatchesIndependentFirstSummary(identity,summary,nextId)?summary:null;
+    }
+
     // One typed known first-supplier ticket may share its FIFO with unrelated
     // literal roots. Supplier creation owns its generated receipt, never the
     // incoming price. Both cost tabs use the same exact independent-prefix
@@ -717,10 +730,10 @@ public partial class EstimateView
         SqlWritePreparedCommand? prepared=null,bool accepted=false,bool readingOwn=false)
     {
         var count=burst.Accepted.Count-(accepted?1:0);
-        var ownReader=readingOwn && mode=="materials" && _inputReadback is {Mode:"materials",Count:1} lease &&
+        var ownReader=readingOwn && _inputReadback is {Count:1} lease && lease.Mode==mode &&
             ReferenceEquals(lease.Burst,burst) && InputVisitCurrent(lease) &&
-            ExactSoleKnownFirstMaterialsSupplier(burst) is not null && CanContinueInputReadback(lease.Request,lease.Read,burst);
-        var continued=mode=="materials" && OwnFirstMaterialSupplierReadPrefix(burst);
+            ExactSoleKnownFirstSupplier(burst,mode) is not null && CanContinueInputReadback(lease.Request,lease.Read,burst);
+        var continued=OwnFirstSupplierReadPrefix(burst,mode);
         if(field is not ("price" or "purchase_price") || mode is not ("materials" or "summary") ||
             readingOwn && !ownReader || _scopedEstimateIdentity is not {} identity ||
             !OrdinaryMixedRootLane(burst,identity,mode) || !ScopedCellBurstCurrent(burst,mode,readingOwn:readingOwn) ||
@@ -743,16 +756,7 @@ public partial class EstimateView
                 !basis.Absent.TryGetValue(supplier.Id,out absence) ||
                 !creation.MatchesFrozenIndependentFirstMaterial(identity,absence))return false;
         }
-        else
-        {
-            var display=burst.SummaryPrices??(_firstSupplierPeers.TryGetValue(burst,out var peers)?peers.Display:null);
-            if(display is null || !ReferenceEquals(display,_summarySalePreviewOwner) ||
-                !creation.IsKnownFirstSummaryRoot || _scopedSummaryCursor is not {} cursor ||
-                !cursor.IsSameCompletedCheckpoint(burst.Cursor) || _summaryFeedObserved?.IsSameCompletedCheckpoint(cursor)!=true ||
-                _scopedSummarySuppliers?.TryGetValue(supplier.Id,out var witness)!=true)return false;
-            summary=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>{{supplier.Id,witness}};
-            if(!creation.MatchesIndependentFirstSummary(identity,summary,id))return false;
-        }
+        else if((summary=KnownFirstSummarySupplierWitness(burst,supplier,identity,id)) is null)return false;
         bool Compatible(SqlEstimateIdentityCommand.IndependentRootInput proof)=>
             absence is not null?proof.CanPrecedeFirstMaterialSupplier(supplier.Command,absence):
                 summary is not null && proof.CanPrecedeFirstSummarySupplier(supplier.Command,summary);

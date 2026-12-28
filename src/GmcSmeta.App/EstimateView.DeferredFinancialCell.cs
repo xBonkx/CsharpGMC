@@ -49,9 +49,7 @@ public partial class EstimateView
             !ReferenceEquals(_scopedIdentityCursor,burst.Cursor)||!FinancialBasisCurrent(basis,burst.Cursor)||
             identity.Nonce!=burst.Nonce||!ScopedCellBurstCurrent(burst)||
             _doc is not {Kind:"kp",CompanyId:>0,IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null}||
-            !EstimateTablePanel.IsVisible||!OrdinaryCellMoneyView||!ScopedInlineNoteReady||
-            row.IsGroup||row.IsSystem||row.IsSub||row.IsVirtual||row.OutOfKp||row.IsAreaSummary||
-            !RowViewIndex.ByPositionId.TryGetValue(row.Id,out var shown)||!ReferenceEquals(shown,row)||
+            !LinkedPhysicalRootEditor(row)||!ScopedInlineNoteReady||
             _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind)!=true||
             _scopedCells?.Numbers.ContainsKey((row.Id,"price"))==true||
             !EstimateEditorPolicy.CellAllowed("price",false,false,false,false,false,burst.Document.Locked,false,
@@ -81,8 +79,7 @@ public partial class EstimateView
             ReferenceEquals(tail.Basis,_scopedEstimateFinancial)&&ReferenceEquals(tail.Items,EstimateGrid.ItemsSource)&&
             tail.Visit==_scopedEstimateVisit&&tail.Session==_scopedSession&&
             ReferenceEquals(tail.Reservation.Offer.Row,row.Source)&&
-            RowViewIndex.ByPositionId.TryGetValue(row.Id,out var shown)&&ReferenceEquals(shown,row)&&
-            editorCurrent?.Invoke()!=false;
+            LinkedPhysicalRootEditor(row)&&editorCurrent?.Invoke()!=false;
         try
         {
             if(!Current())throw new SqlWriteDependencyException("Владелец отложенной цены изменился.");
@@ -148,6 +145,7 @@ public partial class EstimateView
         if(!ReferenceEquals(burst.Document,_estimate)){Refuse("old_document");return;}
         if(!ReferenceEquals(tail.Items,EstimateGrid.ItemsSource)){Refuse("old_items");return;}
         if(_visibleEstimateMode!="estimate"||!EstimateTablePanel.IsVisible){Refuse("visible_mode");return;}
+        if(!LinkedPhysicalRootEditor(tail.Row)){Refuse("old_layout");return;}
         if(oldIdentity is null){Refuse("old_identity");return;}
         if(burst.Accepted is not [var prior]||burst.CompanyRows is not {Count:1} roots||!roots.Contains(offer.PriorRoot)){Refuse("accepted_prefix");return;}
         if(prior.Id!=offer.PriorRoot||prior.Field!="qty"||prior.Command.Adapter is not SqlEstimateIdentityCommand cmd){Refuse("prior_adapter");return;}
@@ -239,7 +237,7 @@ public partial class EstimateView
             if(_detached||!IsLoaded||!IsVisible||!IsEnabled)return Refuse("not_mounted");
             if(_visibleEstimateMode!="estimate"||!EstimateTablePanel.IsVisible)return Refuse("visible_mode");
             if(HasActiveEstimateEdit())return Refuse("active_editor");
-            if(!OrdinaryCellMoneyView||_reloadAfterAttach)return Refuse("layout");
+            if(!PhysicalRootMoneyView||_reloadAfterAttach)return Refuse("layout");
             if(_scopedCellBurst is not null||_serverConflict||_saveError is not null||_scopedUnresolved is not null||_scopedQueue?.Blocked==true)return Refuse("failure");
             // The common writer counts its OWN pending operation before its
             // existing DispatchScopedEstimateAsync owner callback. Do not
@@ -257,7 +255,7 @@ public partial class EstimateView
             if(!ReferenceEquals(doc,_estimate))return Refuse("new_document");
             if(!ReferenceEquals(cursor,_scopedCursor)||!ReferenceEquals(cursor,_scopedIdentityCursor))return Refuse("new_cursor");
             if(!ReferenceEquals(basis,_scopedEstimateFinancial)||!ReferenceEquals(shown.IdentityCells,_scopedEstimateIdentity))return Refuse("new_basis");
-            if(!ReferenceEquals(items,EstimateGrid.ItemsSource)||!RowViewIndex.ByPositionId.TryGetValue(row.Id,out var current)||!ReferenceEquals(row,current))return Refuse("new_items");
+            if(!ReferenceEquals(items,EstimateGrid.ItemsSource)||!LinkedPhysicalRootEditor(row))return Refuse("new_items");
             if(!reservation.MatchesRebase(basis.Original,doc,row.Source,prior))return Refuse("rebase");
             return true;
         }

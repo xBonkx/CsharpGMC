@@ -749,8 +749,14 @@ public partial class EstimateView
     private static SummaryProjection? HeldMissingSummaryTotals(SummaryProjection baseline,SummaryProjection canonical,
         IReadOnlyList<IReadOnlyDictionary<long,CostSummaryRow>> images,IReadOnlySet<long> touched,CancellationToken token)
     {
-        if(!baseline.Filtered || !canonical.Filtered || !baseline.AmountSnapshot.Exact || !canonical.AmountSnapshot.Exact ||
-            SqlServerCostSummary.SelectUniqueSummaryRows(baseline.AmountSnapshot.Data,touched,token) is not {} before)return null;
+        if(!canonical.Filtered || !baseline.AmountSnapshot.Exact || !canonical.AmountSnapshot.Exact)return null;
+        var held=canonical with {Rows=[],Filtered=baseline.Filtered,Shown=baseline.Shown,FoldedVisible=baseline.FoldedVisible,
+            KpGroups=null,KpMembership=null,HeaderRefs=null};
+        // MissingOnly may originally match every row. That held shape still
+        // includes the document's other articles: reuse its full canonical fold.
+        if(!baseline.Filtered)return held with {MCost=canonical.Amounts.MaterialCost,MSell=canonical.Amounts.MaterialSell,
+            WCost=canonical.Amounts.WorkCost,WSell=canonical.Amounts.WorkSell};
+        if(SqlServerCostSummary.SelectUniqueSummaryRows(baseline.AmountSnapshot.Data,touched,token) is not {} before)return null;
         var (mc,ms,wc,ws)=(baseline.MCost,baseline.MSell,baseline.WCost,baseline.WSell);
         foreach(var image in images)
             foreach(var (id,after) in image)
@@ -760,12 +766,37 @@ public partial class EstimateView
                 mc-=old.MCost;mc+=after.MCost;ms-=old.MSell;ms+=after.MSell;
                 wc-=old.WCost;wc+=after.WCost;ws-=old.WSell;ws+=after.WSell;
             }
-        return canonical with {Rows=[],MCost=mc,MSell=ms,WCost=wc,WSell=ws,Shown=baseline.Shown,FoldedVisible=baseline.FoldedVisible,
-            KpGroups=null,KpMembership=null,HeaderRefs=null};
+        return held with {MCost=mc,MSell=ms,WCost=wc,WSell=ws};
+    }
+
+    // The canonical projection can hide members that just received a price.
+    // Reuse its still-matching leaf labels and format ONLY the omitted exact
+    // native postimages with the same leaf/marks/raw cents formatter.
+    private static IReadOnlyDictionary<long,SummaryRow>? HeldMissingSummaryChildren(CostSummaryData next,
+        IReadOnlySet<long> ids,IReadOnlyDictionary<string,SummaryRow> projected,HashSet<string> marks,
+        SummaryRawProjection? raw,CancellationToken token)
+    {
+        var labels=new Dictionary<long,SummaryRow>(ids.Count);
+        foreach(var label in projected.Values)
+            if(GroupWorkLeaf(label) && ids.Contains(label.PositionId) && !labels.TryAdd(label.PositionId,label))return null;
+        var omitted=ids.Where(id=>!labels.ContainsKey(id)).ToHashSet();
+        if(omitted.Count!=0)
+        {
+            if(SqlServerCostSummary.SelectUniqueSummaryRows(next,omitted,token) is not {} native)return null;
+            foreach(var (id,post) in native)
+            {
+                token.ThrowIfCancellationRequested();
+                var rec=ToRec(post);
+                rec.OrdinarySaleCents=ReferenceEquals(raw?.Target,next)?raw?.AmountFor(post):null;
+                var label=SummaryRowFromRec(rec,marks,odd:false,indented:true);
+                if(!GroupWorkLeaf(label) || label.PositionId!=id || !labels.TryAdd(id,label))return null;
+            }
+        }
+        return labels.Count==ids.Count?labels:null;
     }
 
     private IReadOnlyDictionary<SummaryRow,SummaryRow>? HeldMissingSummaryLabels(DataGrid grid,ScopedCellBurst burst,
-        SummaryMoneyDraft[] drafts,SummaryProjection? totals)
+        SummaryMoneyDraft[] drafts,SummaryProjection? totals,IReadOnlyDictionary<long,SummaryRow>? expanded)
     {
         if(burst.SummaryGroupLane is not {} lane || drafts.Length!=burst.Accepted.Count || drafts.Length>lane.Reservations.Count)return null;
         var labels=new Dictionary<SummaryRow,SummaryRow>(ReferenceEqualityComparer.Instance);
@@ -777,12 +808,31 @@ public partial class EstimateView
                 !SummaryMountedAt(row,reservation.SummarySlot) || !GroupWorkMatches(reservation,burst.Accepted[i]) ||
                 !ReferenceEquals(drafts[i].DisplayWriter,burst.Accepted[i].Command) || drafts[i].GroupLabel is not {} label)return null;
             labels[row]=label;
+            if(reservation.SummaryMissingChildren is {} children)
+            {
+                if(expanded is null || reservation.Key is not {} key ||
+                    CaptureHeldSummaryChildren(row,key,reservation.MemberIds,reservation.SummarySlot,children) is null)return null;
+                foreach(var child in children)
+                {
+                    if(!expanded.TryGetValue(child.PositionId,out var post) ||
+                        post.SystemId!=child.SystemId || post.Name!=child.Name || post.Unit!=child.Unit ||
+                        post.SupplierRaw!=child.SupplierRaw || post.SupplierMixed!=child.SupplierMixed ||
+                        post.IsFact!=child.IsFact || post.IsWork!=child.IsWork || post.HasKids!=child.HasKids ||
+                        post.QtyText!=child.QtyText || !labels.TryAdd(child,post))return null;
+                }
+            }
         }
         if(totals is {} held)
         {
             int last=grid.Items.Count-1;
             if(last<0 || grid.Items[last] is not SummaryRow {IsTotalRow:true} footer)return null;
-            labels[footer]=SetSummaryAmounts(new SummaryRow{Kind="total",Name=footer.Name},held.MCost,held.MSell,held.WCost,held.WSell);
+            var total=SetSummaryAmounts(new SummaryRow{Kind="total",Name=footer.Name},held.MCost,held.MSell,held.WCost,held.WSell);
+            if(!held.Filtered)
+            {
+                total.TotalCostText=SumText(held.Amounts.TotalCost);
+                total.TotalSellText=SumText(held.Amounts.PositionSell);
+            }
+            labels[footer]=total;
         }
         return labels;
     }
@@ -994,9 +1044,12 @@ public partial class EstimateView
             bool heldMissing=options.MissingOnly && _scopedCellBurst is {SummaryGroupLane:{ } heldLane} &&
                 heldLane.Reservations.Any(r=>r.SummaryMissingMayChange) && groupWorkDrafts.Length!=0 &&
                 groupWorkDrafts.Length==singles.Length && combined.Length==0;
+            var expandedMembers=heldMissing && _scopedCellBurst is {SummaryGroupLane:{ } expandedLane}
+                ? expandedLane.Reservations.Take(groupWorkDrafts.Length).Where(r=>r.SummaryMissingChildren is not null)
+                    .Select(r=>r.MemberIds).ToArray():null;
             var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups,
                 bool SameMembers, ContractTotals? Contract, IReadOnlySet<long>? OutsideFolded,IReadOnlySet<long>? GroupWorkLeaves,
-                SummaryProjection? HeldTotals)>(() =>
+                SummaryProjection? HeldTotals,IReadOnlyDictionary<long,SummaryRow>? HeldChildren)>(() =>
             {
                 var rowImages = new List<IReadOnlyDictionary<long, CostSummaryRow>>(combined);
                 if(groupWorkDrafts.Length!=0 && groupWorkDrafts.Length==singles.Length && combined.Length==0)
@@ -1071,8 +1124,12 @@ public partial class EstimateView
                     ? SummaryRowSequence.NonmatchingFoldedOwners(projected.Result.Rows, projected.Result.Shown,
                         options.CollapsedSystems, held, token) : null;
                 var heldTotals=heldMissing && !sameMembers?HeldMissingSummaryTotals(baseline,projected.Result,rowImages,touched,token):null;
+                IReadOnlyDictionary<long,SummaryRow>? heldChildren=null;
+                var expandedIds=!sameMembers?expandedMembers?.SelectMany(ids=>ids).ToHashSet():null;
+                if(expandedIds is {Count:>0} && (groupWorkLeaves is null || !expandedIds.IsSubsetOf(groupWorkLeaves) ||
+                    (heldChildren=HeldMissingSummaryChildren(next,expandedIds,groups,options.MarkKinds,rawDisplay,token)) is null))return default;
                 return (View: projected, Groups: groups, SameMembers: sameMembers, Contract: contract, OutsideFolded: outside,
-                    GroupWorkLeaves:groupWorkLeaves,HeldTotals:heldTotals);
+                    GroupWorkLeaves:groupWorkLeaves,HeldTotals:heldTotals,HeldChildren:heldChildren);
             }, token);
             if (!request.IsCurrent) return;
             ready?.Complete(computed.Contract is not null && SameContractBasis() && ReferenceEquals(data, _costSummaryData));
@@ -1146,7 +1203,7 @@ public partial class EstimateView
                     }
                 }
                 var heldTotals=holdChanged?computed.HeldTotals:null;
-                var heldLabels=holdChanged?HeldMissingSummaryLabels(grid!,heldBurst!,groupWorkDrafts,heldTotals):null;
+                var heldLabels=holdChanged?HeldMissingSummaryLabels(grid!,heldBurst!,groupWorkDrafts,heldTotals,computed.HeldChildren):null;
                 if(holdChanged && heldLabels is null)
                 {
                     RestoreFrame(retryOnIdle:true,afterIdle);
@@ -1165,8 +1222,9 @@ public partial class EstimateView
                 // fields come from its authoritative projected breakdown.
                 if(holdChanged)
                 {
-                    var heldView=heldTotals ?? (baseline with {AmountSnapshot=computed.View!.Result.AmountSnapshot});
-                    PaintSummaryTileValues(heldView,missing,computed.View!.Result.Shown,publicationCurrent:Current);
+                    var heldView=heldTotals ?? (baseline.Filtered?baseline with {AmountSnapshot=computed.View!.Result.AmountSnapshot}:baseline);
+                    PaintSummaryTileValues(heldView.Filtered || knownDocument?heldView:baseline,missing,computed.View!.Result.Shown,
+                        publicationCurrent:Current,provisionalContract:heldTotals is {Filtered:false}?computed.Contract:null);
                 }
                 else if (showTotal && knownDocument)
                 {

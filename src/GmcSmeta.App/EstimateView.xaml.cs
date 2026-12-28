@@ -2057,7 +2057,7 @@ public partial class EstimateView : UserControl
                 var scopedDisplayed = _scopedCursor;
                 var scopedObserved = _scopedFeedCursor;
                 var firstMaterialSupplier=prefetchedScoped is null && !ownedMoveReadback && scopedNonce is not null
-                    ? CaptureSoleKnownFirstMaterialsSupplierReadback():null;
+                    ? CaptureSoleKnownFirstSupplierReadback():null;
                 var isolatedMaterialScalar=prefetchedScoped is null && !ownedMoveReadback && scopedNonce is not null
                     ? CaptureSoleMaterialsPhysicalReadback():null;
                 var cellReadback = scopedNonce is null || firstMaterialSupplier is not null ? null : CaptureCellReadback();

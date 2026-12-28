@@ -7,7 +7,8 @@ public partial class EstimateView
 {
     private static bool HasDirectColorPrefix(ScopedCellBurst burst) =>
         burst.FinancialRootBasis is null &&
-        burst.Accepted.FirstOrDefault()?.Command.Adapter is SqlSchema32NoteCommand { IsDirectEstimateColor: true };
+        burst.Accepted.FirstOrDefault()?.Command.Adapter is (SqlSchema32NoteCommand { IsDirectEstimateColor: true } or
+            SqlSchema32NoteCommand { IsIndependentEstimatePalette: true });
 
     private static bool HasCompanyColorReservation(ScopedCellBurst burst) =>
         burst.FinancialRootBasis is not null && burst.FinancialTextReservations?.Keys.Any(k=>k.Field=="cost_color")==true;
@@ -56,12 +57,51 @@ public partial class EstimateView
             _ => false
         }) && CanAppendIndependentRootInput(burst,prepared,"estimate");
 
-    // A one-row palette click reserves its actual independent owner.
+    // Explicit bounded root palettes use one existing atomic command/ticket.
+    // All selected originals (including unchanged members) remain reserved.
+    private bool TryQueueOrdinaryExplicitPalette(EstimateDocument snapshot, SqlNoteWriteBaseline[] rows, string color,
+        IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds, Func<bool> current, Func<bool> targetsCurrent)
+    {
+        if (rows.Length is <2 or >SqlNoteWriteBatchAdapter.MaxIndependentPalettePositions ||
+            groupKeys.Count!=0 || systemIds.Count!=0 || !PhysicalRootMoneyView || !OrdinaryEstimateMoneyOwner ||
+            _doc.CompanyId is not null || !ReferenceEquals(snapshot,_estimate) || _scopedCursor is not {IsPartial:false} cursor ||
+            _scopedReadNonce is not {} nonce || _scopedEstimateIdentity is not {} identity ||
+            !ReferenceEquals(cursor,_scopedIdentityCursor) || _scopedCellBurst is not null ||
+            !rows.Any(prior=>!prior.DesiredFromInput(color).Equals(prior.OriginalNote)))return false;
+        var mounted=new List<EditableEstimateRow>(rows.Length);
+        foreach(var prior in rows)
+        {
+            if(prior.PositionId is <=0 or >int.MaxValue || prior.NumericOwner is not null ||
+                !SqlEstimateIdentityCommand.MatchesPlainRootNote(identity,prior,allowDirectColor:true) ||
+                RowViewIndex.MountedPosition((int)prior.PositionId) is not {IsVirtual:false,IsSystem:false,IsSub:false,
+                    IsAreaSummary:false,OutOfKp:false,Source.ParentPositionId:null} row ||
+                RowColorPalette.Normalize(row.Source.CostColor)!=RowColorPalette.Normalize(prior.OriginalNote.Value as string))return false;
+            mounted.Add(row);
+        }
+        var command=SqlSchema32NoteCommand.CreateEstimateColor(nonce,rows,Guid.NewGuid(),_scopedSession,color,Guid.NewGuid(),
+            groupKeys,systemIds,independentEstimatePalette:true);
+        var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+        var id=command.Intent.Changes[0].Target.Id;
+        var ids=command.Intent.Changes.Select(c=>c.Target.Id).ToArray();
+        var targets=ids.ToHashSet();
+        if(!current() || !targetsCurrent() || !ScopedQueueIntentCurrent(prepared,_sqlConnectionString,nonce,cursor.ProtocolEpoch) ||
+            IndependentRootInput(identity,"estimate",prepared,id,"cost_color") is null)
+            throw new SqlWriteDependencyException("Изменился исходный состав цвета позиций. Запись не отправлена.");
+        var burst=new ScopedCellBurst(snapshot,cursor,nonce,_sqlConnectionString,null);
+        if(!EnqueueScopedBurstInput(burst,id,"cost_color",color,"Цвет строк",prepared,
+            ()=>BeginScopedColorPreview(targets,color,physicalRows:mounted),
+            preparedRecovery:_cellRecovery.Begin(ids,"cost_color",color,"Цвет строк")))
+            throw new SqlWriteDependencyException("Не удалось поставить цвет позиций в очередь S-01.");
+        return true;
+    }
+
+    // One-row and bounded explicit palettes share the ordinary input owner.
     // Company roots share the financial text lane; larger selections,
-    // groups, linked and unsupported roots keep the exclusive palette.
+    // selectors, linked and unsupported roots keep the exclusive palette.
     private bool TryQueueOrdinaryPhysicalColor(EstimateDocument snapshot, SqlNoteWriteBaseline[] rows, string color,
         IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds, Func<bool> current, Func<bool> targetsCurrent)
     {
+        if (rows.Length>=2 && TryQueueOrdinaryExplicitPalette(snapshot,rows,color,groupKeys,systemIds,current,targetsCurrent))return true;
         if (rows is not [var prior] || groupKeys.Count!=0 || systemIds.Count!=0 ||
             !PhysicalRootMoneyView || !OrdinaryEstimateMoneyOwner ||
             !ReferenceEquals(snapshot,_estimate) || _scopedCursor is not { IsPartial:false } cursor ||

@@ -273,23 +273,35 @@ public partial class EstimateView
             }
             if (edit.Mode == "sup" && result.Absence is not null && firstLabels is null)
                 throw new SqlWriteDependencyException("Не подтверждён исходный состав закупок. Обновите Сводную.");
-            if (result.Peers.Count != 0 && result.Choice is { } known && prepared.Adapter is SqlMaterialSupplierCreateCommand
+            // Peers are only the supplier menu's optimization. An independently
+            // witnessed A may also own the existing FIFO when no peer is mounted.
+            var knownFirst=edit.Mode=="kp" && edit.Unfiltered && SummarySupplierSelectionDocument &&
+                FirstSupplierPeer(row,frozen) && _scopedEstimateIdentity is {} identity &&
+                ReferenceEquals(_scopedIdentityCursor,edit.Owner) &&
+                prepared.Adapter is SqlMaterialSupplierCreateCommand {IsKnownFirstSummaryRoot:true} firstWriter &&
+                firstWriter.MatchesIndependentFirstSummary(identity,
+                    new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>{{position,frozen}},0);
+            if ((result.Peers.Count != 0 || knownFirst) && result.Choice is { } known && prepared.Adapter is SqlMaterialSupplierCreateCommand
                 { IsKnownFirstSummaryRoot: true } && pending is not null && _summarySalePreviewOwner is { Cells.Count: 1 } labels &&
                 draft is not null && _estimate is { Locked: false } document && _scopedCellBurst is null && Current() &&
                 ScopedSummaryInlineAdmissionCurrent(edit) && ScopedQueueIntentCurrent(prepared, edit.Connection, edit.Nonce, edit.Owner.ProtocolEpoch))
             {
                 var source = SummaryGrid.ItemsSource; var filter = _summaryTransportFilterVersion;
+                bool Owns() => SummarySupplierSelectionDocument && !_inlineStagesOn &&
+                    window is { IsLoaded: true, IsActive: true } && ReferenceEquals(window, Window.GetWindow(this)) &&
+                    session == _scopedSession && filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
+                    ReferenceEquals(edit.Data, _costSummaryData) && ScopedSummaryInlineAdmissionCurrent(edit) &&
+                    ReferenceEquals(_scopedSummarySuppliers?.GetValueOrDefault(position), frozen) &&
+                    _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true &&
+                    _summaryFeedKinds.Contains(SqlProcurementFieldCommand.FixtureKind);
                 var burst = new ScopedCellBurst(document, edit.Owner, edit.Nonce, edit.Connection, null)
-                {
-                    CostTabOwner = () => SummaryDisplayCurrent && SummarySupplierSelectionDocument && !_inlineStagesOn &&
-                        window is { IsLoaded: true, IsActive: true } && ReferenceEquals(window, Window.GetWindow(this)) &&
-                        session == _scopedSession && filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
-                        ReferenceEquals(edit.Data, _costSummaryData) && ScopedSummaryInlineAdmissionCurrent(edit) &&
-                        ReferenceEquals(_scopedSummarySuppliers?.GetValueOrDefault(position), frozen) &&
-                        _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true &&
-                        _summaryFeedKinds.Contains(SqlProcurementFieldCommand.FixtureKind)
-                };
-                _firstSupplierPeers.Add(burst, new(known, peers, result.Peers, labels));
+                { CostTabOwner = () => SummaryDisplayCurrent && Owns() };
+                if(knownFirst)
+                    burst.CostTabReadOwner=()=> SummaryDisplayOwnerCurrent && Owns() &&
+                        burst.Accepted is [var first] && first.Id==position && first.Field=="supplier" &&
+                        ReferenceEquals(first.Command,prepared) && OwnCellReceipt(burst,first);
+                if(result.Peers.Count!=0)_firstSupplierPeers.Add(burst, new(known, peers, result.Peers, labels));
+                else burst.SummaryPrices=labels;
                 if (EnqueueScopedBurstInput(burst, position, "supplier", known.Name, row.Name, prepared,
                     () => WithSummaryDraft(labels.Cells[0], prepared, draft), CaptureScopedSummaryAckIdleRow(document, edit.Owner, [position])))
                     pending = null;

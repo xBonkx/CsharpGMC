@@ -356,7 +356,7 @@ public partial class EstimateView
                 return;
             }
             if (groupWork)
-                await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney,linkedMoney);
+                await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney,linkedMoney,preparedRecovery);
             else
             {
                 var target=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,field);

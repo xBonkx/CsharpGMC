@@ -19,11 +19,15 @@ internal sealed partial class SqlEstimateIdentityCommand
         private readonly SqlEstimateIdentityOriginal source;
         private readonly SqlScopedNumericCell? number;
         private readonly SqlNoteWriteBaseline? note;
+        private readonly ImmutableArray<long> palettePositions;
         internal SqlWritePreparedCommand Command {get;}
         internal long Position {get;}
         internal bool IsIdentity=>Command.Adapter is SqlEstimateIdentityCommand;
+        internal bool IsPalette=>!palettePositions.IsDefaultOrEmpty;
+        internal bool OwnsPosition(long id)=>IsPalette?palettePositions.Contains(id):Position==id;
         private IndependentRootInput(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand command,long id,
-            SqlScopedNumericCell? number,SqlNoteWriteBaseline? note) => (this.source,Command,Position,this.number,this.note)=(source,command,id,number,note);
+            SqlScopedNumericCell? number,SqlNoteWriteBaseline? note,ImmutableArray<long> palettePositions=default) =>
+            (this.source,Command,Position,this.number,this.note,this.palettePositions)=(source,command,id,number,note,palettePositions);
 
         internal static IndependentRootInput? Capture(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand command,
             long id,SqlScopedNumericCell? number=null,SqlNoteWriteBaseline? note=null,Func<string,IDisposable?>? phase=null)
@@ -46,8 +50,22 @@ internal sealed partial class SqlEstimateIdentityCommand
             return new(source,command,id,number,note);
         }
 
+        // One explicit palette is one actual atomic command and queue slot.
+        // Its canonical first target is only an anchor, never its whole scope.
+        internal static IndependentRootInput? CapturePalette(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand prepared,
+            IReadOnlyDictionary<(long Id,string Field),SqlNoteWriteBaseline> displayed)
+        {
+            if(!PlainTextNumberOwner(source) || prepared.Adapter is not SqlSchema32NoteCommand {IsIndependentEstimatePalette:true} command ||
+                !ReferenceEquals(command.Intent,prepared.Intent) || prepared.FixtureNonce!=source.Nonce ||
+                prepared.Intent.ProtocolEpoch!=source.Owner.ProtocolEpoch || !command.MatchesIndependentPaletteSource(source,displayed))return null;
+            var ids=prepared.Intent.Changes.Select(c=>c.Target.Id).ToImmutableArray();
+            return new(source,prepared,ids[0],null,null,ids);
+        }
+
         internal bool Confirmed(SqlWriteExecutionResult? result,Guid session) => Command.Adapter switch
         {
+            SqlSchema32NoteCommand {IsIndependentEstimatePalette:true} => IsPalette &&
+                SqlWriteReceipt.IsConfirmed(session,Command.Intent,result) && result.Receipt!.GeneratedIdentity is null,
             SqlEstimateIdentityCommand => IsConfirmedPlainRootText(source,Command,result,session),
             SqlPurchasePriceKeyCommand => number is not null && IsConfirmedPlainRootNumber(source,Command,result,number,session,true),
             SqlSchema32NoteCommand => note is not null && IsConfirmedPlainRootNote(source,Command,result,note,session),
@@ -112,6 +130,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 ImmutableHashSet<long>? positions,ImmutableHashSet<Guid>? operations,ImmutableDictionary<SqlWriteScopeKey,SqlWriteLockMode>? footprint) =>
                 (Inputs,OpeningScope,this.membership,this.positions,this.operations,this.footprint)=(inputs,openingScope,membership,positions,operations,footprint);
             internal static Prefix Empty {get;}=new(ImmutableList<IndependentRootInput>.Empty,null,null,null,null,null);
+            internal bool ContainsPosition(long id)=>Inputs.Count!=0 && (Inputs[0].OwnsPosition(id) || positions?.Contains(id)==true);
 
             internal Prefix? Append(IndependentRootInput input)
             {
@@ -127,9 +146,12 @@ internal sealed partial class SqlEstimateIdentityCommand
                     return new(Inputs.Add(input),scope,firstMembership,null,null,null);
                 }
                 var first=Inputs[0];
-                if(!ReferenceEquals(first.source,input.source) || first.Command.Intent.ClientSessionId!=input.Command.Intent.ClientSessionId ||
-                    first.Position==input.Position || first.Command.Intent.OperationId==input.Command.Intent.OperationId ||
-                    positions?.Contains(input.Position)==true || operations?.Contains(input.Command.Intent.OperationId)==true)return null;
+                // Only an opening palette is admitted; every following
+                // slot is the existing physical singleton, disjoint from ALL
+                // selected palette members (even unchanged color witnesses).
+                if(input.IsPalette || !ReferenceEquals(first.source,input.source) || first.Command.Intent.ClientSessionId!=input.Command.Intent.ClientSessionId ||
+                    ContainsPosition(input.Position) || first.Command.Intent.OperationId==input.Command.Intent.OperationId ||
+                    operations?.Contains(input.Command.Intent.OperationId)==true)return null;
                 var next=footprint;
                 foreach(var request in input.Command.DomainScope.Requests)
                 {

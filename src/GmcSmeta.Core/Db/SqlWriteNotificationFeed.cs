@@ -88,7 +88,8 @@ public sealed record SqlWriteFeedPage
         IReadOnlyList<SqlWriteReceipt>? ownedMaterialNoteReceipts=null,IReadOnlyList<SqlWriteReceipt>? ownedIdentityTextReceipts=null,
         bool sameRootIdentityPair=false,IReadOnlyList<SqlWriteReceipt>? ownedEstimateColorReceipts=null,
         IReadOnlySet<SqlWriteTarget>? ownedWorkPriceMaps=null,
-        IReadOnlyList<(SqlWriteIntent Intent,SqlWriteReceipt Receipt)>? ownedRateFormulaReceipts=null)
+        IReadOnlyList<(SqlWriteIntent Intent,SqlWriteReceipt Receipt)>? ownedRateFormulaReceipts=null,
+        (SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)? ownedEstimatePalette=null)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count ||
@@ -126,9 +127,9 @@ public sealed record SqlWriteFeedPage
         var costNote = singleMaterialNote && receipts is [{ Changes: [{ Target: { Entity: SqlWriteEntity.Position, Field: "cost_note" } }] }];
         // A mixed material-note slot requires a typed singleton receipt from
         // the exact FIFO, not just a recognized field name in the journal.
-        if(sameRootIdentityPair && (ownedIdentityTextReceipts is not {Count:1} || ownedEstimateColorReceipts is not null))return false;
+        if(sameRootIdentityPair && (ownedIdentityTextReceipts is not {Count:1} || ownedEstimateColorReceipts is not null || ownedEstimatePalette is not null))return false;
         HashSet<SqlWriteReceipt>? typedText=null;
-        if(ownedMaterialNoteReceipts is not null || ownedIdentityTextReceipts is not null || ownedEstimateColorReceipts is not null)
+        if(ownedMaterialNoteReceipts is not null || ownedIdentityTextReceipts is not null || ownedEstimateColorReceipts is not null || ownedEstimatePalette is not null)
         {
             if(!exactFifo || articles is not null || singleMaterialNote)return false;
             typedText=new();var textRoots=new HashSet<long>();
@@ -146,10 +147,28 @@ public sealed record SqlWriteFeedPage
                 }
                 return true;
             }
-            // The caller supplies only the already verified singleton
-            // company color receipt; no general palette/identity feed grant.
+            // Each color grant is the exact typed receipt, never arbitrary
+            // journal target names. The bounded palette owns ALL native
+            // members, including unchanged colors absent from notifications.
             if(!AddTyped(ownedIdentityTextReceipts,true) || !AddTyped(ownedMaterialNoteReceipts,false,"cost_note") ||
                 !AddTyped(ownedEstimateColorReceipts,false,"cost_color"))return false;
+            if(ownedEstimatePalette is {} palette)
+            {
+                var command=palette.Command;var receipt=palette.Receipt;var intent=command.Intent;
+                if(!command.IsIndependentEstimatePalette || intent.AtomicGroupId is null || intent.ProtocolEpoch!=basis.ProtocolEpoch ||
+                    receipt.GeneratedIdentity is not null || receipt.OperationId!=intent.OperationId || receipt.ClientSessionId!=intent.ClientSessionId ||
+                    receipt.RequestFingerprint!=intent.RequestFingerprint || !ReferenceEquals(receipts[0],receipt) ||
+                    receipts.Any(r=>r.ClientSessionId!=receipt.ClientSessionId) || !typedText.Add(receipt) ||
+                    receipt.Changes.Count!=intent.Changes.Count || receipt.Changes.Count is <2 or >SqlNoteWriteBatchAdapter.MaxIndependentPalettePositions ||
+                    !receipt.Changes.Any(d=>!d.Before.Equals(d.After)))return false;
+                for(int i=0;i<receipt.Changes.Count;i++)
+                {
+                    var delta=receipt.Changes[i];var requested=intent.Changes[i];
+                    if(delta.Target is not {Entity:SqlWriteEntity.Position,Field:"cost_color"} ||
+                        delta.Target!=requested.Target || !delta.Before.Equals(requested.Expected) || !delta.After.Equals(requested.Desired) ||
+                        !textRoots.Add(delta.Target.Id))return false;
+                }
+            }
             if(sameRootIdentityPair)
             {
                 // A verified, isolated two-receipt pair, never arbitrary

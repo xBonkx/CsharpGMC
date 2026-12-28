@@ -1557,14 +1557,16 @@ public partial class EstimateView
         // A confirmed but unpublished read can be relinquished only for an exact new row
         // of this same burst. This preflight alone never authorizes editing or enqueue.
         if (resumingRead && (_scopedCellBurst is not { Running: false, CostTabOwner: not null } previous ||
-            previous.Arrival is not null && column is not ("m_uprice" or "qty") || !previous.CostTabOwner() ||
+            previous.Arrival is not null && column is not ("m_uprice" or "qty") ||
+            !(previous.CostTabOwner() || previous.Accepted is [{Command.Adapter:SqlMaterialSupplierCreateCommand {IsKnownFirstSummaryRoot:true}}] &&
+                previous.CostTabReadOwner?.Invoke()==true) ||
             previous.Accepted.Any(c => c.Id == row.PositionId) && !ConfirmedSummaryWorkOtherColumn(previous,row,column) &&
             !(column is ("name" or "unit") && _scopedEstimateIdentity is {} mixed && ConfirmedRootNumbersBeforeText(previous,mixed,row.PositionId,"summary")) &&
             !ConfirmedRootTextsBeforeNumber(previous,row.PositionId,ScopedSummaryNumericField(column),"summary"))) return false;
         var displayCurrent = resumingRead ? SummaryDisplayOwnerCurrent : SummaryDisplayCurrent;
         if (_scopedCellBurst is { } held && (_firstSupplierPeers.TryGetValue(held, out _) ||
             held.Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand)) &&
-            (resumingRead || !KnownFirstSupplierPriceLane(held,row.PositionId,ScopedSummaryNumericField(column),"summary")))return false;
+            !KnownFirstSupplierPriceLane(held,row.PositionId,ScopedSummaryNumericField(column),"summary",readingOwn:resumingRead))return false;
         if (_summaryReadOnlyShape && (_scopedCellBurst?.CostTabOwner is null ||
             _summaryConfirmedOrder?.Any(original => ReferenceEquals(row, original)) != true)) return false;
         if (_scopedCellBurst is {} textBurst && (resumingRead || textBurst.SupersededOwnRead is not null) &&

@@ -2,7 +2,7 @@
 
 - 28.12 · КП, Действия. [Совместное сохранение реквизитов](docs/DEVELOPMENT_PATTERNS.md#kp-header-2812). Осталась ручная проверка 18 команд на разрешённой SQL-копии, включая доступность после загрузки и перечитывание реквизитов.
 
-- 28.12 · №01.4/01.5 · [Групповые цены: 14/28 открытых сценариев](docs/S1_INPUT_BURST.md#fast-input-scenarios-20261228). Код #15 и #7 переданы в приёмку; #1 prepared sale 9–32, #11 supplier ordinary addressed ACK, #17 company color→text и прежние #20/#21/#25 частично готовы. Девятый проход частично: #2 mixed ordinary group/true singleton, #3 physical A→B with native fact, #11 affected held groups, #20 warm third price. Десятый проход: #20 передан в приёмку, #1 medium prepared plan/clear, #3 ordinary reverse, #11 mixed work/material сужены остатки. Следующий приоритет: #1 initial prep/large/company, #3 company true scalar, #11 expanded filter и #17 palette full route. Фоновый тест Dima SHA 6bdf033: два независимых групповых ввода, Enter 63/6 мс; p95 не измерен.
+- 28.12 · №01.4/01.5 · [Групповые цены: 13/28 открытых сценариев](docs/S1_INPUT_BURST.md#fast-input-scenarios-20261228). Одиннадцатый проход: #11 в приёмку (группы Сводной, включая развёрнутые «Без цен»); #1 medium reserve-first, #17 atomic palette 2–8, #21 known supplier first Summary before/during SELECT, #16 physical deferred editor. Остатки в таблице: #1 large/company, #3 mixed group/physical, #17 большие палитры, #25 общий native prewarm. Живая скорость отдельно; предыдущий фоновый тест Dima SHA 6bdf033: Enter 63/6 мс, p95 не измерен.
 
 - 28.12 · №01.4.01 · [ТВИНС, обе цены групп Материалов](docs/FINAL_QA_20261227.md#tvins-group-prices) — CODE READY, проверено через Enter и SQL на копии.
 

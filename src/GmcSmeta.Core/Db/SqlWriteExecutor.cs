@@ -366,6 +366,8 @@ public static class SqlWriteExecutor
             if (adapter is SqlSchema32NoteCommand estimateText &&
                 (estimateText.IsDirectEstimateTextReadback || estimateText.IsDirectEstimateColor))
                 estimateText.VerifyTerminalEstimateText(conn, tx, receipt);
+            if (adapter is SqlSchema32NoteCommand { IsIndependentEstimatePalette:true } palette)
+                palette.VerifyTerminalEstimatePalette(conn,tx,receipt);
             if (adapter is SqlSchema32NoteCommand { IsMaterialNote: true } materialNote)
                 materialNote.VerifyTerminalMaterialNote(conn, tx, receipt);
             return (SqlWriteJournalResult.Recorded(receipt), false);

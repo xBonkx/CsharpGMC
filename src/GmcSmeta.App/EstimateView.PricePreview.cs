@@ -75,7 +75,8 @@ public partial class EstimateView
     // The existing group renderer is also the renderer for each disjoint
     // admitted group. The first legacy pair's own header/token stays intact.
     private Action<PendingCellOutcome>? BeginQueuedEstimateGroupPricePreview(EditableEstimateRow row,string field,string input,
-        long[] ids,decimal? price,decimal? groupAmount,SqlPurchasePriceKeyCommand command,Func<bool> current)
+        long[] ids,decimal? price,decimal? groupAmount,SqlPurchasePriceKeyCommand command,Func<bool> current,
+        EstimateDocument? firstMoney=null)
     {
         if(!current() || !row.IsGroup || !row.GroupMemberIds.SequenceEqual(ids) ||
             field is not ("price" or "purchase_price") || SqlPositionNumericPolicy.Column(command.Field)!=field ||
@@ -83,10 +84,14 @@ public partial class EstimateView
             !ReferenceEquals(burst.Accepted.LastOrDefault()?.Command.Adapter,command))return null;
         if(field=="price" && (price is null || groupAmount is null) ||
             price is null && (field!="purchase_price" || !string.IsNullOrWhiteSpace(input)))return null;
-        // Register actual native edits with the existing cumulative worker,
-        // not an isolated B-only monetary image. Paint B's exact amount after
-        // the worker's pending notification; the earlier A token stays intact.
-        TrackGroupMoneyEdit(ids,field,input,command:command,strictPrepared:true);
+        // A newly reserved first group can already own an exact worker
+        // image, even while B is only a reservation. Reuse it for that sole
+        // actual accepted prefix; a later group's isolated image must never
+        // replace cumulative money.
+        var firstImage=field=="price" && firstMoney is not null && burst.Accepted.Count==1 &&
+            burst.GroupLane is {StartsPreparedEstimate:true} lane && lane.Reservations[0] is {} first &&
+            ReferenceEquals(first.Row,row) && ReferenceEquals(first.Prepared?.Adapter,command) && PreparedGroupMoneyReady?firstMoney:null;
+        TrackGroupMoneyEdit(ids,field,input,preparedMoney:firstImage,command:command,strictPrepared:true);
         return current()?BeginScopedPricePreview(row,field,input,preparedPrice:price,groupAmount:groupAmount,groupFifo:(ids,current)):null;
     }
 
@@ -657,7 +662,8 @@ public partial class EstimateView
 
     private Task SubmitScopedGroupedPriceAsync(SqlWritePreparedCommand prepared, EditableEstimateRow row,
         IReadOnlyList<long> ids, string field, string input, Func<bool>? ownerBeforeAdmission, decimal? groupAmount = null,
-        EstimateGroups.PreparedRateFrame? groupRates = null, AcceptedMoneyImage? groupMoney = null,EstimateDocument? linkedGroupMoney=null)
+        EstimateGroups.PreparedRateFrame? groupRates = null, AcceptedMoneyImage? groupMoney = null,EstimateDocument? linkedGroupMoney=null,
+        CellEditRecoveryLedger.Attempt? preparedRecovery=null)
     {
         var document = _estimate;
         var metadata = _doc;
@@ -698,13 +704,13 @@ public partial class EstimateView
                     moneyPreview=BeginAdmittedFinancialFooterPreview(document,groupMoney.Document,SourceCurrent);
                 else if(linkedGroupMoney is {} linked && document is {MoneyFromStages:false})
                     moneyPreview=BeginAdmittedFinancialFooterPreview(document,linked,SourceCurrent);
-            });
+            },preparedRecovery:preparedRecovery);
     }
 
     // The click owns these physical IDs. A later selection never retargets
     // either the local paint or the prepared command.
     private Action<PendingCellOutcome> BeginScopedColorPreview(IReadOnlySet<long> targets, string color,
-        EditableEstimateRow? physical = null)
+        EditableEstimateRow? physical = null, IReadOnlyList<EditableEstimateRow>? physicalRows = null)
     {
         ClearScopedColorPreviews();
         var settle = new List<Action<PendingCellOutcome>>();
@@ -714,7 +720,8 @@ public partial class EstimateView
         }
         try
         {
-            IEnumerable<EditableEstimateRow> rows=physical is null ? EstimateGrid.Items.OfType<EditableEstimateRow>() : [physical];
+            IEnumerable<EditableEstimateRow> rows=physicalRows is not null ? physicalRows :
+                physical is null ? EstimateGrid.Items.OfType<EditableEstimateRow>() : [physical];
             foreach (var row in rows)
             {
                 if (row.IsTypeHeader || row.IsPendingInsert) continue;

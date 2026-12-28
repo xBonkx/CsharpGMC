@@ -254,6 +254,8 @@ public partial class EstimateView
             _scopedCellReadbackEpoch != cursor.ProtocolEpoch || !ReferenceEquals(burst.Document, document) ||
             !ReferenceEquals(burst.Cursor, cursor) || burst.Nonce != _scopedReadNonce ||
             burst.Connection != _sqlConnectionString) return null;
+        // The palette owns actual native color originals omitted by the sparse reader.
+        if(burst.Accepted.FirstOrDefault()?.Command.Adapter is SqlSchema32NoteCommand {IsIndependentEstimatePalette:true})return null;
         var latest = _scopedCellReadbacks.Values.ToArray();
         // Both cost tabs use the same complete native group/receipt proof;
         // Summary UI-specific publication still requires SummaryGroupLane.
@@ -1026,10 +1028,10 @@ public partial class EstimateView
                 CanAppendAddressedInputs(burst,next)
              : burst.LinkedPriceSeries is not null
              ? requiredPrefix is null && predecessor is null && CanAppendLinkedPriceInput(burst,next)
-            : requiredPrefix is null && predecessor is null && otherFieldOriginal is null && _visibleEstimateMode=="materials" &&
-            OwnFirstMaterialSupplierReadPrefix(burst) && next.Adapter is SqlPurchasePriceKeyCommand &&
+            : requiredPrefix is null && predecessor is null && otherFieldOriginal is null && _visibleEstimateMode is ("materials" or "summary") &&
+            OwnFirstSupplierReadPrefix(burst,_visibleEstimateMode) && next.Adapter is SqlPurchasePriceKeyCommand &&
             next.Intent.Changes is [_,{Target:{Entity:SqlWriteEntity.Position,Id:var independentSupplierPriceId,Field:"price" or "purchase_price"} independentSupplierPrice}] &&
-            KnownFirstSupplierPriceLane(burst,independentSupplierPriceId,independentSupplierPrice.Field,"materials",next) ||
+            KnownFirstSupplierPriceLane(burst,independentSupplierPriceId,independentSupplierPrice.Field,_visibleEstimateMode,next) ||
             requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
             next.Adapter is SqlPurchasePriceKeyCommand groupQuantity && ComposeSameGroupQuantity(burst,groupQuantity) is not null ||
             requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
@@ -1114,7 +1116,8 @@ public partial class EstimateView
              burst.AddressedPurchaseLane ? ExactAddressedInputPrefix(burst) :
              burst.LinkedPriceSeries is not null ? ExactLinkedPriceReadbackPrefix(burst) :
             ExactPreparedGroupPricePrefix(burst) || ExactEstimateGroupPromotionPrefix(burst) || ExactSummaryGroupPromotionPrefix(burst) ||
-            _visibleEstimateMode=="materials" && (ExactSoleKnownFirstMaterialsSupplier(burst) is not null || ExactMaterialsGroupPromotionPrefix(burst)) ||
+            ExactSoleKnownFirstSupplier(burst,_visibleEstimateMode) is not null ||
+            _visibleEstimateMode=="materials" && ExactMaterialsGroupPromotionPrefix(burst) ||
             burst.Accepted.All(a=>ExactInputReceipt(burst,a)) || ExactDirectCostQuantityReceipts(burst) ||
             ExactOwnCompanyTotalsArticlePrefix(burst) ||
             IndependentRootPrefix(burst,_visibleEstimateMode,confirmed:true) is not null ||
@@ -1576,6 +1579,11 @@ public partial class EstimateView
         return accepted;
     }
 
+    private static EstimatePurchasePair PreparedEstimatePricePair(EditableEstimateRow row,long[] ids,EstimateDocument document,
+        SqlWritePreparedCommand prepared,SqlPurchasePriceKeyCommand.PreparedEstimateGroup witness) =>
+        new(prepared.Intent.OperationId,row.GroupKey,ids,
+            new GroupPriceProjection(witness.Price,witness.Amount??row.Source.Amount,witness.Command,[],document.SmrMode,document.RoundRows,witness));
+
     private bool AcceptPreparedGroupPrice(EditableEstimateRow row, long[] ids, string field, string input, string nonce,
         SqlWritePreparedCommand prepared, SqlPurchasePriceKeyCommand.PreparedEstimateGroup witness,
         CellEditRecoveryLedger.Attempt recovery, IReadOnlyList<long> displayedMembers)
@@ -1588,9 +1596,8 @@ public partial class EstimateView
             SqlPositionNumericPolicy.Column(witness.Command.Field) != field || witness.MoneyPreview is not null && !PreparedGroupMoneyReady ||
             !ScopedQueueIntentCurrent(prepared,_sqlConnectionString,nonce,cursor.ProtocolEpoch))
             return false;
-        var projection = new GroupPriceProjection(witness.Price,witness.Amount ?? row.Source.Amount,witness.Command,[],document.SmrMode,document.RoundRows,witness);
         var burst = new ScopedCellBurst(document,cursor,nonce,_sqlConnectionString,null)
-            { PurchasePair = new(prepared.Intent.OperationId,row.GroupKey,ids,projection) };
+            { PurchasePair = PreparedEstimatePricePair(row,ids,document,prepared,witness) };
         return EnqueueScopedBurstInput(burst,ids[0],field,input,row.Source.Name,prepared,
             () => BeginPreparedGroupPricePreview(row,burst,field,witness), preparedRecovery: recovery);
     }
@@ -2068,6 +2075,11 @@ public partial class EstimateView
                             }
                             else if (item.Command.Adapter is SqlPurchasePriceKeyCommand number && burst.PurchasePair?.Operation != item.Command.Intent.OperationId)
                                 burst.Numbers[(item.Id, item.Field)] = number.AdvanceOwnedLogical(_scopedSession, confirmed);
+                            else if (item.Command.Adapter is SqlSchema32NoteCommand {IsIndependentEstimatePalette:true} palette)
+                            {
+                                foreach(var native in palette.AdvanceConfirmed(confirmed))
+                                    burst.Text[(native.PositionId,native.Field)]=native;
+                            }
                             else if (item.Command.Adapter is SqlSchema32NoteCommand note)
                                 burst.Text[(item.Id, item.Field)] = note.AdvanceConfirmed(confirmed).Single();
                         }
@@ -2122,29 +2134,52 @@ public partial class EstimateView
         }
         finally
         {
+            var initialFallback=burst.GroupLane?.InitialFallback;
+            bool returnToSingle=initialFallback is not null && burst.GroupLane is {StartsPreparedEstimate:true,Reservations.Count:1} &&
+                burst.Accepted.Count==0 && burst.Next==0 && burst.Pending.Count==0 && burst.Preparation.IsCompletedSuccessfully &&
+                ScopedQueuePending==0 && !_saveAwaitingReadback && ScopedCellBurstCurrent(burst) && initialFallback.Owner();
+            if(initialFallback is not null && !returnToSingle)
+            {
+                _serverConflict=true;
+                _saveError??="Исходный редактор первой группы изменился. Ввод не отправлен.";
+                _cellRecovery.RecordFailure(initialFallback.Recovery,false,_saveError);
+                ScheduleCellRecoveryReport();
+            }
             if(_serverConflict||_saveError is not null||_scopedUnresolved is not null||queue.Blocked)
                 RejectDeferredFinancialTail(burst,"Предыдущая правка не подтверждена; отложенная цена не отправлена.");
             burst.Running = false;
             _scopedWritePending = false;
-            _saveAwaitingReadback = true;
             Interlocked.Decrement(ref _pendingWrites);
-            TraceRequiredReadback("collector_terminal");
-            if (QuietTotalsPreview || CurrentHeaderPreview is not null) SyncTotalsEditAvailability();
-            else SetStatus(_saveError ?? "Ячейки записаны · ожидается сверка…", _saveError is not null);
-            _reloadTimer.Stop();
-            _reloadTimer.Start();
-            // Start the guarded readback after queued input/layout work, not
-            // after the retry timer. If another editor owns the grid, the
-            // ordinary timer still retries without interrupting that edit.
-            if (_serverConflict) RunRequestedRefreshNow();
-            else if (burst.CostTabOwner is null && !CrossFinancialRootModeCurrent(burst,_visibleEstimateMode))
-                _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RunRequestedRefreshNow));
-            else _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            if(returnToSingle)
             {
-                if (ReferenceEquals(burst, _scopedCellBurst) && !burst.Running) burst.FinishCostRow?.Invoke();
-                RunRequestedRefreshNow();
-            }));
-            ShowPendingKpPriceReadback();
+                // No SQL ticket ever existed; no ACK/readback or repeated
+                // write is claimed. The exact same recovery and source can
+                // now use the existing single preparation path.
+                burst.GroupLane=null;
+                _scopedCellBurst=null;
+                initialFallback!.Start();
+            }
+            else
+            {
+                _saveAwaitingReadback = true;
+                TraceRequiredReadback("collector_terminal");
+                if (QuietTotalsPreview || CurrentHeaderPreview is not null) SyncTotalsEditAvailability();
+                else SetStatus(_saveError ?? "Ячейки записаны · ожидается сверка…", _saveError is not null);
+                _reloadTimer.Stop();
+                _reloadTimer.Start();
+                // Start the guarded readback after queued input/layout work, not
+                // after the retry timer. If another editor owns the grid, the
+                // ordinary timer still retries without interrupting that edit.
+                if (_serverConflict) RunRequestedRefreshNow();
+                else if (burst.CostTabOwner is null && !CrossFinancialRootModeCurrent(burst,_visibleEstimateMode))
+                    _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RunRequestedRefreshNow));
+                else _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+                {
+                    if (ReferenceEquals(burst, _scopedCellBurst) && !burst.Running) burst.FinishCostRow?.Invoke();
+                    RunRequestedRefreshNow();
+                }));
+                ShowPendingKpPriceReadback();
+            }
         }
     }
 
@@ -3170,6 +3205,9 @@ public partial class EstimateView
             var ordinaryGroup = row.IsGroup && !NeedsFinancialGraph(ids, field);
             if (ordinaryGroup && originals is not null && IsOrdinaryEstimatePriceGroup(row, field, input, ids, originals))
                 return AcceptEstimatePurchasePair(row, field, input, ids, originals, nonce, ownerBeforeAdmission);
+            if(ordinaryGroup && originals is not null && TryQueueInitialEstimatePreparedGroup(row,field,input,ids,originals,nonce,
+                ()=>ownerBeforeAdmission?.Invoke()!=false && financialEditorCurrent?.Invoke()!=false,directEditorAccepted) is bool initialGroup)
+                return initialGroup;
             if (row.IsGroup || NeedsFinancialEditorGraph(ids, field))
             {
                 _ = SubmitFinancialInputAsync(row, field, input, ids, ownerBeforeAdmission, ordinaryGroup);

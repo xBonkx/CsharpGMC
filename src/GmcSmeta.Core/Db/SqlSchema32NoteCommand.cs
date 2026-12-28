@@ -12,6 +12,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     internal string Nonce { get; }
     internal SqlWriteIntent Intent { get; }
     internal bool IsEstimateColorSelection => _implementation.IsEstimateColorSelection;
+    internal bool IsIndependentEstimatePalette => _implementation.IsIndependentEstimatePalette;
     internal bool IsDirectEstimateColor => Intent.AtomicGroupId is null && _implementation.IsDirectOrdinaryColor;
     internal bool IsMaterialNote => Intent.Changes[0].Target.Field == "cost_note";
     internal bool IsSingleMaterialNote => IsMaterialNote && Intent.AtomicGroupId is null && Intent.Changes.Count == 1;
@@ -85,7 +86,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     // even for one selected row with a whole-system selector.
     internal static SqlSchema32NoteCommand CreateEstimateColor(string nonce,
         IReadOnlyList<SqlNoteWriteBaseline> originals, Guid operation, Guid session, string color,
-        Guid atomicGroupId, IEnumerable<string> groupKeys, IEnumerable<long> systemIds)
+        Guid atomicGroupId, IEnumerable<string> groupKeys, IEnumerable<long> systemIds,bool independentEstimatePalette=false)
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || atomicGroupId == Guid.Empty)
             throw new InvalidOperationException("Exact owned estimate color identity required.");
@@ -99,7 +100,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
         var display = keys.Length + systems.Length == 0 ? null :
             SqlCostGroupOriginal.FromOwnedEstimateColorSelection(originals, keys, systems);
         var adapter = new SqlNoteWriteBatchAdapter(originals, CommandKind,
-            displayGroup: display, estimateColorSelection: true);
+            displayGroup: display, estimateColorSelection: true,independentEstimatePalette:independentEstimatePalette);
         return new(nonce, adapter, adapter.CreateIntent(operation, session,
             originals.ToDictionary(row => row.PositionId, _ => color), atomicGroupId));
     }
@@ -148,7 +149,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
         var ownAfter = _implementation.AdvanceConfirmed(Intent, confirmed);
         var adapter = new SqlNoteWriteBatchAdapter(ownAfter, CommandKind, exactHistory: true,
             displayGroup: _implementation.DisplayGroup, requireUnsignedColor: _implementation.RequireUnsignedColor,
-            estimateColorSelection: _implementation.IsEstimateColorSelection);
+            estimateColorSelection: _implementation.IsEstimateColorSelection,independentEstimatePalette:_implementation.IsIndependentEstimatePalette);
         return new(Nonce, adapter, step.CreateInverse(operation, CommandKind));
     }
 
@@ -158,6 +159,14 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     internal bool MatchesEstimateTextReadback(SqlWriteReceipt receipt, SqlNoteWriteBaseline current) =>
         (IsDirectEstimateTextReadback || IsDirectEstimateColor) &&
             _implementation.MatchesEstimateTextReadback(Intent, receipt, current);
+
+    internal bool MatchesIndependentPaletteSource(SqlEstimateIdentityOriginal source,
+        IReadOnlyDictionary<(long Id,string Field),SqlNoteWriteBaseline> displayed) =>
+        source.Nonce==Nonce && _implementation.MatchesIndependentPaletteSource(source,Intent,displayed);
+
+    internal bool MatchesEstimatePaletteReadback(SqlWriteReceipt receipt,
+        IReadOnlyDictionary<(long Id,string Field),SqlNoteWriteBaseline> current) =>
+        _implementation.MatchesEstimatePaletteReadback(Intent,receipt,current);
 
     // A single, non-atomic note has no displayed group membership to reread.
     internal bool MatchesSingleMaterialNoteReadback(SqlWriteReceipt receipt,
@@ -176,6 +185,9 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
 
     internal void VerifyTerminalEstimateText(SqlConnection conn, SqlTransaction tx, SqlWriteReceipt receipt) =>
         _implementation.VerifyTerminalEstimateText(conn, tx, Intent, receipt);
+
+    internal void VerifyTerminalEstimatePalette(SqlConnection conn,SqlTransaction tx,SqlWriteReceipt receipt) =>
+        _implementation.VerifyTerminalEstimatePalette(conn,tx,Intent,receipt);
 
     internal void VerifyTerminalMaterialNote(SqlConnection conn, SqlTransaction tx, SqlWriteReceipt receipt) =>
         _implementation.VerifyTerminalMaterialNote(conn, tx, Intent, receipt);

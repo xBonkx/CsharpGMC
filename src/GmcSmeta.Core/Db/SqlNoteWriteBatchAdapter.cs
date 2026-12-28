@@ -13,6 +13,10 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     internal const int MaxEstimateColorPositions = GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions;
     internal bool IsEstimateColorSelection { get; }
     internal bool RequireUnsignedColor { get; }
+    internal const int MaxIndependentPalettePositions = 8;
+    // Only the explicit admitted physical-root palette may enter the root
+    // FIFO. Large/group/system/legacy palettes keep their original route.
+    internal bool IsIndependentEstimatePalette { get; }
     // A standalone explicitly addressed root is not the palette's group selector.
     internal bool IsDirectOrdinaryColor => RequireUnsignedColor && !IsEstimateColorSelection && DisplayGroup is null &&
         originals is [{ Schema32Fixture: true, ComponentNumeric: false,
@@ -31,7 +35,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     public SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals) : this(originals, CommandKind) { }
 
     internal SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals, string kind, bool exactHistory = false,
-        SqlCostGroupOriginal? displayGroup = null, bool requireUnsignedColor = false, bool estimateColorSelection = false)
+        SqlCostGroupOriginal? displayGroup = null, bool requireUnsignedColor = false, bool estimateColorSelection = false,
+        bool independentEstimatePalette = false)
     {
         ArgumentNullException.ThrowIfNull(originals);
         var limit = estimateColorSelection ? MaxEstimateColorPositions : MaxPositions;
@@ -67,6 +72,12 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             throw new ArgumentException("Company material notes require an exact single row.");
         if (this.originals.Any(o => o.Field != field))
             throw new ArgumentException("A text group requires one exact field.");
+        if (independentEstimatePalette && (!estimateColorSelection || displayGroup is not null ||
+            this.originals.Length is <2 or >MaxIndependentPalettePositions ||
+            this.originals.Any(o=>o is not {Schema32Fixture:true,EstimateScalarOnly:false,ComponentNumeric:false,
+                ParentId:null,StageSourceId:null,NoteOwner:null,NumericOwner:null,Field:"cost_color"})))
+            throw new SqlWriteDependencyException("Exact bounded ordinary physical palette required.");
+        IsIndependentEstimatePalette = independentEstimatePalette;
         if ((field is "name" or "unit") && (this.originals.Length != 1 || displayGroup is not null))
             throw new ArgumentException("Identity text uses the existing single-row editor, not a displayed group write.");
         Array.Sort(this.originals, (a, b) => a.PositionId.CompareTo(b.PositionId));
@@ -95,11 +106,28 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     }
 
     private SqlWriteIntent CreateExactIntent(Guid operationId, Guid clientSessionId,
-        Func<SqlNoteWriteBaseline, int, SqlWriteValue> desired, Guid? atomicGroupId) =>
-        new(operationId, clientSessionId, Kind,
+        Func<SqlNoteWriteBaseline, int, SqlWriteValue> desired, Guid? atomicGroupId)
+    {
+        var intent = new SqlWriteIntent(operationId, clientSessionId, Kind,
             originals.Select((o, index) => new SqlWriteChange(new(SqlWriteEntity.Position, o.PositionId, field), o.OriginalNote, desired(o, index))),
             Dependencies(atomicGroupId).Concat(DisplayGroup is { } group ? new[] { group.Evidence } : []),
             atomicGroupId, originals[0].ProtocolEpoch);
+        if(IsIndependentEstimatePalette && !IndependentPaletteIntent(intent))
+            throw new SqlWriteDependencyException("Exact changed atomic physical palette required.");
+        return intent;
+    }
+
+    private bool IndependentPaletteIntent(SqlWriteIntent intent) => IsIndependentEstimatePalette &&
+        intent.AtomicGroupId is Guid group && group!=Guid.Empty && intent.Changes.Any(c=>!c.Expected.Equals(c.Desired));
+
+    internal bool MatchesIndependentPaletteSource(SqlEstimateIdentityOriginal source,SqlWriteIntent intent,
+        IReadOnlyDictionary<(long Id,string Field),SqlNoteWriteBaseline> displayed)
+    {
+        RequireIntent(intent);
+        return IndependentPaletteIntent(intent) && originals.All(o=>
+            ReferenceEquals(displayed.GetValueOrDefault((o.PositionId,"cost_color")),o) &&
+            SqlEstimateIdentityCommand.MatchesPlainRootNote(source,o,allowDirectColor:true));
+    }
 
     internal bool UsesPhysicalMaterialIdentity(Guid? atomicGroupId) =>
         atomicGroupId is null && DisplayGroup is null && originals is [{ IsPhysicalMaterialRoot: true }];
@@ -131,7 +159,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     {
         RequireIntent(intent);
         var receipt = SqlWriteReceipt.RequireConfirmed(intent.ClientSessionId, intent, result);
-        if (receipt.Changes.Count != originals.Length)
+        if (receipt.Changes.Count != originals.Length || IsIndependentEstimatePalette && receipt.GeneratedIdentity is not null)
             throw new InvalidOperationException("Only this exact confirmed group can advance its originals.");
         var advanced = new SqlNoteWriteBaseline[originals.Length];
         for (var index = 0; index < originals.Length; index++)
@@ -305,10 +333,18 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     // Material notes may be written on independently admitted procurement rows.
     // The returned text alone cannot prove that the original owner still exists.
     internal bool MatchesMaterialNoteReadback(SqlWriteIntent intent, SqlWriteReceipt receipt,
-        IReadOnlyDictionary<(long Id, string Field), SqlNoteWriteBaseline> current)
+        IReadOnlyDictionary<(long Id, string Field), SqlNoteWriteBaseline> current) =>
+        field=="cost_note" && MatchesTextBatchReadback(intent,receipt,current);
+
+    internal bool MatchesEstimatePaletteReadback(SqlWriteIntent intent,SqlWriteReceipt receipt,
+        IReadOnlyDictionary<(long Id,string Field),SqlNoteWriteBaseline> current) =>
+        IndependentPaletteIntent(intent) && receipt.GeneratedIdentity is null && MatchesTextBatchReadback(intent,receipt,current);
+
+    private bool MatchesTextBatchReadback(SqlWriteIntent intent,SqlWriteReceipt receipt,
+        IReadOnlyDictionary<(long Id,string Field),SqlNoteWriteBaseline> current)
     {
         RequireIntent(intent);
-        if (field != "cost_note" || receipt.OperationId != intent.OperationId ||
+        if (receipt.OperationId != intent.OperationId ||
             receipt.ClientSessionId != intent.ClientSessionId || receipt.RequestFingerprint != intent.RequestFingerprint ||
             receipt.Changes.Count != originals.Length) return false;
         for (var index = 0; index < originals.Length; index++)
@@ -351,18 +387,27 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     }
 
     internal void VerifyTerminalMaterialNote(Microsoft.Data.SqlClient.SqlConnection connection,
-        Microsoft.Data.SqlClient.SqlTransaction transaction, SqlWriteIntent intent, SqlWriteReceipt receipt)
+        Microsoft.Data.SqlClient.SqlTransaction transaction, SqlWriteIntent intent, SqlWriteReceipt receipt) =>
+        VerifyTerminalTextBatch(connection,transaction,intent,receipt,estimatePalette:false);
+
+    internal void VerifyTerminalEstimatePalette(Microsoft.Data.SqlClient.SqlConnection connection,
+        Microsoft.Data.SqlClient.SqlTransaction transaction,SqlWriteIntent intent,SqlWriteReceipt receipt) =>
+        VerifyTerminalTextBatch(connection,transaction,intent,receipt,estimatePalette:true);
+
+    private void VerifyTerminalTextBatch(Microsoft.Data.SqlClient.SqlConnection connection,
+        Microsoft.Data.SqlClient.SqlTransaction transaction,SqlWriteIntent intent,SqlWriteReceipt receipt,bool estimatePalette)
     {
         RequireIntent(intent);
-        if (field != "cost_note") throw new InvalidOperationException("Exact material note intent required.");
+        if (estimatePalette ? !IndependentPaletteIntent(intent) : field!="cost_note")
+            throw new InvalidOperationException("Exact material note or independent palette intent required.");
         // Journal INSERT triggers run after the business DML's final SELECT.
-        // Reuse the bounded reader and all original domain locks, without
-        // another mutation or transaction. At most 32 target rows.
+        // Reuse the bounded reader and all original domain locks, including
+        // every unchanged selected member. No extra legacy palette read.
         var current = SqlPlainPositionRead.ReadSchema32Notes(connection, transaction,
             originals.Select(o => (o.ContractId, o.PositionId)).ToArray(),
-            field: field, estimateScalarOnly: originals[0].EstimateScalarOnly)
+            field: field, estimateScalarOnly: originals[0].EstimateScalarOnly,requireUnsignedColor:RequireUnsignedColor)
             .ToDictionary(o => (o.PositionId, o.Field));
-        if (!MatchesMaterialNoteReadback(intent, receipt, current))
+        if (!(estimatePalette ? MatchesEstimatePaletteReadback(intent,receipt,current) : MatchesMaterialNoteReadback(intent,receipt,current)))
             throw new SqlWriteDependencyException("Изменились исходные строки или пометки после записи журнала.");
         DisplayGroup?.RequireCurrent(connection, transaction);
     }

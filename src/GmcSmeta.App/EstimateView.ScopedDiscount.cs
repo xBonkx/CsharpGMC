@@ -110,7 +110,9 @@ public partial class EstimateView
         Guid? DirectArticleInverseOperation = null, AddressedCostReadback? AddressedCostReadback = null,
         Guid? FinancialRootHistoryOperation = null, Guid? LinkedSaleHistoryOperation = null, ScopedFinancialBasis? HistoricalKpSale = null,SqlWriteReceipt? VerifiedNumberBeforeText=null,SqlWriteReceipt? VerifiedNoteBeforeText=null,
         SqlSectionCreateCommand.Original? SectionDeleteOriginal=null,SummaryGroupReceiptProof? SummaryGroupProof=null,
-        Guid? SummaryIndependentWorkReadbackOperation=null);
+        Guid? SummaryIndependentWorkReadbackOperation=null,
+        SqlWriteReceipt? VerifiedPaletteReceipt=null,
+        (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[]? VerifiedPaletteFifo=null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -152,6 +154,23 @@ public partial class EstimateView
             confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) :
                 isolatedFirstSupplier ?? isolatedMaterialsScalar;
         var pending = pendingReadback?.Command;
+        (SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)? paletteWrite=null;
+        if(pendingReadback is { Command.Adapter:SqlSchema32NoteCommand {IsIndependentEstimatePalette:true} pendingPalette } palettePending)
+            paletteWrite=(pendingPalette,palettePending.Receipt);
+        else if(_scopedCellBurst?.Accepted.FirstOrDefault()?.Command.Adapter is SqlSchema32NoteCommand {IsIndependentEstimatePalette:true} activePalette &&
+            _scopedCellReadbacks.TryGetValue(activePalette.Intent.Changes[0].Target,out var heldPalette) && ReferenceEquals(heldPalette.Adapter,activePalette))
+            paletteWrite=(activePalette,heldPalette.Receipt);
+        else if(_scopedCellBurst is null && _scopedCellReadbacks.Count!=0)
+        {
+            var paletteReads=_scopedCellReadbacks.Values.Where(w=>w.Adapter is SqlSchema32NoteCommand {IsIndependentEstimatePalette:true}).Take(2).ToArray();
+            if(paletteReads.Length==1 && paletteReads[0].Adapter is SqlSchema32NoteCommand paletteAdapter)
+                paletteWrite=(paletteAdapter,paletteReads[0].Receipt);
+        }
+        var paletteFifo=paletteWrite is {} paletteHead && pendingReadback is null && displayedIdentity is not null &&
+            _scopedCellBurst is {Running:false} colorBurst && ReferenceEquals(colorBurst.Cursor,requiredDisplayed) &&
+            ReferenceEquals(colorBurst.Accepted.FirstOrDefault()?.Command.Adapter,paletteHead.Command) &&
+            _scopedCellReadbacks.Count==colorBurst.Accepted.Count && CurrentAcceptedRootProof(colorBurst,displayedIdentity,confirmed:true) is not null
+            ? colorBurst.Accepted.Select(i=>(Adapter:i.Command.Adapter,Receipt:i.ConfirmedReceipt!)).ToArray():null;
         var capturedWorkHistory=CaptureConfirmedSelectedHistoryRead(displayedFinancial,requiredDisplayed,pendingReadback);
         var mixedSupplierKinds=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlMaterialSupplierCreateCommand {IsSummaryMixed:true}} &&
             requiredDisplayed is not null && ReferenceEquals(displayedFinancial?.Cursor,requiredDisplayed) ? _scopedFeedKinds : null;
@@ -1442,6 +1461,30 @@ public partial class EstimateView
                 CaptureOrdinaryOpeningRootMoney(document,metadata,cursor,cells,identityCells,nonce,ct);
             using var nativeAreaTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_result_area") : null;
             if(traceRequiredNative)StartupTrace.Mark("p0_native_result_build");
+            // Full authoritative palette proof, including unchanged selected members.
+            // A partial failure or unrelated peer write still gets a full native
+            // readback of every confirmed operation (no sparse image is reused).
+            SqlWriteReceipt? verifiedPalette=null;
+            (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[]? verifiedPaletteFifo=null;
+            if(paletteWrite is {} ownPalette && ownPalette.Command.Nonce==nonce && ownPalette.Command.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
+                ownPalette.Command.Intent.ClientSessionId==literalSession && cells is not null && !cursor.IsPartial &&
+                !document.Locked && !document.MoneyFromStages && enabled.Contains(ownPalette.Command.Kind) &&
+                ownPalette.Command.MatchesEstimatePaletteReadback(ownPalette.Receipt,cells.AdditionalText))
+            {
+                verifiedPalette=ownPalette.Receipt;
+                if(paletteFifo is {Length:>0} paletteSeries && ReferenceEquals(paletteSeries[0].Receipt,verifiedPalette) &&
+                    requiredDisplayed is {} paletteFloor && !checkpoint.HistoryLost && probeKinds is not null && enabled.SetEquals(probeKinds) &&
+                    paletteSeries.Skip(1).All(w=>w.Adapter is SqlEstimateIdentityCommand
+                        ? identityBurstProof?.Contains(w.Receipt.OperationId)==true : cells.MatchesReceipt(w.Adapter,w.Receipt)))
+                {
+                    var palettePage=checkpoint.Window is {} paletteWindow && paletteWindow.HasValidContinuationFrom(paletteFloor)
+                        ? paletteWindow : SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,paletteFloor,token:ct);
+                    var paletteLabels=paletteSeries.Where(w=>w.Adapter is SqlEstimateIdentityCommand).Select(w=>w.Receipt).ToArray();
+                    if(palettePage.Cursor.IsSameCompletedCheckpoint(cursor) && palettePage.ProvesCellWrites(paletteFloor,
+                        paletteSeries.Select(w=>w.Receipt).ToArray(),exactFifo:true,ownedIdentityTextReceipts:paletteLabels.Length==0?null:paletteLabels,
+                        ownedEstimatePalette:(ownPalette.Command,ownPalette.Receipt)))verifiedPaletteFifo=paletteSeries;
+                }
+            }
             var result = new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, stageParent, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
@@ -1477,6 +1520,7 @@ public partial class EstimateView
                     (purchasePair.Projection is null || purchasePair.Projection.Matches(cells) && purchasePair.Projection.MatchesDisplay(document))
                     ? purchasePair.Operation : null,
                 SummaryGroupProof:summaryGroupProof,SummaryIndependentWorkReadbackOperation:independentWorkReceipt?.OperationId,
+                VerifiedPaletteReceipt:verifiedPalette,VerifiedPaletteFifo:verifiedPaletteFifo,
                 AddressedCostReadback: addressedCost, FinancialRootHistoryOperation: financialRootHistoryOperation,
                 LinkedSaleHistoryOperation: linkedSaleHistoryOperation,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
@@ -2517,12 +2561,18 @@ public partial class EstimateView
             var exactSummaryGroups=groupTerminal is not null && groupTerminal.Length==_scopedCellReadbacks.Count && groupTerminal.All(w=>
                 _scopedCellReadbacks.TryGetValue(w.Receipt.Changes[0].Target,out var held) &&
                 ReferenceEquals(w.Adapter,held.Adapter) && ReferenceEquals(w.Receipt,held.Receipt));
+            var exactPaletteFifo=loaded.VerifiedPaletteFifo is {Length:>0} paletteFifo &&
+                paletteFifo.Length==_scopedCellReadbacks.Count && paletteFifo.All(w=>
+                    _scopedCellReadbacks.TryGetValue(w.Receipt.Changes[0].Target,out var held) &&
+                    ReferenceEquals(w.Adapter,held.Adapter) && ReferenceEquals(w.Receipt,held.Receipt));
             var matches = scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == _scopedCellReadbackEpoch &&
                 (loaded.ParentExpenseReadback is not { } parent || parent.Writes.Length == _scopedCellReadbacks.Count &&
                     parent.Writes.All(w => w.Receipt.Changes is [var delta] &&
                         _scopedCellReadbacks.TryGetValue(delta.Target,out var cell) &&
                         ReferenceEquals(w.Adapter,cell.Adapter) && ReferenceEquals(w.Receipt,cell.Receipt))) &&
-                _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlEstimateIdentityCommand or SqlFinancialGraphCommand
+                (exactPaletteFifo || _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlSchema32NoteCommand {IsIndependentEstimatePalette:true}
+                    ? ReferenceEquals(loaded.VerifiedPaletteReceipt,cell.Receipt)
+                    : cell.Adapter is SqlEstimateIdentityCommand or SqlFinancialGraphCommand
                     ? loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true}
                     ? loaded.MaterialNoteReadbackOperation==cell.Receipt.OperationId || loaded.MaterialNoteBurstProof?.Contains(cell.Receipt.OperationId)==true ||
@@ -2545,7 +2595,7 @@ public partial class EstimateView
                                   cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentMaterialsLaneScalar:true} ||
                               cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentMaterialsLaneScalar:true,IsDirectExistingMaterialsPrice:true} &&
                                   loaded.MaterialFactMarkupReadbackOperation==cell.Receipt.OperationId ||
-                              loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt)));
+                              loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt))));
             TraceRequiredReadback(matches?"verify_fifo_exact":"verify_fifo_refused",forced:true);
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;
@@ -2574,6 +2624,8 @@ public partial class EstimateView
         }
         bool Matches(SqlWriteAppliedChange change)
         {
+            if (pending.Command.Adapter is SqlSchema32NoteCommand {IsIndependentEstimatePalette:true})
+                return ReferenceEquals(loaded.VerifiedPaletteReceipt,pending.Receipt);
             if (pending.Command.Adapter is SqlSchema32NoteCommand { IsMaterialNote: true })
                 return loaded.MaterialNoteReadbackOperation == pending.Command.Intent.OperationId;
             if (pending.Command.Adapter is SqlSchema32NoteCommand text &&

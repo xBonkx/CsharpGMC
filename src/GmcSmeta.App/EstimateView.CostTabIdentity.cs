@@ -293,6 +293,8 @@ public partial class EstimateView
         string mode,SqlWritePreparedCommand command,long id,string? field,SqlScopedNumericCell? currentNumber=null)
     {
         using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_capture");
+        if(mode=="estimate" && field=="cost_color" && command.Adapter is SqlSchema32NoteCommand {IsIndependentEstimatePalette:true})
+            return _scopedCells is {} c && RootInput.CapturePalette(source,command,c.AdditionalText) is {} p && p.Position==id?p:null;
         Func<string,IDisposable?>? phase=timing is null?null:GridEditInteraction.MeasureEstimateRowInputPhase;
         var text=field==OrdinaryRootNoteField(mode)?MixedRootNote(mode,id):
             mode=="estimate" && field=="cost_color" && command.Adapter is SqlSchema32NoteCommand {IsDirectEstimateColor:true} ?
@@ -409,8 +411,8 @@ public partial class EstimateView
     private bool IndependentRootCandidate(ScopedCellBurst burst,long id,string? field,string mode,bool confirmed=false)
     {
         using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_candidate");
-        return burst.Accepted.Count<SqlWriteQueueMode.MaxPendingCommands && !burst.Accepted.Any(a=>a.Id==id) &&
-            _scopedEstimateIdentity is {} source && IndependentRootSeries(burst,mode,confirmed) is not null &&
+        return burst.Accepted.Count<SqlWriteQueueMode.MaxPendingCommands && _scopedEstimateIdentity is {} source &&
+            IndependentRootSeries(burst,mode,confirmed) is {} prefix && !prefix.ContainsPosition(id) &&
             (field is "name" or "unit" ? SqlEstimateIdentityCommand.SupportsCostTabRootText(source,id,field) && !source.HasChildren(id) :
                 field==OrdinaryRootNoteField(mode) ? MixedRootNote(mode,id) is not null :
                 MixedRootNumber(mode,id,field) is {} target && SqlEstimateIdentityCommand.SupportsIndependentRootNumber(source,target));
