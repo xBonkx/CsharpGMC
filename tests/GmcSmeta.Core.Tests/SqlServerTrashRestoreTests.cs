@@ -115,7 +115,7 @@ public sealed class SqlServerTrashRestoreTests
         string Source(string file) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", file));
         var executor = Source("SqlWriteExecutor.cs");
         var replay = executor.IndexOf("return (prior, prior.State == SqlWriteJournalState.Recorded);", StringComparison.Ordinal);
-        var apply = executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
+        var apply = executor.IndexOf("using (StartupTrace.LiveMeasure(\"s01_sql_adapter_apply\")) receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
         var journal = executor.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);", StringComparison.Ordinal);
         var proof = executor.IndexOf("if (adapter is SqlTrashForgetCommand trashForget)", StringComparison.Ordinal);
         var finish = executor.IndexOf("return (SqlWriteJournalResult.Recorded(receipt), false);", StringComparison.Ordinal);
