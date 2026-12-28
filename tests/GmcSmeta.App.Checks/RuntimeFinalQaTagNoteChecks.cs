@@ -26,18 +26,22 @@ internal static class RuntimeFinalQaTagNoteChecks
         // before the official installation. The previous TagNoteA stays pinned
         // to its original one-use marker; it is not replayed for Redo.
         const string freshRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812e-tag-redo-qa";
+        // A separate fresh native copy for new tag creation and cleanup.
+        const string lifecycleRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812l-tag-lifecycle-qa";
+        var lifecycleManifest=Path.Combine(lifecycleRoot,"approved-target.json");
+        bool lifecycle=Path.GetFullPath(manifestPath)==lifecycleManifest;
         var freshManifest=Path.Combine(freshRoot,"approved-target.json");
-        bool fresh=Path.GetFullPath(manifestPath)==freshManifest;
-        var database=fresh?"GmcSmetaPilot_TxMeasure_20261228TagRedoE":"GmcSmetaPilot_Test_Dot_FinalQA_TagNote_20261227A";
+        bool fresh=lifecycle||Path.GetFullPath(manifestPath)==freshManifest;
+        var database=lifecycle?"GmcSmetaPilot_TxMeasure_20261228TagLifecycleJ":fresh?"GmcSmetaPilot_TxMeasure_20261228TagRedoE":"GmcSmetaPilot_Test_Dot_FinalQA_TagNote_20261227A";
         var server=fresh?"WIN-03810OJ4GLM":"WIN-PJILKU9M5U1";
-        var deployment=fresh?"63f67061bcd54d1eaf60e48ca23d6983":"6e50817c45f045f0ae4069c42ab39750";
-        var databaseGuid=Guid.Parse(fresh?"dda8dcc0-7f83-43dc-8906-13dc936ef992":"1fdaa993-15a7-4931-99e4-b78790294fe8");
-        var epoch=Guid.Parse(fresh?"d0ee6f3e-572c-430c-9332-4be6efc2a7e6":"b10da81f-8e1a-49f4-9162-64456ea89d8e");
+        var deployment=lifecycle?"975406638c6f40dfa48c48b43fb3dfab":fresh?"63f67061bcd54d1eaf60e48ca23d6983":"6e50817c45f045f0ae4069c42ab39750";
+        var databaseGuid=Guid.Parse(lifecycle?"8faee593-361c-4f63-95d9-f05cd168e32c":fresh?"dda8dcc0-7f83-43dc-8906-13dc936ef992":"1fdaa993-15a7-4931-99e4-b78790294fe8");
+        var epoch=Guid.Parse(lifecycle?"a7ddd5a9-0107-489c-89b2-dd310016c54f":fresh?"d0ee6f3e-572c-430c-9332-4be6efc2a7e6":"b10da81f-8e1a-49f4-9162-64456ea89d8e");
         var evidenceRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "GMC_S01_Dot_20261225");
-        var exactManifest=fresh?freshManifest:Path.Combine(evidenceRoot,"finalQATagNoteA-target.json");
-        var exactInstall=fresh?freshRoot:Path.Combine(evidenceRoot,"finalQATagNoteA-install");
-        var marker=fresh?Path.Combine(freshRoot,"tag-redo-attempt.json"):Path.Combine(evidenceRoot,"finalQATagNoteA-attempt.json");
+        var exactManifest=lifecycle?lifecycleManifest:fresh?freshManifest:Path.Combine(evidenceRoot,"finalQATagNoteA-target.json");
+        var exactInstall=lifecycle?lifecycleRoot:fresh?freshRoot:Path.Combine(evidenceRoot,"finalQATagNoteA-install");
+        var marker=lifecycle?Path.Combine(lifecycleRoot,"tag-lifecycle-attempt.json"):fresh?Path.Combine(freshRoot,"tag-redo-attempt.json"):Path.Combine(evidenceRoot,"finalQATagNoteA-attempt.json");
         try
         {
             Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1" &&
@@ -67,7 +71,7 @@ internal static class RuntimeFinalQaTagNoteChecks
                 connection,deployment,epoch,timeout.Token));
             Need(lease.Nonce==deployment && lease.Cursor.ProtocolEpoch==epoch && !lease.Cursor.IsPartial,
                 "pinned native startup cursor differs");
-            return RunCore(lease,marker,1,fresh);
+            return RunCore(lease,marker,1,fresh,lifecycle);
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
     }
@@ -151,7 +155,7 @@ internal static class RuntimeFinalQaTagNoteChecks
             "native tag directory/note/rules/linked metadata or journal differs");
     }
 
-    private static SqlWriteReceipt ReadReceipt(string cs,string nonce,SqlWriteIntent intent)
+    private static SqlWriteReceipt ReadReceipt(string cs,string nonce,SqlWriteIntent intent,bool generated=false)
     {
         // Read immutable committed evidence only. No Lookup/fence/replay.
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
@@ -165,9 +169,10 @@ internal static class RuntimeFinalQaTagNoteChecks
         using var r=cmd.ExecuteReader();
         Need(r.Read()&&r.GetGuid(0)==intent.OperationId&&r.GetGuid(1)==intent.ClientSessionId&&
             ((byte[])r.GetValue(2)).SequenceEqual(Convert.FromHexString(intent.RequestFingerprint))&&
-            r.GetInt32(3)==SqlWriteReceiptCodec.Version&&r.GetByte(4)==1&&!r.IsDBNull(5)&&r.IsDBNull(6),
+            r.GetInt32(3)==SqlWriteReceiptCodec.Version&&r.GetByte(4)==1&&!r.IsDBNull(5)&&r.IsDBNull(6)!=generated,
             "exact own tag durable receipt missing");
         var receipt=SqlWriteReceiptCodec.Decode((byte[])r.GetValue(5),intent);
+        if(generated)receipt=new SqlWriteReceipt(intent,receipt.Changes){GeneratedIdentity=(byte[])r.GetValue(6)};
         Need(!r.Read()&&!r.NextResult(),"ambiguous durable tag operation");
         r.Close();tx.Commit();return receipt;
     }
@@ -213,7 +218,7 @@ internal static class RuntimeFinalQaTagNoteChecks
 
     // Only the exact coordinator-pinned, private, unused lease is supplied.
     // Marker before the only actual write attempt; no replay on failure.
-    private static int RunCore(SqlWorkspaceStartupAdmission.OwnedStartupLease lease,string marker,long tagId,bool fresh)
+    private static int RunCore(SqlWorkspaceStartupAdmission.OwnedStartupLease lease,string marker,long tagId,bool fresh,bool lifecycle)
     {
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         Application? app=null;MainWindow? shell=null;
@@ -257,6 +262,7 @@ internal static class RuntimeFinalQaTagNoteChecks
                 ReferenceEquals(shell.FindName("MainMenuItem"),menu)&&
                 menu.Items.OfType<MenuItem>().Any(item=>ReferenceEquals(item,entry)),"actual current tag menu unavailable");
 
+            if(lifecycle)return RunLifecycleModal(shell,menu,entry,lease,marker,baseline,guard.ReportPath);
             var phase=0;TagsWindow? owner=null;
             IReadOnlyList<SqlServerWorkspaceNavigation.TagEntry>? beforeRefresh=null;
             SqlWriteIntent? forward=null,inverse=null,redoIntent=null,restoreIntent=null;
@@ -437,4 +443,188 @@ internal static class RuntimeFinalQaTagNoteChecks
             app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=previousProfile;
         }
     }
+
+    private static int RunLifecycleModal(MainWindow shell,MenuItem menu,MenuItem entry,
+        SqlWorkspaceStartupAdmission.OwnedStartupLease lease,string marker,Frame baseline,string guardPath)
+    {
+        var cs=lease.ConnectionString;var nonce=lease.Nonce;var epoch=lease.Cursor.ProtocolEpoch;
+        var name="QA tag "+Guid.NewGuid().ToString("N");const string note="QA generated tag";
+        var key=GmcSmeta.Core.Domain.WorkspaceReferencePolicy.TagKey(name);
+        Need(baseline.Directory.Rows.All(r=>r.Name!=name&&r.Key!=key),"new QA tag key collision");
+        // Preserve the full native references of ALL pre-existing tags, not
+        // just the selected referenced tag; compare at each same checkpoint.
+        var otherRefs=baseline.Directory.Rows.Where(r=>r.Id!=baseline.References.Tag.Id)
+            .ToDictionary(r=>r.Id,r=>Await(ReadReferences(cs,nonce,baseline.Directory.Cursor,r)));
+        Need(otherRefs.Values.All(r=>r.Cursor.IsSameCompletedCheckpoint(baseline.Directory.Cursor)),"existing tag reference basis differs");
+        var phase=0;Guid session=Guid.Empty;long id=0;TagsWindow? owner=null;
+        bool dispatchingDelete=false;
+        SqlWriteIntent? creation=null,deletion=null;
+        SqlServerWorkspaceNavigation.TagEntry? created=null;Frame? final=null;
+        using var watchdog=new System.Threading.Timer(_=>{
+            Console.Error.WriteLine("FINAL_QA_TAG_LIFECYCLE timeout; never retry consumed fixture");
+            Console.Error.Flush();Environment.Exit(1);
+        },null,TimeSpan.FromSeconds(110),Timeout.InfiniteTimeSpan);
+        void CheckNative(Frame current,int journal,SqlServerWorkspaceNavigation.TagEntry? expected)
+        {
+            if(expected is null)
+                Preserve(baseline,current,baseline.Directory.Rows,journal);
+            else
+            {
+                Need(current.Directory.Rows.Where(r=>r.Id!=id).SequenceEqual(baseline.Directory.Rows)&&
+                    current.Directory.Rows.Count==baseline.Directory.Rows.Count+1&&
+                    current.Directory.Rows.Single(r=>r.Id==id)==expected,"unexpected new/old tag row image");
+                Preserve(baseline,current,current.Directory.Rows,journal);
+                var added=Await(ReadReferences(cs,nonce,current.Directory.Cursor,expected));
+                Need(added.Cursor.IsSameCompletedCheckpoint(current.Directory.Cursor)&&
+                    added.Tag==SqlServerWorkspaceReferenceWrites.TagValues.FromDisplayed(expected)&&
+                    added.Documents.Length==0&&added.Objects.Length==0,"generated tag has unexpected native references");
+            }
+            foreach(var pair in otherRefs)
+            {
+                var old=pair.Value;
+                var row=current.Directory.Rows.Single(r=>r.Id==pair.Key);
+                var actual=Await(ReadReferences(cs,nonce,current.Directory.Cursor,row));
+                Need(actual.Cursor.IsSameCompletedCheckpoint(current.Directory.Cursor)&&actual.Tag==old.Tag&&
+                    SameNativeRows(old.Documents,actual.Documents)&&SameNativeRows(old.Objects,actual.Objects),
+                    "existing neighboring tag references changed");
+            }
+            Need(!File.Exists(guardPath),"forbidden global meta.rev");
+        }
+        SqlWriteIntent Capture(TagsWindow dialog,string field,long target)
+        {
+            var pending=F<object?>(dialog,"_pendingTag");
+            Need(pending is not null,"actual pending tag lifecycle command absent; do not replay");
+            var command=P<SqlTagUpdateCommand>(pending!,"Command");
+            var intent=command.Intent;
+            Need(command.FixtureNonce==nonce&&!command.IsNoteOnly&&!P<bool>(pending!,"UndoNote")&&
+                intent.ClientSessionId==session&&intent.ProtocolEpoch==epoch&&intent.Kind==SqlTagUpdateCommand.FixtureKind&&
+                intent.Changes.Count==1&&intent.Changes[0].Target==new SqlWriteTarget(SqlWriteEntity.Tag,target,field),
+                "wrong typed tag lifecycle intent");
+            return intent;
+        }
+        void ConfirmDeletion(TagsWindow dialog,Button delete,bool yes)
+        {
+            Exception? error=null;bool handled=false;
+            CostTabToolbarChecks.OpenModal<Window>(()=>Click(delete),prompt=>
+            {
+                try
+                {
+                    Need(ReferenceEquals(prompt.Owner,dialog)&&prompt.Title=="\u0423\u0434\u0430\u043b\u0435\u043d\u0438\u0435 \u0442\u0435\u0433\u0430"&&
+                        CostTabToolbarChecks.Walk<TextBlock>(prompt).Any(t=>t.Text=="\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0442\u0435\u0433 \u00ab"+name+"\u00bb? \u0423 0 \u043e\u0431\u044a\u0435\u043a\u0442\u043e\u0432 \u0431\u0443\u0434\u0435\u0442 \u0441\u043d\u044f\u0442\u043e \u043d\u0430\u0441\u043b\u0435\u0434\u043e\u0432\u0430\u043d\u0438\u0435 \u0442\u0435\u0433\u0430."),
+                        "unexpected tag confirmation; never approve");
+                    var buttons=CostTabToolbarChecks.Walk<Button>(prompt).ToArray();
+                    var cancel=buttons.Single(b=>Equals(b.Content,"\u041e\u0442\u043c\u0435\u043d\u0430"));
+                    var apply=buttons.Single(b=>Equals(b.Content,"\u0423\u0434\u0430\u043b\u0438\u0442\u044c"));
+                    Need(cancel.IsDefault&&!apply.IsDefault&&cancel.IsEnabled&&apply.IsEnabled,
+                        "actual default-safe unused tag confirmation unavailable");
+                    handled=true;Click(yes?apply:cancel);
+                }
+                catch(Exception ex){error=ex;if(ReferenceEquals(prompt.Owner,dialog))prompt.Close();}
+            });
+            if(error is not null)throw new InvalidOperationException("tag confirmation failed",error);
+            Need(handled,"tag deletion confirmation not handled");
+        }
+        var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+        timer.Tick+=(_,_) =>
+        {
+            var dialog=Application.Current.Windows.OfType<TagsWindow>().SingleOrDefault(w=>w.Owner==shell);
+            if(dialog is null||!dialog.IsLoaded||dispatchingDelete)return;
+            try
+            {
+                Need(owner is null||ReferenceEquals(owner,dialog),"unexpected replacement tag dialog");
+                owner=dialog;
+                var basis=F<SqlTagUpdateCommand.Snapshot?>(dialog,"_scopedBasis");
+                if(basis is null||F<ReferenceWindowOperation>(dialog,"_operation").IsBusy||F<bool>(dialog,"_loading"))return;
+                Need(basis.Cursor.IsCompletedContinuationOf(baseline.Directory.Cursor)&&F<object?>(dialog,"_pendingTag") is null,
+                    "actual lifecycle owner not current");
+                var rows=F<IReadOnlyList<SqlServerWorkspaceNavigation.TagEntry>>(dialog,"_tags");
+                var list=F<ListBox>(dialog,"_list");
+                var nameBox=F<TextBox>(dialog,"_name");var noteBox=F<TextBox>(dialog,"_note");
+                var rules=F<Dictionary<string,CheckBox>>(dialog,"_rules");
+                var save=F<Button>(dialog,"_saveButton");var add=F<Button>(dialog,"_newButton");
+                var delete=F<Button>(dialog,"_deleteButton");
+                Need(ReferenceEquals(list.ItemsSource,rows)&&ReferenceEquals(basis.Rows,rows)&&
+                    F<object?>(dialog,"_tagNoteUndo") is null&&F<object?>(dialog,"_tagNoteRedo") is null,
+                    "unsupported non-note inverse exposed");
+                if(phase==0)
+                {
+                    Need(rows.SequenceEqual(baseline.Directory.Rows)&&!F<bool>(dialog,"_dirty")&&add.IsEnabled,
+                        "initial actual tag directory differs");
+                    session=F<Guid>(dialog,"_tagSession");Need(session!=Guid.Empty,"missing actual tag session");
+                    phase=1;Click(add);return;
+                }
+                if(phase==1)
+                {
+                    Need(F<long>(dialog,"_editingId")==0&&list.SelectedItem is null&&!save.IsEnabled&&!delete.IsEnabled&&
+                        !nameBox.IsReadOnly&&!noteBox.IsReadOnly&&rules.Values.All(r=>r.IsChecked!=true),
+                        "actual empty tag creation draft unavailable");
+                    nameBox.Text=name;noteBox.Text=note;rules["round_rows"].IsChecked=true;
+                    Need(save.IsEnabled&&F<bool>(dialog,"_dirty")&&RuntimeArchivedAttachmentMenuChecks.Journal(cs,nonce)==0,
+                        "new tag Save not admitted or premature write");
+                    using(var file=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                    {
+                        var bytes=Encoding.UTF8.GetBytes($"session={session:D} epoch={epoch:D} generated-tag-only");
+                        file.Write(bytes);file.Flush(true);
+                    }
+                    phase=2;Click(save);creation=Capture(dialog,"create",1);
+                    Need(creation.Changes[0].Expected.MatchesNative(null),"creation is not exact generated insert");
+                    Console.WriteLine($"FINAL_QA_TAG_LIFECYCLE_SUBMITTED phase=create operation={creation.OperationId:D}");
+                    return;
+                }
+                Need(!F<bool>(dialog,"_dirty"),"confirmed lifecycle failed to settle clean");
+                if(phase==2)
+                {
+                    var receipt=ReadReceipt(cs,nonce,creation!,generated:true);
+                    Need(receipt.GeneratedIdentity is not null,"missing v2 generated tag payload");
+                    var proof=SqlTagCreationIdentity.Decode(receipt.GeneratedIdentity!,creation!,nonce);
+                    Need(proof is not null&&proof.Id>0&&proof.Key==key&&baseline.Directory.Rows.All(r=>r.Id!=proof.Id),
+                        "invalid exact generated v2 tag ID/key");
+                    id=proof!.Id;
+                    var current=Native(cs,nonce,basis.Cursor,baseline.References.Tag.Id);
+                    created=current.Directory.Rows.Single(r=>r.Id==id);
+                    var expectedRules=GmcSmeta.Core.Domain.WorkspaceReferencePolicy.NormalizeRules("{\"round_rows\":true}");
+                    Need(created is {Documents:0,Objects:0}&&created.Name==name&&created.Key==key&&created.Note==note&&
+                        created.Rules==expectedRules&&receipt.Changes.Single().After.MatchesNative(
+                            SqlActSignatureCommand.Digest(SqlServerWorkspaceReferenceWrites.TagValues.FromDisplayed(created) with {Id=0,Key=""})),
+                        "native v2 generated tag or exact receipt differs");
+                    CheckNative(current,1,created);
+                    Editor(dialog,created,note);
+                    Console.WriteLine($"FINAL_QA_TAG_LIFECYCLE_CREATE generated_id={id} exact_v2_key=true receipt=true journal=1");
+                    phase=3;ConfirmDeletion(dialog,delete,false);return;
+                }
+                if(phase==3)
+                {
+                    CheckNative(Native(cs,nonce,basis.Cursor,baseline.References.Tag.Id),1,created);
+                    Editor(dialog,created!,note);
+                    phase=4;dispatchingDelete=true;
+                    try
+                    {
+                        ConfirmDeletion(dialog,delete,true);
+                        Program.PumpUntil(()=>F<object?>(dialog,"_pendingTag") is not null,"actual pending generated tag removal");
+                        deletion=Capture(dialog,"delete",id);
+                    }
+                    finally{dispatchingDelete=false;}
+                    Need(deletion.OperationId!=creation!.OperationId&&deletion.Changes[0].Expected.MatchesNative(
+                        SqlActSignatureCommand.Digest(SqlServerWorkspaceReferenceWrites.TagValues.FromDisplayed(created!)))&&
+                        deletion.Changes[0].Desired.MatchesNative(null),"wrong exact generated tag deletion receipt intent");
+                    return;
+                }
+                Need(phase==4&&rows.All(r=>r.Id!=id),"unexpected tag lifecycle terminal state");
+                _=ReadReceipt(cs,nonce,deletion!);
+                final=Native(cs,nonce,basis.Cursor,baseline.References.Tag.Id);CheckNative(final,2,null);
+                phase=5;timer.Stop();
+                Click(RuntimeArchivedAttachmentMenuChecks.Descendants<Button>(dialog).Single(b=>Equals(b.Content,"\u0417\u0430\u043a\u0440\u044b\u0442\u044c")));
+            }
+            catch(Exception ex){timer.Stop();Console.Error.WriteLine(ex);Console.Error.Flush();Environment.Exit(1);}
+        };
+        timer.Start();
+        try{entry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,entry));}
+        finally{timer.Stop();menu.IsSubmenuOpen=false;}
+        Need(phase==5&&owner is not null&&final is not null&&!Application.Current.Windows.OfType<TagsWindow>().Any(w=>w.Owner==shell),
+            "actual tag lifecycle/clean close incomplete");
+        CheckNative(Native(cs,nonce,final!.Directory.Cursor,baseline.References.Tag.Id),2,null);
+        Console.WriteLine("FINAL_QA_TAG_LIFECYCLE_RESULT create=true generated_v2_id_key=true deletion_cancel=true deletion=true durable_receipts=2 journal=0->1->2 all_original_tags_and_linked_rows_restored=true clean_close=true meta_rev=0 no_external_file_or_message=true no_invented_undo=true");
+        return 0;
+    }
+
 }
