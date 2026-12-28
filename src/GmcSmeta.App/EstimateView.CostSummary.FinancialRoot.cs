@@ -370,7 +370,8 @@ public partial class EstimateView
 
     private sealed record SummaryFinancialRootOffer(ScopedFinancialBasis Basis,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Plans,SqlMaterialMarkupOriginal Operand,
-        CostSummaryData Data,CostSummaryRow Native,SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous);
+        CostSummaryData Data,CostSummaryRow Native,SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous,
+        CostGroupLane? GroupLane=null,string? GroupLiteral=null);
 
     private sealed record CostCurrentSummaryQuantityRole(ScopedFinancialBasis Financial,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Plans,SqlMaterialMarkupOriginal Operand,
@@ -419,15 +420,32 @@ public partial class EstimateView
         return new(cost,plans,operand,data,native);
     }
 
+    // A real physical B may follow an exact complete material System A in
+    // the same published company Summary. Different system selectors and
+    // distinct physical IDs only, including unprepared reservations.
+    private CostGroupLane? SummaryCompanyMaterialGroupRoot(SummaryRow row,string? field,bool readingOwn)
+    {
+        if(field is null || _doc.CompanyId is not >0 || !OrdinaryEstimateMoneyOwner || _financialRootPassive is not null ||
+            _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered ||
+            row is not {Kind:"pos",IsTransport:false,HasKids:false,MemberIds:[var id]} || id!=row.PositionId ||
+            _scopedCellBurst is not {SummaryGroupLane:{CompanyBasis:{} basis} lane} burst ||
+            !ReferenceEquals(basis,_scopedSummaryFinancial) || !lane.Owner() ||
+            lane.Reservations.Any(r=>r.Key is {} key &&
+                (key.Mode!=SqlCostGroupMode.System || key.System==row.SystemId || r.SummaryMissingMayChange)) ||
+            !CompanyCostGroupScalarLaneAvailable(burst,"summary",basis,id,field,readingOwn))return null;
+        return FinancialRootScalarNativeReady(id,basis,field)?lane:null;
+    }
+
     // One ordinary physical row with an exact procurement witness and SQL NULL fact.
     // The financial graph, typed plan operand and displayed cost row must all
     // belong to the same current publication. Group selectors are not roots.
-    private SummaryFinancialRootOffer? SummaryFinancialRoot(SummaryRow row,string column,EstimateDocument estimate)
+    private SummaryFinancialRootOffer? SummaryFinancialRoot(SummaryRow row,string column,EstimateDocument estimate,bool readingOwnGroup=false)
     {
         bool label=column is "name" or "unit";
         bool workRate=column is "w_ucost" or "w_usell" or "markup";
         var documentOrder=_summarySort=="kp" && ScopedSummaryUnfiltered;
         var field=label?column:ScopedSummaryNumericField(column);
+        var groupLane=!label && column!="markup"?SummaryCompanyMaterialGroupRoot(row,field,readingOwnGroup):null;
         if(!workRate && !label && column is not ("m_ucost" or "m_uprice" or "qty") || estimate.Locked ||
             !_isKp || _doc.IsStage || _inlineStagesOn || _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible ||
             !StableSummaryNumberView(_summaryMode,_summarySort,_summaryMissingOn) || label && !documentOrder ||
@@ -441,9 +459,9 @@ public partial class EstimateView
             _scopedSummaryFinancial is not {} basis || !FinancialBasisCurrent(basis,cursor) ||
             field is null || (label?SummaryCostTabIdentity(row,field) is not {} identity ||
                 !FinancialRootIdentityAvailable(id,"summary",basis,identity,field):
-                _scopedSummaryNumbers?.Numbers.GetValueOrDefault((id,field)) is {} held && !held.GroupMaterialPriceOnly &&
+                groupLane is null && (_scopedSummaryNumbers?.Numbers.GetValueOrDefault((id,field)) is {} held && !held.GroupMaterialPriceOnly &&
                     (!workRate || held.Identity.NumericOwner is null) ||
-                !FinancialRootAvailable(id,"summary",basis,field)) ||
+                !FinancialRootAvailable(id,"summary",basis,field))) ||
             _scopedSummaryPlans is not {} plans || !plans.TryGetValue(id,out var operand) ||
             basis.FinancialRoots?.Operands.TryGetValue(id,out var proved)!=true || !ReferenceEquals(operand,proved) ||
             _costSummaryData is not {} data || !documentOrder && SummaryFinancialIndex(_summaryAggregateBaseline,data) is null ||
@@ -485,6 +503,16 @@ public partial class EstimateView
         // order. Other exact views reuse the ordinary background projection
         // (its filtered totals cannot be substituted for contract amounts).
         if(label)return new(basis,plans,operand,data,native,null);
+        if(groupLane is not null)
+        {
+            if(!SummaryFinancialRootPaintCurrent(row,null) || FinancialRootOperand(operand,field) is not {} raw)return null;
+            try
+            {
+                var literal=SqlScopedNumericCell.DisplayEvidence(raw,SqlFormulaKeyEvidence.Read(operand.Plan.Formulas,field));
+                return new(basis,plans,operand,data,native,null,groupLane,literal);
+            }
+            catch(System.IO.InvalidDataException){return null;}
+        }
         if(CrossFinancialRootOffer("summary",basis) is {} cross &&
             (_crossSummaryFinancialFrame is not {} borrowed || !ReferenceEquals(borrowed.Source.Burst,cross) ||
              !borrowed.Owner() || CaptureCrossSummaryHeader(row,borrowed.Options) is null))return null;
@@ -512,6 +540,7 @@ public partial class EstimateView
             !ReferenceEquals(offer.Basis,current.Basis) || !ReferenceEquals(offer.Plans,current.Plans) ||
             !ReferenceEquals(offer.Operand,current.Operand) || !ReferenceEquals(offer.Data,current.Data) ||
             !ReferenceEquals(offer.Native,current.Native) || !ReferenceEquals(offer.Previous,current.Previous) ||
+            !ReferenceEquals(offer.GroupLane,current.GroupLane) ||
             field is null || !ScopedSummaryInlineAdmissionCurrent(edit))return false;
 
         var basis=offer.Basis;var native=offer.Native;var data=offer.Data;var grid=SummaryGrid;
@@ -554,6 +583,24 @@ public partial class EstimateView
             return TryQueueFinancialRootIdentityText(row,id,"Сводная: "+row.Name,field,input,basis,identity,Owns,
                 prepared=>Owns()?BeginCostTabIdentityPreview(row,field,(string?)prepared.Intent.Changes[0].Desired.Value??""):null);
         }
+        // The group lane already owns this native Summary writer basis and
+        // the actual common FIFO. Keep the physical typed slot separate from
+        // the group's logical formula keys; no scalar-first promotion here.
+        if(offer.GroupLane is {} group && _scopedCellBurst is {SummaryGroupLane:{} held} burst &&
+            ReferenceEquals(group,held))
+        {
+            if(!ReferenceEquals(group.CompanyBasis,basis) || basis.FinancialRoots is not {} roots ||
+                edit.NumericOriginals is not {} originals || !roots.TryProject(basis.Original,id,field,input,null,out var ticket) ||
+                ticket is null || !FinancialRootRateModeCurrent(basis,ticket))return false;
+            bool GroupOwner()=>Owns() && ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(group,burst.SummaryGroupLane) && group.Owner();
+            if(!GroupOwner() || ProjectSummaryRootMoney(row,native,data,ticket.Change,GroupOwner,
+                graph=>roots.OwnsCommand(graph,basis.Original,id,field,ticket),ticket,groupLane:true) is not {} groupPaint)return false;
+            var slot=new CostGroupReservation(null,[id],originals,field,input,row,_cellRecovery.Begin([id],field,input,row.Name))
+                {FinancialBasis=basis,FinancialReservation=ticket,SummarySlot=edit.MountedSlot};
+            return QueueCostGroup(burst,slot,row.Name,GroupOwner,GroupOwner,groupPaint.Begin,prepare:null,
+                companyNumberPaint:(prepared,check)=>check()?groupPaint.Prepared?.Invoke(prepared):null,retainCompanyEntered:true);
+        }
+        if(offer.GroupLane is not null)return false;
         // Preserve the established idle-only formula/graph fallback.
         var writerBasis=FinancialRootCommandBasis(basis);
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation? reservation;

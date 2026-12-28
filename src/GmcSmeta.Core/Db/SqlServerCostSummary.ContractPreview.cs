@@ -418,6 +418,52 @@ public static partial class SqlServerCostSummary
         catch (Exception ex) when (ex is InvalidDataException or ArgumentException) { return null; }
     }
 
+    // The existing company cost-group lane may contain genuine independent
+    // addressed scalars as well as native group writers. The immutable
+    // prepared commands (not an invented receipt) own the display inputs.
+    private static Dictionary<SqlWritePreparedCommand,SqlWriteChange>? MixedCompanyCostScalars(
+        EstimateDocument estimate,IReadOnlyList<SqlWritePreparedCommand> fifo,bool materials)
+    {
+        if(fifo.Count is <2 or >SqlWriteQueueMode.MaxPendingCommands)return null;
+        var groups=fifo.Where(w=>w.Adapter is SqlPurchasePriceKeyCommand).ToArray();
+        if(groups.Length==0 || groups.Length==fifo.Count ||
+            groups[0].Adapter is not SqlPurchasePriceKeyCommand {IndependentGroupOwner:{} owner} ||
+            owner.ContractId!=estimate.ContractId || !SqlNoteWriteBaseline.IsIndependentNumericOwner(owner))return null;
+        var ids=new HashSet<long>();
+        foreach(var prepared in groups)
+            if(prepared.Adapter is not SqlPurchasePriceKeyCommand
+                {IsCompanyMaterialGroupSparseReadback:true,IsIndependentSummaryMaterialPriceGroup:true,IsCompanyEstimateMaterialGroup:false} group ||
+                group.IndependentGroupOwner!=owner || !ReferenceEquals(prepared.Intent,group.Intent) ||
+                group.PositionIds.Any(id=>!ids.Add(id)))return null;
+        if(SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(groups.Select(w=>(SqlPurchasePriceKeyCommand)w.Adapter),
+            includeOrderedMaterialPrices:true) is null)return null;
+        var numbers=new Dictionary<SqlWritePreparedCommand,SqlWriteChange>();
+        foreach(var prepared in fifo.Where(w=>w.Adapter is not SqlPurchasePriceKeyCommand))
+        {
+            if(prepared.Adapter is not SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} graph ||
+                !ReferenceEquals(prepared.Intent,graph.Intent) || graph.Original.Identity!=owner || graph.Original.EstimateCells ||
+                graph.Original.SummaryLink is not null || graph.Original.Graph.HasOtherContract ||
+                graph.Intent.AtomicGroupId is not null ||
+                graph.Intent.Changes.Where(c=>c.Target.Field!="formulas").ToArray() is not [var amount] ||
+                amount.Target is not {Entity:SqlWriteEntity.Position,Id:>0 and <=int.MaxValue} ||
+                !ids.Add(amount.Target.Id))return null;
+            var field=amount.Target.Field;
+            bool work=field is "work_cost" or "work_sell";
+            if(!(field is "price" or "purchase_price" or "qty" || !materials && work) ||
+                graph.Intent.Changes.Count!=(work?1:2) ||
+                !TryDecode(amount.Expected.Value,out _) || !TryDecode(amount.Desired.Value,out _) ||
+                !work && (graph.Intent.Changes.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,
+                    amount.Target.Id,"formulas")) is not {} map || ProjectGraphFormula(map,field) is null) ||
+                graph.Intent.Changes.Any(c=>!graph.Original.Graph.Cells.TryGetValue(c.Target,out var before) ||
+                    !before.Equals(c.Expected) || !graph.ExpectedGraph.Cells.TryGetValue(c.Target,out var after) ||
+                    !after.Equals(c.Desired)))return null;
+            numbers.Add(prepared,amount);
+        }
+        return ids.Count<=SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers &&
+            DisjointMaterialScopes(fifo,new(new(SqlWriteEntity.Contract,estimate.ContractId,"kind"),SqlWriteValue.From("kp")))
+            ?numbers:null;
+    }
+
     private static ContractTotals? PreviewContractInputs(EstimateDocument estimate,
         IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token, CostMaterialsData? materials = null,
         SqlWritePreparedCommand? rootWriter = null, CostSummaryData? summary = null, IReadOnlyList<SqlWritePreparedCommand>? fifo = null, Action<EstimateDocument>? share = null,
@@ -453,6 +499,7 @@ public static partial class SqlServerCostSummary
         // Its native keyed rates use the same parent calculator, not a second
         // grouped sale formula. Plan and planning work are not billable inputs.
         Dictionary<IReadOnlyList<SqlWriteChange>,SqlWritePreparedCommand>? groupSeries=null;
+        Dictionary<SqlWritePreparedCommand,SqlWriteChange>? mixedCompanyNumbers=null;
         var mixedMaterials=materials is not null && fifo?.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentMaterialsLaneScalar:true})==true;
         if((summary is not null || materials is not null) && fifo is {Count:>=1 and <=SqlWriteQueueMode.MaxPendingCommands} && fifo.All(w=>
                 w.Adapter is SqlPurchasePriceKeyCommand n && (n.IsIndependentSummaryNumericGroup ||
@@ -486,6 +533,17 @@ public static partial class SqlServerCostSummary
             }
             operations=groupSeries.Keys;
         }
+        else if((summary is not null || materials is not null) && fifo is not null &&
+            fifo.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsCompanyMaterialGroupSparseReadback:true}) &&
+            fifo.Any(w=>w.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true}))
+        {
+            if(MixedCompanyCostScalars(estimate,fifo,materials is not null) is not {} companyNumbers ||
+                !operations.SequenceEqual(fifo.Select(w=>w.Intent.Changes),ReferenceEqualityComparer.Instance))return null;
+            mixedCompanyNumbers=companyNumbers;
+            groupSeries=fifo.ToDictionary<SqlWritePreparedCommand,IReadOnlyList<SqlWriteChange>,SqlWritePreparedCommand>(
+                w=>w.Intent.Changes,w=>w,ReferenceEqualityComparer.Instance);
+            operations=groupSeries.Keys;
+        }
         var formulas = new Dictionary<long,(SqlWritePreparedCommand Writer, SqlWriteChange Key, string Field)>();
         SqlFinancialGraphCommand? graphMoney = null;
         int operationCount = 0;
@@ -497,18 +555,30 @@ public static partial class SqlServerCostSummary
             var writer = rootWriter;
             if (series is not null && !series.TryGetValue(operation,out writer) ||
                 groupSeries is not null && !groupSeries.TryGetValue(operation,out writer)) return null;
+            var mixedNumber=writer is null?null:mixedCompanyNumbers?.GetValueOrDefault(writer);
             foreach (var c in operation)
             {
                 token.ThrowIfCancellationRequested();
                 // Every exact series member must prove its native scalar and key, even
                 // when a changed formula evaluates to the old numeric value.
-                if (c.Expected.Equals(c.Desired) && series is null &&
+                if (c.Expected.Equals(c.Desired) && series is null && mixedNumber is null &&
                     !(groupSeries is not null && writer?.Adapter is SqlPurchasePriceKeyCommand
                         {IsIndependentSummaryMaterialPriceGroup:true,Field:SqlPositionNumericField.SalePrice} &&
                         c.Target.Field is "price" or "formula_price")) continue;
                 if (c.Target.Entity != SqlWriteEntity.Position || c.Target.Id is <= 0 or > int.MaxValue) return null;
                 if (c.Target.Field == "formulas")
                 {
+                    if(mixedNumber is {} own)
+                    {
+                        // This graph owns one independent physical row, not
+                        // the legacy graph-family projection. Keep the same
+                        // logical formula proof as the other cost inputs.
+                        var mixedField=own.Target.Field;
+                        if(mixedField is ("qty" or "price") &&
+                            (ProjectGraphFormula(c,mixedField) is not {} mixedFormula ||
+                             !formulas.TryAdd(c.Target.Id,(writer!,mixedFormula,mixedField))))return null;
+                        continue; // plan is not a contractual input
+                    }
                     if (series is not null || writer?.Adapter is not SqlFinancialGraphCommand graph ||
                         IsolatedGraphMoneyField(writer, operation, c.Target.Id) is not { } field ||
                         graph.Original.Identity.ContractId != estimate.ContractId ||
@@ -559,6 +629,7 @@ public static partial class SqlServerCostSummary
         // Never reconstruct the document from filtered/merged Summary rows. Match each
         // edited native input in the complete estimate before reusing its calculator.
         var ids = originals.Keys.Select(key => (long)key.Id).Concat(plans.Keys).ToHashSet();
+        if(mixedCompanyNumbers is not null)ids.UnionWith(mixedCompanyNumbers.Values.Select(c=>c.Target.Id));
         if(detachedTextOwner is not null)
         {
             if(formulas.Count!=1 || !formulas.ContainsKey(detachedTextOwner.Position))return null;
@@ -590,6 +661,26 @@ public static partial class SqlServerCostSummary
                 (graphMoney is null || field != "qty" || m is { Fact:null,NativeProcurementId:null }) ?
                 (m.SystemId,m.Name,m.Unit,m.Qty,m.Price) : summaryInputs?.GetValueOrDefault(id) is {} r ?
                 (r.SystemId,r.Name,r.Unit,r.Qty,r.UPrice) : null;
+        if(mixedCompanyNumbers is not null)
+            foreach(var (writer,amount) in mixedCompanyNumbers)
+            {
+                var id=amount.Target.Id;var field=amount.Target.Field;var graph=(SqlFinancialGraphCommand)writer.Adapter;
+                var m=materialInputs?.GetValueOrDefault((int)id);var r=summaryInputs?.GetValueOrDefault(id);
+                var raw=m?.NativeReadValues??r?.NativeReadValues;
+                var costs=m?.NativeCostValues??r?.NativeCostValues;
+                var procurement=m is not null?m.NativeProcurementId:r?.NativeProcurementId;
+                SqlWriteValue? Expected(SqlWriteTarget target)=>writer.Intent.Expectations.SingleOrDefault(e=>e.Target==target)?.Expected;
+                var fact=procurement is long pr?Expected(new(SqlWriteEntity.Procurement,pr,"cost_price")):SqlWriteValue.From(null);
+                if(Basis(id,field) is not {} basis || !MatchesCostIdentity(writer,id,null,basis.System,basis.Name,basis.Unit) ||
+                    r is {Kids:true} or {Work:true} || raw is not {} sale || costs is not {SupplierKnown:true} cost ||
+                    Expected(new(SqlWriteEntity.Position,id,"financial_root_procurement_id"))?.MatchesNative(procurement)!=true ||
+                    fact is null || !cost.MatchesBefore("cost_price",fact) ||
+                    !SqlFinancialGraphCommand.TryGetSummarySaleClearEvidence(graph.Original,new(id,basis.System,basis.Name,basis.Unit),
+                        out var nativePrice,out _) || !sale.MatchesSaleBefore("price",nativePrice) ||
+                    !graph.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"qty"),out var qty) ||
+                    !sale.MatchesSaleBefore("qty",qty) || !sale.MatchesSaleDisplay(basis.Qty,basis.Price) ||
+                    !sale.MatchesSaleBefore(field,amount.Expected) || !cost.MatchesBefore(field,amount.Expected))return null;
+            }
         if (graphMoney is not null)
         {
             var (id, nativeKey) = formulas.Single();

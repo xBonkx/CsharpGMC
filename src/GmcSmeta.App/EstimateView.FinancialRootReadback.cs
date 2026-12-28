@@ -331,8 +331,10 @@ public partial class EstimateView
                 return Refused("members");
             var ids=groupIds.Distinct().Concat(effects.Last.Keys).Take(SqlWriteQueueMode.MaxPendingCommands+1).ToArray();
             if(ids.Length<(numbers.Length==0?2:1)||ids.Length>SqlWriteQueueMode.MaxPendingCommands||ids.Distinct().Count()!=ids.Length)return Refused("members");
+            var selected=ids.ToHashSet();
             if(ReadFinancialRootNativePacket(conn,tx,contract,floor,sparse.Document,identity,prior,writerRoots,parentRoots,ids,
                 effects.Values.Keys.Any(t=>IsFinancialPlanningField(t.Field)) ||
+                sparse.Cells.Numbers.Keys.Any(k=>selected.Contains(k.Id)&&IsFinancialPlanningField(k.Field)) ||
                 (offer.Mode is "summary" or "materials") && ids.Any(id=>identity.Rows.TryGetValue(id,out var opening)&&opening.Outside is null),
                 "material_group",token) is not {} packet)return null;
             if(SqlFinancialGraphCommand.ReadOwnFinancialMaterialGroups(conn,tx,first,writerRoots,identity,sparse.Writes,packet.Rows,packet.Operands,
@@ -353,9 +355,10 @@ public partial class EstimateView
                     else values.Add(change.Target,change);
                 }
             }
-            if(values.Count!=ids.Length||!ids.ToHashSet().SetEquals(values.Keys.Select(t=>t.Id)))return Refused("values");
+            if(values.Count!=ids.Length||!selected.SetEquals(values.Keys.Select(t=>t.Id)))return Refused("values");
             var maps=ids.ToDictionary(id=>id,id=>new SqlWriteAppliedChange(new(SqlWriteEntity.Position,id,"formulas"),identity.Rows[id].Formulas,native.Identity.Rows[id].Formulas));
-            var cells=ReadOwnRootParentCells(conn,tx,nonce,contract,cursor,packet.Document,sparse.Cells,identity,native.Identity,ids.ToHashSet(),token,values,maps);
+            var cells=ReadOwnRootParentCells(conn,tx,nonce,contract,cursor,packet.Document,sparse.Cells,identity,native.Identity,
+                selected,token,values,maps,packet.Operands,prior.Original,native.ParentOriginal);
             if(cells is null)return Refused("cell_roles");
             var financial=new ScopedFinancialBasis(cursor,native.ParentOriginal){FinancialRoots=native.ParentRoots};
             var projected=new CompanyScalarSparse(packet.Document,packet.Metadata,native.Identity,financial,native.Operations);
@@ -416,7 +419,9 @@ public partial class EstimateView
     private static ScopedCells? ReadOwnRootParentCells(SqlConnection conn,SqlTransaction tx,string nonce,int contract,SqlWriteFeedCursor cursor,
         EstimateDocument document,ScopedCells retained,SqlEstimateIdentityOriginal source,SqlEstimateIdentityOriginal terminal,
         IReadOnlySet<long> ids,CancellationToken token,IReadOnlyDictionary<SqlWriteTarget,SqlWriteAppliedChange>? values=null,
-        IReadOnlyDictionary<long,SqlWriteAppliedChange>? maps=null)
+        IReadOnlyDictionary<long,SqlWriteAppliedChange>? maps=null,
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? planningOperands=null,SqlFinancialGraphOriginal? openingFinancial=null,
+        SqlFinancialGraphOriginal? terminalFinancial=null)
     {
         if(!retained.Notes.Keys.Any(ids.Contains) && !retained.Numbers.Keys.Any(k=>ids.Contains(k.Id)) && !retained.AdditionalText.Keys.Any(k=>ids.Contains(k.Id)))return retained;
         var notes=ids.Where(retained.Notes.ContainsKey).ToArray();
@@ -427,7 +432,34 @@ public partial class EstimateView
             includeEstimateFields:true,includeCostNote:costNotes.Length!=0,expectedEpoch:cursor.ProtocolEpoch,maxRows:SqlWriteQueueMode.MaxPendingCommands,
             estimateNoteIds:noteIds,estimateColorIds:colors,includeEstimateBasis:document.BasisAllowed,
             materialNoteIds:costNotes.Length==0?null:costNotes,combineEstimateRoots:true);
-        return fresh is null?null:RetainOwnRootCells(retained,fresh,source,terminal,ids,token,values,maps);
+        if(fresh is null)return null;
+        // The EstimateDraftFields query does not request existing planning
+        // roles from earlier cost-group receipts. Reuse the exact selected
+        // native work operands from this same verified financial Snapshot.
+        if(planningOperands is not null)
+        {
+            if(openingFinancial is not {} opening || terminalFinancial is not {} final ||
+                opening.Identity!=source.Owner || final.Identity!=source.Owner ||
+                opening.FixtureNonce!=source.Nonce || final.FixtureNonce!=source.Nonce)return null;
+            Dictionary<(long,string),SqlScopedNumericCell>? work=null;
+            foreach(var (key,old) in retained.Numbers.Where(p=>ids.Contains(p.Key.Id)&&IsFinancialPlanningField(p.Key.Field)))
+            {
+                if(fresh.Numbers.ContainsKey(key))continue;
+                token.ThrowIfCancellationRequested();
+                var target=new SqlWriteTarget(SqlWriteEntity.Position,key.Id,key.Field);
+                if(old.Identity.NumericOwner!=source.Owner || old.GroupMaterialPriceOnly || old.FormulaEvidence.Value is not null ||
+                    SqlPositionNumericPolicy.Column(old.Field)!=key.Field || !planningOperands.TryGetValue(key.Id,out var operand) ||
+                    FinancialRootOperand(operand,key.Field) is not {} actual || !(actual.Value is null || actual.Value is double raw && double.IsFinite(raw)) ||
+                    !opening.Graph.Cells.TryGetValue(target,out var before) || !final.Graph.Cells.TryGetValue(target,out var after) ||
+                    !old.Value.Equals(before) || !actual.Equals(after))return null;
+                var native=operand.Plan.Identity.WithNumericOwner(source.Owner);
+                if(!SqlPlainPositionRead.SameIdentity(old.Identity,native) || old.Identity.ContractName!=native.ContractName ||
+                    old.Identity.SystemName!=native.SystemName)return null;
+                (work??=new(fresh.Numbers))[key]=new(native,old.Field,actual,old.FormulaEvidence);
+            }
+            if(work is not null)fresh=new(fresh.Notes,work,fresh.AdditionalText);
+        }
+        return RetainOwnRootCells(retained,fresh,source,terminal,ids,token,values,maps);
     }
 
     private static ScopedCells? RetainOwnRootCells(ScopedCells retained,ScopedCells fresh,SqlEstimateIdentityOriginal source,

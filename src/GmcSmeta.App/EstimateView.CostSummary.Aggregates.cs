@@ -926,10 +926,21 @@ public partial class EstimateView
             // FIFO order and only after every displayed scalar owns its command.
             bool financialRootDrafts=drafts.Any(d=>d.RootReservation is not null);
             bool exactFinancialOrder=false;
-            if(financialRootDrafts && _scopedCellBurst is {FinancialRootBasis:not null} root &&
+            // A complete system material group and a distinct actual native
+            // scalar share the real accepted FIFO, not the scalar-only basis.
+            // Each paint must own its own command/reservation before combining.
+            bool exactMixedGroupOrder=financialRootDrafts && _scopedCellBurst is {SummaryGroupLane:{CompanyBasis:{} mixedBasis} mixedLane} mixed &&
+                mixedLane.Owner() && mixed.Accepted.Count==drafts.Length && mixed.Accepted.Count<=mixedLane.Reservations.Count &&
+                mixed.Accepted.Select((a,i)=>(Input:a,Slot:mixedLane.Reservations[i])).All(pair=>
+                    GroupWorkMatches(pair.Slot,pair.Input) && _summaryMoneyDrafts.TryGetValue(pair.Input.Command.Intent.OperationId,out var own) &&
+                    ReferenceEquals(own.DisplayWriter,pair.Input.Command) && ReferenceEquals(own.Inputs,pair.Input.Command.Intent.Changes) &&
+                    (pair.Slot.FinancialReservation is {} scalar ? ReferenceEquals(own.RootReservation,scalar) &&
+                        ReferenceEquals(pair.Slot.FinancialBasis,mixedBasis) && pair.Input.Command.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} :
+                        own.RootReservation is null && pair.Input.Command.Adapter is SqlPurchasePriceKeyCommand {IsCompanyMaterialGroupSparseReadback:true}));
+            if(financialRootDrafts && _scopedCellBurst is {} root && (exactMixedGroupOrder || root.FinancialRootBasis is not null &&
                 root.Accepted.Count==drafts.Length && root.Accepted.All(a=>
                     _summaryMoneyDrafts.TryGetValue(a.Command.Intent.OperationId,out var own) &&
-                    own.RootReservation is not null && ReferenceEquals(own.Inputs,a.Command.Intent.Changes)))
+                    own.RootReservation is not null && ReferenceEquals(own.Inputs,a.Command.Intent.Changes))))
             {
                 drafts=root.Accepted.Select(a=>_summaryMoneyDrafts[a.Command.Intent.OperationId]).ToArray();
                 exactFinancialOrder=true;
@@ -1012,11 +1023,12 @@ public partial class EstimateView
             // search selector. All other views keep the aggregate-only route.
             var groupWorkContract=_contractId;
             bool ExactGroupDraft(SummaryMoneyDraft candidate) =>
-                candidate is {Complete:true,Text:false,
-                    DisplayWriter:{Adapter:SqlPurchasePriceKeyCommand command} groupWriter} &&
-                (command.IsIndependentSummaryNumericGroup || command.IsIndependentSummaryLaneScalar) &&
-                ReferenceEquals(command.Intent,groupWriter.Intent) &&
-                ReferenceEquals(candidate.Inputs,groupWriter.Intent.Changes);
+                candidate is {Complete:true,Text:false,DisplayWriter:{} groupWriter} &&
+                ReferenceEquals(candidate.Inputs,groupWriter.Intent.Changes) &&
+                (groupWriter.Adapter is SqlPurchasePriceKeyCommand command &&
+                    (command.IsIndependentSummaryNumericGroup || command.IsIndependentSummaryLaneScalar) &&
+                    ReferenceEquals(command.Intent,groupWriter.Intent) || exactMixedGroupOrder && candidate.RootReservation is not null &&
+                    groupWriter.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} graph && ReferenceEquals(graph.Intent,groupWriter.Intent));
             var groupWorkDrafts=OrdinaryEstimateMoneyOwner && SameContractBasis() &&
                 (options.Mode=="kp" && options.Sort=="kp" && _doc.CompanyId is null &&
                     drafts is [{AwaitStandaloneGroup:true}] && ExactGroupDraft(drafts[0]) &&
@@ -1054,9 +1066,18 @@ public partial class EstimateView
                 var rowImages = new List<IReadOnlyDictionary<long, CostSummaryRow>>(combined);
                 if(groupWorkDrafts.Length!=0 && groupWorkDrafts.Length==singles.Length && combined.Length==0)
                 {
-                    var byWriter=groupWorkDrafts.ToDictionary(d=>(SqlPurchasePriceKeyCommand)d.DisplayWriter!.Adapter);
-                    if(SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(groupWorkDrafts.Select(d=>
+                    var groupDrafts=groupWorkDrafts.Where(d=>d.DisplayWriter?.Adapter is SqlPurchasePriceKeyCommand).ToArray();
+                    var byWriter=groupDrafts.ToDictionary(d=>(SqlPurchasePriceKeyCommand)d.DisplayWriter!.Adapter);
+                    if(byWriter.Count==0 || SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(groupDrafts.Select(d=>
                         (SqlPurchasePriceKeyCommand)d.DisplayWriter!.Adapter),includeOrdinaryScalar:true,includeOrderedMaterialPrices:true) is not {} cohorts)return default;
+                    // The native scalar row is already the canonical typed
+                    // postimage. No group projection or second arithmetic.
+                    foreach(var scalar in groupWorkDrafts.Where(d=>d.RootReservation is not null))
+                    {
+                        if(!exactMixedGroupOrder || scalar.RootReservation?.Previous is not null ||
+                            scalar.Rows.Count!=1 || !scalar.Rows.ContainsKey(scalar.RootReservation!.Position))return default;
+                        rowImages.Add(scalar.Rows);
+                    }
                     foreach(var cohort in cohorts)
                     {
                         token.ThrowIfCancellationRequested();
@@ -1103,10 +1124,11 @@ public partial class EstimateView
                     var proved=new HashSet<long>();bool exactLeaves=true;
                     foreach(var exact in groupWorkDrafts)
                     {
-                        if(exact.DisplayWriter is not {Adapter:SqlPurchasePriceKeyCommand groupWork} exactWriter ||
-                            exact.Rows.Count==0 || !groupWork.MatchesOwnedGroupComposition(exact.Rows.Keys) ||
-                            SqlPositionNumericPolicy.RequiresUnsigned(groupWork.Field) &&
-                                !SqlServerCostSummary.UnsignedMaterialOwner(exactWriter,groupWorkContract))
+                        if(exact.DisplayWriter is not {} exactWriter || exact.Rows.Count==0 ||
+                            !(exactWriter.Adapter is SqlPurchasePriceKeyCommand groupWork && groupWork.MatchesOwnedGroupComposition(exact.Rows.Keys) &&
+                                (!SqlPositionNumericPolicy.RequiresUnsigned(groupWork.Field) || SqlServerCostSummary.UnsignedMaterialOwner(exactWriter,groupWorkContract)) ||
+                              exactMixedGroupOrder && exactWriter.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} &&
+                                exact.RootReservation is {} native && exact.Rows.Count==1 && exact.Rows.ContainsKey(native.Position)))
                         {exactLeaves=false;break;}
                         if(!exact.Rows.Values.All(r=>r is {Id:>0,SystemId:>0,Kids:false,
                             ProcurementIdentityKnown:true,ComponentCost:0m})) {exactLeaves=false;break;}

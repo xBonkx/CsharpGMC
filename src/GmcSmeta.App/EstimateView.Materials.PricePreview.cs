@@ -339,7 +339,7 @@ public partial class EstimateView
     }
 
     private Action<PendingCellOutcome>? CompleteMaterialsGroupDraft(MaterialsGroupDraft? draft,MaterialsRow? display,string text,
-        SqlWritePreparedCommand prepared,SqlPurchasePriceKeyCommand[] cohort)
+        SqlWritePreparedCommand prepared,ISqlWriteAdapter[] cohort)
     {
         if(draft is null)return null;
         draft.Admitted=true; // The common preparation finally must not reject an accepted token.

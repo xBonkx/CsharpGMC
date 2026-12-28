@@ -465,6 +465,18 @@ public partial class EstimateView
                 var terminal=groups.Reservations.GroupBy(r=>(r.Row,r.Field)).Select(g=>g.Last()).ToArray();
                 if(terminal.Length!=retained.Length || terminal.Any(r=>retained.Count(p=>
                     ReferenceEquals(p.Value.GroupDraft?.Reservation,r))!=1))return false;
+                // A company physical root in this group FIFO is a real
+                // graph reservation. It shares the same draft/cohort display,
+                // not the separate scalar-only aggregate/receipt mechanism.
+                if(groups.Reservations.Any(r=>r.FinancialReservation is not null) &&
+                    (groups.CompanyBasis is not {} company || company.FinancialRoots is not {} roots ||
+                     groups.Reservations.Where(r=>r.FinancialReservation is not null).Any(r=>
+                        !ReferenceEquals(r.FinancialBasis,company) || r.FinancialReservation is not {} ticket ||
+                        r.Prepared is not {Adapter:SqlFinancialGraphCommand graph} writer ||
+                        !roots.OwnsCommand(graph,company.Original,ticket.Position,r.Field,ticket) ||
+                        batches.Count(b=>ReferenceEquals(b.NativeWriter,writer) && ReferenceEquals(b.Inputs,writer.Intent.Changes) &&
+                            b.Before.Count==1 && b.After.Count==1 && b.Before.ContainsKey(ticket.Position) &&
+                            b.After.ContainsKey(ticket.Position))!=1)))return false;
                 var cohorts=groups.Reservations.GroupBy(r=>(r.Key,Physical:r.Key is null?r.MemberIds[0]:0L)).ToArray();
                 return cohorts.Length==batches.Length && cohorts.All(g=>batches.Count(b=>
                     ReferenceEquals(b.NativeWriter,g.Last().Prepared) && b.Inputs is not null)==1 &&
@@ -489,10 +501,13 @@ public partial class EstimateView
             var componentPlan = batches.Length == 2 && batches.Any(b => b.DirectComponent.HasValue) &&
                 batches.Any(b => b.Scalar == MaterialDisplayCell.Cost);
             var rootDocument=batches.Any(b=>b.RootReservation is {Field:"qty" or "price"});
-            var exactRootOrder=!rootDocument;
+            var groupRootDocument=groupedDrafts && mixedRoot?.GroupLane?.Reservations.Any(r=>r.FinancialReservation is not null)==true;
+            // Genuine group+physical slots use the exact grouped FIFO below,
+            // never a scalar-only root order or a synthetic net contract run.
+            var exactRootOrder=groupRootDocument?OwnGroupedMoney():!rootDocument;
             var repeatedRoot=repeatFold is not null;
             IReadOnlyList<SqlWriteChange>[]? rootContract=repeatFold is not null?[repeatFold]:null;
-            if(rootDocument && _scopedCellBurst is {FinancialRootBasis:not null,FinancialReservations:{} tickets} root &&
+            if(rootDocument && !groupRootDocument && _scopedCellBurst is {FinancialRootBasis:not null,FinancialReservations:{} tickets} root &&
                 root.Accepted.Count(a=>a.Command.Adapter is SqlFinancialGraphCommand)==tickets.Count)
             {
                 // Latest per-field paint slots are not the operation count.

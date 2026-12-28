@@ -149,9 +149,10 @@ public partial class EstimateView
     // require a NULL invoice cost.
     private (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original,
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous)?
-        MaterialsFinancialRootOperand(MaterialsRow row,string field,SqlWriteFeedCursor cursor)
+        MaterialsFinancialRootOperand(MaterialsRow row,string field,SqlWriteFeedCursor cursor,bool groupScalar=false)
     {
-        if(field is not ("purchase_price" or "price" or "qty" or "cost_note" or "name" or "unit") || _materialsMode!="kp" || _visibleEstimateMode!="materials" ||
+        if(field is not ("purchase_price" or "price" or "qty" or "cost_note" or "name" or "unit") ||
+            (groupScalar ? _materialsMode!="same" || field is not ("price" or "purchase_price") : _materialsMode!="kp") || _visibleEstimateMode!="materials" ||
             _materialsFilterDeferred || _materialsLoading || _materialsBusy || _inlineStagesOn ||
             _estimate is not {Locked:false} || !_isKp || _doc.IsStage ||
             row is not { IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,
@@ -159,13 +160,14 @@ public partial class EstimateView
             row.HasFact!=source.Fact.HasValue || field!="price" && row.HasFact ||
             source.Id!=row.PositionId || _scopedMaterialsFinancial is not {} basis ||
             !FinancialBasisCurrent(basis,cursor) ||
-            (field=="cost_note"?_scopedMaterialsCells?.AdditionalText.TryGetValue((row.PositionId,field),out var note)!=true ||
+            (groupScalar ? !FinancialRootBasisCurrent(basis,"materials") || !FinancialRootScalarNativeReady(row.PositionId,basis,field) :
+                field=="cost_note"?_scopedMaterialsCells?.AdditionalText.TryGetValue((row.PositionId,field),out var note)!=true ||
                 !note.IsIndependentCompanyRootMaterialNote || !FinancialRootNoteAvailable(row.PositionId,"materials",basis,note) ||
                 row.NoteText!=source.CostNote || source.CostNote!=(note.OriginalNote.Value as string??"") :
                 field is ("name" or "unit")?MaterialsCostTabIdentity(row,field,cursor) is not {} identity ||
                     !FinancialRootIdentityAvailable(row.PositionId,"materials",basis,identity,field):
                 !FinancialRootAvailable(row.PositionId,"materials",basis,field)) ||
-            (field=="qty" && _scopedMaterialsCells?.Numbers.ContainsKey((source.Id,field))==true ||
+            !groupScalar && (field=="qty" && _scopedMaterialsCells?.Numbers.ContainsKey((source.Id,field))==true ||
              field is ("price" or "purchase_price") && ScopedExistingMaterialsPrice(row,field,cursor) is not null) ||
             _scopedMaterialsMarkup is not {} snapshot || !ReferenceEquals(snapshot.Cursor,cursor) ||
             !snapshot.Originals.TryGetValue(source.Id,out var operand) ||
@@ -180,6 +182,10 @@ public partial class EstimateView
             !basis.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,source.Id,"qty"),out var qty) ||
             !(qty.Value is double raw && double.IsFinite(raw) && Money.FromDouble(raw)==source.Qty ||
               qty.Value is null && source.Qty==0m)) return null;
+        // The group lane separately proves the complete disjoint selector and
+        // retained owner. Its true physical row uses the same native source as
+        // the ordinary editor, without asking the scalar-only FIFO for admission.
+        if(groupScalar)return MaterialsFinancialRootPaintCurrent(row,null)?(basis,snapshot,operand,null):null;
         if(field is "cost_note" or "name" or "unit")return (basis,snapshot,operand,null);
         if(field=="purchase_price" && ScopedMaterialsFinancialPlan(row,field,cursor) is null) return null;
         if(!TryFinancialRootProjection(basis,source.Id,field,out _,out _,out var latest) ||

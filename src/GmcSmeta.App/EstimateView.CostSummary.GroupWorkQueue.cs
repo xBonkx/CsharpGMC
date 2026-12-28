@@ -294,6 +294,8 @@ public partial class EstimateView
 
     private bool SummaryGroupWorkAvailable(SummaryRow row,string column,bool readingOwn=false)
     {
+        if(_scopedCellBurst?.SummaryGroupLane?.CompanyBasis is not null && _estimate is {} root &&
+            SummaryFinancialRoot(row,column,root,readingOwn)?.GroupLane is not null)return true;
         var key=SummaryGroupKey(row,_summaryMode);var markup=column=="markup";
         if(!IsScopedSummaryGroupRate(column) || key?.Mode==SqlCostGroupMode.Supplier && !IsScopedSummarySupplierRateHeader(row,column) ||
             key is null && (markup || _scopedCellBurst?.SummaryGroupLane is null || _summaryMode is not ("kp" or "sup")) ||
@@ -405,12 +407,76 @@ public partial class EstimateView
         return true;
     }
 
+    // One typed physical role per tab. The actual issuing FinancialRootSeries
+    // must still own its reservation, native command and exact field scopes.
+    private static bool CompanyGroupedFinancialMode(string mode,SqlFinancialGraphOriginal original,string field) =>
+        SqlNoteWriteBaseline.IsIndependentNumericOwner(original.Identity) && (mode switch
+        {
+            "estimate"=>original.EstimateCells && field is ("price" or "purchase_price" or "qty" or "work_price"),
+            "materials"=>!original.EstimateCells && field is ("price" or "purchase_price" or "qty"),
+            "summary"=>!original.EstimateCells && field is ("price" or "purchase_price" or "qty" or "work_cost" or "work_sell"),
+            _=>false
+        });
+
+    // Shared cost-tab group-first admission. Only one complete native material
+    // group lane, with disjoint physical reservations, may lend its existing
+    // owner to the ordinary scalar editor. Filtered/supplier/Work groups and
+    // repeated material cohorts keep their established independent lanes.
+    private bool CompanyCostGroupScalarLaneAvailable(ScopedCellBurst burst,string mode,ScopedFinancialBasis financial,long id,string field,bool readingOwn=false)
+    {
+        if(mode is not ("materials" or "summary") || !CompanyGroupedFinancialMode(mode,financial.Original,field) ||
+            !FinancialRootBasisCurrent(financial,mode) || financial.FinancialRoots?.CanReserve(financial.Original,id,field)!=true ||
+            burst.GroupLane is not {} lane || lane.Mode!=mode || !ReferenceEquals(lane.CompanyBasis,financial) ||
+            lane.Reservations.Count is <1 or >=SqlWriteQueueMode.MaxPendingCommands || lane.Members.Contains(id) || lane.FullMembers.Contains(id) ||
+            lane.Members.Count>=SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers ||
+            lane.Members.Count!=lane.Reservations.Sum(r=>r.MemberIds.Length) || !lane.Reservations.Any(r=>r.Key is not null) ||
+            lane.Reservations.Any(r=>r.FullMembership is {} full && (full.Length!=r.MemberIds.Length || !full.ToHashSet().SetEquals(r.MemberIds)) ||
+                (r.FinancialReservation is not null ? r.Key is not null || !ReferenceEquals(r.FinancialBasis,financial) ||
+                    r.Prepared is not null && r.Prepared.Adapter is not SqlFinancialGraphCommand :
+                    r.Key is not {Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System} || r.MemberIds.Length<2 || !CostGroupMaterialField(r.Field) ||
+                    r.SummaryMarkup || !r.OrderedMaterialRate ||
+                    r.Prepared is not null && r.Prepared.Adapter is not SqlPurchasePriceKeyCommand {IsCompanyMaterialGroupSparseReadback:true})))return false;
+        return CostGroupLaneAvailable(burst,mode,readingOwn);
+    }
+
+    // Recheck the actual complete native adapters, not just displayed row
+    // captions or the speculative reservation. This branch is only for a
+    // cost-tab lane that contains a genuine addressed scalar.
+    private static bool ExactCompanyCostGroupMixedPrefix(string mode,ScopedFinancialBasis? financial,
+        SqlWritePreparedCommand[] prefix,SqlWritePreparedCommand next)
+    {
+        if(mode is not ("materials" or "summary") || !prefix.Append(next).Any(p=>p.Adapter is SqlFinancialGraphCommand))return true;
+        if(financial is null || financial.Original.EstimateCells || !SqlNoteWriteBaseline.IsIndependentNumericOwner(financial.Original.Identity))return false;
+        var ids=new HashSet<long>();bool hasGroup=false;
+        foreach(var prepared in prefix.Append(next))
+        {
+            if(prepared.Adapter is SqlPurchasePriceKeyCommand {IsCompanyMaterialGroupSparseReadback:true,IsCompanyEstimateMaterialGroup:false} group &&
+                group.IndependentGroupOwner==financial.Original.Identity && group.FixtureNonce==financial.Original.FixtureNonce)
+            {
+                hasGroup=true;
+                if(group.PositionIds.Any(id=>!ids.Add(id)))return false;
+            }
+            else if(prepared.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} scalar &&
+                scalar.Original.Identity==financial.Original.Identity && scalar.FixtureNonce==financial.Original.FixtureNonce &&
+                scalar.Intent.AtomicGroupId is null && scalar.Intent.Changes.Count is >=1 and <=2 &&
+                scalar.Intent.Changes.Where(c=>c.Target.Field!="formulas").ToArray() is [var change] &&
+                change.Target.Entity==SqlWriteEntity.Position && CompanyGroupedFinancialMode(mode,financial.Original,change.Target.Field) &&
+                scalar.Intent.Changes.All(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Id==change.Target.Id))
+            {
+                if(!ids.Add(change.Target.Id))return false;
+            }
+            else return false;
+        }
+        return hasGroup && ids.Count<=SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers;
+    }
+
     private static bool ExactGroupWorkCommand(string mode,CostGroupReservation reservation,SqlWritePreparedCommand prepared,long[] fullMembership,ScopedCells? effectiveOriginals=null)
     {
         var ids=reservation.MemberIds;var key=reservation.Key;
         if(reservation.FinancialReservation is {} scalar)
-            return mode=="estimate" && key is null && ids is [var financialPosition] && fullMembership.SequenceEqual(ids) &&
-                reservation.FinancialBasis is {} financial && financial.FinancialRoots is {} series &&
+            return key is null && ids is [var financialPosition] && fullMembership.SequenceEqual(ids) &&
+                reservation.FinancialBasis is {} financial && CompanyGroupedFinancialMode(mode,financial.Original,reservation.Field) &&
+                financial.FinancialRoots is {} series &&
                 scalar.Position==financialPosition && scalar.Field==reservation.Field && scalar.Input==reservation.Input &&
                 scalar.Previous is null && scalar.Label is null && series.OwnsReservation(financial.Original,scalar,null) &&
                 prepared.Adapter is SqlFinancialGraphCommand graph && ReferenceEquals(prepared.Intent,graph.Intent) &&
@@ -500,7 +566,7 @@ public partial class EstimateView
         burst.Preparation.IsCompletedSuccessfully && lane.Reservations.Count>burst.Accepted.Count &&
         lane.Reservations.Skip(burst.Accepted.Count).All(r=>r.RefusedBeforeTicket) &&
         (lane.Reservations.Take(burst.Accepted.Count).Any(r=>r.Key is not null) ||
-            lane.Mode=="estimate" && lane.CompanyBasis is {} financial &&
+            lane.Mode is ("estimate" or "materials" or "summary") && lane.CompanyBasis is {} financial &&
                 lane.Reservations.Take(burst.Accepted.Count).All(r=>r is {Key:null,FinancialReservation:not null,Prepared.Adapter:SqlFinancialGraphCommand} &&
                     ReferenceEquals(r.FinancialBasis,financial)) ||
             lane.Mode=="summary" && burst.Accepted.All(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand {IsIndependentCompanySummaryWorkScalar:true})) &&
@@ -1407,7 +1473,14 @@ public partial class EstimateView
         var oldOwner=burst.CostTabOwner;var oldReadOwner=burst.CostTabReadOwner;var oldMoney=burst.CanProjectEstimateMoney;
         if(burst.GroupLane is null)
         {
-            var newLane=new CostGroupLane("summary",Owner);
+            // Only the complete unfiltered company material system starts
+            // this native mixed lane. The original summary Work/filtered
+            // and scalar-first promotion paths retain their existing roles.
+            var companyBasis=promoted is null && _doc.CompanyId is >0 && key is {Mode:SqlCostGroupMode.System} &&
+                CostGroupMaterialField(field) && edit.MemberIds.Length is >=2 and <=CompanyEstimateGroupLimit &&
+                edit.Unfiltered && _summarySort=="kp" && _scopedSummaryFinancial is {} financial &&
+                FinancialRootBasisCurrent(financial,"summary") ? financial:null;
+            var newLane=new CostGroupLane("summary",Owner){CompanyBasis=companyBasis};
             if(promoted is not null)
                 foreach(var prior in promoted)
                 {newLane.Reservations.Add(prior);newLane.Members.UnionWith(prior.MemberIds);newLane.FullMembers.UnionWith(prior.MemberIds);}
@@ -1513,9 +1586,10 @@ public partial class EstimateView
         Func<bool> editCurrent,Func<Action<PendingCellOutcome>?> beginEntered,
         Func<SqlPurchasePriceKeyCommand[],ScopedCells,PreparedCostGroupWork?>? prepare,Func<Action?>? finishRow=null,Action? onReserved=null,
         InitialEstimateGroupFallback? initialFallback=null,
-        Func<SqlWritePreparedCommand,Func<bool>,Action<PendingCellOutcome>?>? companyNumberPaint=null)
+        Func<SqlWritePreparedCommand,Func<bool>,Action<PendingCellOutcome>?>? companyNumberPaint=null,bool retainCompanyEntered=false)
     {
         if(burst.GroupLane is not { } lane || !lane.Owner() || !owner() ||
+            retainCompanyEntered && (reservation.FinancialReservation is null || lane.Mode is not ("materials" or "summary")) ||
             (reservation.FinancialReservation is not null ? companyNumberPaint is null || prepare is not null ||
                 !ReferenceEquals(reservation.FinancialBasis,lane.CompanyBasis) : prepare is null || companyNumberPaint is not null))return false;
         var (key,ids,_,field,input,_,recovery)=reservation;
@@ -1528,9 +1602,15 @@ public partial class EstimateView
         // status callback can reenter CellEditEnding for its existing editor.
         try{onReserved?.Invoke();}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
         Action<PendingCellOutcome>? entered=null;
+        // Reserve the ordinary FIFO preparation tail first, so reentrant UI
+        // input cannot overtake it. For a real cost scalar only, wait for the
+        // synchronous Enter paint to return its actual terminal callback
+        // before its worker can promote the draft (no artificial delay).
+        var enteredReady=retainCompanyEntered?new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously):null;
         burst.Preparation=PrepareReserved(burst.Preparation);
         if(!burst.Running)StartCellBurst(burst,queue);
         try{if(owner() && lane.Owner())entered=beginEntered();}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
+        finally{enteredReady?.TrySetResult(true);}
         return true;
 
         async Task PrepareReserved(Task prior)
@@ -1542,6 +1622,7 @@ public partial class EstimateView
             try
             {
                 await prior;
+                if(enteredReady is not null)await enteredReady.Task;
                 bool Current()=>owner() && lane.Owner() && ScopedCellBurstCurrent(burst,lane.Mode=="estimate"?null:lane.Mode,reserved:true) && editCurrent();
                 if(!Current())throw new SqlWriteDependencyException("Cost group input owner changed.");
                 var priorCohort=key is null?Array.Empty<CostGroupReservation>():lane.Reservations.TakeWhile(r=>!ReferenceEquals(r,reservation)).Where(r=>r.Key==key).ToArray();
@@ -1610,11 +1691,14 @@ public partial class EstimateView
                             : SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(priorWriters.Append(next),includeOrderedMaterialPrices:true)) is not [_] ||
                         dependencies.Any(p=>!next.FollowsOwnedSummaryGroup((SqlPurchasePriceKeyCommand)p.Command.Adapter))))
                         throw new SqlWriteDependencyException("Exact serial group predecessor changed.");
+                    if(!ExactCompanyCostGroupMixedPrefix(lane.Mode,lane.CompanyBasis,prefix,result.Command))
+                        throw new SqlWriteDependencyException("Exact mixed company group/physical selection differs.");
                     if(lane.Mode=="summary" && result.Command.Adapter is SqlPurchasePriceKeyCommand nextSummary &&
                         (nextSummary.IsIndependentCompanySummaryWorkScalar ||
                             prefix.Any(p=>p.Adapter is SqlPurchasePriceKeyCommand {IsIndependentCompanySummaryWorkScalar:true})) &&
-                        SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(prefix.Select(p=>(SqlPurchasePriceKeyCommand)p.Adapter)
-                            .Append(nextSummary),includeOrdinaryScalar:true,includeOrderedMaterialPrices:true) is null)
+                        (prefix.Any(p=>p.Adapter is not SqlPurchasePriceKeyCommand) ||
+                            SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(prefix.Select(p=>(SqlPurchasePriceKeyCommand)p.Adapter)
+                                .Append(nextSummary),includeOrdinaryScalar:true,includeOrderedMaterialPrices:true) is null))
                         throw new SqlWriteDependencyException("Exact company Summary scalar/system selection differs.");
                     if(prefix.Any(p=>p.DomainScope.ConflictsWith(result.Command.DomainScope) &&
                         !(serial && materialCohort.Any(r=>ReferenceEquals(r.Prepared,p)))))
@@ -1676,7 +1760,17 @@ public partial class EstimateView
                 {
                     var finish=finishRow?.Invoke();
                     submissionPossible=true;
-                    if(!EnqueueScopedBurstInput(burst,ids[0],field,input,caption,prepared,()=>paint(Current),finish,preparedRecovery:recovery))
+                    Action<PendingCellOutcome>? AcceptedPaint()
+                    {
+                        var admitted=paint(Current);
+                        if(!retainCompanyEntered || entered is null || !Current())return admitted;
+                        // A genuine cost scalar's existing draft started at
+                        // Enter and was just promoted to this actual ticket.
+                        // Transfer its terminal callback, not a second draft.
+                        var held=entered;entered=null;
+                        return outcome=>{NotifyPendingCellOutcome(held,outcome);NotifyPendingCellOutcome(admitted,outcome);};
+                    }
+                    if(!EnqueueScopedBurstInput(burst,ids[0],field,input,caption,prepared,AcceptedPaint,finish,preparedRecovery:recovery))
                     {submissionPossible=false;throw new SqlWriteDependencyException("Exact cost group FIFO admission refused.");}
                 }
             }

@@ -2484,7 +2484,8 @@ public partial class EstimateView
             StableSummaryNumberView(_summaryMode,_summarySort,_summaryMissingOn) &&
             _estimate is {} document && e.Row.Item is SummaryRow candidatePlan &&
             SummaryFinancialRoot(candidatePlan,column,document) is not null;
-        _addressedSummaryPurchase = _scopedReadNonce is null || stableRootPlan ? null : CaptureSummaryPurchase(e);
+        _addressedSummaryPurchase = _scopedReadNonce is null || stableRootPlan || _scopedCellBurst?.SummaryGroupLane?.CompanyBasis is not null
+            ? null : CaptureSummaryPurchase(e);
         if (_addressedSummaryPurchase is {} purchase && _scopedCellBurst is not null)
         {
             if (!ContinueAddressedCostEdit(purchase,sender,e,"summary"))
@@ -2595,11 +2596,11 @@ public partial class EstimateView
         {
             FinancialRoot = root, Session = _scopedSession, CostCurrentQuantity=currentQuantity,
             MountedSlot=SummaryMountedAt(row,_summaryLastMountedSlot)?_summaryLastMountedSlot:-1,
-            GroupLanePhysical=_scopedCellBurst?.SummaryGroupLane is not null && row.Kind=="pos" && IsScopedSummaryRate(column) &&
+            GroupLanePhysical=root?.GroupLane is not null || _scopedCellBurst?.SummaryGroupLane is not null && row.Kind=="pos" && IsScopedSummaryRate(column) &&
                 (_summaryMode=="kp" || _summaryMode=="sup" && SummarySupplierScalarLeaf(row,column) is {IsProcurementAbsent:true}),
             GroupRateRepeat=groupRepeat is not null,
             // Markup shares the sale target, but its editor shows a percent.
-            NativeLiteral = groupRepeat ?? (column=="markup" && root?.Previous is not null ? row.PreviewMarkupText :
+            NativeLiteral = root?.GroupLiteral ?? groupRepeat ?? (column=="markup" && root?.Previous is not null ? row.PreviewMarkupText :
                 column!="markup" && ScopedSummaryNumericField(column) is {} rootField
                     ? PreviousFinancialRootField(root?.Previous,rootField)?.Input : null),
             CompanyQuantityBasis = _estimate is { } current ? ScopedSummaryCompanyQuantityBasis(row, column, current) : null,
@@ -2759,7 +2760,8 @@ public partial class EstimateView
             // etc.). Its cancelled CellEditEnding otherwise blocks the very
             // readback it needs. Preserve only this actual unsubmitted editor,
             // never enqueue its raw value against a replacement snapshot.
-            if(!ReferenceEquals(draft,exactOrigin) || !draft.IsComplexGroup && !draft.GroupLanePhysical || !IsScopedSummaryGroupRate(column) ||
+            if(!ReferenceEquals(draft,exactOrigin) || !draft.IsComplexGroup && !draft.GroupLanePhysical ||
+                !IsScopedSummaryGroupRate(column) && draft.FinancialRoot?.GroupLane is null ||
                 ScopedSummaryNumericField(column) is not {} field ||
                 _scopedCellBurst is not {Running:false,SummaryGroupLane:not null} terminal ||
                 !ReferenceEquals(terminal.Document,_estimate) || !ReferenceEquals(terminal.Cursor,draft.Owner) ||
@@ -2781,7 +2783,7 @@ public partial class EstimateView
         var text = editor.Text;
         // Name and unit carry an identity witness, never a projected number.
         // Their exact owner is checked above and again at FIFO admission.
-        if(originalEdit is { FinancialRoot: {} root, IdentityTextField: null } &&
+        if(originalEdit is { FinancialRoot: {GroupLane:null} root, IdentityTextField: null } &&
             (ScopedSummaryNumericField(column) is not {} rootField ||
              !TryFinancialRootProjection(root.Basis,row.PositionId,rootField,out _,out _,out var latest) ||
              !ReferenceEquals(root.Previous,latest)))
@@ -2897,7 +2899,8 @@ public partial class EstimateView
                 {
                     if (TryQueueSummaryFinancialRoot(edit,text) is bool submitted)
                     {
-                        e.Cancel=!submitted;
+                        if(!submitted && edit.FinancialRoot.GroupLane is not null)RefuseUnsubmittedSummaryInput();
+                        else e.Cancel=!submitted;
                         if(submitted)HandedOff(edit,text);
                         return;
                     }

@@ -189,6 +189,7 @@ public partial class EstimateView
         internal CostGroupKey? GroupSelector { get; init; }
         internal bool GroupPhysicalScalar { get; init; }
         internal SqlProcurementFieldOriginal? GroupPhysicalFact { get; init; }
+        internal SqlScopedNumericCell? GroupCompanyPhysicalCell { get; init; }
         internal IReadOnlyDictionary<long,SqlCostGroupOriginal.SummarySupplierMember>? GroupSupplierMembers { get; init; }
         internal bool GroupReservationAccepted { get; set; }
         internal string? HandedOffInput { get; set; }
@@ -3043,6 +3044,7 @@ public partial class EstimateView
                 GroupSingletonSource=groupHandoff && !scopedRow.IsGroup?scopedRow.Source:null,
                 GroupSelector=groupPrice?.Key,GroupSupplierMembers=groupPrice?.SupplierMembers,
                 GroupPhysicalScalar=groupPrice?.PhysicalCell is not null,GroupPhysicalFact=groupPrice?.PhysicalFact,
+                GroupCompanyPhysicalCell=groupPrice?.CompanyPhysicalCell,
                 GroupFinancialBasis=groupPrice?.Financial,GroupOriginals=groupPrice?.Originals,
                 CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
                 CostCurrentQuantity = CostCurrentMaterialsQuantity(scopedRow,field,cursor),

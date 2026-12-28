@@ -179,12 +179,7 @@ public partial class EstimateView
             n.IndependentGroupOwner==identity.Owner && n.FixtureNonce==identity.Nonce,
         SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} n => n.Original.Identity==identity.Owner &&
             n.FixtureNonce==identity.Nonce && n.Intent.ProtocolEpoch==identity.Owner.ProtocolEpoch &&
-            n.OwnFinancialRootValue(receipt,session) is {Target.Field:var field} && (mode switch
-            {
-                "estimate"=>field is "price" or "purchase_price" or "qty" or "work_price",
-                "materials"=>field is "price" or "purchase_price" or "qty",
-                "summary"=>field is "price" or "purchase_price" or "qty" or "work_cost" or "work_sell",_=>false
-            }),
+            n.OwnFinancialRootValue(receipt,session) is {Target.Field:var field} && CompanyGroupedFinancialMode(mode,n.Original,field),
         _=>false
     };
 
@@ -221,6 +216,8 @@ public partial class EstimateView
             var basis=lane.Mode switch {"estimate"=>_scopedEstimateFinancial,"materials"=>_scopedMaterialsFinancial,"summary"=>_scopedSummaryFinancial,_=>null};
             var groupCursor=lane.Mode switch {"estimate"=>floor,"materials"=>_scopedMaterialsCursor,"summary"=>_scopedSummaryCursor,_=>null};
             if(basis is {FinancialRoots:not null} && (lane.CompanyBasis is null || ReferenceEquals(basis,lane.CompanyBasis)) &&
+                lane.Reservations.Take(read.Writes.Length).Zip(read.Writes).All(p=>p.Second.Adapter is not SqlFinancialGraphCommand ||
+                    ReferenceEquals(lane.CompanyBasis,basis) && ReferenceEquals(p.First.FinancialBasis,basis) && p.First.FinancialReservation is not null) &&
                 FinancialBasisCurrent(basis,groupCursor) && basis.Cursor.IsSameCompletedCheckpoint(floor) &&
                 basis.Original.Identity==groupedIdentity.Owner && basis.Original.FixtureNonce==groupedIdentity.Nonce)
                 return read with {GroupSource=new(basis,groupedIdentity,lane.Mode)};
