@@ -25,7 +25,7 @@ namespace GmcSmeta.App.Checks;
 // export from the user's normal folders. No product hooks or writer calls.
 internal static class RuntimeOwnedOrderIssueChecks
 {
-    private const string FixtureRoot=@"D:\GMC-S01-Dot-Cache-20261226\order-issue-ui-fixture-2812j";
+    private const string FixtureRoot=@"D:\GMC-S01-Dot-Cache-20261226\order-issue-ui-fixture-2812k";
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static void Need(bool condition,string why)
     {if(!condition)throw new InvalidOperationException("S01 OWNED ORDER UI: "+why);}
@@ -189,20 +189,43 @@ internal static class RuntimeOwnedOrderIssueChecks
                     var path=Path.Combine(folder,name);Need(DemoMode.IsUnredirectedProfilePath(expectedProfile,path)&&!File.Exists(path),"expected fresh private file absent");expectedFiles.Add(path);nextNumber=PeopleRules.NextNumber(nextNumber);
                 }
                 // A failed modal or unknown commit is never dismissed/replayed.
-                using var watchdog=new System.Threading.Timer(_=>{Console.Error.WriteLine("S01 OWNED ORDER UI: actual Make timed out; inspect native journal only, no retry");Environment.Exit(1);},null,TimeSpan.FromSeconds(55),Timeout.InfiniteTimeSpan);
-                Click(make);Program.PumpUntil(()=>Member(owned,"_issuing") is false&&Member(owned,"_pendingScopedOrder") is null&&Current().History.Count==before.History.Count+1&&make.IsEnabled,"actual Make + SQL readback");
+                // Observe on the UI thread; watchdog reads only immutable strings.
+                // Distinguish a blocked dispatcher from an unmet ACK predicate,
+                // a local preference write, or the test's own native/file oracle.
+                string phase="before_click",lastUi="no dispatcher observation";
+                void Mark(string value)
+                {
+                    Volatile.Write(ref phase,value);Console.WriteLine($"OWNED_ORDER_UI_PHASE person={personId} phase={value}");Console.Out.Flush();
+                }
+                using var watchdog=new System.Threading.Timer(_=>
+                {
+                    Console.Error.WriteLine($"S01 OWNED ORDER UI: timed out phase={Volatile.Read(ref phase)} last_ui={Volatile.Read(ref lastUi)}; inspect native journal only, no retry");
+                    Console.Error.Flush();Environment.Exit(1);
+                },null,TimeSpan.FromSeconds(55),Timeout.InfiniteTimeSpan);
+                Mark("click");Click(make);Mark("await_ui_readback");
+                Program.PumpUntil(()=>
+                {
+                    bool issuing=Member(owned,"_issuing") is true,pending=Member(owned,"_pendingScopedOrder") is not null;
+                    int count=Current().History.Count;bool enabled=make.IsEnabled;
+                    var state=$"issuing={issuing} pending={pending} history={count}/{before.History.Count+1} make_enabled={enabled} status={Named<TextBlock>(owned,"StatusInfo").Text}";
+                    if(state!=Volatile.Read(ref lastUi)){Volatile.Write(ref lastUi,state);Console.WriteLine("OWNED_ORDER_UI_GATE "+state);Console.Out.Flush();}
+                    return !issuing&&!pending&&count==before.History.Count+1&&enabled;
+                },"actual Make + SQL readback");
+                Mark("await_private_preferences");
                 Program.PumpUntil(()=>PreferencesMatch(selected),"confirmed private template preferences");
+                Mark("ui_readback_and_preferences_confirmed");
                 var after=Current();var row=after.History[0];var snapshot=JsonSerializer.Deserialize<OrderSnapshot>(row.Data)??throw new InvalidDataException("Missing native order payload");
                 Need(ops.Add(snapshot.OperationId)&&row.ObjectId==1&&row.Kind=="order"&&row.File==folder&&after.History.Skip(1).SequenceEqual(before.History)&&
                     history.Items.Cast<object>().Select(item=>(AccessHistory)Member(item,"History")!).SequenceEqual(after.History),"actual/native history identity or previous order changed");
                 var expected=new OrderSnapshot(person.Id,person.Fio,expectedFiles,number,snapshot.OperationId){DocumentId=1,AgreementId=1,AgreementCompanyId=1,ContractReference=contract};
                 var raw=JsonSerializer.Serialize(expected);Need(row.Data==raw,"exact native order payload/selected employee/files/requisites mismatch");
                 var intent=SqlOrderIssueCommand.Create(nonce,before,person.Id,1,folder,raw,siteName,snapshot.OperationId,session).Intent; // preparation only, never execute
-                NativeReceipt(cs,nonce,intent,session);
+                Mark("native_receipt");NativeReceipt(cs,nonce,intent,session);
+                Mark("independent_native_readback");
                 var confirming=Await(SqlOrderIssueCommand.CaptureOwnedSchema32Async(cs,nonce,1,1,before.Cursor),"independent current native readback");
                 Need(confirming.History.SequenceEqual(after.History)&&confirming.Site==first.Site&&confirming.People.SequenceEqual(first.People)&&confirming.Companies.SequenceEqual(first.Companies)&&
                     confirming.DocumentState==first.DocumentState&&ReadNative(cs,nonce)==(native with {Journal=ops.Count,History=ops.Count}),"native order collateral or current history differs");
-                nextNumber=number;
+                Mark("exact_word_check");nextNumber=number;
                 foreach(var path in expectedFiles)
                 {
                     Need(File.Exists(path)&&DemoMode.IsUnredirectedProfilePath(expectedProfile,path),"private actual Word output missing");var text=WordText(path);
@@ -211,7 +234,7 @@ internal static class RuntimeOwnedOrderIssueChecks
                         text.Contains(PeopleRules.DateLong(day),StringComparison.Ordinal)&&text.Contains(first.Companies.Single(c=>c.Id==1).SignerName,StringComparison.Ordinal),"actual Word current employee/date/requisites mismatch");
                     files.Add(path,FileHash(path));nextNumber=PeopleRules.NextNumber(nextNumber);
                 }
-                Need(files.All(kv=>FileHash(kv.Key)==kv.Value)&&templateHashes.All(kv=>FileHash(kv.Key)==kv.Value)&&
+                Mark("immutable_file_inventory");Need(files.All(kv=>FileHash(kv.Key)==kv.Value)&&templateHashes.All(kv=>FileHash(kv.Key)==kv.Value)&&
                     Directory.EnumerateFiles(folder).Order(StringComparer.OrdinalIgnoreCase).SequenceEqual(files.Keys.Order(StringComparer.OrdinalIgnoreCase)),"previous outputs/templates changed or unexpected files appeared");
                 Console.WriteLine($"OWNED_ORDER_UI action={ops.Count} person={personId} chosen_templates={selected.Length} native_journal={ops.Count} exact_receipt=true exact_word=true");
             }
