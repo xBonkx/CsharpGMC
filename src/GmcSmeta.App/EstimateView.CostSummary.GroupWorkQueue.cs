@@ -1141,8 +1141,8 @@ public partial class EstimateView
         if(field=="price" && displayed is null)return false;
         bool Owner()=>EstimateGroupFifoOwnerCurrent(opening) && ReferenceEquals(financial,_scopedEstimateFinancial) &&
             FinancialBasisCurrent(financial,floor) && ReferenceEquals(document,_estimate);
-        // An unchanged idle group, or the exact already submitted same-key
-        // postimage, needs no duplicate SQL ticket, silent journal row or Undo.
+        // The context above excludes overlaps except a proved predecessor.
+        // A disjoint pending group must not turn a no-op into a SQL ticket.
         // The existing predecessor's own recovery remains authoritative.
         // Compare native nullable FLOAT and logical formula, not display price.
         bool NativeNoEffect()
@@ -1161,8 +1161,7 @@ public partial class EstimateView
             }
             catch(Exception ex) when(ex is ArgumentException or InvalidDataException or OverflowException){return false;}
         }
-        if((_scopedCellBurst is null && ScopedEstimateReady(document) || opening.CompanyPredecessor is not null) &&
-            Owner() && NativeNoEffect() && CompanyEstimateGroupOpeningCurrent(opening) && Owner())
+        if(Owner() && NativeNoEffect() && CompanyEstimateGroupOpeningCurrent(opening) && Owner())
         {
             StartupTrace.LiveMark("live_ui_estimate_group_exact_no_effect");
             // Retire the unchanged native textbox through its existing

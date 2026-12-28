@@ -3,6 +3,22 @@ namespace GmcSmeta.Core.Tests;
 public sealed class FinancialRootCrossReadbackSourceTests
 {
     [Fact]
+    public void UnchangedDisjointEstimateGroupSkipsSqlWhileAnotherGroupAwaitsReadback()
+    {
+        var source=AppResourceSource.ReadSource("EstimateView.CostSummary.GroupWorkQueue.cs");
+        var begin=source.IndexOf("private bool? TryQueueCompanyEstimateGroup(",StringComparison.Ordinal);
+        var end=source.IndexOf("var burst=_scopedCellBurst??new ScopedCellBurst",begin,StringComparison.Ordinal);
+        var admission=source[begin..end];
+        Assert.Contains("CompanyEstimateGroupContext(row,field)",admission);
+        Assert.Contains("opening.CompanyProjectedOriginals??numbers",admission);
+        Assert.Contains("!desired.Value.Equals(cell.Value) || !desired.Formula.Equals(cell.FormulaEvidence)",admission);
+        Assert.Contains("identity.Group(key.Name).SequenceEqual(ids.Order())",admission);
+        Assert.Contains("if(Owner() && NativeNoEffect() && CompanyEstimateGroupOpeningCurrent(opening) && Owner())",admission);
+        Assert.Contains("live_ui_estimate_group_exact_no_effect",admission);
+        Assert.DoesNotContain("_scopedCellBurst is null",admission);
+    }
+
+    [Fact]
     public void SparsePublicationRetiresOnlyCapturedSettledCostIdentityTokens()
     {
         var cost=AppResourceSource.ReadSource("EstimateView.AddressedPurchaseCostReadback.cs");
