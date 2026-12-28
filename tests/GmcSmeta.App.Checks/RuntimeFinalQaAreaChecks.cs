@@ -21,21 +21,30 @@ internal static partial class RuntimeFinalQaAreaChecks
     private static bool ArithmeticRequested=>Environment.GetEnvironmentVariable(Flag)=="2";
     private static bool WholePartialRequested=>Environment.GetEnvironmentVariable(Flag)=="3";
     // Separate untouched official runtime fixture: only the actual rectangular-by-system menu.
-    private static bool RectangularRequested=>Environment.GetEnvironmentVariable(Flag)=="4";
+    private static bool WholeRectangularRequested=>Environment.GetEnvironmentVariable(Flag)=="5";
+    private static bool RectangularRequested=>Environment.GetEnvironmentVariable(Flag)=="4"||WholeRectangularRequested;
+    private static bool WholeRequested=>WholePartialRequested||WholeRectangularRequested;
     internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1"||ArithmeticRequested||WholePartialRequested||RectangularRequested;
     // The second selector is a separate, reviewed restore of the same backup,
     // with one exact arithmetic input seeded BEFORE installing the runtime.
     // It cannot retarget or replay the original exhausted Area C fixture.
-    private static string Database=>RectangularRequested?"GmcSmetaPilot_Test_Dot_AreaRectangularV2_20261229W":WholePartialRequested?"GmcSmetaPilot_Test_Dot_AreaWholePartial_20261228H":ArithmeticRequested?"GmcSmetaPilot_Test_Dot_AreaArithmetic_20261228B":"GmcSmetaPilot_Test_Dot_FinalQA_Area_20261227C";
-    private static string Deployment=>RectangularRequested?"fb9c99d1f9214c328405b67ddaec83c4":WholePartialRequested?"065f565b848a4d3aaee70418beadf77b":ArithmeticRequested?"96c3c5c325a1430e8e5eacf5601c1cca":"0940d7ebe1bb4521b4c309e9691680e5";
-    private static Guid DatabaseGuid=>Guid.Parse(RectangularRequested?"949d263d-2af3-44e7-9c71-e4c545bd2f0d":WholePartialRequested?"9894bae3-e8e6-4b7e-bc60-9842bb6eae8e":ArithmeticRequested?"37a959ea-076d-4586-b464-c2500f65df92":"80048248-3b93-4035-a99b-21052aad348b");
-    private static Guid Epoch=>Guid.Parse(RectangularRequested?"dbce7895-d364-4a02-a8f0-c102900f30aa":WholePartialRequested?"4c44fe56-6541-45d6-8cf8-764b60f1cd2b":ArithmeticRequested?"748302e6-f7cd-4d46-bcfb-1eaf7931b74f":"b2364027-846d-4c0c-aee0-4db5c93db098");
+    private static string Database=>WholeRectangularRequested?"GmcSmetaPilot_Test_Dot_AreaWholeRectSynthetic_20261229X":RectangularRequested?"GmcSmetaPilot_Test_Dot_AreaRectangularV2_20261229W":WholePartialRequested?"GmcSmetaPilot_Test_Dot_AreaWholePartial_20261228H":ArithmeticRequested?"GmcSmetaPilot_Test_Dot_AreaArithmetic_20261228B":"GmcSmetaPilot_Test_Dot_FinalQA_Area_20261227C";
+    private static string Deployment=>WholeRectangularRequested?"9669d22703414c1aa4517cbac99254cf":RectangularRequested?"fb9c99d1f9214c328405b67ddaec83c4":WholePartialRequested?"065f565b848a4d3aaee70418beadf77b":ArithmeticRequested?"96c3c5c325a1430e8e5eacf5601c1cca":"0940d7ebe1bb4521b4c309e9691680e5";
+    private static Guid DatabaseGuid=>Guid.Parse(WholeRectangularRequested?"095acb84-3bfb-448a-8f64-8074d6e2babb":RectangularRequested?"949d263d-2af3-44e7-9c71-e4c545bd2f0d":WholePartialRequested?"9894bae3-e8e6-4b7e-bc60-9842bb6eae8e":ArithmeticRequested?"37a959ea-076d-4586-b464-c2500f65df92":"80048248-3b93-4035-a99b-21052aad348b");
+    private static Guid Epoch=>Guid.Parse(WholeRectangularRequested?"8fe248ad-b391-49aa-a59d-660087613c3b":RectangularRequested?"dbce7895-d364-4a02-a8f0-c102900f30aa":WholePartialRequested?"4c44fe56-6541-45d6-8cf8-764b60f1cd2b":ArithmeticRequested?"748302e6-f7cd-4d46-bcfb-1eaf7931b74f":"b2364027-846d-4c0c-aee0-4db5c93db098");
     private const string ArithmeticMap="""{"qty":"=5+5","purchase_price":"=700-14"}""";
-    private const int Document=30072,ObjectId=1,Positions=47,Systems=20;
+    // Selector 5 owns an explicitly synthetic QA KP inserted additively before runtime install.
+    // It does not claim that the historical backup contained this geometry.
+    private static int Document=>WholeRectangularRequested?40075:30072;
+    private static int ObjectId=>WholeRectangularRequested?30021:1;
+    private static int Positions=>WholeRectangularRequested?4:47;
+    private static int Systems=>WholeRectangularRequested?2:20;
+    private const string SyntheticFormulaA="""{"qty":"=1+1","purchase_price":"=30+30"}""",
+        SyntheticFormulaB="""{"qty":"=1+2","purchase_price":"=25+5"}""";
     private const string Collapse="Свернуть воздуховоды и изоляцию в м² — по системам",
         Expand="Развернуть м² обратно в строки";
-    private static string CollapseCaption=>RectangularRequested?"Свернуть только прямоугольные в м² — по системам":Collapse;
-    private static string AttemptPath=>RectangularRequested?@"D:\GMC-S01-Dot-Cache-20261226\area-rectangular-v2-db-20261229W\area-rectangular-v2-attempt.json":WholePartialRequested?@"D:\GMC-S01-Dot-Cache-20261226\area-whole-partial-db-20261228H\whole-partial-attempt.json":ArithmeticRequested?@"D:\GMC-S01-Dot-Cache-20261226\area-arith-db-20261228B\area-arithmetic-attempt.json":
+    private static string CollapseCaption=>WholeRectangularRequested?"Свернуть только прямоугольные в м² — на всё КП":RectangularRequested?"Свернуть только прямоугольные в м² — по системам":Collapse;
+    private static string AttemptPath=>WholeRectangularRequested?@"D:\GMC-S01-Dot-Cache-20261226\area-whole-rectangular-v2-synthetic-db-20261229X\whole-rectangular-synthetic-attempt.json":RectangularRequested?@"D:\GMC-S01-Dot-Cache-20261226\area-rectangular-v2-db-20261229W\area-rectangular-v2-attempt.json":WholePartialRequested?@"D:\GMC-S01-Dot-Cache-20261226\area-whole-partial-db-20261228H\whole-partial-attempt.json":ArithmeticRequested?@"D:\GMC-S01-Dot-Cache-20261226\area-arith-db-20261228B\area-arithmetic-attempt.json":
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "GMC_S01_Dot_20261225","finalQAAreaC-attempt.json");
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
@@ -92,15 +101,16 @@ internal static partial class RuntimeFinalQaAreaChecks
             !kinds.Contains("fixture32_kp_copy")&&!kinds.Contains("fixture32_kp_rate_transfer")&&!kinds.Contains("fixture32_empty_kp_to_trash")&&
             SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,default),"wrong native area capability/generated slot");
         var inspection=SqlAreaBySystemCommand.Original.ReadOwned(conn,tx,Document,default);
-        Need(inspection.Identity is {ContractId:Document,ObjectId:ObjectId,CompanyId:null,Kind:"kp",Schema32Fixture:true,
-            Locked:false,StageOf:null,AgreementId:null,BaseContractId:null}&&inspection.Identity.ProtocolEpoch==Epoch,
+        Need(inspection.Identity is {CompanyId:null,Kind:"kp",Schema32Fixture:true,
+            Locked:false,StageOf:null,AgreementId:null,BaseContractId:null}&&inspection.Identity.ContractId==Document&&
+            inspection.Identity.ObjectId==ObjectId&&inspection.Identity.ProtocolEpoch==Epoch,
             "actual native standalone area identity differs");
         var original=ordinary?SqlAreaBySystemCommand.Original.ForDisplay(conn,tx,inspection,default):null;
         if(step is {} applied)
         {
             var command=applied.Command.Adapter as SqlAreaBySystemCommand??throw new InvalidOperationException("actual area history adapter missing");
             var intent=applied.Command.Intent;
-            Need(command.Intent==intent&&command.FixtureNonce==nonce&&intent.ProtocolEpoch==Epoch&&command.WholeContract==WholePartialRequested&&
+            Need(command.Intent==intent&&command.FixtureNonce==nonce&&intent.ProtocolEpoch==Epoch&&command.WholeContract==WholeRequested&&
                 command.RectangularOnly==RectangularRequested&&SqlWriteReceipt.IsConfirmed(intent.ClientSessionId,intent,applied.Result),
                 "actual own by-system confirmed history absent");
             using(var journal=new SqlCommand("""
@@ -120,7 +130,7 @@ internal static partial class RuntimeFinalQaAreaChecks
                 byte[]? generated=reader.IsDBNull(5)?null:(byte[])reader.GetValue(5);
                 Need((generated is null&&actual.GeneratedIdentity is null||
                     generated is not null&&actual.GeneratedIdentity is {} artifact&&generated.SequenceEqual(artifact))&&
-                    (!command.IsExpansion||WholePartialRequested?generated is not null:generated is null)&&!reader.Read()&&!reader.NextResult(),
+                    (!command.IsExpansion||WholeRequested?generated is not null:generated is null)&&!reader.Read()&&!reader.NextResult(),
                     "exact generated collapse/inverse identity slot differs");
             }
             var hydrated=command.AttachCommittedIds(conn,tx,applied.Result,default);
@@ -196,13 +206,14 @@ internal static partial class RuntimeFinalQaAreaChecks
             "fresh fixture cannot evict this ordinary view via normal navigation");
         var baseline=Read(cs,nonce,ordinary:true);
         var fullOriginal=baseline.Original??throw new InvalidOperationException("native first area original absent");
-        var original=RectangularRequested?fullOriginal.RectangularVariant??throw new InvalidOperationException("native rectangular original absent"):fullOriginal;
+        var original=WholeRectangularRequested?fullOriginal.WholeRectangularVariant??throw new InvalidOperationException("native synthetic whole rectangular original absent"):
+            RectangularRequested?fullOriginal.RectangularVariant??throw new InvalidOperationException("native rectangular original absent"):fullOriginal;
         Need(baseline.Journal==0&&baseline.Inspection.Image.Snapshot.Rows("positions").Count==Positions&&
-            baseline.Inspection.Image.Snapshot.Rows("systems").Count==Systems&&baseline.OtherCounts[0]==53&&
+            baseline.Inspection.Image.Snapshot.Rows("systems").Count==Systems&&baseline.OtherCounts[0]==(WholeRectangularRequested?54:53)&&
             baseline.Inspection.Image.Snapshot.Rows("contract").Single()["m2_mode"] is ""&&
-            !fullOriginal.RectangularOnly&&!fullOriginal.Whole&&fullOriginal.Groups.Count>=5&&
-            original.RectangularOnly==RectangularRequested&&!original.Whole&&
-            (RectangularRequested?original.Groups.Count==1&&original.Mode=="sys_rect":original.Groups.Count>=5)&&
+            !fullOriginal.RectangularOnly&&!fullOriginal.Whole&&fullOriginal.Groups.Count>=(WholeRectangularRequested?2:5)&&
+            original.RectangularOnly==RectangularRequested&&original.Whole==WholeRectangularRequested&&
+            (RectangularRequested?original.Groups.Count==1&&original.Mode==(WholeRectangularRequested?"all_rect":"sys_rect"):original.Groups.Count>=5)&&
             History().Length==0&&History(false).Length==0,
             "exact fresh native area source differs");
         // Five genuine duct rows independently inspected in the supplied backup.
@@ -212,9 +223,10 @@ internal static partial class RuntimeFinalQaAreaChecks
         { (71150,42959,10m,1200m,686m),(71156,42963,21m,1350m,842m),(71157,42964,5m,1200m,686m),
           (71163,42966,13m,1200m,686m),(71168,42967,7m,1200m,686m) };
         var sourceRows=baseline.Inspection.Image.Snapshot.Rows("positions").ToDictionary(Id);
+        var sourceSystems=baseline.Inspection.Image.Snapshot.Rows("systems").ToDictionary(Id);
         var fullCandidates=fullOriginal.Groups.SelectMany(g=>g.Rows).ToDictionary(r=>r.Id);
         var candidates=original.Groups.SelectMany(g=>g.Rows).ToDictionary(r=>r.Id);
-        Need(known.All(k=>sourceRows.TryGetValue(k.Id,out var row)&&row["system_id"] is long sys&&sys==k.System&&
+        if(!WholeRectangularRequested)Need(known.All(k=>sourceRows.TryGetValue(k.Id,out var row)&&row["system_id"] is long sys&&sys==k.System&&
             row["unit"] is "м2"&&NativeMoney(row["qty"])==k.Area&&NativeMoney(row["price"])==k.Price&&
             NativeMoney(row["purchase_price"])==k.Purchase&&row["area_manual"] is null&&
             fullCandidates.TryGetValue(k.Id,out var candidate)&&candidate.SystemId==k.System&&candidate.Area==k.Area&&
@@ -222,7 +234,35 @@ internal static partial class RuntimeFinalQaAreaChecks
             "exact nonfabricated known native m2 source witness differs");
         if(ArithmeticRequested)
             Need(Equals(sourceRows[71150]["formulas"],ArithmeticMap),"exact native arithmetic witness missing");
-        if(RectangularRequested)
+        if(WholeRectangularRequested)
+        {
+            // Two compatible rectangular end-caps on distinct original sections
+            // plus one excluded round and one ambiguous duct. Geometry is explicit:
+            // 2*(0.4*0.3+0.02*1.4)=0.296; 3*(0.6*0.2+0.02*1.6)=0.456.
+            // Whole area 0.752, sale 690, purchase 210; unit values 917.55/279.26.
+            var contract=baseline.Inspection.Image.Snapshot.Rows("contract").Single();
+            Need(Equals(contract["name"],"SYNTHETIC QA ONLY all_rect X")&&
+                original is {ExistingWholeSystemId:null,NewWholeSystemOrder:2}&&
+                sourceSystems.Keys.Order().SequenceEqual(new long[]{52991,52992})&&
+                sourceSystems.Values.All(r=>r["parent_id"] is null&&!Equals(r["name"],Area.AllSystems))&&
+                fullCandidates.Keys.Order().SequenceEqual(new long[]{81362,81363,81364,81365})&&
+                candidates.Keys.Order().SequenceEqual(new long[]{81362,81365}),"synthetic whole native fixture not exact");
+            (long Id,long System,int Order,string Name,string Unit,decimal Qty,decimal Sale,decimal Purchase,string Formulas)[] expected=
+            [ (81362,52991,0,"Заглушка 400х300","шт",2,120,60,SyntheticFormulaA),
+              (81363,52991,1,"Заглушка Ø250","шт",1,200,100,""),
+              (81364,52992,0,"Воздуховод оцинк. 0,7мм","м2",7,100,50,""),
+              (81365,52992,1,"Заглушка 600х200","шт",3,150,30,SyntheticFormulaB) ];
+            Need(expected.All(e=>sourceRows.TryGetValue(e.Id,out var r)&&Equals(r["system_id"],e.System)&&
+                Equals(r["order"],e.Order)&&Equals(r["name"],e.Name)&&Equals(r["unit"],e.Unit)&&
+                NativeMoney(r["qty"])==e.Qty&&NativeMoney(r["price"])==e.Sale&&NativeMoney(r["purchase_price"])==e.Purchase&&
+                Equals(r["formulas"],e.Formulas)&&r["parent_id"] is null&&r["area_manual"] is null)&&
+                candidates[81362].Area==0.296m&&candidates[81362].Amount==240m&&candidates[81362].PurchaseAmount==120m&&
+                candidates[81365].Area==0.456m&&candidates[81365].Amount==450m&&candidates[81365].PurchaseAmount==90m&&
+                original.Groups.Single().OriginalSystemId is null&&original.Groups.Single().Area==0.752m&&
+                original.Groups.Single().Money==690m&&original.Groups.Single().Purchase==210m,
+                "synthetic exact two-section rows, arithmetic formulas or geometry differ");
+        }
+        else if(RectangularRequested)
         {
             // Genuine unmodified backup: the single rectangular end-cap 400x300
             // is 0.4*0.3 + 0.02*(2*(0.4+0.3)) = 0.148 m². The five duct
@@ -237,7 +277,7 @@ internal static partial class RuntimeFinalQaAreaChecks
                 "exact native rectangular end-cap and excluded duct rows differ");
         }
         var pubBasis=F(M("_scopedPublishedArea"),"Original") as SqlAreaBySystemCommand.Original;
-        var pubOriginal=RectangularRequested?pubBasis?.RectangularVariant:pubBasis;
+        var pubOriginal=WholeRectangularRequested?pubBasis?.WholeRectangularVariant:RectangularRequested?pubBasis?.RectangularVariant:pubBasis;
         Need(pubOriginal is not null&&pubOriginal.Identity==original.Identity&&
             SqlAreaBySystemCommand.Original.MatchesImage(original.Image,pubOriginal.Image)&&
             pubOriginal.Groups.SelectMany(g=>g.Rows).SequenceEqual(original.Groups.SelectMany(g=>g.Rows)),
@@ -247,13 +287,17 @@ internal static partial class RuntimeFinalQaAreaChecks
         using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write))
             JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Document,ObjectId,StartedUtc=DateTime.UtcNow});
 
+        var wholeSections=new List<long>();
+        bool SameNative(Dictionary<string,object?> before,Dictionary<string,object?> after)=>before.Count==after.Count&&
+            before.All(f=>after.TryGetValue(f.Key,out var value)&&SqlWriteValue.From(f.Value).MatchesNative(value));
         HashSet<long> Frame(long journal,bool collapsed,(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)? step=null,
             bool reopened=false)
         {
             var native=Read(cs,nonce,ordinary:!collapsed,step);
             var positionRows=native.Inspection.Image.Snapshot.Rows("positions").ToDictionary(Id);
+            var sections=native.Inspection.Image.Snapshot.Rows("systems").ToDictionary(Id);
             Need(native.Journal==journal&&native.Kinds.SetEquals(baseline.Kinds)&&native.OtherCounts.SequenceEqual(baseline.OtherCounts)&&
-                native.Inspection.Image.Snapshot.Rows("systems").Count==Systems&&Current()&&
+                sections.Count==Systems+(collapsed&&WholeRectangularRequested?1:0)&&Current()&&
                 M("_scopedCursor") is SqlWriteFeedCursor shownCursor&&shownCursor.IsSameCompletedCheckpoint(native.Cursor)&&
                 M("_estimate") is EstimateDocument shown&&shown.ContractId==Document&&shown.Totals==native.Document.Totals&&
                 shown.Rows.Count==native.Document.Rows.Count,"native area totals/context/owner/physical count differs");
@@ -277,7 +321,24 @@ internal static partial class RuntimeFinalQaAreaChecks
                     sourceRows.Keys.All(positionRows.ContainsKey)&&mounted.SetEquals(summaries)&&
                     Equals(native.Inspection.Image.Snapshot.Rows("contract").Single()["m2_mode"],original.Mode),
                     "collapsed native/mounted summary count or actual own command differs");
-                if(RectangularRequested)
+                long? wholeSection=null;
+                if(WholeRectangularRequested)
+                {
+                    var made=sections.Keys.Except(sourceSystems.Keys).ToArray();
+                    Need(made.Length==1&&sourceSystems.All(p=>sections.TryGetValue(p.Key,out var raw)&&SameNative(p.Value,raw)),
+                        "synthetic whole collapse changed a native home section");
+                    wholeSection=made.Single();var section=sections[wholeSection.Value];wholeSections.Add(wholeSection.Value);
+                    var summary=positionRows[summaries.Single()];
+                    Need(Equals(section["name"],Area.AllSystems)&&Equals(section["contract_id"],(long)Document)&&
+                        Equals(section["order"],2)&&section["parent_id"] is null&&section["stage_sys_src"] is null&&
+                        sourceRows.Where(p=>!candidates.ContainsKey(p.Key)).All(p=>SameNative(p.Value,positionRows[p.Key]))&&
+                        candidates.Values.All(c=>positionRows[c.Id].Count==sourceRows[c.Id].Count&&
+                            sourceRows[c.Id].Where(f=>f.Key is not ("system_id" or "parent_id" or "extra_json")).All(f=>positionRows[c.Id].TryGetValue(f.Key,out var value)&&SqlWriteValue.From(f.Value).MatchesNative(value))&&
+                            AreaCollapsePlan.OriginalLocation((string?)positionRows[c.Id]["extra_json"])==(c.SystemId,c.Order))&&
+                        NativeMoney(summary["qty"])==0.752m&&NativeMoney(summary["price"])==917.55m&&NativeMoney(summary["purchase_price"])==279.26m,
+                        "synthetic whole exact service section, geometry/formulas or excluded rows differ");
+                }
+                else if(RectangularRequested)
                 {
                     var summary=positionRows[summaries.Single()];
                     var child=positionRows[71154];
@@ -293,8 +354,8 @@ internal static partial class RuntimeFinalQaAreaChecks
                 {
                     var parents=group.Rows.Select(r=>Convert.ToInt64(positionRows[r.Id]["parent_id"])).Distinct().ToArray();
                     Need(parents is [var summary]&&summaries.Contains(summary)&&areaCommand.HasOwnSummary(applied.Result,reopened?areaCommand.Intent.ClientSessionId:session,summary)&&
-                        Convert.ToInt64(positionRows[summary]["system_id"])==group.OriginalSystemId&&
-                        group.Rows.All(r=>Convert.ToInt64(positionRows[r.Id]["system_id"])==r.SystemId),
+                        Convert.ToInt64(positionRows[summary]["system_id"])==(wholeSection??group.OriginalSystemId)&&
+                        group.Rows.All(r=>Convert.ToInt64(positionRows[r.Id]["system_id"])==(wholeSection??r.SystemId)),
                         "protected actual group ID/child membership differs");
                 }
             }
@@ -302,7 +363,7 @@ internal static partial class RuntimeFinalQaAreaChecks
                 SqlAreaBySystemCommand.Original.MatchesImage(baseline.Inspection.Image,native.Inspection.Image)&&
                 baseline.Document.Totals==native.Document.Totals,"full original native area image/totals not restored");
             Console.WriteLine($"FINAL_QA_AREA_FRAME journal={journal} collapsed={collapsed} summaries={summaries.Count} positions={positionRows.Count} "+
-                $"systems={Systems} actual_grid={mounted.Count} original_cells={sourceRows.Values.Sum(r=>r.Count)}");
+                $"systems={sections.Count} actual_grid={mounted.Count} original_cells={sourceRows.Values.Sum(r=>r.Count)}");
             return summaries;
         }
         Frame(0,false);
@@ -322,7 +383,7 @@ internal static partial class RuntimeFinalQaAreaChecks
             {
                 var body=Body(dialog);
                 Need(dialog.GetType()==typeof(Window)&&ReferenceEquals(dialog.Owner,main)&&
-                    (caption==CollapseCaption?dialog.Title=="Сворачивание в м²"&&body.Contains("по системам",StringComparison.Ordinal)&&
+                    (caption==CollapseCaption?dialog.Title=="Сворачивание в м²"&&body.Contains(WholeRectangularRequested?"на всё КП":"по системам",StringComparison.Ordinal)&&
                         (!RectangularRequested||body.Contains("оставив круглые и неоднозначные",StringComparison.Ordinal))&&
                         body.Contains($"{candidates.Count} строк в {original.Groups.Count} группах.",StringComparison.Ordinal):
                         dialog.Title=="Развернуть м²"&&body.Contains("Развернуть все оставшиеся группы м² по исходному снимку?",StringComparison.Ordinal)),
@@ -336,7 +397,7 @@ internal static partial class RuntimeFinalQaAreaChecks
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) Settle(bool onUndo,bool expansion,Guid? previous=null)
         {
             bool Done()=>Idle()&&History(onUndo) is [var step]&&History(!onUndo).Length==0&&
-                step.Command.Adapter is SqlAreaBySystemCommand c&&c.IsExpansion==expansion&&c.RectangularOnly==RectangularRequested&&!c.WholeContract&&
+                step.Command.Adapter is SqlAreaBySystemCommand c&&c.IsExpansion==expansion&&c.RectangularOnly==RectangularRequested&&c.WholeContract==WholeRectangularRequested&&
                 step.Command.Intent.OperationId!=previous&&SqlWriteReceipt.IsConfirmed(session,step.Command.Intent,step.Result)&&
                 Equals(F(M("_scopedPublishedArea"),onUndo?"CanUndo":"CanRedo"),step.Command.Intent.OperationId)&&
                 (onUndo?undo.IsEnabled:redo.IsEnabled);
@@ -397,8 +458,10 @@ internal static partial class RuntimeFinalQaAreaChecks
         var expanded=Settle(onUndo:false,expansion:true,again.Command.Intent.OperationId);Frame(4,false,expanded);
         Need(new[]{collapse.Command.Intent.OperationId,back.Command.Intent.OperationId,again.Command.Intent.OperationId,
             expanded.Command.Intent.OperationId}.Distinct().Count()==4,"area own receipt IDs not distinct");
-        Console.WriteLine($"FINAL_QA_AREA_RESULT actual_cancel=true by_system=true actual_undo=true actual_redo=true actual_expand=true "+
-            $"rectangular_only={RectangularRequested} excluded_known={(RectangularRequested?known.Length:0)} groups={original.Groups.Count} children={candidates.Count} first_summary_ids={string.Join(",",first.Order())} "+
+        if(WholeRectangularRequested)
+            Need(wholeSections.Count==2&&wholeSections.Distinct().Count()==2,"Redo reused retired whole service section identity");
+        Console.WriteLine($"FINAL_QA_AREA_RESULT actual_cancel=true by_system={!WholeRectangularRequested} actual_undo=true actual_redo=true actual_expand=true "+
+            $"rectangular_only={RectangularRequested} synthetic_qa_only={WholeRectangularRequested} whole_sections={string.Join(",",wholeSections)} excluded_known={(WholeRectangularRequested?2:RectangularRequested?known.Length:0)} groups={original.Groups.Count} children={candidates.Count} first_summary_ids={string.Join(",",first.Order())} "+
             $"redo_summary_ids={string.Join(",",second.Order())} journal=4 distinct=4 full_raw_restored=true "+
             $"collapse_op={collapse.Command.Intent.OperationId} undo_op={back.Command.Intent.OperationId} "+
             $"redo_op={again.Command.Intent.OperationId} expand_op={expanded.Command.Intent.OperationId}");
