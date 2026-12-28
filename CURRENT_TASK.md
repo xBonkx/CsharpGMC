@@ -1,6 +1,6 @@
 # Текущая работа S‑01
 
-**P0 · [№01.2 — точечная синхронизация между клиентами](docs/S1_INPUT_BURST.md#peer-delta-p0).** [Приёмка одного КП на 2–3 клиентах](docs/S1_INPUT_BURST.md#same-kp-clients) ожидает прогона. [S-02](docs/S2_LEGACY_TODO.md) отложен, P2.
+**P0 · [№01.2 — точечная синхронизация между клиентами](docs/S1_INPUT_BURST.md#peer-delta-p0).** [Приёмка одного КП на 2–3 клиентах](docs/S1_INPUT_BURST.md#same-kp-clients) ожидает прогона. [S-02](docs/S2_LEGACY_TODO.md) P2, параллельная безопасная чистка.
 
 - 28.12 — функциональная пачка S-01/P1/P2: 4 точных сценария приняты живым WPF+SQL, [остаток и новые 2 функции](docs/S1_ACCEPT_A1000.md#s01-accept-a1972). Общая сборка PASS, 559 PASS/2 прежних FAIL.
 

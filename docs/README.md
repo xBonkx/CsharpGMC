@@ -14,7 +14,7 @@
 
 | Область | Источник |
 |---|---|
-| Устаревший код | [S-02](S2_LEGACY_TODO.md) · P2, отложено |
+| Устаревший код | [S-02](S2_LEGACY_TODO.md) · P2, параллельно |
 | Функциональные дефекты | [BUG TODO](FUNCTIONAL_BUG_TODO_20261124.md) |
 | Скорость | [PERF TODO](PERFORMANCE_TODO_20261124.md), [benchmark](REMOTE_SQL_BENCHMARK.md) |
 | Меню | [CTX TODO](CONTEXT_MENU_TODO_20261124.md) |
