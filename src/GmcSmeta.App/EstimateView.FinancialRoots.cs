@@ -9,6 +9,13 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    // Opt-in timings use the existing bounded asynchronous trace. No new posts,
+    // blocking metric probes, native owner checks or diagnostic payload values.
+    private static readonly bool FinancialCrossEdgeTraceEnabled=StartupTrace.LiveInputEnabled &&
+        Environment.GetEnvironmentVariable("GMC_SMETA_TEST_CROSS_EDGE_DIAGNOSTICS")=="1";
+    private static void FinancialCrossEdgeMark(long sequence,string phase)
+    {if(sequence!=0)StartupTrace.LiveMark(phase,sequence);}
+
     // Attach the native operand proof to the SAME immutable financial Snapshot.
     // The existing graph remains available for the established single-input
     // routes when the small independent-root proof cannot be captured.
@@ -1014,7 +1021,10 @@ public partial class EstimateView
         try
         {
             using var timing=StartupTrace.Measure("financial_root_cross_warm_prepare");
+            var sequence=cross.Burst.FinancialCrossEdgeSequence;
+            FinancialCrossEdgeMark(sequence,"live_ui_cross_edge_paint_begin");
             cross.Paint=PrepareCrossFinancialRootPaint(cross.Burst,targetBasis,cross.Target.Mode);
+            FinancialCrossEdgeMark(sequence,cross.Paint is null?"live_ui_cross_edge_paint_unavailable":"live_ui_cross_edge_paint_done");
             if(cross.Paint is {} paint)CrossFinancialRootPaintReady(cross.Burst,paint);
             else cross.PaintAttempted=false; // unsupported adapter left the warm baseline intact
             return cross.Paint is not null;
@@ -1035,8 +1045,11 @@ public partial class EstimateView
             burst.Accepted is not [var first] || !PendingOrConfirmedPrice(first) ||
             !paint.Current())return;
         using var timing=StartupTrace.Measure("financial_root_cross_activate");
+        var sequence=burst.FinancialCrossEdgeSequence;
+        FinancialCrossEdgeMark(sequence,"live_ui_cross_edge_activate_begin");
         cross.Active=true;
         HideFinancialRootPassiveCover();
+        FinancialCrossEdgeMark(sequence,"live_ui_cross_edge_activate_done");
         StartupTrace.Mark("financial_root_cross_joint_paint_ready");
     }
 

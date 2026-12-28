@@ -18,12 +18,16 @@ internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TvinsCrossHeldFlag="GMC_INPUT_TVINS_ACTIVE_CROSS_HELD";
     internal const string TvinsCrossHeldManifest="GMC_TVINS_ACTIVE_CROSS_HELD_MANIFEST";
+    internal const string TvinsCrossEdgeTraceFlag="GMC_SMETA_TEST_CROSS_EDGE_DIAGNOSTICS";
+    private const string CrossHeldEvidenceStem="tvins-cross-held-BPhase-20261229";
+    private static string CrossHeldEvidenceDirectory(string kind)=>Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225",CrossHeldEvidenceStem+kind);
     private const int CrossHeldDoc=20066;
-    private const string CrossHeldDb="GmcSmetaPilot_Test_Dot_TvinsCrossHeld_20261229A";
+    private const string CrossHeldDb="GmcSmetaPilot_Test_Dot_TvinsCrossHeld_20261229BPhase";
     private static readonly long[] CrossHeldIds=[57957,57973];
-    private static readonly Guid CrossHeldGuid=new("d5ed9539-a3e0-479d-8fdb-b08f03e86fd1");
-    private static readonly Guid CrossHeldEpoch=new("dd081cc8-20b5-4c49-8369-7dc8f9f39656");
-    private const string CrossHeldDeployment="5db3ac24bcf341fd8517bafd858e264f";
+    private static readonly Guid CrossHeldGuid=new("d49a06a3-e657-485f-b9c9-9cb95ba53317");
+    private static readonly Guid CrossHeldEpoch=new("bdb46d00-6b49-4d3a-b2f5-e1d80f5d0394");
+    private const string CrossHeldDeployment="33105658ba754ed7867e3c01f3c26b9b";
 
     private sealed record CrossHeldFixture(string Database,string Server,Guid DatabaseGuid,string Deployment,Guid Epoch)
     {
@@ -43,9 +47,12 @@ internal static partial class RuntimePhysicalInputChecks
         CrossHeldNeed(Env(TvinsCrossHeldFlag)=="1"&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Env("GMC_INPUT_PHYSICAL_FINANCIAL_MIXED")=="1"&&
             Env("GMC_INPUT_FINANCIAL_ACTIVE_CROSS_NAVIGATION")=="1"&&Env("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1"&&
             Env("GMC_INPUT_PHYSICAL_DISPATCHER_PHASES")=="1"&&manifest.Length==5&&wire.InitialCatalog==CrossHeldDb&&
-            manifest[0]==CrossHeldDb&&manifest[1]==wire.DataSource&&wire.DataSource.Length>0&&document==CrossHeldDoc&&Env("GMC_COST_DOCUMENT")=="20066"&&
+            manifest[0]==CrossHeldDb&&manifest[1]==wire.DataSource&&wire.DataSource=="localhost"&&document==CrossHeldDoc&&Env("GMC_COST_DOCUMENT")=="20066"&&
+            Env(TvinsCrossEdgeTraceFlag)=="1"&&StartupTrace.LiveInputEnabled&&StartupTrace.Enabled&&
+            StringComparer.OrdinalIgnoreCase.Equals(Env("GMC_SMETA_TEST_DIAGNOSTICS_DIR"),CrossHeldEvidenceDirectory("-live-input"))&&
+            StringComparer.OrdinalIgnoreCase.Equals(Env("GMC_SMETA_STARTUP_TRACE_DIR"),CrossHeldEvidenceDirectory("-trace"))&&
             !Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k=>k.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!allowed.Contains(k)&&Env(k)!=""),
-            "exclusive fresh native two-branch selector and manifest");
+            "exclusive fresh native two-branch selector and manifest, separate exact B diagnostic traces");
         if(!Guid.TryParse(manifest[2],out var guid)||!Guid.TryParse(manifest[4],out var epoch))
             throw new InvalidOperationException("TVINS_CROSS_HELD missing identity");
         var fixture=new CrossHeldFixture(manifest[0],manifest[1],guid,manifest[3],epoch);
@@ -57,7 +64,14 @@ internal static partial class RuntimePhysicalInputChecks
     }
 
     internal static void ValidateTvinsCrossHeldSelector(string connection,int document)
-    {if(Environment.GetEnvironmentVariable(TvinsCrossHeldFlag) is not null)_=RequireTvinsCrossHeld(connection,document);}
+    {
+        _=RequireTvinsCrossHeld(connection,document);
+        // This is the pre-SQL selector only. The mounted check calls Require
+        // again after trace output begins; there must never be a replay.
+        foreach(var dir in new[]{CrossHeldEvidenceDirectory("-live-input"),CrossHeldEvidenceDirectory("-trace")})
+            CrossHeldNeed(!File.Exists(dir)&&(!Directory.Exists(dir)||!Directory.EnumerateFileSystemEntries(dir).Any()),
+                "fresh independent B trace directory required");
+    }
 
     private sealed record CrossHeldFrame(SqlFinancialGraphOriginal Native,SqlWriteFeedCursor Cursor,object?[][] Procurement,
         long Journal,long Applied,int Unique,int Clients,bool ReceiptsExact);
