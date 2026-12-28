@@ -443,7 +443,16 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("private bool PhysicalRootMoneyView => UngroupedEstimateLayout && _preparedGroups is null",money);
         Assert.Contains("_deletePreview is null && _movePreview is null && !_inlineStagesOn",money);
         Assert.Contains("ReferenceEquals(index.Rows, _rows) ? index : null",money);
-        Assert.Contains("private bool OrdinaryCellMoneyView => PhysicalRootMoneyView && SharedSaleLayout",money);
+        // The active exact root lane also admits only a proved singleton
+        // group; cross-tab display still requires the separate shared layout.
+        var rootOwner=money[money.IndexOf("private bool RootSaleOwner(",StringComparison.Ordinal)..
+            money.IndexOf("private void AbandonRootSaleMoney(",StringComparison.Ordinal)];
+        Assert.Contains("!(PhysicalRootMoneyView || SingletonGroupedRootSalePrefix(snapshot,burst))",rootOwner);
+        Assert.Contains("!ReferenceEquals(burst.Document,snapshot)||!ReferenceEquals(burst.Cursor,_scopedCursor)",rootOwner);
+        Assert.Contains("_bulkMoneyBasis is not null||_pendingEstimateInserts.Count!=0||_bulkInsertPreview is not null",rootOwner);
+        var shared=Source("EstimateView.PricePreview.cs");
+        Assert.Contains("private bool SharedSaleLayout => UngroupedEstimateLayout && !_flatTemporaryView &&",shared);
+        Assert.Contains("if (sale ? !SharedSaleLayout || !PreparedGroupMoneyReady || _estimateProjectionPublishing",shared);
         Assert.Contains("CaptureMountedSectionAmounts(snapshot.Rows, result.Rows)", money);
         Assert.Contains("foreach (var section in result.Rows.Where(r => r.IsSystem))", money);
         Assert.Contains("_preparedGroups is null &&", money);

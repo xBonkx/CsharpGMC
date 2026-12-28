@@ -801,8 +801,6 @@ public partial class EstimateView
         reservations.All(t=>t.Position is >0 and <=int.MaxValue && index.MountedPosition((int)t.Position) is {DisplayIndentLevel:0} row &&
             _preparedGroups!.IsSingletonLeaf(row.Source));
 
-    private bool OrdinaryCellMoneyView => PhysicalRootMoneyView && SharedSaleLayout;
-
     private IEnumerable<EditableEstimateRow> MoneySections() =>
         CurrentMoneyRowIndex?.MountedSections ?? _rows.Where(row => row.IsSystem);
 
