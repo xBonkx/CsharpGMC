@@ -12,6 +12,7 @@ using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 using DopMove = GmcSmeta.Core.Db.SqlServerTrash.SqlEmptyDopTrashCommand;
 using DopRestore = GmcSmeta.Core.Db.SqlServerTrash.SqlEmptyDopTrashRestoreCommand;
+using ObjectHeader = GmcSmeta.Core.Db.SqlServerWorkspace.SqlObjectHeaderCommand;
 
 namespace GmcSmeta.App.Checks;
 
@@ -25,7 +26,9 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
     private static readonly Guid DopTrashGuid=Guid.Parse("5bf61d7e-53ad-43b4-88a2-dbefE6ad851d");
     private const int DopTrashOwner=30021,DopTrashParent=40075,DopTrashSource=40076;
     private const long DopTrashLegal=10013,DopTrashCompany=1;
-    private static string DopTrashMarker=>Path.Combine(DopTrashRoot,"wpf-attempt.json");
+    private const string StaleDopRoot=@"D:\GMC-S01-Dot-Cache-20261226\empty-dop-trash-fixture-2812ag";
+    private const string StaleDopDb="GmcSmetaPilot_Test_Dot_EmptyDopTrash_20261229AG";
+    private static readonly Guid StaleDopGuid=Guid.Parse("3f273dfd-bebc-445c-b039-5dc6e250b99e");
     private const string DopTrashFolderName="DOT QA DS Trash AF";
 
     private sealed record DopNativeFrame(Dictionary<string,DopNativeCell>[] Retained,
@@ -107,8 +110,10 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
             "DS native graph, retained family, header, journal or membership differs");
     }
 
-    internal static int RunFreshDopTrash(string manifestPath)
+    internal static int RunFreshDopTrash(string manifestPath,bool stale=false)
     {
+        var runRoot=stale?StaleDopRoot:DopTrashRoot;var runDb=stale?StaleDopDb:DopTrashDb;var runGuid=stale?StaleDopGuid:DopTrashGuid;
+        var folderName=stale?"DOT QA DS Trash AG":DopTrashFolderName;var markerPath=Path.Combine(runRoot,"wpf-attempt.json");
         Application? app=null;MainWindow? main=null;string phase="preflight";
         var oldProfile=EstimateUiSettings.CheckProfileDirectory;
         void Diagnostic(object? _,FirstChanceExceptionEventArgs args)
@@ -123,20 +128,20 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
         try
         {
             Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
-                Environment.MachineName==FreshServer&&Path.GetFullPath(manifestPath)==Path.Combine(DopTrashRoot,"approved-target.json")&&!File.Exists(DopTrashMarker),"exact pristine isolated AF required");
+                Environment.MachineName==FreshServer&&Path.GetFullPath(manifestPath)==Path.Combine(runRoot,"approved-target.json")&&!File.Exists(markerPath),"exact pristine isolated AF required");
             string Text(JsonElement j,string field)=>j.GetProperty(field).GetString()??"";
             using var manifest=JsonDocument.Parse(File.ReadAllText(manifestPath));var targetInfo=manifest.RootElement;
-            Need(Text(targetInfo,"Server")==FreshServer&&Text(targetInfo,"Database")==DopTrashDb&&Guid.Parse(Text(targetInfo,"DatabaseGuid"))==DopTrashGuid&&
-                Text(targetInfo,"EvidenceDirectory")==Path.Combine(DopTrashRoot,"runtime-evidence"),"wrong AF approved manifest");
-            using var install=JsonDocument.Parse(File.ReadAllText(Path.Combine(DopTrashRoot,"installation-status.json")));var status=install.RootElement;
-            Need(Text(status,"Status")=="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED"&&Text(status,"Server")==FreshServer&&Text(status,"Database")==DopTrashDb&&
-                Guid.Parse(Text(status,"DatabaseGuid"))==DopTrashGuid&&status.GetProperty("ContractVersion").GetInt32()==1&&status.GetProperty("OriginalValuesVerifiedBeforeCommit").GetBoolean(),"wrong AF runtime install");
+            Need(Text(targetInfo,"Server")==FreshServer&&Text(targetInfo,"Database")==runDb&&Guid.Parse(Text(targetInfo,"DatabaseGuid"))==runGuid&&
+                Text(targetInfo,"EvidenceDirectory")==Path.Combine(runRoot,"runtime-evidence"),"wrong AF approved manifest");
+            using var install=JsonDocument.Parse(File.ReadAllText(Path.Combine(runRoot,"installation-status.json")));var status=install.RootElement;
+            Need(Text(status,"Status")=="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED"&&Text(status,"Server")==FreshServer&&Text(status,"Database")==runDb&&
+                Guid.Parse(Text(status,"DatabaseGuid"))==runGuid&&status.GetProperty("ContractVersion").GetInt32()==1&&status.GetProperty("OriginalValuesVerifiedBeforeCommit").GetBoolean(),"wrong AF runtime install");
             string nonce=Text(status,"Deployment");Guid epoch=Guid.Parse(Text(status,"Epoch"));
-            using var activation=JsonDocument.Parse(File.ReadAllText(Path.Combine(DopTrashRoot,"activation-validation.json")));var act=activation.RootElement;
-            Need(Text(act,"Database")==DopTrashDb&&Text(act,"Operation")=="--enable-empty-dop-trash"&&Text(act,"Status")=="ADAPTER_PAIR_ENABLED"&&
+            using var activation=JsonDocument.Parse(File.ReadAllText(Path.Combine(runRoot,"activation-validation.json")));var act=activation.RootElement;
+            Need(Text(act,"Database")==runDb&&Text(act,"Operation")=="--enable-empty-dop-trash"&&Text(act,"Status")=="ADAPTER_PAIR_ENABLED"&&
                 act.GetProperty("BothLifecycleAdaptersVerifiedBeforeCommit").GetBoolean()&&act.GetProperty("GeneratedIdentitySlotVerifiedBeforeCommit").GetBoolean()&&
                 act.GetProperty("NativeRangesVerifiedBeforeCommit").GetBoolean()&&act.GetProperty("SafeIncomingSchemaVerifiedBeforeCommit").GetBoolean(),"wrong AF paired activation");
-            var cs=Text(targetInfo,"ConnectionString");var target=new SqlRuntimeInstallTarget(cs,FreshServer,DopTrashDb,DopTrashGuid);
+            var cs=Text(targetInfo,"ConnectionString");var target=new SqlRuntimeInstallTarget(cs,FreshServer,runDb,runGuid);
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,nonce,epoch,default).GetAwaiter().GetResult();
             using var meta=SqlStrictMetaRevGuard.BeginOwned(cs,nonce);
@@ -152,7 +157,7 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
                 original.Retained[0]["form"].MatchesNative("r4")&&original.Retained[5]["id"].MatchesNative(52991L)&&original.Retained[6]["id"].MatchesNative(81362L),
                 "AF exact native header or retained row differs");
             Console.WriteLine($"DS_TRASH_BASELINE folder={DopTrashOwner} form=r4 legal={DopTrashLegal} main={DopTrashParent} ds={DopTrashSource} own_form=blank J0");Console.Out.Flush();
-            var profile=Path.Combine(DopTrashRoot,"profile-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
+            var profile=Path.Combine(runRoot,"profile-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
             Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
             app=Program.CreateApplication();GridEditInteraction.Install();main=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=true,ShowInTaskbar=false,Width=1250,Height=850};
             RuntimeArchivedAttachmentMenuChecks.Set(main,"_navigationSettings",new WpfSettingsStore(Path.Combine(profile,"settings.json")));
@@ -179,18 +184,72 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
                 var basis=(DopMove.Basis)F(actual,"original")!;
                 var independently=Wait(DopMove.CaptureAsync(cs,nonce,Floor(),Documents().Single(d=>d.Id==DopTrashSource),actual.Intent.OperationId,moveSession),"AF independent native preimage");
                 Need(ReferenceEquals(menu.PlacementTarget,more)&&basis.Evidence.OldId==DopTrashSource&&basis.Evidence.ObjectId==DopTrashOwner&&basis.Evidence.ParentMainId==DopTrashParent&&
-                    basis.Evidence.AgreementId==DopTrashLegal&&basis.Evidence.CompanyId==DopTrashCompany&&basis.ObjectName==DopTrashFolderName&&basis.Digest==independently.Digest&&basis.Family==independently.Family&&
+                    basis.Evidence.AgreementId==DopTrashLegal&&basis.Evidence.CompanyId==DopTrashCompany&&basis.ObjectName==folderName&&basis.Digest==independently.Digest&&basis.Family==independently.Family&&
                     actual.Intent.RequestFingerprint==new DopMove(nonce,independently).Intent.RequestFingerprint,"actual DS menu did not capture exact native source");
                 return (item,actual,basis);
             }
             var cancel=OpenMove();
-            using(var marker=new FileStream(DopTrashMarker,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            {JsonSerializer.Serialize(marker,new{Database=DopTrashDb,DatabaseGuid=DopTrashGuid,Deployment=nonce,Epoch=epoch,Source=DopTrashSource,Parent=DopTrashParent,moveSession,restoreSession,StartedUtc=DateTime.UtcNow});marker.Flush(true);}
+            using(var marker=new FileStream(markerPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            {JsonSerializer.Serialize(marker,new{Database=runDb,DatabaseGuid=runGuid,Deployment=nonce,Epoch=epoch,Source=DopTrashSource,Parent=DopTrashParent,Stale=stale,moveSession,restoreSession,StartedUtc=DateTime.UtcNow});marker.Flush(true);}
             void MovePrompt(Window w,DopMove.Basis basis,bool approve)
             {
                 Need(w is WorkspaceDeletionDialog&&ReferenceEquals(w.Owner,main)&&w.Title=="Перенос ДС в корзину"&&Body(w).Contains(basis.Title,StringComparison.Ordinal)&&
                     Body(w).Contains(basis.ObjectName,StringComparison.Ordinal)&&Body(w).Contains($"ID {DopTrashParent}",StringComparison.Ordinal),"wrong owned DS move prompt");
                 var no=Choice(w,"Отмена");var yes=Choice(w,"Продолжить");Need(no.IsDefault&&!yes.IsDefault,"unsafe DS default");Click(approve?yes:no);
+            }
+            if(stale)
+            {
+                // The exact old confirmation owns a native r4 folder basis.
+                // A genuinely independent existing typed peer form write is
+                // committed exactly once while that actual modal is alive.
+                var peerBasis=Wait(ObjectHeader.CaptureDialogAsync(cs,nonce,DopTrashOwner,displayed:Floor(),requireUnambiguousLegalCard:true),"AG exact peer form basis");
+                Need(peerBasis.Display.Name==folderName&&peerBasis.Display.Form=="r4"&&peerBasis.Tags.Count(t=>t.Key=="dns")==1&&peerBasis.Tags.Count(t=>t.Key=="r4")==1,
+                    "AG exact stale form/alternative tag absent");
+                Guid peerSession=Guid.NewGuid();var peer=ObjectHeader.Create(nonce,peerBasis.SelectForm("dns"),peerBasis.Display with {Form="dns"},Guid.NewGuid(),peerSession,preserveUnchangedDisplay:true);
+                var changed=peer.Intent.Changes.Where(c=>!c.Expected.Equals(c.Desired)).ToArray();
+                Need(peerSession!=moveSession&&peerSession!=restoreSession&&changed is [var change]&&change.Target==new SqlWriteTarget(SqlWriteEntity.Object,DopTrashOwner,"form")&&
+                    change.Expected.MatchesNative("r4")&&change.Desired.MatchesNative("dns"),"peer command changes more than the exact selected folder form");
+                var prepared=SqlWriteExecutor.Prepare(peer.Intent,peer);
+                var expectedRetained=original.Retained.Select(row=>new Dictionary<string,DopNativeCell>(row,StringComparer.Ordinal)).ToArray();
+                var oldForm=expectedRetained[0]["form"];
+                expectedRetained[0]["form"]=new(oldForm.SqlType,SqlWriteValue.From("dns"));
+                var peerExpected=original with {Retained=expectedRetained};
+                bool peerStarted=false,clicked=false;phase="held_form_peer";
+                Drive(main,"AG actual held DS move with independent typed form peer",()=>Click(cancel.Item),()=>clicked&&Idle(),w=>
+                {
+                    Need(!peerStarted&&w is WorkspaceDeletionDialog&&ReferenceEquals(w.Owner,main)&&w.Title=="Перенос ДС в корзину"&&
+                        Body(w).Contains(cancel.Basis.Title,StringComparison.Ordinal)&&Body(w).Contains(folderName,StringComparison.Ordinal)&&
+                        Body(w).Contains($"ID {DopTrashParent}",StringComparison.Ordinal),"wrong actual held DS confirmation; never answer");
+                    peerStarted=true;
+                    // The distinct SQL peer runs off the dispatcher, not a
+                    // second UI flag or raw DML. No replay if COMMIT unknown.
+                    var result=Task.Run(()=>SqlWriteExecutor.ExecutePrepared(cs,prepared)).WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
+                    var receipt=SqlWriteReceipt.RequireConfirmed(peerSession,peer.Intent,result);
+                    Need(peer.IsConfirmedCurrentAsync(cs,peerBasis.Cursor,peerSession,result).WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult(),"peer native form not confirmed/current");
+                    using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+                    {
+                        SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                        using var query=new SqlCommand("SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,generated_identity FROM dbo.gmc_write_operations;",conn,tx);
+                        using var rd=query.ExecuteReader();Need(rd.Read()&&rd.GetGuid(0)==peer.Intent.OperationId&&rd.GetGuid(1)==peerSession&&
+                            ((byte[])rd.GetValue(2)).SequenceEqual(Convert.FromHexString(peer.Intent.RequestFingerprint))&&rd.GetInt32(3)==SqlWriteReceiptCodec.Version&&rd.GetByte(4)==1&&rd.IsDBNull(6),"wrong sole durable peer receipt");
+                        var native=SqlWriteReceiptCodec.Decode((byte[])rd.GetValue(5),peer.Intent);Need(native.Changes.SequenceEqual(receipt.Changes)&&!rd.Read()&&!rd.NextResult(),"peer durable receipt or additional operation differs");rd.Close();tx.Commit();
+                    }
+                    CheckDopFrame(peerExpected,ReadDopNative(cs,nonce,epoch),1,DopTrashSource);
+                    Need(w.IsVisible&&w.IsLoaded,"original confirmation no longer held after peer write");
+                    Console.WriteLine($"DS_TRASH_STALE_PEER confirmed={peer.Intent.OperationId:D} r4->dns J1 original_ds_untouched=true");Console.Out.Flush();
+                    phase="stale_yes";clicked=true;MovePrompt(w,cancel.Basis,true);
+                });
+                var refusal=Named<TextBlock>(main,"StatusText").Text;
+                Console.WriteLine($"DS_TRASH_STALE_RESULT_STATUS <{refusal}>");Console.Out.Flush();
+                CheckDopFrame(peerExpected,ReadDopNative(cs,nonce,epoch),1,DopTrashSource);
+                Need(peerStarted&&clicked&&Idle()&&Documents().Any(d=>d.Id==DopTrashSource)&&
+                    (refusal.Contains("измен",StringComparison.OrdinalIgnoreCase)||refusal.Contains("отклон",StringComparison.OrdinalIgnoreCase)),
+                    "stale DS confirmation did not refuse visibly; inspect J1 only, no replay");
+                main.RetentionOpen(DopTrashParent);Program.PumpUntil(()=>Settled(DopTrashParent),"AG retained original parent opens");
+                main.RetentionOpen(DopTrashSource);Program.PumpUntil(()=>Settled(DopTrashSource),"AG original DS reopens after stale refusal");
+                CheckDopFrame(peerExpected,ReadDopNative(cs,nonce,epoch),1,DopTrashSource);
+                main.Close();Need(!main.IsVisible&&!File.Exists(meta.ReportPath),"clean AG close or strict meta guard failed");main=null;
+                Console.WriteLine($"DS_TRASH_STALE_PASS peer={peer.Intent.OperationId:D} stale_move={cancel.Command.Intent.OperationId:D} J1 peer_only=true old_form=r4 new_form=dns original_ds_form=blank original_parent={DopTrashParent} original_ds={DopTrashSource} native_retained=true reopen=true meta_rev=0 one_shot=true");return 0;
             }
             bool declined=false;phase="move_no";Drive(main,"AF actual DS cancel",()=>Click(cancel.Item),()=>declined&&Idle(),w=>{Need(!declined,"duplicate DS cancel");declined=true;MovePrompt(w,cancel.Basis,false);});
             CheckDopFrame(original,ReadDopNative(cs,nonce,epoch),0,DopTrashSource);Need(Settled(DopTrashSource),"cancel changed DS editor");
@@ -248,7 +307,7 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
             CheckDopFrame(original,ReadDopNative(cs,nonce,epoch),2,restored);main.Close();Need(!main.IsVisible&&!File.Exists(meta.ReportPath),"clean AF close or strict meta guard failed");main=null;
             Console.WriteLine($"DS_TRASH_PASS moved={DopTrashSource} trash={trashId} restored={restored} move={move.Command.Intent.OperationId:D} restore={restoreJournal.Operation:D} J2 original_parent={DopTrashParent} original_legal={DopTrashLegal} folder_form=r4 ds_form=blank raw_header={ownHeader!.Count} peer=true reopen=true meta_rev=0 one_shot=true");return 0;
         }
-        catch(Exception ex){Console.Error.WriteLine($"DS_TRASH_RED phase={phase}: {ex}");Console.Error.Flush();if(File.Exists(DopTrashMarker))Environment.Exit(1);return 1;}
+        catch(Exception ex){Console.Error.WriteLine($"DS_TRASH_RED phase={phase}: {ex}");Console.Error.Flush();if(File.Exists(markerPath))Environment.Exit(1);return 1;}
         finally{AppDomain.CurrentDomain.FirstChanceException-=Diagnostic;main?.Close();app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=oldProfile;}
     }
 }
