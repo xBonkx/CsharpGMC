@@ -112,12 +112,10 @@ internal sealed class LegacyAreaTrashProof
         if(whole && (destination is null || summaries.Values.Any(s=>s.System!=destination)) ||
             summaries.Values.Distinct().Count()!=summaries.Count)
             throw Refused("некорректные группы раздела");
-        // A per-system collapse never moves children into the whole-KP section.
-        // One family per source system means expanding a subset of families
-        // renumbers disjoint systems. The full-unfold tie proof is then also
-        // exact for partial unfolds. Multiple families per system need an
-        // additional mixed (still collapsed / already unfolded) order proof.
-        if(!whole && (summaries.Values.Select(s=>s.System).Distinct().Count()!=summaries.Count ||
+        // Per-system unfolds renumber disjoint systems. For two families in
+        // the same section we additionally prove both possible sequences of
+        // mixed partial unfolds below. Larger mixtures are still refused.
+        if(!whole && (summaries.Values.GroupBy(s=>s.System).Any(g=>g.Count()>2) ||
             summaries.Values.Any(s=>!systems.TryGetValue(s.System,out var name)||name==Area.AllSystems)))
             throw Refused("не подтверждён независимый состав групп по системам");
 
@@ -155,7 +153,39 @@ internal sealed class LegacyAreaTrashProof
                 ? (p.Id,System:o.Home,Order:(int?)o.Order) : (p.Id,p.System,p.Order))
             .Where(p=>touched.Contains(p.System)).GroupBy(p=>(p.System,p.Order))
             .Where(g=>g.Count()>1).Select(g=>g.Select(p=>p.Id).Order().ToArray());
-        var ties=currentTies.Concat(homeTies).ToArray();
+        var mixedTies=new List<long[]>();
+        if(!whole)
+        {
+            var bySystem=positions.ToLookup(p=>p.System);
+            foreach(var groups in summaries.GroupBy(g=>g.Value.System).Where(g=>g.Count()==2))
+            {
+                var ids=groups.Select(g=>g.Key).ToArray();
+                // ExpandAreaInTransaction removes the selected summary,
+                // restores just its children's m2_order, then ranks every
+                // physical row of that system by ([order],id), NULL first.
+                // Equal native orders must keep their relative IDs at EACH
+                // intermediate rank. Both permutations cover all nonempty
+                // partial sequences of two groups; homeTies covers Expand All.
+                void IncludeSequence(long first,long second)
+                {
+                    var state=bySystem[groups.Key].ToDictionary(p=>p.Id,p=>p.Order);
+                    foreach(var summary in new[]{first,second})
+                    {
+                        state.Remove(summary);
+                        foreach(var id in state.Keys.ToArray())
+                            if(origins.TryGetValue(id,out var origin)&&origin.Parent==summary)
+                                state[id]=origin.Order;
+                        mixedTies.AddRange(state.GroupBy(p=>p.Value).Where(g=>g.Count()>1)
+                            .Select(g=>g.Select(p=>p.Key).Order().ToArray()));
+                        var nativeOrder=state.OrderBy(p=>p.Value).ThenBy(p=>p.Key).Select(p=>p.Key).ToArray();
+                        for(var rank=0;rank<nativeOrder.Length;rank++)state[nativeOrder[rank]]=rank;
+                    }
+                }
+                IncludeSequence(ids[0],ids[1]);
+                IncludeSequence(ids[1],ids[0]);
+            }
+        }
+        var ties=currentTies.Concat(homeTies).Concat(mixedTies).ToArray();
         long[] restoreIds;
         try
         {
