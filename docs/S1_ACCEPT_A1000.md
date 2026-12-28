@@ -1063,7 +1063,7 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 <a id="s01-accept-a1272"></a>
 
-- [ ] **№A1272 · №08 · Редактирование всех реквизитов неиспользуемой организации · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing full editor legal/name/address/INN/VAT/signature/logo only exact native Uses=AgreementUses=0; raw unchanged SQL NULL/empty, FLOAT bits, order int/long/null and logo bytes. Whole native master CAS + exclusive physical Company identity + both indexed held-empty inbound ranges before and after journal. Reuse old ApplyCompanySave/queue/reconcile; contact-only route retains own Undo, old full edit no Undo. New exact optional normal/admin kind, no actual DDL/DB; referenced legal master remains protected.
+- [ ] **№A1272 · №08 · Редактирование всех реквизитов неиспользуемой организации · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing full editor legal/name/address/INN/VAT/signature/logo only exact native Uses=AgreementUses=0; raw unchanged SQL NULL/empty, FLOAT bits, order int/long/null and logo bytes. Whole native master CAS + exclusive physical Company identity + both indexed held-empty inbound ranges before and after journal. Reuse old ApplyCompanySave/queue/reconcile; contact-only route retains own Undo, old full edit no Undo. New exact optional normal/admin kind, no actual DDL/DB; referenced legal master remains protected. Pass8 actual New/Save остановлен до подтверждения J0 (старые компании и связи неизменны); создание/редактирование/удаление остаются открыты до точного native отказа и исправления.
 
 <a id="s01-accept-a1273"></a>
 
@@ -3534,8 +3534,5 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 <a id="s01-accept-a1980"></a>
 - [ ] **A1980 · R49 · Приказы.** «Сформировать» реагирует на выбор шаблонов; повторный выпуск использует текущего сотрудника/реквизиты через существующий writer. Native последовательная регистрация 28 проверок PASS; controlled actual WPF Toggle/Make/выбор сотрудника и Word PASS. Интегрированная WPF+Word+SQL приёмка отдельно.
-<a id="s01-accept-a1983"></a>
-- [ ] **A1983 — R45.03/04 — Повторная спецификация.** Точная исходная строка с неизменными локальными формулами сохраняется при добавлении новых строк; независимые изменения количества идут тем же атомарным пакетом. Existing exact digest/receipt/Undo, zero new SELECT; stale/external/formula drift отказ. Core PASS; живой Excel отдельно. Pass7: реальный первичный Excel импорт J1, protected формула =1+1 J2 с сохранением native provenance PASS; повторный импорт не достигнут (test-only oracle искал «Сверить» вместо штатного «Сравнить»), новый exact fixture; J2 без повтора.
-
 <a id="s01-accept-a1984"></a>
-- [ ] **A1984 — S2-03/05.1 — Итоги.** При отказе retired company summary header повторно используем уже точный direct native original в том же Snapshot только по совпадающему owner/kind/form/company/epoch, исключая один повторный SQL-read. Независимые legal/display guards сохраняются. Core PASS; native differential и скорость отдельно.
+- [ ] **A1984 — S2-03/05.1 — Итоги.** При отказе retired company summary header повторно используем уже точный direct native original в том же Snapshot только по совпадающему owner/kind/form/company/epoch, исключая один повторный SQL-read. Независимые legal/display guards сохраняются. Core PASS; native differential и скорость отдельно. Pass8 actual первый Totals и refreshed Summary PASS; независимый peer Forget отказан до записи (reviewed synthetic schema IsSystemSchemaEligible), target J5/audit0 неизменны. Следующий только exact empty ordinary peer fixture.
