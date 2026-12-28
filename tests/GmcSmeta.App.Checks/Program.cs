@@ -78,6 +78,7 @@ internal static class Program
         if (args is ["--runtime-owned-order-invoice-sheet-check"]) return RuntimeOwnedOrderInvoiceSheetChecks.Run();
         if (args is ["--runtime-owned-order-invoice-same-sheet-check"]) return RuntimeOwnedOrderInvoiceSheetChecks.Run(sameSet:true);
         if (args is ["--runtime-owned-due-invoice-sheet-check"]) return RuntimeOwnedOrderInvoiceSheetChecks.Run(duePair:true);
+        if (args is ["--runtime-owned-note-invoice-sheet-check"]) return RuntimeOwnedOrderInvoiceSheetChecks.Run(notePair:true);
         if (args is ["--final-qa-procurement-request-cancel-check", var requestManifest, var requestMode] && requestMode is ("baseline" or "fixed")) return RuntimeFinalQaProcurementRequestCancelChecks.Run(requestManifest,requestMode=="fixed");
         if (args is ["--final-qa-orders-history-check", var ordersManifest, var ordersMode] && ordersMode is ("baseline" or "fixed")) return RuntimeFinalQaOrdersHistoryChecks.Run(ordersManifest, ordersMode == "fixed");
         if (args is ["--final-qa-people-search-count-check", var peopleSearchManifest, var peopleSearchMode] && peopleSearchMode is ("baseline" or "fixed")) return RuntimeFinalQaPeopleSearchCountChecks.Run(peopleSearchManifest, peopleSearchMode == "fixed");

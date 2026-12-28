@@ -14,6 +14,7 @@ internal static class SqlSchema32BulkResponsibleFixture
     internal const string SheetPairFlag="GMC_S01_PROCUREMENT_ORDER_INVOICE_SHEET_FIXTURE";
     internal const string SheetSamePairFlag="GMC_S01_PROCUREMENT_ORDER_INVOICE_SAME_SHEET_FIXTURE";
     internal const string SheetDuePairFlag="GMC_S01_PROCUREMENT_DUE_INVOICE_SHEET_FIXTURE";
+    internal const string SheetNotePairFlag="GMC_S01_PROCUREMENT_NOTE_INVOICE_SHEET_FIXTURE";
     internal sealed record Seed(int Document,long Object,long[] Positions,long[] Procurements,SqlProcurementField Field,bool SheetPair,bool SameSet);
     private static string Kind(SqlProcurementField field)=>field switch
     {
@@ -21,13 +22,13 @@ internal static class SqlSchema32BulkResponsibleFixture
         SqlProcurementField.OrderRef=>"order",SqlProcurementField.Note=>"note",_=>throw new ArgumentOutOfRangeException(nameof(field))
     };
     private static string SheetKind(SqlProcurementField field,bool sameSet)=>field==SqlProcurementField.DueDate?
-        "due-invoice-sheet":sameSet?"order-invoice-same-sheet":"order-invoice-sheet";
+        "due-invoice-sheet":field==SqlProcurementField.Note?"note-invoice-sheet":sameSet?"order-invoice-same-sheet":"order-invoice-sheet";
     private static void Need(bool condition,string why)
     { if(!condition)throw new InvalidOperationException("RESPONSIBLE FIXTURE: "+why); }
 
     internal static Seed SeedBeforeGuards(SqlConnection conn,SqlTransaction tx,string nonce,SqlProcurementField field=SqlProcurementField.Responsible,bool sheetPair=false,bool sameSet=false)
     {
-        Need((!sheetPair||field is SqlProcurementField.OrderRef or SqlProcurementField.DueDate)&&
+        Need((!sheetPair||field is SqlProcurementField.OrderRef or SqlProcurementField.DueDate or SqlProcurementField.Note)&&
              (!sameSet||sheetPair&&field==SqlProcurementField.OrderRef),"exact reviewed sheet pair profile");
         var kind=sheetPair?SheetKind(field,sameSet):Kind(field);var count=sheetPair?4:3;
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
@@ -54,7 +55,9 @@ internal static class SqlSchema32BulkResponsibleFixture
             INSERT dbo.procurement(position_id,source,stage,responsible,note,order_ref,invoice_ref,replacement,paid_date,due_date)
               SELECT id,N'buy',CASE WHEN @sheet=1 OR @order=1 THEN CASE [order] WHEN 1 THEN N'paid' WHEN 2 THEN N'skip' WHEN 3 THEN N'ordered' ELSE N'plan' END ELSE N'plan' END,
                 CASE [order] WHEN 0 THEN N' Old A ' WHEN 1 THEN N'Old B' ELSE N'Independent peer' END,
-                CASE WHEN @sheet=1 AND [order]=3 THEN N'S1 peer initial note' WHEN @note=1 THEN CASE [order]
+                CASE WHEN @sheet=1 AND [order]=3 THEN N'S1 peer initial note'
+                    WHEN @sheet=1 AND @note=1 THEN CASE [order] WHEN 1 THEN N'S1-MANUAL-NOTE-B'+NCHAR(13)+NCHAR(10)+N'line B' ELSE N'' END
+                    WHEN @note=1 THEN CASE [order]
                     WHEN 0 THEN N' Old NOTE A '+NCHAR(10)+N'line A '+NCHAR(13)+NCHAR(10)+N' tail A '
                     WHEN 1 THEN N'Old NOTE B'+NCHAR(13)+NCHAR(10)+N'line B'
                     ELSE N'Independent peer note'+NCHAR(13)+NCHAR(10)+N'retained line' END ELSE N'S1 retained note' END,
@@ -127,7 +130,8 @@ internal static class SqlSchema32BulkResponsibleFixture
         var basis=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(conn.ConnectionString,nonce,seed.Document).GetAwaiter().GetResult();
         Need(basis.ContractId==seed.Document&&basis.WriteScope&&basis.ProjectionAdmitted&&!basis.Cursor.IsPartial&&
             basis.Cursor.ProtocolEpoch==epoch&&basis.ReviewedRows is null&&basis.Snapshot.Rows.Count==count,"exact native writable Buy snapshot");
-        var expected=seed.SheetPair?new[]{"","S1-MANUAL-ORDER-B","","S1-PEER-ORDER"}:seed.Field switch
+        var expected=seed.SheetPair&&seed.Field==SqlProcurementField.Note?new[]{"","S1-MANUAL-NOTE-B\r\nline B","","S1 peer initial note"}:
+            seed.SheetPair?new[]{"","S1-MANUAL-ORDER-B","","S1-PEER-ORDER"}:seed.Field switch
         {
             SqlProcurementField.InvoiceRef=>new[]{" Old INV A ","Old INV B","Independent peer invoice"},
             SqlProcurementField.OrderRef=>new[]{" Old ORD A ","Old ORD B","Independent peer order"},

@@ -60,10 +60,11 @@ internal static class SqlSchema32NoteWriterChecks
         var bulkSheetPairFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.SheetPairFlag)=="1";
         var bulkSameSheetFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.SheetSamePairFlag)=="1";
         var bulkDueSheetFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.SheetDuePairFlag)=="1";
-        if(new[]{bulkResponsibleFixture,bulkInvoiceFixture,bulkOrderFixture,bulkNoteFixture,bulkSheetPairFixture,bulkSameSheetFixture,bulkDueSheetFixture}.Count(x=>x)>1)
+        var bulkNoteSheetFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.SheetNotePairFlag)=="1";
+        if(new[]{bulkResponsibleFixture,bulkInvoiceFixture,bulkOrderFixture,bulkNoteFixture,bulkSheetPairFixture,bulkSameSheetFixture,bulkDueSheetFixture,bulkNoteSheetFixture}.Count(x=>x)>1)
             throw new InvalidOperationException("Run one direct text fixture profile only.");
-        bulkSheetPairFixture|=bulkSameSheetFixture||bulkDueSheetFixture;
-        var bulkTextField=bulkDueSheetFixture?SqlProcurementField.DueDate:bulkNoteFixture?SqlProcurementField.Note:bulkOrderFixture||bulkSheetPairFixture?SqlProcurementField.OrderRef:
+        bulkSheetPairFixture|=bulkSameSheetFixture||bulkDueSheetFixture||bulkNoteSheetFixture;
+        var bulkTextField=bulkDueSheetFixture?SqlProcurementField.DueDate:bulkNoteFixture||bulkNoteSheetFixture?SqlProcurementField.Note:bulkOrderFixture||bulkSheetPairFixture?SqlProcurementField.OrderRef:
             bulkInvoiceFixture?SqlProcurementField.InvoiceRef:SqlProcurementField.Responsible;
         bulkResponsibleFixture|=bulkInvoiceFixture||bulkOrderFixture||bulkNoteFixture||bulkSheetPairFixture;
         if(bulkResponsibleFixture&&(agreementSubjectFixture||objectArchiveFixture||kpArchiveFixture||materialUnitFixture||
