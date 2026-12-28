@@ -25,7 +25,7 @@ public partial class MainWindow
             _ = RunOwnedObjectCreateAsync(pending.Nonce, closeRecovery: true);
     }
 
-    private async Task RunOwnedObjectCreateAsync(string nonce, bool closeRecovery = false)
+    private async Task RunOwnedObjectCreateAsync(string nonce, bool closeRecovery = false, Action<ObjectRow>? onCreated = null)
     {
         if (!_ready || _startupClosed || _objectCreateBusy || _sqlConnectionString is not { } connection ||
             _serverConn is not { } server || nonce != ScopedShellNonce) return;
@@ -39,7 +39,7 @@ public partial class MainWindow
         {
             if (_objectCreatePending is { } pending)
             {
-                await ResolveOwnedObjectCreateAsync(pending, allowOpen: !closeRecovery);
+                await ResolveOwnedObjectCreateAsync(pending, allowOpen: !closeRecovery, onCreated: onCreated);
                 return; // Recovery never opens the form or submits another INSERT.
             }
             if (closeRecovery || !CanLeaveScopedEstimate() || ScopedShellCursor is not { IsPartial:false } shown) return;
@@ -55,6 +55,7 @@ public partial class MainWindow
             var basis = await CreateCommand.CaptureAsync(connection, nonce, shown);
             if (!Current() || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
             var dialog = new ObjectDialog(basis.Choices, mode: mode) { Owner = this };
+            if (onCreated is not null) dialog.Title = dialog.Heading.Text = "Новый объект";
             if (dialog.ShowDialog() != true || dialog.Values is not { } value || !Current() ||
                 !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
             var command = new CreateCommand(nonce, basis, value, Guid.NewGuid(), _objectCreateSession);
@@ -87,23 +88,24 @@ public partial class MainWindow
                 }
                 _objectCreatePending = next with { Confirmed = ack.ScopedResult };
             }
-            await ResolveOwnedObjectCreateAsync(_objectCreatePending!);
+            await ResolveOwnedObjectCreateAsync(_objectCreatePending!, onCreated: onCreated);
         }
         catch (Exception ex)
         {
             LogError(ex);
             if (!_startupClosed)
             {
+                var title = CurrentMode == NavigationMode.Kp ? "Новый объект" : "Новый договор";
                 var message = _objectCreatePending is null ? ex.Message :
-                    "Нажмите «Новый договор» для сверки прежней записи. Повторная запись не выполняется. " + ex.Message;
-                StatusText.Text = "Новый договор: " + message;
-                MessageBox.Show(this, message, "Новый договор", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    $"Нажмите «{title}» для сверки прежней записи. Повторная запись не выполняется. " + ex.Message;
+                StatusText.Text = title + ": " + message;
+                MessageBox.Show(this, message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
         finally { _objectCreateBusy = false; }
     }
 
-    private async Task ResolveOwnedObjectCreateAsync(PendingObjectCreate pending, bool allowOpen = true)
+    private async Task ResolveOwnedObjectCreateAsync(PendingObjectCreate pending, bool allowOpen = true, Action<ObjectRow>? onCreated = null)
     {
         bool SameShell() => !_startupClosed && pending.Connection == _sqlConnectionString &&
             pending.Nonce == ScopedShellNonce && ScopedShellCursor?.IsCompletedContinuationOf(pending.Cursor) == true;
@@ -116,7 +118,7 @@ public partial class MainWindow
         if (SqlWriteReceipt.IsConfirmedNonApplication(_objectCreateSession, intent, result, journalOnly: true))
         {
             _objectCreatePending = null;
-            StatusText.Text = "Объект не создан. Для новой попытки снова нажмите «Новый договор».";
+            StatusText.Text = "Объект не создан. Можно повторить создание.";
             return;
         }
         _ = SqlWriteReceipt.RequireConfirmed(_objectCreateSession, intent, result);
@@ -130,7 +132,8 @@ public partial class MainWindow
             PublishScopedObjectRows(fresh);
             if (pending.CanOpenCard() && created.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
             {
-                SelectObjectFromNavigation(fresh.Object, scopedNavigation: fresh);
+                if (onCreated is not null) onCreated(fresh.Object);
+                else SelectObjectFromNavigation(fresh.Object, scopedNavigation: fresh);
                 return;
             }
         }

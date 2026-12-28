@@ -30,7 +30,7 @@ public partial class MainWindow
 
     private async Task RunOwnedPrimaryEmptyKpAsync(string nonce)
     {
-        if (_emptyKpBusy || _startupClosed || nonce != ScopedShellNonce || CurrentMode != NavigationMode.Kp) return;
+        if (_emptyKpBusy || _objectCreateBusy || _startupClosed || nonce != ScopedShellNonce || CurrentMode != NavigationMode.Kp) return;
         if (ScopedShellCursor is not { IsPartial: false } cursor || _serverConn is not { } server)
         {
             ReportEmptyKp("Список объектов ещё не подтверждён. Обновите его (F5) и повторите.");
@@ -38,24 +38,48 @@ public partial class MainWindow
         }
         var generation = _navigationDataGeneration;
         var objects = _objects.Where(o => !o.Archived).ToArray();
-        if (objects.Length == 0)
-        {
-            ReportEmptyKp("Сначала создайте объект: «Договоры» → «Новый договор».");
-            return;
-        }
-
         // A visible document or object card may supply the parent. From the
         // empty page, require an explicit choice rather than using a hidden selection.
         var target = PageHost.Content is EstimateView || ReferenceEquals(PageHost.Content, ObjectPage)
             ? _selectedObject : null;
         if (target is null || !objects.Any(o => ReferenceEquals(o, target)))
         {
-            var picker = new SectionPickerDialog(objects.Select(o => ((long)o.Id,
-                string.IsNullOrWhiteSpace(o.Address) ? o.Name : $"{o.Name} — {o.Address}")),
-                "Новое КП", "Выберите объект, в котором нужно создать КП.",
-                action: "Продолжить", fieldName: "Объект") { Owner = this };
-            if (picker.ShowDialog() != true || picker.SelectedSectionId is not long selected) return;
-            target = objects.SingleOrDefault(o => o.Id == selected);
+            long? selectedId = null;
+            var page = PageHost.Content;
+            var visit = _estimateOpenGeneration;
+            while (true)
+            {
+                var picker = new SectionPickerDialog(objects.Select(o => ((long)o.Id,
+                    string.IsNullOrWhiteSpace(o.Address) ? o.Name : $"{o.Name} — {o.Address}")),
+                    "Новое КП", objects.Length == 0 ? "Создайте первый объект для КП." :
+                        "Выберите объект, в котором нужно создать КП.",
+                    action: "Продолжить", fieldName: "Объект",
+                    createAction: _emptyKpPending is null ? "+ Новый объект" : null, selectedId: selectedId) { Owner = this };
+                if (picker.ShowDialog() != true) return;
+                if (!picker.CreateRequested)
+                {
+                    if (picker.SelectedSectionId is not long selected) return;
+                    target = objects.SingleOrDefault(o => o.Id == selected);
+                    break;
+                }
+                bool SamePage() => !_startupClosed && CurrentMode == NavigationMode.Kp && nonce == ScopedShellNonce &&
+                    ReferenceEquals(server, _serverConn) && ReferenceEquals(page, PageHost.Content) &&
+                    visit == _estimateOpenGeneration && !_emptyKpBusy && _emptyKpPending is null;
+                if (!SamePage() || generation != _navigationDataGeneration || !ReferenceEquals(cursor, ScopedShellCursor))
+                {
+                    ReportEmptyKp("Список объектов изменился. Откройте «Новое КП» ещё раз.");
+                    return;
+                }
+                ObjectRow? created = null;
+                await RunOwnedObjectCreateAsync(nonce, onCreated: obj => created = obj);
+                if (!SamePage() || ScopedShellCursor is not { IsPartial: false } current) return;
+                objects = _objects.Where(o => !o.Archived).ToArray();
+                if (created is not null && !objects.Any(o => ReferenceEquals(o, created))) return;
+                selectedId = created is not null ? created.Id :
+                    _objectCreatePending is null && generation == _navigationDataGeneration ? picker.SelectedSectionId : null;
+                generation = _navigationDataGeneration;
+                cursor = current;
+            }
         }
         if (target is null || generation != _navigationDataGeneration ||
             !ReferenceEquals(cursor, ScopedShellCursor) || !ReferenceEquals(server, _serverConn) ||

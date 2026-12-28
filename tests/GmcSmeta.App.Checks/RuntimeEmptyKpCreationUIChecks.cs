@@ -286,6 +286,8 @@ internal static class RuntimeEmptyKpCreationUIChecks
                     if(owned[0] is SectionPickerDialog picker&&!picked)
                     {
                         Need(pickerRequired&&picker.Title=="Новое КП","unexpected actual parent picker");
+                        Need(Visuals<Button>(picker).Single(b=>Equals(b.Content,"+ Новый объект")).IsEnabled,
+                            "new object action unavailable in KP picker");
                         var combo=Visuals<ComboBox>(picker).Single();
                         combo.SelectedItem=combo.Items.Cast<object>().Single(x=>Member(x,"Id") is long id&&id==obj.Id);
                         Need(picker.SelectedSectionId==obj.Id,"object picker did not select exact native ID");

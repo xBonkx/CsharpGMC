@@ -3,6 +3,25 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedEmptyKpUiSourceTests
 {
     [Fact]
+    public void EmptyKpPickerReturnsToConfirmedObjectWithoutOpeningItsCard()
+    {
+        var entry = AppResourceSource.ReadSource("MainWindow.EmptyKp.cs");
+        var writer = AppResourceSource.ReadSource("MainWindow.OwnedObjectCreate.cs");
+        var picker = AppResourceSource.ReadSource("SectionPickerDialog.cs");
+        Assert.Contains("+ Новый объект", entry);
+        Assert.DoesNotContain("Сначала создайте объект", entry);
+        Assert.Contains("if (!picker.CreateRequested)", entry);
+        Assert.Contains("await RunOwnedObjectCreateAsync(nonce, onCreated: obj => created = obj)", entry);
+        Assert.Contains("selectedId = created is not null ? created.Id", entry);
+        Assert.Contains("item.Id == id", picker);
+        Assert.Contains("CreateRequested = true; DialogResult = true", picker);
+        var confirmed = writer.IndexOf("fresh.Object.Id == created.Id", StringComparison.Ordinal);
+        var published = writer.IndexOf("PublishScopedObjectRows(fresh)", StringComparison.Ordinal);
+        var returned = writer.IndexOf("onCreated(fresh.Object)", StringComparison.Ordinal);
+        Assert.True(confirmed >= 0 && published > confirmed && returned > published);
+    }
+
+    [Fact]
     public void PrimaryAndEmptyPageNewKpUseTheProtectedKpRouteInsteadOfCreatingAnObject()
     {
         var markup = AppResourceSource.ReadSource("MainWindow.xaml");
