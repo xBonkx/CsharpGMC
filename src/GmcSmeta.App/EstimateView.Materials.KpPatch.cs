@@ -47,9 +47,11 @@ public partial class EstimateView
     }
 
     private bool TryPatchMaterialsOrdered(CostMaterialsData data,
-        out (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts)
+        out (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts,
+        MaterialsTileTotals.TotalCounts? preparedCounts=null)
     {
         counts = default;
+        if(preparedCounts is not null && !ReferenceEquals(preparedCounts.Source,data.Positions))return false;
         if (_materialsOrderedPublished is not { } previous || previous.Contract != _contractId ||
             previous.Mode != _materialsMode || previous.Sort != _materialsSort ||
             previous.OrderVersion != _materialsOrderVersion ||
@@ -66,7 +68,7 @@ public partial class EstimateView
         // Exact original totals, including hidden component rows. The
         // bounded decimal proof permits subtraction/addition of changed
         // contributions only; otherwise use the original full ordered sum.
-        var totals = MaterialsTileTotals.TryApplyExactTotalDelta(previous.Counts, plan) ??
+        var totals = preparedCounts ?? MaterialsTileTotals.TryApplyExactTotalDelta(previous.Counts, plan) ??
             MaterialsTileTotals.CountSnapshot(data.Positions);
         counts = totals.Total;
         foreach (var (row, next) in patches) row.ApplyPresentation(next);
@@ -275,9 +277,11 @@ public partial class EstimateView
     // The full readback is still authoritative. Only the optimistic KP display
     // can reuse row identity and previously computed exact financial totals.
     private bool TryPatchMaterialsKp(CostMaterialsData data,
-        out (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts)
+        out (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts,
+        MaterialsTileTotals.GroupedCounts? preparedCounts=null)
     {
         counts = default;
+        if(preparedCounts is not null && !ReferenceEquals(preparedCounts.Source,data.Positions))return false;
         if (_materialsKpContract != _contractId || _materialsKpPublished is not { } previous ||
             _materialsKpCounts is not { } previousCounts ||
             MaterialsKpPatchPlan.TryCreate(previous, data) is not { } plan) return false;
@@ -307,7 +311,7 @@ public partial class EstimateView
         }
         // Use exact unrounded contributions, never rounded UI values. A delta
         // is accepted only with the bounded decimal proof and exact source.
-        var totals = MaterialsTileTotals.TryApplyExactDelta(previousCounts, plan) ??
+        var totals = preparedCounts ?? MaterialsTileTotals.TryApplyExactDelta(previousCounts, plan) ??
             (plan.FinancialSystems.Count == 0 ? previousCounts : MaterialsTileTotals.CountBySystem(data.Positions));
         foreach (var (id, name, isSub, _) in data.Systems)
             if (headers.TryGetValue(id, out var header))

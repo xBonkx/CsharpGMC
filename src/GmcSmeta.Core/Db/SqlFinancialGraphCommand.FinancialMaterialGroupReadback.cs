@@ -17,7 +17,31 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         return AfterOwnFinancialMaterialGroups(displayed,series,source,window,actualRows,operands,session,floor,page,cursor,
             graph=>CurrentFinancialRootTerms(conn,tx,graph,token),
-            roots=>RequireCurrentFinancialRootRanges(conn,tx,displayed,operands,roots,token),parentOriginal,parentSeries,allowNumbers,refusal);
+            roots=>RequireCurrentFinancialRootRanges(conn,tx,displayed,operands,roots,token),parentOriginal,parentSeries,allowNumbers,refusal,
+            groupOnly=>RequireCurrentMaterialGroupOnlyRanges(conn,tx,displayed.Identity,operands,groupOnly,token));
+    }
+
+    // Reuse the exact existing independent material-group original reader,
+    // not the stricter scalar CompanyQuantity range, for raw NULL membership.
+    // It owns the terminal rate/key and verifies incoming edges, history,
+    // schema, native owner and plan-fact exclusion in the same Snapshot.
+    private static bool RequireCurrentMaterialGroupOnlyRanges(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,IReadOnlyList<(long Position,SqlPositionNumericField Field)> selected,
+        CancellationToken token)
+    {
+        if(selected.Count is <1 or >SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers ||
+            selected.Select(s=>s.Position).Distinct().Count()!=selected.Count)return false;
+        var native=SqlPlainPositionRead.ReadIndependentMaterialPrices(conn,tx,selected.Select(s=>(owner.ContractId,s.Position)).ToArray(),
+            new SqlFeedProjectionBudget(),token,owner).ToDictionary(r=>(r.PositionId,r.Field));
+        foreach(var (id,field) in selected)
+        {
+            if(!operands.TryGetValue(id,out var actual) || !native.TryGetValue((id,field),out var fresh))return false;
+            var retained=actual.Target(field==SqlPositionNumericField.SalePrice);
+            if(!SqlPlainPositionRead.SameIdentity(retained.Identity.WithNumericOwner(owner),fresh.Identity) ||
+                retained.Identity.ContractName!=fresh.Identity.ContractName || retained.Identity.SystemName!=fresh.Identity.SystemName ||
+                !retained.Price.Equals(fresh.Price) || !retained.Formulas.Equals(fresh.Formulas))return false;
+        }
+        return true;
     }
 
     internal static FinancialIdentityLabelsRead? AfterOwnFinancialMaterialGroups(SqlFinancialGraphOriginal displayed,
@@ -25,7 +49,8 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row> actualRows,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,
         Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,
         Func<SqlLinkedFinancialGraph.Snapshot,bool> termsCurrent,Func<IReadOnlyList<(long Position,long? Procurement)>,bool> currentRoots,
-        SqlFinancialGraphOriginal? parentOriginal=null,FinancialRootSeries? parentSeries=null,bool allowNumbers=false,Action<string>? refusal=null)
+        SqlFinancialGraphOriginal? parentOriginal=null,FinancialRootSeries? parentSeries=null,bool allowNumbers=false,Action<string>? refusal=null,
+        Func<IReadOnlyList<(long Position,SqlPositionNumericField Field)>,bool>? currentGroupOnlyRoots=null)
     {
         // Fixed classification only: never expose native IDs, text, values,
         // SQL, exception messages or other user data in the live audit.
@@ -99,6 +124,8 @@ internal sealed partial class SqlFinancialGraphCommand
             }
             var graph=numericGraph;
             var effects=new Dictionary<long,(SqlWriteAppliedChange Rate,SqlWriteAppliedChange Map)>(ids.Count);
+            var nullOutside=new Dictionary<long,SqlPositionNumericField>();
+            var parentFactSales=new HashSet<long>();
             var rates=new List<(SqlEstimateIdentityOriginal.Row Native,SqlWriteAppliedChange? Quantity,SqlMaterialMarkupOriginal Operand,
                 IReadOnlyList<SqlWriteAppliedChange> Rates,SqlWriteAppliedChange Formulas)>(ids.Count);
             // Logical formula keys in the group receipt are projected with the
@@ -135,7 +162,33 @@ internal sealed partial class SqlFinancialGraphCommand
                     var map=new SqlWriteAppliedChange(rawTarget,raw,next);
                     if(!effects.TryAdd(id,(rate,map)))return Refused("overlap");
                     phase="graph_projection";
-                    graph=graph.ProjectCells([new(rate.Target,rate.Before,rate.After),new(map.Target,map.Before,map.After)]);
+                    var nextGraph=graph.ProjectCells([new(rate.Target,rate.Before,rate.After),new(map.Target,map.Before,map.After)]);
+                    if(opening.Outside!=row.Outside)return Refused("outside_changed");
+                    if(row.Outside is null)
+                    {
+                        // The selected native cost-group rows may have raw
+                        // NULL. Prove the old and new graph against the same
+                        // other native operands, without minting a root role.
+                        if(command.IsCompanyEstimateMaterialGroup || series.Operands.ContainsKey(id) ||
+                            parentSeries?.Operands.ContainsKey(id)==true || actual.Quantity is null)return Refused("group_null_outside_role");
+                        phase="group_null_outside_graph";
+                        var openingOperand=AddressedFinancialRoot.ProjectOperand(actual,new(rate.Target,rate.After,rate.Before),
+                            map.Before,priceFormulaKey:true,allowMaterialGroupNull:true);
+                        if(!AddressedFinancialRoot.MatchesNullOutsideMaterialGroupGraph(displayed with{Graph=graph},openingOperand,field=="price") ||
+                            !AddressedFinancialRoot.MatchesNullOutsideMaterialGroupGraph(displayed with{Graph=nextGraph},actual,field=="price"))
+                            return Refused("group_null_outside_graph");
+                        nullOutside.Add(id,command.Field);
+                    }
+                    else if(!series.Operands.ContainsKey(id) && !displayed.EstimateCells && field=="price" &&
+                        AddressedFinancialRoot.HasRetainedFact(actual) && parentOriginal is {EstimateCells:true} &&
+                        parentSeries?.Operands.ContainsKey(id)==true)
+                    {
+                        // Summary's scalar role may intentionally exclude a
+                        // billed material. The unchanged exact parent role
+                        // below still proves fact, quantity, all rates/map.
+                        parentFactSales.Add(id);
+                    }
+                    graph=nextGraph;
                     rates.Add((row,null,actual,[rate],map));
                     var operand=actual.Target(field=="price");
                     // The native row is bound to the exact current company
@@ -154,7 +207,10 @@ internal sealed partial class SqlFinancialGraphCommand
             phase="terminal_selector";
             if(commands.Any(c=>!c.MatchesCompanyMaterialGroupSparseSelector(identity,terminal:true)))return Refused("terminal_selector");
             var roleFailure="root_advance";
-            FinancialRootSeries? Advance(FinancialRootSeries retained,SqlFinancialGraphOriginal original,SqlFinancialGraphOriginal terminal)
+            var groupOnlyIds=nullOutside.Keys.ToHashSet();
+            var writerGroupOnlyIds=groupOnlyIds.Concat(parentFactSales).ToHashSet();
+            FinancialRootSeries? Advance(FinancialRootSeries retained,SqlFinancialGraphOriginal original,SqlFinancialGraphOriginal terminal,
+                IReadOnlySet<long> groupOnlyMissingRoles)
             {
                 var beforeGroups=original;
                 if(numbers.Count!=0)
@@ -169,11 +225,11 @@ internal sealed partial class SqlFinancialGraphCommand
                     {roleFailure="scalar_role_advance";return null;}
                     retained=advanced;
                 }
-                return effects.Count==0?retained:retained.AdvanceOwnMaterialGroups(beforeGroups,terminal,effects,groupOperands,stage=>roleFailure=stage);
+                return effects.Count==0?retained:retained.AdvanceOwnMaterialGroups(beforeGroups,terminal,effects,groupOperands,stage=>roleFailure=stage,groupOnlyMissingRoles:groupOnlyMissingRoles);
             }
             var terminal=displayed with {Graph=graph};
             phase="writer_root";
-            if(Advance(series,displayed,terminal) is not {} roots)return Refused("writer_"+roleFailure);
+            if(Advance(series,displayed,terminal,writerGroupOnlyIds) is not {} roots)return Refused("writer_"+roleFailure);
             var parentTerminal=terminal;var parentRoots=roots;
             if(parentOriginal is not null && (!ReferenceEquals(parentOriginal,displayed) || !ReferenceEquals(parentSeries,series)))
             {
@@ -183,14 +239,17 @@ internal sealed partial class SqlFinancialGraphCommand
                     !SqlLinkedFinancialGraph.Same(parentOriginal.Graph,displayed.Graph))return Refused("parent_owner_graph");
                 phase="parent_root";roleFailure="root_advance";
                 parentTerminal=parentOriginal with {Graph=graph};
-                if(Advance(parentSeries!,parentOriginal,parentTerminal) is not {} retained)return Refused("parent_"+roleFailure);
+                if(Advance(parentSeries!,parentOriginal,parentTerminal,groupOnlyIds) is not {} retained)return Refused("parent_"+roleFailure);
                 parentRoots=retained;
             }
-            var selected=ids.Select(id=>(Position:id,Procurement:operands[id].ProcurementId)).ToArray();
+            var selected=ids.Where(id=>!groupOnlyIds.Contains(id)).Select(id=>(Position:id,Procurement:operands[id].ProcurementId)).ToArray();
             phase="terms";
             if(!termsCurrent(graph))return Refused("terms");
             phase="ranges";
-            if(!currentRoots(selected))return Refused("ranges");
+            if(selected.Length!=0 && !currentRoots(selected))return Refused("ranges");
+            phase="group_only_ranges";
+            if(nullOutside.Count!=0 && (currentGroupOnlyRoots is null ||
+                !currentGroupOnlyRoots(nullOutside.Select(p=>(p.Key,p.Value)).ToArray())))return Refused("group_only_ranges");
             return new(terminal,identity,roots,operations,parentTerminal,parentRoots);
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or InvalidOperationException or ArgumentException or OverflowException)

@@ -76,6 +76,9 @@ public sealed class MaterialsOrder
     internal bool UsesIdentityPermutation => _permutation is { Indices: null };
     internal bool SharesFrozenRanksWith(MaterialsOrder other) =>
         ReferenceEquals(_materialsFrozenKeys, other._materialsFrozenKeys);
+    internal bool SharesFrozenOrderWith(MaterialsOrder other) =>
+        _permutation is not null && ReferenceEquals(_permutation,other._permutation) &&
+        _materialsFrozenDoc==other._materialsFrozenDoc && SharesFrozenRanksWith(other);
 
     public void Reset()
     {

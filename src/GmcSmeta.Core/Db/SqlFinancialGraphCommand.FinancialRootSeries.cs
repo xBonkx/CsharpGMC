@@ -657,7 +657,8 @@ internal sealed partial class SqlFinancialGraphCommand
         // postimage, with unchanged procurement, other rates and raw fields.
         internal FinancialRootSeries? AdvanceOwnMaterialGroups(SqlFinancialGraphOriginal original,SqlFinancialGraphOriginal terminal,
             IReadOnlyDictionary<long,(SqlWriteAppliedChange Rate,SqlWriteAppliedChange Map)> effects,
-            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> changed,Action<string>? refusal=null)
+            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> changed,Action<string>? refusal=null,
+            IReadOnlySet<long>? groupOnlyMissingRoles=null)
         {
             FinancialRootSeries? Refused(string stage){refusal?.Invoke(stage);return null;}
             if(!ReferenceEquals(basis,original) || terminal.Identity!=basis.Identity || terminal.FixtureNonce!=basis.FixtureNonce ||
@@ -668,7 +669,15 @@ internal sealed partial class SqlFinancialGraphCommand
             foreach(var (id,delta) in effects)
             {
                 bool sale=delta.Rate.Target.Field=="price";
-                if(!roots.TryGetValue(id,out var prior) || !changed.TryGetValue(id,out var actual))return Refused("root_role_missing");
+                if(!changed.TryGetValue(id,out var actual))return Refused("root_role_missing");
+                // The caller has separately verified the group-only native
+                // authority (or the retained exact parent fact-sale role).
+                // Retain absence of a scalar capability, never create one.
+                if(!roots.TryGetValue(id,out var prior))
+                {
+                    if(groupOnlyMissingRoles?.Contains(id)==true)continue;
+                    return Refused("root_role_missing");
+                }
                 if(!AddressedFinancialRoot.MatchesGraph(basis,prior.Row,allowSaleFact:sale))return Refused("root_opening_graph");
                 if(!AddressedFinancialRoot.MatchesGraph(terminal,actual,allowSaleFact:sale))return Refused("root_terminal_graph");
                 if(prior.Row.Quantity is null || actual.Quantity is null)return Refused("root_quantity_capture");

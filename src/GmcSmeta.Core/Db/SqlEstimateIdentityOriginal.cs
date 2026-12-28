@@ -128,7 +128,7 @@ internal sealed class SqlEstimateIdentityOriginal
             // ordinary manual area. The complete native row equality below
             // retains both raw area fields exactly; never allow an area
             // summary or relax quantity/SMR admission.
-            if(!OwnCompanyLeaf(nonce,owner,native) || Summary(native) ||
+            if(!OwnCompanyLeaf(nonce,owner,native,materialGroupOutsideNull:materialGroupRates) || Summary(native) ||
                 materialGroupRates && (quantity is not null || rates.Any(rate=>rate.Target.Field is not ("price" or "purchase_price"))) ||
                 native.Manual.Value is not null && !materialGroupRates ||
                 operand.PositionId!=native.Id || formulas.Target!=new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"formulas") ||
@@ -230,10 +230,10 @@ internal sealed class SqlEstimateIdentityOriginal
         !price.Before.Equals(price.After) && price.Before.Value is (null or double) && price.After.Value is (null or double) && nativePrice.Equals(price.After) &&
         Rows.TryGetValue(native.Id,out var prior) && prior==native ? this : null;
 
-    private bool OwnCompanyLeaf(string nonce,SqlSectionIdentity owner,Row native) =>
+    private bool OwnCompanyLeaf(string nonce,SqlSectionIdentity owner,Row native,bool materialGroupOutsideNull=false) =>
         EstimateCells && nonce==Nonce && owner==Owner && owner is { Kind:"kp", Locked:false, StageOf:null,
             BaseContractId:null, CompanyId:>0, AgreementId:null } && !HasChildren(native.Id) &&
-        native is { Parent:null, StageSource:null, Outside:false };
+        native is { Parent:null, StageSource:null } && (native.Outside==false || materialGroupOutsideNull && native.Outside is null);
 
     private SqlEstimateIdentityOriginal(SqlEstimateIdentityOriginal source,Row replaced) : this(source,[replaced]) { }
 

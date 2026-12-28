@@ -176,7 +176,7 @@ public partial class EstimateView
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
         string localRevision, MaterialsSupplierPublication? supplierPublication = null,
         bool supplierMatches = false, long pricePreviewReadback = 0, bool prewarm = false,
-        CostTabIdentityPreview[]? identityReadback = null)
+        CostTabIdentityPreview[]? identityReadback = null, bool preferAddressedGroupPatch=false)
     {
         var visit = _materialsFeedVisit;
         var load = _materialsLoadVersion;
@@ -203,7 +203,7 @@ public partial class EstimateView
         try
         {
             MaterialsPrepareCache();
-            MaterialsRebuild(preserveRows: true);
+            MaterialsRebuild(preserveRows: true,preferAddressedGroupPatch:preferAddressedGroupPatch);
             if (!PublicationCurrent()) return;
             _materialsPendingOrder = null;
             PublishScopedMaterialsEvidence(scoped);

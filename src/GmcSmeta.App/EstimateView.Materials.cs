@@ -2078,14 +2078,14 @@ public partial class EstimateView
     }
 
     // ------------------------------------------------------------------ build
-    private void MaterialsRebuild(bool preserveRows = false)
+    private void MaterialsRebuild(bool preserveRows = false,bool preferAddressedGroupPatch=false)
     {
         var data = _materialsData;
         if (data is null || MaterialsGrid is null) return;
-        _materialsProjection.PublishNow(() => MaterialsRebuildCurrent(data, preserveRows));
+        _materialsProjection.PublishNow(() => MaterialsRebuildCurrent(data, preserveRows,preferAddressedGroupPatch));
     }
 
-    private void MaterialsRebuildCurrent(CostMaterialsData data, bool preserveRows)
+    private void MaterialsRebuildCurrent(CostMaterialsData data, bool preserveRows,bool preferAddressedGroupPatch)
     {
         using var timing = StartupTrace.Measure("embedded_materials_group_format_bind");
         var prepared = _materialsPreparedProjection;
@@ -2095,15 +2095,25 @@ public partial class EstimateView
             prepared.Options.Contract != _contractId || prepared.Options.Mode != _materialsMode ||
             prepared.Options.Sort != _materialsSort || prepared.Options.OrderVersion != _materialsOrderVersion))
             prepared = null;
-        if (preserveRows && isKp && prepared is null && TryPatchMaterialsKp(data, out var patchedCounts))
+        // The addressed group reader already computed exact totals on the
+        // worker. A stable hierarchy/frozen permutation may use the existing
+        // row patch rather than republishing every prepared model.
+        var preparedKp=preferAddressedGroupPatch && isKp && prepared?.KpCounts is {} exactKp &&
+            ReferenceEquals(exactKp.Source,data.Positions)?exactKp:null;
+        var preparedOrdered=preferAddressedGroupPatch && !isKp && prepared?.OrderedCounts is {} exactOrdered &&
+            ReferenceEquals(exactOrdered.Source,data.Positions) && prepared.Options.Order.SharesFrozenOrderWith(_materialsOrder)?exactOrdered:null;
+        if (preserveRows && isKp && (prepared is null || preparedKp is not null) &&
+            TryPatchMaterialsKp(data, out var patchedCounts,preparedKp))
         {
+            if(preparedKp is not null)StartupTrace.Mark("embedded_materials_addressed_group_row_patch");
             PublishMaterialsRows(patchedCounts, preserveRows);
             return;
         }
 
-        if (preserveRows && !isKp && prepared is null &&
-            TryPatchMaterialsOrdered(data, out var orderedCounts))
+        if (preserveRows && !isKp && (prepared is null || preparedOrdered is not null) &&
+            TryPatchMaterialsOrdered(data, out var orderedCounts,preparedOrdered))
         {
+            if(preparedOrdered is not null)StartupTrace.Mark("embedded_materials_addressed_group_row_patch");
             PublishMaterialsRows(orderedCounts, preserveRows);
             return;
         }

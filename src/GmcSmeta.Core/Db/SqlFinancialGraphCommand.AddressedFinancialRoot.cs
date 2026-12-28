@@ -64,14 +64,23 @@ internal sealed partial class SqlFinancialGraphCommand
         internal static bool HasRetainedFact(SqlMaterialMarkupOriginal row) =>
             row.ProcurementId is >0 && row.Fact.Value is double fact && double.IsFinite(fact);
 
-        internal static bool MatchesGraph(SqlFinancialGraphOriginal original,SqlMaterialMarkupOriginal row,bool allowSaleFact=false)
+        internal static bool MatchesGraph(SqlFinancialGraphOriginal original,SqlMaterialMarkupOriginal row,bool allowSaleFact=false) =>
+            MatchesGraphCore(original,row,allowSaleFact,groupOnlyOutsideNull:false);
+
+        // The atomic material group writer uses ISNULL(out_of_kp,0)=0.
+        // Only its separate native group authority may acknowledge raw NULL;
+        // this is not a scalar root candidate or a quantity range witness.
+        internal static bool MatchesNullOutsideMaterialGroupGraph(SqlFinancialGraphOriginal original,SqlMaterialMarkupOriginal row,bool sale) =>
+            MatchesGraphCore(original,row,sale,groupOnlyOutsideNull:true);
+
+        private static bool MatchesGraphCore(SqlFinancialGraphOriginal original,SqlMaterialMarkupOriginal row,bool allowSaleFact,bool groupOnlyOutsideNull)
         {
             var owner=original.Identity;var identity=row.Sale.Identity;var id=row.PositionId;
             if(!IsIndependentCompanyQuantityOwner(owner) || original.SummaryLink is not null ||
                 original.Graph.OwnerId!=owner.ContractId || original.Graph.HasOtherContract ||
                 row.ProcurementId is <=0 || row.Fact.Value is not null &&
                     !(allowSaleFact && HasRetainedFact(row)) ||
-                row.ProcurementId is null && original.IndependentCompanyQuantities?.Contains(id)!=true ||
+                row.ProcurementId is null && !groupOnlyOutsideNull && original.IndependentCompanyQuantities?.Contains(id)!=true ||
                 row.Sale.Field!=SqlPositionNumericField.SalePrice || row.Plan.Field!=SqlPositionNumericField.PurchasePrice ||
                 identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
                 !SqlPlainPositionRead.SameIdentity(identity,row.Plan.Identity) ||
@@ -82,7 +91,7 @@ internal sealed partial class SqlFinancialGraphCommand
             bool Is(SqlWriteEntity entity,long key,string f,object? value)=>
                 cells.TryGetValue(new(entity,key,f),out var actual)&&actual.MatchesNative(value);
             bool P(string f,object? value)=>Is(SqlWriteEntity.Position,id,f,value);
-            return P("parent_id",null) && P("stage_src",null) && P("out_of_kp",false) &&
+            return P("parent_id",null) && P("stage_src",null) && P("out_of_kp",groupOnlyOutsideNull?null:(object)false) &&
                 P("system_id",identity.SystemId) && P("name",identity.Name.Value) && P("unit",identity.Unit.Value) &&
                 P("price",row.Sale.Price.Value) && P("purchase_price",row.Plan.Price.Value) &&
                 (row.Quantity is null || P("qty",row.Quantity.Value)) &&

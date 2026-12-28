@@ -903,6 +903,34 @@ public partial class EstimateView
         if(field=="price" && displayed is null)return false;
         bool Owner()=>EstimateGroupFifoOwnerCurrent(opening) && ReferenceEquals(financial,_scopedEstimateFinancial) &&
             FinancialBasisCurrent(financial,floor) && ReferenceEquals(document,_estimate);
+        // Like an unchanged physical editor, a whole unchanged, idle native
+        // group does not need a SQL ticket, silent journal row or Undo entry.
+        // Compare both the actual nullable FLOAT and logical formula key via
+        // the writer's own policy, not the common rounded display price.
+        bool NativeNoEffect()
+        {
+            if(numbers.Numbers.Count!=ids.Length)return false;
+            try
+            {
+                foreach(var id in ids)
+                {
+                    if(!numbers.Numbers.TryGetValue((id,field),out var cell) || !cell.GroupMaterialPriceOnly)return false;
+                    var desired=SqlPositionNumericPolicy.Prepare(cell.Field,cell.Value,cell.FormulaEvidence,input);
+                    if(!desired.Value.Equals(cell.Value) || !desired.Formula.Equals(cell.FormulaEvidence))return false;
+                }
+                return identity.Group(key.Name).SequenceEqual(ids.Order());
+            }
+            catch(Exception ex) when(ex is ArgumentException or InvalidDataException or OverflowException){return false;}
+        }
+        if(_scopedCellBurst is null && Owner() && ScopedEstimateReady(document) && NativeNoEffect() &&
+            CompanyEstimateGroupOpeningCurrent(opening) && Owner())
+        {
+            StartupTrace.LiveMark("live_ui_estimate_group_exact_no_effect");
+            // Retire the unchanged native textbox through its existing
+            // callback; no receipt or pending local write is manufactured.
+            try{onReserved?.Invoke();}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
+            return true;
+        }
         var burst=_scopedCellBurst??new ScopedCellBurst(document,floor,nonce,_sqlConnectionString,null){GroupLane=new("estimate",Owner){CompanyBasis=financial}};
         var promoted=burst.GroupLane is null?CompanyEstimateGroupPromotion(burst,financial,row):null;
         if(burst.GroupLane is null && promoted is null || !Owner())return false;

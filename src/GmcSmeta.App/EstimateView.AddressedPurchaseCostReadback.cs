@@ -351,6 +351,7 @@ public partial class EstimateView
                     !oldSeries.MatchesNoteNative(source.Tab.Original,p.Key,p.Value))))return Refused("note_scope");
             var values=new Dictionary<SqlWriteTarget,SqlWriteAppliedChange>();
             var planOperands=new Dictionary<long,SqlMaterialMarkupOriginal>();
+            var summaryFactSales=new HashSet<long>();
             if(financialPlanSeries)
             {
                 // All actual receipts were verified by the parent core reader.
@@ -361,15 +362,34 @@ public partial class EstimateView
                 foreach(var id in effectIds!)
                 {
                     token.ThrowIfCancellationRequested();
-                    if(!oldPlans!.TryGetValue(id,out var operand) ||
-                        !oldSeries!.Operands.TryGetValue(id,out var priorOperand) || !ReferenceEquals(operand,priorOperand) ||
-                        !actualOperands!.TryGetValue(id,out var actual) ||
-                        operand.ProcurementId is <=0 || operand.ProcurementId!=actual.ProcurementId ||
+                    if(!actualOperands!.TryGetValue(id,out var actual))return Refused("operand");
+                    // A billed Summary row has no private scalar/plan role.
+                    // A real retail group receipt may nevertheless use the
+                    // same owner's exact parent operand for display only.
+                    // Core has advanced that parent role and retained the
+                    // absent Summary role; never create a new scalar here.
+                    bool local=oldPlans!.TryGetValue(id,out var operand) &&
+                        oldSeries!.Operands.TryGetValue(id,out var priorOperand) && ReferenceEquals(operand,priorOperand);
+                    if(!local)
+                    {
+                        if(group is null || source.Summary is null || oldPlans.ContainsKey(id) ||
+                            oldSeries!.Operands.ContainsKey(id) || group.Native.Roots.Operands.ContainsKey(id) ||
+                            nonSaleRoots.Contains(id) ||
+                            !source.Readback.Writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand
+                                {IsCompanyMaterialGroupSparseReadback:true,Field:SqlPositionNumericField.SalePrice} writer &&
+                                writer.PositionIds.Contains(id)) ||
+                            source.Parent.FinancialRoots?.Operands.TryGetValue(id,out operand)!=true ||
+                            operand is not {ProcurementId:>0,Fact.Value:double} ||
+                            !group.Native.ParentRoots.Operands.TryGetValue(id,out var terminalParent) ||
+                            !ReferenceEquals(terminalParent,actual))return Refused("operand");
+                        summaryFactSales.Add(id);
+                    }
+                    if(operand is null || operand.ProcurementId is <=0 || operand.ProcurementId!=actual.ProcurementId ||
                         operand.ProcurementId is null && (before.IndependentCompanyQuantities?.Contains(id)!=true ||
                             source.Tab.Original.IndependentCompanyQuantities?.Contains(id)!=true ||
                             after.IndependentCompanyQuantities?.Contains(id)!=true) ||
                         !operand.Fact.Equals(actual.Fact) || operand.Fact.Value is not null &&
-                            (source.Materials is null || source.CrossTab || operand.ProcurementId is not >0 ||
+                            (source.Materials is null && !summaryFactSales.Contains(id) || source.CrossTab || operand.ProcurementId is not >0 ||
                              nonSaleRoots.Contains(id) || !values.ContainsKey(new(SqlWriteEntity.Position,id,"price"))) ||
                         !SqlPlainPositionRead.SameIdentity(operand.Plan.Identity,actual.Plan.Identity) ||
                         !SqlPlainPositionRead.SameIdentity(operand.Sale.Identity,actual.Sale.Identity) ||
@@ -788,6 +808,10 @@ public partial class EstimateView
             }
             if(source.Summary is {} summary)
             {
+                bool MatchesSummaryFact(CostSummaryRow row,long id,SqlWriteValue fact)=>summaryFactSales.Contains(id)
+                    ? row.Fact && row.FactPrice==Amount(fact) && fact.Value is double &&
+                        row.NativeCostValues is {SupplierKnown:true} costs && costs.MatchesBefore("cost_price",fact)
+                    : !row.Fact && row.FactPrice is null && fact.Value is null;
                 stage="summary_rows";
                 var old=summary.Original;
                 var changes=values.Values.Select(v=>new SqlWriteChange(v.Target,v.Before,v.After)).ToArray();
@@ -811,7 +835,8 @@ public partial class EstimateView
                     {
                         token.ThrowIfCancellationRequested();
                         var row=beforeRows[id];
-                        if(row is not {ProcurementIdentityKnown:true,Fact:false,FactPrice:null,Kids:false,Work:false} ||
+                        if(row is not {ProcurementIdentityKnown:true,Kids:false,Work:false} ||
+                            !MatchesSummaryFact(row,id,planOperands[id].Fact) ||
                             !MatchesRootDisplay(id,row.Qty,row.UPrice,row.Plan,terminal:false) ||
                             workChanges is not null && (row is not {NativeReadValues:not null,NativeCostValues:{SupplierKnown:true},NativeComponents:{Complete:true,Count:0}} ||
                                 workChanges[id].Any(d=>!row.MatchesNativeNumber(d.Target.Field,d.Before))))return Refused("before_row");
@@ -822,7 +847,7 @@ public partial class EstimateView
                 if(mixed is not null || group is not null)
                 {
                     if(nativeBefore is null || PrepareConfirmedSummaryNativeNumbers(baseline,nativeBefore,planOperands,
-                        actualOperands!,values,labelIds,token) is not {} actual)return Refused("selected_native_money_rows");
+                        actualOperands!,values,labelIds,token,summaryFactSales) is not {} actual)return Refused("selected_native_money_rows");
                     money=actual;
                 }
                 else if(workMoney)
@@ -847,12 +872,14 @@ public partial class EstimateView
                 else money=SqlServerCostSummary.PreparedMoneyRows(old.Data,ids,changes,confirmedReadback:ConfirmSummary);
                 if(!ids.SetEquals(money.Keys))return Refused("money_keys");
                 if(money.Any(p=>p.Value is not
-                    {ProcurementIdentityKnown:true,Fact:false,FactPrice:null,Kids:false,Work:false} ||
+                    {ProcurementIdentityKnown:true,Kids:false,Work:false} ||
                     (financialPlanSeries ? !planOperands.TryGetValue(p.Key,out var operand) ||
+                        !MatchesSummaryFact(p.Value,p.Key,actualOperands![p.Key].Fact) ||
                         p.Value.NativeProcurementId!=operand.ProcurementId || operand.Plan.Identity.SystemId!=p.Value.SystemId ||
                         (operand.Plan.Identity.Name.Value as string??"")!=p.Value.Name ||
                         (operand.Plan.Identity.Unit.Value as string??"")!=p.Value.Unit ||
                         !MatchesRootDisplay(p.Key,p.Value.Qty,p.Value.UPrice,p.Value.Plan,terminal:true) :
+                        p.Value.Fact || p.Value.FactPrice is not null ||
                         p.Value.NativeProcurementId is not null || p.Value.Supplier.Length!=0 ||
                         !before.AddressedPurchases!.TryGetValue(p.Key,out var proof) ||
                         !proof.MatchesDisplay(before,p.Key,p.Value.SystemId,p.Value.Name,p.Value.Unit) ||
@@ -895,7 +922,10 @@ public partial class EstimateView
                         if(old.Suppliers?.TryGetValue(id,out var witness)==true &&
                             ((operand.ProcurementId is null ? !witness.IsProcurementAbsent :
                                 witness.IsProcurementAbsent || witness.ProcurementId!=operand.ProcurementId) ||
-                                witness.NativeInvoiceFact.HasValue || witness.SystemId!=identity.SystemId ||
+                                (summaryFactSales.Contains(id) ?
+                                    !operand.Fact.MatchesNative(witness.NativeInvoiceFact) ||
+                                    !witness.MatchesPublishedRow(nativeBefore![id]) || !witness.MatchesPublishedRow(money[id]) :
+                                    witness.NativeInvoiceFact.HasValue) || witness.SystemId!=identity.SystemId ||
                                 witness.ObjectId!=identity.ObjectId || !identity.Name.Equals(SqlWriteValue.From(witness.PositionName)) ||
                                 !identity.Unit.Equals(SqlWriteValue.From(witness.Unit)) ||
                                 !identity.Form.Equals(SqlWriteValue.From(witness.Form)) ||
@@ -968,7 +998,8 @@ public partial class EstimateView
                 supplierPublication:readback.Source.Materials!.SupplierPublication,
                 supplierMatches:readback.Source.Materials!.SupplierPublication is not null,
                 pricePreviewReadback:readback.Source.Materials!.PreviewClock,
-                identityReadback:readback.Source.Materials!.IdentityReadback);
+                identityReadback:readback.Source.Materials!.IdentityReadback,
+                preferAddressedGroupPatch:readback.Source.Readback.GroupSource is not null);
             if(current() && ReferenceEquals(material.Cursor,_scopedMaterialsCursor) &&
                 ReferenceEquals(material.Data,_materialsData) && _materialsRevision==loaded.Revision)
             {StartupTrace.Mark(readback.Source.Readback.GroupSource is not null?"materials_scoped_native_material_group_sparse":
