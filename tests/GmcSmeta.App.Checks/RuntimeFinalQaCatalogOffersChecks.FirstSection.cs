@@ -188,17 +188,28 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
             Need(peerStale&&peerBefore is not null&&peerAfter is null&&peerSession==Guid.Empty&&confirmation.IsVisible&&
                 Current()&&History().Length==0&&History(false).Length==0&&Read(cs,nonce,document:document,owner:owner).Journal==1,
                 "exact one independent peer during actual first-section approval required");
-            var bootstrap=SqlPositionFeedBootstrap.CaptureOwnedSchema32Async(cs,nonce,peerDocument,[peerPosition],SqlPositionFeedFields.SalePrice,default).GetAwaiter().GetResult();
-            var cell=SqlScopedNumericCell.FromProjection(bootstrap.NumericOriginals,default).Single();
-            Need(cell.PositionId==peerPosition&&cell.ContractId==peerDocument&&cell.Field==SqlPositionNumericField.SalePrice&&
-                cell.Identity.ObjectId==peerOwner&&cell.Identity.SystemId==peerSystem&&cell.Identity.ParentId is null&&
-                cell.Identity.StageSourceId is null&&cell.Identity.CatalogId.MatchesNative(2080L)&&cell.Value.MatchesNative(4230d)&&cell.FormulaEvidence.Value is null,
-                "selected donor is not the exact independent ordinary native literal sale cell");
-            peerSession=Guid.NewGuid();peerOperation=Guid.NewGuid();Need(peerSession!=session&&peerSession!=Guid.Empty,"distinct peer client required");
-            var command=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,peerOperation,peerSession,"4231",requireInEstimate:true);
+            // The generic legacy-shaped numeric bootstrap cannot admit this
+            // company-owned donor. Use the same exact company financial root
+            // snapshot + literal reservation as the current Estimate editor.
+            var capture=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                var graph=SqlFinancialGraphOriginal.Capture(conn,tx,peerDocument,nonce,estimateCells:true,token:ct);
+                return (Graph:graph,Series:SqlFinancialGraphCommand.FinancialRootSeries.CaptureNative(conn,tx,graph,ct));
+            },default).GetAwaiter().GetResult();
+            var basis=capture.Graph;var series=capture.Series;
             var expectedTarget=new SqlWriteTarget(SqlWriteEntity.Position,peerPosition,"price");
+            bool Native(string field,object? value)=>basis.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,peerPosition,field),out var actual)&&actual.MatchesNative(value);
+            var donor=peerBefore.Snapshot.Rows("positions").Single(row=>Id(row)==peerPosition);
+            Need(basis.Identity is {ContractId:peerDocument,ObjectId:peerOwner,CompanyId:2,Kind:"kp",Locked:false,StageOf:null,AgreementId:null,BaseContractId:null}&&
+                basis.Graph.OwnerId==peerDocument&&!basis.Graph.HasOtherContract&&basis.EstimateCells&&Num(donor,"catalog_item_id")==2080&&
+                Native("system_id",peerSystem)&&Native("parent_id",null)&&Native("stage_src",null)&&Native("price",4230d)&&
+                Native("purchase_price",2760d)&&Native("formulas","")&&SqlFinancialGraphCommand.SupportsCell(basis,peerPosition,"price")&&
+                series is not null&&series.CanReserve(basis,peerPosition,"price"),
+                "exact ordinary company donor financial root reservation unavailable");
+            peerSession=Guid.NewGuid();peerOperation=Guid.NewGuid();Need(peerSession!=session&&peerSession!=Guid.Empty,"distinct peer client required");
+            var command=series!.Prepare(basis,peerPosition,"price","4231",peerOperation,peerSession);
             Need(command.Intent.Changes.Any(c=>c.Target==expectedTarget&&c.Expected.MatchesNative(4230d)&&c.Desired.MatchesNative(peerNewPrice))&&
-                command.Intent.Changes.All(c=>c.Target.Entity==SqlWriteEntity.Position&&c.Target.Id==peerPosition),"unexpected peer mutation targets");
+                command.Intent.Changes.Where(c=>!c.Expected.Equals(c.Desired)).Select(c=>c.Target).SequenceEqual([expectedTarget]),"unexpected effective peer mutation targets");
             var prepared=SqlWriteExecutor.Prepare(command.Intent,command);var result=Task.Run(()=>SqlWriteExecutor.ExecutePrepared(cs,prepared)).GetAwaiter().GetResult();
             Need(SqlWriteReceipt.IsConfirmed(peerSession,command.Intent,result)&&!result.AlreadyRecorded,"peer changed offer not confirmed exactly once");
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
