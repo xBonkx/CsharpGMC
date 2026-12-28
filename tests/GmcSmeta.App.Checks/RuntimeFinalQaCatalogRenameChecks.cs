@@ -22,24 +22,29 @@ internal static class RuntimeFinalQaCatalogRenameChecks
 
     internal static int Run(string manifestPath)
     {
-        const string server="WIN-PJILKU9M5U1";
         var evidenceRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "GMC_S01_Dot_20261225");
         var fixedManifest=Path.Combine(evidenceRoot,"finalQACatalogRenameB-target.json");
-        bool fixedTarget=Path.GetFullPath(manifestPath)==fixedManifest;
-        var database=fixedTarget?"GmcSmetaPilot_Test_Dot_FinalQA_CatalogRename_20261227B":"GmcSmetaPilot_Test_Dot_FinalQA_CatalogRename_20261227A";
-        var deployment=fixedTarget?"f4325d6599274cfb85418adab6dcbc97":"61d80f3c7640400fa06e4de610b1429c";
-        var databaseGuid=Guid.Parse(fixedTarget?"8ece8e1e-b50c-4f04-a532-a3943771aa84":"09fb7e01-45af-48d1-a32a-c7fed044ac58");
-        var epoch=Guid.Parse(fixedTarget?"4b2082d9-cc0a-46c5-ada1-b3aa0230d02c":"95dffb78-7b01-496c-b583-7afdc61ab1aa");
-        var exactManifest=fixedTarget?fixedManifest:Path.Combine(evidenceRoot,"finalQACatalogRenameA-target.json");
-        var exactInstall=Path.Combine(evidenceRoot,fixedTarget?"finalQACatalogRenameB-install":"finalQACatalogRenameA-install");
-        var marker=Path.Combine(evidenceRoot,fixedTarget?"finalQACatalogRenameB-attempt.json":"finalQACatalogRenameA-attempt.json");
+        // Fresh, separately restored test copy on the present coordinator laptop.
+        // The installer proved 40 original tables and the enabled rename ranges.
+        const string freshRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812b-catalog-rename-qa";
+        var freshManifest=Path.Combine(freshRoot,"approved-target.json");
+        bool freshTarget=Path.GetFullPath(manifestPath)==freshManifest;
+        bool fixedTarget=Path.GetFullPath(manifestPath)==fixedManifest || freshTarget;
+        var server=freshTarget?"WIN-03810OJ4GLM":"WIN-PJILKU9M5U1";
+        var database=freshTarget?"GmcSmetaPilot_TxMeasure_20261228CatalogRenameC":fixedTarget?"GmcSmetaPilot_Test_Dot_FinalQA_CatalogRename_20261227B":"GmcSmetaPilot_Test_Dot_FinalQA_CatalogRename_20261227A";
+        var deployment=freshTarget?"98e178fe55e44a43b54712701800bf21":fixedTarget?"f4325d6599274cfb85418adab6dcbc97":"61d80f3c7640400fa06e4de610b1429c";
+        var databaseGuid=Guid.Parse(freshTarget?"a5d9d31d-6e6e-4e2c-933b-758652a6f67b":fixedTarget?"8ece8e1e-b50c-4f04-a532-a3943771aa84":"09fb7e01-45af-48d1-a32a-c7fed044ac58");
+        var epoch=Guid.Parse(freshTarget?"26d795fe-1464-4c74-a49b-f04a3420257d":fixedTarget?"4b2082d9-cc0a-46c5-ada1-b3aa0230d02c":"95dffb78-7b01-496c-b583-7afdc61ab1aa");
+        var exactManifest=freshTarget?freshManifest:fixedTarget?fixedManifest:Path.Combine(evidenceRoot,"finalQACatalogRenameA-target.json");
+        var exactInstall=freshTarget?freshRoot:Path.Combine(evidenceRoot,fixedTarget?"finalQACatalogRenameB-install":"finalQACatalogRenameA-install");
+        var marker=freshTarget?Path.Combine(freshRoot,"catalog-rename-attempt.json"):Path.Combine(evidenceRoot,fixedTarget?"finalQACatalogRenameB-attempt.json":"finalQACatalogRenameA-attempt.json");
         try
         {
             Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1" &&
                 Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
                 Path.GetFullPath(manifestPath)==exactManifest && Environment.MachineName==server &&
-                !File.Exists(marker),"exact fresh CatalogRenameA / isolated desktop / unused receipt attempt required");
+                !File.Exists(marker),"exact fresh CatalogRename test copy / isolated desktop / unused receipt attempt required");
             using var manifest=System.Text.Json.JsonDocument.Parse(File.ReadAllText(exactManifest));
             var targetInfo=manifest.RootElement;
             string Read(System.Text.Json.JsonElement json,string name)=>json.GetProperty(name).GetString()??"";
