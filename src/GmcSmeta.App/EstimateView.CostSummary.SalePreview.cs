@@ -21,7 +21,8 @@ public partial class EstimateView
         {
             var previous=own.Reservations.Where(r=>r.Key==selector).ToArray();
             var latestWork=previous.LastOrDefault(r=>r.Field==rate);
-            if(latestWork is not null && SerialWorkCohort(burst,previous,selector,row.MemberIds,row,rate) &&
+            if(latestWork is not null && (SerialWorkCohort(burst,previous,selector,row.MemberIds,row,rate) ||
+                TentativeCompleteSystemWorkCohort(burst,previous,selector,row.MemberIds,row,rate)) &&
                 ReferenceEquals(latestWork.Originals,_scopedSummaryNumbers))
                 return CostGroupMaterialEditorLiteral(rate,latestWork.Input);
         }

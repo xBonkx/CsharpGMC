@@ -33,9 +33,11 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
     private const string InterleaveCostDatabase="GmcSmetaPilot_Test_Dot_GroupWorkInterleaveCost_20261229A";
     private const string InterleaveSellDatabase="GmcSmetaPilot_Test_Dot_GroupWorkInterleaveSell_20261229A";
     private const string InterleaveMode="GMC_INPUT_SUMMARY_GROUP_WORK_INTERLEAVE";
+    private const string UnpreparedFlag="GMC_INPUT_SUMMARY_GROUP_WORK_UNPREPARED";
+    private const string UnpreparedDatabase="GmcSmetaPilot_Test_Dot_GroupWorkUnpreparedCost_20261229A";
     private const string RepeatManifest="GMC_INPUT_SUMMARY_GROUP_WORK_REPEAT_MANIFEST";
     private sealed record RepeatTarget(string Database,Guid DatabaseGuid,string Deployment,Guid Epoch,string Marker);
-    private static RepeatTarget PinRepeat(string connection,int document,string interleave)
+    private static RepeatTarget PinRepeat(string connection,int document,string interleave,bool unprepared)
     {
         string Env(string key)=>Environment.GetEnvironmentVariable(key)??"";
         var builder=new SqlConnectionStringBuilder(connection);
@@ -49,9 +51,10 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
             "GMC_INPUT_SUMMARY_GROUP_WORK_REPEAT",RepeatManifest
         };
         if(interleave.Length!=0)allowed.Add(InterleaveMode);
+        if(unprepared)allowed.Add(UnpreparedFlag);
         var guid=Guid.Parse(Read("DatabaseGuid"));var epoch=Guid.Parse(Read("Epoch"));var deployment=Read("Deployment");
         var database=Read("Database");
-        bool exactDatabase=interleave switch
+        bool exactDatabase=unprepared?interleave=="cost-sell-cost"&&database==UnpreparedDatabase&&builder.DataSource=="localhost":interleave switch
         {
             "cost-sell-cost"=>database==InterleaveCostDatabase && builder.DataSource=="localhost",
             "sell-cost-sell"=>database==InterleaveSellDatabase && builder.DataSource=="localhost",
@@ -105,14 +108,35 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
         });count=rows;return hash;
     }
 
+    // The test observes the actual dispatcher-owned reservations, not test
+    // substitutes for prepared writers. Both native fixtures use this oracle.
+    internal static void AssertLocalWorkPrefix(EstimateView page,(string Field,string Input)[] expected,int count)
+    {
+        var burst=Member(page,"_scopedCellBurst");var lane=Member(burst,"SummaryGroupLane");
+        var reservations=((System.Collections.IEnumerable?)Member(lane,"Reservations"))?.Cast<object>().ToArray()??[];
+        var accepted=((System.Collections.IEnumerable?)Member(burst,"Accepted"))?.Cast<object>().ToArray()??[];
+        var pending=Member(burst,"Pending") as System.Collections.IEnumerable;
+        var opening=Member(reservations.FirstOrDefault(),"WorkOpening");
+        Need(reservations.Length==count&&accepted.Length==0&&opening is not null&&
+            Member(burst,"Preparation") is Task {IsCompleted:false}&&pending is not null&&
+            pending.Cast<object>().Count()==expected.Take(count).Select(x=>x.Field).Distinct().Count()&&
+            reservations.Select((r,i)=>ReferenceEquals(Member(r,"WorkOpening"),opening)&&
+                Member(r,"Prepared") is null&&Member(r,"FullMembership") is null&&
+                Equals(Member(r,"Field"),expected[i].Field)&&Equals(Member(r,"Input"),expected[i].Input)).All(x=>x),
+            "actual no-pump local reservation prefix differs; no prepared/ACKed ticket may exist");
+        Console.WriteLine($"GROUP_LOCAL_PREFIX reservations={count} accepted={accepted.Length} prepared=0 pending={pending!.Cast<object>().Count()} witness=true");
+    }
+
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
         bool tabs=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_WORK_TABS")=="1";
         bool repeat=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_WORK_REPEAT")=="1";
         var interleaveMode=Environment.GetEnvironmentVariable(InterleaveMode)??"";
-        bool interleave=interleaveMode is "cost-sell-cost" or "sell-cost-sell";
-        Need((interleaveMode.Length==0 || interleave && repeat) && (!repeat || !tabs),"exact repeat/interleave mode, and no held tab mix");
-        var repeatTarget=repeat?PinRepeat(connection,document,interleaveMode):null;
+        var unpreparedMode=Environment.GetEnvironmentVariable(UnpreparedFlag)??"";
+        bool interleave=interleaveMode is "cost-sell-cost" or "sell-cost-sell";bool unprepared=unpreparedMode=="1";
+        Need((interleaveMode.Length==0 || interleave && repeat) && (!repeat || !tabs) &&
+            (unpreparedMode.Length==0 || unprepared && interleaveMode=="cost-sell-cost"&&repeat),"exact repeat/interleave/unprepared mode, and no held tab mix");
+        var repeatTarget=repeat?PinRepeat(connection,document,interleaveMode,unprepared):null;
         var epoch=repeatTarget?.Epoch??(tabs?TabsEpoch:Epoch);
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_SAVE")=="1"&&
@@ -267,10 +291,11 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
                 actual.Qty==expected.Qty&&actual.MCost==expected.MCost&&actual.MSell==expected.MSell&&actual.ProcurementIdentityKnown==expected.ProcurementIdentityKnown&&
                 actual.NativeProcurementId==expected.NativeProcurementId)&&ExactPaint(prefix);
         Need(ExactPaint(0,report:true),"native initial display differs");
-        bool Gesture(Group g,string label,bool refuse=false)
+        bool Gesture(Group g,string label,bool refuse=false,string? pendingRaw=null)
         {
             var row=Header(g);var col=Column(refuse?g.Field=="work_cost"?"w_usell":"w_ucost":g.Column);
             var watch=Stopwatch.StartNew();var cell=ScopedEnterHarness.VisibleCell(grid,row,col);bool visible=cell is not null;
+            Need(!unprepared||visible,"no-pump group cell was not pre-mounted");
             if(cell is null){grid.ScrollIntoView(row,col);grid.UpdateLayout();cell=ScopedEnterHarness.VisibleCell(grid,row,col);}
             var scroll=watch.Elapsed.TotalMilliseconds;Need(cell is not null,"actual mounted group cell missing "+label);
             watch.Restart();GridEditingChecks.Click(cell!,1);
@@ -280,6 +305,13 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
             var typed=GridEditingChecks.TypeAtCell(cell!,input);
             var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
             bool opened=selected&&typed.Handled&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==input;
+            if(pendingRaw is not null)
+            {
+                var captured=S("_scopedSummaryInlineEdit");
+                Need(opened&&Equals(Member(captured,"NativeLiteral"),pendingRaw)&&Member(captured,"GroupRateRepeat") is true,
+                    "actual immediate repeated editor did not capture the latest unprepared raw literal");
+                Console.WriteLine($"GROUP_LOCAL_EDITOR field={g.Field} previous_literal={pendingRaw} focused={editor?.IsKeyboardFocusWithin}");
+            }
             var symbol=watch.Elapsed.TotalMilliseconds;int commits=0;bool canceled=false;double enter=0;
             void End(object? _,DataGridCellEditEndingEventArgs e)
             {if(ReferenceEquals(e.Row.Item,row)&&ReferenceEquals(e.Column,col)&&e.EditAction==DataGridEditAction.Commit){commits++;canceled|=e.Cancel;}}
@@ -386,6 +418,14 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
             Console.WriteLine($"GROUP_UI_TAB_ROUNDTRIP draft_discarded={draftOpened&&matOk} materials={matOk} back_materials={backMat} estimate={kpOk} back_estimate={backKp} exact_accepted=true");
             return draftOpened&&matOk&&backMat&&kpOk&&backKp;
         }
+        if(unprepared)
+        {
+            // Real WPF layout before the first Enter. The three gestures below
+            // must run on this one stack without any dispatcher pump or layout.
+            foreach(var step in steps.Take(2)){grid.ScrollIntoView(Header(step),Column(step.Column));grid.UpdateLayout();}
+            Need(steps.Take(2).All(g=>ScopedEnterHarness.VisibleCell(grid,Header(g),Column(g.Column)) is not null),
+                "both actual no-pump group cells must be mounted simultaneously");
+        }
         if(repeatTarget is not null)
         {
             // The real WPF/native baseline above is still pristine. Burn the
@@ -403,12 +443,19 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
                 using var hold=new SqlCommand("SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK,ROWLOCK,FORCESEEK) WHERE p.id=@id AND p.system_id=@system AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.work_cost IS NULL AND p.work_sell IS NULL;",conn,tx){CommandTimeout=5};
                 var idParam=hold.Parameters.Add("@id",SqlDbType.BigInt);hold.Parameters.Add("@system",SqlDbType.BigInt).Value=Groups[0].System;
                 foreach(var id in Groups[0].Ids){idParam.Value=id;Need(Convert.ToInt64(hold.ExecuteScalar())==id,"cannot hold complete exact physical A system");}
-                Need(Gesture(steps[0],"A") && (repeat || Gesture(steps[1],"B-immediate")),"group A/B actual editor refused");
+                if(unprepared)
+                {
+                    (string Field,string Input)[] local=steps.Select(g=>(g.Field,g.Desired.ToString(CultureInfo.InvariantCulture))).ToArray();
+                    Need(Gesture(steps[0],"A-local"),"local A refused");AssertLocalWorkPrefix(page,local,1);
+                    Need(Gesture(steps[1],"B-local-opposite"),"local B refused");AssertLocalWorkPrefix(page,local,2);
+                    Need(Gesture(steps[2],"C-local-repeat",pendingRaw:"7"),"local C refused");AssertLocalWorkPrefix(page,local,3);
+                }
+                else Need(Gesture(steps[0],"A") && (repeat || Gesture(steps[1],"B-immediate")),"group A/B actual editor refused");
                 using var inspect=new SqlCommand("SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id=@@SPID AND session_id<>@@SPID AND database_id=DB_ID()",conn,tx){CommandTimeout=2};
                 bool blocked=false;var clock=Stopwatch.StartNew();
                 Program.PumpUntil(()=>Unsafe()||(blocked=Convert.ToInt32(inspect.ExecuteScalar())>0)||clock.ElapsedMilliseconds>3000,"A actual native SQL lock wait");
                 Need(blocked&&!Unsafe(),"A was not actually waiting on held physical group "+State());
-                if(interleave)
+                if(interleave&&!unprepared)
                 {
                     // Both independent fields belong to the same complete
                     // native System. Wait for A and B's actual prepared tickets
@@ -436,7 +483,7 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
                     Need(PendingEditor(steps[0],"7")&&PendingEditor(steps[1],"9"),"pending field literal or Escape differs");
                     Need(Gesture(steps[2],"C-first-field-zero-before-ACK"),"repeated first field C refused");
                 }
-                else if(repeat)
+                else if(repeat&&!unprepared)
                 {
                     var first=steps[0];var col=Column(first.Column);var row=Header(first);
                     var cell=ScopedEnterHarness.VisibleCell(grid,row,col);
@@ -498,7 +545,7 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
                     Need(GridEditInteraction.EditingCellContent(grid) is null && Held().Length==1 &&
                         Read().Journal==0 && Gesture(steps[1],"same-A-9-before-ACK"),"repeated edit/escape disturbed A or B refused");
                 }
-                else Need(Gesture(Groups[2],"C-A-held")&&Gesture(Groups[0],"overlap-refused",true),"independent C or overlapping A control differs");
+                else if(!unprepared)Need(Gesture(Groups[2],"C-A-held")&&Gesture(Groups[0],"overlap-refused",true),"independent C or overlapping A control differs");
                 clock.Restart();Program.PumpUntil(()=>Unsafe()||Held().Length==n&&ExactPaint(n)||clock.ElapsedMilliseconds>3000,"all complete mounted group amounts before A release");
                 held=Held();
                 var interleaveReservations=((System.Collections.IEnumerable?)Member(Member(S("_scopedCellBurst"),"SummaryGroupLane"),"Reservations"))?.Cast<object>().ToArray()??[];
@@ -563,7 +610,7 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
             Console.WriteLine($"GROUP_UI_UNDO slot={i+1} preserved_prefix={i} native_exact=true mounted_exact=true");
         }
         Need(tabOk,"held group tab/draft scenario failed, native graph safely restored");
-        if(interleave){Console.WriteLine($"PASS REAL_GROUP_WORK_INTERLEAVE {interleaveMode} A7 B9 C0 pre-ACK, exact same-field predecessor, J6 own Undo including SQL NULL != zero, full native and mounted restored");return 0;}
+        if(interleave){Console.WriteLine($"PASS REAL_GROUP_WORK_INTERLEAVE {interleaveMode} unprepared={unprepared} A7 B9 C0 pre-ACK, exact same-field predecessor, J6 own Undo including SQL NULL != zero, full native and mounted restored");return 0;}
         if(repeat){Console.WriteLine("PASS REAL_GROUP_WORK_REPEAT pre-ACK A=7 editor+Escape then B=9, J4 including own Undo 9->7->NULL, pristine native graph + full mounted frame restored");return 0;}
         Console.WriteLine("PASS REAL_GROUP_WORK_BURST three independent actual WPF group entries before SQL ACK, all 6 real ordered group receipts and 24 raw physical changes, complete native graph + mounted original restored by own toolbar Undo; "+
             (tabs?"actual Materials/KP roundtrip and draft cancellation before ACK":"tab switch not exercised"));
