@@ -29,6 +29,11 @@ internal static class RuntimeInputBurstChecks
             RuntimePaletteWorktablePlanChecks.ValidateSelector();
             RuntimePaletteWorktablePlanChecks.ValidateParentJoinSelector();
             RuntimePaletteWorktablePlanChecks.ValidateOpeningSelector();
+            // New source-quantity standalone/reverse fixture is mutually exclusive,
+            // validated before any native connection or dispatch.
+            if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameSrcIdleReverseFlag) is not null ||
+                Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameSrcIdleReverseManifest) is not null)
+                RuntimePhysicalInputChecks.RequireSummarySameSrcIdleReverseTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
             // Dedicated reverse selector validates its exact pin and excludes
             // every other nonempty GMC_INPUT mode before any SQL/dispatch.
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySamePresentQtyReverseFlag) is not null ||
