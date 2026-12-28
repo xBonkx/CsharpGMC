@@ -201,14 +201,15 @@ internal sealed partial class SqlFinancialGraphCommand
     private static bool OwnPage(SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor currentCursor,
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,IReadOnlyList<SqlWriteReceipt>? window=null,IReadOnlyList<SqlWriteReceipt>? materialNotes=null,IReadOnlyList<SqlWriteReceipt>? identityTexts=null,
         bool sameRootIdentityPair=false,IReadOnlyList<SqlWriteReceipt>? estimateColors=null,
-        IReadOnlyList<(SqlPurchasePriceKeyCommand Command,SqlWriteReceipt Receipt)>? materialGroups=null)=>
+        IReadOnlyList<(SqlPurchasePriceKeyCommand Command,SqlWriteReceipt Receipt)>? materialGroups=null,
+        (SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)? identityLabelGroup=null)=>
         currentCursor.Version==page.Cursor.Version && currentCursor.IsCompletedContinuationOf(page.Cursor) &&
         page.ProvesCellWrites(floor,window??writes.Select(w=>w.Receipt).ToArray(),exactFifo:true,
             ownedQtyMaps:writes.Where(w=>w.Command.addressedFinancialRoot?.Field=="qty")
                 .Select(w=>new SqlWriteTarget(SqlWriteEntity.Position,w.Command.addressedFinancialRoot!.Position,"formulas")).ToHashSet(),
             ownedRateFormulaReceipts:writes.Where(w=>w.Command.OwnsFinancialRateKey).Select(w=>(w.Command.Intent,w.Receipt)).ToArray(),
             ownedMaterialNoteReceipts:materialNotes,ownedIdentityTextReceipts:identityTexts,sameRootIdentityPair:sameRootIdentityPair,
-            ownedEstimateColorReceipts:estimateColors,ownedMaterialGroupReceipts:materialGroups);
+            ownedEstimateColorReceipts:estimateColors,ownedMaterialGroupReceipts:materialGroups,ownedIdentityLabelGroup:identityLabelGroup);
 
     internal static SqlFinancialGraphOriginal? AfterOwnFinancialRootSeries(SqlFinancialGraphOriginal displayed,
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
@@ -636,8 +637,11 @@ internal sealed partial class SqlFinancialGraphCommand
         Func<SqlLinkedFinancialGraph.Snapshot,bool> termsCurrent,Func<IReadOnlyList<(long Position,long? Procurement)>,bool> currentRoots,
         SqlFinancialGraphOriginal? parentOriginal=null,FinancialRootSeries? parentSeries=null,bool allowNumbers=false)
     {
+        var groupIds=window.Count==1 && displayed.EstimateCells && window[0].Adapter is SqlEstimateIdentityCommand group
+            ?group.CompanyFinancialGroupLabelIds(source):null;
+        int selectedCount=groupIds?.Count??window.Count;
         if(session==Guid.Empty || window.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
-            actualRows.Count!=window.Count || operands.Count!=window.Count || displayed.Identity!=source.Owner ||
+            actualRows.Count!=selectedCount || operands.Count!=selectedCount || displayed.Identity!=source.Owner ||
             displayed.FixtureNonce!=source.Nonce || !source.EstimateCells || !IsIndependentCompanyQuantityOwner(displayed.Identity) ||
             displayed.SummaryLink is not null || displayed.Graph.HasOtherContract ||
             floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch || (parentOriginal is null)!=(parentSeries is null))return null;
@@ -648,7 +652,13 @@ internal sealed partial class SqlFinancialGraphCommand
         foreach(var (adapter,receipt) in window)
         {
             if(!operations.Add(receipt.OperationId))return null;
-            if(adapter is SqlEstimateIdentityCommand command &&
+            if(groupIds is not null && adapter is SqlEstimateIdentityCommand groupCommand)
+            {
+                if(!groupCommand.MatchesCompanyFinancialGroupLabelReceipt(receipt,session) ||
+                    groupIds.Any(id=>!ids.Add(id) || !series.MatchesIdentityOriginal(displayed,source,id,receipt.Changes[0].Target.Field)))return null;
+                writes.Add((groupCommand,receipt));
+            }
+            else if(adapter is SqlEstimateIdentityCommand command &&
                 receipt.Changes is [{Target:{Entity:SqlWriteEntity.Position,Field:"name" or "unit"}} delta] &&
                 !delta.Before.Equals(delta.After) && ids.Add(delta.Target.Id) &&
                 series.MatchesIdentityOriginal(displayed,source,delta.Target.Id,delta.Target.Field) &&
@@ -659,9 +669,11 @@ internal sealed partial class SqlFinancialGraphCommand
             {numbers.Add((number,receipt));numericIds.Add(scalar.Target.Id);}
             else return null;
         }
-        var labelIds=writes.Select(w=>w.Receipt.Changes[0].Target.Id).ToArray();
-        if(writes.Count==0 || !OwnPage(floor,page,cursor,numbers,window.Select(w=>w.Receipt).ToArray(),
-                identityTexts:writes.Select(w=>w.Receipt).ToArray()) ||
+        var labelIds=groupIds?.ToArray()??writes.Select(w=>w.Receipt.Changes[0].Target.Id).ToArray();
+        if(writes.Count==0 || !ids.SetEquals(actualRows.Keys) || !ids.SetEquals(operands.Keys) ||
+            !OwnPage(floor,page,cursor,numbers,window.Select(w=>w.Receipt).ToArray(),
+                identityTexts:groupIds is null?writes.Select(w=>w.Receipt).ToArray():null,
+                identityLabelGroup:groupIds is null?null:writes.Single()) ||
             source.AfterOwnFinancialRootLabels(writes,labelIds.Where(actualRows.ContainsKey).ToDictionary(id=>id,id=>actualRows[id]),session)
                 is not {} labelIdentity)return null;
         var identity=labelIdentity;
@@ -677,11 +689,11 @@ internal sealed partial class SqlFinancialGraphCommand
         }
         var graph=numericGraph;
         foreach(var (_,receipt) in writes)
-        {
-            var delta=receipt.Changes[0];
-            if(!graph.Cells.TryGetValue(delta.Target,out var before) || !before.Equals(delta.Before))return null;
-            graph=graph.ProjectCell(new(delta.Target,delta.Before,delta.After));
-        }
+            foreach(var delta in receipt.Changes)
+            {
+                if(!graph.Cells.TryGetValue(delta.Target,out var before) || !before.Equals(delta.Before))return null;
+                if(!delta.Before.Equals(delta.After))graph=graph.ProjectCell(new(delta.Target,delta.Before,delta.After));
+            }
 
         // The numeric chain's actual terminal is preserved first, and
         // only disjoint label edges are added. Never split the own page.
@@ -732,7 +744,9 @@ internal sealed partial class SqlFinancialGraphCommand
         try
         {
             return AfterOwnFinancialRootIdentityLabels(displayed,series,source,window,actualRows,operands,session,floor,page,cursor,
-                (identity,writes,terminal)=>SqlEstimateIdentityCommand.VerifyRootTextBatch(conn,tx,identity,writes,token,terminal),
+                (identity,writes,terminal)=>writes is [var group] && group.Command.CompanyFinancialGroupLabelIds(source) is not null
+                    ?group.Command.VerifyCompanyFinancialGroupLabelReceipt(conn,tx,identity,group.Receipt,token)
+                    :SqlEstimateIdentityCommand.VerifyRootTextBatch(conn,tx,identity,writes,token,terminal),
                 graph=>CurrentFinancialRootTerms(conn,tx,graph,token),
                 roots=>RequireCurrentFinancialRootRanges(conn,tx,displayed,operands,roots,token),parentOriginal,parentSeries,allowNumbers);
         }

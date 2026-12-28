@@ -77,7 +77,7 @@ public partial class EstimateView
         CostSummaryData data,IReadOnlyDictionary<long,CostSummaryRow> originals,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> prior,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> actual,
         IReadOnlyDictionary<SqlWriteTarget,SqlWriteAppliedChange> changes,IReadOnlySet<long> labelIds,CancellationToken token,
-        IReadOnlySet<long>? groupFactSales=null)
+        IReadOnlySet<long>? groupFactSales=null,bool companySystemWork=false)
     {
         var result=new Dictionary<long,CostSummaryRow>(originals.Count);
         var values=changes.Values.ToLookup(d=>d.Target.Id);
@@ -86,16 +86,17 @@ public partial class EstimateView
             token.ThrowIfCancellationRequested();
             if(labelIds.Contains(id) || !prior.TryGetValue(id,out var before) ||
                 !actual.TryGetValue(id,out var after) || !values.Contains(id) ||
-                old is not {Work:false,Kids:false,ComponentCost:0m,ProcurementIdentityKnown:true,
+                old is not {Kids:false,ComponentCost:0m,ProcurementIdentityKnown:true,
                     NativeReadValues:{} sale,NativeCostValues:{SupplierKnown:true} costs,NativeComponents:{Complete:true,Count:0}} ||
+                !companySystemWork && old.Work || companySystemWork && values[id].Any(d=>!IsFinancialPlanningField(d.Target.Field)) ||
                 before is not {Quantity:{} qty,WorkCost:{} workCost,WorkSell:{} workSell} ||
                 after is not {Quantity:{} newQty,WorkCost:{} newCost,WorkSell:{} newSell} ||
-                // Only the separately proved retail group may retain invoice
-                // fact. It is not a plan/quantity/SMR or scalar admission.
-                (groupFactSales?.Contains(id)==true ?
+                // Only the separately proved retail or independent System
+                // work group may retain invoice fact; never a plan grant.
+                (groupFactSales?.Contains(id)==true || companySystemWork && before.Fact.Value is not null ?
                     before.Fact.Value is not double fact || !double.IsFinite(fact) || !before.Fact.Equals(after.Fact) ||
                     before.ProcurementId is not >0 || !old.Fact || old.FactPrice!=Money.FromDouble(fact) ||
-                    values[id].Any(d=>d.Target.Field!="price") :
+                    !companySystemWork && values[id].Any(d=>d.Target.Field!="price") :
                     old.Fact || old.FactPrice is not null || before.Fact.Value is not null || after.Fact.Value is not null) ||
                 old.NativeProcurementId!=before.ProcurementId || before.ProcurementId!=after.ProcurementId ||
                 !sale.MatchesSaleBefore("qty",qty) || !sale.MatchesSaleBefore("price",before.Sale.Price) ||

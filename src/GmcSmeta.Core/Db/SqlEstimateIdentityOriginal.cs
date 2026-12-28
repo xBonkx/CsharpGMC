@@ -186,16 +186,21 @@ internal sealed class SqlEstimateIdentityOriginal
         IReadOnlyList<(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)> writes,
         IReadOnlyDictionary<long,Row> actual,Guid session)
     {
-        if(writes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || actual.Count!=writes.Count)return null;
-        var rows=new List<Row>(writes.Count);var ids=new HashSet<long>();
+        if(writes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || actual.Count<1 ||
+            actual.Count>SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers)return null;
+        var rows=new List<Row>(actual.Count);var ids=new HashSet<long>();
         foreach(var (command,receipt) in writes)
         {
-            if(command.CompanyFinancialRootTextAfter(this,receipt,session) is not {} expected ||
-                !ids.Add(expected.Id) || !actual.TryGetValue(expected.Id,out var row) || row!=expected ||
-                !OwnCompanyLeaf(Nonce,Owner,row) || row is not {SourceOwner:null,Manual.Value:null} || Summary(row))return null;
-            rows.Add(row);
+            if(command.CompanyFinancialLabelsAfter(this,receipt,session) is not {} expected ||
+                expected.Count!=1 && writes.Count!=1)return null;
+            foreach(var next in expected)
+            {
+                if(!ids.Add(next.Id) || !actual.TryGetValue(next.Id,out var row) || row!=next ||
+                    !OwnCompanyLeaf(Nonce,Owner,row) || row is not {SourceOwner:null,Manual.Value:null} || Summary(row))return null;
+                rows.Add(row);
+            }
         }
-        return new(this,rows);
+        return rows.Count==actual.Count?new(this,rows):null;
     }
 
     // The addressed linked sale verifier has already proved the exact native

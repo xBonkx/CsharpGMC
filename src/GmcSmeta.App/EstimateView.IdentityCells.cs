@@ -38,6 +38,20 @@ public partial class EstimateView
             (!row.IsGroup || field is ("name" or "unit") && original.Group(row.GroupKey).SequenceEqual(ids.Order()));
     }
 
+    // Called after CanEditIdentityCell proved the complete original group.
+    // Even direct typing of its existing raw label is not a request to create
+    // a journal/Undo entry. Similar normalized names are not equal raw labels.
+    private static bool ExactUnchangedEstimateGroupLabel(SqlEstimateIdentityOriginal original,
+        IReadOnlyList<long> ids,string field,string input)
+    {
+        if(ids.Count<2 || field is not ("name" or "unit") ||
+            SqlServerDatabase.ValidateCellInput(field,input,out _,out var trimmed,out _) is not null)return false;
+        return ids.All(id=>original.Rows.TryGetValue(id,out var native) &&
+            (field=="name"?native.Name:native.Unit).Value is (null or string) &&
+            ((field=="name"?native.Name:native.Unit).Value as string??"")==trimmed &&
+            Catalog.Key(native.Name.Value as string,native.Unit.Value as string).Length<=600);
+    }
+
     private static bool HasManualAreaPrefix(ScopedCellBurst burst) =>
         burst.Accepted.FirstOrDefault()?.Command.Adapter is SqlEstimateIdentityCommand {IsOrdinaryManualArea:true};
 

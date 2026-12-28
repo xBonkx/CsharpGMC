@@ -154,6 +154,7 @@ public partial class EstimateView
             confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) :
                 isolatedFirstSupplier ?? isolatedMaterialsScalar;
         var pending = pendingReadback?.Command;
+        var capturedGroupLabel=CaptureEstimateGroupLabelRead(displayedFinancial,requiredDisplayed,displayedIdentity);
         (SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)? paletteWrite=null;
         if(pendingReadback is { Command.Adapter:SqlSchema32NoteCommand {IsIndependentEstimatePalette:true} pendingPalette } palettePending)
             paletteWrite=(pendingPalette,palettePending.Receipt);
@@ -284,10 +285,12 @@ public partial class EstimateView
                 requiredDisplayed.IsCompletedContinuationOf(recoveryBasis);
             var checkOrdinaryWork=capturedOrdinaryWork is not null && requiredDisplayed is not null &&
                 requiredDisplayed.IsCompletedContinuationOf(recoveryBasis);
+            var checkGroupLabel=capturedGroupLabel is not null && probeKinds is not null && requiredDisplayed is not null &&
+                requiredDisplayed.IsCompletedContinuationOf(recoveryBasis);
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                displayed: mayReuse || checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWork ? null : recoveryBasis,
-                probeCursor: checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWork ? requiredDisplayed : mayReuse ? probeCursor : null,
-                probeKinds: checkOrdinaryWork ? capturedOrdinaryWork!.Kinds : checkWorkHistory ? capturedWorkHistory!.Kinds : checkMarkup ? markupReadbackKinds : mayReuse || checkCells ? probeKinds : null,
+                displayed: mayReuse || checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWork || checkGroupLabel ? null : recoveryBasis,
+                probeCursor: checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWork || checkGroupLabel ? requiredDisplayed : mayReuse ? probeCursor : null,
+                probeKinds: checkOrdinaryWork ? capturedOrdinaryWork!.Kinds : checkWorkHistory ? capturedWorkHistory!.Kinds : checkMarkup ? markupReadbackKinds : mayReuse || checkCells || checkGroupLabel ? probeKinds : null,
                 retainedDisplayed: requiredDisplayed,
                 canReuseWindow: mayReuse && displayedFinancial is {} foreignPriceBasis &&
                     ReferenceEquals(foreignPriceBasis.Cursor,requiredDisplayed) && foreignPriceBasis.Original.FixtureNonce==nonce &&
@@ -430,6 +433,18 @@ public partial class EstimateView
             OwnFinancialRootRead? financialRootRead=null;
             OwnFinancialRootLabelRead? financialLabelRead=null;
             OwnLinkedSaleRead? linkedSaleRead=null;
+            if(document is null && checkGroupLabel && capturedGroupLabel is {} groupLabel && requiredDisplayed is {} groupLabelFloor &&
+                !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=groupLabelFloor.Version && enabled.SetEquals(probeKinds!) &&
+                enabled.Contains(groupLabel.Command.Kind) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) && checkpoint.Window is {} groupLabelPage)
+            {
+                if(traceRequiredNative)StartupTrace.Mark("p0_native_estimate_group_label_start");
+                if(ReadEstimateGroupLabel(conn,tx,nonce,_contractId,groupLabelFloor,groupLabelPage,cursor,groupLabel,literalSession,ct) is {} selected)
+                {
+                    companySparse=selected.Sparse;document=companySparse.Document;metadata=companySparse.Metadata;sparseCells=selected.Cells;
+                    StartupTrace.Mark("p0_native_estimate_group_label_exact");
+                }
+                else if(traceRequiredNative)StartupTrace.Mark("p0_native_estimate_group_label_refused");
+            }
             if(document is null && checkWorkHistory && capturedWorkHistory is {} history &&
                 !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=history.Parent.Cursor.Version &&
                 enabled.SetEquals(history.Kinds) && checkpoint.Window is {} historyPage)
@@ -2071,12 +2086,13 @@ public partial class EstimateView
             var headerHistory = visibleHeaderHistory ? CaptureHeaderTotalsHistoryOwner(undo, previous, prepared) :
                 visibleModeHistory ? CaptureSmrModeHistoryOwner(undo,previous,prepared) : null;
             var modeDisplay=visibleModeHistory && _estimate is {} modeSource ? CaptureSafeSmrModeDisplay(modeSource,prepared) : null;
+            var materialsHistory = CaptureMaterialsHistoryPreview(undo, previous, prepared);
             if ((visibleHeaderHistory || visibleModeHistory) && headerHistory is null)
                 throw new SqlWriteDependencyException("Контекст истории итогов изменился.");
             await SubmitScopedEstimateAsync(prepared, undo ? "Отмена" : "Повтор",
                 prepared.Intent.Changes[0].Target.Field, prepared.Intent.Changes[0].Desired.Value?.ToString() ?? "", undo ? -1 : 1,
                 ownerBeforeAdmission: numericOwner ?? identityOwner, headerHistory: headerHistory,
-                cellOutcome:modeDisplay?.Complete,displayAccepted:modeDisplay?.Begin);
+                cellOutcome:modeDisplay?.Complete ?? materialsHistory?.Complete,displayAccepted:modeDisplay?.Begin ?? materialsHistory?.Begin);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
         finally { UpdateUndoButtons(); }

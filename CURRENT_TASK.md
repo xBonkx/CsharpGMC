@@ -75,3 +75,5 @@
 - Следом: exact ordinary pure command and accepted FIFO cold kickoff, fixed Materials correct footer oracle, addressed verifier capture before owned startup and fresh exact route. Further opening logical reads only with relevant multi-client/tempdb evidence; no blind new broad query.
 - [Отчёт и доказательства](docs/CHANGELOG.md), [аудит SQL и ввода](docs/S1_INPUT_BURST.md), [приёмка](docs/S1_ACCEPT_A1000.md), [принято](docs/S1_COMPLETED.md), [передача по шагам](docs/S1_HANDOFF.md).
 - [Предыдущие подробности CURRENT_TASK](https://github.com/xBonkx/CsharpGMC/blob/61ff28938bafac040b672c47248c8a382fd8b98f/CURRENT_TASK.md).
+
+- 28.12 16:25 — pass38 exact selected group name/unit КП and complete System WorkCost/Sell Сводная + true Same singleton labels; ordinary Materials own Qty/retail/plan instant-history preview. Live speed separately; 13/28 remains. Group-label DML and mixed next input/Undo other tabs next.

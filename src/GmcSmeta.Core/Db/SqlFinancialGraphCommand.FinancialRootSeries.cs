@@ -639,19 +639,23 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             if(!ReferenceEquals(basis,original) || terminal.Identity!=basis.Identity || terminal.FixtureNonce!=basis.FixtureNonce ||
                 terminal.EstimateCells!=basis.EstimateCells || terminal.SummaryLink is not null ||
-                !ReferenceEquals(terminal.IndependentCompanyQuantities,basis.IndependentCompanyQuantities) ||
-                writes.Count!=changed.Count)return null;
-            var next=roots;
+                !ReferenceEquals(terminal.IndependentCompanyQuantities,basis.IndependentCompanyQuantities))return null;
+            var next=roots;var selected=new HashSet<long>();
             foreach(var (command,receipt) in writes)
             {
-                if(receipt.Changes is not [var delta] || !roots.TryGetValue(delta.Target.Id,out var prior) ||
-                    !MatchesIdentityOriginal(original,source,delta.Target.Id,delta.Target.Field) ||
-                    !MatchesIdentityCommandRole(original,delta.Target.Id,command) ||
-                    command.CompanyFinancialRootTextAfter(source,receipt,session) is not {} after ||
-                    !MatchesFinancialRootIdentityLabelOperand(source,observed,terminal,this,after,changed,requireWorkPrice:prior.Row.WorkPrice is not null))return null;
-                next=next.SetItem(after.Id,prior with {Row=changed[after.Id]});
+                if(command.CompanyFinancialLabelsAfter(source,receipt,session) is not {} after ||
+                    after.Count!=1 && writes.Count!=1)return null;
+                var field=receipt.Changes[0].Target.Field; // typed label receipt owns one field
+                foreach(var row in after)
+                {
+                    if(!selected.Add(row.Id) || !roots.TryGetValue(row.Id,out var prior) ||
+                        !MatchesIdentityOriginal(original,source,row.Id,field) ||
+                        after.Count==1 && !MatchesIdentityCommandRole(original,row.Id,command) ||
+                        !MatchesFinancialRootIdentityLabelOperand(source,observed,terminal,this,row,changed,requireWorkPrice:prior.Row.WorkPrice is not null))return null;
+                    next=next.SetItem(row.Id,prior with {Row=changed[row.Id]});
+                }
             }
-            return new(terminal,next);
+            return selected.Count==changed.Count?new(terminal,next):null;
         }
 
         // Group receipts are still the actual atomic writer's receipts.
@@ -660,7 +664,7 @@ internal sealed partial class SqlFinancialGraphCommand
         internal FinancialRootSeries? AdvanceOwnMaterialGroups(SqlFinancialGraphOriginal original,SqlFinancialGraphOriginal terminal,
             IReadOnlyDictionary<long,(SqlWriteAppliedChange Rate,SqlWriteAppliedChange Map)> effects,
             IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> changed,Action<string>? refusal=null,
-            IReadOnlySet<long>? groupOnlyMissingRoles=null)
+            IReadOnlySet<long>? groupOnlyMissingRoles=null,bool systemWork=false)
         {
             FinancialRootSeries? Refused(string stage){refusal?.Invoke(stage);return null;}
             if(!ReferenceEquals(basis,original) || terminal.Identity!=basis.Identity || terminal.FixtureNonce!=basis.FixtureNonce ||
@@ -671,6 +675,8 @@ internal sealed partial class SqlFinancialGraphCommand
             foreach(var (id,delta) in effects)
             {
                 bool sale=delta.Rate.Target.Field=="price";
+                if(systemWork && (!AddressedFinancialRoot.IsWorkField(delta.Rate.Target.Field) || !delta.Map.Before.Equals(delta.Map.After)))
+                    return Refused("root_work_effect");
                 if(!changed.TryGetValue(id,out var actual))return Refused("root_role_missing");
                 // The caller has separately verified the group-only native
                 // authority (or the retained exact parent fact-sale role).
@@ -680,12 +686,13 @@ internal sealed partial class SqlFinancialGraphCommand
                     if(groupOnlyMissingRoles?.Contains(id)==true)continue;
                     return Refused("root_role_missing");
                 }
-                if(!AddressedFinancialRoot.MatchesGraph(basis,prior.Row,allowSaleFact:sale))return Refused("root_opening_graph");
-                if(!AddressedFinancialRoot.MatchesGraph(terminal,actual,allowSaleFact:sale))return Refused("root_terminal_graph");
+                if(!AddressedFinancialRoot.MatchesGraph(basis,prior.Row,allowSaleFact:sale||systemWork))return Refused("root_opening_graph");
+                if(!AddressedFinancialRoot.MatchesGraph(terminal,actual,allowSaleFact:sale||systemWork))return Refused("root_terminal_graph");
                 if(prior.Row.Quantity is null || actual.Quantity is null)return Refused("root_quantity_capture");
-                if(prior.Row.WorkPrice is not null && actual.WorkPrice is null)return Refused("root_work_capture");
+                if(prior.Row.WorkPrice is not null && actual.WorkPrice is null || systemWork &&
+                    (prior.Row.WorkCost is null || prior.Row.WorkSell is null || actual.WorkCost is null || actual.WorkSell is null))return Refused("root_work_capture");
                 var expected=AddressedFinancialRoot.ProjectOperand(prior.Row,new(delta.Rate.Target,delta.Rate.Before,delta.Rate.After),
-                    delta.Map.After,priceFormulaKey:true,allowMaterialGroupNull:true);
+                    delta.Map.After,priceFormulaKey:!systemWork,allowMaterialGroupNull:!systemWork);
                 if(!SameFinancialRootOperands(expected,actual,allowAdditionalQuantity:true,allowAdditionalWork:true,
                     requireWorkPrice:prior.Row.WorkPrice is not null))return Refused("root_native_operands");
                 next=next.SetItem(id,prior with {Row=actual});

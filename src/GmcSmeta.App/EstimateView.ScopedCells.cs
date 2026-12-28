@@ -173,9 +173,15 @@ public partial class EstimateView
 
     private sealed record MaterialGroupSource(ScopedFinancialBasis Basis,SqlEstimateIdentityOriginal Identity,string Mode);
 
+    private static bool CompanySystemWorkWindow(CellReadback read) => read.Writes is
+        [(SqlPurchasePriceKeyCommand {IsCompanySystemWorkSparseReadback:true},var _)];
+
     private static bool MaterialGroupRootAdapter(ISqlWriteAdapter adapter,SqlWriteReceipt receipt,
         SqlEstimateIdentityOriginal identity,string mode,Guid session) => adapter switch
     {
+        SqlPurchasePriceKeyCommand {IsCompanySystemWorkSparseReadback:true} n => mode=="summary" &&
+            n.IndependentGroupOwner==identity.Owner && n.FixtureNonce==identity.Nonce &&
+            n.MatchesCompanySystemWorkSparseReceipt(receipt,session),
         SqlPurchasePriceKeyCommand n => n.IsCompanyMaterialGroupSparseReadback &&
             (mode=="estimate"?n.IsCompanyEstimateMaterialGroup:n.IsIndependentSummaryMaterialPriceGroup) &&
             n.IndependentGroupOwner==identity.Owner && n.FixtureNonce==identity.Nonce,
@@ -213,7 +219,9 @@ public partial class EstimateView
             lane.Mode==_visibleEstimateMode && _scopedCursor is {IsPartial:false} floor && ReferenceEquals(floor,_scopedIdentityCursor) &&
             _scopedEstimateIdentity is {EstimateCells:true,Owner.CompanyId:>0} groupedIdentity && groupedIdentity.Owner==_scopedStructureIdentity &&
             groupedIdentity.Nonce==_scopedReadNonce && ReferenceEquals(group.Cursor,floor) && read.Writes.Length==group.Accepted.Count &&
-            read.Writes.Length>0 && read.Writes.All(w=>MaterialGroupRootAdapter(w.Adapter,w.Receipt,groupedIdentity,lane.Mode,_scopedSession)))
+            read.Writes.Length>0 && (CompanySystemWorkWindow(read) ||
+                !read.Writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsCompanySystemWorkSparseReadback:true})) &&
+            read.Writes.All(w=>MaterialGroupRootAdapter(w.Adapter,w.Receipt,groupedIdentity,lane.Mode,_scopedSession)))
         {
             var basis=lane.Mode switch {"estimate"=>_scopedEstimateFinancial,"materials"=>_scopedMaterialsFinancial,"summary"=>_scopedSummaryFinancial,_=>null};
             var groupCursor=lane.Mode switch {"estimate"=>floor,"materials"=>_scopedMaterialsCursor,"summary"=>_scopedSummaryCursor,_=>null};
@@ -3277,6 +3285,8 @@ public partial class EstimateView
             var ids = row.IsGroup ? row.GroupMemberIds as long[] ?? row.GroupMemberIds.ToArray() : new[] { (long)row.Id };
             if (CanEditIdentityCell(row, field))
             {
+                if(row.IsGroup && _scopedEstimateIdentity is {} groupIdentity &&
+                    ExactUnchangedEstimateGroupLabel(groupIdentity,ids,field,input))return ownerBeforeAdmission?.Invoke()!=false;
                 if (field == "qty" && CompanyEstimateQuantity(row))
                 {
                     if (ownerBeforeAdmission?.Invoke() == false) return false;

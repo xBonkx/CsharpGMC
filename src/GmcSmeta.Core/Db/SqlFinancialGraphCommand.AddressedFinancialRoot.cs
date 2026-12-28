@@ -5,6 +5,13 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlFinancialGraphCommand
 {
+    // Display-only witness for an actual inverse's currently published root.
+    // Keep the native quantity/map/procurement/fact comparison in the same
+    // selector as the writer; no history admission or receipt is inferred.
+    internal bool MatchesAddressedFinancialRootHistoryPreview(SqlFinancialGraphOriginal current,SqlMaterialMarkupOriginal row) =>
+        inverse && addressedFinancialRoot is {} proof && current.Identity==original.Identity && current.FixtureNonce==FixtureNonce &&
+        proof.MatchesNative(row) && AddressedFinancialRoot.MatchesGraph(current,row,allowSaleFact:proof.Field is "price" or "work_price");
+
     // Exact standalone company root with either witnessed procurement absence
     // or one existing unpriced procurement row. The same canonical material/sale DML and full raw map receipt are
     // reused; only the irrelevant graph-wide dependencies are removed.
@@ -73,14 +80,20 @@ internal sealed partial class SqlFinancialGraphCommand
         internal static bool MatchesNullOutsideMaterialGroupGraph(SqlFinancialGraphOriginal original,SqlMaterialMarkupOriginal row,bool sale) =>
             MatchesGraphCore(original,row,sale,groupOnlyOutsideNull:true);
 
-        private static bool MatchesGraphCore(SqlFinancialGraphOriginal original,SqlMaterialMarkupOriginal row,bool allowSaleFact,bool groupOnlyOutsideNull)
+        // The atomic System Work writer has its own current native range
+        // proof, including procurement-bearing and raw NULL outside roots.
+        // This read-side graph comparison never creates a scalar role.
+        internal static bool MatchesSystemWorkGroupGraph(SqlFinancialGraphOriginal original,SqlMaterialMarkupOriginal row,bool outsideNull) =>
+            MatchesGraphCore(original,row,allowSaleFact:true,groupOnlyOutsideNull:outsideNull,groupOnlyWork:true);
+
+        private static bool MatchesGraphCore(SqlFinancialGraphOriginal original,SqlMaterialMarkupOriginal row,bool allowSaleFact,bool groupOnlyOutsideNull,bool groupOnlyWork=false)
         {
             var owner=original.Identity;var identity=row.Sale.Identity;var id=row.PositionId;
             if(!IsIndependentCompanyQuantityOwner(owner) || original.SummaryLink is not null ||
                 original.Graph.OwnerId!=owner.ContractId || original.Graph.HasOtherContract ||
                 row.ProcurementId is <=0 || row.Fact.Value is not null &&
                     !(allowSaleFact && HasRetainedFact(row)) ||
-                row.ProcurementId is null && !groupOnlyOutsideNull && original.IndependentCompanyQuantities?.Contains(id)!=true ||
+                row.ProcurementId is null && !groupOnlyOutsideNull && !groupOnlyWork && original.IndependentCompanyQuantities?.Contains(id)!=true ||
                 row.Sale.Field!=SqlPositionNumericField.SalePrice || row.Plan.Field!=SqlPositionNumericField.PurchasePrice ||
                 identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
                 !SqlPlainPositionRead.SameIdentity(identity,row.Plan.Identity) ||

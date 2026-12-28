@@ -122,6 +122,84 @@ internal sealed partial class SqlEstimateIdentityCommand
         catch(System.IO.InvalidDataException){return null;}
     }
 
+    // A real ordinary KP Same-group gesture, not a set of synthetic scalar
+    // commands. The native source contains the complete cohort (including
+    // unchanged spellings). Keep new/unbound merge, reclassification and area
+    // changes on the authoritative full recovery route.
+    internal IReadOnlyList<long>? CompanyFinancialGroupLabelIds(SqlEstimateIdentityOriginal source)
+    {
+        if(!IsOrdinaryEstimateGroupText || previous is not null || !ReferenceEquals(original,source) ||
+            source.Owner.CompanyId is not >0 || groupKey is null ||
+            selected.Length>SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers ||
+            !source.Group(groupKey).SequenceEqual(selected) || Intent.Changes.Count!=selected.Length ||
+            !Intent.Changes.Any(c=>!c.Expected.Equals(c.Desired)))return null;
+        string? targetKey=null;
+        foreach(var id in selected)
+        {
+            if(!source.Rows.TryGetValue(id,out var row) || row!=before[id] || source.HasChildren(id) ||
+                row is not {Outside:false,Manual.Value:null} || SqlEstimateIdentityOriginal.Summary(row) ||
+                EstimateStatistics.IsWorkName(row.Name.Value as string??""))return null;
+            var next=after[id];
+            if(EstimateStatistics.IsWorkName(next.Name.Value as string??"") ||
+                Area.AutoArea(row.Name.Value as string,row.Unit.Value as string).Value!=
+                Area.AutoArea(next.Name.Value as string,next.Unit.Value as string).Value ||
+                next!=(field=="name"?row with {Name=next.Name}:row with {Unit=next.Unit}))return null;
+            var key=EstimateGroups.Key(next.Name.Value as string,next.Unit.Value as string);
+            if(targetKey is not null && targetKey!=key)return null;
+            targetKey=key;
+        }
+        return targetKey is not null && source.Group(targetKey).All(selectedIds.Contains)
+            ?Array.AsReadOnly(selected):null;
+    }
+
+    internal IReadOnlyList<SqlEstimateIdentityOriginal.Row>? CompanyFinancialGroupLabelsAfter(SqlEstimateIdentityOriginal source,
+        SqlWriteReceipt own,Guid session)
+    {
+        if(CompanyFinancialGroupLabelIds(source) is null || session==Guid.Empty || own.ClientSessionId!=session ||
+            Intent.ClientSessionId!=session || own.OperationId!=Intent.OperationId || own.RequestFingerprint!=Intent.RequestFingerprint ||
+            own.GeneratedIdentity is not {} payload || own.Changes.Count!=Intent.Changes.Count)return null;
+        try
+        {
+            var catalogs=DecodeProof(payload,new(Intent));
+            var rows=new List<SqlEstimateIdentityOriginal.Row>(selected.Length);
+            for(int i=0;i<Intent.Changes.Count;i++)
+            {
+                var wanted=Intent.Changes[i];var delta=own.Changes[i];var id=wanted.Target.Id;
+                if(wanted.Target!=Target(id,field) || !selectedIds.Contains(id) || delta.Target!=wanted.Target ||
+                    !delta.Before.Equals(wanted.Expected) || !delta.After.Equals(wanted.Desired) ||
+                    !catalogs.TryGetValue(id,out var catalog) || !before[id].Catalog.MatchesNative(catalog.Before) ||
+                    (delta.Before.Equals(delta.After)?catalog.Before!=catalog.After:
+                        string.IsNullOrWhiteSpace(after[id].Name.Value as string)!=(catalog.After is null)))return null;
+                rows.Add(after[id] with {Catalog=SqlWriteValue.From(catalog.After)});
+            }
+            return rows.Count==selected.Length && rows.Select(r=>r.Id).ToHashSet().SetEquals(selected)?rows:null;
+        }
+        catch(System.IO.InvalidDataException){return null;}
+    }
+
+    internal bool MatchesCompanyFinancialGroupLabelReceipt(SqlWriteReceipt own,Guid session) =>
+        CompanyFinancialGroupLabelsAfter(original,own,session) is not null;
+
+    // Same persisted generated-slot reader as forward/Undo. The caller also
+    // proves the current native range and unchanged financial operands for
+    // every selected member in this Snapshot before retaining the graph.
+    internal IReadOnlySet<Guid> VerifyCompanyFinancialGroupLabelReceipt(Microsoft.Data.SqlClient.SqlConnection conn,
+        Microsoft.Data.SqlClient.SqlTransaction tx,SqlEstimateIdentityOriginal observed,SqlWriteReceipt own,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(observed.Owner!=original.Owner || observed.Nonce!=original.Nonce || !observed.EstimateCells ||
+            CompanyFinancialGroupLabelsAfter(original,own,own.ClientSessionId) is not {} rows ||
+            rows.Any(row=>observed.HasChildren(row.Id) || !observed.Rows.TryGetValue(row.Id,out var native) || native!=row))return new HashSet<Guid>();
+        var payload=SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(Intent),ProofBytes,token);
+        return payload is not null && payload.AsSpan().SequenceEqual(own.GeneratedIdentity)?new HashSet<Guid>{Intent.OperationId}:new HashSet<Guid>();
+    }
+
+    // Both singleton and exact group text are projected by the same native
+    // row reducer. The group never receives a standalone scalar permission.
+    internal IReadOnlyList<SqlEstimateIdentityOriginal.Row>? CompanyFinancialLabelsAfter(SqlEstimateIdentityOriginal source,
+        SqlWriteReceipt own,Guid session) => CompanyFinancialRootTextAfter(source,own,session) is {} row
+            ?[row]:CompanyFinancialGroupLabelsAfter(source,own,session);
+
     internal static SqlEstimateIdentityCommand CreateAfterConfirmedCompanyNumber(SqlEstimateIdentityOriginal source,
         SqlFinancialGraphOriginal basis,SqlFinancialGraphCommand.FinancialRootSeries series,long id,string field,string input,
         Guid operation,Guid session,SqlWritePreparedCommand first,SqlWriteExecutionResult result)

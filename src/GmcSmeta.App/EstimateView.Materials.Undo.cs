@@ -6,6 +6,89 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    // Display the actual confirmed-history inverse on the same native row
+    // and through the same money preview as its forward editor. A stale or
+    // unmounted cost projection must not veto an otherwise legal inverse.
+    private (Action Begin,Action<PendingCellOutcome> Complete)? CaptureMaterialsHistoryPreview(bool undo,
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) previous,SqlWritePreparedCommand prepared)
+    {
+        if(!OrdinaryEstimateMoneyOwner || _visibleEstimateMode!="materials" || _materialsMode!="kp" ||
+            _materialsData is not {} data || MaterialsWarmNumericPublication(data) is not {} publication ||
+            MaterialsGrid is not {ItemsSource:{}} grid || _scopedCursor is not {} owner ||
+            _scopedMaterialsCursor is not {} cursor || !cursor.IsSameCompletedCheckpoint(owner) ||
+            _materialsFeedObserved?.IsSameCompletedCheckpoint(cursor)!=true || _scopedReadNonce is not {} nonce ||
+            _materialsSalePreviews.Count!=0 || _costTabPreviews.Count!=0 ||
+            previous.Command.Intent.AtomicGroupId is not null || prepared.Intent.AtomicGroupId is not null ||
+            !SqlWriteReceipt.IsConfirmed(_scopedSession,previous.Command.Intent,previous.Result) ||
+            previous.Result.Receipt is not {GeneratedIdentity:null} receipt ||
+            !ScopedQueueIntentCurrent(prepared,_sqlConnectionString,nonce,cursor.ProtocolEpoch) ||
+            prepared.Intent.Changes.Count!=2 || receipt.Changes.Count!=2 ||
+            prepared.Intent.Changes.Where((c,i)=>c.Target!=receipt.Changes[i].Target ||
+                !c.Expected.Equals(receipt.Changes[i].After) || !c.Desired.Equals(receipt.Changes[i].Before)).Any())return null;
+        if(prepared.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position &&
+            c.Target.Field is ("qty" or "price" or "purchase_price")).ToArray() is not [var amount] ||
+            amount.Expected.Equals(amount.Desired) || amount.Target.Id<=0 ||
+            _materialsById.GetValueOrDefault(amount.Target.Id) is not {ParentId:null,Work:false,IsAreaSummary:false} source ||
+            source.NativeReadValues is not {} raw || source.NativeCostValues is not {} costs ||
+            !raw.MatchesSaleDisplay(source.Qty,source.Price) || !raw.MatchesSaleBefore(amount.Target.Field,amount.Expected) ||
+            !costs.MatchesBefore(amount.Target.Field,amount.Expected) || amount.Target.Field!="price" && source.Fact is not null)return null;
+        var id=amount.Target.Id;var field=amount.Target.Field;
+        var index=_materialsSort=="kp"?_materialsKpRowIndex:_materialsOrderedIndex;
+        var row=index?.Matches(_materialsBuilt)==true?index.Position(id):_materialsBuilt.FirstOrDefault(r=>r.PositionId==id);
+        if(row is not {IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false} ||
+            !ReferenceEquals(row.Source,source) || !GridSelectionScope.IsCurrentRow(grid,row))return null;
+
+        var basis=_scopedMaterialsFinancial;
+        bool NativePublished()
+        {
+            if(!MaterialHistoryPublicationCurrent(previous.Command.Adapter.Kind,nonce) ||
+                !ReferenceEquals(publication,MaterialsWarmNumericPublication(data)) ||
+                !ReferenceEquals(_materialsById.GetValueOrDefault(id),source) || !ReferenceEquals(row.Source,source))return false;
+            if(previous.Command.Adapter is SqlPurchasePriceKeyCommand number && prepared.Adapter is SqlPurchasePriceKeyCommand inverse)
+                return ReferenceEquals(previous.Command.Intent,number.Intent) && ReferenceEquals(prepared.Intent,inverse.Intent) &&
+                    number.Field==inverse.Field && SqlPositionNumericPolicy.Column(number.Field)==field &&
+                    !number.HasDisplayedGroup && !inverse.HasDisplayedGroup && number.PositionIds.SequenceEqual([id]) &&
+                    inverse.PositionIds.SequenceEqual([id]) && number.ComponentPositionIds.Length==0 &&
+                    (number.IsDirectExistingMaterialsPrice ? MaterialsSaleHistoryPublished(previous) :
+                        number.IsOrdinaryProtectedNumber && _scopedMaterialsCells is {} cells && number.MatchesOwnedReadback(receipt,cells.Numbers));
+            return previous.Command.Adapter is SqlFinancialGraphCommand before && prepared.Adapter is SqlFinancialGraphCommand reverse &&
+                ReferenceEquals(previous.Command.Intent,before.Intent) && ReferenceEquals(prepared.Intent,reverse.Intent) &&
+                before.OwnFinancialRootValue(receipt,_scopedSession)?.Target==amount.Target &&
+                ReferenceEquals(basis,_scopedMaterialsFinancial) && FinancialBasisCurrent(basis,cursor) &&
+                basis?.FinancialRoots?.Operands.GetValueOrDefault(id) is {} operand &&
+                _scopedMaterialsMarkup is {} markup && ReferenceEquals(markup.Cursor,cursor) &&
+                ReferenceEquals(markup.Originals.GetValueOrDefault(id),operand) && MatchesScopedMaterialsMarkup(id,markup) &&
+                reverse.MatchesAddressedFinancialRootHistoryPreview(basis.Original,operand);
+        }
+        var current=CaptureMaterialsScalarHistoryOwner(undo,previous,NativePublished);
+        var paintOwner=new MaterialPaintOwner(_materialsFeedVisit,_contractId,nonce,data);
+        if(!current())return null;
+        Action<PendingCellOutcome>? settle=null;
+        void Begin()
+        {
+            if(!paintOwner.Current(this) || !current() || !GridSelectionScope.IsCurrentRow(grid,row) ||
+                _materialsSalePreviews.Count!=0 || _costTabPreviews.Count!=0)return;
+            if(field=="qty")
+            {
+                settle=BeginPreparedCostTabQuantityPreview(row,[id],prepared);
+                return;
+            }
+            // The typed plan does not affect the contractual sale formula.
+            // Its actual native nullable scalar feeds the usual money image;
+            // retain the complete writer (including its original formula map).
+            var display=field=="purchase_price" && prepared.Adapter is SqlFinancialGraphCommand
+                ? ProjectFinancialRootMaterialMoney([amount],field,source,row)
+                : PreparedMaterialMoneyRow(row,[id],prepared,field);
+            if(display?.PreparedMoneyBatch is not {} batch || !paintOwner.Current(this))return;
+            batch=batch with {Inputs=prepared.Intent.Changes,NativeWriter=prepared};
+            display.PreparedMoneyBatch=batch;
+            var cell=field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Cost;
+            if(source.NativeProcurementId is null && source.Fact is null && IsMaterialsLiteralPairCommand(prepared,id,field))batch.Scalar=cell;
+            settle=PaintMaterialsCell(row,field=="price"?display.PriceText:display.CostText,cell,paintOwner,display);
+        }
+        return (Begin,outcome=>NotifyPendingCellOutcome(settle,outcome));
+    }
+
     // Only the transaction's actual receipt proves the local write.
     private async Task<SqlServerDatabase.SaveResult> RunMaterialsWriteWithUndoAsync(
         Func<SqlServerDatabase.SaveResult> writer)

@@ -173,7 +173,10 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Intent.Expectations.Contains(displayGroup.Evidence);
 
     internal bool MatchesCompanyMaterialGroupSparseReceipt(SqlWriteReceipt receipt,Guid session)=>
-        IsCompanyMaterialGroupSparseReadback && session!=Guid.Empty && Intent.ClientSessionId==session &&
+        IsCompanyMaterialGroupSparseReadback && MatchesCompanySparseGroupReceipt(receipt,session);
+
+    private bool MatchesCompanySparseGroupReceipt(SqlWriteReceipt receipt,Guid session)=>
+        session!=Guid.Empty && Intent.ClientSessionId==session &&
         receipt.ClientSessionId==session && receipt.OperationId==Intent.OperationId && receipt.RequestFingerprint==Intent.RequestFingerprint &&
         receipt.GeneratedIdentity is null && Intent.AtomicGroupId is not null &&
         receipt.Changes.Any(c=>!c.Before.Equals(c.After)) && receipt.Changes.SequenceEqual(Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
@@ -186,13 +189,18 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             return MatchesIndependentEstimateGroupOwner(identity,EstimateGroups.Key(displayGroup.Name,displayGroup.Unit),terminal);
         var full=identity.Rows.Values.Where(r=>r.Parent is null && r.Outside!=true &&
             displayGroup.Matches(r.System,r.Name.Value as string,r.Unit.Value as string,null)).Select(r=>r.Id);
-        if(!MatchesOwnedGroupComposition(full))return false;
+        return MatchesOwnedGroupComposition(full) && MatchesCompanySparseGroupRows(identity,terminal);
+    }
+
+    private bool MatchesCompanySparseGroupRows(SqlEstimateIdentityOriginal identity,bool terminal=false)
+    {
+        bool formula=SqlPositionNumericPolicy.HasFormula(Field);
         for(int i=0;i<originals.Length;i++)
         {
             var native=originals[i].Identity;
             if(!identity.Rows.TryGetValue(native.PositionId,out var row) || row is not {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} ||
                 identity.HasChildren(row.Id) || row.System!=native.SystemId || !row.Name.Equals(native.Name) || !row.Unit.Equals(native.Unit) ||
-                !row.Catalog.Equals(native.CatalogId) || !SqlFormulaKeyEvidence.Read(row.Formulas,SqlPositionNumericPolicy.Column(Field)).Equals(
+                !row.Catalog.Equals(native.CatalogId) || formula && !SqlFormulaKeyEvidence.Read(row.Formulas,SqlPositionNumericPolicy.Column(Field)).Equals(
                     terminal?Changes(i).Formula!.Desired:Changes(i).Formula!.Expected))return false;
         }
         return true;
@@ -1838,10 +1846,24 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Changes(0).Price is {Desired.Value:double next} price && double.IsFinite(next) && NativePlanOperand(price.Expected) &&
         Intent.Changes.Count==1;
 
-    private bool IsIndependentCompanySummarySystemWork => OwnedSummarySystemWorkId is not null &&
+    internal bool IsIndependentCompanySummarySystemWork => OwnedSummarySystemWorkId is not null &&
         IsIndependentSummaryWorkGroup && IndependentGroupOwner is {} owner && SqlNoteWriteBaseline.IsIndependentNumericOwner(owner) &&
         displayGroup is {IsCompleteOwnedSummarySystem:true} &&
         originals.Select((_,i)=>Changes(i).Price).All(c=>c.Desired.Value is double next && double.IsFinite(next) && NativePlanOperand(c.Expected));
+    internal bool IsCompanySystemWorkSparseReadback => IsIndependentCompanySummarySystemWork &&
+        originals.Length is >=1 and <=MaxPreparedEstimateFifoMembers && Intent.Expectations.Contains(displayGroup!.Evidence);
+
+    internal bool MatchesCompanySystemWorkSparseReceipt(SqlWriteReceipt receipt,Guid session)=>
+        IsCompanySystemWorkSparseReadback && MatchesCompanySparseGroupReceipt(receipt,session);
+
+    internal bool MatchesCompanySystemWorkSparseSelector(SqlEstimateIdentityOriginal identity)
+    {
+        if(!IsCompanySystemWorkSparseReadback || identity.Owner!=IndependentGroupOwner || identity.Nonce!=FixtureNonce ||
+            !identity.EstimateCells || OwnedSummarySystemWorkId is not long system)return false;
+        var full=identity.Rows.Values.Where(r=>r.Parent is null && r.Outside!=true && r.System==system).Select(r=>r.Id);
+        return MatchesOwnedSummarySystemWorkSelection(system,PositionIds,full) && MatchesCompanySparseGroupRows(identity);
+    }
+
     // A real unassigned physical material leaf can accompany a complete
     // named supplier work selector. Both commands keep their actual native
     // owner, disjoint operands and physical scopes. No synthetic group ID.

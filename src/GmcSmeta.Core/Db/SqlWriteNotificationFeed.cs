@@ -92,7 +92,8 @@ public sealed record SqlWriteFeedPage
         (SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)? ownedEstimatePalette=null,
         IReadOnlyList<(SqlPurchasePriceKeyCommand Command,SqlWriteReceipt Receipt)>? ownedMaterialGroupReceipts=null,
         (SqlMaterialSupplierCreateCommand.CompanyFirstMaterial Supplier,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Number,
-            SqlFinancialGraphCommand Command)? ownedCompanyFirstMaterial=null)
+            SqlFinancialGraphCommand Command)? ownedCompanyFirstMaterial=null,
+        (SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)? ownedIdentityLabelGroup=null)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count ||
@@ -132,7 +133,8 @@ public sealed record SqlWriteFeedPage
         // the exact FIFO, not just a recognized field name in the journal.
         if(sameRootIdentityPair && (ownedIdentityTextReceipts is not {Count:1} || ownedEstimateColorReceipts is not null || ownedEstimatePalette is not null))return false;
         HashSet<SqlWriteReceipt>? typedText=null;
-        if(ownedMaterialNoteReceipts is not null || ownedIdentityTextReceipts is not null || ownedEstimateColorReceipts is not null || ownedEstimatePalette is not null)
+        if(ownedMaterialNoteReceipts is not null || ownedIdentityTextReceipts is not null || ownedEstimateColorReceipts is not null ||
+            ownedEstimatePalette is not null || ownedIdentityLabelGroup is not null)
         {
             if(!exactFifo || articles is not null || singleMaterialNote)return false;
             typedText=new();var textRoots=new HashSet<long>();
@@ -155,6 +157,17 @@ public sealed record SqlWriteFeedPage
             // members, including unchanged colors absent from notifications.
             if(!AddTyped(ownedIdentityTextReceipts,true) || !AddTyped(ownedMaterialNoteReceipts,false,"cost_note") ||
                 !AddTyped(ownedEstimateColorReceipts,false,"cost_color"))return false;
+            if(ownedIdentityLabelGroup is {} labelGroup)
+            {
+                // The exact typed atomic command owns the complete cohort,
+                // including unchanged members omitted from the notification.
+                // This guard is deliberately the one standalone group receipt.
+                if(receipts.Count!=1 || !ReferenceEquals(receipts[0],labelGroup.Receipt) ||
+                    typedText.Count!=0 || sameRootIdentityPair || ownedEstimatePalette is not null ||
+                    labelGroup.Command.Intent.ProtocolEpoch!=basis.ProtocolEpoch ||
+                    !labelGroup.Command.MatchesCompanyFinancialGroupLabelReceipt(labelGroup.Receipt,receipts[0].ClientSessionId) ||
+                    !typedText.Add(labelGroup.Receipt) || labelGroup.Receipt.Changes.Any(d=>!textRoots.Add(d.Target.Id)))return false;
+            }
             if(ownedEstimatePalette is {} palette)
             {
                 var command=palette.Command;var receipt=palette.Receipt;var intent=command.Intent;

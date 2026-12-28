@@ -389,13 +389,41 @@ public partial class EstimateView
     {
         basis=_scopedEstimateFinancial;source=_scopedEstimateIdentity;
         return basis is not null && source is not null && !row.IsSystem && !row.IsGroup && !row.IsVirtual && !row.IsSub &&
-            !row.IsAreaSummary && !row.OutOfKp && PhysicalRootMoneyView && EstimateTablePanel.IsVisible &&
+            !row.IsAreaSummary && !row.OutOfKp && FinancialRootNumericView(row) && EstimateTablePanel.IsVisible &&
             RowViewIndex.ByPositionId.TryGetValue(row.Id,out var displayed) && ReferenceEquals(displayed,row) &&
             source.Rows.TryGetValue(row.Id,out var native) && native.System==row.Source.SystemId &&
             row.Source.Name==(native.Name.Value as string??"") && row.Source.Unit==(native.Unit.Value as string??"") &&
             FinancialRootIdentityAvailable(row.Id,"estimate",basis,source,field) &&
             EstimateEditorPolicy.CellAllowed(field,row.IsVirtual,row.IsSystem,row.IsSub,row.IsGroup,row.IsAreaSummary,false,
                 _estimate!.SmrMode=="pos",_estimate.BasisAllowed,_serverConflict,0);
+    }
+
+    private static string? EstimateLabelResultGroupKey(SqlEstimateIdentityOriginal source,long id,SqlWriteIntent intent)
+    {
+        if(intent.Changes is not [var delta] || delta.Target.Entity!=SqlWriteEntity.Position || delta.Target.Id!=id ||
+            delta.Target.Field is not ("name" or "unit") || delta.Desired.Value is not (null or string) ||
+            !source.Rows.TryGetValue(id,out var native) || native.Name.Value is not (null or string) ||
+            native.Unit.Value is not (null or string) ||
+            !delta.Expected.Equals(delta.Target.Field=="name"?native.Name:native.Unit))return null;
+        return EstimateGroups.Key((delta.Target.Field=="name"?delta.Desired:native.Name).Value as string,
+            (delta.Target.Field=="unit"?delta.Desired:native.Unit).Value as string);
+    }
+
+    // A Same singleton label can use the existing typed physical FIFO.
+    // Do not admit a merge using either stale group membership or the name
+    // another accepted slot will introduce before this one's SQL execution.
+    private bool EstimateSingletonLabelDestinationCurrent(EditableEstimateRow row,SqlEstimateIdentityOriginal source,
+        SqlEstimateIdentityCommand text)
+    {
+        if(PhysicalRootMoneyView || !FinancialRootNumericView(row) || !ReferenceEquals(source,_scopedEstimateIdentity) ||
+            source.Group(EstimateGroups.Key(row.Source.Name,row.Source.Unit)) is not [var only] || only!=row.Id ||
+            EstimateLabelResultGroupKey(source,row.Id,text.Intent) is not {} key || source.Group(key).Any(id=>id!=row.Id))return false;
+        if(_scopedCellBurst?.FinancialTextReservations is {} prior)
+            foreach(var (target,reservation) in prior)
+                if(reservation.Command.Adapter is SqlEstimateIdentityCommand label &&
+                    (target.Id==row.Id || !ReferenceEquals(reservation.Command.Intent,label.Intent) ||
+                        EstimateLabelResultGroupKey(source,target.Id,label.Intent) is not {} previous || previous==key))return false;
+        return true;
     }
 
     // All three editors use the same actual typed identity command and
@@ -421,6 +449,12 @@ public partial class EstimateView
                         Guid.NewGuid(),_scopedSession,first.Command,first.Completion.Result.ScopedResult!):
                     SqlEstimateIdentityCommand.CreateFinancialRootText(source,basis.Original,basis.FinancialRoots!,id,field,input,Guid.NewGuid(),_scopedSession);
             if(text.Intent.Changes.All(c=>c.Expected.Equals(c.Desired)))return true;
+            if(row is EditableEstimateRow kp && !PhysicalRootMoneyView)
+            {
+                if(!EstimateSingletonLabelDestinationCurrent(kp,source,text))return _scopedCellBurst is null?null:false;
+                var capturedEditor=editorCurrent;
+                editorCurrent=()=>capturedEditor?.Invoke()!=false && EstimateSingletonLabelDestinationCurrent(kp,source,text);
+            }
             using(Phase("financial_identity_label_current"))
                 if(!CompanyLabelCurrent(_scopedCellBurst,basis,source,id,field,text))return _scopedCellBurst is null?null:false;
             SqlWritePreparedCommand prepared;
