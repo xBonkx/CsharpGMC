@@ -39,9 +39,9 @@ internal static class SqlSummarySamePendingMoney
     // The vacant incomplete-tail projector retains its former role. Both
     // callers share exact literal token evidence; neither creates a writer.
     internal static SqlWriteChange? QuantityLiteral(SqlFinancialGraphOriginal basis,
-        SqlFinancialGraphCommand.FinancialRootSeries series,SqlFinancialGraphCommand.FinancialRootSeries.Reservation token) =>
+        SqlFinancialGraphCommand.FinancialRootSeries series,SqlFinancialGraphCommand.FinancialRootSeries.Reservation token,bool allowFormula=false) =>
         basis.IndependentCompanyQuantities?.Contains(token.Position)==true && token.Before.ProcurementId is null &&
-        token.After.ProcurementId is null ? OpeningQuantityLiteral(basis,series,token):null;
+        token.After.ProcurementId is null ? OpeningQuantityLiteral(basis,series,token,allowFormula):null;
 
     // Actual issued retained qty token plus the separately proved current
     // physical row and native supplier witness. Reverse promotion and the
@@ -49,7 +49,7 @@ internal static class SqlSummarySamePendingMoney
     // obtains native writer, receipt or navigation authority from it.
     internal static SqlWriteChange? RetainedQuantityLiteral(SqlFinancialGraphOriginal basis,
         SqlFinancialGraphCommand.FinancialRootSeries series,SqlFinancialGraphCommand.FinancialRootSeries.Reservation token,
-        CostSummaryRow native,SqlServerCostSummary.SummarySupplierWitness witness)
+        CostSummaryRow native,SqlServerCostSummary.SummarySupplierWitness witness,bool allowFormula=false)
     {
         var id=token.Position;var operand=token.Before.Plan.Identity;
         if(basis.IndependentCompanyQuantities?.Contains(id)!=false ||
@@ -62,20 +62,22 @@ internal static class SqlSummarySamePendingMoney
             native.NativeSaleValues is not {} sale || !sale.MatchesSaleBefore("qty",token.Change.Expected) ||
             !sale.MatchesSaleBefore("price",token.Before.Sale.Price) ||
             native.NativeCostValues is not {} costs || !costs.MatchesBefore("purchase_price",token.Before.Plan.Price))return null;
-        return OpeningQuantityLiteral(basis,series,token);
+        return OpeningQuantityLiteral(basis,series,token,allowFormula);
     }
 
     private static SqlWriteChange? OpeningQuantityLiteral(SqlFinancialGraphOriginal basis,
-        SqlFinancialGraphCommand.FinancialRootSeries series,SqlFinancialGraphCommand.FinancialRootSeries.Reservation token)
+        SqlFinancialGraphCommand.FinancialRootSeries series,SqlFinancialGraphCommand.FinancialRootSeries.Reservation token,bool allowFormula)
     {
         var id=token.Position;var change=token.Change;
         if(token is not {Field:"qty",Previous:null,Label:null,PendingLabel:null,PendingProjection:null,MarkupPercent:null,PriceFormulaKey:false} ||
-            !series.OwnsReservation(basis,token,null)|| !Literal(change,id,"qty")||change.Expected.Equals(change.Desired)||
+            !series.OwnsReservation(basis,token,null)|| !Literal(change,id,"qty")||
+            change.Expected.Equals(change.Desired) && token.Before.Plan.Formulas.Equals(token.After.Plan.Formulas) ||
             token.Before.Fact.Value is not null || token.After.Fact.Value is not null ||
             token.Before.Quantity?.Equals(change.Expected)!=true || token.After.Quantity?.Equals(change.Desired)!=true ||
             !basis.Graph.Cells.TryGetValue(change.Target,out var before)||!before.Equals(change.Expected)||
             !basis.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"formulas"),out var map)||
-            !token.Before.Plan.Formulas.Equals(map)||!token.After.Plan.Formulas.Equals(map)||!AbsentFormula(map,"qty"))return null;
+            !token.Before.Plan.Formulas.Equals(map) ||
+            !allowFormula && (!token.After.Plan.Formulas.Equals(map) || !AbsentFormula(map,"qty")))return null;
         return change;
     }
 }

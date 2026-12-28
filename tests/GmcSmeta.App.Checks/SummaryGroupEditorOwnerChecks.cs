@@ -13,15 +13,26 @@ namespace GmcSmeta.App.Checks;
 // the collection already owns a replacement when the old editor is still alive.
 internal static class SummaryGroupEditorOwnerChecks
 {
+    private const int contract=41, system=8;
+    private const string name="Valve", unit="pcs", raw="  Монтаж Valve  ";
+
     internal static void Run()
     {
-        const int contract=41, system=8;
-        const string name="Valve", unit="pcs", raw="  Монтаж Valve  ";
         var roots=new[]{1,2}.Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
             id.ToString(),name,unit,2,10,20,5,false,""){ SystemId=system }).ToArray();
         var doc=new EstimateDocument(contract,"Test","KP","","","",0,false,false,"",1,2,roots,roots,
             new(contract,"kp","",0,40,0,40,40,0,2)){RoundRows=true,SmrMode="sum",Statistics=new(40,0,0)};
         using var h=new ScopedEnterHarness(doc);
+        try { Verify(h,doc); }
+        catch
+        {
+            h.FinishLinkedQuantityFixture();
+            throw;
+        }
+    }
+
+    private static void Verify(ScopedEnterHarness h,EstimateDocument doc)
+    {
         var panel=EstimateView.EnsureSummaryView((Border)h.Page.FindName("SummaryPanel"),h.Page);
         h.Set("_estimate",null);h.Page.RetentionCostMode("summary");h.Set("_estimate",doc);
         var grid=panel.SummaryGrid;
@@ -54,8 +65,12 @@ internal static class SummaryGroupEditorOwnerChecks
             if(!ReferenceEquals(grid.CurrentCell.Item,group) ||
                 GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid))?.Text!=raw)
                 throw new InvalidOperationException("The replaced native owner's original editor was not still mounted");
-            if(grid.CommitEdit(DataGridEditingUnit.Cell,true))throw new InvalidOperationException("Replaced group accepted a write");
-            if(!grid.CancelEdit(DataGridEditingUnit.Cell))throw new InvalidOperationException("Retired editor could not be canceled");
+            // WPF closes a recovered editor successfully. Only the actual
+            // queue and the captured draft tell us whether any write escaped.
+            if(!grid.CommitEdit(DataGridEditingUnit.Cell,true) || GridEditInteraction.HasActiveCellEditor(grid) ||
+                h.Get("_scopedSummaryInlineEdit") is not null || h.Get("_scopedWritePending") is true ||
+                h.Submitted.Length!=0 || ledger.Count!=1)
+                throw new InvalidOperationException("Replaced editor stayed open, lost its draft or issued a write");
         };
         grid.ItemsSource=published;h.Window.Activate();h.Window.UpdateLayout();
         var box=ScopedEnterHarness.Begin(grid,group,column)??throw new InvalidOperationException("Exact complete mixed family group editor not admitted");

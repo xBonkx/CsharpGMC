@@ -37,6 +37,41 @@ public partial class EstimateView
          row.Parent is { IsSystemHeader: true, IsGroup: true, Parent: null } header &&
          header.MemberIds.Contains(row.PositionId));
 
+    // A Same header owns exactly the displayed set. The estimate key folds
+    // more spellings, so never enlarge a Materials selection to match it.
+    private SqlEstimateIdentityOriginal? MaterialsEstimateLabel(MaterialsRow row,string field,SqlWriteFeedCursor cursor)
+    {
+        if(field is not ("name" or "unit") || _materialsMode!="same" || _scopedCellBurst is not null ||
+            MaterialsGroupKey(row,_materialsMode) is not {Mode:SqlCostGroupMode.Same} ||
+            _scopedCursor is not {IsPartial:false} floor || !ReferenceEquals(floor,_scopedIdentityCursor) ||
+            !ReferenceEquals(cursor,_scopedMaterialsCursor) || !cursor.IsSameCompletedCheckpoint(floor) ||
+            !(_scopedFeedCursor??floor).IsSameCompletedCheckpoint(floor) || !CostGroupIdentityMetadata(_doc) ||
+            _materialsFeedObserved?.IsSameCompletedCheckpoint(floor)!=true || _materialsFilterDeferred ||
+            _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)!=true ||
+            _materialsFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)!=true ||
+            _scopedEstimateIdentity is not {EstimateCells:true} original || original.Nonce!=_scopedReadNonce ||
+            original.Owner.ContractId!=_contractId || original.Owner.ObjectId!=_objectId ||
+            original.Owner.CompanyId!=_doc.CompanyId || original.Owner.ProtocolEpoch!=floor.ProtocolEpoch ||
+            _doc is not {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false} ||
+            _estimate is not {Locked:false,MoneyFromStages:false} || _materialsData is not {Locked:false} data ||
+            !ReferenceEquals(_materialsCachedPositions,data.Positions) || MaterialsGrid is not {} grid ||
+            !GridSelectionScope.IsCurrentRow(grid,row))
+            return null;
+        var ids=MaterialsGroupMemberIds(row);
+        if(row.IsGroup ? ids.Length<2 : !MaterialsSameSingletonCurrent(row,data))return null;
+        var key=MaterialsMerge.IdentityKey(row.Name,row.Unit);
+        if(!original.SupportsGroupLabel(EstimateGroups.Key(row.Name,row.Unit),ids,field) ||
+            !original.SummaryGroup(key).SequenceEqual(ids.Order()))return null;
+        foreach(var id in ids)
+        {
+            var raw=original.Rows[id];
+            if(!_materialsById.TryGetValue(id,out var shown) || shown.ParentId is not null ||
+                shown.SystemId!=raw.System || shown.Name!=(raw.Name.Value as string??"") ||
+                shown.Unit!=(raw.Unit.Value as string??"") || MaterialsMerge.IdentityKey(shown.Name,shown.Unit)!=key)return null;
+        }
+        return original;
+    }
+
     private SqlEstimateIdentityOriginal? MaterialsCostTabIdentity(MaterialsRow row, string field, SqlWriteFeedCursor cursor)
     {
         if (field == "qty") return MaterialsAreaQuantityIdentity(row,cursor);
@@ -122,7 +157,7 @@ public partial class EstimateView
     // The optional legal card is a LEFT JOIN to the agreement's company,
     // not the contract's company. Reuse the ordinary-company metadata proof
     // used by Materials; the exact native owner below already guards c.company_id.
-    private static bool SummaryGroupIdentityMetadata(DocRow doc) =>
+    private static bool CostGroupIdentityMetadata(DocRow doc) =>
         doc.CompanyId is >0 && !doc.IsStage ? CompanyMaterialsLegalMetadataMatches(doc) :
         doc.LegalIdentity is {AgreementId:null} legal && legal.CompanyId==doc.CompanyId;
 
@@ -180,7 +215,7 @@ public partial class EstimateView
     // not the generic identity writer with an absence inferred from the UI.
     private SummaryGroupNativeSource? SummarySingletonSource(SqlEstimateIdentityOriginal original,SummaryRow row,string field)
     {
-        if(row.MemberIds is not [var id] || row.PositionId!=id || row.SupplierMixed || !SummaryGroupIdentityMetadata(_doc) ||
+        if(row.MemberIds is not [var id] || row.PositionId!=id || row.SupplierMixed || !CostGroupIdentityMetadata(_doc) ||
             CaptureSummaryGroupNativeSource(original,row,_costSummaryData,singleton:true) is not {} source ||
             source.Writer.Original.Graph.HasOtherContract || source.Parent.Original.Graph.HasOtherContract ||
             !source.Writer.FinancialRoots!.MatchesIdentityOriginal(source.Writer.Original,original,id,field) ||
@@ -206,7 +241,7 @@ public partial class EstimateView
         if (_summaryMode != "same" || row is not { Kind: "pos", IsMerged: true, PositionId: 0, IsTransport: false, SupplierGroupKey: null } ||
             _estimate is not { Locked: false }) return Refused("shape");
         if(_doc is not {Kind:"kp",Locked:false,StageRest:false,IsKpArchived:false,BaseContractId:null,CompanyId:null or >0} ||
-            !SummaryGroupIdentityMetadata(_doc))return Refused("metadata");
+            !CostGroupIdentityMetadata(_doc))return Refused("metadata");
         if(_scopedCursor is not { IsPartial: false } owner || _scopedSummaryCursor is not { IsPartial: false } cursor ||
             !ReferenceEquals(_scopedIdentityCursor,owner) || cursor.Version != owner.Version ||
             !cursor.IsCompletedContinuationOf(owner) || _summaryFeedObserved?.IsCompletedContinuationOf(cursor) != true)return Refused("checkpoint");
@@ -724,6 +759,7 @@ public partial class EstimateView
         var mode = _materialsMode;
         var parent = row.Parent;
         var observed = _materialsFeedObserved;
+        bool estimateLabel=mode=="same" && editor.Field is ("name" or "unit");
         var generation = _materialsLoadVersion;
         var order = _materialsOrderVersion;
         var owner = _scopedCursor;
@@ -731,12 +767,15 @@ public partial class EstimateView
             editor.Visit == _materialsFeedVisit && generation == _materialsLoadVersion && order == _materialsOrderVersion &&
             ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) &&
             ReferenceEquals(observed, _materialsFeedObserved) && ReferenceEquals(editor.Snapshot, _materialsData) &&
-            ReferenceEquals(original, MaterialsCostTabIdentity(row, editor.Field, editor.Cursor)) &&
-            mode == _materialsMode && ReferenceEquals(parent, row.Parent) && GridSelectionScope.IsCurrentRow(MaterialsGrid, row) &&
+            (estimateLabel ? ReferenceEquals(original,MaterialsEstimateLabel(row,editor.Field,editor.Cursor)) &&
+                (row.IsGroup?row.MemberIds.AsSpan().SequenceEqual(editor.Ids):editor.Ids is [var id] && id==row.PositionId) :
+                ReferenceEquals(original, MaterialsCostTabIdentity(row, editor.Field, editor.Cursor))) &&
+            mode == _materialsMode && ReferenceEquals(parent, row.Parent) && MaterialsGrid is {} grid && GridSelectionScope.IsCurrentRow(grid, row) &&
             !_materialsLoading && !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
             !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending;
         if (editor.Field=="qty") _ = SubmitMaterialsAreaQuantityAsync(editor,original,input,Current);
-        else _ = SubmitCostTabRootIdentityAsync(original, row.PositionId, editor.Field, input, row.Name, row, Current);
+        else _ = SubmitCostTabRootIdentityAsync(original, row.PositionId, editor.Field, input, row.Name, row, Current,
+            groupMembers:estimateLabel?editor.Ids:null);
     }
 
     private async Task SubmitCostTabRootIdentityAsync(SqlEstimateIdentityOriginal original, long id, string field,
@@ -752,6 +791,7 @@ public partial class EstimateView
         var label = (_visibleEstimateMode == "summary" ? "Сводная: " : "Материалы: ") + name;
         var ids = groupMembers ?? [id];
         var recovery = _cellRecovery.Begin(ids, field, input, name);
+        var materialKey=row is MaterialsRow {IsGroup:true} material ? EstimateGroups.Key(name,material.Unit) : null;
         var groupUnit = groupMembers is not null && row is SummaryRow group ? group.Unit : null;
         var relatedGraph=groupMembers is not null && FinancialBasisCurrent(_scopedEstimateFinancial,cursor) &&
             _scopedEstimateFinancial is {} graph && graph.Original.Identity==original.Owner ? graph.Original.Graph:null;
@@ -797,6 +837,11 @@ public partial class EstimateView
             // rechecked before admission; the actual writer still rechecks SQL.
             async Task<SqlWritePreparedCommand> PrepareGroupAsync()
             {
+                if(row is MaterialsRow)
+                {
+                    var rename=SqlEstimateIdentityCommand.Create(original,field,ids,input,Guid.NewGuid(),session,materialKey);
+                    return SqlWriteExecutor.Prepare(rename.Intent,rename);
+                }
                 var direct=groupSource is {} source && groupData is not null && cursor is not null
                     ? SqlEstimateIdentityCommand.PrepareFinancialSummaryGroupText(original,groupData,ids,name,groupUnit??"",field,input,
                         connection,cursor,session,source.Writer.Original,source.Writer.FinancialRoots!,source.Writer.Cursor,

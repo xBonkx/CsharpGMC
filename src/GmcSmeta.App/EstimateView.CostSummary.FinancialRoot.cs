@@ -473,20 +473,14 @@ public partial class EstimateView
     // The existing scalar series/writer already owns a retained positive
     // procurement and SQL NULL fact. Admit only the separately captured
     // complete positive Same role, never infer it from supplier text.
-    private bool SummarySourceQuantityIdle() =>
-        _scopedCellBurst is null && !_scopedWritePending && _scopedConfirmedReadback is null && _financialRootPassive is null;
-
     private SummaryGroupNativeSource? SummarySameRetainedNumericSource(SummaryRow row,bool singleton,string field,
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation? retainedTicket=null)
     {
-        // The metadata role may open a true idle standalone scalar or use
-        // the existing positive group-first lane. Reverse promotion can
-        // reprove only the actual single prior issued source quantity token
-        // supplied by the common prepared scalar prefix. No pending scalar,
-        // group price, other field, or vacant role inherits this capability.
+        // Each independent Same quantity proves its own metadata. Reverse
+        // promotion must reprove the single prior issued quantity token.
         bool sourceOnlyQuantity=singleton && field=="qty" &&
             (retainedTicket is null ?
-                SummarySourceQuantityIdle() ||
+                SummarySameQuantityPrefix(row.PositionId) ||
                 _scopedCellBurst is {SummaryGroupLane:{RetainedSameSuppliers:not null} lane} &&
                 lane.Reservations.FirstOrDefault() is {Key.Mode:SqlCostGroupMode.Same,Field:"price",
                     SameNumericSource:{RetainedSuppliers:not null}} && lane.Owner() :
@@ -527,8 +521,9 @@ public partial class EstimateView
                 !costs.MatchesBefore("purchase_price",operand.Plan.Price) || !costs.MatchesBefore("cost_price",operand.Fact) ||
                 operand.WorkCost is not {} wc || operand.WorkSell is not {} ws ||
                 !costs.MatchesBefore("work_cost",wc) || !costs.MatchesBefore("work_sell",ws))return null;
-            // Do not widen the first retained-pair proof to formula editing.
-            try {if(SqlFormulaKeyEvidence.Read(raw.Formulas,field).Value is not null)return null;}
+            // The scalar writer retains the exact qty formula map. Price
+            // selectors still require their own separate literal proof.
+            try {if(SqlFormulaKeyEvidence.Read(raw.Formulas,field).Value is not null && !singleton)return null;}
             catch(System.IO.InvalidDataException){return null;}
         }
         var metadataIdentity=sourceOnlyQuantity && members is [var physical] &&
@@ -544,8 +539,9 @@ public partial class EstimateView
         // No labels, same-root repeat, cross-tab or group-to-scalar fallback.
         return burst is {FinancialRootBasis:not null,GroupLane:null,Arrival:null,FinancialTextReservations:{Count:0},
                 FinancialReservations:{Count:>0} slots,CompanyRows:{} touched} && !touched.Contains(id) &&
-            touched.SetEquals(slots.Select(s=>s.Position)) && slots.All(s=>s.Field=="qty" && s.Previous is null &&
-                s.Before.ProcurementId is null && s.After.ProcurementId is null);
+            touched.Count==slots.Count && touched.SetEquals(slots.Select(s=>s.Position)) &&
+            slots.All(s=>s.Field=="qty" && s.Previous is null && s.Before.ProcurementId==s.After.ProcurementId &&
+                s.Before.Fact.Value is null && s.After.Fact.Value is null);
     }
 
     // These are retained objects from the actual independent source proof,
@@ -574,6 +570,16 @@ public partial class EstimateView
         return rows;
     }
 
+    private bool TryProjectSameQuantity(SummaryGroupNativeSource source,ScopedFinancialBasis basis,CostSummaryRow native,
+        string input,out SqlFinancialGraphCommand.FinancialRootSeries.Reservation? ticket)
+    {
+        ticket=null;
+        return basis.FinancialRoots is {} roots && (source.SourceOnlyQuantityIdentity is null
+            ? roots.TryProjectSummaryQuantity(basis.Original,native.Id,input,out ticket)
+            : TryProjectSummarySourceQuantity(source,basis,native,input,out ticket)) && ticket is not null &&
+            SameQuantityChange(source,basis,ticket,native) is not null;
+    }
+
     private bool TryProjectSummarySourceQuantity(SummaryGroupNativeSource source,ScopedFinancialBasis basis,
         CostSummaryRow native,string input,out SqlFinancialGraphCommand.FinancialRootSeries.Reservation? ticket)
     {
@@ -586,7 +592,7 @@ public partial class EstimateView
             roots.TryProjectSummarySourceQuantity(basis.Original,metadata,native.Id,input,native,witness,out ticket);
     }
 
-    private SqlWriteChange? ForwardSameMoneyLiteral(SummaryGroupNativeSource source,ScopedFinancialBasis basis,
+    private SqlWriteChange? SameQuantityChange(SummaryGroupNativeSource source,ScopedFinancialBasis basis,
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation token,CostSummaryRow native)
     {
         if(basis.FinancialRoots is not {} roots || ForwardSameMoneyRows(source,basis,[token.Position]) is not [var member] ||
@@ -595,8 +601,8 @@ public partial class EstimateView
                 !roots.OwnsSummarySourceQuantityMetadata(basis.Original,token,metadata) : token.SameSourceQuantity is not null))return null;
         return source.RetainedSuppliers is {} suppliers
             ? suppliers.TryGetValue(token.Position,out var witness)
-                ? SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis.Original,roots,token,native,witness):null
-            : SqlSummarySamePendingMoney.QuantityLiteral(basis.Original,roots,token);
+                ? SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis.Original,roots,token,native,witness,allowFormula:true):null
+            : SqlSummarySamePendingMoney.QuantityLiteral(basis.Original,roots,token,allowFormula:true);
     }
 
     // Positive group FIRST only. The reverse lane has a scalar at slot zero
@@ -614,10 +620,6 @@ public partial class EstimateView
             !first.MemberIds.SequenceEqual(merged.MemberIds) || ForwardSameMoneyRows(anchor,basis,first.MemberIds) is not {} group ||
             ForwardSameMoneyRows(next,basis,[id]) is not [var candidate] ||
             basis.FinancialRoots?.Operands.TryGetValue(id,out var operand)!=true)return false;
-        // A formula/clear is not part of this literal route. Do not first
-        // offer the new vacant editor on a known nonliteral native key.
-        try {if(SqlFormulaKeyEvidence.Read(operand.Plan.Formulas,"qty").Value is not null)return false;}
-        catch(System.IO.InvalidDataException){return false;}
         var tail=new List<CostSummaryRow>(lane.Reservations.Count);
         foreach(var slot in lane.Reservations.Skip(1))
         {
@@ -626,7 +628,7 @@ public partial class EstimateView
                 !SummaryMountedAt(physical,slot.SummarySlot) || !slot.MemberIds.SequenceEqual(physical.MemberIds) ||
                 !ReferenceEquals(slot.FinancialBasis,basis) || token.Position!=position || token.Input!=slot.Input ||
                 ForwardSameMoneyRows(own,basis,slot.MemberIds) is not [var old] ||
-                ForwardSameMoneyLiteral(own,basis,token,old) is null)return false;
+                SameQuantityChange(own,basis,token,old) is null)return false;
             tail.Add(old);
         }
         tail.Add(candidate);
@@ -671,6 +673,7 @@ public partial class EstimateView
     // belong to the same current publication. Group selectors are not roots.
     private SummaryFinancialRootOffer? SummaryFinancialRoot(SummaryRow row,string column,EstimateDocument estimate,bool readingOwnGroup=false)
     {
+        if(_scopedCellBurst?.PromotingScalarPreparation is not null)return null;
         bool label=column is "name" or "unit";
         bool workRate=column is "w_ucost" or "w_usell" or "markup";
         var documentOrder=_summarySort=="kp" && ScopedSummaryUnfiltered;
@@ -680,10 +683,9 @@ public partial class EstimateView
             ? (row.SupplierRaw.Length==0?SummarySameVacantNumericSource(row,singleton:true,"qty"):
                 SummarySameRetainedNumericSource(row,singleton:true,"qty")):null;
         var groupLane=!label && column!="markup"?SummaryCompanyMaterialGroupRoot(row,field,readingOwnGroup,sameQuantitySource):null;
-        // Retained may open idle or borrow the exact positive group-first
-        // lane; it does not extend the separate vacant-only scalar prefix.
         var sameQuantity=sameQuantitySource is not null && (groupLane is not null ||
-            (sameQuantitySource.RetainedSuppliers is null || _scopedCellBurst is null) && SummarySameQuantityPrefix(row.PositionId));
+            SummarySameQuantityPrefix(row.PositionId) && (_scopedCellBurst?.FinancialReservations is not {} prior ||
+                prior.All(t=>t.Before.ProcurementId is null || t.Before.ProcurementId!=sameQuantitySource.RetainedMembers?[0].NativeProcurementId)));
         if(!workRate && !label && column is not ("m_ucost" or "m_uprice" or "qty") || estimate.Locked ||
             !_isKp || _doc.IsStage || _inlineStagesOn || _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible ||
             (!sameLabel && !sameQuantity && !StableSummaryNumberView(_summaryMode,_summarySort,_summaryMissingOn)) || label && !documentOrder ||
@@ -761,7 +763,9 @@ public partial class EstimateView
         if(!TryFinancialRootProjection(basis,id,field,out _,out _,out var latest) ||
             FinancialRootDisplayChain(latest) is null ||
             !SummaryFinancialRootPaintCurrent(row,latest))return null;
-        return new(basis,plans,operand,data,native,latest,SameQuantitySource:sameQuantity?sameQuantitySource:null);
+        var qtyLiteral=sameQuantity && operand.Quantity is {} qty
+            ? SqlScopedNumericCell.DisplayEvidence(qty,SqlFormulaKeyEvidence.Read(operand.Plan.Formulas,"qty")):null;
+        return new(basis,plans,operand,data,native,latest,GroupLiteral:qtyLiteral,SameQuantitySource:sameQuantity?sameQuantitySource:null);
     }
 
     private bool SummaryFinancialRootPaintCurrent(SummaryRow row,SqlFinancialGraphCommand.FinancialRootSeries.Reservation? latest)
@@ -801,9 +805,10 @@ public partial class EstimateView
         // never change until authoritative readback retires this FIFO.
         var same=label && edit.Mode=="same" && edit.CostTabIdentity is {} source
             ? SummarySingletonSource(source,row,field):offer.SameQuantitySource;
-        if(edit.Mode=="same" && same is null ||
-            (same?.RetainedSuppliers is not null || offer.GroupLane?.RetainedSameSuppliers is not null) &&
-            (field!="qty" || string.IsNullOrWhiteSpace(input) || NumberText.FormulaText(input) is not null))return false;
+        if(edit.Mode=="same" && same is null)return false;
+        if(offer.SameQuantitySource is not null && field=="qty" && offer.Operand.Quantity is {} qty &&
+            SqlPositionNumericPolicy.Unchanged(SqlPositionNumericField.Quantity,qty,
+                SqlFormulaKeyEvidence.Read(offer.Operand.Plan.Formulas,"qty"),input))return true;
         var qtyRaw=row.QtyRaw;var saleRaw=row.PriceUnitRaw;var costRaw=row.CostUnitRaw;
         var workCostRaw=row.WorkCostRaw;var workSellRaw=row.WorkSellRaw;
         // This continuation belongs to the immutable native owner and the
@@ -854,10 +859,8 @@ public partial class EstimateView
             if(!ReferenceEquals(group.CompanyBasis,basis) || basis.FinancialRoots is not {} roots ||
                 edit.NumericOriginals is not {} originals)return false;
             SqlFinancialGraphCommand.FinancialRootSeries.Reservation? ticket=null;
-            bool projected=same is {SourceOnlyQuantityIdentity:not null} ?
-                field=="qty" && same.RetainedSuppliers is {} retained &&
-                    ReferenceEquals(group.RetainedSameSuppliers,retained) &&
-                    TryProjectSummarySourceQuantity(same,basis,native,input,out ticket) :
+            bool projected=same is not null ?
+                field=="qty" && TryProjectSameQuantity(same,basis,native,input,out ticket) :
                 roots.TryProject(basis.Original,id,field,input,null,out ticket);
             if(!projected || ticket is null || !FinancialRootRateModeCurrent(basis,ticket))return false;
             // The positive anchor permits only exact independent literal
@@ -866,7 +869,7 @@ public partial class EstimateView
             // typed scope or already prepared group; never fabricate the
             // still-unprepared group's command.
             bool forwardRetained=group.RetainedSameSuppliers is not null;
-            if(forwardRetained && (same is null || ForwardSameMoneyLiteral(same,basis,ticket,native) is null ||
+            if(forwardRetained && (same is null || SameQuantityChange(same,basis,ticket,native) is null ||
                 roots.ReservationScope(basis.Original,ticket) is not {} scope || group.Reservations.Any(prior=>
                     prior.FinancialReservation is {} previous ?
                         roots.ReservationScope(basis.Original,previous) is not {} previousScope || previousScope.ConflictsWith(scope) :
@@ -881,20 +884,21 @@ public partial class EstimateView
                 companyNumberPaint:(prepared,check)=>check()?groupPaint.Prepared?.Invoke(prepared):null,retainCompanyEntered:true);
         }
         if(offer.GroupLane is not null)return false;
-        // A standalone source-provenance qty is issued by the same sealed
-        // series and immutable writer as the proven group-first path. Never
-        // hand its literal to the generic projection or to a passive/cross
-        // owner. Reverse may subsequently retain this actual prepared token.
+        // Each Same singleton carries its own immutable writer, native
+        // supplier/absence and optional source metadata through the FIFO.
         var writerBasis=FinancialRootCommandBasis(basis);
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation? reservation;
-        if(same is {SourceOnlyQuantityIdentity:not null})
+        if(same is not null)
         {
-            if(field!="qty" || offer.Previous is not null || !SummarySourceQuantityIdle() ||
+            if(field!="qty" || offer.Previous is not null || !SummarySameQuantityPrefix(id) ||
                 !ReferenceEquals(writerBasis,basis) || !FinancialRootAvailable(id,"summary",basis,field) ||
                 !TryFinancialRootLatest(basis,id,field,out var previous) || previous is not null ||
-                !TryProjectSummarySourceQuantity(same,basis,native,input,out reservation) || reservation is null ||
-                ForwardSameMoneyLiteral(same,basis,reservation,native) is null ||
-                !FinancialRootRateModeCurrent(basis,reservation) || !ReturnedFinancialRootScopeCurrent(basis,reservation))return false;
+                basis.FinancialRoots is not {} roots ||
+                !TryProjectSameQuantity(same,basis,native,input,out reservation) || reservation is null ||
+                !FinancialRootRateModeCurrent(basis,reservation) || !ReturnedFinancialRootScopeCurrent(basis,reservation) ||
+                roots.ReservationScope(basis.Original,reservation) is not {} scope ||
+                _scopedCellBurst?.FinancialReservations?.Any(prior=>
+                    roots.ReservationScope(basis.Original,prior) is not {} heldScope || heldScope.ConflictsWith(scope))==true)return false;
         }
         // Preserve the established idle-only formula/graph fallback.
         else if(edit.Field=="markup")
