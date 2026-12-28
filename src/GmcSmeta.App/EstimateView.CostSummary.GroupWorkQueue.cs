@@ -48,6 +48,7 @@ public partial class EstimateView
         internal SummaryRow[]? SummaryMissingChildren {get;init;}
         internal bool OrderedMaterialRate {get;init;}
         internal bool SerialWorkRepeat {get;init;}
+        internal CompleteSystemWorkOpening? WorkOpening {get;init;}
         internal long[]? MaterialDisplayMembers {get;init;}
         // Latest actual predecessor per material key; only this exact same
         // selector is permitted to serialize a conflicting prepared scope.
@@ -204,6 +205,95 @@ public partial class EstimateView
             r.MemberIds.AsSpan().SequenceEqual(ids) && SqlPurchasePriceKeyCommand.IsOrderedSummaryWorkInput(r.Field,r.Input) &&
             r.Prepared?.Adapter is SqlPurchasePriceKeyCommand {IsOrderedSummaryWorkRate:true} && lane.Reservations.IndexOf(r) is var i &&
             i>=0 && i<burst.Accepted.Count && GroupWorkMatches(r,burst.Accepted[i]) && PendingOrConfirmedPrice(burst.Accepted[i]));
+
+    // UI-only witness for one exact complete unfiltered mounted System.
+    // It permits an immutable local reservation before CPU preparation, never
+    // creates a SQL selector, command, receipt, or native FullMembership.
+    private sealed record CompleteSystemWorkOpening(CostGroupKey Key,SummaryRow Row,long[] Members,ScopedCells Originals,
+        CostSummaryData Data,SummaryProjection Baseline,SummaryKpMembership Membership,SummaryKpGroupProjection Group,
+        CostSummaryGroupDelta Delta,SqlWriteFeedCursor Cursor,SqlWriteFeedCursor Parent,SqlSectionIdentity? NativeOwner,
+        Guid Session,string Nonce,long Filter,object Source);
+
+    private bool CompleteSystemWorkOpeningCurrent(CompleteSystemWorkOpening opening,CostGroupKey? key,long[] ids,object row) =>
+        key==opening.Key && ReferenceEquals(row,opening.Row) && opening.Members.AsSpan().SequenceEqual(ids) &&
+        opening.Members.AsSpan().SequenceEqual(opening.Row.MemberIds) && _summaryMode=="kp" && _summarySort=="kp" &&
+        ScopedSummaryUnfiltered && SummaryDisplayCurrent && SummaryRowMounted(opening.Row) &&
+        ReferenceEquals(opening.Data,_costSummaryData) && ReferenceEquals(opening.Originals,_scopedSummaryNumbers) &&
+        ReferenceEquals(opening.Baseline,_summaryAggregateBaseline) && ReferenceEquals(opening.Membership,_summaryPublishedKpMembership) &&
+        ReferenceEquals(opening.Group,_summaryPublishedKpGroups?.GetValueOrDefault(opening.Key.System)) &&
+        ReferenceEquals(opening.Delta,opening.Group.Delta) &&
+        ReferenceEquals(opening.Cursor,_scopedSummaryCursor) && ReferenceEquals(opening.Parent,_scopedCursor) &&
+        opening.NativeOwner==_scopedEstimateIdentity?.Owner && opening.Session==_scopedSession &&
+        opening.Nonce==_scopedReadNonce && opening.Filter==_summaryTransportFilterVersion &&
+        ReferenceEquals(opening.Source,SummaryGrid.ItemsSource);
+
+    private CompleteSystemWorkOpening? CaptureCompleteSystemWorkOpening(ScopedSummaryInlineEdit edit,CostGroupKey? key)
+    {
+        if(key is not {Mode:SqlCostGroupMode.System} || !edit.Row.IsSystemHeader || !edit.Unfiltered ||
+            _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered ||
+            edit.MemberIds.Length is <1 or >SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers ||
+            edit.Data is not {} data || edit.NumericOriginals is not {} numbers ||
+            _summaryAggregateBaseline is not {} baseline || baseline.Filtered || !baseline.AmountSnapshot.Exact ||
+            baseline.Shown!=data.Rows.Count || !ReferenceEquals(data,baseline.AmountSnapshot.Data) ||
+            !ReferenceEquals(_summaryPublishedAmounts,baseline.AmountSnapshot) ||
+            _summaryPublishedKpMembership is not {} membership || _summaryPublishedKpGroups is not {} groups ||
+            !ReferenceEquals(groups,membership.Groups) ||
+            !membership.Matches(MakeSummaryProjectionInput(data,_summarySearchIndex,_summaryLabels,CaptureSummaryProjectionOptions()) with
+                {RawSales=CaptureSummaryRawProjection(data)}) ||
+            groups.GetValueOrDefault(key.System) is not {} group || group.CaptureMountedDelta(edit.Row) is not {} delta ||
+            delta.Count!=edit.MemberIds.Length || SummaryGrid.ItemsSource is not {} source ||
+            _scopedEstimateIdentity?.Owner is not {} nativeOwner)return null;
+        var owner=_doc.CompanyId is null?null:nativeOwner;var distinct=new HashSet<long>(edit.MemberIds.Length);
+        foreach(var id in edit.MemberIds)
+        {
+            if(!distinct.Add(id) || !delta.Contains(id) ||
+                !numbers.Numbers.TryGetValue((id,"work_cost"),out var cost) ||
+                !numbers.Numbers.TryGetValue((id,"work_sell"),out var sell) ||
+                cost.PositionId!=id || sell.PositionId!=id || cost.Field!=SqlPositionNumericField.WorkCost || sell.Field!=SqlPositionNumericField.WorkSell ||
+                cost.Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
+                cost.Identity.NumericOwner!=owner || cost.Identity.ContractId!=_contractId || cost.Identity.ObjectId!=_objectId ||
+                cost.Identity.ProtocolEpoch!=edit.Cursor.ProtocolEpoch || cost.Identity.SystemId!=key.System ||
+                !SqlPlainPositionRead.SameIdentity(cost.Identity,sell.Identity) ||
+                cost.FormulaEvidence.Value is not null || sell.FormulaEvidence.Value is not null ||
+                !SqlPurchasePriceKeyCommand.NativePlanOperand(cost.Value) || !SqlPurchasePriceKeyCommand.NativePlanOperand(sell.Value))return null;
+        }
+        var opening=new CompleteSystemWorkOpening(key,edit.Row,edit.MemberIds.ToArray(),numbers,data,baseline,membership,group,
+            delta,edit.Cursor,edit.Owner,nativeOwner,edit.Session,edit.Nonce,_summaryTransportFilterVersion,source);
+        return CompleteSystemWorkOpeningCurrent(opening,key,edit.MemberIds,edit.Row)?opening:null;
+    }
+
+    private bool TentativeCompleteSystemWorkCohort(ScopedCellBurst burst,CostGroupReservation[] cohort,CostGroupKey? key,
+        long[] ids,object row,string field)
+    {
+        if(burst.SummaryGroupLane is not {CompanyBasis:null} lane || !lane.Owner() || !burst.Running ||
+            key is not {Mode:SqlCostGroupMode.System} || field is not ("work_cost" or "work_sell") ||
+            cohort.Length==0 || cohort.Length!=lane.Reservations.Count || cohort[0].WorkOpening is not {} opening ||
+            !CompleteSystemWorkOpeningCurrent(opening,key,ids,row))return false;
+        // A prepared prefix still owns actual tickets. Only a genuinely
+        // unprepared local tail may use the witness; never treat it as ACKed.
+        bool pending=false;
+        for(int i=0;i<cohort.Length;i++)
+        {
+            var r=cohort[i];
+            if(!ReferenceEquals(r,lane.Reservations[i]) || !ReferenceEquals(r.WorkOpening,opening) ||
+                r.Key!=key || !ReferenceEquals(r.Row,row) || !ReferenceEquals(r.Originals,opening.Originals) ||
+                !r.MemberIds.AsSpan().SequenceEqual(ids) || r.SummaryMarkup || r.SummaryMissingMayChange || r.RefusedBeforeTicket ||
+                !SqlPurchasePriceKeyCommand.IsOrderedSummaryWorkInput(r.Field,r.Input))return false;
+            if(i<burst.Accepted.Count)
+            {
+                if(r.Prepared?.Adapter is not SqlPurchasePriceKeyCommand {IsOrderedCompleteSummarySystemWorkRate:true} ||
+                    r.FullMembership is null || !GroupWorkMatches(r,burst.Accepted[i]) ||
+                    !PendingOrConfirmedPrice(burst.Accepted[i]))return false;
+            }
+            else
+            {
+                if(r.Prepared is not null || r.FullMembership is not null || r.ConflictFreePrefix is not null ||
+                    burst.Preparation.IsCompleted || !burst.Pending.Contains((r.MemberIds[0],r.Field)))return false;
+                pending=true;
+            }
+        }
+        return pending;
+    }
 
     // A worker rebases only the selected logical key of the actual previous
     // material writer. Never copy or mutate the whole opening cell publication.
@@ -411,7 +501,8 @@ public partial class EstimateView
             var cohort=key is null?Array.Empty<CostGroupReservation>():lane.Reservations.Where(r=>r.Key==key).ToArray();
             if(!CostGroupLaneAvailable(burst,"summary",readingOwn) || lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands ||
                 lane.Reservations.Any(r=>r.SerialWorkRepeat && (key is null || key==r.Key && (markup || field!=r.Field &&
-                    (!SummaryGroupFilterStable(field) || !SerialWorkCohort(burst,cohort,key,row.MemberIds,row,field))))))return false;
+                    (!SummaryGroupFilterStable(field) || !SerialWorkCohort(burst,cohort,key,row.MemberIds,row,field) &&
+                        !TentativeCompleteSystemWorkCohort(burst,cohort,key,row.MemberIds,row,field))))))return false;
             if(_doc.CompanyId is not null && (key is null || lane.Reservations.Any(r=>r.Key is null)) &&
                 (!ScopedSummaryUnfiltered || _summaryMode!="kp" || _summarySort!="kp" ||
                  key is not null && !CompanySummarySystemGroup(key,field,markup) ||
@@ -441,7 +532,8 @@ public partial class EstimateView
                     serialMaterial=material.Length!=0 || cohort.Any(r=>r.SummaryMarkup);
                 }
                 else if(cohort.Any(r=>r.Field==field) && (markup || !SummaryGroupFilterStable(field) ||
-                    !SerialWorkCohort(burst,cohort,key,row.MemberIds,row,field)))return false;
+                    !SerialWorkCohort(burst,cohort,key,row.MemberIds,row,field) &&
+                    !TentativeCompleteSystemWorkCohort(burst,cohort,key,row.MemberIds,row,field)))return false;
             }
             }
         }
@@ -1647,9 +1739,18 @@ public partial class EstimateView
             (edit.MemberIds.Length==1 ? originals.Numbers.TryGetValue((edit.MemberIds[0],field),out var only) && SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialOriginal(only) :
                 _summaryGroupNative.TryGetValue(originals,out var native) && native.Key==key && native.Field==field && native.OrderedMaterialKeys &&
                 edit.MemberIds.AsSpan().SequenceEqual(native.Members));
+        CompleteSystemWorkOpening? workOpening=null;
+        if(!markup && !mayChange && key is {Mode:SqlCostGroupMode.System} &&
+            lane.CompanyBasis is null && SqlPurchasePriceKeyCommand.IsOrderedSummaryWorkInput(field,input))
+        {
+            if(lane.Reservations.Count==0)workOpening=CaptureCompleteSystemWorkOpening(edit,key);
+            else if(lane.Reservations[0].WorkOpening is {} opening &&
+                lane.Reservations.All(r=>ReferenceEquals(r.WorkOpening,opening)) &&
+                CompleteSystemWorkOpeningCurrent(opening,key,edit.MemberIds,edit.Row))workOpening=opening;
+        }
         return QueueCostGroup(burst,new(key,edit.MemberIds,originals,field,input,edit.Row,
             _cellRecovery.Begin(edit.MemberIds,markup?"markup":field,input,edit.Row.Name))
-            {SummarySlot=summarySlot,SummaryMarkup=markup,OrderedMaterialRate=orderedMaterial,SerialWorkRepeat=workRepeat,
+            {SummarySlot=summarySlot,SummaryMarkup=markup,OrderedMaterialRate=orderedMaterial,SerialWorkRepeat=workRepeat,WorkOpening=workOpening,
                 SummaryMissingMayChange=mayChange,SummaryMissingChildren=heldChildren},edit.Row.Name,Owner,
             ()=>ScopedSummaryInlineAdmissionCurrent(edit),()=>markup ? BeginEnteredSummaryGroupMarkup(edit,input,
                 plan,markupOpening,lookup,markupMoney,frame=>enteredMarkup=frame) :
