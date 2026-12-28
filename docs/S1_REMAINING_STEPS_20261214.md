@@ -312,7 +312,7 @@
     - [x] R41.21 · [№07, код без прогона](S1_ACCEPT_A1000.md#s01-accept-a1121) — Штатное изменение компании договора через прежний справочник.
     - [x] R41.22 · [№07, код без прогона](S1_ACCEPT_A1000.md#s01-accept-a1121) — Штатное изменение НДС/формы договора; выбирать одно поле, если маршруты независимы. Узкий штатный сценарий: [приёмка №550](S1_ACCEPTANCE.md#s01-accept-550).
   - [ ] R41.03 — Реквизиты соглашения и юридические связи.
-    - [ ] R41.24 — Штатное изменение юридической связи соглашения с прежними зависимостями.
+    - [ ] R41.24 — Штатное изменение юридической связи соглашения с прежними зависимостями. Same-object linked agreement transition lacks typed old/new membership, KS3/signature and own inverse receipt; legacy attachment helper is not the route.
   - [ ] R41.05 — Архивирование и восстановление статуса с проверкой прав. Маркер целого объекта с КП/MAIN и подписанными актами и штатный архивный год приняты [A2041](S1_COMPLETED.md#s01-accept-a2041), [A2042](S1_COMPLETED.md#s01-accept-a2042); индивидуальная связная форма отдельно.
 
 Компания/НДС одного приложения или ДС — [A1121](S1_ACCEPT_A1000.md#s01-accept-a1121); принадлежность семейства и подписанные документы проверять отдельно. Для архива и восстановления — [A1771](S1_ACCEPT_A1000.md#s01-accept-a1771).
@@ -327,7 +327,7 @@
   - [ ] R42.03 — Копирование договора с картой ID. Строгое обычное копирование КП и копирование защищённого regular-stage как самостоятельного КП с точной картой приняты [A2034](S1_COMPLETED.md#s01-accept-a2034), [A2037](S1_COMPLETED.md#s01-accept-a2037); собственный inverse пока требует reviewed полного native schema с metal tables, не включать без доказательства.
   - [ ] R42.05 — Перемещение договора или соглашения с проверкой обеих сторон.
     - [ ] R42.20 — Штатное перемещение договора. Typed route wired, official install lacks fixture32_transfer_empty_legal_object; generated legal ID dynamic receipt reader not strict-approved.
-  - [ ] R42.06 — Удаление договора с точным каскадом. Actual first empty DOP in tagged folder and paired restoration [A2051](S1_COMPLETED.md#s01-accept-a2051); stale form/membership and other forms separate.
+  - [ ] R42.06 — Удаление договора с точным каскадом. Actual first empty tagged DOP move/restore and stale confirmation [№766](S1_COMPLETED.md#s01-accept-766); other legal forms separate.
 
 Архив и восстановление связанных документов — [A1771](S1_ACCEPT_A1000.md#s01-accept-a1771); это не передача всех структурных операций договора.
 
