@@ -24,13 +24,13 @@ internal static class RuntimeOwnedShipmentRemovalChecks
     }
     private const string Server="WIN-03810OJ4GLM";
     private static readonly Fixture RemovalFixture=new(
-        @"D:\GMC-S01-Dot-Cache-20261226\shipment-draft-removal-fixture-2812f",
-        "GmcSmetaPilot_Test_Dot_ShipmentDraftRemoval_20261228F","9e2399ffe7ce4e7e87387f849b90f6d8",
-        Guid.Parse("ef55306c-6611-4f84-bf9a-4b27bd2e1d38"),Guid.Parse("ac131fc0-d76b-44f5-a19d-c8e3eae676b4"),false);
+        @"D:\GMC-S01-Dot-Cache-20261226\shipment-draft-removal-fixture-2812h",
+        "GmcSmetaPilot_Test_Dot_ShipmentDraftRemoval_20261228H","496251b8e36c483294fd6d93b4240cb5",
+        Guid.Parse("a5d1e1eb-8254-4574-a2c3-87009d6b2a54"),Guid.Parse("71838dca-7449-48fe-889e-51a5c5206fb8"),false);
     private static readonly Fixture DeleteFixture=new(
-        @"D:\GMC-S01-Dot-Cache-20261226\shipment-full-delete-fixture-2812g",
-        "GmcSmetaPilot_Test_Dot_ShipmentFullDelete_20261228G","73d614c64d6a4a919ed5311b8e610f34",
-        Guid.Parse("1a636f98-752c-47aa-a2d3-8e2568c6ccc1"),Guid.Parse("d9bf55f1-fe60-4673-8fbf-bbd99733fdd9"),true);
+        @"D:\GMC-S01-Dot-Cache-20261226\shipment-full-delete-fixture-2812i",
+        "GmcSmetaPilot_Test_Dot_ShipmentFullDelete_20261228I","cb9465456d354fe0ac114c1baeb53049",
+        Guid.Parse("fd2c216a-bbdd-43f4-9967-39fd977677a8"),Guid.Parse("86082d32-ce2c-48e0-ad40-776e9f31fde9"),true);
     private static Fixture fixture=RemovalFixture;
     private static string Root=>fixture.Root;
     private static string Database=>fixture.Database;
@@ -245,9 +245,25 @@ internal static class RuntimeOwnedShipmentRemovalChecks
         Field<object?>(pane,"_pendingScopedShipment") is null&&Field<object?>(pane,"_shipmentReadback") is null&&
         Field<long>(pane,"_shipmentId")==shipment&&
         Named<DataGrid>(pane,"LinesGrid").Items.OfType<ShipmentPreviewRow>().Count(row=>row.InShipment)==lines;
+    private static void AwaitConfirmedReadback(ShipmentsPane pane,int lines,long shipment,string expectedFooter)
+    {
+        try{Program.PumpUntil(()=>Ready(pane,lines,shipment),"actual confirmed issuance readback");}
+        catch(TimeoutException)
+        {
+            Console.Error.WriteLine($"OWNED_SHIPMENT_READBACK loaded={pane.IsLoaded} visible={pane.IsVisible} enabled={pane.IsEnabled}"+
+                $" building={Field<bool>(pane,"_building")} busy={Field<bool>(pane,"_quantityBusy")}"+
+                $" reload={Field<bool>(pane,"_needsReloadAfterAttach")} pending={Field<object?>(pane,"_pendingScopedShipment") is not null}"+
+                $" receipt={Field<object?>(pane,"_shipmentReadback") is not null} selected={Field<long>(pane,"_shipmentId")}"+
+                $" visible_lines={Named<DataGrid>(pane,"LinesGrid").Items.OfType<ShipmentPreviewRow>().Count(r=>r.InShipment)}"+
+                $" footer={Named<TextBlock>(pane,"FooterText").Text}");
+            throw;
+        }
+        Need(Named<TextBlock>(pane,"FooterText").Text==expectedFooter,
+            "readback did not match the confirmed typed receipt; never replay");
+    }
     private static ShipmentsWindow Open(SqlWorkspaceStartupAdmission.OwnedStartupLease lease,SqlWriteFeedCursor cursor)
     {
-        var view=new ShipmentsWindow(lease.ConnectionString,ObjectId,FullDelete?"DOT QA Shipment 1977 G":"DOT QA Shipment 1981 F",()=>false,lease.Nonce,
+        var view=new ShipmentsWindow(lease.ConnectionString,ObjectId,FullDelete?"DOT QA Shipment 1977 I":"DOT QA Shipment 1981 H",()=>false,lease.Nonce,
             ()=>SqlRuntimeAdmission.Active&&lease.Objects.Any(o=>o.Id==ObjectId&&!o.Archived)&&
                 lease.Documents.Any(d=>d.Id==DocumentId&&d.ObjectId==ObjectId&&d.Kind=="main"&&!d.IsKpArchived),
             cursor,()=>lease.Cursor)
@@ -312,7 +328,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
                         "Восстановление черновика не предусмотрено.");
                 }
                 finally{popup.IsOpen=false;}
-                Program.PumpUntil(()=>Ready(pane,2,Stale),"full draft deletion readback");
+                AwaitConfirmedReadback(pane,2,Stale,"Ведомость удалена.");
                 Need(Ready(pane,2,Stale),"deleted draft still selected or wrong surviving draft");
             }
             else
@@ -329,7 +345,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
                     "actual protected remove button not admitted");
                 ConfirmAction(window,()=>remove.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,remove)),
                     "Удаление строк","Убрать 2 поз. из ведомости Ведомость № QA-POSITIVE?\nСмета и складские движения не изменятся.");
-                Program.PumpUntil(()=>Ready(pane,1),"actual removal returned to confirmed readback");
+                AwaitConfirmedReadback(pane,1,Positive,"Убрано 2 строк одной транзакцией.");
                 Need(Ready(pane,1)&&grid.Items.OfType<ShipmentPreviewRow>().Where(r=>r.InShipment).Single().PositionId==PositionC,
                     "selected rows still shown or wrong survivor");
             }
