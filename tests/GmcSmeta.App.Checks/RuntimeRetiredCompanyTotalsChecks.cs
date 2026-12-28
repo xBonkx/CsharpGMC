@@ -31,16 +31,15 @@ internal static class RuntimeRetiredCompanyTotalsChecks
 
     private sealed record NativeState(long Journal,long Audit,long TargetAudit,string Document,string Systems,string Positions,string Procurements);
 
-    private sealed record PeerFixture(long Trash,long Object,long Document,long System,long Position)
+    private sealed record PeerFixture(long Trash,long Object,long Document)
     {
-        internal static PeerFixture FromEnvironment(int current,long[] rows)
+        internal static PeerFixture FromEnvironment(int current)
         {
             var result=new PeerFixture(long.Parse(Env("GMC_RETIRED_COMPANY_TOTALS_PEER_TRASH")),
                 long.Parse(Env("GMC_RETIRED_COMPANY_TOTALS_PEER_OBJECT")),
-                long.Parse(Env("GMC_RETIRED_COMPANY_TOTALS_PEER_DOCUMENT")),long.Parse(Env("GMC_RETIRED_COMPANY_TOTALS_PEER_SYSTEM")),
-                long.Parse(Env("GMC_RETIRED_COMPANY_TOTALS_PEER_POSITION")));
-            Need(new[]{result.Trash,result.Object,result.Document,result.System,result.Position}.All(id=>id>0) &&
-                result.Document!=current&&!rows.Contains(result.Position),"explicit separate retired peer identities required");
+                long.Parse(Env("GMC_RETIRED_COMPANY_TOTALS_PEER_DOCUMENT")));
+            Need(new[]{result.Trash,result.Object,result.Document}.All(id=>id>0) &&
+                result.Document!=current,"explicit separate retired empty peer identities required");
             return result;
         }
 
@@ -52,23 +51,20 @@ internal static class RuntimeRetiredCompanyTotalsChecks
                 using var record=SqlServerTrash.ReadStageRestoreRecord(conn,tx,Trash,token:ct);
                 var envelope=record.Document.RootElement;
                 var exact=SqlServerTrash.ReadOrdinaryForgetRows(envelope,record.Entry.Kind,record.Entry.Rows);
-                Need(record.Entry is {Kind:"contract",Rows:1,StageOf:null,IsPairedEmptyDop:false} &&
+                Need(record.Entry is {Kind:"contract",Rows:0,StageOf:null,IsPairedEmptyDop:false} &&
                     record.Entry.ObjectName=="S1 A1984 peer object "+nonce &&
                     exact.Object is null && !envelope.TryGetProperty("objects",out _) &&
                     envelope.GetProperty("contracts")[0].GetProperty("object_id").GetInt64()==Object &&
                     envelope.GetProperty("contracts")[0].GetProperty("name").GetString()=="S1 A1984 peer KP "+nonce &&
-                    exact.Documents.SequenceEqual(new[]{Document}) && exact.Systems.SequenceEqual(new[]{System}) &&
-                    exact.Positions.SequenceEqual(new[]{Position}),"native unrelated ordinary peer snapshot identity changed");
+                    exact.Documents.SequenceEqual(new[]{Document}) && exact.Systems.Length==0 &&
+                    exact.Positions.Length==0,"native unrelated empty ordinary peer snapshot identity changed");
                 using var missing=new SqlCommand("""
                     SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.objects WHERE id=@obj)
                        OR EXISTS(SELECT 1 FROM dbo.contracts WHERE id=@doc)
-                       OR EXISTS(SELECT 1 FROM dbo.systems WHERE id=@sys)
-                       OR EXISTS(SELECT 1 FROM dbo.positions WHERE id=@pos) THEN 0 ELSE 1 END;
+                       OR EXISTS(SELECT 1 FROM dbo.systems WHERE contract_id=@doc) THEN 0 ELSE 1 END;
                     """,conn,tx);
                 missing.Parameters.Add("@obj",SqlDbType.BigInt).Value=Object;
                 missing.Parameters.Add("@doc",SqlDbType.BigInt).Value=Document;
-                missing.Parameters.Add("@sys",SqlDbType.BigInt).Value=System;
-                missing.Parameters.Add("@pos",SqlDbType.BigInt).Value=Position;
                 Need(Convert.ToInt32(missing.ExecuteScalar())==1,"retired peer still has a live native owner");
                 return (record.Entry,record.Digest);
             },token);
@@ -136,7 +132,7 @@ internal static class RuntimeRetiredCompanyTotalsChecks
             var ids=Env("GMC_RETIRED_COMPANY_TOTALS_ROWS").Split(',').Select(long.Parse).Order().ToArray();
             var journal=long.Parse(Env("GMC_RETIRED_COMPANY_TOTALS_JOURNAL"));
             var peer=Environment.GetEnvironmentVariable("GMC_RETIRED_COMPANY_TOTALS_PEER")=="1"
-                ?PeerFixture.FromEnvironment(document,ids):null;
+                ?PeerFixture.FromEnvironment(document):null;
             var trace=Path.GetFullPath(Env("GMC_SMETA_STARTUP_TRACE_DIR"));
             var builder=new SqlConnectionStringBuilder(connection);
             Need(SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) && epoch!=Guid.Empty &&
@@ -205,6 +201,17 @@ internal static class RuntimeRetiredCompanyTotalsChecks
                     SqlProcurementFieldCommand.FixtureKind,SqlMaterialSupplierCreateCommand.FixtureKind,SqlTrashForgetCommand.FixtureKind})),
                 "required genuine registered native fixture kinds missing: "+string.Join(",",admitted.Order()));
             using var guard=SqlStrictMetaRevGuard.BeginOwned(connection,nonce);
+            // Prove the existing ordinary typed route before opening the window.
+            // The real peer action will recapture the same exact original under
+            // Summary's observed floor and then submit its one receipt.
+            if(peer is not null&&shownPeer is {} preflight)
+            {
+                var offer=SqlTrashForgetCommand.CaptureOwnedEntryAsync(connection,nonce,preflight.Entry,epoch,timeout.Token)
+                    .GetAwaiter().GetResult();
+                Need(offer is {Ordinary:not null,Stage:null,Paired:null} && offer.Digest==preflight.Digest,
+                    "native empty ordinary typed peer guard refused");
+                Console.WriteLine("A1984_EMPTY_PEER_NATIVE_ADMITTED before mounted visit");
+            }
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForLaunchAsync(connection,nonce,epoch,timeout.Token)
                 .GetAwaiter().GetResult();
             Need(lease.Documents.Any(d=>d.Id==document&&d.CompanyId==company&&d.Name==title&&d.Kind=="kp"&&

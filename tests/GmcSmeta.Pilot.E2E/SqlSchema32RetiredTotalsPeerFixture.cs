@@ -30,54 +30,45 @@ internal static class SqlSchema32RetiredTotalsPeerFixture
                 pnr_amount,transport_note,locked,locked_by,company_id,agreement_id,annex_number)
             VALUES(@obj,N'kp',@docName,N'',N'',N'',22,0,0,N'',N'',0,SYSUTCDATETIME(),N'sum',0,N'',N'volumes',0,N'kp',N'',0,N'',0,N'',NULL,NULL,N'');
             DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
-            INSERT dbo.systems(contract_id,name,[order],heading,source_num)
-                VALUES(@doc,N'A1984 retired peer system',0,N'',N'');
-            DECLARE @sys bigint=CONVERT(bigint,SCOPE_IDENTITY());
-            INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order])
-                VALUES(@sys,N'A1984 retired peer row',N'ea',3,20,0,0);
-            SELECT @obj,@doc,@sys,CONVERT(bigint,SCOPE_IDENTITY());
+            IF EXISTS(SELECT 1 FROM dbo.systems WHERE contract_id=@doc)
+              THROW 51007,'A1984 peer must be an ordinary empty KP',1;
+            SELECT @obj,@doc;
             """,conn,tx);
         var objectName="S1 A1984 peer object "+nonce;
         var docName="S1 A1984 peer KP "+nonce;
         seed.Parameters.Add("@objectName",SqlDbType.NVarChar,120).Value=objectName;
         seed.Parameters.Add("@docName",SqlDbType.NVarChar,120).Value=docName;
-        long obj,doc,sys,pos;
+        long obj,doc;
         using(var reader=seed.ExecuteReader())
         {
             if(!reader.Read())throw new InvalidOperationException("Missing exact A1984 peer fixture seed.");
             obj=SqlInteger.ReadInt64(reader,0);doc=SqlInteger.ReadInt64(reader,1);
-            sys=SqlInteger.ReadInt64(reader,2);pos=SqlInteger.ReadInt64(reader,3);
-            if(reader.Read()||reader.NextResult()||new[]{obj,doc,sys,pos}.Any(id=>id<=0))
+            if(reader.Read()||reader.NextResult()||obj<=0||doc<=0)
                 throw new InvalidOperationException("Ambiguous A1984 peer fixture.");
         }
         // Capture every native column through the normal trash envelope builder.
         var trash=SqlServerTrash.KeepContract(conn,tx,doc,expectedObjectId:obj);
         using var retire=new SqlCommand("""
-            DELETE p FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
-                WHERE p.id=@pos AND s.id=@sys AND s.contract_id=@doc;
-            IF @@ROWCOUNT<>1 THROW 51007,'Missing exact A1984 peer row',1;
-            DELETE dbo.systems WHERE id=@sys AND contract_id=@doc;
-            IF @@ROWCOUNT<>1 THROW 51007,'Missing exact A1984 peer system',1;
-            DELETE dbo.contracts WHERE id=@doc AND object_id=@obj AND kind=N'kp' AND name=@docName;
+            DELETE dbo.contracts WHERE id=@doc AND object_id=@obj AND kind=N'kp' AND name=@docName
+                AND NOT EXISTS(SELECT 1 FROM dbo.systems WHERE contract_id=@doc);
             IF @@ROWCOUNT<>1 THROW 51007,'Missing exact A1984 peer contract',1;
-            DELETE dbo.objects WHERE id=@obj AND name=@objectName;
+            DELETE dbo.objects WHERE id=@obj AND name=@objectName
+                AND NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE object_id=@obj);
             IF @@ROWCOUNT<>1 THROW 51007,'Missing exact A1984 peer object',1;
             """,conn,tx);
         retire.Parameters.Add("@obj",SqlDbType.BigInt).Value=obj;
         retire.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;
-        retire.Parameters.Add("@sys",SqlDbType.BigInt).Value=sys;
-        retire.Parameters.Add("@pos",SqlDbType.BigInt).Value=pos;
         retire.Parameters.Add("@objectName",SqlDbType.NVarChar,120).Value=objectName;
         retire.Parameters.Add("@docName",SqlDbType.NVarChar,120).Value=docName;
         retire.ExecuteNonQuery();
         using var snapshot=SqlServerTrash.ReadStageRestoreRecord(conn,tx,trash);
         var envelope=snapshot.Document.RootElement;
         var exact=SqlServerTrash.ReadOrdinaryForgetRows(envelope,snapshot.Entry.Kind,snapshot.Entry.Rows);
-        if(snapshot.Entry is not {Kind:"contract",Rows:1,StageOf:null,IsPairedEmptyDop:false} ||
+        if(snapshot.Entry is not {Kind:"contract",Rows:0,StageOf:null,IsPairedEmptyDop:false} ||
             snapshot.Entry.ObjectName!=objectName || !exact.Documents.SequenceEqual(new[]{doc}) ||
-            !exact.Systems.SequenceEqual(new[]{sys}) || !exact.Positions.SequenceEqual(new[]{pos}))
+            exact.Systems.Length!=0 || exact.Positions.Length!=0)
             throw new InvalidOperationException("Canonical peer snapshot lost the exact retired identities.");
-        Console.WriteLine($"PASS A1984 peer fixture trash={trash} object={obj} doc={doc} system={sys} position={pos}");
+        Console.WriteLine($"PASS A1984 empty peer fixture trash={trash} object={obj} doc={doc} systems=0 positions=0");
     }
 
     // Exactly three already-registered default fixture kinds. The production
@@ -99,7 +90,7 @@ internal static class SqlSchema32RetiredTotalsPeerFixture
         SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
         using var cmd=new SqlCommand("""
             IF ISNULL(CONVERT(int,SERVERPROPERTY('IsLocalDB')),0)<>1 OR DB_NAME()<>@db OR
-                NOT EXISTS(SELECT 1 FROM dbo.trash WHERE object_name=@peer)
+                (SELECT COUNT_BIG(*) FROM dbo.trash WHERE object_name=@peer AND kind=N'contract' AND [rows]=0)<>1
               THROW 51007,'Missing exact A1984 reviewed fixture',1;
             """,conn,tx);
         SqlWriteProtocolAdmission.AppendRequireFixture32Schema(cmd);
