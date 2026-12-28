@@ -28,9 +28,13 @@ public partial class ShipmentsPane
     private bool ScopedCanCreate => _scopedNonce is not null &&
         ScopedKindEnabled(SqlServerShipments.OwnedShipmentCreate.FixtureKind);
 
+    private static bool ScopedCanEditFixedHeader(SqlServerShipments.ShipmentInfo current, ObjectSnapshot obj) =>
+        current.Fixed && current.Lines is > 0 and <= SqlServerShipments.MaxOwnedFixedHeaderLines &&
+        obj.FixedHeaderRangesReady && ScopedKindEnabled(obj,SqlServerShipments.OwnedShipmentHeader.FixtureKind);
+
     private bool ScopedHeaderEditable() => _scopedNonce is not null &&
-        ScopedKindEnabled(SqlServerShipments.OwnedShipmentHeader.FixtureKind) &&
-        Current is { } current && (!current.Fixed || IsEditingFixed);
+        _objectSnapshot is { } obj && ScopedKindEnabled(obj,SqlServerShipments.OwnedShipmentHeader.FixtureKind) &&
+        Current is { } current && (!current.Fixed || IsEditingFixed && ScopedCanEditFixedHeader(current,obj));
 
     private static bool ScopedCanRemoveDraftRows(SqlServerShipments.ShipmentInfo current, ObjectSnapshot obj) =>
         !current.Fixed && current.Lines is > 0 and <= SqlServerShipments.MaxOwnedDraftRemovalLines &&
@@ -42,11 +46,11 @@ public partial class ShipmentsPane
     {
         if (_scopedNonce is null) return;
         var header = ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentHeader.FixtureKind) &&
-            (!current.Fixed || IsEditingFixed);
+            (!current.Fixed || IsEditingFixed && ScopedCanEditFixedHeader(current,obj));
         NumberBox.IsEnabled = DateBox.IsEnabled = SaveHeaderButton.IsEnabled = header;
         RecipientBox.IsEnabled = IssuedByBox.IsEnabled = header;
-        EditFixedButton.Visibility = ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentHeader.FixtureKind) &&
-            current.Fixed && !IsEditingFixed ? Visibility.Visible : Visibility.Collapsed;
+        EditFixedButton.Visibility = ScopedCanEditFixedHeader(current,obj) && !IsEditingFixed
+            ? Visibility.Visible : Visibility.Collapsed;
         FinishFixedButton.Visibility = IsEditingFixed ? Visibility.Visible : Visibility.Collapsed;
         DeleteShipmentButton.IsEnabled = ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentDelete.FixtureKind) &&
             !current.Fixed;
@@ -217,7 +221,8 @@ public partial class ShipmentsPane
             _objectSnapshot.Day != DateTime.Today) return;
         var scope = current.Fixed ? CaptureWholeShipmentScope(current) :
             new SqlServerShipments.RowWriteScope(_objectId, current, Array.Empty<SqlServerShipments.RowWriteEvidence>());
-        if (scope is null)
+        var fixedLines = current.Fixed ? _scopedPublishedPrintLines : null;
+        if (scope is null || current.Fixed && (fixedLines is null || fixedLines.Count != current.Lines))
         {
             SetStatus("Нет полного снимка состава ведомости. Обновите данные.");
             return;
@@ -227,9 +232,10 @@ public partial class ShipmentsPane
         {
             var command = await SqlServerShipments.PrepareOwnedShipmentHeaderAsync(_connectionString, nonce,
                 _objectId, cursor, current, scope, number, date, recipient, issuedBy,
-                operation, _scopedShipmentSession);
+                operation, _scopedShipmentSession, displayedLines: fixedLines);
             return SqlWriteExecutor.Prepare(command.Intent, command);
-        }, current.Id, "Реквизиты сохранены.");
+        }, current.Id, "Реквизиты сохранены.", current.Fixed
+            ? () => Equals(Current,current) && ReferenceEquals(fixedLines,_scopedPublishedPrintLines) : null);
     }
 
     private async Task CompleteScopedShipmentPendingAsync(ScopedShipmentPending pending, string nonce)

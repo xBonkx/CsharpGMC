@@ -648,7 +648,7 @@ public partial class ShipmentsPane : UserControl
         if (_scopedNonce is not null)
         {
             if (!CanStartScopedWrite || Current is not { Fixed: true } scopedFixed ||
-                !ScopedKindEnabled(SqlServerShipments.OwnedShipmentHeader.FixtureKind)) return;
+                _objectSnapshot is not { } obj || !ScopedCanEditFixedHeader(scopedFixed,obj)) return;
             if (!Ask("Изменить выданную ведомость", "Изменения сразу отразятся в складских движениях. Продолжить?")) return;
             if (!CanStartScopedWrite || Current is not { } selected || !Equals(selected, scopedFixed)) return;
             _editingFixedId = scopedFixed.Id;

@@ -156,7 +156,7 @@ public partial class ShipmentsPane
         List<SqlServerShipments.ShipmentDocument> Documents,
         List<SqlServerShipments.IssuableRow> Candidates,
         IReadOnlyDictionary<long, string> DocumentTitles, SqlWriteFeedCursor? Cursor = null,
-        IReadOnlySet<string>? EnabledKinds = null, DateTime? Day = null);
+        IReadOnlySet<string>? EnabledKinds = null, DateTime? Day = null, bool FixedHeaderRangesReady = false);
 
     private IReadOnlyList<SqlServerShipmentPrintData.NativeLine>? _scopedPublishedPrintLines;
     private sealed record ShipmentSnapshot(ObjectSnapshot Object, long ShipmentId,
@@ -245,6 +245,9 @@ public partial class ShipmentsPane
                 checkpoint.Cursor.IsCompletedContinuationOf(cached.Cursor);
             var obj = (reuse ? cached! : ReadObjectSnapshot(conn, "", false, ct, tx)) with
             { Cursor = checkpoint.Cursor, EnabledKinds = checkpoint.EnabledKinds, Day = day };
+            if (!reuse && checkpoint.EnabledKinds.Contains(SqlServerShipments.OwnedShipmentHeader.FixtureKind) &&
+                obj.Shipments.Any(sh=>sh.Fixed && sh.Lines is > 0 and <= SqlServerShipments.MaxOwnedFixedHeaderLines))
+                obj=obj with { FixedHeaderRangesReady=SqlShipmentDraftRemovalRanges.ReviewedShape(conn,tx) };
             var current = obj.Shipments.FirstOrDefault(s => s.Id == requestedId) ?? obj.Shipments.LastOrDefault();
             var unchanged = reuse && allowUnchanged && (current?.Id ?? 0) == requestedId;
             var printLines = unchanged ? null : new List<SqlServerShipmentPrintData.NativeLine>();

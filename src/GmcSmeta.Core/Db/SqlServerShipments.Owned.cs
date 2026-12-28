@@ -326,43 +326,6 @@ public static partial class SqlServerShipments
             throw new DBConcurrencyException(mismatch);
     }
 
-    private static SqlWriteValue[] ReadFixedHeaderBefore(SqlConnection conn, SqlTransaction tx, long shipmentId)
-    {
-        using var cmd = new SqlCommand(ShipmentHeaderSql, conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
-        using var reader = cmd.ExecuteReader();
-        if (reader.FieldCount != ShipmentHeaderCount || !reader.Read())
-            throw new DBConcurrencyException("Ведомость не найдена.");
-        var row = ReadNativeRow(reader, ShipmentHeaderCount);
-        if (reader.Read() || reader.NextResult()) throw new DBConcurrencyException("Неоднозначная ведомость.");
-        return row;
-    }
-
-    private static void RequireFixedHeaderTerminal(SqlConnection conn, SqlTransaction tx,
-        long shipmentId, SqlWriteValue[] expectedHeader, DateTime date, string doc, string recipient, long expectedLines)
-    {
-        const string mismatch = "Реквизиты проведённой ведомости не подтверждены после записи.";
-        if (FixedLedgerProblem(conn, tx, shipmentId) is { } problem)
-            throw new DBConcurrencyException(problem);
-        using var cmd = new SqlCommand(ShipmentHeaderSql +
-            "SELECT position_id,kind,qty,[date],doc,note FROM dbo.movements WHERE shipment_id=@id ORDER BY id;", conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
-        using var reader = cmd.ExecuteReader(CommandBehavior.SequentialAccess);
-        RequireNativeShipmentRow(reader, expectedHeader, mismatch);
-        if (reader.Read() || !reader.NextResult()) throw new DBConcurrencyException(mismatch);
-        long count = 0;
-        while (reader.Read())
-        {
-            if (reader.FieldCount != 6 || reader.IsDBNull(1) || reader.GetString(1) != "out" ||
-                reader.IsDBNull(3) || reader.GetDateTime(3) != date.Date || reader.IsDBNull(4) ||
-                reader.GetString(4) != doc || reader.IsDBNull(5) || reader.GetString(5) != recipient)
-                throw new DBConcurrencyException(mismatch);
-            count++;
-        }
-        if (reader.NextResult() || count == 0 || count != expectedLines)
-            throw new DBConcurrencyException(mismatch);
-    }
-
     internal static Task<OwnedShipmentCreate> PrepareOwnedShipmentCreateAsync(string connection, string nonce,
         long objectId, SqlWriteFeedCursor displayed, IReadOnlyList<ShipmentInfo> displayedShipments,
         Guid operation, Guid session, CancellationToken token = default)
@@ -418,7 +381,8 @@ public static partial class SqlServerShipments
     internal static Task<OwnedShipmentHeader> PrepareOwnedShipmentHeaderAsync(string connection, string nonce,
         long objectId, SqlWriteFeedCursor displayed, ShipmentInfo displayedShipment, RowWriteScope? scope,
         string number, DateTime date, string recipient, string issuedBy,
-        Guid operation, Guid session, CancellationToken token = default)
+        Guid operation, Guid session, IReadOnlyList<SqlServerShipmentPrintData.NativeLine>? displayedLines = null,
+        CancellationToken token = default)
     {
         number = number.Trim();
         recipient = recipient.Trim();
@@ -428,6 +392,8 @@ public static partial class SqlServerShipments
         if (objectId <= 0 || displayed is null || displayed.IsPartial || displayedShipment is null ||
             displayedShipment.Id <= 0 || scope is null)
             throw new SqlWriteDependencyException("Нет полного исходного снимка ведомости S-01.");
+        var fixedLines = displayedShipment.Fixed ? CaptureDisplayedShipmentLines(displayedShipment,
+            displayedLines ?? throw new SqlWriteDependencyException("Нет точного исходного состава проведённой ведомости.")) : null;
         return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, displayed, null, null);
@@ -441,17 +407,18 @@ public static partial class SqlServerShipments
                 throw new SqlWriteDependencyException("Действующий объект не найден.");
             if (scope.ObjectId != objectId || scope.Shipment.Id != current.Id || scope.Shipment != current)
                 throw new SqlWriteDependencyException("Изменились реквизиты или состав ведомости. Перечитайте данные.");
+            ShipmentRemovalWitness? fixedWitness = null;
             if (current.Fixed)
             {
                 if (!MatchesWholeShipmentScope(conn, tx, current.Id, objectId, scope))
                     throw new SqlWriteDependencyException("Изменились реквизиты или состав ведомости. Перечитайте данные.");
-                if (FixedLedgerProblem(conn, tx, current.Id) is { } problem)
-                    throw new SqlWriteDependencyException(problem);
+                var indexes=SqlShipmentDraftRemovalRanges.Require(conn,tx,ct);
+                fixedWitness=ReadFixedHeaderWitness(conn,tx,objectId,current,indexes,hold:false,displayed:fixedLines);
             }
             else if (!MatchesDraftHeaderScope(conn, tx, current.Id, objectId, scope))
                 throw new SqlWriteDependencyException("Изменились реквизиты или состав ведомости. Перечитайте данные.");
             return new OwnedShipmentHeader(nonce, checkpoint.Cursor, objectId, current, scope,
-                number, date.Date, recipient, issuedBy, operation, session);
+                number, date.Date, recipient, issuedBy, operation, session, fixedWitness);
         }, token);
     }
 
@@ -681,11 +648,13 @@ public static partial class SqlServerShipments
         private readonly DateTime date;
         private readonly string recipient;
         private readonly string issuedBy;
+        private readonly ShipmentRemovalWitness? fixedWitness;
+        private readonly string? fixedDigest;
         private bool expectedFixed => original.Fixed;
 
         internal OwnedShipmentHeader(string nonce, SqlWriteFeedCursor cursor, long objectId,
             ShipmentInfo original, RowWriteScope originalScope, string number, DateTime date,
-            string recipient, string issuedBy, Guid operation, Guid session)
+            string recipient, string issuedBy, Guid operation, Guid session, ShipmentRemovalWitness? fixedWitness = null)
         {
             var normalizedDate = NormalizeDate(date);
             if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || cursor.IsPartial ||
@@ -700,6 +669,14 @@ public static partial class SqlServerShipments
             this.date = normalizedDate;
             this.recipient = recipient;
             this.issuedBy = issuedBy;
+            if (original.Fixed != (fixedWitness is not null))
+                throw new SqlWriteDependencyException("Нет точного исходного реестра проведённой ведомости.");
+            if (fixedWitness is not null)
+            {
+                RequireFixedHeaderWitnessShape(fixedWitness,objectId,original);
+                this.fixedWitness=FreezeFixedHeaderWitness(fixedWitness);
+                fixedDigest=FixedHeaderWitnessDigest(this.fixedWitness);
+            }
             SqlWriteTarget Target(string field) => new(SqlWriteEntity.Shipment, original.Id, field);
             var changes = new List<SqlWriteChange>();
             void AddChange(string field, SqlWriteValue expectedValue, SqlWriteValue desiredValue)
@@ -722,7 +699,8 @@ public static partial class SqlServerShipments
                 new SqlWriteExpectation(Target("issued_by"), SqlWriteValue.From(original.IssuedBy)),
                 new SqlWriteExpectation(Target("lines"), SqlWriteValue.From(original.Lines))
             };
-            Intent = new SqlWriteIntent(operation, session, FixtureKind, changes, dependencies,
+            Intent = new SqlWriteIntent(operation, session, FixtureKind, changes,
+                fixedDigest is null ? dependencies : dependencies.Append(new(Target("fixed_ledger_digest"),SqlWriteValue.From(fixedDigest))),
                 protocolEpoch: cursor.ProtocolEpoch);
             scope = new SqlWriteScopePlan(new[]
             {
@@ -756,20 +734,21 @@ public static partial class SqlServerShipments
             var current = ShipmentsOf(conn, objectId, original.Id, transaction: tx).SingleOrDefault();
             if (current is null || current != original || current.Fixed != expectedFixed)
                 throw new SqlWriteDependencyException("Ведомость изменилась. Перечитайте данные.");
+            SqlShipmentDraftRemovalRanges.Indexes? fixedIndexes = null;
             if (original.Fixed)
             {
                 if (!MatchesWholeShipmentScope(conn, tx, original.Id, objectId, originalScope))
                     throw new SqlWriteDependencyException("Изменились реквизиты или состав ведомости. Перечитайте данные.");
-                if (FixedLedgerProblem(conn, tx, original.Id) is { } problem)
-                    throw new SqlWriteDependencyException(problem);
+                fixedIndexes=SqlShipmentDraftRemovalRanges.Require(conn,tx);
+                var actual=ReadFixedHeaderWitness(conn,tx,objectId,original,fixedIndexes,hold:true);
+                if (FixedHeaderWitnessDigest(actual)!=fixedDigest)
+                    throw new SqlWriteDependencyException(FixedHeaderMismatch);
             }
             else if (!MatchesDraftHeaderScope(conn, tx, original.Id, objectId, originalScope))
                 throw new SqlWriteDependencyException("Изменились реквизиты или состав ведомости. Перечитайте данные.");
 
             SqlWriteValue[]? draftExpected = null;
-            SqlWriteValue[]? fixedHeader = null;
-            if (original.Fixed) fixedHeader = ReadFixedHeaderBefore(conn, tx, original.Id);
-            else
+            if (!original.Fixed)
             {
                 using var read = new SqlCommand(DraftDetailsSql, conn, tx);
                 read.Parameters.Add("@id", SqlDbType.BigInt).Value = original.Id;
@@ -784,13 +763,7 @@ public static partial class SqlServerShipments
             if (record) SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             if (original.Fixed)
             {
-                var expectedHeader = fixedHeader!;
-                expectedHeader[4] = SqlWriteValue.From(number);
-                expectedHeader[5] = SqlWriteValue.From(NormalizeDate(date));
-                expectedHeader[6] = SqlWriteValue.From(recipient);
-                expectedHeader[7] = SqlWriteValue.From(issuedBy);
-                RequireFixedHeaderTerminal(conn, tx, original.Id, expectedHeader, date,
-                    TitleOf(number), recipient, original.Lines);
+                RequireFixedHeaderTerminal(conn,tx,original.Id,FixedHeaderExpected(fixedWitness!,number,date,recipient,issuedBy),fixedIndexes!);
             }
             else
             {

@@ -376,21 +376,23 @@ public static partial class SqlServerShipments
 
     private static ShipmentRemovalWitness ReadShipmentRemovalWitness(SqlConnection conn, SqlTransaction tx,
         long shipmentId, long objectId, bool fixedList, IReadOnlySet<long>? removedPositions,
-        IReadOnlyList<ShipmentLineSnapshot>? displayedLines = null, string? scopedSql = null)
+        IReadOnlyList<ShipmentLineSnapshot>? displayedLines = null, string? scopedSql = null, bool retainWholeFixed = false)
     {
         using var cmd = new SqlCommand(scopedSql ?? ShipmentRemovalSql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
         using var reader = cmd.ExecuteReader();
-        return CaptureShipmentRemovalWitness(reader, objectId, fixedList, removedPositions, displayedLines);
+        return CaptureShipmentRemovalWitness(reader, objectId, fixedList, removedPositions, displayedLines, retainWholeFixed);
     }
 
     // Null means Unfix: keep all lines, remove every movement and clear the
     // three fixation fields. A non-null set means remove precisely those rows.
+    // Only the explicit fixed-header route can retain every native row.
     internal static ShipmentRemovalWitness CaptureShipmentRemovalWitness(DbDataReader reader,
         long objectId, bool fixedList, IReadOnlySet<long>? removedPositions,
-        IReadOnlyList<ShipmentLineSnapshot>? displayedLines = null)
+        IReadOnlyList<ShipmentLineSnapshot>? displayedLines = null, bool retainWholeFixed = false)
     {
-        if (removedPositions is null && !fixedList || removedPositions is { Count: 0 } ||
+        if (removedPositions is null && !fixedList ||
+            (retainWholeFixed ? !fixedList || removedPositions is not { Count: 0 } : removedPositions is { Count: 0 }) ||
             reader.FieldCount != ShipmentHeaderCount || !reader.Read() ||
             SqlInteger.ReadInt64(reader, 0) != objectId || SqlFlag.Read(reader, 1) != fixedList)
             throw new DBConcurrencyException(RemovalMismatch);
@@ -426,7 +428,7 @@ public static partial class SqlServerShipments
                         reader.IsDBNull(3) ? null : reader.GetString(3), SqlInteger.ReadInt64(reader, 5),
                         SqlInteger.ReadInt64(reader, 4), reader.IsDBNull(7) ? null : reader.GetString(7));
                     if (native != displayedLines[compared++] ||
-                        (removedPositions?.Contains(positionId) == true && native.Kind is not ("main" or "dop")))
+                        ((retainWholeFixed || removedPositions?.Contains(positionId) == true) && native.Kind is not ("main" or "dop")))
                         throw new DBConcurrencyException(RemovalMismatch);
                 }
                 var removing = removedPositions is null ? movements : removedPositions.Contains(positionId);
@@ -487,6 +489,15 @@ public static partial class SqlServerShipments
 
     internal static void RequireShipmentRemovalTerminal(DbDataReader reader, ShipmentRemovalWitness expected)
     {
+        RequireNativeShipmentGraph(reader, expected, RemovalMismatch);
+        if (!reader.NextResult() || reader.FieldCount != 2 || !reader.Read() ||
+            SqlInteger.ReadInt64(reader, 0) != 0 || SqlInteger.ReadInt64(reader, 1) != 0 ||
+            reader.Read() || reader.NextResult())
+            throw new DBConcurrencyException(RemovalMismatch);
+    }
+
+    private static void RequireNativeShipmentGraph(DbDataReader reader, ShipmentRemovalWitness expected, string mismatch)
+    {
         // One scratch buffer for the entire terminal result. Read strictly in
         // ordinal order; text is compared as UTF-16 code units, including any
         // trailing whitespace, without materializing another note or header.
@@ -494,7 +505,7 @@ public static partial class SqlServerShipments
         void RequireRow(SqlWriteValue[] row, int noteOrdinal)
         {
             if (reader.FieldCount != row.Length || !reader.Read())
-                throw new DBConcurrencyException(RemovalMismatch);
+                throw new DBConcurrencyException(mismatch);
 
             for (var ordinal = 0; ordinal < row.Length; ordinal++)
             {
@@ -502,19 +513,16 @@ public static partial class SqlServerShipments
                 bool matches = ordinal == noteOrdinal
                     ? MatchesSequentialShipmentText(reader, ordinal, expectedValue.Value, textBuffer)
                     : expectedValue.MatchesNative(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal));
-                if (!matches) throw new DBConcurrencyException(RemovalMismatch);
+                if (!matches) throw new DBConcurrencyException(mismatch);
             }
         }
 
         RequireRow(expected.Header, noteOrdinal: 8);
-        if (reader.Read() || !reader.NextResult()) throw new DBConcurrencyException(RemovalMismatch);
+        if (reader.Read() || !reader.NextResult()) throw new DBConcurrencyException(mismatch);
         foreach (var line in expected.Lines) RequireRow(line, noteOrdinal: 3);
-        if (reader.Read() || !reader.NextResult()) throw new DBConcurrencyException(RemovalMismatch);
+        if (reader.Read() || !reader.NextResult()) throw new DBConcurrencyException(mismatch);
         foreach (var movement in expected.Movements) RequireRow(movement, noteOrdinal: 6);
-        if (reader.Read() || !reader.NextResult() || reader.FieldCount != 2 || !reader.Read() ||
-            SqlInteger.ReadInt64(reader, 0) != 0 || SqlInteger.ReadInt64(reader, 1) != 0 ||
-            reader.Read() || reader.NextResult())
-            throw new DBConcurrencyException(RemovalMismatch);
+        if (reader.Read()) throw new DBConcurrencyException(mismatch);
     }
 
     // Use this only for known native SQL note columns on a sequential reader.

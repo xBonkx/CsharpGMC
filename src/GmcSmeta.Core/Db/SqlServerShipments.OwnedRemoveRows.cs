@@ -12,7 +12,10 @@ public static partial class SqlServerShipments
     // The full exact membership is one bounded draft, not all the positions
     // of its object. Existing terminal reader checks native survivor values,
     // the unchanged header, no movements and global absence of removed IDs.
-    internal static string OwnedDraftRemovalSql(SqlShipmentDraftRemovalRanges.Indexes indexes, bool hold)
+    internal static string OwnedDraftRemovalSql(SqlShipmentDraftRemovalRanges.Indexes indexes, bool hold) =>
+        OwnedShipmentWitnessSql(indexes, hold, 1);
+
+    private static string OwnedShipmentWitnessSql(SqlShipmentDraftRemovalRanges.Indexes indexes, bool hold, int movementLimit)
     {
         var pk = hold ? " WITH (HOLDLOCK,ROWLOCK,FORCESEEK)" : " WITH (FORCESEEK)";
         var line = SqlCatalogFillWorkRanges.Seek(indexes.Lines, "shipment_id", hold);
@@ -25,7 +28,7 @@ public static partial class SqlServerShipments
             .Replace("JOIN dbo.systems sy ON", "JOIN dbo.systems sy" + pk + " ON", StringComparison.Ordinal)
             .Replace("JOIN dbo.contracts c ON", "JOIN dbo.contracts c" + pk + " ON", StringComparison.Ordinal)
             .Replace("WHERE sl.shipment_id=@id ORDER BY sl.id;", "WHERE sl.shipment_id=@id ORDER BY sl.id OPTION(FORCE ORDER,LOOP JOIN);", StringComparison.Ordinal)
-            .Replace("SELECT m.position_id,", "SELECT TOP(1) m.position_id,", StringComparison.Ordinal)
+            .Replace("SELECT m.position_id,", FormattableString.Invariant($"SELECT TOP({movementLimit}) m.position_id,"), StringComparison.Ordinal)
             .Replace("FROM dbo.movements m WHERE", "FROM dbo.movements m " + movement + " WHERE", StringComparison.Ordinal);
     }
 
