@@ -1,5 +1,6 @@
 using System.Text.Json;
 using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
 using Command=GmcSmeta.Core.Db.SqlServerWorkspace.SqlEmptyObjectTrashCommand;
 
 namespace GmcSmeta.Core.Tests;
@@ -59,6 +60,65 @@ public sealed class EmptyObjectTrashTests
             var original=SqlWriteGeneratedIds.Encode(command.Intent,Nonce,[Entry.Id]);
             Assert.Throws<InvalidDataException>(()=>SqlWriteGeneratedIds.Decode(original,altered.Intent,Nonce,1));
         }
+    }
+
+    [Theory]
+    [InlineData("object","{\"objects\":[{\"id\":24,\"archived\":false}],\"contracts\":[],\"empty_object_mode\":[]}")]
+    [InlineData("contract","{\"contracts\":[{\"id\":38,\"object_id\":24,\"kind\":\"kp\",\"locked\":false}]}")]
+    public void HistoricalUnmarkedSnapshotIsNotConfusedWithReclassifiedProtectedMove(string kind,string payload)
+    {
+        using var root=JsonDocument.Parse(payload);
+        SqlServerTrash.RequireOrdinaryTrashPayload(root.RootElement);
+        // No protected audit: old snapshot uses the existing unchanged validator.
+        SqlServerTrash.RequireNoProtectedFolderEvidence(false);
+        TrashRestoreSafety.ValidateSnapshot(root.RootElement,kind);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireNoProtectedFolderEvidence(true));
+
+        using var cmd=new SqlCommand();
+        SqlServerTrash.BindEmptyObjectMoveProvenance(cmd,Entry.Id);
+        Assert.Equal(":trash:"+Entry.Id,cmd.Parameters["@suffix"].Value);
+        Assert.Contains("RIGHT(details,LEN(@suffix)) COLLATE Latin1_General_100_BIN2=@suffix",cmd.CommandText);
+        Assert.DoesNotContain("kind",cmd.CommandText);
+        Assert.Single(cmd.Parameters.Cast<SqlParameter>());
+    }
+
+    [Theory]
+    [InlineData("s1_empty_object_v1")]
+    [InlineData("S1_EMPTY_OBJECT_V1")]
+    [InlineData("s1_empty_object_v1 ")]
+    public void OrdinaryPathsRejectProtectedMarkerEvenIfPayloadOrKindWasChanged(string marker)
+    {
+        using var root=JsonDocument.Parse("{"+JsonSerializer.Serialize(marker)+":null}");
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireOrdinaryTrashPayload(root.RootElement));
+    }
+
+    [Fact]
+    public void EveryMutationRouteReusesThePhysicalIdGuardAndOnlyVerifiedEnvelopeCanRestoreFolder()
+    {
+        var restore=Source("SqlServerTrashRestore.cs");
+        // Legacy Restore calls the common guard before remapping; legacy Forget
+        // and scoped Forget share the same guarded ForgetCore.
+        Assert.Contains("RequireOrdinaryTrashEntry(conn,tx,trashId,document.RootElement);",restore);
+        Assert.Contains("RequireOrdinaryTrashEntry(conn,tx,trashId,root);",restore);
+        Assert.Contains("RequireOrdinaryTrashEntry(conn,tx,record.Entry.Id,record.Document.RootElement);",restore);
+        // ReadStageRestoreRecord is also the paired DOP's direct mutation gate.
+        var read=restore[restore.IndexOf("internal static StageRestoreRecord ReadStageRestoreRecord(",StringComparison.Ordinal)
+            ..restore.IndexOf("// Both transaction owners share",StringComparison.Ordinal)];
+        Assert.Contains("RequireOrdinaryTrashEntry(conn,tx,trashId,document.RootElement,token);",read);
+        Assert.DoesNotContain("entry.Kind==\"object\" &&",read);
+        Assert.Contains("confirmedFolder.RequireSource(conn,tx,record);",restore);
+        var typed=Source("SqlStandaloneTrashRestoreCommand.cs");
+        Assert.Contains("confirmedFolder:empty",typed);
+        Assert.DoesNotContain("record with { Document=",typed);
+    }
+
+    private static string Source(string name)
+    {
+        var path=Path.Combine("src","GmcSmeta.Core","Db",name);
+        DirectoryInfo? directory=new(AppContext.BaseDirectory);
+        while(directory is not null&&!File.Exists(Path.Combine(directory.FullName,path)))directory=directory.Parent;
+        Assert.NotNull(directory);
+        return File.ReadAllText(Path.Combine(directory!.FullName,path));
     }
 
     [Fact]

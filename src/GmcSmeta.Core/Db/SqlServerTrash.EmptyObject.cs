@@ -71,47 +71,93 @@ public static partial class SqlServerTrash
         catch {doc.Dispose();throw;}
     }
 
-    // Ordinary Restore/Forget still reject the unknown marker; only the typed
-    // consumer gets the clean payload after binding the source ID to its receipt.
-    internal static JsonDocument OpenConfirmedEmptyObject(SqlConnection conn,SqlTransaction tx,StageRestoreRecord record,
-        string nonce,Guid epoch,bool locked,CancellationToken token,SqlWriteIntent? expected=null)
+    // A verified clean envelope is only constructible by the full receipt check.
+    // Bind it to the actual SQL transaction and the original marked native record.
+    internal sealed class VerifiedEmptyObject : IDisposable
     {
-        var (doc,cmd)=DecodeEmptyObject(record.Document.RootElement,record.Entry,nonce,epoch);
-        try
+        private readonly SqlTransaction transaction;
+        private readonly StageRestoreRecord record;
+        internal JsonDocument Document { get; }
+
+        private VerifiedEmptyObject(SqlTransaction transaction,StageRestoreRecord record,JsonDocument document)
+            => (this.transaction,this.record,Document)=(transaction,record,document);
+
+        internal void RequireSource(SqlConnection conn,SqlTransaction tx,StageRestoreRecord original)
         {
-            if(expected is not null && (cmd.Intent.OperationId!=expected.OperationId ||
-                cmd.Intent.ClientSessionId!=expected.ClientSessionId || cmd.Intent.RequestFingerprint!=expected.RequestFingerprint))
-                throw new SqlWriteDependencyException("Не совпала исходная квитанция папки.");
-            RequireLifecyclePair(conn,tx,locked,cmd.Kind,SqlStandaloneTrashRestoreCommand.FixtureKind,token);
-            var payload=SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(cmd.Intent),SqlWriteGeneratedIds.PayloadBytes(1),token)
-                ?? throw new SqlWriteDependencyException("Нет квитанции исходного переноса.");
-            if(SqlWriteGeneratedIds.Decode(payload,cmd.Intent,nonce,1).Single()!=record.Entry.Id)
-                throw new SqlWriteDependencyException("Квитанция относится к другой записи корзины.");
-            SqlEmptyFolderTrashRanges.Require(conn,tx,token);
-            RequireEmptyObjectRetired(conn,tx,cmd.Source.Id,locked,token);
-            return doc;
+            if(!ReferenceEquals(tx,transaction) || !ReferenceEquals(tx.Connection,conn) ||
+                !ReferenceEquals(record,original) || tx.IsolationLevel!=System.Data.IsolationLevel.ReadCommitted)
+                throw new SqlWriteDependencyException("Точное исходное свидетельство папки не подтверждено.");
         }
-        catch {doc.Dispose();throw;}
+
+        public void Dispose()=>Document.Dispose();
+
+        internal static VerifiedEmptyObject Open(SqlConnection conn,SqlTransaction tx,StageRestoreRecord record,
+            string nonce,Guid epoch,bool locked,CancellationToken token,SqlWriteIntent? expected)
+        {
+            var (doc,cmd)=DecodeEmptyObject(record.Document.RootElement,record.Entry,nonce,epoch);
+            try
+            {
+                if(expected is not null && (cmd.Intent.OperationId!=expected.OperationId ||
+                    cmd.Intent.ClientSessionId!=expected.ClientSessionId || cmd.Intent.RequestFingerprint!=expected.RequestFingerprint))
+                    throw new SqlWriteDependencyException("Не совпадает исходная квитанция папки.");
+                RequireLifecyclePair(conn,tx,locked,cmd.Kind,SqlStandaloneTrashRestoreCommand.FixtureKind,token);
+                var payload=SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(cmd.Intent),SqlWriteGeneratedIds.PayloadBytes(1),token)
+                    ?? throw new SqlWriteDependencyException("Нет квитанции исходного переноса.");
+                if(SqlWriteGeneratedIds.Decode(payload,cmd.Intent,nonce,1).Single()!=record.Entry.Id)
+                    throw new SqlWriteDependencyException("Квитанция относится к другой записи корзины.");
+                SqlEmptyFolderTrashRanges.Require(conn,tx,token);
+                RequireEmptyObjectRetired(conn,tx,cmd.Source.Id,locked,token);
+                return new(tx,record,doc);
+            }
+            catch {doc.Dispose();throw;}
+        }
     }
 
-    // A selected historical folder must not acquire the legacy path if a stored
-    // protected envelope was stripped or its payload replaced. Use the existing
-    // immutable move audit, whose suffix contains its generated *trash* ID, not
-    // the old object ID supplied by the possibly edited JSON. This runs only on
-    // an unmarked selected object, never for a grid scan or a marked happy path.
-    internal static void RequireNoStrippedEmptyObjectMarker(SqlConnection conn,SqlTransaction tx,long trashId,CancellationToken token)
+    internal static VerifiedEmptyObject OpenConfirmedEmptyObject(SqlConnection conn,SqlTransaction tx,StageRestoreRecord record,
+        string nonce,Guid epoch,bool locked,CancellationToken token,SqlWriteIntent? expected=null) =>
+        VerifiedEmptyObject.Open(conn,tx,record,nonce,epoch,locked,token,expected);
+
+    // Check by the physical trash PK, never by the mutable kind, old object
+    // ID, title or JSON. Any unauthorized route must reject a protected audit
+    // even if all the displayed payload evidence has been changed or lost.
+    internal const string EmptyObjectMoveProvenanceSql="""
+        SELECT TOP(1) 1 FROM dbo.change_log
+        WHERE entity=N'object' AND action=N'delete' AND entity_id=object_id AND contract_id IS NULL
+          AND CHARINDEX(N' | S1:',details)>0
+          AND RIGHT(details,LEN(@suffix)) COLLATE Latin1_General_100_BIN2=@suffix;
+        """;
+
+    internal static void RequireOrdinaryTrashEntry(SqlConnection conn,SqlTransaction tx,long trashId,JsonElement root,
+        CancellationToken token=default)
     {
-        using var cmd=new SqlCommand("""
-            SELECT TOP(1) 1 FROM dbo.change_log
-            WHERE entity=N'object' AND action=N'delete' AND entity_id=object_id AND contract_id IS NULL
-              AND CHARINDEX(N' | S1:',details)>0
-              AND RIGHT(details,LEN(@suffix)) COLLATE Latin1_General_100_BIN2=@suffix;
-            """,conn,tx);
+        RequireOrdinaryTrashPayload(root);
+        using var cmd=new SqlCommand { Connection=conn,Transaction=tx };
+        BindEmptyObjectMoveProvenance(cmd,trashId);
+        RequireNoProtectedFolderEvidence(SqlReadCancellation.Scalar(cmd,token) is not null);
+    }
+
+    internal static void BindEmptyObjectMoveProvenance(SqlCommand cmd,long trashId)
+    {
+        if(trashId<=0) throw new ArgumentOutOfRangeException(nameof(trashId));
+        cmd.CommandText=EmptyObjectMoveProvenanceSql;
         cmd.Parameters.Add("@suffix",System.Data.SqlDbType.NVarChar,40).Value=
             FormattableString.Invariant($":trash:{trashId}");
-        if(SqlReadCancellation.Scalar(cmd,token) is not null)
-            throw new SqlWriteDependencyException("Исходная квитанция есть, но маркер снимка этой папки отсутствует. Запись оставлена в корзине.");
     }
+
+    internal static void RequireOrdinaryTrashPayload(JsonElement root)
+    {
+        if(root.ValueKind!=JsonValueKind.Object || root.EnumerateObject().Any(field=>
+            string.Equals(field.Name.TrimEnd(' '),EmptyObjectMarker,StringComparison.OrdinalIgnoreCase)))
+            throw ProtectedFolder();
+    }
+
+    internal static void RequireNoProtectedFolderEvidence(bool sourceAuditExists)
+    {
+        if(sourceAuditExists) throw ProtectedFolder();
+    }
+
+    private static SqlWriteDependencyException ProtectedFolder()=>
+        new("Перенесённая защищённым способом папка требует исходного снимка и квитанции. Запись оставлена в корзине.");
 
     internal static void RequireEmptyObjectRetired(SqlConnection conn,SqlTransaction tx,long id,bool locked,CancellationToken token)
     {

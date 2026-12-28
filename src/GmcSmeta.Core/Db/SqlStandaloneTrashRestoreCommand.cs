@@ -90,12 +90,12 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
     }
 
     private static Original Read(SqlConnection conn, SqlTransaction tx, SqlServerTrash.StageRestoreRecord record,
-        Guid epoch, string nonce, bool forWrite, CancellationToken token, JsonDocument? confirmedEmptyObject=null)
+        Guid epoch, string nonce, bool forWrite, CancellationToken token, SqlServerTrash.VerifiedEmptyObject? confirmedEmptyObject=null)
     {
         var entry = record.Entry;
         var marked = record.Document.RootElement.TryGetProperty(SqlServerTrash.EmptyObjectMarker,out _);
         using var verified=marked && confirmedEmptyObject is null ? SqlServerTrash.OpenConfirmedEmptyObject(conn,tx,record,nonce,epoch,forWrite,token) : null;
-        var root = (verified ?? confirmedEmptyObject ?? record.Document).RootElement;
+        var root = ((verified ?? confirmedEmptyObject)?.Document ?? record.Document).RootElement;
         var procurementCount=0;
         bool legacyArea=root.TryGetProperty(TrashRestoreSafety.LegacyAreaKpMarker,out _);
         if (legacyArea || root.TryGetProperty(TrashRestoreSafety.ProcurementKpMarker,out _))
@@ -347,8 +347,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
         NativeRestoreIdentity expected = default;
         // Old snapshots follow the unchanged generic path. A marked one reaches
         // it only with the verified original envelope, never by ignoring a marker.
-        var restoreRecord=empty is null ? record : record with { Document=empty };
-        var restored = SqlServerTrash.RestoreCore(conn, tx, restoreRecord,
+        var restored = SqlServerTrash.RestoreCore(conn, tx, record,
             original.Entry.Kind == "contract" && original.DestinationExists ? original.ObjectId : null, intent.OperationId,
             recordStandalone: (root, owner, audit) =>
             {
@@ -358,7 +357,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
                     GeneratedIdentity = original.RequiresProtectedIdentity ? expected.Encode(intent, FixtureNonce) : null
                 };
                 SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-            },procurementRestore:original.ProcurementCount>0,legacyAreaRestore:original.HasLegacyArea);
+            },procurementRestore:original.ProcurementCount>0,legacyAreaRestore:original.HasLegacyArea,confirmedFolder:empty);
         if(original.HasProtectedEmptyObject)
         {
             using var sourceAfter=SqlServerTrash.OpenConfirmedEmptyObject(conn,tx,record,FixtureNonce,
