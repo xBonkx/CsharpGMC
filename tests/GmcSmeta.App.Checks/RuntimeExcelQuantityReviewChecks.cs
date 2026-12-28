@@ -23,7 +23,7 @@ namespace GmcSmeta.App.Checks;
 // One reviewed disposable copy, actual document menu/file picker/preview UI,
 // no direct writer or admission injection. A confirmed receipt is required
 // before any own history button, and an unknown outcome is never retried.
-internal static class RuntimeExcelQuantityReviewChecks
+internal static partial class RuntimeExcelQuantityReviewChecks
 {
     private const string Database="GmcSmetaPilot_Test_Dot_PosPairExcelC_20261226",Deployment="11541fbb60984b919b7799c2c7c82c7d";
     private static readonly Guid DatabaseId=Guid.Parse("9e023e67-c6e1-4490-ac99-4963e1335713"),Epoch=Guid.Parse("43fbc248-fa9e-4ced-a224-574c699f9081");
@@ -374,6 +374,11 @@ internal static class RuntimeExcelQuantityReviewChecks
     }
     internal static int Run(bool mixed=false,bool family=false,bool formulaFamily=false)
     {
+        if(Environment.GetEnvironmentVariable(GenuineProvenanceFlag) is {Length:>0} genuine)
+        {
+            Need(genuine=="1"&&mixed&&!family&&!formulaFamily,"genuine provenance selector requires only the actual mixed Excel review mode");
+            return RunGenuineProvenance();
+        }
         Application? app=null;MainWindow? window=null;string? path=null;
         try
         {
