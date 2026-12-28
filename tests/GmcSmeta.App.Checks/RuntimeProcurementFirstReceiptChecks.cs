@@ -17,14 +17,19 @@ namespace GmcSmeta.App.Checks;
 // cancellation. Exact installed test copy, no retry after the attempt marker.
 internal static class RuntimeProcurementFirstReceiptChecks
 {
-    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812q";
-    private const string Database="GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228Q";
-    private const string Deployment="2359e7b407d544e3b281d1bc13f54307";
-    private static readonly Guid DatabaseId=Guid.Parse("a6235e21-903d-453e-867d-e609e4b94353");
-    private static readonly Guid Epoch=Guid.Parse("478a157e-1d61-4a31-8fac-399b8d2a7c57");
+    private sealed record Fixture(string Root,string Database,string Deployment,Guid DatabaseId,Guid Epoch,bool Partial);
+    private static readonly Fixture Full=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812q","GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228Q","2359e7b407d544e3b281d1bc13f54307",Guid.Parse("a6235e21-903d-453e-867d-e609e4b94353"),Guid.Parse("478a157e-1d61-4a31-8fac-399b8d2a7c57"),false);
+    private static readonly Fixture Partial=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812ac","GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228AC","173516d4b0ee45749c6eb63e52cd9843",Guid.Parse("4b6fa724-39f3-406c-b3cc-313eada4b236"),Guid.Parse("336972d9-e4fb-4b5b-a41b-ee08e6d523eb"),true);
+    private static Fixture FixtureForRun=Full;
+    private static string Root=>FixtureForRun.Root;private static string Database=>FixtureForRun.Database;private static string Deployment=>FixtureForRun.Deployment;
+    private static Guid DatabaseId=>FixtureForRun.DatabaseId;private static Guid Epoch=>FixtureForRun.Epoch;
     private const int ObjectId=30021,DocumentId=40075,SystemId=52991;
     private const long Position=81362,Peer=81363,Procurement=4661,PeerProcurement=4662;
-    private const string Document="из цеха QA 703Q",Note="QA first receipt note";
+    private static string Document=>FixtureForRun.Partial?"Приход QA partial AC":"из цеха QA 703Q";
+    private static string ReceiptMenu=>FixtureForRun.Partial?"Пришло на склад…":"Изготовлено → на склад…";
+    private static decimal ReceiptQuantity=>FixtureForRun.Partial?6.25m:15m;
+    private static string ReceiptStatus=>FixtureForRun.Partial?"part_stock":"stock";
+    private const string Note="QA first receipt note";
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static void Need(bool condition,string message)
     {if(!condition)throw new InvalidOperationException("OWNED_PROCUREMENT_FIRST_RECEIPT "+message);}
@@ -152,10 +157,26 @@ internal static class RuntimeProcurementFirstReceiptChecks
                 var dialog=(ProcurementMovementDialog)fresh[0];
                 var document=Member<TextBox>(dialog,"_document");var note=Member<TextBox>(dialog,"_note");
                 var grid=Member<DataGrid>(dialog,"_grid");var date=Member<DatePicker>(dialog,"_date");
-                Need(document.IsVisible&&document.IsEnabled&&!document.IsReadOnly&&document.Text=="из цеха"&&
+                Need(document.IsVisible&&document.IsEnabled&&!document.IsReadOnly&&document.Text==(FixtureForRun.Partial?"":"из цеха")&&
                     date.SelectedDate?.Date==day&&grid.Items.OfType<ProcurementMovementDialog.Line>().Single() is
                     {PositionId:Position,Planned:15m,Received:0m,Issued:0m,Quantity:15m}&&
                     !dialog.DirectToSite,"actual default shop document/quantity did not match");
+                if(FixtureForRun.Partial)
+                {
+                    // A real editable Quantity cell, not a direct change to
+                    // the Line model. WPF binding and the existing commit path
+                    // must accept the reduced first arrival amount.
+                    timer.Stop();var line=grid.Items.OfType<ProcurementMovementDialog.Line>().Single();
+                    var column=grid.Columns.Single(c=>Equals(c.Header,"Количество"));
+                    Need(!column.IsReadOnly,"actual quantity column readonly");grid.ScrollIntoView(line,column);grid.UpdateLayout();
+                    Need(GridSelectionScope.SelectSingleCell(grid,new DataGridCellInfo(line,column))&&grid.BeginEdit(),"actual quantity editor refused");
+                    grid.UpdateLayout();var editor=column.GetCellContent(line) as TextBox;
+                    Need(editor is not null&&editor.IsEnabled&&!editor.IsReadOnly,"real quantity TextBox unavailable");
+                    var culture=System.Globalization.CultureInfo.GetCultureInfo(editor!.Language.IetfLanguageTag);
+                    editor.SetCurrentValue(TextBox.TextProperty,ReceiptQuantity.ToString(culture));
+                    Need(GridEditInteraction.TryCommitEditor(grid)&&line.Quantity==ReceiptQuantity,"actual partial quantity did not commit");
+                    Console.WriteLine($"OWNED_FIRST_RECEIPT actual quantity cell edited from 15 to {line.Quantity}");
+                }
                 document.Text=Document;note.Text=Note;
                 Need(dialog.Document==Document&&dialog.Note==Note,"document/note not editable");
                 var button=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Провести"));
@@ -213,6 +234,7 @@ internal static class RuntimeProcurementFirstReceiptChecks
         Application? app=null;ProcurementWindow? window=null;var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
+            FixtureForRun=new[]{Full,Partial}.Single(f=>Path.GetFullPath(manifest)==Path.Combine(f.Root,"approved-target.json"));
             var cs=ExactConnection(manifest);
             using var lease=Wait(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,Deployment,Epoch,default),"exact admitted runtime");
             Need(lease.Nonce==Deployment&&lease.Cursor.ProtocolEpoch==Epoch&&lease.Objects.Any(o=>o.Id==ObjectId&&!o.Archived)&&
@@ -272,14 +294,14 @@ internal static class RuntimeProcurementFirstReceiptChecks
             MenuItem FirstMenu()
             {
                 opened=null;Click(status);Program.PumpUntil(()=>opened is {IsOpen:true},"actual procurement status menu");
-                return opened!.Items.OfType<MenuItem>().Single(m=>Equals(m.Header,"Изготовлено → на склад…"));
+                return opened!.Items.OfType<MenuItem>().Single(m=>Equals(m.Header,ReceiptMenu));
             }
             Select(Position);var item=FirstMenu();Need(item.IsEnabled,"actual first shop arrival unavailable");
             var day=DateTime.Today;
             try{FillMovement(window,()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item)),day);}
             finally{opened!.IsOpen=false;}
-            Console.WriteLine("OWNED_FIRST_RECEIPT actual shop dialog confirmed; preparing/awaiting one protected write");
-            try{Program.PumpUntil(()=>Ready()&&History(true).Count==1&&Row(Position).Received==15m,"actual first arrival confirmed readback/history");}
+            Console.WriteLine("OWNED_FIRST_RECEIPT actual first receipt dialog confirmed; preparing/awaiting one protected write");
+            try{Program.PumpUntil(()=>Ready()&&History(true).Count==1&&Row(Position).Received==ReceiptQuantity,"actual first arrival confirmed readback/history");}
             catch(TimeoutException)
             {
                 Console.Error.WriteLine($"OWNED_FIRST_RECEIPT actual pending={pane.HasPendingScopedBuyOutcome} enabled={pane.IsEnabled}"+
@@ -288,20 +310,20 @@ internal static class RuntimeProcurementFirstReceiptChecks
             }
             var applied=Read(cs,Deployment);
             Need(applied.Graph==baseline.Graph&&applied.Movements.Length==1&&applied.Audit.Length==1&&applied.Journal.Length==1&&
-                Row(Position).Status=="stock"&&Shown(Position).ReceivedValue==15m&&Shown(Position).StatusCode=="stock"&&
+                Row(Position).Status==ReceiptStatus&&Shown(Position).ReceivedValue==ReceiptQuantity&&Shown(Position).StatusCode==ReceiptStatus&&
                 Row(Peer).Received==0m&&Row(Peer).Stage=="paid","actual native arrival/collateral/status mismatch");
             var proof=VerifyReceipt(cs,Deployment,session,History(true)[0]!,applied,false);
             var m=applied.Movements[0];
             Need(m.Length==10&&m[0].Equals(SqlWriteValue.From(proof.MovementId))&&m[1].Equals(SqlWriteValue.From(Position))&&
                 m[2].Equals(SqlWriteValue.From("in"))&&m[3].Equals(SqlWriteValue.From(DateTime.SpecifyKind(day,DateTimeKind.Unspecified)))&&
-                m[4].Equals(SqlWriteValue.From(15d))&&m[5].Equals(SqlWriteValue.From(Document))&&m[6].Value is null&&
+                m[4].Equals(SqlWriteValue.From((double)ReceiptQuantity))&&m[5].Equals(SqlWriteValue.From(Document))&&m[6].Value is null&&
                 m[7].Equals(SqlWriteValue.From(Note))&&m[8].Value is string&&m[9].Value is DateTime,
                 "exact native arrival document/date/qty/created_at mismatch");
             Need(applied.Audit[0][0].Equals(SqlWriteValue.From(proof.Proof.AuditId))&&
                 applied.Audit[0][4].Equals(SqlWriteValue.From(Position))&&applied.Audit[0][5].Equals(SqlWriteValue.From("in")),
                 "exact first arrival audit mismatch");
             Console.WriteLine($"OWNED_FIRST_RECEIPT actual apply J0->1 movement={proof.MovementId} receipt={proof.OperationId}");
-            // Full stock now forbids another 'first' gesture. Inspect the menu, do not click it.
+            // Any first movement (including partial stock) forbids another first gesture. Inspect, do not click.
             Select(Position);item=FirstMenu();
             Need(!item.IsEnabled&&!SqlServerProcurement.CanSelectFirstReceipt(Basis(),Position),"repeated arrival unexpectedly admitted");
             opened!.IsOpen=false;
@@ -335,7 +357,7 @@ internal static class RuntimeProcurementFirstReceiptChecks
                 terminal.Audit.Zip(restored.Audit).All(p=>p.First.SequenceEqual(p.Second))&&terminal.Journal.Length==2&&
                 terminal.Journal.All(a=>restored.Journal.Any(b=>SameJournal(a,b)))&&Row(Position).Received==0m&&Row(Position).Status==statusBefore&&
                 !File.Exists(guard.ReportPath),"reopen changed native graph/audit/receipt or prohibited SQL called");
-            Console.WriteLine($"PASS 703 actual WPF shop first receipt editable document, full stock, repeat disabled, own movement undo J0->2 movement={proof.MovementId} receipt={proof.OperationId} inverse={inverse.OperationId}; exact restored peer/stock/graph/reopen meta.rev blocks=0");
+            Console.WriteLine($"PASS 703 actual WPF {(FixtureForRun.Partial?"ordinary partial":"shop full")} first receipt editable document/qty={ReceiptQuantity}, status={ReceiptStatus}, repeat disabled, own movement undo J0->2 movement={proof.MovementId} receipt={proof.OperationId} inverse={inverse.OperationId}; exact restored peer/stock/graph/reopen meta.rev blocks=0");
             return 0;
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
