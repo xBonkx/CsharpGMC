@@ -54,7 +54,7 @@ internal static class RuntimeRetiredCompanyTotalsChecks
                 var exact=SqlServerTrash.ReadOrdinaryForgetRows(envelope,record.Entry.Kind,record.Entry.Rows);
                 Need(record.Entry is {Kind:"contract",Rows:1,StageOf:null,IsPairedEmptyDop:false} &&
                     record.Entry.ObjectName=="S1 A1984 peer object "+nonce &&
-                    envelope.GetProperty("objects")[0].GetProperty("id").GetInt64()==Object &&
+                    exact.Object is null && !envelope.TryGetProperty("objects",out _) &&
                     envelope.GetProperty("contracts")[0].GetProperty("object_id").GetInt64()==Object &&
                     envelope.GetProperty("contracts")[0].GetProperty("name").GetString()=="S1 A1984 peer KP "+nonce &&
                     exact.Documents.SequenceEqual(new[]{Document}) && exact.Systems.SequenceEqual(new[]{System}) &&
