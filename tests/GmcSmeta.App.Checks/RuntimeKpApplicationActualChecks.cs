@@ -31,7 +31,7 @@ internal static class RuntimeKpApplicationActualChecks
     private static void Click(Button b){Need(b.IsEnabled&&b.IsVisible,"actual button unavailable "+b.Name);((IInvokeProvider)new ButtonAutomationPeer(b).GetPattern(PatternInterface.Invoke)!).Invoke();}
     private static void Click(MenuItem i){Need(i.IsEnabled&&i.IsVisible,"actual menu item unavailable");((IInvokeProvider)new MenuItemAutomationPeer(i).GetPattern(PatternInterface.Invoke)!).Invoke();}
     internal sealed record Native(SqlWriteFeedCursor Cursor,Dictionary<string,object?> SourceRow,object[][] OtherRows,long Audit,long Journal,long Members);
-    internal static Native Read(string cs,string nonce,SqlWriteFeedCursor floor)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+    internal static Native Read(string cs,string nonce,SqlWriteFeedCursor floor,int sourceId=Source,long legalId=Legal,bool includeLegalGraph=false)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
     {
         var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,floor);
         using var cmd=new SqlCommand("""
@@ -41,15 +41,15 @@ internal static class RuntimeKpApplicationActualChecks
             SELECT * FROM dbo.agreements ORDER BY id;
             SELECT * FROM dbo.companies ORDER BY id;
             SELECT * FROM dbo.tags ORDER BY id;
-            SELECT * FROM dbo.systems WHERE contract_id=@id ORDER BY id;
-            SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON p.system_id=s.id WHERE s.contract_id=@id ORDER BY p.id;
-            SELECT p.* FROM dbo.procurement p JOIN dbo.positions x ON p.position_id=x.id JOIN dbo.systems s ON x.system_id=s.id WHERE s.contract_id=@id ORDER BY p.id;
+            SELECT * FROM dbo.systems WHERE contract_id=@id OR (@includeLegalGraph=1 AND contract_id IN (SELECT id FROM dbo.contracts WHERE agreement_id=@legal)) ORDER BY id;
+            SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON p.system_id=s.id WHERE s.contract_id=@id OR (@includeLegalGraph=1 AND s.contract_id IN (SELECT id FROM dbo.contracts WHERE agreement_id=@legal)) ORDER BY p.id;
+            SELECT p.* FROM dbo.procurement p JOIN dbo.positions x ON p.position_id=x.id JOIN dbo.systems s ON x.system_id=s.id WHERE s.contract_id=@id OR (@includeLegalGraph=1 AND s.contract_id IN (SELECT id FROM dbo.contracts WHERE agreement_id=@legal)) ORDER BY p.id;
             SELECT * FROM dbo.acts ORDER BY id;
             SELECT [key],[value] FROM dbo.meta WHERE [key]=@ledger;
             SELECT (SELECT COUNT_BIG(*) FROM dbo.change_log),(SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations),
               (SELECT COUNT_BIG(*) FROM dbo.contracts WHERE agreement_id=@legal);
             """,conn,tx);
-        cmd.Parameters.AddWithValue("@id",(long)Source);cmd.Parameters.AddWithValue("@legal",Legal);cmd.Parameters.AddWithValue("@ledger",SqlServerKsExplicitGroups.Key(Legal));
+        cmd.Parameters.AddWithValue("@id",(long)sourceId);cmd.Parameters.AddWithValue("@legal",legalId);cmd.Parameters.AddWithValue("@ledger",SqlServerKsExplicitGroups.Key(legalId));cmd.Parameters.AddWithValue("@includeLegalGraph",includeLegalGraph);
         using var cancel=SqlReadCancellation.Register(cmd,ct);using var rd=SqlReadCancellation.ExecuteReader(cmd,ct);
         Need(rd.Read(),"source row absent");var native=new Dictionary<string,object?>(StringComparer.Ordinal);
         for(int i=0;i<rd.FieldCount;i++)native.Add(rd.GetName(i),rd.IsDBNull(i)?null:rd.GetValue(i));
@@ -73,7 +73,7 @@ internal static class RuntimeKpApplicationActualChecks
         (Array x,Array y)=>StructuralComparisons.StructuralEqualityComparer.Equals(x,y),_=>Equals(a,b)
     };
     private static bool SameRows(object[][] a,object[][] b)=>a.Length==b.Length&&a.Zip(b).All(pair=>pair.First.Length==pair.Second.Length&&pair.First.Zip(pair.Second).All(fields=>SameValue(fields.First,fields.Second)));
-    internal static void Preserve(Native before,Native after,SqlWriteIntent? intent,long memberDelta=1)
+    internal static void Preserve(Native before,Native after,SqlWriteIntent? intent,long memberDelta=1,int sourceId=Source)
     {
         Need(after.Cursor.IsCompletedContinuationOf(before.Cursor)&&after.SourceRow.Count==before.SourceRow.Count&&SameRows(before.OtherRows,after.OtherRows)&&
             after.Journal==before.Journal+(intent is null?0:1)&&after.Audit==before.Audit+(intent is null?0:1)&&after.Members==before.Members+(intent is null?0:memberDelta),"collateral or native counts changed");
@@ -82,7 +82,7 @@ internal static class RuntimeKpApplicationActualChecks
             Need(after.SourceRow.TryGetValue(field.Key,out var value),"native source field missing");
             var change=intent?.Changes.SingleOrDefault(x=>x.Target.Field==field.Key);
             if(change is null)Need(SameValue(field.Value,value),"unaddressed source field changed: "+field.Key);
-            else Need(change.Target.Entity==SqlWriteEntity.Contract&&change.Target.Id==Source&&change.Expected.MatchesNative(field.Value)&&change.Desired.MatchesNative(value),"exact addressed native source field differs: "+field.Key);
+            else Need(change.Target.Entity==SqlWriteEntity.Contract&&change.Target.Id==sourceId&&change.Expected.MatchesNative(field.Value)&&change.Desired.MatchesNative(value),"exact addressed native source field differs: "+field.Key);
         }
     }
     internal static void Receipt(string cs,string nonce,SqlWriteIntent intent)

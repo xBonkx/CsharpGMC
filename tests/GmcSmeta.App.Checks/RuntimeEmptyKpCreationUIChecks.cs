@@ -334,6 +334,8 @@ internal static class RuntimeEmptyKpCreationUIChecks
 
     internal static int Run()
     {
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_HEADER_FRESH_Q_MANIFEST") is {Length:>0} linkedManifest)
+            return RuntimeHeaderNumberDateActualChecks.Run(linkedManifest,linked:true);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_HEADER_NUMBER_DATE_FRESH_P_MANIFEST") is {Length:>0} headerManifest)
             return RuntimeHeaderNumberDateActualChecks.Run(headerManifest);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_KP_APPLICATION_FRESH_O_MANIFEST") is {Length:>0} applicationManifest)
