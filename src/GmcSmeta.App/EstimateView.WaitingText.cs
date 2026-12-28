@@ -99,9 +99,11 @@ public partial class EstimateView
         }
     }
 
+    // ResetScopedQueue retires the queue after publication. A fresh editor
+    // will create its own queue. An actual block or conflict still wins.
     private bool WaitingOwnerReady => !_detached && IsLoaded && !_serverConflict && _saveError is null &&
         _scopedUnresolved is null && !_inlineStagesOn && _estimate is {Locked:false} &&
-        _scopedReadNonce is not null && _scopedQueue is {Blocked:false} && !HasCellRecovery;
+        _scopedReadNonce is not null && _scopedQueue?.Blocked!=true && !HasCellRecovery;
 
     private static readonly DependencyProperty WaitingTextProperty = DependencyProperty.RegisterAttached(
         "WaitingText",typeof(WaitingText),typeof(EstimateView));
@@ -116,7 +118,7 @@ public partial class EstimateView
     {
         if (!WaitingOwnerReady || grid.GetValue(WaitingTextProperty) is not null ||
             !(_scopedWritePending || _saveAwaitingReadback) || WaitingCell(grid) is not {} target ||
-            target.Members is null && !(_saveAwaitingReadback && _refreshing) && _scopedCellBurst is not {Accepted.Count:>0} ||
+            target.Field is not ("name" or "markup") && !(_saveAwaitingReadback && _refreshing) && _scopedCellBurst is not {Accepted.Count:>0} ||
             AdornerLayer.GetAdornerLayer(cell) is not {} layer) return false;
         var draft = new WaitingText(this,grid,cell,target,layer);
         grid.SetValue(WaitingTextProperty,draft);
@@ -136,7 +138,7 @@ public partial class EstimateView
         private readonly TextBlock preview;
         private readonly Func<bool> ownsVisit;
         private bool enter;
-        private WaitingTarget? next;
+        private readonly List<WaitingTarget?> followingTargets=[];
         // Raw keystrokes after Enter are not part of the sealed first edit.
         // This is transient UI text, never an admitted write or an SQL target.
         private List<string>? following;
@@ -193,12 +195,14 @@ public partial class EstimateView
             {
                 if(Keyboard.Modifiers!=ModifierKeys.None) { Finish(false); return false; }
                 if(enter) (following??=[""]).Add("");
-                else
-                {
-                    enter=true;
-                    int i=grid.Items.IndexOf(grid.CurrentCell.Item);
-                    next=i>=0 && i+1<grid.Items.Count ? page.WaitingCell(grid,grid.Items[i+1],column)?.Freeze():null;
-                }
+                enter=true;
+                int start=grid.Items.IndexOf(grid.CurrentCell.Item);
+                int i=start+followingTargets.Count+1;
+                // Capture before the projection changes. Never infer a destination
+                // by row number when forwarding the text after readback.
+                if(followingTargets.Count<SqlWriteQueueMode.MaxPendingCommands)
+                    followingTargets.Add(start>=0 && i<grid.Items.Count ?
+                        page.WaitingCell(grid,grid.Items[i],column)?.Freeze():null);
             }
             else if (key==Key.Back)
             {
@@ -241,22 +245,36 @@ public partial class EstimateView
         private bool ForwardFollowing()
         {
             if(following is null || following.All(string.IsNullOrEmpty))return true;
-            // Do not guess across a header, an unmounted/changed target, another
-            // column or multiple unseen moves. Preserve the unaddressed text instead.
-            if(following.Count>2 || following.Count==2 && following[1].Length!=0 ||
-                following[0].Length==0 || next is null || !ownsVisit() || !page.WaitingOwnerReady ||
-                !grid.IsVisible || !grid.IsKeyboardFocusWithin || grid.CurrentCell.Column!=column ||
-                !next.Matches(page.WaitingCell(grid)) || column.GetCellContent(grid.CurrentCell.Item) is not {} content)return false;
-            string value=following[0];
-            if(!Type(content,value) || !ownsVisit() || grid.CurrentCell.Column!=column ||
-                !next.SameAddress(page.WaitingCell(grid)))return false;
-            if(GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)) is {IsKeyboardFocusWithin:true} editor &&
-                editor.Text==value)
-                return following.Count==1 || Enter(editor);
-            if(grid.GetValue(WaitingTextProperty) is WaitingText draft && !ReferenceEquals(draft,this) &&
-                draft.Current() && next.Matches(draft.target) && !draft.enter && draft.preview.Text==value)
-                return following.Count==1 || draft.HandleKey(Key.Enter);
-            return false;
+            // Only a series of exact name targets may span multiple Enter keys.
+            while(following.Count>0 && following[0].Length!=0)
+            {
+                if(followingTargets.Count==0 || followingTargets[0] is not {} next ||
+                    (following.Count>2 || following.Count==2 && following[1].Length!=0) &&
+                        (target.Field!="name" || next.Field!="name") ||
+                    !ownsVisit() || !page.WaitingOwnerReady || !grid.IsVisible || !grid.IsKeyboardFocusWithin ||
+                    grid.CurrentCell.Column!=column || !next.Matches(page.WaitingCell(grid)) ||
+                    column.GetCellContent(grid.CurrentCell.Item) is not {} content)return false;
+                string value=following[0];
+                if(!Type(content,value) || !ownsVisit() || grid.CurrentCell.Column!=column ||
+                    !next.SameAddress(page.WaitingCell(grid)))return false;
+                if(grid.GetValue(WaitingTextProperty) is WaitingText draft && !ReferenceEquals(draft,this) &&
+                    draft.Current() && next.Matches(draft.target) && !draft.enter && draft.preview.Text==value)
+                {
+                    // Transfer the already captured addresses, never recapture by index.
+                    if(following.Count>1)
+                    {
+                        draft.enter=true;
+                        draft.following=following.Skip(1).ToList();
+                        draft.followingTargets.AddRange(followingTargets.Skip(1));
+                    }
+                    return true;
+                }
+                if(GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)) is not {IsKeyboardFocusWithin:true} editor ||
+                    editor.Text!=value || following.Count>1 && !Enter(editor))return false;
+                following.RemoveAt(0);
+                followingTargets.RemoveAt(0);
+            }
+            return following.All(string.IsNullOrEmpty);
         }
 
         private void PreserveFollowing()

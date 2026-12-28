@@ -4,11 +4,13 @@
 
 ### 29.12 · №01.4 · #11 · Наценка СМР в Сводной
 
-Обкатка ТВИНС, 40075. В работе. На 93f0dc4 при наборе 123 поверх 123,00 TryQueueSummaryFinancialRoot (EstimateView.CostSummary.FinancialRoot.cs) отправлял повтор в полную запись. TryProjectCore в SqlFinancialGraphCommand.FinancialRootSeries.cs уже сверяет результат PrepareMarkup с точной предыдущей суммой, но возвращает одинаковый отказ при совпадении и при невозможности расчёта. Передать признак совпадения вызывающему коду аналогично раннему завершению неизменённого количества.
+Обкатка ТВИНС, 40075. На c936e6b через ярлык восемь повторов 123 — Enter 4–23 мс, без повторной записи. Смешанная серия 121/123/122/123/124 сверена с SQL, исходные значения восстановлены. На 93f0dc4 при наборе 123 поверх 123,00 TryQueueSummaryFinancialRoot (EstimateView.CostSummary.FinancialRoot.cs) отправлял повтор в полную запись. TryProjectCore в SqlFinancialGraphCommand.FinancialRootSeries.cs уже сверяет результат PrepareMarkup с точной предыдущей суммой, но возвращает одинаковый отказ при совпадении и при невозможности расчёта. Передан признак совпадения вызывающему коду аналогично раннему завершению неизменённого количества.
 
 В исходниках. EstimateView.WaitingText.cs исключал markup из WaitingCell. Теперь используются BeginWaitingText, Freeze, ForwardFollowing и PreserveComplexCostDraft, SummaryGroupKey из EstimateView.CostSummary.GroupWorkQueue.cs и SummaryInlineText из EstimateView.CostSummary.cs. Для процента добавлена сверка исходных work_cost и work_sell по каждому ID. Разбор SummaryMarkupInput.Parse и запись остаются в штатном редакторе.
 
 ### 29.12 · №01.4.02 · Быстрый ввод наименования при группировке
+
+Обкатка c936e6b, КП 40075, группы 81388+81729, 81389+81399, 81390+81400. На всех трёх вкладках WaitingText.Current отвергает редактор после ResetScopedQueue (EstimateView.ScopedDiscount.cs). Для повтора нужен незаблокированный контекст, сама очередь создаётся позднее. В Смете при смене ключа использовать EstimateGridRowUpdates.TryReplace для неизменного упорядоченного состава. В ForwardFollowing сохранять адрес каждой следующей группы, повторять только через штатный ввод.
 
 В исходниках. В GridEditInteraction.BeginOnTyping уже есть повторный ввод через EstimateView.WaitingText.cs (BeginWaitingText, ForwardFollowing) и PreserveComplexCostDraft. WaitingCell теперь распознаёт и групповые наименования КП, Материалов и Сводной, включая ожидание отдельной команды без серии. [Проверка адреса](DEVELOPMENT_PATTERNS.md#waiting-input-2812). Запись остаётся через CanEditIdentityCell, MaterialsEstimateLabel и SummaryGroupIdentity.
 

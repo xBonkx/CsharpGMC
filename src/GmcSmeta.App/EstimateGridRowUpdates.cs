@@ -279,7 +279,10 @@ internal static class EstimateGridRowUpdates
     private static bool SameGroupHeaderIdentity(EditableEstimateRow a,EditableEstimateRow b)=>
         a.IsGroup && b.IsGroup && !a.IsPendingInsert && !b.IsPendingInsert && !a.IsTypeHeader && !b.IsTypeHeader &&
         a.Id==b.Id && a.SortKey==b.SortKey && a.Kind==b.Kind && a.Level==b.Level && a.DisplayIndentLevel==b.DisplayIndentLevel &&
-        a.GroupKey==b.GroupKey && a.TypeKey==b.TypeKey && a.IsCollapsed==b.IsCollapsed && a.GroupMemberIds.SequenceEqual(b.GroupMemberIds);
+        // A rename changes the grouping key. The same ordered physical members
+        // in the same slot can still use Replace, keeping the next cell mounted.
+        (a.GroupKey==b.GroupKey || a.Source.Name!=b.Source.Name && a.Source.Unit==b.Source.Unit) &&
+        a.TypeKey==b.TypeKey && a.IsCollapsed==b.IsCollapsed && a.GroupMemberIds.SequenceEqual(b.GroupMemberIds);
 
     private static bool SameIdentity(EditableEstimateRow a, EditableEstimateRow b, bool allowSortKeyChange = false) =>
         !a.IsVirtual && !b.IsVirtual && a.Id == b.Id && (allowSortKeyChange || a.SortKey == b.SortKey) &&
