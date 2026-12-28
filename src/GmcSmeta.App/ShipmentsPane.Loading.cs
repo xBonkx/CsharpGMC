@@ -453,14 +453,21 @@ public partial class ShipmentsPane
                 return;
             }
             if (!snapshot.ReusePublished && reusableRevision.Length > 0) ++_viewportGeneration;
-            bool CurrentVisit() => !token.IsCancellationRequested &&
+            bool CurrentVisitIdentity() => !token.IsCancellationRequested &&
                 generation == _loadGeneration && attachment == _attachmentGeneration &&
                 IsLoaded && (IsVisible || requiredReadback && readback is null && nonce is null) &&
-                ReadAdmissionCurrent && ReceiptVisitCurrent() && !HasShipmentGridEdit() &&
+                ReadAdmissionCurrent && ReceiptVisitCurrent() && !HasShipmentGridEdit();
+            bool CurrentVisit() => CurrentVisitIdentity() &&
                 ReferenceEquals(displayed, _scopedShipmentCursor);
             _bindingOrdinaryScopedShipment = bindingOrdinaryScopedShipment = nonce is not null && cancellation is not null;
             if (!PublishShipmentSnapshot(snapshot, gridState, targetId, CurrentVisit)) return;
-            if (readback is not null && CurrentVisit() && ReferenceEquals(_shipmentReadback, readback))
+            // A successful publication advances the displayed cursor. Settle only this
+            // exact published snapshot, not any later visit or the retired old cursor.
+            if (readback is not null && CurrentVisitIdentity() &&
+                ReferenceEquals(snapshot.Object, _objectSnapshot) &&
+                ReferenceEquals(snapshot.Object.Cursor, _scopedShipmentCursor) &&
+                _shipmentId == snapshot.ShipmentId && (Current?.Id ?? 0) == snapshot.ShipmentId &&
+                ReferenceEquals(_shipmentReadback, readback))
             {
                 if (!readback.Committed)
                     SetStatus("Результат операции не подтверждён: " + readback.Message +

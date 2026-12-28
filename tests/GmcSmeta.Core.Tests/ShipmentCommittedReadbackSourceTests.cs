@@ -33,6 +33,41 @@ public sealed class ShipmentCommittedReadbackSourceTests
     }
 
     [Fact]
+    public void OnlyTheExactNewPublishedSnapshotCanSettleACommittedReceipt()
+    {
+        var loading = Source("ShipmentsPane.Loading.cs");
+        var reload = loading[loading.IndexOf("private async Task ReloadAsync", StringComparison.Ordinal)..
+            loading.IndexOf("private bool PublishShipmentSnapshot", StringComparison.Ordinal)];
+        var identity = reload.IndexOf("bool CurrentVisitIdentity()", StringComparison.Ordinal);
+        var oldCursor = reload.IndexOf("bool CurrentVisit() => CurrentVisitIdentity()", StringComparison.Ordinal);
+        var publish = reload.IndexOf("if (!PublishShipmentSnapshot(snapshot, gridState, targetId, CurrentVisit)) return;", StringComparison.Ordinal);
+        var settle = reload.IndexOf("if (readback is not null && CurrentVisitIdentity()", StringComparison.Ordinal);
+        var unknown = reload.IndexOf("if (!readback.Committed)", StringComparison.Ordinal);
+        var confirmed = reload.IndexOf("else if (_pendingScopedShipment is { Result: not null } scopedPending)", StringComparison.Ordinal);
+        Assert.True(identity >= 0 && oldCursor > identity && publish > oldCursor && settle > publish &&
+            unknown > settle && confirmed > unknown);
+        var visit = reload[identity..oldCursor];
+        Assert.Contains("!token.IsCancellationRequested", visit);
+        Assert.Contains("generation == _loadGeneration && attachment == _attachmentGeneration", visit);
+        Assert.Contains("IsLoaded && (IsVisible", visit);
+        Assert.Contains("ReadAdmissionCurrent && ReceiptVisitCurrent() && !HasShipmentGridEdit()", visit);
+        Assert.Contains("ReferenceEquals(displayed, _scopedShipmentCursor)", reload[oldCursor..publish]);
+        Assert.Contains("readbackSelectionGeneration != _shipmentSelectionGeneration", reload[..publish]);
+        var receiptIdentity = reload[settle..unknown];
+        Assert.Contains("ReferenceEquals(snapshot.Object, _objectSnapshot)", receiptIdentity);
+        Assert.Contains("ReferenceEquals(snapshot.Object.Cursor, _scopedShipmentCursor)", receiptIdentity);
+        Assert.Contains("_shipmentId == snapshot.ShipmentId && (Current?.Id ?? 0) == snapshot.ShipmentId", receiptIdentity);
+        Assert.Contains("ReferenceEquals(_shipmentReadback, readback)", receiptIdentity);
+        Assert.DoesNotContain("ReferenceEquals(displayed, _scopedShipmentCursor)", receiptIdentity);
+        var unknownEnd = reload.IndexOf("else if (readback.MustMatchTarget", unknown, StringComparison.Ordinal);
+        Assert.DoesNotContain("_shipmentReadback = null", reload[unknown..unknownEnd]);
+        Assert.DoesNotContain("_pendingScopedShipment = null", reload[unknown..unknownEnd]);
+        var matching = reload.IndexOf("VerifyScopedShipmentReadback(scopedPending, snapshot)", confirmed, StringComparison.Ordinal);
+        var clearing = reload.IndexOf("_shipmentReadback = null", confirmed, StringComparison.Ordinal);
+        Assert.True(matching > confirmed && clearing > matching);
+    }
+
+    [Fact]
     public void LiveEditorBlocksReadbackBeforeMutationAndPreservesReceipt()
     {
         var loading = Source("ShipmentsPane.Loading.cs");
