@@ -749,7 +749,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
     // The modal dispatcher admits exactly one fresh own confirmation, whose
     // complete detail, title, explicit default No and actual Yes control are
     // checked before invoking its click. No native/global input fallback.
-    internal static void ConfirmAction(Window owner,Action click,string title,string body,bool answerYes=true,bool deferred=false)
+    internal static void ConfirmAction(Window owner,Action click,string title,string body,bool answerYes=true,bool deferred=false,bool warning=false)
     {
         Need(owner.IsLoaded&&owner.IsVisible&&PresentationSource.FromVisual(owner) is not null,
             "exact actual WPF owner not mounted");
@@ -772,7 +772,15 @@ internal static class RuntimeOwnedShipmentRemovalChecks
                 var bodyMatch=texts.Contains(body,StringComparer.Ordinal);
                 var ownerMatch=ReferenceEquals(dialog.Owner,owner)&&dialog.GetType()==typeof(Window);
                 Console.WriteLine($"OWNED_SHIPMENT_CONFIRM observed WPF window owner={ownerMatch} title={titleMatch} detail={bodyMatch} visible_choices={buttons.Length}");
-                Need(ownerMatch&&titleMatch&&bodyMatch&&buttons.Length==2,"unexpected WPF confirmation, no answer sent");
+                Need(ownerMatch&&titleMatch&&bodyMatch&&buttons.Length==(warning?1:2),"unexpected WPF confirmation, no answer sent");
+                if(warning)
+                {
+                    var ok=buttons.Single(b=>Equals(b.Content,"ОК"));
+                    Need(ok.IsEnabled,"exact one-OK refusal required; no answer sent");
+                    timer.Stop();answered=true;
+                    Console.WriteLine("OWNED_SHIPMENT_CONFIRM exact owned refusal; actual OK invoked");
+                    ok.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,ok));return;
+                }
                 var no=buttons.Single(b=>Equals(b.Content,"Нет"));
                 var yes=buttons.Single(b=>Equals(b.Content,"Да"));
                 Need(no.IsEnabled&&yes.IsEnabled&&no.IsDefault&&!yes.IsDefault,"exact default-No confirmation required; no answer sent");
