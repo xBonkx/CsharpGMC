@@ -20,8 +20,12 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
     // Six actual legacy groups, no S-01 area locator. The distinct second
     // selector arranges one genuine row (71154) alongside 71150 BEFORE
     // collapsing; no numeric values, names or formula inputs are fabricated.
+    // Rectangular-only is a fresh unchanged ordinary KP; the same legacy
+    // route itself chooses only genuine rectangular fitting row 71154.
     private static int RunLegacyArea(EstimateView page,string cs,string nonce)
     {
+        int expectedPositions=RectAreaRequested?48:53,expectedGroups=RectAreaRequested?1:6;
+        string expectedMode=RectAreaRequested?"sys_rect":"sys";
         var main=Window.GetWindow(page) as MainWindow??throw new InvalidOperationException("actual main missing");
         var host=Named<ContentControl>(main,"PageHost");
         SqlWriteFeedCursor Floor()=>F(main,"ScopedShellCursor") as SqlWriteFeedCursor??throw new InvalidOperationException("native cursor absent");
@@ -63,7 +67,7 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
             using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
             var payload=SqlServerTrash.CapturePopulatedKpPayload(conn,tx,id,ObjectId,out var rows,legacyArea:true);
-            Need(rows.Systems.Length==20&&rows.Positions.Length==53,"native legacy snapshot wrong counts");
+            Need(rows.Systems.Length==20&&rows.Positions.Length==expectedPositions,"native legacy snapshot wrong counts");
             var dump=JsonSerializer.SerializeToElement(payload);tx.Commit();return dump;
         }
         static long Id(JsonElement r)=>r.GetProperty("id").GetInt64();
@@ -72,14 +76,14 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
         static string? Extra(JsonElement r)=>r.GetProperty("extra_json").GetString();
         static bool SameExcept(JsonElement a,JsonElement b,params string[] omit)=>a.EnumerateObject().Count()==b.EnumerateObject().Count()&&
             a.EnumerateObject().Where(p=>!omit.Contains(p.Name)).All(p=>b.TryGetProperty(p.Name,out var v)&&p.Value.GetRawText()==v.GetRawText());
-        Need(Journal(Source,53)==0,"legacy fixture already consumed");
+        Need(Journal(Source,expectedPositions)==0,"legacy fixture already consumed");
         var baseline=Dump(Source);var contract=baseline.GetProperty("contracts")[0];
         var systems=baseline.GetProperty("systems").EnumerateArray().ToArray();var positions=baseline.GetProperty("positions").EnumerateArray().ToArray();
         var groups=positions.Where(r=>Area.IsSummary(Extra(r))).ToArray();
         var children=positions.Where(r=>AreaCollapsePlan.OriginalLocation(Extra(r)) is not null).ToArray();
-        Need(contract.GetProperty("m2_mode").GetString()=="sys"&&groups.Length==6&&children.Length==6&&
-            groups.Select(r=>Link(r,"system_id")).Distinct().Count()==(MixedAreaRequested?5:6)&&systems.Select(Order).Distinct().Count()==20&&
-            positions.Select(r=>(Link(r,"system_id"),Order(r))).Distinct().Count()==53,"exact independent legacy groups/order witness differs");
+        Need(contract.GetProperty("m2_mode").GetString()==expectedMode&&groups.Length==expectedGroups&&children.Length==expectedGroups&&
+            groups.Select(r=>Link(r,"system_id")).Distinct().Count()==(MixedAreaRequested?5:expectedGroups)&&systems.Select(Order).Distinct().Count()==20&&
+            positions.Select(r=>(Link(r,"system_id"),Order(r))).Distinct().Count()==expectedPositions,"exact independent legacy groups/order witness differs");
         if(MixedAreaRequested)
         {
             var mixed=groups.Where(r=>Link(r,"system_id")==42959).ToArray();
@@ -91,8 +95,17 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
                 AreaCollapsePlan.OriginalLocation(Extra(children.Single(r=>Id(r)==71154)))==(42959L,5),
                 "exact two distinct genuine groups/source orders absent");
         }
+        if(RectAreaRequested)
+        {
+            var child=children.Single();var remaining=positions.Single(r=>Id(r)==71150);
+            Need(Id(child)==71154&&Link(child,"system_id")==42962&&Link(groups.Single(),"system_id")==42962&&
+                AreaCollapsePlan.OriginalLocation(Extra(child))==(42962L,1)&&child.GetProperty("qty").GetDouble()==1&&
+                child.GetProperty("price").GetDouble()==0&&child.GetProperty("purchase_price").ValueKind==JsonValueKind.Null&&
+                Link(remaining,"parent_id")==null&&AreaCollapsePlan.OriginalLocation(Extra(remaining)) is null&&
+                remaining.GetProperty("qty").GetDouble()==10,"exact genuine rectangular source/ordinary excluded row differs");
+        }
         var basis=Wait(TrashCommand.CaptureOfferedAsync(cs,nonce,Floor(),Source,ObjectId),"exact legacy trash original");
-        Need(basis is {HasLegacyArea:true,Sections:20,Positions:53}&&Documents().Single(d=>d.Id==Source).Positions>0,"legacy native trash original missing");
+        Need(basis is {HasLegacyArea:true,Sections:20}&&basis.Positions==expectedPositions&&Documents().Single(d=>d.Id==Source).Positions>0,"legacy native trash original missing");
         using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write))
             JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Source,ObjectId,StartedUtc=DateTime.UtcNow});
         MenuItem MoveItem()
@@ -109,7 +122,7 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
         }
         bool canceled=false;var item=MoveItem();
         Drive(main,"legacy populated move cancel",()=>Click(item),()=>canceled&&Idle(),w=>{MovePrompt(w,false);canceled=true;});
-        Need(Journal(Source,53)==0&&Settled(Source),"cancel changed native legacy graph");
+        Need(Journal(Source,expectedPositions)==0&&Settled(Source),"cancel changed native legacy graph");
         var secondItem=MoveItem();bool first=false,second=false,info=false;long trashId=0;
         Guid moveSession=(Guid)F(main,"_emptyKpTrashSession")!;
         Drive(main,"legacy populated two native confirmations",()=>Click(secondItem),()=>info&&Idle()&&!Documents().Any(d=>d.Id==Source),w=>
@@ -137,7 +150,7 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
         });
         Need(Journal(Source,0)==1,"legacy move not one confirmed operation");
         var list=Wait(SqlServerTrash.ReadOwnedStageListAsync(cs,nonce,0,Epoch,default,includeStandalone:true,displayed:Floor()),"native legacy trash list");
-        var entry=list.Entries.Single(e=>e.Id==trashId);Need(entry.IsLegacyAreaKpSnapshot&&entry.LegacyAreaSnapshotRestoreAvailable&&entry.Rows==53,"legacy entry unavailable for restore");
+        var entry=list.Entries.Single(e=>e.Id==trashId);Need(entry.IsLegacyAreaKpSnapshot&&entry.LegacyAreaSnapshotRestoreAvailable&&entry.Rows==expectedPositions,"legacy entry unavailable for restore");
         var top=Named<MenuItem>(main,"MainMenuItem");top.IsSubmenuOpen=true;
         var trashItem=top.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,"Корзина (удалённые карточки и документы)…"));
         TrashWindow? trashWindow=null;bool restoreClicked=false,restoreApproved=false;
@@ -166,7 +179,7 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
         Guid restoreSession=(Guid)F(main,"_shellTrashSession")!;
         var receipt=ReadJournal(cs,nonce,restoreSession);var oracle=SqlStandaloneTrashRestoreCommand.CreateOwnedSchema32(nonce,original,receipt.Operation,restoreSession);
         var restored=Wait(oracle.ReadConfirmedRestoredIdAsync(cs,restoreSession,Confirmed(receipt,oracle.Intent)),"own exact legacy restored ID");
-        Need(restored!=Source&&Settled(restored)&&Journal(restored,53)==2&&Journal(Source,0)==2,"legacy restore not one exact new document");
+        Need(restored!=Source&&Settled(restored)&&Journal(restored,expectedPositions)==2&&Journal(Source,0)==2,"legacy restore not one exact new document");
         var after=Dump(restored);Need(SameExcept(contract,after.GetProperty("contracts")[0],"id"),"native legacy header changed");
         var newSystems=after.GetProperty("systems").EnumerateArray().ToDictionary(Order);
         var systemMap=systems.ToDictionary(Id,r=>Id(newSystems[Order(r)]));
@@ -209,7 +222,7 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
             }
             Console.WriteLine($"FINAL_QA_LEGACY_AREA_MIXED_PARTIAL old_section=42959 new_section={systemMap[42959]} old_groups={string.Join(",",nativeGroups)} both_permutations=true");
         }
-        Console.WriteLine($"FINAL_QA_LEGACY_AREA_TRASH_RESULT source={Source} restored={restored} trash={trashId} groups=6 children=6 sections=20 positions=53 mixed={MixedAreaRequested} cancel_noop=true confirmed_move_restore=true raw_m2_sys_only=true journal=2");
+        Console.WriteLine($"FINAL_QA_LEGACY_AREA_TRASH_RESULT source={Source} restored={restored} trash={trashId} mode={expectedMode} groups={expectedGroups} children={expectedGroups} sections=20 positions={expectedPositions} mixed={MixedAreaRequested} cancel_noop=true confirmed_move_restore=true raw_m2_sys_only=true journal=2");
         return 0;
     }
 }
