@@ -43,6 +43,44 @@ shortcut with the exported config and verify the actual process, SQL session,
 visible document, and read/write/Undo behavior. Missing or corrupt binding is
 not a successful S-01 launch.
 
+## Startup permissions for S-01
+
+Before rollout, have the database administrator prepare the installed S-01
+database once and enrol the approved Windows group. Each client still needs
+a working Windows login, a database user or mapped group, CONNECT, verified
+TLS and the normal launch configuration. No administrator secret goes to a PC.
+
+On an approved isolated local pilot, close clients and use the exact installed
+deployment and epoch (lowercase GUIDs in N format) from the approved binding.
+
+```powershell
+& '<built RuntimeSetup exe>' --prepare-client-access '<approved target json>' '<deployment>' '<epoch>'
+```
+
+The command uses the existing local target, backup, verification and installation
+checks. It creates an **empty** database role and a procedure bound to that
+installation. Existing objects of the same names cause refusal. After
+`CLIENT_ACCESS_READY_EMPTY_ROLE`, enrol the existing database principal for
+the approved group in that same database, for example
+
+```sql
+ALTER ROLE [gmc_s01_client] ADD MEMBER [DOMAIN\ApprovedS01Editors];
+```
+
+Use the real mapped database principal. Only enrol users authorised to edit
+all protected application data. Removing membership revokes the role path.
+An ordinary REVOKE of a required role permission is repaired at next launch.
+Explicit DENY is preserved. After a restore to a different generation, review
+the binding and module before re-enabling access. The pilot installer retains
+its production guard. Office deployment requires the approved server rollout
+of the same module and group assignment before the client update.
+
+Test both runtime generations on isolated LocalDB with a new disposable
+`GmcSqlConcur_<8 lowercase hex digits>` instance. Set `GMC_ACCESS_TEST_LOCALDB`
+to its instance name and run
+`dotnet test tests/GmcSmeta.Core.Tests --filter FullyQualifiedName~RuntimeClientAccessTests`.
+The tests create and drop their own randomly named synthetic databases.
+
 ## Existing installations: one-time launcher transition
 
 The published v1.35.31 managed updater activates the selected archive before

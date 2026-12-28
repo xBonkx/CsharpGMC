@@ -470,10 +470,14 @@ public partial class EstimateView
                 {
                     bool sameSaleHistory=history.Materials?.Options.Mode=="same";
                     var nativeHistory=ReadOwnSelectedFinancialHistory(conn,tx,nonce,history,historyPage,cursor,ct);
+                    if(history.SummarySameQuantityHistory)StartupTrace.Mark(nativeHistory is not null?
+                        "p1_summary_same_qty_history_native_exact":"p1_summary_same_qty_history_native_refused");
                     if(sameSaleHistory)StartupTrace.Mark(nativeHistory is not null?
                         "p0_native_materials_same_sale_history_native_exact":"p0_native_materials_same_sale_history_native_refused");
                     var parentHistory=nativeHistory is {} nativeExact?TryProjectOwnFinancialRootRead(conn,tx,nonce,_contractId,history.Parent.Cursor,cursor,
                         history.Readback,displayedIdentity,history.Parent,nativeExact,literalSession,ct):null;
+                    if(history.SummarySameQuantityHistory)StartupTrace.Mark(parentHistory is not null?
+                        "p1_summary_same_qty_history_parent_project_exact":"p1_summary_same_qty_history_parent_project_refused");
                     if(sameSaleHistory)StartupTrace.Mark(parentHistory is not null?
                         "p0_native_materials_same_sale_history_parent_project_exact":"p0_native_materials_same_sale_history_parent_project_refused");
                     if(nativeHistory is {} exact && parentHistory is {} projected &&
@@ -485,11 +489,13 @@ public partial class EstimateView
                         metadata=companySparse.Metadata;sparseCells=projected.Cells;addressedCost=selected;
                         StartupTrace.Mark("estimate_scoped_financial_root_history_sparse_exact");
                         if(sameSaleHistory)StartupTrace.Mark("p0_native_materials_same_sale_history_sparse_exact");
+                        if(history.SummarySameQuantityHistory)StartupTrace.Mark("p1_summary_same_qty_history_sparse_exact");
                     }
                     else
                     {
                         StartupTrace.Mark("estimate_scoped_financial_root_history_sparse_refused");
                         if(sameSaleHistory)StartupTrace.Mark("p0_native_materials_same_sale_history_sparse_refused");
+                        if(history.SummarySameQuantityHistory)StartupTrace.Mark("p1_summary_same_qty_history_sparse_refused");
                     }
                 }
             }

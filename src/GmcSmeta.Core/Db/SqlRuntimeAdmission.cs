@@ -4,7 +4,7 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>Explicit ordinary-program S-01 entry. Never installs or repairs a database.</summary>
+/// <summary>Explicit ordinary-program S-01 entry. Never installs or repairs the protocol.</summary>
 internal static class SqlRuntimeAdmission
 {
     internal const string Switch = "--s01-runtime";

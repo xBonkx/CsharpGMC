@@ -242,7 +242,8 @@ public partial class EstimateView
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands,
         FinancialRootEffects Effects,
         (SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)[] Writes,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? Notes=null,
-        IReadOnlySet<Guid>? AllOperations=null,SqlFinancialGraphCommand.FinancialRootNoteRead? MixedNotes=null,SqlWriteFeedPage? HistoryPage=null)
+        IReadOnlySet<Guid>? AllOperations=null,SqlFinancialGraphCommand.FinancialRootNoteRead? MixedNotes=null,SqlWriteFeedPage? HistoryPage=null,
+        SqlEstimateIdentityOriginal? SummarySameQuantityIdentity=null)
     {
         internal IReadOnlyDictionary<SqlWriteTarget,SqlWriteAppliedChange> Values=>Effects.Values;
         internal IReadOnlyDictionary<long,SqlWriteAppliedChange> FormulaMaps=>Effects.FormulaMaps;
@@ -256,11 +257,16 @@ public partial class EstimateView
         if(source.Summary is null && source.Materials is null || source.Readback.Writes is not [(SqlFinancialGraphCommand writer,var receipt)] ||
             !ReferenceEquals(source.Readback.FinancialRootOriginal,source.Tab.Original) ||
             prior.FinancialRoots is not {} retained || displayed.FixtureNonce!=nonce ||
-            writer.OwnFinancialSelectedHistoryValue(receipt,source.Session) is not {} change ||
+            (source.SummarySameQuantityHistory?writer.OwnFinancialSummarySameQuantityHistoryValue(receipt,source.Session):
+                writer.OwnFinancialSelectedHistoryValue(receipt,source.Session)) is not {} change ||
             !retained.Operands.TryGetValue(change.Target.Id,out var priorOperand) ||
             IsFinancialPlanningField(change.Target.Field) && source.Summary is null ||
             !cursor.IsSameCompletedCheckpoint(page.Cursor) || !page.ProvesCellWrites(floor,[receipt],exactFifo:true) ||
             CaptureFinancialRootEffects([(writer,receipt)],source.Session,token) is not {} effects)return null;
+        var qtyIdentity=source.SummarySameQuantityHistory?source.Readback.FinancialIdentitySource:null;
+        if(source.SummarySameQuantityHistory && (qtyIdentity is null || source.Summary?.Options.Mode!="same" ||
+            !qtyIdentity.Rows.TryGetValue(change.Target.Id,out var raw) ||
+            !writer.MatchesSummarySameQuantityHistoryIdentity(receipt,source.Session,qtyIdentity,raw)))return null;
         try
         {
             // The one actual native operand includes both work fields, qty,
@@ -269,8 +275,17 @@ public partial class EstimateView
             var operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,displayed.Identity.ContractId,[change.Target.Id],
                 snapshotRead:true,token:token,includeQuantity:true,includeWork:priorOperand.WorkCost is not null && priorOperand.WorkSell is not null,
                 includeWorkPrice:priorOperand.WorkPrice is not null).ToDictionary(o=>o.PositionId);
-            if(operands.Count!=1 || !operands.TryGetValue(change.Target.Id,out var actual) ||
-                SqlFinancialGraphCommand.ReadOwnFinancialSelectedHistory(conn,tx,displayed,writer,receipt,actual,
+            if(operands.Count!=1 || !operands.TryGetValue(change.Target.Id,out var actual))return null;
+            if(qtyIdentity is not null)
+            {
+                if(SqlFinancialGraphCommand.ReadOwnSummarySameQuantityHistory(conn,tx,displayed,writer,receipt,actual,
+                    qtyIdentity,source.Session,floor,page,cursor,token) is not {} qtyTerminal ||
+                    retained.AdvanceOwnSummarySameQuantityHistory(displayed,qtyTerminal,writer,receipt,actual,qtyIdentity,
+                        source.Session,floor,page,cursor) is not {} qtySeries)return null;
+                return new(new(cursor,qtyTerminal){FinancialRoots=qtySeries},operands,effects,[(writer,receipt)],
+                    HistoryPage:page,SummarySameQuantityIdentity:qtyIdentity);
+            }
+            if(SqlFinancialGraphCommand.ReadOwnFinancialSelectedHistory(conn,tx,displayed,writer,receipt,actual,
                     source.Session,floor,page,cursor,token) is not {} terminal ||
                 retained.AdvanceOwnSelectedHistory(displayed,terminal,writer,receipt,actual,source.Session,floor,page,cursor) is not {} series)
                 return null;
@@ -798,6 +813,7 @@ public partial class EstimateView
         (CompanyScalarSparse Sparse,ScopedCells Cells)? Refused(string stage)
         {
             if(selectedSaleHistory)StartupTrace.Mark("p0_native_selected_sale_history_project_"+stage+"_refused");
+            if(verified.SummarySameQuantityIdentity is not null)StartupTrace.Mark("p1_summary_same_qty_history_project_"+stage+"_refused");
             return null;
         }
         if(identity is not {EstimateCells:true} || identity.Nonce!=nonce || identity.Owner!=prior.Original.Identity ||
@@ -836,6 +852,10 @@ public partial class EstimateView
                     FinancialRootOperand(verified.Operands[value.Target.Id],value.Target.Field) is not {} actual ||
                     !actual.Equals(value.After))return Refused("postimage");
 
+            if(verified.SummarySameQuantityIdentity is {} selectedQtyIdentity &&
+                (!ReferenceEquals(sparse.FinancialIdentitySource,selectedQtyIdentity) || !ReferenceEquals(identity,selectedQtyIdentity) ||
+                 verified.Writes is not [var qtyHistory] || qtyHistory.Command.OwnFinancialSummarySameQuantityHistoryValue(qtyHistory.Receipt,session) is null ||
+                 verified.Values.Count!=1 || verified.FormulaMaps.Count!=1))return Refused("same_qty_owner");
             var numericIds=verified.Values.Keys.Where(t=>!IsFinancialPlanningField(t.Field)).Select(t=>t.Id).ToHashSet();
             var workOnly=verified.Effects.Last.Keys.Where(id=>!numericIds.Contains(id)).ToHashSet();
             var workSeen=new HashSet<long>();
@@ -923,6 +943,9 @@ public partial class EstimateView
                     !native.Sale.Equals(operand.Sale.Price) ||
                     !operand.Plan.Formulas.Equals(native.Row.Formulas) || !formulaMaps.TryGetValue(id,out var rawMap) ||
                     !old.Formulas.Equals(rawMap.Before) || !native.Row.Formulas.Equals(rawMap.After))return Refused("row_raw");
+                if(verified.SummarySameQuantityIdentity is not null &&
+                    !verified.Writes[0].Command.MatchesSummarySameQuantityHistoryIdentity(verified.Writes[0].Receipt,session,identity,old,native.Row))
+                    return Refused("same_qty_raw_identity");
                 verified.Values.TryGetValue(new(SqlWriteEntity.Position,id,"qty"),out var qty);
                 var rates=new List<SqlWriteAppliedChange>(3);
                 foreach(var field in new[]{"price","purchase_price","work_price"})

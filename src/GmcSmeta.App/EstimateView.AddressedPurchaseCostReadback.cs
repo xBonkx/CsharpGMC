@@ -19,7 +19,8 @@ public partial class EstimateView
         SummaryProjectionOptions Options, SummaryPreparationCache Cache, CostTabIdentityPreview[]? IdentityReadback);
     private sealed record AddressedCostRead(ScopedFinancialBasis Parent, CellReadback Readback,
         ScopedFinancialBasis Tab, IReadOnlySet<string> Kinds, Guid Session, Func<bool> ViewCurrent,
-        AddressedMaterialsSeed? Materials = null, AddressedSummarySeed? Summary = null, bool CrossTab = false);
+        AddressedMaterialsSeed? Materials = null, AddressedSummarySeed? Summary = null, bool CrossTab = false,
+        bool SummarySameQuantityHistory=false,Func<bool>? BeginSummarySameQuantityPublication=null);
     private sealed record AddressedCostReadback(AddressedCostRead Source, ScopedFinancialBasis Parent,
         ScopedMaterialsSnapshot? Materials = null, MaterialsPreparedProjection? MaterialsProjection = null,
         OwnedSummarySnapshot? Summary = null, PreparedSummaryProjection? SummaryProjection = null);
@@ -133,6 +134,8 @@ public partial class EstimateView
             _scopedEstimateIdentity?.Owner!=parent.Original.Identity || _scopedCells is not {} cells ||
             _estimate is not {Locked:false} document || document.MoneyFromStages)return null;
         var writer=own.Command.Adapter;var graph=writer as SqlFinancialGraphCommand;var markup=writer as SqlPurchasePriceKeyCommand;
+        if(_visibleEstimateMode=="summary" && _summaryMode=="same" && graph?.OwnFinancialSummarySameQuantityHistoryValue(own.Receipt,_scopedSession) is not null)
+            return CaptureConfirmedSummarySameQuantityHistory(parent,floor,own.Command,own.Receipt,document,cells);
         if(markup is {} group && group.MatchesCompanySystemWorkSparseHistoryReceipt(own.Receipt,_scopedSession))
             return CaptureConfirmedCompanyWorkGroupHistory(parent,floor,own.Command,own.Receipt,group,document,cells);
         bool physical=markup is {IsCompanyPhysicalMarkupSparseReadback:true} && ReferenceEquals(own.Command.Intent,markup.Intent) &&
@@ -290,10 +293,14 @@ public partial class EstimateView
     }
 
     private AddressedCostRead? CaptureAddressedSummaryRead(ScopedFinancialBasis parent,CellReadback read,SqlWriteFeedCursor floor,
-        Guid session,Func<bool> Owner,bool cross=false,bool work=false,bool financialWork=false,bool labelOnly=false,bool groupOnly=false)
+        Guid session,Func<bool> Owner,bool cross=false,bool work=false,bool financialWork=false,bool labelOnly=false,bool groupOnly=false,
+        bool sameQuantityHistory=false,Func<bool>? beginSameQuantityPublication=null)
     {
         var mode=_summaryMode;
-        if(_visibleEstimateMode=="summary" && (work || labelOnly || groupOnly ? mode is ("kp" or "same" or "sup") : mode=="kp" && ScopedSummaryUnfiltered) &&
+        if(sameQuantityHistory && (mode!="same" || beginSameQuantityPublication is null || cross || work || financialWork || labelOnly || groupOnly) ||
+            !sameQuantityHistory && beginSameQuantityPublication is not null)return null;
+        if(_visibleEstimateMode=="summary" && (work || labelOnly || groupOnly ? mode is ("kp" or "same" or "sup") :
+            (mode=="kp" || sameQuantityHistory && mode=="same") && ScopedSummaryUnfiltered) &&
             !_summaryLoading && !_summaryBusy && !_summaryReadOnlyShape && !_summarySearchDirty &&
             !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
             _summaryRevision==_serverRevision && _costSummaryData is {} summary &&
@@ -333,7 +340,8 @@ public partial class EstimateView
                 ReferenceEquals(old.NumberedPlan,_scopedSummaryNumberedPlan) && ReferenceEquals(old.Plans,_scopedSummaryPlans) &&
                 Equals(old.OrdinarySales,_summaryOrdinarySales);
             return new(parent,read,financial,enabled,session,Current,Summary:new(old,options,cache,
-                CaptureCostTabIdentityReadback(materials:false)),CrossTab:cross);
+                CaptureCostTabIdentityReadback(materials:false)),CrossTab:cross,SummarySameQuantityHistory:sameQuantityHistory,
+                BeginSummarySameQuantityPublication:beginSameQuantityPublication);
         }
         return null;
     }
@@ -414,6 +422,18 @@ public partial class EstimateView
         try
         {
             var before=source.Parent.Original;var after=verified.Financial.Original;
+            // Only the canonical sparse client reader can furnish the actual
+            // new native row (including unchanged source bytes/manual area).
+            // The selected graph/operand proof alone cannot grant publication.
+            if(source.SummarySameQuantityHistory!=(financialRead?.SummarySameQuantityIdentity is not null))return Refused("same_qty_scope");
+            if(source.SummarySameQuantityHistory && (financialRead is not {HistoryPage:not null,SummarySameQuantityIdentity:{} oldIdentity,
+                Writes:[var ownQuantity]} || source.Summary?.Options.Mode!="same" ||
+                !ReferenceEquals(source.Readback.FinancialIdentitySource,oldIdentity) ||
+                verified.Identity is not {} nextIdentity || nextIdentity.Owner!=oldIdentity.Owner || nextIdentity.Nonce!=oldIdentity.Nonce ||
+                ownQuantity.Command.OwnFinancialSummarySameQuantityHistoryValue(ownQuantity.Receipt,source.Session) is not {} ownQty ||
+                !oldIdentity.Rows.TryGetValue(ownQty.Target.Id,out var rawBefore) || !nextIdentity.Rows.TryGetValue(ownQty.Target.Id,out var rawAfter) ||
+                !ownQuantity.Command.MatchesSummarySameQuantityHistoryIdentity(ownQuantity.Receipt,source.Session,oldIdentity,rawBefore,rawAfter)))
+                return Refused("same_qty_native_identity");
             var financialPlanSeries=source.Readback.FinancialRootOriginal is not null || group is not null;
             bool physicalMarkup=group?.StandaloneMarkupSource is not null;
             bool companyWork=group is not null && source.Summary is not null && (physicalMarkup || CompanySystemWorkWindow(source.Readback));
@@ -623,6 +643,19 @@ public partial class EstimateView
                 // the warm target was captured separately, and checks its
                 // own exact native operands against every receipt. Retain the
                 // typed candidate map, replacing only affected native roots.
+                if(source.SummarySameQuantityHistory)
+                {
+                    if(financialRead is not {HistoryPage:{} qtyPage,SummarySameQuantityIdentity:{} qtyIdentity,Writes:[var qtyInverse]} ||
+                        financialRead.Operands.Values.SingleOrDefault() is not {} qtyNative ||
+                        oldSeries!.AdvanceOwnSummarySameQuantityHistory(source.Parent.Original,advanced.Original,qtyInverse.Command,qtyInverse.Receipt,
+                            qtyNative,qtyIdentity,source.Session,source.Parent.Cursor,qtyPage,verified.Financial.Cursor) is not {} qtySeries)
+                    {
+                        StartupTrace.Mark("p1_summary_same_qty_history_tab_refused");
+                        throw new InvalidDataException("Unproved Same quantity history continuation");
+                    }
+                    StartupTrace.Mark("p1_summary_same_qty_history_tab_exact");
+                    return advanced with {FinancialRoots=qtySeries};
+                }
                 var next=financialRead!.HistoryPage is {} history && financialRead.Writes is [var inverse] &&
                     financialRead.Operands.Values.SingleOrDefault() is {} nativeHistory
                     ? (sameSaleHistory
@@ -1012,7 +1045,11 @@ public partial class EstimateView
                 }
                 IReadOnlyDictionary<long,CostSummaryRow> money;
                 CostSummaryData? nativeProjected=null;
-                if(mixed is not null || group is not null)
+                // The selected Same qty inverse has the same complete native
+                // operand packet as the mixed group. The generic money clone
+                // preserves numbers, but would lose its row-owned cost/supplier
+                // evidence and prevent the very next own Redo.
+                if(mixed is not null || group is not null || source.SummarySameQuantityHistory)
                 {
                     if(nativeBefore is null || PrepareConfirmedSummaryNativeNumbers(baseline,nativeBefore,planOperands,
                         actualOperands!,values,labelIds,token,summaryFactSales,companyWork) is not {} actual)return Refused("selected_native_money_rows");
@@ -1087,6 +1124,16 @@ public partial class EstimateView
                     foreach(var (id,operand) in planOperands)
                     {
                         var identity=operand.Plan.Identity;
+                        // The Same history capture proved this exact positive
+                        // supplier publication. Require the authoritative row
+                        // decoder to retain that witness on BOTH actual rows;
+                        // the literal qty changed no procurement/fact fields.
+                        if(source.SummarySameQuantityHistory &&
+                            (operand.ProcurementId is not >0 || operand.Fact.Value is not null ||
+                             old.Suppliers?.TryGetValue(id,out var historySupplier)!=true ||
+                             historySupplier.NativeInvoiceFact is not null ||
+                             !historySupplier.MatchesPublishedRow(nativeBefore![id]) || !historySupplier.MatchesPublishedRow(money[id])))
+                            return Refused("same_qty_supplier_witness");
                         if(old.Suppliers?.TryGetValue(id,out var witness)==true &&
                             ((operand.ProcurementId is null ? !witness.IsProcurementAbsent :
                                 witness.IsProcurementAbsent || witness.ProcurementId!=operand.ProcurementId) ||
@@ -1192,6 +1239,7 @@ public partial class EstimateView
         }
         if(readback.Summary is {} summary && readback.SummaryProjection is {} summaryPrepared)
         {
+            if(readback.Source.SummarySameQuantityHistory && readback.Source.BeginSummarySameQuantityPublication?.Invoke()!=true)return false;
             ResetSummaryMoneyDrafts(); // only the authoritative frame survives
             if(!current() || !AddressedCostPublicationCurrent(loaded,"summary"))return false;
             PublishLoadedSummary(summary.Data,summaryPrepared,loaded.Revision,null,readback.Parent.Cursor,
@@ -1200,6 +1248,7 @@ public partial class EstimateView
             if(current() && ReferenceEquals(summary.Data,_costSummaryData) &&
                 ReferenceEquals(readback.Parent.Cursor,_scopedSummaryCursor) && _summaryRevision==loaded.Revision)
             {ObserveMixedSummaryPublication(readback);
+                if(readback.Source.SummarySameQuantityHistory)StartupTrace.Mark("p1_summary_same_qty_history_published");
                 StartupTrace.Mark(readback.Source.Readback.GroupSource is null && readback.Source.Readback.Writes is [(SqlPurchasePriceKeyCommand {IsCompanyPhysicalMarkupSparseReadback:true},var _)]?
                     "summary_scoped_native_physical_work_markup_sparse":readback.Source.Readback.GroupSource is not null?
                     (CompanySystemWorkWindow(readback.Source.Readback)?"summary_scoped_native_system_work_group_sparse":"summary_scoped_native_material_group_sparse"):

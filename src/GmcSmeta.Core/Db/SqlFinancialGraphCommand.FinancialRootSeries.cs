@@ -866,6 +866,54 @@ internal sealed partial class SqlFinancialGraphCommand
             return new(terminal,roots.SetItem(actual.PositionId,prior with {Row=actual}));
         }
 
+        // The parent and actual mounted Same tab must each own the old
+        // complete graph and retained quantity operand. This is readback only;
+        // never issue a new scalar capability from a history receipt.
+        internal FinancialRootSeries? AdvanceOwnSummarySameQuantityHistory(SqlFinancialGraphOriginal parentBefore,
+            SqlFinancialGraphOriginal terminal,SqlFinancialGraphCommand command,SqlWriteReceipt receipt,
+            SqlMaterialMarkupOriginal actual,SqlEstimateIdentityOriginal identity,Guid session,SqlWriteFeedCursor floor,
+            SqlWriteFeedPage page,SqlWriteFeedCursor cursor)
+        {
+            if(command.OwnFinancialSummarySameQuantityHistoryValue(receipt,session) is not {} change ||
+                !parentBefore.EstimateCells || terminal.EstimateCells!=basis.EstimateCells ||
+                parentBefore.Identity!=basis.Identity || terminal.Identity!=basis.Identity ||
+                parentBefore.FixtureNonce!=basis.FixtureNonce || terminal.FixtureNonce!=basis.FixtureNonce ||
+                basis.SummaryLink is not null || terminal.SummaryLink is not null ||
+                parentBefore.SummaryLink is not null || basis.Graph.HasOtherContract || terminal.Graph.HasOtherContract ||
+                !ReferenceEquals(terminal.IndependentCompanyQuantities,basis.IndependentCompanyQuantities) ||
+                floor.ProtocolEpoch!=basis.Identity.ProtocolEpoch || !cursor.IsSameCompletedCheckpoint(page.Cursor) ||
+                !page.ProvesCellWrites(floor,[receipt],exactFifo:true) ||
+                !SqlLinkedFinancialGraph.Same(basis.Graph,parentBefore.Graph) ||
+                !SqlLinkedFinancialGraph.IsExactCellChanges(parentBefore.Graph,terminal.Graph,command.Intent.Changes) ||
+                !roots.TryGetValue(change.Target.Id,out var prior) || !prior.Quantity ||
+                actual.PositionId!=change.Target.Id || prior.Row.ProcurementId is not >0 ||
+                prior.Row.ProcurementId!=actual.ProcurementId || prior.Row.Fact.Value is not null || actual.Fact.Value is not null ||
+                prior.Row.Quantity is null || actual.Quantity is null ||
+                !identity.Rows.TryGetValue(actual.PositionId,out var raw) ||
+                !command.MatchesSummarySameQuantityHistoryIdentity(receipt,session,identity,raw) ||
+                !command.MatchesSummarySameQuantityHistoryOperand(receipt,session,basis,prior.Row) ||
+                !AddressedFinancialRoot.MatchesGraph(terminal,actual))return null;
+            // The independently captured tab can prove the same exact edge
+            // from its own graph only AFTER full old graph equality and the
+            // actual authoritative parent's structural edge passed above.
+            var expected=terminal.Graph;
+            if(!ReferenceEquals(basis.Graph,parentBefore.Graph))
+            {
+                if(basis.EstimateCells)return null;
+                var tabProjected=basis.Graph.ProjectCells(command.Intent.Changes);
+                if(!SqlLinkedFinancialGraph.Same(tabProjected,terminal.Graph))return null;
+                expected=tabProjected;
+            }
+            // Metadata is separately proved by the real sealed history
+            // command and native identity row; this local edge is never a
+            // new writer or a way to lend that token to the parent role.
+            var proof=new AddressedFinancialRoot(basis,prior.Row,"qty");
+            if(!proof.CanApply(basis,expected,command.Intent.Changes,inverse:true))return null;
+            var advanced=proof.Advance(expected).Row;
+            if(!SameFinancialRootOperands(advanced,actual) || !Equals(advanced.WorkPrice,actual.WorkPrice))return null;
+            return new(terminal,roots.SetItem(actual.PositionId,prior with {Row=actual}));
+        }
+
         // Pure verified label windows retain each root's original editor
         // roles (including the separate estimate/Materials formula roles).
         // A tab may capture additional operands, never lose an existing one.

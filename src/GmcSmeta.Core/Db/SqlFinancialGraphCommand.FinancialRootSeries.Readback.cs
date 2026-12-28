@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -92,6 +93,115 @@ internal sealed partial class SqlFinancialGraphCommand
     internal SqlWriteAppliedChange? OwnFinancialSelectedHistoryValue(SqlWriteReceipt receipt,Guid session)=>
         OwnFinancialWorkHistoryValue(receipt,session) ?? OwnFinancialPlanHistoryValue(receipt,session) ??
         OwnFinancialSaleHistoryValue(receipt,session);
+
+    // Selected Same history is a different proof from a forward reservation.
+    // Do NOT add qty to the generic selected-history allowlist. Only an actual
+    // inverse/redo of the guarded literal retained row can enter this reader.
+    internal SqlWriteAppliedChange? OwnFinancialSummarySameQuantityHistoryValue(SqlWriteReceipt receipt,Guid session)
+    {
+        if(original.EstimateCells || addressedFinancialRoot is not {Field:"qty",ExactRateKey:false,
+            Row:{ProcurementId:>0,Fact.Value:null,Quantity:not null,Sale.MarkupCost:null,Plan.MarkupCost:null}} proof ||
+            original.IndependentCompanyQuantities?.Contains(proof.Position)!=false ||
+            Intent.ProtocolEpoch!=original.Identity.ProtocolEpoch ||
+            OwnFinancialLiteralHistoryValue(receipt,session,"qty",allowNull:false) is not {} change ||
+            !proof.Row.Quantity.Equals(change.Before) || !AddressedFinancialRoot.MatchesGraph(original,proof.Row))return null;
+        return change;
+    }
+
+    internal bool MatchesSummarySameQuantityHistoryOperand(SqlWriteReceipt receipt,Guid session,
+        SqlFinancialGraphOriginal current,SqlMaterialMarkupOriginal row) =>
+        OwnFinancialSummarySameQuantityHistoryValue(receipt,session) is not null &&
+        addressedFinancialRoot is {} proof && current.Identity==original.Identity && current.FixtureNonce==FixtureNonce &&
+        current.IndependentCompanyQuantities?.Contains(row.PositionId)==false &&
+        SameFinancialRootOperands(proof.Row,row) && Equals(proof.Row.WorkPrice,row.WorkPrice) &&
+        AddressedFinancialRoot.MatchesGraph(current,row);
+
+    // The historical src seal is retained by CreateInverse/Advance. It cannot
+    // borrow a new owner's metadata or admit a source-only row without that
+    // actual guard. A completed ACK replaces the identity map, so compare the
+    // stored complete native row (except the own qty edge), not its old weak
+    // source reference. The current row itself MUST be the actual pinned row.
+    // The same Snapshot sparse client reader supplies the observed row later;
+    // no new point metadata read or normalization of JSON bytes.
+    internal bool MatchesSummarySameQuantityHistoryIdentity(SqlWriteReceipt receipt,Guid session,
+        SqlEstimateIdentityOriginal source,SqlEstimateIdentityOriginal.Row prior,SqlEstimateIdentityOriginal.Row? observed=null)
+    {
+        if(OwnFinancialSummarySameQuantityHistoryValue(receipt,session) is not {} change ||
+            addressedFinancialRoot is not {} proof || !source.EstimateCells ||
+            source.Owner!=original.Identity || source.Nonce!=FixtureNonce ||
+            prior.Id!=change.Target.Id || !source.Rows.TryGetValue(prior.Id,out var held) || !ReferenceEquals(held,prior) ||
+            prior is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false,Manual.Value:null} ||
+            source.HasChildren(prior.Id) || SqlEstimateIdentityOriginal.Summary(prior) ||
+            prior.Name.Value is not string name || prior.Unit.Value is not string unit ||
+            EstimateStatistics.IsWorkName(name) || Area.AutoArea(name,unit).Value is not null ||
+            !source.SummaryGroup(MaterialsMerge.IdentityKey(name,unit)).SequenceEqual([prior.Id]) ||
+            prior.System!=proof.Row.Plan.Identity.SystemId || !prior.Name.Equals(proof.Row.Plan.Identity.Name) ||
+            !prior.Unit.Equals(proof.Row.Plan.Identity.Unit) || !prior.Catalog.Equals(proof.Row.Plan.Identity.CatalogId) ||
+            !prior.Quantity.Equals(change.Before) || !prior.Formulas.Equals(proof.Row.Plan.Formulas) ||
+            receipt.Changes.SingleOrDefault(c=>c.Target.Field=="formulas") is not {} map ||
+            !prior.Formulas.Equals(map.Before) || observed is not null && !Equals(prior with {Quantity=change.After},observed))return false;
+        var extra=new SqlWriteTarget(SqlWriteEntity.Position,prior.Id,"extra_json");
+        var manual=new SqlWriteTarget(SqlWriteEntity.Position,prior.Id,"area_manual");
+        if(proof.SameSourceQuantity is not {} metadata)
+            return prior.Extra.Value is null or string && Area.EmptyExtra(prior.Extra.Value as string) &&
+                !Intent.Expectations.Any(e=>e.Target==extra || e.Target==manual);
+        return metadata.Owner==source.Owner && metadata.Nonce==source.Nonce &&
+            SqlSummarySameNumericSelection.SourceOnlyQuantityExtra(metadata.Row.Extra) &&
+            Equals(metadata.Row with {Quantity=change.Before},prior) &&
+            Intent.Expectations.SingleOrDefault(e=>e.Target==extra)?.Expected.Equals(metadata.Row.Extra)==true &&
+            Intent.Expectations.SingleOrDefault(e=>e.Target==manual) is {Expected.Value:null};
+    }
+
+    // The existing one-row selected native adapter owns the range and exact
+    // terminal operand. The client projection must additionally compare the
+    // actual whole native identity row before either view can publish.
+    internal static SqlFinancialGraphOriginal? AfterOwnSummarySameQuantityHistory(SqlFinancialGraphOriginal displayed,
+        SqlFinancialGraphCommand command,SqlWriteReceipt receipt,SqlMaterialMarkupOriginal actual,
+        SqlEstimateIdentityOriginal identity,Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,
+        Func<bool> termsCurrent,Func<IReadOnlyList<(long Position,long? Procurement)>,bool> currentRoots)
+    {
+        if(!displayed.EstimateCells || displayed.SummaryLink is not null || displayed.Graph.HasOtherContract ||
+            !IsIndependentCompanyQuantityOwner(displayed.Identity) || command.Original.Identity!=displayed.Identity ||
+            command.FixtureNonce!=displayed.FixtureNonce || floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch ||
+            command.Intent.ProtocolEpoch!=floor.ProtocolEpoch || !cursor.IsSameCompletedCheckpoint(page.Cursor) ||
+            !page.ProvesCellWrites(floor,[receipt],exactFifo:true) ||
+            command.OwnFinancialSummarySameQuantityHistoryValue(receipt,session) is not {} change ||
+            actual.PositionId!=change.Target.Id || actual.ProcurementId is not >0 || actual.Fact.Value is not null ||
+            displayed.IndependentCompanyQuantities?.Contains(actual.PositionId)!=false ||
+            !identity.Rows.TryGetValue(actual.PositionId,out var prior) ||
+            !command.MatchesSummarySameQuantityHistoryIdentity(receipt,session,identity,prior) ||
+            !displayed.Graph.Cells.TryGetValue(change.Target,out var before) || !before.Equals(change.Before) ||
+            receipt.Changes.Single(c=>c.Target.Field=="formulas") is not {} map ||
+            !displayed.Graph.Cells.TryGetValue(map.Target,out var raw) || !raw.Equals(map.Before))return null;
+        try
+        {
+            // Quantity's actual receipt owns BOTH the literal amount and the
+            // unchanged raw map. Keep that structural two-cell edge, not a
+            // single-cell value projection or the command's historical graph.
+            var terminal=displayed with {Graph=displayed.Graph.ProjectCells(command.Intent.Changes)};
+            if(command.addressedFinancialRoot is not {} ownProof)return null;
+            var expectedOperand=ownProof.Advance(command.expected).Row;
+            if(!SameFinancialRootOperands(expectedOperand,actual) || !Equals(expectedOperand.WorkPrice,actual.WorkPrice) ||
+                !termsCurrent() || !VerifyAddressedFinancialRootReceipts(terminal,
+                new Dictionary<long,SqlMaterialMarkupOriginal>{{actual.PositionId,actual}},
+                new Dictionary<long,(SqlFinancialGraphCommand,SqlWriteReceipt)>{{actual.PositionId,(command,receipt)}},
+                session,currentRoots))return null;
+            return terminal;
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException)
+        {return null;}
+    }
+
+    internal static SqlFinancialGraphOriginal? ReadOwnSummarySameQuantityHistory(SqlConnection conn,SqlTransaction tx,
+        SqlFinancialGraphOriginal displayed,SqlFinancialGraphCommand command,SqlWriteReceipt receipt,SqlMaterialMarkupOriginal actual,
+        SqlEstimateIdentityOriginal identity,Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        return AfterOwnSummarySameQuantityHistory(displayed,command,receipt,actual,identity,session,floor,page,cursor,
+            ()=>CurrentFinancialRootTerms(conn,tx,displayed.Graph,token),
+            roots=>RequireCurrentFinancialRootRanges(conn,tx,displayed,
+                new Dictionary<long,SqlMaterialMarkupOriginal>{{actual.PositionId,actual}},roots,token));
+    }
 
     internal static SqlFinancialGraphOriginal? AfterOwnFinancialWorkHistory(SqlFinancialGraphOriginal displayed,
         SqlFinancialGraphCommand command,SqlWriteReceipt receipt,SqlMaterialMarkupOriginal actual,

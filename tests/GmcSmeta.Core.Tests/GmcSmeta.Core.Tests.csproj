@@ -22,6 +22,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\GmcSmeta.Core\GmcSmeta.Core.csproj" />
     <Compile Include="..\..\tools\runtime-setup\GmcSmeta.RuntimeSetup\RuntimeLaunchConfig.cs" Link="RuntimeLaunchConfig.cs" />
+    <Compile Include="..\..\tools\runtime-setup\GmcSmeta.RuntimeSetup\RuntimeClientAccessSetup.cs" Link="RuntimeClientAccessSetup.cs" />
     <Compile Include="..\..\src\GmcSmeta.App\PendingCellDisplay.cs" Link="PendingCellDisplay.cs" />
     <Compile Include="..\..\src\GmcSmeta.App\EditableEstimateRow.cs" Link="EditableEstimateRow.cs" />
     <Compile Include="..\..\src\GmcSmeta.App\EstimateRowViewIndex.cs" Link="EstimateRowViewIndex.cs" />
