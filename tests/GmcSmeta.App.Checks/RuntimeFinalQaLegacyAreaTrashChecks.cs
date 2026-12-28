@@ -143,7 +143,13 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
             Need(restoreClicked&&!restoreApproved&&trashWindow is not null&&Body(w).Contains("Запись №"+trashId,StringComparison.Ordinal),"wrong legacy restore confirmation");
             restoreApproved=true;Question(w,trashWindow!,"Восстановление из корзины",basis.Title,basis.ObjectName,true);
         });
-        var original=trashWindow!.ScopedStandaloneSelection!;Need(original.Entry==entry&&original.RootId==Source&&original.ObjectId==ObjectId&&original.RequiresProtectedIdentity&&original.Epoch==Epoch,"wrong protected legacy restore source");
+        // The list decorates TrashEntry with capability flags; the SQL picker captures
+        // the immutable physical metadata and carries HasLegacyArea separately.
+        var original=trashWindow!.ScopedStandaloneSelection!;
+        Need(SqlServerTrash.SameTrashMetadata(original.Entry,entry)&&original.HasLegacyArea&&original.RootId==Source&&
+            original.ObjectId==ObjectId&&original.DestinationExists&&original.Contracts.SequenceEqual([(long)Source])&&
+            original.Agreements.Length==0&&original.LinkedContracts.Length==0&&original.ProcurementCount==0&&
+            original.RequiresProtectedIdentity&&original.Epoch==Epoch,"wrong protected legacy restore source");
         Guid restoreSession=(Guid)F(main,"_shellTrashSession")!;
         var receipt=ReadJournal(cs,nonce,restoreSession);var oracle=SqlStandaloneTrashRestoreCommand.CreateOwnedSchema32(nonce,original,receipt.Operation,restoreSession);
         var restored=Wait(oracle.ReadConfirmedRestoredIdAsync(cs,restoreSession,Confirmed(receipt,oracle.Intent)),"own exact legacy restored ID");
