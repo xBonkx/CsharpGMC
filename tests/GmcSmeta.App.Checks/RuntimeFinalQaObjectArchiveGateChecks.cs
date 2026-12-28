@@ -115,7 +115,7 @@ internal static class RuntimeFinalQaObjectArchiveGateChecks
 
     internal static int Run(string manifestPath)
     {
-        if(Path.GetFullPath(manifestPath)==RuntimeFinalQaWholeObjectArchiveChecks.ManifestPath||Path.GetFullPath(manifestPath)==RuntimeFinalQaWholeObjectArchiveChecks.YearManifestPath)
+        if(Path.GetFullPath(manifestPath)==RuntimeFinalQaWholeObjectArchiveChecks.ManifestPath||Path.GetFullPath(manifestPath)==RuntimeFinalQaWholeObjectArchiveChecks.YearManifestPath||Path.GetFullPath(manifestPath)==RuntimeFinalQaWholeObjectArchiveChecks.RenameManifestPath)
             return RuntimeFinalQaWholeObjectArchiveChecks.Run(manifestPath);
         if(Path.GetFullPath(manifestPath)==RuntimeFinalQaObjectCreateChecks.ManifestPath)
             return RuntimeFinalQaObjectCreateChecks.Run(manifestPath);
