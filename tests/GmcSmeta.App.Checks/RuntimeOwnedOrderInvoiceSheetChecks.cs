@@ -1,0 +1,311 @@
+using System.Collections;
+using System.Data;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using ClosedXML.Excel;
+using GmcSmeta.App;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Demo;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App.Checks;
+
+// R46 #746, exact fresh four-row synthetic LocalDB. The reviewed private
+// workbook replaces only the OS file chooser; actual parser, native preview,
+// positive owned review, shared protected queue and own history are exercised.
+internal static class RuntimeOwnedOrderInvoiceSheetChecks
+{
+    private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+    private const string NewA="000201",NewB="000302",NewOrderC="ORD-003",NewInvoiceC="000303";
+    private const string OriginalPeer="S1 peer initial note",ChangedPeer="S1 peer changed independently";
+    private static void Need(bool condition,string why)
+    { if(!condition)throw new InvalidOperationException("ORDER INVOICE SHEET: "+why); }
+    private static string Env(string key)=>Environment.GetEnvironmentVariable(key)??throw new InvalidOperationException("Missing "+key);
+    private static long[] Ids(string key)=>Env(key).Split(',').Select(long.Parse).ToArray();
+    private static T Member<T>(object target,string name)=>(T)(target.GetType().GetField(name,Members)?.GetValue(target)
+        ??target.GetType().GetProperty(name,Members)?.GetValue(target)??throw new InvalidOperationException("Missing "+name));
+    private static object? Invoke(object target,string method,params object?[] args)=>target.GetType().GetMethod(method,Members)!.Invoke(target,args);
+    private static void Click(Button b)
+    { Need(b.IsEnabled&&b.IsVisible,"actual button unavailable");b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,b)); }
+    private static T Await<T>(Task<T> task,string label)
+    { Program.PumpUntil(()=>task.IsCompleted,label);return task.GetAwaiter().GetResult(); }
+
+    private sealed record Native(long Journal,long AuditA,long AuditB,long AuditC,long AuditD,
+        string OrderA,string InvoiceB,string OrderC,string InvoiceC,string PeerNote,
+        string Protected,string Positions,string Systems,string Document,string Object,string Movements,string Shipments,string Acts);
+
+    private static Native ReadNative(string cs,string nonce,Guid epoch,Guid database,int document,long owner,
+        long[] positions,long[] procurements,bool ignorePeerMutable=false)
+        =>SqlFeedSnapshot.RunOwnedSchema32OnWorker(cs,nonce,(conn,tx,ct)=>
+        {
+            using var sql=new SqlCommand("""
+                SELECT p.id,pr.id,pr.order_ref,pr.invoice_ref,pr.stage,pr.note FROM dbo.positions p
+                 JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.procurement pr ON pr.position_id=p.id
+                 WHERE sy.contract_id=@doc ORDER BY p.[order],p.id;
+                SELECT CONVERT(int,SERVERPROPERTY('IsLocalDB')),rs.database_guid,protocol.epoch,
+                    (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations),
+                    (SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'procurement' AND entity_id=@p0),
+                    (SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'procurement' AND entity_id=@p1),
+                    (SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'procurement' AND entity_id=@p2),
+                    (SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'procurement' AND entity_id=@p3),
+                    (SELECT pr.id,pr.position_id,pr.supplier_id,pr.source,pr.stage,
+                        CASE WHEN pr.id IN (@r0,@r2) THEN NULL ELSE pr.order_ref END order_ref,
+                        CASE WHEN pr.id IN (@r1,@r2) THEN NULL ELSE pr.invoice_ref END invoice_ref,
+                        pr.paid_date,pr.due_date,CONVERT(binary(8),pr.cost_price) AS cost_price,pr.responsible,
+                        pr.replacement,pr.direct_to_site,
+                        CASE WHEN @ignorePeer=1 AND pr.id=@r3 THEN NULL ELSE pr.note END note,pr.buy_name,
+                        CASE WHEN pr.id IN (@r0,@r1,@r2) OR (@ignorePeer=1 AND pr.id=@r3) THEN NULL ELSE pr.updated_at END updated_at,
+                        CASE WHEN pr.id IN (@r0,@r1,@r2) OR (@ignorePeer=1 AND pr.id=@r3) THEN NULL ELSE pr.updated_by END updated_by
+                     FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+                     WHERE sy.contract_id=@doc ORDER BY pr.id FOR JSON PATH,INCLUDE_NULL_VALUES),
+                    (SELECT p.*,CONVERT(binary(8),p.qty) native_qty,CONVERT(binary(8),p.price) native_price,
+                         CONVERT(binary(8),p.purchase_price) native_purchase_price FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                         WHERE sy.contract_id=@doc ORDER BY p.id FOR JSON PATH,INCLUDE_NULL_VALUES),
+                    (SELECT sy.* FROM dbo.systems sy WHERE sy.contract_id=@doc ORDER BY sy.id FOR JSON PATH,INCLUDE_NULL_VALUES),
+                    (SELECT c.* FROM dbo.contracts c WHERE c.id=@doc FOR JSON PATH,INCLUDE_NULL_VALUES),
+                    (SELECT o.* FROM dbo.objects o WHERE o.id=@obj FOR JSON PATH,INCLUDE_NULL_VALUES),
+                    COALESCE((SELECT m.* FROM dbo.movements m JOIN dbo.positions p ON p.id=m.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+                        WHERE sy.contract_id=@doc ORDER BY m.id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]'),
+                    COALESCE((SELECT sl.* FROM dbo.shipment_lines sl JOIN dbo.positions p ON p.id=sl.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+                        WHERE sy.contract_id=@doc ORDER BY sl.id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]'),
+                    COALESCE((SELECT al.* FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+                        WHERE sy.contract_id=@doc ORDER BY al.id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]')
+                FROM dbo.gmc_write_protocol protocol,sys.database_recovery_status rs
+                WHERE protocol.id=1 AND rs.database_id=DB_ID() AND EXISTS(
+                     SELECT 1 FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id
+                     WHERE c.id=@doc AND o.id=@obj AND c.name=@title AND c.kind=N'kp' AND c.locked=0
+                       AND c.company_id IS NULL AND c.agreement_id IS NULL AND c.base_contract_id IS NULL
+                       AND c.stage_of IS NULL AND o.archived=0);
+                """,conn,tx);
+            sql.Parameters.Add("@doc",SqlDbType.BigInt).Value=document;
+            sql.Parameters.Add("@obj",SqlDbType.BigInt).Value=owner;
+            sql.Parameters.Add("@title",SqlDbType.NVarChar,255).Value="S1 bulk order-invoice-sheet KP "+nonce;
+            sql.Parameters.Add("@ignorePeer",SqlDbType.Bit).Value=ignorePeerMutable;
+            for(var i=0;i<4;i++){sql.Parameters.Add("@p"+i,SqlDbType.BigInt).Value=positions[i];
+                sql.Parameters.Add("@r"+i,SqlDbType.BigInt).Value=procurements[i];}
+            using var r=SqlReadCancellation.ExecuteReader(sql,ct);
+            string[] orders=new string[4],invoices=new string[4],notes=new string[4],stages=["plan","paid","skip","ordered"];
+            for(var i=0;i<4;i++)
+            {
+                Need(r.Read()&&r.GetInt64(0)==positions[i]&&r.GetInt64(1)==procurements[i]&&r.GetString(4)==stages[i],
+                    "native physical identity or retained stage changed");
+                orders[i]=r.GetString(2);invoices[i]=r.GetString(3);notes[i]=r.GetString(5);
+            }
+            Need(invoices[0]=="S1-MANUAL-INVOICE-A"&&orders[1]=="S1-MANUAL-ORDER-B"&&
+                orders[3]=="S1-PEER-ORDER"&&invoices[3]=="S1-PEER-INVOICE","manual or retained references changed");
+            Need(!r.Read()&&r.NextResult()&&r.Read()&&r.GetInt32(0)==1&&r.GetGuid(1)==database&&r.GetGuid(2)==epoch,
+                "unexpected exact native GUID/epoch/owner");
+            var state=new Native(r.GetInt64(3),r.GetInt64(4),r.GetInt64(5),r.GetInt64(6),r.GetInt64(7),
+                orders[0],invoices[1],orders[2],invoices[2],notes[3],r.GetString(8),r.GetString(9),r.GetString(10),r.GetString(11),
+                r.GetString(12),r.GetString(13),r.GetString(14),r.GetString(15));
+            Need(!r.Read()&&!r.NextResult(),"unexpected native shape");return state;
+        },default);
+
+    private static List<SqlServerProcurement.SheetRow> Workbook(string path,SqlServerProcurement.BuyRow[] rows)
+    {
+        Need(!File.Exists(path)&&rows.Length==4,"fresh private workbook required");
+        using(var book=new XLWorkbook())
+        {
+            var sheet=book.AddWorksheet("S01 order invoice pair");
+            string[] headers=["position_id","system","name","unit","qty","order_ref","invoice_ref"];
+            string[] orders=[NewA,"",NewOrderC,"S1-PEER-ORDER"],invoices=["",NewB,NewInvoiceC,"S1-PEER-INVOICE"];
+            for(var i=0;i<headers.Length;i++)sheet.Cell(4,i+2).Value=headers[i];
+            for(var i=0;i<rows.Length;i++)
+            {
+                int row=6+3*i;var source=rows[i];
+                sheet.Cell(row,2).Value=source.PositionId.ToString(CultureInfo.InvariantCulture);
+                sheet.Cell(row,3).Value=source.SystemName;sheet.Cell(row,4).Value=source.Name;
+                sheet.Cell(row,5).Value=source.Unit;sheet.Cell(row,6).Value=source.Qty.ToString(CultureInfo.InvariantCulture);
+                sheet.Cell(row,7).Value=orders[i];sheet.Cell(row,8).Value=invoices[i];
+            }
+            book.SaveAs(path);
+        }
+        using var saved=new XLWorkbook(path);
+        var parsed=ProcurementPane.ParseProcurementSheet(saved.Worksheets.Single(),scoped:true);
+        Need(parsed.Count==4&&parsed.Select(r=>r.PositionId).SequenceEqual(rows.Select(r=>(long?)r.PositionId))&&
+            parsed.Select(r=>r.SourceRow).SequenceEqual(new[]{6,9,12,15})&&
+            parsed.Select(r=>r.OrderRef).SequenceEqual(new[]{NewA,"",NewOrderC,"S1-PEER-ORDER"})&&
+            parsed.Select(r=>r.InvoiceRef).SequenceEqual(new[]{"",NewB,NewInvoiceC,"S1-PEER-INVOICE"}),
+            "actual XLSX parser lost exact ID/source row or reference text");
+        return parsed;
+    }
+
+    private static SqlWriteReceipt VerifyDurable(string cs,string nonce,Guid session,SqlWriteIntent intent,SqlWriteExecutionResult result)
+    {
+        var receipt=SqlWriteReceipt.RequireConfirmed(session,intent,result);Need(!result.AlreadyRecorded,"no replay");
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+        using var sql=new SqlCommand("SELECT client_session_id,request_hash,receipt_version,outcome,receipt FROM dbo.gmc_write_operations WHERE operation_id=@operation;",conn);
+        sql.Parameters.Add("@operation",SqlDbType.UniqueIdentifier).Value=intent.OperationId;
+        using var r=sql.ExecuteReader();Need(r.Read()&&r.GetGuid(0)==session&&((byte[])r.GetValue(1)).SequenceEqual(Convert.FromHexString(intent.RequestFingerprint))&&
+            r.GetInt32(2)==SqlWriteReceiptCodec.Version&&r.GetByte(3)==1,"exact durable confirmed receipt");
+        Need(SqlWriteReceiptCodec.Decode((byte[])r.GetValue(4),intent).Changes.SequenceEqual(receipt.Changes)&&!r.Read(),"durable receipt changed");
+        return receipt;
+    }
+
+    internal static int Run()
+    {
+        Application? app=null;ProcurementWindow? window=null;var profile=EstimateUiSettings.CheckProfileDirectory;
+        try
+        {
+            Need(Env("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES","isolated test only");
+            var cs=Env("GMC_SMETA_SQL_CONNECTION");var nonce=Env("GMC_S01_TAB_NONCE");
+            var epoch=Guid.Parse(Env("GMC_S01_TAB_EPOCH"));var guid=Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"));
+            var document=int.Parse(Env("GMC_SHEET_PAIR_DOCUMENT"));var owner=long.Parse(Env("GMC_SHEET_PAIR_OBJECT"));
+            var pos=Ids("GMC_SHEET_PAIR_ROWS");var procs=Ids("GMC_SHEET_PAIR_PROCUREMENTS");
+            Need(document>0&&owner>0&&pos.Length==4&&procs.Length==4&&pos.Distinct().Count()==4&&procs.Distinct().Count()==4&&
+                pos.All(i=>i>0)&&procs.All(i=>i>0)&&epoch!=Guid.Empty&&guid!=Guid.Empty,"exact fixture identities");
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+            using var guard=SqlStrictMetaRevGuard.BeginOwned(cs,nonce);
+            Native NativeState(bool peerMask=false)=>ReadNative(cs,nonce,epoch,guid,document,owner,pos,procs,peerMask);
+            var initial=NativeState(true);
+            Need(initial is {Journal:0,AuditA:0,AuditB:0,AuditC:0,AuditD:0,OrderA:"",InvoiceB:"",OrderC:"",InvoiceC:"",PeerNote:OriginalPeer},
+                "fresh J0 workbook preimages");
+            var marker=Path.GetFullPath(Env("GMC_SHEET_PAIR_ONCE"));
+            Need(string.Equals(Path.GetPathRoot(marker),@"D:\",StringComparison.OrdinalIgnoreCase)&&Directory.Exists(Path.GetDirectoryName(marker))&&
+                !File.Exists(marker),"fresh one-shot marker required");
+            using(var once=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            { using var writer=new StreamWriter(once);writer.Write($"{guid:D} {nonce} {epoch:D} {document}"); }
+            var basis0=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,document).GetAwaiter().GetResult();
+            Need(basis0 is {WriteScope:true,ProjectionAdmitted:true,ReviewedRows:null}&&!basis0.Cursor.IsPartial&&
+                basis0.Cursor.ProtocolEpoch==epoch&&basis0.Snapshot.Rows.Count==4,"exact seed projection");
+            var rows=Workbook(Path.Combine(Path.GetDirectoryName(marker)!,"order-invoice-exact.xlsx"),
+                pos.Select(id=>basis0.Snapshot.Rows.Single(r=>r.PositionId==id)).ToArray());
+            SqlServerProcurement.OwnedSheetPlan InitialPreview(IReadOnlyList<SqlServerProcurement.SheetRow> input)=>
+                SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,document,input,basis0.Cursor,default).GetAwaiter().GetResult();
+            var reviewSession=Guid.NewGuid();
+            SqlServerProcurement.OwnedSheetInvoiceWrite InitialPrepare(SqlServerProcurement.OwnedSheetPlan plan)=>
+                SqlServerProcurement.PrepareOwnedSheetInvoicesAsync(cs,nonce,plan,Guid.NewGuid(),reviewSession,Guid.NewGuid()).GetAwaiter().GetResult();
+            void Refuse(string label,SqlServerProcurement.SheetRow[] invalid)
+            {
+                try{_=InitialPrepare(InitialPreview(invalid));throw new InvalidOperationException("unsafe workbook admitted: "+label);}
+                catch(SqlWriteDependencyException){Console.WriteLine("ORDER_INVOICE_SHEET_REFUSED "+label+" no_submission=true");}
+                Need(NativeState(true)==initial,"refused sheet mutated target");
+            }
+            Refuse("missing_id",[rows[0],rows[1],rows[2] with {PositionId=long.MaxValue},rows[3]]);
+            Refuse("duplicate_id",[rows[0],rows[1],rows[0],rows[3]]);
+            Refuse("manual_invoice",[rows[0] with {InvoiceRef="forbidden"},rows[1],rows[2],rows[3]]);
+            Refuse("manual_order",[rows[0],rows[1] with {OrderRef="forbidden"},rows[2],rows[3]]);
+            var stale=InitialPreview(rows);
+            void ExactPlan(SqlServerProcurement.OwnedSheetPlan plan,SqlServerProcurement.OwnedSheetInvoiceWrite command)
+            {
+                var pair=SqlServerProcurement.ReviewPairedInvoice(plan,SqlProcurementField.OrderRef);
+                Need(pair is {} p&&p.Primary.Keys.ToHashSet().SetEquals([pos[0],pos[2]])&&p.Invoices.Keys.ToHashSet().SetEquals([pos[1],pos[2]])&&
+                    plan.Decisions.Select(x=>x.State).SequenceEqual(["READY","READY","READY","UNCHANGED"])&&
+                    command.Field==SqlProcurementField.OrderRef&&command.HasPairedInvoice&&command.WrittenIds.SetEquals(pos.Take(3))&&
+                    command.Intent.Changes.Count==6,"exact split/overlap paired sheet plan");
+            }
+            ExactPlan(stale,InitialPrepare(stale));
+            // One genuine independent peer note edit through the existing guarded
+            // typed executor. Neither the stale sheet nor its prepared result is
+            // submitted. The peer remains in the final baseline, not our Undo.
+            var peerSession=Guid.NewGuid();var peerOriginal=basis0.Originals[(pos[3],SqlProcurementField.Note)];
+            Need(peerOriginal.ProcurementId==procs[3]&&peerOriginal.Value.MatchesNative(OriginalPeer),"exact owned peer preimage");
+            var peer=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,peerOriginal,Guid.NewGuid(),peerSession,ChangedPeer,DateTime.Today);
+            var peerResult=SqlWriteExecutor.Execute(cs,peer.Intent,peer);
+            var peerReceipt=VerifyDurable(cs,nonce,peerSession,peer.Intent,peerResult);
+            Need(peerReceipt.Changes.Count==1&&peerReceipt.Changes.Single().Target==new SqlWriteTarget(SqlWriteEntity.Procurement,procs[3],"note")&&
+                peerReceipt.Changes.Single().Before.MatchesNative(OriginalPeer)&&peerReceipt.Changes.Single().After.MatchesNative(ChangedPeer),
+                "exact independent peer receipt");
+            var afterPeer=NativeState(true);
+            Need(afterPeer==(initial with {Journal=1,AuditD=1,PeerNote=ChangedPeer}),"peer touched another business field");
+            try{_=InitialPrepare(stale);throw new InvalidOperationException("stale reviewed peer sheet admitted");}
+            catch(SqlWriteDependencyException){Console.WriteLine("ORDER_INVOICE_SHEET_REFUSED stale_peer confirmed_peer_receipt=true no_submission=true");}
+            Need(NativeState(true)==afterPeer,"stale prepare changed native state");
+            var before=NativeState();
+            using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForLaunchAsync(cs,nonce,epoch,default).GetAwaiter().GetResult();
+            Need(lease.Documents.Any(d=>d.Id==document&&d.ObjectId==owner&&d.Kind=="kp"&&d.CompanyId is null&&
+                d.Name=="S1 bulk order-invoice-sheet KP "+nonce&&!d.IsStage&&!d.StageRest&&!d.IsKpArchived&&!d.Locked&&
+                d.BaseContractId is null&&d.LegalIdentity?.AgreementId is null),"exact ordinary owner");
+            DemoMode.ConfigureOwnedProcess(lease);
+            EstimateUiSettings.CheckProfileDirectory=Path.Combine(Path.GetTempPath(),"order-invoice-sheet-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(EstimateUiSettings.CheckProfileDirectory);
+            app=Program.CreateApplication();GridEditInteraction.Install();
+            window=new ProcurementWindow(cs,document,"S01 exact order invoice sheet",lease.Nonce,lease.Cursor,reportObjectId:checked((int)owner),
+                scopedReportOwner:()=>lease.Cursor){ShowActivated=true,ShowInTaskbar=false,WindowState=WindowState.Normal,Width=1250,Height=820};
+            var pane=(ProcurementPane)((ContentControl)window.FindName("InlinePaneHost")).Content;window.Show();
+            bool Ready()=>pane.IsLoaded&&pane.IsVisible&&pane.IsEnabled&&!pane.HasPendingScopedBuyOutcome&&Member<bool>(pane,"ScopedBuyReportReady");
+            Program.PumpUntil(Ready,"complete exact procurement view");
+            SqlServerProcurement.ScopedBuySnapshot Basis()=>Member<SqlServerProcurement.ScopedBuySnapshot>(pane,"_scopedBuySnapshot");
+            SqlWriteFeedCursor Floor()=>Member<SqlWriteFeedCursor>(pane,"_scopedBuyHistoryCursor");
+            var basis=Basis();var floor=Floor();var session=Member<Guid>(pane,"_scopedBuySession");
+            Need(session!=peerSession&&basis.Snapshot.Rows.Count==4&&basis.Snapshot.Rows.Single(r=>r.PositionId==pos[3]).Note==ChangedPeer,
+                "native current pane missed peer change");
+            var preview=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,document,rows,floor,default),"actual native workbook preview");
+            var command=Await(SqlServerProcurement.PrepareOwnedSheetInvoicesAsync(cs,nonce,preview,Guid.NewGuid(),session,Guid.NewGuid()),"reviewed native command");
+            ExactPlan(preview,command);
+            Need(preview.Cursor.IsCompletedContinuationOf(floor)&&ReferenceEquals(basis,Basis())&&ReferenceEquals(floor,Floor()),"preview owner changed");
+            string[] expectedLines=[
+                $"Строка 6, ID {pos[0]}: заказ \"{NewA}\"",
+                $"Строка 9, ID {pos[1]}: счёт \"{NewB}\"",
+                $"Строка 12, ID {pos[2]}: заказ \"{NewOrderC}\", счёт \"{NewInvoiceC}\"",
+                $"Строка 15, ID {pos[3]}: без изменений (\"S1-PEER-ORDER\")"];
+            void Review(bool apply)
+            {
+                bool? result=null;Exception? failure=null;
+                CostTabToolbarChecks.OpenModal<Window>(()=>result=(bool)Invoke(pane,"ConfirmOwnedInvoiceApply","S01 order invoice pair",preview,SqlProcurementField.OrderRef,true)!,
+                    dialog=>
+                    {
+                        Need(dialog.GetType()==typeof(Window)&&dialog.Owner==window&&dialog.Title=="Импорт заказов и счетов","unknown review modal; no response");
+                        try
+                        {
+                            var text=CostTabToolbarChecks.Walk<TextBox>(dialog).Single(b=>b.IsReadOnly);
+                            Need(text.Text.Split(Environment.NewLine).SequenceEqual(expectedLines),"actual workbook review lines differ");
+                            var confirm=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Заполнить номера"));
+                            Need(confirm.IsEnabled&&!confirm.IsDefault,"explicit group confirmation required");
+                            Click(apply?confirm:CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Отмена")));
+                        }
+                        catch(Exception ex){failure=ex;dialog.DialogResult=false;}
+                    });
+                if(failure is not null)throw new InvalidOperationException("actual reviewed dialog differs",failure);
+                Need(result==apply&&NativeState()==before&&Ready()&&ReferenceEquals(basis,Basis())&&ReferenceEquals(floor,Floor()),"review mutated or changed owner");
+            }
+            Review(false);Review(true);
+            Need(Invoke(pane,"SubmitScopedBuyPrepared",SqlWriteExecutor.Prepare(command.Intent,command),basis,0,null,false,false,null,null) is true,
+                "actual protected queue refused reviewed workbook");
+            IList History(bool undo)=>Member<IList>(pane,undo?"_scopedBuyUndo":"_scopedBuyRedo");
+            var operations=new HashSet<Guid>();
+            void Check(string label,int writes,bool applied)
+            {
+                Program.PumpUntil(()=>Ready()&&History(applied).Count==1&&History(!applied).Count==0&&pane.CanUseOwnHistoryToolbar(applied),label+" exact terminal history");
+                var entry=History(applied)[0]!;var cmd=Member<SqlWritePreparedCommand>(entry,"Command");
+                var result=Member<SqlWriteExecutionResult>(entry,"Result");
+                var receipt=VerifyDurable(cs,nonce,session,cmd.Intent,result);
+                Need(operations.Add(cmd.Intent.OperationId)&&cmd.Adapter is SqlServerProcurement.OwnedSheetInvoiceWrite {Field:SqlProcurementField.OrderRef,HasPairedInvoice:true}&&
+                    cmd.Intent.AtomicGroupId is not null&&receipt.Changes.Count==6,"one own outer paired receipt required");
+                foreach(var (id,field,old,newValue) in new[]{
+                    (procs[0],"order_ref","",NewA),(procs[0],"stage","plan","plan"),
+                    (procs[1],"invoice_ref","",NewB),(procs[2],"order_ref","",NewOrderC),
+                    (procs[2],"stage","skip","skip"),(procs[2],"invoice_ref","",NewInvoiceC)})
+                {
+                    var change=receipt.Changes.Single(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Procurement,id,field));
+                    Need(change.Before.MatchesNative(applied?old:newValue)&&change.After.MatchesNative(applied?newValue:old),"exact paired native field "+field);
+                }
+                var actual=NativeState();
+                Need(actual==(before with {Journal=1+writes,AuditA=writes,AuditB=writes,AuditC=2*writes,
+                    OrderA=applied?NewA:"",InvoiceB=applied?NewB:"",OrderC=applied?NewOrderC:"",InvoiceC=applied?NewInvoiceC:""}),
+                    "paired edit or own inverse changed native retained peer/stage/collateral");
+                var grid=(DataGrid)pane.FindName("BuyGrid");
+                ProcurementPreviewRow Row(int i)=>grid.Items.OfType<ProcurementPreviewRow>().Single(r=>r.PositionId==pos[i]);
+                Need(Row(0).OrderRef==actual.OrderA&&Row(0).InvoiceRef=="S1-MANUAL-INVOICE-A"&&Row(0).Stage=="plan"&&
+                    Row(1).OrderRef=="S1-MANUAL-ORDER-B"&&Row(1).InvoiceRef==actual.InvoiceB&&Row(1).Stage=="paid"&&
+                    Row(2).OrderRef==actual.OrderC&&Row(2).InvoiceRef==actual.InvoiceC&&Row(2).Stage=="skip"&&
+                    Row(3).Note==ChangedPeer&&Row(3).OrderRef=="S1-PEER-ORDER"&&Row(3).InvoiceRef=="S1-PEER-INVOICE"&&Row(3).Stage=="ordered",
+                    "actual WPF rows differ from exact confirmed native image");
+                Console.WriteLine($"ORDER_INVOICE_SHEET action={label} journal={1+writes} exact_pair=true retained_peer=true unchanged_stage=true");
+            }
+            Check("save",1,true);
+            var more=CostTabToolbarChecks.Walk<Button>(pane).Single(b=>Equals(b.Content,"Ещё"));
+            void HistoryClick(bool undo)=>CostTabToolbarChecks.Choose(more,undo?"Отменить мою правку закупок":"Повторить мою правку закупок");
+            HistoryClick(true);Check("undo",2,false);HistoryClick(false);Check("redo",3,true);HistoryClick(true);Check("restore",4,false);
+            Need(operations.Count==4&&!File.Exists(guard.ReportPath),"duplicate operation or legacy meta.rev");
+            window.Close();Need(!window.IsVisible,"settled window did not close");
+            Console.WriteLine("ORDER_INVOICE_SHEET_RESULT actual_xlsx=true actual_review=true split_overlap=true stale_peer_refused=true one_outer_receipt=true own_undo_redo=true native_restore=true retained_foreign_peer=true journal=0->5 meta_rev=0 file_chooser_bypassed_test_only=true");
+            return 0;
+        }
+        catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+        finally {EstimateUiSettings.CheckProfileDirectory=profile;app?.Shutdown();}
+    }
+}

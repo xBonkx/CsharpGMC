@@ -3,15 +3,16 @@ using GmcSmeta.Core.Db;
 using Microsoft.Data.SqlClient;
 
 // Test-only, nonce-owned synthetic LocalDB profile. All business rows are seeded
-// before guards; the already-installed typed procurement adapter is the only
-// enabled writer. No test operation is submitted here.
+// before guards; only the existing reviewed field adapter (and Excel adapter for
+// the exact order/invoice sheet profile) is enabled. No operation is submitted here.
 internal static class SqlSchema32BulkResponsibleFixture
 {
     internal const string Flag="GMC_S01_PROCUREMENT_RESPONSIBLE_FIXTURE";
     internal const string InvoiceFlag="GMC_S01_PROCUREMENT_BULK_INVOICE_FIXTURE";
     internal const string OrderFlag="GMC_S01_PROCUREMENT_BULK_ORDER_FIXTURE";
     internal const string NoteFlag="GMC_S01_PROCUREMENT_BULK_NOTE_FIXTURE";
-    internal sealed record Seed(int Document,long Object,long[] Positions,long[] Procurements,SqlProcurementField Field);
+    internal const string SheetPairFlag="GMC_S01_PROCUREMENT_ORDER_INVOICE_SHEET_FIXTURE";
+    internal sealed record Seed(int Document,long Object,long[] Positions,long[] Procurements,SqlProcurementField Field,bool SheetPair);
     private static string Kind(SqlProcurementField field)=>field switch
     {
         SqlProcurementField.Responsible=>"responsible",SqlProcurementField.InvoiceRef=>"invoice",
@@ -20,9 +21,10 @@ internal static class SqlSchema32BulkResponsibleFixture
     private static void Need(bool condition,string why)
     { if(!condition)throw new InvalidOperationException("RESPONSIBLE FIXTURE: "+why); }
 
-    internal static Seed SeedBeforeGuards(SqlConnection conn,SqlTransaction tx,string nonce,SqlProcurementField field=SqlProcurementField.Responsible)
+    internal static Seed SeedBeforeGuards(SqlConnection conn,SqlTransaction tx,string nonce,SqlProcurementField field=SqlProcurementField.Responsible,bool sheetPair=false)
     {
-        var kind=Kind(field);
+        Need(!sheetPair||field==SqlProcurementField.OrderRef,"exact order/invoice sheet profile");
+        var kind=sheetPair?"order-invoice-sheet":Kind(field);var count=sheetPair?4:3;
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
         using var sql=new SqlCommand("""
             INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
@@ -41,27 +43,33 @@ internal static class SqlSchema32BulkResponsibleFixture
             DECLARE @system bigint=CONVERT(bigint,SCOPE_IDENTITY());
             INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
             VALUES(@system,N'S1 zinc duct',10,20,0,0),(@system,N'S1 zinc pipe',15,30,0,1),
-                (@system,N'S1 retained peer grille',5,40,0,2);
+                (@system,CASE WHEN @sheet=1 THEN N'S1 paired grille' ELSE N'S1 retained peer grille' END,5,40,0,2);
+            IF @sheet=1 INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                VALUES(@system,N'S1 retained peer valve',2,45,0,3);
             INSERT dbo.procurement(position_id,source,stage,responsible,note,order_ref,invoice_ref,replacement,paid_date)
-              SELECT id,N'buy',CASE WHEN @order=1 THEN CASE [order] WHEN 1 THEN N'paid' WHEN 2 THEN N'skip' ELSE N'plan' END ELSE N'plan' END,
+              SELECT id,N'buy',CASE WHEN @sheet=1 OR @order=1 THEN CASE [order] WHEN 1 THEN N'paid' WHEN 2 THEN N'skip' WHEN 3 THEN N'ordered' ELSE N'plan' END ELSE N'plan' END,
                 CASE [order] WHEN 0 THEN N' Old A ' WHEN 1 THEN N'Old B' ELSE N'Independent peer' END,
-                CASE WHEN @note=1 THEN CASE [order]
+                CASE WHEN @sheet=1 AND [order]=3 THEN N'S1 peer initial note' WHEN @note=1 THEN CASE [order]
                     WHEN 0 THEN N' Old NOTE A '+NCHAR(10)+N'line A '+NCHAR(13)+NCHAR(10)+N' tail A '
                     WHEN 1 THEN N'Old NOTE B'+NCHAR(13)+NCHAR(10)+N'line B'
                     ELSE N'Independent peer note'+NCHAR(13)+NCHAR(10)+N'retained line' END ELSE N'S1 retained note' END,
-                CASE WHEN @order=1 THEN CASE [order] WHEN 0 THEN N' Old ORD A ' WHEN 1 THEN N'Old ORD B' ELSE N'Independent peer order' END
+                CASE WHEN @sheet=1 THEN CASE [order] WHEN 1 THEN N'S1-MANUAL-ORDER-B' WHEN 3 THEN N'S1-PEER-ORDER' ELSE N'' END
+                    WHEN @order=1 THEN CASE [order] WHEN 0 THEN N' Old ORD A ' WHEN 1 THEN N'Old ORD B' ELSE N'Independent peer order' END
                     ELSE N'S1 retained order' END,
-                CASE WHEN @invoice=1 THEN CASE [order] WHEN 0 THEN N' Old INV A ' WHEN 1 THEN N'Old INV B' ELSE N'Independent peer invoice' END
+                CASE WHEN @sheet=1 THEN CASE [order] WHEN 0 THEN N'S1-MANUAL-INVOICE-A' WHEN 3 THEN N'S1-PEER-INVOICE' ELSE N'' END
+                    WHEN @invoice=1 THEN CASE [order] WHEN 0 THEN N' Old INV A ' WHEN 1 THEN N'Old INV B' ELSE N'Independent peer invoice' END
                     ELSE N'S1 retained invoice' END,N'S1 retained replacement',
-                CASE WHEN @order=1 AND [order]=1 THEN CONVERT(date,'20261224',112) ELSE NULL END
+                CASE WHEN (@order=1 OR @sheet=1) AND [order]=1 THEN CONVERT(date,'20261224',112) ELSE NULL END
               FROM dbo.positions WHERE system_id=@system;
-            IF @@ROWCOUNT<>3 THROW 51007,'Missing exact responsible procurement seeds',1;
+            IF @@ROWCOUNT<>@count THROW 51007,'Missing exact procurement seeds',1;
             SELECT @doc,@obj,p.id,pr.id FROM dbo.positions p JOIN dbo.procurement pr ON pr.position_id=p.id
              WHERE p.system_id=@system ORDER BY p.[order],p.id;
             """,conn,tx);
         sql.Parameters.Add("@invoice",SqlDbType.Bit).Value=field==SqlProcurementField.InvoiceRef;
         sql.Parameters.Add("@order",SqlDbType.Bit).Value=field==SqlProcurementField.OrderRef;
         sql.Parameters.Add("@note",SqlDbType.Bit).Value=field==SqlProcurementField.Note;
+        sql.Parameters.Add("@sheet",SqlDbType.Bit).Value=sheetPair;
+        sql.Parameters.Add("@count",SqlDbType.Int).Value=count;
         sql.Parameters.Add("@object",SqlDbType.NVarChar,255).Value=$"S1 bulk {kind} object "+nonce;
         sql.Parameters.Add("@document",SqlDbType.NVarChar,255).Value=$"S1 bulk {kind} KP "+nonce;
         using var r=sql.ExecuteReader();int document=0;long owner=0;var positions=new List<long>();var procurements=new List<long>();
@@ -72,14 +80,14 @@ internal static class SqlSchema32BulkResponsibleFixture
             Need(next==document&&obj==owner,"inconsistent exact owner");
             positions.Add(SqlInteger.ReadInt64(r,2));procurements.Add(SqlInteger.ReadInt64(r,3));
         }
-        Need(document>0&&owner>0&&positions.Count==3&&positions.Distinct().Count()==3&&
-            procurements.Distinct().Count()==3&&!r.NextResult(),"exact three seeds required");
-        return new(document,owner,positions.ToArray(),procurements.ToArray(),field);
+        Need(document>0&&owner>0&&positions.Count==count&&positions.Distinct().Count()==count&&
+            procurements.Distinct().Count()==count&&!r.NextResult(),"exact seed count required");
+        return new(document,owner,positions.ToArray(),procurements.ToArray(),field,sheetPair);
     }
 
     internal static string EnableAndVerify(SqlConnection conn,string nonce,Guid epoch,Seed seed)
     {
-        var kind=Kind(seed.Field);
+        var kind=seed.SheetPair?"order-invoice-sheet":Kind(seed.Field);var count=seed.SheetPair?4:3;
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
@@ -93,29 +101,35 @@ internal static class SqlSchema32BulkResponsibleFixture
                          AND c.company_id IS NULL AND c.agreement_id IS NULL AND c.base_contract_id IS NULL
                          AND c.stage_of IS NULL AND o.archived=0)
                     THROW 51007,'Fresh independent responsible fixture required',1;
-                UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE enabled=0 AND protocol_version=2 AND kind=@field;
-                IF @@ROWCOUNT<>1 THROW 51007,'Existing procurement adapter required',1;
+                UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE enabled=0 AND protocol_version=2
+                    AND (kind=@field OR (@sheet=1 AND kind=@sheetKind));
+                IF @@ROWCOUNT<>@adapterCount THROW 51007,'Existing exact procurement adapters required',1;
                 """,conn,tx);
             sql.Parameters.Add("@epoch",SqlDbType.UniqueIdentifier).Value=epoch;
             sql.Parameters.Add("@doc",SqlDbType.BigInt).Value=seed.Document;
             sql.Parameters.Add("@obj",SqlDbType.BigInt).Value=seed.Object;
             sql.Parameters.Add("@title",SqlDbType.NVarChar,255).Value=$"S1 bulk {kind} KP "+nonce;
             sql.Parameters.Add("@field",SqlDbType.NVarChar,64).Value=SqlProcurementFieldCommand.FixtureKind;
+            sql.Parameters.Add("@sheet",SqlDbType.Bit).Value=seed.SheetPair;
+            sql.Parameters.Add("@sheetKind",SqlDbType.NVarChar,64).Value=SqlServerProcurement.OwnedSheetInvoiceWrite.FixtureKind;
+            sql.Parameters.Add("@adapterCount",SqlDbType.Int).Value=seed.SheetPair?2:1;
             sql.ExecuteNonQuery();tx.Commit();
         }
         var basis=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(conn.ConnectionString,nonce,seed.Document).GetAwaiter().GetResult();
         Need(basis.ContractId==seed.Document&&basis.WriteScope&&basis.ProjectionAdmitted&&!basis.Cursor.IsPartial&&
-            basis.Cursor.ProtocolEpoch==epoch&&basis.ReviewedRows is null&&basis.Snapshot.Rows.Count==3,"exact native writable Buy snapshot");
-        var expected=seed.Field switch
+            basis.Cursor.ProtocolEpoch==epoch&&basis.ReviewedRows is null&&basis.Snapshot.Rows.Count==count,"exact native writable Buy snapshot");
+        var expected=seed.SheetPair?new[]{"","S1-MANUAL-ORDER-B","","S1-PEER-ORDER"}:seed.Field switch
         {
             SqlProcurementField.InvoiceRef=>new[]{" Old INV A ","Old INV B","Independent peer invoice"},
             SqlProcurementField.OrderRef=>new[]{" Old ORD A ","Old ORD B","Independent peer order"},
             SqlProcurementField.Note=>new[]{" Old NOTE A \nline A \r\n tail A ","Old NOTE B\r\nline B","Independent peer note\r\nretained line"},
             _=>new[]{" Old A ","Old B","Independent peer"}
         };
-        var stages=seed.Field==SqlProcurementField.OrderRef?new[]{"plan","paid","skip"}:new[]{"plan","plan","plan"};
+        var stages=seed.SheetPair?new[]{"plan","paid","skip","ordered"}:
+            seed.Field==SqlProcurementField.OrderRef?new[]{"plan","paid","skip"}:new[]{"plan","plan","plan"};
+        string[] sheetInvoices=["S1-MANUAL-INVOICE-A","","","S1-PEER-INVOICE"];
         var field=seed.Field;
-        for(var i=0;i<3;i++)
+        for(var i=0;i<count;i++)
         {
             var row=basis.Snapshot.Rows.Single(r=>r.PositionId==seed.Positions[i]);
             var original=basis.Originals[(row.PositionId,field)];
@@ -124,7 +138,13 @@ internal static class SqlSchema32BulkResponsibleFixture
                 row.Stage==stages[i]&&(field!=SqlProcurementField.OrderRef||
                     original.Companion?.MatchesNative(stages[i])==true)&&original.ProcurementId==row.ProcurementId&&
                 original.LegalOwner is {Kind:"kp",Locked:false,BaseContractId:null,AgreementId:null,StageOf:null}&&
-                original.Value.MatchesNative(expected[i]),"exact native responsible original/owner");
+                original.Value.MatchesNative(expected[i]),"exact native text original/owner");
+            if(seed.SheetPair)
+            {
+                var invoice=basis.Originals[(row.PositionId,SqlProcurementField.InvoiceRef)];
+                Need(row.InvoiceRef==sheetInvoices[i]&&invoice.ProcurementId==row.ProcurementId&&
+                    invoice.Value.MatchesNative(sheetInvoices[i]),"exact invoice-only/paired preimage");
+            }
         }
         Console.WriteLine($"{kind.ToUpperInvariant()}_FIXTURE doc={seed.Document} object={seed.Object} rows={string.Join(",",seed.Positions)} procurements={string.Join(",",seed.Procurements)} nonce={nonce} epoch={epoch:D} journal=0");
         return $"s01_bulk_{kind}_fresh_reviewed_native_fixture";
