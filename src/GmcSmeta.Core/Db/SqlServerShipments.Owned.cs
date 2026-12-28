@@ -93,18 +93,33 @@ public static partial class SqlServerShipments
         return new CreateState(objectName, nextNumber, lastRecipient, lastIssuedBy);
     }
 
-    private static long InsertShipmentCore(SqlConnection conn, SqlTransaction tx, long objectId, CreateState state)
+    private static long InsertShipmentCore(SqlConnection conn, SqlTransaction tx, long objectId, CreateState state,
+        out DateTime createdAt)
     {
         long shipmentId;
-        using (var insert = new SqlCommand(
-            "INSERT dbo.shipments (object_id,number,[date],recipient,issued_by,note,fixed,fixed_by) " +
-            "OUTPUT INSERTED.id VALUES (@obj,@number,SYSDATETIME(),@recipient,@issuedBy,N'',0,N'')", conn, tx))
+        // A reviewed schema can require created_at without a DEFAULT, and
+        // protected shipments have an enabled INSERT trigger. Keep the same
+        // native insert/transaction, using one server timestamp and OUTPUT INTO.
+        using (var insert = new SqlCommand("""
+            DECLARE @now datetime2(7)=SYSDATETIME();
+            DECLARE @inserted TABLE(id bigint NOT NULL,created_at datetime2(7) NOT NULL);
+            INSERT dbo.shipments (object_id,number,[date],recipient,issued_by,note,fixed,fixed_by,created_at)
+            OUTPUT INSERTED.id,INSERTED.created_at INTO @inserted(id,created_at)
+            VALUES (@obj,@number,@now,@recipient,@issuedBy,N'',0,N'',@now);
+            SELECT id,created_at FROM @inserted;
+            """, conn, tx))
         {
             insert.Parameters.AddWithValue("@obj", objectId);
             insert.Parameters.AddWithValue("@number", state.NextNumber.ToString(CultureInfo.InvariantCulture));
             insert.Parameters.AddWithValue("@recipient", state.LastRecipient);
             insert.Parameters.AddWithValue("@issuedBy", state.LastIssuedBy);
-            shipmentId = SqlInteger.RequireInt64(insert.ExecuteScalar());
+            using var reader = insert.ExecuteReader();
+            if (reader.FieldCount != 2 || !reader.Read() || reader.IsDBNull(0) ||
+                (shipmentId = SqlInteger.ReadInt64(reader, 0)) <= 0 || reader.IsDBNull(1))
+                throw new DBConcurrencyException("Создание ведомости не подтвердило идентификатор.");
+            createdAt = reader.GetDateTime(1);
+            if (reader.Read() || reader.NextResult())
+                throw new DBConcurrencyException("Создание ведомости вернуло лишние идентификаторы.");
         }
         using (var log = new SqlCommand(
             "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,object_id) " +
@@ -252,21 +267,25 @@ public static partial class SqlServerShipments
     }
 
     private static void RequireShipmentCreatedTerminal(SqlConnection conn, SqlTransaction tx,
-        long shipmentId, long objectId, CreateState state)
+        long shipmentId, long objectId, CreateState state, DateTime createdAt)
     {
         const string mismatch = "Созданная ведомость не соответствует подтверждённым реквизитам.";
         using (var cmd = new SqlCommand(
-            "SELECT object_id,number,recipient,issued_by,CONVERT(bit,fixed),note,ISNULL(fixed_by,N'') " +
-            "FROM dbo.shipments WHERE id=@id", conn, tx))
+            "SELECT object_id,number,recipient,issued_by,CONVERT(bit,fixed),note,fixed_by,[date],created_at,fixed_at " +
+            "FROM dbo.shipments WHERE id=@id " +
+            "AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines WHERE shipment_id=@id) " +
+            "AND NOT EXISTS(SELECT 1 FROM dbo.movements WHERE shipment_id=@id)", conn, tx))
         {
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
             using var reader = cmd.ExecuteReader();
-            if (reader.FieldCount != 7 || !reader.Read() || reader.IsDBNull(0) ||
+            if (reader.FieldCount != 10 || !reader.Read() || reader.IsDBNull(0) ||
                 SqlInteger.ReadInt64(reader, 0) != objectId || reader.IsDBNull(1) || reader.GetString(1) !=
                 state.NextNumber.ToString(CultureInfo.InvariantCulture) || reader.IsDBNull(2) ||
                 reader.GetString(2) != state.LastRecipient || reader.IsDBNull(3) ||
                 reader.GetString(3) != state.LastIssuedBy || reader.IsDBNull(4) || reader.GetBoolean(4) ||
                 reader.IsDBNull(5) || reader.GetString(5) != "" || reader.IsDBNull(6) || reader.GetString(6) != "" ||
+                reader.IsDBNull(7) || reader.GetDateTime(7).Date != createdAt.Date || reader.IsDBNull(8) ||
+                reader.GetDateTime(8).ToBinary() != createdAt.ToBinary() || !reader.IsDBNull(9) ||
                 reader.Read() || reader.NextResult())
                 throw new DBConcurrencyException(mismatch);
         }
@@ -498,13 +517,13 @@ public static partial class SqlServerShipments
             if (state != originalState ||
                 !ShipmentsOf(conn, objectId, transaction: tx).SequenceEqual(originalShipments))
                 throw new SqlWriteDependencyException("Список ведомостей объекта изменился. Перечитайте данные.");
-            var shipmentId = InsertShipmentCore(conn, tx, objectId, originalState);
+            var shipmentId = InsertShipmentCore(conn, tx, objectId, originalState, out var createdAt);
             var generated = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, [shipmentId]);
             var receipt = new SqlWriteReceipt(intent,
                 intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
             { GeneratedIdentity = generated };
             if (record) SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-            RequireShipmentCreatedTerminal(conn, tx, shipmentId, objectId, originalState);
+            RequireShipmentCreatedTerminal(conn, tx, shipmentId, objectId, originalState, createdAt);
             return receipt;
         }
 

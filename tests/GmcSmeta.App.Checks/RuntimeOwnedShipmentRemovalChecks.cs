@@ -36,9 +36,9 @@ internal static class RuntimeOwnedShipmentRemovalChecks
         "GmcSmetaPilot_Test_Dot_ShipmentHeader_20261228J","3b1e705e4d544ee9b4a006e4d6c482d8",
         Guid.Parse("e3ed246e-a3d1-4231-a5d8-e9bec7cec6cb"),Guid.Parse("3836504a-af5a-432a-ae85-b7a9a73785c1"),false,true);
     private static readonly Fixture CreateFixture=new(
-        @"D:\GMC-S01-Dot-Cache-20261226\shipment-create-fixture-2812k",
-        "GmcSmetaPilot_Test_Dot_ShipmentCreate_20261228K","195a64fc8e2a49b6bb6095ee711465b7",
-        Guid.Parse("b9a55656-11f7-418e-a508-cf0bba406773"),Guid.Parse("c4c9ca82-0e29-4a9a-9aa8-e7e1b4aecabf"),false,false,true);
+        @"D:\GMC-S01-Dot-Cache-20261226\shipment-create-fixture-2812l",
+        "GmcSmetaPilot_Test_Dot_ShipmentCreate_20261228L","3522d218229542cb91df962300ee2368",
+        Guid.Parse("622ff583-9cd1-4781-b017-15850628c50a"),Guid.Parse("f518c33c-857c-4f2a-bb88-070523e2c6fd"),false,false,true);
     private static Fixture fixture=RemovalFixture;
     private static string Root=>fixture.Root;
     private static string Database=>fixture.Database;
@@ -277,7 +277,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
     }
     private static ShipmentsWindow Open(SqlWorkspaceStartupAdmission.OwnedStartupLease lease,SqlWriteFeedCursor cursor)
     {
-        var view=new ShipmentsWindow(lease.ConnectionString,ObjectId,CreateDraft?"DOT QA Shipment 778 K":HeaderEdit?"DOT QA Shipment 778 J":FullDelete?"DOT QA Shipment 1977 I":"DOT QA Shipment 1981 H",()=>false,lease.Nonce,
+        var view=new ShipmentsWindow(lease.ConnectionString,ObjectId,CreateDraft?"DOT QA Shipment 778 L":HeaderEdit?"DOT QA Shipment 778 J":FullDelete?"DOT QA Shipment 1977 I":"DOT QA Shipment 1981 H",()=>false,lease.Nonce,
             ()=>SqlRuntimeAdmission.Active&&lease.Objects.Any(o=>o.Id==ObjectId&&!o.Archived)&&
                 lease.Documents.Any(d=>d.Id==DocumentId&&d.ObjectId==ObjectId&&d.Kind=="main"&&!d.IsKpArchived),
             cursor,()=>lease.Cursor)
@@ -432,7 +432,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
             Need(before.Shipments.Single(s=>s.Id==Peer).Number=="7"&&
                 before.Shipments.Single(s=>s.Id==Positive) is {Number:"QA-POSITIVE",Recipient:"receiver",IssuedBy:"QA"},
                 "exact native predecessor number and last header required");
-            var state=new SqlServerShipments.CreateState("DOT QA Shipment 778 K",8,"receiver","QA");
+            var state=new SqlServerShipments.CreateState("DOT QA Shipment 778 L",8,"receiver","QA");
             Button CreateButton(ShipmentsPane view)
             {
                 var button=Named<Button>(view,"NewShipmentButton");
@@ -450,7 +450,15 @@ internal static class RuntimeOwnedShipmentRemovalChecks
             var day=DateTime.Today;
             create.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,create));
             bool NewReady()=>Field<long>(pane,"_shipmentId") is var selected&&selected>Positive&&Ready(pane,0,selected);
-            Program.PumpUntil(NewReady,"actual generated draft selection/readback");
+            try{Program.PumpUntil(NewReady,"actual generated draft selection/readback");}
+            catch(TimeoutException)
+            {
+                Console.Error.WriteLine($"OWNED_SHIPMENT_CREATE selected={Field<long>(pane,"_shipmentId")}"+
+                    $" building={Field<bool>(pane,"_building")} busy={Field<bool>(pane,"_quantityBusy")}"+
+                    $" reload={Field<bool>(pane,"_needsReloadAfterAttach")} pending={Field<object?>(pane,"_pendingScopedShipment") is not null}"+
+                    $" receipt={Field<object?>(pane,"_shipmentReadback") is not null} footer={Named<TextBlock>(pane,"FooterText").Text}");
+                throw;
+            }
             var created=Field<long>(pane,"_shipmentId");
             AwaitConfirmedReadback(pane,0,created,"Ведомость создана.");
             var after=Read(cs,Deployment,before.Cursor,createdId:created);

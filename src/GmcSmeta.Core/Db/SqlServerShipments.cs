@@ -472,7 +472,7 @@ public static partial class SqlServerShipments
 
         var state = ReadCreateState(conn, tx, objectId, locked: true) ??
             throw new InvalidOperationException("Действующий объект не найден.");
-        var shipmentId = InsertShipmentCore(conn, tx, objectId, state);
+        var shipmentId = InsertShipmentCore(conn, tx, objectId, state, out _);
         SqlServerWorkspace.BumpRevision(conn, tx);
         tx.Commit();
         return shipmentId;

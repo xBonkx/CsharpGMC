@@ -103,6 +103,45 @@ public sealed class ShipmentOwnedCommandTests
     }
 
     [Fact]
+    public void NativeCreateUsesOneTimestampAndExactTriggerCompatibleTerminal()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        string relative = Path.Combine("src", "GmcSmeta.Core", "Db", "SqlServerShipments.Owned.cs");
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var insert = source[source.IndexOf("private static long InsertShipmentCore", StringComparison.Ordinal)..
+            source.IndexOf("private static void DeleteListCore", StringComparison.Ordinal)];
+        Assert.Contains("DECLARE @now datetime2(7)=SYSDATETIME()", insert);
+        Assert.Contains("INSERT dbo.shipments (object_id,number,[date],recipient,issued_by,note,fixed,fixed_by,created_at)", insert);
+        Assert.Contains("OUTPUT INSERTED.id,INSERTED.created_at INTO @inserted(id,created_at)", insert);
+        Assert.Contains("VALUES (@obj,@number,@now,@recipient,@issuedBy,N'',0,N'',@now)", insert);
+        Assert.Contains("reader.FieldCount != 2 || !reader.Read()", insert);
+        Assert.Contains("(shipmentId = SqlInteger.ReadInt64(reader, 0)) <= 0", insert);
+        Assert.Contains("createdAt = reader.GetDateTime(1)", insert);
+        Assert.Contains("reader.Read() || reader.NextResult()", insert);
+        Assert.DoesNotContain("ExecuteScalar()", insert);
+
+        var terminal = source[source.IndexOf("private static void RequireShipmentCreatedTerminal", StringComparison.Ordinal)..
+            source.IndexOf("private static void RequireShipmentDeletedTerminal", StringComparison.Ordinal)];
+        Assert.Contains("reader.GetDateTime(7).Date != createdAt.Date", terminal);
+        Assert.Contains("reader.GetDateTime(8).ToBinary() != createdAt.ToBinary()", terminal);
+        Assert.Contains("!reader.IsDBNull(9)", terminal);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.shipment_lines WHERE shipment_id=@id)", terminal);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.movements WHERE shipment_id=@id)", terminal);
+        var create = source[source.IndexOf("internal sealed class OwnedShipmentCreate", StringComparison.Ordinal)..
+            source.IndexOf("internal sealed class OwnedShipmentDelete", StringComparison.Ordinal)];
+        var write = create.IndexOf("InsertShipmentCore(conn, tx, objectId, originalState, out var createdAt)", StringComparison.Ordinal);
+        var generated = create.IndexOf("SqlWriteGeneratedIds.Encode(intent, FixtureNonce, [shipmentId])", StringComparison.Ordinal);
+        var receipt = create.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
+        var verify = create.IndexOf("RequireShipmentCreatedTerminal(conn, tx, shipmentId, objectId, originalState, createdAt)", StringComparison.Ordinal);
+        Assert.True(write >= 0 && generated > write && receipt > generated && verify > receipt);
+        var legacy = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerShipments.cs"));
+        Assert.Contains("InsertShipmentCore(conn, tx, objectId, state, out _)", legacy);
+    }
+
+    [Fact]
     public void DeleteIntentCarriesExactShipmentBasisAndScopes()
     {
         var shipment = Shipment() with { Lines = 1 };
