@@ -224,7 +224,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         FirstSectionIds? expected=null;
         if(requireProtected || emitted is not null)
         {
-            var payload=SqlWriteGeneratedIds.ReadPayload(conn,tx,source,
+            var payload=SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,source,
                 FirstSectionPayloadBytes,token);
             if(payload is null)
                 throw new SqlWriteDependencyException("Журнал не подтвердил созданный первый раздел.");
@@ -429,7 +429,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         long[]? catalogIds=null;
         if(batch is not null)
         {
-            var payload=SqlWriteGeneratedIds.ReadPayload(conn,tx,source,FirstSectionPayloadBytes,token)
+            var payload=SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,source,FirstSectionPayloadBytes,token)
                 ?? throw new SqlWriteDependencyException("Нет защищённых ID собственной отмены первой вставки.");
             if (IsClipboardFamily)
                 ids=OrderRemovedFirstFamily(source,payload,sectionId,seen);

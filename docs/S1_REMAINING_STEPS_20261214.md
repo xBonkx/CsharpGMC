@@ -270,7 +270,7 @@
   - [ ] R36.01 — Добавление обычной позиции и точный новый ID.
   - [ ] R36.02 — Добавление дочерней позиции.
   - [ ] R36.03 — Вставка скопированных строк с точной картой ID.
-  - [ ] R36.04–05 — Остальные допустимые формы удаления с точным составом/отказом; обычный root с комплектующей и procurement, явное выделение root+child и удаление только child с сохранением родителя/закупки, своя история приняты [A2019](S1_COMPLETED.md#s01-accept-a2019), [A2040](S1_COMPLETED.md#s01-accept-a2040). Collapsed m² Del requires composite origin/section/own inverse; ordinary Resize does not carry V2 origin.
+  - [ ] R36.04–05 — Остальные допустимые формы удаления с точным составом/отказом; обычный root с комплектующей и procurement, явное выделение root+child и удаление только child с сохранением родителя/закупки, своя история приняты [A2019](S1_COMPLETED.md#s01-accept-a2019), [A2040](S1_COMPLETED.md#s01-accept-a2040). Collapsed m² Del requires composite origin/section/own inverse; ordinary Resize does not carry V2 origin. Actual whole-KP rectangular-only collapse and exact own Expand/Undo/Redo on explicit synthetic QA passed [A2054](S1_COMPLETED.md#s01-accept-a2054); Del stays open.
   - [ ] R36.06 — Большая штатная вставка без частичного результата.
 
 Для старых/чужих групп м² — [A1768](S1_ACCEPT_A1000.md#s01-accept-a1768): два клиента с общим SQL-логином, перезапуск, частичный/полный разворот, одноимённый раздел, отказ при изменении или без V2-снимка; чужой Ctrl+Z недоступен. Для вставки в пустое КП — [№777](S1_ACCEPTANCE.md#s01-accept-777).
@@ -372,7 +372,7 @@
     - [ ] R45.20 — Добавление новой обычной позиции при повторном импорте: адресно сверить остаток. Actual new independent section/key [A2048](S1_COMPLETED.md#s01-accept-a2048); existing-section/component and multi-family variants separate.
     - [ ] R45.21 — Добавление новой произвольной комплектующей при повторном импорте с прежней связью и собственным inverse. Two direct components across independent new families/shared key [A2049](S1_COMPLETED.md#s01-accept-a2049).
   - [ ] R45.05 — Обработка исчезнувших позиций по прежним правилам. В обычном КП отсутствие позиции в выбранном листе не мешает записать подтверждённые объёмы других строк. Отсутствующая позиция остаётся без изменений. Живая приёмка открыта.
-  - [ ] R45.06 — Отказ при конкурентном изменении исходного состава.
+  - [ ] R45.06 — Отказ при конкурентном изменении исходного состава. Actual held review with peer creation of the absent shared key refused Yes [A2053](S1_COMPLETED.md#s01-accept-a2053); delete/substitution/ambiguous raw key and stale UI Redo remain separate.
 
 Повторный импорт — [A1769](S1_ACCEPT_A1000.md#s01-accept-a1769). На двух клиентах проверить изменение состава, байты и длину extra_json, сохранность ручных цен/поставщиков, отказ без частичной записи и собственную отмену. Формулы не пересчитывать: для неподтверждённого кэша нужна ручная сверка.
 
