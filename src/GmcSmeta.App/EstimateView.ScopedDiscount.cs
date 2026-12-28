@@ -140,7 +140,7 @@ public partial class EstimateView
             ? historicalBurst.Accepted.Select(a=>((SqlFinancialGraphCommand)a.Command.Adapter,a.ConfirmedReceipt!)).ToArray() : null;
         var traceRequiredNative=RequiredReadbackTraceEnabled;
         if(traceRequiredNative)StartupTrace.Mark("p0_native_capture_"+(sparse?.FinancialRootOriginal is not null?"financial_root":sparse is not null?"cells":"full"));
-        var capturedCost=CaptureAddressedCostRead(sparse,displayedFinancial,requiredDisplayed);
+        var capturedCost=CaptureAddressedCostRead(sparse,displayedFinancial,requiredDisplayed) ?? CaptureAddressedGroupRead(sparse,displayedFinancial,requiredDisplayed);
         if(_scopedCellBurst is {AddressedPurchaseLane:true,CostTabOwner:not null})StartupTrace.Mark(capturedCost is not null?"addressed_cost_capture_exact":"addressed_cost_capture_refused");
         if(_scopedCellBurst is {FinancialRootBasis:not null,CostTabOwner:not null})
             StartupTrace.Mark(capturedCost is not null?"financial_root_cost_capture_exact":"financial_root_cost_capture_refused");
@@ -423,6 +423,7 @@ public partial class EstimateView
                     retainedHeader=(originalHeader,exactPercent,exactFifo,true);
             }
             CompanyScalarSparse? companySparse=null;
+            OwnFinancialGroupRead? financialGroupRead=null;
             AddressedCostReadback? addressedCost=null;
             OwnFinancialRootRead? financialRootRead=null;
             OwnFinancialRootLabelRead? financialLabelRead=null;
@@ -483,6 +484,22 @@ public partial class EstimateView
             if(pending?.Adapter is SqlFinancialGraphCommand saleHistoryCommand &&
                 (saleHistoryCommand.IsAddressedLinkedSale || saleHistoryCommand.IsHistoricalSale) && document is null)
                 checkCells=false;
+            if(document is null&&checkCells&&pending is null&&sparse is {GroupSource:not null} groupInput&&
+                requiredDisplayed is {} materialGroupFloor&&displayedFinancial is {} materialGroupBasis&&!checkpoint.HistoryLost&&
+                enabled.SetEquals(probeKinds!)&&enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind)&&checkpoint.Window is {} materialGroupPage)
+            {
+                if(traceRequiredNative)StartupTrace.Mark("p0_native_material_group_start");
+                financialGroupRead=TryReadOwnFinancialMaterialGroups(conn,tx,nonce,_contractId,materialGroupFloor,materialGroupPage,cursor,
+                    groupInput,displayedIdentity,materialGroupBasis,literalSession,ct);
+                if(traceRequiredNative)StartupTrace.Mark(financialGroupRead is null?"p0_native_material_group_refused":"p0_native_material_group_exact");
+                if(financialGroupRead is {} verifiedGroup)
+                {
+                    companySparse=verifiedGroup.Sparse;document=companySparse.Document;metadata=companySparse.Metadata;sparseCells=verifiedGroup.Cells;
+                    addressedCost=PrepareAddressedCostRead(capturedCost,companySparse,enabled,ct,conn:conn,tx:tx,group:verifiedGroup);
+                    if(traceRequiredNative && capturedCost is not null)StartupTrace.Mark(addressedCost is null?"p0_native_material_group_cost_refused":"p0_native_material_group_cost_exact");
+                    StartupTrace.Mark("estimate_scoped_material_group_sparse");
+                }
+            }
             if(document is null && checkCells && pending is null && sparse is {FinancialRootOriginal:not null} rootRead &&
                 requiredDisplayed is {} rootFloor && displayedFinancial is {} rootBasis &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
@@ -872,7 +889,7 @@ public partial class EstimateView
             // nor direct single-work originals. Verify the entire current
             // native group selector and exact packed work fields after the
             // authoritative full parent read, in this same Snapshot.
-            SummaryGroupReceiptProof? summaryGroupProof=null;
+            SummaryGroupReceiptProof? summaryGroupProof=financialGroupRead?.Proof;
             if(sparseCells is null && cells is not null && sparse is {SummaryGroupWork:true} groupRead &&
                 requiredDisplayed is {} groupFloor && !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=groupFloor.Version &&
                 metadata is {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:null or >0,BaseContractId:null} &&

@@ -153,6 +153,44 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         MatchesIndependentEstimateGroupOwner(identity,EstimateGroups.Key(displayGroup.Name,displayGroup.Unit),terminal:true) &&
         MatchesSummaryMaterialPriceReadback(conn,tx,receipt,numbers,token);
 
+    // Sparse acknowledgement is deliberately narrower than the writer. A
+    // complete, supplier-independent cost selector or EstimateSame selector
+    // owns the same native material price adapter; filtered/supplier groups
+    // continue through the complete read. No new write eligibility is granted.
+    internal bool IsCompanyMaterialGroupSparseReadback => IsCompanyEstimateMaterialGroup ||
+        independentMaterialPriceGroup && IsIndependentSummaryMaterialPriceGroup &&
+        IndependentGroupOwner is {} owner && SqlNoteWriteBaseline.IsIndependentNumericOwner(owner) &&
+        originals.Length is >=2 and <=MaxPreparedEstimateFifoMembers &&
+        displayGroup is {IsOwnedSummary:true} &&
+        (displayGroup.IsCompleteOwnedSummarySystem || displayGroup.Mode==SqlCostGroupMode.Same && displayGroup.IsCompleteOwnedMaterialsSelector) &&
+        Intent.Expectations.Contains(displayGroup.Evidence);
+
+    internal bool MatchesCompanyMaterialGroupSparseReceipt(SqlWriteReceipt receipt,Guid session)=>
+        IsCompanyMaterialGroupSparseReadback && session!=Guid.Empty && Intent.ClientSessionId==session &&
+        receipt.ClientSessionId==session && receipt.OperationId==Intent.OperationId && receipt.RequestFingerprint==Intent.RequestFingerprint &&
+        receipt.GeneratedIdentity is null && Intent.AtomicGroupId is not null &&
+        receipt.Changes.Any(c=>!c.Before.Equals(c.After)) && receipt.Changes.SequenceEqual(Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+
+    internal bool MatchesCompanyMaterialGroupSparseSelector(SqlEstimateIdentityOriginal identity,bool terminal=false)
+    {
+        if(!IsCompanyMaterialGroupSparseReadback || identity.Owner!=IndependentGroupOwner || identity.Nonce!=FixtureNonce ||
+            !identity.EstimateCells || displayGroup is null)return false;
+        if(IsCompanyEstimateMaterialGroup)
+            return MatchesIndependentEstimateGroupOwner(identity,EstimateGroups.Key(displayGroup.Name,displayGroup.Unit),terminal);
+        var full=identity.Rows.Values.Where(r=>r.Parent is null && r.Outside!=true &&
+            displayGroup.Matches(r.System,r.Name.Value as string,r.Unit.Value as string,null)).Select(r=>r.Id);
+        if(!MatchesOwnedGroupComposition(full))return false;
+        for(int i=0;i<originals.Length;i++)
+        {
+            var native=originals[i].Identity;
+            if(!identity.Rows.TryGetValue(native.PositionId,out var row) || row is not {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} ||
+                identity.HasChildren(row.Id) || row.System!=native.SystemId || !row.Name.Equals(native.Name) || !row.Unit.Equals(native.Unit) ||
+                !row.Catalog.Equals(native.CatalogId) || !SqlFormulaKeyEvidence.Read(row.Formulas,SqlPositionNumericPolicy.Column(Field)).Equals(
+                    terminal?Changes(i).Formula!.Desired:Changes(i).Formula!.Expected))return false;
+        }
+        return true;
+    }
+
     // A real physical KP singleton, never a one-member atomic selector.
     // Quantity/retail keep their existing terminal journal writer; the plan
     // uses the ordinary exact native key writer and retains SQL NULL vs zero.

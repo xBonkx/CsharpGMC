@@ -73,17 +73,18 @@ public partial class EstimateView
     // root, including SMR planning fields; do not SELECT Summary rows again.
     // Supplier, components and every unaddressed field retain their exact
     // mounted witness, as verified by the complete own-only receipt window.
-    private static IReadOnlyDictionary<long,CostSummaryRow>? PrepareConfirmedMixedSummaryNumbers(
+    private static IReadOnlyDictionary<long,CostSummaryRow>? PrepareConfirmedSummaryNativeNumbers(
         CostSummaryData data,IReadOnlyDictionary<long,CostSummaryRow> originals,
-        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> prior,OwnFinancialRootLabelRead read,CancellationToken token)
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> prior,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> actual,
+        IReadOnlyDictionary<SqlWriteTarget,SqlWriteAppliedChange> changes,IReadOnlySet<long> labelIds,CancellationToken token)
     {
         var result=new Dictionary<long,CostSummaryRow>(originals.Count);
-        var values=read.Effects.Values.Values.ToLookup(d=>d.Target.Id);
+        var values=changes.Values.ToLookup(d=>d.Target.Id);
         foreach(var (id,old) in originals)
         {
             token.ThrowIfCancellationRequested();
-            if(read.LabelIds.Contains(id) || !prior.TryGetValue(id,out var before) ||
-                !read.Operands.TryGetValue(id,out var after) || !values.Contains(id) ||
+            if(labelIds.Contains(id) || !prior.TryGetValue(id,out var before) ||
+                !actual.TryGetValue(id,out var after) || !values.Contains(id) ||
                 old is not {Work:false,Kids:false,Fact:false,FactPrice:null,ComponentCost:0m,ProcurementIdentityKnown:true,
                     NativeReadValues:{} sale,NativeCostValues:{SupplierKnown:true} costs,NativeComponents:{Complete:true,Count:0}} ||
                 before is not {Quantity:{} qty,WorkCost:{} workCost,WorkSell:{} workSell} ||

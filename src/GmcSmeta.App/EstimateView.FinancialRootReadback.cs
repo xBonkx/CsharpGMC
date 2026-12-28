@@ -266,6 +266,85 @@ public partial class EstimateView
         {return null;}
     }
 
+    private sealed record FinancialRootNativePacket(EstimateDocument Document,DocRow Metadata,
+        IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row> Rows,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands);
+
+    // One selected native/display packet for label, mixed and grouped receipts.
+    // The exact terminal role is proved separately by the shared Core verifier.
+    private static FinancialRootNativePacket? ReadFinancialRootNativePacket(SqlConnection conn,SqlTransaction tx,int contract,
+        SqlWriteFeedCursor floor,EstimateDocument document,SqlEstimateIdentityOriginal identity,ScopedFinancialBasis prior,
+        SqlFinancialGraphCommand.FinancialRootSeries writerRoots,SqlFinancialGraphCommand.FinancialRootSeries parentRoots,
+        long[] ids,bool needWork,string phase,CancellationToken token)
+    {
+        FinancialRootNativePacket? Refused(string reason){StartupTrace.Mark("p0_native_"+phase+"_"+reason+"_refused");return null;}
+        if(ids.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands || ids.Distinct().Count()!=ids.Length)return Refused("members");
+        var metadata=Workspace.ReadDocumentMetadata(conn,contract,token,tx);
+        if(metadata is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:>0,BaseContractId:null} ||
+            !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
+            SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,token,renameAndOrder:true)!=identity.Owner ||
+            !SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,metadata,identity.Owner,floor) ||
+            metadata.Title!=document.Title || metadata.KindTitle!=document.KindTitle || metadata.KpPhase!=document.KpPhase)return Refused("metadata");
+        var rows=new Dictionary<long,SqlEstimateIdentityOriginal.Row>(ids.Length);
+        var sales=new Dictionary<long,SqlWriteValue>(ids.Length);
+        var projected=EstimateReader.ReadSparseSqlAsync(conn,contract,document,ids,token,tx,null,identityReady:(r,s)=>{rows.Add(r.Id,r);sales.Add(r.Id,s);}).GetAwaiter().GetResult();
+        if(projected is null || rows.Count!=ids.Length || !EstimateReader.SameFinancialReuseTerms(document,projected))return Refused("sparse_rows");
+        bool Work(SqlFinancialGraphCommand.FinancialRootSeries s,long id)=>s.Operands.TryGetValue(id,out var o)&&(o.WorkCost is not null || o.WorkSell is not null);
+        var includeWork=needWork||ids.Any(id=>Work(writerRoots,id)||Work(parentRoots,id));
+        var operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,contract,ids,snapshotRead:true,token:token,includeQuantity:true,
+            includeWork:includeWork,includeWorkPrice:SqlFinancialGraphCommand.FinancialRootHasPositionWorkPrices(prior.Original)||
+            ids.Any(id=>writerRoots.Operands.GetValueOrDefault(id)?.WorkPrice is not null || parentRoots.Operands.GetValueOrDefault(id)?.WorkPrice is not null)).ToDictionary(o=>o.PositionId);
+        if(operands.Count!=ids.Length||ids.Any(id=>!operands.TryGetValue(id,out var operand)||!sales.TryGetValue(id,out var sale)||!sale.Equals(operand.Sale.Price)))return Refused("operands");
+        var selected=ids.ToHashSet();var displayed=projected.PositionsInOrder.Where(r=>selected.Contains(r.Id)).ToDictionary(r=>(long)r.Id);
+        if(displayed.Count!=ids.Length||ids.Any(id=>!displayed.TryGetValue(id,out var r)||!rows.TryGetValue(id,out var row)||r.IsSub||r.OutOfKp||r.IsAreaSummary||
+            r.ParentPositionId is not null||r.SystemId!=row.System||!MatchesFinancialRootDisplay(r,row,operands[id])||
+            r.PurchasePrice!=(operands[id].Plan.Price.Value is double plan?Money.FromDouble(plan):(decimal?)null)))return Refused("display");
+        return new(projected,metadata,rows,operands);
+    }
+
+    private sealed record OwnFinancialGroupRead(CompanyScalarSparse Sparse,ScopedCells Cells,
+        SqlFinancialGraphCommand.FinancialIdentityLabelsRead Native,SqlEstimateIdentityOriginal Source,
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands,IReadOnlyDictionary<SqlWriteTarget,SqlWriteAppliedChange> Values,
+        IReadOnlyDictionary<long,SqlWriteAppliedChange> FormulaMaps,SummaryGroupReceiptProof Proof);
+
+    private static OwnFinancialGroupRead? TryReadOwnFinancialMaterialGroups(SqlConnection conn,SqlTransaction tx,string nonce,int contract,
+        SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CellReadback sparse,SqlEstimateIdentityOriginal? identity,
+        ScopedFinancialBasis prior,Guid session,CancellationToken token)
+    {
+        static OwnFinancialGroupRead? Refused(string reason){StartupTrace.Mark("p0_native_material_group_"+reason+"_refused");return null;}
+        if(sparse is not {SummaryGroupWork:true,MaterialsScalarGroupWork:false,GroupSource:{} offer}||identity is not {EstimateCells:true}||
+            !ReferenceEquals(identity,offer.Identity)||identity.Nonce!=nonce||!ReferenceEquals(prior.Cursor,floor)||!ReferenceEquals(page.Cursor,cursor)||
+            !cursor.IsCompletedContinuationOf(floor)||!offer.Basis.Cursor.IsSameCompletedCheckpoint(floor)||offer.Basis.Original.Identity!=identity.Owner||
+            prior.Original.Identity!=identity.Owner||offer.Basis.Original.FixtureNonce!=nonce||prior.Original.FixtureNonce!=nonce||
+            sparse.Document.ContractId!=contract||sparse.Document.Locked||sparse.Document.MoneyFromStages||offer.Basis.FinancialRoots is not {} writerRoots||
+            prior.FinancialRoots is not {} parentRoots||sparse.Writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands||
+            sparse.Writes.Any(w=>w.Adapter is not SqlPurchasePriceKeyCommand n||!n.IsCompanyMaterialGroupSparseReadback||!(offer.Mode=="estimate"?n.IsCompanyEstimateMaterialGroup:n.IsIndependentSummaryMaterialPriceGroup)||n.IndependentGroupOwner!=identity.Owner))return Refused("owner");
+        try
+        {
+            var first=offer.Basis.Original;
+            var ids=sparse.Writes.SelectMany(w=>((SqlPurchasePriceKeyCommand)w.Adapter).PositionIds).Take(SqlWriteQueueMode.MaxPendingCommands+1).ToArray();
+            if(ids.Length is <2 or >SqlWriteQueueMode.MaxPendingCommands||ids.Distinct().Count()!=ids.Length)return Refused("members");
+            if(ReadFinancialRootNativePacket(conn,tx,contract,floor,sparse.Document,identity,prior,writerRoots,parentRoots,ids,false,"material_group",token) is not {} packet)return null;
+            if(SqlFinancialGraphCommand.ReadOwnFinancialMaterialGroups(conn,tx,first,writerRoots,identity,sparse.Writes,packet.Rows,packet.Operands,
+                session,floor,page,cursor,token,parentOriginal:prior.Original,parentSeries:parentRoots) is not {} native)return Refused("native_proof");
+            if(!native.Operations.SetEquals(sparse.Writes.Select(w=>w.Receipt.OperationId)))return Refused("operations");
+            var values=new Dictionary<SqlWriteTarget,SqlWriteAppliedChange>();
+            foreach(var (adapter,receipt) in sparse.Writes)
+            {
+                var field=SqlPositionNumericPolicy.Column(((SqlPurchasePriceKeyCommand)adapter).Field);
+                foreach(var change in receipt.Changes.Where(c=>c.Target.Field==field))if(!values.TryAdd(change.Target,change))return Refused("duplicate_value");
+            }
+            if(values.Count!=ids.Length||!ids.ToHashSet().SetEquals(values.Keys.Select(t=>t.Id)))return Refused("values");
+            var maps=ids.ToDictionary(id=>id,id=>new SqlWriteAppliedChange(new(SqlWriteEntity.Position,id,"formulas"),identity.Rows[id].Formulas,native.Identity.Rows[id].Formulas));
+            var cells=ReadOwnRootParentCells(conn,tx,nonce,contract,cursor,packet.Document,sparse.Cells,identity,native.Identity,ids.ToHashSet(),token,values,maps);
+            if(cells is null)return Refused("cell_roles");
+            var financial=new ScopedFinancialBasis(cursor,native.ParentOriginal){FinancialRoots=native.ParentRoots};
+            var projected=new CompanyScalarSparse(packet.Document,packet.Metadata,native.Identity,financial,native.Operations);
+            var proof=new SummaryGroupReceiptProof(cursor,identity.Owner,session,nonce,sparse.Writes,cells.Numbers);
+            return new(projected,cells,native,identity,packet.Operands,values,maps,proof);
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException){return Refused("exception");}
+    }
+
     private sealed record OwnFinancialRootLabelRead(CompanyScalarSparse Sparse,ScopedCells Cells,
         SqlFinancialGraphCommand.FinancialIdentityLabelsRead Native,SqlEstimateIdentityOriginal Source,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands,FinancialRootEffects Effects,IReadOnlySet<long> LabelIds);
@@ -301,42 +380,23 @@ public partial class EstimateView
             var effects=numbers.Length==0?new FinancialRootEffects(new(),new(),new(),new()):CaptureFinancialRootEffects(numbers,session,token);
             if(effects is null||labelIds.Count!=labelWrites.Length||effects.Last.Count!=numbers.Length||labelIds.Overlaps(effects.Last.Keys))return Refused("duplicates");
             var ids=labelIds.Concat(effects.Last.Keys).ToArray();
-            var metadata=Workspace.ReadDocumentMetadata(conn,contract,token,tx);
-            var document=sparse.Document;
-            if(metadata is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:>0,BaseContractId:null} ||
-                !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
-                SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,token,renameAndOrder:true)!=identity.Owner ||
-                !SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,metadata,identity.Owner,floor) ||
-                metadata.Title!=document.Title || metadata.KindTitle!=document.KindTitle || metadata.KpPhase!=document.KpPhase)return Refused("metadata");
-            var rows=new Dictionary<long,SqlEstimateIdentityOriginal.Row>(ids.Length);
-            var sales=new Dictionary<long,SqlWriteValue>(ids.Length);
-            var projected=EstimateReader.ReadSparseSqlAsync(conn,contract,document,ids,token,tx,null,
-                identityReady:(r,s)=>{rows.Add(r.Id,r);sales.Add(r.Id,s);}).GetAwaiter().GetResult();
-            if(projected is null || rows.Count!=ids.Length || !EstimateReader.SameFinancialReuseTerms(document,projected))return Refused("sparse_rows");
-            bool Work(SqlFinancialGraphCommand.FinancialRootSeries s,long id)=>s.Operands.TryGetValue(id,out var o)&&(o.WorkCost is not null || o.WorkSell is not null);
-            var includeWork=effects.Values.Keys.Any(t=>IsFinancialPlanningField(t.Field)) || ids.Any(id=>Work(writerRoots,id)||Work(parentRoots,id));
-            var operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,contract,ids,snapshotRead:true,token:token,includeQuantity:true,
-                includeWork:includeWork,includeWorkPrice:SqlFinancialGraphCommand.FinancialRootHasPositionWorkPrices(prior.Original) ||
-                ids.Any(id=>writerRoots.Operands.GetValueOrDefault(id)?.WorkPrice is not null || parentRoots.Operands.GetValueOrDefault(id)?.WorkPrice is not null)).ToDictionary(o=>o.PositionId);
-            if(operands.Count!=ids.Length || ids.Any(id=>!operands.TryGetValue(id,out var operand)||!sales.TryGetValue(id,out var sale)||!sale.Equals(operand.Sale.Price)))return Refused("operands");
+            if(ReadFinancialRootNativePacket(conn,tx,contract,floor,sparse.Document,identity,prior,writerRoots,parentRoots,ids,
+                effects.Values.Keys.Any(t=>IsFinancialPlanningField(t.Field)),"root_label",token) is not {} packet)return null;
             if(SqlFinancialGraphCommand.ReadOwnFinancialRootIdentityLabels(conn,tx,first,writerRoots,identity,sparse.Writes,
-                rows,operands,session,floor,page,cursor,token,parentOriginal:prior.Original,parentSeries:parentRoots,allowNumbers:numbers.Length!=0) is not {} native)return Refused("native_proof");
+                packet.Rows,packet.Operands,session,floor,page,cursor,token,parentOriginal:prior.Original,parentSeries:parentRoots,allowNumbers:numbers.Length!=0) is not {} native)return Refused("native_proof");
             var selected=ids.ToHashSet();
-            var displayed=projected.PositionsInOrder.Where(r=>selected.Contains(r.Id)).ToDictionary(r=>(long)r.Id);
-            if(displayed.Count!=ids.Length || ids.Any(id=>!displayed.TryGetValue(id,out var r)||r.IsSub||r.OutOfKp||r.IsAreaSummary||
-                r.ParentPositionId is not null||r.SystemId!=rows[id].System||!MatchesFinancialRootDisplay(r,rows[id],operands[id]) ||
-                r.PurchasePrice!=(operands[id].Plan.Price.Value is double plan?Money.FromDouble(plan):(decimal?)null)))return Refused("display");
-            var cells=ReadOwnLabelParentCells(conn,tx,nonce,contract,cursor,projected,sparse.Cells,identity,native.Identity,selected,token,effects);
+            var cells=ReadOwnRootParentCells(conn,tx,nonce,contract,cursor,packet.Document,sparse.Cells,identity,native.Identity,selected,token,effects.Values,effects.FormulaMaps);
             if(cells is null)return Refused("cell_roles");
             var financial=new ScopedFinancialBasis(cursor,native.ParentOriginal){FinancialRoots=native.ParentRoots};
-            return new(new(projected,metadata,native.Identity,financial,native.Operations),cells,native,identity,operands,effects,labelIds);
+            return new(new(packet.Document,packet.Metadata,native.Identity,financial,native.Operations),cells,native,identity,packet.Operands,effects,labelIds);
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException){return Refused("exception");}
     }
 
-    private static ScopedCells? ReadOwnLabelParentCells(SqlConnection conn,SqlTransaction tx,string nonce,int contract,SqlWriteFeedCursor cursor,
+    private static ScopedCells? ReadOwnRootParentCells(SqlConnection conn,SqlTransaction tx,string nonce,int contract,SqlWriteFeedCursor cursor,
         EstimateDocument document,ScopedCells retained,SqlEstimateIdentityOriginal source,SqlEstimateIdentityOriginal terminal,
-        IReadOnlySet<long> ids,CancellationToken token,FinancialRootEffects? effects=null)
+        IReadOnlySet<long> ids,CancellationToken token,IReadOnlyDictionary<SqlWriteTarget,SqlWriteAppliedChange>? values=null,
+        IReadOnlyDictionary<long,SqlWriteAppliedChange>? maps=null)
     {
         if(!retained.Notes.Keys.Any(ids.Contains) && !retained.Numbers.Keys.Any(k=>ids.Contains(k.Id)) && !retained.AdditionalText.Keys.Any(k=>ids.Contains(k.Id)))return retained;
         var notes=ids.Where(retained.Notes.ContainsKey).ToArray();
@@ -347,11 +407,12 @@ public partial class EstimateView
             includeEstimateFields:true,includeCostNote:costNotes.Length!=0,expectedEpoch:cursor.ProtocolEpoch,maxRows:SqlWriteQueueMode.MaxPendingCommands,
             estimateNoteIds:noteIds,estimateColorIds:colors,includeEstimateBasis:document.BasisAllowed,
             materialNoteIds:costNotes.Length==0?null:costNotes,combineEstimateRoots:true);
-        return fresh is null?null:RetainLabelCells(retained,fresh,source,terminal,ids,token,effects);
+        return fresh is null?null:RetainOwnRootCells(retained,fresh,source,terminal,ids,token,values,maps);
     }
 
-    private static ScopedCells? RetainLabelCells(ScopedCells retained,ScopedCells fresh,SqlEstimateIdentityOriginal source,
-        SqlEstimateIdentityOriginal terminal,IReadOnlySet<long> ids,CancellationToken token,FinancialRootEffects? effects=null)
+    private static ScopedCells? RetainOwnRootCells(ScopedCells retained,ScopedCells fresh,SqlEstimateIdentityOriginal source,
+        SqlEstimateIdentityOriginal terminal,IReadOnlySet<long> ids,CancellationToken token,IReadOnlyDictionary<SqlWriteTarget,SqlWriteAppliedChange>? values=null,
+        IReadOnlyDictionary<long,SqlWriteAppliedChange>? maps=null)
     {
         if(source.Owner!=terminal.Owner || source.Nonce!=terminal.Nonce)return null;
         var notes=new Dictionary<long,SqlNoteWriteBaseline>(retained.Notes);
@@ -369,10 +430,10 @@ public partial class EstimateView
         bool MatchNumber((long Id,string Field) key,SqlScopedNumericCell before,SqlScopedNumericCell after)
         {
             var target=new SqlWriteTarget(SqlWriteEntity.Position,key.Id,key.Field);
-            if(effects?.Values.TryGetValue(target,out var delta)==true)
+            if(values?.TryGetValue(target,out var delta)==true)
             {if(!before.Value.Equals(delta.Before)||!after.Value.Equals(delta.After))return false;}
             else if(!before.Value.Equals(after.Value))return false;
-            if(SqlPositionNumericPolicy.HasFormula(before.Field) && effects?.FormulaMaps.TryGetValue(key.Id,out var map)==true)
+            if(SqlPositionNumericPolicy.HasFormula(before.Field) && maps?.TryGetValue(key.Id,out var map)==true)
                 return before.FormulaEvidence.Equals(SqlFormulaKeyEvidence.Read(map.Before,key.Field)) && after.FormulaEvidence.Equals(SqlFormulaKeyEvidence.Read(map.After,key.Field));
             return before.FormulaEvidence.Equals(after.FormulaEvidence);
         }

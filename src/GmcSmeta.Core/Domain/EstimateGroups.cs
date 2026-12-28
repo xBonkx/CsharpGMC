@@ -54,10 +54,16 @@ public static class EstimateGroups
         {
             Rows = rows;
             Groups = groups;
+            // Same mode emits a real root, not a virtual header, only for
+            // these complete singleton leaf groups (before search/filter).
+            _singletonLeaves = new HashSet<EstimateRow>(groups.Where(g=>g.Members.Count==1 && g.Components.Count==0)
+                .Select(g=>g.Members[0]),ReferenceEqualityComparer.Instance);
         }
 
+        private readonly HashSet<EstimateRow> _singletonLeaves;
         public IReadOnlyList<EstimateRow> Rows { get; }
         internal Group[] Groups { get; }
+        internal bool IsSingletonLeaf(EstimateRow row)=>_singletonLeaves.Contains(row);
     }
 
     public static Prepared Prepare(IReadOnlyList<EstimateRow> rows)

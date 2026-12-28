@@ -89,7 +89,8 @@ public sealed record SqlWriteFeedPage
         bool sameRootIdentityPair=false,IReadOnlyList<SqlWriteReceipt>? ownedEstimateColorReceipts=null,
         IReadOnlySet<SqlWriteTarget>? ownedWorkPriceMaps=null,
         IReadOnlyList<(SqlWriteIntent Intent,SqlWriteReceipt Receipt)>? ownedRateFormulaReceipts=null,
-        (SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)? ownedEstimatePalette=null)
+        (SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)? ownedEstimatePalette=null,
+        IReadOnlyList<(SqlPurchasePriceKeyCommand Command,SqlWriteReceipt Receipt)>? ownedMaterialGroupReceipts=null)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count ||
@@ -209,10 +210,25 @@ public sealed record SqlWriteFeedPage
                 latest[a]=delta;
             }
         }
+        // A group writes logical formula keys, not raw-map scalar receipts.
+        // Accept their actual changed targets only from the typed atomic
+        // command after its complete receipt has matched the original intent.
+        HashSet<SqlWriteReceipt>? nativeGroups=null;
+        if(ownedMaterialGroupReceipts is not null)
+        {
+            if(!exactFifo || articles is not null || singleMaterialNote || typedText is not null || rateMaps is not null ||
+                ownedQtyMaps is not null || ownedPriceMaps is not null || ownedWorkPriceMaps is not null ||
+                ownedMaterialGroupReceipts.Count!=receipts.Count)return false;
+            nativeGroups=new();
+            foreach(var (group,receipt) in ownedMaterialGroupReceipts)
+                if(!group.MatchesCompanyMaterialGroupSparseReceipt(receipt,receipts[0].ClientSessionId) ||
+                    !receipts.Contains(receipt) || !nativeGroups.Add(receipt))return false;
+        }
         bool AcceptedTarget(SqlWriteTarget t,SqlWriteReceipt receipt) => articles is not null
             ? t.Entity == SqlWriteEntity.Contract // one exact distinct field per direct FIFO receipt
             : t.Entity == SqlWriteEntity.Position && (t.Field is "price" or "qty" or "purchase_price" or
               "work_price" or "work_cost" or "work_sell" or "note" || costNote && t.Field == "cost_note" || typedText?.Contains(receipt)==true ||
+                nativeGroups?.Contains(receipt)==true ||
                 t.Field=="formulas" && rateMaps?.Contains(receipt)==true ||
                 ownedQtyMaps?.Contains(t)==true || ownedPriceMaps?.Contains(t)==true ||
                 ownedWorkPriceMaps?.Contains(t)==true && receipt.Changes.Count==2 &&

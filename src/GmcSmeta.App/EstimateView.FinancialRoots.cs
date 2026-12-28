@@ -148,7 +148,7 @@ public partial class EstimateView
         if(field is not ("price" or "purchase_price" or "qty" or "work_price") || basis is null || _estimate is not {} document ||
             field=="work_price" && document.SmrMode!="pos" ||
             row.IsGroup || row.IsSub || row.IsAreaSummary || row.IsVirtual || row.IsSystem || row.OutOfKp ||
-            row.Source.ParentPositionId is not null || !PhysicalRootMoneyView || !EstimateTablePanel.IsVisible ||
+            row.Source.ParentPositionId is not null || !FinancialRootNumericView(row) || !EstimateTablePanel.IsVisible ||
             !RowViewIndex.ByPositionId.TryGetValue(row.Id,out var displayed) || !ReferenceEquals(displayed,row) ||
             _scopedCells?.Numbers.ContainsKey((row.Id,field))==true ||
             field=="qty" && !NeedsIdentityQuantity(row.Id) ||

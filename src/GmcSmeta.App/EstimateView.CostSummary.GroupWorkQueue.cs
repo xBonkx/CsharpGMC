@@ -648,7 +648,7 @@ public partial class EstimateView
     {
         if(field is not ("price" or "purchase_price") || _doc.CompanyId is not >0 ||
             !OrdinaryEstimateMoneyOwner || _temporaryGroupMode!=EstimateGroups.Same || _noPriceTemporaryView || _searchPending ||
-            _visibleEstimateMode!="estimate" || !EstimateTablePanel.IsVisible || _estimateProjectionPublishing || _cellMoneyUnknown ||
+            _visibleEstimateMode!="estimate" || !EstimateTablePanel.IsVisible || _estimateProjectionPublishing ||
             _estimate is not {Locked:false} document || !ReferenceEquals(_preparedGroups?.Rows,document.Rows) ||
             _scopedCursor is not {IsPartial:false} floor || _scopedEstimateIdentity is not {} identity ||
             !ReferenceEquals(_scopedIdentityCursor,floor) || _scopedEstimateFinancial is not {} financial ||
@@ -665,6 +665,12 @@ public partial class EstimateView
                 lane.Reservations.Any(r=>r.Key?.Name==row.GroupKey || r.Prepared?.Adapter is SqlPurchasePriceKeyCommand n &&
                     !n.IsCompanyEstimateMaterialGroup) || row.GroupMemberIds.Any(lane.Members.Contains) ||
                 !CostGroupLaneAvailable(burst,"estimate",readingOwn))return null;
+            // A failed optimistic *display* calculation cannot revoke a
+            // positively confirmed, disjoint native group. An idle/own-read
+            // lane above already proves every actual receipt and fences
+            // failed/unknown writes; do not extend an unconfirmed prefix.
+            if(_cellMoneyUnknown && (burst.Running || lane.Reservations.Any(r=>
+                r.Prepared?.Adapter is not SqlPurchasePriceKeyCommand {IsCompanyEstimateMaterialGroup:true})))return null;
         }
         else if(readingOwn || !ScopedEstimateReady(document) || !PreparedGroupMoneyReady)return null;
         return (financial,identity);
@@ -722,7 +728,9 @@ public partial class EstimateView
             if(!numbers.TryAdd((id,field),cell))return null;
             sources.Add(member.Source);
         }
-        if(field=="price" && row.DisplayAmount!=openingAmount ||
+        // The group renders an exact zero amount as an empty/dash cell.
+        // Admission owns the canonical source sum, not its nullable display.
+        if(field=="price" && row.Source.Amount!=openingAmount ||
             !SqlPurchasePriceKeyCommand.AreOrderedSummaryMaterialOriginals(numbers.Values))return null;
         return (financial,new(new Dictionary<long,SqlNoteWriteBaseline>(),numbers,new Dictionary<(long,string),SqlNoteWriteBaseline>()),
             sources.ToArray(),field=="price"?openingAmount:null);
@@ -736,7 +744,7 @@ public partial class EstimateView
     {
         if(opening.CompanyBasis is null || opening.CompanyOriginals is null ||
             opening.CompanySources is not {} sources || sources.Length!=opening.Ids.Length ||
-            opening.Field=="price" && opening.Row.DisplayAmount!=opening.CompanyAmount ||
+            opening.Field=="price" && opening.Row.Source.Amount!=opening.CompanyAmount ||
             !EstimateGroupFifoOwnerCurrent(opening))return false;
         var rows=RowViewIndex.ByPositionId;
         for(int i=0;i<opening.Ids.Length;i++)
@@ -763,7 +771,7 @@ public partial class EstimateView
         var ids=opening.Ids;var key=new CostGroupKey(SqlCostGroupMode.EstimateSame,0,opening.Key,"");
         var identity=opening.Identity;
         var members=available.Sources;
-        var displayed=row.DisplayAmount;var session=_scopedSession;
+        var displayed=available.Amount;var session=_scopedSession;
         if(field=="price" && displayed is null)return false;
         bool Owner()=>EstimateGroupFifoOwnerCurrent(opening) && ReferenceEquals(financial,_scopedEstimateFinancial) &&
             FinancialBasisCurrent(financial,floor) && ReferenceEquals(document,_estimate);
@@ -848,8 +856,18 @@ public partial class EstimateView
             ScopedCellBurstCurrent(burst) && (burst.Running || _saveAwaitingReadback && !_scopedWritePending &&
                 ScopedQueuePending==0 && ExactEstimateGroupPromotionPrefix(burst));
 
-    private bool TryContinueEstimateGroupFifoReadback(EditableEstimateRow row,string? field) =>
-        EstimateGroupFifoEditorReady(row,field,readingOwn:true) && TryContinueScopedInputReadback("estimate",costGroupReadback:true);
+    private bool TryContinueEstimateGroupFifoReadback(EditableEstimateRow row,string? field)
+    {
+        var ready=EstimateGroupFifoEditorReady(row,field,readingOwn:true);
+        var resumed=ready && TryContinueScopedInputReadback("estimate",costGroupReadback:true);
+        if(_doc.CompanyId is >0 && row.IsGroup && field is ("price" or "purchase_price"))
+        {
+            StartupTrace.LiveMark(!ready?"live_ui_estimate_company_group_read_candidate_refused":
+                resumed?"live_ui_estimate_company_group_read_retired":"live_ui_estimate_company_group_read_lease_refused");
+            if(_cellMoneyUnknown)StartupTrace.LiveMark("live_ui_estimate_company_group_money_preview_unavailable");
+        }
+        return resumed;
+    }
 
     // Only the already published ordinary Same projection can reserve its
     // first medium literal group ahead of CPU preparation. The complete

@@ -123,11 +123,10 @@ public partial class EstimateView
     }
 
     private bool DirectEstimateNumericCandidate(EditableEstimateRow row,string field)=>
-        (field is ("qty" or "price") || field is ("work_price" or "purchase_price") && FinancialRootEditorReady(row,field,out _)) &&
-        OrdinaryEstimateMoneyOwner && PhysicalRootMoneyView &&
+        field is ("qty" or "price" or "work_price" or "purchase_price") && OrdinaryEstimateMoneyOwner &&
         row is {IsPendingInsert:false,IsVirtual:false,IsGroup:false,IsSystem:false,IsSub:false,IsAreaSummary:false,OutOfKp:false,Source.ParentPositionId:null} &&
         row.Id>0 && ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) &&
-        (FinancialRootEditorReady(row,field,out _) || _doc.CompanyId is null &&
+        (FinancialRootEditorReady(row,field,out _) || field is ("qty" or "price") && PhysicalRootMoneyView && _doc.CompanyId is null &&
          _scopedCells is {} cells && cells.Numbers.ContainsKey((row.Id,field)) &&
          HasPublishedIndependentLeaf(row.Id,_scopedCursor,_scopedReadNonce) && !CanEditIdentityCell(row,field) &&
          !NeedsFinancialEditorGraph([row.Id],field));

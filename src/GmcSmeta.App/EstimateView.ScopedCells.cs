@@ -167,7 +167,9 @@ public partial class EstimateView
         SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries = null,
         SqlFinancialGraphOriginal? FinancialRootOriginal = null,SqlFinancialGraphCommand.FinancialRootSeries? FinancialNoteSeries=null,
         IReadOnlyDictionary<long,SqlNoteWriteBaseline>? FinancialNoteOriginals=null,SqlEstimateIdentityOriginal? FinancialIdentitySource=null,
-        bool SummaryGroupWork=false,bool MaterialsScalarGroupWork=false);
+        bool SummaryGroupWork=false,bool MaterialsScalarGroupWork=false,MaterialGroupSource? GroupSource=null);
+
+    private sealed record MaterialGroupSource(ScopedFinancialBasis Basis,SqlEstimateIdentityOriginal Identity,string Mode);
 
     private sealed record ScalarStructure(SqlWriteFeedCursor Cursor, SqlEstimateIdentityOriginal Identity,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? Inserts)
@@ -191,6 +193,20 @@ public partial class EstimateView
 
     private CellReadback? CompleteCellReadback(CellReadback? read)
     {
+        if(read is {SummaryGroupWork:true,MaterialsScalarGroupWork:false} && !_serverConflict &&
+            _scopedCellBurst is {Running:false,GroupLane:{} lane} group && CompleteGroupWorkReceipts(group) &&
+            lane.Mode==_visibleEstimateMode && _scopedCursor is {IsPartial:false} floor && ReferenceEquals(floor,_scopedIdentityCursor) &&
+            _scopedEstimateIdentity is {EstimateCells:true,Owner.CompanyId:>0} groupedIdentity && groupedIdentity.Owner==_scopedStructureIdentity &&
+            groupedIdentity.Nonce==_scopedReadNonce && ReferenceEquals(group.Cursor,floor) && read.Writes.Length==group.Accepted.Count &&
+            read.Writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand n && n.IsCompanyMaterialGroupSparseReadback && (lane.Mode=="estimate"?n.IsCompanyEstimateMaterialGroup:n.IsIndependentSummaryMaterialPriceGroup) &&
+                n.IndependentGroupOwner==groupedIdentity.Owner && n.FixtureNonce==groupedIdentity.Nonce))
+        {
+            var basis=lane.Mode switch {"estimate"=>_scopedEstimateFinancial,"materials"=>_scopedMaterialsFinancial,"summary"=>_scopedSummaryFinancial,_=>null};
+            var groupCursor=lane.Mode switch {"estimate"=>floor,"materials"=>_scopedMaterialsCursor,"summary"=>_scopedSummaryCursor,_=>null};
+            if(basis is {FinancialRoots:not null} && FinancialBasisCurrent(basis,groupCursor) && basis.Cursor.IsSameCompletedCheckpoint(floor) &&
+                basis.Original.Identity==groupedIdentity.Owner && basis.Original.FixtureNonce==groupedIdentity.Nonce)
+                return read with {GroupSource=new(basis,groupedIdentity,lane.Mode)};
+        }
         if (read is { Journal: null, Expense: null, Writes: [(SqlPurchasePriceKeyCommand number, var own)] } &&
             _scopedCursor is { IsPartial:false } cursor && ReferenceEquals(cursor,_scopedIdentityCursor) &&
             _scopedEstimateIdentity is { EstimateCells:true } identity && identity.Owner == _scopedStructureIdentity &&
@@ -3105,12 +3121,21 @@ public partial class EstimateView
         Func<bool>? financialEditorCurrent=null,Action? directEditorAccepted=null)
     {
         using var routeTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_submit_route_probe");
+        // The displayed quantity is a sum, not the number of native members.
+        // Diagnostic build only: a fixed prefix and cardinality (no row data).
+        if(StartupTrace.LiveInputEnabled && row.IsGroup && field is ("price" or "purchase_price" or "work_price"))
+            StartupTrace.LiveMark("live_ui_estimate_group_member_count_"+row.GroupMemberIds.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (!CanEditScopedCell(row, field,_scopedFormulaEdit?.GroupFifo) || _scopedReadNonce is not { } nonce) return false;
         if(row.IsGroup && _doc.CompanyId is >0 && field is ("price" or "purchase_price"))
         {
             if(EstimateEditorPolicy.IsMixedPricePlaceholder(true,field,input))return true;
             if(TryQueueCompanyEstimateGroup(row,field,input,nonce,()=>ownerBeforeAdmission?.Invoke()!=false &&
-                financialEditorCurrent?.Invoke()!=false,directEditorAccepted) is bool company)return company;
+                financialEditorCurrent?.Invoke()!=false,directEditorAccepted) is bool company)
+            {
+                StartupTrace.LiveMark(company?"live_ui_estimate_group_company_native_reserved":"live_ui_estimate_group_company_native_refused");
+                return company;
+            }
+            StartupTrace.LiveMark("live_ui_estimate_group_company_fallback");
         }
         if(row.IsGroup && _doc.CompanyId is null && _scopedCellBurst is not null && EstimateGroupFifoEditorReady(row,field) && _scopedCells is {} groupFifoCells)
         {

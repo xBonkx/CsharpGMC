@@ -668,3 +668,20 @@ App один parent projection и один cost mounted projection; `PrepareAddr
 13/28 остаются открыты до полного покрытия. Живой журнал после свежей сборки отдельно.
 
 Проверки конечной Core: 6922/6922 фактических адресных checks (6624 mixed native assertions, 240 pure regression, 58 Summary 10k). App Release 0 ошибок; code +461/−174. SQL callbacks synthetic, no work DB; живая скорость отдельно.
+
+
+### 28.12 · Группы и одиночные строки внутри группировки
+
+<a id="live-group-ack-2812"></a>
+**Живой b1445b9:** наименования КП 14:16:07–52 — 51/75 попыток дошли до редактора (было 24/84), 7 exact label read, 0 label full fallback; 5 законченных ACK 131–504 мс (p50 328), несколько superseded, после ~10 правок владелец видит маленькую паузу, приемлемее прежних 540–1121. Не скрывать оставшиеся admission rejections.
+
+**Группы КП 14:16:52–17:51:** 98 typing attempts, только 11 actual commit, 9 full native снимков. На тяжёлом op53 price preview ~3,3 мс, queue SQL work ~20 мс / complete dispatch ~47 мс, raw row read ~26 мс; full native worker 7368 мс, settled ~7,47 с, 39 попыток следующего редактора не приняты. Другие workers p50 1128 мс. Это `SummaryGroupWork` full fallback, а не цена/ширины. Владелец также подтвердил отсутствие быстрого ввода одиночных строк внутри группировки. Qty на экране (315) не равно числу native members.
+
+- Общий `ReadOwnFinancialMaterialGroups`: exact company EstimateSame и ordinary cost Same/System, complete actual group membership (2–128 суммарно изменённых physical rows), actual all-own ordered feed with exact adapter, typed formula-key map and membership/owner before+after, batch touched native row/operand + exact current range/terms. No duplicate DML, no supplier condition, no fake scalar. Group receipt proof same parent/cost editor mask; row+aggregate publication one shared selected packet, no full document capability reload when exact. КП/Материалы/Сводная use common native route; supplier-group, fact-bearing, linked/component, >128 и peer/unknown full guard.
+- Native group sum zero !== nullable DisplayAmount: exact Source.Amount=0 now valid, raw price NULL≠0; complete positively acknowledged prefix allows next disjoint group despite failed purely visual total forecast, queue/conflict/unresolved/unknown still refuse.
+- Grouped physical singleton: one-member/no-component group exact immutable Prepared membership before filter, true depth0 physical row; ordinary FinancialRoot editor/preview/financial projection same as ungrouped. Expanded multi-member, Type and m² remain exact old paths until their own projection proof.
+- Diagnostics: group actual member cardinality (not Qty), native reserved/refused/fallback, group-native sparse/cost exact vs refusal and next editor reason; no names/values/IDs logged.
+
+13/28 остаются открыты до полного покрытия; живой WPF ввод групп по свежему SHA отдельно.
+
+Проверки конечной Core: 5777/5777 фактических адресных (3206 native group assertions, 2316 cost projection 10k, 15 exact singleton source, 240 label regression), 12/12 source admission; App Release 0 ошибок. Product +497/−78; временный harness отдельно, SQL callbacks synthetic, no work DB. Live group speed отдельно.

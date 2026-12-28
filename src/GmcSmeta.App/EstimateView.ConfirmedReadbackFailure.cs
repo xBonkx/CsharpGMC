@@ -76,6 +76,8 @@ public partial class EstimateView
             !ReferenceEquals(fresh.MixedTotals,before.MixedTotals) || !Equals(fresh.Structure,before.Structure) ||
             fresh.MixedRootCount!=before.MixedRootCount || !(fresh.MixedRootSlots??[]).SequenceEqual(before.MixedRootSlots??[]) ||
             !SameNotes(fresh.FinancialNoteOriginals,before.FinancialNoteOriginals) || fresh.SummaryGroupWork!=before.SummaryGroupWork ||
+            !ReferenceEquals(fresh.GroupSource?.Basis,before.GroupSource?.Basis) || !ReferenceEquals(fresh.GroupSource?.Identity,before.GroupSource?.Identity) ||
+            fresh.GroupSource?.Mode!=before.GroupSource?.Mode || fresh.MaterialsScalarGroupWork!=before.MaterialsScalarGroupWork ||
             !SameJournal(before.Journal,fresh.Journal) || !SameFifo(before.ParentFifo,fresh.ParentFifo) ||
             !SameFifo(before.Writes,fresh.Writes) || fresh.Writes.Length!=owner.Burst.Accepted.Count)
             return false;

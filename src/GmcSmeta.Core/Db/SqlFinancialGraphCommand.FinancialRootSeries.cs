@@ -652,6 +652,34 @@ internal sealed partial class SqlFinancialGraphCommand
             return new(terminal,next);
         }
 
+        // Group receipts are still the actual atomic writer's receipts.
+        // Rebase each captured editor role only onto its exact native member
+        // postimage, with unchanged procurement, other rates and raw fields.
+        internal FinancialRootSeries? AdvanceOwnMaterialGroups(SqlFinancialGraphOriginal original,SqlFinancialGraphOriginal terminal,
+            IReadOnlyDictionary<long,(SqlWriteAppliedChange Rate,SqlWriteAppliedChange Map)> effects,
+            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> changed)
+        {
+            if(!ReferenceEquals(basis,original) || terminal.Identity!=basis.Identity || terminal.FixtureNonce!=basis.FixtureNonce ||
+                terminal.EstimateCells!=basis.EstimateCells || terminal.SummaryLink is not null ||
+                !ReferenceEquals(terminal.IndependentCompanyQuantities,basis.IndependentCompanyQuantities) || effects.Count!=changed.Count)return null;
+            var next=roots;
+            foreach(var (id,delta) in effects)
+            {
+                bool sale=delta.Rate.Target.Field=="price";
+                if(!roots.TryGetValue(id,out var prior) || !changed.TryGetValue(id,out var actual) ||
+                    !AddressedFinancialRoot.MatchesGraph(basis,prior.Row,allowSaleFact:sale) ||
+                    !AddressedFinancialRoot.MatchesGraph(terminal,actual,allowSaleFact:sale) ||
+                    prior.Row.Quantity is null || actual.Quantity is null ||
+                    prior.Row.WorkPrice is not null && actual.WorkPrice is null)return null;
+                var expected=AddressedFinancialRoot.ProjectOperand(prior.Row,new(delta.Rate.Target,delta.Rate.Before,delta.Rate.After),
+                    delta.Map.After,priceFormulaKey:true);
+                if(!SameFinancialRootOperands(expected,actual,allowAdditionalQuantity:true,allowAdditionalWork:true,
+                    requireWorkPrice:prior.Row.WorkPrice is not null))return null;
+                next=next.SetItem(id,prior with {Row=actual});
+            }
+            return new(terminal,next);
+        }
+
         // Only a verified own-read terminal graph is handed back here. Reuse
         // untouched candidates, replacing one final native operand per affected
         // root, while the actual ordered chain retains every own receipt.

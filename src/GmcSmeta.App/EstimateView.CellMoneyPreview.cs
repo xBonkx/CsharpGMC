@@ -64,10 +64,11 @@ public partial class EstimateView
 
     private bool RootSaleOwner(EstimateDocument snapshot)
     {
-        if(!ReferenceEquals(snapshot,_estimate)||!PhysicalRootMoneyView||
+        if(!ReferenceEquals(snapshot,_estimate)||
             _visibleEstimateMode!="estimate"||!EstimateTablePanel.IsVisible||_detached||
             _serverConflict||_saveError is not null||_scopedUnresolved is not null||
             _scopedCellBurst is not {CostTabOwner:null} burst||
+            !(PhysicalRootMoneyView || SingletonGroupedRootSalePrefix(snapshot,burst)) ||
             _rootSaleMode&&!ReferenceEquals(_rootSaleBurst,burst)||
             !ReferenceEquals(burst.Document,snapshot)||!ReferenceEquals(burst.Cursor,_scopedCursor)||
             _bulkMoneyBasis is not null||_pendingEstimateInserts.Count!=0||_bulkInsertPreview is not null||
@@ -768,9 +769,30 @@ public partial class EstimateView
     // Never use this for synthetic groups, an interrupted projection or
     // a structural preview. Direct linked roots prove the same physical
     // source; borrowed cross-tab and graph paths still use SharedSaleLayout.
-    private bool PhysicalRootMoneyView => UngroupedEstimateLayout && _preparedGroups is null &&
-        !_searchPending && !_estimateProjectionPublishing && _initialEstimateOpening is null &&
+    private bool SettledPhysicalMoneyProjection => !_searchPending && !_estimateProjectionPublishing && _initialEstimateOpening is null &&
         _deletePreview is null && _movePreview is null && !_inlineStagesOn;
+    private bool PhysicalRootMoneyView => UngroupedEstimateLayout && _preparedGroups is null && SettledPhysicalMoneyProjection;
+
+    // Same mode's complete immutable grouping owns a leaf with exactly one
+    // physical member and no synthetic amount label. Search/sort/color don't
+    // change that membership. The actual editor must still be mounted.
+    private bool SingletonGroupedMoneyView(EstimateDocument snapshot)=>
+        _temporaryGroupMode==EstimateGroups.Same && !_flatTemporaryView && SettledPhysicalMoneyProjection &&
+        ReferenceEquals(snapshot,_estimate) && ReferenceEquals(_preparedGroups?.Rows,snapshot.Rows);
+    private bool FinancialRootNumericView(EditableEstimateRow row)=>PhysicalRootMoneyView ||
+        _estimate is {} document && SingletonGroupedMoneyView(document) && row.DisplayIndentLevel==0 &&
+        _preparedGroups?.IsSingletonLeaf(row.Source)==true && EstimateGroupPhysicalMounted(row);
+
+    // The existing sparse parent accumulator can update a singleton's own
+    // line, section and contract. It never has to guess a virtual header's
+    // price/quantity. Recheck the whole bounded original reservation prefix;
+    // a text edit, expanded peer, mode switch or stale projection falls back.
+    private bool SingletonGroupedRootSalePrefix(EstimateDocument snapshot,ScopedCellBurst burst)=>
+        SingletonGroupedMoneyView(snapshot) && burst is {FinancialRootBasis:not null,FinancialTextReservations:{Count:0},
+            FinancialReservations:{Count:>0} reservations} && ReferenceEquals(burst.FinancialRootOriginRows,EstimateGrid.ItemsSource) &&
+        burst.FinancialRootOriginVisit==_scopedEstimateVisit && CurrentMoneyRowIndex is {} index &&
+        reservations.All(t=>t.Position is >0 and <=int.MaxValue && index.MountedPosition((int)t.Position) is {DisplayIndentLevel:0} row &&
+            _preparedGroups!.IsSingletonLeaf(row.Source));
 
     private bool OrdinaryCellMoneyView => PhysicalRootMoneyView && SharedSaleLayout;
 
