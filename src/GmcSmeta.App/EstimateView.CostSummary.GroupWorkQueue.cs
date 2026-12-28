@@ -467,14 +467,13 @@ public partial class EstimateView
             else if(retainedGroup is not null)
             {
                 using var proof=StartupTrace.LiveMeasure("ui_input_SummaryGrid_same_reverse_retained_slot_proof");
-                if(ticket.Field!="qty" || SummarySameRetainedNumericSource(physical,singleton:true,"qty") is not {} singleton ||
+                if(ticket.Field!="qty" || SummarySameRetainedNumericSource(physical,singleton:true,"qty",retainedTicket:ticket) is not {} singleton ||
                     !ReferenceEquals(singleton.Writer,financial) || !ReferenceEquals(singleton.Parent,retainedGroup.Parent) ||
                     !ReferenceEquals(singleton.Display,retainedGroup.Display) || singleton.Generation!=retainedGroup.Generation ||
                     singleton.RetainedSuppliers is not {} supplierProof || !ReferenceEquals(supplierProof,retainedGroup.RetainedSuppliers) ||
                     singleton.RetainedMembers is not [var opening] ||
                     !_addressedSummaryBefore.TryGetValue(heldDraft,out var draftOpening) || !ReferenceEquals(opening,draftOpening) ||
-                    !supplierProof.TryGetValue(ticket.Position,out var witness) || financial.FinancialRoots is not {} series ||
-                    SqlSummarySamePendingMoney.RetainedQuantityLiteral(financial.Original,series,ticket,opening,witness) is null)return null;
+                    ForwardSameMoneyLiteral(singleton,financial,ticket,opening) is null)return null;
             }
             return physical;
         });
