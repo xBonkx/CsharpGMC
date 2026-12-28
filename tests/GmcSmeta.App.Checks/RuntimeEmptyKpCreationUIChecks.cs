@@ -360,10 +360,17 @@ internal static class RuntimeEmptyKpCreationUIChecks
                             $"kind={Member(Named<ComboBox>(form,"KindCombo").SelectedItem,"Key")} kind_enabled={Named<ComboBox>(form,"KindCombo").IsEnabled} " +
                             $"empty={Named<RadioButton>(form,"EmptyRadio").IsChecked} copy_enabled={Named<RadioButton>(form,"CopyRadio").IsEnabled} " +
                             $"import={Named<Button>(form,"ImportExcelButton").Visibility} passive_block_observed={passiveBeforePicker is not null} exact_reader_retired={passiveRetired}");
+                        // A fully installed L has the separately supported Excel adapter.
+                        // Keep the old empty-only fixture's hidden-button assertion, but
+                        // prove the exact existing admission before accepting a visible
+                        // import option. It is never invoked by this ordinary empty test.
+                        if(freshL)Need(basis.CanImportExcel&&Member(window,"CanOpenExcelImport") is true&&
+                            Member(window,"_shellTrashBusy") is false&&Member(window,"_excelCreatePending") is null,
+                            "fresh L separately admitted Excel capability differs");
                         Need((!pickerRequired||picked)&&form.Title=="Добавить документ"&&Named<TextBlock>(form,"ObjectText").Text==obj.Name&&
                             !Named<ComboBox>(form,"KindCombo").IsEnabled&&Member(Named<ComboBox>(form,"KindCombo").SelectedItem,"Key") is string kind&&kind=="kp"&&
                             Named<RadioButton>(form,"EmptyRadio").IsChecked==true&&!Named<RadioButton>(form,"CopyRadio").IsEnabled&&
-                            Named<Button>(form,"ImportExcelButton").Visibility==Visibility.Collapsed,"actual new KP form is not the protected empty route");
+                            Named<Button>(form,"ImportExcelButton").Visibility==(freshL?Visibility.Visible:Visibility.Collapsed),"actual new KP form is not the protected empty route");
                         Input(Named<TextBox>(form,"NumberBox"),Number);Input(Named<TextBox>(form,"DateBox"),Date);Input(Named<TextBox>(form,"NameBox"),Name);
                         var companies=Named<ComboBox>(form,"CompanyCombo");companies.SelectedItem=companies.Items.Cast<object>().Single(c=>Member(c,"Id") is long id&&id==Company);
                         Need(form.SelectedCompanyId==Company,"actual company selection mismatch");
