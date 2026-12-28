@@ -15,7 +15,8 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
 
-// Native one-use QA: actual People workspace and CarActive Button.Click.
+// Native one-use QA: actual People workspace and typed Car/Person active Button.Click.
+// A separately installed fresh Person fixture also exercises its routed row popup.
 // Own inverse is dispatched by the existing keyboard receiver; no global
 // keyboard modifier/input injection. Verify immutable journal + complete raw
 // directory image, never print names, plates, notes or other people fields.
@@ -26,6 +27,12 @@ internal static class RuntimeFinalQaPeopleMutationChecks
         Server="WIN-PJILKU9M5U1",Deployment="3e4644567fd840cf93908bf66628770c";
     private static readonly Guid DatabaseGuid=Guid.Parse("c82afcb2-fc1f-4640-98f4-d689c52bc911"),
         Epoch=Guid.Parse("ebce8dab-fe3e-4077-8750-219d4472af1d");
+    private const string PersonRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812d-person-active-qa",
+        PersonDatabase="GmcSmetaPilot_TxMeasure_20261228PersonActiveD",
+        PersonServer="WIN-03810OJ4GLM",PersonDeployment="57cf262a579e4d13a3074fa35037e241",
+        PersonDigest="4AB0ED06E067B22A83AA1BF431188A847117D901C889629ADAD012C58D5A09FB";
+    private static readonly Guid PersonDatabaseGuid=Guid.Parse("608f9b90-c4a1-438b-b12c-f24f04dc8ae8"),
+        PersonEpoch=Guid.Parse("1b1ee1e5-d73e-4b7c-9c54-d9ea7f3b22b6");
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 
     private static void Need(bool condition,string why)
@@ -85,25 +92,28 @@ internal static class RuntimeFinalQaPeopleMutationChecks
             pair.First.Length==pair.Second.Length &&
             pair.First.Zip(pair.Second).All(fields=>SameValue(fields.First,fields.Second)));
 
-    private static void CheckNative(Frame baseline,Frame current,bool expectedActive)
+    private static void CheckNative(Frame baseline,Frame current,bool expectedActive,bool person)
     {
         Need(current.Cursor.IsCompletedContinuationOf(baseline.Cursor) &&
-            SameRows(baseline.PhysicalPeople,current.PhysicalPeople),"native people changed");
+            (person?SameRows(baseline.PhysicalCars,current.PhysicalCars):
+                SameRows(baseline.PhysicalPeople,current.PhysicalPeople)),"other native directory changed");
         Need(current.People.Select(p=>p with {Selected=false}).SequenceEqual(
-                baseline.People.Select(p=>p with {Selected=false})) &&
+                baseline.People.Select(p=>person&&p.Id==CarId?p with {Active=expectedActive,Selected=false}:p with {Selected=false})) &&
             current.Cars.Select(c=>c with {Selected=false}).SequenceEqual(
-                baseline.Cars.Select(c=>c.Id==CarId?c with {Active=expectedActive,Selected=false}:c with {Selected=false})),
+                baseline.Cars.Select(c=>!person&&c.Id==CarId?c with {Active=expectedActive,Selected=false}:c with {Selected=false})),
             "native typed directory postimage differs");
-        var id=Array.IndexOf(baseline.PhysicalCars.Columns,"id");
-        var active=Array.IndexOf(baseline.PhysicalCars.Columns,"active");
-        Need(id>=0 && active>=0 && baseline.PhysicalCars.Columns.SequenceEqual(current.PhysicalCars.Columns),
-            "native car columns unavailable");
-        var rows=baseline.PhysicalCars.Rows.Select(row=>(object[])row.Clone()).ToArray();
+        var table=person?baseline.PhysicalPeople:baseline.PhysicalCars;
+        var currentTable=person?current.PhysicalPeople:current.PhysicalCars;
+        var id=Array.IndexOf(table.Columns,"id");
+        var active=Array.IndexOf(table.Columns,"active");
+        Need(id>=0 && active>=0 && table.Columns.SequenceEqual(currentTable.Columns),
+            "native directory columns unavailable");
+        var rows=table.Rows.Select(row=>(object[])row.Clone()).ToArray();
         var original=rows.Single(row=>Convert.ToInt64(row[id])==CarId);
-        Need(original[active] is bool value && value,"exact originally active car missing");
+        Need(original[active] is bool value && value,"exact originally active record missing");
         original[active]=expectedActive;
-        Need(SameRows(new Table(baseline.PhysicalCars.Columns,rows),current.PhysicalCars),
-            "raw physical car after-image changed outside active field");
+        Need(SameRows(new Table(table.Columns,rows),currentTable),
+            "raw physical directory after-image changed outside active field");
     }
 
     private static SqlWriteReceipt ReadReceipt(string cs,string nonce,SqlWriteIntent intent)
@@ -138,36 +148,43 @@ internal static class RuntimeFinalQaPeopleMutationChecks
         F<object?>(view,"_reloadCancellation") is null &&
         F<SqlCarActiveCommand.Snapshot?>(view,"_scopedBasis") is not null;
 
-    private static SqlWriteIntent Captured(PeopleView view,bool forward,Guid session)
+    private static SqlWriteIntent Captured(PeopleView view,bool before,bool undoHistory,
+        Guid session,Guid epoch,bool person)
     {
         var pending=F<object?>(view,"_pendingCarActive");
         var command=pending is not null?P<SqlCarActiveCommand>(pending,"Command"):
-            History(view,undo:forward).Single().Command;
+            History(view,undo:undoHistory).Last().Command;
         var intent=command.Intent;
-        Need(intent.ClientSessionId==session && intent.ProtocolEpoch==Epoch &&
-            intent.Kind==SqlCarActiveCommand.FixtureKind && intent.Changes.Count==1,
-            "actual car intent/session/owner mismatch");
+        var entity=person?SqlWriteEntity.Person:SqlWriteEntity.Car;
+        Need(intent.ClientSessionId==session && intent.ProtocolEpoch==epoch &&
+            intent.Kind==(person?SqlCarActiveCommand.PersonFixtureKind:SqlCarActiveCommand.FixtureKind) &&
+            command.IsPerson==person && intent.Changes.Count==1,
+            "actual directory intent/session/owner mismatch");
         var change=intent.Changes.Single();
-        Need(change.Target.Entity==SqlWriteEntity.Car && change.Target.Id==CarId &&
+        Need(change.Target.Entity==entity && change.Target.Id==CarId &&
             change.Target.Field==SqlCarActiveCommand.ActiveField &&
-            change.Expected.Value is bool expected && expected==forward &&
-            change.Desired.Value is bool desired && desired!=forward,
-            "actual car exact changed field mismatch");
+            change.Expected.Value is bool expected && expected==before &&
+            change.Desired.Value is bool desired && desired!=before,
+            "actual directory exact changed field mismatch");
+        if(person)Need(intent.Expectations.Any(x=>x.Target==new SqlWriteTarget(entity,CarId,
+            SqlCarActiveCommand.PersonIdentityField)&&x.Expected.MatchesNative(PersonDigest)),
+            "exact pinned employee identity not retained");
         return intent;
     }
 
-    private static void SettleReceipt(PeopleView view,bool forward,SqlWriteIntent intent,string cs,string nonce)
+    private static void SettleReceipt(PeopleView view,bool before,bool undoHistory,
+        SqlWriteIntent intent,string cs,string nonce,bool person)
     {
-        var own=History(view,undo:forward).Single();
-        Need(ReferenceEquals(own.Command.Intent,intent),"own car history changed intent");
+        var own=History(view,undo:undoHistory).Last();
+        Need(ReferenceEquals(own.Command.Intent,intent),"own directory history changed intent");
         var ack=SqlWriteReceipt.RequireConfirmed(intent.ClientSessionId,intent,own.Result);
         var durable=ReadReceipt(cs,nonce,intent);
         Need(durable.Changes.Count==1 && durable.Changes.SequenceEqual(ack.Changes),
             "actual acknowledgement/durable receipt mismatch");
         var change=durable.Changes.Single();
-        Need(change.Target.Entity==SqlWriteEntity.Car && change.Target.Id==CarId &&
+        Need(change.Target.Entity==(person?SqlWriteEntity.Person:SqlWriteEntity.Car) && change.Target.Id==CarId &&
             change.Target.Field==SqlCarActiveCommand.ActiveField &&
-            change.Before.MatchesNative(forward)&&change.After.MatchesNative(!forward),
+            change.Before.MatchesNative(before)&&change.After.MatchesNative(!before),
             "durable exact native active receipt mismatch");
     }
 
@@ -183,35 +200,50 @@ internal static class RuntimeFinalQaPeopleMutationChecks
         {
             var evidence=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 "GMC_S01_Dot_20261225");
-            var exactManifest=Path.Combine(evidence,"finalQAPeopleA-target.json");
-            var exactInstall=Path.Combine(evidence,"finalQAPeopleA-install");
-            var marker=Path.Combine(evidence,"finalQAPeopleA-attempt.json");
+            bool person=Path.GetFullPath(manifestPath)==Path.Combine(PersonRoot,"approved-target.json");
+            var exactManifest=person?Path.Combine(PersonRoot,"approved-target.json"):Path.Combine(evidence,"finalQAPeopleA-target.json");
+            var exactInstall=person?PersonRoot:Path.Combine(evidence,"finalQAPeopleA-install");
+            var marker=person?Path.Combine(PersonRoot,"person-active-attempt.json"):Path.Combine(evidence,"finalQAPeopleA-attempt.json");
+            var server=person?PersonServer:Server;
+            var database=person?PersonDatabase:Database;
+            var databaseGuid=person?PersonDatabaseGuid:DatabaseGuid;
+            var deployment=person?PersonDeployment:Deployment;
+            var epoch=person?PersonEpoch:Epoch;
             Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1" &&
                 Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
-                Environment.MachineName==Server && Path.GetFullPath(manifestPath)==exactManifest &&
+                Environment.MachineName==server && Path.GetFullPath(manifestPath)==exactManifest &&
                 !File.Exists(marker),"exact unused supplied PeopleA / isolated desktop required");
             using var manifest=JsonDocument.Parse(File.ReadAllText(exactManifest));
             var targetInfo=manifest.RootElement;
             string Read(JsonElement json,string name)=>json.GetProperty(name).GetString()??"";
-            Need(Read(targetInfo,"Database")==Database && Read(targetInfo,"Server")==Server &&
-                Guid.Parse(Read(targetInfo,"DatabaseGuid"))==DatabaseGuid &&
+            Need(Read(targetInfo,"Database")==database && Read(targetInfo,"Server")==server &&
+                Guid.Parse(Read(targetInfo,"DatabaseGuid"))==databaseGuid &&
                 Read(targetInfo,"EvidenceDirectory")==exactInstall,"wrong supplied PeopleA manifest");
             using var installed=JsonDocument.Parse(File.ReadAllText(Path.Combine(exactInstall,"installation-status.json")));
             var status=installed.RootElement;
             Need(Read(status,"Status")=="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED" &&
-                Read(status,"Database")==Database && Read(status,"Server")==Server &&
-                Guid.Parse(Read(status,"DatabaseGuid"))==DatabaseGuid &&
-                Read(status,"Deployment")==Deployment && Guid.Parse(Read(status,"Epoch"))==Epoch &&
+                Read(status,"Database")==database && Read(status,"Server")==server &&
+                Guid.Parse(Read(status,"DatabaseGuid"))==databaseGuid &&
+                Read(status,"Deployment")==deployment && Guid.Parse(Read(status,"Epoch"))==epoch &&
                 status.GetProperty("ContractVersion").GetInt32()==1 &&
                 status.GetProperty("OriginalValuesVerifiedBeforeCommit").GetBoolean(),
                 "wrong supplied-copy runtime installation evidence");
+            if(person)
+            {
+                using var registered=JsonDocument.Parse(File.ReadAllText(Path.Combine(PersonRoot,"enable-person-active.log")));
+                Need(Read(registered.RootElement,"Status")=="ADAPTER_ENABLED" &&
+                    Read(registered.RootElement,"Operation")=="--enable-person-active" &&
+                    Read(registered.RootElement,"Database")==database &&
+                    registered.RootElement.GetProperty("NativeRangesVerifiedBeforeCommit").GetBoolean(),
+                    "official employee adapter registration evidence absent");
+            }
             var cs=Read(targetInfo,"ConnectionString");
-            var target=new SqlRuntimeInstallTarget(cs,Server,Database,DatabaseGuid);
+            var target=new SqlRuntimeInstallTarget(cs,server,database,databaseGuid);
             using(var verify=new SqlConnection(target.ConnectionString)){verify.Open();target.RequireIdentity(verify);}
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
             using var lease=Await(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(
-                cs,Deployment,Epoch,timeout.Token));
-            Need(lease.Nonce==Deployment && lease.Cursor.ProtocolEpoch==Epoch && !lease.Cursor.IsPartial,
+                cs,deployment,epoch,timeout.Token));
+            Need(lease.Nonce==deployment && lease.Cursor.ProtocolEpoch==epoch && !lease.Cursor.IsPartial,
                 "exact supplied PeopleA lease mismatch");
             var nonce=lease.Nonce;
             using var guard=SqlStrictMetaRevGuard.BeginOwned(cs,nonce);
@@ -221,9 +253,12 @@ internal static class RuntimeFinalQaPeopleMutationChecks
                 baseline.PhysicalPeople.Rows.Length==24 && baseline.PhysicalCars.Rows.Length==5 &&
                 RuntimeArchivedAttachmentMenuChecks.Journal(cs,nonce)==0,
                 "exact fresh native directory/journal unavailable");
-            CheckNative(baseline,baseline,true);
+            CheckNative(baseline,baseline,true,person);
+            if(person)Need(baseline.People.Count(p=>p.Active)==23 &&
+                SqlCarActiveCommand.PersonIdentity(baseline.People.Single(p=>p.Id==CarId))==PersonDigest,
+                "exact fresh employee native signature differs");
 
-            var profile=Path.Combine(Path.GetTempPath(),"gmc-finalqa-people-write-"+Guid.NewGuid().ToString("N"));
+            var profile=Path.Combine(person?PersonRoot:Path.GetTempPath(),"gmc-finalqa-people-write-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(profile);
             EstimateUiSettings.CheckProfileDirectory=profile;
             Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");
@@ -263,7 +298,7 @@ internal static class RuntimeFinalQaPeopleMutationChecks
             var cars=(DataGrid)view.FindName("CarsGrid");
             var people=(DataGrid)view.FindName("PeopleGrid");
             var inactive=(CheckBox)view.FindName("ShowInactive");
-            var toggle=(Button)view.FindName("CarActiveButton");
+            var toggle=(Button)view.FindName(person?"PersonActiveButton":"CarActiveButton");
             var basis=F<SqlCarActiveCommand.Snapshot>(view,"_scopedBasis");
             if(inactive.IsChecked!=true)
             {
@@ -280,54 +315,131 @@ internal static class RuntimeFinalQaPeopleMutationChecks
             {
                 var snapshot=F<SqlCarActiveCommand.Snapshot>(view,"_scopedBasis");
                 Need(Ready(view)&&ReferenceEquals(F<object>(view,"_scopedCarsSource"),F<List<PeopleCar>>(view,"_cars")) &&
-                    snapshot.Cursor.IsCompletedContinuationOf(expected.Cursor),
+                    ReferenceEquals(F<object>(view,"_scopedPeopleSource"),F<List<PeoplePerson>>(view,"_people")) &&
+                    (!person||snapshot.PersonActiveReady) && snapshot.Cursor.IsCompletedContinuationOf(expected.Cursor),
                     "actual PeopleA complete current owner unavailable");
                 Need(people.Items.OfType<PeoplePerson>().Select(p=>p with {Selected=false}).SequenceEqual(
                         expected.People.Select(p=>p with {Selected=false})) &&
                     cars.Items.OfType<PeopleCar>().Select(c=>c with {Selected=false}).SequenceEqual(
                         expected.Cars.Select(c=>c with {Selected=false})) &&
-                    cars.Items.OfType<PeopleCar>().Single(c=>c.Id==CarId).Active==active,
+                    (person?people.Items.OfType<PeoplePerson>().Single(p=>p.Id==CarId).Active:
+                        cars.Items.OfType<PeopleCar>().Single(c=>c.Id==CarId).Active)==active,
                     "actual PeopleA displayed rows differ");
                 return snapshot.Cursor;
             }
 
             var floor=CheckDisplay(baseline,true);
-            cars.SelectedItem=cars.Items.OfType<PeopleCar>().Single(c=>c.Id==CarId);
-            Need(cars.SelectedItems.Count==1 && cars.SelectedItem is PeopleCar {Id:CarId,Active:true} &&
-                toggle.IsEnabled,"actual exact current selected car toolbar unavailable");
+            var grid=person?people:cars;
+            object SelectCurrent(bool active)
+            {
+                object selected=person?people.Items.OfType<PeoplePerson>().Single(p=>p.Id==CarId):
+                    cars.Items.OfType<PeopleCar>().Single(c=>c.Id==CarId);
+                grid.SelectedItem=selected;
+                Need(grid.SelectedItems.Count==1 && ReferenceEquals(grid.SelectedItem,selected) &&
+                    (selected is PeoplePerson p?p.Active:((PeopleCar)selected).Active)==active &&
+                    toggle.IsEnabled,"actual exact current selected directory toolbar unavailable");
+                return selected;
+            }
+            SelectCurrent(true);
             using(var attempt=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             {
-                var bytes=Encoding.UTF8.GetBytes($"car={CarId} session={session:D} epoch={Epoch:D}");
+                var bytes=Encoding.UTF8.GetBytes($"person={person} id={CarId} database={database} guid={databaseGuid:D} session={session:D} epoch={epoch:D}");
                 attempt.Write(bytes);attempt.Flush(true);
             }
             attempted=true;
-            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,toggle));
-            var forward=Captured(view,true,session);
-            Console.WriteLine($"FINAL_QA_PEOPLE_MUTATION_SUBMITTED phase=forward id={CarId} operation={forward.OperationId:D} session={session:D}");
-            Program.PumpUntil(()=>Ready(view)&&History(view,true).Count==1&&History(view,false).Count==0,
-                "PeopleA actual car forward receipt");
-            SettleReceipt(view,true,forward,cs,nonce);
-            var changed=Native(cs,nonce,floor);
-            CheckNative(baseline,changed,false);
-            floor=CheckDisplay(changed,false);
-            Need(RuntimeArchivedAttachmentMenuChecks.Journal(cs,nonce)==1,"car forward expected one durable journal entry");
-            Console.WriteLine("FINAL_QA_PEOPLE_MUTATION_FORWARD actual_button=true one_raw_active_change=true own_receipt=true journal=1");
+            if(person)
+            {
+                // Model a retained old employee identity, not a live database edit.
+                // Execute the production typed adapter with this exact stale display
+                // witness; its dependency check must reject without active DML/journal.
+                var displayed=F<SqlCarActiveCommand.Snapshot>(view,"_scopedBasis");
+                var stale=displayed with {People=displayed.People.Select(p=>p.Id==CarId?
+                    p with{Note=p.Note+" QA stale witness"}:p).ToArray()};
+                var refused=SqlCarActiveCommand.Create(nonce,stale,[CarId],false,
+                    Guid.NewGuid(),Guid.NewGuid(),person:true);
+                Need(refused.Intent.Expectations.Any(x=>x.Target.Field==SqlCarActiveCommand.PersonIdentityField &&
+                    !x.Expected.MatchesNative(PersonDigest)),"stale identity was not represented");
+                var rejected=SqlWriteExecutor.ExecutePrepared(cs,SqlWriteExecutor.Prepare(refused.Intent,refused));
+                Need(rejected.State==SqlWriteExecutionState.Rejected &&
+                    rejected.ErrorType==nameof(SqlWriteDependencyException) &&
+                    SqlWriteReceipt.IsConfirmedNonApplication(refused.Intent.ClientSessionId,refused.Intent,rejected,journalOnly:false) &&
+                    RuntimeArchivedAttachmentMenuChecks.Journal(cs,nonce)==0,
+                    "stale employee identity was not authoritatively refused before any journal");
+                CheckNative(baseline,Native(cs,nonce,floor),true,true);
+                Need(History(view,true).Count==0&&History(view,false).Count==0,
+                    "foreign refused command entered WPF own history");
+                Console.WriteLine("FINAL_QA_PEOPLE_MUTATION_STALE native_typed_refusal=true journal=0 raw_unchanged=true");
+            }
 
-            // This is the exact receiver reached by scoped Ctrl+Z, without
-            // injecting external keyboard state or invoking a writer directly.
-            typeof(PeopleView).GetMethod("BeginUndoScopedCarActive",Members)!.Invoke(view,null);
-            var inverse=Captured(view,false,session);
-            Need(inverse.OperationId!=forward.OperationId && inverse.AtomicGroupId==forward.AtomicGroupId,
-                "own inverse reused operation or changed atomic group");
-            Console.WriteLine($"FINAL_QA_PEOPLE_MUTATION_SUBMITTED phase=undo operation={inverse.OperationId:D}");
-            Program.PumpUntil(()=>Ready(view)&&History(view,true).Count==0&&History(view,false).Count==1,
-                "PeopleA own car inverse receipt");
-            SettleReceipt(view,false,inverse,cs,nonce);
-            var restored=Native(cs,nonce,floor);
-            CheckNative(baseline,restored,true);
-            floor=CheckDisplay(restored,true);
-            Need(RuntimeArchivedAttachmentMenuChecks.Journal(cs,nonce)==2 &&
-                !File.Exists(guard.ReportPath),"car own inverse native journal or meta.rev guard differs");
+            var operations=new HashSet<Guid>();
+            int journal=0;
+            SqlWriteIntent Perform(string phase,bool before,int undoCount,int redoCount,
+                bool undoHistory,Action invoke,SqlWriteIntent? predecessor=null)
+            {
+                invoke();
+                var intent=Captured(view,before,undoHistory,session,epoch,person);
+                Need(operations.Add(intent.OperationId) &&
+                    (predecessor is null||intent.AtomicGroupId==predecessor.AtomicGroupId),
+                    "operation reused or inverse group changed");
+                Console.WriteLine($"FINAL_QA_PEOPLE_MUTATION_SUBMITTED phase={phase} id={CarId} operation={intent.OperationId:D}");
+                Program.PumpUntil(()=>Ready(view)&&History(view,true).Count==undoCount&&
+                    History(view,false).Count==redoCount,"actual directory "+phase+" receipt");
+                SettleReceipt(view,before,undoHistory,intent,cs,nonce,person);
+                var actual=Native(cs,nonce,floor);
+                CheckNative(baseline,actual,!before,person);
+                floor=CheckDisplay(actual,!before);
+                ++journal;
+                Need(RuntimeArchivedAttachmentMenuChecks.Journal(cs,nonce)==journal &&
+                    !File.Exists(guard.ReportPath),"exact durable directory journal or meta.rev guard differs");
+                Console.WriteLine($"FINAL_QA_PEOPLE_MUTATION_PHASE phase={phase} raw_active={!before} own_receipt=true journal={journal}");
+                return intent;
+            }
+
+            var forward=Perform("toolbar",true,1,0,true,
+                ()=>toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,toggle)));
+            // Exact Ctrl+Z/Y receivers without global keyboard modifier injection.
+            var inverse=Perform("undo",false,0,1,false,
+                ()=>typeof(PeopleView).GetMethod("BeginUndoScopedCarActive",Members)!.Invoke(view,null),forward);
+            if(person)
+            {
+                var redo=Perform("redo",true,1,0,true,
+                    ()=>typeof(PeopleView).GetMethod("BeginRedoScopedCarActive",Members)!.Invoke(view,null),inverse);
+                Perform("restore",false,0,1,false,
+                    ()=>typeof(PeopleView).GetMethod("BeginUndoScopedCarActive",Members)!.Invoke(view,null),redo);
+
+                // Reuse the production context menu event on the loaded/focused
+                // row (keyboard invocation of the same ПКМ menu, no global input).
+                ContextMenu? opened=null;bool watching=false;
+                EventManager.RegisterClassHandler(typeof(ContextMenu),ContextMenu.OpenedEvent,
+                    new RoutedEventHandler((sender,_)=>{
+                        if(watching&&sender is ContextMenu menu&&ReferenceEquals(menu.PlacementTarget,grid))opened=menu;
+                    }));
+                void MenuToggle(bool before)
+                {
+                    var item=SelectCurrent(before);shell.Activate();
+                    var column=grid.Columns.First(c=>c.Visibility==Visibility.Visible);
+                    grid.ScrollIntoView(item,column);grid.UpdateLayout();
+                    grid.CurrentCell=new DataGridCellInfo(item,column);
+                    Need(grid.Focus() && ReferenceEquals(ContextMenuTarget.KeyboardRow<PeoplePerson>(grid),item),
+                        "exact keyboard row focus for context menu unavailable");
+                    opened=null;watching=true;
+                    try
+                    {
+                        var args=(ContextMenuEventArgs)Activator.CreateInstance(typeof(ContextMenuEventArgs),Members,
+                            null,[grid,true,-1d,-1d],null)!;
+                        grid.RaiseEvent(args);Need(args.Handled,"actual employee context menu route not handled");
+                        Program.PumpUntil(()=>opened is {IsOpen:true},"actual employee row popup");
+                        var choices=opened!.Items.OfType<MenuItem>().ToArray();
+                        Need(choices.Length==2&&choices[0].IsEnabled==before&&choices[1].IsEnabled!=before,
+                            "employee context menu missing exact inactive/reactivate controls");
+                        var choose=choices[before?0:1];
+                        choose.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,choose));
+                    }
+                    finally{watching=false;if(opened is {IsOpen:true})opened.IsOpen=false;}
+                }
+                Perform("context-inactive",true,1,0,true,()=>MenuToggle(true));
+                Perform("context-active",false,2,0,true,()=>MenuToggle(false));
+            }
             terminal=true;
             var close=RuntimeArchivedAttachmentMenuChecks.Descendants<Button>(view)
                 .Single(b=>Equals(b.Content,"\u0417\u0430\u043a\u0440\u044b\u0442\u044c"));
@@ -336,10 +448,12 @@ internal static class RuntimeFinalQaPeopleMutationChecks
             Program.PumpUntil(()=>F<PeopleView?>(shell,"_peopleWorkspace") is null,
                 "PeopleA actual close");
             var final=Native(cs,nonce,floor);
-            CheckNative(baseline,final,true);
-            Need(RuntimeArchivedAttachmentMenuChecks.Journal(cs,nonce)==2 &&
+            CheckNative(baseline,final,true,person);
+            Need(RuntimeArchivedAttachmentMenuChecks.Journal(cs,nonce)==journal &&
                 !File.Exists(guard.ReportPath),"final native directory changed");
-            Console.WriteLine("FINAL_QA_PEOPLE_MUTATION_RESULT actual_menu=true selected_id=1 actual_toggle=true own_undo_receiver=true physical_ctrl_z=false durable_receipts=2 journal=0->1->2 all_raw_original_restored=true clean_close=true meta_rev=0 no_replay=true");
+            Console.WriteLine(person?
+                "FINAL_QA_PEOPLE_MUTATION_RESULT person=true actual_menu=true selected_id=1 actual_toolbar=true actual_row_context_menu=true physical_right_click=false own_undo_redo_receivers=true physical_ctrl_zy=false durable_receipts=6 journal=0->1->2->3->4->5->6 stale_identity_refused=true all_raw_original_restored=true clean_close=true meta_rev=0 no_replay=true":
+                "FINAL_QA_PEOPLE_MUTATION_RESULT actual_menu=true selected_id=1 actual_toggle=true own_undo_receiver=true physical_ctrl_z=false durable_receipts=2 journal=0->1->2 all_raw_original_restored=true clean_close=true meta_rev=0 no_replay=true");
             return 0;
         }
         catch(Exception ex)
