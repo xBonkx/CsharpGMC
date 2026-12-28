@@ -114,11 +114,11 @@ public static partial class SqlServerProcurement
             var name = target.Name;
             var basis = target.ResidualBasis ?? throw new InvalidDataException("Missing independent movement position evidence.");
             var insert = new SqlBatchCommand(
-                "INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user]) " +
+                "INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user],created_at) " +
                 "OUTPUT INSERTED.id,@position,@qty,@system,@object,@name_bytes,@parent,@stage_src,@out_of_kp,@position_qty_bytes," +
                 "CONVERT(varbinary(32),INSERTED.created_at) " +
                 "INTO #gmc_independent_movements(id,position_id,qty,system_id,object_id,name_bytes,parent_id,stage_src,out_of_kp,position_qty_bytes,created_bytes) " +
-                "VALUES (@position,@kind,@qty,@date,@doc,@note,@user)");
+                "VALUES (@position,@kind,@qty,@date,@doc,@note,@user,SYSDATETIME())");
             insert.Parameters.Add(new SqlParameter("@position", SqlDbType.BigInt) { Value = row.PositionId });
             insert.Parameters.Add(new SqlParameter("@kind", SqlDbType.NVarChar, 30) { Value = kind });
             insert.Parameters.Add(new SqlParameter("@qty", SqlDbType.Float) { Value = (double)row.Quantity });

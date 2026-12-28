@@ -287,6 +287,10 @@ public sealed class ProcurementWriteIntegrityTests
             Assert.DoesNotContain("BumpPositionRevision", core);
             Assert.DoesNotContain("tx.Commit()", core);
         }
+        Assert.Contains("INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user],created_at)", add);
+        Assert.Contains("VALUES (@position,@kind,@qty,@date,@doc,@note,@user,SYSDATETIME())", add);
+        Assert.Contains("CONVERT(varbinary(32),INSERTED.created_at)", add);
+        Assert.Contains("INTO #gmc_independent_movements", add);
         Assert.Contains("SqlDmlCount.Execute(update)", edit);
         Assert.Contains("SqlDmlCount.Execute(log)", edit);
         Assert.Contains("var actual = ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId)", edit);
