@@ -76,6 +76,21 @@ public static partial class SqlServerShipments
         },token);
     }
 
+    private static void RecordOwnedDraftMembershipEdit(SqlConnection conn,SqlTransaction tx,long shipmentId,long objectId,string details)
+    {
+        using(var log=new SqlCommand("""
+            INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,object_id)
+            VALUES (SYSDATETIME(),@user,N'shipment',@id,N'edit',@details,@obj);
+            """,conn,tx))
+        {
+            log.Parameters.Add("@user",SqlDbType.NVarChar,255).Value=ChangeLog.CurrentUser;
+            log.Parameters.Add("@id",SqlDbType.BigInt).Value=shipmentId;
+            log.Parameters.Add("@details",SqlDbType.NVarChar,128).Value=details;
+            log.Parameters.Add("@obj",SqlDbType.BigInt).Value=objectId;
+            if(SqlDmlCount.Execute(log)!=1)throw new DBConcurrencyException("Журнал ведомости не подтверждён.");
+        }
+    }
+
     internal sealed class OwnedShipmentRemoveRows : ISqlWriteAdapter
     {
         internal const string FixtureKind="fixture32_shipment_remove_rows";
@@ -157,18 +172,7 @@ public static partial class SqlServerShipments
                     batch.BatchCommands.Add(ShipmentRemoveLineCommand(original.Id,row.PositionId,objectId,row.LineId));
                 if(!ExecuteShipmentWriteBatch(batch))throw new DBConcurrencyException("Состав ведомости изменился.");
             }
-            using(var log=new SqlCommand("""
-                INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,object_id)
-                VALUES (SYSDATETIME(),@user,N'shipment',@id,N'edit',@details,@obj);
-                """,conn,tx))
-            {
-                log.Parameters.Add("@user",SqlDbType.NVarChar,255).Value=ChangeLog.CurrentUser;
-                log.Parameters.Add("@id",SqlDbType.BigInt).Value=original.Id;
-                log.Parameters.Add("@details",SqlDbType.NVarChar,128).Value=
-                    $"Убрано строк из черновика: {selected.Length}";
-                log.Parameters.Add("@obj",SqlDbType.BigInt).Value=objectId;
-                if(SqlDmlCount.Execute(log)!=1)throw new DBConcurrencyException("Журнал ведомости не подтверждён.");
-            }
+            RecordOwnedDraftMembershipEdit(conn,tx,original.Id,objectId,$"Убрано строк из черновика: {selected.Length}");
             var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
             SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
             // After the journal, not just DML counts: exact persisted surviving

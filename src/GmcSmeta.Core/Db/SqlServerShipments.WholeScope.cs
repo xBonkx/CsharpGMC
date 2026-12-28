@@ -376,23 +376,27 @@ public static partial class SqlServerShipments
 
     private static ShipmentRemovalWitness ReadShipmentRemovalWitness(SqlConnection conn, SqlTransaction tx,
         long shipmentId, long objectId, bool fixedList, IReadOnlySet<long>? removedPositions,
-        IReadOnlyList<ShipmentLineSnapshot>? displayedLines = null, string? scopedSql = null, bool retainWholeFixed = false)
+        IReadOnlyList<ShipmentLineSnapshot>? displayedLines = null, string? scopedSql = null, bool retainWholeFixed = false,
+        bool retainWholeDraft = false)
     {
         using var cmd = new SqlCommand(scopedSql ?? ShipmentRemovalSql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
         using var reader = cmd.ExecuteReader();
-        return CaptureShipmentRemovalWitness(reader, objectId, fixedList, removedPositions, displayedLines, retainWholeFixed);
+        return CaptureShipmentRemovalWitness(reader, objectId, fixedList, removedPositions, displayedLines, retainWholeFixed, retainWholeDraft);
     }
 
     // Null means Unfix: keep all lines, remove every movement and clear the
     // three fixation fields. A non-null set means remove precisely those rows.
-    // Only the explicit fixed-header route can retain every native row.
+    // The explicit fixed-header and draft-addition routes retain every original native row.
     internal static ShipmentRemovalWitness CaptureShipmentRemovalWitness(DbDataReader reader,
         long objectId, bool fixedList, IReadOnlySet<long>? removedPositions,
-        IReadOnlyList<ShipmentLineSnapshot>? displayedLines = null, bool retainWholeFixed = false)
+        IReadOnlyList<ShipmentLineSnapshot>? displayedLines = null, bool retainWholeFixed = false,
+        bool retainWholeDraft = false)
     {
-        if (removedPositions is null && !fixedList ||
-            (retainWholeFixed ? !fixedList || removedPositions is not { Count: 0 } : removedPositions is { Count: 0 }) ||
+        var retainWhole = retainWholeFixed || retainWholeDraft;
+        if (removedPositions is null && !fixedList || retainWholeFixed && retainWholeDraft ||
+            (retainWhole ? fixedList != retainWholeFixed || removedPositions is not { Count: 0 } || retainWholeDraft && displayedLines is null
+                : removedPositions is { Count: 0 }) ||
             reader.FieldCount != ShipmentHeaderCount || !reader.Read() ||
             SqlInteger.ReadInt64(reader, 0) != objectId || SqlFlag.Read(reader, 1) != fixedList)
             throw new DBConcurrencyException(RemovalMismatch);
@@ -428,7 +432,7 @@ public static partial class SqlServerShipments
                         reader.IsDBNull(3) ? null : reader.GetString(3), SqlInteger.ReadInt64(reader, 5),
                         SqlInteger.ReadInt64(reader, 4), reader.IsDBNull(7) ? null : reader.GetString(7));
                     if (native != displayedLines[compared++] ||
-                        ((retainWholeFixed || removedPositions?.Contains(positionId) == true) && native.Kind is not ("main" or "dop")))
+                        ((retainWhole || removedPositions?.Contains(positionId) == true) && native.Kind is not ("main" or "dop")))
                         throw new DBConcurrencyException(RemovalMismatch);
                 }
                 var removing = removedPositions is null ? movements : removedPositions.Contains(positionId);
