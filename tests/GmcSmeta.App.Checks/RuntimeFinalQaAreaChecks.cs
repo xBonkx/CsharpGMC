@@ -15,23 +15,24 @@ namespace GmcSmeta.App.Checks;
 // A1967: actual menu on a genuine, unlinked native KP in the supplied backup.
 // Only the official by-system opt-in is enabled on this private copy.
 // No source fixture writes, no fabricated groups, no manual replay.
-internal static class RuntimeFinalQaAreaChecks
+internal static partial class RuntimeFinalQaAreaChecks
 {
     internal const string Flag="GMC_INPUT_FINAL_QA_AREA_ONLY";
     private static bool ArithmeticRequested=>Environment.GetEnvironmentVariable(Flag)=="2";
-    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1"||ArithmeticRequested;
+    private static bool WholePartialRequested=>Environment.GetEnvironmentVariable(Flag)=="3";
+    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1"||ArithmeticRequested||WholePartialRequested;
     // The second selector is a separate, reviewed restore of the same backup,
     // with one exact arithmetic input seeded BEFORE installing the runtime.
     // It cannot retarget or replay the original exhausted Area C fixture.
-    private static string Database=>ArithmeticRequested?"GmcSmetaPilot_Test_Dot_AreaArithmetic_20261228B":"GmcSmetaPilot_Test_Dot_FinalQA_Area_20261227C";
-    private static string Deployment=>ArithmeticRequested?"96c3c5c325a1430e8e5eacf5601c1cca":"0940d7ebe1bb4521b4c309e9691680e5";
-    private static Guid DatabaseGuid=>Guid.Parse(ArithmeticRequested?"37a959ea-076d-4586-b464-c2500f65df92":"80048248-3b93-4035-a99b-21052aad348b");
-    private static Guid Epoch=>Guid.Parse(ArithmeticRequested?"748302e6-f7cd-4d46-bcfb-1eaf7931b74f":"b2364027-846d-4c0c-aee0-4db5c93db098");
+    private static string Database=>WholePartialRequested?"GmcSmetaPilot_Test_Dot_AreaWholePartial_20261228H":ArithmeticRequested?"GmcSmetaPilot_Test_Dot_AreaArithmetic_20261228B":"GmcSmetaPilot_Test_Dot_FinalQA_Area_20261227C";
+    private static string Deployment=>WholePartialRequested?"065f565b848a4d3aaee70418beadf77b":ArithmeticRequested?"96c3c5c325a1430e8e5eacf5601c1cca":"0940d7ebe1bb4521b4c309e9691680e5";
+    private static Guid DatabaseGuid=>Guid.Parse(WholePartialRequested?"9894bae3-e8e6-4b7e-bc60-9842bb6eae8e":ArithmeticRequested?"37a959ea-076d-4586-b464-c2500f65df92":"80048248-3b93-4035-a99b-21052aad348b");
+    private static Guid Epoch=>Guid.Parse(WholePartialRequested?"4c44fe56-6541-45d6-8cf8-764b60f1cd2b":ArithmeticRequested?"748302e6-f7cd-4d46-bcfb-1eaf7931b74f":"b2364027-846d-4c0c-aee0-4db5c93db098");
     private const string ArithmeticMap="""{"qty":"=5+5","purchase_price":"=700-14"}""";
     private const int Document=30072,ObjectId=1,Positions=47,Systems=20;
     private const string Collapse="Свернуть воздуховоды и изоляцию в м² — по системам",
         Expand="Развернуть м² обратно в строки";
-    private static string AttemptPath=>ArithmeticRequested?@"D:\GMC-S01-Dot-Cache-20261226\area-arith-db-20261228B\area-arithmetic-attempt.json":
+    private static string AttemptPath=>WholePartialRequested?@"D:\GMC-S01-Dot-Cache-20261226\area-whole-partial-db-20261228H\whole-partial-attempt.json":ArithmeticRequested?@"D:\GMC-S01-Dot-Cache-20261226\area-arith-db-20261228B\area-arithmetic-attempt.json":
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "GMC_S01_Dot_20261225","finalQAAreaC-attempt.json");
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
@@ -96,7 +97,7 @@ internal static class RuntimeFinalQaAreaChecks
         {
             var command=applied.Command.Adapter as SqlAreaBySystemCommand??throw new InvalidOperationException("actual area history adapter missing");
             var intent=applied.Command.Intent;
-            Need(command.Intent==intent&&command.FixtureNonce==nonce&&intent.ProtocolEpoch==Epoch&&!command.WholeContract&&
+            Need(command.Intent==intent&&command.FixtureNonce==nonce&&intent.ProtocolEpoch==Epoch&&command.WholeContract==WholePartialRequested&&
                 !command.RectangularOnly&&SqlWriteReceipt.IsConfirmed(intent.ClientSessionId,intent,applied.Result),
                 "actual own by-system confirmed history absent");
             using(var journal=new SqlCommand("""
@@ -116,7 +117,7 @@ internal static class RuntimeFinalQaAreaChecks
                 byte[]? generated=reader.IsDBNull(5)?null:(byte[])reader.GetValue(5);
                 Need((generated is null&&actual.GeneratedIdentity is null||
                     generated is not null&&actual.GeneratedIdentity is {} artifact&&generated.SequenceEqual(artifact))&&
-                    (!command.IsExpansion?generated is not null:generated is null)&&!reader.Read()&&!reader.NextResult(),
+                    (!command.IsExpansion||WholePartialRequested?generated is not null:generated is null)&&!reader.Read()&&!reader.NextResult(),
                     "exact generated collapse/inverse identity slot differs");
             }
             var hydrated=command.AttachCommittedIds(conn,tx,applied.Result,default);
@@ -161,6 +162,7 @@ internal static class RuntimeFinalQaAreaChecks
     {
         RequireTarget(new SqlConnectionStringBuilder(cs).InitialCatalog,Guid.Parse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID")!),
             Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")!,Guid.Parse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH")!),document);
+        if(WholePartialRequested)return RunWholePartial(page,cs,nonce);
         var main=Window.GetWindow(page) as MainWindow??throw new InvalidOperationException("actual main missing");
         object? M(string name)=>F(page,name);
         var session=(Guid)M("_scopedSession")!;
