@@ -21,13 +21,23 @@ namespace GmcSmeta.App.Checks;
 internal static class RuntimeFinalQaDelChecks
 {
     internal const string Flag="GMC_INPUT_FINAL_QA_STRUCTURAL_DEL_ONLY";
-    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1";
-    private const string Database="GmcSmetaPilot_Test_Dot_FinalQA_StructuralDel_20261227B",Deployment="5510abc77e8d4384aa7897ee91a858d0";
-    private static readonly Guid DatabaseGuid=Guid.Parse("5223671a-a940-4d52-8db1-11cf19b6b5b7"), Epoch=Guid.Parse("ebc2372f-9938-4a0c-b841-0695513d088e");
-    private const int Document=30073,ObjectId=10020,CompanyId=2,SystemId=42968,Positions=12;
-    private static readonly long[] Targets=[71178,71174];
-    private const long Retained=71176;
-    private static string AttemptPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag) is "1" or "2";
+    // O retains a naturally occurring ordinary root/direct child and its original
+    // procurement row, amid other untouched legacy area families in a larger KP.
+    private static readonly bool Family=Environment.GetEnvironmentVariable(Flag)=="2";
+    private static string Database=>Family?"GmcSmetaPilot_Test_Dot_PositionFamilyDelete_20261228O":"GmcSmetaPilot_Test_Dot_FinalQA_StructuralDel_20261227B";
+    private static string Deployment=>Family?"ab6479970c854fef8de25a8d9d32c7f0":"5510abc77e8d4384aa7897ee91a858d0";
+    private static Guid DatabaseGuid=>Guid.Parse(Family?"1b9055fc-90f1-4d86-b3e5-f996acd44bd8":"5223671a-a940-4d52-8db1-11cf19b6b5b7");
+    private static Guid Epoch=>Guid.Parse(Family?"e0f65fd5-e377-4cf1-a30e-60cd79767e7c":"ebc2372f-9938-4a0c-b841-0695513d088e");
+    private static int Document=>Family?41:30073;
+    private static int ObjectId=>Family?2:10020;
+    private const int CompanyId=2;
+    private static int SystemId=>Family?1730:42968;
+    private static int Positions=>Family?728:12;
+    private static readonly long[] Targets=Family?[20188,20189]:[71178,71174];
+    private static long Retained=>Family?17976:71176;
+    private const long FamilyProcurement=2669;
+    private static string AttemptPath=>Family?@"D:\GMC-S01-Dot-Cache-20261226\position-family-delete-db-20261228O\family-delete-attempt.json":Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "GMC_S01_Dot_20261225","finalQAStructuralDelB-attempt.json");
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static object? F(object? instance,string field)=>instance?.GetType().GetField(field,Members)?.GetValue(instance)??
@@ -119,7 +129,7 @@ internal static class RuntimeFinalQaDelChecks
             using var r=cmd.ExecuteReader();
             while(r.Read())
                 Need(r.GetGuid(6)==session&&journal.TryAdd(r.GetGuid(0),new((byte[])r.GetValue(1),r.GetInt32(2),r.GetByte(3),
-                    r.IsDBNull(4)?null:(byte[])r.GetValue(4),r.IsDBNull(5)?null:(byte[])r.GetValue(5)))&&journal.Count<=4,
+                    r.IsDBNull(4)?null:(byte[])r.GetValue(4),r.IsDBNull(5)?null:(byte[])r.GetValue(5)))&&journal.Count<=(Family?6:4),
                     "foreign or ambiguous journal");
             Need(r.NextResult()&&r.Read(),"missing raw independent counts");
             var counts=Enumerable.Range(0,r.FieldCount).Select(r.GetInt64).ToArray();
@@ -138,16 +148,25 @@ internal static class RuntimeFinalQaDelChecks
             var a=before.Snapshot.Rows(table);var b=after.Snapshot.Rows(table);
             if(table=="positions"&&deleted)
             {
-                var wanted=a.Where(row=>!Targets.Contains(Id(row))).OrderBy(row=>Num(row,"order")).ThenBy(Id).ToArray();
+                var wanted=a.Where(row=>!Targets.Contains(Id(row))).ToArray();
                 var got=b.ToDictionary(Id);
                 if(wanted.Length!=got.Count)return false;
-                for(int i=0;i<wanted.Length;i++)
+                // Only the touched system is compacted; retain the exact raw
+                // order of every unrelated section, including old area rows.
+                var packed=wanted.Where(row=>Num(row,"system_id")==SystemId).OrderBy(row=>Num(row,"order")).ThenBy(Id)
+                    .Select((row,index)=>(Id:Id(row),Order:index)).ToDictionary(p=>p.Id,p=>p.Order);
+                foreach(var row in wanted)
                 {
-                    var row=wanted[i];
                     if(!got.TryGetValue(Id(row),out var actual)||actual.Count!=row.Count||
                         !row.All(pair=>actual.TryGetValue(pair.Key,out var value)&&
-                           (pair.Key=="order"?SameScalar(i,value):SameScalar(pair.Value,value))))return false;
+                           (pair.Key=="order"&&packed.TryGetValue(Id(row),out var order)?SameScalar(order,value):SameScalar(pair.Value,value))))return false;
                 }
+            }
+            else if(table=="procurement"&&deleted&&Family)
+            {
+                var wanted=a.Where(row=>Id(row)!=FamilyProcurement).ToArray();var got=b.ToDictionary(Id);
+                if(wanted.Length!=got.Count||wanted.Any(row=>!got.TryGetValue(Id(row),out var actual)||actual.Count!=row.Count||
+                    !row.All(pair=>actual.TryGetValue(pair.Key,out var value)&&SameScalar(pair.Value,value))))return false;
             }
             else
             {
@@ -200,29 +219,38 @@ internal static class RuntimeFinalQaDelChecks
         var baseline=Read(cs,nonce,session);
         var rows=baseline.Raw.Snapshot.Rows("positions").ToDictionary(Id);
         var header=baseline.Raw.Snapshot.Rows("contract").Single();
-        var system=baseline.Raw.Snapshot.Rows("systems").Single();
-        Need(session!=Guid.Empty&&baseline.Journal.Count==0&&baseline.Counts[0]==53&&baseline.Counts.Skip(9).All(x=>x==0)&&
-            rows.Count==Positions&&Id(system)==SystemId&&Num(system,"contract_id")==Document&&Num(system,"order")==0&&
-            system["parent_id"] is null&&system["stage_sys_src"] is null&&
+        var systems=baseline.Raw.Snapshot.Rows("systems");var system=systems.Single(row=>Id(row)==SystemId);
+        var procurement=baseline.Raw.Snapshot.Rows("procurement");
+        Need(session!=Guid.Empty&&baseline.Journal.Count==0&&baseline.Counts[0]==53&&baseline.Counts.Skip(10).All(x=>x==0)&&
+            baseline.Counts[9]==(Family?728:0)&&rows.Count==Positions&&systems.Count==(Family?40:1)&&
+            Num(system,"contract_id")==Document&&Num(system,"order")== (Family?140:0)&&system["parent_id"] is null&&system["stage_sys_src"] is null&&
             Id(header)==Document&&Num(header,"object_id")==ObjectId&&Num(header,"company_id")==CompanyId&&
             header["kind"] is "kp"&&header["form"] is ""&&!SqlFlag.Require(header["locked"])&&header["stage_of"] is null&&
-            header["agreement_id"] is null&&header["base_contract_id"] is null&&header["m2_mode"] is ""&&
-            rows.Values.All(row=>Num(row,"system_id")==SystemId&&row["parent_id"] is null&&row["stage_src"] is null&&
-               row["formulas"] is (null or "" or "{}")&&row["extra_json"] is (null or "" or "{}"))&&
-            Num(rows[Targets[0]],"order")==0&&Num(rows[Retained],"order")==1&&Num(rows[Targets[1]],"order")==2&&
-            baseline.Raw.Snapshot.Rows("procurement").Count==0&&History().Length==0&&History(false).Length==0,
-            "exact genuine ordinary noncontiguous source/retained peer differs");
+            header["agreement_id"] is null&&header["base_contract_id"] is null&&header["m2_mode"] is ""&&History().Length==0&&History(false).Length==0,
+            "exact genuine ordinary document owner differs");
+        bool Clean(Dictionary<string,object?> row)=>Num(row,"system_id")==SystemId&&row["stage_src"] is null&&
+            row["formulas"] is (null or "" or "{}")&&row["extra_json"] is (null or "" or "{}");
+        Need(Family?
+            Targets.All(id=>Clean(rows[id]))&&rows[Targets[0]]["parent_id"] is null&&Num(rows[Targets[1]],"parent_id")==Targets[0]&&
+            rows.Values.Where(row=>row["parent_id"] is not null&&Num(row,"parent_id")==Targets[0]).Select(Id).SequenceEqual([Targets[1]])&&
+            Num(rows[Targets[0]],"order")==4&&Num(rows[Targets[1]],"order")==5&&Num(rows[Retained],"order")==1&&
+            procurement.Count==334&&procurement.Where(row=>Targets.Contains(Num(row,"position_id"))).Select(Id).SequenceEqual([FamilyProcurement])&&
+            Num(procurement.Single(row=>Id(row)==FamilyProcurement),"position_id")==Targets[0]:
+            rows.Values.All(row=>Clean(row)&&row["parent_id"] is null)&&Num(rows[Targets[0]],"order")==0&&
+            Num(rows[Retained],"order")==1&&Num(rows[Targets[1]],"order")==2&&procurement.Count==0,
+            "exact native root/direct child/procurement or prior simple-root source differs");
         var tree=M("_scopedEstimateIdentity") as SqlEstimateIdentityOriginal;
-        Need(tree is not null&&tree.Nonce==nonce&&tree.Owner is {ContractId:Document,ObjectId:ObjectId,CompanyId:CompanyId,
+        Need(tree is not null&&tree.Nonce==nonce&&tree.Owner is {CompanyId:CompanyId,
              Kind:"kp",Form:"",Locked:false,StageOf:null,AgreementId:null,BaseContractId:null,AnnexNumber:""}&&
-             tree.Owner.ProtocolEpoch==Epoch&&tree.Rows.Count==Positions&&rows.All(pair=>tree.Rows.TryGetValue(pair.Key,out var member)&&
-             member.System==SystemId&&member.Parent is null&&member.Name.MatchesNative(pair.Value["name"])&&
+             tree.Owner.ContractId==Document&&tree.Owner.ObjectId==ObjectId&&tree.Owner.ProtocolEpoch==Epoch&&tree.Rows.Count==Positions&&rows.All(pair=>tree.Rows.TryGetValue(pair.Key,out var member)&&
+             member.System==Num(pair.Value,"system_id")&&member.Parent==(pair.Value["parent_id"] is null?(long?)null:Num(pair.Value,"parent_id"))&&member.Name.MatchesNative(pair.Value["name"])&&
              member.Quantity.MatchesNative(pair.Value["qty"])&&member.Formulas.MatchesNative(pair.Value["formulas"])),
              "exact mounted native identity witness absent");
-        EditableEstimateRow[] SelectedRows()=>Targets.Select(id=>grid.Items.OfType<EditableEstimateRow>().Single(r=>!r.IsSystem&&r.Id==id)).ToArray();
+        long[] selectedIds=Family?[Targets[0]]:Targets;
+        EditableEstimateRow[] SelectedRows()=>selectedIds.Select(id=>grid.Items.OfType<EditableEstimateRow>().Single(r=>!r.IsSystem&&r.Id==id)).ToArray();
         bool Visible(long id)=>grid.Items.OfType<EditableEstimateRow>().Any(r=>!r.IsSystem&&r.Id==id);
         string DisplayName(EditableEstimateRow row)=>string.IsNullOrWhiteSpace(row.Source.Name)?"(без названия)":row.Source.Name.Trim();
-        var names=SelectedRows().OrderBy(row=>row.Source.SortKey).Select(DisplayName).ToArray();
+        string[] Names()=>SelectedRows().OrderBy(row=>row.Source.SortKey).Select(DisplayName).ToArray();
         void InvokeActualSelection()
         {
             var selected=SelectedRows();var pivot=selected[0];
@@ -233,8 +261,8 @@ internal static class RuntimeFinalQaDelChecks
             cell.Focus();Keyboard.Focus(cell);
             foreach(var other in selected.Skip(1))grid.SelectedItems.Add(other);
             var target=ContextMenuTarget.KeyboardCell(grid);
-            Need(target.IsValid&&ReferenceEquals(target.Item,pivot)&&grid.SelectedItems.Count==Targets.Length&&
-                grid.SelectedItems.OfType<EditableEstimateRow>().Select(r=>(long)r.Id).ToHashSet().SetEquals(Targets)&&
+            Need(target.IsValid&&ReferenceEquals(target.Item,pivot)&&grid.SelectedItems.Count==selectedIds.Length&&
+                grid.SelectedItems.OfType<EditableEstimateRow>().Select(r=>(long)r.Id).ToHashSet().SetEquals(selectedIds)&&
                 ReferenceEquals(grid.SelectedItem,pivot)&&!GridEditInteraction.HasPendingEdit(grid)&&Keyboard.Modifiers==ModifierKeys.None,
                 "actual keyboard selection differs");
         }
@@ -257,7 +285,8 @@ internal static class RuntimeFinalQaDelChecks
         Image Frame(int count,bool deleted)
         {
             var actual=Read(cs,nonce,session);
-            Need(actual.Journal.Count==count&&actual.Kinds.SetEquals(baseline.Kinds)&&actual.Counts.SequenceEqual(baseline.Counts)&&
+            var counts=baseline.Counts.ToArray();if(Family&&deleted){counts[5]--;counts[9]-=Targets.Length;}
+            Need(actual.Journal.Count==count&&actual.Kinds.SetEquals(baseline.Kinds)&&actual.Counts.SequenceEqual(counts)&&
                 SameRaw(baseline.Raw,actual.Raw,deleted)&&M("_scopedCursor") is SqlWriteFeedCursor cursor&&
                 cursor.IsSameCompletedCheckpoint(actual.Cursor)&&M("_estimate") is EstimateDocument shown&&
                 shown.ContractId==Document&&shown.Totals==actual.Dto.Totals&&shown.Rows.Count==actual.Dto.Rows.Count,
@@ -267,7 +296,7 @@ internal static class RuntimeFinalQaDelChecks
                 "actual visible row DTO values/order/identity differ");
             var native=actual.Raw.Snapshot.Rows("positions").Select(Id).ToHashSet();
             var mounted=grid.Items.OfType<EditableEstimateRow>().Where(row=>!row.IsSystem).Select(row=>(long)row.Id).ToHashSet();
-            Need(native.SetEquals(mounted)&&native.Count==Positions-(deleted?Targets.Length:0)&&Visible(Retained)&&
+            Need((Family?mounted.IsSubsetOf(native):native.SetEquals(mounted))&&native.Count==Positions-(deleted?Targets.Length:0)&&Visible(Retained)&&
                 Targets.All(id=>Visible(id)==!deleted),"actual grid physical membership/retained peer differs");
             Console.WriteLine($"FINAL_QA_DEL_FRAME journal={count} deleted={deleted} physical={native.Count} native_raw_cells={rows.Values.Sum(r=>r.Count)} "+
                 $"retained={Retained} totals_exact=true");
@@ -306,8 +335,15 @@ internal static class RuntimeFinalQaDelChecks
                 {
                     var cancel=Named<Button>(modal,"CancelButton");var delete=Named<Button>(modal,"DeleteButton");
                     var shown=Named<ItemsControl>(modal,"NamesList").Items.Cast<object>().Select(x=>x as string).ToArray();
-                    Need(shown.SequenceEqual(names)&&cancel is {IsDefault:true,IsCancel:true,IsEnabled:true,IsVisible:true}&&
+                    Need(shown.SequenceEqual(Names())&&cancel is {IsDefault:true,IsCancel:true,IsEnabled:true,IsVisible:true}&&
                         !delete.IsDefault&&delete.IsEnabled&&delete.IsVisible,"wrong exact owned native confirmation");
+                    if(Family)
+                    {
+                        var expected=selectedIds.Length==1?"Дополнительно будут удалены комплектующие: 1.":"Удаление затронет только выбранные позиции.";
+                        // Compare the actual explicit count/selection semantics rather
+                        // than permitting removal of an unshown extra physical row.
+                        Need(Named<TextBlock>(modal,"ComponentsNote").Text==expected,"wrong implicit component warning or explicit child double-counted");
+                    }
                     modalMs=sw.Elapsed.TotalMilliseconds;answered=true;
                     CostTabToolbarChecks.Click(confirm?delete:cancel);answerMs=sw.Elapsed.TotalMilliseconds;
                 }
@@ -373,8 +409,17 @@ internal static class RuntimeFinalQaDelChecks
             Console.WriteLine($"FINAL_QA_DEL_INVERSE undo={ownUndo} settled_ms={sw.Elapsed.TotalMilliseconds:F2}");
         }
         Inverse(true,2);Inverse(false,3);Inverse(true,4);
+        if(Family)
+        {
+            // Select the root and its already included child explicitly. A second
+            // real Del must neither duplicate nor omit any physical/procurement ID.
+            selectedIds=Targets;Gesture(false);Frame(4,false);
+            Gesture(true);Terminal(true,5,true);Inverse(true,6);
+            Need(operations.Count==6,"wrong six distinct root/family history receipts");
+            Console.WriteLine("FINAL_QA_FAMILY_DELETE_RESULT root_only=true explicit_child_dedup=true procurement_restored=true journal=6");
+        }
         Console.WriteLine($"FINAL_QA_DEL_RESULT actual_cancel=true actual_routed_del=true actual_undo=true actual_redo=true final_undo=true "+
-            $"doc={Document} system={SystemId} targets={string.Join(",",Targets)} retained={Retained} journal=4 distinct={operations.Count} all_raw_restored=true "+
+            $"doc={Document} system={SystemId} targets={string.Join(",",Targets)} retained={Retained} journal={operations.Count} distinct={operations.Count} all_raw_restored=true "+
             $"original_cells={rows.Values.Sum(r=>r.Count)} final_rows={Positions}");
         return 0;
     }
