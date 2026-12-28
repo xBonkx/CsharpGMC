@@ -280,7 +280,12 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                         old is {ParentId:null,ParentName:"",HasChildren:false,AreaMember:false,HasDependencies:false,HasSignedAct:false,IsImported:true,SourceRow:3}&&old.SystemId==retainedSystem&&old.SectionPath==retainedSection&&old.ExtraJson==retainedExtra&&
                         old.Name==retainedName&&old.Unit==retainedUnit&&old.Number==incoming.Number&&old.Quantity==2m&&old.Price==8m&&old.PurchasePrice==3m&&old.WorkPrice==incoming.WorkPrice&&old.Note=="qa-a1017-original"&&old.Formulas is "" or "{}",
                         "actual unchanged literal row/native provenance differs: kind="+retained.Kind+" action="+retained.Action);
-                    var added=diffs.Where(x=>x.Existing is null).OrderBy(x=>x.Source!.Ordinal).ToArray();Need(added.Length==appendedCount&&added.All(x=>x is {Kind:ExcelExistingChangeKind.Added,Action:ExcelExistingAction.Skip,SafeToApply:false,ScopedApplyAllowed:false})&&added.Select(x=>x.Source!).SequenceEqual(rows.Skip(1)),"actual independently new section physical rows/parents differ");
+                    var added=diffs.Where(x=>x.Existing is null).OrderBy(x=>x.Source!.Ordinal).ToArray();
+                    // Only a prepared successful atomic packet publishes these new rows as Added.
+                    // Refusal retains the original Conflict rows, including both direct children.
+                    var expectedKind=ambiguous?ExcelExistingChangeKind.Conflict:ExcelExistingChangeKind.Added;
+                    Need(added.Length==appendedCount&&added.All(x=>x.Kind==expectedKind&&x is {Action:ExcelExistingAction.Skip,SafeToApply:false,ScopedApplyAllowed:false})&&
+                        added.Select(x=>x.Source!).SequenceEqual(rows.Skip(1)),"actual independently new section physical rows/parents differ: "+string.Join(",",added.Select(x=>$"{x.Source!.SourceRow}:{x.Kind}/{x.Action}/{x.SafeToApply}/{x.ScopedApplyAllowed}")));
                     if(ambiguous)
                     {
                         const string reason="В Excel одному новому ключу справочника соответствуют разные наименования или единицы.";
