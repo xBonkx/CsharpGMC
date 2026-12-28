@@ -25,7 +25,7 @@ namespace GmcSmeta.App.Checks;
 // export from the user's normal folders. No product hooks or writer calls.
 internal static class RuntimeOwnedOrderIssueChecks
 {
-    private const string FixtureRoot=@"D:\GMC-S01-Dot-Cache-20261226\order-issue-ui-fixture-2812k";
+    private const string FixtureRoot=@"D:\GMC-S01-Dot-Cache-20261226\order-issue-ui-fixture-2812l";
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static void Need(bool condition,string why)
     {if(!condition)throw new InvalidOperationException("S01 OWNED ORDER UI: "+why);}
@@ -206,15 +206,18 @@ internal static class RuntimeOwnedOrderIssueChecks
                 Program.PumpUntil(()=>
                 {
                     bool issuing=Member(owned,"_issuing") is true,pending=Member(owned,"_pendingScopedOrder") is not null;
-                    int count=Current().History.Count;bool enabled=make.IsEnabled;
-                    var state=$"issuing={issuing} pending={pending} history={count}/{before.History.Count+1} make_enabled={enabled} status={Named<TextBlock>(owned,"StatusInfo").Text}";
+                    var current=Current();int count=current.History.Count;bool enabled=make.IsEnabled;
+                    bool currentPerson=personBox.SelectedItem is PeoplePerson selectedPerson&&current.People.Any(p=>ReferenceEquals(p,selectedPerson));
+                    bool currentSource=ReferenceEquals(personBox.ItemsSource,Member(owned,"_people"));
+                    var state=$"issuing={issuing} pending={pending} history={count}/{before.History.Count+1} make_enabled={enabled} person_current_ref={currentPerson} source_current={currentSource} checked_templates={choices.Count(c=>c.Checked)} status={Named<TextBlock>(owned,"StatusInfo").Text}";
                     if(state!=Volatile.Read(ref lastUi)){Volatile.Write(ref lastUi,state);Console.WriteLine("OWNED_ORDER_UI_GATE "+state);Console.Out.Flush();}
                     return !issuing&&!pending&&count==before.History.Count+1&&enabled;
                 },"actual Make + SQL readback");
                 Mark("await_private_preferences");
                 Program.PumpUntil(()=>PreferencesMatch(selected),"confirmed private template preferences");
                 Mark("ui_readback_and_preferences_confirmed");
-                var after=Current();var row=after.History[0];var snapshot=JsonSerializer.Deserialize<OrderSnapshot>(row.Data)??throw new InvalidDataException("Missing native order payload");
+                var after=Current();Need(ReferenceEquals(personBox.SelectedItem,after.People.Single(p=>p.Id==personId)),"confirmed native employee reference not rebound");
+                var row=after.History[0];var snapshot=JsonSerializer.Deserialize<OrderSnapshot>(row.Data)??throw new InvalidDataException("Missing native order payload");
                 Need(ops.Add(snapshot.OperationId)&&row.ObjectId==1&&row.Kind=="order"&&row.File==folder&&after.History.Skip(1).SequenceEqual(before.History)&&
                     history.Items.Cast<object>().Select(item=>(AccessHistory)Member(item,"History")!).SequenceEqual(after.History),"actual/native history identity or previous order changed");
                 var expected=new OrderSnapshot(person.Id,person.Fio,expectedFiles,number,snapshot.OperationId){DocumentId=1,AgreementId=1,AgreementCompanyId=1,ContractReference=contract};

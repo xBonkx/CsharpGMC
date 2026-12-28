@@ -144,6 +144,11 @@ public partial class OrdersWindow
 
     private void BindScopedPeople(IReadOnlyList<PeoplePerson> people, long? selectedId, bool chooseDefault)
     {
+        // WPF can retain the old selected object when the refreshed record
+        // compares equal by value. Detach first; the strict current-reference
+        // admission below must see the actual record in the new native basis.
+        PersonBox.SelectedItem = null;
+        PersonBox.ItemsSource = null;
         _people = people.ToList();
         PersonBox.ItemsSource = _people;
         PersonBox.SelectedItem = _people.FirstOrDefault(p => p.Id == selectedId && p.Active) ??

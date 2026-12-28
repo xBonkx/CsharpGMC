@@ -36,7 +36,7 @@ internal static class SqlOrderIssueLiveChecks
             inn_kpp nvarchar(64) NOT NULL DEFAULT N'';
         """;
 
-    internal const string UiFixtureRoot=@"D:\GMC-S01-Dot-Cache-20261226\order-issue-ui-fixture-2812k";
+    internal const string UiFixtureRoot=@"D:\GMC-S01-Dot-Cache-20261226\order-issue-ui-fixture-2812l";
     internal static int Run(bool prepareUi=false)
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;

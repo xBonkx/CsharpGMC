@@ -272,17 +272,26 @@ internal static class S01OrderIssueDocumentChecks
             Call("BindScopedSite", changedSite, false);
             Check(contractBox.Text.Contains("Н-22", StringComparison.Ordinal) && siteBox.Text == "Новый объект", "changed_legal_owner_and_site_defaults_refresh");
             Call("BindScopedSite", site, false);
+            // Real WPF ComboBox may retain the prior reference when a fresh
+            // SQL row has exactly the same record values. After a successful
+            // issue the selected responsible must still be the current row.
+            var equalCurrent = person with { };
+            Check(equalCurrent.Equals(person) && !ReferenceEquals(equalCurrent,person), "equal_value_distinct_current_person");
+            Set("_scopedBasis", Basis(2, equalCurrent, another));
+            Call("BindScopedPeople", new[] { equalCurrent, another }, person.Id, false);
+            Check(ReferenceEquals(personBox.SelectedItem,equalCurrent) && make.IsEnabled,
+                "confirmed_equal_value_person_rebind_uses_new_reference_and_enables_issue");
             var current = person with { FioGen = "Новый склонённый текст" };
-            Set("_scopedBasis", Basis(2, current, another));
+            Set("_scopedBasis", Basis(3, current, another));
             Call("BindScopedPeople", new[] { current, another }, person.Id, false);
             Check(ReferenceEquals(personBox.SelectedItem, current) && make.IsEnabled &&
                 preview.Text.Contains(current.FioGen, StringComparison.Ordinal), "confirmed_readback_uses_current_person_record");
-            Set("_scopedBasis", Basis(3, another));
+            Set("_scopedBasis", Basis(4, another));
             Call("BindScopedPeople", (object)new[] { another }, person.Id, false);
             Check(personBox.SelectedItem is null && !make.IsEnabled, "removed_person_never_substituted_automatically");
             personBox.SelectedItem = another;
             Check(make.IsEnabled, "explicit_current_person_selection_restores_issue");
-            Set("_scopedBasis", Basis(4, another with { Post = "Изменённая должность" }));
+            Set("_scopedBasis", Basis(5, another with { Post = "Изменённая должность" }));
             Call("UpdateScopedControls");
             Check(!make.IsEnabled, "same_id_stale_person_cannot_issue_again");
         }
