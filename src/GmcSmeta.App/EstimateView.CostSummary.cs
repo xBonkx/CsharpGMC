@@ -1752,7 +1752,8 @@ public partial class EstimateView
                 {
                     var rec=ToRec(post);
                     rec.OrdinarySaleCents=SummaryDisplayRawCents(edit.Data,id,post,[warm.First.Command,prepared],out var rawRequired);
-                    var joint=SummaryRowFromRec(rec,SummaryMissingSelected(),edit.Row.IsOdd,edit.Row.IsIndented);
+                    var joint=SummaryRowFromRec(rec,SummaryMoneyDisplay.ActiveMarkKinds(_summaryMissingOn,SummaryMissingSelected()),
+                        edit.Row.IsOdd,edit.Row.IsIndented);
                     var completion=WithSummaryAggregate(BeginCostTabIdentityPreview(edit.Row,"qty",joint.QtyText,
                         rawRequired && rec.OrdinarySaleCents is null?null:new(()=>joint)),
                         prepared,money,deferRefresh:true);

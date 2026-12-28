@@ -19,7 +19,15 @@ internal static class SummarySingleWorkDisplayChecks
         IReadOnlyDictionary<long,CostSummaryRow> rows=new Dictionary<long,CostSummaryRow>{{1,post}};
         var row=new EstimateView.SummaryRow{PositionId=1,SystemId=3,MemberIds=[1],Name="leaf",Unit="pc"};
         var marks=new HashSet<string>{"nowcost","nowsell"};
-        var display=EstimateView.FullSummaryMoneyLabel(row,post,marks,5.35m);
+        var display=EstimateView.FullSummaryMoneyLabel(row,post,SummaryMoneyDisplay.ActiveMarkKinds(true,marks),5.35m);
+        var ordinary=EstimateView.FullSummaryMoneyLabel(row,post,SummaryMoneyDisplay.ActiveMarkKinds(false,marks),5.35m);
+        Need(display.WorkSellText=="\u2014"&&display.WorkSellMark&&
+            ordinary.WorkSellText==""&&!ordinary.WorkSellMark&&
+            ordinary.WorkCostText==display.WorkCostText&&ordinary.WorkCostRaw==display.WorkCostRaw&&
+            ordinary.WorkSellRaw==display.WorkSellRaw&&ordinary.WCostText==display.WCostText&&
+            ordinary.WSellText==display.WSellText&&ordinary.TotalCostText==display.TotalCostText&&
+            ordinary.TotalSellText==display.TotalSellText&&ordinary.MSellText==display.MSellText,
+            "inactive missing menu painted a NULL sibling, or changed financial amounts");
         var scalarOwner=new EstimateRow(RowKind.Position,1,1,1,false,"1","leaf","pc",2m,2.675m,5.35m,null,false,""){SystemId=3};
         var cursor=new SqlWriteFeedCursor(Guid.NewGuid(),7,1,1);
         var identity=ScopedEnterHarness.Number(cursor,12,1,scalarOwner,"work_price",null).Identity;

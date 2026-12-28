@@ -40,6 +40,28 @@ public sealed class SummaryMoneyDisplayTests
     }
 
     [Theory]
+    [InlineData(false, "")]
+    [InlineData(true, "\u2014")]
+    public void MissingMenuMarksActivateOnlyInTheMissingView(bool active,string expected)
+    {
+        var selected=new HashSet<string>{"nowcost"};
+        var marks=SummaryMoneyDisplay.ActiveMarkKinds(active,selected);
+        selected.Add("nowsell");
+        var missing=SummaryMoneyDisplay.Unit(null,false,false,markMissing:marks.Contains("nowcost"));
+        Assert.Equal(expected,missing.Text);
+        Assert.Equal(active,missing.Marked);
+        Assert.Equal("",missing.Raw);
+        Assert.False(marks.Contains("nowsell")); // captured, not borrowed menu
+        Assert.Equal("",SummaryMoneyDisplay.Unit(null,false,false,markMissing:marks.Contains("nowsell")).Text);
+        var zero=SummaryMoneyDisplay.Unit(0m,false,false,markMissing:marks.Contains("nowcost"));
+        var actual=SummaryMoneyDisplay.Unit(1.25m,false,false,markMissing:marks.Contains("nowcost"));
+        Assert.Equal(GmcSmeta.Core.Money.Format(0m),zero.Text);
+        Assert.Equal(GmcSmeta.Core.Money.Format(1.25m),actual.Text);
+        Assert.False(zero.Marked);Assert.False(actual.Marked);
+        Assert.True(SummaryMoneyDisplay.Unit(null,false,false,forceMissing:true).Marked);
+    }
+
+    [Theory]
     [InlineData(null, false, false, false, false)]
     [InlineData(null, false, false, true, false)]
     [InlineData(0, false, true, false, false)]

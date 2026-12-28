@@ -859,6 +859,7 @@ public sealed class SummarySystemPriceJournalProofTests
     [InlineData(SqlPositionNumericField.WorkCost,SqlCostGroupMode.System,false,false)]
     [InlineData(SqlPositionNumericField.WorkSell,SqlCostGroupMode.System,true,false)]
     [InlineData(SqlPositionNumericField.WorkCost,SqlCostGroupMode.Same,true,true)]
+    [InlineData(SqlPositionNumericField.WorkCost,SqlCostGroupMode.System,false,true)]
     [InlineData(SqlPositionNumericField.WorkSell,SqlCostGroupMode.Same,false,true)]
     public void RepeatedLiteralWorkMustChainTheExactSameSelectorAndNativeOperands(
         SqlPositionNumericField field,SqlCostGroupMode mode,bool filtered,bool company)
@@ -908,7 +909,104 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Collection(back!.OrderBy(c=>c.Target.Id),
             c=>{Assert.Null(c.Expected.Value);Assert.Null(c.Desired.Value);},
             c=>{Assert.Equal(0d,c.Expected.Value);Assert.Null(c.Desired.Value);});
+        var sparse=SqlPurchasePriceKeyCommand.IndependentCompanySystemWorkSparseCohorts([a,b]);
+        if(company && !filtered)
+        {
+            Assert.Equal(new[]{a,b},Assert.Single(sparse!));
+            Assert.Equal(new[]{a,b,zero},SqlPurchasePriceKeyCommand.IndependentCompanySystemWorkSparseGroups([a,b,zero]));
+            Assert.Null(SqlPurchasePriceKeyCommand.IndependentCompanySystemWorkSparseGroups([b,a]));
+            Assert.Null(SqlPurchasePriceKeyCommand.IndependentCompanySystemWorkSparseGroups([a,Write(null,0d,"9",full,session,owner)]));
+            Assert.Null(SqlPurchasePriceKeyCommand.IndependentCompanySystemWorkSparseGroups([a,Write(0d,0d,"9",full,Guid.NewGuid(),owner)]));
+            Assert.Null(SqlPurchasePriceKeyCommand.IndependentCompanySystemWorkSparseGroups([a,Write(0d,0d,"9",full,session,3L)]));
+            Assert.Null(SqlPurchasePriceKeyCommand.IndependentCompanySystemWorkSparseGroups([a,Write(0d,0d,"9",[..full,99L],session,owner)]));
+            Assert.Null(SqlPurchasePriceKeyCommand.IndependentCompanySystemWorkSparseGroups([a,a]));
+            Assert.Null(SqlPurchasePriceKeyCommand.IndependentCompanySystemWorkSparseGroups([a,b,zero,clear])); // terminal NULL keeps existing full reader
+            Assert.True(a.MatchesCompanySystemWorkSparseReceipt(Confirm(a).Receipt!,session));
+            Assert.False(a.MatchesCompanySystemWorkSparseReceipt(Confirm(b).Receipt!,session));
+        }
+        else Assert.Null(sparse);
     }
+
+    [Theory]
+    [InlineData(SqlCostGroupMode.System)]
+    [InlineData(SqlCostGroupMode.Same)]
+    public void CompanyRepeatedWorkSparseUsesAllOwnReceiptsButOnlyTerminalNativeOperands(SqlCostGroupMode mode)
+    {
+        SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        long[] ids=[15,16];var epoch=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");var session=Guid.NewGuid();
+        var owner=new SqlSectionIdentity(12,13,epoch,"","kp",2,null,null,"",null,null,null,false,true);
+        var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
+        var operands=new Dictionary<long,SqlMaterialMarkupOriginal>();
+        void Put(SqlWriteEntity entity,long id,string field,object? value)=>cells[new(entity,id,field)]=V(value);
+        Put(SqlWriteEntity.Object,13,"archived",false);Put(SqlWriteEntity.Contract,12,"name","KP");
+        Put(SqlWriteEntity.Contract,12,"kind","kp");Put(SqlWriteEntity.Contract,12,"stage_of",null);
+        Put(SqlWriteEntity.System,14,"contract_id",12L);Put(SqlWriteEntity.System,14,"stage_sys_src",null);Put(SqlWriteEntity.System,14,"name","system");
+        foreach(var id in ids)
+        {
+            using var table=new System.Data.DataTable();
+            Type[] types=[typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),
+                typeof(double),typeof(string),typeof(string),typeof(string),typeof(double),typeof(string),typeof(long),typeof(double),typeof(long)];
+            for(var i=0;i<types.Length;i++)table.Columns.Add("c"+i,types[i]);
+            table.Rows.Add(epoch,14L,13L,"Panel","m",DBNull.Value,12d,"KP","system","",4d,"{}",id+500,DBNull.Value,id);
+            using var reader=table.CreateDataReader();Assert.True(reader.Read());
+            var identity=new SqlNoteWriteBaseline(reader,12,id,schema32Fixture:true);
+            var cost=V(id==15?null:0d);
+            operands[id]=new(new(identity,V(12d),V("{}"),SqlPositionNumericField.SalePrice),
+                new(identity,V(4d),V("{}"),SqlPositionNumericField.PurchasePrice),null,V(null))
+                {Quantity=V(8d),WorkCost=cost,WorkSell=V(3d)};
+            void P(string field,object? value)=>Put(SqlWriteEntity.Position,id,field,value);
+            P("system_id",14L);P("parent_id",null);P("stage_src",null);P("out_of_kp",false);P("name","Panel");P("unit","m");
+            P("price",12d);P("purchase_price",4d);P("qty",8d);P("formulas","{}");P("work_cost",cost.Value);P("work_sell",3d);
+        }
+        var parent=new SqlFinancialGraphOriginal(nonce,owner,new(12,cells)){EstimateCells=true,IndependentCompanyQuantities=ids.ToHashSet()};
+        var display=parent with {EstimateCells=false};
+        var parentRoots=SqlFinancialGraphCommand.FinancialRootSeries.Capture(parent,operands)!;
+        var roots=SqlFinancialGraphCommand.FinancialRootSeries.Capture(display,operands)!;
+        Assert.NotNull(roots);Assert.NotNull(parentRoots);
+        Assert.Equal(2,roots.Operands.Count);Assert.Equal(2,parentRoots.Operands.Count);
+        var rows=ids.Select(id=>new SqlEstimateIdentityOriginal.Row(id,14,null,null,false,V("Panel"),V("m"),V(null),V(8d),V(null),V(null),V("{}"))).ToArray();
+        var source=new SqlEstimateIdentityOriginal(nonce,owner,rows){EstimateCells=true};
+        SqlPurchasePriceKeyCommand Write(bool first,string input)
+        {
+            var numbers=ids.Select(id=>new SqlScopedNumericCell(operands[id].Sale.Identity.WithNumericOwner(owner),SqlPositionNumericField.WorkCost,
+                first?operands[id].WorkCost!:V(7d),V(null))).ToArray();
+            var group=mode==SqlCostGroupMode.System?SqlCostGroupOriginal.FromOwnedSummary(numbers,mode,systemId:14,fullGroupIds:ids):
+                SqlCostGroupOriginal.FromOwnedSummary(numbers,mode,name:"Panel",unit:"m",fullGroupIds:ids);
+            return SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,numbers,Guid.NewGuid(),session,
+                numbers.ToDictionary(c=>c.PositionId,_=>input),Guid.NewGuid(),group,requireInEstimate:true);
+        }
+        var a=Write(true,"7");var b=Write(false,"9");
+        var firstReceipt=Confirm(a).Receipt!;var secondReceipt=Confirm(b).Receipt!;
+        var actual=operands.ToDictionary(p=>p.Key,p=>p.Value with {WorkCost=V(9d)});
+        var nativeRows=rows.ToDictionary(r=>r.Id);
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);var end=new SqlWriteFeedCursor(epoch,12,1,7);
+        SqlWriteNotification Event(SqlWriteReceipt receipt,long version)=>SqlWriteNotificationCodec.Decode(
+            SqlWriteNotificationCodec.Encode(receipt,epoch),receipt.OperationId,session,epoch,receipt.RequestFingerprint,version);
+        var page=new SqlWriteFeedPage(end,[Event(firstReceipt,11),Event(secondReceipt,12)]);
+        var expected=parent.Graph;
+        foreach(var d in a.Intent.Changes.Concat(b.Intent.Changes))expected=expected.ProjectCell(d);
+        var queries=new List<Guid>();int terms=0;
+        SqlFinancialGraphCommand.FinancialIdentityLabelsRead? Read(SqlWriteFeedPage received,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> terminal,
+            bool current=true) => SqlFinancialGraphCommand.AfterOwnFinancialSystemWorkGroups(display,roots,source,[(a,firstReceipt),(b,secondReceipt)],
+                nativeRows,terminal,session,floor,received,end,parent,parentRoots,graph=>{terms++;return SqlLinkedFinancialGraph.Same(graph,expected);},
+                (command,receipt)=>{queries.Add(command.Intent.OperationId);return current && ReferenceEquals(command,b) && ReferenceEquals(receipt,secondReceipt);});
+        var verified=Read(page,actual);
+        Assert.NotNull(verified);Assert.Equal(new[]{b.Intent.OperationId},queries);Assert.Equal(1,terms);
+        Assert.True(verified!.Operations.SetEquals([a.Intent.OperationId,b.Intent.OperationId]));
+        Assert.True(SqlLinkedFinancialGraph.Same(expected,verified.Original.Graph));
+        Assert.True(SqlLinkedFinancialGraph.Same(expected,verified.ParentOriginal.Graph));
+        Assert.All(verified.Roots.Operands.Values,op=>Assert.Equal(V(9d),op.WorkCost));
+        Assert.All(verified.ParentRoots.Operands.Values,op=>Assert.Equal(V(3d),op.WorkSell));
+        queries.Clear();terms=0;
+        Assert.Null(Read(new(end,[Event(secondReceipt,11),Event(firstReceipt,12)]),actual));
+        Assert.Empty(queries);Assert.Equal(0,terms);
+        var stale=actual.ToDictionary(p=>p.Key,p=>p.Value with {WorkCost=V(7d)});
+        Assert.Null(Read(page,stale));Assert.Empty(queries);
+        var opposite=actual.ToDictionary(p=>p.Key,p=>p.Value with {WorkSell=V(4d)});
+        Assert.Null(Read(page,opposite));Assert.Empty(queries);
+        Assert.Null(Read(page,actual,current:false));Assert.Equal(new[]{b.Intent.OperationId},queries);
+    }
+
     [Fact]
     public void MixedDirectPlanningReceiptsCheckTheirOwnNativeRowAndField()
     {

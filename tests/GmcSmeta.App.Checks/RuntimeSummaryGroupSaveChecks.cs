@@ -18,6 +18,8 @@ internal static class RuntimeSummaryGroupSaveChecks
         if(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" ||
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_SAVE")!="1")
             throw new InvalidOperationException("Explicit disposable Summary group fixture required");
+        if(RuntimeCompanySummaryGroupWorkRepeatChecks.RunRequested)
+            return RuntimeCompanySummaryGroupWorkRepeatChecks.Run(page,connection,nonce,contract);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_FILTERED_GROUP_HELD")=="1")
             return RuntimeFilteredSummaryGroupHeldChecks.Run(page,connection,nonce,contract);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_WORK_BURST")=="1")

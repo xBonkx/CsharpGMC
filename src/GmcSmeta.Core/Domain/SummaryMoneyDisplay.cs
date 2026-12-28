@@ -7,6 +7,12 @@ public static class SummaryMoneyDisplay
     public readonly record struct MarginCell(string Text, bool Negative);
     public readonly record struct UnitCell(string Text, string Raw, bool Marked);
 
+    // Selected missing-price menu entries are only visible marks while
+    // the missing-only view is enabled, for full rows AND pending previews.
+    // Return a detached set; a changed menu cannot mutate a prepared image.
+    public static HashSet<string> ActiveMarkKinds(bool missingOnly,IEnumerable<string> selected) =>
+        missingOnly ? new HashSet<string>(selected,StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
+
     /// <summary>Format the unit-price display, editor value and missing marker
     /// together. Zero retail is blank; zero cost/work remains a valid value.
     /// A forced missing-cost marker never removes the underlying editor value.</summary>

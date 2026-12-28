@@ -647,14 +647,15 @@ public partial class EstimateView
         var originalField=folded.Single(c=>c.Target==change.Target);
         var money=SqlServerCostSummary.PreparedMoneyRows(data with {Rows=[native]},[id],[originalField]);
         if (money.GetValueOrDefault(id) is not {} post) return null;
-        var shown=SummaryRowFromRec(ToRec(post),SummaryMissingSelected(),row.IsOdd,row.IsIndented);
+        var marks=SummaryMoneyDisplay.ActiveMarkKinds(_summaryMissingOn,SummaryMissingSelected());
+        var shown=SummaryRowFromRec(ToRec(post),marks,row.IsOdd,row.IsIndented);
         IReadOnlyDictionary<long,CostSummaryRow> combined=money;
         var combinedLabel=shown;
         if(folded.Length>1)
         {
             combined=SqlServerCostSummary.PreparedMoneyRows(data with {Rows=[native]},[id],folded);
             if(combined.GetValueOrDefault(id) is not {} combinedRow)return null;
-            combinedLabel=SummaryRowFromRec(ToRec(combinedRow),SummaryMissingSelected(),row.IsOdd,row.IsIndented);
+            combinedLabel=SummaryRowFromRec(ToRec(combinedRow),marks,row.IsOdd,row.IsIndented);
         }
         CrossSummaryJoint? joint=null;
         if(borrowed is not null)

@@ -1872,22 +1872,30 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             (!markup || p.Original.MarkupCost is {} cost && NativePlanOperand(cost) &&
                 Intent.Expectations.Contains(new SqlWriteExpectation(Target(p.Original,"work_cost"),cost))));
 
-    // One exact FIFO of complete, disjoint System or Same Work selectors. Reuse the
-    // existing cohort proof; no repeated/overlapping or synthetic receipts.
+    // One exact FIFO of complete System or Same Work selectors. Only a
+    // serial literal on the same field can overlap, using the existing
+    // native cohort predecessor proof and one receipt per actual command.
     internal static SqlPurchasePriceKeyCommand[]? IndependentCompanySystemWorkSparseGroups(IEnumerable<SqlPurchasePriceKeyCommand> writers)
     {
         var frozen=writers.ToArray();
-        if(frozen is [var physical] && physical.IsCompanyPhysicalMarkupSparseReadback)return frozen;
+        return IndependentCompanySystemWorkSparseCohorts(frozen) is not null?frozen:null;
+    }
+
+    internal static SqlPurchasePriceKeyCommand[][]? IndependentCompanySystemWorkSparseCohorts(SqlPurchasePriceKeyCommand[] frozen)
+    {
+        if(frozen is [var physical] && physical.IsCompanyPhysicalMarkupSparseReadback)return [frozen];
         if(frozen.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands || frozen.Any(w=>!w.IsCompanySystemWorkSparseReadback ||
             w.IndependentGroupOwner!=frozen[0].IndependentGroupOwner || w.FixtureNonce!=frozen[0].FixtureNonce ||
             w.Intent.ProtocolEpoch!=frozen[0].Intent.ProtocolEpoch || w.Intent.ClientSessionId!=frozen[0].Intent.ClientSessionId ||
             w.displayGroup!.Mode!=frozen[0].displayGroup!.Mode) ||
-            frozen.Sum(w=>w.originals.Length)>MaxPreparedEstimateFifoMembers ||
-            frozen.Select(w=>(w.displayGroup!.SystemId,w.displayGroup.Name,w.displayGroup.Unit)).Distinct().Count()!=frozen.Length ||
             frozen.Select(w=>w.Intent.AtomicGroupId).Distinct().Count()!=frozen.Length ||
-            IndependentSummaryGroupCohorts(frozen,includeOrderedMaterialPrices:true) is not {} cohorts || cohorts.Any(c=>c.Length!=1) ||
-            frozen.Where((w,i)=>frozen.Take(i).Any(prior=>prior.scope.ConflictsWith(w.scope))).Any())return null;
-        return frozen;
+            IndependentSummaryGroupCohorts(frozen,includeOrderedMaterialPrices:true) is not {} cohorts ||
+            cohorts.Any(c=>c.Length!=1 && c.Any(w=>!w.IsOrderedSummaryWorkRate || w.Field!=c[0].Field)) ||
+            cohorts.Sum(c=>c[0].originals.Length)>MaxPreparedEstimateFifoMembers ||
+            cohorts.Select(c=>(c[0].displayGroup!.SystemId,c[0].displayGroup.Name,c[0].displayGroup.Unit))
+                .Distinct().Count()!=cohorts.Length ||
+            cohorts.Where((c,i)=>cohorts.Take(i).Any(prior=>prior.Any(a=>c.Any(b=>a.scope.ConflictsWith(b.scope))))).Any())return null;
+        return cohorts;
     }
 
     internal bool MatchesCompanySystemWorkSparseReceipt(SqlWriteReceipt receipt,Guid session)=>

@@ -30,6 +30,17 @@ internal sealed partial class SqlFinancialGraphCommand
                 !amount.Before.Equals(amount.After) && formula.Before.Equals(formula.After)) ? amount:null;
     }
 
+    // Only the forward, literal work reservation may share the same-row text window.
+    // The label owns its generated catalog separately; no numeric replay or guessed identity.
+    internal SqlWriteAppliedChange? OwnSameRootIdentityWork(SqlWriteReceipt receipt,Guid session)=>
+        !inverse && financialRootSeries is {} series &&
+        financialRootReservation is {Previous:null,MarkupPercent:null,PriceFormulaKey:false} ticket &&
+        ticket.Field is ("work_cost" or "work_sell") && series.OwnsToken(ticket,null) &&
+        addressedFinancialRoot is {MarkupPercent:null,Row:{ProcurementId:null,Fact.Value:null,Quantity:not null,WorkCost:not null,WorkSell:not null}} proof &&
+        proof.Position==ticket.Position && proof.Field==ticket.Field &&
+        OwnFinancialRootValue(receipt,session) is {} actual && actual.Target==ticket.Change.Target &&
+        actual.Before.Equals(ticket.Change.Expected) && actual.After.Equals(ticket.Change.Desired)?actual:null;
+
     // A selected scalar plan clear owns its actual nullable rate and raw
     // removed formula key. Only the exact forward native writer/receipt may
     // grant this identity reducer case; inverse history has its own proof.
@@ -209,7 +220,9 @@ internal sealed partial class SqlFinancialGraphCommand
                 .Select(w=>new SqlWriteTarget(SqlWriteEntity.Position,w.Command.addressedFinancialRoot!.Position,"formulas")).ToHashSet(),
             ownedRateFormulaReceipts:writes.Where(w=>w.Command.OwnsFinancialRateKey).Select(w=>(w.Command.Intent,w.Receipt)).ToArray(),
             ownedMaterialNoteReceipts:materialNotes,ownedIdentityTextReceipts:identityTexts,sameRootIdentityPair:sameRootIdentityPair,
-            ownedEstimateColorReceipts:estimateColors,ownedMaterialGroupReceipts:materialGroups,ownedIdentityLabelGroup:identityLabelGroup);
+            ownedEstimateColorReceipts:estimateColors,ownedMaterialGroupReceipts:materialGroups,ownedIdentityLabelGroup:identityLabelGroup,
+            sameRootWork:sameRootIdentityPair && writes is [var work] &&
+                work.Command.addressedFinancialRoot?.Field is ("work_cost" or "work_sell")?work:null);
 
     internal static SqlFinancialGraphOriginal? AfterOwnFinancialRootSeries(SqlFinancialGraphOriginal displayed,
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
