@@ -33,9 +33,9 @@ internal static class RuntimeGuidLetterHistoryUiChecks
     private const int Owner=4,Document=4,Revision=33,Operations=32;
     internal static bool ReadOnlyOpenMode=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_READONLY_OPEN")=="1";
     internal static bool ReadOnlyPreviewMode=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_READONLY_TEXT_PREVIEW")=="1";
-    internal static string ReadOnlyDatabase=>ReadOnlyPreviewMode?"GmcSmetaPilot_Test_Dot_LetterGuidReadOnlyTextPreview_20261229":ReadOnlyOpenMode?"GmcSmetaPilot_Test_Dot_LetterGuidReadOnlyOpen_20261228":"GmcSmetaPilot_Test_Dot_LetterGuidHistoryReadOnly_20261226";
-    internal static Guid ReadOnlyDatabaseId=>Guid.Parse(ReadOnlyPreviewMode?"c577e534-4b0a-4e05-b94a-f8fc346dba8c":ReadOnlyOpenMode?"d37a967d-7b7c-4d1d-b3cd-a33a235320b8":"0640ee1c-8357-4686-8754-f43117b17c71");
-    internal const string ReadOnlyPreviewFixture=@"D:\GMC-S01-Dot-Cache-20261226\letter-readonly-text-preview-fixture-2812v";
+    internal static string ReadOnlyDatabase=>ReadOnlyPreviewMode?"GmcSmetaPilot_Test_Dot_LetterGuidReadOnlyTextPreview2_20261229":ReadOnlyOpenMode?"GmcSmetaPilot_Test_Dot_LetterGuidReadOnlyOpen_20261228":"GmcSmetaPilot_Test_Dot_LetterGuidHistoryReadOnly_20261226";
+    internal static Guid ReadOnlyDatabaseId=>Guid.Parse(ReadOnlyPreviewMode?"cfdc9803-8056-4403-b417-61e5bf12fec4":ReadOnlyOpenMode?"d37a967d-7b7c-4d1d-b3cd-a33a235320b8":"0640ee1c-8357-4686-8754-f43117b17c71");
+    internal const string ReadOnlyPreviewFixture=@"D:\GMC-S01-Dot-Cache-20261226\letter-readonly-text-preview-fixture-2812x";
     internal static string ReadOnlyPreviewBody=>"xaml:"+Convert.ToBase64String(Encoding.UTF8.GetBytes("""
         <Section xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xml:space="preserve"><Paragraph><Run FontWeight="Bold">S01 QA read-only rich preview</Run></Paragraph></Section>
         """));
@@ -153,9 +153,15 @@ internal static class RuntimeGuidLetterHistoryUiChecks
     {
         var text=details.Text.Replace("\r\n","\n");
         var witness=expected.Witness;var snapshot=expected.Snapshot;
+        // Native raw payload and digest were already verified independently
+        // in ReadNativeExpected. The History UI deliberately displays the
+        // safe plain text projection, never the serialized rich XAML.
+        if(ReadOnlyPreviewMode)Need(snapshot.Body==ReadOnlyPreviewBody,"unexpected native rich history fixture body");
+        string body=ReadOnlyPreviewMode?"S01 QA read-only rich preview":snapshot.Body.Trim().Replace("\r\n","\n");
         Need(text.StartsWith($"Версия: {witness.Revision} · {witness.SavedUtc:dd.MM.yyyy HH:mm:ss} UTC\n",StringComparison.Ordinal) &&
             text.Contains($"Тема: {snapshot.Subject}\n",StringComparison.Ordinal)&&
-            text.Contains(snapshot.Body,StringComparison.Ordinal),"wrong displayed exact historical revision/body at "+witness.Revision);
+            text.Contains($"Текст письма:\n{body}\n\nФайлы:\n",StringComparison.Ordinal),
+            "wrong displayed exact historical revision or safe body projection at "+witness.Revision);
         // Title including native whitespace, include status, pages/hash,
         // and physical position from the actual displayed file lines.
         const string fileHeader="Файлы:\n",releaseHeader="\n\nВыпуски:";
