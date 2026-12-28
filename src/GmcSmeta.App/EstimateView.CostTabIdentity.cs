@@ -130,7 +130,12 @@ public partial class EstimateView
     // Summary row by the very same key as the identity writer. Borrow that
     // exact published amount/index owner; never build a second lookup on Enter.
     private sealed record SummaryGroupNativeSource(ScopedFinancialBasis Writer,ScopedFinancialBasis Parent,
-        CostSummaryAmounts.Snapshot Display,long Generation);
+        CostSummaryAmounts.Snapshot Display,long Generation)
+    {
+        // Only the explicit retained-procurement numeric proof owns this
+        // actual supplier publication. Vacant and label sources don't adopt it.
+        internal IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? RetainedSuppliers {get;init;}
+    }
 
     private SummaryGroupNativeSource? CaptureSummaryGroupNativeSource(SqlEstimateIdentityOriginal original,
         SummaryRow row,CostSummaryData? data,bool singleton=false)

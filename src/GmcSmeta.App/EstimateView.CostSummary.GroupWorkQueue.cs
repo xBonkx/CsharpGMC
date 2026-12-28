@@ -59,6 +59,9 @@ public partial class EstimateView
         internal string Mode { get; } = mode;
         internal Func<bool> Owner { get; } = owner;
         internal ScopedFinancialBasis? CompanyBasis {get;init;}
+        // The separately proved retained positive Same sale -> one qty
+        // lane owns this exact supplier publication, never the vacant tail.
+        internal IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? RetainedSameSuppliers {get;init;}
         internal List<CostGroupReservation> Reservations { get; } = new();
         internal string? RefusedTailError {get;set;}
         internal HashSet<long> Members { get; } = new();
@@ -416,6 +419,16 @@ public partial class EstimateView
         row is {IsMerged:true,PositionId:0,MemberIds.Length:>=2 and <=CompanyEstimateGroupLimit} &&
         SummarySameVacantNumericSource(row,singleton:false,field) is not null;
 
+    // Keep positive retained procurement separate from the vacant reverse
+    // and longer pending display route. Only an idle complete literal sale
+    // group starts this new two-entry shape.
+    private SummaryGroupNativeSource? CompanySummaryRetainedMaterialGroup(CostGroupKey? key,SummaryRow row,string field,bool markup,string input) =>
+        _scopedCellBurst is null && !markup && key is {Mode:SqlCostGroupMode.Same} && _summaryMode=="same" && field=="price" &&
+        row is {IsMerged:true,PositionId:0,MemberIds.Length:>=2 and <=CompanyEstimateGroupLimit} &&
+        !string.IsNullOrWhiteSpace(input) && NumberText.FormulaText(input) is null &&
+        SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input)
+        ? SummarySameRetainedNumericSource(row,singleton:false,field) : null;
+
     private CostGroupReservation[]? CompanySummaryScalarPrefix(ScopedCellBurst burst,ScopedFinancialBasis financial,bool confirmed)
     {
         bool same=_summaryMode=="same";
@@ -477,6 +490,9 @@ public partial class EstimateView
     {
         if(_scopedCellBurst?.SummaryGroupLane?.CompanyBasis is not null && _estimate is {} root &&
             SummaryFinancialRoot(row,column,root,readingOwn)?.GroupLane is not null)return true;
+        // Beyond the one true retained qty admitted above, preserve the
+        // protected route. No grouped/repeated/third input is inferred here.
+        if(_scopedCellBurst?.SummaryGroupLane?.RetainedSameSuppliers is not null)return false;
         var key=SummaryGroupKey(row,_summaryMode);var markup=column=="markup";
         if(!IsScopedSummaryGroupRate(column) || key?.Mode==SqlCostGroupMode.Supplier && !IsScopedSummarySupplierRateHeader(row,column) ||
             key is null && (markup || _scopedCellBurst?.SummaryGroupLane is null || _summaryMode is not ("kp" or "sup")) ||
@@ -1697,8 +1713,15 @@ public partial class EstimateView
             if(!collapsed.Value && (heldChildren=CaptureHeldSummaryChildren(edit.Row,key!,edit.MemberIds,summarySlot)) is null)
                 return _scopedCellBurst?.SummaryGroupLane is null?null:false;
         }
+        var retainedSource=CompanySummaryRetainedMaterialGroup(key,edit.Row,field,edit.Field=="markup",input);
+        var retainedSuppliers=retainedSource?.RetainedSuppliers;
         bool Owner()=>session==_scopedSession && OrdinaryEstimateMoneyOwner &&
             _visibleEstimateMode=="summary" && SummaryPanel.IsVisible && SummaryDisplayOwnerCurrent &&
+            (retainedSource is null || retainedSource.Generation==_summaryViewRestoreGeneration &&
+                ReferenceEquals(retainedSuppliers,_scopedSummarySuppliers) &&
+                ReferenceEquals(retainedSource.Parent,_scopedEstimateFinancial) &&
+                ReferenceEquals(retainedSource.Writer,_scopedSummaryFinancial) &&
+                ReferenceEquals(retainedSource.Display,_summaryPublishedAmounts)) &&
             _summaryMode==edit.Mode && SummaryGroupOrderScope && SummaryGroupSearchScope(edit.Row,key,edit.Field) && edit.Unfiltered==ScopedSummaryUnfiltered &&
             (openedFilter is null || ReferenceEquals(_summaryIndexedData,data) && ReferenceEquals(_summarySearchIndex,openedFilter.SearchIndex) &&
                 ReferenceEquals(_summaryLabels,openedFilter.Labels)) &&
@@ -1728,10 +1751,13 @@ public partial class EstimateView
                 // start this same mixed native lane. The old Work/filtered
                 // and ordinary scalar promotions retain their existing roles.
                 var companyBasis=promoted is null && (CompanySummaryMaterialSystemGroup(key,field,edit.Field=="markup") ||
-                    CompanySummarySameMaterialGroup(key,edit.Row,field,edit.Field=="markup") && SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input)) &&
+                    CompanySummarySameMaterialGroup(key,edit.Row,field,edit.Field=="markup") && SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input) ||
+                    retainedSource is not null) &&
                     edit.MemberIds.Length is >=2 and <=CompanyEstimateGroupLimit && _scopedSummaryFinancial is {} financial &&
+                    (retainedSource is null || ReferenceEquals(retainedSource.Writer,financial)) &&
                     FinancialRootBasisCurrent(financial,"summary") ? financial:null;
-                var newLane=new CostGroupLane("summary",Owner){CompanyBasis=companyBasis};
+                var newLane=new CostGroupLane("summary",Owner){CompanyBasis=companyBasis,
+                    RetainedSameSuppliers=companyBasis is null?null:retainedSuppliers};
                 if(promoted is not null)
                     foreach(var prior in promoted)
                     {newLane.Reservations.Add(prior);newLane.Members.UnionWith(prior.MemberIds);newLane.FullMembers.UnionWith(prior.MemberIds);}

@@ -29,6 +29,12 @@ internal static partial class RuntimePhysicalInputChecks
     private static readonly Guid SummaryPresentQtyGuid=Guid.Parse("619d6cca-eb21-4092-9ef9-57bef5b34a52");
     private const string SummaryPresentQtyDeployment="f0fab21bca644bdabdf5fa9b4a00c110";
     private static readonly Guid SummaryPresentQtyEpoch=Guid.Parse("dcd15c9b-04b5-4054-937c-00e5cb65928f");
+    // Previously exact own view-only Race B, J0/CT0; distinct reviewed
+    // retained-proc group test with its own immutable manifest and marker.
+    private const string SummaryPresentQtyDbB="GmcSmetaPilot_Test_Dot_FinalQA_ContextMaterialsViewRace_20261229B";
+    private static readonly Guid SummaryPresentQtyGuidB=Guid.Parse("de2b53de-da6e-4925-b1bc-209b398cdcc9");
+    private const string SummaryPresentQtyDeploymentB="e1eb09cb9adc4ad3bbcb61d3014a40f6";
+    private static readonly Guid SummaryPresentQtyEpochB=Guid.Parse("801d11d1-2f4f-434b-b228-a0718dd10330");
     private static readonly long[] SummaryPresentQtyA=[81191,81192];
     private const long SummaryPresentQtyB=71171;
     private const double SummaryPresentQtySaleBefore=18180d,SummaryPresentQtySaleAfter=18191d;
@@ -54,23 +60,28 @@ internal static partial class RuntimePhysicalInputChecks
     {
         string E(string name)=>Environment.GetEnvironmentVariable(name)??"";
         var root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225");
-        var path=Path.Combine(root,"summarySamePresentGroupQty20261229A-reviewed-manifest.json");
+        var pathA=Path.Combine(root,"summarySamePresentGroupQty20261229A-reviewed-manifest.json");
+        var pathB=Path.Combine(root,"summarySamePresentGroupQty20261229B-reviewed-manifest.json");
+        var requested=E(SummarySamePresentQtyManifest);
+        var path=Path.IsPathFullyQualified(requested)?Path.GetFullPath(requested):"";
+        var isB=string.Equals(path,pathB,StringComparison.OrdinalIgnoreCase);
+        var expected=isB?new SummaryPresentQtyFixture(SummaryPresentQtyDbB,"localhost",SummaryPresentQtyGuidB,SummaryPresentQtyDeploymentB,SummaryPresentQtyEpochB):
+            new SummaryPresentQtyFixture(SummaryPresentQtyDb,"localhost",SummaryPresentQtyGuid,SummaryPresentQtyDeployment,SummaryPresentQtyEpoch);
         var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase){SummarySamePresentQtyFlag,SummarySamePresentQtyManifest,
             "GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID","GMC_INPUT_PHYSICAL_MIXED","GMC_INPUT_PHYSICAL_NATIVE_PHASES"};
-        SummaryPresentQtyNeed(SummaryPresentQtyDb.Length>0&&SummaryPresentQtyGuid!=Guid.Empty&&SummaryPresentQtyEpoch!=Guid.Empty&&
-            SummaryPresentQtyDeployment.Length==32&&PresentReviewed.Length==3&&
+        SummaryPresentQtyNeed(expected.Database.Length>0&&expected.DatabaseGuid!=Guid.Empty&&expected.Epoch!=Guid.Empty&&
+            expected.Deployment.Length==32&&PresentReviewed.Length==3&&
             E(SummarySamePresentQtyFlag)=="1"&&E("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&E("GMC_INPUT_PHYSICAL_MIXED")=="1"&&
             E("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1"&&document==SummaryPresentQtyDoc&&E("GMC_COST_DOCUMENT")=="20066"&&
-            Path.IsPathFullyQualified(E(SummarySamePresentQtyManifest))&&string.Equals(Path.GetFullPath(E(SummarySamePresentQtyManifest)),path,StringComparison.OrdinalIgnoreCase)&&
+            (isB||string.Equals(path,pathA,StringComparison.OrdinalIgnoreCase))&&
             !Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k=>k.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!allowed.Contains(k)&&E(k)!=""),
             "only exact independently pinned fixture and selector");
         using var manifest=JsonDocument.Parse(File.ReadAllText(path));string Pin(string key)=>manifest.RootElement.GetProperty(key).GetString()??"";
         var f=new SummaryPresentQtyFixture(Pin("Database"),Pin("DataSource"),Guid.Parse(Pin("DatabaseGuid")),Pin("Deployment"),Guid.Parse(Pin("Epoch")));
         var cs=new SqlConnectionStringBuilder(connection);
-        SummaryPresentQtyNeed(f.Database==SummaryPresentQtyDb&&f.Database==cs.InitialCatalog&&f.DataSource=="localhost"&&f.DataSource==cs.DataSource&&
-            f.DatabaseGuid==SummaryPresentQtyGuid&&f.DatabaseGuid==Guid.Parse(E("GMC_INPUT_DATABASE_GUID"))&&
-            f.Epoch==SummaryPresentQtyEpoch&&f.Epoch==Guid.Parse(E("GMC_COST_EPOCH"))&&
-            f.Deployment==SummaryPresentQtyDeployment&&f.Deployment==E("GMC_COST_DEPLOYMENT")&&!File.Exists(f.Marker),"exact unused dedicated manifest");
+        SummaryPresentQtyNeed(f==expected&&f.Database==cs.InitialCatalog&&f.DataSource=="localhost"&&f.DataSource==cs.DataSource&&
+            f.DatabaseGuid==Guid.Parse(E("GMC_INPUT_DATABASE_GUID"))&&f.Epoch==Guid.Parse(E("GMC_COST_EPOCH"))&&
+            f.Deployment==E("GMC_COST_DEPLOYMENT")&&!File.Exists(f.Marker),"exact unused dedicated manifest");
         return f;
     }
     internal static void RequireSummarySamePresentQtyTarget(string connection,int document)=>_ = SummaryPresentQtyTarget(connection,document);
@@ -171,7 +182,9 @@ internal static partial class RuntimePhysicalInputChecks
         var initial=Native();var initialAll=Native(allRaw:true);var session=(Guid)S("_scopedSession")!;
         SummaryPresentQtyNeed(initial.Journal==0&&initialAll.Journal==0&&initial.Cursor.Version==0&&SqlLinkedFinancialGraph.Same(initial.Graph,opening.Graph)&&session!=Guid.Empty&&
             History().Length==0&&History("_scopedRedo").Length==0&&S("_scopedCursor") is SqlWriteFeedCursor floor&&floor.IsSameCompletedCheckpoint(initial.Cursor)&&
-            nativeIdentity.Rows.Count==1248,"fresh J0 native graph and owner");
+            nativeIdentity.Rows.Count==1248&&initial.Digest=="6E5122A36F3EE975FF713A689BB6D451B4800AD3BB6357AF2992DCCD0E493A79"&&
+            initialAll.Digest=="645B5B8ACC3CDD222055BC8ED8F8689BCBDBCA852CD2EB76B8E37639D507E3BE",
+            "fresh J0 native graph and exact reviewed raw preimage");
         SummaryPresentQtyNeed(page.FindName("SummaryModeTab") is RadioButton {IsVisible:true,IsEnabled:true},"actual Summary toolbar");
         ((RadioButton)page.FindName("SummaryModeTab")).IsChecked=true;Wait(Ready,"Summary default mounted");
         var panel=(FrameworkElement)((Border)page.FindName("SummaryPanel")).Child;
@@ -183,6 +196,11 @@ internal static partial class RuntimePhysicalInputChecks
         EstimateView.SummaryRow[] Rows()=>grid.Items.OfType<EstimateView.SummaryRow>().Where(r=>r.Kind=="pos").ToArray();
         var topOrder=owned.Rows.Select(r=>r.Id).ToArray();
         var partition=owned.Rows.GroupBy(r=>MaterialsMerge.IdentityKey(r.Name,r.Unit)).Select(g=>g.Select(r=>r.Id).ToArray()).ToArray();
+        string Sha(string value)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+        string Ids(IEnumerable<long> ids)=>string.Join(",",ids.Select(id=>id.ToString(CultureInfo.InvariantCulture)));
+        SummaryPresentQtyNeed(Sha(Ids(topOrder))=="BA15EB682E60F05A977D89D2AC84D51D9231334B08B171878E41FD9663A2ACAF"&&
+            Sha(string.Join(";",partition.Select(Ids)))=="EB7A4367653C4AE97769ED118F4251A03DEF943D972C7E77438E0BB64CB94530",
+            "exact reviewed native top/group order digests");
         bool Partition()=>Rows().Length==partition.Length&&Rows().Select((r,i)=>r.MemberIds.SequenceEqual(partition[i])&&
             r.PositionId==(r.MemberIds.Length==1?r.MemberIds[0]:0)&&r.IsMerged==(r.MemberIds.Length>1)).All(x=>x)&&
             !grid.Items.OfType<EstimateView.SummaryRow>().Any(r=>r.Kind=="system");
@@ -255,7 +273,12 @@ internal static partial class RuntimePhysicalInputChecks
         foreach(var record in PresentReviewed)
         {
             var id=record.Id;var raw=nativeIdentity.Rows[id];var r=physical[id];bool group=SummaryPresentQtyA.Contains(id);var field=group?"price":"qty";
-            SummaryPresentQtyNeed(procurement.TryGetValue(id,out var pr)&&pr.Id==record.Procurement&&pr.Supplier==record.Supplier&&pr.Source.Length>0&&pr.Name.Length>0&&
+            var nameHex=group?"27043004410442043E0442043D044B04390420003F04400435043E0431044004300437043E0432043004420435043B044C0420004E003500350032005400340042002D0031003500300025003B00200035002C0035006B0057002C0020003300380030005600":
+                "1C043E043D044204300436043D0430044F0420003E043F043E0440043004200056004F002D003900300030002D003200";
+            string Hex(object? value)=>value is string text?Convert.ToHexString(Encoding.Unicode.GetBytes(text)):"";
+            SummaryPresentQtyNeed(procurement.TryGetValue(id,out var pr)&&pr.Id==record.Procurement&&pr.Supplier==record.Supplier&&
+                pr.Source=="buy"&&Hex(pr.Name)==(group?"18041F0418042104":"1D0435043204300442043E043C04")&&
+                Hex(raw.Name.Value)==nameHex&&Hex(raw.Unit.Value)=="48044204"&&
                 suppliers!.TryGetValue(id,out var witness)&&witness is {IsProcurementAbsent:false,NativeInvoiceFact:null}&&
                 witness.ProcurementId==record.Procurement&&witness.SupplierId==record.Supplier&&
                 witness.Source==pr.Source&&witness.SupplierName==pr.Name&&witness.ObjectId==opening.Identity.ObjectId&&
