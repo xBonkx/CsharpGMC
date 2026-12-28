@@ -1,4 +1,5 @@
 using System.Data;
+using System.IO;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -30,8 +31,13 @@ internal static class RuntimeGuidLetterHistoryUiChecks
         Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9102"),
         Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9103")];
     private const int Owner=4,Document=4,Revision=33,Operations=32;
-    internal const string ReadOnlyDatabase="GmcSmetaPilot_Test_Dot_LetterGuidHistoryReadOnly_20261226";
-    internal static readonly Guid ReadOnlyDatabaseId=Guid.Parse("0640ee1c-8357-4686-8754-f43117b17c71");
+    internal static bool ReadOnlyOpenMode=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_READONLY_OPEN")=="1";
+    internal static string ReadOnlyDatabase=>ReadOnlyOpenMode?"GmcSmetaPilot_Test_Dot_LetterGuidReadOnlyOpen_20261228":"GmcSmetaPilot_Test_Dot_LetterGuidHistoryReadOnly_20261226";
+    internal static Guid ReadOnlyDatabaseId=>Guid.Parse(ReadOnlyOpenMode?"d37a967d-7b7c-4d1d-b3cd-a33a235320b8":"0640ee1c-8357-4686-8754-f43117b17c71");
+    internal const string ReadOnlyOpenFixture=@"D:\GMC-S01-Dot-Cache-20261226\letter-readonly-open-fixture-2812r";
+    internal const string ReadOnlyOpenArchive=ReadOnlyOpenFixture+@"\archive";
+    internal static readonly string[] ReadOnlyOpenHashes=["9af15b0c74f80832754b45decf4e0fef926ce1c9090dd40990d07e2e16f9cf00",
+        "4e7a0e447752a182555d19ffa1be1e3ce45f1b4642c1c5207de05a288093b135",new string('C',64)];
     internal static bool ReadOnlyMode=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_HISTORY_READONLY")=="1";
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
     internal static string ReadOnlyHistoryRaw(LetterDocument current,int revision)
@@ -374,6 +380,9 @@ internal static class RuntimeGuidLetterHistoryUiChecks
             catch(SqlWriteDependencyException){refused=true;}
             var foreign=JsonSerializer.Deserialize<LetterDocument>(originalRaw,LettersRules.Json)!;foreign.Revision=4;foreign.ObjectId=12;foreign.ContractId=38;
             Need(refused&&!basis.History.Owns(foreign),"foreign bound owner received exact history capability");
+            string root=ReadOnlyOpenMode?ReadOnlyOpenArchive:Path.Combine(Path.GetTempPath(),"gmc-letter-history-noarchive-"+Guid.NewGuid().ToString("N"));
+            Need(ReadOnlyOpenMode?Directory.Exists(root)&&!Directory.Exists(Path.Combine(root,"exports")):!Directory.Exists(root),"exact read-only archive precondition");
+            Environment.SetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT",root);
             editor=LetterEditorWindow.ViewHistorySnapshot(seed,LettersPdf.SnapshotBodyText(seed.Body),cs,basis.History,()=>routeCurrent&&!closed);
             var view=editor;view.Closed+=(_,_)=>{closed=true;routeCurrent=false;};view.Show();Program.PumpUntil(()=>view.IsLoaded&&view.IsVisible,"actual historical read-only editor");
             var history=(Button)view.FindName("HistoryButton");var close=(Button)view.FindName("CloseButton");
@@ -382,13 +391,67 @@ internal static class RuntimeGuidLetterHistoryUiChecks
                 Need(Member(view,"SnapshotOnly") is true&&Member(view,"_scopedDraft") is null&&Member(view,"_legacyArchive") is null,"reader-only editor acquired a writer");
                 foreach(UIElement action in ((Panel)view.FindName("EditorActions")).Children)
                     if(!ReferenceEquals(action,history)&&!ReferenceEquals(action,close))Need(action.Visibility==Visibility.Collapsed&&!action.IsEnabled,"reader-only action enabled");
-                foreach(string name in new[]{"NumberButton","FormattingBar","CompanyButton","ObjectButton","FileCommands","CombineBox"})
+                foreach(string name in new[]{"NumberButton","FormattingBar","CompanyButton","ObjectButton","CombineBox"})
                 {var control=(UIElement)view.FindName(name);Need(control.Visibility==Visibility.Collapsed&&!control.IsEnabled,"reader-only edit/storage control enabled: "+name);}
+                var commands=(Panel)view.FindName("FileCommands");var open=(Button)view.FindName("FileOpenButton");
+                Need(commands.Visibility==(ReadOnlyOpenMode?Visibility.Visible:Visibility.Collapsed)&&commands.IsEnabled==ReadOnlyOpenMode,"read-only attachment cohort incorrect");
+                if(ReadOnlyOpenMode)foreach(UIElement control in commands.Children)
+                    if(!ReferenceEquals(control,open))Need(control.Visibility==Visibility.Collapsed&&!control.IsEnabled,"reader-only attachment mutation enabled");
                 foreach(string name in new[]{"NumberBox","DateBox","ObjectBox","SubjectBox","SenderBox","RecipientBox","GreetingBox","SignerBox"})
                     Need(((TextBox)view.FindName(name)).IsReadOnly,"editable reader-only header: "+name);
                 Need(((RichTextBox)view.FindName("BodyBox")).IsReadOnly&&((DataGrid)view.FindName("FilesGrid")).IsReadOnly&&history.IsVisible&&history.IsEnabled,"actual reader-only body/files/history controls invalid");
             }
-            ReadOnlyControls();ViewHistory(view,witnesses,4,expected,value=>routeCurrent=value);
+            ReadOnlyControls();
+            if(ReadOnlyOpenMode)
+            {
+                Need(seed.Files.Select(f=>f.Sha256).SequenceEqual(ReadOnlyOpenHashes)&&basis.History.FileMetadataReady,"pinned native attachment hashes required");
+                var archive=LettersArchive.RequireExistingOpenRoot(root);
+                var paths=seed.Files.Take(2).Select(f=>Path.Combine(archive,f.Path.Replace('/',Path.DirectorySeparatorChar))).ToArray();
+                string[] OriginalHashes()=>paths.Select(p=>Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(p))).ToLowerInvariant()).ToArray();
+                Need(OriginalHashes().SequenceEqual(ReadOnlyOpenHashes.Take(2))&&Directory.GetFiles(Path.Combine(archive,"files")).Length==2,"exact synthetic archive must be present");
+                var grid=(DataGrid)view.FindName("FilesGrid");var open=(Button)view.FindName("FileOpenButton");
+                ((TabControl)view.FindName("LetterTabs")).SelectedIndex=2;view.UpdateLayout();
+                var run=typeof(LetterEditorWindow).GetMethod("RunAsync",Members)!;
+                for(int index=0;index<2;index++)
+                {
+                    grid.SelectedIndex=index;view.UpdateLayout();
+                    Need(open.IsVisible&&open.IsEnabled&&grid.IsReadOnly,"actual reader-only Open button not admitted");
+                    var selected=(LetterAttachment)grid.SelectedItem;
+                    Exception? failure=null;bool entered=false;
+                    Func<Task> action=async()=>
+                    {
+                        entered=true;
+                        try
+                        {
+                            using var prepared=await view.PrepareScopedOpenFileAsync(selected);
+                            Need(prepared?.CurrentPath()==paths[index],"same production held attachment preparation did not confirm exact original");
+                            bool denied=false;try{using var writer=File.Open(paths[index],FileMode.Open,FileAccess.Write,FileShare.ReadWrite);}
+                            catch(IOException){denied=true;}
+                            Need(denied,"held exact original allowed competing write");
+                            routeCurrent=false;Need(prepared!.CurrentPath() is null,"stale owner retained shell admission");routeCurrent=true;
+                            grid.SelectedIndex=2;Need(prepared.CurrentPath() is null,"changed selection retained shell admission");grid.SelectedIndex=index;
+                        }
+                        catch(Exception ex){failure=ex;}
+                        finally{routeCurrent=true;}
+                    };
+                    var actionTask=(Task)run.Invoke(view,[action,true,true])!;
+                    Program.PumpUntil(()=>actionTask.IsCompleted,"shared reader-only Open admission and verification");actionTask.GetAwaiter().GetResult();
+                    Need(entered,"reader-only action gate skipped Open");
+                    if(failure is not null)throw new InvalidOperationException("Actual shared reader-only Open failed",failure);
+                }
+                grid.SelectedIndex=2;view.UpdateLayout();
+                Need(!open.IsEnabled,"absent original was enabled");
+                var currentSelection=(LetterAttachment)grid.SelectedItem;
+                routeCurrent=false;
+                Need(AwaitResult(view.PrepareScopedOpenFileAsync(currentSelection),"stale owner refused") is null,"stale owner received file lease");
+                routeCurrent=true;
+                Need(OriginalHashes().SequenceEqual(ReadOnlyOpenHashes.Take(2))&&Directory.GetFiles(Path.Combine(archive,"files")).Length==2&&
+                    !Directory.Exists(Path.Combine(root,"exports"))&&OriginalValues(cs,lease.Nonce).SequenceEqual(before)&&adapters.SequenceEqual(ReadAdapters())&&JournalIds(cs,lease.Nonce).Count==0,
+                    "read-only Open changed archive, native card/owner or adapter state");
+                Console.WriteLine("GUID_LETTER_READONLY_OPEN_RESULT actual_button=true shared_held_prepare=true opened_two_exact_originals=true stale_owner_refused=true missing_original_disabled=true native_history_unchanged=true journal_delta=0 no_grants=true viewer_shell_not_executed=true");
+                ((TabControl)view.FindName("LetterTabs")).SelectedIndex=0;
+            }
+            ViewHistory(view,witnesses,4,expected,value=>routeCurrent=value);
             Need(!routeCurrent&&Json((LetterDocument)Member(view,"_letter")!)==originalRaw,"History changed current reader snapshot");
             var current=ReadCard(basis.Cursor);Need(Json(current.Letter)==originalRaw&&current.History.History.SequenceEqual(witnesses)&&
                 OriginalValues(cs,lease.Nonce).SequenceEqual(before)&&adapters.SequenceEqual(ReadAdapters())&&JournalIds(cs,lease.Nonce).Count==0,"read-only History changed native current/history or adapter state");

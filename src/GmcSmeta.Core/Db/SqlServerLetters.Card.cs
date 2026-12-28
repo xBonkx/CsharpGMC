@@ -31,6 +31,11 @@ public sealed partial class SqlServerLetters
 
         internal Task<HistoricalVersion> ReadVersionAsync(string connection,DraftHistory witness,CancellationToken token)
             =>ReadScopedDraftHistoryVersionAsync(connection,basis,witness,token);
+        internal bool FileMetadataReady=>basis.FileMetadataReady;
+        internal LetterAttachment ConfirmFile(LetterAttachment selected)=>ConfirmDraftAttachment(basis,basis,selected);
+        internal LetterAttachment ConfirmPriorFile(DraftBasis before,LetterAttachment selected)=>ConfirmDraftAttachment(before,basis,selected);
+        internal Task<LetterAttachment> ReadCurrentFileAsync(string connection,LetterAttachment selected)
+            =>ReadCurrentDraftAttachmentAsync(connection,basis,selected,readOnly:true);
     }
 
     internal static Task<(LetterDocument Letter, SqlWriteFeedCursor Cursor,DraftBasis? Draft,ReadOnlyDraftHistory? History)> ObjectLetterCardAsync(
@@ -87,6 +92,33 @@ public sealed partial class SqlServerLetters
             if (!CardChildrenMatch(rows, letter, ct)) throw Changed();
             return (letter, cursor,(DraftBasis?)null,(ReadOnlyDraftHistory?)null);
         }, token);
+    }
+
+    internal static bool DraftAttachmentMatches(LetterAttachment a,LetterAttachment b)=>
+        a.Id==b.Id && a.Path==b.Path && a.Sha256==b.Sha256 && a.Title==b.Title &&
+        a.Kind==b.Kind && a.Pages==b.Pages && a.Included==b.Included;
+
+    internal static LetterAttachment ConfirmDraftAttachment(DraftBasis before,DraftBasis current,LetterAttachment selected)
+    {
+        if(!before.SameImage(current) || !current.FileMetadataReady || current.Cursor.IsPartial ||
+            current.Key.LetterId==Guid.Empty || current.Key.Revision<=0 ||
+            current.Key.BoundObject!=current.Key.ObjectId || current.Key.BoundContract is <=0)throw Changed();
+        var document=current.Document();
+        if(document.Id!=current.Key.LetterId || document.Revision!=current.Key.Revision ||
+            document.ObjectId!=current.Key.BoundObject || document.ContractId!=current.Key.BoundContract ||
+            document.Status!="Черновик" || document.Sent is not null || document.Releases.Count!=0)throw Changed();
+        var file=document.Files.SingleOrDefault(f=>f.Id==selected.Id);
+        if(file is null || !DraftAttachmentMatches(file,selected))throw Changed();
+        return file;
+    }
+
+    internal static async Task<LetterAttachment> ReadCurrentDraftAttachmentAsync(string connection,DraftBasis basis,
+        LetterAttachment selected,bool readOnly=false)
+    {
+        var card=await ObjectLetterCardAsync(connection,basis.Nonce,basis.Cursor,basis.Header with {Key=basis.Key},default)
+            .ConfigureAwait(false);
+        return readOnly?(card.History??throw Changed()).ConfirmPriorFile(basis,selected):
+            ConfirmDraftAttachment(basis,card.Draft??throw Changed(),selected);
     }
 
     private static SqlWriteDependencyException Changed() => new("Состав или владелец письма изменился. Откройте список заново.");

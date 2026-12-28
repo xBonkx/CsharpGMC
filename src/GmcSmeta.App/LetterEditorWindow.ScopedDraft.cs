@@ -54,6 +54,9 @@ public partial class LetterEditorWindow
         EditorWriteAdmissionCurrent && !_revisionConflict;
     private bool ScopedFilesCurrent=>_scopedDraft is {Basis.FileMetadataReady:true,Pending:null} &&
         EditorWriteAdmissionCurrent && !_revisionConflict;
+    private bool ScopedReadOnlyFilesCurrent=>ScopedHistoryCurrent && !_revisionConflict &&
+        _scopedHistoryOnly is {View.FileMetadataReady:true};
+    private bool ScopedOpenCurrent=>ScopedFilesCurrent || ScopedReadOnlyFilesCurrent;
 
     internal static LetterEditorWindow EditScopedDraft(SqlServerLetters.DraftBasis basis,string plain,string connection,
         OrderedWriteGate order,Func<bool> owner)=>new(null,basis.Document(),connection,plain,new(basis,order,owner));
@@ -233,10 +236,24 @@ public partial class LetterEditorWindow
         FilesGrid.CanUserSortColumns=false;
     }
 
+    private void ConfigureReadOnlyAttachmentOpen()
+    {
+        if(!ScopedReadOnlyFilesCurrent)return;
+        _scopedOpenRoot=_letter.Files.Any(LettersArchive.IsCanonicalOpenAttachment)?LettersWindow.ExistingArchiveRoot():null;
+        if(_scopedOpenRoot is null)return;
+        FileCommands.Visibility=FileOpenButton.Visibility=Visibility.Visible;
+        FileCommands.IsEnabled=true;
+        foreach(UIElement control in FileCommands.Children)
+            if(control!=FileOpenButton){control.Visibility=Visibility.Collapsed;control.IsEnabled=false;}
+        FilesGrid.CanUserSortColumns=false;
+        FilesGrid.SelectionChanged+=(_,_)=>RefreshScopedOpenSelection();
+        RefreshScopedOpenSelection();
+    }
+
     private void RefreshScopedOpenSelection()
     {
-        if(_scopedDraft is not null)
-            FileOpenButton.IsEnabled=_scopedOpenRoot is {} root && ScopedFilesCurrent &&
+        if(_scopedDraft is not null || _scopedHistoryOnly is not null)
+            FileOpenButton.IsEnabled=_scopedOpenRoot is {} root && ScopedOpenCurrent &&
                 SelectedFile is {} file && LettersArchive.HasExistingOpenAttachment(root,file) &&
                 _letter.Files.Any(original=>ReferenceEquals(original,file));
     }
@@ -244,78 +261,84 @@ public partial class LetterEditorWindow
     private static LetterAttachment ScopedFile(LetterDocument document,Guid id)=>
         document.Files.SingleOrDefault(f=>f.Id==id)??throw new SqlWriteDependencyException("Original file not found.");
 
-    private static bool SameOpenFile(LetterAttachment a,LetterAttachment b)=>
-        a.Id==b.Id && a.Path==b.Path && a.Sha256==b.Sha256 && a.Title==b.Title &&
-        a.Kind==b.Kind && a.Pages==b.Pages && a.Included==b.Included;
+    private static bool SameOpenFile(LetterAttachment a,LetterAttachment b)=>SqlServerLetters.DraftAttachmentMatches(a,b);
 
-    // This is the same exact current native image retained by the existing
-    // GUID draft card; a displayed id or payload path alone is insufficient.
     internal static LetterAttachment ConfirmScopedOpenFile(SqlServerLetters.DraftBasis before,
-        SqlServerLetters.DraftBasis current,LetterAttachment selected)
+        SqlServerLetters.DraftBasis current,LetterAttachment selected)=>
+        RequireCanonicalOpenFile(SqlServerLetters.ConfirmDraftAttachment(before,current,selected));
+
+    private static LetterAttachment RequireCanonicalOpenFile(LetterAttachment file)=>LettersArchive.IsCanonicalOpenAttachment(file)
+        ? file:throw new SqlWriteDependencyException("Не подтверждён оригинал вложения.");
+
+    internal sealed class PreparedScopedOpenFile(LettersArchive.VerifiedAttachment held,LetterAttachment file,
+        string root,Func<bool> current) : IDisposable
     {
-        if(!before.SameImage(current) || !current.FileMetadataReady || current.Cursor.IsPartial ||
-            current.Key.BoundObject!=current.Key.ObjectId || current.Key.BoundContract is <=0)
-            throw new SqlWriteDependencyException("Владелец или версия вложения изменились.");
-        var document=current.Document();
-        if(document.Id!=current.Key.LetterId || document.Revision!=current.Key.Revision ||
-            document.ObjectId!=current.Key.BoundObject || document.ContractId!=current.Key.BoundContract ||
-            document.Sent is not null)throw new SqlWriteDependencyException("Владелец или версия вложения изменились.");
-        var file=ScopedFile(document,selected.Id);
-        if(!SameOpenFile(file,selected) || !LettersArchive.IsCanonicalOpenAttachment(file))
-            throw new SqlWriteDependencyException("Не подтверждён оригинал вложения.");
-        return file;
+        internal string? CurrentPath()=>current() ? held.RequireCurrent(root,file):null;
+        public void Dispose()=>held.Dispose();
     }
 
     private async Task OpenScopedFileAsync(LetterAttachment selected)
     {
-        if(_scopedDraft is not {} draft || !ScopedFilesCurrent || _scopedOpenRoot is not {} root)return;
-        var basis=draft.Basis;
+        using var prepared=await PrepareScopedOpenFileAsync(selected);
+        if(prepared?.CurrentPath() is {} path)OpenPath(path);
+    }
+
+    internal async Task<PreparedScopedOpenFile?> PrepareScopedOpenFileAsync(LetterAttachment selected)
+    {
+        var draft=_scopedDraft;var basis=draft?.Basis;var history=_scopedHistoryOnly;
+        if(!ScopedOpenCurrent || _scopedOpenRoot is not {} root || (basis is null && history is null))return null;
         // Freeze the selected row before the worker; never read editable WPF
         // controls or the mutable attachment from a worker thread.
         var captured=new LetterAttachment{Id=selected.Id,Title=selected.Title,Kind=selected.Kind,
             Path=selected.Path,Pages=selected.Pages,Sha256=selected.Sha256,Included=selected.Included};
-        bool Current()=>ScopedFilesCurrent && ReferenceEquals(_scopedDraft,draft) &&
-            ReferenceEquals(draft.Basis,basis) && _letter.Id==basis.Key.LetterId &&
-            _letter.Revision==basis.Key.Revision && _letter.ObjectId==basis.Key.BoundObject &&
-            _letter.ContractId==basis.Key.BoundContract && ReferenceEquals(SelectedFile,selected) &&
-            _letter.Files.Any(original=>ReferenceEquals(original,selected)) && SameOpenFile(selected,captured);
+        bool Current()=>ScopedOpenCurrent && (basis is {} retained?
+            ReferenceEquals(_scopedDraft,draft) && ReferenceEquals(draft!.Basis,retained) &&
+            _letter.Id==retained.Key.LetterId && _letter.Revision==retained.Key.Revision &&
+            _letter.ObjectId==retained.Key.BoundObject && _letter.ContractId==retained.Key.BoundContract:
+            ReferenceEquals(history,_scopedHistoryOnly) && ScopedReadOnlyFilesCurrent) &&
+            ReferenceEquals(SelectedFile,selected) && _letter.Files.Any(original=>ReferenceEquals(original,selected)) && SameOpenFile(selected,captured);
+        void RefreshOpen()
+        {
+            if(draft is not null)RefreshScopedFileButtons();
+            else {_scopedOpenRoot=null;RefreshScopedOpenSelection();}
+        }
         bool RootCurrent()
         {
             if(string.Equals(root,LettersWindow.ExistingArchiveRoot(),StringComparison.OrdinalIgnoreCase))return true;
-            RefreshScopedFileButtons();
-            throw new System.IO.IOException("Корень архива изменился. Выберите вложение заново.");
+            RefreshOpen();
+            throw new System.IO.IOException("Корень архива изменился. Откройте карточку заново.");
         }
-        if(!Current() || !RootCurrent())return;
-
-        using var verified=await Task.Run(()=>
+        if(!Current() || !RootCurrent())return null;
+        var verified=await Task.Run(()=>
         {
-            var original=ConfirmScopedOpenFile(basis,basis,captured);
+            var original=basis is {} retained?ConfirmScopedOpenFile(retained,retained,captured):RequireCanonicalOpenFile(history!.View.ConfirmFile(captured));
             return LettersArchive.OpenExistingVerifiedAttachment(root,original);
         });
-        if(!Current() || !RootCurrent())return;
-        // The last asynchronous step is the existing addressed Snapshot card
-        // read, not a legacy archive/session, write queue or guessed file id.
-        // Keep the hash-verified read lease during it, rejecting peer changes
-        // to the owner, payload, native membership, or the selected file.
-        LetterAttachment current;
+        bool retainedLease=false;
         try
         {
-            var card=await SqlServerLetters.ObjectLetterCardAsync(_connectionString,basis.Nonce,basis.Cursor,
-                basis.Header with {Key=basis.Key},default);
-            if(card.Draft is not {} exact)
-                throw new SqlWriteDependencyException("Не подтверждён текущий черновик письма.");
-            current=ConfirmScopedOpenFile(basis,exact,captured);
+            if(!Current() || !RootCurrent())return null;
+            // Same addressed native snapshot and exact original-file proof
+            // for editor and read-only card. Keep the verified read lease.
+            LetterAttachment current;
+            try
+            {
+                current=RequireCanonicalOpenFile(basis is {} writable?
+                    await SqlServerLetters.ReadCurrentDraftAttachmentAsync(_connectionString,writable,captured):
+                    await history!.View.ReadCurrentFileAsync(_connectionString,captured));
+            }
+            catch(SqlWriteDependencyException)
+            {
+                if(Current())_revisionConflict=true;
+                RefreshOpen();
+                throw;
+            }
+            if(!Current() || !RootCurrent())return null;
+            var prepared=new PreparedScopedOpenFile(verified,current,root,()=>Current() && RootCurrent());
+            retainedLease=true;
+            return prepared;
         }
-        catch(SqlWriteDependencyException)
-        {
-            if(Current())_revisionConflict=true;
-            RefreshScopedFileButtons();
-            throw;
-        }
-        if(!Current() || !RootCurrent())return;
-        // The path is checked again for redirection while the original file
-        // is still held read-only. Same normal shell action as the old Open.
-        OpenPath(verified.RequireCurrent(root,current));
+        finally {if(!retainedLease)verified.Dispose();}
     }
 
     // PromptDialog.Value trims for a new title. A confirmation of the

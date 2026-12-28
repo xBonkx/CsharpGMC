@@ -251,9 +251,30 @@ public sealed class ScopedLetterDraftTests
         Assert.Contains("bool history=action==HistoryButton && ScopedHistoryCurrent;",editor);
         Assert.Contains("action.IsEnabled=history;",editor);
         Assert.Contains("SnapshotOnly && !(allowReadOnly && allowHistorySnapshot && ScopedHistoryCurrent)",editor);
-        Assert.Equal(1,editor.Split("allowHistorySnapshot:true",StringSplitOptions.None).Length-1);
+        Assert.Equal(2,editor.Split("allowHistorySnapshot:true",StringSplitOptions.None).Length-1);
+        Assert.Contains("if(_scopedDraft is not null || _scopedHistoryOnly is not null){await OpenScopedFileAsync(f);return;}",editor);
         Assert.Contains("ReferenceEquals(historyOnly,_scopedHistoryOnly) && ScopedHistoryCurrent",editor);
         Assert.Contains("historyOnly!.View.ReadVersionAsync(_connectionString,witnessed[index],token)",editor);
+    }
+
+    [Fact]
+    public void ReadOnlyDraftAttachmentProofNeverExposesEditableBasisOrAcceptsChangedImage()
+    {
+        var (doc,basis)=Basis();var file=new LetterAttachment{Id=Guid.NewGuid(),Title="QA",Sha256=new string('a',64),Pages=1};
+        file.Path=$"files/{file.Id:N}.pdf";doc.Files.Add(file);
+        var raw=JsonSerializer.Serialize(doc,LettersRules.Json);
+        basis=basis with {Raw=raw,FileMetadataReady=true,History=[basis.History[0],basis.History[1] with {Bytes=raw.Length*2L,Digest=Hash(raw)}]};
+        var history=SqlServerLetters.ReadOnlyDraftHistory.Create(basis,basis.Document());
+        Assert.True(history.FileMetadataReady);
+        Assert.Equal(file.Id,history.ConfirmFile(file).Id);
+        Assert.True(SqlServerLetters.DraftAttachmentMatches(file,history.ConfirmPriorFile(basis,file)));
+        Assert.Throws<SqlWriteDependencyException>(()=>history.ConfirmPriorFile(basis with {Updated=basis.Updated.AddTicks(1)},file));
+        Assert.Throws<SqlWriteDependencyException>(()=>history.ConfirmPriorFile(basis with {Key=basis.Key with {BoundContract=11}},file));
+        Assert.Throws<SqlWriteDependencyException>(()=>history.ConfirmPriorFile(basis with {FileMetadataReady=false},file));
+        file.Sha256=new string('b',64);
+        Assert.Throws<SqlWriteDependencyException>(()=>history.ConfirmFile(file));
+        Assert.DoesNotContain(typeof(SqlServerLetters.ReadOnlyDraftHistory).GetMembers(System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic),m=>
+            m is System.Reflection.MethodInfo method && method.ReturnType==typeof(SqlServerLetters.DraftBasis));
     }
 
     [Fact]

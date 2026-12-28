@@ -79,6 +79,7 @@ public partial class LetterEditorWindow : Window
                 (letter.Sent is { } sent ? $"Отправлено {sent.Date} · {sent.Channel} · {sent.Destination}" : "Черновик.");
         }
         if(_scopedDraft is not null)ConfigureScopedDraftEditor();
+        else if(_scopedHistoryOnly is not null)ConfigureReadOnlyAttachmentOpen();
         Closed += (_, _) => { _closed = true; _numberRequest++; };
         ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => _busy);
         PreviewKeyDown += async (_, args) =>
@@ -374,10 +375,10 @@ public partial class LetterEditorWindow : Window
     => await RunAsync(async () =>
     {
         if (SelectedFile is not { } f) return;
-        if(_scopedDraft is not null){await OpenScopedFileAsync(f);return;}
+        if(_scopedDraft is not null || _scopedHistoryOnly is not null){await OpenScopedFileAsync(f);return;}
         try { OpenPath(await Task.Run(() => _archive.FilePath(f))); }
         catch (Exception ex) { if (ex is DBConcurrencyException) _revisionConflict = true; MessageBox.Show(this, ex.Message, "Вложение"); }
-    }, allowReadOnly: true);
+    }, allowReadOnly: true,allowHistorySnapshot:true);
 
     private async void FileRename_Click(object sender, RoutedEventArgs e)
     => await RunAsync(async () =>

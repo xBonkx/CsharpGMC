@@ -122,6 +122,13 @@ internal static class RuntimeGuidLetterMetadataChecks
                     using var pdf=PdfSharp.Pdf.IO.PdfReader.Open(held.RequireCurrent(RuntimeGuidLetterHeaderUIChecks.ScanPreviewArchive,file),PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
                     Need(pdf.PageCount==1,"synthetic scan PDF page count mismatch");
                 }
+                if(historyOnly&&RuntimeGuidLetterHistoryUiChecks.ReadOnlyOpenMode&&i<2)
+                {
+                    file.Pages=1;file.Sha256=RuntimeGuidLetterHistoryUiChecks.ReadOnlyOpenHashes[i];
+                    using var held=GmcSmeta.App.LettersArchive.OpenExistingVerifiedAttachment(RuntimeGuidLetterHistoryUiChecks.ReadOnlyOpenArchive,file);
+                    using var pdf=PdfSharp.Pdf.IO.PdfReader.Open(held.RequireCurrent(RuntimeGuidLetterHistoryUiChecks.ReadOnlyOpenArchive,file),PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
+                    Need(pdf.PageCount==1,"synthetic read-only Open PDF page count mismatch");
+                }
                 letter.Files.Add(file);
             }
             LettersRules.Validate(letter);
