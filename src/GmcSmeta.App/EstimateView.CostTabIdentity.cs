@@ -40,6 +40,11 @@ public partial class EstimateView
     private SqlEstimateIdentityOriginal? MaterialsCostTabIdentity(MaterialsRow row, string field, SqlWriteFeedCursor cursor)
     {
         if (field == "qty") return MaterialsAreaQuantityIdentity(row,cursor);
+        if (_materialsMode=="same" && _doc.CompanyId is >0)
+        {
+            var singleton=CostTabRootIdentity(row.PositionId,row.SystemId,row.Name,row.Unit,field,cursor,_materialsFeedKinds);
+            return singleton is not null && MaterialsSameSingletonLabelSource(singleton,row,field,cursor)?singleton:null;
+        }
         if (field is not ("name" or "unit") || !MaterialsIdentityVisualTarget(_materialsMode, row) ||
             row.Source is not { ParentId: null, IsAreaSummary: false, Work: false } source ||
             source.Id != row.PositionId || !ReferenceEquals(source, _materialsById.GetValueOrDefault(source.Id)) ||
@@ -48,6 +53,39 @@ public partial class EstimateView
         // The supplier projection hides components, so HasChildren alone is not evidence here.
         return _materialsMode == "sup" && native?.HasChildren(row.PositionId) == true
             ? null : native;
+    }
+
+    // Same is an actual full-top native grouping, not a filtered physical
+    // remnant. The label must retain the exact two ordinary FinancialRoot
+    // roles; a generic identity original cannot infer procurement absence.
+    private bool MaterialsSameSingletonLabelSource(SqlEstimateIdentityOriginal original,MaterialsRow row,string field,
+        SqlWriteFeedCursor cursor)
+    {
+        if(field is not ("name" or "unit") || _materialsMode!="same" || _materialsSort!="kp" ||
+            ExportFilter() is not {NoCost:false,NoPrice:false,SystemId:null} filter || !string.IsNullOrWhiteSpace(filter.Query) ||
+            _visibleEstimateMode!="materials" || !MaterialsPanel.IsVisible || !OrdinaryEstimateMoneyOwner ||
+            !CompanyMaterialsLegalMetadataMatches(_doc) || _materialsFilterDeferred || _materialsLoading || _materialsBusy ||
+            _materialsSearchDirty || _materialsProjection.IsPending || _materialsViewProjection.IsPending || _materialsSearchProjection.IsPending ||
+            _materialsRevision!=_serverRevision || _materialsData is not {Locked:false} data || !MaterialsSameSingletonCurrent(row,data) ||
+            row is not {IsGroup:false,IsSystemHeader:false,IsSub:false,HasChildren:false,HasFact:false,Parent:null,Source:{} shown} ||
+            MaterialsGrid is not {} grid || !GridSelectionScope.IsCurrentRow(grid,row) ||
+            !ReferenceEquals(original,_scopedEstimateIdentity) || _scopedCursor is not {IsPartial:false} floor ||
+            !ReferenceEquals(floor,_scopedIdentityCursor) || (_scopedFeedCursor??floor).IsSameCompletedCheckpoint(floor)!=true ||
+            cursor.IsPartial || !ReferenceEquals(cursor,_scopedMaterialsCursor) || !ReferenceEquals(cursor,_materialsFeedBasis) ||
+            !cursor.IsSameCompletedCheckpoint(floor) || _materialsFeedObserved?.IsSameCompletedCheckpoint(floor)!=true ||
+            _scopedFeedKinds is not {} kinds || _materialsFeedKinds?.SetEquals(kinds)!=true ||
+            _scopedEstimateFinancial is not {Original.EstimateCells:true,FinancialRoots:{} parentRoots} parent ||
+            _scopedMaterialsFinancial is not {Original.EstimateCells:false,FinancialRoots:{} writerRoots} writer ||
+            !FinancialBasisCurrent(parent,floor) || !FinancialRootBasisCurrent(writer,"materials") ||
+            parent.Original.Identity!=original.Owner || writer.Original.Identity!=original.Owner ||
+            parent.Original.FixtureNonce!=original.Nonce || writer.Original.FixtureNonce!=original.Nonce ||
+            parent.Original.Graph.HasOtherContract || writer.Original.Graph.HasOtherContract ||
+            !parentRoots.MatchesIdentityOriginal(parent.Original,original,row.PositionId,field) ||
+            !writerRoots.MatchesIdentityOriginal(writer.Original,original,row.PositionId,field) ||
+            !writerRoots.Operands.TryGetValue(row.PositionId,out var operand) ||
+            !parentRoots.Operands.TryGetValue(row.PositionId,out var retained) ||
+            !SqlFinancialGraphCommand.SameFinancialRootOperands(operand,retained,requireWorkPrice:false))return false;
+        return SqlEstimateIdentityCommand.SupportsMaterialsSameSingletonText(original,data,shown,field,operand.ProcurementId);
     }
 
     // Summary indents regular positions under a system header; that is

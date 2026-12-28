@@ -270,6 +270,8 @@ internal static partial class RuntimePhysicalInputChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        if(MaterialsSameSingletonHeldRequested)
+            return RunMaterialsSameSingletonHeldQa(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(LinkedQtyThirtyFlag) is not null)
             return RunLinkedQtyThirty(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(SummaryPriceThirtyFlag) is {Length:>0})

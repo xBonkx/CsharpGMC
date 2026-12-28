@@ -226,8 +226,19 @@ public partial class EstimateView
         Guid session,Func<bool> Owner,bool cross=false,bool procurement=false,MaterialsSupplierPublication? supplierPublication=null,bool labelOnly=false,bool groupOnly=false)
     {
         var mode=_materialsMode;
+        // The Same offer is label-only and has no group/scalar promotion.
+        // Match every actual receipt to its own existing physical FIFO slot.
+        var exactSameLabels=labelOnly && !cross && mode=="same" && _materialsSort=="kp" &&
+            ExportFilter() is {NoCost:false,NoPrice:false,SystemId:null} labelFilter && string.IsNullOrWhiteSpace(labelFilter.Query) &&
+            ReferenceEquals(read.FinancialIdentitySource,_scopedEstimateIdentity) &&
+            _scopedCellBurst is {FinancialReservations.Count:0,GroupLane:null,FinancialTextReservations:{} labels} &&
+            labels.Count==read.Writes.Length && labels.Count>0 && read.Writes.All(w=>
+                w.Adapter is SqlEstimateIdentityCommand && w.Receipt.Changes is [var change] &&
+                change.Target is {Entity:SqlWriteEntity.Position,Field:"name" or "unit"} &&
+                labels.TryGetValue((change.Target.Id,change.Target.Field),out var owned) &&
+                ReferenceEquals(w.Adapter,owned.Command.Adapter) && owned.Command.Intent.OperationId==w.Receipt.OperationId);
         if(_visibleEstimateMode=="materials" && (procurement || groupOnly ? mode is ("kp" or "same" or "sup" or "sup_same") :
-            labelOnly ? mode is ("kp" or "sup") : mode=="kp") &&
+            labelOnly ? mode is ("kp" or "sup") || exactSameLabels : mode=="kp") &&
             !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
             !_materialsProjection.IsPending && !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending &&
             ReferenceEquals(_materialsSupplierPublication,supplierPublication) && _materialsRevision==_serverRevision &&

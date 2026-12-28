@@ -626,6 +626,9 @@ public partial class EstimateView
                 ? [row.PositionId] : null;
         // Only this frozen typed root may reopen or extend a financial-series read.
         if ((inline || probeReadback) && MaterialsFinancialRootOperand(row,field,cursor) is not null) return [row.PositionId];
+        // This company's Same labels require the exact typed root offer;
+        // never fall through to a generic or grouped identity command.
+        if(_materialsMode=="same" && _doc.CompanyId is >0 && field is ("name" or "unit"))return null;
         // This extra typed original belongs only to a literal single inline price,
         // never the name/unit alias, menu clear, percent or grouped operations.
         if (inline && CostCurrentMaterialsQuantity(row,field,cursor) is not null) return [row.PositionId];

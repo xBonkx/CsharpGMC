@@ -487,13 +487,25 @@ public partial class EstimateView
     private bool SummarySingletonLabelDestinationCurrent(SummaryRow row,SqlEstimateIdentityOriginal source,
         long id,string field,SqlEstimateIdentityCommand text)
     {
-        if(_summaryMode!="same" || _summarySort!="kp" || !SummarySameLabelPrefix(id) ||
+        if(_summaryMode!="same" || _summarySort!="kp" || !SameCostSingletonLabelPrefix(id) ||
             !ReferenceEquals(source,_scopedEstimateIdentity) || row.PositionId!=id ||
             SummarySingletonSource(source,row,field) is null || _costSummaryData is not {} data)return false;
         var prior=_scopedCellBurst?.FinancialTextReservations?.Values.Select(p=>(SqlEstimateIdentityCommand)p.Command.Adapter) ??
             Enumerable.Empty<SqlEstimateIdentityCommand>();
         return SqlEstimateIdentityCommand.KeepsSummarySameSingletonDestination(source,data,id,field,text,prior);
     }
+    private bool MaterialsSingletonLabelDestinationCurrent(MaterialsRow row,SqlEstimateIdentityOriginal source,
+        long id,string field,SqlEstimateIdentityCommand text)
+    {
+        if(!SameCostSingletonLabelPrefix(id) || !ReferenceEquals(source,_scopedEstimateIdentity) ||
+            row.PositionId!=id || _scopedMaterialsCursor is not {} cursor ||
+            !MaterialsSameSingletonLabelSource(source,row,field,cursor) ||
+            _materialsData is not {} data || row.Source is not {} native)return false;
+        var prior=_scopedCellBurst?.FinancialTextReservations?.Values.Select(p=>(SqlEstimateIdentityCommand)p.Command.Adapter) ??
+            Enumerable.Empty<SqlEstimateIdentityCommand>();
+        return SqlEstimateIdentityCommand.KeepsMaterialsSameSingletonDestination(source,data,native,field,text,prior);
+    }
+
     // All three editors use the same actual typed identity command and
     // reserve it in CompanyRows/Preparation. An unsupported kind/area edit
     // retains its established idle route; a running mixed lane never borrows it.
@@ -522,6 +534,12 @@ public partial class EstimateView
                 if(!EstimateSingletonLabelDestinationCurrent(kp,source,text))return _scopedCellBurst is null?null:false;
                 var capturedEditor=editorCurrent;
                 editorCurrent=()=>capturedEditor?.Invoke()!=false && EstimateSingletonLabelDestinationCurrent(kp,source,text);
+            }
+            if(row is MaterialsRow sameMaterial && _materialsMode=="same")
+            {
+                if(!MaterialsSingletonLabelDestinationCurrent(sameMaterial,source,id,field,text))return false;
+                var capturedEditor=editorCurrent;
+                editorCurrent=()=>capturedEditor?.Invoke()!=false && MaterialsSingletonLabelDestinationCurrent(sameMaterial,source,id,field,text);
             }
             if(row is SummaryRow same && _summaryMode=="same")
             {

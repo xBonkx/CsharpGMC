@@ -2,6 +2,8 @@
 
 - 29.12 - [СМР два literal поля, повтор своего поля](docs/S1_INPUT_WAVE_20261229.md#p0-смр--чередовать-закупку-и-цену-клиенту-в-одной-группе): оба обычных направления и ТВИНС B1 prepared-prefix до ACK, J6 own Undo exact. Unprepared/прочие selectors остаются P0.
 
+- 29.12 - [Материалы Same: два независимых singleton label до ACK](docs/S1_INPUT_WAVE_20261229.md#p0-материалы-same--одиночное-имяединица-через-общую-очередь), J4 exact; merged guard реальный, дальний scroll остаётся P0.
+
 - 29.12 - [Связанное КП13 30/30 до реального SQL wait, два перехода вкладок](docs/S1_INPUT_WAVE_20261229.md#p0-два-перехода-во-время-sql-записи). Quantity Rest17 strict PASS/J60; переходы до ACK работают, но 165–232 мс; остальные linked/mixed/группы и естественная блокировка остаются P0.
 
 - 29.12 — [КП/Сводная 30/30 и точечный Undo СМР](docs/S1_INPUT_WAVE_20261229.md#3030-live-кп-и-сводная--p1-точечный-групповой-undo). Три вкладки ТВИНС 30/30 distinct проверены; сложные linked/cross-tab/повторы остаются P0. Групповой Undo nonNULL точечный, Materials sale history RED остаётся P1.
