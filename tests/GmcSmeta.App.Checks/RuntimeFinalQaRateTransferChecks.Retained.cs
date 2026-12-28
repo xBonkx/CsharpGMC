@@ -27,7 +27,7 @@ internal static partial class RuntimeFinalQaRateTransferChecks
             Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1",
             "absolute local manifest and isolated desktop required");
         var f=JsonSerializer.Deserialize<RetainedFixture>(File.ReadAllText(path))??throw new InvalidDataException("Missing retained rate manifest");
-        Need(!WorkTransfer&&Regex.IsMatch(catalog,@"\AGmcSmetaPilot_Test_Dot_RateRetained_[0-9a-f]{12}\z")&&
+        Need(!NaturalTransfer&&Regex.IsMatch(catalog,@"\AGmcSmetaPilot_Test_Dot_RateRetained_[0-9a-f]{12}\z")&&
             f.Database==catalog&&f.DatabaseGuid==guid&&guid!=Guid.Empty&&f.Epoch==epoch&&epoch!=Guid.Empty&&
             f.Deployment==deployment&&Guid.TryParseExact(deployment,"N",out var deployed)&&deployed!=Guid.Empty&&
             deployed.ToString("N")==deployment&&document==f.Target&&(_retained is null||_retained==f)&&
