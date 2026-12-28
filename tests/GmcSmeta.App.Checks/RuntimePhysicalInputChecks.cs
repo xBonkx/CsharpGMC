@@ -374,6 +374,8 @@ internal static partial class RuntimePhysicalInputChecks
             return RunTvinsWorkLabel(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(TvinsEstimate30Flag) is not null)
             return RunTvinsEstimateHeld30(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(TvinsQuickReturnFlag) is not null)
+            return RunTvinsCrossQuickReturn(page,connection,nonce,document,State,Idle,Unsafe);
         if(Environment.GetEnvironmentVariable(FinalQaTvinsChaosFlag) is {Length:>0})
             return RunFinalQaTvinsChaos(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(FinalQaReadbackFailureFlag) is {Length:>0})
