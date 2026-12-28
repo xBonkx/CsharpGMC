@@ -23,8 +23,17 @@ public sealed class PromptDialog : Window
     }
 
     // Enter submits an ordinary single-row edit, never a change spread over a selection.
-    internal PromptDialog(string title, string label, string value, int affectedRows)
-        : this(title, label, value, allowDefault: affectedRows == 1) { }
+    internal PromptDialog(string title, string label, string value, int affectedRows, bool multiline = false)
+        : this(title, label, value, allowDefault: affectedRows == 1)
+    {
+        if (!multiline) return;
+        Box.AcceptsReturn = true;
+        Box.TextWrapping = TextWrapping.Wrap;
+        Box.VerticalContentAlignment = VerticalAlignment.Top;
+        Box.MinHeight = 96;
+        Box.MaxHeight = 260;
+        Box.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+    }
 
     public PromptDialog(string title, string label, string value, bool allowDefault = true)
     {

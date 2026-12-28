@@ -26,6 +26,12 @@ public sealed class PromptDialogVisualSourceTests
         // 20954bde: для опасных массовых операций кнопка ОК не является default —
         // признак «кнопка ОК» сохраняется через allowDefault.
         Assert.Contains("IsDefault = allowDefault", code);
+        Assert.Contains("int affectedRows, bool multiline = false",code);
+        Assert.Contains("allowDefault: affectedRows == 1",code);
+        Assert.Contains("if (!multiline) return;",code);
+        Assert.Contains("Box.AcceptsReturn = true",code);
+        Assert.Contains("Box.TextWrapping = TextWrapping.Wrap",code);
+        Assert.Contains("Box.VerticalScrollBarVisibility = ScrollBarVisibility.Auto",code);
         Assert.Contains("IsCancel = true", code);
         Assert.DoesNotContain("string.IsNullOrWhiteSpace", code);
     }

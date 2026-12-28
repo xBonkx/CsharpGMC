@@ -87,7 +87,7 @@ public sealed class ProcurementDueMenuTests
         var gate=navigation[navigation.IndexOf("private bool TryGetScopedBulkField(",StringComparison.Ordinal)..
             navigation.IndexOf("private bool PopulateScopedBulkStatusMenu(",StringComparison.Ordinal)];
         Assert.Contains("var directTextBulk = !reviewedOrder &&",gate);
-        Assert.Contains("(field is SqlProcurementField.Responsible or SqlProcurementField.InvoiceRef or SqlProcurementField.OrderRef)",gate);
+        Assert.Contains("(field is SqlProcurementField.Responsible or SqlProcurementField.InvoiceRef or SqlProcurementField.OrderRef or SqlProcurementField.Note)",gate);
         Assert.Contains("selected.Length < 2 || reviewed is not null",gate);
         Assert.Contains("!basis.WriteScope || !basis.ProjectionAdmitted || basis.Cursor.IsPartial",gate);
         Assert.Contains("HasUnsubmittedBuyDetails())) return false",gate);
@@ -103,13 +103,18 @@ public sealed class ProcurementDueMenuTests
         Assert.Contains("!original.Value.MatchesNative(field switch",gate);
         Assert.Contains("SqlProcurementField.Responsible => native.Responsible",gate);
         Assert.Contains("SqlProcurementField.InvoiceRef => native.InvoiceRef",gate);
-        Assert.Contains("_ => native.OrderRef",gate);
+        Assert.Contains("SqlProcurementField.OrderRef => native.OrderRef",gate);
+        Assert.Contains("_ => native.Note",gate);
         Assert.Contains("field == SqlProcurementField.OrderRef && original.Companion?.MatchesNative(native.Stage)!=true",gate);
         Assert.Contains("found.Select(o=>o.ProcurementId).Distinct().Count()!=found.Length",gate);
         var menu=ScopedStatusMenu();
         Assert.Contains("TryGetScopedBulkField(selection, SqlProcurementField.Responsible, out var responsible)",menu);
         Assert.Contains("TryGetScopedBulkField(selection, SqlProcurementField.InvoiceRef, out var bulkInvoices)",menu);
         Assert.Contains("TryGetScopedBulkField(selection, SqlProcurementField.OrderRef, out var bulkOrders)",menu);
+        Assert.Contains("TryGetScopedBulkField(selection, SqlProcurementField.Note, out var bulkNotes)",menu);
+        Assert.Contains("AddDirectTextActions(SqlProcurementField.Note,bulkNotes,\"Примечание закупки\"",menu);
+        Assert.Contains("\"Примечание закупки для выделенных…\",\"Очистить примечание закупки…\"",menu);
+        Assert.Contains("Замена останется без изменений.",menu);
         Assert.Contains("AddDirectTextActions(SqlProcurementField.OrderRef,bulkOrders,\"Номер заказа\"",menu);
         Assert.Contains("\"Номер заказа для выделенных…\",\"Очистить номер заказа…\"",menu);
         Assert.Contains("остальные этапы сохранятся.",menu);
@@ -125,7 +130,11 @@ public sealed class ProcurementDueMenuTests
         var setRoute=menu[set..clear];
         Assert.Contains("if (!IsCurrent(field, originals))",setRoute);
         Assert.Contains("affectedRows:originals.Length",setRoute);
-        Assert.Contains("!string.IsNullOrWhiteSpace(prompt.Value) && prompt.RawValue!=initial",setRoute);
+        Assert.Contains("var multiline=field==SqlProcurementField.Note",setRoute);
+        Assert.Contains("multiline:multiline",setRoute);
+        Assert.Contains("var published=prompt.RawValue",setRoute);
+        Assert.Contains("!string.IsNullOrWhiteSpace(prompt.Value) && prompt.RawValue!=published",setRoute);
+        Assert.Contains("textLabel is not null && command.Intent.Changes.All(c=>c.Expected.Equals(c.Desired))",menu);
         Assert.Contains("Submit(field,originals,prompt.RawValue)",setRoute);
         var clearRoute=menu[clear..];
         Assert.Contains("if (!IsCurrent(field, originals))",clearRoute);
@@ -144,6 +153,8 @@ public sealed class ProcurementDueMenuTests
     [InlineData(SqlProcurementField.Responsible,"responsible","  New responsible  ")]
     [InlineData(SqlProcurementField.InvoiceRef,"invoice_ref","")]
     [InlineData(SqlProcurementField.InvoiceRef,"invoice_ref","  INV-2026  ")]
+    [InlineData(SqlProcurementField.Note,"note","")]
+    [InlineData(SqlProcurementField.Note,"note","  New note\r\nЗаявка\nLine 3  ")]
     public void DirectTextBulkGroupReceiptUndoRedoRestoresEachExactExistingValue(SqlProcurementField field,string column,string input)
     {
         const string nonce="abcdef0123456789abcdef0123456789";
@@ -157,7 +168,9 @@ public sealed class ProcurementDueMenuTests
             return new(native,10000+id,field,SqlWriteValue.From(value),null,
                 legalOwner:owner,legalOutOfKp:false);
         }
-        var selected=new[]{Row(1," Old A "),Row(3,"Old B")};
+        var selected=field==SqlProcurementField.Note
+            ? new[]{Row(1," Old note A\nline A\r\n tail A "),Row(3,"Old note B\r\nline B")}
+            : new[]{Row(1," Old A "),Row(3,"Old B")};
         var peer=Row(2,"Independent");
         var command=SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,selected,Guid.NewGuid(),session,
             selected.ToDictionary(o=>o.PositionId,_=>input),day,Guid.NewGuid());
@@ -165,7 +178,7 @@ public sealed class ProcurementDueMenuTests
         Assert.Equal(selected.Select(o=>o.ProcurementId),changes.Select(c=>c.Target.Id));
         Assert.DoesNotContain(changes,c=>c.Target.Id==peer.ProcurementId);
         Assert.All(changes,c=>{Assert.Equal(column,c.Target.Field);Assert.Equal(input.Trim(),c.Desired.Value);});
-        Assert.DoesNotContain(changes,c=>c.Target.Field is "order_ref" or "stage" or "paid_date" or "source");
+        Assert.DoesNotContain(changes,c=>c.Target.Field is "order_ref" or "stage" or "paid_date" or "source" or "replacement");
         SqlWriteExecutionResult Confirm(SqlWriteIntent intent)=>new(SqlWriteExecutionState.ConfirmedApplied,
             new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))),alreadyRecorded:true);
         var receipt=Confirm(command.Intent);
@@ -178,8 +191,9 @@ public sealed class ProcurementDueMenuTests
         var independent=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,peer,Guid.NewGuid(),session,"Peer value",day);
         Assert.False(SqlWriteExecutor.Prepare(command.Intent,command).DomainScope.ConflictsWith(
             SqlWriteExecutor.Prepare(independent.Intent,independent).DomainScope));
+        var tooLong=new string('x',field==SqlProcurementField.Note?SqlWriteBinaryCodec.MaxTextLength+1:129);
         Assert.Throws<ArgumentException>(()=>SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,selected,Guid.NewGuid(),session,
-            selected.ToDictionary(o=>o.PositionId,_=>new string('x',129)),day,Guid.NewGuid()));
+            selected.ToDictionary(o=>o.PositionId,_=>tooLong),day,Guid.NewGuid()));
     }
 
     [Theory]

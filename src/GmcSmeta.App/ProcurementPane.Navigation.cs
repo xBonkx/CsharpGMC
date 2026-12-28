@@ -89,7 +89,7 @@ public partial class ProcurementPane
         // Direct text groups require the full ordinary-root owner. The existing
         // order dialogue keeps its independent reviewed-order route.
         var directTextBulk = !reviewedOrder &&
-            (field is SqlProcurementField.Responsible or SqlProcurementField.InvoiceRef or SqlProcurementField.OrderRef);
+            (field is SqlProcurementField.Responsible or SqlProcurementField.InvoiceRef or SqlProcurementField.OrderRef or SqlProcurementField.Note);
         if (directTextBulk && (selected.Length < 2 || reviewed is not null ||
             !basis.WriteScope || !basis.ProjectionAdmitted || basis.Cursor.IsPartial ||
             HasUnsubmittedBuyDetails())) return false;
@@ -129,7 +129,8 @@ public partial class ProcurementPane
                 {
                     SqlProcurementField.Responsible => native.Responsible,
                     SqlProcurementField.InvoiceRef => native.InvoiceRef,
-                    _ => native.OrderRef
+                    SqlProcurementField.OrderRef => native.OrderRef,
+                    _ => native.Note
                 }) || field == SqlProcurementField.OrderRef && original.Companion?.MatchesNative(native.Stage)!=true)) return false;
             found[i] = original;
         }
@@ -148,6 +149,7 @@ public partial class ProcurementPane
         var hasResponsible = TryGetScopedBulkField(selection, SqlProcurementField.Responsible, out var responsible);
         var hasBulkInvoice = TryGetScopedBulkField(selection, SqlProcurementField.InvoiceRef, out var bulkInvoices);
         var hasBulkOrder = TryGetScopedBulkField(selection, SqlProcurementField.OrderRef, out var bulkOrders);
+        var hasBulkNote = TryGetScopedBulkField(selection, SqlProcurementField.Note, out var bulkNotes);
         var hasOrder = TryGetScopedOrderOriginals(selection, out _);
         var hasShop = hasOrder && TryGetScopedShopSupplier(basis, out _);
         var hasFirstReceipt = CanOpenScopedFirstReceipt(selection);
@@ -156,7 +158,7 @@ public partial class ProcurementPane
         var canRequest = includeSupplier && !_controlExportBusy && ScopedBuyReportReady;
         var hasInvoice = includeSupplier && selection is [var row] && ReferenceEquals(row, SelectedHistoryRow()) &&
             CanEditScopedBuyInvoice();
-        if (!hasStage && !hasDue && !hasResponsible && !hasBulkInvoice && !hasBulkOrder && !hasOrder && !hasSupplier && !hasFirstReceipt && !canRequest && !hasInvoice) return false;
+        if (!hasStage && !hasDue && !hasResponsible && !hasBulkInvoice && !hasBulkOrder && !hasBulkNote && !hasOrder && !hasSupplier && !hasFirstReceipt && !canRequest && !hasInvoice) return false;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selectionVersion = _scopedBuySelectionVersion;
@@ -199,6 +201,7 @@ public partial class ProcurementPane
                 SqlProcurementField.Responsible => "Ответственный",
                 SqlProcurementField.InvoiceRef => "Номер счёта",
                 SqlProcurementField.OrderRef => "Номер заказа",
+                SqlProcurementField.Note => "Примечание закупки",
                 _ => null
             };
             var recovery = textLabel is null ? null :
@@ -215,6 +218,8 @@ public partial class ProcurementPane
                 var command = SqlProcurementFieldCommand.CreateOwnedSchema32Group(_scopedBuyNonce!,
                     originals, Guid.NewGuid(), _scopedBuySession,
                     originals.ToDictionary(o => o.PositionId, _ => input), _snapshotDay, Guid.NewGuid());
+                if (textLabel is not null && command.Intent.Changes.All(c=>c.Expected.Equals(c.Desired)))
+                { SetStatus("Нет изменений."); return; }
                 // The same adapter checks the whole operation's domain budget
                 // before queue admission; no rebase, prefix or second FIFO.
                 var submitted = textLabel is not null
@@ -264,10 +269,15 @@ public partial class ProcurementPane
                 {SetStatus("Данные или выбор изменились. Откройте меню заново.");return;}
                 var common=originals[0].InputText;
                 var initial=originals.All(o=>o.InputText==common)?common:"";
+                var multiline=field==SqlProcurementField.Note;
+                var lengthHint=multiline?"":" (до 128 символов)";
                 var prompt=new PromptDialog(title,
-                    $"{entry} для {originals.Length} позиций (до 128 символов). Пустое поле не изменяет данные.{setNotice}",
-                    initial,affectedRows:originals.Length){Owner=owner};
-                if(prompt.ShowDialog()==true && !string.IsNullOrWhiteSpace(prompt.Value) && prompt.RawValue!=initial)
+                    $"{entry} для {originals.Length} позиций{lengthHint}. Пустое поле не изменяет данные.{setNotice}",
+                    initial,affectedRows:originals.Length,multiline:multiline){Owner=owner};
+                // WPF can normalize line endings in the displayed text. Merely
+                // opening and accepting the field must not rewrite native notes.
+                var published=prompt.RawValue;
+                if(prompt.ShowDialog()==true && !string.IsNullOrWhiteSpace(prompt.Value) && prompt.RawValue!=published)
                     Submit(field,originals,prompt.RawValue);
             });
             var assigned=originals.Count(o=>o.InputText.Length!=0);
@@ -291,6 +301,11 @@ public partial class ProcurementPane
                 "Номер заказа для выделенных…","Очистить номер заказа…","Введите номер заказа","Очистить номер заказа","Заполнено",
                 " Этап «Не заказано», «Не заказываем» или «План» станет «Заказано», остальные этапы сохранятся.",
                 " Этапы закупок не изменятся.");
+        if (hasBulkNote)
+            AddDirectTextActions(SqlProcurementField.Note,bulkNotes,"Примечание закупки",
+                "Примечание закупки для выделенных…","Очистить примечание закупки…","Введите примечание закупки","Очистить примечание закупки","Заполнено",
+                " Текст заменит примечание всех выбранных позиций. Замена и другие реквизиты не меняются.",
+                " Замена останется без изменений.");
         MenuAction(menu, "Заказ / оплата…", (_, _) =>
         {
             if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
