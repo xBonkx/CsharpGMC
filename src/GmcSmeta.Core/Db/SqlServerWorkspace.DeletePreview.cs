@@ -169,6 +169,20 @@ public static partial class SqlServerWorkspace
         return ids.ToArray();
     }
 
+    private static (string Contracts, string Systems, string Positions) DeletionScopeMembership(bool wholeObject)
+    {
+        var contracts = wholeObject ? "SELECT id FROM dbo.contracts WHERE object_id=@id" : "SELECT id FROM dbo.contracts WHERE id=@id";
+        var systems = $"SELECT id FROM dbo.systems WHERE contract_id IN ({contracts})";
+        var positions = $"SELECT id FROM dbo.positions WHERE system_id IN ({systems})";
+        return (contracts, systems, positions);
+    }
+
+    private static string ForeignPositionsScopePrefix(string positions) =>
+        $"SELECT 1 FROM dbo.positions WHERE id NOT IN ({positions}) AND ";
+
+    private static string ForeignPositionsCombinedScope(string positions) =>
+        ForeignPositionsScopePrefix(positions) + $"(parent_id IN ({positions}) OR stage_src IN ({positions}))";
+
     // The entire ordinary-populated packet uses the exact same root and
     // incoming relation predicates as the established six-command route.
     internal static (string Root, string[] Checks) DeletionScopeStatements(bool wholeObject)
@@ -181,16 +195,14 @@ public static partial class SqlServerWorkspace
 
         // These inbound references are not part of a standalone trash snapshot.
         // Reject them even if a future SQL FK uses SET NULL or CASCADE.
-        var contracts = wholeObject ? "SELECT id FROM dbo.contracts WHERE object_id=@id" : "SELECT id FROM dbo.contracts WHERE id=@id";
-        var systems = $"SELECT id FROM dbo.systems WHERE contract_id IN ({contracts})";
-        var positions = $"SELECT id FROM dbo.positions WHERE system_id IN ({systems})";
+        var (contracts, systems, positions) = DeletionScopeMembership(wholeObject);
         var checks = new[]
         {
             $"SELECT 1 FROM dbo.contracts WHERE id NOT IN ({contracts}) AND stage_of IN ({contracts})",
             $"SELECT 1 FROM dbo.contracts linked JOIN dbo.contracts source ON source.id=linked.base_contract_id " +
                 $"WHERE source.id IN ({contracts}) AND linked.id NOT IN ({contracts}) AND NOT ({SqlServerTrash.SafeKpSourceLinkPredicate})",
             $"SELECT 1 FROM dbo.systems WHERE id NOT IN ({systems}) AND (parent_id IN ({systems}) OR stage_sys_src IN ({systems}))",
-            $"SELECT 1 FROM dbo.positions WHERE id NOT IN ({positions}) AND (parent_id IN ({positions}) OR stage_src IN ({positions}))",
+            ForeignPositionsCombinedScope(positions),
             $"SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id NOT IN ({contracts}) AND al.position_id IN ({positions})"
         };
         return (root, checks);
@@ -199,11 +211,23 @@ public static partial class SqlServerWorkspace
     internal static string OrdinaryPopulatedDeletionScopeBatchSql()
     {
         var (root, checks) = DeletionScopeStatements(wholeObject: false);
-        // Separate IF statements in a single batch preserve the ordered
-        // early-stop: no later relation is read after a failed earlier one.
-        // Only a local scalar is assigned; no native rows or temp objects.
+        var (_, _, positions) = DeletionScopeMembership(wholeObject: false);
+        // Distribute EXISTS over the two nullable relation predicates at the
+        // SAME ordered slot. Each branch retains the identical outer NOT IN
+        // and original positions membership query. SQL can seek parent_id
+        // and stage_src independently instead of scanning the clustered PK.
+        // One IF condition: no extra inter-statement visibility gap.
+        var combined = ForeignPositionsCombinedScope(positions);
+        var prefix = ForeignPositionsScopePrefix(positions);
+        var split = $"EXISTS({prefix}parent_id IN ({positions})) OR EXISTS({prefix}stage_src IN ({positions}))";
+        // Refuse to silently replace a different or duplicated future guard.
+        if (checks.Length != 5 || checks[3] != combined || checks.Count(check => check == combined) != 1)
+            throw new InvalidDataException("Invalid ordinary populated foreign positions scope order.");
+        // Same early-stop and typed code, no native rows or temp objects.
         return "DECLARE @scope_result int=0;\nIF (" + root + ")<>1 BEGIN SET @scope_result=1; END\n" +
-            string.Concat(checks.Select(check => "ELSE IF EXISTS(" + check + ") BEGIN SET @scope_result=2; END\n")) +
+            string.Concat(checks.Select(check => check == combined
+                ? "ELSE IF (" + split + ") BEGIN SET @scope_result=2; END\n"
+                : "ELSE IF EXISTS(" + check + ") BEGIN SET @scope_result=2; END\n")) +
             "SELECT @scope_result;";
     }
 
