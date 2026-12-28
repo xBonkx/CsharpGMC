@@ -157,48 +157,90 @@ public sealed class EstimateDocumentActionsSourceTests
     {
         var menu = Source("EstimateView.DocumentActions.cs");
         Assert.Contains("AddKpTrashToMenu(menu, document", menu);
-        Assert.Contains("() => Current() && CanTransferDocument, () => ReferenceEquals(_documentActionsMenu, menu)", menu);
+        Assert.Contains("Current, () => ReferenceEquals(_documentActionsMenu, menu)", menu);
         var tree = Source("MainWindow.xaml.cs");
         Assert.Contains("AddKpTrashToMenu(menu, doc, doc.Positions > 0, ValidDocumentTarget)", tree);
-        Assert.Contains("AddKpTrashToMenu(menu, target, target.Positions > 0, () => Current() && DocumentFileRouteCurrent(kpRoute))", tree);
+        Assert.Contains("AddKpTrashToMenu(menu, target, target.Positions > 0, Current)", tree);
+        Assert.Contains("Equals(button.Tag, id) && mode == CurrentMode && CardDocumentCurrent(target)", tree);
         Assert.Contains("RecoverEmptyKpTrashAsync()", Source("MainWindow.Navigation.cs"));
         var flow = Source("MainWindow.EmptyKpTrash.cs");
-        Assert.Contains("await EnableProbedEmptyTrashAsync(item, doc, dop: false,", flow);
-        Assert.Contains("if (!item.IsEnabled || !current()) return;", flow);
-        Assert.Contains("RunReviewedEmptyTrashAsync(doc, dop: false, item)", flow);
-        Assert.Contains("await TrashCommand.CaptureOfferedAsync(", flow);
-        Assert.Contains("ReferenceEquals(Command.Intent, trash.Intent) && Command.Intent.Kind == trash.Kind", flow);
-        Assert.Contains("Command.Sections == trash.Basis.Sections && Command.Positions == trash.Basis.Positions", flow);
-        Assert.Contains("Command.ProcurementCount == trash.Basis.ProcurementCount", flow);
-        Assert.Contains("Command.HasLegacyArea == trash.Basis.HasLegacyArea", flow);
-        Assert.Contains("ProcurementCount: basis.ProcurementCount", flow);
-        Assert.Contains("if (command.ProcurementCount > 0) contents.Add", flow);
-        var probe = flow.IndexOf("var command = await CaptureEmptyTrashAsync(connection, nonce, shown, doc, dop, token: probe.Token)", StringComparison.Ordinal);
-        var review = flow.IndexOf("var review = new EmptyTrashMenuReview(doc, page, server, connection, nonce, shown, visit, generation, command, dop)", StringComparison.Ordinal);
-        var enabled = flow.IndexOf("item.IsEnabled = true", StringComparison.Ordinal);
-        Assert.True(probe >= 0 && probe < review && review < enabled);
-        Assert.Contains("!ReferenceEquals(item.Tag, probe)", flow[review..enabled]);
-        Assert.Contains("!CanOffer() || !review.Current(this, doc)", flow[review..enabled]);
-        Assert.Contains("item.Tag = review;", flow[review..enabled]);
-        var click = flow.IndexOf("private Task RunReviewedEmptyTrashAsync", StringComparison.Ordinal);
-        var captured = flow.IndexOf("private async Task<ForwardTrash> CaptureEmptyTrashAsync", StringComparison.Ordinal);
-        Assert.True(click >= 0 && captured > click);
-        Assert.Contains("var review = item.Tag as EmptyTrashMenuReview;", flow[click..captured]);
-        Assert.Contains("item.Tag = null;", flow[click..captured]);
-        Assert.Contains("item.IsEnabled = false;", flow[click..captured]);
-        Assert.Contains("review.Dop == dop && review.Current(this, doc)", flow[click..captured]);
-        Assert.Contains("return RunOwnedEmptyTrashAsync(doc, dop, review: review);", flow[click..captured]);
-        Assert.Contains("var command = review?.Command ?? await CaptureEmptyTrashAsync(connection, nonce, shown, doc, dop);", flow);
-        Assert.Contains("SqlRuntimeAdmission.Active && TrashCommand.ClientCanPrepare", flow);
-        var confirm = flow.IndexOf("MessageBoxResult.No", StringComparison.Ordinal);
-        var check = flow.IndexOf("if (!ReviewCurrent())", confirm, StringComparison.Ordinal);
-        var queue = flow.IndexOf("queue.EnqueueScoped", StringComparison.Ordinal);
-        Assert.True(confirm >= 0 && confirm < check && check < queue);
-        var finish = flow[flow.IndexOf("private async Task FinishEmptyKpTrashAsync", StringComparison.Ordinal)..];
-        Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, command.Intent)", finish);
-        Assert.DoesNotContain("ExecutePrepared", finish);
-        Assert.True(finish.IndexOf("ReadConfirmedEntry", StringComparison.Ordinal) <
-            finish.IndexOf("PublishScopedObjectRows", StringComparison.Ordinal));
+        // KP now captures the exact native basis only after a click. No SQL or
+        // write preparation merely for opening any of its three menus.
+        var offer = flow[flow.IndexOf("internal void AddKpTrashToMenu",StringComparison.Ordinal)..
+            flow.IndexOf("internal static bool IsKpTrashCandidate",StringComparison.Ordinal)];
+        Assert.DoesNotContain("CaptureEmptyTrashAsync",offer);
+        Assert.DoesNotContain("EnableProbedEmptyTrashAsync",offer);
+        Assert.DoesNotContain("SqlWriteExecutor",offer);
+        Assert.Contains("current() && (!menu.IsOpen || ownsMenu?.Invoke()!=false)",offer);
+        foreach(var fence in new[]{"ReferenceEquals(page,PageHost.Content)","ReferenceEquals(server,_serverConn)",
+            "connection==_sqlConnectionString","nonce==ScopedShellNonce","mode==CurrentMode","visit==_estimateOpenGeneration",
+            "generation==_navigationDataGeneration","ScopedShellCursor?.IsCompletedContinuationOf(shown)==true"})
+            Assert.Contains(fence,offer);
+        var click = offer.IndexOf("if(TargetCurrent())",StringComparison.Ordinal);
+        var close = offer.IndexOf("menu.IsOpen=false;",StringComparison.Ordinal);
+        var recheck = offer.IndexOf("if(TargetCurrent())",close,StringComparison.Ordinal);
+        var enter = offer.IndexOf("await RunOwnedEmptyTrashAsync(doc,dop:false);",StringComparison.Ordinal);
+        Assert.True(click>=0&&click<close&&close<recheck&&recheck<enter);
+        Assert.Single(offer.Split("RunOwnedEmptyTrashAsync(",StringSplitOptions.None).Skip(1));
+        Assert.Contains("ReportKpTrashLocalRefusal(KpTrashLocalRefusal(doc)",offer[enter..]);
+        var local = flow[flow.IndexOf("private string? KpTrashLocalRefusal",StringComparison.Ordinal)..
+            flow.IndexOf("private void ReportKpTrashLocalRefusal",StringComparison.Ordinal)];
+        foreach(var fence in new[]{"if(_startupClosed)","if(_emptyKpTrashPending is not null)","if(_emptyKpTrashBusy)",
+            "if(!SqlRuntimeAdmission.Active || !TrashCommand.ClientCanPrepare)","ScopedShellNonce is null || _serverConn is null || _sqlConnectionString is null",
+            "ScopedShellCursor is not {IsPartial:false}","CurrentMode!=NavigationMode.Kp","!DocumentLocallyCurrent(doc)","if(doc.Locked)",
+            "if(doc.IsKpArchived)","!IsKpTrashCandidate(doc)","!_objects.Any(o=>o.Id==doc.ObjectId && !o.Archived)","CanStartDocumentMutation(doc)"})
+            Assert.Contains(fence,local);
+        Assert.Contains("CanOfferOwnedEmptyKpTrash(DocRow doc) => KpTrashLocalRefusal(doc) is null",flow);
+        Assert.Contains("await TrashCommand.CaptureOfferedAsync(",flow);
+        Assert.Contains("ProcurementCount: basis.ProcurementCount",flow);
+        Assert.Contains("if (command.ProcurementCount > 0) contents.Add",flow);
+        // The shared paired DS menu still requires its precise once-only review.
+        // It must never be treated as an ordinary unreviewed KP click.
+        Assert.Contains("var review = item.Tag as EmptyTrashMenuReview;",flow);
+        Assert.Contains("item.Tag = null;",flow);
+        Assert.Contains("item.IsEnabled = false; // one shot",flow);
+        Assert.Contains("review.Dop == dop && review.Current(this, doc)",flow);
+        Assert.Contains("return RunOwnedEmptyTrashAsync(doc, dop, review: review);",flow);
+        Assert.Contains("ReferenceEquals(Command.Intent, trash.Intent) && Command.Intent.Kind == trash.Kind",flow);
+        Assert.Contains("Command.Sections == trash.Basis.Sections && Command.Positions == trash.Basis.Positions",flow);
+        Assert.Contains("Command.ProcurementCount == trash.Basis.ProcurementCount",flow);
+        Assert.Contains("Command.HasLegacyArea == trash.Basis.HasLegacyArea",flow);
+        var run = flow[flow.IndexOf("private async Task RunOwnedEmptyTrashAsync",StringComparison.Ordinal)..
+            flow.IndexOf("private void InstallEmptyKpTrashCloseGuard",StringComparison.Ordinal)];
+        Assert.Contains("!(dop ? CanOfferOwnedEmptyDopTrash(doc) : CanOfferOwnedEmptyKpTrash(doc))",run);
+        Assert.Contains("!CanStartDocumentMutation(doc) || !CanLeaveScopedEstimate()",run);
+        Assert.Contains("bool ReviewCurrent() => Current() && (review is null || review.Current(this, doc))",run);
+        var capture=run.IndexOf("command=review?.Command??await CaptureEmptyTrashAsync(connection,nonce,shown,doc,dop);",StringComparison.Ordinal);
+        var confirm=run.IndexOf("MessageBoxResult.No",StringComparison.Ordinal);
+        var check=run.IndexOf("if (!ReviewCurrent())",confirm,StringComparison.Ordinal);
+        var prepare=run.IndexOf("var prepared = SqlWriteExecutor.Prepare(command.Intent, command.Adapter);",StringComparison.Ordinal);
+        var queue=run.IndexOf("queue.EnqueueScoped(prepared, ticket)",StringComparison.Ordinal);
+        Assert.True(capture>=0&&capture<confirm&&confirm<check&&check<prepare&&prepare<queue);
+        Assert.Contains("if (!confirmed) return;",run[confirm..prepare]);
+        Assert.Contains("if(populated && new ConfirmDeleteDialog(",run[confirm..prepare]);
+        Assert.Contains("if (!ReviewCurrent()) throw new SqlWriteDependencyException",run[prepare..queue]);
+        Assert.Contains("_emptyKpTrashPending = pending;",run[prepare..queue]);
+        Assert.Single(run.Split("queue.EnqueueScoped(",StringSplitOptions.None).Skip(1));
+        Assert.Contains("if (ticket is null || !ticket.HasQueueAdmission) _emptyKpTrashPending = null",run);
+        Assert.Contains("!ack.RequiresScopedReconciliation(_emptyKpTrashSession, command.Intent) && !ack.Saved",run);
+        var finish = flow[flow.IndexOf("private async Task FinishEmptyKpTrashAsync",StringComparison.Ordinal)..];
+        Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, command.Intent)",finish);
+        Assert.Contains("if (!SameShell()) throw new SqlWriteDependencyException",finish);
+        Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(_emptyKpTrashSession, command.Intent, result, journalOnly: true)",finish);
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed(_emptyKpTrashSession, command.Intent, result)",finish);
+        Assert.DoesNotContain("ExecutePrepared",finish);
+        Assert.DoesNotContain("EnqueueScoped",finish);
+        Assert.True(finish.IndexOf("ReadConfirmedEntry",StringComparison.Ordinal)<finish.IndexOf("PublishScopedObjectRows",StringComparison.Ordinal));
+        // Capture itself still checks the exact stored restore kind + generated
+        // slot + shape-specific writer, not a local or menu-only assumption.
+        var core=Source("../GmcSmeta.Core/Db/SqlServerWorkspace.EmptyKpTrash.cs");
+        var native=core[core.IndexOf("internal static Task<Original> CaptureOfferedAsync",StringComparison.Ordinal)..
+            core.IndexOf("private static (Original Original",StringComparison.Ordinal)];
+        Assert.Contains("!checkpoint.Cursor.IsCompletedContinuationOf(displayed)",native);
+        Assert.Contains("!enabled.Contains(SqlStandaloneTrashRestoreCommand.FixtureKind)",native);
+        Assert.Contains("!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct)",native);
+        Assert.Contains("!enabled.Contains(legacyArea ? LegacyAreaFixtureKind : procurement ? ProcurementFixtureKind : populated ? PopulatedFixtureKind : FixtureKind)",native);
+        Assert.Contains("Capture(conn,tx,checkpoint.Cursor,document,owner,forWrite:false,ct,populated,procurement,legacyArea).Original",native);
     }
 
     [Fact]

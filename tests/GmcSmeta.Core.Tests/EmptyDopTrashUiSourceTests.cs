@@ -50,7 +50,7 @@ public sealed class EmptyDopTrashUiSourceTests
         var recheck = click.IndexOf("review is not null && review.Dop == dop && review.Current(this, doc)", StringComparison.Ordinal);
         Assert.True(consume >= 0 && disableClick > consume && recheck > disableClick);
         Assert.Contains("return RunOwnedEmptyTrashAsync(doc, dop, review: review);", click[recheck..]);
-        Assert.Contains("var command = review?.Command ?? await CaptureEmptyTrashAsync(", flow);
+        Assert.Contains("command=review?.Command??await CaptureEmptyTrashAsync(connection,nonce,shown,doc,dop);", flow);
         Assert.Contains("Current() && (review is null || review.Current(this, doc))", flow);
         Assert.Contains("RunOwnedEmptyDopTrashAsync(document, delete)", Source("EstimateView.DocumentActions.cs"));
         Assert.Contains("Основное приложение (ID {main}) останется в работе.", flow);
