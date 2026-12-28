@@ -1,0 +1,285 @@
+using System.Collections;
+using System.Data;
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using GmcSmeta.App;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App.Checks;
+
+// 703: actual first shop arrival on one independent root and own stock-history
+// cancellation. Exact installed test copy, no retry after the attempt marker.
+internal static class RuntimeProcurementFirstReceiptChecks
+{
+    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812n";
+    private const string Database="GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228N";
+    private const string Deployment="ff229e8425e048d191c6b13cfab5b4b5";
+    private static readonly Guid DatabaseId=Guid.Parse("0c8f0326-071f-4d11-9bd6-de3de19546a9");
+    private static readonly Guid Epoch=Guid.Parse("8314dc75-d511-4751-8361-7ddb58b36ab4");
+    private const int ObjectId=30021,DocumentId=40075,SystemId=52991;
+    private const long Position=81362,Peer=81363,Procurement=4661,PeerProcurement=4662;
+    private const string Document="из цеха QA 703N",Note="QA first receipt note";
+    private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+    private static void Need(bool condition,string message)
+    {if(!condition)throw new InvalidOperationException("OWNED_PROCUREMENT_FIRST_RECEIPT "+message);}
+    private static T Member<T>(object target,string name)=>(T)(target.GetType().GetField(name,Members)?.GetValue(target)
+        ??target.GetType().GetProperty(name,Members)?.GetValue(target)??throw new InvalidOperationException("Missing actual "+name));
+    private static T Named<T>(FrameworkElement owner,string name) where T:class=>owner.FindName(name) as T??
+        throw new InvalidOperationException("Missing actual "+name);
+    private static T Wait<T>(Task<T> task,string label)
+    {Program.PumpUntil(()=>task.IsCompleted,label);return task.GetAwaiter().GetResult();}
+    private static void Click(Button b)
+    {Need(b.IsEnabled&&b.IsVisible&&b.IsLoaded,"actual button unavailable");b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,b));}
+
+    private static string ExactConnection(string manifest)
+    {
+        Need(Path.GetFullPath(manifest)==Path.Combine(Root,"approved-target.json")&&
+            Environment.MachineName=="WIN-03810OJ4GLM"&&Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&
+            Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&!File.Exists(Path.Combine(Root,"wpf-attempt.json")),
+            "fresh exact private fixture required; never replay");
+        using var target=JsonDocument.Parse(File.ReadAllText(manifest));
+        using var install=JsonDocument.Parse(File.ReadAllText(Path.Combine(Root,"runtime-evidence","installation-status.json")));
+        using var activation=JsonDocument.Parse(File.ReadAllText(Path.Combine(Root,"activation.log")));
+        string Text(JsonElement json,string key)=>json.GetProperty(key).GetString()??"";
+        var t=target.RootElement;var i=install.RootElement;var a=activation.RootElement;
+        Need(Text(t,"Database")==Database&&Text(t,"Server")==Environment.MachineName&&Guid.Parse(Text(t,"DatabaseGuid"))==DatabaseId&&
+            Text(i,"Status")=="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED"&&Text(i,"Database")==Database&&Guid.Parse(Text(i,"DatabaseGuid"))==DatabaseId&&
+            Text(i,"Deployment")==Deployment&&Guid.Parse(Text(i,"Epoch"))==Epoch&&i.GetProperty("OriginalValuesVerifiedBeforeCommit").GetBoolean()&&
+            i.GetProperty("ContractVersion").GetInt32()==1&&Text(a,"Status")=="ADAPTER_ENABLED"&&
+            Text(a,"Operation")=="--enable-procurement-first-receipt"&&Text(a,"Database")==Database,"installation/activation evidence mismatch");
+        var cs=Text(t,"ConnectionString");var exact=new SqlRuntimeInstallTarget(cs,Environment.MachineName,Database,DatabaseId);
+        using var conn=new SqlConnection(exact.ConnectionString);conn.Open();exact.RequireIdentity(conn);
+        return cs;
+    }
+
+    private sealed record Journal(Guid Operation,Guid Session,byte[] Hash,byte[] Payload,byte[] Generated);
+    private sealed record Native(string Graph,SqlWriteValue[][] Movements,SqlWriteValue[][] Audit,Journal[] Journal);
+    private static Native Read(string cs,string nonce)
+    {
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+        using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+        SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+        Need(SqlServerProcurement.OwnedFirstReceipt.IsEnabled(conn,tx)&&SqlServerProcurement.OwnedFirstReceipt.ReviewedShape(conn,tx),
+            "native reviewed first-receipt adapter/ranges absent");
+        using var cmd=new SqlCommand("""
+            SELECT * FROM dbo.objects WHERE id=@obj ORDER BY id;
+            SELECT * FROM dbo.contracts WHERE id=@doc ORDER BY id;
+            SELECT * FROM dbo.systems WHERE contract_id=@doc ORDER BY id;
+            SELECT * FROM dbo.positions WHERE system_id=@sys ORDER BY id;
+            SELECT pr.* FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id WHERE p.system_id=@sys ORDER BY pr.id;
+            SELECT * FROM dbo.shipments WHERE object_id=@obj ORDER BY id;
+            SELECT sl.* FROM dbo.shipment_lines sl JOIN dbo.positions p ON p.id=sl.position_id WHERE p.system_id=@sys ORDER BY sl.id;
+            SELECT * FROM dbo.acts WHERE contract_id=@doc ORDER BY id;
+            SELECT m.id,m.position_id,m.kind,m.[date],m.qty,m.doc,m.shipment_id,m.note,m.[user],m.created_at
+                FROM dbo.movements m JOIN dbo.positions p ON p.id=m.position_id WHERE p.system_id=@sys ORDER BY m.id;
+            SELECT id,ts,[user],entity,entity_id,action,details,contract_id,object_id FROM dbo.change_log
+                WHERE contract_id=@doc ORDER BY id;
+            SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,generated_identity
+                FROM dbo.gmc_write_operations ORDER BY operation_id;
+            """,conn,tx);
+        cmd.Parameters.Add("@obj",SqlDbType.BigInt).Value=ObjectId;cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=DocumentId;
+        cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=SystemId;
+        using var r=cmd.ExecuteReader();
+        SqlWriteValue[] Row()=>Enumerable.Range(0,r.FieldCount).Select(j=>SqlWriteValue.From(r.IsDBNull(j)?null:r.GetValue(j))).ToArray();
+        SqlWriteValue[][] Rows(){var list=new List<SqlWriteValue[]>();while(r.Read())list.Add(Row());return list.ToArray();}
+        var graph=SqlWriteFingerprint.ComputeEvidence(writer=>
+        {
+            foreach(var table in new[]{"objects","contracts","systems","positions","procurement","shipments","shipment_lines","acts"})
+            {
+                SqlWriteBinaryCodec.Text(writer,table);var rows=Rows();writer.Write(rows.Length);
+                foreach(var row in rows){writer.Write(row.Length);foreach(var value in row)SqlWriteBinaryCodec.Scalar(writer,value);}
+                Need(r.NextResult(),"native graph result missing");
+            }
+        });
+        var movements=Rows();Need(r.NextResult(),"movement result missing");var audit=Rows();Need(r.NextResult(),"audit result missing");
+        var journal=new List<Journal>();
+        while(r.Read())
+        {
+            Need(r.GetInt32(3)==SqlWriteReceiptCodec.Version&&r.GetByte(4)==1&&!r.IsDBNull(5)&&!r.IsDBNull(6),
+                "only exact confirmed own movement receipt allowed");
+            journal.Add(new(r.GetGuid(0),r.GetGuid(1),(byte[])r.GetValue(2),(byte[])r.GetValue(5),(byte[])r.GetValue(6)));
+        }
+        Need(!r.NextResult(),"unexpected native result");r.Close();tx.Commit();
+        return new(graph,movements,audit,journal.ToArray());
+    }
+    private static bool SameJournal(Journal a,Journal b)=>a.Operation==b.Operation&&a.Session==b.Session&&
+        a.Hash.SequenceEqual(b.Hash)&&a.Payload.SequenceEqual(b.Payload)&&a.Generated.SequenceEqual(b.Generated);
+    private static SqlServerProcurement.OwnedFirstReceipt.Acknowledgement VerifyReceipt(string cs,string nonce,Guid session,
+        object entry,Native state,bool undo)
+    {
+        var prepared=Member<SqlWritePreparedCommand>(entry,"Command");
+        var result=Member<SqlWriteExecutionResult>(entry,"Result");
+        Need(prepared.Adapter is SqlServerProcurement.OwnedFirstReceipt command&&command.PositionId==Position&&command.IsUndo==undo,
+            "wrong exact own history adapter");
+        var owned=(SqlServerProcurement.OwnedFirstReceipt)prepared.Adapter;
+        var receipt=SqlWriteReceipt.RequireConfirmed(session,prepared.Intent,result);
+        Need(receipt.Changes.Count==1&&receipt.Changes[0].Target==new SqlWriteTarget(SqlWriteEntity.Position,Position,"procurement_first_receipt"),
+            "wrong owned transition target");
+        var evidence=state.Journal.Single(j=>j.Operation==prepared.Intent.OperationId);
+        Need(evidence.Session==session&&evidence.Hash.SequenceEqual(Convert.FromHexString(prepared.Intent.RequestFingerprint)),
+            "journal original identity mismatch");
+        var persisted=SqlWriteReceiptCodec.Decode(evidence.Payload,prepared.Intent);
+        Need(persisted.Changes.SequenceEqual(receipt.Changes),"durable receipt changed");
+        var ack=Member<SqlServerProcurement.OwnedFirstReceipt.Acknowledgement>(entry,"FirstReceipt");
+        var proof=SqlServerProcurement.OwnedFirstReceipt.DecodeProof(evidence.Generated,new(prepared.Intent),nonce);
+        var reread=Wait(owned.ConfirmAsync(cs,result,ack.Cursor),"actual protected first-receipt reread");
+        Need(ack.MatchesCurrent&&reread.MatchesCurrent&&proof==ack.Proof&&reread.Proof==ack.Proof&&
+            ack.OperationId==evidence.Operation&&reread.MovementId==ack.MovementId,
+            "exact own receipt movement/audit/native digest mismatch");
+        return ack;
+    }
+    private static void FillMovement(ProcurementWindow owner,Action activate,DateTime day)
+    {
+        bool confirmed=false;Exception? failure=null;
+        using var watchdog=new System.Threading.Timer(_=>{Console.Error.WriteLine("exact owned first arrival dialog timeout; never retry");Environment.Exit(3);},
+            null,TimeSpan.FromSeconds(35),Timeout.InfiniteTimeSpan);
+        var before=Application.Current.Windows.Cast<Window>().ToHashSet();
+        var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+        timer.Tick+=(_,_) =>
+        {
+            var fresh=Application.Current.Windows.Cast<Window>().Where(w=>!before.Contains(w)&&w.IsLoaded&&w.IsVisible).ToArray();
+            if(fresh.Length==0)return;
+            try
+            {
+                Need(fresh.Length==1&&fresh[0] is ProcurementMovementDialog&&ReferenceEquals(fresh[0].Owner,owner)&&
+                    fresh[0].Title==SqlServerProcurement.MovementKindLabel("in"),"unexpected own arrival modal; no answer");
+                var dialog=(ProcurementMovementDialog)fresh[0];
+                var document=Member<TextBox>(dialog,"_document");var note=Member<TextBox>(dialog,"_note");
+                var grid=Member<DataGrid>(dialog,"_grid");var date=Member<DatePicker>(dialog,"_date");
+                Need(document.IsVisible&&document.IsEnabled&&!document.IsReadOnly&&document.Text=="из цеха"&&
+                    date.SelectedDate?.Date==day&&grid.Items.OfType<ProcurementMovementDialog.Line>().Single() is
+                    {PositionId:Position,Planned:15m,Received:0m,Issued:0m,Quantity:15m}&&
+                    !dialog.DirectToSite,"actual default shop document/quantity did not match");
+                document.Text=Document;note.Text=Note;
+                Need(dialog.Document==Document&&dialog.Note==Note,"document/note not editable");
+                var button=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Провести"));
+                timer.Stop();confirmed=true;Click(button);
+            }
+            catch(Exception ex)
+            {
+                failure=ex;timer.Stop();if(fresh.Length==1&&fresh[0] is ProcurementMovementDialog owned&&ReferenceEquals(owned.Owner,owner))
+                    owned.DialogResult=false;
+                else Environment.Exit(3);
+            }
+        };
+        timer.Start();
+        try{activate();}
+        finally{timer.Stop();}
+        if(failure is not null)throw new InvalidOperationException("actual first receipt dialog checks failed",failure);
+        Need(confirmed,"actual first arrival form not confirmed");
+    }
+
+    internal static int Run(string manifest)
+    {
+        Application? app=null;ProcurementWindow? window=null;var previousProfile=EstimateUiSettings.CheckProfileDirectory;
+        try
+        {
+            var cs=ExactConnection(manifest);
+            using var lease=Wait(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,Deployment,Epoch,default),"exact admitted runtime");
+            Need(lease.Nonce==Deployment&&lease.Cursor.ProtocolEpoch==Epoch&&lease.Objects.Any(o=>o.Id==ObjectId&&!o.Archived)&&
+                lease.Documents.Any(d=>d.Id==DocumentId&&d.ObjectId==ObjectId&&d.Kind=="kp"&&!d.Locked&&!d.IsStage&&!d.StageRest&&
+                    !d.IsKpArchived&&d.BaseContractId is null),"exact ordinary KP owner absent");
+            using var guard=SqlStrictMetaRevGuard.BeginOwned(cs,Deployment);
+            var baseline=Read(cs,Deployment);Need(baseline.Movements.Length==0&&baseline.Audit.Length==0&&baseline.Journal.Length==0,"fresh native J0/no movements required");
+            using(var marker=new FileStream(Path.Combine(Root,"wpf-attempt.json"),FileMode.CreateNew,FileAccess.Write))
+                JsonSerializer.Serialize(marker,new{Database,DatabaseId,Deployment,Epoch,Position,StartedUtc=DateTime.UtcNow});
+            var profile=Path.Combine(Root,"isolated-wpf-profile");Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
+            Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
+            app=Program.CreateApplication();GridEditInteraction.Install();
+            ProcurementWindow Open(SqlWriteFeedCursor floor)=>new(cs,DocumentId,"QA first receipt 703",Deployment,floor,
+                reportObjectId:ObjectId,scopedReportOwner:()=>lease.Cursor)
+                {ShowActivated=true,ShowInTaskbar=false,WindowState=WindowState.Normal,Width=1366,Height=820};
+            window=Open(lease.Cursor);var pane=(ProcurementPane)Named<ContentControl>(window,"InlinePaneHost").Content;window.Show();
+            bool Ready()=>pane.IsLoaded&&pane.IsVisible&&pane.IsEnabled&&!pane.HasPendingScopedBuyOutcome&&
+                Member<bool>(pane,"ScopedBuyReportReady");
+            SqlServerProcurement.ScopedBuySnapshot Basis()=>Member<SqlServerProcurement.ScopedBuySnapshot>(pane,"_scopedBuySnapshot");
+            SqlServerProcurement.BuyRow Row(long id)=>Basis().Snapshot.Rows.Single(r=>r.PositionId==id);
+            IList History(bool undo)=>Member<IList>(pane,undo?"_scopedBuyUndo":"_scopedBuyRedo");
+            ProcurementPreviewRow Shown(long id)=>Named<DataGrid>(pane,"BuyGrid").Items.OfType<ProcurementPreviewRow>().Single(r=>r.PositionId==id);
+            void Select(long id)
+            {
+                var grid=Named<DataGrid>(pane,"BuyGrid");var row=Shown(id);grid.ScrollIntoView(row);grid.UpdateLayout();
+                var column=grid.Columns.Where(c=>c.Visibility==Visibility.Visible&&c.IsReadOnly).OrderBy(c=>c.DisplayIndex).First();
+                Need(GridSelectionScope.SelectSingleCell(grid,new DataGridCellInfo(row,column)),"actual procurement selection not admitted");
+            }
+            Program.PumpUntil(Ready,"complete native procurement pane");
+            Need(Basis().ContractId==DocumentId&&Row(Position) is {ProcurementId:Procurement,Qty:15m,Received:0m,Issued:0m,Stage:"ordered",Work:false,OutOfKp:false}&&
+                Row(Peer) is {ProcurementId:PeerProcurement,Received:0m,Issued:0m,Stage:"paid"}&&
+                SqlServerProcurement.CanSelectFirstReceipt(Basis(),Position),"actual first-receipt owner/peer not admitted");
+            var statusBefore=Row(Position).Status;var session=Member<Guid>(pane,"_scopedBuySession");
+            var status=Named<Button>(pane,"ProcurementStatusButton");ContextMenu? opened=null;
+            EventManager.RegisterClassHandler(typeof(ContextMenu),ContextMenu.OpenedEvent,new RoutedEventHandler((sender,_)=>{
+                if(sender is ContextMenu menu&&ReferenceEquals(menu.PlacementTarget,status))opened=menu;
+            }),true);
+            MenuItem FirstMenu()
+            {
+                opened=null;Click(status);Program.PumpUntil(()=>opened is {IsOpen:true},"actual procurement status menu");
+                return opened!.Items.OfType<MenuItem>().Single(m=>Equals(m.Header,"Изготовлено → на склад…"));
+            }
+            Select(Position);var item=FirstMenu();Need(item.IsEnabled,"actual first shop arrival unavailable");
+            var day=DateTime.Today;
+            try{FillMovement(window,()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item)),day);}
+            finally{opened!.IsOpen=false;}
+            Program.PumpUntil(()=>Ready()&&History(true).Count==1&&Row(Position).Received==15m,"actual first arrival confirmed readback/history");
+            var applied=Read(cs,Deployment);
+            Need(applied.Graph==baseline.Graph&&applied.Movements.Length==1&&applied.Audit.Length==1&&applied.Journal.Length==1&&
+                Row(Position).Status=="stock"&&Shown(Position).ReceivedValue==15m&&Shown(Position).StatusCode=="stock"&&
+                Row(Peer).Received==0m&&Row(Peer).Stage=="paid","actual native arrival/collateral/status mismatch");
+            var proof=VerifyReceipt(cs,Deployment,session,History(true)[0]!,applied,false);
+            var m=applied.Movements[0];
+            Need(m.Length==10&&m[0].Equals(SqlWriteValue.From(proof.MovementId))&&m[1].Equals(SqlWriteValue.From(Position))&&
+                m[2].Equals(SqlWriteValue.From("in"))&&m[3].Equals(SqlWriteValue.From(DateTime.SpecifyKind(day,DateTimeKind.Unspecified)))&&
+                m[4].Equals(SqlWriteValue.From(15d))&&m[5].Equals(SqlWriteValue.From(Document))&&m[6].Value is null&&
+                m[7].Equals(SqlWriteValue.From(Note))&&m[8].Value is string&&m[9].Value is DateTime,
+                "exact native arrival document/date/qty/created_at mismatch");
+            Need(applied.Audit[0][0].Equals(SqlWriteValue.From(proof.Proof.AuditId))&&
+                applied.Audit[0][4].Equals(SqlWriteValue.From(Position))&&applied.Audit[0][5].Equals(SqlWriteValue.From("in")),
+                "exact first arrival audit mismatch");
+            Console.WriteLine($"OWNED_FIRST_RECEIPT actual apply J0->1 movement={proof.MovementId} receipt={proof.OperationId}");
+            // Full stock now forbids another 'first' gesture. Inspect the menu, do not click it.
+            Select(Position);item=FirstMenu();
+            Need(!item.IsEnabled&&!SqlServerProcurement.CanSelectFirstReceipt(Basis(),Position),"repeated arrival unexpectedly admitted");
+            opened!.IsOpen=false;
+            var expander=Named<Expander>(pane,"MovementHistoryExpander");expander.IsExpanded=true;
+            var history=Named<DataGrid>(pane,"MovementHistoryGrid");
+            Program.PumpUntil(()=>history.Items.OfType<SqlServerProcurement.MovementHistoryRow>().Any(r=>r.Id==proof.MovementId),
+                "actual stock history readback");
+            var movement=history.Items.OfType<SqlServerProcurement.MovementHistoryRow>().Single(r=>r.Id==proof.MovementId);
+            history.SelectedItem=movement;var remove=Named<Button>(pane,"MovementDeleteButton");
+            Program.PumpUntil(()=>remove.IsEnabled,"exact own arrival cancellation enabled");
+            Need(!Named<Button>(pane,"MovementEditButton").IsEnabled,"unsupported movement edit enabled");
+            RuntimeOwnedShipmentRemovalChecks.ConfirmAction(window,()=>Click(remove),"Отмена своего прихода",
+                $"Отменить свой приход на {movement.Qty:0.###} {Shown(Position).Unit}?\n"+
+                $"Позиция: {Shown(Position).EstimateName}\nДата: {movement.Date:dd.MM.yyyy}\nОстаток и статус будут пересчитаны.");
+            Program.PumpUntil(()=>Ready()&&History(false).Count==1&&History(true).Count==0&&Row(Position).Received==0m,
+                "actual own receipt cancellation confirmed");
+            var restored=Read(cs,Deployment);
+            Need(restored.Graph==baseline.Graph&&restored.Movements.Length==0&&restored.Audit.Length==2&&restored.Journal.Length==2&&
+                restored.Audit[0].SequenceEqual(applied.Audit[0])&&restored.Journal.Any(j=>SameJournal(j,applied.Journal[0]))&&
+                Row(Position).Status==statusBefore&&Shown(Position).ReceivedValue==0m&&Row(Peer).Received==0m,
+                "own cancellation did not exactly restore stock, protected facts and peer");
+            var inverse=VerifyReceipt(cs,Deployment,session,History(false)[0]!,restored,true);
+            Need(inverse.MovementId==proof.MovementId&&inverse.OperationId!=proof.OperationId&&
+                restored.Audit[1][0].Equals(SqlWriteValue.From(inverse.Proof.AuditId))&&restored.Audit[1][4].Equals(SqlWriteValue.From(proof.MovementId))&&
+                restored.Audit[1][5].Equals(SqlWriteValue.From("delete")),"exact own inverse audit mismatch");
+            var floor=Basis().Cursor;window.Close();window=null;
+            window=Open(floor);pane=(ProcurementPane)Named<ContentControl>(window,"InlinePaneHost").Content;window.Show();
+            Program.PumpUntil(Ready,"reopen authoritative procurement");
+            var terminal=Read(cs,Deployment);
+            Need(terminal.Graph==restored.Graph&&terminal.Movements.Length==0&&terminal.Audit.Length==2&&
+                terminal.Audit.Zip(restored.Audit).All(p=>p.First.SequenceEqual(p.Second))&&terminal.Journal.Length==2&&
+                terminal.Journal.All(a=>restored.Journal.Any(b=>SameJournal(a,b)))&&Row(Position).Received==0m&&Row(Position).Status==statusBefore&&
+                !File.Exists(guard.ReportPath),"reopen changed native graph/audit/receipt or prohibited SQL called");
+            Console.WriteLine($"PASS 703 actual WPF shop first receipt editable document, full stock, repeat disabled, own movement undo J0->2 movement={proof.MovementId} receipt={proof.OperationId} inverse={inverse.OperationId}; exact restored peer/stock/graph/reopen meta.rev blocks=0");
+            return 0;
+        }
+        catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+        finally{EstimateUiSettings.CheckProfileDirectory=previousProfile;app?.Shutdown();}
+    }
+}

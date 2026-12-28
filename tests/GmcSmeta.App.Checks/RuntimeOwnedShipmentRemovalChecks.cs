@@ -654,7 +654,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
     // The modal dispatcher admits exactly one fresh own confirmation, whose
     // complete detail, title, explicit default No and actual Yes control are
     // checked before invoking its click. No native/global input fallback.
-    private static void ConfirmAction(Window owner,Action click,string title,string body)
+    internal static void ConfirmAction(Window owner,Action click,string title,string body)
     {
         Need(owner.IsLoaded&&owner.IsVisible&&PresentationSource.FromVisual(owner) is not null,
             "exact actual WPF owner not mounted");

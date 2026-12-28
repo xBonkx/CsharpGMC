@@ -288,6 +288,7 @@ internal static class Program
         if (args is ["--runtime-financial-root-series-concurrent-check"]) return RuntimeFinancialRootSeriesConcurrentChecks.Run();
         if (args is ["--runtime-empty-kp-create-ui-check"]) return RuntimeEmptyKpCreationUIChecks.Run();
         if (args is ["--runtime-owned-shipment-removal-check",var shipmentRemovalManifest]) return RuntimeOwnedShipmentRemovalChecks.Run(shipmentRemovalManifest);
+        if (args is ["--runtime-procurement-first-receipt-check",var firstReceiptManifest]) return RuntimeProcurementFirstReceiptChecks.Run(firstReceiptManifest);
         if (args is ["--runtime-input-burst-check"]) return RuntimeInputBurstChecks.Run();
         if (args is ["--runtime-cost-cells"]) return RuntimeCostCellChecks.Run();
         if (args is ["--s01-order-issue-document-check"]) return S01OrderIssueDocumentChecks.Run();
