@@ -28,8 +28,25 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
     private static string DopTrashMarker=>Path.Combine(DopTrashRoot,"wpf-attempt.json");
     private const string DopTrashFolderName="DOT QA DS Trash AF";
 
-    private sealed record DopNativeFrame(Dictionary<string,SqlWriteValue>[] Retained,
-        Dictionary<long,Dictionary<string,SqlWriteValue>> Dops,long Journal,long[] Counts);
+    private sealed record DopNativeFrame(Dictionary<string,DopNativeCell>[] Retained,
+        Dictionary<long,Dictionary<string,DopNativeCell>> Dops,long Journal,long[] Counts);
+
+
+    // Preserve the exact native SQL type as well as native scalar value. Raw
+    // timestamp/varbinary arrays are not supported mutable receipt scalars;
+    // immutable hex is a lossless byte-for-byte representation (including
+    // length), never text coercion or ignored binary fields.
+    private sealed record DopNativeCell(string SqlType,SqlWriteValue Value)
+    {
+        internal bool MatchesNative(object? value)=>Value.MatchesNative(value);
+        internal static DopNativeCell Read(SqlDataReader reader,int ordinal)
+        {
+            var raw=reader.IsDBNull(ordinal)?null:reader.GetValue(ordinal);
+            return new(reader.GetDataTypeName(ordinal),SqlWriteValue.From(raw is byte[] bytes?Convert.ToHexString(bytes):raw));
+        }
+    }
+    private static bool SameDopRow(Dictionary<string,DopNativeCell> a,Dictionary<string,DopNativeCell> b)=>
+        a.Count==b.Count&&a.All(field=>b.TryGetValue(field.Key,out var value)&&field.Value==value);
 
     private static DopNativeFrame ReadDopNative(string cs,string nonce,Guid epoch)
     {
@@ -59,20 +76,20 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
         cmd.Parameters.AddWithValue("@owner",(long)DopTrashOwner);cmd.Parameters.AddWithValue("@parent",(long)DopTrashParent);
         cmd.Parameters.AddWithValue("@legal",DopTrashLegal);cmd.Parameters.AddWithValue("@company",DopTrashCompany);
         using var reader=cmd.ExecuteReader();
-        Dictionary<string,SqlWriteValue> Row(bool includeId)
+        Dictionary<string,DopNativeCell> Row(bool includeId)
         {
-            var row=new Dictionary<string,SqlWriteValue>(StringComparer.Ordinal);
+            var row=new Dictionary<string,DopNativeCell>(StringComparer.Ordinal);
             for(int i=0;i<reader.FieldCount;i++)if(includeId||reader.GetName(i)!="id")
-                row.Add(reader.GetName(i),SqlWriteValue.From(reader.IsDBNull(i)?null:reader.GetValue(i)));
+                row.Add(reader.GetName(i),DopNativeCell.Read(reader,i));
             return row;
         }
-        var retained=new List<Dictionary<string,SqlWriteValue>>();
+        var retained=new List<Dictionary<string,DopNativeCell>>();
         for(int i=0;i<7;i++)
         {
             Need(reader.Read(),"missing exact retained DS family row "+i);retained.Add(Row(true));
             Need(!reader.Read()&&reader.NextResult(),"extra/missing retained DS family row "+i);
         }
-        var dops=new Dictionary<long,Dictionary<string,SqlWriteValue>>();
+        var dops=new Dictionary<long,Dictionary<string,DopNativeCell>>();
         while(reader.Read())dops.Add(Convert.ToInt64(reader["id"]),Row(false));
         Need(reader.NextResult()&&reader.Read(),"missing native DS lifecycle counts");
         long journal=reader.GetInt64(0);var counts=Enumerable.Range(1,reader.FieldCount-1).Select(reader.GetInt64).ToArray();
@@ -84,9 +101,9 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
     {
         long[] counts=(long[])original.Counts.Clone();if(currentId is null){counts[0]--;counts[1]++;}
         Need(current.Journal==journal&&current.Counts.SequenceEqual(counts)&&current.Retained.Length==original.Retained.Length&&
-            original.Retained.Zip(current.Retained).All(pair=>SameRow(pair.First,pair.Second))&&
+            original.Retained.Zip(current.Retained).All(pair=>SameDopRow(pair.First,pair.Second))&&
             (currentId is null ? current.Dops.Count==0 : current.Dops.Count==1&&
-                current.Dops.TryGetValue(currentId.Value,out var actual)&&SameRow(original.Dops[DopTrashSource],actual)),
+                current.Dops.TryGetValue(currentId.Value,out var actual)&&SameDopRow(original.Dops[DopTrashSource],actual)),
             "DS native graph, retained family, header, journal or membership differs");
     }
 
