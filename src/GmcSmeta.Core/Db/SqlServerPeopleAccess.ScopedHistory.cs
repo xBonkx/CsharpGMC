@@ -46,6 +46,21 @@ public sealed partial class SqlServerPeopleAccess
     internal static Task<(IReadOnlyList<AccessListHistoryPreview.Row> Rows, SqlWriteFeedCursor Cursor)> IssuedListRowsAsync(
         string connection, string nonce, SqlWriteFeedCursor floor, long owner, Issue issue, CancellationToken token)
     {
+        // Synchronous owner validation is preserved before creating the task.
+        return ReadRowsAsync(IssuedListDataAsync(connection, nonce, floor, owner, issue, token));
+        static async Task<(IReadOnlyList<AccessListHistoryPreview.Row>, SqlWriteFeedCursor)> ReadRowsAsync(
+            Task<(string Data, SqlWriteFeedCursor Cursor)> pending)
+        {
+            var selected = await pending.ConfigureAwait(false);
+            return (AccessListHistoryPreview.Read(selected.Data), selected.Cursor);
+        }
+    }
+
+    // Reuse the same bounded selected-record projection for restoring local
+    // checkmarks in the issue composer. No historical file path is loaded.
+    internal static Task<(string Data, SqlWriteFeedCursor Cursor)> IssuedListDataAsync(
+        string connection, string nonce, SqlWriteFeedCursor floor, long owner, Issue issue, CancellationToken token)
+    {
         if (owner <= 0 || issue.ObjectId != owner || issue.Id <= 0) throw new ArgumentException("Список другого объекта.");
         return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
@@ -56,7 +71,7 @@ public sealed partial class SqlServerPeopleAccess
                 new Issue(SqlInteger.ReadInt64(r,0), SqlInteger.ReadInt64(r,1), r.GetDateTime(2),r.GetString(3)) != issue)
                 throw new SqlWriteDependencyException("Запись выдачи изменилась. Откройте историю заново.");
             if (r.IsDBNull(5)) throw new InvalidDataException("Сохранённый состав отсутствует или слишком велик для просмотра.");
-            return (AccessListHistoryPreview.Read(r.GetString(5)),cursor);
+            return (r.GetString(5),cursor);
         },token);
     }
 }

@@ -35,7 +35,8 @@ public partial class MainWindow
         if (ScopedShellNonce is not null)
         {
             if (_selectedObject is { } selected)
-                OpenAccessListHistory(selected, () => ReferenceEquals(PageHost.Content, ObjectPage) && Equals(_selectedObject, selected));
+                _ = OpenScopedAccessListAsync(selected, () => ReferenceEquals(PageHost.Content, ObjectPage) &&
+                    _displayedObjectId == selected.Id && Equals(_selectedObject, selected));
             return;
         }
         OpenObjectTool("Допуск", (connection, obj) => new PeopleWindow(connection, obj.Id));

@@ -54,9 +54,12 @@ public sealed partial class SqlServerPeopleAccess
     // Exact same projection and agreement resolution as OrderSite, but inside
     // a caller-owned S-01 Snapshot or a guarded write transaction.
     internal static AccessSite ReadOrderSiteTx(SqlConnection conn, SqlTransaction tx, long objectId, long? documentId,
-        bool lockRows, CancellationToken token)
+        bool lockRows, CancellationToken token, bool accessList = false)
     {
-        using var cmd = Command(conn, tx, OrderSiteSql(lockRows), ("@id", objectId));
+        // Access lists remain object-scoped (legacy Site projection), not
+        // order-specific agreement documents. Never reopen an archived object.
+        if (accessList && documentId is not null) throw new ArgumentException("Access list has object ownership.");
+        using var cmd = Command(conn, tx, OrderSiteSql(lockRows) + (accessList ? " AND o.archived=0" : ""), ("@id", objectId));
         if (lockRows) cmd.CommandTimeout = 30;
         using var registration = SqlReadCancellation.Register(cmd, token);
         AccessSite site;
@@ -69,7 +72,7 @@ public sealed partial class SqlServerPeopleAccess
                 r.GetString(4), r.GetString(5), r.GetString(6), r.GetString(7), r.GetString(8));
             if (r.Read()) throw new InvalidDataException("Неоднозначная запись объекта.");
         }
-        if (!SqlServerAgreements.Enabled(conn, tx, token)) return site;
+        if (accessList || !SqlServerAgreements.Enabled(conn, tx, token)) return site;
         var hint = lockRows ? "WITH (UPDLOCK,HOLDLOCK)" : "";
         using var agreements = Command(conn, tx, $"""
             SELECT a.id,a.number,a.agreement_date,a.company_id,a.customer_full,a.cust_org
@@ -180,6 +183,9 @@ public sealed partial class SqlServerPeopleAccess
     }
 
     internal static string ReadOrderCompanyStateForUpdate(SqlConnection conn, SqlTransaction tx, long companyId,
+        CancellationToken token) => OrderCompanyDigest(ReadOrderCompanyForUpdate(conn, tx, companyId, token));
+
+    internal static AccessCompany ReadOrderCompanyForUpdate(SqlConnection conn, SqlTransaction tx, long companyId,
         CancellationToken token)
     {
         using var cmd = Command(conn, tx, """
@@ -188,8 +194,7 @@ public sealed partial class SqlServerPeopleAccess
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!r.Read()) throw new SqlWriteDependencyException("Организация изменена или удалена. Откройте окно заново.");
-        var state = OrderStateDigest("company", companyId.ToString(CultureInfo.InvariantCulture), r.GetString(0), r.GetString(1),
-            r.GetString(2), r.GetString(3), r.GetString(4));
+        var state = new AccessCompany(companyId, r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4));
         if (r.Read()) throw new SqlWriteDependencyException("Организация изменена или удалена. Откройте окно заново.");
         token.ThrowIfCancellationRequested();
         return state;

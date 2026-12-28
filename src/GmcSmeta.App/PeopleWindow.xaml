@@ -21,7 +21,7 @@
                 <TextBlock Text="Галочки как в списке:" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{StaticResource UiMutedTextBrush}"/>
                 <ComboBox x:Name="HistoryBox" MinWidth="240" MaxWidth="475" MinHeight="{StaticResource LayoutFieldMinHeight}" DisplayMemberPath="Label" ToolTip="{Binding SelectedItem.Label, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"
                           SelectionChanged="History_Changed"/>
-                <Button Content="Открыть файл" ContentTemplate="{StaticResource IconLabelOpen}" Style="{StaticResource PythonToolbarButton}" Click="OpenHistory_Click" Padding="10,6" Margin="8,0,0,0"/>
+                <Button x:Name="OpenHistoryButton" Content="Открыть файл" ContentTemplate="{StaticResource IconLabelOpen}" Style="{StaticResource PythonToolbarButton}" Click="OpenHistory_Click" Padding="10,6" Margin="8,0,0,0"/>
             </WrapPanel>
             <WrapPanel Margin="0,4,0,0">
                 <Grid Width="390">

@@ -9,6 +9,7 @@ using System.Xml.Linq;
 using System.Windows;
 using ClosedXML.Excel;
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
@@ -19,10 +20,7 @@ namespace GmcSmeta.App;
 public static class PeopleDocuments
 {
     // The letterhead's official requisites copied from Python people.py (not synthetic data).
-    public const string GmcRequisites =
-        "ИНН 2537101261 КПП 253601001 Юр.адрес: 690911, Приморский край, г. Владивосток, " +
-        "ул. Адмирала Горшкова, д. 85, кв. 28 Р/С: 40702810450000009433 Банк: АО «Дальневосточный банк»\n" +
-        "К/С: 30101810900000000705 БИК  040507705";
+    public const string GmcRequisites = AccessListLetterhead.GmcRequisites;
 
     public static string TemplatesFolder => GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(
         GmcSmeta.Core.Demo.DemoMode.ApplicationData,
@@ -156,8 +154,18 @@ public static class PeopleDocuments
         if (height.HasValue) ws.Row(row).Height = height.Value;
     }
     public static void ExportAccessList(string path, AccessCompany? company, string requisites,
-        string intro, IReadOnlyList<AccessPerson> people, IReadOnlyList<AccessCar> cars, string signer)
+        string intro, IReadOnlyList<AccessPerson> people, IReadOnlyList<AccessCar> cars, string signer) =>
+        _ = ExportAccessListCore(path, company, requisites, intro, people, cars, signer, null);
+
+    internal static AccessListPublishedFile.Evidence ExportAccessList(string path, SqlAccessListIssueCommand.Plan plan) =>
+        ExportAccessListCore(path, plan.Company, plan.Document.Requisites, plan.Document.Intro,
+            plan.Document.People, plan.Document.Cars, plan.Document.Signer, plan)
+        ?? throw new IOException("Не подтверждены точные байты сформированного списка.");
+
+    private static AccessListPublishedFile.Evidence? ExportAccessListCore(string path, AccessCompany? company, string requisites,
+        string intro, IReadOnlyList<AccessPerson> people, IReadOnlyList<AccessCar> cars, string signer, SqlAccessListIssueCommand.Plan? issuePlan)
     {
+        var proof = issuePlan is not null;
         if (people.Count == 0) throw new ArgumentException("Выберите хотя бы одного сотрудника.");
         using var book = new XLWorkbook();
         var ws = book.Worksheets.Add("Список");
@@ -234,17 +242,20 @@ public static class PeopleDocuments
         // A failed write is rolled back at the filesystem level before SQL registration.
         if (GmcSmeta.Core.Demo.DemoMode.Active)
         {
+            if (proof) throw new InvalidOperationException("Выдача S-01 недоступна в демо-режиме.");
             using var prepared = GmcSmeta.Core.ExportFilePublication.Stage(path, stream => book.SaveAs(stream));
             prepared.Publish(overwrite: false);
-            return;
+            return null;
         }
         var created = false;
         try
         {
-            using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            using var output = new FileStream(path, FileMode.CreateNew, proof ? FileAccess.ReadWrite : FileAccess.Write, FileShare.None);
             created = true;
             book.SaveAs(output);
+            if (issuePlan is not null) return AccessListPublishedFile.ConfirmWritten(output, issuePlan);
             output.Flush(true);
+            return null;
         }
         catch
         {

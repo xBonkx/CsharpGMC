@@ -633,9 +633,14 @@ public sealed partial class SqlServerPeopleAccess
     }
 
     private static long? FindExportReceipt(SqlConnection conn, SqlTransaction? tx, long objectId,
-        string kind, string file, string payloadJson, Guid operationId, long? expectedId = null)
+        string kind, string file, string payloadJson, Guid operationId, long? expectedId = null,
+        string? ownedListRange = null)
     {
-        var hints = tx is null ? "WITH (READCOMMITTEDLOCK)" : "WITH (UPDLOCK,HOLDLOCK)";
+        if (ownedListRange is not null && (kind != "list" || tx is null))
+            throw new ArgumentException("Owned list range requires a list write transaction.");
+        var hints = ownedListRange is null ? (tx is null ? "WITH (READCOMMITTEDLOCK)" : "WITH (UPDLOCK,HOLDLOCK)") :
+            SqlCatalogFillWorkRanges.Seek(ownedListRange, "object_id", hold: true)
+                .Replace("WITH (", "WITH (UPDLOCK,", StringComparison.Ordinal);
         using var cmd = Command(conn, tx, $$"""
             SELECT TOP (2) id,object_id,kind,[file],[data] FROM dbo.access_lists {{hints}}
             WHERE object_id=@oid AND kind=@kind AND
@@ -703,10 +708,10 @@ public sealed partial class SqlServerPeopleAccess
                 = (objectId, kind, file, payloadJson, operationId, rememberSite);
         }
 
-        internal (long Id, bool Existing) Apply(SqlConnection conn, SqlTransaction tx)
+        internal (long Id, bool Existing) Apply(SqlConnection conn, SqlTransaction tx, string? ownedListRange = null)
         {
             CheckObject(conn, tx, objectId);
-            var existingId = FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId);
+            var existingId = FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId, ownedListRange: ownedListRange);
             if (existingId.HasValue)
                 return (existingId.Value, true);
             if (kind == "order" && !string.IsNullOrWhiteSpace(rememberSite))
@@ -734,8 +739,8 @@ public sealed partial class SqlServerPeopleAccess
         }
 
         // OUTPUT is pre-trigger. Recheck the immutable receipt and generated identity after the caller's last DML.
-        internal void RequireRegisteredExport(SqlConnection conn, SqlTransaction tx, long id) =>
-            FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId, expectedId: id);
+        internal void RequireRegisteredExport(SqlConnection conn, SqlTransaction tx, long id, string? ownedListRange = null) =>
+            FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId, expectedId: id, ownedListRange: ownedListRange);
     }
 
     public bool WasRegistered(long objectId, string kind, string file, string payloadJson, Guid operationId) =>
