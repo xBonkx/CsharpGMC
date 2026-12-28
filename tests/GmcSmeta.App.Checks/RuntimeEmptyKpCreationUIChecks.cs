@@ -3,6 +3,8 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -159,9 +161,8 @@ internal static class RuntimeEmptyKpCreationUIChecks
             SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,default).Contains(SqlEmptyKpCreateCommand.FixtureKind);
         tx.Commit();return ready;
     }
-    private static long ReadGeneratedId(string cs,string nonce,SqlEmptyKpCreateCommand command,Guid owner)
+    private static long ReadGeneratedId(string cs,string nonce,SqlWriteIntent intent,Guid owner)
     {
-        var intent=command.Intent;
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
         using var sql=new SqlCommand("""
             SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,generated_identity
@@ -213,8 +214,128 @@ internal static class RuntimeEmptyKpCreationUIChecks
         long audit=Int(r,0);Need(!r.Read()&&!r.NextResult(),"duplicate creation audit");r.Close();tx.Commit();return audit;
     }
 
+    private const string DopRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812p-empty-dop-qa",DopDatabase="GmcSmetaPilot_TxMeasure_20261228EmptyDopCreateM",DopDeployment="967e8e187b184a008ae6e3a530c62fb0";
+    private static readonly Guid DopDatabaseId=Guid.Parse("a62b7531-15b4-4998-bcc9-bbbb53c2c355"),DopEpoch=Guid.Parse("8b220ad2-e791-48b5-af15-60c9942242fc");
+    private const int DopOwner=20020,DopParent=30074,DopPeer=30075;
+    private const long DopLegal=12,DopCompany=1;
+    private static string DopMarker=>Path.Combine(DopRoot,"empty-dop-create-attempt.json");
+    private static int RunFreshDop(string manifestPath)
+    {
+        Application? app=null;MainWindow? window=null;var oldProfile=EstimateUiSettings.CheckProfileDirectory;
+        string phase="preflight";
+        using var watchdog=new System.Threading.Timer(_=>{Console.Error.WriteLine("EMPTY_DOP_UI timeout phase="+phase+"; never replay consumed fixture");Console.Error.Flush();Environment.Exit(1);},null,TimeSpan.FromSeconds(110),Timeout.InfiniteTimeSpan);
+        try
+        {
+            Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
+                string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_INPUT_EMPTY_KP_FRESH_L_MANIFEST"))&&Environment.MachineName==FreshServer&&
+                Path.GetFullPath(manifestPath)==Path.Combine(DopRoot,"approved-target.json")&&!File.Exists(DopMarker),"exact pristine isolated M required");
+            string Text(System.Text.Json.JsonElement x,string name)=>x.GetProperty(name).GetString()??"";
+            using var manifest=System.Text.Json.JsonDocument.Parse(File.ReadAllText(manifestPath));var targetInfo=manifest.RootElement;
+            Need(Text(targetInfo,"Server")==FreshServer&&Text(targetInfo,"Database")==DopDatabase&&Guid.Parse(Text(targetInfo,"DatabaseGuid"))==DopDatabaseId&&Text(targetInfo,"EvidenceDirectory")==DopRoot,"wrong M manifest");
+            using var install=System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(DopRoot,"installation-status.json")));var status=install.RootElement;
+            Need(Text(status,"Status")=="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED"&&Text(status,"Server")==FreshServer&&Text(status,"Database")==DopDatabase&&Guid.Parse(Text(status,"DatabaseGuid"))==DopDatabaseId&&
+                Text(status,"Deployment")==DopDeployment&&Guid.Parse(Text(status,"Epoch"))==DopEpoch&&status.GetProperty("ContractVersion").GetInt32()==1&&status.GetProperty("OriginalValuesVerifiedBeforeCommit").GetBoolean(),"wrong M install");
+            var cs=Text(targetInfo,"ConnectionString");var target=new SqlRuntimeInstallTarget(cs,FreshServer,DopDatabase,DopDatabaseId);
+            using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
+            using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,DopDeployment,DopEpoch,default).GetAwaiter().GetResult();
+            var nonce=lease.Nonce;using var meta=SqlStrictMetaRevGuard.BeginOwned(cs,nonce);
+            Need(nonce==DopDeployment&&lease.Cursor.ProtocolEpoch==DopEpoch&&!lease.Cursor.IsPartial,"owned M startup mismatch");
+            var parent=lease.Documents.Single(d=>d.Id==DopParent);var folder=lease.Objects.Single(x=>x.Id==DopOwner);
+            Need(SqlEmptyDopCreateCommand.SupportsParent(parent)&&parent.ObjectId==DopOwner&&parent.CompanyId==DopCompany&&parent.LegalIdentity?.AgreementId==DopLegal&&parent.Positions==6&&!folder.Archived&&
+                !lease.Documents.Any(d=>d.BaseContractId==DopParent||d.StageOf==DopParent),"exact active first DS parent differs");
+            var basis=SqlEmptyDopCreateCommand.CaptureAsync(cs,nonce,parent,lease.Cursor).GetAwaiter().GetResult();
+            Need(basis.Folder.ObjectId==DopOwner&&basis.Folder.Form==""&&basis.Folder.Members.SequenceEqual([new SqlEmptyKpCreateCommand.Member(DopParent,1,DopCompany),new(DopPeer,2,DopCompany)])&&
+                basis.Card.Target.Id==DopLegal&&basis.Card.Company.Id==DopCompany&&basis.Card.Company.VatRate==5m&&basis.LegalMembers.SequenceEqual(new long[]{DopParent,DopPeer}),"exact M native parent/legal/member basis differs");
+            var counts=ReadCounts(cs,nonce);Need(counts is {Contracts:53,Objects:24,Agreements:13,Audit:27657,Journal:0},"wrong pristine native M counts");
+            var originals=FreshOriginals(cs,nonce);
+            Console.WriteLine("EMPTY_DOP_UI_BASELINE parent=30074 peer=30075 object=20020 legal=12 company=1 original_positions=6 journal=0");
+            var profile=Path.Combine(DopRoot,"profile-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
+            Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
+            app=Program.CreateApplication();GridEditInteraction.Install();window=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=true,ShowInTaskbar=false,Width=1250,Height=850};
+            RuntimeArchivedAttachmentMenuChecks.Set(window,"_navigationSettings",new WpfSettingsStore(Path.Combine(profile,"settings.json")));
+            window.InitializeWorkspaceNavigation();window.Show();Need(Wait(window.InitializeWorkspaceAsync(offerRetry:false),"M actual workspace"),"startup failed");
+            window.RetentionOpen(DopParent);var host=Named<ContentControl>(window,"PageHost");
+            Program.PumpUntil(()=>host.Content is EstimateView p&&p.IsLoaded&&p.CanTransferDocument&&Member(p,"_estimate") is EstimateDocument d&&d.ContractId==DopParent,"actual M parent estimate");
+            var page=(EstimateView)host.Content;Need(Member(window,"CurrentMode") is NavigationMode.Contracts&&Member(window,"ScopedShellCursor") is SqlWriteFeedCursor floorCursor&&floorCursor.ProtocolEpoch==DopEpoch,"actual M shell owner differs");
+            var floor=(SqlWriteFeedCursor)Member(window,"ScopedShellCursor")!;var own=(Guid)Member(window,"_emptyDopSession")!;Need(own!=Guid.Empty,"actual first DS own session absent");
+            var current=Wait(SqlEmptyDopCreateCommand.CaptureAsync(cs,nonce,parent,floor),"M exact current parent/legal capture");
+            const string number="S01-QA-EMPTY-DS-28122026",date="28.12.2026",name="S01 QA exact first empty DS";
+            var input=new SqlServerWorkspace.NewContractData("dop",number,date,name,DopCompany,DopParent);
+            var more=Named<Button>(page,"MoreActionsButton");var menu=CostTabToolbarChecks.OpenMenu(more,()=>Click(more));
+            var item=menu.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,"Создать допсоглашение к этому приложению…"));
+            Program.PumpUntil(()=>item.IsEnabled&&menu.IsOpen&&page.CanTransferDocument,"actual admitted first DS Actions command");
+            Need(ReferenceEquals(menu.PlacementTarget,more),"wrong actual first DS command owner");
+            SqlConnection? heldConn=null;SqlTransaction? heldTx=null;SqlEmptyDopCreateCommand? actual=null;
+            try
+            {
+                phase="actual_first_ds_form";
+                CostTabToolbarChecks.OpenModal<ContractDialog>(()=>((IInvokeProvider)new MenuItemAutomationPeer(item).GetPattern(PatternInterface.Invoke)!).Invoke(),form=>
+                {
+                    Need(ReferenceEquals(form.Owner,window)&&Named<TextBlock>(form,"ObjectText").Text==folder.Name&&
+                        !Named<ComboBox>(form,"KindCombo").IsEnabled&&Equals(Member(Named<ComboBox>(form,"KindCombo").SelectedItem,"Key"),"dop")&&
+                        !Named<ComboBox>(form,"BaseCombo").IsEnabled&&!Named<ComboBox>(form,"CompanyCombo").IsEnabled&&form.SelectedCompanyId==DopCompany&&
+                        Named<RadioButton>(form,"EmptyRadio").IsChecked==true&&!Named<RadioButton>(form,"CopyRadio").IsEnabled&&Named<Button>(form,"ImportExcelButton").Visibility==Visibility.Collapsed,
+                        "actual guarded DS form/owner controls differ");
+                    Input(Named<TextBox>(form,"NumberBox"),number);Input(Named<TextBox>(form,"DateBox"),date);Input(Named<TextBox>(form,"NameBox"),name);
+                    // Read-only exact row hold to witness the real pending intent;
+                    // not a latency test, no artificial wait in production.
+                    heldConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);heldTx=heldConn.BeginTransaction(IsolationLevel.Serializable);
+                    using(var hold=new SqlCommand("SELECT id FROM dbo.contracts WITH(XLOCK,HOLDLOCK) WHERE id=@id AND object_id=@owner AND locked=0 AND kind=N'main';",heldConn,heldTx))
+                    {
+                        hold.Parameters.AddWithValue("@id",(long)DopParent);hold.Parameters.AddWithValue("@owner",(long)DopOwner);hold.CommandTimeout=5;
+                        Need(SqlInteger.RequireInt64(hold.ExecuteScalar())==DopParent,"could not hold exact M parent");
+                    }
+                    using(var marker=new FileStream(DopMarker,FileMode.CreateNew,FileAccess.Write,FileShare.None)){var bytes=System.Text.Encoding.UTF8.GetBytes($"parent={DopParent} legal={DopLegal} session={own:D} epoch={DopEpoch:D}");marker.Write(bytes);marker.Flush(true);}
+                    phase="actual_ds_save";Click(Named<Button>(form,"OkButton"));
+                    Need(form.Result is {Kind:"dop",CopyFrom:null,AgreementId:null,AnnexNumber:""} result&&result.BaseContractId==DopParent&&result.CompanyId==DopCompany&&
+                        result.Name==name&&result.Number==number&&result.Date==date&&!form.ImportExcelRequested,"actual DS form accepted wrong intent");
+                });
+                Program.PumpUntil(()=>Member(Member(window,"_emptyDopPending"),"Command") is SqlEmptyDopCreateCommand,"actual DS pending before ACK");
+                actual=(SqlEmptyDopCreateCommand)Member(Member(window,"_emptyDopPending"),"Command")!;
+                var intent=actual.Intent;var oracle=new SqlEmptyDopCreateCommand(nonce,current,input,intent.OperationId,own).Intent;
+                Need(heldTx is not null&&intent.ClientSessionId==own&&intent.ProtocolEpoch==DopEpoch&&intent.Kind==SqlEmptyDopCreateCommand.FixtureKind&&
+                    intent.RequestFingerprint==oracle.RequestFingerprint&&intent.Changes.Single().Target==new SqlWriteTarget(SqlWriteEntity.Contract,DopParent,"empty_dop_create")&&
+                    Member(Member(window,"_emptyDopPending"),"Confirmed") is null&&ReadCounts(cs,nonce)==counts,"wrong actual or premature receipt");
+                Console.WriteLine($"EMPTY_DOP_UI_SUBMITTED operation={intent.OperationId:D} exact_intent=true");
+            }
+            finally{try{heldTx?.Rollback();}finally{heldTx?.Dispose();heldConn?.Dispose();}}
+            phase="confirmed_ds_publication";
+            Program.PumpUntil(()=>Member(window,"_emptyDopPending") is null&&Member(window,"_emptyDopBusy") is false&&Member(window,"_openDocumentId") is int opened&&opened==FreshGeneratedId&&
+                host.Content is EstimateView p&&p.CanTransferDocument&&Member(p,"_estimate") is EstimateDocument d&&d.ContractId==opened,"actual confirmed new DS opens");
+            Need(actual is not null&&ReadGeneratedId(cs,nonce,actual.Intent,own)==FreshGeneratedId,"wrong durable generated DS identity");
+            var rows=(IEnumerable<DocRow>)Member(window,"_docs")!;var created=rows.Single(x=>x.Id==FreshGeneratedId);
+            Need(created is {Kind:"dop",Locked:false,IsStage:false,Positions:0,Total:0m}&&created.ObjectId==DopOwner&&created.BaseContractId==DopParent&&created.LegalIdentity?.AgreementId==DopLegal&&created.CompanyId==DopCompany&&
+                created.Name==name&&created.Number==number&&created.Date==date&&host.Content is EstimateView editor&&Member(editor,"_estimate") is EstimateDocument doc&&doc.Positions==0&&doc.Systems==0&&doc.VatRate==5m&&doc.Totals.Total==0m&&
+                !Named<Button>(editor,"UndoButton").IsEnabled&&!Named<Button>(editor,"RedoButton").IsEnabled,"generated DS actual native-empty display differs");
+            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);var checkpoint=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default,floor);
+                var after=SqlEmptyKpCreateCommand.Read(conn,tx,DopOwner,checkpoint,locked:false,default);
+                Need(SqlEmptyKpCreateCommand.MatchesMembership(current.Folder,after,new(FreshGeneratedId,3,DopCompany))&&
+                    SqlExcelCreateCommand.ReadLegalMembers(conn,tx,DopOwner,DopLegal,false,FreshGeneratedId,default).SequenceEqual(current.LegalMembers),"native new DS membership/old legal peers differ");
+                using var sql=new SqlCommand("""
+                    SELECT c.kind,c.object_id,c.base_contract_id,c.agreement_id,c.company_id,c.[order],c.name,c.number,c.[date],c.vat_rate,c.locked,c.stage_of,c.stage_no,c.stage_rest,c.annex_number,
+                        (SELECT COUNT_BIG(*) FROM dbo.systems WHERE contract_id=c.id),(SELECT COUNT_BIG(*) FROM dbo.acts WHERE contract_id=c.id)
+                    FROM dbo.contracts c WHERE c.id=@id;
+                    """,conn,tx);sql.Parameters.AddWithValue("@id",(long)FreshGeneratedId);using var rd=sql.ExecuteReader();
+                Need(rd.Read()&&rd.GetString(0)=="dop"&&Int(rd,1)==DopOwner&&Int(rd,2)==DopParent&&Int(rd,3)==DopLegal&&Int(rd,4)==DopCompany&&Int(rd,5)==3&&
+                    rd.GetString(6)==name&&rd.GetString(7)==number&&rd.GetString(8)==date&&rd.GetDouble(9)==5d&&!rd.GetBoolean(10)&&rd.IsDBNull(11)&&rd.IsDBNull(12)&&!rd.GetBoolean(13)&&rd.GetString(14)==""&&Int(rd,15)==0&&Int(rd,16)==0&&!rd.Read()&&!rd.NextResult(),"actual SQL new empty DS header/relations differ");
+                rd.Close();tx.Commit();
+            }
+            var expected=counts with{Contracts=counts.Contracts+1,Audit=counts.Audit+1,Journal=1};
+            Need(ReadCounts(cs,nonce)==expected&&SameFreshOriginals(originals,FreshOriginals(cs,nonce)),"old documents/legal/directory changed");
+            window.Close();Need(!window.IsVisible,"clean actual shell close refused");window=null;
+            Need(ReadCounts(cs,nonce)==expected&&!File.Exists(meta.ReportPath)&&File.Exists(DopMarker),"normal close repeated action or global revision access");
+            Console.WriteLine("EMPTY_DOP_UI_RESULT parent=30074 created=40075 legal=12 company=1 exact_generated_receipt=true actual_actions=true actual_empty_open=true exact_old_objects_contracts_agreements_companies_tags=true journal=1 clean_close=true meta_rev=0 no_invented_undo=true");return 0;
+        }
+        catch(Exception ex){Console.Error.WriteLine(ex);Console.Error.Flush();if(File.Exists(DopMarker)||window is not null&&(Member(window,"_emptyDopPending") is not null||Member(window,"_emptyDopBusy") is true))Environment.Exit(1);return 1;}
+        finally{window?.Close();app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=oldProfile;}
+    }
+
     internal static int Run()
     {
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_EMPTY_DOP_FRESH_M_MANIFEST") is {Length:>0} dopManifest)
+            return RunFreshDop(dopManifest);
         Application? app=null;MainWindow? window=null;
         var oldProfile=EstimateUiSettings.CheckProfileDirectory;
         var freshPath=Environment.GetEnvironmentVariable("GMC_INPUT_EMPTY_KP_FRESH_L_MANIFEST");bool freshL=!string.IsNullOrEmpty(freshPath);
@@ -421,7 +542,7 @@ internal static class RuntimeEmptyKpCreationUIChecks
             }
             finally{timer.Stop();Interlocked.Exchange(ref stopped,1);}
             Need(actual is not null,"actual typed native command missing");
-            long generated=ReadGeneratedId(cs,lease.Nonce,actual!,ownSession);
+            long generated=ReadGeneratedId(cs,lease.Nonce,actual!.Intent,ownSession);
             Need(generated is >0 and <=int.MaxValue&&basis.Members.All(m=>m.Id!=generated),"native generated identity was not new");
             if(freshL)Need(generated==FreshGeneratedId&&File.Exists(FreshMarker),"fresh L generated ID/marker differs");
             var created=Member(window,"_docs") is IEnumerable<DocRow> docs?docs.Single(d=>d.Id==generated):throw new InvalidOperationException("Actual published navigation missing");
