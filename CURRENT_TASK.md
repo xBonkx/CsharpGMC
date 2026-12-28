@@ -1,6 +1,6 @@
 # Текущая работа S‑01
 
-- 29.12 - P0 Summary Same: idle and group price -> independent quantity verified B (2/2 preACK, J4 exact); reverse quantity -> group and third-group/long mixed series OPEN. Keep actual readback latency separate; [evidence](docs/S1_INPUT_WAVE_20261229.md#p0-summary-same-merged-literal-price-to-distinct-singleton-quantity-open).
+- 29.12 - P0 Summary Same longer mixed sequence (one actual merged group + independent singleton qtys), repeated/third groups and other roles OPEN; two-direction pair scenarios CLOSED on fresh B/C J4. See [evidence](docs/S1_INPUT_WAVE_20261229.md#p0-summary-same-merged-literal-price-to-distinct-singleton-quantity-open).
 
 - 29.12 - [P1 Материалы Same: literal sale history без полных снимков](docs/S1_INPUT_WAVE_20261229.md#p1-materials-same--точечная-сверка-undoredo-literal-цены): actual 3/3 sparse, full3→0, J4 exact; другие Undo/формулы/qty остаются открыты.
 
