@@ -492,7 +492,7 @@ public sealed class ScopedLetterDraftTests
     [Theory]
     [InlineData(false)] // actual Subject -> Greeting -> Signer editor sequence
     [InlineData(true)] // same exact history also retains a separate Sender literal
-    public void OrdinaryGreetingSignerAndSenderUseCommonExactOwnLiteralHistory(bool sender)
+    public void OrdinaryAndCompoundEditorSavesUseCommonExactOwnLiteralHistory(bool sender)
     {
         var initial=ManualNumberingHistoryBasis();var current=initial;var session=Guid.NewGuid();long id=8;
         var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
@@ -514,6 +514,11 @@ public sealed class ScopedLetterDraftTests
         var raws=new List<string>{initial.Raw,Save(d=>d.Subject="next topic")};
         if(sender)raws.Add(Save(d=>d.Sender="one sender"));
         raws.Add(Save(d=>d.Greeting="one greeting"));raws.Add(Save(d=>d.Signer="one signer"));
+        // Company picker applies two nonadjacent literals in a single Save.
+        // Another ordinary multi-field Save must not strand that own step.
+        raws.Add(Save(d=>{d.Sender="Longer company string";d.Signer="S";}));
+        raws.Add(Save(d=>{d.Subject="Z";d.Recipient="A\nB";d.Body="line 1\nline 2";d.Greeting="";}));
+        raws.Add(Save(d=>d.Recipient="another recipient"));
         foreach(var raw in raws.Take(raws.Count-1).Reverse())Move(true,raw);
         Assert.False(history.CanUndo);Assert.True(history.CanRedo);
         foreach(var raw in raws.Skip(1))Move(false,raw);
@@ -524,16 +529,16 @@ public sealed class ScopedLetterDraftTests
     }
 
     [Theory]
-    [InlineData(false)] // company picker-like combined Sender/Signer
+    [InlineData(false)] // company header pair exceeds the bound only in aggregate
     [InlineData(true)] // escape-expanded Sender exceeds retained literal bound
-    public void CombinedOrOversizedOrdinaryHeaderKeepsOnlyExistingSingleInverse(bool oversized)
+    public void OversizedOrdinaryHeaderSavesKeepOnlyExistingSingleInverse(bool single)
     {
         var initial=ManualNumberingHistoryBasis();var session=Guid.NewGuid();var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
         var doc=initial.Document();doc.Subject="retained subject";
         var first=ConfirmHeaderCommand(SqlServerLetters.DraftCommand.Create(initial,doc,Guid.NewGuid(),session)!,initial,JsonSerializer.Serialize(doc,LettersRules.Json),9);
         history.Accept(initial,first,0);
-        var next=first.Basis.Document();next.Sender=oversized?new string('\u0001',4000):"company sender";
-        if(!oversized)next.Signer="company signer";
+        var next=first.Basis.Document();next.Sender=new string('\u0001',single?4000:2300);
+        if(!single)next.Signer=new string('\u0002',600);
         var second=ConfirmHeaderCommand(SqlServerLetters.DraftCommand.Create(first.Basis,next,Guid.NewGuid(),session)!,first.Basis,JsonSerializer.Serialize(next,LettersRules.Json),10);
         history.Accept(first.Basis,second,0);
         var undo=Assert.IsType<SqlServerLetters.DraftCommand>(history.CreateInverse(second.Basis,true,Guid.NewGuid()));
@@ -553,7 +558,7 @@ public sealed class ScopedLetterDraftTests
         history.Accept(initial,a,0);
         var next=a.Basis.Document();next.Body=mode=="large before serialization"?new string('x',16*1024):
             mode=="escape-expanded"?new string('\n',8*1024):"changed body";
-        if(mode=="combined")next.Greeting="another field";
+        if(mode=="combined"){next.Greeting="another field";next.UseScan=!next.UseScan;}
         var command=SqlServerLetters.DraftCommand.Create(a.Basis,next,Guid.NewGuid(),session)!;
         var b=ConfirmHeaderCommand(command,a.Basis,JsonSerializer.Serialize(next,LettersRules.Json),10);
         history.Accept(a.Basis,b,0);
@@ -609,9 +614,9 @@ public sealed class ScopedLetterDraftTests
         Assert.Throws<SqlWriteDependencyException>(()=>history.Accept(a.Basis,b with {HistoryId=9},0));
         Assert.Throws<SqlWriteDependencyException>(()=>history.Accept(a.Basis,b,-1));
         Assert.Same(a,history.LastAccepted);
-        // A new mixed save (header and non-text-body formatting) has only
+        // A mixed save including scan mode (outside the literal set) has only
         // the prior one-slot behavior. No arbitrary payload chain is inferred.
-        next=a.Basis.Document();next.Subject="mixed header";next.Body="mixed body";
+        next=a.Basis.Document();next.Subject="mixed header";next.Body="mixed body";next.UseScan=!next.UseScan;
         raw=JsonSerializer.Serialize(next,LettersRules.Json);
         own=SqlServerLetters.DraftCommand.Create(a.Basis,next,Guid.NewGuid(),session)!;
         b=ConfirmHeaderCommand(own,a.Basis,raw,10);

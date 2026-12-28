@@ -425,15 +425,22 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                 string changed=Json(proposed);
                 void CheckCompany()=>Need(ReadCompanyImage(cs,lease.Nonce)==company,"native company, object, agreement or contract changed");
                 ActionCheck(editor,"company_picker_save",Named<Button>(editor,"SaveButton"),changed,false,false,true,false);CheckCompany();
+                proposed.Subject="S01 after company picker";string second=Json(proposed);
+                TextInput(Named<TextBox>(editor,"SubjectBox"),proposed.Subject);
+                Need(Json(editor.DraftInput())==second,"subsequent edit lost company literals");
+                ActionCheck(editor,"post_picker_save",Named<Button>(editor,"SaveButton"),second,false,false,true,false);CheckCompany();
+                ActionCheck(editor,"post_picker_undo",Undo(editor),changed,true,false,true,true);CheckCompany();
                 ActionCheck(editor,"company_picker_undo",Undo(editor),initialRaw,true,false,false,true);CheckCompany();
-                ActionCheck(editor,"company_picker_redo",Redo(editor),changed,false,false,true,false);CheckCompany();
+                ActionCheck(editor,"company_picker_redo",Redo(editor),changed,false,false,true,true);CheckCompany();
+                ActionCheck(editor,"post_picker_redo",Redo(editor),second,false,false,true,false);CheckCompany();
+                ActionCheck(editor,"post_picker_restore",Undo(editor),changed,true,false,true,true);CheckCompany();
                 ActionCheck(editor,"company_picker_restore",Undo(editor),initialRaw,true,false,false,true);CheckCompany();
                 CloseEditor(editor,"company picker restored");
-                Need(operations==4&&known.Count==4&&basis.Key.Revision==5&&basis.History.Count==5&&
+                Need(operations==8&&known.Count==8&&basis.Key.Revision==9&&basis.History.Count==9&&
                     basis.Raw==initialRaw&&sessions.Count==1&&known.SetEquals(JournalIds(cs,lease.Nonce))&&
                     basis.SameImage(ReadCard(basis.Cursor))&&ReadCompanyImage(cs,lease.Nonce)==company&&!Directory.Exists(absentArchive),
-                    "exact 4 native receipts/5 history/current raw/unchanged company-owner-archive required");
-                Console.WriteLine("GUID_LETTER_COMPANY_PICKER_RESULT actual_owned_picker=true picker_Journal_delta=0 operations=4 history=5 own_sessions=1 exact_restore=true unchanged_company_owner_contract_agreement=true external_file_or_mail=false");
+                    "exact 8 native receipts/9 history/current raw/unchanged company-owner-archive required");
+                Console.WriteLine("GUID_LETTER_COMPANY_PICKER_RESULT actual_owned_picker=true picker_Journal_delta=0 operations=8 history=9 own_sessions=1 exact_restore=true unchanged_company_owner_contract_agreement=true external_file_or_mail=false");
                 return 0;
             }
             if(bodyMode||threeMode)

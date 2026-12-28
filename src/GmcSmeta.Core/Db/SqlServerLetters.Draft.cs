@@ -230,43 +230,30 @@ public sealed partial class SqlServerLetters
             fileMetadata=DraftFileMetadataDelta.Create(basis,old,next,ownInverse);
             Intent=SqlWriteIntent.CreateLetterDraft(operation,session,basis.Cursor.ProtocolEpoch,old.Id,
                 basis.Digest,Hash(raw),basis.Key.Revision,basis.HistoryDigest,basis.Created,basis.Updated,fileMetadata?.Changes);
-            string? field=null,original=null,changed=null;
-            if(!numberingChanged)
+            payloadDelta=new(()=>
             {
-                // The old single-field header/Body editor and the other
-                // ordinary header literals use one retained byte proof. No
-                // combined edit (including the company picker) gains a chain.
-                bool multiple=false;
-                void Consider(string member,string beforeText,string afterText)
+                if(fileMetadata is not null)
+                    return PayloadDelta.CaptureFiles(before.Raw,desired,old.Files,next.Files,PayloadChange);
+                List<(string Field,string Original,string Changed)> fields=[];
+                void Consider(string field,string original,string changed)
+                { if(original!=changed)fields.Add((field,original,changed)); }
+                if(!numberingChanged)
                 {
-                    if(beforeText==afterText || multiple)return;
-                    if(field is null)(field,original,changed)=(member,beforeText,afterText);
-                    else{multiple=true;field=original=changed=null;}
+                    Consider(nameof(LetterDocument.Subject),old.Subject,next.Subject);
+                    Consider(nameof(LetterDocument.Recipient),old.Recipient,next.Recipient);
+                    Consider(nameof(LetterDocument.Sender),old.Sender,next.Sender);
+                    Consider(nameof(LetterDocument.Greeting),old.Greeting,next.Greeting);
+                    Consider(nameof(LetterDocument.Signer),old.Signer,next.Signer);
+                    Consider(nameof(LetterDocument.Body),old.Body,next.Body);
                 }
-                Consider(nameof(LetterDocument.Subject),old.Subject,next.Subject);
-                Consider(nameof(LetterDocument.Recipient),old.Recipient,next.Recipient);
-                Consider(nameof(LetterDocument.Sender),old.Sender,next.Sender);
-                Consider(nameof(LetterDocument.Greeting),old.Greeting,next.Greeting);
-                Consider(nameof(LetterDocument.Signer),old.Signer,next.Signer);
-                Consider(nameof(LetterDocument.Body),old.Body,next.Body);
-            }
-            // Retain a single manual date OR number literal through the same
-            // exact contiguous own history. Allocated/auto, combined fields,
-            // storage and all other changes keep the old single slot. A
-            // single Body literal uses the same bounded exact delta above.
-            // The resulting inverse is still the native DraftCommand: exact
-            // date/year/key admission and allocation/uniqueness locks apply.
-            else if(basis.NumberingReady && !old.NumberAuto && !next.NumberAuto && !RequiresNumberAllocation)
-            {
-                if(old.Date!=next.Date && old.Number==next.Number)
-                    (field,original,changed)=(nameof(LetterDocument.Date),old.Date,next.Date);
-                else if(old.Number!=next.Number && old.Date==next.Date)
-                    (field,original,changed)=(nameof(LetterDocument.Number),old.Number,next.Number);
-            }
-            payloadDelta=new(()=>fileMetadata is not null
-                ?PayloadDelta.CaptureFiles(before.Raw,desired,old.Files,next.Files,PayloadChange)
-                :field is null || original is null || changed is null
-                    ?null:PayloadDelta.Capture(before.Raw,desired,field,original,changed,PayloadChange));
+                else if(basis.NumberingReady && !old.NumberAuto && !next.NumberAuto && !RequiresNumberAllocation)
+                {
+                    // Date OR number only; do not broaden native allocator/uniqueness behavior.
+                    if(old.Number==next.Number)Consider(nameof(LetterDocument.Date),old.Date,next.Date);
+                    if(old.Date==next.Date)Consider(nameof(LetterDocument.Number),old.Number,next.Number);
+                }
+                return PayloadDelta.CaptureText(before.Raw,desired,fields,PayloadChange);
+            });
         }
 
         internal static DraftCommand? Create(DraftBasis basis,LetterDocument proposed,Guid operation,Guid session)
@@ -390,69 +377,86 @@ public sealed partial class SqlServerLetters
         private SqlWriteChange PayloadChange=>Intent.Changes.Single(c=>c.Target.Field=="payload_digest");
         private static string DigestValue(SqlWriteValue value)=>(string)value.Value!;
 
-        // A retained step is one exact JSON member change: an ordinary header,
-        // manual numbering, bounded Body text, or the already admitted existing
-        // file metadata delta. Everything outside that member stays byte-exact.
-        // Noncanonical/ambiguous/large payloads keep the old single-step route.
-        private sealed record PayloadDelta(int Offset,string Before,string After,string BeforeDigest,string AfterDigest,bool Files)
+        // A single Save can change several ordinary editor fields, including both
+        // company picker literals. Retain only their bounded exact changes, not a
+        // whole body or attachment list. Unproved bytes retain the single-step route.
+        private sealed record PayloadDelta(Patch[] Patches,string BeforeDigest,string AfterDigest,bool Files)
         {
             private const int MaxRetainedLiteralChars=16*1024;
-            internal static PayloadDelta? Capture(string beforeRaw,string afterRaw,string field,string beforeText,string afterText,SqlWriteChange proof)
+            internal static PayloadDelta? CaptureText(string beforeRaw,string afterRaw,
+                IReadOnlyList<(string Field,string Original,string Changed)> fields,SqlWriteChange proof)
             {
-                bool bounded=field is nameof(LetterDocument.Body) or nameof(LetterDocument.Sender) or
-                    nameof(LetterDocument.Greeting) or nameof(LetterDocument.Signer);
-                if(bounded && beforeText.Length+afterText.Length>MaxRetainedLiteralChars)return null;
-                var original=JsonSerializer.Serialize(beforeText,LettersRules.Json);
-                var changed=JsonSerializer.Serialize(afterText,LettersRules.Json);
-                if(bounded && original.Length+changed.Length>MaxRetainedLiteralChars)return null;
-                return CaptureMember(beforeRaw,afterRaw,field,original,changed,JsonValueKind.String,proof);
+                if(fields.Count==0)return null;
+                // Keep the existing single Subject/Recipient/manual-number capability;
+                // a mixed save has one budget shared across all its changed fields.
+                bool bounded=fields.Count>1 || fields[0].Field is nameof(LetterDocument.Body) or
+                    nameof(LetterDocument.Sender) or nameof(LetterDocument.Greeting) or nameof(LetterDocument.Signer);
+                if(bounded && fields.Sum(f=>(long)f.Original.Length+f.Changed.Length)>MaxRetainedLiteralChars)return null;
+                var members=fields.Select(f=>new EncodedMember(f.Field,JsonSerializer.Serialize(f.Original,LettersRules.Json),
+                    JsonSerializer.Serialize(f.Changed,LettersRules.Json))).ToArray();
+                if(bounded && members.Sum(m=>(long)m.Before.Length+m.After.Length)>MaxRetainedLiteralChars)return null;
+                return CaptureMembers(beforeRaw,afterRaw,members,JsonValueKind.String,proof);
             }
+
             internal static PayloadDelta? CaptureFiles(string beforeRaw,string afterRaw,IReadOnlyList<LetterAttachment> old,IReadOnlyList<LetterAttachment> next,SqlWriteChange proof)
             {
                 // DraftFileMetadataDelta already proves immutable membership,
-                // path/hash and one scalar or adjacent swap. Bound retained
-                // bytes; do not even serialize large file collections here.
+                // path/hash and one scalar or adjacent swap.
                 if(old.Count!=next.Count || old.Count>64)return null;
                 var original=JsonSerializer.Serialize(old,LettersRules.Json);
                 var changed=JsonSerializer.Serialize(next,LettersRules.Json);
                 if(original.Length+changed.Length>MaxRetainedLiteralChars)return null;
-                return CaptureMember(beforeRaw,afterRaw,nameof(LetterDocument.Files),original,changed,JsonValueKind.Array,proof);
+                return CaptureMembers(beforeRaw,afterRaw,[new(nameof(LetterDocument.Files),original,changed)],JsonValueKind.Array,proof);
             }
-            private static PayloadDelta? CaptureMember(string beforeRaw,string afterRaw,string field,string original,string changed,JsonValueKind kind,SqlWriteChange proof)
+
+            private sealed record EncodedMember(string Field,string Before,string After);
+            private static PayloadDelta? CaptureMembers(string beforeRaw,string afterRaw,EncodedMember[] members,JsonValueKind kind,SqlWriteChange proof)
             {
-                var anchor=JsonSerializer.Serialize(field,LettersRules.Json)+":";
-                int start=beforeRaw.IndexOf(anchor,StringComparison.Ordinal);
-                if(start<0 || beforeRaw.IndexOf(anchor,start+anchor.Length,StringComparison.Ordinal)>=0)return null;
-                int offset=start+anchor.Length;
-                if(offset+original.Length>beforeRaw.Length || offset+changed.Length>afterRaw.Length ||
-                    !beforeRaw.AsSpan(offset,original.Length).SequenceEqual(original.AsSpan()) ||
-                    !afterRaw.AsSpan(offset,changed.Length).SequenceEqual(changed.AsSpan()) ||
-                    !beforeRaw.AsSpan(0,offset).SequenceEqual(afterRaw.AsSpan(0,offset)) ||
-                    !beforeRaw.AsSpan(offset+original.Length).SequenceEqual(afterRaw.AsSpan(offset+changed.Length)))return null;
                 using var json=JsonDocument.Parse(beforeRaw);
                 if(json.RootElement.ValueKind!=JsonValueKind.Object)return null;
                 var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                bool found=false;
-                foreach(var p in json.RootElement.EnumerateObject())
+                var patches=new List<Patch>(members.Length);
+                int oldEnd=0,newEnd=0;
+                foreach(var prop in json.RootElement.EnumerateObject())
                 {
-                    if(!names.Add(p.Name))return null;
-                    if(p.Name==field)found=p.Value.ValueKind==kind && p.Value.GetRawText()==original;
+                    if(!names.Add(prop.Name))return null;
+                    var m=Array.Find(members,m=>m.Field==prop.Name);
+                    if(m is null)continue;
+                    if(prop.Value.ValueKind!=kind || prop.Value.GetRawText()!=m.Before)return null;
+                    var anchor=JsonSerializer.Serialize(m.Field,LettersRules.Json)+":";
+                    int start=beforeRaw.IndexOf(anchor,StringComparison.Ordinal);
+                    if(start<oldEnd || beforeRaw.IndexOf(anchor,start+anchor.Length,StringComparison.Ordinal)>=0)return null;
+                    int oldOffset=start+anchor.Length,unchanged=oldOffset-oldEnd,newOffset=newEnd+unchanged;
+                    if(oldOffset+m.Before.Length>beforeRaw.Length || newOffset+m.After.Length>afterRaw.Length ||
+                        !beforeRaw.AsSpan(oldEnd,unchanged).SequenceEqual(afterRaw.AsSpan(newEnd,unchanged)) ||
+                        !beforeRaw.AsSpan(oldOffset,m.Before.Length).SequenceEqual(m.Before.AsSpan()) ||
+                        !afterRaw.AsSpan(newOffset,m.After.Length).SequenceEqual(m.After.AsSpan()))return null;
+                    int prefix=0,suffix=0;
+                    while(prefix<m.Before.Length && prefix<m.After.Length && m.Before[prefix]==m.After[prefix])prefix++;
+                    while(suffix<m.Before.Length-prefix && suffix<m.After.Length-prefix && m.Before[^(suffix+1)]==m.After[^(suffix+1)])suffix++;
+                    patches.Add(new(newOffset+prefix,m.Before.Substring(prefix,m.Before.Length-prefix-suffix),
+                        m.After.Substring(prefix,m.After.Length-prefix-suffix)));
+                    oldEnd=oldOffset+m.Before.Length;newEnd=newOffset+m.After.Length;
                 }
-                if(!found)return null;
-                // Retain only the changed span of the proven member, not the
-                // whole Files list (or whole Body) when only a few bytes differ.
-                int prefix=0,suffix=0;
-                while(prefix<original.Length && prefix<changed.Length && original[prefix]==changed[prefix])prefix++;
-                while(suffix<original.Length-prefix && suffix<changed.Length-prefix && original[^(suffix+1)]==changed[^(suffix+1)])suffix++;
-                return new(offset+prefix,original.Substring(prefix,original.Length-prefix-suffix),
-                    changed.Substring(prefix,changed.Length-prefix-suffix),DigestValue(proof.Expected),DigestValue(proof.Desired),kind==JsonValueKind.Array);
+                if(patches.Count!=members.Length || !beforeRaw.AsSpan(oldEnd).SequenceEqual(afterRaw.AsSpan(newEnd)))return null;
+                return new(patches.ToArray(),DigestValue(proof.Expected),DigestValue(proof.Desired),kind==JsonValueKind.Array);
             }
+
             internal string Restore(string current)
             {
-                if(Offset+After.Length>current.Length || !current.AsSpan(Offset,After.Length).SequenceEqual(After.AsSpan()))throw Changed();
-                return string.Concat(current.AsSpan(0,Offset),Before.AsSpan(),current.AsSpan(Offset+After.Length));
+                var restored=new StringBuilder(current.Length);
+                int end=0;
+                foreach(var patch in Patches)
+                {
+                    if(patch.Offset<end || patch.Offset+patch.After.Length>current.Length ||
+                        !current.AsSpan(patch.Offset,patch.After.Length).SequenceEqual(patch.After.AsSpan()))throw Changed();
+                    restored.Append(current,end,patch.Offset-end).Append(patch.Before);
+                    end=patch.Offset+patch.After.Length;
+                }
+                return restored.Append(current,end,current.Length-end).ToString();
             }
         }
+        private sealed record Patch(int Offset,string Before,string After);
 
         // One contiguous own session, naturally bounded by the existing
         // native draft history admission. A historical member step retains only
