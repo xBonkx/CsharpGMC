@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using GmcSmeta.App;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -19,24 +20,29 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimeFinalQaEmptyTrashChecks
 {
     internal const string Flag="GMC_INPUT_FINAL_QA_EMPTY_TRASH_ONLY";
+    private const string FreshRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812r-empty-kp-trash-qa",FreshDatabase="GmcSmetaPilot_TxMeasure_20261228EmptyKpTrashN",FreshDeployment="60ae766d1d8c4f1d929af4a821383fa0";
+    private const string FreshServer="WIN-03810OJ4GLM";
+    private static readonly Guid FreshDatabaseGuid=Guid.Parse("9e1c9fc0-6320-4fe2-a4db-a21aa0812c88"),FreshEpoch=Guid.Parse("a4c78888-3c40-49f2-bfdc-317b8fae72ae");
+    private static bool freshNApproved;
+    private static bool FreshN=>freshNApproved&&Environment.GetEnvironmentVariable(Flag)=="6";
     private static bool MixedAreaRequested=>Environment.GetEnvironmentVariable(Flag)=="3";
     private static bool WholeRectAreaRequested=>Environment.GetEnvironmentVariable(Flag)=="5";
     private static bool RectAreaRequested=>Environment.GetEnvironmentVariable(Flag)=="4"||WholeRectAreaRequested;
     private static bool LegacyAreaRequested=>Environment.GetEnvironmentVariable(Flag)=="2"||MixedAreaRequested||RectAreaRequested;
-    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1"||LegacyAreaRequested;
-    private static string Database=>WholeRectAreaRequested?"GmcSmetaPilot_Test_Dot_LegacyAreaAllRect_20261228F":RectAreaRequested?"GmcSmetaPilot_Test_Dot_LegacyAreaRect_20261228E":MixedAreaRequested?"GmcSmetaPilot_Test_Dot_LegacyAreaMixed_20261228D":
+    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1"||LegacyAreaRequested||FreshN;
+    private static string Database=>FreshN?FreshDatabase:WholeRectAreaRequested?"GmcSmetaPilot_Test_Dot_LegacyAreaAllRect_20261228F":RectAreaRequested?"GmcSmetaPilot_Test_Dot_LegacyAreaRect_20261228E":MixedAreaRequested?"GmcSmetaPilot_Test_Dot_LegacyAreaMixed_20261228D":
         LegacyAreaRequested?"GmcSmetaPilot_Test_Dot_LegacyAreaTrash_20261228C":"GmcSmetaPilot_Test_Dot_FinalQA_EmptyTrash_20261227B";
-    private static string Deployment=>WholeRectAreaRequested?"5c2296ff085e4326a4cbd131001bbaf6":RectAreaRequested?"968042520ffc4897a3e0a10ff965a4cc":MixedAreaRequested?"f06b2f96fb4d45f887288d40ee770ae3":
+    private static string Deployment=>FreshN?FreshDeployment:WholeRectAreaRequested?"5c2296ff085e4326a4cbd131001bbaf6":RectAreaRequested?"968042520ffc4897a3e0a10ff965a4cc":MixedAreaRequested?"f06b2f96fb4d45f887288d40ee770ae3":
         LegacyAreaRequested?"92927b88b6a048c0aae7c131c335dfaa":"37f13da9880f4055971070796c0c9cf0";
-    private static Guid DatabaseGuid=>Guid.Parse(WholeRectAreaRequested?"5a39c68c-766b-4d1b-a4d4-ababdea7a199":RectAreaRequested?"762a54c7-8e52-4a97-9f9a-1d5c5cbdd90a":MixedAreaRequested?"7d3ea273-7dcb-459a-9bef-73c6affe2b67":
+    private static Guid DatabaseGuid=>FreshN?FreshDatabaseGuid:Guid.Parse(WholeRectAreaRequested?"5a39c68c-766b-4d1b-a4d4-ababdea7a199":RectAreaRequested?"762a54c7-8e52-4a97-9f9a-1d5c5cbdd90a":MixedAreaRequested?"7d3ea273-7dcb-459a-9bef-73c6affe2b67":
         LegacyAreaRequested?"62f332bb-30c6-46b3-85a6-448a1d235e4a":"cd39f9f5-b505-4a05-bd70-ba8925703116");
-    private static Guid Epoch=>Guid.Parse(WholeRectAreaRequested?"bbeb4b22-f042-48f7-bf4d-16f751294c96":RectAreaRequested?"489cb300-d692-45f9-9936-e64576832ca8":MixedAreaRequested?"636c6523-7926-4c7a-b0bd-f34823ad4946":
+    private static Guid Epoch=>FreshN?FreshEpoch:Guid.Parse(WholeRectAreaRequested?"bbeb4b22-f042-48f7-bf4d-16f751294c96":RectAreaRequested?"489cb300-d692-45f9-9936-e64576832ca8":MixedAreaRequested?"636c6523-7926-4c7a-b0bd-f34823ad4946":
         LegacyAreaRequested?"600cf486-481b-407a-a2f8-2c53d86f02d4":"b8e57c52-74cb-4f96-bdc3-8e275fbb6e4b");
     private static int Source=>LegacyAreaRequested?30072:39;
     private static int ObjectId=>LegacyAreaRequested?1:13;
     private const long Company=2;
     private const string Number="QA-EMPTY-TRASH-27B",Date="27.12.2026",Name="Final QA empty KP trash B";
-    private static string AttemptPath=>WholeRectAreaRequested?@"D:\GMC-S01-Dot-Cache-20261226\legacy-area-allrect-db-20261228F\legacy-area-allrect-attempt.json":RectAreaRequested?@"D:\GMC-S01-Dot-Cache-20261226\legacy-area-rect-db-20261228E\legacy-area-rect-attempt.json":MixedAreaRequested?@"D:\GMC-S01-Dot-Cache-20261226\legacy-area-mixed-db-20261228D\legacy-area-mixed-attempt.json":
+    private static string AttemptPath=>FreshN?Path.Combine(FreshRoot,"empty-kp-trash-attempt.json"):WholeRectAreaRequested?@"D:\GMC-S01-Dot-Cache-20261226\legacy-area-allrect-db-20261228F\legacy-area-allrect-attempt.json":RectAreaRequested?@"D:\GMC-S01-Dot-Cache-20261226\legacy-area-rect-db-20261228E\legacy-area-rect-attempt.json":MixedAreaRequested?@"D:\GMC-S01-Dot-Cache-20261226\legacy-area-mixed-db-20261228D\legacy-area-mixed-attempt.json":
         LegacyAreaRequested?@"D:\GMC-S01-Dot-Cache-20261226\legacy-area-trash-db-20261228C\legacy-area-trash-attempt.json":
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "GMC_S01_Dot_20261225","finalQAEmptyTrashB-attempt.json");
@@ -48,6 +54,48 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
             guid==DatabaseGuid&&deployment==Deployment&&epoch==Epoch&&document==Source&&!File.Exists(AttemptPath),
             "exact fresh reviewed optional empty-KP move fixture required; never replay");
     }
+    internal static int RunFreshN(string manifestPath)
+    {
+        Application? app=null;MainWindow? main=null;var oldProfile=EstimateUiSettings.CheckProfileDirectory;
+        try
+        {
+            Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
+                Environment.MachineName==FreshServer&&Path.GetFullPath(manifestPath)==Path.Combine(FreshRoot,"approved-target.json")&&
+                !File.Exists(Path.Combine(FreshRoot,"empty-kp-trash-attempt.json"))&&string.IsNullOrEmpty(Environment.GetEnvironmentVariable(Flag)),"exact pristine isolated N required");
+            string Text(JsonElement x,string name)=>x.GetProperty(name).GetString()??"";
+            using var manifest=JsonDocument.Parse(File.ReadAllText(manifestPath));var targetInfo=manifest.RootElement;
+            Need(Text(targetInfo,"Server")==FreshServer&&Text(targetInfo,"Database")==FreshDatabase&&Guid.Parse(Text(targetInfo,"DatabaseGuid"))==FreshDatabaseGuid&&Text(targetInfo,"EvidenceDirectory")==FreshRoot,"wrong N approved manifest");
+            using var install=JsonDocument.Parse(File.ReadAllText(Path.Combine(FreshRoot,"installation-status.json")));var status=install.RootElement;
+            Need(Text(status,"Status")=="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED"&&Text(status,"Server")==FreshServer&&Text(status,"Database")==FreshDatabase&&Guid.Parse(Text(status,"DatabaseGuid"))==FreshDatabaseGuid&&
+                Text(status,"Deployment")==FreshDeployment&&Guid.Parse(Text(status,"Epoch"))==FreshEpoch&&status.GetProperty("ContractVersion").GetInt32()==1&&status.GetProperty("OriginalValuesVerifiedBeforeCommit").GetBoolean(),"wrong N runtime installation");
+            var cs=Text(targetInfo,"ConnectionString");var target=new SqlRuntimeInstallTarget(cs,FreshServer,FreshDatabase,FreshDatabaseGuid);
+            using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
+            using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,FreshDeployment,FreshEpoch,default).GetAwaiter().GetResult();
+            using var meta=SqlStrictMetaRevGuard.BeginOwned(cs,lease.Nonce);
+            Need(lease.Nonce==FreshDeployment&&lease.Cursor.ProtocolEpoch==FreshEpoch&&!lease.Cursor.IsPartial,"owned N startup mismatch");
+            freshNApproved=true;
+            Environment.SetEnvironmentVariable(Flag,"6");Environment.SetEnvironmentVariable("GMC_INPUT_DATABASE_GUID",FreshDatabaseGuid.ToString());
+            Environment.SetEnvironmentVariable("GMC_COST_DEPLOYMENT",FreshDeployment);Environment.SetEnvironmentVariable("GMC_COST_EPOCH",FreshEpoch.ToString());
+            var preflight=Read(cs,lease.Nonce);Need(preflight.Anchor.Journal==0&&preflight.Contracts.Count==53&&preflight.Trash.Count==39&&preflight.Counts[2]==20979&&preflight.Kinds.Count==73,"exact N pristine fixture and installed pair differ");
+            var directory=FreshDirectory(cs,lease.Nonce);
+            var profile=Path.Combine(FreshRoot,"profile-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
+            Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
+            app=Program.CreateApplication();GridEditInteraction.Install();main=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=true,ShowInTaskbar=false,Width=1250,Height=850};
+            RuntimeArchivedAttachmentMenuChecks.Set(main,"_navigationSettings",new WpfSettingsStore(Path.Combine(profile,"settings.json")));
+            main.InitializeWorkspaceNavigation();main.Show();Need(Wait(main.InitializeWorkspaceAsync(offerRetry:false),"N workspace"),"startup failed");
+            main.RetentionOpen(Source);var host=Named<ContentControl>(main,"PageHost");
+            Program.PumpUntil(()=>host.Content is EstimateView editor&&editor.IsLoaded&&editor.CanTransferDocument&&F(editor,"_estimate") is EstimateDocument d&&d.ContractId==Source,"actual N anchor estimate");
+            var result=Run((EstimateView)host.Content,cs,lease.Nonce,Source);
+            Need(result==0&&!File.Exists(meta.ReportPath)&&File.Exists(AttemptPath),"N real lifecycle/strict guard incomplete");
+            Need(SameFreshDirectory(directory,FreshDirectory(cs,lease.Nonce)),"original N objects/legal/company/tag native values changed");
+            main.Close();Need(!main.IsVisible,"clean actual shell close refused");main=null;
+            Need(RuntimeArchivedAttachmentMenuChecks.Journal(cs,lease.Nonce)==3,"closing repeated or changed native writes");
+            Console.WriteLine("FINAL_QA_EMPTY_TRASH_N exact_original_directory=true clean_close=true meta_rev=0 one_shot=true isolated=true");return 0;
+        }
+        catch(Exception ex){Console.Error.WriteLine(ex);Console.Error.Flush();if(File.Exists(Path.Combine(FreshRoot,"empty-kp-trash-attempt.json")))Environment.Exit(1);return 1;}
+        finally{main?.Close();app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=oldProfile;freshNApproved=false;}
+    }
+
     private static object? F(object? instance,string field)=>instance?.GetType().GetField(field,Members)?.GetValue(instance)??
         instance?.GetType().GetProperty(field,Members)?.GetValue(instance);
     private static T Named<T>(FrameworkElement root,string name) where T:class=>root.FindName(name) as T??
@@ -111,6 +159,24 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
         finally{timer.Stop();}
         Need(done(),phase+" failed");
     }
+
+    private static object[][] FreshDirectory(string cs,string nonce)
+    {
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+        SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+        using var cmd=new SqlCommand("SELECT * FROM dbo.objects ORDER BY id; SELECT * FROM dbo.agreements ORDER BY id; SELECT * FROM dbo.companies ORDER BY id; SELECT * FROM dbo.tags ORDER BY id;",conn,tx);
+        using var rd=cmd.ExecuteReader();var rows=new List<object[]>();int tables=0;
+        do{tables++;while(rd.Read()){var row=new object[rd.FieldCount];Need(rd.GetValues(row)==row.Length,"short N directory original");rows.Add(row);}}while(rd.NextResult());
+        Need(tables==4&&rows.Count==42,"wrong N directory/legals count");rd.Close();tx.Commit();return rows.ToArray();
+    }
+    private static bool SameFreshDirectory(object[][] a,object[][] b)=>a.Length==b.Length&&a.Zip(b).All(pair=>pair.First.Length==pair.Second.Length&&
+        pair.First.Zip(pair.Second).All(fields=>(fields.First,fields.Second) switch
+        {
+            (double x,double y)=>BitConverter.DoubleToInt64Bits(x)==BitConverter.DoubleToInt64Bits(y),
+            (float x,float y)=>BitConverter.SingleToInt32Bits(x)==BitConverter.SingleToInt32Bits(y),
+            (Array x,Array y)=>System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(x,y),
+            _=>Equals(fields.First,fields.Second)
+        }));
 
     private sealed record Journal(Guid Operation,Guid Session,byte[] Hash,byte[] Receipt,byte[] Generated);
     // Read immutable committed evidence only. No Lookup/reconciliation, fence,
@@ -230,8 +296,10 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
         var basis=Wait(SqlEmptyKpCreateCommand.CaptureAsync(cs,nonce,ObjectId,Floor()),"exact native folder");
         Need(basis.ObjectId==ObjectId&&basis.Form==""&&basis.Members.SequenceEqual([new SqlEmptyKpCreateCommand.Member(Source,1,Company)])&&
             basis.NativeCompanies.Single(c=>c.Display.Id==Company).VatBits==BitConverter.DoubleToInt64Bits(22d),"exact original folder/company differs");
-        using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write))
-            JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Source,ObjectId,StartedUtc=DateTime.UtcNow});
+        using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+        {
+            JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Source,ObjectId,StartedUtc=DateTime.UtcNow});marker.Flush(true);
+        }
 
         // Actual setup, distinct durable operation. No empty KP exists in the
         // seed, so the real New KP UI is the only setup permitted.
@@ -292,6 +360,7 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
         var createResult=Confirmed(createJournal,createOracle.Intent);
         var publication=Wait(createOracle.ReadConfirmedAsync(cs,createSession,createResult),"native exact created ID and folder");
         long created=publication.Id;
+        if(FreshN)Need(created==40075,"wrong exact N generated creation identity");
         Need(created>0&&!publication.Superseded&&publication.Navigation?.RestoredDocumentId==created&&Settled(created),
             "actual new document is not the native generated identity");
         var createdRow=Documents().Single(d=>d.Id==created);
@@ -310,49 +379,55 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
             Convert.ToInt64(afterCreate.Contracts[created]["order"].Value)==2,"native created header/order differs");
         Console.WriteLine($"FINAL_QA_EMPTY_TRASH_CREATED doc={created} operation={createJournal.Operation} receipt=true journal=1");
 
-        // Actual document menu asynchronously probes the exact restorable
-        // snapshot. Cancel first; a later Yes gets a new real native command.
+        // Current ordinary KP menus are immediate, with the native capture
+        // only after the actual click. Independently read the exact preimage
+        // as a test oracle, never prepare or submit a reconstructed command.
         var editor=(EstimateView)host.Content;
         var actions=Named<Button>(editor,"MoreActionsButton");
         Guid moveSession=(Guid)F(main,"_emptyKpTrashSession")!;
-        TrashCommand OpenMove(out MenuItem item)
+        TrashCommand.Original NativeMoveOriginal()
+        {
+            var exact=Wait(TrashCommand.CaptureOfferedAsync(cs,nonce,Floor(),created,ObjectId),"exact native move original oracle");
+            Need(exact.Id==created&&exact.ObjectId==ObjectId&&exact.Digest==digest&&exact.Sections==0&&exact.Positions==0&&
+                exact.ProcurementCount==0&&!exact.HasLegacyArea&&exact.Cursor.IsCompletedContinuationOf(Floor()),"exact ordinary move preimage differs");
+            return exact;
+        }
+        MenuItem OpenMove()
         {
             WaitFor("current empty document before menu",()=>Settled(created));
             var menu=CostTabToolbarChecks.OpenMenu(actions,()=>Click(actions));
-            item=menu.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,"Перенести пустое КП в корзину…"));
-            var exact=item;
-            WaitFor("actual native empty move menu probe",()=>menu.IsOpen&&exact.IsEnabled&&F(F(exact.Tag,"Command"),"Adapter") is TrashCommand);
-            var command=(TrashCommand)F(F(item.Tag,"Command"),"Adapter")!;
-            Need(command.FixtureNonce==nonce&&command.Basis.Id==created&&command.Basis.ObjectId==ObjectId&&command.Basis.Digest==digest&&
-                command.Intent.ClientSessionId==moveSession&&command.Intent.ProtocolEpoch==Epoch&&
-                command.Intent.Changes is [var change]&&change.Target==new SqlWriteTarget(SqlWriteEntity.Contract,created,"exists")&&
-                change.Expected.MatchesNative(true)&&change.Desired.MatchesNative(false),"actual menu-probed immutable move differs");
-            return command;
+            var item=menu.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,"Перенести пустое КП в корзину…"));
+            Need(menu.IsOpen&&ReferenceEquals(menu.PlacementTarget,actions)&&item.IsEnabled&&item.Tag is null,
+                "actual immediate ordinary move menu unexpectedly pre-probed or unavailable");
+            return item;
         }
-        var canceled=OpenMove(out var noItem);bool declined=false;
+        var canceled=NativeMoveOriginal();var noItem=OpenMove();bool declined=false;
         Drive(main,"actual move default No",()=>Click(noItem),
             ()=>declined&&F(main,"_emptyKpTrashBusy") is false&&F(main,"_emptyKpTrashPending") is null,
             window=>
             {
                 Need(!declined,"duplicate move confirmation");declined=true;
-                Question(window,main,"Перенос КП в корзину",canceled.Basis.Title,basis.Name,yes:false);
+                Question(window,main,"Перенос КП в корзину",canceled.Title,basis.Name,yes:false);
             });
         var afterCancel=Read(cs,nonce);CheckFrame(baseline,afterCancel,1,created);
         Need(Settled(created)&&SameRow(afterCreate.Contracts[created],afterCancel.Contracts[created]),"no-op move changed actual owner/header");
-        var move=OpenMove(out var yesItem);Need(move.Intent.OperationId!=canceled.Intent.OperationId,"canceled menu intent reused");bool approved=false,info=false;long trashId=0;Guid moveOperation=Guid.Empty;
+        var moveOriginal=NativeMoveOriginal();var yesItem=OpenMove();bool approved=false,info=false;long trashId=0;Guid moveOperation=Guid.Empty;
         Drive(main,"actual move Yes and own native readback",()=>Click(yesItem),
             ()=>info&&F(main,"_emptyKpTrashBusy") is false&&F(main,"_emptyKpTrashPending") is null&&!Documents().Any(d=>d.Id==created),
             window=>
             {
                 if(!approved)
                 {
-                    approved=true;Question(window,main,"Перенос КП в корзину",move.Basis.Title,basis.Name,yes:true);
+                    approved=true;Question(window,main,"Перенос КП в корзину",moveOriginal.Title,basis.Name,yes:true);
                 }
                 else
                 {
                     Need(!info&&window.GetType()==typeof(Window)&&ReferenceEquals(window.Owner,main)&&window.Title=="КП в корзине",
                         "unexpected move settlement dialog "+window.Title);
-                    var journal=ReadJournal(cs,nonce,moveSession);var result=Confirmed(journal,move.Intent);
+                    var journal=ReadJournal(cs,nonce,moveSession);
+                    var move=new TrashCommand(nonce,moveOriginal,journal.Operation,moveSession);
+                    var result=Confirmed(journal,move.Intent);
+                    Need(move.Intent.Changes is [var change]&&change.Target==new SqlWriteTarget(SqlWriteEntity.Contract,created,"exists")&&change.Expected.MatchesNative(true)&&change.Desired.MatchesNative(false),"wrong actual durable move intent");
                     using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
                     using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
                     {
@@ -361,14 +436,15 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
                         trashId=move.ReadConfirmedEntry(conn,tx,moveSession,result,cursor,default);tx.Commit();
                     }
                     moveOperation=journal.Operation;
-                    Need(trashId>0&&Body(window).Contains("Запись №"+trashId,StringComparison.Ordinal)&&Body(window).Contains(move.Basis.Title,StringComparison.Ordinal)&&
+                    if(FreshN)Need(trashId==54,"wrong exact N trash generated identity");
+                    Need(trashId>0&&Body(window).Contains("Запись №"+trashId,StringComparison.Ordinal)&&Body(window).Contains(moveOriginal.Title,StringComparison.Ordinal)&&
                         Body(window).Contains(basis.Name,StringComparison.Ordinal),"move success information does not match exact protected receipt");
                     info=true;Click(Choice(window,"ОК"));
                 }
             });
         var moved=Read(cs,nonce);CheckFrame(baseline,moved,2,trashId:trashId);
         var trashEntry=moved.Trash.Single(e=>e.Id==trashId);
-        Need(trashEntry is {Kind:"contract",Rows:0,StageOf:null}&&trashEntry.Title==move.Basis.Title&&trashEntry.ObjectName==basis.Name&&
+        Need(trashEntry is {Kind:"contract",Rows:0,StageOf:null}&&trashEntry.Title==moveOriginal.Title&&trashEntry.ObjectName==basis.Name&&
             !ReferenceEquals(host.Content,editor),"actual removed document/trash entry differs");
         Console.WriteLine($"FINAL_QA_EMPTY_TRASH_MOVED doc={created} trash={trashId} operation={moveOperation} cancel_noop=true receipt=true journal=2");
 
@@ -405,7 +481,7 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
                 {
                     Need(restoreClicked&&!restoreApproved&&trashWindow is not null&&Body(window).Contains("Запись №"+trashId,StringComparison.Ordinal)&&
                         Body(window).Contains("Записи получат новые ID",StringComparison.Ordinal),"unexpected restore confirmation");
-                    restoreApproved=true;Question(window,trashWindow!,"Восстановление из корзины",move.Basis.Title,basis.Name,yes:true);
+                    restoreApproved=true;Question(window,trashWindow!,"Восстановление из корзины",moveOriginal.Title,basis.Name,yes:true);
                 }
             });
         var original=trashWindow?.ScopedStandaloneSelection??
@@ -417,6 +493,7 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
         var restoreOracle=SqlStandaloneTrashRestoreCommand.CreateOwnedSchema32(nonce,original,restoreJournal.Operation,restoreSession);
         var restoreResult=Confirmed(restoreJournal,restoreOracle.Intent);
         long restored=Wait(restoreOracle.ReadConfirmedRestoredIdAsync(cs,restoreSession,restoreResult),"native exact restored generated ID");
+        if(FreshN)Need(restored==40076,"wrong exact N restored generated identity");
         Need(restored>0&&restored!=created&&!baseline.Contracts.ContainsKey(restored)&&Settled(restored),"actual restored document not native new ID");
         var afterRestore=Read(cs,nonce);CheckFrame(baseline,afterRestore,3,restored);
         Need(SameRow(afterCreate.Contracts[created],afterRestore.Contracts[restored])&&
