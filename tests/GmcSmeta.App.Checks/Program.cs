@@ -291,6 +291,7 @@ internal static class Program
         if (args is ["--runtime-input-burst-check"]) return RuntimeInputBurstChecks.Run();
         if (args is ["--runtime-cost-cells"]) return RuntimeCostCellChecks.Run();
         if (args is ["--s01-order-issue-document-check"]) return S01OrderIssueDocumentChecks.Run();
+        if (args is ["--s01-owned-order-issue-ui-check"]) return RuntimeOwnedOrderIssueChecks.Run();
         if (args is ["--s01-runtime-admission-contract"]) return S01RuntimeAdmissionChecks.Run();
         if (args is [var mixed, var manifest, var outcome] && mixed is ("--s01-owned-pnr-quantity-check" or "--s01-owned-pnr-sale-check" or
             "--s01-owned-quantity-pnr-check" or "--s01-owned-sale-pnr-check" or "--s01-owned-transport-quantity-check" or

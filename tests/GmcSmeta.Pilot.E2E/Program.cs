@@ -26,6 +26,7 @@ internal static class Program
         return 2;
 #else
         if (args is ["--s01-order-issue-live"]) return SqlOrderIssueLiveChecks.Run();
+        if (args is ["--s01-prepare-owned-order-ui-fixture"]) return SqlOrderIssueLiveChecks.Run(prepareUi:true);
         if (args is ["--s01-r11-financial-graph"]) return SqlConcurrencyBaselineChecks.Run(financialGraphOnly: true);
         if (args is ["--s01-strict-owned-read-check"]) return SqlStrictOwnedReadChecks.Run();
         if (args is ["--s01-strict-meta-rev-check"]) return SqlStrictMetaRevChecks.Run();

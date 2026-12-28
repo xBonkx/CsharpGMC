@@ -36,7 +36,8 @@ internal static class SqlOrderIssueLiveChecks
             inn_kpp nvarchar(64) NOT NULL DEFAULT N'';
         """;
 
-    internal static int Run()
+    internal const string UiFixtureRoot=@"D:\GMC-S01-Dot-Cache-20261226\order-issue-ui-fixture-2812h";
+    internal static int Run(bool prepareUi=false)
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
         var instance = Environment.GetEnvironmentVariable("GMC_S01_ORDER_INSTANCE") ?? "";
@@ -63,18 +64,49 @@ internal static class SqlOrderIssueLiveChecks
         var created = false;
         try
         {
-            Directory.CreateDirectory(folder);
+            if(prepareUi)
+            {
+                if(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" ||
+                    Directory.Exists(UiFixtureRoot) || File.Exists(UiFixtureRoot) ||
+                    !GmcSmeta.Core.Demo.DemoMode.IsUnredirectedProfilePath(@"D:\",Path.GetDirectoryName(UiFixtureRoot)!))
+                    throw new InvalidOperationException("Exact new private order UI fixture required; do not retry an old seed.");
+                Directory.CreateDirectory(UiFixtureRoot);
+                using var marker=new FileStream(Path.Combine(UiFixtureRoot,"seed-attempt.json"),FileMode.CreateNew,FileAccess.Write,FileShare.None);
+                JsonSerializer.Serialize(marker,new{Instance=instance,Database=database,Nonce=nonce});marker.Flush(true);
+            }
+            else Directory.CreateDirectory(folder);
             using (var master = new SqlConnection(admin.ConnectionString))
             {
                 master.Open();
-                using var create = new SqlCommand("CREATE DATABASE [" + database + "]", master);
+                if(prepareUi)
+                {
+                    using var check=new SqlCommand("SELECT CONVERT(int,SERVERPROPERTY('IsLocalDB')),COUNT(*) FROM sys.databases WHERE database_id>4;",master);
+                    using var r=check.ExecuteReader();
+                    if(!r.Read()||r.GetInt32(0)!=1||r.GetInt32(1)!=0)throw new InvalidOperationException("New dedicated empty LocalDB instance required.");
+                }
+                var ddl="CREATE DATABASE ["+database+"]";
+                if(prepareUi)ddl+=$" ON PRIMARY (NAME=N'{database}',FILENAME=N'{UiFixtureRoot}\\orders.mdf') LOG ON (NAME=N'{database}_log',FILENAME=N'{UiFixtureRoot}\\orders.ldf');";
+                using var create=new SqlCommand(ddl,master);
                 create.ExecuteNonQuery();
-                created = true;
+                created=true;
             }
             Seed(cs, admin.ConnectionString, database, nonce);
             var epoch = SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32OrderIssueFixture(cs, nonce);
             Check(epoch != Guid.Empty, "fixture_installed");
             EnableOrderAdapter(cs, nonce);
+            if(prepareUi)
+            {
+                var uiBasis=Capture(cs,nonce,1,1,CaptureCursor(cs,nonce));
+                Check(uiBasis.Site.AgreementId==1&&uiBasis.Site.AgreementCompanyId==1&&uiBasis.People.Count==2&&
+                    uiBasis.Companies.Count==2&&uiBasis.History.Count==0&&Convert.ToInt64(Scalar(cs,"SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations"))==0,"fresh_order_ui_j0");
+                var guid=(Guid)Scalar(cs,"SELECT database_guid FROM sys.database_recovery_status WHERE database_id=DB_ID()")!;
+                if(guid==Guid.Empty)throw new InvalidOperationException("Native fixture GUID missing.");
+                var server=(string)Scalar(cs,"SELECT CONVERT(nvarchar(128),@@SERVERNAME)")!;
+                using var manifest=new FileStream(Path.Combine(UiFixtureRoot,"fixture.json"),FileMode.CreateNew,FileAccess.Write,FileShare.None);
+                JsonSerializer.Serialize(manifest,new{Status="PASS",FixtureProfile="owned-order-ui-v1",Instance=instance,Database=database,Nonce=nonce,
+                    Epoch=epoch.ToString("N"),ServerIdentity=server,DatabaseGuid=guid});manifest.Flush(true);
+                Console.WriteLine("PASS fresh_owned_order_ui_fixture "+database+" "+guid+" J0");return 0;
+            }
 
             var objectId = 1L;
             var documentId = 1L;
@@ -181,8 +213,8 @@ internal static class SqlOrderIssueLiveChecks
         }
         finally
         {
-            try { if (Directory.Exists(folder)) Directory.Delete(folder, true); } catch { }
-            if (created)
+            try { if (!prepareUi && Directory.Exists(folder)) Directory.Delete(folder, true); } catch { }
+            if (created && !prepareUi)
             {
                 try
                 {
