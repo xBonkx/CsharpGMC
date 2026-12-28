@@ -11,6 +11,7 @@ internal static class SqlSchema32BulkResponsibleFixture
     internal const string InvoiceFlag="GMC_S01_PROCUREMENT_BULK_INVOICE_FIXTURE";
     internal const string OrderFlag="GMC_S01_PROCUREMENT_BULK_ORDER_FIXTURE";
     internal const string NoteFlag="GMC_S01_PROCUREMENT_BULK_NOTE_FIXTURE";
+    internal const string ReplacementFlag="GMC_S01_PROCUREMENT_BULK_REPLACEMENT_FIXTURE";
     internal const string SheetPairFlag="GMC_S01_PROCUREMENT_ORDER_INVOICE_SHEET_FIXTURE";
     internal const string SheetSamePairFlag="GMC_S01_PROCUREMENT_ORDER_INVOICE_SAME_SHEET_FIXTURE";
     internal const string SheetDuePairFlag="GMC_S01_PROCUREMENT_DUE_INVOICE_SHEET_FIXTURE";
@@ -20,7 +21,7 @@ internal static class SqlSchema32BulkResponsibleFixture
     private static string Kind(SqlProcurementField field)=>field switch
     {
         SqlProcurementField.Responsible=>"responsible",SqlProcurementField.InvoiceRef=>"invoice",
-        SqlProcurementField.OrderRef=>"order",SqlProcurementField.Note=>"note",_=>throw new ArgumentOutOfRangeException(nameof(field))
+        SqlProcurementField.OrderRef=>"order",SqlProcurementField.Note=>"note",SqlProcurementField.Replacement=>"replacement",_=>throw new ArgumentOutOfRangeException(nameof(field))
     };
     private static string SheetKind(SqlProcurementField field,bool sameSet)=>field==SqlProcurementField.DueDate?
         "due-invoice-sheet":field==SqlProcurementField.FactCost?"cost-invoice-sheet":field==SqlProcurementField.Note?"note-invoice-sheet":sameSet?"order-invoice-same-sheet":"order-invoice-sheet";
@@ -61,14 +62,20 @@ internal static class SqlSchema32BulkResponsibleFixture
                     WHEN @note=1 THEN CASE [order]
                     WHEN 0 THEN N' Old NOTE A '+NCHAR(10)+N'line A '+NCHAR(13)+NCHAR(10)+N' tail A '
                     WHEN 1 THEN N'Old NOTE B'+NCHAR(13)+NCHAR(10)+N'line B'
-                    ELSE N'Independent peer note'+NCHAR(13)+NCHAR(10)+N'retained line' END ELSE N'S1 retained note' END,
+                    ELSE N'Independent peer note'+NCHAR(13)+NCHAR(10)+N'retained line' END
+                    WHEN @replacement=1 THEN CASE [order] WHEN 0 THEN N'Retained note A'+NCHAR(10)+N'source'
+                      WHEN 1 THEN N'Retained note B'+NCHAR(13)+NCHAR(10)+N'source' ELSE N'Retained peer note' END ELSE N'S1 retained note' END,
                 CASE WHEN @sheet=1 THEN CASE [order] WHEN 1 THEN N'S1-MANUAL-ORDER-B' WHEN 3 THEN N'S1-PEER-ORDER' ELSE N'' END
                     WHEN @order=1 THEN CASE [order] WHEN 0 THEN N' Old ORD A ' WHEN 1 THEN N'Old ORD B' ELSE N'Independent peer order' END
                     ELSE N'S1 retained order' END,
                 CASE WHEN @sheet=1 THEN CASE [order] WHEN 0 THEN CASE WHEN @same=1 THEN N'' ELSE N'S1-MANUAL-INVOICE-A' END
                     WHEN 1 THEN CASE WHEN @same=1 THEN N'S1-MANUAL-INVOICE-B' ELSE N'' END WHEN 3 THEN N'S1-PEER-INVOICE' ELSE N'' END
                     WHEN @invoice=1 THEN CASE [order] WHEN 0 THEN N' Old INV A ' WHEN 1 THEN N'Old INV B' ELSE N'Independent peer invoice' END
-                    ELSE N'S1 retained invoice' END,N'S1 retained replacement',
+                    ELSE N'S1 retained invoice' END,
+                CASE WHEN @replacement=1 THEN CASE [order]
+                    WHEN 0 THEN N' Old REPL A '+NCHAR(10)+N'line A '+NCHAR(13)+NCHAR(10)+N' tail A '
+                    WHEN 1 THEN N'Old REPL B'+NCHAR(13)+NCHAR(10)+N'line B'
+                    ELSE N'Independent peer replacement'+NCHAR(13)+NCHAR(10)+N'retained line' END ELSE N'S1 retained replacement' END,
                 CASE WHEN (@order=1 OR @sheet=1) AND [order]=1 THEN CONVERT(date,'20261224',112) ELSE NULL END,
                 CASE WHEN @due=1 THEN CASE [order] WHEN 1 THEN CONVERT(date,'20261224',112) WHEN 3 THEN CONVERT(date,'20270215',112) ELSE NULL END ELSE NULL END,
                 CASE WHEN @cost=1 THEN CASE [order] WHEN 1 THEN CONVERT(float,0) WHEN 3 THEN CONVERT(float,19.75) ELSE NULL END ELSE NULL END
@@ -80,6 +87,7 @@ internal static class SqlSchema32BulkResponsibleFixture
         sql.Parameters.Add("@invoice",SqlDbType.Bit).Value=field==SqlProcurementField.InvoiceRef;
         sql.Parameters.Add("@order",SqlDbType.Bit).Value=field==SqlProcurementField.OrderRef;
         sql.Parameters.Add("@note",SqlDbType.Bit).Value=field==SqlProcurementField.Note;
+        sql.Parameters.Add("@replacement",SqlDbType.Bit).Value=field==SqlProcurementField.Replacement;
         sql.Parameters.Add("@sheet",SqlDbType.Bit).Value=sheetPair;
         sql.Parameters.Add("@same",SqlDbType.Bit).Value=sameSet;
         sql.Parameters.Add("@due",SqlDbType.Bit).Value=field==SqlProcurementField.DueDate;
@@ -139,6 +147,7 @@ internal static class SqlSchema32BulkResponsibleFixture
             SqlProcurementField.InvoiceRef=>new[]{" Old INV A ","Old INV B","Independent peer invoice"},
             SqlProcurementField.OrderRef=>new[]{" Old ORD A ","Old ORD B","Independent peer order"},
             SqlProcurementField.Note=>new[]{" Old NOTE A \nline A \r\n tail A ","Old NOTE B\r\nline B","Independent peer note\r\nretained line"},
+            SqlProcurementField.Replacement=>new[]{" Old REPL A \nline A \r\n tail A ","Old REPL B\r\nline B","Independent peer replacement\r\nretained line"},
             _=>new[]{" Old A ","Old B","Independent peer"}
         };
         var stages=seed.SheetPair?new[]{"plan","paid","skip","ordered"}:
@@ -153,7 +162,7 @@ internal static class SqlSchema32BulkResponsibleFixture
             var original=basis.Originals[(row.PositionId,field)];
             Need(row is { Work:false,ParentPositionId:null,OutOfKp:false }&&row.ProcurementId==seed.Procurements[i]&&
                 (field==SqlProcurementField.FactCost?row.CostPrice==sheetCosts[i]:field==SqlProcurementField.DueDate?row.DueDate==sheetDates[i]:
-                    (field switch {SqlProcurementField.InvoiceRef=>row.InvoiceRef,SqlProcurementField.OrderRef=>row.OrderRef,SqlProcurementField.Note=>row.Note,_=>row.Responsible})==expected[i])&&
+                    (field switch {SqlProcurementField.InvoiceRef=>row.InvoiceRef,SqlProcurementField.OrderRef=>row.OrderRef,SqlProcurementField.Note=>row.Note,SqlProcurementField.Replacement=>row.Replacement,_=>row.Responsible})==expected[i])&&
                 row.Stage==stages[i]&&(field!=SqlProcurementField.OrderRef||
                     original.Companion?.MatchesNative(stages[i])==true)&&original.ProcurementId==row.ProcurementId&&
                 original.LegalOwner is {Kind:"kp",Locked:false,BaseContractId:null,AgreementId:null,StageOf:null}&&

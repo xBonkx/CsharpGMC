@@ -31,7 +31,7 @@ internal static class RuntimeBulkResponsibleChecks
         =>SqlFeedSnapshot.RunOwnedSchema32OnWorker(cs,nonce,(conn,tx,ct)=>
         {
             using var sql=new SqlCommand("""
-                SELECT p.id,pr.id,CASE WHEN @note=1 THEN pr.note WHEN @order=1 THEN pr.order_ref WHEN @invoice=1 THEN pr.invoice_ref ELSE pr.responsible END,pr.stage FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                SELECT p.id,pr.id,CASE WHEN @replacement=1 THEN pr.replacement WHEN @note=1 THEN pr.note WHEN @order=1 THEN pr.order_ref WHEN @invoice=1 THEN pr.invoice_ref ELSE pr.responsible END,pr.stage FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                     JOIN dbo.procurement pr ON pr.position_id=p.id WHERE sy.contract_id=@doc ORDER BY p.[order],p.id;
                 SELECT CONVERT(int,SERVERPROPERTY('IsLocalDB')),rs.database_guid,protocol.epoch,
                     (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations),
@@ -43,8 +43,8 @@ internal static class RuntimeBulkResponsibleChecks
                         CASE WHEN @order=1 AND pr.id IN (@r0,@r1) THEN NULL ELSE pr.order_ref END order_ref,
                         CASE WHEN @invoice=1 AND pr.id IN (@r0,@r1) THEN NULL ELSE pr.invoice_ref END invoice_ref,pr.paid_date,pr.due_date,
                         CONVERT(binary(8),pr.cost_price) AS cost_price,
-                        CASE WHEN @invoice=0 AND @order=0 AND @note=0 AND pr.id IN (@r0,@r1) THEN NULL ELSE pr.responsible END responsible,
-                        pr.replacement,pr.direct_to_site,
+                        CASE WHEN @invoice=0 AND @order=0 AND @note=0 AND @replacement=0 AND pr.id IN (@r0,@r1) THEN NULL ELSE pr.responsible END responsible,
+                        CASE WHEN @replacement=1 AND pr.id IN (@r0,@r1) THEN NULL ELSE pr.replacement END replacement,pr.direct_to_site,
                         CASE WHEN @note=1 AND pr.id IN (@r0,@r1) THEN NULL ELSE pr.note END note,pr.buy_name,
                         CASE WHEN pr.id IN (@r0,@r1) THEN NULL ELSE pr.updated_at END updated_at,
                         CASE WHEN pr.id IN (@r0,@r1) THEN NULL ELSE pr.updated_by END updated_by
@@ -74,6 +74,7 @@ internal static class RuntimeBulkResponsibleChecks
             sql.Parameters.Add("@invoice",SqlDbType.Bit).Value=field==SqlProcurementField.InvoiceRef;
             sql.Parameters.Add("@order",SqlDbType.Bit).Value=field==SqlProcurementField.OrderRef;
             sql.Parameters.Add("@note",SqlDbType.Bit).Value=field==SqlProcurementField.Note;
+            sql.Parameters.Add("@replacement",SqlDbType.Bit).Value=field==SqlProcurementField.Replacement;
             for(var i=0;i<3;i++){sql.Parameters.Add("@p"+i,SqlDbType.BigInt).Value=positions[i];
                 sql.Parameters.Add("@r"+i,SqlDbType.BigInt).Value=procurements[i];}
             using var r=SqlReadCancellation.ExecuteReader(sql,ct);var values=new string[3];var stages=new string[3];
@@ -126,18 +127,19 @@ internal static class RuntimeBulkResponsibleChecks
             var kind=field switch
             {
                 SqlProcurementField.OrderRef=>"ORDER",SqlProcurementField.InvoiceRef=>"INVOICE",
-                SqlProcurementField.Responsible=>"RESPONSIBLE",SqlProcurementField.Note=>"NOTE",_=>throw new ArgumentOutOfRangeException(nameof(field))
+                SqlProcurementField.Responsible=>"RESPONSIBLE",SqlProcurementField.Note=>"NOTE",SqlProcurementField.Replacement=>"REPLACEMENT",_=>throw new ArgumentOutOfRangeException(nameof(field))
             };
             var order=field==SqlProcurementField.OrderRef;var invoice=field==SqlProcurementField.InvoiceRef;
-            var note=field==SqlProcurementField.Note;var useContext=order||invoice||note;var prefix="GMC_"+kind+"_";
-            var caption=note?"Примечание закупки":order?"Номер заказа":invoice?"Номер счёта":"Ответственный";
+            var note=field==SqlProcurementField.Note;var replacement=field==SqlProcurementField.Replacement;
+            var multiline=note||replacement;var useContext=order||invoice||multiline;var prefix="GMC_"+kind+"_";
+            var caption=replacement?"Замена":note?"Примечание закупки":order?"Номер заказа":invoice?"Номер счёта":"Ответственный";
             var setTitle=caption+" для выделенных…";
-            var clearTitle=note?"Очистить примечание закупки…":order?"Очистить номер заказа…":invoice?"Очистить номер счёта…":"Снять ответственного…";
-            var clearBody=note?"Очистить примечание закупки у выбранных 2 позиций? Заполнено: 2. Замена останется без изменений.":
+            var clearTitle=replacement?"Очистить замену…":note?"Очистить примечание закупки…":order?"Очистить номер заказа…":invoice?"Очистить номер счёта…":"Снять ответственного…";
+            var clearBody=replacement?"Очистить замену у выбранных 2 позиций? Заполнено: 2. Примечание останется без изменений.":note?"Очистить примечание закупки у выбранных 2 позиций? Заполнено: 2. Замена останется без изменений.":
                 order?"Очистить номер заказа у выбранных 2 позиций? Заполнено: 2. Этапы закупок не изменятся.":
                 invoice?"Очистить номер счёта у выбранных 2 позиций? Заполнено: 2.":
                 "Снять ответственного у выбранных 2 позиций? Назначено: 2.";
-            var value=note?"S1 assigned note\r\nЗаявка\r\nNext line":"S1 assigned "+kind.ToLowerInvariant();
+            var value=replacement?"S1 assigned replacement\r\n"+new string('R',160)+"\r\nAlternative":note?"S1 assigned note\r\nЗаявка\r\nNext line":"S1 assigned "+kind.ToLowerInvariant();
             var document=int.Parse(Env(prefix+"DOCUMENT"));var owner=long.Parse(Env(prefix+"OBJECT"));
             var positions=Ids(prefix+"ROWS");var procurements=Ids(prefix+"PROCUREMENTS");
             Need(document>0&&owner>0&&positions.Length==3&&procurements.Length==3&&positions.Distinct().Count()==3&&
@@ -152,9 +154,9 @@ internal static class RuntimeBulkResponsibleChecks
             Native Read()=>ReadNative(cs,nonce,epoch,guid,document,owner,positions,procurements,field,kind);
             var initial=Read();
             Need(initial is {Journal:0,FirstAudit:0,SecondAudit:0,PeerAudit:0}&&
-                initial.First==(note?" Old NOTE A \nline A \r\n tail A ":order?" Old ORD A ":invoice?" Old INV A ":" Old A ")&&
-                initial.Second==(note?"Old NOTE B\r\nline B":order?"Old ORD B":invoice?"Old INV B":"Old B")&&
-                initial.Peer==(note?"Independent peer note\r\nretained line":order?"Independent peer order":invoice?"Independent peer invoice":"Independent peer")&&
+                initial.First==(replacement?" Old REPL A \nline A \r\n tail A ":note?" Old NOTE A \nline A \r\n tail A ":order?" Old ORD A ":invoice?" Old INV A ":" Old A ")&&
+                initial.Second==(replacement?"Old REPL B\r\nline B":note?"Old NOTE B\r\nline B":order?"Old ORD B":invoice?"Old INV B":"Old B")&&
+                initial.Peer==(replacement?"Independent peer replacement\r\nretained line":note?"Independent peer note\r\nretained line":order?"Independent peer order":invoice?"Independent peer invoice":"Independent peer")&&
                 initial.FirstStage=="plan"&&initial.SecondStage==(order?"paid":"plan")&&initial.PeerStage==(order?"skip":"plan"),
                 "fresh unconsumed J0 three exact native text values");
             var marker=Path.GetFullPath(Env(prefix+"ONCE"));
@@ -227,13 +229,13 @@ internal static class RuntimeBulkResponsibleChecks
                         t.Text.Contains("остальные этапы сохранятся.",StringComparison.Ordinal)),
                         "actual order prompt omitted the existing automatic stage rule");
                     var editor=CostTabToolbarChecks.Walk<TextBox>(dialog).Single();
-                    if(note)Need(editor.AcceptsReturn&&editor.TextWrapping==TextWrapping.Wrap&&
+                    if(multiline)Need(editor.AcceptsReturn&&editor.TextWrapping==TextWrapping.Wrap&&
                         editor.VerticalScrollBarVisibility==ScrollBarVisibility.Auto&&
-                        CostTabToolbarChecks.Walk<TextBlock>(dialog).Any(t=>t.Text.Contains("Замена и другие реквизиты не меняются.",StringComparison.Ordinal)),
-                        "actual multi-line note edit or scope notice differs");
+                        CostTabToolbarChecks.Walk<TextBlock>(dialog).Any(t=>t.Text.Contains(replacement?"Примечание и другие реквизиты не изменятся.":"Замена и другие реквизиты не меняются.",StringComparison.Ordinal)),
+                        "actual multi-line input or scope notice differs");
                     if(input is not null)editor.Text=input;
                     else Need(editor.Text==value,"exact previously published note/input differs; no edit");
-                    if(note&&input==value)Need(editor.Text==value,"actual multiline input differs before Save");
+                    if(multiline&&input==value)Need(editor.Text==value,"actual multiline input differs before Save");
                     var button=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,save?"Сохранить":"Отмена"));
                     Need(!save||!button.IsDefault,"bulk default action must remain disabled");Click(button);
                 }),context);
@@ -257,7 +259,7 @@ internal static class RuntimeBulkResponsibleChecks
                 Need(actual==(initial with {Journal=journal,FirstAudit=journal,SecondAudit=journal,First=after[0],Second=after[1],
                     FirstStage=stagesAfter[0],SecondStage=stagesAfter[1]}),
                     "native selected/peer or collateral evidence changed: "+label);
-                string Value(long id)=>note?Row(id).Note:order?Row(id).OrderRef:invoice?Row(id).InvoiceRef:Row(id).Responsible;
+                string Value(long id)=>replacement?Row(id).Replacement:note?Row(id).Note:order?Row(id).OrderRef:invoice?Row(id).InvoiceRef:Row(id).Responsible;
                 Need(Value(positions[0])==after[0]&&Value(positions[1])==after[1]&&Value(positions[2])==initial.Peer&&
                     Row(positions[0]).Stage==stagesAfter[0]&&Row(positions[1]).Stage==stagesAfter[1]&&Row(positions[2]).Stage==initial.PeerStage,
                     "actual WPF row values not exact after confirmed readback");
@@ -277,6 +279,32 @@ internal static class RuntimeBulkResponsibleChecks
                     (Equals(item.Header,setTitle)||Equals(item.Header,clearTitle))),"bulk text action offered for one row");
                 lone.IsOpen=false;Need(Read()==initial,"single-row menu wrote");
                 Console.WriteLine($"{kind}_MENU lone_bulk_refused=true journal=0");
+                if(replacement)
+                {
+                    var detail=(TextBox)pane.FindName("ReplacementDetail");
+                    Program.PumpUntil(()=>detail.IsEnabled&&detail.Text==initial.Peer,"exact single-row replacement card");
+                    var published=detail.Text;detail.Text="S1 unsaved replacement draft";
+                    Need((bool)pane.GetType().GetMethod("HasUnsubmittedBuyDetails",Members)!.Invoke(pane,null)!,
+                        "actual manual replacement draft not tracked");
+                    if(status.IsEnabled)
+                    {
+                        Click(status);
+                        status.Dispatcher.Invoke(()=>{},System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                        var dirty=(ContextMenu?)typeof(CostTabToolbarChecks).GetMethod("ActiveMenu",BindingFlags.Static|BindingFlags.NonPublic)!
+                            .Invoke(null,[status]);
+                        if(dirty is not null)
+                        {
+                            Need(!dirty.Items.OfType<MenuItem>().Any(item=>item.IsEnabled&&
+                                (Equals(item.Header,setTitle)||Equals(item.Header,clearTitle))),"bulk replacement admitted over a manual draft");
+                            dirty.IsOpen=false;
+                        }
+                    }
+                    Need(detail.Text=="S1 unsaved replacement draft"&&Read()==initial,"menu discarded or saved unsent detail");
+                    detail.Text=published;
+                    Need(!(bool)pane.GetType().GetMethod("HasUnsubmittedBuyDetails",Members)!.Invoke(pane,null)!,
+                        "draft restoration did not settle");
+                    Console.WriteLine("REPLACEMENT_MENU manual_draft_retained=true journal=0");
+                }
             }
             Set("Cancel this draft",false,context:useContext);Need(Read()==initial&&Ready(),"cancelled draft wrote");
             Set("",true);Need(Read()==initial&&Ready(),"blank set wrote");

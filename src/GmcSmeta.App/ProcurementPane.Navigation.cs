@@ -89,7 +89,8 @@ public partial class ProcurementPane
         // Direct text groups require the full ordinary-root owner. The existing
         // order dialogue keeps its independent reviewed-order route.
         var directTextBulk = !reviewedOrder &&
-            (field is SqlProcurementField.Responsible or SqlProcurementField.InvoiceRef or SqlProcurementField.OrderRef or SqlProcurementField.Note);
+            (field is SqlProcurementField.Responsible or SqlProcurementField.InvoiceRef or SqlProcurementField.OrderRef or
+                SqlProcurementField.Note or SqlProcurementField.Replacement);
         if (directTextBulk && (selected.Length < 2 || reviewed is not null ||
             !basis.WriteScope || !basis.ProjectionAdmitted || basis.Cursor.IsPartial ||
             HasUnsubmittedBuyDetails())) return false;
@@ -130,6 +131,7 @@ public partial class ProcurementPane
                     SqlProcurementField.Responsible => native.Responsible,
                     SqlProcurementField.InvoiceRef => native.InvoiceRef,
                     SqlProcurementField.OrderRef => native.OrderRef,
+                    SqlProcurementField.Replacement => native.Replacement,
                     _ => native.Note
                 }) || field == SqlProcurementField.OrderRef && original.Companion?.MatchesNative(native.Stage)!=true)) return false;
             found[i] = original;
@@ -150,6 +152,7 @@ public partial class ProcurementPane
         var hasBulkInvoice = TryGetScopedBulkField(selection, SqlProcurementField.InvoiceRef, out var bulkInvoices);
         var hasBulkOrder = TryGetScopedBulkField(selection, SqlProcurementField.OrderRef, out var bulkOrders);
         var hasBulkNote = TryGetScopedBulkField(selection, SqlProcurementField.Note, out var bulkNotes);
+        var hasBulkReplacement = TryGetScopedBulkField(selection, SqlProcurementField.Replacement, out var bulkReplacements);
         var hasOrder = TryGetScopedOrderOriginals(selection, out _);
         var hasShop = hasOrder && TryGetScopedShopSupplier(basis, out _);
         var hasFirstReceipt = CanOpenScopedFirstReceipt(selection);
@@ -158,7 +161,7 @@ public partial class ProcurementPane
         var canRequest = includeSupplier && !_controlExportBusy && ScopedBuyReportReady;
         var hasInvoice = includeSupplier && selection is [var row] && ReferenceEquals(row, SelectedHistoryRow()) &&
             CanEditScopedBuyInvoice();
-        if (!hasStage && !hasDue && !hasResponsible && !hasBulkInvoice && !hasBulkOrder && !hasBulkNote && !hasOrder && !hasSupplier && !hasFirstReceipt && !canRequest && !hasInvoice) return false;
+        if (!hasStage && !hasDue && !hasResponsible && !hasBulkInvoice && !hasBulkOrder && !hasBulkNote && !hasBulkReplacement && !hasOrder && !hasSupplier && !hasFirstReceipt && !canRequest && !hasInvoice) return false;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selectionVersion = _scopedBuySelectionVersion;
@@ -202,6 +205,7 @@ public partial class ProcurementPane
                 SqlProcurementField.InvoiceRef => "Номер счёта",
                 SqlProcurementField.OrderRef => "Номер заказа",
                 SqlProcurementField.Note => "Примечание закупки",
+                SqlProcurementField.Replacement => "Замена",
                 _ => null
             };
             var recovery = textLabel is null ? null :
@@ -269,13 +273,13 @@ public partial class ProcurementPane
                 {SetStatus("Данные или выбор изменились. Откройте меню заново.");return;}
                 var common=originals[0].InputText;
                 var initial=originals.All(o=>o.InputText==common)?common:"";
-                var multiline=field==SqlProcurementField.Note;
+                var multiline=field is SqlProcurementField.Note or SqlProcurementField.Replacement;
                 var lengthHint=multiline?"":" (до 128 символов)";
                 var prompt=new PromptDialog(title,
                     $"{entry} для {originals.Length} позиций{lengthHint}. Пустое поле не изменяет данные.{setNotice}",
                     initial,affectedRows:originals.Length,multiline:multiline){Owner=owner};
                 // WPF can normalize line endings in the displayed text. Merely
-                // opening and accepting the field must not rewrite native notes.
+                // opening and accepting the field must not rewrite native multiline text.
                 var published=prompt.RawValue;
                 if(prompt.ShowDialog()==true && !string.IsNullOrWhiteSpace(prompt.Value) && prompt.RawValue!=published)
                     Submit(field,originals,prompt.RawValue);
@@ -306,6 +310,11 @@ public partial class ProcurementPane
                 "Примечание закупки для выделенных…","Очистить примечание закупки…","Введите примечание закупки","Очистить примечание закупки","Заполнено",
                 " Текст заменит примечание всех выбранных позиций. Замена и другие реквизиты не меняются.",
                 " Замена останется без изменений.");
+        if (hasBulkReplacement)
+            AddDirectTextActions(SqlProcurementField.Replacement,bulkReplacements,"Замена",
+                "Замена для выделенных…","Очистить замену…","Указать замену","Очистить замену","Заполнено",
+                " Текст заменит поле «Замена» всех выбранных позиций. Примечание и другие реквизиты не изменятся.",
+                " Примечание останется без изменений.");
         MenuAction(menu, "Заказ / оплата…", (_, _) =>
         {
             if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
