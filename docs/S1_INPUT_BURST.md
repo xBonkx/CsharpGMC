@@ -582,3 +582,15 @@ Read-only уточнение КП13 на exact disposable GUID: unlocked company
 **Цена клиенту / #1–2:** обычные exact company EstimateSame 2–128 literal/clear подключены к существующему `IndependentMaterialPriceRead` и общему `SqlPurchasePriceKeyCommand`, тому же atomic receipt/own inverse, что в Материалах/Сводной. Native owner и full selector, group-only originals не выдаются за общий physical cache; поставщик не ограничивает розницу, план защищает наличие факта (включая 0). Формульные/linked/component/m² группы и большие размеры отдельно. Все 13/28 остаются открыты до полного покрытия.
 
 Проверки прохода: 465/465 фактических адресных Core checks (362 company group, 9 общий расчёт/редактор, 33 корзина, 61 raw m²/remap/order), SQL delete/restore не запускали; рабочая БД не затрагивалась. App и RuntimeSetup Release — 0 ошибок. Code Ready отдельно от реальной приёмки.
+
+**Живая проверка допуска (28.12 13:27):** на разрешённой изолированной копии после точного COPY_ONLY/CHECKSUM+VERIFYONLY backup активирован только новый legacy kind; actual native `CaptureOfferedAsync(40075)` подтвердил `HasLegacyArea=true`, 90 систем/1248 позиций и typed restore capability. Само КП не удалялось; функциональная приёмка восстановления владельцем отдельно.
+
+### 28.12 · Одинаковый ввод формулы группы в КП, Материалах и Сводной
+
+Company EstimateSame full 2–128: вместо искусственного literal-only допуска — существующее `ProvesOrderedMaterialOperands`, один native exact formula/result/qty, same shared typed writer и one receipt/own inverse. Редактор общей группы во всех трёх вкладках показывает исходную формулу только при полном совпадении native ключа каждого участника; разный состав не подменяется одной строкой. Обычная константная арифметика / изменение / удаление формулы; зависимые выражения и пересекающийся pending group не расширены.
+
+**КП №123 / m²:** цена родительской строки в Материалах использует тот же full financial graph, native editor evidence, `CreateCells`, пересчёт и квитанцию, что в КП. Убрано ошибочное требование уже существующей закупки только для доказанного legacy m² root без procurement/fact, с exact owner/cursor/group/row. Допуск покупки и запрет самостоятельной клиентской цены компонентам не менялись. Следующий независимый ввод при full graph до ACK остаётся открытым.
+
+**#21/#17/#25 — конкретные остатки:** first company supplier A→independent B и explicit company color A (2–32)→disjoint B требуют mixed native accepted-slot/receipt proof в существующем FinancialRootSeries/full readback, один общий механизм. Не расширять sparse readback и не представлять supplier/palette как скалярное примечание. #25 pending company cold Totals: нужен точный готовый snapshot, существующая accepted parent projection и readonly passive lease с обратным переходом и authoritative ACK; clean company prewarm уже работает.
+
+Проверки прохода: 2150/2150 фактических Core checks (2102 company групповые formula variation + 48 legacy m² root exact guards). App Release 187 предупреждений / 0 ошибок; живой WPF ввод и скорость отдельно. Код +135/−58, тестовые harness отдельно, рабочая БД без изменений.

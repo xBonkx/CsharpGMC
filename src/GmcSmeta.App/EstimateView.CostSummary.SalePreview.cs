@@ -31,10 +31,13 @@ public partial class EstimateView
             _summaryGroupNative.TryGetValue(originals,out var proof) && proof.Key==key && proof.Field==field &&
             ReferenceEquals(proof.Data,_costSummaryData) && proof.OrderedMaterialKeys && members.AsSpan().SequenceEqual(proof.Members);
         if(!proved)return null;
+        var groupFormula=new UniformMaterialGroupFormula();
         foreach(var id in members)
-            if(!originals.Numbers.TryGetValue((id,field),out var cell) ||
-                !cell.FormulaEvidence.Equals(first.FormulaEvidence))return null;
-        return SqlScopedNumericCell.DisplayEvidence(first.Value,first.FormulaEvidence);
+        {
+            if(!originals.Numbers.TryGetValue((id,field),out var cell))return null;
+            groupFormula.Add(cell.Value,cell.FormulaEvidence);
+        }
+        return groupFormula.Text;
     }
 
     private Action<PendingCellOutcome>? BeginScopedSummarySalePreview(ScopedSummaryInlineEdit edit, string input)

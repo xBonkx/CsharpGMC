@@ -296,7 +296,7 @@ public partial class EstimateView
             !ReferenceEquals(cursor,_materialsFeedBasis) || _materialsFeedObserved?.IsSameCompletedCheckpoint(cursor)!=true ||
             !ReferenceEquals(_scopedIdentityCursor,owner) || _scopedEstimateIdentity is not {} identity ||
             !_materialsById.TryGetValue(source.Id,out var retained) || !ReferenceEquals(source,retained) ||
-            !SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(basis.Original,identity,source)))return null;
+            !SqlFinancialGraphCommand.SupportsMaterialsDerivedRootSale(basis.Original,identity,source,allowLegacyWithoutProcurement:true)))return null;
         bool Match(string name, object? value) =>
             basis.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, row.PositionId, name), out var cell) &&
             cell.MatchesNative(value);

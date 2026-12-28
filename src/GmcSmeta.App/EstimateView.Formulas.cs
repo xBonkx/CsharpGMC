@@ -33,6 +33,7 @@ public partial class EstimateView
         string InitialInput, string DisplayInput, bool PreserveUntouched)
     {
         internal bool DirectNumeric {get;init;}
+        internal string? GroupFormulaText {get;init;}
         internal GroupFifoEditorOwner? GroupFifo {get;init;}
         internal bool TrackedNumeric => DirectNumeric || GroupFifo is not null;
         internal bool GroupFifoCancelled {get;set;}
@@ -228,14 +229,23 @@ public partial class EstimateView
             // Otherwise a single cell starts from native formula/NULL/FLOAT evidence.
             var preserveUntouched = e.EditingEventArgs is not TextCompositionEventArgs;
             var displayInput = editor.Text;
-            if (preserveUntouched && !row.IsGroup)
+            string? groupFormulaText=null;
+            if(row.IsGroup && CostGroupMaterialField(field))
+            {
+                var groupFormula=new UniformMaterialGroupFormula();
+                foreach(var member in originals)groupFormula.Add(member.Value,member.Formula);
+                groupFormulaText=groupFormula.Text;
+            }
+            if (preserveUntouched && (!row.IsGroup || groupFormulaText is not null))
             {
                 // Text and selection callbacks can close or replace this edit.
-                if(!OpenNativeNumericEditor(e,editor,originals[0].InputText,ScopedActivationCurrent))return;
+                var nativeText=row.IsGroup?groupFormulaText!:originals[0].InputText;
+                if(!OpenNativeNumericEditor(e,editor,nativeText,ScopedActivationCurrent))return;
             }
             _scopedFormulaEdit = new(row, e.Column, editor, nonce, connection, contract,
                 session, cursor, ids, originals, financial, editor.Text, displayInput, preserveUntouched)
-            {DirectNumeric=DirectEstimateNumericCandidate(row,field),GroupFifo=groupFifo,DirectLabel=row.Source.Name};
+            {DirectNumeric=DirectEstimateNumericCandidate(row,field),GroupFifo=groupFifo,DirectLabel=row.Source.Name,
+                GroupFormulaText=groupFormulaText};
             if(_scopedFormulaEdit.TrackedNumeric)_directFormulaOrigins.Remember(_scopedFormulaEdit,row,e.Column,e);
             editor.Unloaded += EstimateFormula_Unloaded;
         }
@@ -526,6 +536,7 @@ public partial class EstimateView
             unchanged = pinned.PreserveUntouched &&
                 (string.Equals(pinned.Editor.Text, pinned.InitialInput, StringComparison.Ordinal) ||
                  SameScopedPlainNumber(pinned) ||
+                 pinned.GroupFormulaText is {} groupText && CostEditorUnchanged(groupText,pinned.DisplayInput,pinned.Editor.Text) ||
                  Field(pinned.Column)=="price" && pinned.DirectNumeric && pinned.Originals is [var sale] &&
                     NativeSaleEditorUnchanged(sale,pinned.Editor.Text));
             if (unchanged)

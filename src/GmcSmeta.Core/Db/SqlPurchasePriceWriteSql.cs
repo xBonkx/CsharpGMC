@@ -81,7 +81,7 @@ internal static class SqlPurchasePriceWriteSql
             intent.Expectations.Contains(terminalGroup.Evidence) && terminalGroup.PositionIds.SequenceEqual(edits.Select(e=>e.Original.PositionId)) &&
             edits.All(e=>e.Original.Identity is {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} &&
                 SqlPurchasePriceKeyCommand.NativePlanOperand(e.Price.Expected) && SqlPurchasePriceKeyCommand.NativePlanOperand(e.Price.Desired)) &&
-            intent.Changes.Where(c=>c.Target.Field==SqlPositionNumericPolicy.FormulaTarget(field)).All(c=>c.Expected.Value is null && c.Desired.Value is null);
+            SqlPurchasePriceKeyCommand.ProvesOrderedMaterialOperands(field,intent.Changes,allowSaleNull:true);
         if(independentMaterialPriceGroup && (!(summarySaleGroup || companyEstimateMaterialGroup) || field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
             markup || materialsPriceClear || !logicalKey || !recordTerminalGroup ||
             !intent.Expectations.Contains(new SqlWriteExpectation(new(SqlWriteEntity.Contract,edits[0].Original.ContractId,"locked"),SqlWriteValue.From(false)))))

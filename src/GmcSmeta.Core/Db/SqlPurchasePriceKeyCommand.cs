@@ -96,8 +96,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal const int MaxPreparedEstimateFifoMembers = 128;
 
     // Readback eligibility also covers the exact inverse (old prices may be
-    // heterogeneous or NULL). The forward editor still proves one literal
-    // through TryGetInteractiveEstimatePrice before reserving its display.
+    // heterogeneous or NULL). The forward editor still proves the complete
+    // displayed rate; only company material groups may use proved constants.
     internal bool IsIndependentEstimateNumericGroup { get; }
     internal bool MatchesOwnedEstimateNumericSelection(string key,IEnumerable<long> displayedIds,IEnumerable<long> fullIds) =>
         IsIndependentEstimateNumericGroup && displayGroup!.MatchesOwnedEstimateNumericSelection(key,displayedIds,fullIds);
@@ -107,10 +107,10 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool MatchesIndependentEstimateGroupReadback(SqlEstimateIdentityOriginal? identity,SqlWriteReceipt receipt,
         IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> numbers) =>
         identity is not null && displayGroup is not null &&
-        MatchesIndependentEstimateGroupOwner(identity,EstimateGroups.Key(displayGroup.Name,displayGroup.Unit)) &&
+        MatchesIndependentEstimateGroupOwner(identity,EstimateGroups.Key(displayGroup.Name,displayGroup.Unit),terminal:true) &&
         MatchesOwnedReadback(receipt,numbers);
 
-    private bool MatchesIndependentEstimateGroupOwner(SqlEstimateIdentityOriginal identity,string key)
+    private bool MatchesIndependentEstimateGroupOwner(SqlEstimateIdentityOriginal identity,string key,bool terminal=false)
     {
         if(!IsIndependentEstimateNumericGroup || !identity.EstimateCells || identity.Owner is not
             {Schema32Fixture:true,AgreementId:null,AnnexNumber:"",Form:"" or "kp"} || identity.Owner.CompanyId!=IndependentGroupOwner?.CompanyId ||
@@ -119,8 +119,14 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             !MatchesPreparedOwner(identity,key))return false;
         try
         {
-            return originals.All(o=>identity.Rows[o.Identity.PositionId] is {SourceOwner:null} row &&
-                SqlFormulaKeyEvidence.Read(row.Formulas,SqlPositionNumericPolicy.Column(Field)).Value is null);
+            var companyGroup=IsCompanyEstimateMaterialGroup;var field=SqlPositionNumericPolicy.Column(Field);
+            for(var i=0;i<originals.Length;i++)
+            {
+                if(identity.Rows[originals[i].Identity.PositionId] is not {SourceOwner:null} row)return false;
+                var expected=companyGroup ? terminal ? Changes(i).Formula!.Desired : Changes(i).Formula!.Expected : SqlWriteValue.From(null);
+                if(!SqlFormulaKeyEvidence.Read(row.Formulas,field).Equals(expected))return false;
+            }
+            return true;
         }
         catch(InvalidDataException){return false;}
     }
@@ -144,7 +150,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool MatchesCompanyEstimateMaterialGroupReadback(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal? identity,
         SqlWriteReceipt receipt,IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> numbers,CancellationToken token) =>
         IsCompanyEstimateMaterialGroup && identity is not null && displayGroup is not null &&
-        MatchesIndependentEstimateGroupOwner(identity,EstimateGroups.Key(displayGroup.Name,displayGroup.Unit)) &&
+        MatchesIndependentEstimateGroupOwner(identity,EstimateGroups.Key(displayGroup.Name,displayGroup.Unit),terminal:true) &&
         MatchesSummaryMaterialPriceReadback(conn,tx,receipt,numbers,token);
 
     // A real physical KP singleton, never a one-member atomic selector.
@@ -904,9 +910,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
              markup || materialsPriceClear || originals.Any(o=>o.Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false}) ||
              !intent.Expectations.Contains(new SqlWriteExpectation(new(SqlWriteEntity.Contract,originals[0].Identity.ContractId,"locked"),SqlWriteValue.From(false)))))
             throw new SqlWriteDependencyException("Exact unsigned independent material price group required.");
-        if(companyEstimateMaterialGroup && originals.Select((_,i)=>Changes(i)).Any(c=>
-            c.Formula is not {Expected.Value:null,Desired.Value:null} || !NativePlanOperand(c.Price.Expected) || !NativePlanOperand(c.Price.Desired)))
-            throw new SqlWriteDependencyException("Exact company KP literal price group's native keys changed.");
+        if(companyEstimateMaterialGroup && !ProvesOrderedMaterialOperands(field,intent.Changes,allowSaleNull:true))
+            throw new SqlWriteDependencyException("Exact company KP material group's native constant formula operands required.");
         if(originals.Any(o=>o.Identity.NumericOwner!=numericOwner) || numericOwner is not null &&
             (!SqlNoteWriteBaseline.IsIndependentNumericOwner(numericOwner) || materialsPriceClear ||
              !(IsIndependentSummaryWork || IsOwnedSummarySupplierWorkCost || independentMaterialPriceGroup)))
@@ -947,14 +952,15 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
              field==SqlPositionNumericField.PurchasePrice && intent.Expectations.Contains(new SqlWriteExpectation(
                 new(SqlWriteEntity.Contract,originals[0].Identity.ContractId,"locked"),SqlWriteValue.From(false))) &&
                 originals.Select((_,i)=>Changes(i).Price).All(c=>NativePlanOperand(c.Expected) && NativePlanOperand(c.Desired)));
-        var literalEstimateGroup = ownedEstimateFormulaGroup &&
+        var independentEstimateGroup = ownedEstimateFormulaGroup &&
             field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) &&
             (originals.Length<=MaxInteractivePurchaseMembers || preparedSeriesPrice || companyEstimateMaterialGroup) &&
             displayGroup is {IsOwnedSummary:false,IsOwnedMaterials:false} &&
             intent.Expectations.Contains(displayGroup.Evidence) && !directMaterialsPrice && clipboardTargets is null &&
             originals.Select((o,i)=>o.Identity is {EstimateScalarOnly:false,StageSourceId:null,NoteOwner:null} &&
                 (companyEstimateMaterialGroup ? o.Identity.NumericOwner==numericOwner : o.Identity.NumericOwner is null) &&
-                Changes(i) is {Formula:{Expected.Value:null,Desired.Value:null},Price:{Expected.Value:null or double,Desired.Value:null or double}}).All(x=>x);
+                (companyEstimateMaterialGroup ||
+                 Changes(i) is {Formula:{Expected.Value:null,Desired.Value:null},Price:{Expected.Value:null or double,Desired.Value:null or double}})).All(x=>x);
         bool EditsFormula(int i) => Changes(i).Formula is { } formula &&
             (formula.Expected.Value is not null || formula.Desired.Value is string and not "null");
         RequiresOwnedFormulaCreationJournalProof = RequiresInEstimate &&
@@ -963,8 +969,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                     (field is SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice || EditsFormula(0))) ||
              directOwnedComponentFormula ||
              ownedEstimateFormulaGroup && (preparedGroupMoney || companyEstimateMaterialGroup || formulaCreationHistory || formulaCreationFromEstimateEditor &&
-                (literalEstimateGroup || Enumerable.Range(0, originals.Length).Any(EditsFormula))));
-        IsIndependentEstimateNumericGroup=literalEstimateGroup && RequiresOwnedFormulaCreationJournalProof;
+                (independentEstimateGroup || Enumerable.Range(0, originals.Length).Any(EditsFormula))));
+        IsIndependentEstimateNumericGroup=independentEstimateGroup && RequiresOwnedFormulaCreationJournalProof;
         // Classify only direct commands by their value transition. The inverse
         // of a normal area entry can also look like a clear, but is not ours.
         RequiresOwnedAreaClearJournalProof = (directOwnedRoot || directOwnedComponent) && field == SqlPositionNumericField.ManualArea &&
@@ -974,7 +980,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         // key. A serial group may also carry proved constant arithmetic, not
         // dependency expressions or an ambiguous/mismatched stored key.
         orderedSummaryMaterialPrice=IsIndependentSummaryMaterialPriceGroup && displayGroup is {IsOwnedSummary:true} &&
-            Intent.Expectations.Contains(displayGroup.Evidence) && ProvesOrderedSummaryMaterialOperands();
+            Intent.Expectations.Contains(displayGroup.Evidence) && ProvesOrderedMaterialOperands(Field,Intent.Changes);
         }
         // The entire physical JSON column still serializes its short read/patch/write.
         // This is a physical lock, NOT an expected whole-map value in the intent.
@@ -1464,8 +1470,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             displayGroup?.IsOwnedMaterialSupplierSame==true;
         var companyEstimateMaterial=displayGroup is {Mode:SqlCostGroupMode.EstimateSame,IsOwnedEstimateColor:false,IsOwnedSummary:false,IsOwnedMaterials:false} &&
             rows.Length is >=2 and <=MaxPreparedEstimateFifoMembers && rows[0].Identity.NumericOwner is {} numericOwner &&
-            SqlNoteWriteBaseline.IsIndependentNumericOwner(numericOwner) && rows.All(r=>r.GroupMaterialPriceOnly && r.Identity.NumericOwner==numericOwner &&
-                r.FormulaEvidence.Value is null && NativePlanOperand(r.Value));
+            SqlNoteWriteBaseline.IsIndependentNumericOwner(numericOwner) && rows.All(r=>r.GroupMaterialPriceOnly && r.Identity.NumericOwner==numericOwner) &&
+            AreOrderedSummaryMaterialOriginals(rows);
         if(independentMaterialGroup && (!requireInEstimate || clearMaterialsPrice || keepUnspecified || mixedPart ||
             !(companyEstimateMaterial || displayGroup?.SupportsOwnedSummaryNumericPrice(rows[0].Field)==true) ||
             rows[0].Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice)))
@@ -1858,16 +1864,23 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         cell.Field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) &&
         MatchesOrderedSummaryRateOperand(SqlPositionNumericPolicy.Column(cell.Field),cell.Value,cell.FormulaEvidence,constants);
 
-    private bool ProvesOrderedSummaryMaterialOperands()
+    // One canonical proof for both cost tabs and company EstimateSame.
+    // The latter can undo a prior native NULL sale without inventing zero.
+    internal static bool ProvesOrderedMaterialOperands(SqlPositionNumericField numericField,
+        IReadOnlyList<SqlWriteChange> changes,bool allowSaleNull=false)
     {
-        var field=SqlPositionNumericPolicy.Column(Field);
+        if(numericField is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
+            changes.Count<2 || changes.Count%2!=0)return false;
+        var field=SqlPositionNumericPolicy.Column(numericField);
         // Group rows commonly share one formula. Parse each distinct native
         // logical token once, not once for every member or UI admission query.
         var constants=new Dictionary<string,decimal?>(StringComparer.Ordinal);
-        for(var i=0;i<originals.Length;i++)
+        for(var i=0;i<changes.Count;i+=2)
         {
-            var (formula,price)=Changes(i);
-            if(formula is null || Field==SqlPositionNumericField.SalePrice && price.Desired.Value is null ||
+            var formula=changes[i];var price=changes[i+1];
+            if(price.Target.Entity!=SqlWriteEntity.Position || price.Target.Field!=field ||
+                formula.Target!=new SqlWriteTarget(SqlWriteEntity.Position,price.Target.Id,"formula_"+field) ||
+                !allowSaleNull && numericField==SqlPositionNumericField.SalePrice && price.Desired.Value is null ||
                 !MatchesOrderedSummaryRateOperand(field,price.Expected,formula.Expected,constants) ||
                 !MatchesOrderedSummaryRateOperand(field,price.Desired,formula.Desired,constants))return false;
         }

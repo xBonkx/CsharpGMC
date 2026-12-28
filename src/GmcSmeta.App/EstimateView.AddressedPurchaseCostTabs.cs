@@ -250,10 +250,8 @@ public partial class EstimateView
     // first physical text composition as the established editor helper does.
     private static void OpenFinancialRootRepeatLiteral(DataGridPreparingCellForEditEventArgs e,string text)
     {
-        if(e.EditingEventArgs is System.Windows.Input.TextCompositionEventArgs ||
-            GridEditInteraction.FindTextEditor(e.EditingElement) is not {} box)return;
-        box.SetCurrentValue(TextBox.TextProperty,text);
-        if(ReferenceEquals(GridEditInteraction.FindTextEditor(e.EditingElement),box))box.SelectAll();
+        if(GridEditInteraction.FindTextEditor(e.EditingElement) is {} box)
+            OpenNativeNumericEditor(e,box,text);
     }
 
     private CostPurchaseEdit? CaptureCostPurchase(object row, DataGridColumn column, long id, long system,

@@ -146,6 +146,31 @@ public partial class EstimateView
     private static string CostGroupMaterialEditorLiteral(string field,string input)=>NumberText.FormulaText(input) ??
         (string.IsNullOrWhiteSpace(input) ? (field=="price"?"0":"") : NumberText.Normalize(input.Trim()));
 
+    // One raw formula source for Materials, Summary and КП. A group can
+    // show its native formula only when every selected member owns exactly
+    // the same constant-arithmetic key, never the first member's formula.
+    private struct UniformMaterialGroupFormula
+    {
+        private SqlWriteValue? value,formula;
+        private bool mixed;
+        internal void Add(SqlWriteValue native,SqlWriteValue key)
+        {
+            if(mixed)return;
+            if(key.Value is not string || formula is not null && !formula.Equals(key))
+            {mixed=true;return;}
+            if(formula is null){value=native;formula=key;}
+        }
+        internal string? Text
+        {
+            get
+            {
+                if(mixed || value is null || formula is null)return null;
+                var text=SqlScopedNumericCell.DisplayEvidence(value,formula);
+                return NumberText.FormulaText(text) is not null && NumberText.Parse(text) is not null?text:null;
+            }
+        }
+    }
+
     // Repeated or opposite material keys have a real serial predecessor, not
     // independent conflicting scopes. The worker verifies its native chain.
     private static bool SerialMaterialCohort(CostGroupReservation[] cohort,CostGroupKey? key,long[] ids,object row,string field,bool displayOrder=false)=>
@@ -656,7 +681,10 @@ public partial class EstimateView
                 nativeRow.System!=member.Source.SystemId || nativeRow.Name.Value as string!=member.Source.Name ||
                 nativeRow.Unit.Value as string!=member.Source.Unit)return null;
             var price=field=="price"?operand.Sale:operand.Plan;
-            if(price.FormulaEvidence.Value is not null ||
+            SqlWriteValue formula;
+            try{formula=SqlFormulaKeyEvidence.Read(nativeRow.Formulas,field);}
+            catch(InvalidDataException){return null;}
+            if(!formula.Equals(price.FormulaEvidence) ||
                 price.Price.Value is not (null or double) ||
                 (price.Price.Value is double raw ? !double.IsFinite(raw) || raw<0d || raw>(double)NumberText.MaxNumber ||
                     Money.FromDouble(raw)!=(field=="price"?member.Source.Price:member.Source.PurchasePrice) :
@@ -666,6 +694,10 @@ public partial class EstimateView
             // zero; only its own raw witness may prove the same displayed 0.
             if(field=="price")
             {
+                if(!nativeRow.Quantity.Equals(operand.Quantity) ||
+                    (operand.Quantity.Value is double q ? !double.IsFinite(q) || q<0d || q>(double)NumberText.MaxNumber ||
+                        Money.FromDouble(q)!=member.Source.Qty : operand.Quantity.Value is not null || member.Source.Qty!=0m) ||
+                    member.Source.NativeReadValues is {} qtyRaw && !qtyRaw.MatchesSaleBefore("qty",operand.Quantity))return null;
                 if(price.Price.Value is null && member.Source.NativeReadValues?.MatchesSaleBefore("price",price.Price)!=true ||
                     member.Source.NativeReadValues is {} rawSale && !rawSale.MatchesSaleBefore("price",price.Price))return null;
                 try
@@ -679,7 +711,8 @@ public partial class EstimateView
                 {GroupMaterialPriceOnly=true};
             if(!numbers.TryAdd((id,field),cell))return null;
         }
-        if(field=="price" && row.DisplayAmount!=openingAmount)return null;
+        if(field=="price" && row.DisplayAmount!=openingAmount ||
+            !SqlPurchasePriceKeyCommand.AreOrderedSummaryMaterialOriginals(numbers.Values))return null;
         return (financial,new(new Dictionary<long,SqlNoteWriteBaseline>(),numbers,new Dictionary<(long,string),SqlNoteWriteBaseline>()));
     }
 
@@ -690,12 +723,14 @@ public partial class EstimateView
             _scopedFormulaEdit?.GroupFifo is not {CompanyBasis:{} financial,CompanyOriginals:{} numbers} opening)return null;
         if(!EstimateGroupFifoOwnerCurrent(opening) || !ReferenceEquals(row,opening.Row) ||
             ownerBeforeAdmission?.Invoke()==false || _estimate is not {} document || _scopedCursor is not {} floor)return false;
-        // Expressions and the existing full financial workflow remain the
-        // idle fallback. A pending typed group lane cannot borrow that path.
-        if(input.Length>32 || SqlFormulaKeyEvidence.FromInput(field,input).Value is not null)
-            return _scopedCellBurst is null?null:false;
-        if(SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out _) is {} invalid)
-        {SetStatus(invalid,true);return false;}
+        // The native material writer already owns the bounded arithmetic
+        // parser and exact logical formula pre/post checks. Keep the same
+        // rule as Materials/Summary; never create a second graph writer here.
+        if(!SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input))
+        {
+            SetStatus(SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out _)??"Недопустимая цена группы.",true);
+            return false;
+        }
         if(CompanyEstimateGroupNative(row,field) is not {} available || !ReferenceEquals(available.Financial,financial))return false;
         var ids=opening.Ids;var key=new CostGroupKey(SqlCostGroupMode.EstimateSame,0,opening.Key,"");
         var identity=opening.Identity;var members=ids.Select(id=>RowViewIndex.ByPositionId[checked((int)id)].Source).ToArray();

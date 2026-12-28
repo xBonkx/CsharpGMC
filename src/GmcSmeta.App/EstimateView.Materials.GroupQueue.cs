@@ -281,8 +281,7 @@ public partial class EstimateView
             ? new Dictionary<long,SqlCostGroupOriginal.SummarySupplierMember>(ids.Length):null;
         bool privateOperands=_doc.CompanyId is >0;
         List<SqlScopedNumericCell>? storedFormulaCells=null;
-        SqlScopedNumericCell? firstFormula=null;
-        bool uniformFormula=true;
+        var groupFormula=new UniformMaterialGroupFormula();
         foreach(var id in ids)
         {
             if(id<=0 || !_materialsById.TryGetValue(id,out var source) || !key.Matches(source.SystemId,source.Name,source.Unit,source.Supplier) ||
@@ -295,24 +294,16 @@ public partial class EstimateView
             if(native.FormulaEvidence.Value is null)
             {
                 if(!SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialOriginal(native))return false;
-                uniformFormula=false;
             }
-            else
-            {
-                (storedFormulaCells??=[]).Add(native);
-                if(probe?.CaptureOperands==true)
-                {
-                    if(firstFormula is null)firstFormula=native;
-                    else uniformFormula&=firstFormula.FormulaEvidence.Equals(native.FormulaEvidence);
-                }
-            }
+            else (storedFormulaCells??=[]).Add(native);
+            if(probe?.CaptureOperands==true)groupFormula.Add(native.Value,native.FormulaEvidence);
             privateOperands|=native.GroupMaterialPriceOnly;
         }
         if(storedFormulaCells is not null && !SqlPurchasePriceKeyCommand.AreOrderedSummaryMaterialOriginals(storedFormulaCells))return false;
         if(probe is not null)
         {
             probe.Available=true;
-            probe.FormulaEditorText=uniformFormula?firstFormula?.InputText:null;
+            probe.FormulaEditorText=groupFormula.Text;
             probe.Key=key;
             probe.SupplierMembers=supplierMembers;
             probe.UsesPrivateOperands=privateOperands;

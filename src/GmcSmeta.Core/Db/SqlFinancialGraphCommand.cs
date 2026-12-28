@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using GmcSmeta.Core.Domain;
 
@@ -410,15 +411,21 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     // This is the existing full financial writer's display proof, NEVER an
     // independent leaf reservation or permission to recompute historical area.
     internal static bool SupportsMaterialsDerivedRootSale(SqlFinancialGraphOriginal basis,
-        SqlEstimateIdentityOriginal identity,CostMaterialsPosition source)
+        SqlEstimateIdentityOriginal identity,CostMaterialsPosition source,bool allowLegacyWithoutProcurement=false)
     {
+        // Only the customer-sale editor opts in. The existing derived
+        // purchase-plan path still requires its physical procurement row.
+        var legacy=allowLegacyWithoutProcurement && source.NativeProcurementId is null &&
+            source.NativeCostValues is {SupplierKnown:true,SupplierId:null} costs &&
+            costs.MatchesBefore("cost_price",SqlWriteValue.From(null));
         if(!IsIndependentCompanyQuantityOwner(basis.Identity) || basis.SummaryLink is not null ||
             basis.Graph.HasOtherContract || basis.Graph.OwnerId!=basis.Identity.ContractId ||
             !identity.EstimateCells || identity.Owner!=basis.Identity || identity.Nonce!=basis.FixtureNonce ||
-            source is not {Id:>0,ParentId:null,IsAreaSummary:true,Work:false,NativeProcurementId:>0,Fact:null} ||
+            source is not {Id:>0,ParentId:null,IsAreaSummary:true,Work:false,Fact:null} ||
+            (!legacy && source.NativeProcurementId is not >0) ||
             !identity.HasChildren(source.Id) || !identity.Rows.TryGetValue(source.Id,out var root) ||
             root is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false} ||
-            !SqlEstimateIdentityOriginal.Summary(root) || root.System!=source.SystemId ||
+            !(legacy ? IsLegacyAreaSummary(root.Extra.Value as string) : SqlEstimateIdentityOriginal.Summary(root)) || root.System!=source.SystemId ||
             !root.Name.MatchesNative(source.Name) || !root.Unit.MatchesNative(source.Unit) ||
             source.NativeReadValues is not {} raw || !raw.MatchesSaleDisplay(source.Qty,source.Price) ||
             !TryGetEditorEvidence(basis,source.Id,"price",out var price,out _) || !raw.MatchesSaleBefore("price",price))
@@ -429,6 +436,25 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             Exact("formulas",root.Formulas)&&Exact("parent_id",SqlWriteValue.From(null))&&
             Exact("stage_src",SqlWriteValue.From(null))&&Exact("out_of_kp",SqlWriteValue.From(false))&&
             Exact("system_id",SqlWriteValue.From(root.System))&&Exact("name",root.Name)&&Exact("unit",root.Unit);
+    }
+
+    private static bool IsLegacyAreaSummary(string? metadata)
+    {
+        if(string.IsNullOrWhiteSpace(metadata))return false;
+        try
+        {
+            using var json=JsonDocument.Parse(metadata);
+            if(json.RootElement.ValueKind!=JsonValueKind.Object)return false;
+            var names=new HashSet<string>(StringComparer.Ordinal);
+            var summary=false;
+            foreach(var p in json.RootElement.EnumerateObject())
+            {
+                if(!names.Add(p.Name) || p.Name is "m2_source" or "m2_sys" or "m2_order")return false;
+                if(p.Name=="m2")summary=p.Value.ValueKind==JsonValueKind.String && !string.IsNullOrWhiteSpace(p.Value.GetString());
+            }
+            return summary;
+        }
+        catch(JsonException){return false;}
     }
 
     private static bool SupportsNumberedMainPrice(SqlFinancialGraphOriginal o,long position) =>

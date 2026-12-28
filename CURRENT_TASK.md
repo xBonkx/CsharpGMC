@@ -1,6 +1,6 @@
 # Текущая работа S‑01
 
-- 28.12 · [Корзина legacy-all м² и company Same price](docs/S1_INPUT_BURST.md#populated-kp-legacy-area-trash-2812): общий exact snapshot/receipt/restore, сохранение исходных m² привязок; красный цвет команды не зависит от проверки доступности. Обычный и procurement kind реальные read-only offer PASS на разрешённой копии. Company группы 2–128 literal используют shared Materials/Summary writer. Legacy-all opt-in/фактическая приёмка отдельно, 13/28.
+- 28.12 · [Единый ввод формул группы и родителя m²](docs/S1_INPUT_BURST.md#2812--одинаковый-ввод-формулы-группы-в-кп-материалах-и-сводной): company Same 2–128, общий native formula writer/receipt/Undo и редактор КП/Материалов/Сводной. В Материалах у legacy m² root без закупки тот же full financial writer цены, что в КП. Корзина КП №123 actual native offer PASS на разрешённой тестовой копии. 13/28 остаются открыты; #21/#17/#25 следующий общий prefix/readback.
 
 - 28.12 · [Ввод при сверке соседнего столбца](docs/DEVELOPMENT_PATTERNS.md#waiting-input-2812). Изолированная проверка трёх таблиц прошла. Прежние сбои Enter и двух проверок исходников см. CHANGELOG.
 - 28.12 · КП. [Устойчивые итоги и цвет кнопок при вводе](docs/DEVELOPMENT_PATTERNS.md#kp-input-2812). Проверено на изолированном WPF, без выпуска.
