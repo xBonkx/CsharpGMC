@@ -57,6 +57,8 @@ internal static class Program
         if (args is ["--runtime-finalqa-blank-tag-save-check",var blankTagManifest]) return RuntimeFinalQaBlankTagSaveChecks.Run(blankTagManifest);
         if(args is ["--final-qa-spec-history-check",var specHistoryManifest]) return GmcSmeta.App.Checks.RuntimeFinalQaSpecHistoryChecks.Run(specHistoryManifest);
         if (args is ["--final-qa-access-history-check", var accessHistoryManifest]) return RuntimeFinalQaAccessHistoryChecks.Run(accessHistoryManifest);
+        if (args is ["--final-qa-access-list-issue-check", var accessIssueManifest]) return RuntimeFinalQaAccessListIssueChecks.Run(accessIssueManifest);
+        if (args is ["--s01-access-list-xlsx-check"]) return S01AccessListIssueDocumentChecks.Run();
         if(args is ["--runtime-finalqa-object-archive-gate-check",var objectArchiveManifest]) return RuntimeFinalQaObjectArchiveGateChecks.Run(objectArchiveManifest);
         if(args is ["--runtime-finalqa-section-rename-noop-check",var sectionRenameManifest]) return RuntimeFinalQaSectionRenameNoOpChecks.Run(sectionRenameManifest);
         if (args is ["--runtime-finalqa-add-row-search-check",var addRowManifest]) return RuntimeFinalQaAddRowSearchGateChecks.Run(addRowManifest);
