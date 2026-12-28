@@ -88,6 +88,26 @@ internal static class RuntimeGuidLetterMetadataChecks
                     Text(4),Text(5),Text(6),Text(7),Text(8),Text(9),useAgreementRecipient:false);
                 Need(letter.AgreementId is >0&&!r.Read()&&!r.NextResult(),"ambiguous active owner");
             }
+            // Reuse the pre-runtime checked seed: a company-picker fixture
+            // changes only four synthetic display literals of the known id 1.
+            // All root/child and company seeds share this one transaction;
+            // no running runtime or existing archive can enter this branch.
+            if(header && RuntimeGuidLetterHeaderUIChecks.CompanyPicker)
+            {
+                using var company=new SqlCommand("""
+                    IF EXISTS(SELECT 1 FROM dbo.companies WITH(UPDLOCK,HOLDLOCK)
+                        WHERE name=N'S01 QA picker company')
+                        THROW 51000,'Company picker fixture already seeded',1;
+                    UPDATE dbo.companies SET name=N'S01 QA picker company',
+                        legal_full=N'S01 synthetic full company for picker',
+                        signer_post=N'S01 QA director',signer_name=N'S01 QA signer B' WHERE id=1;
+                    IF @@ROWCOUNT<>1 THROW 51000,'Missing exact company picker row',1;
+                    SELECT COUNT(*) FROM dbo.companies WHERE id=1 AND name=N'S01 QA picker company'
+                        AND legal_full=N'S01 synthetic full company for picker'
+                        AND signer_post=N'S01 QA director' AND signer_name=N'S01 QA signer B';
+                    """,conn,tx);
+                Need(Convert.ToInt32(company.ExecuteScalar())==1,"synthetic company picker postimage mismatch");
+            }
             for(int i=0;i<Files.Length;i++)
                 letter.Files.Add(new LetterAttachment{Id=Files[i],Title=i==0?"  A  ":i==1?"B":"C",
                     Path="files/"+Files[i].ToString("N")+".pdf",Pages=i+1,

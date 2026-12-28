@@ -25,8 +25,8 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     internal static readonly Guid DatabaseId=Guid.Parse("b32cfb8e-cde8-4e68-b446-b27e4c1388f5");
     private const string HistoryDatabase="GmcSmetaPilot_Test_Dot_LetterGuidHistory_20261225";
     private static readonly Guid HistoryDatabaseId=Guid.Parse("848cb03a-9c2f-4b99-8b86-15dc2075462c");
-    private const string CompanyDatabase="GmcSmetaPilot_Test_Dot_LetterGuidCompany_20261225";
-    private static readonly Guid CompanyDatabaseId=Guid.Parse("db2656f5-69c5-47fd-a40d-eac43dbb146f");
+    private const string CompanyDatabase="GmcSmetaPilot_Test_Dot_LetterGuidCompanyHistory_20261228";
+    private static readonly Guid CompanyDatabaseId=Guid.Parse("23a7ec1a-24b4-4f05-bbb5-3194b8129408");
     private const string MixedDatabase="GmcSmetaPilot_Test_Dot_LetterGuidMixed_20261226";
     private static readonly Guid MixedDatabaseId=Guid.Parse("682c7607-ca88-4fe4-b4f2-e596dae4f19a");
     private const string BodyDatabase="GmcSmetaPilot_Test_Dot_LetterGuidBody_20261226";
@@ -56,7 +56,7 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     internal static Guid SelectedDatabaseId=>SelectedFixture.Id;
     private const string AbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidHeader-noarchive";
     private const string HistoryAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidHistory-noarchive";
-    private const string CompanyAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidCompany-noarchive";
+    private const string CompanyAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidCompanyHistory2812b-noarchive";
     private const string MixedAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidMixed-noarchive";
     private const string BodyAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidBody-noarchive";
     private const string ThreeAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidThree-noarchive";
