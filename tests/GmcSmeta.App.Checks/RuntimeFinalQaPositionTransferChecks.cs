@@ -22,7 +22,8 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
 {
     internal const string Flag="GMC_INPUT_FINAL_QA_POSITION_TRANSFER_ONLY",ManifestFlag="GMC_INPUT_POSITION_MOVE_MANIFEST";
     private static bool PromoteRequested=>Environment.GetEnvironmentVariable(Flag) is "2" or "3";
-    private static bool SectionCascadeRequested=>Environment.GetEnvironmentVariable(Flag)=="4";
+    private static bool ExistingSubsectionRequested=>Environment.GetEnvironmentVariable(Flag)=="7";
+    private static bool SectionCascadeRequested=>Environment.GetEnvironmentVariable(Flag) is "4" or "7";
     private static bool MultiSourceRequested=>Environment.GetEnvironmentVariable(Flag)=="5";
     private static bool SectionRenameRequested=>Environment.GetEnvironmentVariable(Flag)=="6";
     internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1"||PromoteRequested||SectionCascadeRequested||MultiSourceRequested||SectionRenameRequested;

@@ -17,11 +17,17 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
 {
     // R40.01-04 genuine creation and non-reversible cascade, limited to a
     // new root/child and their own newly inserted ordinary blank positions.
-    private const string CascadeDatabase="GmcSmetaPilot_Test_Dot_SectionCascade_20261228M",CascadeDeployment="fa9a8fabc09e4e6bbce5279f3afb18c3";
-    private static readonly Guid CascadeGuid=Guid.Parse("04d4abfe-5142-4aca-b0d7-106bd55a729d"),CascadeEpoch=Guid.Parse("a7fb1826-21fa-4862-a9e6-99345a9bfc21");
-    private const int CascadeDocument=30073,CascadeOwner=10020,CascadeCompany=2,CascadePositions=12;
-    private const long CascadeOriginalSystem=42968;
-    private const string CascadeAttempt=@"D:\GMC-S01-Dot-Cache-20261226\section-create-delete-db-20261228M\section-cascade-attempt.json";
+    private static string CascadeDatabase=>ExistingSubsectionRequested?"GmcSmetaPilot_Test_Dot_SubsectionDelete_20261228P":"GmcSmetaPilot_Test_Dot_SectionCascade_20261228M";
+    private static string CascadeDeployment=>ExistingSubsectionRequested?"ec43b57ef2f04983b836c878506f3758":"fa9a8fabc09e4e6bbce5279f3afb18c3";
+    private static Guid CascadeGuid=>Guid.Parse(ExistingSubsectionRequested?"6c931d12-86cf-4ffa-a3e2-60d4b342ad22":"04d4abfe-5142-4aca-b0d7-106bd55a729d");
+    private static Guid CascadeEpoch=>Guid.Parse(ExistingSubsectionRequested?"e650f62f-c4d6-4d88-9c54-9e0d16f91ccc":"a7fb1826-21fa-4862-a9e6-99345a9bfc21");
+    private static int CascadeDocument=>ExistingSubsectionRequested?30072:30073;
+    private static int CascadeOwner=>ExistingSubsectionRequested?1:10020;
+    private static int? CascadeCompany=>ExistingSubsectionRequested?null:2;
+    private static int CascadePositions=>ExistingSubsectionRequested?47:12;
+    private const long CascadeOriginalSystem=42968,ExistingParent=42948,ExistingTarget=42949,ExistingSiblingA=42950,ExistingSiblingB=42951;
+    private static readonly long[] ExistingRows=[71124,71125,71126,71127];
+    private static string CascadeAttempt=>ExistingSubsectionRequested?@"D:\GMC-S01-Dot-Cache-20261226\subsection-delete-db-20261228P\subsection-delete-attempt.json":@"D:\GMC-S01-Dot-Cache-20261226\section-create-delete-db-20261228M\section-cascade-attempt.json";
     private const string CascadeRootName="S01 QA R40 root",CascadeChildName="S01 QA R40 subsection";
     private sealed record CascadeNative(CellWriteBaseline Raw,EstimateDocument Dto,SqlWriteFeedCursor Cursor,IReadOnlySet<string> Kinds,long Journal,long[] Counts);
     private sealed record CascadeReceipt(Guid Operation,byte[] Hash,byte[] Receipt,byte[] Generated);
@@ -73,7 +79,7 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);VerifyIdentity(conn,tx);
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);var kinds=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,default);var identity=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,CascadeDocument,default);
-            Need(cursor.ProtocolEpoch==CascadeEpoch&&!cursor.IsPartial&&identity is {ContractId:CascadeDocument,ObjectId:CascadeOwner,CompanyId:CascadeCompany,Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,AgreementId:null,BaseContractId:null,Form:"",AnnexNumber:""}&&identity.ProtocolEpoch==CascadeEpoch&&
+            Need(cursor.ProtocolEpoch==CascadeEpoch&&!cursor.IsPartial&&identity is {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,AgreementId:null,BaseContractId:null,Form:"",AnnexNumber:""}&&identity.ContractId==CascadeDocument&&identity.ObjectId==CascadeOwner&&identity.CompanyId==CascadeCompany&&identity.ProtocolEpoch==CascadeEpoch&&
                 kinds.Contains(SqlSectionCreateCommand.FixtureKind)&&kinds.Contains(SqlRootPositionInsertCommand.FixtureKind)&&kinds.Contains(SqlSchema32NoteCommand.CommandKind)&&SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,default)&&!kinds.Contains("fixture32_kp_copy"),"wrong actual native ordinary section admission");
             var raw=SqlServerDatabase.ReadCellWriteBaseline(conn,tx,CascadeDocument,default)??throw new InvalidOperationException("missing native section baseline");var dto=EstimateReader.LoadSqlAsync(conn,CascadeDocument,default,tx,includeDiscount:true).GetAwaiter().GetResult();
             using var counts=new SqlCommand("""
@@ -85,17 +91,35 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
               """,conn,tx);counts.Parameters.AddWithValue("@doc",CascadeDocument);using var r=counts.ExecuteReader();Need(r.Read(),"native independent counts absent");var values=Enumerable.Range(0,r.FieldCount).Select(r.GetInt64).ToArray();Need(!r.Read()&&!r.NextResult()&&values[^1]==0&&values[^2]==0,"wrong exact native independent owner counts");r.Close();tx.Commit();return new(raw,dto,cursor,kinds,values[0],values[1..]);
         }
         Until(Idle,"first ordinary section lifecycle publication");var baseline=Read();var oldPositions=baseline.Raw.Snapshot.Rows("positions").ToDictionary(Id);var oldSystems=baseline.Raw.Snapshot.Rows("systems").ToDictionary(Id);
-        Need(baseline.Journal==0&&oldPositions.Count==CascadePositions&&oldSystems.Count==1&&oldSystems.ContainsKey(CascadeOriginalSystem)&&Equals(oldSystems[CascadeOriginalSystem]["order"],0)&&oldSystems[CascadeOriginalSystem]["parent_id"] is null&&
-            oldPositions.Values.All(p=>Equals(p["system_id"],CascadeOriginalSystem)&&p["parent_id"] is null&&p["stage_src"] is null)&&!baseline.Raw.Snapshot.Rows("procurement").Any()&&History().Length==0&&History(false).Length==0,"not the exact untouched twelve-row source");
+        Need(baseline.Journal==0&&oldPositions.Count==CascadePositions&&!baseline.Raw.Snapshot.Rows("procurement").Any()&&History().Length==0&&History(false).Length==0,"not the exact fresh native section source");
+        if(ExistingSubsectionRequested)
+        {
+            // Naturally occurring source hierarchy; no test-only business DML.
+            Need(oldSystems.Count==20&&oldSystems.Keys.ToHashSet().SetEquals(Enumerable.Range(42948,20).Select(id=>(long)id))&&
+                oldSystems.All(p=>Equals(p.Value["order"],(int)(p.Key-ExistingParent))&&p.Value["stage_sys_src"] is null&&
+                    (p.Key is ExistingTarget or ExistingSiblingA or ExistingSiblingB?Equals(p.Value["parent_id"],ExistingParent):p.Value["parent_id"] is null))&&
+                oldPositions.Values.Where(p=>Equals(p["system_id"],ExistingTarget)).Select(Id).ToHashSet().SetEquals(ExistingRows)&&
+                ExistingRows.Select((id,index)=>oldPositions.TryGetValue(id,out var p)&&Equals(p["order"],index)&&p["parent_id"] is null&&p["stage_src"] is null&&!SqlFlag.Require(p["out_of_kp"])).All(ok=>ok)&&
+                new[]{ExistingSiblingA,ExistingSiblingB}.All(id=>oldPositions.Values.Count(p=>Equals(p["system_id"],id))==4),"wrong natural subsection, parent or sibling membership");
+        }
+        else Need(oldSystems.Count==1&&oldSystems.ContainsKey(CascadeOriginalSystem)&&Equals(oldSystems[CascadeOriginalSystem]["order"],0)&&oldSystems[CascadeOriginalSystem]["parent_id"] is null&&
+            oldPositions.Values.All(p=>Equals(p["system_id"],CascadeOriginalSystem)&&p["parent_id"] is null&&p["stage_src"] is null),"not the exact untouched twelve-row source");
         long rootId=0,subId=0,rowRoot=0,rowSub=0;int journal=0;
         bool SameRow(Dictionary<string,object?> before,Dictionary<string,object?> after)=>before.Count==after.Count&&before.All(p=>after.TryGetValue(p.Key,out var value)&&SameValue(p.Value,value));
         void Frame(bool deleted=false)
         {
             var actual=Read();var positions=actual.Raw.Snapshot.Rows("positions").ToDictionary(Id);var sections=actual.Raw.Snapshot.Rows("systems").ToDictionary(Id);
             var newSections=deleted?Array.Empty<long>():new[]{rootId,subId}.Where(id=>id>0).ToArray();var newRows=deleted?Array.Empty<long>():new[]{rowRoot,rowSub}.Where(id=>id>0).ToArray();
+            bool subRemoved=ExistingSubsectionRequested&&deleted;
+            var retainedPositions=oldPositions.Where(p=>!subRemoved||!ExistingRows.Contains(p.Key)).ToArray();
+            var retainedSystems=oldSystems.Where(p=>!subRemoved||p.Key!=ExistingTarget).ToArray();
+            bool SameSection(Dictionary<string,object?> before,Dictionary<string,object?> after)=>
+                !subRemoved?SameRow(before,after):before.Count==after.Count&&before.All(p=>after.TryGetValue(p.Key,out var value)&&
+                    (p.Key=="order"?SameValue(checked((int)SqlInteger.RequireInt64(p.Value))-(Id(before)>ExistingTarget?1:0),value):SameValue(p.Value,value)));
             Need(actual.Journal==journal&&actual.Kinds.SetEquals(baseline.Kinds)&&actual.Counts.SequenceEqual(baseline.Counts)&&actual.Raw.Context==baseline.Raw.Context&&Current()&&
                 M("_scopedCursor") is SqlWriteFeedCursor cursor&&cursor.IsSameCompletedCheckpoint(actual.Cursor)&&Display().Totals==actual.Dto.Totals&&Display().Rows.Count==actual.Dto.Rows.Count&&
-                oldPositions.All(p=>positions.TryGetValue(p.Key,out var row)&&SameRow(p.Value,row))&&oldSystems.All(p=>sections.TryGetValue(p.Key,out var row)&&SameRow(p.Value,row))&&
+                retainedPositions.All(p=>positions.TryGetValue(p.Key,out var row)&&SameRow(p.Value,row))&&retainedSystems.All(p=>sections.TryGetValue(p.Key,out var row)&&SameSection(p.Value,row))&&
+                positions.Count==retainedPositions.Length+newRows.Length&&sections.Count==retainedSystems.Length+newSections.Length&&
                 positions.Keys.Except(oldPositions.Keys).ToHashSet().SetEquals(newRows)&&sections.Keys.Except(oldSystems.Keys).ToHashSet().SetEquals(newSections),"native scope/checkpoint or original exact image changed");
             Need(baseline.Raw.Snapshot.TableNames.ToHashSet().SetEquals(actual.Raw.Snapshot.TableNames),"native table shape changed");
             foreach(var table in baseline.Raw.Snapshot.TableNames.Where(t=>t is not ("positions" or "systems")))
@@ -138,6 +162,17 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
             });Need(confirmed,"actual owned creation prompt absent");
         }
         Frame();using(var attempt=new FileStream(CascadeAttempt,FileMode.CreateNew,FileAccess.Write))JsonSerializer.Serialize(attempt,new{CascadeDatabase,CascadeGuid,CascadeDeployment,CascadeEpoch,CascadeDocument,CascadeOwner,StartedUtc=DateTime.UtcNow});
+        if(ExistingSubsectionRequested)
+        {
+            string name=(string)oldSystems[ExistingTarget]["name"]!;
+            DeletePrompt(ExistingTarget,name,false);Until(Idle,"actual existing subsection cancel");Frame();
+            DeletePrompt(ExistingTarget,name,true);Until(()=>Idle()&&!Display().Rows.Any(r=>r.SystemId==ExistingTarget),"actual permanent subsection deletion settled");
+            VerifyDeletedReceipt(NextReceipt(++journal),ExistingTarget,[ExistingTarget],ExistingRows);
+            Frame(deleted:true);Need(History().Length==0&&History(false).Length==0&&!undo.IsEnabled&&!redo.IsEnabled&&seen.Count==1&&
+                Display().Rows.Any(r=>r.IsSystem&&r.SystemId==ExistingParent)&&new[]{ExistingSiblingA,ExistingSiblingB}.All(id=>
+                    Display().Rows.Any(r=>r.IsSystem&&r.SystemId==id&&r.ParentSystemId==ExistingParent)),"subsection deletion changed surviving parent/siblings or invented Undo");
+            Console.WriteLine($"SUBSECTION_DELETE_RESULT actual_cancel=true actual_subsection=true parent={ExistingParent} siblings={ExistingSiblingA},{ExistingSiblingB} preserved=true retained_native_raw_exact=true irreversible_no_undo=true journal={journal} removed_subsection={ExistingTarget} removed_rows={string.Join(",",ExistingRows)}");return 0;
+        }
         long CreateSection(long anchor,bool subsection,string name)
         {
             var original=M("_scopedSystemCreateOriginal") as SqlSectionCreateCommand.Original??throw new InvalidOperationException("missing published exact create basis");
@@ -166,28 +201,31 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
             Until(Idle,"ordinary owner idle after pristine name");return id;
         }
         rowRoot=AddBlank(rootId,1);Frame();rowSub=AddBlank(subId,2);Frame();
-        void DeletePrompt(bool accept)
+        void DeletePrompt(long target,string name,bool accept)
         {
-            var item=SectionMenu(rootId,"Удалить");bool confirmed=false;
+            var item=SectionMenu(target,"Удалить");bool confirmed=false;
             CostTabToolbarChecks.OpenModal<DeletePositionsDialog>(()=>Routed(item),dialog=>
             {
                 string text=string.Join("\n",CostTabToolbarChecks.Walk<TextBlock>(dialog).Select(t=>t.Text));var cancel=Named<Button>(dialog,"CancelButton");var delete=Named<Button>(dialog,"DeleteButton");
-                Need(!confirmed&&ReferenceEquals(dialog.Owner,main)&&dialog.Title=="Удаление раздела"&&text.Contains($"Удалить раздел «{CascadeRootName}»?",StringComparison.Ordinal)&&text.Contains("и подразделы",StringComparison.Ordinal)&&text.Contains("Это действие нельзя отменить.",StringComparison.Ordinal)&&cancel.IsDefault&&cancel.IsCancel&&!delete.IsDefault,"wrong actual permanent section cascade prompt/default");confirmed=true;ClickActual(accept?delete:cancel);
+                Need(!confirmed&&ReferenceEquals(dialog.Owner,main)&&dialog.Title=="Удаление раздела"&&text.Contains($"Удалить раздел «{name}»?",StringComparison.Ordinal)&&text.Contains("и подразделы",StringComparison.Ordinal)&&text.Contains("Это действие нельзя отменить.",StringComparison.Ordinal)&&cancel.IsDefault&&cancel.IsCancel&&!delete.IsDefault,"wrong actual permanent section cascade prompt/default");confirmed=true;ClickActual(accept?delete:cancel);
             });Need(confirmed,"actual cascade confirmation absent");
         }
-        DeletePrompt(false);Until(Idle,"actual permanent delete cancel");Frame();
-        DeletePrompt(true);Until(()=>Idle()&&!Display().Rows.Any(r=>r.SystemId==rootId||r.SystemId==subId),"actual irreversible native root cascade settled");
-        var deletedReceipt=NextReceipt(++journal);var request=new SqlWriteGeneratedIds.RequestIdentity(deletedReceipt.Operation,session,CascadeEpoch,Convert.ToHexString(deletedReceipt.Hash));
-        var removed=SqlWriteGeneratedIds.Decode(deletedReceipt.Generated,request,nonce,4,firstNamespaceCount:2);Need(removed.Take(2).SequenceEqual(new[]{rootId,subId})&&removed.Skip(2).SequenceEqual(new[]{rowRoot,rowSub}.Order()),"native receipt retired different section/position closure");
-        // The irreversible action has no local history step. Verify actual
-        // durable header/target and exact deleted outcome rather than inventing
-        // a new intent or an inverse for it.
-        using(var stream=new MemoryStream(deletedReceipt.Receipt,false))using(var reader=new BinaryReader(stream))
+        void VerifyDeletedReceipt(CascadeReceipt deletedReceipt,long target,long[] systems,long[] positions)
         {
+            var request=new SqlWriteGeneratedIds.RequestIdentity(deletedReceipt.Operation,session,CascadeEpoch,Convert.ToHexString(deletedReceipt.Hash));
+            var removed=SqlWriteGeneratedIds.Decode(deletedReceipt.Generated,request,nonce,systems.Length+positions.Length,firstNamespaceCount:systems.Length);
+            Need(removed.Take(systems.Length).SequenceEqual(systems)&&removed.Skip(systems.Length).SequenceEqual(positions.Order()),"native receipt retired different section/position closure");
+            // The irreversible action has no local history step. Verify actual
+            // durable header/target and exact deleted outcome rather than inventing
+            // a new intent or an inverse for it.
+            using var stream=new MemoryStream(deletedReceipt.Receipt,false);using var reader=new BinaryReader(stream);
             Need(SqlWriteBinaryCodec.MatchesJournalIdentity(reader,SqlWriteReceiptCodec.Version,deletedReceipt.Operation,session,null,request.RequestFingerprint)&&
-                SqlWriteBinaryCodec.ReadJournalCount(reader,SqlWriteBinaryCodec.MinTargetSize+2,1)==1&&SqlWriteBinaryCodec.Target(reader)==new SqlWriteTarget(SqlWriteEntity.System,rootId,"section_deletion"),"wrong durable irreversible section receipt target");
+                SqlWriteBinaryCodec.ReadJournalCount(reader,SqlWriteBinaryCodec.MinTargetSize+2,1)==1&&SqlWriteBinaryCodec.Target(reader)==new SqlWriteTarget(SqlWriteEntity.System,target,"section_deletion"),"wrong durable irreversible section receipt target");
             var digest=SqlWriteBinaryCodec.Scalar(reader).Value as string;Need(digest is {Length:64}&&digest.All(Uri.IsHexDigit)&&SqlWriteBinaryCodec.Scalar(reader).MatchesNative("deleted")&&stream.Position==stream.Length,"wrong irreversible section receipt digest/outcome");
         }
+        DeletePrompt(rootId,CascadeRootName,false);Until(Idle,"actual permanent delete cancel");Frame();
+        DeletePrompt(rootId,CascadeRootName,true);Until(()=>Idle()&&!Display().Rows.Any(r=>r.SystemId==rootId||r.SystemId==subId),"actual irreversible native root cascade settled");
+        VerifyDeletedReceipt(NextReceipt(++journal),rootId,[rootId,subId],[rowRoot,rowSub]);
         Frame(deleted:true);Need(History().Length==0&&History(false).Length==0&&!undo.IsEnabled&&!redo.IsEnabled&&seen.Count==5,"irreversible section cascade acquired unsupported inverse or missing receipts");
         Console.WriteLine($"SECTION_CASCADE_RESULT actual_create_root=true actual_create_subsection=true actual_create_cancel=true actual_blank_setup=true actual_delete_cancel=true actual_root_cascade=true exact_native_original_restored=true irreversible_no_undo=true journal={journal} root={rootId} subsection={subId} rows={rowRoot},{rowSub}");return 0;
     }
