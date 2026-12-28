@@ -17,14 +17,14 @@ namespace GmcSmeta.App.Checks;
 // cancellation. Exact installed test copy, no retry after the attempt marker.
 internal static class RuntimeProcurementFirstReceiptChecks
 {
-    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812n";
-    private const string Database="GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228N";
-    private const string Deployment="ff229e8425e048d191c6b13cfab5b4b5";
-    private static readonly Guid DatabaseId=Guid.Parse("0c8f0326-071f-4d11-9bd6-de3de19546a9");
-    private static readonly Guid Epoch=Guid.Parse("8314dc75-d511-4751-8361-7ddb58b36ab4");
+    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812o";
+    private const string Database="GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228O";
+    private const string Deployment="ee30eec924aa4b29a89f94ce3a4ed833";
+    private static readonly Guid DatabaseId=Guid.Parse("2b1a4537-44fc-4dcc-9aa8-9ae5619080aa");
+    private static readonly Guid Epoch=Guid.Parse("49d2ef0f-7b23-431b-99e8-400f576a4b22");
     private const int ObjectId=30021,DocumentId=40075,SystemId=52991;
     private const long Position=81362,Peer=81363,Procurement=4661,PeerProcurement=4662;
-    private const string Document="из цеха QA 703N",Note="QA first receipt note";
+    private const string Document="из цеха QA 703O",Note="QA first receipt note";
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static void Need(bool condition,string message)
     {if(!condition)throw new InvalidOperationException("OWNED_PROCUREMENT_FIRST_RECEIPT "+message);}
@@ -207,6 +207,24 @@ internal static class RuntimeProcurementFirstReceiptChecks
                 var grid=Named<DataGrid>(pane,"BuyGrid");var row=Shown(id);grid.ScrollIntoView(row);grid.UpdateLayout();
                 var column=grid.Columns.Where(c=>c.Visibility==Visibility.Visible&&c.IsReadOnly).OrderBy(c=>c.DisplayIndex).First();
                 Need(GridSelectionScope.SelectSingleCell(grid,new DataGridCellInfo(row,column)),"actual procurement selection not admitted");
+                // SelectedCellsChanged intentionally coalesces toolbar/detail
+                // publication at DispatcherPriority.Background. Await the
+                // real exact published selection, not an arbitrary sleep.
+                var button=Named<Button>(pane,"ProcurementStatusButton");
+                object? DetailTarget()=>pane.GetType().GetField("_detailTarget",Members)!.GetValue(pane);
+                bool SelectionPublished()=>Ready()&&!Member<bool>(pane,"_buySelectionQueued")&&
+                    !Member<bool>(pane,"_buySelectionNeedsResume")&&ReferenceEquals(DetailTarget(),row)&&
+                    GridSelectionScope.Rows(grid).OfType<ProcurementPreviewRow>().SequenceEqual([row])&&
+                    button.IsLoaded&&button.IsVisible&&button.IsEnabled;
+                try{Program.PumpUntil(SelectionPublished,"actual deferred procurement toolbar/detail selection");}
+                catch(TimeoutException)
+                {
+                    Console.Error.WriteLine($"OWNED_FIRST_RECEIPT selection queued={Member<bool>(pane,"_buySelectionQueued")}"+
+                        $" resume={Member<bool>(pane,"_buySelectionNeedsResume")} actual_detail={ReferenceEquals(DetailTarget(),row)}"+
+                        $" selected={GridSelectionScope.Rows(grid).Length} status_visible={button.IsVisible} status_enabled={button.IsEnabled}"+
+                        $" footer={Named<TextBlock>(pane,"FooterText").Text}");
+                    throw;
+                }
             }
             Program.PumpUntil(Ready,"complete native procurement pane");
             Need(Basis().ContractId==DocumentId&&Row(Position) is {ProcurementId:Procurement,Qty:15m,Received:0m,Issued:0m,Stage:"ordered",Work:false,OutOfKp:false}&&
@@ -226,7 +244,13 @@ internal static class RuntimeProcurementFirstReceiptChecks
             var day=DateTime.Today;
             try{FillMovement(window,()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item)),day);}
             finally{opened!.IsOpen=false;}
-            Program.PumpUntil(()=>Ready()&&History(true).Count==1&&Row(Position).Received==15m,"actual first arrival confirmed readback/history");
+            try{Program.PumpUntil(()=>Ready()&&History(true).Count==1&&Row(Position).Received==15m,"actual first arrival confirmed readback/history");}
+            catch(TimeoutException)
+            {
+                Console.Error.WriteLine($"OWNED_FIRST_RECEIPT actual pending={pane.HasPendingScopedBuyOutcome} enabled={pane.IsEnabled}"+
+                    $" opening={Member<bool>(pane,"_openingScopedFirstReceipt")} history={History(true).Count} footer={Named<TextBlock>(pane,"FooterText").Text}");
+                throw;
+            }
             var applied=Read(cs,Deployment);
             Need(applied.Graph==baseline.Graph&&applied.Movements.Length==1&&applied.Audit.Length==1&&applied.Journal.Length==1&&
                 Row(Position).Status=="stock"&&Shown(Position).ReceivedValue==15m&&Shown(Position).StatusCode=="stock"&&
