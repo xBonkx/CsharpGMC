@@ -193,7 +193,28 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
             Wait(()=>Idle()&&History().Length==(accept?1:0)&&History(false).Length==0,"actual first-section decision settled");
             Console.WriteLine($"CATALOG_FIRST_CONFIRM accept={accept} exact_native_offers=true");
         }
-        Choose(false);Frame(1,null);Choose(true);
+        Choose(false);Frame(1,null);
+        // Observe the actual writer's managed rejection before its existing executor
+        // translates it to the generic queue message; no writer or admission hook.
+        int diagnosticCount=0,diagnosticActive=0;
+        void FirstSectionException(object? _,System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs args)
+        {
+            if(Interlocked.Exchange(ref diagnosticActive,1)!=0)return;
+            try
+            {
+                var ex=args.Exception;var stack=ex.StackTrace??"";
+                if(!stack.Contains("SqlRootPositionInsertCommand.ApplyFirstSectionCore",StringComparison.Ordinal)&&
+                    !stack.Contains("SqlRootPositionInsertCommand.RemoveExactOwnFirstSection",StringComparison.Ordinal))return;
+                if(Interlocked.Increment(ref diagnosticCount)>8)return;
+                Console.Error.WriteLine($"CATALOG_FIRST_WRITER_EXCEPTION type={ex.GetType().FullName} sql_number={(ex is SqlException sql?sql.Number:(int?)null)} message={ex.Message}\n{stack}");
+            }
+            catch{ /* Diagnostics must not change the writer outcome. */ }
+            finally{Volatile.Write(ref diagnosticActive,0);}
+        }
+        AppDomain.CurrentDomain.FirstChanceException+=FirstSectionException;
+        try
+        {
+        Choose(true);
         var ops=new HashSet<Guid>();var allGeneratedSections=new HashSet<long>();var allGeneratedPositions=new HashSet<long>();
         SqlRootPositionInsertCommand.FirstSectionIds? latest=null;
         void Terminal(bool inserted,int journal,bool onUndoStack)
@@ -211,17 +232,27 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
                     "wrong exact independently captured first-section donor/quantity/native price expectations");
             }
             var receipt=SqlWriteReceipt.RequireConfirmed(session,cmd.Intent,step.Result);
-            Need(receipt.GeneratedIdentity is not null,"protected generated first-section identity absent");
-            var map=adapter.DecodeFirstSectionIds(new SqlWriteGeneratedIds.RequestIdentity(cmd.Intent),receipt.GeneratedIdentity!);
-            Need(map.CatalogIds is null&&map.SectionId>0&&map.PositionIds.Count==2&&map.PositionIds.All(id=>id>0)&&map.PositionIds.Distinct().Count()==2,
-                "wrong protected first-section position map");
-            if(inserted){Need(allGeneratedSections.Add(map.SectionId)&&map.PositionIds.All(allGeneratedPositions.Add),"Redo reused generated identities");latest=map;}
-            else Need(latest is not null&&map.SectionId==latest.SectionId&&map.PositionIds.SequenceEqual(latest.PositionIds),"Undo removed IDs not owned by exact previous receipt");
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
             using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
             {SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);RuntimeInlineGroupedStageChecks.VerifyJournal(conn,tx,session,cmd.Intent,step.Result);tx.Commit();}
             var resolved=adapter.ResolveConfirmedFirstSectionAsync(cs,session,step.Result,(SqlWriteFeedCursor)M("_scopedCursor")!).GetAwaiter().GetResult();
-            Need(resolved.SectionId==map.SectionId&&resolved.PositionIds.SequenceEqual(map.PositionIds),"native first-section terminal receipt differs");
+            SqlRootPositionInsertCommand.FirstSectionIds map;
+            if(inserted)
+            {
+                Need(receipt.GeneratedIdentity is not null,"protected generated first-section identity absent");
+                map=adapter.DecodeFirstSectionIds(new SqlWriteGeneratedIds.RequestIdentity(cmd.Intent),receipt.GeneratedIdentity!);
+                Need(resolved.SectionId==map.SectionId&&resolved.PositionIds.SequenceEqual(map.PositionIds),"native first-section terminal receipt differs");
+                Need(allGeneratedSections.Add(map.SectionId)&&map.PositionIds.All(allGeneratedPositions.Add),"Redo reused generated identities");latest=map;
+            }
+            else
+            {
+                // The catalog-only inverse records a normal durable receipt, then
+                // resolves its exact ordered deletion audit (no generated-ID payload).
+                Need(receipt.GeneratedIdentity is null,"catalog-only inverse unexpectedly carries a generated payload");map=resolved;
+                Need(latest is not null&&map.SectionId==latest.SectionId&&map.PositionIds.SequenceEqual(latest.PositionIds),"Undo removed IDs not owned by exact previous receipt");
+            }
+            Need(map.CatalogIds is null&&map.SectionId>0&&map.PositionIds.Count==2&&map.PositionIds.All(id=>id>0)&&map.PositionIds.Distinct().Count()==2,
+                "wrong protected first-section position map");
             Frame(journal,inserted?map:null,inserted?null:map);
             Console.WriteLine($"CATALOG_FIRST_RECEIPT op={cmd.Intent.OperationId:D} inserted={inserted} section={map.SectionId} ids={string.Join(",",map.PositionIds)} exact=true");
         }
@@ -236,5 +267,7 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
         Inverse(true,3);Inverse(false,4);Inverse(true,5);
         Need(ops.Count==4&&allGeneratedSections.Count==2&&allGeneratedPositions.Count==4,"wrong native first-section history");
         Console.WriteLine("CATALOG_FIRST PASS: genuine newly created empty KP, actual multi-select catalog window/qty2, confirmation No at J1, two exact nullable/filled offers, generated first-section+position maps, own Undo/Redo/Undo four receipts.");
+        }
+        finally{AppDomain.CurrentDomain.FirstChanceException-=FirstSectionException;}
     }
 }
