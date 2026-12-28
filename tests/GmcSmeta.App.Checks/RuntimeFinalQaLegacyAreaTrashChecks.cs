@@ -215,9 +215,9 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
                 }
                 return sequence.ToArray();
             }
-            foreach(var (first,second) in new[]{(nativeGroups[0],nativeGroups[1]),(nativeGroups[1],nativeGroups[0])})
+            foreach(var (firstGroup,secondGroup) in new[]{(nativeGroups[0],nativeGroups[1]),(nativeGroups[1],nativeGroups[0])})
             {
-                var expected=Unfold(first,second,id=>id);var remapped=Unfold(first,second,id=>posMap[id]);
+                var expected=Unfold(firstGroup,secondGroup,id=>id);var remapped=Unfold(firstGroup,secondGroup,id=>posMap[id]);
                 Need(expected[0].SequenceEqual(remapped[0])&&expected[1].SequenceEqual(remapped[1]),"actual two-family partial rank proof differs");
             }
             Console.WriteLine($"FINAL_QA_LEGACY_AREA_MIXED_PARTIAL old_section=42959 new_section={systemMap[42959]} old_groups={string.Join(",",nativeGroups)} both_permutations=true");
