@@ -50,7 +50,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         if(completeDisplay is not null || completeDisplayedMembers is not null)
         {
             if(completeDisplay is null || !ReferenceEquals(completeDisplay.Data,data) ||
-                completeDisplayedMembers is null || !completeDisplayedMembers.Order().SequenceEqual(ids))return null;
+                completeDisplayedMembers is null || !ReferenceEquals(completeDisplayedMembers,members) &&
+                !completeDisplayedMembers.Order().SequenceEqual(ids))return null;
         }
         if(completeDisplay is {} published && CostSummaryAmounts.PreparedIndex(published) is {} indexed &&
             CostRowPreview.HasMatchingIndex(indexed.Data.Rows,SqlServerCostSummary.PreviewRowId))
@@ -65,9 +66,11 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
         else
         {
-            // No exact complete projected membership/index: retain the old
-            // independent full Summary display membership proof.
-            displayed=data!.Rows.Where(row=>MaterialsMerge.IdentityKey(row.Name,row.Unit)==key).OrderBy(row=>row.Id).ToArray();
+            // Reuse the full unfiltered price index only for this exact list.
+            // On a cold UI admission keep the streaming selector.
+            var matches=CostViewGroups.SummarySame.Existing(data!.Rows,key) ??
+                data!.Rows.Where(row=>MaterialsMerge.IdentityKey(row.Name,row.Unit)==key);
+            displayed=matches.OrderBy(row=>row.Id).ToArray();
             if(!displayed.Select(row=>row.Id).SequenceEqual(ids))return null;
         }
         var complexSize=0;
@@ -86,15 +89,25 @@ internal sealed partial class SqlEstimateIdentityCommand
         return displayed;
     }
 
-    private static bool SummaryGroupReclassification(SqlEstimateIdentityOriginal original,IReadOnlyList<long> members,string field,string input) =>
-        field=="name" && members.Any(id=>EstimateStatistics.IsWorkName(original.Rows[id].Name.Value as string??"")!=EstimateStatistics.IsWorkName(input.Trim()));
+    private static bool SummaryGroupReclassification(SqlEstimateIdentityOriginal original,IReadOnlyList<long> members,string field,string input)
+    {
+        if(field!="name")return false;
+        var work=EstimateStatistics.IsWorkName(input.Trim());
+        return members.Any(id=>EstimateStatistics.IsWorkName(original.Rows[id].Name.Value as string??"")!=work);
+    }
+
+    // A selector by ID is separate from the full name/unit proof. Preserve
+    // duplicates and source order even for inconsistent opening snapshots.
+    private static IEnumerable<CostSummaryRow> SummaryGroupCandidates(CostSummaryData data,HashSet<long> ids) =>
+        CostRowPreview.IndexedCandidatesOrAll(data.Rows,ids,SqlServerCostSummary.PreviewRowId)
+            .Where(row=>ids.Contains(row.Id));
 
     internal static bool RequiresSummaryGroupNativeProof(SqlEstimateIdentityOriginal original,CostSummaryData data,
         IReadOnlyList<long> members,string field,string input,SqlLinkedFinancialGraph.Snapshot? shownGraph=null)
     {
         var ids=members.ToHashSet();
         return HasSummaryGroupStageScope(original,shownGraph,ids) || HasSummaryGroupDraftLines(shownGraph,ids) || original.Owner.CompanyId is >0 || SummaryGroupReclassification(original,members,field,input) ||
-            data.Rows.Any(row=>ids.Contains(row.Id) && ComplexSummaryGroupMember(original,row,field,input));
+            SummaryGroupCandidates(data,ids).Any(row=>ComplexSummaryGroupMember(original,row,field,input));
     }
 
     // Same typed command and history, with the current singleton family proof
@@ -110,18 +123,19 @@ internal sealed partial class SqlEstimateIdentityCommand
                 !CostSummaryOrigin.Matches(data,conn,checked((int)original.Owner.ContractId)) ||
                 !SupportsSummaryGroupText(original,data,members,name,unit,field))throw InvalidSummaryGroup();
             var ids=members.ToHashSet();var families=new Dictionary<long,ExcelReplacementFamily>();var size=0;
+            var selectedRows=SummaryGroupCandidates(data,ids);
             SummaryGroupDraftWitness? draft=null;
             var linked=HasSummaryGroupStageScope(original,shownGraph,ids);
             if(linked || HasSummaryGroupDraftLines(shownGraph,ids))
             {
                 if(shownGraph is not {HasCompleteNativeSnapshot:true} || shownGraph.OwnerId!=original.Owner.ContractId ||
-                    SummaryGroupReclassification(original,members,field,input) || data.Rows.Any(row=>ids.Contains(row.Id) &&
+                    SummaryGroupReclassification(original,members,field,input) || selectedRows.Any(row=>
                         (row.NativeProcurementId is not null || row.Supplier.Length!=0 || ComplexSummaryGroupMember(original,row,field,input))))throw InvalidSummaryGroup();
                 draft=ReadSummaryGroupDraftWitness(conn,tx,original.Owner.ContractId,members,ct,linked?original:null);
                 if((draft.Lines.Length!=0 || HasSummaryGroupDraftLines(shownGraph,ids)) && !MatchesSummaryGroupDraftGraph(shownGraph,ids,draft.Lines) ||
                     linked && !MatchesSummaryGroupStageGraph(original,shownGraph,ids,draft.Links))throw InvalidSummaryGroup();
             }
-            foreach(var row in data.Rows.Where(row=>ids.Contains(row.Id) && ComplexSummaryGroupMember(original,row,field,input)))
+            foreach(var row in selectedRows.Where(row=>ComplexSummaryGroupMember(original,row,field,input)))
             {
                 if(SummaryGroupFamily(original,data,row,field) is not {} children || (size+=1+children.Length)>MaxProvenFamilyComponents ||
                     !MatchesCostTabFamily(original,data,row.Id,field,children,out var plans,out var facts,out var rootFact,summaryGroup:true))

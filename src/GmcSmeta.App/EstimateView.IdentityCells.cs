@@ -35,7 +35,7 @@ public partial class EstimateView
                 _serverConflict, independent ? 0 : Volatile.Read(ref _pendingWrites))) return false;
         var ids = row.IsGroup ? row.GroupMemberIds : new[] { (long)row.Id };
         return ids.Count is >= 1 and <= EstimateDragPlan.MaxPositions && ids.All(id => original.Supports(id, field)) &&
-            (!row.IsGroup || field is ("name" or "unit") && original.Group(row.GroupKey).SequenceEqual(ids.Order()));
+            (!row.IsGroup || field is ("name" or "unit") && original.MatchesEstimateGroup(row.GroupKey,ids));
     }
 
     // Called after CanEditIdentityCell proved the complete original group.

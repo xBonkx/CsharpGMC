@@ -39,6 +39,10 @@ public sealed class ScopedSummaryPriceFeedbackSourceTests
         // dependent money still belongs to the exact admitted native frame.
         Assert.Contains("!ScopedSummaryInlineAdmissionCurrent(edit)",tentativeRate);
         Assert.Contains("if(problem is not null)return null;",tentativeRate);
+        Assert.Contains("_summaryGroupNative.TryGetValue(originals,out var proof)",tentativeRate);
+        Assert.Contains("ReferenceEquals(proof.Data,edit.Data) && proof.Contract==edit.Contract",tentativeRate);
+        Assert.Contains("proof.Epoch==edit.Cursor.ProtocolEpoch && proof.Field==field",tentativeRate);
+        Assert.Contains("edit.MemberIds.AsSpan().SequenceEqual(proof.Members)",tentativeRate);
         Assert.Contains("edit.MemberIds.All(id=>originals.Numbers.TryGetValue((id,field),out var native)",tentativeRate);
         Assert.Contains("native.Identity.ProtocolEpoch==edit.Cursor.ProtocolEpoch && native.ContractId==edit.Contract",tentativeRate);
         Assert.Contains("edit.IsComplexGroup ? planning || materialGroup ? row.BeginSalePricePreview(text,edit.Field) : null",tentativeRate);

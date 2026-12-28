@@ -442,11 +442,22 @@ internal sealed class SqlEstimateIdentityOriginal
     private IReadOnlyDictionary<TKey,long[]> BuildGroups<TKey>(Func<Row,TKey> key,IEqualityComparer<TKey>? comparer=null) where TKey:notnull =>
         Rows.Values.Where(r=>r.Parent is null && r.Outside!=true).GroupBy(key,comparer)
             .ToDictionary(g=>g.Key,g=>g.Select(r=>r.Id).Order().ToArray(),comparer);
-    internal long[] Group(string key)
+    private long[] GroupMembers(string key)
     {
         var groups=LazyInitializer.EnsureInitialized(ref sameGroups,()=>BuildGroups(r=>EstimateGroups.Key(r.Name.Value as string,r.Unit.Value as string),StringComparer.Ordinal));
-        return groups.TryGetValue(key,out var members)?members.ToArray():[];
+        return groups.TryGetValue(key,out var members)?members:[];
     }
+    internal long[] Group(string key) => GroupMembers(key).ToArray();
+
+    internal bool MatchesEstimateGroup(string key,IReadOnlyList<long> ids)
+    {
+        var expected=GroupMembers(key);
+        if(expected.Length!=ids.Count)return false;
+        // The native index is already sorted. A different display order
+        // still needs the original exact comparison, including duplicates.
+        return expected.SequenceEqual(ids) || expected.SequenceEqual(ids.Order());
+    }
+
     internal long[] SummaryGroup((string Name,string Unit) key)
     {
         var groups=LazyInitializer.EnsureInitialized(ref costSameGroups,()=>BuildGroups(r=>MaterialsMerge.IdentityKey(r.Name.Value as string,r.Unit.Value as string)));

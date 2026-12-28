@@ -57,11 +57,17 @@ public partial class EstimateView
         // Only the entered rate while its immutable native group is prepared.
         // Leave sibling previews alone; a replacement or rejection consumes
         // this exact field token, never money or another group's input.
-        bool materialGroup=!planning && (edit.Mode=="same" && row.Kind=="pos" ||
+        bool materialGroup=edit.IsComplexGroup && !planning && (edit.Mode=="same" && row.Kind=="pos" ||
             edit.Mode=="kp" && row.Kind=="system" && row.SystemId>0) &&
             edit.NumericOriginals is {} originals && ScopedSummaryNumericField(edit.Field) is {} field &&
-            edit.MemberIds.All(id=>originals.Numbers.TryGetValue((id,field),out var native) &&
-                native.Identity.ProtocolEpoch==edit.Cursor.ProtocolEpoch && native.ContractId==edit.Contract);
+            // Admission already checked every native cell. Compare the private
+            // copy after reentrant callbacks, never trust the live array alone.
+            (_summaryGroupNative.TryGetValue(originals,out var proof) &&
+                ReferenceEquals(proof.Data,edit.Data) && proof.Contract==edit.Contract &&
+                proof.Epoch==edit.Cursor.ProtocolEpoch && proof.Field==field &&
+                proof.Key==SummaryGroupKey(row,edit.Mode) && edit.MemberIds.AsSpan().SequenceEqual(proof.Members) ||
+             edit.MemberIds.All(id=>originals.Numbers.TryGetValue((id,field),out var native) &&
+                native.Identity.ProtocolEpoch==edit.Cursor.ProtocolEpoch && native.ContractId==edit.Contract));
         return edit.IsComplexGroup ? planning || materialGroup ? row.BeginSalePricePreview(text,edit.Field) : null :
             BeginSummaryDisplay(edit,edit.Field,text);
     }

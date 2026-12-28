@@ -864,7 +864,12 @@ public sealed class SqlEstimateIdentityTests
         var session=Guid.NewGuid();
         SqlEstimateIdentityCommand Make(SqlEstimateIdentityOriginal source,CostSummaryData shown,long[] ids,string proposed) =>
             SqlEstimateIdentityCommand.CreateSummaryGroupText(source,shown,ids,"Елка","м²",field,proposed,Guid.NewGuid(),session);
-        Assert.Equal(new long[] {1,2,3},original.Group(EstimateGroups.Key("Елка","м²")));
+        var estimateKey=EstimateGroups.Key("Елка","м²");
+        Assert.Equal(new long[] {1,2,3},original.Group(estimateKey));
+        Assert.True(original.MatchesEstimateGroup(estimateKey,[1,2,3]));
+        Assert.True(original.MatchesEstimateGroup(estimateKey,[3,1,2]));
+        Assert.False(original.MatchesEstimateGroup(estimateKey,[1,1,3]));
+        Assert.False(original.MatchesEstimateGroup(estimateKey,[1,2]));
         var command=Make(original,data,[2,1],input);
         Assert.True(command.IsSummaryGroupText);
         var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
@@ -1028,7 +1033,8 @@ public sealed class SqlEstimateIdentityTests
         var group=ui[ui.IndexOf("private SqlEstimateIdentityOriginal? SummaryGroupIdentity",StringComparison.Ordinal)..
             ui.IndexOf("// Linked company text",StringComparison.Ordinal)];
         Assert.DoesNotContain("!ScopedSummaryUnfiltered",group);
-        Assert.Contains("SupportsSummaryGroupText(native,_costSummaryData,row.MemberIds,row.Name,row.Unit,field)",group);
+        Assert.Contains("SupportsSummaryGroupText(native,_costSummaryData,row.MemberIds,row.Name,row.Unit,field,",group);
+        Assert.Contains("groupSource?.Display,groupSource is null?null:row.MemberIds",group);
         Assert.Contains("cursor.Version != owner.Version",group);
         Assert.Contains("SqlEstimateIdentityCommand.CreateSummaryGroupText(original",ui);
         Assert.Contains("ownerBeforeAdmission: () => Current() && ScopedIdentityHandoffReady()",ui);
