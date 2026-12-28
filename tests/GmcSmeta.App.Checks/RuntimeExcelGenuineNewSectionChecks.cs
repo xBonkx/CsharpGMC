@@ -214,9 +214,15 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                     {
                         var e=newRows[i];long pid=pids[i];SqlWriteValue V(string f)=>actual[("p",pid,f)];string raw=(string)V("extra_json").Value!;var json=JsonNode.Parse(raw)!;
                         long? parent=e.ParentOrdinal==0?null:pids[e.ParentOrdinal-1];
-                        Need(V("system_id").MatchesNative(sy)&&V("parent_id").MatchesNative(parent)&&V("catalog_item_id").MatchesNative(e.KnownCatalog??catalogId)&&V("source_row").MatchesNative((long)e.SourceRow)&&
+                        Need(V("system_id").MatchesNative(sy)&&V("parent_id").MatchesNative(parent)&&V("stage_src").Value is null&&V("order").MatchesNative(i)&&V("catalog_item_id").MatchesNative(e.KnownCatalog??catalogId)&&V("source_row").MatchesNative((long)e.SourceRow)&&
                             V("name").MatchesNative(e.Name)&&V("unit").MatchesNative(e.Unit)&&V("qty").MatchesNative((double)e.Qty)&&V("price").MatchesNative((double)e.Sale)&&V("purchase_price").MatchesNative((double)e.Purchase)&&V("note").MatchesNative(e.Note)&&ExcelSourceIdentity.Valid(raw)&&ExcelSourceIdentity.FirstName(raw)==e.Name&&json["excel_imported_qty"]?.GetValue<string>()==e.Qty.ToString(System.Globalization.CultureInfo.InvariantCulture)&&
-                            new[]{"qa_proc","qa_links","qa_acts","qa_movements","qa_shipments"}.All(f=>V(f).MatchesNative(0L)),"native generated key/row/provenance/relationship differs: "+e.SourceRow);
+                            new[]{"qa_proc","qa_acts","qa_movements","qa_shipments"}.All(f=>V(f).MatchesNative(0L)),"native generated row/provenance/stock differs: "+e.SourceRow);
+                        // The native aggregate qa_links counts direct children OR stage-source references.
+                        // Every own child's parent_id and null stage_src are proved above. Thus precisely
+                        // the expected own child count also proves no additional incoming reference.
+                        Need(V("qa_links").MatchesNative(newRows.LongCount(child=>child.ParentOrdinal==i+1)),"unexpected incoming link count: "+e.SourceRow);
+                        var shown=Shown().PositionsInOrder.Single(p=>p.Id==pid);
+                        Need(shown.SystemId==sy&&shown.ParentPositionId==parent&&shown.Qty==e.Qty&&shown.Price==e.Sale&&shown.PurchasePrice==e.Purchase&&shown.Note==e.Note,"visible generated physical row differs: "+e.SourceRow);
                     }
                 }
                 else Need(extra.Length==0,"own Undo left generated section or row");
