@@ -145,6 +145,7 @@ public partial class EstimateView
                 if(generation!=_cellMoneyGeneration)return true;
                 if(!RootSaleOwner(projection.Source))return false;
                 row.SetEditAmountPreview(false,amount);
+                QueueEstimateWidthCheck(row);
             }
             if(generation!=_cellMoneyGeneration)return true;
             if(!RootSaleOwner(projection.Source))return false;
@@ -159,7 +160,8 @@ public partial class EstimateView
             RetainAcceptedCellMoney(projection.Document);
         using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"root_sale_footer_paint"))
             PublishCellMoneyTotals(projection.Document,preserveEditor:true,preserveLayout:_ordinaryRootSaleBasis is not null ||
-                _rootSaleBurst?.LinkedQuantities is not null || _rootSaleBurst?.LinkedPriceSeries?.RootOnlyPrice==true);
+                _rootSaleBurst?.FinancialRootBasis is not null || _rootSaleBurst?.LinkedQuantities is not null ||
+                _rootSaleBurst?.LinkedPriceSeries?.RootOnlyPrice==true);
         if(generation==_cellMoneyGeneration&&RootSaleOwner(projection.Source))
             _rootSalePublished=projection.Applied;
         else if(_cellMoneyPreviewActive)

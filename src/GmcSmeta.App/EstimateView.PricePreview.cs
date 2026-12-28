@@ -129,7 +129,7 @@ public partial class EstimateView
 
     private Action<PendingCellOutcome>? BeginScopedPricePreview(EditableEstimateRow row, string field, string input,
         decimal? preparedPrice = null, decimal? groupAmount = null, SqlWriteChange? nativeChange=null, OrdinarySaleForecast? ordinarySale=null,
-        Action<PendingCellDisplay.Edit>? capturePriceEdit=null,(IReadOnlyList<long> Members,Func<bool> Current)? groupFifo=null)
+        Action<PendingCellDisplay.Edit>? capturePriceEdit=null,(IReadOnlyList<long> Members,Func<bool> Current)? groupFifo=null,bool legacyAreaSale=false)
     {
         using var overlayTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_scoped_row_overlay");
         bool RowCurrent() => row.IsGroup ? EstimateGrid.Items.Contains(row) : _rows.Contains(row);
@@ -165,8 +165,9 @@ public partial class EstimateView
             if(groupFifo is null)_scopedGroupPricePreview = row;
         }
         // The SQL writer uses FLOAT; project the same native round trip as
-        // the reader only for an ordinary root with independent quantities.
-        decimal? native = !row.IsGroup && !row.IsAreaSummary
+        // the reader for ordinary roots or the exact legacy m² sale proof.
+        // That one display never changes the derived quantity or admits a writer.
+        decimal? native = !row.IsGroup && (!row.IsAreaSummary || legacyAreaSale && field=="price" && nativeChange is not null)
             ? nativeChange is not null ? value ?? 0m : preparedPrice ?? (value.HasValue ? Money.FromDouble((double)value.Value) : null)
             : null;
         var text = field == "qty" ? EstimateVisualPolicy.Quantity(preparedPrice ?? value ?? 0m) :

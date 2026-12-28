@@ -311,9 +311,9 @@ public partial class EstimateView
         if(!e.Cancel && CaptureEstimateGroupFifoOpening(row,e.Column,field)==false)e.Cancel=true;
     }
 
-    private bool CanEditEstimateCell(EditableEstimateRow row, string? field)
+    private bool CanEditEstimateCell(EditableEstimateRow row, string? field,GroupFifoEditorOwner? groupFifo=null)
     {
-        if (_scopedReadNonce is not null) return CanEditScopedCell(row, field);
+        if (_scopedReadNonce is not null) return CanEditScopedCell(row, field,groupFifo);
         if (!ActiveEstimateWriter() || _visibleEstimateMode != "estimate" ||
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : _rows.Contains(row)) ||
             _cellSaveQueue.Blocked || _saveError is not null)
@@ -631,7 +631,7 @@ public partial class EstimateView
         }
         bool admitted;
         using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_commit_admission"))
-            admitted=CanEditEstimateCell(row,field);
+            admitted=CanEditEstimateCell(row,field,formulaCommit?.GroupFifo);
         if (!admitted)
         {
             e.Cancel = true;

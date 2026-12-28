@@ -22,10 +22,13 @@ public partial class EstimateView
     private (DataGridColumn Column, string Header)[] _estimateMeasuredColumns = [];
     private Dictionary<DataGridColumn, double>? _estimateMinimums;
     private GridDisplayWidthMeasure? _estimateWidthMeasure;
+    private readonly HashSet<EditableEstimateRow> _estimateWidthDirtyRows = new();
+    private object? _estimateWidthDirtySource, _estimateWidthDirtyModels;
+    private bool _estimateWidthDirtyQueued, _estimateFitAfterEdit;
     // Existing direct invalidators (new rows, stages, delete and manual reset)
     // discard both the fitted minima and the bounded exact-string shapes.
-    // A successful ordinary cell edit still recomputes every current minimum,
-    // but need not reshape unchanged strings against the same font/source.
+    // Ordinary edits only grow the minima for affected displayed rows under
+    // the same font/source. True layout changes still discard the cache.
     private Dictionary<DataGridColumn, double>? _estimateMeasuredMinimums
     {
         get => _estimateMinimums;
@@ -56,7 +59,10 @@ public partial class EstimateView
         });
         EstimateGrid.CellEditEnding += (_, e) =>
         {
-            if (e.EditAction == DataGridEditAction.Commit && !e.Cancel) InvalidateEstimateMeasurementsAfterCellCommit();
+            if (e.EditAction != DataGridEditAction.Commit || e.Cancel || e.Row.Item is not EditableEstimateRow row) return;
+            if (row.IsGroup || row.IsTypeHeader || row.IsAreaSummary || row.IsVirtual || _inlineStageColumns.Contains(e.Column))
+                InvalidateEstimateMeasurementsAfterCellCommit();
+            else QueueEstimateWidthCheck(row);
         };
         EstimateGrid.SizeChanged += (_, e) => { if (e.WidthChanged) RequestEstimateColumnFit(); };
         EstimateGrid.IsVisibleChanged += (_, _) => RequestEstimateColumnFit();
@@ -86,7 +92,7 @@ public partial class EstimateView
             if (!_uiSettingsReady || _uiSettings.ColumnWidths.Count > 0 ||
                 !EstimateGrid.IsLoaded || !EstimateGrid.IsVisible || _estimateHeaderResizeActive ||
                 _estimateFitQueued) return;
-            if (!EstimateMeasurementsCurrent() && !HasActiveEstimateEdit()) RequestEstimateColumnFit();
+            if ((_estimateFitAfterEdit || !EstimateMeasurementsCurrent()) && !HasActiveEstimateEdit()) RequestEstimateColumnFit();
         };
         EstimateGrid.Unloaded += (_, _) =>
         {
@@ -94,6 +100,9 @@ public partial class EstimateView
             _estimateHeaderResizeActive = false;
             _estimateResizeStart = null;
             _estimateWidthMeasure = null;
+            _estimateWidthDirtyRows.Clear();
+            _estimateWidthDirtySource = _estimateWidthDirtyModels = null;
+            _estimateFitAfterEdit = false;
         };
         RequestEstimateColumnFit();
     }
@@ -126,10 +135,58 @@ public partial class EstimateView
         // Unlike a new/reset projection, the same font and exact row source
         // may reuse raw text widths. Do not retain obsolete fitted minima.
         _estimateMinimums = null;
-        RequestEstimateColumnFit();
+        RequestEstimateColumnFit(DispatcherPriority.Background);
     }
 
-    private void RequestEstimateColumnFit()
+    // The Materials grid does not refit its entire viewport on every edit.
+    // KP retains its fitted widths too, and only grows a minimum when an
+    // affected visible value really needs extra room. This runs below Input.
+    private void QueueEstimateWidthCheck(EditableEstimateRow row)
+    {
+        if (!_uiSettingsReady || _uiSettings.ColumnWidths.Count > 0 || !EstimateGrid.IsVisible) return;
+        if (!ReferenceEquals(_estimateWidthDirtySource, EstimateGrid.ItemsSource) ||
+            !ReferenceEquals(_estimateWidthDirtyModels, _rows))
+        {
+            _estimateWidthDirtyRows.Clear();
+            _estimateWidthDirtySource = EstimateGrid.ItemsSource;
+            _estimateWidthDirtyModels = _rows;
+        }
+        _estimateWidthDirtyRows.Add(row);
+        if (_estimateWidthDirtyQueued) return;
+        _estimateWidthDirtyQueued = true;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _estimateWidthDirtyQueued = false;
+            var dirty = _estimateWidthDirtyRows.ToArray();
+            _estimateWidthDirtyRows.Clear();
+            if (_detached || _uiSettings.ColumnWidths.Count > 0 || !EstimateGrid.IsVisible ||
+                !ReferenceEquals(_estimateWidthDirtySource, EstimateGrid.ItemsSource) ||
+                !ReferenceEquals(_estimateWidthDirtyModels, _rows)) return;
+            if (!EstimateMeasurementsCurrent() || _estimateWidthMeasure is not {} measure ||
+                _estimateMeasuredMinimums is not {} minima)
+            {
+                RequestEstimateColumnFit();
+                return;
+            }
+            var index = CurrentMoneyRowIndex;
+            var mounted = dirty.Where(r => index is null ? _rows.Contains(r) :
+                (r.IsSystem ? ReferenceEquals(index.FindSection(r.Source.SystemId), r) :
+                    ReferenceEquals(index.MountedPosition(r.Id), r) || _rows.Contains(r))).ToArray();
+            if (mounted.Length == 0) return;
+            var visible = _defaultEstimateColumns.Concat(_inlineStageColumns)
+                .Where(c => c.Visibility == Visibility.Visible).ToArray();
+            var widths = MeasureEstimateColumns(visible, mounted, measure: measure, timingPhase: "kp_viewport_measure_dirty_rows");
+            foreach (var (column, width) in widths)
+            {
+                if (!minima.TryGetValue(column, out var previous) || width <= previous) continue;
+                minima[column] = width;
+                if (width > column.ActualWidth + .1) _estimateFitAfterEdit = true;
+            }
+            if (_estimateFitAfterEdit && !HasActiveEstimateEdit()) RequestEstimateColumnFit();
+        }), DispatcherPriority.Background);
+    }
+
+    private void RequestEstimateColumnFit(DispatcherPriority priority = DispatcherPriority.Loaded)
     {
         if (!_uiSettingsReady || EstimateGrid is null || !EstimateGrid.IsVisible ||
             _estimateFitQueued || _estimateHeaderResizeActive) return;
@@ -139,7 +196,7 @@ public partial class EstimateView
             _estimateFitQueued = false;
             if (EstimateGrid.IsLoaded && EstimateGrid.IsVisible && !_estimateHeaderResizeActive)
                 FitEstimateColumns();
-        }), DispatcherPriority.Loaded);
+        }), priority);
     }
 
     private (FontFamily Family, double Size, FontStyle Style, FontStretch Stretch, double Dpi, double Pixels) EstimateMeasurementFont()
@@ -198,9 +255,10 @@ public partial class EstimateView
     }
 
     private Dictionary<DataGridColumn, double> MeasureEstimateColumns(DataGridColumn[] visible,
-        IEnumerable<EditableEstimateRow> rows, string? basisHeader = null, GridDisplayWidthMeasure? measure = null)
+        IEnumerable<EditableEstimateRow> rows, string? basisHeader = null, GridDisplayWidthMeasure? measure = null,
+        string timingPhase = "kp_viewport_measure_columns")
     {
-        using var timing = GridEditInteraction.MeasureInputPhase(EstimateGrid, "kp_viewport_measure_columns");
+        using var timing = GridEditInteraction.MeasureInputPhase(EstimateGrid, timingPhase);
         // Opening/other one-off measurement retains its independent pass.
         measure ??= new GridDisplayWidthMeasure(EstimateGrid);
         var widths = visible.ToDictionary(c => c, c => measure.Header(
@@ -223,9 +281,9 @@ public partial class EstimateView
                 {
                     value = column.SortMemberPath switch
                     {
-                    "number" => row.DisplayNum, "unit" => row.Unit, "qty" => row.QtyText,
-                    "price" => row.DisplayPriceText, "sum" => row.DisplayAmountText,
-                    "purchase" => row.PurchaseText, "work" => row.WorkDisplayText,
+                    "number" => row.DisplayNum, "unit" => row.Unit, "qty" => row.PreviewQtyText,
+                    "price" => row.PreviewPriceText, "sum" => row.DisplayAmountText,
+                    "purchase" => row.PreviewPurchaseText, "work" => row.PreviewWorkText,
                     "workTotal" => row.DisplayWorkAmountText, "areaUnit" => row.AreaUnitDisplay,
                         "areaTotal" => row.AreaTotalDisplay, _ => ""
                     };
@@ -264,6 +322,7 @@ public partial class EstimateView
         if (HasActiveEstimateEdit()) return;
         var measured = manual ? null : EstimateMeasuredMinimums();
         if (!manual && measured is null) return;
+        _estimateFitAfterEdit = false;
         if (!manual)
             foreach (var column in _inlineStageColumns.Where(c => c.Visibility == Visibility.Visible &&
                 !_inlineStageManualWidths.ContainsKey(_inlineStageIds[c])))

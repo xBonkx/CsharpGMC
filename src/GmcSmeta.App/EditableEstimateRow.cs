@@ -82,6 +82,13 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     // structural fields, amounts and area metadata.
     internal bool TryReuseAuthoritative(EstimateRow row,OrdinarySaleEvidence? ordinarySale=null,PendingCellDisplay.Edit? retainedPrice=null)
     {
+        // An addressed authoritative read retains the same immutable source
+        // for untouched rows. Do not recalculate their display amounts or
+        // walk their preview slots again when there is nothing to reconcile.
+        if (!IsVirtual && ReferenceEquals(Source,row) && retainedPrice is null &&
+            _ordinarySaleDisplay is null && ordinarySale is null && UneditedRootMoney &&
+            _manualAreaPreview?.Current is null && _colorPreview?.Current is null &&
+            _name==row.Name && _unit==row.Unit && _note==row.Note && _basis==row.Basis) return true;
         if (IsVirtual || IsAmountPending || Source != row || !Source.SameNativeSaleInputs(row) ||
             retainedPrice is not null&&!OwnsPendingPriceEdit(retainedPrice)) return false;
         // Reuse the visual container, not the previous authoritative snapshot.
@@ -620,6 +627,9 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     private decimal OptimisticAmount()
     {
+        // Unlike an admitted preview, an uncertain full-graph m² save
+        // cannot supply a derived amount. Keep the last authoritative sum.
+        if(IsAreaSummary && _pricePreview is {Current:{Number:not null},HasForecast:false})return Source.Amount;
         var pendingQty = PendingNumber("qty");
         var pendingPrice = PendingNumber("price");
         var preview = pendingQty.HasValue || pendingPrice.HasValue;

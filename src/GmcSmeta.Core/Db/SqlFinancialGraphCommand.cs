@@ -438,7 +438,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             Exact("system_id",SqlWriteValue.From(root.System))&&Exact("name",root.Name)&&Exact("unit",root.Unit);
     }
 
-    private static bool IsLegacyAreaSummary(string? metadata)
+    internal static bool IsLegacyAreaSummary(string? metadata)
     {
         if(string.IsNullOrWhiteSpace(metadata))return false;
         try

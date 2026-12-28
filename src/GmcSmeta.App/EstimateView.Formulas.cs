@@ -23,6 +23,8 @@ public partial class EstimateView
     {
         internal ScopedFinancialBasis? CompanyBasis {get;init;}
         internal ScopedCells? CompanyOriginals {get;init;}
+        internal EstimateRow[]? CompanySources {get;init;}
+        internal decimal? CompanyAmount {get;init;}
     }
     private GroupFifoEditorOwner? _estimateGroupFifoOpening;
     // Keep only the bounded logical originals accepted when this editor opened.
@@ -88,7 +90,9 @@ public partial class EstimateView
         original = default;
         if(pinnedGroup?.CompanyOriginals is {} company)
         {
-            if(!EstimateGroupFifoOwnerCurrent(pinnedGroup) || company.Numbers.GetValueOrDefault((id,field)) is not {} native)return false;
+            // Opening/Enter verify the whole immutable owner once, before this
+            // loop. Rechecking its N-member selector per member is quadratic.
+            if(company.Numbers.GetValueOrDefault((id,field)) is not {} native)return false;
             original=new(native,native.Value,native.FormulaEvidence);
             return true;
         }
@@ -148,17 +152,17 @@ public partial class EstimateView
 
     private bool? CaptureEstimateGroupFifoOpening(EditableEstimateRow row,DataGridColumn column,string? field)
     {
-        if(field is null || !EstimateGroupFifoEditorReady(row,field))return null;
+        if(field is null)return null;
+        var company=_doc.CompanyId is not null?CompanyEstimateGroupNative(row,field):null;
+        if(_doc.CompanyId is not null ? company is null : !EstimateGroupFifoEditorReady(row,field))return null;
         if(_estimate is not {} document || _doc.CompanyId is null && _scopedCells is null || _scopedEstimateIdentity is not {} identity ||
             _scopedCursor is not {} cursor || _scopedReadNonce is not {} nonce)return false;
         var owner=new GroupFifoEditorOwner(row,column,field,row.IsGroup?row.GroupMemberIds.ToArray():[(long)row.Id],document,_scopedCells,identity,
             EstimateGrid.ItemsSource,EstimateGroupFifoKey(row),_scopedEstimateVisit,cursor,nonce,_sqlConnectionString,_scopedSession,
             EstimateGridRowUpdates.PublicationVersionFor(EstimateGrid));
-        if(_doc.CompanyId is not null)
-        {
-            if(CompanyEstimateGroupNative(row,field) is not {} company)return false;
-            owner=owner with {CompanyBasis=company.Financial,CompanyOriginals=company.Numbers};
-        }
+        if(company is {} native)
+            owner=owner with {CompanyBasis=native.Financial,CompanyOriginals=native.Numbers,
+                CompanySources=native.Sources,CompanyAmount=native.Amount};
         if(!EstimateGroupFifoOwnerCurrent(owner))return false;
         _estimateGroupFifoOpening=owner;
         return true;
@@ -201,7 +205,7 @@ public partial class EstimateView
         if (_formulaWasScoped)
         {
             if (_scopedReadNonce is not { } nonce || _scopedCursor is not { IsPartial: false } cursor ||
-                field is null || !CanEditScopedCell(row, field)) return;
+                field is null || !CanEditScopedCell(row, field,groupFifo)) return;
             if((groupFifo is not null || EstimateGroupFifoEditorReady(row,field)) &&
                 (groupFifo is null || !ReferenceEquals(groupFifo.Row,row) || !ReferenceEquals(groupFifo.Column,e.Column) ||
                     !EstimateGroupFifoOwnerCurrent(groupFifo)))return;
@@ -224,7 +228,7 @@ public partial class EstimateView
                 ReferenceEquals(cursor, _scopedCursor) &&
                 ReferenceEquals(financial, EstimateFormulaFinancialBasis(ids,field)) &&
                 ReferenceEquals(row, e.Row.Item) &&
-                ReferenceEquals(editor, GridEditInteraction.FindTextEditor(e.EditingElement)) && CanEditScopedCell(row, field);
+                ReferenceEquals(editor, GridEditInteraction.FindTextEditor(e.EditingElement)) && CanEditScopedCell(row, field,groupFifo);
             // Typed activation already contains the user's replacement input.
             // Otherwise a single cell starts from native formula/NULL/FLOAT evidence.
             var preserveUntouched = e.EditingEventArgs is not TextCompositionEventArgs;
@@ -514,7 +518,7 @@ public partial class EstimateView
                 !ReferenceEquals(pinned.Editor, GridEditInteraction.FindTextEditor(e.EditingElement)) ||
                 pinned.Nonce != _scopedReadNonce || pinned.Connection != _sqlConnectionString ||
                 pinned.Contract != _contractId || pinned.Session != _scopedSession ||
-                !ReferenceEquals(pinned.Cursor, _scopedCursor) || !CanEditScopedCell(pinned.Row, field) ||
+                !ReferenceEquals(pinned.Cursor, _scopedCursor) || !CanEditScopedCell(pinned.Row, field,pinned.GroupFifo) ||
                 pinned.GroupFifo is not null && !EstimateGroupFifoOriginalCurrent(pinned) ||
                 !(pinned.Row.IsGroup ? pinned.Row.GroupMemberIds.SequenceEqual(pinned.Ids) :
                     pinned.Ids.Length == 1 && pinned.Ids[0] == pinned.Row.Id) ||

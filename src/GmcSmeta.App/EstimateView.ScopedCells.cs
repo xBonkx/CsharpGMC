@@ -2919,11 +2919,15 @@ public partial class EstimateView
         return new(notes, numbers, additionalText);
     }
 
-    private bool CanEditScopedCell(EditableEstimateRow row, string? field)
+    private bool CanEditScopedCell(EditableEstimateRow row, string? field,GroupFifoEditorOwner? groupFifo=null)
     {
         if (DeferredFinancialPending) return false;
-        if(_scopedCellBurst?.GroupLane is {Mode:"estimate"})return EstimateGroupFifoEditorReady(row,field);
-        if((row.IsGroup || row.DisplayIndentLevel==1) && EstimateGroupFifoEditorReady(row,field))return true;
+        // A pinned company editor cannot fall into a different graph route
+        // merely because its captured group has lost admission.
+        if(groupFifo is {CompanyBasis:not null} && ReferenceEquals(groupFifo.Row,row) && groupFifo.Field==field)
+            return EstimateGroupFifoEditorReady(row,field,pinnedGroup:groupFifo);
+        if(_scopedCellBurst?.GroupLane is {Mode:"estimate"})return EstimateGroupFifoEditorReady(row,field,pinnedGroup:groupFifo);
+        if((row.IsGroup || row.DisplayIndentLevel==1) && EstimateGroupFifoEditorReady(row,field,pinnedGroup:groupFifo))return true;
         if (_scopedCellBurst is {CrossNotesJoined:true} joined && CrossTabNoteEditor(joined,row,row.Id,field,"estimate") is null) return false;
         if (_scopedCellBurst?.PurchasePair?.Projection?.MemberQuantity is not null) return false;
         if (_scopedCellBurst is {} areaPrefix && HasManualAreaPrefix(areaPrefix) &&
@@ -3101,7 +3105,7 @@ public partial class EstimateView
         Func<bool>? financialEditorCurrent=null,Action? directEditorAccepted=null)
     {
         using var routeTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_submit_route_probe");
-        if (!CanEditScopedCell(row, field) || _scopedReadNonce is not { } nonce) return false;
+        if (!CanEditScopedCell(row, field,_scopedFormulaEdit?.GroupFifo) || _scopedReadNonce is not { } nonce) return false;
         if(row.IsGroup && _doc.CompanyId is >0 && field is ("price" or "purchase_price"))
         {
             if(EstimateEditorPolicy.IsMixedPricePlaceholder(true,field,input))return true;

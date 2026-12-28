@@ -643,7 +643,7 @@ public partial class EstimateView
     // Native company group-only operands stay private to the editor and its
     // real reservation. Do not publish them into the scalar KP map or infer
     // a vacant procurement from a displayed zero/fact.
-    private (ScopedFinancialBasis Financial,ScopedCells Numbers)? CompanyEstimateGroupNative(
+    private (ScopedFinancialBasis Financial,SqlEstimateIdentityOriginal Identity)? CompanyEstimateGroupContext(
         EditableEstimateRow row,string? field,bool readingOwn=false)
     {
         if(field is not ("price" or "purchase_price") || _doc.CompanyId is not >0 ||
@@ -654,7 +654,7 @@ public partial class EstimateView
             !ReferenceEquals(_scopedIdentityCursor,floor) || _scopedEstimateFinancial is not {} financial ||
             !FinancialBasisCurrent(financial,floor) || financial.Original.Identity!=identity.Owner ||
             !SqlNoteWriteBaseline.IsIndependentNumericOwner(identity.Owner) || identity.Owner.CompanyId!=_doc.CompanyId ||
-            financial.Original.FixtureNonce!=_scopedReadNonce || financial.FinancialRoots is not {} roots ||
+            financial.Original.FixtureNonce!=_scopedReadNonce || financial.FinancialRoots is null ||
             _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind)!=true ||
             row is not {IsGroup:true,IsAreaSummary:false,OutOfKp:false} ||
             row.GroupMemberIds.Count is <2 or >CompanyEstimateGroupLimit || !GridSelectionScope.IsCurrentRow(EstimateGrid,row))return null;
@@ -667,6 +667,16 @@ public partial class EstimateView
                 !CostGroupLaneAvailable(burst,"estimate",readingOwn))return null;
         }
         else if(readingOwn || !ScopedEstimateReady(document) || !PreparedGroupMoneyReady)return null;
+        return (financial,identity);
+    }
+
+    private (ScopedFinancialBasis Financial,ScopedCells Numbers,EstimateRow[] Sources,decimal? Amount)? CompanyEstimateGroupNative(
+        EditableEstimateRow row,string? field,bool readingOwn=false)
+    {
+        if(field is not ("price" or "purchase_price") || CompanyEstimateGroupContext(row,field,readingOwn) is not {} context ||
+            context.Financial.FinancialRoots is not {} roots)return null;
+        var (financial,identity)=context;
+        var sources=new List<EstimateRow>(row.GroupMemberIds.Count);
         var numbers=new Dictionary<(long,string),SqlScopedNumericCell>(row.GroupMemberIds.Count);
         decimal openingAmount=0m;
         foreach(var id in row.GroupMemberIds)
@@ -710,10 +720,28 @@ public partial class EstimateView
             var cell=new SqlScopedNumericCell(price.Identity.WithNumericOwner(identity.Owner),price.Field,price.Price,price.FormulaEvidence)
                 {GroupMaterialPriceOnly=true};
             if(!numbers.TryAdd((id,field),cell))return null;
+            sources.Add(member.Source);
         }
         if(field=="price" && row.DisplayAmount!=openingAmount ||
             !SqlPurchasePriceKeyCommand.AreOrderedSummaryMaterialOriginals(numbers.Values))return null;
-        return (financial,new(new Dictionary<long,SqlNoteWriteBaseline>(),numbers,new Dictionary<(long,string),SqlNoteWriteBaseline>()));
+        return (financial,new(new Dictionary<long,SqlNoteWriteBaseline>(),numbers,new Dictionary<(long,string),SqlNoteWriteBaseline>()),
+            sources.ToArray(),field=="price"?openingAmount:null);
+    }
+
+    // Materials pins its group originals once at editor entry. КП must not
+    // reconstruct those same native keys on every TextChanged/Enter ownership
+    // check: check the exact frozen source references and current lane instead.
+    // The actual command still runs the complete native selector proof below.
+    private bool CompanyEstimateGroupOpeningCurrent(GroupFifoEditorOwner opening)
+    {
+        if(opening.CompanyBasis is null || opening.CompanyOriginals is null ||
+            opening.CompanySources is not {} sources || sources.Length!=opening.Ids.Length ||
+            opening.Field=="price" && opening.Row.DisplayAmount!=opening.CompanyAmount ||
+            !EstimateGroupFifoOwnerCurrent(opening))return false;
+        var rows=RowViewIndex.ByPositionId;
+        for(int i=0;i<opening.Ids.Length;i++)
+            if(!rows.TryGetValue((int)opening.Ids[i],out var member) || !ReferenceEquals(member.Source,sources[i]))return false;
+        return true;
     }
 
     private bool? TryQueueCompanyEstimateGroup(EditableEstimateRow row,string field,string input,string nonce,
@@ -721,7 +749,7 @@ public partial class EstimateView
     {
         if(_doc.CompanyId is not >0 || !row.IsGroup || field is not ("price" or "purchase_price") ||
             _scopedFormulaEdit?.GroupFifo is not {CompanyBasis:{} financial,CompanyOriginals:{} numbers} opening)return null;
-        if(!EstimateGroupFifoOwnerCurrent(opening) || !ReferenceEquals(row,opening.Row) ||
+        if(!CompanyEstimateGroupOpeningCurrent(opening) || !ReferenceEquals(row,opening.Row) ||
             ownerBeforeAdmission?.Invoke()==false || _estimate is not {} document || _scopedCursor is not {} floor)return false;
         // The native material writer already owns the bounded arithmetic
         // parser and exact logical formula pre/post checks. Keep the same
@@ -733,7 +761,8 @@ public partial class EstimateView
         }
         if(CompanyEstimateGroupNative(row,field) is not {} available || !ReferenceEquals(available.Financial,financial))return false;
         var ids=opening.Ids;var key=new CostGroupKey(SqlCostGroupMode.EstimateSame,0,opening.Key,"");
-        var identity=opening.Identity;var members=ids.Select(id=>RowViewIndex.ByPositionId[checked((int)id)].Source).ToArray();
+        var identity=opening.Identity;
+        var members=available.Sources;
         var displayed=row.DisplayAmount;var session=_scopedSession;
         if(field=="price" && displayed is null)return false;
         bool Owner()=>EstimateGroupFifoOwnerCurrent(opening) && ReferenceEquals(financial,_scopedEstimateFinancial) &&
@@ -761,9 +790,16 @@ public partial class EstimateView
             },onReserved:onReserved);
     }
 
-    private bool EstimateGroupFifoEditorReady(EditableEstimateRow row,string? field,bool readingOwn=false)
+    private bool EstimateGroupFifoEditorReady(EditableEstimateRow row,string? field,bool readingOwn=false,GroupFifoEditorOwner? pinnedGroup=null)
     {
-        if(_doc.CompanyId is not null)return CompanyEstimateGroupNative(row,field,readingOwn) is not null;
+        if(_doc.CompanyId is not null)
+        {
+            if(!readingOwn && pinnedGroup is {CompanyBasis:{} basis} opening &&
+                ReferenceEquals(row,opening.Row) && field==opening.Field)
+                return CompanyEstimateGroupContext(row,field) is {} context && ReferenceEquals(context.Financial,basis) &&
+                    ReferenceEquals(context.Identity,opening.Identity) && CompanyEstimateGroupOpeningCurrent(opening);
+            return CompanyEstimateGroupNative(row,field,readingOwn) is not null;
+        }
         if(field is null || row.IsGroup&&(field is not ("price" or "purchase_price") ||
             row.GroupMemberIds.Count>SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers) ||
             !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null || _temporaryGroupMode!=EstimateGroups.Same ||

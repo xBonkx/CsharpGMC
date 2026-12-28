@@ -1,6 +1,6 @@
 # Текущая работа S‑01
 
-- 28.12 · [Единый ввод формул группы и родителя m²](docs/S1_INPUT_BURST.md#2812--одинаковый-ввод-формулы-группы-в-кп-материалах-и-сводной): company Same 2–128, общий native formula writer/receipt/Undo и редактор КП/Материалов/Сводной. В Материалах у legacy m² root без закупки тот же full financial writer цены, что в КП. Корзина КП №123 actual native offer PASS на разрешённой тестовой копии. 13/28 остаются открыты; #21/#17/#25 следующий общий prefix/readback.
+- 28.12 · [КП: задержка относительно Материалов](docs/S1_INPUT_BURST.md#kp-entry-versus-materials-2812): адресный background width вместо полного viewport fit после каждого Enter; общий company retail SQL proof; меньше group selector/capture; точный m² preview; неизменённые native rows не пересчитывать. Code Ready только для указанных тормозов; 13/28 открыты, владелец измеряет живой ввод. Диагностика только test launcher — следующий шаг.
 
 - 28.12 · [Ввод при сверке соседнего столбца](docs/DEVELOPMENT_PATTERNS.md#waiting-input-2812). Изолированная проверка трёх таблиц прошла. Прежние сбои Enter и двух проверок исходников см. CHANGELOG.
 - 28.12 · КП. [Устойчивые итоги и цвет кнопок при вводе](docs/DEVELOPMENT_PATTERNS.md#kp-input-2812). Проверено на изолированном WPF, без выпуска.

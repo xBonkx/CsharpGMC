@@ -186,6 +186,33 @@ public partial class EstimateView
         return true;
     }
 
+    // Only a display forecast of the existing full-graph sale. Keep the
+    // exact current raw operands; the m² quantity is stored by its owner,
+    // not calculated from the editor or the component list on this path.
+    private SqlWriteChange? LegacyAreaSalePreview(EditableEstimateRow row,string field,string input,
+        ScopedFinancialBasis? basis,EstimateDocument? document,SqlWriteFeedCursor? cursor)
+    {
+        if(field!="price" || row.IsGroup || row.IsVirtual || row.IsSub || !row.IsAreaSummary ||
+            !OrdinaryEstimateMoneyOwner || document is null || basis is null || !FinancialBasisCurrent(basis,cursor) ||
+            basis.Original.Identity is not {Kind:"kp",CompanyId:>0,Locked:false,StageOf:null,AgreementId:null,BaseContractId:null} ||
+            basis.Original.Graph.HasOtherContract || basis.Original.SummaryLink is not null ||
+            !ReferenceEquals(_scopedIdentityCursor,cursor) || _scopedEstimateIdentity is not {EstimateCells:true} identity ||
+            identity.Owner!=basis.Original.Identity || identity.Nonce!=basis.Original.FixtureNonce ||
+            !identity.HasChildren(row.Id) || !identity.Rows.TryGetValue(row.Id,out var root) ||
+            root is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false} || root.System!=row.Source.SystemId ||
+            !SqlFinancialGraphCommand.IsLegacyAreaSummary(root.Extra.Value as string) ||
+            row.Source is not {ParentPositionId:null,OutOfKp:false,NativeReadValues:{ } raw} source ||
+            !raw.MatchesSaleDisplay(source.Qty,source.Price) || !raw.MatchesSaleBefore("qty",root.Quantity) ||
+            source.Amount!=Money.Amount(source.Qty,source.Price) ||
+            !basis.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,row.Id,"qty"),out var quantity) || !quantity.Equals(root.Quantity) ||
+            !basis.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,row.Id,"formulas"),out var map) || !map.Equals(root.Formulas) ||
+            !basis.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,row.Id,"price"),out var price) ||
+            SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out var value) is not null || value is not decimal number)
+            return null;
+        var change=new SqlWriteChange(new(SqlWriteEntity.Position,row.Id,field),price,SqlWriteValue.From((double)number));
+        return SqlFinancialGraphCommand.MatchesEstimateGroupPosition(basis.Original,document,source,change)?change:null;
+    }
+
     private async Task SubmitFinancialInputAsync(EditableEstimateRow row, string field, string input,
         IReadOnlyList<long> ids, Func<bool>? ownerBeforeAdmission, bool ordinaryGroup,
         SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferred=null,CellEditRecoveryLedger.Attempt? preparedRecovery=null,
@@ -206,6 +233,7 @@ public partial class EstimateView
         Action<PendingCellOutcome>? pricePreview = null;
         Action<PendingCellOutcome>? enteredGroupPreview = null;
         var pendingPriceEdit=deferredPriceEdit;
+        SqlWriteChange? legacyAreaSale=null;
         var groupWork = row.IsGroup; // All existing groups use the same admitted group display; writer/receipt unchanged.
         var groupIdentity = ordinaryGroup && (field == "purchase_price" || field is ("price" or "work_price") && PreparedGroupMoneyReady) && OrdinaryEstimateMoneyOwner &&
             _temporaryGroupMode == EstimateGroups.Same && ids.Count is >= 2 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
@@ -254,13 +282,17 @@ public partial class EstimateView
             preparing = true;
             if (!groupWork)
             {
-                SetStatus(field == "qty" ? "Подготовка изменения количества…" : "Подготовка изменения цены…", false);
+                legacyAreaSale=deferred is null ? LegacyAreaSalePreview(row,field,input,basis,document,cursor) : null;
+                if(legacyAreaSale is null)SetStatus(field == "qty" ? "Подготовка изменения количества…" : "Подготовка изменения цены…", false);
+                else SyncTotalsEditAvailability();
                 if (OwnerCurrent())
                 {
                     if(deferred is not null&&pendingPriceEdit is {} retained&&row.OwnsPendingPriceEdit(retained))
                         pricePreview=outcome=>row.CompletePendingPriceEdit(retained,outcome);
                     else if(deferred is not null)
                         pricePreview=BeginScopedPricePreview(row,field,input,nativeChange:deferred.Change,capturePriceEdit:edit=>pendingPriceEdit=edit);
+                    else if(legacyAreaSale is {} area)
+                        pricePreview=BeginScopedPricePreview(row,field,input,nativeChange:area,capturePriceEdit:edit=>pendingPriceEdit=edit,legacyAreaSale:true);
                     else pricePreview = BeginScopedPricePreview(row, field, input);
                 }
             }
@@ -375,13 +407,13 @@ public partial class EstimateView
                         // The normal full factory already proved this exact
                         // deferred literal, so keep its existing Edit token.
                         // A different/stale preview still uses normal handling.
-                        if(deferred is not null&&native==deferred.Change&&pendingPriceEdit is {} token&&
-                            pricePreview is not null&&row.OwnsPendingPriceEdit(token))return;
+                        if((deferred is not null&&native==deferred.Change || legacyAreaSale is not null&&native==legacyAreaSale)&&
+                            pendingPriceEdit is {} token&&pricePreview is not null&&row.OwnsPendingPriceEdit(token))return;
                         NotifyPendingCellOutcome(pricePreview,PendingCellOutcome.Rejected);
                         pricePreview=null;
                         if(OwnerCurrent() && ReferenceEquals(row.Source,source) && source.MatchesNativeNumber(field,native.Expected))
                         {
-                            pricePreview=BeginScopedPricePreview(row,field,input,nativeChange:native);
+                            pricePreview=BeginScopedPricePreview(row,field,input,nativeChange:native,legacyAreaSale:legacyAreaSale is not null);
                             if(pricePreview is not null && linkedMoney is {} linked && document is {MoneyFromStages:false})
                                 moneyPreview=BeginAdmittedFinancialFooterPreview(document,linked,MoneySourceCurrent);
                         }

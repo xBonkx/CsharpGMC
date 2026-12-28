@@ -532,20 +532,25 @@ internal sealed partial class SqlFinancialGraphCommand
     // locked native absence proof and raw operands before DML and after the
     // journal. Preserve their order inside one command, with the point read
     // sharing parameters and transaction rather than issuing three RPCs.
-    internal static string AddressedFinancialRootProofSql(string guard,bool estimateCells,bool includeQuantity,bool includeWork=false,bool includeWorkPrice=false) =>
-        (estimateCells ? SqlSectionOrderOriginal.EstimateCellIdentitySql : SqlFinancialGraphOriginal.IdentitySql) +
+    internal static string AddressedFinancialRootProofSql(string guard,bool estimateCells,bool includeQuantity,bool includeWork=false,bool includeWorkPrice=false,
+        bool retailPrice=false) =>
+        (estimateCells && !retailPrice ? SqlSectionOrderOriginal.EstimateCellIdentitySql : SqlFinancialGraphOriginal.IdentitySql) +
         "\nIF @@ROWCOUNT <> 1 RETURN;\n" + guard +
         "\nIF @@ROWCOUNT <> 1 RETURN;\n" + SqlMaterialMarkupOriginal.PointOperandSql(includeQuantity,includeWork,includeWorkPrice);
 
     private static SqlMaterialMarkupOriginal RequireAddressedFinancialRootCurrent(SqlConnection conn,SqlTransaction tx,
-        SqlFinancialGraphOriginal basis,long position,long? procurement,bool includeQuantity,bool includeWork=false,bool includeWorkPrice=false)
+        SqlFinancialGraphOriginal basis,long position,long? procurement,bool includeQuantity,bool includeWork=false,bool includeWorkPrice=false,
+        bool retailPrice=false)
     {
         var owner=basis.Identity;
         if(!IsIndependentCompanyQuantityOwner(owner) || basis.SummaryLink is not null || position<=0 || procurement is <=0 ||
             !ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.ReadCommitted)
             throw InvalidRoot();
         using var cmd=CompanyQuantityCommand(conn,tx,owner,position,retainedRootPlan:procurement,positionWorkPrice:includeWorkPrice);
-        cmd.CommandText=AddressedFinancialRootProofSql(cmd.CommandText,basis.EstimateCells,includeQuantity,includeWork,includeWorkPrice);
+        // The addressed retail writer already pins this exact ordinary root's
+        // membership and every incoming range. Use the same native owner
+        // projection as Materials, not the КП-wide structural graph scans.
+        cmd.CommandText=AddressedFinancialRootProofSql(cmd.CommandText,basis.EstimateCells,includeQuantity,includeWork,includeWorkPrice,retailPrice);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=owner.ContractId;
         using var reader=cmd.ExecuteReader();
         if(SqlSectionIdentity.ReadOwned(reader,owner.ContractId,default)!=owner || !reader.NextResult())

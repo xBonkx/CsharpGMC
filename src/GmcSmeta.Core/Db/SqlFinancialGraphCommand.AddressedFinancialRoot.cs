@@ -189,7 +189,8 @@ internal sealed partial class SqlFinancialGraphCommand
         // quantity remains a peer CAS witness even in a later sale/plan edit.
         internal void RequireCurrent(SqlConnection conn,SqlTransaction tx)
         {
-            var actual=RequireAddressedFinancialRootCurrent(conn,tx,basis,Position,row.ProcurementId,includeQuantity:row.Quantity is not null,includeWork:Work,includeWorkPrice:WorkPrice);
+            var actual=RequireAddressedFinancialRootCurrent(conn,tx,basis,Position,row.ProcurementId,includeQuantity:row.Quantity is not null,
+                includeWork:Work,includeWorkPrice:WorkPrice,retailPrice:rootField=="price");
             if(!MatchesNative(actual))throw InvalidRoot();
         }
 

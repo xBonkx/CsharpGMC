@@ -594,3 +594,19 @@ Company EstimateSame full 2–128: вместо искусственного lit
 **#21/#17/#25 — конкретные остатки:** first company supplier A→independent B и explicit company color A (2–32)→disjoint B требуют mixed native accepted-slot/receipt proof в существующем FinancialRootSeries/full readback, один общий механизм. Не расширять sparse readback и не представлять supplier/palette как скалярное примечание. #25 pending company cold Totals: нужен точный готовый snapshot, существующая accepted parent projection и readonly passive lease с обратным переходом и authoritative ACK; clean company prewarm уже работает.
 
 Проверки прохода: 2150/2150 фактических Core checks (2102 company групповые formula variation + 48 legacy m² root exact guards). App Release 187 предупреждений / 0 ошибок; живой WPF ввод и скорость отдельно. Код +135/−58, тестовые harness отдельно, рабочая БД без изменений.
+
+
+### 28.12 · КП: устранение задержки относительно Материалов
+
+<a id="kp-entry-versus-materials-2812"></a>
+Владелец: одинаковая клиентская цена в Материалах вводится быстро, в КП остаётся задержка. Найдены конкретные отличия: после каждого commit КП заново мерил все реализованные строки × числовые колонки с приоритетом выше Input; company footer перестраивал карточки; group native capture повторял полный selector на каждого члена; exact company retail SQL дважды проверял восемь whole-document structural anti-join вместо shared Materials root read.
+
+- Обычный commit теперь только проверяет изменённую строку/затронутый раздел ниже Input (coalesced Background), реальный рост ширины → общий fit после редактора. Размеры вручную, структура, шрифт, явные изменения и исходное измерение по-прежнему штатные; group/inline/area полная сверка ширины сдвинута ниже Input. `kp_viewport_measure_dirty_rows` отдельно от full pass.
+- Company root footer использует общий `preserveLayout` при точном неизменном наборе карточек. У нетронутой строки exact same native source reference без черновиков пропускается бессмысленный reset, изменённые строки проверяются штатно.
+- Company group editor сохраняет exact pinned owner/selectors, не повторяет N-member checks на каждого участника; fresh full native proof перед queue. При N=128 до 32 768 лишних сравнений исключено, private map 8–11→3.
+- Company independent ordinary retail выбирает тот же `AddressedFinancialRootProofSql`, что Материалы, с теми же exact selected root/owner/locks/signature/history/receipt/Undo; лишние восемь whole-document anti-joins в каждой из двух проверок убраны. Остальные поля/linked/legal/historical routes прежние.
+- Legacy m² root: actual native qty/price/formula proof позволяет paint суммы до ACK, совпавший prepared price не сбрасывает token; при отказе/unknown authoritative сумма. SQL/own receipt/Undo не менялись, переход на независимую B до полной graph ACK ещё открыт.
+
+Это устранение конкретной работы, а не утверждение измеренного времени WPF. Владелец проверяет на своей тестовой сборке; ещё необходима адресная публикация parent ACK и физический singleton в группировке. 13/28 остаются открыты.
+
+Проверки прохода: 191/191 адресных actual Core/source harness (121 SQL packet parity, 70 pending legacy m² row token), 12/12 статических width checks и 12/12 group checks; App Release 187 предупреждений / 0 ошибок. Product +204/−50. SQL live/WPF timing отдельно.
