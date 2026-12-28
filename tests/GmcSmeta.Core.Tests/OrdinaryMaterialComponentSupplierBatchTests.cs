@@ -88,14 +88,50 @@ public sealed class OrdinaryMaterialComponentSupplierBatchTests
         Assert.True(Prepare([a,b],choice).IsOrdinaryComponentSupplierBatch);
     }
 
+    [Theory]
+    [InlineData(33)]
+    [InlineData(SqlMaterialSupplierCreateCommand.MaxMaterialsReassignmentPositions)]
+    public void LargeComponentBatchPreparesOneSetAndOwnUndoRedoAtRetainedNativeReadBudget(int count)
+    {
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();
+        var rows=Enumerable.Range(1,count).Select(i=>Component(epoch,i+100,5000+i,8000+i,"Supply "+i,"buy")).ToArray();
+        var choice=new SqlSupplierChoice(42,"Target",epoch);
+        var command=SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(Nonce,rows.Reverse(),Guid.NewGuid(),session,
+            choice,Guid.NewGuid(),[],ordinaryComponentBatch:true);
+        using var probe=new SqlCommand();
+        SqlProcurementFieldCommand.BindOrdinaryComponentBatchProbe(probe,rows,writing:true);
+        Assert.Equal(3,probe.Parameters.Count);
+        var pairs=XElement.Parse((string)probe.Parameters["@componentPairs"].Value).Elements("p").ToArray();
+        Assert.Equal(rows.Select(r=>(r.PositionId,r.NativeParentId!.Value,r.ProcurementId)),
+            pairs.Select(p=>((long)p.Attribute("id")!,(long)p.Attribute("parent")!,(long)p.Attribute("procurement")!)));
+        SqlProcurementFieldCommand Invert(SqlProcurementFieldCommand step)
+        {
+            var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(step.Intent,
+                step.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+            Assert.Throws<InvalidOperationException>(()=>step.CreateInverse(Guid.NewGuid(),result,Guid.NewGuid()));
+            return step.CreateInverse(session,result,Guid.NewGuid());
+        }
+        var undo=Invert(command);var redo=Invert(undo);
+        foreach(var step in new[]{command,undo,redo})
+        {
+            Assert.True(step.IsOrdinaryComponentSupplierBatch);
+            Assert.NotNull(SqlWriteExecutor.Prepare(step.Intent,step));
+            Assert.Equal(2*count,step.Intent.Changes.Count);
+            var suppliers=step.Intent.Changes.Where(c=>c.Target.Field=="supplier_id").ToArray();
+            Assert.Equal(rows.Select(r=>r.ProcurementId),suppliers.Select(c=>c.Target.Id));
+            Assert.Equal(rows.Select(r=>step==undo?r.Value.Value:(object?)choice.Id),suppliers.Select(c=>c.Desired.Value));
+            Assert.All(step.Intent.Changes.Where(c=>c.Target.Field=="source"),c=>Assert.Equal(c.Expected,c.Desired));
+        }
+    }
+
     [Fact]
     public void ReadSideEligibilityOneBoundedProbeMayOmitOnlyTheIndividuallyUnprovedComponents()
     {
-        var epoch=Guid.NewGuid();var rows=Enumerable.Range(1,33).Select(i=>Component(epoch,i+100,5,i+40,"Supply "+i,"buy")).ToArray();
+        var epoch=Guid.NewGuid();var rows=Enumerable.Range(1,SqlMaterialSupplierCreateCommand.MaxMaterialsReassignmentPositions+1).Select(i=>Component(epoch,i+100,5,i+40,"Supply "+i,"buy")).ToArray();
         Assert.False(SqlProcurementFieldCommand.CanAssignOrdinaryExistingComponentBatch(rows));
-        Assert.True(SqlProcurementFieldCommand.CanAssignOrdinaryExistingComponentBatch(rows.Take(32).ToArray()));
+        Assert.True(SqlProcurementFieldCommand.CanAssignOrdinaryExistingComponentBatch(rows[..^1]));
         using var projection=new SqlCommand();SqlProcurementFieldCommand.BindOrdinaryComponentBatchProbe(projection,rows,writing:false,projection:true);
-        Assert.Equal(33,XElement.Parse((string)projection.Parameters["@componentPairs"].Value).Elements("p").Count());
+        Assert.Equal(rows.Length,XElement.Parse((string)projection.Parameters["@componentPairs"].Value).Elements("p").Count());
         Assert.Throws<SqlWriteDependencyException>(()=>SqlProcurementFieldCommand.BindOrdinaryComponentBatchProbe(new SqlCommand(),rows,writing:true));
         var matched=Read(101,103);
         Assert.True(matched.SetEquals(new long[]{101,103}));Assert.DoesNotContain(102L,matched);

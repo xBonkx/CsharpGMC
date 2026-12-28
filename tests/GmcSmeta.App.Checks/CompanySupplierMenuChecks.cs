@@ -244,7 +244,7 @@ internal static class CompanySupplierMenuChecks
                 before.Single(p=>!ids.Contains(p.Key)).Value.Name=="S1 new-name untouched peer",
                 "fresh dedicated new-name owner requires two absent named roots and one untouched absent peer");
             if(!existing&&!mixed){Need(Menu([selected[0]]) is null,"single company first assignment must remain unavailable");CloseMenu();}
-            if((existing&&heading)||newName||mixed){Need(Menu([header]) is null,"decorative heading alone must not offer supplier assignment");CloseMenu();}
+            if((existing&&heading)||newName||mixed||components){Need(Menu([header]) is null,"decorative heading alone must not offer supplier assignment");CloseMenu();}
             if(existing&&heading) Need(before.Count==3&&before.Where(r=>!ids.Contains(r.Key)).All(r=>r.Value.Procurement>0&&r.Value.Supplier>0),
                 "the unselected native peer must also have existing procurement/supplier");
             if(components)
@@ -262,7 +262,10 @@ internal static class CompanySupplierMenuChecks
                     before.Single(p=>p.Value.Name=="S1 component parent A").Key&&!row.IsSub&&!row.IsGroup);
                 Need(Menu([selected[0],absent]) is not {IsEnabled:true},"mixed existing and absent child assignment enabled");
                 Need(Menu([selected[0],root]) is not {IsEnabled:true},"mixed root/component assignment enabled");
-                Need(Menu([header,selected[0],selected[1]]) is not {IsEnabled:true},"heading/component batch assignment enabled");
+                Need(Menu([header,selected[0],absent]) is not {IsEnabled:true},"heading hid an unproved component");
+                Need(Menu([header,selected[0],root]) is not {IsEnabled:true},"heading hid a mixed physical selection");
+                Need(Menu(selected) is {IsEnabled:true},"exact physical component pair not offered");
+                Need(Menu([header,..selected]) is {IsEnabled:true},"decorative heading hid exact component pair");
                 ChooseGrouping(page,"По поставщику");
                 Program.PumpUntil(()=>M(page,"_materialsMode") is "sup"&&Idle(),"supplier grouped Materials view");
                 var grouped=VisibleComponents(grid).Where(row=>ids.Contains(row.PositionId)).ToArray();
@@ -273,7 +276,9 @@ internal static class CompanySupplierMenuChecks
                 Program.PumpUntil(()=>M(page,"_materialsMode") is "kp"&&Idle(),"return to document order");
                 ChooseGrouping(page,"Развернуть всё");
                 Program.PumpUntil(()=>VisibleComponents(grid).Length==4,"exact component rows restored");
-                selected=Rows();CloseMenu();
+                selected=Rows();
+                header=grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.IsSystemHeader&&r.SystemId==selected[0].SystemId);
+                CloseMenu();
             }
             var basis=M(page,"_scopedMaterialsSupplier");Need(basis is not null,"native supplier originals missing");
             if(components)
@@ -308,7 +313,7 @@ internal static class CompanySupplierMenuChecks
                     old.All(p=>directory.TryGetValue(p.Key,out var value)&&value==p.Value),
                     "directory must retain all old IDs/names and exactly one new supplier");
             }
-            var command=Menu(existing&&!heading?selected:[header,..selected]);
+            var command=Menu(existing&&!heading&&!components?selected:[header,..selected]);
             Need(command is {IsEnabled:true}&&command.Header?.ToString()?.Contains("(2)",StringComparison.Ordinal)==true,
                 components?"exact two-component assignment menu not offered":"exact two-root menu not offered");
             grid.Dispatcher.BeginInvoke(new Action(()=>{
@@ -359,6 +364,17 @@ internal static class CompanySupplierMenuChecks
                 Need(DirectorySnapshot("undo").SequenceEqual(directoryBefore!),"component Undo changed existing directory");
                 Program.PumpUntil(()=>Rows().All(r=>r.Supplier==directoryBefore![before[r.PositionId].Supplier!.Value]),
                     "component supplier exact visible Undo");
+                var redo=(Button)page.FindName("RedoButton");
+                Program.PumpUntil(()=>redo.IsEnabled&&Idle(),"component own redo ready");
+                redo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                AwaitOwnReceipt(3,"component redo");
+                Need(Native("component redo").SequenceEqual(after)&&DirectorySnapshot("component redo").SequenceEqual(directoryBefore!),
+                    "component Redo did not restore the exact native postimage");
+                Program.PumpUntil(()=>undo.IsEnabled&&Idle(),"component second own undo ready");
+                undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                AwaitOwnReceipt(4,"component final undo");
+                Need(Native("component final undo").SequenceEqual(before)&&DirectorySnapshot("component final undo").SequenceEqual(directoryBefore!),
+                    "component final Undo did not restore the isolated fixture");
                 // Negative linked boundary in a distinctly named, unused
                 // native KP with its own separate ordinary base, not the
                 // previously edited standalone owner.
@@ -395,7 +411,7 @@ internal static class CompanySupplierMenuChecks
                 Need(Native("linked unchanged",linked.Id).SequenceEqual(linkedBefore)&&Journal()==last,
                     "negative linked menu changed a native row or acquired a receipt");
                 Need(!File.Exists(guard.ReportPath),"strict meta.rev blocked");
-                Console.WriteLine($"PASS ordinary material component supplier WPF explicit pair: different parents, known supplier, two retained procurement IDs, untouched peer, own Undo, heading/root/absence/group/link exclusions, journal={baseline.Total}->{last.Total}");
+                Console.WriteLine($"PASS ordinary material component supplier WPF explicit pair: different parents, known supplier, two retained procurement IDs, untouched peer, own Undo/Redo/Undo, decorative heading allowed, root/absence/group/link exclusions, journal={baseline.Total}->{last.Total}");
                 return 0;
             }
             if(mixed)

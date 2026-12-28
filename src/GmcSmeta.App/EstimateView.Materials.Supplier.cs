@@ -1216,7 +1216,7 @@ public partial class EstimateView
                     throw new SqlWriteDependencyException("Изменился исходный состав комплектующих. Повторите действие.");
                 if (string.IsNullOrWhiteSpace(dialog.Value))
                 {
-                    await ClearMaterialsAsync("supplier", "поставщика", ids, _materialsRevision, null);
+                    await ClearMaterialsAsync("supplier", "поставщика", ids, _materialsRevision, null, MenuSelectionCurrent);
                     return;
                 }
                 if (_scopedReadNonce is not { } nonce ||

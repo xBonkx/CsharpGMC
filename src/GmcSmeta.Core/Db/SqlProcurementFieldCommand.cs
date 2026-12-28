@@ -844,7 +844,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         r.MaterialCompanyId is null && r.LegalOwner is null && r.LegalBase is null &&
         string.IsNullOrEmpty(r.DocumentLockedBy) && r.DocumentLockedAt is null;
 
-    private static bool OrdinaryComponentBatchShape(IReadOnlyList<SqlProcurementFieldOriginal> rows,int maximum=MaxPositions) =>
+    private static bool OrdinaryComponentBatchShape(IReadOnlyList<SqlProcurementFieldOriginal> rows,
+        int maximum=SqlMaterialSupplierCreateCommand.MaxMaterialsReassignmentPositions) =>
         rows.Count>=2 && rows.Count<=maximum && rows.Select(r=>r.PositionId).Distinct().Count()==rows.Count &&
         rows.Select(r=>r.ProcurementId).Distinct().Count()==rows.Count &&
         rows.All(r=>OrdinaryComponentOriginal(r) && r.ContractId==rows[0].ContractId && r.ProtocolEpoch==rows[0].ProtocolEpoch &&
@@ -874,7 +875,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     internal static void BindOrdinaryComponentBatchProbe(SqlCommand command,
         IReadOnlyList<SqlProcurementFieldOriginal> rows,bool writing,bool projection=false)
     {
-        if (projection && writing || !OrdinaryComponentBatchShape(rows,projection?MaxOwnedPositions:MaxPositions))
+        if (projection && writing || !OrdinaryComponentBatchShape(rows,projection?MaxOwnedPositions:SqlMaterialSupplierCreateCommand.MaxMaterialsReassignmentPositions))
             throw new SqlWriteDependencyException("Exact independent component supplier batch required.");
         var hint=writing?" WITH (HOLDLOCK)":"";
         var predicate=SqlPlainPositionRead.MaterialSupplierCreateOwnerWithComponents;

@@ -1657,15 +1657,17 @@ public partial class EstimateView
         var rows = (column is null ? GridSelectionScope.Rows(MaterialsGrid) :
             GridSelectionScope.Rows(MaterialsGrid, column)).OfType<MaterialsRow>().ToArray();
         // A rectangle in the ungrouped KP view can cross a decorative system
-        // heading. Only explicitly selected physical roots can become targets;
+        // heading. Only explicitly proved physical rows can become targets;
         // the dialog separately fences the entire raw selection. Delete/clear
-        // and all grouped/component/linked selections keep their own scopes.
+        // and grouped or linked selections keep their own scopes.
         var hasSupplierHeading = field == "supplier" && supplierGroupCreation && _materialsMode == "kp" &&
             rows.Any(row => row.IsSystemHeader);
         var physicalRows = hasSupplierHeading ? rows.Where(row => !row.IsSystemHeader).ToArray() : rows;
         var companyBatch = field == "supplier" && supplierGroupCreation && _scopedMaterialsSupplier is { } companyBasis &&
             ScopedMaterialsCompanyFirstBatch(companyBasis, physicalRows, ids);
         if (companyBatch) rows = physicalRows;
+        else if (hasSupplierHeading && _scopedMaterialsSupplier is { } componentBasis &&
+            ScopedMaterialsOrdinaryComponentBatch(componentBasis, ids, physicalRows)) rows = physicalRows;
         else if (hasSupplierHeading && _scopedMaterialsSupplier is { Locked: false } headerBasis &&
             _doc is { Kind: "kp", Locked: false, IsStage: false, StageRest: false, BaseContractId: null } &&
             ids.Length > 1 && physicalRows.Length == ids.Length &&
@@ -3882,7 +3884,7 @@ public partial class EstimateView
     }
 
     private async Task ClearMaterialsAsync(string field, string label, long[] ids, string revision,
-        DataGridColumn? column)
+        DataGridColumn? column, Func<bool>? componentSupplierMenuCurrent = null)
     {
         var contractId = _contractId;
         var connectionString = _sqlConnectionString;
@@ -3890,7 +3892,8 @@ public partial class EstimateView
         {
             if (field is not ("price" or "purchase_price" or "cost_note" or "supplier" or "cost_price") ||
                 revision != _materialsRevision || !MaterialsClearIds(field, column).SequenceEqual(ids) ||
-                ScopedMaterialsSelection(field, ids, column) is not { } selection)
+                componentSupplierMenuCurrent?.Invoke() == false ||
+                ScopedMaterialsSelection(field, ids, column, supplierGroupCreation: componentSupplierMenuCurrent is not null) is not { } selection)
             {
                 SetStatus("Очистка недоступна: проверьте выделение и исходные значения S-01.", true);
                 return;
@@ -3934,7 +3937,8 @@ public partial class EstimateView
                 !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending &&
                 supplierContextCurrent?.Invoke() != false && invoiceContextCurrent?.Invoke() != false &&
                 clearGrid is not null && ReferenceEquals(clearGrid, MaterialsGrid) && ReferenceEquals(clearRows, clearGrid.ItemsSource) &&
-                !HasGridEdit(clearGrid) && GridSelectionScope.Rows(clearGrid, column).SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
+                !HasGridEdit(clearGrid) && (componentSupplierMenuCurrent?.Invoke() ??
+                    GridSelectionScope.Rows(clearGrid, column).SequenceEqual(selection, ReferenceEqualityComparer.Instance)) &&
                 MaterialsEditPolicy.ClearIds(field, selection.Select(SelectionRow)).SequenceEqual(ids);
             if (MessageBox.Show(Window.GetWindow(this), $"Очистить {label} у {ids.Length} позиций?",
                     "Очистка материалов", MessageBoxButton.YesNo, MessageBoxImage.Warning,
@@ -3944,7 +3948,8 @@ public partial class EstimateView
                 supplierContextCurrent?.Invoke() == false || invoiceContextCurrent?.Invoke() == false ||
                 exactClear && ExactClearOwnerChanged() ||
                 !MaterialsClearIds(field, column).SequenceEqual(ids) ||
-                ScopedMaterialsSelection(field, ids, column) is not { } current ||
+                componentSupplierMenuCurrent?.Invoke() == false ||
+                ScopedMaterialsSelection(field, ids, column, supplierGroupCreation: componentSupplierMenuCurrent is not null) is not { } current ||
                 (supplierContextCurrent is not null || invoiceContextCurrent is not null || exactClear
                     ? !current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)
                     : !current.SequenceEqual(selection)))
