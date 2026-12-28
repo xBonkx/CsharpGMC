@@ -22,6 +22,11 @@ internal static partial class RuntimePhysicalInputChecks
     internal const string SummarySameGroupQtyTwelveFlag="GMC_INPUT_SUMMARY_SAME_GROUP_QTY_TWELVE";
     internal const string SummarySameGroupQtyTwelveManifest="GMC_INPUT_SUMMARY_SAME_GROUP_QTY_TWELVE_MANIFEST";
     private const string SummarySameGroupQtyTwelveDb="GmcSmetaPilot_Test_Dot_SummarySameGroupQty_20261229D";
+    // E is the independently read-only-reverified, previously NOT_EXERCISED
+    // own MaterialsViewDeferred copy. Its original 40/72711 rows and doc20070
+    // exact raw 13-role packet were unchanged, journal and CT both zero;
+    // no earlier write marker. It is not a replay of D or its other scenario.
+    private const string SummarySameGroupQtyTwelveDbE="GmcSmetaPilot_Test_Dot_FinalQA_ContextMaterialsViewDeferred_20261229A";
     private const int SummarySameGroupQtyTwelveDoc=20070;
     private static readonly long[] SummaryTwelveTopOrder=[58651,68652,68651,58655,58652,58653,58656,71183,58658,58657,71184,58659,68661];
     private static readonly long[][] SummaryTwelvePartition=[[58651],[68652],[68651],[58655],[58652],[58653],[58656],[71183],[58658,58659],[58657],[71184],[68661]];
@@ -64,20 +69,32 @@ internal static partial class RuntimePhysicalInputChecks
     {
         string E(string name)=>Environment.GetEnvironmentVariable(name)??"";
         var root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225");
-        var path=Path.Combine(root,"summarySameGroupQty20261229D-reviewed-manifest.json");
+        var dPath=Path.Combine(root,"summarySameGroupQty20261229D-reviewed-manifest.json");
+        var ePath=Path.Combine(root,"summarySameGroupQty20261229E-reviewed-manifest.json");
+        var selected=E(SummarySameGroupQtyTwelveManifest);
+        var path=Path.IsPathFullyQualified(selected)?Path.GetFullPath(selected):"";
+        var isD=string.Equals(path,dPath,StringComparison.OrdinalIgnoreCase);
+        var isE=string.Equals(path,ePath,StringComparison.OrdinalIgnoreCase);
         var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase){SummarySameGroupQtyTwelveFlag,SummarySameGroupQtyTwelveManifest,
             "GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID","GMC_INPUT_PHYSICAL_MIXED","GMC_INPUT_PHYSICAL_NATIVE_PHASES"};
         SummaryTwelveNeed(E(SummarySameGroupQtyTwelveFlag)=="1"&&E("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&E("GMC_INPUT_PHYSICAL_MIXED")=="1"&&
             E("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1"&&document==SummarySameGroupQtyTwelveDoc&&E("GMC_COST_DOCUMENT")=="20070"&&
-            Path.IsPathFullyQualified(E(SummarySameGroupQtyTwelveManifest))&&string.Equals(Path.GetFullPath(E(SummarySameGroupQtyTwelveManifest)),path,StringComparison.OrdinalIgnoreCase)&&
+            (isD||isE)&&
             !Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k=>k.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!allowed.Contains(k)&&E(k)!=""),
             "only exact isolated native diagnostic selector and fixed manifest are valid");
         using var manifest=JsonDocument.Parse(File.ReadAllText(path));string Pin(string key)=>manifest.RootElement.GetProperty(key).GetString()??"";
         var f=new SummaryTwelveFixture(Pin("Database"),Pin("DataSource"),Guid.Parse(Pin("DatabaseGuid")),Pin("Deployment"),Guid.Parse(Pin("Epoch")));
         var cs=new SqlConnectionStringBuilder(connection);
-        SummaryTwelveNeed(f.Database==SummarySameGroupQtyTwelveDb&&f.Database==cs.InitialCatalog&&f.DataSource=="localhost"&&f.DataSource==cs.DataSource&&
-            f.DatabaseGuid!=Guid.Empty&&f.DatabaseGuid==Guid.Parse("f1a63a92-5f04-471c-ae8c-d51162a86ddc")&&f.DatabaseGuid==Guid.Parse(E("GMC_INPUT_DATABASE_GUID"))&&f.Epoch!=Guid.Empty&&f.Epoch==Guid.Parse("85328227-5a4f-462b-88c5-bf0a3f49c969")&&f.Epoch==Guid.Parse(E("GMC_COST_EPOCH"))&&
-            f.Deployment.Length==32&&f.Deployment=="3d9a6ee174d54e2f82e5c477e5d7a27d"&&f.Deployment==E("GMC_COST_DEPLOYMENT")&&!File.Exists(f.Marker),"exact unused dedicated manifest");
+        // Both independently assigned exact pins are closed; D's consumed
+        // GUID marker still refuses repeat. No runtime database-name wildcard.
+        var expected=isD
+            ? new SummaryTwelveFixture(SummarySameGroupQtyTwelveDb,"localhost",
+                Guid.Parse("f1a63a92-5f04-471c-ae8c-d51162a86ddc"),"3d9a6ee174d54e2f82e5c477e5d7a27d",Guid.Parse("85328227-5a4f-462b-88c5-bf0a3f49c969"))
+            : new SummaryTwelveFixture(SummarySameGroupQtyTwelveDbE,"localhost",
+                Guid.Parse("76e29300-3691-4fcb-bd2d-666b153ab7b0"),"6b412ca54ae84d5b9b142a584f1567d2",Guid.Parse("94f4b619-20d3-4491-a0eb-888c8dca1cfa"));
+        SummaryTwelveNeed(f==expected&&f.Database==cs.InitialCatalog&&f.DataSource==cs.DataSource&&
+            f.DatabaseGuid==Guid.Parse(E("GMC_INPUT_DATABASE_GUID"))&&f.Epoch==Guid.Parse(E("GMC_COST_EPOCH"))&&
+            f.Deployment==E("GMC_COST_DEPLOYMENT")&&!File.Exists(f.Marker),"exact unused dedicated manifest");
         return f;
     }
     // The dispatcher requires this before opening a native connection or mounting a page.
@@ -86,6 +103,9 @@ internal static partial class RuntimePhysicalInputChecks
     internal static int RunSummarySameGroupQtyTwelve(EstimateView page,string connection,string nonce,int document)
     {
         var fixture=SummaryTwelveTarget(connection,document);
+        Console.WriteLine(fixture.Database==SummarySameGroupQtyTwelveDbE
+            ?"SUMMARY_SAME_TWELVE_FIXTURE E reviewed_original_no_writes_earlier_distinct_scenario"
+            :"SUMMARY_SAME_TWELVE_FIXTURE D reviewed_fresh_original");
         SummaryTwelveNeed(SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)&&SqlRuntimeAdmission.Active&&StartupTrace.LiveInputEnabled,
             "official exact startup lease and actual async-phase trace");
         object? M(object? o,string n)=>o is null?null:Member(o,n);
@@ -294,6 +314,9 @@ internal static partial class RuntimePhysicalInputChecks
                 SummaryTwelveNeed(Canonical(next)==expected&&next.Qty==q&&next.UPrice==sale&&post.TryAdd(id,next),"independent exact native rate/qty money arithmetic");
             }
         }
+        static string Quartet(SummaryTwelveQuad? q)=>q is {} value
+            ? FormattableString.Invariant($"({value.MC:F2},{value.MS:F2},{value.WC:F2},{value.WS:F2})")
+            : "unreadable";
         bool ExactMoney(int accepted,bool report=false)
         {
             var changed=steps.Take(accepted).SelectMany(s=>s.Ids).ToHashSet();var rows=Rows();if(!Partition())return false;
@@ -306,12 +329,15 @@ internal static partial class RuntimePhysicalInputChecks
                     var original=Canonical(physical[id]);var actual=changed.Contains(id)?Canonical(post[id]):original;
                     expected+=actual;delta+=actual-original;
                 }
-                bool match=DisplayMoney(row)==expected;
-                if(!match&&report)Console.WriteLine($"SUMMARY_SAME_TWELVE_PAINT_DIFF id={row.MemberIds[0]} expected_scope={row.MemberIds.Length} actual_money_readable={DisplayMoney(row) is not null}");
+                var displayed=DisplayMoney(row);
+                bool match=displayed==expected;
+                if(report&&(!match||row.IsMerged))Console.WriteLine($"SUMMARY_SAME_TWELVE_PAINT id={row.MemberIds[0]} members={row.MemberIds.Length} exact={match} expected_mc_ms_wc_ws={Quartet(expected)} actual_mc_ms_wc_ws={Quartet(displayed)}");
                 ok&=match;
             }
-            bool footer=DisplayMoney(Footer())==baselineFooter!.Value+delta;
-            if(!footer&&report)Console.WriteLine("SUMMARY_SAME_TWELVE_PAINT_DIFF footer=True");
+            var expectedFooter=baselineFooter!.Value+delta;
+            var shownFooter=DisplayMoney(Footer());
+            bool footer=shownFooter==expectedFooter;
+            if(report)Console.WriteLine($"SUMMARY_SAME_TWELVE_PAINT footer=True exact={footer} expected_mc_ms_wc_ws={Quartet(expectedFooter)} actual_mc_ms_wc_ws={Quartet(shownFooter)}");
             return ok&&footer;
         }
         SummaryTwelveNeed(ExactMoney(0),"all original mounted four amounts/footer match exact native data");
@@ -417,7 +443,9 @@ internal static partial class RuntimePhysicalInputChecks
                 // Post-input money verification is measured separately, never
                 // a wait inserted between consecutive user inputs.
                 var paint=Stopwatch.StartNew();Program.PumpUntil(()=>Failed()||(preAckMoney=ExactMoney(accepted))||paint.ElapsedMilliseconds>3000,"actual held entered group and all singleton money");
-                if(!preAckMoney)ExactMoney(accepted,report:true);
+                // Numeric evidence only AFTER all timed user gestures. Recheck
+                // actual merged/footer and any mismatching singleton while J0.
+                preAckMoney&=ExactMoney(accepted,report:true);
                 Console.WriteLine($"SUMMARY_SAME_TWELVE_HELD_MONEY exact={preAckMoney} elapsed_ms={paint.Elapsed.TotalMilliseconds:F2}");
                 var heldNative=Native();SummaryTwelveNeed(Convert.ToInt32(inspect.ExecuteScalar())>0&&heldNative.Journal==0&&SqlLinkedFinancialGraph.Same(heldNative.Graph,initial.Graph)&&
                     heldNative.Digest==initial.Digest&&ExactPrefix(accepted)&&TypedPrefix(accepted)&&History().Length==0&&!Failed(),"real J0 exact known preACK typed reservations and native graph");

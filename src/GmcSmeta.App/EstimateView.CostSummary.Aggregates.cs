@@ -1016,6 +1016,41 @@ public partial class EstimateView
         SaleCalculation? ready = null;
         try
         {
+            // A complete first Same sale group plus independent issued quantity
+            // tail owns display-only literal maps even while the worker waits
+            // for actual numeric receipts. Never give that partial frame the
+            // prepared-series, warm-tab or native readback privileges below.
+            if(!discardPrevious && SameContractBasis() &&
+                CapturePendingSameMoney(baseline,grid!,()=>Current() && SameContractBasis()) is {} pendingSame)
+            {
+                var pendingOptions=CaptureSummaryProjectionOptions();
+                var pendingCache=CaptureSummaryPreparationCache();
+                var pendingRaw=CaptureSummaryRawProjection(data);
+                var pending=await Task.Run(()=>PreparePendingSameMoney(pendingSame,baseline,estimate!,
+                    pendingOptions,pendingCache,pendingRaw,token),token);
+                if(!request.IsCurrent || !pendingSame.Current())return;
+                bool Owns()=>pendingSame.Current() && SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(),pendingOptions) &&
+                    (pendingRaw is null?CaptureSummaryRawProjection(data) is null:pendingRaw.Same(CaptureSummaryRawProjection(data)));
+                if(!Owns())return;
+                if(pending is null || pendingSame.Reservations[0].Row is not SummaryRow merged ||
+                    grid!.Items.Count==0 || grid.Items[grid.Items.Count-1] is not SummaryRow {IsTotalRow:true} total ||
+                    !pending.Groups.TryGetValue(SummaryRowSequence.Identity(merged),out var groupLabel) ||
+                    !pending.Groups.TryGetValue(SummaryRowSequence.Identity(total),out var totalLabel))
+                {RestoreFrame(retryOnIdle:true);return;}
+                var labels=new Dictionary<SummaryRow,SummaryRow>(ReferenceEqualityComparer.Instance){{merged,groupLabel},{total,totalLabel}};
+                if(!PublishSummaryAggregateLabels(SummaryAggregateLabels,_summaryPaintedGroups,labels,Owns,
+                    row=>ReferenceEquals(row,merged)?SummaryMountedAt(row,pendingSame.Reservations[0].SummarySlot):
+                        grid.Items.Count>0 && ReferenceEquals(grid.Items[grid.Items.Count-1],row)))return;
+                _summaryDisplayMissing=pending.View.Missing;
+                if(PaintSummaryTileValues(pending.View.Result,pending.View.Missing,pending.View.Result.Shown,
+                    publicationCurrent:Owns,provisionalContract:pending.Contract) && Owns())
+                {
+                    PaintSummaryContractPreview(pending.Contract,Owns);
+                    if(Owns())ShowSummaryMissingCaption();
+                    if(Owns())StartupTrace.LiveMark("live_ui_summary_same_pending_quantity_display");
+                }
+                return;
+            }
             var drafts = _summaryMoneyDrafts.Values.ToArray();
             // The temporary display keys are intentionally not SQL tickets.
             // For a document-affecting dependent root, use the actual prepared
