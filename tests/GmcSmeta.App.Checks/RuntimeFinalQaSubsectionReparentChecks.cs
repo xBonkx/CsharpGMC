@@ -20,13 +20,16 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
     // rewriting any position's own system or replacing the receipt-backed route.
     private static bool ReparentFreshR=>Environment.GetEnvironmentVariable(Flag)=="9";
     private static bool ReparentFreshS=>Environment.GetEnvironmentVariable(Flag)=="10";
-    private static string ReparentDatabase=>ReparentFreshS?"GmcSmetaPilot_Test_Dot_SubsectionReparent_20261228S":ReparentFreshR?"GmcSmetaPilot_Test_Dot_SubsectionReparent_20261228R":"GmcSmetaPilot_Test_Dot_SubsectionReparent_20261228Q";
-    private static string ReparentDeployment=>ReparentFreshS?"3e588cf2dae04300b3e19c3fbe81bdd0":ReparentFreshR?"52699c9b0de240f482c97d349de368e3":"9d3178e6880048d2a719f61ed8d05968";
-    private static Guid ReparentGuid=>Guid.Parse(ReparentFreshS?"9b3ce98c-a02e-4f6a-a125-ec8293906bcf":ReparentFreshR?"170fe216-8230-4b40-b0e0-2723a012721e":"41258aa9-405a-4634-a9a3-336d3a2da64a");
-    private static Guid ReparentEpoch=>Guid.Parse(ReparentFreshS?"52aa5920-9ad8-496f-a7e1-e9c94cecb99f":ReparentFreshR?"0d34aa1b-3b1c-44d5-937f-2e6d38c328a6":"9bdf94ab-7557-4876-9bdd-f21bd5e7b3be");
-    private static string ReparentAttempt=>ReparentFreshS?@"D:\GMC-S01-Dot-Cache-20261226\subsection-reparent-db-20261228S\subsection-reparent-attempt.json":ReparentFreshR?@"D:\GMC-S01-Dot-Cache-20261226\subsection-reparent-db-20261228R\subsection-reparent-attempt.json":@"D:\GMC-S01-Dot-Cache-20261226\subsection-reparent-db-20261228Q\subsection-reparent-attempt.json";
+    private static bool WholeSystemOrder=>Environment.GetEnvironmentVariable(Flag)=="11";
+    private static string ReparentDatabase=>WholeSystemOrder?"GmcSmetaPilot_Test_Dot_WholeSystemOrder_20261228T":ReparentFreshS?"GmcSmetaPilot_Test_Dot_SubsectionReparent_20261228S":ReparentFreshR?"GmcSmetaPilot_Test_Dot_SubsectionReparent_20261228R":"GmcSmetaPilot_Test_Dot_SubsectionReparent_20261228Q";
+    private static string ReparentDeployment=>WholeSystemOrder?"982c9edcff44459a8eb8a3d0dca23a0b":ReparentFreshS?"3e588cf2dae04300b3e19c3fbe81bdd0":ReparentFreshR?"52699c9b0de240f482c97d349de368e3":"9d3178e6880048d2a719f61ed8d05968";
+    private static Guid ReparentGuid=>Guid.Parse(WholeSystemOrder?"2bb7f578-8fe8-41e6-a980-46d634dd85c9":ReparentFreshS?"9b3ce98c-a02e-4f6a-a125-ec8293906bcf":ReparentFreshR?"170fe216-8230-4b40-b0e0-2723a012721e":"41258aa9-405a-4634-a9a3-336d3a2da64a");
+    private static Guid ReparentEpoch=>Guid.Parse(WholeSystemOrder?"dd6ea2c4-bdbf-46bd-bec9-5918e8db6aba":ReparentFreshS?"52aa5920-9ad8-496f-a7e1-e9c94cecb99f":ReparentFreshR?"0d34aa1b-3b1c-44d5-937f-2e6d38c328a6":"9bdf94ab-7557-4876-9bdd-f21bd5e7b3be");
+    private static string ReparentAttempt=>WholeSystemOrder?@"D:\GMC-S01-Dot-Cache-20261226\whole-system-order-db-20261228T\system-order-attempt.json":ReparentFreshS?@"D:\GMC-S01-Dot-Cache-20261226\subsection-reparent-db-20261228S\subsection-reparent-attempt.json":ReparentFreshR?@"D:\GMC-S01-Dot-Cache-20261226\subsection-reparent-db-20261228R\subsection-reparent-attempt.json":@"D:\GMC-S01-Dot-Cache-20261226\subsection-reparent-db-20261228Q\subsection-reparent-attempt.json";
     private const int ReparentDocument=30072,ReparentOwner=1,ReparentPositions=47,ReparentSystems=20;
     private const long ReparentSource=42949,ReparentOldParent=42948,ReparentNewParent=42952;
+    private static long SelectedSystem=>WholeSystemOrder?ReparentOldParent:ReparentSource;
+    private static int OrderFieldCount=>ReparentSystems+(WholeSystemOrder?0:1);
     private static readonly long[] ReparentMembers=[71124,71125,71126,71127];
     private sealed record ReparentNative(CellWriteBaseline Raw,EstimateDocument Dto,SqlWriteFeedCursor Cursor,SqlSectionOrderOriginal Tree,IReadOnlySet<string> Kinds,long Journal,long[] Counts);
 
@@ -64,8 +67,8 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
             Need(cursor.ProtocolEpoch==ReparentEpoch&&!cursor.IsPartial&&tree.Identity is {ContractId:ReparentDocument,ObjectId:ReparentOwner,CompanyId:null,Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,AgreementId:null,BaseContractId:null,Form:"",AnnexNumber:""}&&tree.ProtocolEpoch==ReparentEpoch&&kinds.Contains(SqlSectionOrderCommand.FixtureKind),"wrong exact ordinary reparent owner/capability");
             if(step is {} applied)
             {
-                var intent=applied.Command.Intent;Need(applied.Command.Adapter is SqlSectionOrderCommand {IsSiblingOrder:false} adapter&&adapter.FixtureNonce==nonce&&adapter.MatchesReadbackScope(tree)&&intent.AtomicGroupId is not null&&intent.ProtocolEpoch==ReparentEpoch&&
-                    SqlWriteReceipt.IsConfirmed(session,intent,applied.Result)&&!applied.Result.AlreadyRecorded&&seen.Add(intent.OperationId)&&intent.Changes.Count==ReparentSystems+1&&applied.Result.Receipt!.GeneratedIdentity is null,"exact own typed reparent receipt missing");
+                var intent=applied.Command.Intent;Need(applied.Command.Adapter is SqlSectionOrderCommand adapter&&adapter.IsSiblingOrder==WholeSystemOrder&&adapter.FixtureNonce==nonce&&adapter.MatchesReadbackScope(tree)&&intent.AtomicGroupId is not null&&intent.ProtocolEpoch==ReparentEpoch&&
+                    SqlWriteReceipt.IsConfirmed(session,intent,applied.Result)&&!applied.Result.AlreadyRecorded&&seen.Add(intent.OperationId)&&intent.Changes.Count==OrderFieldCount&&applied.Result.Receipt!.GeneratedIdentity is null,"exact own typed reparent receipt missing");
                 using var durable=new SqlCommand("SELECT client_session_id,request_hash,receipt_version,outcome,receipt,generated_identity FROM dbo.gmc_write_operations WHERE operation_id=@op;",conn,tx);
                 durable.Parameters.AddWithValue("@op",intent.OperationId);using var r=durable.ExecuteReader();Need(r.Read()&&r.GetGuid(0)==session&&((byte[])r.GetValue(1)).SequenceEqual(Convert.FromHexString(intent.RequestFingerprint))&&r.GetInt32(2)==SqlWriteReceiptCodec.Version&&r.GetByte(3)==1&&
                     SqlWriteReceiptCodec.Decode((byte[])r.GetValue(4),intent).Changes.SequenceEqual(applied.Result.Receipt!.Changes)&&r.IsDBNull(5)&&!r.Read(),"durable own reparent receipt differs");
@@ -85,13 +88,16 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
                 """,conn,tx);counts.Parameters.AddWithValue("@doc",ReparentDocument);counts.Parameters.AddWithValue("@sub",ReparentSource);using var reader=counts.ExecuteReader();Need(reader.Read(),"missing native independent counts");var values=Enumerable.Range(0,reader.FieldCount).Select(reader.GetInt64).ToArray();Need(values.Skip(9).All(x=>x==0)&&!reader.Read()&&!reader.NextResult(),"actual reparent has a protected native link or ambiguous counts");reader.Close();tx.Commit();return new(raw,dto,cursor,tree,kinds,values[0],values[1..]);
         }
         Until(Idle,"first actual ordinary reparent owner");var baseline=Read();var old=baseline.Raw.Snapshot.Rows("systems").ToDictionary(Id);var nativeRows=baseline.Raw.Snapshot.Rows("positions");
-        long[] original=Enumerable.Range(42948,ReparentSystems).Select(n=>(long)n).ToArray();long[] moved=[42948,42950,42951,42952,42949,..original.Skip(5)];
-        long? Parent(long id,bool changed)=>id==ReparentSource?(changed?ReparentNewParent:ReparentOldParent):id is 42950 or 42951?ReparentOldParent:null;
+        long[] original=Enumerable.Range(42948,ReparentSystems).Select(n=>(long)n).ToArray();
+        long[] moved=WholeSystemOrder?[42952,42948,42949,42950,42951,..original.Skip(5)]:[42948,42950,42951,42952,42949,..original.Skip(5)];
+        long? Parent(long id,bool changed)=>id==ReparentSource?(changed&&!WholeSystemOrder?ReparentNewParent:ReparentOldParent):id is 42950 or 42951?ReparentOldParent:null;
         int Order(long id,bool changed)=>Array.IndexOf(changed?moved:original,id);
         Need(baseline.Journal==0&&nativeRows.Count==ReparentPositions&&old.Count==ReparentSystems&&old.Keys.ToHashSet().SetEquals(original)&&
             baseline.Tree.Entries.All(e=>e.Order==Order(e.Id,false)&&e.ParentId==Parent(e.Id,false)&&e.StageSource is null)&&
             nativeRows.Where(p=>Equals(p["system_id"],ReparentSource)).Select(Id).ToHashSet().SetEquals(ReparentMembers)&&
             nativeRows.Where(p=>ReparentMembers.Contains(Id(p))).All(p=>p["parent_id"] is null&&p["stage_src"] is null&&!SqlFlag.Require(p["out_of_kp"]))&&History().Length==0&&History(false).Length==0,"wrong exact natural subsection owner/member shape");
+        if(WholeSystemOrder)Need(nativeRows.Where(p=>new long[]{42949,42950,42951}.Contains(SqlInteger.RequireInt64(p["system_id"]))).Count()==12&&
+            !nativeRows.Any(p=>Equals(p["system_id"],ReparentOldParent))&&nativeRows.Count(p=>Equals(p["system_id"],ReparentNewParent))==2,"wrong exact whole root/three child member block");
         void Frame(int journal,bool changed,(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)? step=null)
         {
             var after=Read(step);Need(after.Journal==journal&&after.Kinds.SetEquals(baseline.Kinds)&&after.Counts.SequenceEqual(baseline.Counts)&&after.Raw.Context==baseline.Raw.Context&&after.Raw.ContractId==baseline.Raw.ContractId&&
@@ -106,15 +112,15 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
                 Display().Rows.Where(r=>r.IsSystem).Select(r=>(long)r.SystemId).SequenceEqual(changed?moved:original),"actual mounted tree or recalculated visible sums differ");
             if(step is {} applied)
             {
-                var changes=applied.Result.Receipt!.Changes;Need(changes.Count==ReparentSystems+1&&changes.Select(c=>c.Target).Distinct().Count()==ReparentSystems+1&&changes.All(c=>c.Target.Entity==SqlWriteEntity.System&&old.ContainsKey(c.Target.Id)&&
+                var changes=applied.Result.Receipt!.Changes;Need(changes.Count==OrderFieldCount&&changes.Select(c=>c.Target).Distinct().Count()==OrderFieldCount&&changes.All(c=>c.Target.Entity==SqlWriteEntity.System&&old.ContainsKey(c.Target.Id)&&
                     (c.Target.Field switch{"order"=>c.Before.MatchesNative(Order(c.Target.Id,!changed))&&c.After.MatchesNative(Order(c.Target.Id,changed)),
-                    "parent_id"=>c.Target.Id==ReparentSource&&c.Before.MatchesNative(Parent(c.Target.Id,!changed))&&c.After.MatchesNative(Parent(c.Target.Id,changed)),_=>false}))&&changes.Count(c=>c.Target.Field=="parent_id")==1,"wrong exact native complete ranks/one moving parent receipt");
+                    "parent_id"=>!WholeSystemOrder&&c.Target.Id==ReparentSource&&c.Before.MatchesNative(Parent(c.Target.Id,!changed))&&c.After.MatchesNative(Parent(c.Target.Id,changed)),_=>false}))&&changes.Count(c=>c.Target.Field=="parent_id")== (WholeSystemOrder?0:1),"wrong exact native complete ranks/parent receipt");
             }
             Console.WriteLine($"SUBSECTION_REPARENT_FRAME journal={journal} moved={changed} rows={nativeRows.Count} systems={old.Count} raw_parent_order_only=true totals_exact=true");
         }
         MenuItem MoveMenu()
         {
-            Need(Idle(),"subsection owner not idle");var row=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.IsSystem&&!r.IsVirtual&&r.Source.SystemId==ReparentSource);main.Activate();grid.ScrollIntoView(row,col);grid.UpdateLayout();
+            Need(Idle(),"subsection owner not idle");var row=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.IsSystem&&!r.IsVirtual&&r.Source.SystemId==SelectedSystem);main.Activate();grid.ScrollIntoView(row,col);grid.UpdateLayout();
             var cell=ScopedEnterHarness.VisibleCell(grid,row,col)??throw new InvalidOperationException("actual subsection cell missing");GridEditingChecks.Click(cell,1);
             Need(!cell.IsEditing&&grid.SelectedItems.Count==1&&ReferenceEquals(grid.SelectedItem,row)&&ReferenceEquals(grid.CurrentCell.Item,row)&&ContextMenuTarget.KeyboardCell(grid) is {IsValid:true} target&&ReferenceEquals(target.Item,row),"wrong exact selected subsection");
             watchGrid=grid;openedMenu=null;openedCount=0;try
@@ -134,7 +140,7 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
                     Need(observed is null&&ReferenceEquals(dialog.Owner,main)&&dialog.Title=="Переместить раздел…","wrong actual subsection picker");observed=dialog;
                     var box=CostTabToolbarChecks.Walk<ComboBox>(dialog).Single(b=>b.IsVisible);var choices=box.Items.Cast<object>().Select(o=>(long)F(o,"Id")!).ToArray();
                     var buttons=CostTabToolbarChecks.Walk<Button>(dialog).Where(b=>b.IsVisible).ToArray();var cancel=buttons.Single(b=>b.IsCancel);var go=buttons.Single(b=>!b.IsCancel);
-                    long[] wanted=[42950,42951,..original.Skip(4)];Need(choices.SequenceEqual(wanted)&&dialog.SelectedSectionId is null&&!go.IsEnabled&&cancel.IsEnabled,"wrong actual native cross-parent picker exact choices/default");
+                    long[] wanted=WholeSystemOrder?original.Skip(4).ToArray():[42950,42951,..original.Skip(4)];Need(choices.SequenceEqual(wanted)&&dialog.SelectedSectionId is null&&!go.IsEnabled&&cancel.IsEnabled,"wrong actual native cross-parent picker exact choices/default");
                     if(accept){box.SelectedItem=box.Items.Cast<object>().Single(o=>(long)F(o,"Id")! == ReparentNewParent);Need(dialog.SelectedSectionId==ReparentNewParent&&go.IsEnabled,"wrong exact chosen new parent");}
                     Console.WriteLine($"SUBSECTION_REPARENT_PICKER accept={accept} exact_choices={choices.Length} selected={dialog.SelectedSectionId}");
                     // The picker Cancel has IsCancel, not a Click handler. Reuse
@@ -148,12 +154,14 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
         }
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) Settle(bool atUndo)
         {
-            bool Done()=>Idle()&&History(atUndo) is [var step]&&History(!atUndo).Length==0&&step.Command.Adapter is SqlSectionOrderCommand {IsSiblingOrder:false}&&!seen.Contains(step.Command.Intent.OperationId)&&SqlWriteReceipt.IsConfirmed(session,step.Command.Intent,step.Result)&&(atUndo?undo.IsEnabled:redo.IsEnabled);
+            bool Done()=>Idle()&&History(atUndo) is [var step]&&History(!atUndo).Length==0&&step.Command.Adapter is SqlSectionOrderCommand adapter&&adapter.IsSiblingOrder==WholeSystemOrder&&!seen.Contains(step.Command.Intent.OperationId)&&SqlWriteReceipt.IsConfirmed(session,step.Command.Intent,step.Result)&&(atUndo?undo.IsEnabled:redo.IsEnabled);
             Until(Done,"actual own subsection history settled");return History(atUndo).Single();
         }
-        Frame(0,false);using(var attempt=new FileStream(ReparentAttempt,FileMode.CreateNew,FileAccess.Write))JsonSerializer.Serialize(attempt,new{ReparentDatabase,ReparentGuid,ReparentDeployment,ReparentEpoch,ReparentDocument,ReparentSource,ReparentOldParent,ReparentNewParent,StartedUtc=DateTime.UtcNow});
+        Frame(0,false);using(var attempt=new FileStream(ReparentAttempt,FileMode.CreateNew,FileAccess.Write))JsonSerializer.Serialize(attempt,new{ReparentDatabase,ReparentGuid,ReparentDeployment,ReparentEpoch,ReparentDocument,ReparentSource,ReparentOldParent,ReparentNewParent,SelectedSystem,WholeSystemOrder,StartedUtc=DateTime.UtcNow});
         Choose(false);Until(Idle,"actual subsection picker cancel");Frame(0,false);Need(History().Length==0&&History(false).Length==0,"Cancel created local history");
         Choose(true);Frame(1,true,Settle(true));ClickActual(undo);Frame(2,false,Settle(false));ClickActual(redo);Frame(3,true,Settle(true));ClickActual(undo);Frame(4,false,Settle(false));
-        Need(seen.Count==4,"distinct exact own reparent receipts missing");Console.WriteLine("SUBSECTION_REPARENT_RESULT actual_cancel=true actual_cross_parent=true own_undo_redo=true native_positions_untouched=true exact_original_restored=true journal=4");return 0;
+        Need(seen.Count==4,"distinct exact own structural receipts missing");
+        Console.WriteLine(WholeSystemOrder?"WHOLE_SYSTEM_ORDER_RESULT actual_cancel=true actual_root_and_three_subsections=true own_undo_redo=true native_parent_ids_untouched=true native_positions_untouched=true exact_original_restored=true journal=4":
+            "SUBSECTION_REPARENT_RESULT actual_cancel=true actual_cross_parent=true own_undo_redo=true native_positions_untouched=true exact_original_restored=true journal=4");return 0;
     }
 }
