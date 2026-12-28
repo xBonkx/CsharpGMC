@@ -29,8 +29,8 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     private static readonly Guid HistoryDatabaseId=Guid.Parse("848cb03a-9c2f-4b99-8b86-15dc2075462c");
     private const string CompanyDatabase="GmcSmetaPilot_Test_Dot_LetterGuidCompanyHistory_20261228";
     private static readonly Guid CompanyDatabaseId=Guid.Parse("23a7ec1a-24b4-4f05-bbb5-3194b8129408");
-    private const string MixedDatabase="GmcSmetaPilot_Test_Dot_LetterGuidMixed_20261226";
-    private static readonly Guid MixedDatabaseId=Guid.Parse("682c7607-ca88-4fe4-b4f2-e596dae4f19a");
+    private const string MixedDatabase="GmcSmetaPilot_Test_Dot_LetterGuidManualMixedHistory_20261228";
+    private static readonly Guid MixedDatabaseId=Guid.Parse("38976f94-898f-455f-8d4c-4b44c14364a3");
     private const string BodyDatabase="GmcSmetaPilot_Test_Dot_LetterGuidBody_20261226";
     private static readonly Guid BodyDatabaseId=Guid.Parse("692fbb0b-e41f-4454-93f3-9092569e2426");
     private const string ThreeDatabase="GmcSmetaPilot_Test_Dot_LetterGuidThree_20261226";
@@ -59,7 +59,7 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     private const string AbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidHeader-noarchive";
     private const string HistoryAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidHistory-noarchive";
     private const string CompanyAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidCompanyHistory2812b-noarchive";
-    private const string MixedAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidMixed-noarchive";
+    private const string MixedAbsentArchive=@"D:\GMC-S01-Dot-Cache-20261226\letter-manual-number-history-fixture-2812f\archive-not-created";
     private const string BodyAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidBody-noarchive";
     private const string ThreeAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidThree-noarchive";
     private const string HeaderFieldsAbsentArchive=@"D:\GMC-S01-Dot-Cache-20261226\letter-scan-history-fixture-2812e\archive-not-created";
@@ -514,25 +514,26 @@ internal static class RuntimeGuidLetterHeaderUIChecks
             }
             if(mixedMode)
             {
-                // Two fresh sessions, each one literal Subject and one manual
-                // numbering field. Cross-year date retains the exact same
-                // outgoing number; manual number retains the exact date.
-                // No auto allocation or combined date/number change admitted.
+                // Three fresh sessions: prior Subject, then date only, number
+                // only or both manual values with an ordinary dirty header.
+                // Every Save/Undo/Redo uses the same native uniqueness key;
+                // no automatic allocator or external action is involved.
                 var company=ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false);
                 void CheckOwner()=>Need(ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false)==company,
                     "native company, object, agreement or contract changed during mixed numbering history");
-                foreach(bool date in new[]{true,false})
+                foreach(string mode in new[]{"date","number","combined"})
                 {
-                    string label=date?"mixed_manual_date":"mixed_manual_number";
+                    string label="mixed_manual_"+mode;
                     var editor=OpenEditor(basis);var mixedSubject=FromRaw(initialRaw);mixedSubject.Subject="S01 "+label+" subject";
                     string mixedRawA=Json(mixedSubject);TextInput(Named<TextBox>(editor,"SubjectBox"),mixedSubject.Subject);
                     Need(Json(editor.DraftInput())==mixedRawA&&!editor.DraftInput().NumberAuto,"exact subject proposal changed numbering");
                     ActionCheck(editor,label+"_subject",Named<Button>(editor,"SaveButton"),mixedRawA,false,false,true,false);CheckOwner();
                     var mixedNumbering=FromRaw(mixedRawA);
-                    if(date){mixedNumbering.Date="02.01.2027";TextInput(Named<TextBox>(editor,"DateBox"),mixedNumbering.Date);}
-                    else {mixedNumbering.Number="s01-Mixed-Manual-02";TextInput(Named<TextBox>(editor,"NumberBox"),"  "+mixedNumbering.Number+"  ");}
+                    if(mode!="number"){mixedNumbering.Date="02.01.2027";TextInput(Named<TextBox>(editor,"DateBox"),mixedNumbering.Date);}
+                    if(mode!="date"){mixedNumbering.Number="s01-Mixed-Manual-02";TextInput(Named<TextBox>(editor,"NumberBox"),"  "+mixedNumbering.Number+"  ");}
+                    if(mode=="combined"){mixedNumbering.Greeting="S01 new manual greeting";TextInput(Named<TextBox>(editor,"GreetingBox"),mixedNumbering.Greeting);}
                     string mixedRawB=Json(mixedNumbering);
-                    Need(!mixedNumbering.NumberAuto&&Json(editor.DraftInput())==mixedRawB,"manual one-field numbering proposal changed another operand");
+                    Need(!mixedNumbering.NumberAuto&&Json(editor.DraftInput())==mixedRawB&&known.SetEquals(JournalIds(cs,lease.Nonce)),"manual proposal changed another operand or wrote before Save");
                     ActionCheck(editor,label+"_numbering",Named<Button>(editor,"SaveButton"),mixedRawB,false,false,true,false);CheckOwner();
                     ActionCheck(editor,label+"_undo_numbering",Undo(editor),mixedRawA,true,false,true,true);CheckOwner();
                     ActionCheck(editor,label+"_undo_subject",Undo(editor),initialRaw,true,false,false,true);CheckOwner();
@@ -542,11 +543,11 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                     ActionCheck(editor,label+"_restore_subject",Undo(editor),initialRaw,true,false,false,true);CheckOwner();
                     CloseEditor(editor,label+" exact restore");
                 }
-                Need(operations==16&&known.Count==16&&basis.Key.Revision==17&&basis.History.Count==17&&
-                    basis.Raw==initialRaw&&sessions.Count==2&&known.SetEquals(JournalIds(cs,lease.Nonce))&&
+                Need(operations==24&&known.Count==24&&basis.Key.Revision==25&&basis.History.Count==25&&
+                    basis.Raw==initialRaw&&sessions.Count==3&&known.SetEquals(JournalIds(cs,lease.Nonce))&&
                     basis.SameImage(ReadCard(basis.Cursor))&&ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false)==company&&
-                    !Directory.Exists(absentArchive),"exact 16 mixed numbering receipts/17 history/current raw/unchanged company-owner-archive required");
-                Console.WriteLine("GUID_LETTER_MIXED_NUMBERING_RESULT subject_date_cross_year=true subject_manual_number=true operations=16 history=17 own_sessions=2 exact_native_key=true exact_restore=true unchanged_company_owner_contract_agreement=true external_file_or_mail=false");
+                    !Directory.Exists(absentArchive),"exact 24 mixed numbering receipts/25 history/current raw/unchanged company-owner-archive required");
+                Console.WriteLine("GUID_LETTER_MIXED_NUMBERING_RESULT subject_date_cross_year=true subject_manual_number=true both_manual_date_number_greeting=true operations=24 history=25 own_sessions=3 exact_native_key=true exact_restore=true unchanged_company_owner_contract_agreement=true external_file_or_mail=false");
                 return 0;
             }
             if(chainMode)

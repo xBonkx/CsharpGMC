@@ -570,9 +570,57 @@ public sealed class ScopedLetterDraftTests
 
     [Theory]
     [InlineData("combined")]
-    [InlineData("auto")]
     [InlineData("date and subject")]
+    [InlineData("number and recipient")]
+    [InlineData("date number and headers")]
+    public void ExactMixedManualNumberingAndHeaderSaveRetainsEarlierOwnHistory(string mode)
+    {
+        var initial=ManualNumberingHistoryBasis();var current=initial;var session=Guid.NewGuid();long id=8;
+        var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
+        void Apply(SqlServerLetters.DraftCommand command,string raw,int direction)
+        {
+            var expected=JsonSerializer.Deserialize<LetterDocument>(raw,LettersRules.Json)!;
+            Assert.False(expected.NumberAuto);Assert.False(command.RequiresNumberAllocation);
+            Assert.Equal(new[]{LettersRules.ParseDate(current.Document().Date).Year,LettersRules.ParseDate(expected.Date).Year}.Distinct().Order(),command.NumberingYears);
+            Assert.Equal(2,command.Intent.Changes.Count);
+            Assert.Contains(command.Intent.Changes,c=>c.Target.Field=="payload_digest"&&c.Expected.MatchesNative(current.Digest)&&c.Desired.MatchesNative(Hash(raw)));
+            Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="history_digest"&&e.Expected.MatchesNative(current.HistoryDigest));
+            var confirmed=ConfirmHeaderCommand(command,current,raw,++id);
+            history.Accept(current,confirmed,direction);current=confirmed.Basis;
+            Assert.Equal(expected.Number,current.Header.Number);Assert.Equal(expected.Date,current.Header.Date);
+            Assert.Equal(initial.Document().Files.Select(f=>(f.Id,f.Path,f.Sha256,f.Title,f.Included)),
+                current.Document().Files.Select(f=>(f.Id,f.Path,f.Sha256,f.Title,f.Included)));
+            Assert.True(LetterContext.SameContext(initial.Document(),current.Document()));
+        }
+        string Save(Action<LetterDocument> edit)
+        {var d=current.Document();edit(d);var raw=JsonSerializer.Serialize(d,LettersRules.Json);Apply(SqlServerLetters.DraftCommand.Create(current,d,Guid.NewGuid(),session)!,raw,0);return raw;}
+        void Move(bool undo,string raw)=>Apply(Assert.IsType<SqlServerLetters.DraftCommand>(history.CreateInverse(current,undo,Guid.NewGuid())),raw,undo?-1:1);
+        string a=Save(d=>d.Subject="first header");
+        string b=Save(d=>
+        {
+            if(mode!="number and recipient")d.Date="02.01.2027";
+            if(mode!="date and subject")d.Number="s01-Mixed-Manual-02";
+            if(mode=="date and subject")d.Subject="second literal";
+            if(mode=="number and recipient")d.Recipient="second recipient";
+            if(mode=="date number and headers"){d.Greeting="new greeting";d.Signer="new signer";}
+        });
+        // Cannot use an otherwise equal substituted basis or a foreign history.
+        Assert.Null(history.CreateInverse(current with {History=[..current.History]},true,Guid.NewGuid()));
+        Move(true,a);Assert.True(history.CanUndo);Assert.True(history.CanRedo);
+        Move(true,initial.Raw);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+        Move(false,a);Move(false,b);Assert.True(history.CanUndo);Assert.False(history.CanRedo);
+        Move(true,a);Move(true,initial.Raw);
+        Assert.Equal(initial.Raw,current.Raw);Assert.Equal(initial.Key.Revision+8,current.Key.Revision);
+        Assert.Equal(initial.History.Count+8,current.History.Count);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+    }
+
+    [Theory]
+    [InlineData("auto")]
     [InlineData("date and scan")]
+    [InlineData("date and file")]
+    [InlineData("date and body")]
+    [InlineData("date and caption")]
+    [InlineData("date and oversized header")]
     public void MixedOrAllocatedNumberingSaveStillHasOnlyItsOneExactOwnInverse(string mode)
     {
         var initial=ManualNumberingHistoryBasis();var session=Guid.NewGuid();var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
@@ -580,10 +628,12 @@ public sealed class ScopedLetterDraftTests
         var a=ConfirmHeaderCommand(SqlServerLetters.DraftCommand.Create(initial,first,Guid.NewGuid(),session)!,initial,JsonSerializer.Serialize(first,LettersRules.Json),9);
         history.Accept(initial,a,0);
         var next=a.Basis.Document();next.Date="02.01.2027";
-        if(mode=="combined")next.Number="manual-02";
-        else if(mode=="auto"){next.NumberAuto=true;next.Number="02.01-01";}
+        if(mode=="auto"){next.NumberAuto=true;next.Number="02.01-01";}
         else if(mode=="date and scan")next.UseScan=!next.UseScan;
-        else next.Subject="also a different literal";
+        else if(mode=="date and file")next.Files[1].Included=!next.Files[1].Included;
+        else if(mode=="date and body")next.Body="another body";
+        else if(mode=="date and caption")next.Object="unretained display caption";
+        else next.Sender=new string('\u0001',4000); // exceeds encoded aggregate retention budget
         var command=SqlServerLetters.DraftCommand.Create(a.Basis,next,Guid.NewGuid(),session)!;
         Assert.Equal(mode=="auto",command.RequiresNumberAllocation);
         var b=ConfirmHeaderCommand(command,a.Basis,JsonSerializer.Serialize(next,LettersRules.Json),10);

@@ -232,27 +232,25 @@ public sealed partial class SqlServerLetters
                 basis.Digest,Hash(raw),basis.Key.Revision,basis.HistoryDigest,basis.Created,basis.Updated,fileMetadata?.Changes);
             payloadDelta=new(()=>
             {
-                // The old file buttons also save dirty ordinary headers in
-                // this same command. An allocator/numbering change stays on
-                // the existing conservative single-step inverse route.
-                if(fileMetadata is not null && numberingChanged)return null;
+                // Manual date and number are just exact literals in the same
+                // receipt as dirty headers. Every inverse still takes both-year
+                // locks and proves native uniqueness; allocation, file metadata
+                // actions and mixed scan/numbering keep their single-step route.
+                if(numberingChanged && (fileMetadata is not null || !basis.NumberingReady ||
+                    old.NumberAuto || next.NumberAuto || RequiresNumberAllocation || old.UseScan!=next.UseScan))return null;
                 List<(string Field,string Original,string Changed)> fields=[];
                 void Consider(string field,string original,string changed)
                 { if(original!=changed)fields.Add((field,original,changed)); }
-                if(!numberingChanged)
+                Consider(nameof(LetterDocument.Subject),old.Subject,next.Subject);
+                Consider(nameof(LetterDocument.Recipient),old.Recipient,next.Recipient);
+                Consider(nameof(LetterDocument.Sender),old.Sender,next.Sender);
+                Consider(nameof(LetterDocument.Greeting),old.Greeting,next.Greeting);
+                Consider(nameof(LetterDocument.Signer),old.Signer,next.Signer);
+                if(!numberingChanged)Consider(nameof(LetterDocument.Body),old.Body,next.Body);
+                if(numberingChanged)
                 {
-                    Consider(nameof(LetterDocument.Subject),old.Subject,next.Subject);
-                    Consider(nameof(LetterDocument.Recipient),old.Recipient,next.Recipient);
-                    Consider(nameof(LetterDocument.Sender),old.Sender,next.Sender);
-                    Consider(nameof(LetterDocument.Greeting),old.Greeting,next.Greeting);
-                    Consider(nameof(LetterDocument.Signer),old.Signer,next.Signer);
-                    Consider(nameof(LetterDocument.Body),old.Body,next.Body);
-                }
-                else if(basis.NumberingReady && !old.NumberAuto && !next.NumberAuto && !RequiresNumberAllocation)
-                {
-                    // Date OR number only; do not broaden native allocator/uniqueness behavior.
-                    if(old.Number==next.Number)Consider(nameof(LetterDocument.Date),old.Date,next.Date);
-                    if(old.Date==next.Date)Consider(nameof(LetterDocument.Number),old.Number,next.Number);
+                    Consider(nameof(LetterDocument.Date),old.Date,next.Date);
+                    Consider(nameof(LetterDocument.Number),old.Number,next.Number);
                 }
                 // Scan mode is an already admitted draft flag, not a file
                 // selection, release or sending right. Mixed numbering stays
