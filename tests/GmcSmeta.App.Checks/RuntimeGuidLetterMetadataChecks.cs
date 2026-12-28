@@ -60,6 +60,7 @@ internal static class RuntimeGuidLetterMetadataChecks
                 NumberAuto=false,Number=historyOnly?"S01-GUID-READONLY-HISTORY-25122026":header?"S01-GUID-HEADER-25122026":open?"S01-GUID-OPEN-25122026":"S01-GUID-METADATA-25122026",
                 Subject=historyOnly?"S01 synthetic read-only history current":header?"S01 synthetic header only":open?"S01 synthetic open only":"S01 synthetic metadata only",
                 Recipient="S01 QA recipient",Sender="S01 QA sender",Body="S01 QA body",Signer="S01 QA signer"};
+            if(historyOnly&&RuntimeGuidLetterHistoryUiChecks.ReadOnlyPreviewMode)letter.Body=RuntimeGuidLetterHistoryUiChecks.ReadOnlyPreviewBody;
             using(var cmd=new SqlCommand("""
                 SELECT CASE WHEN OBJECT_ID(N'dbo.gmc_write_adapters',N'U') IS NULL
                   AND OBJECT_ID(N'dbo.gmc_write_operations',N'U') IS NULL

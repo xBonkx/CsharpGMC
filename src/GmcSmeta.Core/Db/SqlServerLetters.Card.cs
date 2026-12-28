@@ -36,6 +36,18 @@ public sealed partial class SqlServerLetters
         internal LetterAttachment ConfirmPriorFile(DraftBasis before,LetterAttachment selected)=>ConfirmDraftAttachment(before,basis,selected);
         internal Task<LetterAttachment> ReadCurrentFileAsync(string connection,LetterAttachment selected)
             =>ReadCurrentDraftAttachmentAsync(connection,basis,selected,readOnly:true);
+        internal LetterDocument ConfirmCurrentDocument(ReadOnlyDraftHistory current)
+        {
+            if(!basis.SameImage(current.basis))throw Changed();
+            var document=current.basis.Document();
+            if(!Owns(document) || !current.Owns(document))throw Changed();
+            return document;
+        }
+        internal async Task<LetterDocument> ReadCurrentDocumentAsync(string connection)
+        {
+            var card=await ReadCurrentDraftCardAsync(connection,basis).ConfigureAwait(false);
+            return ConfirmCurrentDocument(card.History??throw Changed());
+        }
     }
 
     internal static Task<(LetterDocument Letter, SqlWriteFeedCursor Cursor,DraftBasis? Draft,ReadOnlyDraftHistory? History)> ObjectLetterCardAsync(
@@ -112,11 +124,13 @@ public sealed partial class SqlServerLetters
         return file;
     }
 
+    private static Task<(LetterDocument Letter,SqlWriteFeedCursor Cursor,DraftBasis? Draft,ReadOnlyDraftHistory? History)> ReadCurrentDraftCardAsync(
+        string connection,DraftBasis basis)=>ObjectLetterCardAsync(connection,basis.Nonce,basis.Cursor,basis.Header with {Key=basis.Key},default);
+
     internal static async Task<LetterAttachment> ReadCurrentDraftAttachmentAsync(string connection,DraftBasis basis,
         LetterAttachment selected,bool readOnly=false)
     {
-        var card=await ObjectLetterCardAsync(connection,basis.Nonce,basis.Cursor,basis.Header with {Key=basis.Key},default)
-            .ConfigureAwait(false);
+        var card=await ReadCurrentDraftCardAsync(connection,basis).ConfigureAwait(false);
         return readOnly?(card.History??throw Changed()).ConfirmPriorFile(basis,selected):
             ConfirmDraftAttachment(basis,card.Draft??throw Changed(),selected);
     }

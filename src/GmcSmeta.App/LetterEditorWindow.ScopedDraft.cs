@@ -94,6 +94,66 @@ public partial class LetterEditorWindow
         ScanSources(_letter) is {Length:>0} scans && scans.All(LettersArchive.IsCanonicalOpenAttachment);
     private bool ScopedPreviewCurrent=>(_scopedDraft is {Pending:null} && !_revisionConflict && EditorWriteAdmissionCurrent) &&
         (ScanMode.IsChecked==true?ScopedScanMetadataReady:CanEditDraftBody);
+    private bool _readOnlyTextPreviewReady;
+    private bool ScopedReadOnlyTextPreviewCurrent=>ScopedHistoryCurrent && !_revisionConflict &&
+        _readOnlyTextPreviewReady && !_letter.UseScan && ScanMode.IsChecked!=true;
+
+    private void RefreshReadOnlyTextPreview()
+    {
+        if(_scopedHistoryOnly is null || _closed)return;
+        PreviewButton.IsEnabled=ScopedReadOnlyTextPreviewCurrent;
+        PreviewButton.ToolTip=ScopedReadOnlyTextPreviewCurrent?"Предпросмотр сохранённого текста (только просмотр, без записи).":
+            "Не подтверждены формат текста или текущая версия письма.";
+    }
+
+    private void ConfigureReadOnlyTextPreview()
+    {
+        if(!ScopedHistoryCurrent || _letter.UseScan)return;
+        PreviewButton.Visibility=Visibility.Visible;
+        ToolTipService.SetShowOnDisabled(PreviewButton,true);
+        var body=_letter.Body;
+        _readOnlyTextPreviewReady=!body.StartsWith("xaml:",StringComparison.Ordinal);
+        RefreshReadOnlyTextPreview();
+        if(_readOnlyTextPreviewReady)return;
+        // Use the very same bounded safe text vocabulary as the editor and
+        // renderer, but do not parse rich markup on the UI thread.
+        async void Validate(object sender,RoutedEventArgs args)
+        {
+            Loaded-=Validate;
+            bool safe=false;
+            try{safe=await RunStaAsync(()=>ScopedLetterRichBody.TryDecode(body,out _));}
+            catch(Exception){/* fail closed; opaque body stays read-only */}
+            if(_closed || !ScopedHistoryCurrent || _letter.Body!=body)return;
+            _readOnlyTextPreviewReady=safe;
+            RefreshReadOnlyTextPreview();
+        }
+        Loaded+=Validate;
+    }
+
+    private async Task<string?> PrepareReadOnlyTextPreviewAsync(ScopedHistoryViewer history)
+    {
+        bool Current()=>ScopedReadOnlyTextPreviewCurrent && ReferenceEquals(history,_scopedHistoryOnly);
+        if(!Current())return null;
+        string? path=null;bool returned=false;
+        try
+        {
+            // Same addressed native card used for attachment Open, with the
+            // writer still disabled and the entire retained image confirmed.
+            var document=await history.View.ReadCurrentDocumentAsync(_connectionString);
+            if(!Current())return null;
+            if(document.UseScan)throw new SqlWriteDependencyException("Версия письма изменилась. Откройте карточку заново.");
+            path=await RunStaAsync(()=>LettersPdf.CreateScopedTextPreview(document));
+            if(!Current())return null;
+            returned=true;return path;
+        }
+        catch(SqlWriteDependencyException)
+        {
+            if(Current())_revisionConflict=true;
+            RefreshReadOnlyTextPreview();throw;
+        }
+        finally {if(!returned && path is not null)LettersPdf.DiscardScopedTextPreview(path);}
+    }
+
 
     private static Dictionary<Guid,LettersArchive.VerifiedAttachment> HoldScanOriginals(
         SqlServerLetters.DraftBasis basis,string root,IReadOnlyList<LetterAttachment> scans)
@@ -114,6 +174,7 @@ public partial class LetterEditorWindow
 
     internal async Task<string?> PrepareScopedPreviewAsync()
     {
+        if(_scopedDraft is null && _scopedHistoryOnly is {} history)return await PrepareReadOnlyTextPreviewAsync(history);
         if(!ScopedPreviewCurrent || _scopedDraft is not {} draft)return null;
         var before=draft.Basis;bool scan=ScanMode.IsChecked==true;
         string? root=scan?_scopedOpenRoot:null,path=null;

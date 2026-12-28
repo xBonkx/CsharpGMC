@@ -79,7 +79,10 @@ public partial class LetterEditorWindow : Window
                 (letter.Sent is { } sent ? $"Отправлено {sent.Date} · {sent.Channel} · {sent.Destination}" : "Черновик.");
         }
         if(_scopedDraft is not null)ConfigureScopedDraftEditor();
-        else if(_scopedHistoryOnly is not null)ConfigureReadOnlyAttachmentOpen();
+        else if(_scopedHistoryOnly is not null)
+        {
+            ConfigureReadOnlyAttachmentOpen();ConfigureReadOnlyTextPreview();
+        }
         Closed += (_, _) => { _closed = true; _numberRequest++; };
         ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => _busy);
         PreviewKeyDown += async (_, args) =>
@@ -469,7 +472,7 @@ public partial class LetterEditorWindow : Window
     private async void Preview_Click(object sender, RoutedEventArgs e)
     => await RunAsync(async () =>
     {
-        if(_scopedDraft is not null)
+        if(_scopedDraft is not null || _scopedHistoryOnly is not null)
         {
             if(await PrepareScopedPreviewAsync() is {} preview)
                 await Task.Run(()=>OpenPath(preview));
@@ -483,7 +486,7 @@ public partial class LetterEditorWindow : Window
         }
         catch (LetterCommitUncertainException ex) { MarkCommitUncertain(ex); }
         catch (Exception ex) { if (ex is DBConcurrencyException) _revisionConflict = true; MessageBox.Show(this, ex.Message, "Предпросмотр PDF"); }
-    });
+    },allowReadOnly:SnapshotOnly,allowHistorySnapshot:true);
 
     private async Task<string?> BuildAsync()
     {

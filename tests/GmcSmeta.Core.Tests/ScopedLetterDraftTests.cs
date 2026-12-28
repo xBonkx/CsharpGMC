@@ -251,10 +251,29 @@ public sealed class ScopedLetterDraftTests
         Assert.Contains("bool history=action==HistoryButton && ScopedHistoryCurrent;",editor);
         Assert.Contains("action.IsEnabled=history;",editor);
         Assert.Contains("SnapshotOnly && !(allowReadOnly && allowHistorySnapshot && ScopedHistoryCurrent)",editor);
-        Assert.Equal(2,editor.Split("allowHistorySnapshot:true",StringSplitOptions.None).Length-1);
+        Assert.Equal(3,editor.Split("allowHistorySnapshot:true",StringSplitOptions.None).Length-1);
+        Assert.Contains("allowReadOnly:SnapshotOnly,allowHistorySnapshot:true",editor);
+        Assert.Contains("if(_scopedDraft is null && _scopedHistoryOnly is {} history)return await PrepareReadOnlyTextPreviewAsync(history);",scoped);
+        Assert.Contains("if(!ScopedHistoryCurrent || _letter.UseScan)return;",scoped);
         Assert.Contains("if(_scopedDraft is not null || _scopedHistoryOnly is not null){await OpenScopedFileAsync(f);return;}",editor);
         Assert.Contains("ReferenceEquals(historyOnly,_scopedHistoryOnly) && ScopedHistoryCurrent",editor);
         Assert.Contains("historyOnly!.View.ReadVersionAsync(_connectionString,witnessed[index],token)",editor);
+    }
+
+    [Fact]
+    public void ReadOnlyCurrentDocumentRequiresSameExactNativeImageWithoutWriter()
+    {
+        var (doc,basis)=Basis();
+        var history=SqlServerLetters.ReadOnlyDraftHistory.Create(basis,basis.Document());
+        var exact=history.ConfirmCurrentDocument(SqlServerLetters.ReadOnlyDraftHistory.Create(basis,basis.Document()));
+        Assert.Equal(doc.Id,exact.Id);Assert.Equal(doc.Body,exact.Body);Assert.Equal(basis.Key.Revision,exact.Revision);
+        var peer=basis with {Updated=basis.Updated.AddTicks(1)};
+        Assert.Throws<SqlWriteDependencyException>(()=>history.ConfirmCurrentDocument(SqlServerLetters.ReadOnlyDraftHistory.Create(peer,peer.Document())));
+        doc.Body="peer changed body";var raw=JsonSerializer.Serialize(doc,LettersRules.Json);
+        peer=basis with {Raw=raw,History=[basis.History[0],basis.History[1] with {Bytes=raw.Length*2L,Digest=Hash(raw)}]};
+        Assert.Throws<SqlWriteDependencyException>(()=>history.ConfirmCurrentDocument(SqlServerLetters.ReadOnlyDraftHistory.Create(peer,peer.Document())));
+        exact.Body="local copy";
+        Assert.Equal(basis.Document().Body,history.ConfirmCurrentDocument(history).Body);
     }
 
     [Fact]
