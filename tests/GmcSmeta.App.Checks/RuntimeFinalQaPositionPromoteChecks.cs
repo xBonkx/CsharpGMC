@@ -16,11 +16,15 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
     // R40/791: genuine ordinary two-section owner, real component creation (if
     // standard admission offers it), followed by real multi-row promotion. No
     // fabricated parent/child rows or direct calls to the writer.
-    private const string PromoteDatabase="GmcSmetaPilot_Test_Dot_PositionPromote_20261228J",PromoteDeployment="fb67b4be9d3b4881ab8c2fb176932d54";
-    private static readonly Guid PromoteGuid=Guid.Parse("315c2e6e-13e7-40ef-aaf4-13378b5e2c3f"),PromoteEpoch=Guid.Parse("019333df-229c-497f-aa96-6e71dd4d85dc");
+    // Selector 3 independently tests promotion, not the known standalone insertion Undo refusal.
+    private static bool OwnComponentHistoryRequested=>Environment.GetEnvironmentVariable(Flag)=="2";
+    private static string PromoteDatabase=>OwnComponentHistoryRequested?"GmcSmetaPilot_Test_Dot_PositionPromote_20261228J":"GmcSmetaPilot_Test_Dot_PositionPromote_20261228K";
+    private static string PromoteDeployment=>OwnComponentHistoryRequested?"fb67b4be9d3b4881ab8c2fb176932d54":"42c340d5fd334a86a05558b06dca3602";
+    private static Guid PromoteGuid=>Guid.Parse(OwnComponentHistoryRequested?"315c2e6e-13e7-40ef-aaf4-13378b5e2c3f":"bc6fcc1a-916a-4c58-881e-06e02cf579e5");
+    private static Guid PromoteEpoch=>Guid.Parse(OwnComponentHistoryRequested?"019333df-229c-497f-aa96-6e71dd4d85dc":"c766b2c2-b37c-4568-8b79-8c70de8d4190");
     private const int PromoteDocument=20069,PromoteOwner=10019,PromoteCompany=2,PromotePositions=22;
     private const long PromoteRootA=58628,PromoteRootB=68654,PromoteSystemA=32767,PromoteSystemB=32768;
-    private const string PromoteAttempt=@"D:\GMC-S01-Dot-Cache-20261226\position-promote-db-20261228J\promote-attempt.json";
+    private static string PromoteAttempt=>OwnComponentHistoryRequested?@"D:\GMC-S01-Dot-Cache-20261226\position-promote-db-20261228J\promote-attempt.json":@"D:\GMC-S01-Dot-Cache-20261226\position-promote-db-20261228K\promote-attempt.json";
     private sealed record PromoteNative(CellWriteBaseline Raw,EstimateDocument Dto,SqlWriteFeedCursor Cursor,IReadOnlySet<string> Kinds,long Journal,long[] Counts);
     private static int RunPromote(EstimateView page,string cs,string nonce)
     {
@@ -153,9 +157,13 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
                 beforePromotion=actual;return id;
             }
             Routed(componentItem);var initialChild=Settle(true,1,0,c=>c is SqlRootPositionInsertCommand {RemovesRoot:false});var initialId=VerifyChild(initialChild,true);
-            ClickActual(undo);var childUndo=Settle(false,0,1,c=>c is SqlRootPositionInsertCommand {RemovesRoot:true});VerifyChild(childUndo,false,initialId);
-            ClickActual(redo);var childRedo=Settle(true,1,0,c=>c is SqlRootPositionInsertCommand {RemovesRoot:false});child=VerifyChild(childRedo,true,initialId);
-            Console.WriteLine($"POSITION_PROMOTE_COMPONENT actual_create=true own_undo_redo=true old_child={initialId} current_child={child} journal={journal}");
+            if(OwnComponentHistoryRequested)
+            {
+                ClickActual(undo);var childUndo=Settle(false,0,1,c=>c is SqlRootPositionInsertCommand {RemovesRoot:true});VerifyChild(childUndo,false,initialId);
+                ClickActual(redo);var childRedo=Settle(true,1,0,c=>c is SqlRootPositionInsertCommand {RemovesRoot:false});child=VerifyChild(childRedo,true,initialId);
+            }
+            else child=initialId; // Genuine creation only; standalone Undo is a separate open criterion.
+            Console.WriteLine($"POSITION_PROMOTE_COMPONENT actual_create=true standalone_own_undo_redo={OwnComponentHistoryRequested} old_child={initialId} current_child={child} journal={journal}");
         }
         var sourceRows=beforePromotion.Raw.Snapshot.Rows("positions").ToDictionary(Id);var sourceSystems=beforePromotion.Raw.Snapshot.Rows("systems").ToDictionary(Id);int priorHistory=hasComponent?1:0;
         void ConfirmPromotion(bool accept)

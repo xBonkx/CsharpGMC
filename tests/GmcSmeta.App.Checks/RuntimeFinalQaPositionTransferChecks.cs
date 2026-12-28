@@ -21,7 +21,7 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimeFinalQaPositionTransferChecks
 {
     internal const string Flag="GMC_INPUT_FINAL_QA_POSITION_TRANSFER_ONLY";
-    private static bool PromoteRequested=>Environment.GetEnvironmentVariable(Flag)=="2";
+    private static bool PromoteRequested=>Environment.GetEnvironmentVariable(Flag) is "2" or "3";
     internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1"||PromoteRequested;
     private const string Database="GmcSmetaPilot_Test_Dot_FinalQA_PositionTransfer_20261227A",Deployment="c5b32495ea4549099b48839bee556fd9";
     private static readonly Guid DatabaseGuid=Guid.Parse("d86bbb52-6add-49eb-b822-22eaa984dec2"),Epoch=Guid.Parse("8abcad90-9a76-46b3-92b5-b44142443ec2");

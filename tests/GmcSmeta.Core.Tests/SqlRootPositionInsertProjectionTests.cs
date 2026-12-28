@@ -129,7 +129,12 @@ public sealed class SqlRootPositionInsertProjectionTests
         Assert.Contains("SqlSectionOrderOriginal.OwnedIdentitySql",insert); // independent stricter owner remains
         Assert.Contains("SELECT name,smr_amount,transport_amount,pnr_amount FROM dbo.contracts",insert);
         Assert.Contains("AND NOT EXISTS(SELECT 1 FROM dbo.contracts child WHERE child.stage_of=@id OR child.base_contract_id=@id)",insert);
-        Assert.Contains("ReadSections(conn,tx,contract,system,expectEmpty,token,out _)",insert); // native write/inverse
+        Assert.Contains("ReadSections(conn,tx,contract,system,expectEmpty,token,out _,readMembers:readMembers)",insert); // native write/inverse: no reused opening slot
+        Assert.Contains("CancellationToken token=default,bool readMembers=true)",insert);
+        Assert.Contains("record && original.RequiresProtectedIdentity && reverse is null &&",insert);
+        Assert.Contains("catalog is null && clipboard is null && parentPositionId is null",insert);
+        Assert.Contains("readMembers:!lockedMembership",insert);
+        Assert.Contains("expectedMembers:lockedMembership?Members(original):null",insert);
         Assert.Contains("ReadSections(conn,tx,contract,null,false,token,out var empty)",insert); // fresh empty writes
         Assert.Contains("SqlWriteGeneratedIds.DecodeFixtureColumnState(reader.GetValue(0))",insert);
     }
