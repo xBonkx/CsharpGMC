@@ -3109,13 +3109,24 @@ public partial class EstimateView
         var row=edit.Row;
         if(edit.Field!="price" || edit.GroupPriceHandoff || !OrdinaryEstimateMoneyOwner ||
             edit.Ids is not [var id] || row.PositionId!=id ||
-            row is not {IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,
-                Source:{ParentId:null,Work:false,IsAreaSummary:false} source} ||
+            row is not {IsGroup:false,IsSub:false,IsSystemHeader:false,
+                Source:{ParentId:null,Work:false} source} ||
             !ReferenceEquals(source,_materialsById.GetValueOrDefault(id)) || row.PriceRaw!=MaterialsSaleInput(source) ||
             edit.Visit!=_materialsFeedVisit || edit.Contract!=_contractId || edit.Nonce!=_scopedReadNonce ||
             !ReferenceEquals(edit.Cursor,_scopedMaterialsCursor) || !ReferenceEquals(edit.Snapshot,_materialsData) ||
             !ReferenceEquals(edit.Originals,_scopedMaterialsCells) ||
             !ReferenceEquals(edit.InvoiceFactBasis,_scopedMaterialsInvoiceFact))return null;
+        // A legacy m² parent is not an independent literal root: its
+        // existing derived-financial sale admission owns the exact raw editor
+        // evidence (including every component dependency). Reuse it without
+        // admitting a component's own client price or moving any calculation.
+        if(row.HasChildren || source.IsAreaSummary)
+        {
+            if(edit.FinancialSale is {} area && ReferenceEquals(area,ScopedMaterialsFinancialSale(row,"price",edit.Cursor)) &&
+                SqlFinancialGraphCommand.TryGetEditorEvidence(area.Original,id,"price",out var areaRaw,out var areaFormula))
+                return new(area,areaRaw,areaFormula);
+            return null;
+        }
         if(edit.FinancialRoot is {} root)
         {
             if(MaterialsFinancialRootOperand(row,"price",edit.Cursor) is not {} current ||

@@ -40,23 +40,26 @@ public static class TrashRestoreSafety
         ValidateSnapshotCore(root, "contract", allowStage: true, allowStageAgreement: true, emptyRestSource: source);
 
     internal const string ProcurementKpMarker = "s1_kp_procurement_v1";
+    internal const string LegacyAreaKpMarker = "s1_kp_legacy_area_v1";
 
     internal static void ValidatePopulatedKpCapture(JsonElement root, bool withProcurement = false,
-        bool marked = false) =>
+        bool marked = false, bool legacyArea = false) =>
         ValidateSnapshotCore(root, "contract", allowStage: false, allowStageAgreement: false,
-            emptyRestSource: null, typedDependency: true, withProcurement: withProcurement, markedProcurement: marked);
+            emptyRestSource: null, typedDependency: true, withProcurement: withProcurement, marked: marked, legacyArea: legacyArea);
 
     private static void ValidateSnapshotCore(JsonElement root, string kind, bool allowStage, bool allowStageAgreement,
-        string? emptyRestSource, bool typedDependency = false, bool withProcurement = false, bool markedProcurement = false)
+        string? emptyRestSource, bool typedDependency = false, bool withProcurement = false, bool marked = false, bool legacyArea = false)
     {
         InvalidOperationException Dependency(string message) => typedDependency ?
             new SqlWriteDependencyException(message) : new InvalidOperationException(message);
         if (root.ValueKind != JsonValueKind.Object || kind is not ("object" or "contract"))
             throw new InvalidDataException("Недопустимый снимок корзины.");
 
-        if (withProcurement && (kind != "contract" || allowStage || emptyRestSource is not null ||
-            root.TryGetProperty(ProcurementKpMarker, out _) != markedProcurement))
-            throw new InvalidDataException("Некорректный проверяемый снимок КП с закупками.");
+        var reviewedMarker=withProcurement ? ProcurementKpMarker : legacyArea ? LegacyAreaKpMarker : null;
+        if (withProcurement && legacyArea || marked && reviewedMarker is null || reviewedMarker is not null &&
+            (kind != "contract" || allowStage || emptyRestSource is not null ||
+             root.TryGetProperty(reviewedMarker,out _)!=marked))
+            throw new InvalidDataException("Некорректный проверяемый снимок КП.");
         var protectedRows = ProtectedSections.Where(section => !withProcurement || section != "procurement")
             .Select(section => (Section: section, Count: Rows(root, section).Count))
             .Where(item => item.Count > 0).ToArray();
@@ -82,7 +85,7 @@ public static class TrashRestoreSafety
                 continue;
             }
             if (emptyRestSource is not null && field.Name == EmptyRestMarker) continue;
-            if (withProcurement && markedProcurement && field.Name == ProcurementKpMarker) continue;
+            if (marked && field.Name == reviewedMarker) continue;
             if (allowed.Contains(field.Name) || ProtectedSections.Contains(field.Name, StringComparer.Ordinal))
                 continue;
             // Reject even empty unknown groups: a schema change requires a reviewed

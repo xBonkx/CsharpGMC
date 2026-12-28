@@ -613,8 +613,122 @@ public partial class EstimateView
         OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && _temporaryGroupMode==EstimateGroups.Same && !_noPriceTemporaryView &&
         (EstimateGroupFifoAnchor(burst) is {} anchor && OwnCellReceipt(burst,anchor.Input) || EstimateGroupScalarAnchor(burst,confirmed:true) is not null);
 
+    private const int CompanyEstimateGroupLimit=128;
+
+    // Native company group-only operands stay private to the editor and its
+    // real reservation. Do not publish them into the scalar KP map or infer
+    // a vacant procurement from a displayed zero/fact.
+    private (ScopedFinancialBasis Financial,ScopedCells Numbers)? CompanyEstimateGroupNative(
+        EditableEstimateRow row,string? field,bool readingOwn=false)
+    {
+        if(field is not ("price" or "purchase_price") || _doc.CompanyId is not >0 ||
+            !OrdinaryEstimateMoneyOwner || _temporaryGroupMode!=EstimateGroups.Same || _noPriceTemporaryView || _searchPending ||
+            _visibleEstimateMode!="estimate" || !EstimateTablePanel.IsVisible || _estimateProjectionPublishing || _cellMoneyUnknown ||
+            _estimate is not {Locked:false} document || !ReferenceEquals(_preparedGroups?.Rows,document.Rows) ||
+            _scopedCursor is not {IsPartial:false} floor || _scopedEstimateIdentity is not {} identity ||
+            !ReferenceEquals(_scopedIdentityCursor,floor) || _scopedEstimateFinancial is not {} financial ||
+            !FinancialBasisCurrent(financial,floor) || financial.Original.Identity!=identity.Owner ||
+            !SqlNoteWriteBaseline.IsIndependentNumericOwner(identity.Owner) || identity.Owner.CompanyId!=_doc.CompanyId ||
+            financial.Original.FixtureNonce!=_scopedReadNonce || financial.FinancialRoots is not {} roots ||
+            _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind)!=true ||
+            row is not {IsGroup:true,IsAreaSummary:false,OutOfKp:false} ||
+            row.GroupMemberIds.Count is <2 or >CompanyEstimateGroupLimit || !GridSelectionScope.IsCurrentRow(EstimateGrid,row))return null;
+        if(_scopedCellBurst is {} burst)
+        {
+            if(burst.GroupLane is not {Mode:"estimate"} lane ||
+                lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands ||
+                lane.Reservations.Any(r=>r.Key?.Name==row.GroupKey || r.Prepared?.Adapter is SqlPurchasePriceKeyCommand n &&
+                    !n.IsCompanyEstimateMaterialGroup) || row.GroupMemberIds.Any(lane.Members.Contains) ||
+                !CostGroupLaneAvailable(burst,"estimate",readingOwn))return null;
+        }
+        else if(readingOwn || !ScopedEstimateReady(document) || !PreparedGroupMoneyReady)return null;
+        var numbers=new Dictionary<(long,string),SqlScopedNumericCell>(row.GroupMemberIds.Count);
+        decimal openingAmount=0m;
+        foreach(var id in row.GroupMemberIds)
+        {
+            if(id is <=0 or >int.MaxValue || !identity.Rows.TryGetValue(id,out var nativeRow) ||
+                identity.HasChildren(id) || nativeRow is not {Parent:null,StageSource:null,Outside:false} ||
+                !roots.CanReserve(financial.Original,id,field) || !roots.Operands.TryGetValue(id,out var operand) ||
+                field=="purchase_price" && operand.Fact.Value is not null ||
+                !RowViewIndex.ByPositionId.TryGetValue((int)id,out var member) ||
+                member is not {IsVirtual:false,IsGroup:false,IsSystem:false,IsSub:false,IsAreaSummary:false,OutOfKp:false,Source.ParentPositionId:null} ||
+                EstimateGroups.Key(member.Source.Name,member.Source.Unit)!=row.GroupKey ||
+                nativeRow.System!=member.Source.SystemId || nativeRow.Name.Value as string!=member.Source.Name ||
+                nativeRow.Unit.Value as string!=member.Source.Unit)return null;
+            var price=field=="price"?operand.Sale:operand.Plan;
+            if(price.FormulaEvidence.Value is not null ||
+                price.Price.Value is not (null or double) ||
+                (price.Price.Value is double raw ? !double.IsFinite(raw) || raw<0d || raw>(double)NumberText.MaxNumber ||
+                    Money.FromDouble(raw)!=(field=="price"?member.Source.Price:member.Source.PurchasePrice) :
+                    field=="price"?member.Source.Price!=0m:member.Source.PurchasePrice is not null))return null;
+            // The common group amount projector requires the unchanged
+            // opening display. A native NULL price is distinct from numeric
+            // zero; only its own raw witness may prove the same displayed 0.
+            if(field=="price")
+            {
+                if(price.Price.Value is null && member.Source.NativeReadValues?.MatchesSaleBefore("price",price.Price)!=true ||
+                    member.Source.NativeReadValues is {} rawSale && !rawSale.MatchesSaleBefore("price",price.Price))return null;
+                try
+                {
+                    if(member.Source.Amount!=Money.Amount(member.Source.Qty,member.Source.Price))return null;
+                    openingAmount+=member.Source.Amount;
+                }
+                catch(OverflowException){return null;}
+            }
+            var cell=new SqlScopedNumericCell(price.Identity.WithNumericOwner(identity.Owner),price.Field,price.Price,price.FormulaEvidence)
+                {GroupMaterialPriceOnly=true};
+            if(!numbers.TryAdd((id,field),cell))return null;
+        }
+        if(field=="price" && row.DisplayAmount!=openingAmount)return null;
+        return (financial,new(new Dictionary<long,SqlNoteWriteBaseline>(),numbers,new Dictionary<(long,string),SqlNoteWriteBaseline>()));
+    }
+
+    private bool? TryQueueCompanyEstimateGroup(EditableEstimateRow row,string field,string input,string nonce,
+        Func<bool>? ownerBeforeAdmission,Action? onReserved)
+    {
+        if(_doc.CompanyId is not >0 || !row.IsGroup || field is not ("price" or "purchase_price") ||
+            _scopedFormulaEdit?.GroupFifo is not {CompanyBasis:{} financial,CompanyOriginals:{} numbers} opening)return null;
+        if(!EstimateGroupFifoOwnerCurrent(opening) || !ReferenceEquals(row,opening.Row) ||
+            ownerBeforeAdmission?.Invoke()==false || _estimate is not {} document || _scopedCursor is not {} floor)return false;
+        // Expressions and the existing full financial workflow remain the
+        // idle fallback. A pending typed group lane cannot borrow that path.
+        if(input.Length>32 || SqlFormulaKeyEvidence.FromInput(field,input).Value is not null)
+            return _scopedCellBurst is null?null:false;
+        if(SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out _) is {} invalid)
+        {SetStatus(invalid,true);return false;}
+        if(CompanyEstimateGroupNative(row,field) is not {} available || !ReferenceEquals(available.Financial,financial))return false;
+        var ids=opening.Ids;var key=new CostGroupKey(SqlCostGroupMode.EstimateSame,0,opening.Key,"");
+        var identity=opening.Identity;var members=ids.Select(id=>RowViewIndex.ByPositionId[checked((int)id)].Source).ToArray();
+        var displayed=row.DisplayAmount;var session=_scopedSession;
+        if(field=="price" && displayed is null)return false;
+        bool Owner()=>EstimateGroupFifoOwnerCurrent(opening) && ReferenceEquals(financial,_scopedEstimateFinancial) &&
+            FinancialBasisCurrent(financial,floor) && ReferenceEquals(document,_estimate);
+        var burst=_scopedCellBurst??new ScopedCellBurst(document,floor,nonce,_sqlConnectionString,null){GroupLane=new("estimate",Owner)};
+        if(burst.GroupLane is not {Mode:"estimate"} || !Owner())return false;
+        var reservation=new CostGroupReservation(key,ids,numbers,field,input,row,_cellRecovery.Begin(ids,field,input,row.Source.Name));
+        return QueueCostGroup(burst,reservation,row.Source.Name,Owner,Owner,
+            ()=>BeginEnteredGroupPricePreview(row,field,input),(_,effective)=>
+            {
+                var cells=ids.Select(id=>effective.Numbers[(id,field)]).ToArray();
+                var command=SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,cells,Guid.NewGuid(),session,
+                    ids.ToDictionary(id=>id,_=>input),Guid.NewGuid(),SqlCostGroupOriginal.FromOwnedEstimate(cells,key.Name),
+                    requireInEstimate:true,formulaCreationFromEstimateEditor:true,independentSummaryMaterialPrice:true);
+                if(!command.IsCompanyEstimateMaterialGroup ||
+                    !command.MatchesCompanyEstimateMaterialGroupOriginal(identity,key.Name,effective.Numbers))
+                    throw new SqlWriteDependencyException("Изменился исходный состав группы КП.");
+                var rates=EstimateGroups.PreparedRates(ids,field,command.Intent.Changes);
+                var amount=field=="price"?EstimateGroups.PreviewPreparedPriceAmount(members,ids,displayed!.Value,command.Intent.Changes):null;
+                if(rates is not {IsUniform:true} || field=="price" && (rates.Uniform is null || amount is null))
+                    throw new SqlWriteDependencyException("Не подтверждён пересчёт группы КП.");
+                var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                return new PreparedCostGroupWork(prepared,ids,current=>BeginQueuedEstimateGroupPricePreview(row,field,input,ids,
+                    rates.Uniform,amount,command,current));
+            },onReserved:onReserved);
+    }
+
     private bool EstimateGroupFifoEditorReady(EditableEstimateRow row,string? field,bool readingOwn=false)
     {
+        if(_doc.CompanyId is not null)return CompanyEstimateGroupNative(row,field,readingOwn) is not null;
         if(field is null || row.IsGroup&&(field is not ("price" or "purchase_price") ||
             row.GroupMemberIds.Count>SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers) ||
             !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null || _temporaryGroupMode!=EstimateGroups.Same ||

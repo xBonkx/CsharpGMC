@@ -185,13 +185,34 @@ public static class AreaCollapsePlan
     public static string RemapOriginalLocation(string metadata, IReadOnlyDictionary<long, long> systems)
     {
         if (string.IsNullOrWhiteSpace(metadata)) return metadata;
-        var json = System.Text.Json.Nodes.JsonNode.Parse(metadata) as System.Text.Json.Nodes.JsonObject;
-        if (json is null || !json.ContainsKey("m2_sys")) return metadata;
+        using var document=System.Text.Json.JsonDocument.Parse(metadata);
+        if(document.RootElement.ValueKind!=System.Text.Json.JsonValueKind.Object||
+            !document.RootElement.TryGetProperty("m2_sys",out _))return metadata;
         var location = OriginalLocation(metadata);
-        if (location is null || !systems.TryGetValue(location.Value.System, out var mapped))
+        if (location is null || !systems.TryGetValue(location.Value.System, out var mapped) || mapped<=0)
             throw new InvalidOperationException("Не найден исходный раздел свёрнутой позиции м² в корзине.");
-        json["m2_sys"] = mapped;
-        return json.ToJsonString();
+
+        // Preserve the actual native string, including whitespace, escapes
+        // and unrelated number spelling. Only the exact top-level integer
+        // origin token may change (not a nested property or a text match).
+        var encoding=new System.Text.UTF8Encoding(false,true);
+        var utf8=encoding.GetBytes(metadata);
+        var reader=new System.Text.Json.Utf8JsonReader(utf8);
+        int start=-1,end=-1;
+        while(reader.Read())
+        {
+            if(reader.TokenType!=System.Text.Json.JsonTokenType.PropertyName||reader.CurrentDepth!=1||
+                !reader.ValueTextEquals("m2_sys"u8))continue;
+            if(start>=0||!reader.Read()||reader.TokenType!=System.Text.Json.JsonTokenType.Number||
+                !reader.TryGetInt64(out var old)||old!=location.Value.System)
+                throw new InvalidOperationException("Неоднозначная исходная привязка м² в корзине.");
+            start=checked((int)reader.TokenStartIndex);
+            end=checked((int)reader.BytesConsumed);
+        }
+        if(start<0)throw new InvalidOperationException("Не найден исходный раздел свёрнутой позиции м² в корзине.");
+        if(mapped==location.Value.System)return metadata;
+        int from=encoding.GetCharCount(utf8,0,start),to=encoding.GetCharCount(utf8,0,end);
+        return metadata[..from]+mapped.ToString(CultureInfo.InvariantCulture)+metadata[to..];
     }
 
     public static string ExistingKey(string? metadata)

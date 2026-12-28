@@ -73,13 +73,17 @@ internal static class SqlRuntimeObjectCreateUpgrade
 
     internal static bool IsReviewedKpTrashKind(string kind) => kind is SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind
         or SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind
-        or SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind;
+        or SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind
+        or SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind;
 
     // Activation and metadata-only status use the same reviewed native shape.
     internal static void RequireKpTrashNativePrerequisites(SqlConnection conn, SqlTransaction tx, string kind)
     {
         switch (kind)
         {
+            case SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind:
+                SqlServerWorkspace.SqlEmptyKpTrashCommand.RequireLegacyAreaActivationPrerequisites(conn, tx);
+                break;
             case SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind:
                 SqlServerWorkspace.SqlEmptyKpTrashCommand.RequireProcurementActivationPrerequisites(conn, tx);
                 break;

@@ -1,0 +1,228 @@
+using System.Text.Json;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Exact structural proof for an existing legacy whole-KP m² collapse.
+/// No area is calculated and no S-01 area source receipt is manufactured.
+/// The normal trash proof owns all other native values and external references.</summary>
+internal sealed class LegacyAreaTrashProof
+{
+    private sealed record Position(long Id,long System,long? Parent,int? Order,string? Extra);
+    private readonly Position[] positions;
+    private readonly HashSet<long> systems;
+    private readonly long[][] tiedOrders;
+
+    private LegacyAreaTrashProof(Position[] positions,HashSet<long> systems,long[][] tiedOrders) =>
+        (this.positions,this.systems,this.tiedOrders)=(positions,systems,tiedOrders);
+
+    private static SqlWriteDependencyException Refused(string reason) =>
+        new("Не подтверждён целый состав свёртки м²: "+reason+". Операция отменена.");
+
+    // A non-area document is still the existing ordinary route. Any area
+    // metadata needs its native mode; a protected S-01 source cannot be
+    // interpreted as an old physical collapse just because its JSON parses.
+    internal static LegacyAreaTrashProof? Capture(JsonElement snapshot,long document)
+    {
+        if(snapshot.GetProperty("contracts").GetArrayLength()!=1 ||
+            snapshot.GetProperty("contracts")[0].GetProperty("id").GetInt64()!=document)
+            throw Refused("владелец КП");
+        var contract=snapshot.GetProperty("contracts")[0];
+        string? mode=TextOrNull(contract,"m2_mode",allowMissing:true);
+        var active=!string.IsNullOrEmpty(mode);
+        if(active && mode!="all")throw Refused("допускается только проверенная старая общая свёртка");
+        var positionRows=snapshot.GetProperty("positions");
+        if(active && positionRows.GetArrayLength()>AreaCollapsePlan.MaxPositions)
+            throw Refused("слишком много позиций");
+        var positions=new List<Position>();
+        var summaries=new Dictionary<long,(long System,string Key)>();
+        var origins=new Dictionary<long,(long Parent,long Home,int Order)>();
+        foreach(var row in positionRows.EnumerateArray())
+        {
+            var raw=TextOrNull(row,"extra_json",allowMissing:!active);
+            bool m2=false,home=false,order=false;
+            if(!string.IsNullOrWhiteSpace(raw))
+            {
+                using var json=JsonDocument.Parse(raw);
+                if(active&&json.RootElement.ValueKind!=JsonValueKind.Object)
+                    throw Refused("необъектные метаданные позиции");
+                if(json.RootElement.ValueKind==JsonValueKind.Object)
+                {
+                    var names=new HashSet<string>(StringComparer.Ordinal);
+                    var duplicate=false;
+                    foreach(var property in json.RootElement.EnumerateObject())
+                    {
+                        duplicate|=!names.Add(property.Name);
+                        switch(property.Name)
+                        {
+                            case "m2_source": throw Refused("служебная квитанция S-01 не относится к старой свёртке");
+                            case "m2": m2=true;break;
+                            case "m2_sys": home=true;break;
+                            case "m2_order": order=true;break;
+                        }
+                    }
+                    if((m2||home||order) && (duplicate||!active))
+                        throw Refused("неоднозначные поля группировки или отсутствующий режим");
+                }
+            }
+            if(!active)continue;
+            var id=Positive(row,"id");var system=Positive(row,"system_id");
+            long? parent=NullableId(row,"parent_id");
+            var position=new Position(id,system,parent,NullableOrder(row),raw);
+            positions.Add(position);
+            if(m2)
+            {
+                var key=AreaCollapsePlan.ExistingKey(raw);
+                if(home||order||parent is not null||string.IsNullOrWhiteSpace(key)||
+                    !summaries.TryAdd(id,(system,key)))
+                    throw Refused("некорректная сводная строка");
+            }
+            else if(home||order)
+            {
+                if(!home||!order||parent is not long group||
+                    AreaCollapsePlan.OriginalLocation(raw) is not {} source||
+                    !origins.TryAdd(id,(group,source.System,source.Order)))
+                    throw Refused("нет точного исходного раздела и порядка вложенной позиции");
+            }
+        }
+        if(!active)return null;
+        if(summaries.Count==0||origins.Count==0||positions.Select(p=>p.Id).Distinct().Count()!=positions.Count)
+            throw Refused("нет полного набора сводных и вложенных строк");
+
+        var systems=new Dictionary<long,string>();
+        long? destination=null;
+        var systemRows=snapshot.GetProperty("systems");
+        if(systemRows.GetArrayLength() is <1 or >AreaCollapsePlan.MaxPositions)
+            throw Refused("размер состава разделов");
+        foreach(var row in systemRows.EnumerateArray())
+        {
+            var id=Positive(row,"id");
+            if(Positive(row,"contract_id")!=document ||
+                TextOrNull(row,"name") is not {} name || !systems.TryAdd(id,name))
+                throw Refused("чужой или неоднозначный раздел");
+            if(name==Area.AllSystems)
+            {
+                if(destination is not null||NullableId(row,"parent_id") is not null)
+                    throw Refused("неоднозначный общий раздел м²");
+                destination=id;
+            }
+        }
+        if(destination is not long target ||
+            summaries.Values.Any(s=>s.System!=target) ||
+            summaries.Values.Select(s=>s.Key).Distinct(StringComparer.Ordinal).Count()!=summaries.Count)
+            throw Refused("некорректные группы общего раздела");
+
+        var byId=positions.ToDictionary(p=>p.Id);
+        var parents=positions.Where(p=>p.Parent.HasValue).Select(p=>p.Parent!.Value).ToHashSet();
+        var homes=new HashSet<(long,int)>();
+        var seenGroups=new HashSet<long>();
+        foreach(var p in positions)
+        {
+            if(!systems.ContainsKey(p.System)||p.Parent is long parent&&!byId.ContainsKey(parent))
+                throw Refused("потерянная связь позиции");
+            if(origins.TryGetValue(p.Id,out var origin))
+            {
+                if(!summaries.TryGetValue(origin.Parent,out var group)||p.System!=group.System||
+                    p.Parent!=origin.Parent||parents.Contains(p.Id)||origin.Home==target||
+                    !systems.ContainsKey(origin.Home)||!homes.Add((origin.Home,origin.Order)))
+                    throw Refused("чужой исходный раздел, повтор порядка или неполная группа");
+                seenGroups.Add(origin.Parent);
+            }
+            else if(p.Parent is long parentId&&summaries.ContainsKey(parentId))
+                throw Refused("вложенная строка без исходной привязки");
+        }
+        if(seenGroups.Count!=summaries.Count)throw Refused("пустая сводная строка");
+
+        // The native legacy unfolding renumbers all rows in the touched
+        // home systems by (order,id). The restore inserts parents first.
+        // Preserve the actual order of ties, not just their order values;
+        // refuse before deletion only if the existing insert order would
+        // reverse a current sibling tie or an eventual native home tie.
+        var touched=origins.Values.Select(o=>o.Home).Append(target).ToHashSet();
+        var currentTies=positions.GroupBy(p=>(p.System,p.Parent,p.Order))
+            .Where(g=>g.Count()>1).Select(g=>g.Select(p=>p.Id).Order().ToArray());
+        var homeTies=positions.Where(p=>!summaries.ContainsKey(p.Id))
+            .Select(p=>origins.TryGetValue(p.Id,out var o)
+                ? (p.Id,System:o.Home,Order:(int?)o.Order) : (p.Id,p.System,p.Order))
+            .Where(p=>touched.Contains(p.System)).GroupBy(p=>(p.System,p.Order))
+            .Where(g=>g.Count()>1).Select(g=>g.Select(p=>p.Id).Order().ToArray());
+        var ties=currentTies.Concat(homeTies).ToArray();
+        if(ties.Length!=0)
+        {
+            var rank=TrashRestoreSafety.ParentFirst(positions,p=>p.Id,p=>p.Parent)
+                .Select((p,i)=>(p.Id,Rank:(long)i)).ToDictionary(p=>p.Id,p=>p.Rank);
+            if(!PreservesTies(ties,rank))throw Refused("порядок равных позиций изменился бы при восстановлении");
+        }
+        return new(positions.ToArray(),systems.Keys.ToHashSet(),ties);
+    }
+
+    // The existing restore implementation has already inserted the exact
+    // original rows via its complete old→new maps. Check all physical IDs,
+    // relationships, native order and raw metadata (only the origin ID may
+    // change) before the ordinary post-receipt native readback and COMMIT.
+    internal void RequireRemapped(IReadOnlyDictionary<long,long> systemMap,
+        IReadOnlyDictionary<long,long> positionMap,IReadOnlyList<Dictionary<string,object?>> remapped)
+    {
+        var oldPositions=positions.Select(p=>p.Id).ToHashSet();
+        if(systemMap.Count!=systems.Count||!systems.All(systemMap.ContainsKey)||
+            systemMap.Values.Any(id=>id<=0||systems.Contains(id))||systemMap.Values.Distinct().Count()!=systems.Count||
+            positionMap.Count!=positions.Length||!oldPositions.All(positionMap.ContainsKey)||
+            positionMap.Values.Any(id=>id<=0||oldPositions.Contains(id))||positionMap.Values.Distinct().Count()!=positions.Length||
+            !PreservesTies(tiedOrders,positionMap)||remapped.Count!=positions.Length)
+            throw Refused("неполное отображение восстановленных ID");
+        var actual=new Dictionary<long,Dictionary<string,object?>>();
+        foreach(var row in remapped)
+            if(!actual.TryAdd(SqlInteger.RequireInt64(row["id"]),row))
+                throw Refused("повтор восстановленной позиции");
+        foreach(var original in positions)
+        {
+            var id=positionMap[original.Id];
+            if(!actual.TryGetValue(id,out var row)||
+                SqlInteger.RequireInt64(row["system_id"])!=systemMap[original.System]||
+                !row.TryGetValue("parent_id",out var parentValue)||
+                !MatchesId(parentValue,original.Parent is long parent?positionMap[parent]:null)||
+                !row.TryGetValue("order",out var orderValue)||!MatchesId(orderValue,original.Order)||
+                !row.TryGetValue("extra_json",out var extra)||
+                !Equals(extra,original.Extra is null?null:AreaCollapsePlan.RemapOriginalLocation(original.Extra,systemMap)))
+                throw Refused("изменились исходные разделы, порядок или метаданные восстановленной позиции");
+        }
+    }
+
+    private static bool PreservesTies(IEnumerable<long[]> ties,IReadOnlyDictionary<long,long> remap)
+    {
+        foreach(var ids in ties)
+            for(var i=1;i<ids.Length;i++)
+                if(remap[ids[i-1]]>=remap[ids[i]])return false;
+        return true;
+    }
+
+    private static bool MatchesId(object? native,long? expected) =>
+        expected.HasValue ? native is not null&&SqlInteger.RequireInt64(native)==expected.Value : native is null;
+
+    private static string? TextOrNull(JsonElement row,string field,bool allowMissing=false)
+    {
+        if(!row.TryGetProperty(field,out var value))
+        {
+            if(allowMissing)return null;
+            throw Refused("нет поля "+field);
+        }
+        return value.ValueKind switch
+        {
+            JsonValueKind.Null=>null,
+            JsonValueKind.String=>value.GetString(),
+            _=>throw Refused("неверный тип поля "+field)
+        };
+    }
+
+    private static long Positive(JsonElement row,string field) =>
+        row.TryGetProperty(field,out var value)&&value.ValueKind==JsonValueKind.Number&&
+        value.TryGetInt64(out var id)&&id>0?id:throw Refused("неверный ID "+field);
+
+    private static long? NullableId(JsonElement row,string field) =>
+        row.TryGetProperty(field,out var value)&&value.ValueKind==JsonValueKind.Null?null:Positive(row,field);
+
+    private static int? NullableOrder(JsonElement row) =>
+        row.TryGetProperty("order",out var value)? value.ValueKind==JsonValueKind.Null?null:
+            value.ValueKind==JsonValueKind.Number&&value.TryGetInt32(out var order)?order:
+                throw Refused("неверный порядок строки"):throw Refused("нет порядка строки");
+}

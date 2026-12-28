@@ -29,6 +29,8 @@ public static partial class SqlServerTrash
         internal bool PairedEmptyDopRestoreAvailable { get; init; }
         internal bool IsProcurementKpSnapshot { get; init; }
         internal bool ProcurementSnapshotRestoreAvailable { get; init; }
+        internal bool IsLegacyAreaKpSnapshot { get; init; }
+        internal bool LegacyAreaSnapshotRestoreAvailable { get; init; }
         public int DaysLeft => DeletedAt is DateTime deleted
             ? Math.Max(0, Days - (DateTime.Now - deleted).Days)
             : Days;
@@ -171,7 +173,10 @@ public static partial class SqlServerTrash
                 "') IS NOT NULL THEN 1 ELSE 0 END)" +
                 ",CONVERT(bit,CASE WHEN kind=N'contract' AND EXISTS(SELECT 1 FROM OPENJSON(checked_data.payload) marker " +
                 "WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'"+TrashRestoreSafety.ProcurementKpMarker+"' " +
-                "AND DATALENGTH(marker.[key])=DATALENGTH(N'"+TrashRestoreSafety.ProcurementKpMarker+"')) THEN 1 ELSE 0 END)" : "") + " FROM dbo.trash t " +
+                "AND DATALENGTH(marker.[key])=DATALENGTH(N'"+TrashRestoreSafety.ProcurementKpMarker+"')) THEN 1 ELSE 0 END)" +
+                ",CONVERT(bit,CASE WHEN kind=N'contract' AND EXISTS(SELECT 1 FROM OPENJSON(checked_data.payload) marker " +
+                "WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'"+TrashRestoreSafety.LegacyAreaKpMarker+"' " +
+                "AND DATALENGTH(marker.[key])=DATALENGTH(N'"+TrashRestoreSafety.LegacyAreaKpMarker+"')) THEN 1 ELSE 0 END)" : "") + " FROM dbo.trash t " +
             (scoped ? """
                 CROSS APPLY (VALUES(CASE WHEN ISJSON(data)=1 THEN data ELSE N'{}' END)) checked_data(payload)
                 CROSS APPLY (VALUES(TRY_CONVERT(bigint,JSON_VALUE(checked_data.payload,'$.contracts[0].stage_of')))) stage(parent_id)
@@ -196,7 +201,8 @@ public static partial class SqlServerTrash
                 IsPairedEmptyDop = scoped && SqlFlag.Read(r, 8),
                 StageForgetCandidate = scoped && SqlFlag.Read(r, 9),
                 IsEmptyRestSnapshot = scoped && SqlFlag.Read(r, 10),
-                IsProcurementKpSnapshot = scoped && SqlFlag.Read(r, 11)
+                IsProcurementKpSnapshot = scoped && SqlFlag.Read(r, 11),
+                IsLegacyAreaKpSnapshot = scoped && SqlFlag.Read(r, 12)
             });
         }
         if (tx is not null && entries.Any(entry => entry.IsPairedEmptyDop))
@@ -214,18 +220,28 @@ public static partial class SqlServerTrash
             catch (Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException)
             { /* an unavailable pair cannot disable ordinary trash entries */ }
         }
-        if (tx is not null && entries.Any(entry=>entry.IsProcurementKpSnapshot))
+        if (tx is not null)
         {
+            // Marker presence only classifies the row. The picker separately
+            // checks the exact original receipt and unchanged native evidence.
+            ReviewMarkedEntries(legacyArea:false);
+            ReviewMarkedEntries(legacyArea:true);
+        }
+        void ReviewMarkedEntries(bool legacyArea)
+        {
+            bool Matches(TrashEntry e)=>legacyArea ? e.IsLegacyAreaKpSnapshot : e.IsProcurementKpSnapshot;
+            if (tx is null || !entries.Any(Matches)) return;
             r.Close();
             try
             {
-                SqlServerWorkspace.SqlEmptyKpTrashCommand.RequireProcurementPairAvailable(conn,tx,forWrite:false,token);
-                for (var i=0;i<entries.Count;i++)
-                    if (entries[i].IsProcurementKpSnapshot)
-                        entries[i]=entries[i] with { ProcurementSnapshotRestoreAvailable=true };
+                if (legacyArea) SqlServerWorkspace.SqlEmptyKpTrashCommand.RequireLegacyAreaPairAvailable(conn,tx,forWrite:false,token);
+                else SqlServerWorkspace.SqlEmptyKpTrashCommand.RequireProcurementPairAvailable(conn,tx,forWrite:false,token);
+                for(var i=0;i<entries.Count;i++) if (Matches(entries[i]))
+                    entries[i]=legacyArea ? entries[i] with { LegacyAreaSnapshotRestoreAvailable=true } :
+                        entries[i] with { ProcurementSnapshotRestoreAvailable=true };
             }
-            catch (Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException)
-            { /* Exact source receipt and current native rows are validated on opening the picker. */ }
+            catch(Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException)
+            { /* An unavailable marked pair must not block ordinary trash entries. */ }
         }
         token.ThrowIfCancellationRequested();
         return entries;
@@ -359,18 +375,18 @@ public static partial class SqlServerTrash
 
     internal static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, StageRestoreRecord record,
         long? intoObjectId, Guid scopedStageOperation, Action<long, long, long>? recordStandalone = null,
-        Action<long,long,long>? recordStage = null, string? emptyRestSource = null, bool procurementRestore=false) =>
+        Action<long,long,long>? recordStage = null, string? emptyRestSource = null, bool procurementRestore=false,bool legacyAreaRestore=false) =>
         RestoreCore(conn, tx, record.Entry.Id, record.Entry.Kind, record.Entry.Title, record.Entry.ObjectName,
-            record.Entry.Rows, record.Document.RootElement, intoObjectId, scopedStageOperation, recordStandalone, recordStage, emptyRestSource, procurementRestore);
+            record.Entry.Rows, record.Document.RootElement, intoObjectId, scopedStageOperation, recordStandalone, recordStage, emptyRestSource, procurementRestore,legacyAreaRestore);
 
     private static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, long trashId,
         string kind, string title, string objectName, long rowCount, JsonElement root,
         long? intoObjectId, Guid? scopedStageOperation, Action<long, long, long>? recordStandalone = null,
-        Action<long,long,long>? recordStage = null, string? emptyRestSource = null, bool procurementRestore=false)
+        Action<long,long,long>? recordStage = null, string? emptyRestSource = null, bool procurementRestore=false,bool legacyAreaRestore=false)
     {
         var scoped = scopedStageOperation is not null;
         var remapped=InsertRemappedSnapshot(conn,tx,kind,objectName,rowCount,root,intoObjectId,scoped,
-            recordStandalone is not null,recordStage is not null,emptyRestSource,procurementRestore);
+            recordStandalone is not null,recordStage is not null,emptyRestSource,procurementRestore,legacyAreaRestore);
         var (restoredId,stageParent,decoded,columns)=
             (remapped.RootId,remapped.StageParent,remapped.Decoded,remapped.Columns);
         long auditId = 0;
@@ -435,7 +451,7 @@ public static partial class SqlServerTrash
 
     private static RemappedSnapshot InsertRemappedSnapshot(SqlConnection conn,SqlTransaction tx,string kind,
         string objectName,long rowCount,JsonElement root,long? intoObjectId,bool scoped,
-        bool standaloneReceipt,bool stageReceipt,string? emptyRestSource = null,bool procurementRestore=false)
+        bool standaloneReceipt,bool stageReceipt,string? emptyRestSource = null,bool procurementRestore=false,bool legacyAreaRestore=false)
     {
         if (kind is not ("object" or "contract"))
             throw new InvalidOperationException($"Неизвестный тип записи корзины: {kind}");
@@ -447,11 +463,16 @@ public static partial class SqlServerTrash
         // P1 #67: no partial restoration that silently drops protected history or FK.
         // Runs before INSERT under either the legacy SERIALIZABLE transaction
         // or the admitted scoped lifecycle transaction.
-        if (procurementRestore)
+        LegacyAreaTrashProof? legacyAreaProof=null;
+        if (procurementRestore || legacyAreaRestore)
         {
-            if (!scoped || !standaloneReceipt || stageReceipt || emptyRestSource is not null || kind!="contract")
-                throw new SqlWriteDependencyException("Восстановление закупок требует точной самостоятельной квитанции КП.");
-            TrashRestoreSafety.ValidatePopulatedKpCapture(root,withProcurement:true,marked:true);
+            if (!scoped || !standaloneReceipt || stageReceipt || emptyRestSource is not null || kind!="contract" ||
+                procurementRestore && legacyAreaRestore)
+                throw new SqlWriteDependencyException("Проверяемое восстановление требует точной самостоятельной квитанции КП.");
+            TrashRestoreSafety.ValidatePopulatedKpCapture(root,withProcurement:procurementRestore,marked:true,legacyArea:legacyAreaRestore);
+            if (legacyAreaRestore)
+                legacyAreaProof=LegacyAreaTrashProof.Capture(root,root.GetProperty("contracts")[0].GetProperty("id").GetInt64()) ??
+                    throw new SqlWriteDependencyException("Не подтверждены сохранённые старые свёрнутые группы м².");
         }
         else if (emptyRestSource is not null)
         {
@@ -584,7 +605,7 @@ public static partial class SqlServerTrash
                     row["qty_formula"] = ActQuantityFormulas.RemapIds(text, maps["positions"]);
 
                 maps[table][oldId] = InsertRow(conn, tx, table, columns[table], row);
-                if (procurementRestore && copied[table].Contains(maps[table][oldId]))
+                if ((procurementRestore || legacyAreaRestore) && copied[table].Contains(maps[table][oldId]))
                     throw new DBConcurrencyException("Повторно использован исходный ID КП или закупки.");
                 if (scoped)
                 {
@@ -606,6 +627,8 @@ public static partial class SqlServerTrash
                 if (SqlDmlCount.Execute(cmd) != 1)
                     throw new DBConcurrencyException("Не восстановлена отложенная ссылка корзины.");
             }
+
+        legacyAreaProof?.RequireRemapped(maps["systems"],maps["positions"],decoded["positions"]);
 
         // Связи строк за пределами копии (trash.restore, финальный блок): «держатель» удалённой
         // стороны обнулялся при удалении — восстанавливаем ссылку, если поле до сих пор пусто.

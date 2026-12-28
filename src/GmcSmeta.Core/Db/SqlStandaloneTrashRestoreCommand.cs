@@ -19,6 +19,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
     {
         internal SqlServerTrash.EmptyFolderRestoreProof? EmptyFolder { get; init; }
         internal int ProcurementCount { get; init; }
+        internal bool HasLegacyArea { get; init; }
     }
 
     private readonly Original original;
@@ -31,7 +32,8 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
         if (!Guid.TryParseExact(nonce, "N", out _) || original.Epoch == Guid.Empty ||
             original.Entry.Id <= 0 || original.Entry.Kind is not ("object" or "contract") ||
             original.ObjectId <= 0 || original.RootId <= 0 || original.ProcurementCount<0 ||
-            original.ProcurementCount>0 && !original.RequiresProtectedIdentity || string.IsNullOrWhiteSpace(original.Digest))
+            (original.ProcurementCount>0 || original.HasLegacyArea) && !original.RequiresProtectedIdentity ||
+            original.HasLegacyArea && original.ProcurementCount>0 || string.IsNullOrWhiteSpace(original.Digest))
             throw new ArgumentException("Exact owned standalone restoration original required.");
         FixtureNonce = nonce;
         this.original = original with { Contracts = original.Contracts.ToArray(), Agreements = original.Agreements.ToArray(),
@@ -70,6 +72,8 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
             value.Entry.Id, value.Digest, value.Epoch, value.ObjectId, value.RootId,
             value.DestinationExists, value.Contracts, value.Agreements, value.LinkedContracts
         });
+        if (value.HasLegacyArea)
+            return SqlActSignatureCommand.Digest(new { Ordinary=ordinary,ProtectedRestorePair=true,LegacyArea=true });
         if (value.ProcurementCount>0)
             return SqlActSignatureCommand.Digest(new { Ordinary=ordinary,ProtectedRestorePair=true,value.ProcurementCount });
         return value.RequiresProtectedIdentity
@@ -83,9 +87,10 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
         var entry = record.Entry;
         var root = record.Document.RootElement;
         var procurementCount=0;
-        if (root.TryGetProperty(TrashRestoreSafety.ProcurementKpMarker,out _))
+        bool legacyArea=root.TryGetProperty(TrashRestoreSafety.LegacyAreaKpMarker,out _);
+        if (legacyArea || root.TryGetProperty(TrashRestoreSafety.ProcurementKpMarker,out _))
         {
-            var proof=SqlServerTrash.RequireProcurementKpTrashReceipt(conn,tx,record,nonce,epoch,forWrite,token);
+            var proof=SqlServerTrash.RequireReviewedKpTrashReceipt(conn,tx,record,nonce,epoch,forWrite,token,legacyArea);
             procurementCount=proof.Procurement.Length;
         }
         else TrashRestoreSafety.ValidateSnapshot(root, entry.Kind);
@@ -116,7 +121,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
             FolderMode: mode)
         {
             EmptyFolder = mode is null ? null : SqlServerTrash.EmptyFolderRestoreProof.FromSnapshot(conn, tx, root),
-            ProcurementCount=procurementCount
+            ProcurementCount=procurementCount,HasLegacyArea=legacyArea
         };
     }
 
@@ -328,9 +333,9 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
                     GeneratedIdentity = original.RequiresProtectedIdentity ? expected.Encode(intent, FixtureNonce) : null
                 };
                 SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-            },procurementRestore:original.ProcurementCount>0);
-        if (original.ProcurementCount>0)
-            _=SqlServerTrash.RequireProcurementKpTrashReceipt(conn,tx,record,FixtureNonce,original.Epoch,true,default);
+            },procurementRestore:original.ProcurementCount>0,legacyAreaRestore:original.HasLegacyArea);
+        if (original.ProcurementCount>0 || original.HasLegacyArea)
+            _=SqlServerTrash.RequireReviewedKpTrashReceipt(conn,tx,record,FixtureNonce,original.Epoch,true,default,original.HasLegacyArea);
         if (receipt is null || restored.Kind != original.Entry.Kind || restored.Id != expected.RootId ||
             ReadRestoredIdentity(conn, tx, default, receipt.GeneratedIdentity, expected) != expected)
             throw new InvalidDataException("Не подтверждён восстановленный документ.");

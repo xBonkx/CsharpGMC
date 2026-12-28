@@ -3102,7 +3102,13 @@ public partial class EstimateView
     {
         using var routeTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_submit_route_probe");
         if (!CanEditScopedCell(row, field) || _scopedReadNonce is not { } nonce) return false;
-        if(row.IsGroup && _scopedCellBurst is not null && EstimateGroupFifoEditorReady(row,field) && _scopedCells is {} groupFifoCells)
+        if(row.IsGroup && _doc.CompanyId is >0 && field is ("price" or "purchase_price"))
+        {
+            if(EstimateEditorPolicy.IsMixedPricePlaceholder(true,field,input))return true;
+            if(TryQueueCompanyEstimateGroup(row,field,input,nonce,()=>ownerBeforeAdmission?.Invoke()!=false &&
+                financialEditorCurrent?.Invoke()!=false,directEditorAccepted) is bool company)return company;
+        }
+        if(row.IsGroup && _doc.CompanyId is null && _scopedCellBurst is not null && EstimateGroupFifoEditorReady(row,field) && _scopedCells is {} groupFifoCells)
         {
             if(EstimateEditorPolicy.IsMixedPricePlaceholder(true,field,input))return true;
             return TryQueueEstimateGroupFifo(row,field,input,row.GroupMemberIds.ToArray(),groupFifoCells,nonce,ownerBeforeAdmission,directEditorAccepted);

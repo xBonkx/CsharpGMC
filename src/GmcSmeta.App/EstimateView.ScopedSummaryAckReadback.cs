@@ -90,7 +90,9 @@ public partial class EstimateView
         if(mixedSummary && (oldOwner.CompanyId is null
             ? !writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true})
             : !writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentCompanySummaryWorkScalar:true})))return null;
-        if(estimateGroups && (oldOwner.CompanyId is not null || currentIdentity is not {} nativeIdentity ||
+        var companyEstimateGroups=estimateGroups && oldOwner.CompanyId is not null && !mixedEstimate &&
+            writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsCompanyEstimateMaterialGroup:true});
+        if(estimateGroups && (oldOwner.CompanyId is not null && !companyEstimateGroups || currentIdentity is not {} nativeIdentity ||
             nativeIdentity.Owner!=currentOwner || nativeIdentity.Nonce!=nonce))return null;
         var ids=new HashSet<long>();var allTargets=new Dictionary<SqlWriteTarget,(SqlPurchasePriceKeyCommand Command,SqlWriteAppliedChange Change)>();
         var commands=new List<SqlPurchasePriceKeyCommand>(writes.Length);var operations=new HashSet<Guid>();
@@ -147,6 +149,10 @@ public partial class EstimateView
         // own-only feed when an unrelated peer notification is present.
         try
         {
+            if(companyEstimateGroups)
+                return writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand number &&
+                    number.MatchesCompanyEstimateMaterialGroupReadback(conn,tx,currentIdentity,w.Receipt,cells.Numbers,token))
+                    ? (cells,new(cursor,oldOwner,session,nonce,writes,cells.Numbers)):null;
             if(estimateGroups)
                 return writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand number &&
                     (number.IsIndependentEstimateLaneScalar && mixedEstimate

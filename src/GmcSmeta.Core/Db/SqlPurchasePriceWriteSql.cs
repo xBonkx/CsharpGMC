@@ -74,7 +74,15 @@ internal static class SqlPurchasePriceWriteSql
             (terminalGroup is null or {IsOwnedSummary:true,Mode:SqlCostGroupMode.Same or SqlCostGroupMode.System or SqlCostGroupMode.SummaryAll}) &&
             edits.All(e=>e.Original.Identity is {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false}) &&
             (terminalGroup is null || terminalGroup.PositionIds.SequenceEqual(edits.Select(e=>e.Original.PositionId)));
-        if(independentMaterialPriceGroup && (!summarySaleGroup || field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
+        var companyEstimateMaterialGroup=independentMaterialPriceGroup && numericOwner is not null &&
+            independentEstimateNumericGroup && directFormulaJournalProof && intent.AtomicGroupId is not null &&
+            field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) && edits.Count is >=2 and <=SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers &&
+            terminalGroup is {Mode:SqlCostGroupMode.EstimateSame,IsOwnedEstimateColor:false,IsOwnedSummary:false,IsOwnedMaterials:false} &&
+            intent.Expectations.Contains(terminalGroup.Evidence) && terminalGroup.PositionIds.SequenceEqual(edits.Select(e=>e.Original.PositionId)) &&
+            edits.All(e=>e.Original.Identity is {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} &&
+                SqlPurchasePriceKeyCommand.NativePlanOperand(e.Price.Expected) && SqlPurchasePriceKeyCommand.NativePlanOperand(e.Price.Desired)) &&
+            intent.Changes.Where(c=>c.Target.Field==SqlPositionNumericPolicy.FormulaTarget(field)).All(c=>c.Expected.Value is null && c.Desired.Value is null);
+        if(independentMaterialPriceGroup && (!(summarySaleGroup || companyEstimateMaterialGroup) || field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
             markup || materialsPriceClear || !logicalKey || !recordTerminalGroup ||
             !intent.Expectations.Contains(new SqlWriteExpectation(new(SqlWriteEntity.Contract,edits[0].Original.ContractId,"locked"),SqlWriteValue.From(false)))))
             throw new SqlWriteDependencyException("Exact independent material-price group terminal proof required.");
@@ -107,7 +115,7 @@ internal static class SqlPurchasePriceWriteSql
                 SqlPurchasePriceKeyCommand.NativePlanOperand(e.Price.Desired)));
         if(independentEstimateNumericGroup && (!groupedOwnedEstimateFormula || !recordTerminalGroup || !logicalKey ||
             field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
-            edits.Count>SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers && !(edits.Count<=SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers &&
+            edits.Count>SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers && !companyEstimateMaterialGroup && !(edits.Count<=SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers &&
                 (preparedPurchaseGroup && edits.All(e=>SqlPurchasePriceKeyCommand.NativePlanOperand(e.Price.Expected) && SqlPurchasePriceKeyCommand.NativePlanOperand(e.Price.Desired)) || preparedSaleGroup && edits.All(e=>e.Price.Expected.Value is double old && double.IsFinite(old) &&
                     e.Price.Desired.Value is double next && double.IsFinite(next)))) || !intent.Expectations.Contains(terminalGroup!.Evidence)))
             throw new SqlWriteDependencyException("Exact literal or prepared KP price group terminal proof required.");
@@ -393,14 +401,14 @@ internal static class SqlPurchasePriceWriteSql
         var finalRead = terminalInput is not null ? sql.ToString(finalReadStart, sql.Length - finalReadStart) : null;
         var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null && terminalGroup is not null;
         if (groupInBusinessBatch) sql.AppendLine(terminalGroup!.BindCurrent(cmd));
-        var preimageOnly = directMaterialsPrice || directEstimateRoot || directAreaClearJournalProof || materialFact is not null || componentFormulaJournalProof || summarySaleGroup || summaryWorkDirect || independentSummaryMarkup || clipboardPrice;
-        var exactPreimageFormula = directMaterialsPrice || directEstimateRoot || materialFact is not null || componentFormulaJournalProof || summarySaleGroup && hasFormula || clipboardPrice;
+        var preimageOnly = directMaterialsPrice || directEstimateRoot || directAreaClearJournalProof || materialFact is not null || componentFormulaJournalProof || summarySaleGroup || companyEstimateMaterialGroup || summaryWorkDirect || independentSummaryMarkup || clipboardPrice;
+        var exactPreimageFormula = directMaterialsPrice || directEstimateRoot || materialFact is not null || componentFormulaJournalProof || (summarySaleGroup || companyEstimateMaterialGroup) && hasFormula || clipboardPrice;
         if (preimageOnly)
         {
             // Prove exact OUTPUT (including no-op inputs) without a redundant
             // persisted-row read. finalRead validates the postimage after Record.
             sql.Length = finalReadStart;
-            if (summarySaleGroup && hasFormula || clipboardPrice) sql.AppendLine("SELECT id,bp,bf FROM @actual ORDER BY id;");
+            if ((summarySaleGroup || companyEstimateMaterialGroup) && hasFormula || clipboardPrice) sql.AppendLine("SELECT id,bp,bf FROM @actual ORDER BY id;");
             else if (exactPreimageFormula) sql.AppendLine("SELECT id,bp,bf FROM @actual;");
             else if (summarySaleGroup || independentSummaryMarkup) sql.AppendLine("SELECT id,bp FROM @actual ORDER BY id;");
             else sql.AppendLine("SELECT id,bp FROM @actual;");

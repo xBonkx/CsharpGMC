@@ -173,20 +173,20 @@ public partial class TrashWindow : Window
         var selected=TrashGrid.SelectedItems.OfType<Row>().ToArray();
         RestoreButton.IsEnabled=ready&&(row is not null&&CanSelectScoped(row,forget:false)||CanSelectRestoreBatch(selected));
         ForgetButton.IsEnabled = ready && (row is not null && CanSelectScoped(row, forget: true) || CanSelectBatch(selected));
-        ForgetButton.ToolTip=selected.Any(item=>item.Entry.IsProcurementKpSnapshot)
-            ? "Окончательное удаление снимка с закупками пока недоступно. Запись остаётся в корзине."
+        ForgetButton.ToolTip=selected.Any(item=>item.ProtectedKpSnapshot)
+            ? "Окончательное удаление этого снимка пока недоступно. Запись остаётся в корзине."
             : selected.Length>1
             ?$"Обычные независимые записи (до {SqlTrashForgetCommand.OrdinaryBatchLimit}) или непрерывная цепочка удалённых этапов одного КП. ДС проверяются отдельно." : null;
         RestoreButton.ToolTip=selected.Length>1
             ?$"Восстановление группы доступно только для этапов одного КП (до {SqlStageRestoreCommand.RestoreBatchLimit})."
             : row?.Entry is { IsPairedEmptyDop: true, PairedEmptyDopRestoreAvailable: false }
             ? "Восстановление допсоглашения пока не допущено на этом подключении. Запись остаётся в корзине."
-            : row?.Entry is { IsProcurementKpSnapshot: true, ProcurementSnapshotRestoreAvailable: false }
-            ? "Восстановление КП с закупками пока не допущено на этом подключении. Запись остаётся в корзине." : null;
+            : row is { ProtectedKpSnapshot: true, ProtectedKpRestoreAvailable: false }
+            ? "Восстановление этого КП пока не допущено на данном подключении. Запись остаётся в корзине." : null;
     }
 
     private bool CanSelectBatch(IReadOnlyCollection<Row> rows) =>
-        _scopedFullId==0&&rows.Count>=2&&!rows.Any(row=>row.Entry.IsProcurementKpSnapshot)&&(
+        _scopedFullId==0&&rows.Count>=2&&!rows.Any(row=>row.ProtectedKpSnapshot)&&(
             rows.Count<=SqlTrashForgetCommand.OrdinaryBatchLimit&&
             rows.All(row=>!row.Entry.IsPairedEmptyDop&&row.Entry.StageOf is null&&row.Entry.Kind is "object" or "contract")||
             rows.Count<=SqlServerTrash.StageForgetChainLimit&&rows.First().Entry.StageOf is long full&&full>0&&
@@ -195,13 +195,13 @@ public partial class TrashWindow : Window
     private bool CanSelectRestoreBatch(IReadOnlyCollection<Row> rows) =>
         _scopedFullId==0 && rows.Count is >=2 and <=SqlStageRestoreCommand.RestoreBatchLimit &&
         rows.First().Entry.StageOf is long full && rows.All(row=>row.Entry.Kind=="contract"&&!row.Entry.IsPairedEmptyDop&&
-            !row.Entry.IsEmptyRestSnapshot&&!row.Entry.IsProcurementKpSnapshot&&row.Entry.StageOf==full);
+            !row.Entry.IsEmptyRestSnapshot&&!row.ProtectedKpSnapshot&&row.Entry.StageOf==full);
 
     private bool CanSelectScoped(Row row, bool forget)
     {
         if (row.Entry.IsEmptyRestSnapshot && forget) return false;
-        if (row.Entry.IsProcurementKpSnapshot)
-            return !forget && row.Entry.ProcurementSnapshotRestoreAvailable && row.Entry.StageOf is null;
+        if (row.ProtectedKpSnapshot)
+            return !forget && row.ProtectedKpRestoreAvailable && row.Entry.StageOf is null;
         if (row.Entry.IsPairedEmptyDop)
             return row.Entry.PairedEmptyDopRestoreAvailable && row.Entry.StageOf is null && (forget || row.Entry.DaysLeft > 0);
         return (row.Entry.StageOf is not long parent || _scopedFullId == 0 || parent == _scopedFullId) &&
@@ -334,6 +334,8 @@ public partial class TrashWindow : Window
                         : "Этап получит новый ID, распределение и остаток будут пересчитаны.";
             if (!forget && standalone is { ProcurementCount: > 0 } withProcurement)
                 details += $" Закупочных записей: {withProcurement.ProcurementCount}. Плановые и фактические цены, поставщики и реквизиты сохранятся.";
+            if (!forget && standalone is { HasLegacyArea: true })
+                details += " Свёртка м² и исходные строки будут восстановлены вместе с КП.";
             if(!forget && paired?.Family.RetainedActs?.SelectedContribution is { } contribution)
                 details+=$" Сумма ДС {GmcSmeta.Core.Money.Format(contribution.Totals.Total)} ₽ вернётся в договор. Итоги остальных документов не изменятся.";
             var entryLabel = !forget && (standalone is not null || paired is not null) && row.DocumentEntryNumber.Length > 0
@@ -498,6 +500,10 @@ public partial class TrashWindow : Window
     private sealed record Row(SqlServerTrash.TrashEntry Entry)
     {
         public long Id => Entry.Id;
+        public bool ProtectedKpSnapshot => Entry.IsProcurementKpSnapshot || Entry.IsLegacyAreaKpSnapshot;
+        public bool ProtectedKpRestoreAvailable =>
+            Entry.IsProcurementKpSnapshot && Entry.ProcurementSnapshotRestoreAvailable ||
+            Entry.IsLegacyAreaKpSnapshot && Entry.LegacyAreaSnapshotRestoreAvailable;
         public string DocumentEntryNumber => Entry is { Kind: "contract", StageOf: null }
             ? Entry.Id.ToString(CultureInfo.InvariantCulture) : "";
         public string KindText => Entry.IsPairedEmptyDop ? "Допсоглашение" : Entry.Kind == "object" ? "Карточка" : "Документ";

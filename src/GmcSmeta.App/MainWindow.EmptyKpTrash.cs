@@ -18,7 +18,7 @@ public partial class MainWindow
 
     private sealed record ForwardTrash(ISqlWriteAdapter Adapter, SqlWriteIntent Intent, SqlWriteFeedCursor Cursor,
         long Id, long ObjectId, string Title, string ObjectName, string Caption,
-        Func<SqlConnection, SqlTransaction, Guid, SqlWriteExecutionResult, SqlWriteFeedCursor, CancellationToken, long> ReadConfirmedEntry, long? RetainedMain = null,decimal? ContractTotal=null, int Sections = 0, int Positions = 0, int ProcurementCount = 0);
+        Func<SqlConnection, SqlTransaction, Guid, SqlWriteExecutionResult, SqlWriteFeedCursor, CancellationToken, long> ReadConfirmedEntry, long? RetainedMain = null,decimal? ContractTotal=null, int Sections = 0, int Positions = 0, int ProcurementCount = 0, bool HasLegacyArea = false);
 
     private sealed record PendingEmptyKpTrash(string Connection, string Nonce, object Server, ForwardTrash Command,
         long Visit, long Generation, object? Page, NavigationMode Mode,
@@ -37,7 +37,7 @@ public partial class MainWindow
         DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc);
 
     // All KP menus use the same one-shot checked command; their callers supply
-    // only the page/selection identity. In particular a grey item never queues a write.
+    // only the page/selection identity. A disabled item never queues a write.
     internal void AddKpTrashToMenu(ContextMenu menu, DocRow doc, bool hasContents,
         Func<bool> current, Func<bool>? ownsMenu = null)
     {
@@ -94,7 +94,7 @@ public partial class MainWindow
                 Command.Adapter is TrashCommand trash && Command.RetainedMain is null && IsKpTrashCandidate(doc) &&
                 ReferenceEquals(Command.Intent, trash.Intent) && Command.Intent.Kind == trash.Kind &&
                 Command.Sections == trash.Basis.Sections && Command.Positions == trash.Basis.Positions &&
-                Command.ProcurementCount == trash.Basis.ProcurementCount) &&
+                Command.ProcurementCount == trash.Basis.ProcurementCount && Command.HasLegacyArea == trash.Basis.HasLegacyArea) &&
             Command.Id == doc.Id && Command.ObjectId == doc.ObjectId && Command.Cursor.IsCompletedContinuationOf(Shown);
     }
 
@@ -177,7 +177,7 @@ public partial class MainWindow
         var basis = await TrashCommand.CaptureOfferedAsync(connection, nonce, shown, doc.Id, doc.ObjectId, token);
         var command = new TrashCommand(nonce, basis, operation, _emptyKpTrashSession);
         return new(command, command.Intent, basis.Cursor, basis.Id, basis.ObjectId, basis.Title, basis.ObjectName,
-            "КП", command.ReadConfirmedEntry, Sections: basis.Sections, Positions: basis.Positions, ProcurementCount: basis.ProcurementCount);
+            "КП", command.ReadConfirmedEntry, Sections: basis.Sections, Positions: basis.Positions, ProcurementCount: basis.ProcurementCount, HasLegacyArea: basis.HasLegacyArea);
     }
 
     private async Task RunOwnedEmptyTrashAsync(DocRow doc, bool dop, EmptyTrashMenuReview? review = null)
@@ -222,6 +222,7 @@ public partial class MainWindow
             var contents = WorkspaceDeletePresentation.SnapshotDetails(0, command.Sections, command.Positions)
                 .ToList();
             if (command.ProcurementCount > 0) contents.Add($"записи закупок: {command.ProcurementCount}");
+            if (command.HasLegacyArea) contents.Add("свёртка м² и исходные строки");
             if (populated) question += "\n\n" + string.Join("\n", contents.Select(line => "• " + line));
             var confirmed = dop || populated ? WorkspaceDeletionDialog.Confirm(this, title, question) :
                 MessageBox.Show(this, question, title, MessageBoxButton.YesNo, MessageBoxImage.Question,

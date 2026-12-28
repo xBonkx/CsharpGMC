@@ -29,7 +29,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
         new("fixture32_area_by_system", true),
         new("fixture32_empty_kp_to_trash", true),
         new(SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind, true),
-        new(SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind, true)
+        new(SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind, true),
+        new(SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind, true)
     ]);
 
     internal static (string Deployment, Guid Epoch) ParseBinding(string deployment, string epoch)
@@ -153,6 +154,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
                     2 => "TRASH_RESTORE_DISABLED",
                     _ => "TRASH_RESTORE_METADATA_INVALID"
                 }, true),
+            _ when capability.Kind == SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind && !populatedShape =>
+                new(capability.Kind, "INCOMPATIBLE", "KP_LEGACY_AREA_NATIVE_SHAPE_NOT_VERIFIED", true),
             _ when capability.Kind == SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind && !populatedShape =>
                 new(capability.Kind, "INCOMPATIBLE", "KP_PROCUREMENT_NATIVE_SHAPE_NOT_VERIFIED", true),
             _ when capability.Kind == SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind && !populatedShape =>

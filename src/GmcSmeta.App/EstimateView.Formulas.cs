@@ -18,8 +18,12 @@ public partial class EstimateView
     // A real group editor captures its complete selector and original publication,
     // not whichever group happens to be mounted when WPF later ends the edit.
     private sealed record GroupFifoEditorOwner(EditableEstimateRow Row,DataGridColumn Column,string Field,long[] Ids,
-        EstimateDocument Document,ScopedCells Native,SqlEstimateIdentityOriginal Identity,object? Source,string Key,long Visit,
-        SqlWriteFeedCursor Cursor,string Nonce,string Connection,Guid Session,long ProjectionVersion);
+        EstimateDocument Document,ScopedCells? Native,SqlEstimateIdentityOriginal Identity,object? Source,string Key,long Visit,
+        SqlWriteFeedCursor Cursor,string Nonce,string Connection,Guid Session,long ProjectionVersion)
+    {
+        internal ScopedFinancialBasis? CompanyBasis {get;init;}
+        internal ScopedCells? CompanyOriginals {get;init;}
+    }
     private GroupFifoEditorOwner? _estimateGroupFifoOpening;
     // Keep only the bounded logical originals accepted when this editor opened.
     // Never use a later Snapshot (or a peer's newly published value) to clear a formula.
@@ -78,9 +82,15 @@ public partial class EstimateView
     }
 
     private bool TryGetFormulaEditorOriginal(long id, string field, ScopedFinancialBasis? financial,
-        out ScopedFormulaOriginal original)
+        out ScopedFormulaOriginal original,GroupFifoEditorOwner? pinnedGroup=null)
     {
         original = default;
+        if(pinnedGroup?.CompanyOriginals is {} company)
+        {
+            if(!EstimateGroupFifoOwnerCurrent(pinnedGroup) || company.Numbers.GetValueOrDefault((id,field)) is not {} native)return false;
+            original=new(native,native.Value,native.FormulaEvidence);
+            return true;
+        }
         // A later editor on the same physical root sees the exact latest
         // projected native value/key, and pins that reservation identity.
         // SQL still rebases only through the own confirmed predecessor.
@@ -138,11 +148,16 @@ public partial class EstimateView
     private bool? CaptureEstimateGroupFifoOpening(EditableEstimateRow row,DataGridColumn column,string? field)
     {
         if(field is null || !EstimateGroupFifoEditorReady(row,field))return null;
-        if(_estimate is not {} document || _scopedCells is not {} native || _scopedEstimateIdentity is not {} identity ||
+        if(_estimate is not {} document || _doc.CompanyId is null && _scopedCells is null || _scopedEstimateIdentity is not {} identity ||
             _scopedCursor is not {} cursor || _scopedReadNonce is not {} nonce)return false;
-        var owner=new GroupFifoEditorOwner(row,column,field,row.IsGroup?row.GroupMemberIds.ToArray():[(long)row.Id],document,native,identity,
+        var owner=new GroupFifoEditorOwner(row,column,field,row.IsGroup?row.GroupMemberIds.ToArray():[(long)row.Id],document,_scopedCells,identity,
             EstimateGrid.ItemsSource,EstimateGroupFifoKey(row),_scopedEstimateVisit,cursor,nonce,_sqlConnectionString,_scopedSession,
             EstimateGridRowUpdates.PublicationVersionFor(EstimateGrid));
+        if(_doc.CompanyId is not null)
+        {
+            if(CompanyEstimateGroupNative(row,field) is not {} company)return false;
+            owner=owner with {CompanyBasis=company.Financial,CompanyOriginals=company.Numbers};
+        }
         if(!EstimateGroupFifoOwnerCurrent(owner))return false;
         _estimateGroupFifoOpening=owner;
         return true;
@@ -150,6 +165,9 @@ public partial class EstimateView
 
     private bool EstimateGroupFifoOwnerCurrent(GroupFifoEditorOwner owner) =>
         ReferenceEquals(owner.Document,_estimate) &&
+        (owner.CompanyBasis is null || OrdinaryEstimateMoneyOwner && owner.Identity.Owner.CompanyId==_doc.CompanyId &&
+            ReferenceEquals(owner.CompanyBasis,_scopedEstimateFinancial) && FinancialBasisCurrent(owner.CompanyBasis,owner.Cursor) && owner.CompanyBasis.Original.Identity==owner.Identity.Owner &&
+            ReferenceEquals(_scopedIdentityCursor,owner.Cursor) && owner.CompanyOriginals is not null) &&
         ReferenceEquals(owner.Native,_scopedCells) && ReferenceEquals(owner.Identity,_scopedEstimateIdentity) &&
         ReferenceEquals(owner.Source,EstimateGrid.ItemsSource) && owner.Visit==_scopedEstimateVisit &&
         owner.Nonce==_scopedReadNonce && owner.Session==_scopedSession && owner.Connection==_sqlConnectionString &&
@@ -191,7 +209,7 @@ public partial class EstimateView
             var originals = new ScopedFormulaOriginal[ids.Length];
             for (var i = 0; i < ids.Length; i++)
             {
-                if (!TryGetFormulaEditorOriginal(ids[i], field, financial, out var original)) return;
+                if (!TryGetFormulaEditorOriginal(ids[i], field, financial, out var original,groupFifo)) return;
                 originals[i] = original;
             }
             var generation = _formulaEditGeneration;
@@ -497,7 +515,7 @@ public partial class EstimateView
                 !(pinned.Row.IsGroup && pinned.Financial is not null && _scopedCellBurst is null &&
                     pinned.Originals.All(original=>ReferenceEquals(original.Owner,pinned.Financial))) &&
                 pinned.Originals.Where((original, i) =>
-                    !TryGetFormulaEditorOriginal(pinned.Ids[i], field, pinned.Financial, out var current) ||
+                    !TryGetFormulaEditorOriginal(pinned.Ids[i], field, pinned.Financial, out var current,pinned.GroupFifo) ||
                     !original.SameOwner(current)).Any())
             {
                 SetStatus("Исходные значения формулы S-01 изменились. Отмените ввод и повторите после сверки.", true);

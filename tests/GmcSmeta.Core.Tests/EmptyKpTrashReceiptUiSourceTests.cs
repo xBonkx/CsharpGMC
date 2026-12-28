@@ -28,14 +28,18 @@ public sealed class EmptyKpTrashReceiptUiSourceTests
     }
 
     [Fact]
-    public void ProcurementSnapshotSupportsOnlyAdmittedRestoreAndNeverPermanentDelete()
+    public void ProtectedKpSnapshotSupportsOnlyAdmittedRestoreAndNeverPermanentDelete()
     {
         var window = Source("TrashWindow.xaml.cs");
-        Assert.Contains("if (row.Entry.IsProcurementKpSnapshot)", window);
-        Assert.Contains("return !forget && row.Entry.ProcurementSnapshotRestoreAvailable && row.Entry.StageOf is null;", window);
-        Assert.DoesNotContain("return !forget && row.Entry.ProcurementSnapshotRestoreAvailable && row.Entry.StageOf is null && row.Entry.DaysLeft", window);
-        Assert.Contains("!rows.Any(row=>row.Entry.IsProcurementKpSnapshot)", window);
-        Assert.Contains("!row.Entry.IsProcurementKpSnapshot&&row.Entry.StageOf==full", window);
+        Assert.Contains("ProtectedKpSnapshot => Entry.IsProcurementKpSnapshot || Entry.IsLegacyAreaKpSnapshot", window);
+        Assert.Contains("Entry.IsProcurementKpSnapshot && Entry.ProcurementSnapshotRestoreAvailable", window);
+        Assert.Contains("Entry.IsLegacyAreaKpSnapshot && Entry.LegacyAreaSnapshotRestoreAvailable", window);
+        Assert.Contains("if (row.ProtectedKpSnapshot)", window);
+        Assert.Contains("return !forget && row.ProtectedKpRestoreAvailable && row.Entry.StageOf is null;", window);
+        Assert.DoesNotContain("return !forget && row.ProtectedKpRestoreAvailable && row.Entry.StageOf is null && row.Entry.DaysLeft", window);
+        Assert.Contains("!rows.Any(row=>row.ProtectedKpSnapshot)", window);
+        Assert.Contains("!row.ProtectedKpSnapshot&&row.Entry.StageOf==full", window);
+        Assert.Contains("standalone is { HasLegacyArea: true }", window);
         Assert.Contains("standalone is { ProcurementCount: > 0 } withProcurement", window);
         Assert.Contains("Закупочных записей: {withProcurement.ProcurementCount}", window);
     }

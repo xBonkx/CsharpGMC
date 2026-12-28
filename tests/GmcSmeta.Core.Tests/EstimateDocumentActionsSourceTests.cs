@@ -170,6 +170,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("ReferenceEquals(Command.Intent, trash.Intent) && Command.Intent.Kind == trash.Kind", flow);
         Assert.Contains("Command.Sections == trash.Basis.Sections && Command.Positions == trash.Basis.Positions", flow);
         Assert.Contains("Command.ProcurementCount == trash.Basis.ProcurementCount", flow);
+        Assert.Contains("Command.HasLegacyArea == trash.Basis.HasLegacyArea", flow);
         Assert.Contains("ProcurementCount: basis.ProcurementCount", flow);
         Assert.Contains("if (command.ProcurementCount > 0) contents.Add", flow);
         var probe = flow.IndexOf("var command = await CaptureEmptyTrashAsync(connection, nonce, shown, doc, dop, token: probe.Token)", StringComparison.Ordinal);

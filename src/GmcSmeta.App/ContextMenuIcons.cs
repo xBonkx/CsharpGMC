@@ -7,8 +7,13 @@ using System.Windows.Shapes;
 namespace GmcSmeta.App;
 
 /// <summary>Python QMenu glyphs: 18 DIP, muted outline, red only for dangerous actions.</summary>
-internal static class ContextMenuIcons
+public static class ContextMenuIcons
 {
+    public static readonly DependencyProperty IsDangerActionProperty = DependencyProperty.RegisterAttached(
+        "IsDangerAction", typeof(bool), typeof(ContextMenuIcons), new PropertyMetadata(false));
+    public static bool GetIsDangerAction(DependencyObject target) => (bool)target.GetValue(IsDangerActionProperty);
+    public static void SetIsDangerAction(DependencyObject target, bool value) => target.SetValue(IsDangerActionProperty, value);
+
     // Only separators collapsed by this helper are restored on the next opening.
     // Explicit Visibility values/bindings are respected. Never mutate ItemsSource.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Separator, object>
@@ -71,7 +76,7 @@ internal static class ContextMenuIcons
     }
 
     private static readonly Brush NormalStroke = FrozenStroke(0x64, 0x74, 0x8B);
-    private static readonly Brush DangerStroke = FrozenStroke(0xDC, 0x26, 0x26);
+    public static readonly Brush DangerStroke = FrozenStroke(0xDC, 0x26, 0x26);
     private static readonly Brush HighlightStroke = FrozenStroke(0x1E, 0x40, 0xAF);
     private static readonly Brush DisabledStroke = FrozenStroke(0x94, 0xA3, 0xB8);
 
@@ -84,6 +89,7 @@ internal static class ContextMenuIcons
 
     internal static void Set(MenuItem item, string glyph, bool danger = false)
     {
+        SetIsDangerAction(item, danger);
         if (Application.Current.TryFindResource("Glyph" + glyph) is not Geometry geometry ||
             Application.Current.TryFindResource("SvgGlyphPath") is not Style baseStyle)
             return;
@@ -107,9 +113,13 @@ internal static class ContextMenuIcons
             Binding = new Binding(nameof(MenuItem.IsEnabled)) { Source = item },
             Value = false
         };
-        disabled.Setters.Add(new Setter(Shape.StrokeProperty,
-            DisabledStroke));
-        style.Triggers.Add(disabled);
+        // Danger remains red while a real availability probe is pending;
+        // the shared menu template expresses disabled state by opacity.
+        if (!danger)
+        {
+            disabled.Setters.Add(new Setter(Shape.StrokeProperty, DisabledStroke));
+            style.Triggers.Add(disabled);
+        }
         item.Icon = VectorGlyph.Create(geometry, style);
     }
 }

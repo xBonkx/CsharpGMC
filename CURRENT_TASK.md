@@ -1,6 +1,6 @@
 # Текущая работа S‑01
 
-- 28.12 · [Цена клиенту и корзина с закупками](docs/S1_INPUT_BURST.md#client-price-unified-2812): общий native редактор и company retail formula, #2 expanded physical, #17 explicit palette до 10000, #22 warm return. [№06.1 закупочные строки](docs/S1_INPUT_BURST.md#populated-kp-procurement-trash-2812) — отдельная typed форма; обычный filled opt-in на тестовой копии и read-only offer подтверждены. Выбранное КП №123 свёрнуто в м², отказ до безопасной реализации remap; это следующий приоритет. Живая приёмка отдельно, 13/28.
+- 28.12 · [Корзина legacy-all м² и company Same price](docs/S1_INPUT_BURST.md#populated-kp-legacy-area-trash-2812): общий exact snapshot/receipt/restore, сохранение исходных m² привязок; красный цвет команды не зависит от проверки доступности. Обычный и procurement kind реальные read-only offer PASS на разрешённой копии. Company группы 2–128 literal используют shared Materials/Summary writer. Legacy-all opt-in/фактическая приёмка отдельно, 13/28.
 
 - 28.12 · [Ввод при сверке соседнего столбца](docs/DEVELOPMENT_PATTERNS.md#waiting-input-2812). Изолированная проверка трёх таблиц прошла. Прежние сбои Enter и двух проверок исходников см. CHANGELOG.
 - 28.12 · КП. [Устойчивые итоги и цвет кнопок при вводе](docs/DEVELOPMENT_PATTERNS.md#kp-input-2812). Проверено на изолированном WPF, без выпуска.
