@@ -57,7 +57,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             var a=CatalogRow(2,"9242689408BAEF150D9FE81F83B7C39BD54E2A48A1F14D4A3E09A987F667FD3F",UnitHash);
             var b=CatalogRow(4,"4A627C944EAB6AC6150FBED6AF813882D423C9E9B89F70A54AE44FC525917E4C","CD63EE95411DBBEE9AB9C622620FCC09292D0702ADA8C233076322F985C4AE78");
             var add=CatalogRow(1,AppendNameHash,UnitHash);_=ReadMixedCatalog(cs,nonce);
-            var child=GenuineFamilyRequested?CatalogRow(3,"26AFB58E4B647C5DB96CC86A62E4F9F83DCB3A588152412F4EC763C19970C1C5","A03B221C6C6EAE7122CA51695D456D5222E524889136394944B2F9763B483615"):null;
+            var child=GenuineFamilyRequested?CatalogRow(3,"FF8A7353E384592A6785BE81870A0923D461064FB6C1CC7B701FC1FE74FF5581","D76B0763BBFD9C5084F6D70FF8769C4F557E35F283414D52291C9DBDA35016F0"):null;
             int initialCount=GenuineFamilyRequested?3:2;
             var baseline=ReadImage(cs,nonce);
             Need(baseline.Keys.Where(k=>k.Item1=="p").Select(k=>k.Item2).Distinct().Count()==47&&
