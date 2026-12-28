@@ -19,6 +19,8 @@
 
 ### 29.12 · №01.4.02 · Быстрый ввод наименования при группировке
 
+В работе. Унификация после записи. В EstimateView.FinancialRootReadback.cs CaptureEstimateGroupLabelRead исключал Материалы, хотя MaterialsEstimateLabel уже использует команду КП. Переиспользовать ReadEstimateGroupLabel, CaptureAddressedMaterialsRead и PrepareAddressedCostLabelRead. В EstimateView.AddressedPurchaseCostReadback.cs для группы отличать одну квитанцию со всеми позициями от отдельных квитанций по строкам. Для Материалов отдельно подтвердить снимок вкладки и обновить зависимые данные через AdvanceMaterialsLabelSidecars.
+
 Обкатка c936e6b, КП 40075, группы 81388+81729, 81389+81399, 81390+81400. На всех трёх вкладках WaitingText.Current отвергает редактор после ResetScopedQueue (EstimateView.ScopedDiscount.cs). Для повтора нужен незаблокированный контекст, сама очередь создаётся позднее. В Смете при смене ключа использовать EstimateGridRowUpdates.TryReplace для неизменного упорядоченного состава. В ForwardFollowing сохранять адрес каждой следующей группы, повторять только через штатный ввод.
 
 На 54005dd через ярлык три группы подряд по две позиции на каждой вкладке, 18/18 значений в SQL. Следующие символы в WaitingText.Append попадали в following без отображения. Для видимых следующих строк использовать ту же подсказку Adorner с проверкой WaitingTarget.Matches. Во время догрузки вкладки учитывать подтверждённый предварительный текст из EstimateView.CostTabIdentity.Preview.cs.

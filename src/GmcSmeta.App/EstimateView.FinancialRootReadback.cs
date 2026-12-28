@@ -424,7 +424,7 @@ public partial class EstimateView
             _scopedCellReadbacks.Count!=0 || _scopedStageReadbacks.Count!=0 || _stageReadbackRequired ||
             !_saveAwaitingReadback || _scopedWritePending || _serverConflict || _saveError is not null || _scopedUnresolved is not null ||
             Volatile.Read(ref _pendingWrites)!=0 || ScopedQueuePending!=0 || ScopedQueueBlocked ||
-            (command.IsSummaryGroupText?_visibleEstimateMode!="summary":_visibleEstimateMode!="estimate") || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not >0 ||
+            (command.IsSummaryGroupText?_visibleEstimateMode!="summary":_visibleEstimateMode is not ("estimate" or "materials")) || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not >0 ||
             _publishedEstimateRevision.Length==0 || _publishedEstimateRevision!=_serverRevision ||
             _estimate is not {Locked:false} document || _scopedCells is not {} cells || _financialRootPassive is not null ||
             floor is not {IsPartial:false} || !ReferenceEquals(floor,_scopedCursor) || !ReferenceEquals(floor,_scopedIdentityCursor) ||
@@ -438,8 +438,11 @@ public partial class EstimateView
             ack.Receipt.OperationId!=ack.Command.Intent.OperationId || ack.Receipt.RequestFingerprint!=ack.Command.Intent.RequestFingerprint ||
             command.CompanyFinancialGroupLabelIds(identity) is not {Count:>=2 and <=SqlWriteQueueMode.MaxPendingCommands} ids)return null;
         var offer=new EstimateGroupLabelRead(document,cells,prior,identity,command,ack.Receipt,ids.ToArray());
-        if(!command.IsSummaryGroupText)return offer;
-        return CaptureSummaryGroupLabelCostRead(offer,floor) is {} cost?offer with {Cost=cost}:null;
+        if(_visibleEstimateMode=="estimate")return offer;
+        var cost=CaptureGroupLabelCostRead(offer,floor);
+        if(_visibleEstimateMode=="materials")
+            StartupTrace.Mark(cost is null?"p0_native_materials_group_label_capture_refused":"p0_native_materials_group_label_capture_exact");
+        return cost is null?null:offer with {Cost=cost};
     }
 
     private static OwnFinancialRootLabelRead? ReadEstimateGroupLabel(SqlConnection conn,SqlTransaction tx,string nonce,int contract,
@@ -447,7 +450,7 @@ public partial class EstimateView
     {
         try
         {
-            var prior=offer.Basis;var writer=offer.Cost?.Tab??prior;var identity=offer.Identity;var ids=offer.Members;var own=offer.Receipt;
+            var prior=offer.Basis;var writer=offer.Cost?.Summary is not null?offer.Cost.Tab:prior;var identity=offer.Identity;var ids=offer.Members;var own=offer.Receipt;
             if(!ReferenceEquals(prior.Cursor,floor) || !ReferenceEquals(page.Cursor,cursor) || !cursor.IsCompletedContinuationOf(floor) ||
                 page.MoreInWindow || page.HasSilentJournalEntries || page.Notifications is not [var notice] ||
                 notice.OperationId!=own.OperationId || notice.ClientSessionId!=session || notice.RequestFingerprint!=own.RequestFingerprint ||
@@ -459,6 +462,16 @@ public partial class EstimateView
                 SqlFinancialGraphCommand.ReadOwnFinancialRootIdentityLabels(conn,tx,writer.Original,writerRoots,identity,
                     [(offer.Command,own)],packet.Rows,packet.Operands,session,floor,page,cursor,token,parentOriginal:prior.Original,parentSeries:roots) is not {} native ||
                 !native.Operations.SetEquals([own.OperationId]))return null;
+            // Materials submits the estimate command. Keep that writer's proof
+            // and advance the separately mounted tab only on an identical graph.
+            if(offer.Cost is {Materials:not null,Tab:var tab})
+            {
+                if(tab.FinancialRoots is not {} retained || !SqlLinkedFinancialGraph.Same(tab.Original.Graph,prior.Original.Graph))return null;
+                var terminalTab=tab.Original with {Graph=native.ParentOriginal.Graph};
+                if(retained.AdvanceOwnIdentityLabels(tab.Original,terminalTab,identity,native.Identity,
+                    [(offer.Command,own)],packet.Operands,session) is not {} advanced)return null;
+                native=native with {Original=terminalTab,Roots=advanced};
+            }
             var structural=new Dictionary<SqlWriteTarget,SqlWriteValue>();
             foreach(var delta in own.Changes)
             {
