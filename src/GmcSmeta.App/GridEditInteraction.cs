@@ -119,6 +119,12 @@ internal static class GridEditInteraction
 
     private static void PasteIntoFinancialCell(object sender, KeyEventArgs e)
     {
+        if (!e.Handled && sender is DataGrid waiting && e.Key is (Key.Back or Key.Enter or Key.Escape) &&
+            EstimateView.HandleWaitingKey(waiting,e.Key))
+        {
+            e.Handled=true;
+            return;
+        }
         if (StartupTrace.Enabled && e.Key is (Key.Enter or Key.Return) && sender is DataGrid entered &&
             EditingCellContent(entered) is not null)
             TraceCellInput(entered, "enter");
@@ -236,6 +242,11 @@ internal static class GridEditInteraction
             ReferenceEquals(grid.ItemsSource, itemsSource) &&
             ReferenceEquals(grid.CurrentCell.Item, current.Item) && grid.CurrentCell.Column == column;
         var wasEditing = cell.IsEditing;
+        if (!wasEditing && EstimateView.AppendWaitingText(grid, cell, e.Text))
+        {
+            e.Handled = true;
+            return;
+        }
         if (!wasEditing) TraceCellInput(grid, "next_input");
         using var focusGesture=wasEditing?null:new TypingFocusGesture(grid,mountedRow,cell,column,current.Item,itemsSource);
         bool began;
@@ -250,7 +261,13 @@ internal static class GridEditInteraction
                 e.Handled = true;
                 return;
             }
-            if (!began || EditingCellContent(grid,mountedRow,cell) is not { } candidate) return;
+            if (!began)
+            {
+                if (!wasEditing && !cell.IsEditing && Ancestor<EstimateView>(grid) is {} view &&
+                    view.BeginWaitingText(grid, cell, e.Text)) e.Handled = true;
+                return;
+            }
+            if (EditingCellContent(grid,mountedRow,cell) is not { } candidate) return;
             content=candidate;
         }
         if (content is ContentPresenter presenter)

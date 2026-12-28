@@ -9,6 +9,8 @@ namespace GmcSmeta.App.Checks;
 
 internal static class ScopedEstimateEnterChecks
 {
+    internal static void CheckWaitingInput() => Scenario(false,"price",waitingText:true);
+
     internal static void Run()
     {
         if (Environment.GetEnvironmentVariable("GMC_TAB_DRAFT_CHECK") == "1")
@@ -25,7 +27,7 @@ internal static class ScopedEstimateEnterChecks
         Scenario(holdRead:true,nextField:"qty",expiryPending:true);
     }
 
-    private static void Scenario(bool holdRead,string nextField,bool unknownB=false,bool discardDraft=false,bool expiryProbe=false,bool expiryPending=false)
+    private static void Scenario(bool holdRead,string nextField,bool unknownB=false,bool discardDraft=false,bool expiryProbe=false,bool expiryPending=false,bool waitingText=false)
     {
         var heading=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,40,null,false,""){SystemId=8};
         EstimateRow Root(int id,int sort) => new EstimateRow(RowKind.Position,1,sort,id,false,sort.ToString(),
@@ -54,6 +56,7 @@ internal static class ScopedEstimateEnterChecks
         DataGridColumn Col(string f)=>grid.Columns.Single(c=>c.SortMemberPath==f);
         TextBox? Begin(int i,string f)=>ScopedEnterHarness.Begin(grid,rows[i],Col(f));
         h.Window.Activate();
+        if(waitingText) { h.CheckWaitingInput(grid,rows[1],Col("price")); return; }
         void Expire(SqlWriteFeedCursor floor,SqlWriteFeedCursor current,long minimum) => typeof(EstimateView)
             .GetMethod("RequestExpiredParentReadback",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(h.Page,[floor,current,minimum]);
         SqlWriteFeedCursor Current() => new(h.Cursor.ProtocolEpoch,h.Cursor.Version+3,h.Cursor.TrackingStartVersion,h.Cursor.JournalTableObjectId);

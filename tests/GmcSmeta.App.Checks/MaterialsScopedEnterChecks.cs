@@ -42,6 +42,8 @@ internal static class MaterialsScopedEnterChecks
         Scenario(true,reverse:true,quantityFirst:true,distinctQuantitySale:true,firstUnknown:true);
     }
 
+    internal static void CheckWaitingInput() => Scenario(null,waitingText:true);
+
     internal static void Run()
     {
         if (Environment.GetEnvironmentVariable("GMC_TAB_DRAFT_CHECK") == "1")
@@ -181,7 +183,7 @@ internal static class MaterialsScopedEnterChecks
         h.Set("_materialsData",data);Call("MaterialsPrepareCache");Call("MaterialsRebuild",true);
         Need(ReferenceEquals(rows[0].Source,data.Positions[0])&&rows.All(r=>r.PendingAmountText==Money.Format(2.67m)),"exact reverse display did not restore native cents");
     }
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false,bool distinctQuantitySale=false,bool distinctSaleQuantity=false,bool materialNoteKpSale=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false,bool distinctQuantitySale=false,bool distinctSaleQuantity=false,bool materialNoteKpSale=false,bool waitingText=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -254,6 +256,7 @@ internal static class MaterialsScopedEnterChecks
         h.Window.UpdateLayout();
         var rows=grid.Items.OfType<EstimateView.MaterialsRow>().Where(r=>!r.IsSystemHeader).OrderBy(r=>r.PositionId).ToArray();
         DataGridColumn Column(string text)=>grid.Columns.Single(c=>Equals(c.Header,text));
+        if(waitingText) { h.CheckWaitingInput(grid,rows[1],Column("Цена клиенту")); return; }
         void Edit(int i,string title,string value)
         {
             var box=ScopedEnterHarness.Begin(grid,rows[i],Column(title))??throw new Exception($"Materials editor unavailable: {i} {title}");

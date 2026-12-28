@@ -537,6 +537,62 @@ internal sealed class ScopedEnterHarness : IDisposable
         return null;
     }
 
+    internal void CheckWaitingInput(DataGrid grid,object row,DataGridColumn column)
+    {
+        Window.Activate();
+        Set("_refreshing",true);
+        Set("_saveAwaitingReadback",true);
+        if(Begin(grid,row,column) is not null)throw new Exception("Test requires a blocked editor.");
+        var content=column.GetCellContent(row)!;
+        bool Type(string text)
+        {
+            var input=new TextCompositionEventArgs(Keyboard.PrimaryDevice,new TextComposition(InputManager.Current,content,text))
+                {RoutedEvent=TextCompositionManager.PreviewTextInputEvent};
+            content.RaiseEvent(input);
+            return input.Handled;
+        }
+        Set("_serverConflict",true);
+        if(Type("9"))throw new Exception("Conflict captured stale input.");
+        Set("_serverConflict",false);
+        void KeyPress(Key key)
+        {
+            var args=new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(content)!,Environment.TickCount,key)
+                {RoutedEvent=Keyboard.PreviewKeyDownEvent};
+            content.RaiseEvent(args);
+            if(!args.Handled)throw new Exception("Waiting input missed "+key);
+        }
+        if(!Type("8"))throw new Exception("Waiting input unavailable.");
+        KeyPress(Key.Escape);
+        if(!Type("1") || !Type("2"))throw new Exception(grid.Name+" dropped input during readback.");
+        if(Submitted.Length!=0 || GridEditInteraction.EditingCellContent(grid)!=null)
+            throw new Exception("Draft bypassed admission.");
+        Set("_refreshing",false);
+        Set("_saveAwaitingReadback",false);
+        Wait(()=>GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid))?.Text=="12",
+            grid.Name+" waiting text reaches original editor");
+        if(Submitted.Length!=0 || grid.CurrentCell.Column!=column || !ReferenceEquals(grid.CurrentCell.Item,row))
+            throw new Exception("Draft changed target or wrote without Enter.");
+        grid.CancelEdit(DataGridEditingUnit.Cell);
+        grid.CancelEdit(DataGridEditingUnit.Row);
+        Set("_refreshing",true);
+        Set("_saveAwaitingReadback",true);
+        if(Begin(grid,row,column) is not null)throw new Exception("Expected a second blocked editor.");
+        content=column.GetCellContent(row)!;
+        if(!Type("31"))throw new Exception("Missing queued input.");
+        KeyPress(Key.Back);
+        if(!Type("5"))throw new Exception("Missing replacement digit.");
+        KeyPress(Key.Enter);
+        if(Submitted.Length!=0)throw new Exception("Entered before readback.");
+        Set("_refreshing",false);
+        Set("_saveAwaitingReadback",false);
+        Wait(()=>Submitted.Length==1,grid.Name+" single confirmed input");
+        if(!Submitted.Single().Intent.Changes.Any(c=>c.Target.Field=="price" && c.Desired.Value is double value && value==35))
+            throw new Exception("Wrong pending input committed. "+string.Join(",",Submitted.Single().Intent.Changes.Select(c=>$"{c.Target.Field}={c.Desired.Value} ({c.Desired.Value?.GetType().Name})")));
+        RejectNext();
+        Wait(()=>Get("_scopedWritePending") is false,"collect rejected input");
+        Console.WriteLine("PASS "+grid.Name+" conflict, Escape, draft, Backspace, Enter and single submission");
+    }
+
     internal static TextBox? Begin(DataGrid grid,object row,DataGridColumn column,Action<string,double>? measure=null)
     {
         long mark=measure is null?0:System.Diagnostics.Stopwatch.GetTimestamp();

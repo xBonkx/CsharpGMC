@@ -540,6 +540,19 @@ internal static class Program
                 finally { warmQuantityApp.Shutdown(); }
                 return 0;
             }
+            if (args is ["--waiting-input-check"])
+            {
+                var waitingApp = CreateApplication();
+                try
+                {
+                    GridEditInteraction.Install();
+                    ScopedEstimateEnterChecks.CheckWaitingInput();
+                    MaterialsScopedEnterChecks.CheckWaitingInput();
+                    SummaryEnterChecks.CheckWaitingInput();
+                }
+                finally { waitingApp.Shutdown(); }
+                return 0;
+            }
             if (args is ["--scoped-enter-check"] or ["--scoped-enter-check", "kp" or "materials" or "summary" or "totals" or "ks"])
             {
                 var enterApp = CreateApplication();
