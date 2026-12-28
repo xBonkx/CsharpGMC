@@ -340,8 +340,10 @@ public sealed class ReferenceWriteSafetyTests
     {
         var scoped = Source("GmcSmeta.Core/Db/SqlTagUpdateCommand.cs");
         var executor = Source("GmcSmeta.Core/Db/SqlWriteExecutor.cs");
-        var dispatch = executor.IndexOf("tag.ApplyAndRecord(conn, tx, intent)", StringComparison.Ordinal);
-        Assert.True(dispatch >= 0 && dispatch < executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent)",
+        var dispatch = executor.IndexOf("if (adapter is SqlTagUpdateCommand tag)", StringComparison.Ordinal);
+        var terminalDispatch = executor.IndexOf("return (SqlWriteJournalResult.Recorded(tag.ApplyAndRecord(conn, tx, intent)), false);", StringComparison.Ordinal);
+        var fallback = executor.IndexOf("using (StartupTrace.LiveMeasure(\"s01_sql_adapter_apply\")) receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
+        Assert.True(dispatch >= 0 && terminalDispatch > dispatch && fallback > terminalDispatch && fallback < executor.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", fallback,
             StringComparison.Ordinal), "The admitted tag adapter must own its terminal proof before the fallback.");
         Assert.Contains("ApplyCore(conn, tx, intent, record: true)", scoped);
         var audit = scoped.IndexOf(businessAudit, StringComparison.Ordinal);
