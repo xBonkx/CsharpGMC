@@ -586,13 +586,13 @@ internal static class RuntimeEmptyKpCreationUIChecks
                     SameFreshOriginals(freshOriginals,FreshOriginals(cs,lease.Nonce,generated)),"actual New KP changed unrelated original records");
                 Console.WriteLine($"CATALOG_FIRST_SETUP actual_new_kp=true source={sourceDocument} generated={generated} exact_creation_receipt=true journal=1");
                 RuntimeFinalQaCatalogOffersChecks.RunFirstSection(createdPage,window,cs,lease.Nonce,first,checked((int)generated),sourceOwner);
-                var afterCatalog=ReadCounts(cs,lease.Nonce);var expectedJournal=first.SingleWithTransport?6:5;
+                var afterCatalog=ReadCounts(cs,lease.Nonce);var expectedJournal=first.PeerStaleOffer?2:first.SingleWithTransport?6:5;
                 Need(afterCatalog==(expectedCounts with{Audit=afterCatalog.Audit,Journal=expectedJournal})&&
                     !File.Exists(meta.ReportPath)&&SameFreshOriginals(freshOriginals,FreshOriginals(cs,lease.Nonce,generated)),
                     "catalogue history did not restore original directory/native counts");
                 window.Close();window=null;
                 Need(ReadCounts(cs,lease.Nonce)==afterCatalog,"normal close repeated catalog creation/history");
-                Console.WriteLine($"CATALOG_FIRST_RESULT actual_new_kp=true exact_creation_receipt=true created={generated} first_section_undo_restored_empty=true journal={expectedJournal} no_meta_rev=true");
+                Console.WriteLine($"CATALOG_FIRST_RESULT actual_new_kp=true exact_creation_receipt=true created={generated} first_section_undo_restored_empty={!first.PeerStaleOffer} stale_offer_refused={first.PeerStaleOffer} journal={expectedJournal} no_meta_rev=true");
                 return 0;
             }
             window.Close();window=null;
