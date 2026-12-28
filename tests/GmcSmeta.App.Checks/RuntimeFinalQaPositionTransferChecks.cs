@@ -26,7 +26,7 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
     private static bool SectionCascadeRequested=>Environment.GetEnvironmentVariable(Flag) is "4" or "7";
     private static bool MultiSourceRequested=>Environment.GetEnvironmentVariable(Flag)=="5";
     private static bool SectionRenameRequested=>Environment.GetEnvironmentVariable(Flag)=="6";
-    private static bool SubsectionReparentRequested=>Environment.GetEnvironmentVariable(Flag) is "8" or "9" or "10" or "11";
+    private static bool SubsectionReparentRequested=>Environment.GetEnvironmentVariable(Flag) is "8" or "9" or "10" or "11" or "12";
     internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1"||PromoteRequested||SectionCascadeRequested||MultiSourceRequested||SectionRenameRequested||SubsectionReparentRequested;
     private sealed record MoveFixture(string Database,Guid DatabaseGuid,string Deployment,Guid Epoch);
     private static readonly MoveFixture LegacyMove=new("GmcSmetaPilot_Test_Dot_FinalQA_PositionTransfer_20261227A",
