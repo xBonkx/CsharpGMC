@@ -16,14 +16,15 @@ namespace GmcSmeta.App.Checks;
 // names, smaller ID is deliberately later in display order. One gesture only.
 internal static class RuntimeProcurementExtraCreateChecks
 {
-    sealed record Fixture(string Root,string Database,string Deployment,Guid DatabaseId,Guid Epoch,bool NewSection);
+    sealed record Fixture(string Root,string Database,string Deployment,Guid DatabaseId,Guid Epoch,bool NewSection,long? SelectedPosition=null);
     static readonly Fixture Existing=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-extra-create-fixture-2812v","GmcSmetaPilot_Test_Dot_ProcurementExtraCreate_20261228V","617b5e8f3d48417b9f188f8103dde18e",Guid.Parse("da3882b3-2888-46ce-803d-7849009cf013"),Guid.Parse("afa962a5-7847-497b-80c2-c993df1f7075"),false);
     static readonly Fixture New=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-extra-create-fixture-2812y","GmcSmetaPilot_Test_Dot_ProcurementExtraCreate_20261228Y","2f49f7cff6614b8eb5366e6462b85076",Guid.Parse("11969557-1eaf-44d1-974d-24efef6ad515"),Guid.Parse("e6e946e6-5791-4ae2-8435-52d05db24388"),true);
+    static readonly Fixture Explicit=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-extra-create-fixture-2812z","GmcSmetaPilot_Test_Dot_ProcurementExtraCreate_20261228Z","76199d08be7a4479805e38b22c43e804",Guid.Parse("b39fc0fb-d81d-4283-b594-4d884180323f"),Guid.Parse("76b429d0-1f10-472a-a704-bb3d0638137d"),false,81363);
     static Fixture FixtureForRun=Existing;
     static string Root=>FixtureForRun.Root;static string Database=>FixtureForRun.Database;static string Deployment=>FixtureForRun.Deployment;
     static Guid DatabaseId=>FixtureForRun.DatabaseId;static Guid Epoch=>FixtureForRun.Epoch;
     const int ObjectId=30021,DocumentId=40075,AgreementId=10013;const long Winner=52991,Peer=52992;
-    static string Name=>"QA bounded extra purchase "+(FixtureForRun.NewSection?"Y":"V");const string Unit="pcs";
+    static string Name=>"QA bounded extra purchase "+(FixtureForRun.NewSection?"Y":FixtureForRun.SelectedPosition is not null?"Z":"V");const string Unit="pcs";
     const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     static void Need(bool condition,string message){if(!condition)throw new InvalidOperationException("OWNED_EXTRA_CREATE "+message);}
     static object? Member(object target,string key)=>target.GetType().GetField(key,Members)?.GetValue(target)??target.GetType().GetProperty(key,Members)?.GetValue(target);
@@ -106,7 +107,7 @@ internal static class RuntimeProcurementExtraCreateChecks
     {
         Console.OutputEncoding=System.Text.Encoding.UTF8;Application? app=null;var profile=EstimateUiSettings.CheckProfileDirectory;
         try{
-            FixtureForRun=new[]{Existing,New}.Single(f=>Path.GetFullPath(manifest)==Path.Combine(f.Root,"approved-target.json"));
+            FixtureForRun=new[]{Existing,New,Explicit}.Single(f=>Path.GetFullPath(manifest)==Path.Combine(f.Root,"approved-target.json"));
             var cs=ExactConnection(manifest);using var lease=Wait(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,Deployment,Epoch,default),"actual runtime admission");
             Need(lease.Cursor.ProtocolEpoch==Epoch&&lease.Documents.Any(d=>d.Id==DocumentId&&d.ObjectId==ObjectId&&d.Kind=="main"&&!d.Locked&&!d.IsStage&&!d.StageRest),"exact ordinary main owner absent");
             using var guard=SqlStrictMetaRevGuard.BeginOwned(cs,Deployment);var baseline=Read(cs);Need(baseline.CreatedSystems.Length==0&&baseline.Created.Length==0&&baseline.Purchases.Length==0&&baseline.Audit.Length==0&&baseline.Journal.Length==0,"fresh J0 required");
@@ -118,7 +119,16 @@ internal static class RuntimeProcurementExtraCreateChecks
             bool Ready()=>pane.IsLoaded&&pane.IsVisible&&pane.IsEnabled&&!pane.HasPendingScopedBuyOutcome&&Field<bool>(pane,"ScopedBuyReportReady")&&Field<bool>(pane,"CanStartScopedExtraDeletion");
             SqlServerProcurement.ScopedBuySnapshot Basis()=>Field<SqlServerProcurement.ScopedBuySnapshot>(pane,"_scopedBuySnapshot");
             Program.PumpUntil(Ready,"complete procurement snapshot");Need(Basis().Snapshot.DefaultExtraSystemId==(FixtureForRun.NewSection?(long?)null:Winner)&&Basis().Snapshot.Systems.Count==2&&Basis().Snapshot.Systems.Single(s=>s.Id==Winner).Order>Basis().Snapshot.Systems.Single(s=>s.Id==Peer).Order,"SQL default winner/display order mismatch");
-            var grid=Named<DataGrid>(pane,"BuyGrid");grid.UnselectAllCells();grid.UnselectAll();Program.PumpUntil(()=>Ready()&&!GridSelectionScope.HasSelection(grid)&&!Field<bool>(pane,"_buySelectionQueued"),"actual clear selection");
+            var grid=Named<DataGrid>(pane,"BuyGrid");
+            if(FixtureForRun.SelectedPosition is long selected)
+            {
+                Need(Basis().Snapshot.Rows.Single(r=>r.PositionId==selected) is {SystemId:Peer,ProcurementId:4662,PositionOrder:2,OutOfKp:false},"exact selected existing section evidence absent");
+                var target=grid.Items.OfType<ProcurementPreviewRow>().Single(r=>r.PositionId==selected);
+                grid.ScrollIntoView(target);grid.UpdateLayout();var column=grid.Columns.Where(c=>c.Visibility==Visibility.Visible&&c.IsReadOnly).OrderBy(c=>c.DisplayIndex).First();
+                Need(GridSelectionScope.SelectSingleCell(grid,new DataGridCellInfo(target,column)),"actual selected peer cell refused");
+                Program.PumpUntil(()=>Ready()&&!Field<bool>(pane,"_buySelectionQueued")&&GridSelectionScope.Rows(grid).SequenceEqual(new object[]{target}),"actual peer section selection");
+            }
+            else {grid.UnselectAllCells();grid.UnselectAll();Program.PumpUntil(()=>Ready()&&!GridSelectionScope.HasSelection(grid)&&!Field<bool>(pane,"_buySelectionQueued"),"actual clear selection");}
             var more=CostTabToolbarChecks.Walk<Button>(pane).Single(b=>Equals(b.Content,"Ещё"));ContextMenu? menu=null;
             EventManager.RegisterClassHandler(typeof(ContextMenu),ContextMenu.OpenedEvent,new RoutedEventHandler((s,_)=>{if(s is ContextMenu m&&ReferenceEquals(m.PlacementTarget,more))menu=m;}),true);
             Click(more);Program.PumpUntil(()=>menu is {IsOpen:true},"actual procurement More menu");var add=menu!.Items.OfType<MenuItem>().Single(m=>Equals(m.Header,"Докупили (нет в смете)…"));Need(add.IsEnabled,"actual extra command disabled");
@@ -135,13 +145,13 @@ internal static class RuntimeProcurementExtraCreateChecks
                 Need(ids.SystemId>Peer&&after.CreatedSystems.Single().SequenceEqual(new[]{SqlWriteValue.From(ids.SystemId),SqlWriteValue.From((long)DocumentId),SqlWriteValue.From(null),SqlWriteValue.From("Вне КП"),SqlWriteValue.From(10),SqlWriteValue.From(null),SqlWriteValue.From(""),SqlWriteValue.From(""),SqlWriteValue.From(null)})&&
                     Basis().Snapshot.DefaultExtraSystemId==ids.SystemId&&Basis().Snapshot.Systems.Count==3,"exact generated new section native/readback mismatch");
             }
-            else Need(ids.SystemId==Winner,"existing default section changed");
-            Need(row.SequenceEqual(new[]{SqlWriteValue.From(ids.PositionId),SqlWriteValue.From(ids.SystemId),SqlWriteValue.From(Name),SqlWriteValue.From(Unit),SqlWriteValue.From(2.5d),SqlWriteValue.From(0d),SqlWriteValue.From(null),SqlWriteValue.From(true),SqlWriteValue.From(FixtureForRun.NewSection?0:5),SqlWriteValue.From(null),SqlWriteValue.From(null),SqlWriteValue.From(null)})&&
+            else Need(ids.SystemId==(FixtureForRun.SelectedPosition is not null?Peer:Winner)&&Basis().Snapshot.DefaultExtraSystemId==Winner&&Basis().Snapshot.Systems.Count==2,"existing selected/default section changed");
+            Need(row.SequenceEqual(new[]{SqlWriteValue.From(ids.PositionId),SqlWriteValue.From(ids.SystemId),SqlWriteValue.From(Name),SqlWriteValue.From(Unit),SqlWriteValue.From(2.5d),SqlWriteValue.From(0d),SqlWriteValue.From(null),SqlWriteValue.From(true),SqlWriteValue.From(FixtureForRun.NewSection?0:FixtureForRun.SelectedPosition is not null?3:5),SqlWriteValue.From(null),SqlWriteValue.From(null),SqlWriteValue.From(null)})&&
                 cost[0].Equals(SqlWriteValue.From(ids.ProcurementId))&&cost[1].Equals(SqlWriteValue.From(ids.PositionId))&&cost[2].Equals(SqlWriteValue.From(17.25d))&&cost[3].Equals(SqlWriteValue.From(Name))&&cost[4].Equals(SqlWriteValue.From("buy"))&&cost[5].Value is null&&cost[6].Value is DateTime&&cost[7].Value is string,"generated native position/cost/default section mismatch");
             Need(Basis().ConfirmedExtraCreation==(intent.OperationId,ids.PositionId)&&Basis().Snapshot.Rows.Single(r=>r.PositionId==ids.PositionId).OutOfKp&&grid.Items.OfType<ProcurementPreviewRow>().Any(r=>r.PositionId==ids.PositionId),"real readback did not expose created row");
             var floor=Basis().Cursor;window.Close();window=Open(floor);pane=(ProcurementPane)Named<ContentControl>(window,"InlinePaneHost").Content;window.Show();Program.PumpUntil(Ready,"real reopened procurement snapshot");var terminal=Read(cs);
             Need(terminal.Original==after.Original&&terminal.CreatedSystems.Length==after.CreatedSystems.Length&&terminal.CreatedSystems.Zip(after.CreatedSystems).All(pair=>pair.First.SequenceEqual(pair.Second))&&terminal.Created.Single().SequenceEqual(row)&&terminal.Purchases.Single().SequenceEqual(cost)&&terminal.Audit.Single().SequenceEqual(after.Audit.Single())&&terminal.Journal.Single().Operation==journal.Operation&&terminal.Journal.Single().Receipt.SequenceEqual(journal.Receipt)&&terminal.Journal.Single().Generated.SequenceEqual(journal.Generated)&&Basis().Snapshot.Rows.Single(r=>r.PositionId==ids.PositionId).OutOfKp&&!File.Exists(guard.ReportPath),"reopen changed graph/receipt or meta.rev used");
-            Console.WriteLine($"PASS 643 bounded actual WPF no-selection {(FixtureForRun.NewSection?"new system":"SQL-equivalent existing default")} system={ids.SystemId} peer={Peer}, created position={ids.PositionId} procurement={ids.ProcurementId} receipt={journal.Operation} J0->1 exact native graph/peer/reopen meta.rev blocks=0");return 0;
+            Console.WriteLine($"PASS 643 bounded actual WPF {(FixtureForRun.SelectedPosition is not null?"explicit selected existing section":FixtureForRun.NewSection?"no-selection new system":"no-selection SQL-equivalent existing default")} system={ids.SystemId} peer={Peer}, created position={ids.PositionId} procurement={ids.ProcurementId} receipt={journal.Operation} J0->1 exact native graph/peer/reopen meta.rev blocks=0");return 0;
         }catch(Exception ex){Console.Error.WriteLine(ex);return 1;}finally{EstimateUiSettings.CheckProfileDirectory=profile;app?.Shutdown();}
     }
 }
