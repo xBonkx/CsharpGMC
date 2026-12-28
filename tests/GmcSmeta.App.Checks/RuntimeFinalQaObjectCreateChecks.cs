@@ -83,7 +83,7 @@ internal static class RuntimeFinalQaObjectCreateChecks
         using var rd=cmd.ExecuteReader();Need(rd.Read()&&rd.GetGuid(0)==intent.OperationId&&rd.GetGuid(1)==intent.ClientSessionId&&
             ((byte[])rd.GetValue(2)).SequenceEqual(Convert.FromHexString(intent.RequestFingerprint))&&rd.GetInt32(3)==SqlWriteReceiptCodec.Version&&rd.GetByte(4)==1&&!rd.IsDBNull(5)&&!rd.IsDBNull(6),"exact durable own generated receipt absent");
         var receipt=SqlWriteReceiptCodec.Decode((byte[])rd.GetValue(5),intent);var change=intent.Changes.Single();
-        Need(receipt.Changes.Count==1&&receipt.Changes[0].Target==change.Target&&receipt.Changes[0].Before==change.Expected&&receipt.Changes[0].After==change.Desired&&
+        Need(receipt.Changes.Count==1&&receipt.Changes[0].Target==change.Target&&receipt.Changes[0].Before.Equals(change.Expected)&&receipt.Changes[0].After.Equals(change.Desired)&&
             SqlWriteGeneratedIds.Decode((byte[])rd.GetValue(6),intent,nonce,1).Single()==GeneratedId,"generated receipt payload/native ID differs");
         Need(!rd.Read()&&!rd.NextResult(),"ambiguous receipt");rd.Close();tx.Commit();
     }
