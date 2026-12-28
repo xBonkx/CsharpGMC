@@ -782,9 +782,12 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         Assert.True(before>=0 && write>before && record>write && values>record && proof>values && other>proof);
         var executor=File.ReadAllText(Path.Combine(db,"SqlWriteExecutor.cs"));
         var route=executor.IndexOf("if (adapter is SqlServerProcurement.OwnedSheetInvoiceWrite invoice)",StringComparison.Ordinal);
-        var dispatch=executor.IndexOf("invoice.ApplyAndRecord(conn, tx, intent)",StringComparison.Ordinal);
-        var generic=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        var dispatch=executor.IndexOf("return (SqlWriteJournalResult.Recorded(invoice.ApplyAndRecord(conn, tx, intent)), false);",StringComparison.Ordinal);
+        // Timing instrumentation does not create another write or journal.
+        var generic=executor.IndexOf("receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
         Assert.True(route>=0 && dispatch>route && generic>dispatch);
+        var genericJournal=executor.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)",generic,StringComparison.Ordinal);
+        Assert.True(genericJournal>generic);
     }
 
     [Theory]

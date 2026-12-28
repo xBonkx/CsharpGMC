@@ -1043,10 +1043,12 @@ public sealed class ProcurementReviewedBulkScalarTests
         Assert.Contains("supplier.ProtocolEpoch == basis.Cursor.ProtocolEpoch",requests);
         var core = Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db");
         var executor = File.ReadAllText(Path.Combine(core, "SqlWriteExecutor.cs"));
-        var apply = executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
+        var apply = executor.IndexOf("receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
+        Assert.True(apply >= 0);
         var journal = executor.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", apply, StringComparison.Ordinal);
+        Assert.True(journal > apply);
         var terminal = executor.IndexOf("mixedProcurement.VerifyTerminalOwnedProcurement(conn, tx)", journal, StringComparison.Ordinal);
-        Assert.True(apply >= 0 && journal > apply && terminal > journal);
+        Assert.True(terminal > journal);
         var supplier = File.ReadAllText(Path.Combine(core, "SqlProcurementFieldCommand.cs"));
         var proofStart = supplier.IndexOf("internal void VerifyTerminalOwnedFields", StringComparison.Ordinal);
         Assert.Contains("SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices)", supplier[proofStart..
