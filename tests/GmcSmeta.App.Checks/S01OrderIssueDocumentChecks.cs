@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
+using System.Windows.Media;
 using GmcSmeta.Core.Db;
 using GmcSmeta.App;
 using GmcSmeta.Core.Domain;
@@ -225,10 +226,21 @@ internal static class S01OrderIssueDocumentChecks
             host = new Window { Content = layout, ShowInTaskbar = false, ShowActivated = false,
                 Width = 820, Height = 790 };
             host.Show();
+            static IEnumerable<CheckBox> VisualChecks(DependencyObject node)
+            {
+                if (node is CheckBox found) yield return found;
+                for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+                    foreach (var nested in VisualChecks(VisualTreeHelper.GetChild(node, i))) yield return nested;
+            }
             CheckBox? check = null;
-            Program.PumpUntil(() => (check = RuntimeArchivedAttachmentMenuChecks.Descendants<CheckBox>(templates)
-                .SingleOrDefault(box => ReferenceEquals(box.DataContext, first))) is { IsLoaded: true, IsEnabled: true, IsVisible: true },
-                "real order checkbox template mounted");
+            Program.PumpUntil(() =>
+            {
+                // ItemsControl's data objects are logical children; the actual
+                // CheckBox lives under the generated container's visual tree.
+                if (templates.ItemContainerGenerator.ContainerFromItem(first) is not DependencyObject container) return false;
+                check = VisualChecks(container).SingleOrDefault(box => ReferenceEquals(box.DataContext, first));
+                return check is { IsLoaded: true, IsEnabled: true, IsVisible: true };
+            }, "real order checkbox template mounted");
             Check(check!.GetBindingExpression(CheckBox.IsCheckedProperty) is not null && check.IsChecked == false,
                 "actual_template_binding_reads_disabled_preference");
             var toggle = (IToggleProvider)new CheckBoxAutomationPeer(check).GetPattern(PatternInterface.Toggle)!;
