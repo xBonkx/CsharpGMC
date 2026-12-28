@@ -254,12 +254,13 @@ internal static class RuntimeInputBurstChecks
                     Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),int.Parse(Env("GMC_COST_DOCUMENT")));
             }
             bool finalQaRateTransfer=RuntimeFinalQaRateTransferChecks.RunRequested;
-            if(!finalQaRateTransfer && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimeFinalQaRateTransferChecks.Flag)))
+            if(!finalQaRateTransfer && (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimeFinalQaRateTransferChecks.Flag)) ||
+                !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimeFinalQaRateTransferChecks.RetainedManifestFlag))))
                 throw new InvalidOperationException("Final QA rate transfer requires its explicit run selector");
             if(finalQaRateTransfer)
             {
                 var selectors=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                {"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID",RuntimeFinalQaRateTransferChecks.Flag};
+                {"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID",RuntimeFinalQaRateTransferChecks.Flag,RuntimeFinalQaRateTransferChecks.RetainedManifestFlag};
                 if(Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name=>
                     name.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!selectors.Contains(name)&&
                     !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))))

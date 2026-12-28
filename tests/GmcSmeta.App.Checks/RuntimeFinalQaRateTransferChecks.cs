@@ -14,26 +14,41 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
 
-// A1966 final QA: actual same-object customer-price transfer on a separately
-// installed and officially opted-in disposable database. No procurement mode.
-internal static class RuntimeFinalQaRateTransferChecks
+// A1966/A1971: the existing actual toolbar, preview, confirmation and own
+// history route on separately installed and officially opted-in test copies.
+internal static partial class RuntimeFinalQaRateTransferChecks
 {
     internal const string Flag="GMC_INPUT_FINAL_QA_RATE_TRANSFER_ONLY";
     internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1";
-    private const string Database="GmcSmetaPilot_Test_Dot_FinalQA_Rate_20261227A",
-        Deployment="9eb3e85547dd4299a076b11fd8b88fee";
-    private static readonly Guid DatabaseGuid=Guid.Parse("0d70d2fc-6149-4449-a4d0-31e11981d395"),
-        Epoch=Guid.Parse("b862ed5e-f18f-4eb5-a9f8-c5ad7b29dd84");
-    private const int Source=6,Target=7,ObjectId=3,Donor=3240,Recipient=3239;
-    private const double Before=4500d,After=19950d;
+    private static string Database=>_retained?.Database??"GmcSmetaPilot_Test_Dot_FinalQA_Rate_20261227A";
+    private static string Deployment=>_retained?.Deployment??"9eb3e85547dd4299a076b11fd8b88fee";
+    private static Guid DatabaseGuid=>_retained?.DatabaseGuid??Guid.Parse("0d70d2fc-6149-4449-a4d0-31e11981d395");
+    private static Guid Epoch=>_retained?.Epoch??Guid.Parse("b862ed5e-f18f-4eb5-a9f8-c5ad7b29dd84");
+    private static int Source=>_retained?.Source??6;
+    private static int Target=>_retained?.Target??7;
+    private static int SourceObject=>_retained?.SourceObject??3;
+    private static int ObjectId=>_retained?.TargetObject??3;
+    private static int Donor=>_retained?.Donor??3240;
+    private static int Recipient=>_retained?.Recipient??3239;
+    private static int SourcePositions=>_retained?.SourcePositions??30;
+    private static int TargetPositions=>_retained?.TargetPositions??18;
+    private static bool Retained=>_retained is not null;
+    private static double? Before=>Retained?null:4500d;
+    private static double After=>_retained?.SourcePrice??19950d;
+    private static int RateField=>Retained?RateFields.PurchasePrice:RateFields.Price;
+    private static string PriceField=>Retained?"purchase_price":"price";
+    private static decimal? Display(double? value)=>value is double d?Money.FromDouble(d):null;
     private static string AttemptPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        "GMC_S01_Dot_20261225","finalQARateA-attempt.json");
+        "GMC_S01_Dot_20261225",Retained?$"rate-retained-{DatabaseGuid:N}-attempt.json":"finalQARateA-attempt.json");
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("FINAL_QA_RATE: "+why);}
     internal static void RequireTarget(string catalog,Guid guid,string deployment,Guid epoch,int document)
     {
-        Need(RunRequested&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
-            catalog==Database&&guid==DatabaseGuid&&deployment==Deployment&&epoch==Epoch&&document==Target&&!File.Exists(AttemptPath),
+        Need(RunRequested&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES", "explicit disposable rate test required");
+        if(Environment.GetEnvironmentVariable(RetainedManifestFlag) is {Length:>0} manifest)
+            RequireRetainedTarget(manifest,catalog,guid,deployment,epoch,document);
+        else Need(!Retained,"retained fixture selector lost");
+        Need(catalog==Database&&guid==DatabaseGuid&&deployment==Deployment&&epoch==Epoch&&document==Target&&!File.Exists(AttemptPath),
             "exact fresh reviewed optional rate-transfer fixture required; never replay");
     }
     private static object? F(object? instance,string name)=>instance?.GetType().GetField(name,Members)?.GetValue(instance)??
@@ -44,11 +59,11 @@ internal static class RuntimeFinalQaRateTransferChecks
         ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
     }
     private sealed record Native(RuntimeKpPhaseMenuChecks.Native Source,RuntimeKpPhaseMenuChecks.Native Target,
-        EstimateDocument TargetDto,IReadOnlySet<string> Kinds);
+        EstimateDocument TargetDto,IReadOnlySet<string> Kinds,string? RawRetainedProof);
     private static Native Read(string cs,string nonce)
     {
         RuntimeKpPhaseMenuChecks.Native ReadHeader(bool donor)=>RuntimeKpPhaseMenuChecks.ReadStandaloneNative(cs,nonce,
-            Database,DatabaseGuid,Epoch,document:donor?Source:Target,objectId:ObjectId,positions:donor?30:18);
+            Database,DatabaseGuid,Epoch,document:donor?Source:Target,objectId:donor?SourceObject:ObjectId,positions:donor?SourcePositions:TargetPositions);
         var a=ReadHeader(true);var b=ReadHeader(false);
         Need(a.Journal==b.Journal&&a.Cursor.IsSameCompletedCheckpoint(b.Cursor)&&
             SqlServerRateTransfer.IsOwnedOrdinaryRateKp(a.Metadata)&&SqlServerRateTransfer.IsOwnedOrdinaryRateKp(b.Metadata),
@@ -62,8 +77,9 @@ internal static class RuntimeFinalQaRateTransferChecks
             !kinds.Contains("fixture32_kp_copy")&&!kinds.Contains("fixture32_area_by_system")&&!kinds.Contains("fixture32_empty_kp_to_trash"),
             "only explicitly enabled rate extension may be present");
         var dto=EstimateReader.LoadSqlAsync(conn,Target,default,tx,includeDiscount:true).GetAwaiter().GetResult();
-        Need(dto.ContractId==Target&&dto.Positions==18&&!dto.Locked&&!dto.MoneyFromStages,"target native DTO differs");
-        tx.Commit();return new(a,b,dto,kinds);
+        Need(dto.ContractId==Target&&dto.Positions==TargetPositions&&!dto.Locked&&!dto.MoneyFromStages,"target native DTO differs");
+        string? proof=Retained?ReadRetainedProof(conn,tx):null;
+        tx.Commit();return new(a,b,dto,kinds,proof);
     }
 
     internal static int Run(EstimateView page,string cs,string nonce,int document)
@@ -71,18 +87,24 @@ internal static class RuntimeFinalQaRateTransferChecks
         RequireTarget(new SqlConnectionStringBuilder(cs).InitialCatalog,Guid.Parse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID")!),
             Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")!,Guid.Parse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH")!),document);
         var baseline=Read(cs,nonce);
-        var sourcePrice=new SqlWriteTarget(SqlWriteEntity.Position,Donor,"price");
-        var targetPrice=new SqlWriteTarget(SqlWriteEntity.Position,Recipient,"price");
+        var sourcePrice=new SqlWriteTarget(SqlWriteEntity.Position,Donor,PriceField);
+        var targetPrice=new SqlWriteTarget(SqlWriteEntity.Position,Recipient,PriceField);
         SqlWriteValue Cell(SqlLinkedFinancialGraph.Snapshot graph,int id,string field)=>graph.Cells[new(SqlWriteEntity.Position,id,field)];
         var sg=baseline.Source.Graph;var tg=baseline.Target.Graph;
-        Need(baseline.Source.Journal==0&&baseline.Target.Journal==0&&sg.Cells[sourcePrice].MatchesNative(After)&&
-            tg.Cells[targetPrice].MatchesNative(Before)&&Cell(sg,Donor,"system_id").MatchesNative(307L)&&Cell(tg,Recipient,"system_id").MatchesNative(308L)&&
+        Need(baseline.Source.Journal==0&&baseline.Target.Journal==0&&sg.Cells[sourcePrice].MatchesNative(After)&&tg.Cells[targetPrice].MatchesNative(Before),
+            "pristine checkpoint and exact original prices required");
+        if(Retained)RequireRetainedOriginal(sg,tg);
+        else Need(Cell(sg,Donor,"system_id").MatchesNative(307L)&&Cell(tg,Recipient,"system_id").MatchesNative(308L)&&
             Cell(sg,Donor,"name").Equals(Cell(tg,Recipient,"name"))&&Cell(sg,Donor,"unit").Equals(Cell(tg,Recipient,"unit"))&&
             Cell(sg,Donor,"formulas").MatchesNative("")&&Cell(tg,Recipient,"formulas").MatchesNative("")&&
             Cell(sg,Donor,"qty").MatchesNative(1d)&&Cell(tg,Recipient,"qty").MatchesNative(8d),
             "exact original native pair or pristine checkpoint differs");
-        using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write))
-            JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Source,Target,Donor,Recipient,StartedUtc=DateTime.UtcNow});
+        if(Retained)Directory.CreateDirectory(Path.GetDirectoryName(AttemptPath)!);
+        using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+        {
+            JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Source,Target,Donor,Recipient,Retained,StartedUtc=DateTime.UtcNow});
+            marker.Flush(true); // Once consumed, failures/unknown commits are never replayed.
+        }
 
         var main=Window.GetWindow(page) as MainWindow??throw new InvalidOperationException("actual main missing");
         object? M(string name)=>F(page,name);
@@ -106,7 +128,7 @@ internal static class RuntimeFinalQaRateTransferChecks
                 $"recovery={page.HasCellRecovery} status=<{((TextBlock)main.FindName("StatusText")).Text}>");}
             Need(!Failed()&&until(),phase+" failed; no replay");
         }
-        void Frame(double price,long journal)
+        void Frame(double? price,long journal)
         {
             var a=Read(cs,nonce);
             Need(a.Source.Journal==journal&&a.Target.Journal==journal&&a.Kinds.SetEquals(baseline.Kinds)&&
@@ -114,18 +136,19 @@ internal static class RuntimeFinalQaRateTransferChecks
                 a.Source.Metadata==baseline.Source.Metadata&&a.Target.Basis.Identity.SameNative(baseline.Target.Basis.Identity)&&
                 a.Target.Basis.Controls==baseline.Target.Basis.Controls&&a.Target.Metadata==baseline.Target.Metadata&&
                 SqlLinkedFinancialGraph.Same(sg,a.Source.Graph)&&a.Target.Graph.Cells.Count==tg.Cells.Count&&
+                a.RawRetainedProof==baseline.RawRetainedProof&&(!Retained||a.TargetDto.Totals==baseline.TargetDto.Totals)&&
                 tg.Cells.All(p=>a.Target.Graph.Cells.TryGetValue(p.Key,out var value)&&
                     (p.Key==targetPrice?value.MatchesNative(price):value.Equals(p.Value)))&&
                 Current()&&M("_scopedCursor") is SqlWriteFeedCursor floor&&floor.IsSameCompletedCheckpoint(a.Target.Cursor)&&
                 M("_estimate") is EstimateDocument shown&&shown.ContractId==Target&&shown.Totals==a.TargetDto.Totals&&
-                shown.Rows.Single(r=>!r.IsSystem&&r.Id==Recipient).Price==(decimal)price&&
-                a.TargetDto.Rows.Single(r=>!r.IsSystem&&r.Id==Recipient).Price==(decimal)price,
+                (Retained?shown.Rows.Single(r=>!r.IsSystem&&r.Id==Recipient).PurchasePrice:shown.Rows.Single(r=>!r.IsSystem&&r.Id==Recipient).Price)==Display(price)&&
+                (Retained?a.TargetDto.Rows.Single(r=>!r.IsSystem&&r.Id==Recipient).PurchasePrice:a.TargetDto.Rows.Single(r=>!r.IsSystem&&r.Id==Recipient).Price)==Display(price),
                 "exact donor/recipient graph, header/checkpoint or visible native price/totals differs");
             var labels=EstimateView.FormatEstimateMoneyLabels(a.TargetDto,provisional:false);
             Need(((TextBlock)page.FindName("TotalText")).Text==labels.Total&&((TextBlock)page.FindName("MaterialsText")).Text==labels.Materials,
                 "actual visible financial footer differs");
             Console.WriteLine($"FINAL_QA_RATE_FRAME journal={journal} donor_cells={a.Source.Graph.Cells.Count} recipient_cells={a.Target.Graph.Cells.Count} "+
-                $"donor={After:R} recipient={price:R} total={a.TargetDto.Totals.Total} formula_empty=true owner_current=true");
+                $"donor={After:R} recipient={price?.ToString("R")??"NULL"} total={a.TargetDto.Totals.Total} formula_empty=true owner_current=true retained_collateral={Retained}");
         }
         Wait("current target naturally settled and admitted command enabled",Ready);Frame(Before,0);
         Need(History().Length==0&&History(false).Length==0&&M("_scopedFeedKinds") is IReadOnlySet<string> shownKinds&&
@@ -147,26 +170,39 @@ internal static class RuntimeFinalQaRateTransferChecks
                 Need(dialog.Owner==main&&Current()&&owned.Session==session&&owned.Ready()&&owned.SourceCurrent(Source)&&
                     M("_scopedRateTransferOpen") is true&&!dialog.WriteAttempted,"actual modal owner/source/session differs");
                 Need(dialog.AllObjects.IsChecked!=true&&dialog.SmrCheck.IsChecked==false&&dialog.MaterialsCheck.IsChecked!=true,
-                    "never select procurement/work/other-object mode");
+                    "review starts in ordinary same-object sale mode");
+                if(Retained)
+                {
+                    Need(dialog.AllObjects.IsVisible&&!dialog.SourceCombo.Items.Cast<object>().Any(o=>F(o,"Id") is int id&&id==Source),"foreign donor must not be selectable before explicit cross-object review");
+                    dialog.AllObjects.IsChecked=true;
+                    dialog.MaterialsCheck.IsChecked=true;
+                }
                 dialog.SourceCombo.SelectedItem=dialog.SourceCombo.Items.Cast<object>().Single(o=>F(o,"Id") is int id&&id==Source);
                 Need(F(dialog.SourceCombo.SelectedItem,"Id") is int sourceId&&sourceId==Source,"actual source choice differs");
-                dialog.OverwriteCheck.IsChecked=true;
-                Need(F(dialog,"_fields") is int[] fields&&fields.SequenceEqual([RateFields.Price]),"price-only mode required");
+                dialog.OverwriteCheck.IsChecked=!Retained;
+                Need(F(dialog,"_fields") is int[] fields&&fields.SequenceEqual([RateField])&&dialog.SmrCheck.IsChecked!=true,
+                    "exact price-only mode required");
                 Click(dialog.CheckButton);
                 Program.PumpUntil(()=>F(dialog,"_ownedOriginal") is SqlServerRateTransfer.OwnedOriginal||!owned.Ready(),"native rate preview");
                 var original=F(dialog,"_ownedOriginal") as SqlServerRateTransfer.OwnedOriginal
                     ??throw new InvalidOperationException("native preview refused: "+dialog.InfoText.Text);
                 Need(original.Nonce==nonce&&original.Epoch==Epoch&&original.Data.Source.Id==Source&&original.Data.Target.Id==Target&&
-                    original.SourceObject==ObjectId&&original.TargetObject==ObjectId&&original.SourceCompany==2&&original.TargetCompany==2&&
-                    original.HasOwnedOrdinaryRatePair(Donor,Recipient)&&original.HasOwnedCustomerPriceFormulaPair(Donor,Recipient)&&
+                    original.SourceObject==SourceObject&&original.TargetObject==ObjectId&&original.SourceCompany==2&&original.TargetCompany==2&&
+                    original.HasOwnedOrdinaryRatePair(Donor,Recipient)&&
                     !original.Data.ProtectedPrices.Contains(Recipient)&&original.Data.Source.Vat==original.Data.Target.Vat&&
-                    original.Rows[Donor].Price==After&&original.Rows[Recipient].Price==Before&&
-                    original.Rows[Donor].Formulas==""&&original.Rows[Recipient].Formulas=="",
+                    (Retained?original.HasOwnedPurchaseRatePair(Donor,Recipient)&&original.Rows[Donor].PurchasePrice==After&&original.Rows[Recipient].PurchasePrice is null&&
+                        original.Rows[Donor].RetainedPlan?.SupplierName==_retained!.SourceSupplierName&&original.Rows[Recipient].RetainedPlan?.SupplierName==_retained!.TargetSupplierName&&
+                        original.Rows[Donor].Supplier==_retained!.SourceSupplier&&original.Rows[Recipient].Supplier==_retained!.TargetSupplier&&
+                        original.Rows[Donor].ProcurementId==_retained!.SourceProcurement&&original.Rows[Recipient].ProcurementId==_retained!.TargetProcurement&&
+                        original.Rows[Recipient].RetainedPlan is {HistoryProof.Length:64} retainedPlan&&retainedPlan.FactPrice==_retained!.TargetFact&&
+                        original.Rows[Donor].Formulas is (null or "")&&original.Rows[Recipient].Formulas is (null or ""):
+                        original.HasOwnedCustomerPriceFormulaPair(Donor,Recipient)&&original.Rows[Donor].Price==After&&original.Rows[Recipient].Price==Before&&
+                        original.Rows[Donor].Formulas==""&&original.Rows[Recipient].Formulas==""),
                     "native preview pair/identity/amount/formula/protection differs");
                 RatePreviewRow Row()=>dialog.PreviewGrid.Items.OfType<RatePreviewRow>().Single(r=>r.Row.Source.Id==Donor);
                 var row=Row();var recipient=original.Data.Target.Rows.Single(r=>r.Id==Recipient);
                 Need(row.Row.Source.Key==recipient.Key&&RateTransfer.Compatible(row.Row.Source,recipient)&&
-                    row.Row.Source.Rate(RateFields.Price)==(decimal)After&&recipient.Rate(RateFields.Price)==(decimal)Before,
+                    row.Row.Source.Rate(RateField)==Display(After)&&recipient.Rate(RateField)==Display(Before),
                     "actual displayed source/target identities and rates differ");
                 dialog.PreviewGrid.SelectedItem=row;
                 if(row.Row.Target is null)
@@ -192,8 +228,8 @@ internal static class RuntimeFinalQaRateTransferChecks
                     Need(error is null,"manual picker refused: "+error?.Message);
                     row=Row();
                 }
-                Need(row.Row.Target?.Id==Recipient&&row.Row.Changes.SequenceEqual([(RateFields.Price,(decimal)After)])&&
-                    row.Row.SupplierChange is null&&!row.Row.ZeroReview&&
+                Need(row.Row.Target?.Id==Recipient&&row.Row.Changes.SequenceEqual([(RateField,Display(After)!.Value)])&&
+                    row.Row.SupplierChange is null&&!row.Row.ZeroReview&&(!Retained||original.KeepsReviewedSupplier(row.Row,false))&&
                     (row.Row.Exact||F(dialog,"_manual") is Dictionary<int,int> manual&&manual.Count==1&&manual.GetValueOrDefault(Donor)==Recipient),
                     "actual reviewed preview not exact single physical recipient and price");
                 dialog.PreviewGrid.SelectedItem=row;
@@ -215,7 +251,10 @@ internal static class RuntimeFinalQaRateTransferChecks
                             var controls=CostTabToolbarChecks.Walk<Button>(w).ToArray();
                             Need(text.Contains($"Из: {row.Row.Source.SystemLabel} · {row.Row.Source.Name}",StringComparison.Ordinal)&&
                                 text.Contains($"В: {recipient.SystemLabel} · {recipient.Name}",StringComparison.Ordinal)&&
-                                text.Contains($"{RateFields.Short[RateFields.Price]}: 4500 → 19950",StringComparison.Ordinal)&&
+                                (Retained?text.Contains($"{RateFields.Short[RateField]}: пусто → {Display(After)!.Value.ToString("0.######",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"))}",StringComparison.Ordinal)&&
+                                    text.Contains($"Цена от {_retained!.SourceSupplierName} (№{_retained.SourceSupplier})",StringComparison.Ordinal)&&
+                                    text.Contains($"Поставщик останется: {_retained!.TargetSupplierName} (№{_retained.TargetSupplier})",StringComparison.Ordinal):
+                                    text.Contains($"{RateFields.Short[RateFields.Price]}: 4500 → 19950",StringComparison.Ordinal))&&
                                 controls.Length==2&&Equals(controls.Single(b=>b.IsDefault).Content,"Нет"),
                                 "confirmation missing exact row/value pair or safe default");
                             seen=true;Click(controls.Single(b=>Equals(b.Content,accept?"Да":"Нет")));
@@ -239,10 +278,10 @@ internal static class RuntimeFinalQaRateTransferChecks
         Wait("price transfer authoritative receipt",()=>Ready()&&History().Length==1&&History(false).Length==0);
         Frame(After,1);
         var operations=new HashSet<Guid>();
-        void Verify((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,double before,double after)
+        void Verify((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,double? before,double? after)
         {
             var cmd=step.Command;
-            Need(cmd.Adapter is SqlServerRateTransfer.OwnedCommand {SourceId:Source}&&operations.Add(cmd.Intent.OperationId)&&
+            Need(cmd.Adapter is SqlServerRateTransfer.OwnedCommand ownedCommand&&ownedCommand.SourceId==Source&&operations.Add(cmd.Intent.OperationId)&&
                 cmd.Intent.Changes is [var change]&&change.Target==targetPrice&&change.Expected.MatchesNative(before)&&
                 change.Desired.MatchesNative(after),"wrong native rate command");
             var receipt=SqlWriteReceipt.RequireConfirmed(session,cmd.Intent,step.Result);
@@ -258,7 +297,7 @@ internal static class RuntimeFinalQaRateTransferChecks
             Console.WriteLine($"FINAL_QA_RATE_RECEIPT op={cmd.Intent.OperationId:D} before={before} after={after} exact=true");
         }
         Verify(History()[^1],Before,After);
-        void Inverse(bool undo,long journal,double before,double after)
+        void Inverse(bool undo,long journal,double? before,double? after)
         {
             var action=(Button)page.FindName(undo?"UndoButton":"RedoButton");
             Wait("actual own transfer history available",()=>Ready()&&action.IsVisible&&action.IsEnabled);
@@ -270,7 +309,8 @@ internal static class RuntimeFinalQaRateTransferChecks
         Inverse(false,3,Before,After);
         Inverse(true,4,After,Before);
         Need(operations.Count==4,"wrong history operation count");
-        Console.WriteLine("FINAL_QA_RATE PASS: actual admitted toolbar/menu, same-object customer price preview and selected physical row, confirmation No journal0, Yes + own Undo/Redo/Undo exact four native receipts and complete donor/recipient raw graph restored.");
+        Console.WriteLine(Retained?"FINAL_QA_RATE_RETAINED PASS: actual cross-object blank purchase price, distinct verified suppliers retained, native fact/movement/full collateral unchanged; No journal0, Yes + own Undo/Redo/Undo four exact receipts and target NULL restored.":
+            "FINAL_QA_RATE PASS: actual admitted toolbar/menu, same-object customer price preview and selected physical row, confirmation No journal0, Yes + own Undo/Redo/Undo exact four native receipts and complete donor/recipient raw graph restored.");
         return 0;
     }
 }
